@@ -161,11 +161,12 @@ fn a_spot_lights_inside_its_cone_only() {
 #[test]
 fn a_fill_lights_with_the_brightest_lights_it_holds() {
     let mut k = Kit::new();
-    // Dim lights over the middle, a bright one in a corner pushed last.
+    // Dim lights in a grid over the view, a bright one in a corner pushed
+    // last.
     let mut lights: Vec<Light> = (0..MAX_LIGHTS + 4)
         .map(|i| {
-            let x = i as f32 * 0.1 - 1.0;
-            Light::point(vec3(x, 1.0, 0.0), [1.0, 1.0, 1.0], 0.01, 2.0)
+            let (x, z) = ((i % 33) as f32 * 0.18 - 3.0, (i / 33) as f32 * 0.18 - 3.0);
+            Light::point(vec3(x, 0.3, z), [1.0, 1.0, 1.0], 0.01, 0.5)
         })
         .collect();
     let bright = Light::point(vec3(3.0, 1.0, 3.0), [1.0, 1.0, 1.0], 2.0, 3.0);

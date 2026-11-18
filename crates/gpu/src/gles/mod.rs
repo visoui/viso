@@ -1329,6 +1329,7 @@ fn texture_format(format: TextureFormat) -> (GLenum, GLenum, GLenum) {
         TextureFormat::Rgba4444Unorm => (GL_RGBA4, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4),
         TextureFormat::Rgba5551Unorm => (GL_RGB5_A1, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1),
         TextureFormat::Rgba16Float => (GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT),
+        TextureFormat::Rgba32Float => (GL_RGBA32F, GL_RGBA, GL_FLOAT),
         TextureFormat::Depth32Float => (GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT),
         TextureFormat::Bc1RgbaUnorm => (GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 0, 0),
         TextureFormat::Bc3RgbaUnorm => (GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 0, 0),
@@ -1619,6 +1620,7 @@ impl GpuBackend for Gles3Backend {
         const SCENE_BLOCKS: [&str; scene::UNIFORM_SLOTS] = ["ViewBlock", "viso_b1", "viso_b2"];
         const SCENE_TEXTURES: [&str; scene::TEXTURE_SLOTS] = [
             "viso_t0", "viso_t1", "viso_t2", "viso_t3", "viso_t4", "viso_t5", "viso_t6", "viso_t7",
+            "viso_t8",
         ];
         let (blocks, textures): (&[&str], &[&str]) = if desc.builtin == BuiltinShader::Scene {
             (&SCENE_BLOCKS, &SCENE_TEXTURES)

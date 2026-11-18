@@ -10,11 +10,11 @@ use viso_gpu::backend::{
 };
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
-    Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, MATERIAL_BAKED_SUN,
-    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1,
-    MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionUniforms, PostUniforms, SHADOW_CASCADES,
-    SHADOW_TILES, SPOT_SHADOWS, SceneProgram, Shading, SkinnedVertex, SkyUniforms, TaaUniforms,
-    VertexExtra,
+    Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT, LIGHT_MAP_WIDTH,
+    MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED,
+    MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionUniforms, PostUniforms,
+    SHADOW_CASCADES, SHADOW_TILES, SPOT_SHADOWS, SceneProgram, Shading, SkinnedVertex, SkyUniforms,
+    TEXTURE_SLOTS, TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -25,6 +25,7 @@ use viso_gpu::{
 use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel};
 use viso_shader::scene_program_code;
 
+use super::clusters::LightMap;
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
@@ -344,7 +345,7 @@ impl Programs {
 /// one would.
 fn only_sun_and_sky(uniforms: &FrameUniforms) -> bool {
     uniforms.shadow_params[0] == 0.0
-        && uniforms.light_tiles.iter().all(|t| *t == [0; 4])
+        && uniforms.light_params[0] == 0.0
         && uniforms.occlusion[0] == 0.0
         && uniforms.occlusion[3] == 0.0
         && uniforms.ambient[1] == 0.0
@@ -833,9 +834,12 @@ struct Slot {
     /// Each material's bind group, by [`MaterialId::index`], with the
     /// material's generation.
     groups: Vec<Option<(u32, BindGroupId)>>,
-    /// The environment atlas, the shadow atlas and the ambient occlusion
-    /// the groups bind.
-    bound: Option<[TextureId; 3]>,
+    /// The environment atlas, the shadow atlas, the ambient occlusion and
+    /// the light map the groups bind.
+    bound: Option<[TextureId; 4]>,
+    /// The light map its lights and their clusters are written into, made
+    /// by the first fill with lights.
+    light_map: Option<TextureId>,
     draws: Vec<Draw>,
     shadow: Option<ShadowTargets>,
     /// Each shadow tile's frame uniform block, for its casters' draws.
@@ -984,6 +988,8 @@ pub(crate) struct SceneLane {
     body_pages: Vec<BodyPages>,
     /// A fill's lights by how much they light.
     lit: Vec<(f32, u32)>,
+    /// A fill's light map, built here and uploaded into its slot's.
+    light_map: LightMap,
     pub(crate) stats: SceneStats,
     /// The bytes of new groups a frame uploads, past the first, and those
     /// it has uploaded.
@@ -1103,6 +1109,9 @@ impl SceneLane {
         if let Some(shadow) = state.shadow {
             backend.destroy_texture(shadow.color);
             backend.destroy_texture(shadow.depth);
+        }
+        if let Some(map) = state.light_map {
+            backend.destroy_texture(map);
         }
         if let Some((texture, _)) = state.env {
             backend.destroy_texture(texture);
@@ -3169,6 +3178,7 @@ impl SceneLane {
                         bindings.extend([
                             Binding::Texture(read),
                             Binding::Texture(shared.white),
+                            Binding::Texture(shared.white),
                             Binding::Sampler(shared.linear),
                             Binding::Sampler(shared.linear),
                             Binding::Sampler(shared.point),
@@ -3206,10 +3216,21 @@ impl SceneLane {
                 }
             }
         }
+        // The light map, made by the first fill that lights with any.
+        if !lit.is_empty() && slot.light_map.is_none() {
+            slot.light_map = Some(backend.create_texture(&TextureDesc {
+                width: LIGHT_MAP_WIDTH,
+                height: LIGHT_MAP_HEIGHT,
+                format: TextureFormat::Rgba32Float,
+                render_target: false,
+                label: "scene-lights",
+            }));
+        }
         let bound = [
             env_texture,
             shadow_texture.unwrap_or(shared.white),
             slot.occlusion.map_or(shared.white, |t| t.occlusion),
+            slot.light_map.unwrap_or(shared.white),
         ];
         if slot.bound != Some(bound) {
             for (_, group) in slot.groups.iter_mut().filter_map(Option::take) {
@@ -3230,11 +3251,23 @@ impl SceneLane {
         };
         let mut uniforms = slot.frame.uniforms(&drawn, &env.sh);
         uniforms.ambient[3] = f32::from(u8::from(hdr));
-        slot.frame.light_rows(&mut uniforms, &lit);
-        let count = lit.len();
+        // The lights' clusters, written into the light map.
+        let mut light_map = core::mem::take(&mut self.light_map);
+        light_map.build(
+            &mut uniforms,
+            slot.frame.lights(),
+            &lit,
+            (eye, [right, up, forward], camera.near),
+        );
+        if let Some(map) = slot.light_map {
+            for (x, y, w, h, bytes) in light_map.regions() {
+                backend.write_texture(map, x, y, w, h, bytes);
+                self.stats.uploaded += bytes.len() as u64;
+            }
+        }
+        self.stats.lights += light_map.lights as u32;
+        self.light_map = light_map;
         self.lit = lit;
-        uniforms.light_params = [count as f32, 0.0, 0.0, 0.0];
-        self.stats.lights += count as u32;
         let mut bytes = [0u8; FrameUniforms::SIZE];
         if let Some(fit) = &fitted_shadow {
             for c in 0..SHADOW_TILES {
@@ -3308,6 +3341,7 @@ impl SceneLane {
                 bindings.extend([Binding::Texture(shared.white); 5]);
                 bindings.extend([
                     Binding::Texture(targets.view_depth),
+                    Binding::Texture(shared.white),
                     Binding::Texture(shared.white),
                     Binding::Sampler(shared.linear),
                     Binding::Sampler(shared.linear),
@@ -3387,7 +3421,7 @@ impl SceneLane {
                     Binding::Uniform(buffer),
                     Binding::Uniform(shared.spare),
                 ];
-                bindings.extend([Binding::Texture(shared.white); 8]);
+                bindings.extend([Binding::Texture(shared.white); TEXTURE_SLOTS]);
                 bindings.extend([
                     Binding::Sampler(shared.linear),
                     Binding::Sampler(shared.linear),
@@ -3552,6 +3586,7 @@ impl SceneLane {
                 Binding::Texture(bound[0]),
                 Binding::Texture(bound[1]),
                 Binding::Texture(bound[2]),
+                Binding::Texture(bound[3]),
                 Binding::Sampler(gpu.sampler),
                 Binding::Sampler(shared.linear),
                 Binding::Sampler(shared.point),
@@ -3607,7 +3642,7 @@ impl SceneLane {
                     Binding::Uniform(palette),
                     Binding::Texture(gpu.maps[0].unwrap_or(shared.white)),
                 ];
-                bindings.extend([Binding::Texture(shared.white); 7]);
+                bindings.extend([Binding::Texture(shared.white); TEXTURE_SLOTS - 1]);
                 bindings.extend([
                     Binding::Sampler(gpu.sampler),
                     Binding::Sampler(shared.linear),
@@ -4342,6 +4377,7 @@ fn make_post<B: GpuBackend>(
             Binding::Texture(second),
             Binding::Texture(depth),
             Binding::Texture(resolve(step.source, h)),
+            Binding::Texture(shared.white),
             Binding::Sampler(shared.point),
             Binding::Sampler(shared.linear),
             Binding::Sampler(shared.point),
@@ -4400,6 +4436,7 @@ fn motion_group<B: GpuBackend>(
     bindings.extend([Binding::Texture(shared.white); 6]);
     bindings.extend([
         Binding::Texture(view_depth),
+        Binding::Texture(shared.white),
         Binding::Texture(shared.white),
         Binding::Sampler(shared.linear),
         Binding::Sampler(shared.linear),

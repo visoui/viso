@@ -15,6 +15,7 @@
 //! - `R8Unorm`: one coverage byte per texel (glyph and mask atlases), sampled
 //!   as premultiplied white; never a render target.
 //! - `Rgba16Float`: linear `f32` RGBA, unclamped, for HDR targets.
+//! - `Rgba32Float`: `f32` RGBA data as uploaded, sampled only.
 //! - `Rgba4444Unorm`, `Rgba5551Unorm`: two sRGB-encoded bytes per texel as
 //!   uploaded, sampled only (16-bit images).
 //!
@@ -65,7 +66,9 @@ impl Pixels {
             TextureFormat::Rgba4444Unorm | TextureFormat::Rgba5551Unorm => {
                 Pixels::Packed16(vec![[0; 2]; len])
             }
-            TextureFormat::Rgba16Float => Pixels::Float(vec![[0.0; 4]; len]),
+            TextureFormat::Rgba16Float | TextureFormat::Rgba32Float => {
+                Pixels::Float(vec![[0.0; 4]; len])
+            }
             TextureFormat::Depth32Float => Pixels::Depth(vec![0.0; len]),
             compressed => panic!("{COMPRESSED}, not {compressed:?}"),
         }
@@ -191,12 +194,19 @@ impl Pixels {
                 Pixels::Packed16(p) => p[at..at + w as usize].copy_from_slice(src.as_chunks().0),
                 Pixels::Float(p) => {
                     for (d, s) in p[at..at + w as usize].iter_mut().zip(src.chunks_exact(bpt)) {
-                        *d = if format == TextureFormat::Rgba16Float {
-                            std::array::from_fn(|c| {
+                        *d = match format {
+                            TextureFormat::Rgba16Float => std::array::from_fn(|c| {
                                 f16_to_f32(u16::from_le_bytes([s[c * 2], s[c * 2 + 1]]))
-                            })
-                        } else {
-                            [0.0; 4]
+                            }),
+                            TextureFormat::Rgba32Float => std::array::from_fn(|c| {
+                                f32::from_le_bytes([
+                                    s[c * 4],
+                                    s[c * 4 + 1],
+                                    s[c * 4 + 2],
+                                    s[c * 4 + 3],
+                                ])
+                            }),
+                            _ => [0.0; 4],
                         };
                     }
                 }

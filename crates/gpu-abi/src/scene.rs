@@ -25,24 +25,27 @@ pub const MAX_JOINTS: usize = 256;
 
 /// How many textures a scene draw's bind group holds, after its uniform
 /// buffers: the material's base color, metallic-roughness, normal, occlusion
-/// and emission maps, then the environment, the shadow atlas and the ambient
-/// occlusion, in that order. A pass over the scene's own images binds them
-/// in the slots its program names.
-pub const TEXTURE_SLOTS: usize = 8;
+/// and emission maps, then the environment, the shadow atlas, the ambient
+/// occlusion and the light map, in that order. A pass over the scene's own
+/// images binds them in the slots its program names.
+pub const TEXTURE_SLOTS: usize = 9;
 
 /// How many samplers a scene draw's bind group holds, after its textures:
 /// the material's, a linear clamp-to-edge and a nearest clamp-to-edge one.
 pub const SAMPLER_SLOTS: usize = 3;
 
+/// The texture slot of the light map ([`LIGHT_MAP_WIDTH`]).
+pub const LIGHT_MAP_SLOT: usize = 8;
+
 /// The sampler slot each texture slot is sampled through. A backend whose
 /// texture unit carries its sampler state (GLES) binds this one with each
 /// texture; the programs sample no texture through another.
-pub const TEXTURE_SAMPLERS: [u8; TEXTURE_SLOTS] = [0, 0, 0, 0, 0, 1, 2, 1];
+pub const TEXTURE_SAMPLERS: [u8; TEXTURE_SLOTS] = [0, 0, 0, 0, 0, 1, 2, 1, 2];
 
 /// The bindings of the scene slots in the one descriptor set of a native
 /// (Vulkan) device, beside the 2D programs' `tex` (0), `dst_tex` (1),
 /// sampler (2) and uniform buffer (3), which slot 0 of each kind reuses.
-pub const NATIVE_TEXTURE_BINDINGS: [u32; TEXTURE_SLOTS] = [0, 1, 4, 5, 6, 7, 8, 9];
+pub const NATIVE_TEXTURE_BINDINGS: [u32; TEXTURE_SLOTS] = [0, 1, 4, 5, 6, 7, 8, 9, 14];
 pub const NATIVE_SAMPLER_BINDINGS: [u32; SAMPLER_SLOTS] = [2, 10, 11];
 pub const NATIVE_UNIFORM_BINDINGS: [u32; UNIFORM_SLOTS] = [3, 12, 13];
 
@@ -659,40 +662,93 @@ pub struct SceneInstance {
 }
 
 /// The most point and spot lights a frame lights its scene with.
-pub const MAX_LIGHTS: usize = 64;
+pub const MAX_LIGHTS: usize = 1024;
 
-/// The most lights one tile of the screen is lit by.
-pub const TILE_LIGHTS: usize = 16;
+/// How many columns and rows the screen is cut into for its lights, and how
+/// many slices the view's depth is: a cluster is a column, a row and a slice.
+pub const CLUSTERS_X: usize = 16;
+pub const CLUSTERS_Y: usize = 9;
+pub const CLUSTER_SLICES: usize = 24;
 
-/// How many tiles across and down the screen is cut into for its lights.
-pub const LIGHT_TILES_X: usize = 16;
-pub const LIGHT_TILES_Y: usize = 9;
+/// How many clusters the view is cut into.
+pub const CLUSTERS: usize = CLUSTERS_X * CLUSTERS_Y * CLUSTER_SLICES;
 
-/// How many tiles the screen is cut into for its lights.
-pub const LIGHT_TILES: usize = LIGHT_TILES_X * LIGHT_TILES_Y;
+/// The most lights one cluster lists: the brightest that reach it.
+pub const CLUSTER_LIGHTS: usize = 255;
 
-/// The tile of the screen a clip-space point is in: its column from the
-/// left and its row from the bottom, as [`FrameUniforms::light_tiles`]
-/// holds them.
+/// The most entries every cluster's list holds together.
+pub const CLUSTER_ENTRIES: usize = 65536;
+
+/// The light map, texture slot 8: a table of `RGBA32F` texels the mesh
+/// programs read one at a time through the nearest sampler,
+/// `LIGHT_MAP_WIDTH` texels to a row. Rows from 0 hold the lights,
+/// [`LIGHT_TEXELS`] texels apiece; row [`LIGHT_MAP_CLUSTER_ROW`] each
+/// cluster's list, four to a texel; from row [`LIGHT_MAP_ENTRY_ROW`] the
+/// lists' entries, eight to a texel.
+pub const LIGHT_MAP_WIDTH: u32 = 1024;
+
+/// The texels of one light in the light map:
+///
+/// - its position, and its range, past which it lights nothing;
+/// - its color times its intensity, and its kind: a spot's cosine of its
+///   outer half angle, or below `-1.5` for a point light;
+/// - a spot's unit direction and the cosine of its inner half angle;
+/// - unused.
+pub const LIGHT_TEXELS: usize = 4;
+
+/// The light map's row of the clusters' lists: per cluster, a float of the
+/// first entry times 256 plus how many it lists.
+pub const LIGHT_MAP_CLUSTER_ROW: u32 = (MAX_LIGHTS * LIGHT_TEXELS) as u32 / LIGHT_MAP_WIDTH;
+
+/// The light map's first row of entries: two to a float, the even one
+/// times 1024 plus the odd one, each an index into its lights.
+pub const LIGHT_MAP_ENTRY_ROW: u32 = LIGHT_MAP_CLUSTER_ROW + 2;
+
+// The programs spell the rows' first texels, 4096 and 6144.
+const _: () = assert!(LIGHT_MAP_CLUSTER_ROW == 4 && LIGHT_MAP_ENTRY_ROW == 6);
+
+/// The light map's height in texels.
+pub const LIGHT_MAP_HEIGHT: u32 =
+    LIGHT_MAP_ENTRY_ROW + (CLUSTER_ENTRIES / 8) as u32 / LIGHT_MAP_WIDTH;
+
+/// The light map coordinate of its texel `i`, row by row, for a map one
+/// over `inv_height` texels tall.
 #[inline]
-pub fn light_tile(clip: [f32; 4]) -> usize {
+pub fn light_map_uv(i: usize, inv_height: f32) -> [f32; 2] {
+    let w = LIGHT_MAP_WIDTH as usize;
+    [
+        ((i % w) as f32 + 0.5) * (1.0 / LIGHT_MAP_WIDTH as f32),
+        ((i / w) as f32 + 0.5) * inv_height,
+    ]
+}
+
+/// The cluster world point `p` is in under `frame`: its column from the
+/// left and row from the bottom by where its clip-space point falls, and
+/// its slice by the log of its depth along the view
+/// ([`FrameUniforms::cluster`] and [`FrameUniforms::light_params`]).
+#[inline]
+pub fn cluster_of(frame: &FrameUniforms, p: [f32; 3]) -> usize {
+    let clip = frame.clip(p);
     let w = clip[3].max(1e-4);
     let at = |v: f32, n: usize| {
         let t = (v / w * 0.5 + 0.5).clamp(0.0, 0.9999);
         (t * n as f32) as usize
     };
-    at(clip[1], LIGHT_TILES_Y) * LIGHT_TILES_X + at(clip[0], LIGHT_TILES_X)
+    let a = frame.cluster;
+    let depth = a[0] * p[0] + a[1] * p[1] + a[2] * p[2] + a[3];
+    let s = cluster_slice(frame, depth);
+    (s * CLUSTERS_Y + at(clip[1], CLUSTERS_Y)) * CLUSTERS_X + at(clip[0], CLUSTERS_X)
 }
 
-/// The `k`th light tile `tile` lists, an index into
-/// [`FrameUniforms::lights`]; `None` past the last.
+/// The slice of the view's depth `depth` lies in under `frame`.
 #[inline]
-pub fn tile_light(tile: &[u32; 4], k: usize) -> Option<usize> {
-    let byte = (tile[k / 4] >> ((k % 4) * 8)) & 0xFF;
-    (byte != 0).then(|| byte as usize - 1)
+pub fn cluster_slice(frame: &FrameUniforms, depth: f32) -> usize {
+    let lp = frame.light_params;
+    let s = (depth.max(1e-4).log2() * lp[1] + lp[2]).floor();
+    s.clamp(0.0, (CLUSTER_SLICES - 1) as f32) as usize
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 6240 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 880 bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -740,23 +796,19 @@ pub struct FrameUniforms {
     /// and height in pixels, which take a fragment's pixel to the
     /// occlusion's coordinate.
     pub occlusion: [f32; 4],
-    /// How many of `lights` light the frame, in `x`.
+    /// How many lights the light map (texture slot 8) holds, `0.0` for
+    /// none, when it is not read; then the scale and the bias that take
+    /// the log2 of a depth along the view to its cluster slice; then one
+    /// over the light map's height in texels.
     pub light_params: [f32; 4],
-    /// The point and spot lights, three rows apiece: the position and the
-    /// range, past which it lights nothing; the color times the intensity,
-    /// and the cosine of a spot's outer half angle (below `-1` for a point
-    /// light); the unit direction a spot points along, and the cosine of
-    /// its inner half angle.
-    pub lights: [[[f32; 4]; 3]; MAX_LIGHTS],
-    /// By tile of the screen ([`light_tile`]), the lights that light it,
-    /// at most [`TILE_LIGHTS`]: a byte apiece, one more than the light's
-    /// index into `lights`, `0` past the last ([`tile_light`]).
-    pub light_tiles: [[u32; 4]; LIGHT_TILES],
+    /// The view's unit forward axis and its offset: a world point's depth
+    /// along the view is `dot(cluster.xyz, p) + cluster.w`.
+    pub cluster: [f32; 4],
     /// Each of the [`SPOT_SHADOWS`] shadowed spots, five rows apiece: four
     /// that take a world point `p` to the spot's clip space,
     /// `dot(row.xyz, p) + row.w` for x, y, z and w (reversed depth: `1.0`
     /// at its near plane, `0.0` at its range); then one more than the
-    /// index into `lights` of the spot it shadows (`0.0` none), the world
+    /// index into the light map of the spot it shadows (`0.0` none), the world
     /// size of a texel a metre from the spot, the depth bias a metre from
     /// it, and how dark the shadow makes the light. Its tile is tile
     /// `index` of the atlas's second row.
@@ -1105,10 +1157,10 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 6240);
+as_bytes!(FrameUniforms, 880);
 
 impl Default for FrameUniforms {
-    /// Every field zero: no lights, and every tile lists none.
+    /// Every field zero: no lights.
     fn default() -> FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
@@ -1267,10 +1319,10 @@ pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 
 pub use shade::{
     KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,
-    disc, env_atlas_uv, env_brdf, env_direction_uv, faces_away, kernel_tap, kernel_turn,
-    motion_texel, pack_depth, pack_motion, read_motion, sh_irradiance, shade_depth, shade_mesh,
-    shade_motion, shadow_cascade, shadow_visibility, spot_visibility, tone_curve, tonemap,
-    unpack_depth, unpack_motion,
+    cluster_entry, cluster_span, disc, env_atlas_uv, env_brdf, env_direction_uv, faces_away,
+    kernel_tap, kernel_turn, light_texel, motion_texel, pack_depth, pack_motion, read_motion,
+    sh_irradiance, shade_depth, shade_mesh, shade_motion, shadow_cascade, shadow_visibility,
+    spot_visibility, tone_curve, tonemap, unpack_depth, unpack_motion,
 };
 
 #[inline]

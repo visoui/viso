@@ -56,6 +56,11 @@ pub enum TextureFormat {
     /// 16-bit half-float RGBA. The storage an HDR target needs: values outside
     /// `[0, 1]` survive it, which no unorm format can do at any bit depth.
     Rgba16Float,
+    /// Four 32-bit floats of *data*: a table the shaders look up texel by
+    /// texel (a scene's lights and their clusters). Sampled through a
+    /// nearest sampler only, never filtered (it is not filterable on every
+    /// device), and never rendered into.
+    Rgba32Float,
     /// 32-bit float depth.
     Depth32Float,
     /// BC1 (DXT1): 4×4 texels in 8 bytes, two 5:6:5 endpoints and 2-bit
@@ -181,6 +186,7 @@ impl TextureFormat {
             | TextureFormat::Rgba4444Unorm
             | TextureFormat::Rgba5551Unorm => (1, 1, 2),
             TextureFormat::Rgba16Float => (1, 1, 8),
+            TextureFormat::Rgba32Float => (1, 1, 16),
             TextureFormat::Depth32Float => (1, 1, 4),
             TextureFormat::Bc1RgbaUnorm
             | TextureFormat::Etc2Rgb8Unorm
@@ -263,7 +269,10 @@ impl TextureFormat {
     pub const fn is_color(self) -> bool {
         !matches!(
             self,
-            TextureFormat::R8Unorm | TextureFormat::Rgba8Data | TextureFormat::Depth32Float
+            TextureFormat::R8Unorm
+                | TextureFormat::Rgba8Data
+                | TextureFormat::Rgba32Float
+                | TextureFormat::Depth32Float
         )
     }
 

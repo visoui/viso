@@ -1231,8 +1231,7 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("shadow_atlas", IrType::F32X4),
     IrField::new("occlusion", IrType::F32X4),
     IrField::new("light_params", IrType::F32X4),
-    IrField::array("lights", IrType::F32X4, 192),
-    IrField::array("light_tiles", IrType::U32X4, 144),
+    IrField::new("cluster", IrType::F32X4),
     IrField::array("spot_shadow", IrType::F32X4, 15),
     IrField::new("motion", IrType::F32X4),
 ];
@@ -1415,6 +1414,10 @@ static SCENE_MESH_BINDINGS: SceneBindings = SceneBindings {
         IrTexture {
             name: "ao_tex",
             sampler: 1,
+        },
+        IrTexture {
+            name: "light_tex",
+            sampler: 2,
         },
     ],
     samplers: &["material_samp", "linear_samp", "point_samp"],
@@ -4421,6 +4424,12 @@ static inline bool in_cascade(float3 q) {
     return max(abs(q.x), abs(q.y)) < 1.0 && q.z >= 0.0 && q.z <= 1.0;
 }
 
+// The light map coordinate of its texel `i`, 1024 texels to a row, for a
+// map one over `inv_height` texels tall.
+static inline float2 light_map_uv(int i, float inv_height) {
+    return float2((float(i & 1023) + 0.5) * (1.0 / 1024.0), (float(i / 1024) + 0.5) * inv_height);
+}
+
 // Tap `k` of the sun's shadow filter on the unit disc: the centre, four on
 // the rim, four between them at 0.72 and four under them at 0.36.
 static inline float2 kernel_tap(int k) {
@@ -4784,25 +4793,52 @@ if (mode.x > 1.5) {
         color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow));
     }
 
-    // The point and spot lights the tile of the screen this pixel is in
-    // lists: each falling off with the square of the distance to nothing
-    // at its range, a spot's across its cone's edge.
-    float4 seen = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
-        + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
-    float2 at = clamp(seen.xy / max(seen.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
-    int tile = int(at.y * 9.0) * 16 + int(at.x * 16.0);
-    uint4 listed = uint4(u.light_tiles[tile]);
-    // A tile no light reaches lists none.
-    int listed_n = (listed.x | listed.y | listed.z | listed.w) == 0u ? 0 : 16;
+    // The point and spot lights the cluster this pixel is in lists: each
+    // falling off with the square of the distance to nothing at its range,
+    // a spot's across its cone's edge. The cluster is the screen's column
+    // and row the point falls in and the slice of the log of its depth.
+    float4 lparams = float4(u.light_params);
+    int listed_first = 0;
+    int listed_n = 0;
+    if (lparams.x > 0.0) {
+        float4 seen = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
+            + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
+        float2 at = clamp(seen.xy / max(seen.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
+        float4 axis = float4(u.cluster);
+        float depth = dot(axis.xyz, in.world) + axis.w;
+        float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
+        int cluster = (int(slice) * 9 + int(at.y * 9.0)) * 16 + int(at.x * 16.0);
+        float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
+            gradient2d(float2(0.0), float2(0.0)));
+        int hc = cluster & 3;
+        float h = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
+        float hf = floor(h * (1.0 / 256.0));
+        listed_first = int(hf);
+        listed_n = int(h - hf * 256.0);
+    }
+    float4 et = float4(0.0);
     for (int k = 0; k < listed_n; ++k) {
-        uint word = k < 8 ? (k < 4 ? listed.x : listed.y) : (k < 12 ? listed.z : listed.w);
-        int li = int((word >> (uint(k & 3) * 8u)) & 255u) - 1;
-        if (li >= 0) {
-            float4 lp = float4(u.lights[li * 3]);
-            float4 lc = float4(u.lights[li * 3 + 1]);
-            float4 ld = float4(u.lights[li * 3 + 2]);
-            float3 to = lp.xyz - in.world;
-            float d2 = max(dot(to, to), 0.0001);
+        int entry = listed_first + k;
+        if (k == 0 || (entry & 7) == 0) {
+            et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
+                gradient2d(float2(0.0), float2(0.0)));
+        }
+        int ec = (entry / 2) & 3;
+        float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
+        float even = floor(pair * (1.0 / 1024.0));
+        int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
+        float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
+            gradient2d(float2(0.0), float2(0.0)));
+        float3 to = lp.xyz - in.world;
+        float d2 = max(dot(to, to), 0.0001);
+        if (d2 < lp.w * lp.w && dot(n, to) > 0.0) {
+            float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
+                gradient2d(float2(0.0), float2(0.0)));
+            float4 ld = float4(0.0);
+            if (lc.w > -1.5) {
+                ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
+                    gradient2d(float2(0.0), float2(0.0)));
+            }
             float3 ll = to * (1.0 / sqrt(d2));
             float q = d2 / (lp.w * lp.w);
             float window = clamp(1.0 - q * q, 0.0, 1.0);

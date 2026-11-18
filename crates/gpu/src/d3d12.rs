@@ -4080,6 +4080,7 @@ fn dxgi_format(format: TextureFormat) -> DXGI_FORMAT {
         // Viso stores it.
         TextureFormat::Rgb565Unorm => DXGI_FORMAT_B5G6R5_UNORM,
         TextureFormat::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        TextureFormat::Rgba32Float => DXGI_FORMAT_R32G32B32A32_FLOAT,
         // As a color texture; a depth render target is `D32_FLOAT`.
         TextureFormat::Depth32Float => DXGI_FORMAT_R32_FLOAT,
         TextureFormat::Bc1RgbaUnorm => DXGI_FORMAT_BC1_UNORM,

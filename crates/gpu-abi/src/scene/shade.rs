@@ -4,11 +4,11 @@
 use core::f32::consts::PI;
 
 use super::{
-    Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, MATERIAL_BAKED_SUN,
-    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1,
-    MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, SHADOW_CASCADES, SPOT_SHADOWS,
-    Shading, TILE_LIGHTS, add, cross, dither_keeps, dot, length, light_tile, normalize, scale, sub,
-    tile_light,
+    Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
+    LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED,
+    MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
+    MaterialUniforms, MotionUniforms, SHADOW_CASCADES, SPOT_SHADOWS, Shading, add, cluster_of,
+    cross, dither_keeps, dot, length, light_map_uv, normalize, scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -475,6 +475,52 @@ impl ShadowTile {
     }
 }
 
+/// Texel `k` of light `light` in the light map ([`LIGHT_TEXELS`]).
+#[inline]
+pub fn light_texel(
+    frame: &FrameUniforms,
+    light: usize,
+    k: usize,
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let at = light_map_uv(light * LIGHT_TEXELS + k, frame.light_params[3]);
+    tex.sample(8, at, [0.0; 2], [0.0; 2])
+}
+
+/// Cluster `c`'s list in the light map: its first entry and how many.
+#[inline]
+pub fn cluster_span(frame: &FrameUniforms, c: usize, tex: &dyn SceneTextures) -> (usize, usize) {
+    let row = (LIGHT_MAP_CLUSTER_ROW * LIGHT_MAP_WIDTH) as usize;
+    let t = tex.sample(
+        8,
+        light_map_uv(row + c / 4, frame.light_params[3]),
+        [0.0; 2],
+        [0.0; 2],
+    );
+    let h = t[c % 4];
+    let first = (h * (1.0 / 256.0)).floor();
+    (first as usize, (h - first * 256.0) as usize)
+}
+
+/// Entry `e` of the clusters' lists: the index of a light in the light map.
+#[inline]
+pub fn cluster_entry(frame: &FrameUniforms, e: usize, tex: &dyn SceneTextures) -> usize {
+    let row = (LIGHT_MAP_ENTRY_ROW * LIGHT_MAP_WIDTH) as usize;
+    let t = tex.sample(
+        8,
+        light_map_uv(row + e / 8, frame.light_params[3]),
+        [0.0; 2],
+        [0.0; 2],
+    );
+    let pair = t[(e / 2) % 4];
+    let even = (pair * (1.0 / 1024.0)).floor();
+    if e.is_multiple_of(2) {
+        even as usize
+    } else {
+        (pair - even * 1024.0) as usize
+    }
+}
+
 /// How many taps the sun's shadow filter takes at most; the nearest texels
 /// of the first [`KERNEL_RING`] decide whether it takes them.
 pub const KERNEL_TAPS: usize = 13;
@@ -639,16 +685,16 @@ pub fn cascade_tint(c: usize) -> [f32; 3] {
 }
 
 /// The shadowed spot, of the [`SPOT_SHADOWS`], that shadows light
-/// `light` of `frame.lights`, if one does.
+/// `light` of the light map, if one does.
 #[inline]
 pub fn spot_of(frame: &FrameUniforms, light: usize) -> Option<usize> {
     (0..SPOT_SHADOWS).find(|&s| frame.spot_shadow[s * 5 + 4][0] == (light + 1) as f32)
 }
 
-/// How much of shadowed spot `s`'s light reaches world point `p` of a
-/// surface whose unit geometric normal, turned toward the viewer, is `n`,
-/// lit from unit direction `l`: `1.0` lit, down to `1 - strength` in full
-/// shadow. Outside the spot's tile, lit.
+/// How much of shadowed spot `s`'s light, at `light`, reaches world point
+/// `p` of a surface whose unit geometric normal, turned toward the viewer,
+/// is `n`, lit from unit direction `l`: `1.0` lit, down to `1 - strength`
+/// in full shadow. Outside the spot's tile, lit.
 ///
 /// The point is nudged along its normal by a texel at its distance, more
 /// as the light grazes it, and compared with a bias that falls off with
@@ -656,16 +702,14 @@ pub fn spot_of(frame: &FrameUniforms, light: usize) -> Option<usize> {
 pub fn spot_visibility(
     frame: &FrameUniforms,
     s: usize,
+    light: [f32; 3],
     p: [f32; 3],
     n: [f32; 3],
     l: [f32; 3],
     tex: &dyn SceneTextures,
 ) -> f32 {
     let extra = frame.spot_shadow[s * 5 + 4];
-    let Some([lp, _, _]) = frame.lights.get((extra[0] as usize).wrapping_sub(1)) else {
-        return 1.0;
-    };
-    let d = length(sub([lp[0], lp[1], lp[2]], p)).max(1e-4);
+    let d = length(sub(light, p)).max(1e-4);
     let slope = 1.0 - dot(n, l).clamp(0.0, 1.0);
     let at = add(p, scale(n, extra[1] * d * 1.5 * slope));
     let row = |k: usize| {
@@ -998,15 +1042,28 @@ pub fn shade_mesh(
                 }
             }
 
-            // The point and spot lights the tile of the screen it is in lists.
-            let listed = &frame.light_tiles[light_tile(frame.clip(f.world))];
-            for k in 0..TILE_LIGHTS {
-                let Some([lp, lc, ld]) = tile_light(listed, k).and_then(|i| frame.lights.get(i))
-                else {
-                    continue;
-                };
+            // The point and spot lights the cluster it is in lists.
+            let (first, listed) = if frame.light_params[0] > 0.0 {
+                cluster_span(frame, cluster_of(frame, f.world), tex)
+            } else {
+                (0, 0)
+            };
+            for e in first..first + listed {
+                let light = cluster_entry(frame, e, tex);
+                // Past its reach or behind the surface, the rest of its
+                // record is never read.
+                let lp = light_texel(frame, light, 0, tex);
                 let to = sub([lp[0], lp[1], lp[2]], f.world);
                 let d2 = dot(to, to).max(0.0001);
+                if d2 >= lp[3] * lp[3] || dot(n, to) <= 0.0 {
+                    continue;
+                }
+                let lc = light_texel(frame, light, 1, tex);
+                let ld = if lc[3] > -1.5 {
+                    light_texel(frame, light, 2, tex)
+                } else {
+                    [0.0; 4]
+                };
                 let ll = scale(to, 1.0 / d2.sqrt());
                 let q = d2 / (lp[3] * lp[3]);
                 let window = (1.0 - q * q).clamp(0.0, 1.0);
@@ -1020,9 +1077,11 @@ pub fn shade_mesh(
                 }
                 let nl = dot(n, ll).max(0.0);
                 if falloff * cone > 0.0 && nl > 0.0 {
-                    let light = tile_light(listed, k).unwrap_or(0);
+                    let at = [lp[0], lp[1], lp[2]];
                     let shadow = match spot_of(frame, light) {
-                        Some(s) => spot_visibility(frame, s, f.world, scale(n_geom, side), ll, tex),
+                        Some(s) => {
+                            spot_visibility(frame, s, at, f.world, scale(n_geom, side), ll, tex)
+                        }
                         None => 1.0,
                     };
                     let h = normalize(add(ll, v));

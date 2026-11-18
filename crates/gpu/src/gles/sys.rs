@@ -133,6 +133,7 @@ pub const GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT: GLenum = 0x8C4D;
 pub const GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: GLenum = 0x8C4F;
 pub const GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: GLenum = 0x8E8D;
 pub const GL_RGBA16F: GLenum = 0x881A;
+pub const GL_RGBA32F: GLenum = 0x8814;
 pub const GL_DEPTH_COMPONENT32F: GLenum = 0x8CAC;
 pub const GL_TEXTURE_2D: GLenum = 0x0DE1;
 pub const GL_TEXTURE0: GLenum = 0x84C0;

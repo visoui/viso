@@ -528,6 +528,7 @@ fn draw<B: GpuBackend>(
                 Binding::Texture(atlas),
                 Binding::Texture(shadow),
                 Binding::Texture(white),
+                Binding::Texture(white),
                 Binding::Sampler(material_sampler),
                 Binding::Sampler(linear),
                 Binding::Sampler(point),

@@ -1033,16 +1033,39 @@ impl WebGpuBackend {
             }
             device.create_bind_group_layout(&obj(&[("entries", entries.into())]))
         };
+        // The light map holds `rgba32float` texels, which no sampler may
+        // filter: its slot is unfilterable and the nearest sampler it is
+        // read through non-filtering.
         let scene_texture_layout = {
             let entries = Array::new();
             for i in 0..TEXTURE_SLOTS as u32 {
-                entries.push(&texture_entry(i));
+                if i as usize == scene::LIGHT_MAP_SLOT {
+                    entries.push(&obj(&[
+                        ("binding", i.into()),
+                        ("visibility", visibility.into()),
+                        (
+                            "texture",
+                            obj(&[
+                                ("sampleType", "unfilterable-float".into()),
+                                ("viewDimension", "2d".into()),
+                            ])
+                            .into(),
+                        ),
+                    ]));
+                } else {
+                    entries.push(&texture_entry(i));
+                }
             }
             for i in 0..SAMPLER_SLOTS as u32 {
+                let kind = if i == u32::from(scene::TEXTURE_SAMPLERS[scene::LIGHT_MAP_SLOT]) {
+                    "non-filtering"
+                } else {
+                    "filtering"
+                };
                 entries.push(&obj(&[
                     ("binding", (TEXTURE_SLOTS as u32 + i).into()),
                     ("visibility", visibility.into()),
-                    ("sampler", obj(&[("type", "filtering".into())]).into()),
+                    ("sampler", obj(&[("type", kind.into())]).into()),
                 ]));
             }
             device.create_bind_group_layout(&obj(&[("entries", entries.into())]))
@@ -2012,6 +2035,7 @@ fn gpu_format(format: TextureFormat) -> &'static str {
             panic!("WebGPU has no {packed:?} texture format (Caps::sampled)")
         }
         TextureFormat::Rgba16Float => "rgba16float",
+        TextureFormat::Rgba32Float => "rgba32float",
         // A depth texture cannot be sampled through a float layout; the plane is
         // stored as a colour float instead, same bytes per texel. A depth
         // render target is `depth32float`.

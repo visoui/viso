@@ -28,6 +28,7 @@
 //! [`Primitive::Scene`]: crate::Primitive::Scene
 
 mod bodies;
+mod clusters;
 mod cull;
 mod environment;
 mod group;
@@ -58,13 +59,13 @@ pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::Sky;
 pub use viso_gpu::scene::{
-    FADE_BAND, FrameUniforms, LIGHT_TILES, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms, SPOT_SHADOWS,
-    SceneInstance, SceneVertex, SkinnedVertex, TILE_LIGHTS, VertexExtra,
+    CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, MAX_JOINTS, MAX_LIGHTS, MaterialUniforms,
+    SPOT_SHADOWS, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,
 };
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 
-use viso_gpu::scene::{LIGHT_TILES_X, LIGHT_TILES_Y, normalize};
+use viso_gpu::scene::normalize;
 
 /// A material a scene draws instances in: one of the built-ins, one made
 /// with [`Renderer::create_scene_material`](crate::Renderer::create_scene_material),
@@ -435,41 +436,29 @@ impl Light {
             / (d.max(self.range * 0.25).max(1e-3)).powi(2)
     }
 
-    /// The tiles of the screen its reach covers through `uniforms`'s
-    /// view-projection: the first and last column and row, every tile when
-    /// the reach crosses the eye's plane.
-    fn tiles(&self, uniforms: &FrameUniforms) -> [usize; 4] {
-        let all = [0, 0, LIGHT_TILES_X - 1, LIGHT_TILES_Y - 1];
-        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-        let (p, r) = (self.position, self.range);
-        for corner in 0..8 {
-            let pick = |bit: u32, v: f32| {
-                if corner & (1 << bit) != 0 {
-                    v + r
-                } else {
-                    v - r
-                }
-            };
-            let clip = uniforms.clip([pick(0, p.x), pick(1, p.y), pick(2, p.z)]);
-            if clip[3] <= 1e-4 {
-                return all;
-            }
-            for k in 0..2 {
-                lo[k] = lo[k].min(clip[k] / clip[3]);
-                hi[k] = hi[k].max(clip[k] / clip[3]);
-            }
+    /// The sphere its light reaches within: about a point light's position
+    /// its range; about a spot's cone the smallest sphere holding it.
+    pub(crate) fn bounds(&self) -> (Vec3, f32) {
+        let r = self.range.max(1e-3);
+        let Some(s) = self.spot else {
+            return (self.position, r);
+        };
+        let d = if s.direction.length() > 1e-6 {
+            s.direction.normalize()
+        } else {
+            vec3(0.0, -1.0, 0.0)
+        };
+        let (sin, cos) = s.outer.sin_cos();
+        if s.outer > core::f32::consts::FRAC_PI_4 {
+            (self.position + d * (r * cos), r * sin)
+        } else {
+            let half = r / (2.0 * cos);
+            (self.position + d * half, half)
         }
-        let at = |v: f32, n: usize| ((v * 0.5 + 0.5).clamp(0.0, 0.9999) * n as f32) as usize;
-        [
-            at(lo[0], LIGHT_TILES_X),
-            at(lo[1], LIGHT_TILES_Y),
-            at(hi[0], LIGHT_TILES_X),
-            at(hi[1], LIGHT_TILES_Y),
-        ]
     }
 
-    /// Its three uniform rows.
-    fn rows(&self) -> [[f32; 4]; 3] {
+    /// Its texels in the light map ([`LIGHT_TEXELS`](viso_gpu::scene::LIGHT_TEXELS)).
+    pub(crate) fn texels(&self) -> [[f32; 4]; 4] {
         let p = self.position;
         let c = self.color.map(|c| c * self.intensity);
         let (dir, inner, outer) = match self.spot {
@@ -487,6 +476,7 @@ impl Light {
             [p.x, p.y, p.z, self.range.max(1e-3)],
             [c[0], c[1], c[2], outer],
             [dir.x, dir.y, dir.z, inner],
+            [0.0; 4],
         ]
     }
 }
@@ -687,8 +677,10 @@ impl SceneFrame {
     }
 
     /// Add `light`. A fill lights with the [`MAX_LIGHTS`] whose reach the
-    /// camera sees that light the most where the camera is, each tile of
-    /// the screen with the brightest [`TILE_LIGHTS`] of them that reach it.
+    /// camera sees that light the most where the camera is, each cluster of
+    /// the view (a column and row of the screen and a slice of its depth)
+    /// with the brightest [`CLUSTER_LIGHTS`] of them whose reach touches
+    /// it.
     pub fn push_light(&mut self, light: Light) {
         self.lights.push(light);
     }
@@ -704,39 +696,14 @@ impl SceneFrame {
     pub(crate) fn pick_lights(&self, frustum: &Frustum, eye: Vec3, lit: &mut Vec<(f32, u32)>) {
         lit.clear();
         for (i, l) in self.lights.iter().enumerate() {
-            let reach = [l.range; 3];
-            if l.intensity > 0.0 && l.range > 0.0 && frustum.sees(l.position.to_array(), reach) {
+            let (c, r) = l.bounds();
+            if l.intensity > 0.0 && l.range > 0.0 && frustum.sees(c.to_array(), [r; 3]) {
                 lit.push((l.weight(eye), i as u32));
             }
         }
         // The brightest first, the earlier pushed first among equals.
         lit.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         lit.truncate(MAX_LIGHTS);
-    }
-
-    /// Light `uniforms` (its view-projection set) with `lit`, as
-    /// [`pick_lights`](Self::pick_lights) picked them: the table, and by
-    /// tile of the screen the brightest [`TILE_LIGHTS`] of them whose reach
-    /// covers it.
-    pub(crate) fn light_rows(&self, uniforms: &mut FrameUniforms, lit: &[(f32, u32)]) {
-        uniforms.lights = [[[0.0; 4]; 3]; MAX_LIGHTS];
-        uniforms.light_tiles = [[0; 4]; LIGHT_TILES];
-        let mut listed = [0u8; LIGHT_TILES];
-        for (k, &(_, i)) in lit.iter().take(MAX_LIGHTS).enumerate() {
-            let light = &self.lights[i as usize];
-            uniforms.lights[k] = light.rows();
-            let [x0, y0, x1, y1] = light.tiles(uniforms);
-            for ty in y0..=y1 {
-                for tx in x0..=x1 {
-                    let t = ty * LIGHT_TILES_X + tx;
-                    let c = usize::from(listed[t]);
-                    if c < TILE_LIGHTS {
-                        uniforms.light_tiles[t][c / 4] |= (k as u32 + 1) << ((c % 4) * 8);
-                        listed[t] += 1;
-                    }
-                }
-            }
-        }
     }
 
     /// Draw retained `group` in this frame: uploaded by the first fill that
