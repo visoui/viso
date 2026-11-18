@@ -41,6 +41,9 @@ pub struct Post {
     /// to.
     pub threshold: f32,
     pub knee: f32,
+    /// The straight linear color the bloom is added in, white none: a
+    /// warm red-orange like [`Post::HALATION`] for a film's halation.
+    pub bloom_tint: [f32; 3],
     /// Smooths the picture's edges with FXAA.
     pub fxaa: bool,
     /// Smooths the picture's edges over fills: each drawn jittered and
@@ -145,9 +148,10 @@ impl Default for AutoExposure {
     }
 }
 
-/// How the last pass grades a picture, all in the one pass: exposure, white
-/// balance and the tone curve where the picture is past white, then
-/// contrast, saturation, vignette, chromatic aberration, grain and a fade.
+/// How the last pass grades a picture, all in the one pass: a zoom and a
+/// shake of the frame, exposure, white balance and the tone curve where
+/// the picture is past white, then contrast, saturation, vignette,
+/// chromatic aberration, grain and a fade.
 /// Each costs nothing while it is at its [`Grade::NONE`] value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grade {
@@ -177,6 +181,13 @@ pub struct Grade {
     /// `0..=1`: a flash or a fade to black.
     pub fade: [f32; 3],
     pub fade_amount: f32,
+    /// How far the picture is zoomed in about its centre, `1` none: a
+    /// punch-in. At least `0.01`.
+    pub zoom: f32,
+    /// How far the picture is moved, as a fraction of its width and
+    /// height: a shake, a new offset each frame. Its edge holds where it
+    /// moves past it.
+    pub shake: [f32; 2],
 }
 
 impl Grade {
@@ -194,6 +205,8 @@ impl Grade {
         grain_seed: 0.0,
         fade: [0.0; 3],
         fade_amount: 0.0,
+        zoom: 1.0,
+        shake: [0.0; 2],
     };
 
     /// Whether it changes the picture at all.
@@ -222,6 +235,7 @@ impl Post {
         bloom: 0.0,
         threshold: 0.8,
         knee: 0.2,
+        bloom_tint: [1.0; 3],
         fxaa: false,
         taa: false,
         grade: Grade::NONE,
@@ -234,11 +248,22 @@ impl Post {
         bloom: 0.5,
         threshold: 0.9,
         knee: 0.1,
+        bloom_tint: [1.0; 3],
         fxaa: true,
         taa: false,
         grade: Grade::NONE,
         exposure: AutoExposure::OFF,
         focus: DepthOfField::OFF,
+    };
+
+    /// A film's halation: a red-orange glow bleeding from the
+    /// highlights, wider and lower than [`GLOW`](Self::GLOW)'s.
+    pub const HALATION: Post = Post {
+        bloom: 0.35,
+        threshold: 0.75,
+        knee: 0.25,
+        bloom_tint: [1.0, 0.32, 0.12],
+        ..Post::GLOW
     };
 
     /// [`GLOW`](Self::GLOW) smoothed over fills rather than by FXAA.
@@ -550,6 +575,13 @@ pub(crate) fn uniforms(
             g.fade[1],
             g.fade[2],
             g.fade_amount.clamp(0.0, 1.0),
+        ],
+        lens: [g.zoom.max(0.01), g.shake[0], g.shake[1], 0.0],
+        glow: [
+            post.bloom_tint[0].max(0.0),
+            post.bloom_tint[1].max(0.0),
+            post.bloom_tint[2].max(0.0),
+            0.0,
         ],
         texel: [1.0 / s[0] as f32, 1.0 / s[1] as f32, bx, by],
         params,

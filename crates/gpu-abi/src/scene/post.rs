@@ -110,9 +110,14 @@ fn luma(c: [f32; 4], hdr: f32) -> f32 {
 /// anti-aliased by FXAA when asked, the bloom (slot 5) added at its
 /// strength; premultiplied, its alpha at least the light it adds.
 pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
-    let uv = uv_of(ndc);
+    let screen = uv_of(ndc);
     let t = [post.texel[0], post.texel[1]];
     let b = [post.texel[2], post.texel[3]];
+    let centre = [b[0] * 0.5, b[1] * 0.5];
+    // Where on the picture the pixel looks, zoomed and moved.
+    let uv: [f32; 2] = core::array::from_fn(|i| {
+        centre[i] + (screen[i] - centre[i]) / post.lens[0] + post.lens[1 + i] * b[i]
+    });
     let s = |x: f32, y: f32| tap(tex, 7, [uv[0] + x * t[0], uv[1] + y * t[1]], b);
     let m = s(0.0, 0.0);
     let mut c = m;
@@ -143,7 +148,6 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
             c = if lw < lo || lw > hi { a } else { wide };
         }
     }
-    let centre = [b[0] * 0.5, b[1] * 0.5];
     if post.screen[2] > 0.0 {
         // Red and blue spread apart towards the edge.
         let k = [
@@ -157,7 +161,7 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     if post.params[2] > 0.0 {
         let bloom = tap(tex, 5, uv, [post.bound[0], post.bound[1]]);
         for i in 0..3 {
-            rgb[i] += bloom[i] * post.params[2];
+            rgb[i] += bloom[i] * post.params[2] * post.glow[i];
         }
     }
     for i in 0..3 {
@@ -180,16 +184,16 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
         rgb = rgb.map(|v| l + (v - l) * post.grade[2]);
     }
     if post.screen[0] > 0.0 {
-        let d = (((uv[0] - centre[0]) / centre[0]).powi(2)
-            + ((uv[1] - centre[1]) / centre[1]).powi(2))
+        let d = (((screen[0] - centre[0]) / centre[0]).powi(2)
+            + ((screen[1] - centre[1]) / centre[1]).powi(2))
         .sqrt()
             * core::f32::consts::FRAC_1_SQRT_2;
         rgb = rgb.map(|v| v * (1.0 - post.screen[0] * smoothstep(1.0 - post.screen[1], 1.0, d)));
     }
     if post.balance[3] > 0.0 {
         let n = grain([
-            (uv[0] / t[0]).floor() + post.screen[3],
-            (uv[1] / t[1]).floor(),
+            (screen[0] / t[0]).floor() + post.screen[3],
+            (screen[1] / t[1]).floor(),
         ]);
         rgb = rgb.map(|v| v + (n - 0.5) * post.balance[3]);
     }
@@ -675,7 +679,44 @@ mod tests {
             balance: [1.0, 1.0, 1.0, 0.0],
             screen: [0.0, 0.5, 0.0, 0.0],
             fade: [0.0; 4],
+            lens: [1.0, 0.0, 0.0, 0.0],
+            glow: [1.0, 1.0, 1.0, 0.0],
         }
+    }
+
+    #[test]
+    fn the_last_pass_zooms_and_moves_the_frame_and_tints_the_bloom() {
+        // The edge's white starts at 0.65 along x + 0.3 y.
+        let plain = post([0.0; 4]);
+        let at = [-0.2, 0.0];
+        assert_eq!(shade_post(&plain, at, &Edge)[0], 0.0);
+        // Moved left by a fifth: the pixel looks a fifth further right.
+        let moved = PostUniforms {
+            lens: [1.0, 0.2, 0.0, 0.0],
+            ..plain
+        };
+        assert_eq!(shade_post(&moved, at, &Edge)[0], 1.0);
+        // Zoomed in about the centre too: a pixel at the left looks nearer
+        // the centre.
+        let zoomed = PostUniforms {
+            lens: [4.0, 0.2, 0.0, 0.0],
+            ..plain
+        };
+        assert_eq!(shade_post(&moved, [-0.9, 0.0], &Edge)[0], 0.0);
+        assert_eq!(shade_post(&zoomed, [-0.9, 0.0], &Edge)[0], 1.0);
+        // A bloom in red alone.
+        let red = PostUniforms {
+            glow: [1.0, 0.0, 0.0, 0.0],
+            ..post([0.0, 0.0, 1.0, 0.0])
+        };
+        struct Bloom;
+        impl SceneTextures for Bloom {
+            fn sample(&self, slot: usize, _: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+                if slot == 5 { [0.5; 4] } else { [0.0; 4] }
+            }
+        }
+        let c = shade_post(&red, [0.0; 2], &Bloom);
+        assert!(c[0] > 0.0 && c[1] == 0.0 && c[2] == 0.0, "{c:?}");
     }
 
     #[test]

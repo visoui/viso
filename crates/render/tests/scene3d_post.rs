@@ -878,3 +878,57 @@ fn the_depth_of_field_draws_alike_on_every_device_here() {
     }
 }
 
+/// How many pixels are near white, and the mean column they lie in.
+fn white_spread(px: &[u8]) -> (usize, f32) {
+    let (mut n, mut sum) = (0, 0.0);
+    for y in 0..H {
+        for x in 0..W {
+            if red(px, x, y) > 200 {
+                n += 1;
+                sum += x as f32;
+            }
+        }
+    }
+    (n, sum / n.max(1) as f32)
+}
+
+#[test]
+fn a_zoom_and_a_shake_move_the_frame_and_a_tint_colors_the_bloom() {
+    let graded = |zoom, shake| Post {
+        grade: Grade {
+            zoom,
+            shake,
+            ..Grade::NONE
+        },
+        ..Post::NONE
+    };
+    // The cube from farther off, a quarter of the frame.
+    let frame = |post| {
+        let mut f = frame(post);
+        f.camera.eye = vec3(0.0, 0.0, 11.0);
+        f
+    };
+    let (n, x) = white_spread(&Kit::new().draw(frame(Post::NONE)));
+    let (zn, zx) = white_spread(&Kit::new().draw(frame(graded(1.5, [0.0; 2]))));
+    assert!(
+        zn as f32 > n as f32 * 1.8,
+        "zoomed in: {zn} white, {n} before"
+    );
+    assert!((zx - x).abs() < 1.5, "about the centre: {zx} against {x}");
+    let (sn, sx) = white_spread(&Kit::new().draw(frame(graded(1.0, [0.1, 0.0]))));
+    assert!(
+        sn.abs_diff(n) * 20 < n,
+        "the same cube: {sn} white, {n} before"
+    );
+    assert!(
+        (x - sx - 0.1 * W as f32).abs() < 1.5,
+        "a tenth of the width left: {sx} against {x}"
+    );
+    // Off the cube, the halation glows red, not grey.
+    let px = Kit::new().draw(frame(Post::HALATION));
+    let glow = px
+        .chunks(4)
+        .filter(|p| p[2] > 12 && p[2] < 200 && p[2] > p[1] + 8 && p[1] >= p[0])
+        .count();
+    assert!(glow > 100, "{glow} red-orange pixels about the cube");
+}

@@ -1636,6 +1636,8 @@ const SCENE_POST: IrBlock = IrBlock {
         IrField::new("balance", IrType::F32X4),
         IrField::new("screen", IrType::F32X4),
         IrField::new("fade", IrType::F32X4),
+        IrField::new("lens", IrType::F32X4),
+        IrField::new("glow", IrType::F32X4),
     ],
 };
 
@@ -4604,12 +4606,16 @@ return float4(before + (ev - before) * pp.x, 0.0, 0.0, 1.0);";
 
 const SCENE_POST_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
-float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 screen = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float4 tx = float4(post.texel);
 float4 pp = float4(post.params);
 float4 pb = float4(post.bound);
+float4 pl = float4(post.lens);
 float2 t = tx.xy;
 float2 b = tx.zw;
+float2 centre = b * 0.5;
+// Where on the picture the pixel looks, zoomed and moved.
+float2 uv = centre + (screen - centre) / pl.x + pl.yz * b;
 float4 m = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
 float4 c = m;
 if (pp.w > 0.5) {
@@ -4643,7 +4649,6 @@ float4 pg = float4(post.grade);
 float4 pw = float4(post.balance);
 float4 ps = float4(post.screen);
 float4 pf = float4(post.fade);
-float2 centre = b * 0.5;
 if (ps.z > 0.0) {
     float2 k = (uv - centre) * ps.z;
     float4 red = source_tex.sample(linear_samp, min(max(uv + k, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
@@ -4653,7 +4658,7 @@ if (ps.z > 0.0) {
 float3 rgb = c.xyz;
 if (pp.z > 0.0) {
     float4 bloom = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
-    rgb = rgb + bloom.xyz * pp.z;
+    rgb = rgb + bloom.xyz * pp.z * float4(post.glow).xyz;
 }
 rgb = rgb * pw.xyz;
 if (pb.z > 0.5) {
@@ -4672,11 +4677,11 @@ if (pg.z != 1.0) {
     rgb = float3(l) + (rgb - float3(l)) * pg.z;
 }
 if (ps.x > 0.0) {
-    float d = length((uv - centre) / centre) * 0.70710678;
+    float d = length((screen - centre) / centre) * 0.70710678;
     rgb = rgb * (1.0 - ps.x * smoothstep(1.0 - ps.y, 1.0, d));
 }
 if (pw.w > 0.0) {
-    float n = grain(float2(floor(uv.x / t.x) + ps.w, floor(uv.y / t.y)));
+    float n = grain(float2(floor(screen.x / t.x) + ps.w, floor(screen.y / t.y)));
     rgb = rgb + float3((n - 0.5) * pw.w);
 }
 if (pf.w > 0.0) {

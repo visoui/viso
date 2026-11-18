@@ -950,7 +950,7 @@ pub struct AoUniforms {
 
 /// The post passes' uniform block, uniform slot 1 of a
 /// [`SceneProgram::BloomDown`], [`SceneProgram::BloomUp`] or
-/// [`SceneProgram::Post`] draw. 112 bytes; the last four rows are read by
+/// [`SceneProgram::Post`] draw. 144 bytes; the last six rows are read by
 /// the last pass alone.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
@@ -977,6 +977,12 @@ pub struct PostUniforms {
     pub screen: [f32; 4],
     /// The color the picture fades towards, and how far, `0` none.
     pub fade: [f32; 4],
+    /// How far the picture is zoomed in about its centre, `1` none, then
+    /// how far it is moved, as a fraction of its width and height; then
+    /// unused.
+    pub lens: [f32; 4],
+    /// The color the bloom is added in, then unused.
+    pub glow: [f32; 4],
 }
 
 /// The curve a picture past white is tone mapped by into `[0, 1]`.
@@ -1261,7 +1267,7 @@ impl Default for FrameUniforms {
 as_bytes!(MaterialUniforms, 64);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 192);
-as_bytes!(PostUniforms, 112);
+as_bytes!(PostUniforms, 144);
 as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);
