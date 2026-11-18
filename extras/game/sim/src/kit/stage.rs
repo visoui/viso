@@ -20,8 +20,12 @@ use alloc::vec::Vec;
 use super::air::{Atmosphere, Precipitation};
 use super::anim::AnimGraph;
 use super::camera::{Camera, CameraRig, CameraView};
+use super::dynamics::Dynamics;
+use super::music::MusicCue;
 use super::particles::{ParticleSprite, Particles};
+use super::spatial::{self, Falloff, Placement};
 use super::synth::{Cue, MixCue, Sound, sfx_seconds};
+use super::vehicle_sound::{EnginePreset, VehicleInput};
 use super::{Bus, MAX_BUSES, Particle, Sfx, Wave};
 use crate::world::{EntityId, GameWorld};
 #[cfg(not(feature = "std"))]
@@ -32,24 +36,17 @@ use viso_behavior::native::Vec3;
 pub const MAX_CUES: usize = 64;
 /// The most sounds following entities at once; more play where they start.
 pub const MAX_FOLLOWS: usize = 64;
-/// The distance past [`HEARING`] at which a positioned sound is fully
-/// muffled, in metres.
-const MUFFLE_FAR: f32 = 64.0;
+/// The distance past [`HEARING`] at which a positioned sound sends the
+/// most to the reverb, in metres.
+const SEND_FAR: f32 = 64.0;
 /// Seconds a music track takes to come in and to go.
 const MUSIC_FADE: f32 = 1.0;
 /// Seconds a sound stopped with its entity takes to go.
 const GONE_FADE: f32 = 0.05;
 /// The distance within which a positioned sound plays at full gain, in
-/// metres; past it the gain falls off with distance.
+/// metres; past it the gain falls off with distance (inverse distance
+/// until set otherwise).
 const HEARING: f32 = 8.0;
-/// How far a positioned sound pans at most.
-const PAN: f32 = 0.8;
-/// The speed of sound, in metres a second: how much a sound coming nearer
-/// rises in pitch, and one going away falls.
-const SOUND_SPEED: f32 = 343.0;
-/// The gain left to a sound a static solid stands between the camera and,
-/// and the muffling it has at least.
-const OCCLUDED: (f32, f32) = (0.45, 0.6);
 /// The reverb send of a positioned sound near the camera, and how much
 /// more it sends at the distance it is fully muffled at; an occluded one
 /// sends the most.
@@ -339,13 +336,11 @@ struct Follow {
     last: Option<f32>,
 }
 
-/// Where a positioned sound is heard: its gain, pan, muffling, pitch and
-/// reverb send.
+/// Where a positioned sound is heard: its place around the camera, its
+/// pitch and its reverb send.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Heard {
-    gain: f32,
-    pan: f32,
-    muffle: f32,
+    place: Placement,
     pitch: f32,
     send: f32,
 }
@@ -392,6 +387,9 @@ pub struct Stage {
     gpu_cull: bool,
     /// What muffles a sound.
     occlusion: SoundOcclusion,
+    /// How a positioned sound falls off with distance; `None` for inverse
+    /// distance past [`HEARING`].
+    falloff: Option<Falloff>,
     /// What falls round the camera.
     precipitation: Precipitation,
     /// The wind that blows it, in m/s.
@@ -838,6 +836,7 @@ impl Stage {
             Sound::Tone { seconds, .. } => seconds,
             Sound::Clip { looped: true, .. } => f32::INFINITY,
             Sound::Clip { id, .. } => self.clip_seconds(id),
+            Sound::Vehicle { .. } => f32::INFINITY,
         };
         if self.follows.len() >= MAX_FOLLOWS {
             return;
@@ -1068,15 +1067,24 @@ impl Stage {
     fn mix(&mut self, mix: MixCue) {
         let same = |m: &MixCue| match (m, &mix) {
             (MixCue::Place { key: a, .. }, MixCue::Place { key: b, .. })
+            | (MixCue::Move { key: a, .. }, MixCue::Move { key: b, .. })
+            | (MixCue::Vehicle { key: a, .. }, MixCue::Vehicle { key: b, .. })
             | (MixCue::Stop { key: a, .. }, MixCue::Stop { key: b, .. }) => a == b,
-            (MixCue::Volume { bus: a, .. }, MixCue::Volume { bus: b, .. }) => a == b,
+            (MixCue::Volume { bus: a, .. }, MixCue::Volume { bus: b, .. })
+            | (MixCue::Pool { bus: a, .. }, MixCue::Pool { bus: b, .. }) => a == b,
             (MixCue::Reverb { .. }, MixCue::Reverb { .. })
-            | (MixCue::Voices { .. }, MixCue::Voices { .. }) => true,
+            | (MixCue::Voices { .. }, MixCue::Voices { .. })
+            | (MixCue::Dynamics(_), MixCue::Dynamics(_))
+            | (MixCue::Budget { .. }, MixCue::Budget { .. }) => true,
             _ => false,
         };
+        let glide = matches!(
+            mix,
+            MixCue::Place { .. } | MixCue::Move { .. } | MixCue::Vehicle { .. }
+        );
         if let Some(waiting) = self.mixes.iter_mut().find(|m| same(m)) {
             *waiting = mix;
-        } else if self.mixes.len() < MAX_CUES || !matches!(mix, MixCue::Place { .. }) {
+        } else if self.mixes.len() < MAX_CUES || !glide {
             self.mixes.push(mix);
         }
     }
@@ -1204,9 +1212,7 @@ impl Stage {
         for (cue, at) in &points {
             let h = self.heard(*at, world, None, None, dt);
             self.cue(Cue {
-                gain: h.gain,
-                pan: h.pan,
-                muffle: h.muffle,
+                place: Some(h.place),
                 pitch: h.pitch,
                 send: h.send,
                 ..*cue
@@ -1231,11 +1237,10 @@ impl Stage {
             let h = self.heard(at, world, Some(f.on), f.last, dt);
             f.last = Some(self.distance(at));
             if f.started {
-                self.mix(MixCue::Place {
+                self.mix(MixCue::Move {
                     key: f.key,
-                    gain: h.gain,
-                    pan: h.pan,
-                    muffle: h.muffle,
+                    place: h.place,
+                    gain: 1.0,
                     pitch: h.pitch,
                     send: h.send,
                 });
@@ -1244,9 +1249,7 @@ impl Stage {
                 // A start the full queue drops is tried again next frame.
                 f.started = self.cues.len() < MAX_CUES;
                 self.cue(Cue {
-                    gain: h.gain,
-                    pan: h.pan,
-                    muffle: h.muffle,
+                    place: Some(h.place),
                     pitch: h.pitch,
                     send: h.send,
                     key: f.key,
@@ -1276,7 +1279,13 @@ impl Stage {
         self.mixes.retain(|m| {
             matches!(
                 m,
-                MixCue::Volume { .. } | MixCue::Reverb { .. } | MixCue::Voices { .. }
+                MixCue::Volume { .. }
+                    | MixCue::Reverb { .. }
+                    | MixCue::Voices { .. }
+                    | MixCue::Pool { .. }
+                    | MixCue::Dynamics(_)
+                    | MixCue::Budget { .. }
+                    | MixCue::Music(_)
             )
         });
         for key in started {
@@ -1309,9 +1318,9 @@ impl Stage {
     }
 
     /// How a sound at `at`, on entity `on` if it is, is heard from the
-    /// camera: placed by [`placed`](Self::placed), quieter and muffled when
-    /// a solid stands between ([`occluded`](Self::occluded)), and shifted
-    /// in pitch by how fast its distance changed from `last` over `dt`
+    /// camera: placed by [`placement`](Self::placement), occluded when a
+    /// solid stands between ([`occluded`](Self::occluded)), and shifted in
+    /// pitch by how fast its distance changed from `last` over `dt`
     /// seconds.
     fn heard(
         &self,
@@ -1321,27 +1330,24 @@ impl Stage {
         last: Option<f32>,
         dt: f32,
     ) -> Heard {
-        let (gain, pan, muffle) = self.placed(at);
-        let distance = self.distance(at);
-        let far = ((distance - HEARING) / MUFFLE_FAR).clamp(0.0, 1.0);
+        let mut place = self.placement(at);
+        let distance = place.distance;
+        let far = ((distance - HEARING) / SEND_FAR).clamp(0.0, 1.0);
         let mut h = Heard {
-            gain,
-            pan,
-            muffle,
+            place,
             pitch: 1.0,
             send: SEND.0 + SEND.1 * far,
         };
         if self.occluded(at, distance, world, on) {
-            h.gain *= OCCLUDED.0;
-            h.muffle = h.muffle.max(OCCLUDED.1);
+            place.occlusion = 1.0;
+            h.place = place;
             h.send = SEND.0 + SEND.1;
         }
         if let Some(last) = last.filter(|_| dt > 0.0) {
             // Moving away (the distance growing) lowers it.
             let away = (distance - last) / dt;
             if away.is_finite() {
-                h.pitch =
-                    (SOUND_SPEED / (SOUND_SPEED + away.max(-0.9 * SOUND_SPEED))).clamp(0.5, 2.0);
+                h.pitch = spatial::doppler(-away, 0.0);
             }
         }
         h
@@ -1380,32 +1386,117 @@ impl Stage {
         })
     }
 
-    /// The gain, pan and muffling of a sound at `at` against the camera.
-    fn placed(&self, at: Vec3) -> (f32, f32, f32) {
+    /// Where a sound at `at` is around the camera: its direction in the
+    /// camera's frame (right, up, ahead) and its distance, clear.
+    fn placement(&self, at: Vec3) -> Placement {
         let view = self.camera.view();
         let sub = |a: Vec3, b: Vec3| [a.x - b.x, a.y - b.y, a.z - b.z];
-        let to = sub(at, view.eye);
-        let distance = to.iter().map(|c| c * c).sum::<f32>().sqrt();
-        if !distance.is_finite() || distance <= f32::EPSILON {
-            return (1.0, 0.0, 0.0);
-        }
-        let forward = sub(view.target, view.eye);
-        let up = view.up.to_array();
-        let right = [
-            forward[1] * up[2] - forward[2] * up[1],
-            forward[2] * up[0] - forward[0] * up[2],
-            forward[0] * up[1] - forward[1] * up[0],
-        ];
-        let length = right.iter().map(|c| c * c).sum::<f32>().sqrt();
-        let pan = if length > 0.0 {
-            (0..3).map(|i| to[i] * right[i]).sum::<f32>() / (distance * length)
-        } else {
-            0.0
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
         };
-        (
-            (HEARING / distance).min(1.0),
-            (pan * PAN).clamp(-1.0, 1.0),
-            ((distance - HEARING) / MUFFLE_FAR).clamp(0.0, 1.0),
-        )
+        let unit = |a: [f32; 3]| {
+            let length = dot(a, a).sqrt();
+            if length > 0.0 && length.is_finite() {
+                a.map(|c| c / length)
+            } else {
+                [0.0; 3]
+            }
+        };
+        let to = sub(at, view.eye);
+        let distance = dot(to, to).sqrt();
+        let falloff = self.falloff();
+        if !distance.is_finite() || distance <= f32::EPSILON {
+            return Placement {
+                falloff,
+                ..Placement::ahead(0.0)
+            };
+        }
+        let ahead = unit(sub(view.target, view.eye));
+        let right = unit(cross(ahead, view.up.to_array()));
+        let up = cross(right, ahead);
+        Placement {
+            dir: [dot(to, right), dot(to, up), dot(to, ahead)].map(|c| c / distance),
+            distance,
+            occlusion: 0.0,
+            falloff,
+        }
+    }
+
+    /// How a positioned sound falls off with distance, held until set
+    /// again: inverse distance past 8 m until then.
+    pub fn falloff(&self) -> Falloff {
+        self.falloff.unwrap_or(Falloff {
+            reference: HEARING,
+            ..Falloff::default()
+        })
+    }
+
+    pub fn set_falloff(&mut self, falloff: Falloff) {
+        self.falloff = Some(falloff);
+    }
+
+    /// Starts the sound of a vehicle of `engine` on entity `on`, following
+    /// it; [`drive`](Self::drive) tells it what the vehicle does.
+    pub fn vehicle(&mut self, on: EntityId, engine: EnginePreset) {
+        let seed = self.next_key.wrapping_mul(0x9e37_79b9);
+        self.play_on(on, Sound::Vehicle { engine, seed });
+    }
+
+    /// Tells the vehicle sounding on entity `on` what it does now: called
+    /// each tick by a vehicle sim.
+    pub fn drive(&mut self, on: EntityId, input: VehicleInput) {
+        let keys = self.vehicle_keys(on);
+        for key in keys.into_iter().flatten() {
+            self.mix(MixCue::Vehicle { key, input });
+        }
+    }
+
+    /// A suspension impact of `strength`, in `[0, 1.5]`, on the vehicle
+    /// sounding on entity `on`.
+    pub fn thump(&mut self, on: EntityId, strength: f32) {
+        let keys = self.vehicle_keys(on);
+        for key in keys.into_iter().flatten() {
+            self.mix(MixCue::Thump { key, strength });
+        }
+    }
+
+    /// The keys of the vehicles sounding on `on`, at most two.
+    fn vehicle_keys(&self, on: EntityId) -> [Option<u32>; 2] {
+        let mut keys = [None; 2];
+        let vehicles = self
+            .follows
+            .iter()
+            .filter(|f| f.on == on && f.started && matches!(f.sound, Sound::Vehicle { .. }));
+        for (slot, f) in keys.iter_mut().zip(vehicles) {
+            *slot = Some(f.key);
+        }
+        keys
+    }
+
+    /// A change to the music: a score of the bank to play, a section to go
+    /// to, the intensity its stems layer by, a fade.
+    pub fn score(&mut self, cue: MusicCue) {
+        self.mix(MixCue::Music(cue));
+    }
+
+    /// At most `voices` voices on `bus` at once; 0 lifts the bus's limit.
+    pub fn set_pool(&mut self, bus: Bus, voices: u16) {
+        self.mix(MixCue::Pool { bus, voices });
+    }
+
+    /// The master bus's compressor and limiter.
+    pub fn set_dynamics(&mut self, dynamics: Dynamics) {
+        self.mix(MixCue::Dynamics(dynamics));
+    }
+
+    /// The share of its frames' time a mixer's render may take, and
+    /// whether over it the quietest voice yields.
+    pub fn set_mixer_budget(&mut self, share: f32, shed: bool) {
+        self.mix(MixCue::Budget { share, shed });
     }
 }

@@ -18,12 +18,11 @@ viso-ende = { workspace = true }
 libm = { workspace = true }
 viso-dsl = { workspace = true, optional = true }
 viso-lexer = { workspace = true, optional = true }
-lewton = { workspace = true, optional = true }
 
 [features]
 default = ["std"]
-# The audio host and its cross-thread link, and the Ogg Vorbis decoder.
-std = ["viso-behavior/std", "dep:lewton"]
+# The audio host and its cross-thread link.
+std = ["viso-behavior/std"]
 # What a tool runs games with: the headless scenario runner and the swap of
 # a reloaded build, on the compiler's Behavior IR, and the editor's writes
 # into a scene's source.

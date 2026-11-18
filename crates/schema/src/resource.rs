@@ -77,6 +77,9 @@ pub enum AssetFormat {
     Wav,
     /// An Ogg sound: Vorbis (an Opus stream is told apart and refused).
     Ogg,
+    /// An MPEG audio Layer III sound.
+    Mp3,
+    Flac,
 }
 
 /// How an asset draws.
@@ -118,6 +121,12 @@ impl AssetFormat {
         }
         if bytes.starts_with(b"OggS") {
             return Some(AssetFormat::Ogg);
+        }
+        if bytes.starts_with(b"fLaC") {
+            return Some(AssetFormat::Flac);
+        }
+        if bytes.starts_with(b"ID3") || is_mp3_frame(bytes) {
+            return Some(AssetFormat::Mp3);
         }
         if is_avif(bytes) {
             return Some(AssetFormat::Avif);
@@ -170,7 +179,9 @@ impl AssetFormat {
                 AssetKind::Video
             }
             AssetFormat::Gltf => AssetKind::Model,
-            AssetFormat::Wav | AssetFormat::Ogg => AssetKind::Audio,
+            AssetFormat::Wav | AssetFormat::Ogg | AssetFormat::Mp3 | AssetFormat::Flac => {
+                AssetKind::Audio
+            }
             _ => AssetKind::Raster,
         }
     }
@@ -194,8 +205,25 @@ impl AssetFormat {
             AssetFormat::Gltf => "glTF",
             AssetFormat::Wav => "WAV",
             AssetFormat::Ogg => "Ogg",
+            AssetFormat::Mp3 => "MP3",
+            AssetFormat::Flac => "FLAC",
         }
     }
+}
+
+/// Whether `bytes` open with an MPEG audio Layer III frame header: the sync,
+/// a known version, a bitrate that is not free or reserved, and a known
+/// sample rate.
+fn is_mp3_frame(bytes: &[u8]) -> bool {
+    let &[0xff, b1, b2, ..] = bytes else {
+        return false;
+    };
+    let version = (b1 >> 3) & 3;
+    b1 & 0xe0 == 0xe0
+        && version != 1
+        && (b1 >> 1) & 3 == 1
+        && !matches!(b2 >> 4, 0 | 15)
+        && (b2 >> 2) & 3 != 3
 }
 
 /// Whether `bytes` open with an ISO media `ftyp` box naming an AVIF brand —
@@ -363,5 +391,12 @@ mod tests {
         assert_eq!(AssetFormat::Wav.kind(), AssetKind::Audio);
         assert_eq!(sniff(b"OggS\0\x02\0\0"), Some(AssetFormat::Ogg));
         assert_eq!(AssetFormat::Ogg.kind(), AssetKind::Audio);
+        assert_eq!(sniff(b"fLaC\0\0\0\x22"), Some(AssetFormat::Flac));
+        assert_eq!(sniff(b"ID3\x04\0\0\0\0\0\0"), Some(AssetFormat::Mp3));
+        assert_eq!(sniff(&[0xff, 0xfb, 0x90, 0x64]), Some(AssetFormat::Mp3));
+        assert_eq!(AssetFormat::Mp3.kind(), AssetKind::Audio);
+        // A JPEG's marker and a free-format frame are not MP3.
+        assert_eq!(sniff(&[0xff, 0xfb, 0x00, 0x64]), None);
+        assert_ne!(sniff(&[0xff, 0xd8, 0xff, 0xe0]), Some(AssetFormat::Mp3));
     }
 }

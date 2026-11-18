@@ -1,5 +1,5 @@
-//! Synthesized and sampled sound: the [`Sfx`] bank, plain tones and the
-//! package's WAV clips, rendered by a small mixer.
+//! Synthesized and sampled sound: the [`Sfx`] bank, plain tones, the
+//! package's clips, vehicles and music, rendered by a realtime mixer.
 //!
 //! A game's sound commands land on the [`Stage`] as [`Cue`]s and
 //! [`MixCue`]s; the host drains them to a [`Synth`] on its audio thread,
@@ -7,32 +7,57 @@
 //! realtime-safe: a fixed set of voices, no allocation, no lock, no host
 //! call. Square and saw waves are band-limited (PolyBLEP), so a high note does
 //! not alias into a buzz; every synthesized voice has a short attack and a
-//! squared decay. Clips play from a [`ClipBank`] at their own rate, resampled
-//! linearly, once or looped. Each voice is on a [`Bus`] whose volume, and the
-//! master's, scale it; a voice started with a key can be moved — its gain,
-//! pan and muffling glide to the new ones over a few milliseconds — and
-//! stopped with a fade. A muffled voice passes a one-pole low-pass, as a far
-//! sound loses its highs; a voice's pitch scales its rate, as a sound
-//! coming nearer or going away shifts (Doppler). Each voice sends a share
-//! of itself to a room's reverb, combs and all-passes over buffers set
-//! aside when the mixer is made, off until a room is set. The mix is
-//! soft-clipped.
+//! squared decay. Clips play from a [`ClipBank`] at their own rate, read
+//! between their samples on a cubic, once or looped. Each voice is on a
+//! [`Bus`] whose volume, and the master's, scale it; a voice started with a
+//! key can be moved — its gain, pan and muffling glide to the new ones over
+//! a few milliseconds — and stopped with a fade. A muffled voice passes a
+//! one-pole low-pass, as a far sound loses its highs; a voice's pitch scales
+//! its rate (Doppler). A voice given a [`Placement`] is heard through the
+//! [`Spatializer`] instead of panned: distance, air, occlusion, the pinna
+//! and the head.
+//!
+//! Voices are pooled: at most [`DEFAULT_VOICES`] sound at once until set
+//! otherwise, and a bus may be held to fewer ([`MixCue::Pool`]). A sound
+//! starting in a full pool takes the place of the quietest voice there,
+//! which yields over 3 ms instead of being cut; a looped clip that yields
+//! is parked and sounds again, where it would be, once there is room.
+//!
+//! Vehicles ([`Sound::Vehicle`]) are synthesized engines, tyres and wind,
+//! told what the vehicle does each tick ([`MixCue::Vehicle`]); the music
+//! bus plays the bank's scores ([`MixCue::Music`]). Each voice sends a share
+//! of itself to a room's reverb, combs and all-passes over buffers set aside
+//! when the mixer is made, off until a room is set. The sum, with what the
+//! output already held, passes the master bus: a compressor, then a
+//! look-ahead limiter keeping the true peak under its ceiling
+//! ([`Dynamics`]). Each render times itself against a budget, a share of
+//! the time its frames last ([`MixerLoad`]); over it, the mixer may shed
+//! its quietest voice.
 //!
 //! [`Stage`]: super::Stage
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::clip::{ClipBank, Cursor};
+use super::dynamics::{Dynamics, MasterBus};
+use super::music::{MusicCue, MusicPlayer, Timed};
+use super::spatial::{Placement, Spatializer};
+use super::vehicle_sound::{EnginePreset, EngineSpec, VehicleInput, VehicleSound};
 use super::{Bus, MAX_BUSES, Sfx, Wave};
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
+use crate::audio::RealtimeSender;
 
 /// The most voices a mixer can be set to sound at once
 /// ([`MixCue::Voices`]).
 pub const MAX_VOICES: usize = 256;
-/// The voices sounding at once until set otherwise; another steals the one
-/// nearest its end.
+/// The voices sounding at once until set otherwise; past it the quietest
+/// yields.
 pub const DEFAULT_VOICES: usize = 32;
+/// The vehicles a mixer sounds at once.
+pub const MAX_VEHICLES: usize = 8;
+/// Seconds a voice takes to yield its place.
+pub const YIELD: f32 = 0.003;
 /// The looped voices a full mixer keeps aside to resume: a looped sound
 /// another took the voice of sounds again once one is free.
 const PARKED: usize = 32;
@@ -42,8 +67,11 @@ const ATTACK: f32 = 0.004;
 const GLIDE: f32 = 0.02;
 /// The buses, the master first.
 const BUSES: usize = MAX_BUSES;
-/// No clip.
+/// No clip, no vehicle.
 const NO_CLIP: u32 = u32::MAX;
+const NO_VEHICLE: u8 = u8::MAX;
+/// The frames rendered at a time: vehicles and music fill this many ahead.
+const CHUNK: usize = 256;
 
 /// A sound to start.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,18 +79,21 @@ pub struct Cue {
     pub sound: Sound,
     /// In `[0, 1]`.
     pub gain: f32,
-    /// In `[-1, 1]`, left to right.
+    /// In `[-1, 1]`, left to right; a placed sound ignores it.
     pub pan: f32,
     /// The bus whose volume it plays at.
     pub bus: Bus,
     /// What a [`MixCue`] names it by later; 0 for none.
     pub key: u32,
-    /// How much of its highs distance takes, in `[0, 1]`.
+    /// How much of its highs it loses besides, in `[0, 1]`.
     pub muffle: f32,
     /// What its rate is scaled by, in `[0.25, 4]`: 1 as it was made.
     pub pitch: f32,
     /// The share of it sent to the reverb, in `[0, 1]`.
     pub send: f32,
+    /// Where it is around the listener, heard through the head; `None`
+    /// pans it.
+    pub place: Option<Placement>,
 }
 
 impl Cue {
@@ -77,6 +108,7 @@ impl Cue {
             muffle: 0.0,
             pitch: 1.0,
             send: 0.0,
+            place: None,
         }
     }
 }
@@ -99,6 +131,12 @@ pub enum Sound {
         looped: bool,
         fade: f32,
     },
+    /// A vehicle of `engine`, its variation drawn from `seed`, sounding
+    /// until stopped and told what it does by [`MixCue::Vehicle`].
+    Vehicle {
+        engine: EnginePreset,
+        seed: u32,
+    },
 }
 
 /// A change to what sounds: after the cues of the same drain.
@@ -113,6 +151,15 @@ pub enum MixCue {
         pitch: f32,
         send: f32,
     },
+    /// The placed voices of `key` glide to `place`, and their gain, pitch
+    /// and reverb send to these.
+    Move {
+        key: u32,
+        place: Placement,
+        gain: f32,
+        pitch: f32,
+        send: f32,
+    },
     /// The voices of `key` fade out over `seconds`.
     Stop { key: u32, seconds: f32 },
     /// `bus` plays at `gain` of its sounds' own, in `[0, 1]`.
@@ -122,6 +169,19 @@ pub enum MixCue {
     Reverb { wet: f32, seconds: f32 },
     /// At most `count` voices sound at once, from 1 to [`MAX_VOICES`].
     Voices { count: u16 },
+    /// At most `voices` of them on `bus`; 0 lifts the bus's own limit.
+    Pool { bus: Bus, voices: u16 },
+    /// The master bus's compressor and limiter.
+    Dynamics(Dynamics),
+    /// The share of the time its frames last a render may take, in
+    /// `(0, 1]`, and whether, over it, the quietest voice yields.
+    Budget { share: f32, shed: bool },
+    /// The vehicle of `key` does this now.
+    Vehicle { key: u32, input: VehicleInput },
+    /// The vehicle of `key` hits a bump of `strength`, in `[0, 1.5]`.
+    Thump { key: u32, strength: f32 },
+    /// A change to the music.
+    Music(MusicCue),
 }
 
 /// What crosses to the audio thread: a sound to start or a change.
@@ -129,6 +189,97 @@ pub enum MixCue {
 pub enum AudioCue {
     Play(Cue),
     Mix(MixCue),
+}
+
+/// How long a mixer's renders take against their budget.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MixerLoad {
+    /// Nanoseconds the last render took, and the most any did.
+    pub nanos: u64,
+    pub peak_nanos: u64,
+    /// Nanoseconds the last render could take: its budget share of the time
+    /// its frames last.
+    pub budget_nanos: u64,
+    /// The last render's time over its budget, and its average over the
+    /// last second or so.
+    pub load: f32,
+    pub average: f32,
+    /// Renders, and those over budget.
+    pub renders: u64,
+    pub overruns: u64,
+    /// The voices sounding after the last render.
+    pub voices: u32,
+    /// The decibels the master bus's compressor and limiter take off now.
+    pub reduction: f32,
+}
+
+/// A mixer's load, published for another thread to read without a lock.
+#[derive(Debug, Default)]
+pub struct LoadMeter {
+    nanos: AtomicU64,
+    peak: AtomicU64,
+    budget: AtomicU64,
+    /// The last load and the average, as `f32` bits each in one word.
+    loads: AtomicU64,
+    renders: AtomicU64,
+    overruns: AtomicU64,
+    voices: AtomicU64,
+    reduction: AtomicU64,
+}
+
+impl LoadMeter {
+    /// What the mixer published last.
+    pub fn load(&self) -> MixerLoad {
+        let loads = self.loads.load(Ordering::Relaxed);
+        MixerLoad {
+            nanos: self.nanos.load(Ordering::Relaxed),
+            peak_nanos: self.peak.load(Ordering::Relaxed),
+            budget_nanos: self.budget.load(Ordering::Relaxed),
+            load: f32::from_bits(loads as u32),
+            average: f32::from_bits((loads >> 32) as u32),
+            renders: self.renders.load(Ordering::Relaxed),
+            overruns: self.overruns.load(Ordering::Relaxed),
+            voices: self.voices.load(Ordering::Relaxed) as u32,
+            reduction: f32::from_bits(self.reduction.load(Ordering::Relaxed) as u32),
+        }
+    }
+
+    fn publish(&self, load: &MixerLoad) {
+        self.nanos.store(load.nanos, Ordering::Relaxed);
+        self.peak.store(load.peak_nanos, Ordering::Relaxed);
+        self.budget.store(load.budget_nanos, Ordering::Relaxed);
+        let loads = u64::from(load.load.to_bits()) | u64::from(load.average.to_bits()) << 32;
+        self.loads.store(loads, Ordering::Relaxed);
+        self.renders.store(load.renders, Ordering::Relaxed);
+        self.overruns.store(load.overruns, Ordering::Relaxed);
+        self.voices.store(u64::from(load.voices), Ordering::Relaxed);
+        self.reduction
+            .store(u64::from(load.reduction.to_bits()), Ordering::Relaxed);
+    }
+}
+
+/// A clock for timing renders: none on the web, whose `Instant` panics.
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+type Started = std::time::Instant;
+#[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
+type Started = ();
+
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+fn started() -> Started {
+    std::time::Instant::now()
+}
+
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+fn elapsed(start: Started) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+#[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
+fn started() -> Started {}
+
+#[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
+fn elapsed(_: Started) -> u64 {
+    0
 }
 
 /// One note of a bank sound.
@@ -235,7 +386,6 @@ fn bank(sfx: Sfx) -> &'static [Note] {
         Sfx::Whip => notes![note(Square, 420.0, 1500.0, 0.09, 0.25, 0.0)],
     }
 }
-
 #[derive(Debug, Clone, Copy)]
 struct Voice {
     wave: Wave,
@@ -278,6 +428,15 @@ struct Voice {
     to_send: f32,
     /// Where it reads its clip.
     cursor: Cursor,
+    /// Where it is around the listener, when it is placed: its slot's
+    /// spatializer hears it there.
+    place: Option<Placement>,
+    /// The vehicle it sounds, or [`NO_VEHICLE`].
+    vehicle: u8,
+    /// Fading out to give its place to another.
+    yielding: bool,
+    /// How loud it sounds now, for the quietest to yield.
+    loud: f32,
     active: bool,
 }
 
@@ -312,8 +471,54 @@ const SILENT: Voice = Voice {
     send: 0.0,
     to_send: 0.0,
     cursor: Cursor::START,
+    place: None,
+    vehicle: NO_VEHICLE,
+    yielding: false,
+    loud: 0.0,
     active: false,
 };
+
+impl Voice {
+    /// Whether it sounds or waits to, not yielding.
+    fn sounding(&self) -> bool {
+        self.active && !self.yielding
+    }
+
+    /// The order voices yield in: a vehicle, which cannot resume, last;
+    /// those through their attack before those still rising, not yet heard
+    /// at their level; then the quietest first.
+    fn yields_before(&self, other: &Voice) -> core::cmp::Ordering {
+        let rank = |v: &Voice| (v.vehicle != NO_VEHICLE, v.t < ATTACK);
+        rank(self)
+            .cmp(&rank(other))
+            .then(self.loud.total_cmp(&other.loud))
+    }
+
+    /// Whether, taken, it is kept to resume: a looped clip.
+    fn parks(&self) -> bool {
+        self.looped && self.clip != NO_CLIP
+    }
+}
+
+/// A vehicle's sound and the samples it filled ahead.
+#[derive(Debug)]
+struct VehicleSlot {
+    sound: VehicleSound,
+    used: bool,
+    buf: [f32; CHUNK],
+}
+
+/// Ends `v`, letting go of the decoder and the vehicle it holds.
+fn retire(v: &mut Voice, bank: &ClipBank, vehicles: &mut [VehicleSlot]) {
+    if let Some(clip) = bank.at(v.clip) {
+        clip.release(&mut v.cursor);
+    }
+    if let Some(slot) = vehicles.get_mut(usize::from(v.vehicle)) {
+        slot.used = false;
+    }
+    v.vehicle = NO_VEHICLE;
+    v.active = false;
+}
 
 /// `v` in `[0, 1]`, 0 when it is no number.
 fn unit(v: f32) -> f32 {
@@ -488,13 +693,18 @@ fn gains(gain: f32, pan: f32) -> (f32, f32) {
     )
 }
 
-/// A realtime mixer of synthesized and sampled voices.
-#[derive(Debug, Clone)]
+/// A realtime mixer of synthesized and sampled voices, vehicles and music.
+#[derive(Debug)]
 pub struct Synth {
     rate: f32,
-    /// Room for the most voices, made once; the first `limit` sound.
-    voices: alloc::boxed::Box<[Voice; MAX_VOICES]>,
+    /// Room for the most voices, made once, and each slot's path through
+    /// the head; the voices past `high` are silent.
+    voices: Box<[Voice]>,
+    spaces: Box<[Spatializer]>,
+    high: usize,
+    /// The voices that sound at once, and each bus's own limit (0 none).
     limit: usize,
+    pools: [u16; BUSES],
     /// The looped voices taken for others, oldest first, and the frames
     /// since each was: it resumes where it would be.
     parked: [(Voice, u64); PARKED],
@@ -508,20 +718,40 @@ pub struct Synth {
     /// The per-sample step of a glide.
     glide: f32,
     reverb: Reverb,
+    vehicles: Box<[VehicleSlot]>,
+    music: MusicPlayer,
+    music_buf: Box<[[f32; CHUNK]; 2]>,
+    master: MasterBus,
+    /// The share of its frames' time a render may take, and whether over it
+    /// the quietest voice yields.
+    budget: f32,
+    shed: bool,
+    load: MixerLoad,
+    meter: Arc<LoadMeter>,
 }
 
 impl Synth {
     /// A silent synthesizer rendering at `sample_rate` hertz, with no clip.
     pub fn new(sample_rate: f32) -> Synth {
         let rate = if sample_rate.is_finite() {
-            sample_rate.max(8000.0)
+            sample_rate.clamp(8000.0, 192_000.0)
         } else {
             48000.0
         };
+        let vehicles = (0..MAX_VEHICLES)
+            .map(|i| VehicleSlot {
+                sound: VehicleSound::new(rate, EngineSpec::default(), i as u32),
+                used: false,
+                buf: [0.0; CHUNK],
+            })
+            .collect();
         Synth {
             rate,
-            voices: alloc::boxed::Box::new([SILENT; MAX_VOICES]),
+            voices: alloc::vec![SILENT; MAX_VOICES].into_boxed_slice(),
+            spaces: alloc::vec![Spatializer::new(rate); MAX_VOICES].into_boxed_slice(),
+            high: 0,
             limit: DEFAULT_VOICES,
+            pools: [0; BUSES],
             parked: [(SILENT, 0); PARKED],
             parked_len: 0,
             frames: 0,
@@ -530,19 +760,57 @@ impl Synth {
             mix: [1.0; BUSES],
             glide: 1.0 - (-1.0 / (GLIDE * rate)).exp(),
             reverb: Reverb::new(rate),
+            vehicles,
+            music: MusicPlayer::new(rate),
+            music_buf: Box::new([[0.0; CHUNK]; 2]),
+            master: MasterBus::new(&Dynamics::default(), rate),
+            budget: 0.25,
+            shed: false,
+            load: MixerLoad::default(),
+            meter: Arc::new(LoadMeter::default()),
         }
     }
 
-    /// Plays clips from `bank` from now on; the clips sounding stop. The
-    /// bank it held is let go of, never freed here while the game keeps it.
+    /// Plays clips from `bank` from now on; the clips sounding stop and the
+    /// music's stems start again where they are in it. The bank it held is
+    /// let go of, never freed here while the game keeps it.
     pub fn set_bank(&mut self, bank: Arc<ClipBank>) {
-        for v in self.voices.iter_mut() {
-            if v.clip != NO_CLIP {
-                v.active = false;
+        let old = core::mem::replace(&mut self.bank, bank);
+        for v in self.voices[..self.high].iter_mut() {
+            if v.active && v.clip != NO_CLIP {
+                retire(v, &old, &mut self.vehicles);
             }
         }
+        for (v, _) in &mut self.parked[..self.parked_len] {
+            retire(v, &old, &mut self.vehicles);
+        }
         self.parked_len = 0;
-        self.bank = bank;
+        self.music.rebind(&old);
+    }
+
+    /// Sends what the music does through `events` from now on.
+    pub fn set_music_events(&mut self, events: RealtimeSender<Timed>) {
+        self.music.set_events(events);
+    }
+
+    /// The music player.
+    pub fn music(&self) -> &MusicPlayer {
+        &self.music
+    }
+
+    /// How long its renders take against their budget.
+    pub fn load(&self) -> MixerLoad {
+        self.load
+    }
+
+    /// Where its load is published, for another thread to read.
+    pub fn meter(&self) -> Arc<LoadMeter> {
+        Arc::clone(&self.meter)
+    }
+
+    /// The latency of the master bus, in frames.
+    pub fn latency(&self) -> usize {
+        self.master.limiter.latency()
     }
 
     /// Takes `cue`: starts a sound or changes what sounds.
@@ -551,6 +819,21 @@ impl Synth {
             AudioCue::Play(cue) => self.play(cue),
             AudioCue::Mix(mix) => self.mix(mix),
         }
+    }
+
+    /// The voices of `key`, sounding and parked.
+    fn keyed(&mut self, key: u32) -> impl Iterator<Item = (Option<usize>, &mut Voice)> {
+        let high = self.high;
+        let sounding = self.voices[..high]
+            .iter_mut()
+            .enumerate()
+            .map(|(i, v)| (Some(i), v));
+        let parked = self.parked[..self.parked_len]
+            .iter_mut()
+            .map(|p| (None, &mut p.0));
+        sounding
+            .chain(parked)
+            .filter(move |(_, v)| v.active && v.key == key && key != 0)
     }
 
     /// Changes what sounds.
@@ -564,25 +847,53 @@ impl Synth {
                 pitch,
                 send,
             } => {
-                if key == 0 {
-                    return;
-                }
                 let (l, r) = gains(gain, pan);
                 let pass = pass_of(muffle, self.rate);
                 let (pitch, send) = (pitch_of(pitch), unit(send));
-                let parked = self.parked[..self.parked_len].iter_mut().map(|p| &mut p.0);
-                for v in self
-                    .voices
-                    .iter_mut()
-                    .chain(parked)
-                    .filter(|v| v.active && v.key == key)
-                {
-                    v.to_left = l * v.level;
-                    v.to_right = r * v.level;
+                let mut doppler = [None; MAX_VEHICLES];
+                for (_, v) in self.keyed(key) {
+                    (v.to_left, v.to_right) = if v.place.is_some() {
+                        let g = unit(gain) * v.level;
+                        (g, g)
+                    } else {
+                        (l * v.level, r * v.level)
+                    };
                     v.to_pass = pass;
                     v.to_pitch = pitch;
                     v.to_send = send;
+                    if let Some(d) = doppler.get_mut(usize::from(v.vehicle)) {
+                        *d = Some(pitch);
+                    }
                 }
+                self.tell_doppler(&doppler);
+            }
+            MixCue::Move {
+                key,
+                place,
+                gain,
+                pitch,
+                send,
+            } => {
+                let (pitch, send, gain) = (pitch_of(pitch), unit(send), unit(gain));
+                let mut doppler = [None; MAX_VEHICLES];
+                let mut aimed = [false; MAX_VOICES];
+                for (slot, v) in self.keyed(key) {
+                    v.place = Some(place);
+                    v.to_left = gain * v.level;
+                    v.to_right = gain * v.level;
+                    v.to_pitch = pitch;
+                    v.to_send = send;
+                    if let Some(slot) = slot {
+                        aimed[slot] = true;
+                    }
+                    if let Some(d) = doppler.get_mut(usize::from(v.vehicle)) {
+                        *d = Some(pitch);
+                    }
+                }
+                for (space, _) in self.spaces.iter_mut().zip(aimed).filter(|(_, a)| *a) {
+                    space.aim(&place);
+                }
+                self.tell_doppler(&doppler);
             }
             MixCue::Stop { key, seconds } => {
                 let seconds = if seconds.is_finite() {
@@ -590,16 +901,17 @@ impl Synth {
                 } else {
                     0.0
                 };
-                if key != 0 {
-                    self.unpark(|v| v.key == key);
+                if key == 0 {
+                    return;
                 }
-                for v in self
-                    .voices
+                self.unpark(|v| v.key == key);
+                let bank = &*self.bank;
+                for v in self.voices[..self.high]
                     .iter_mut()
-                    .filter(|v| v.active && v.key == key && key != 0)
+                    .filter(|v| v.active && v.key == key)
                 {
                     if seconds <= 0.0 {
-                        v.active = false;
+                        retire(v, bank, &mut self.vehicles);
                     } else if v.fade_left <= 0.0 || v.fade_left > seconds {
                         v.fade_left = seconds;
                         v.fade_len = seconds;
@@ -618,30 +930,152 @@ impl Synth {
             MixCue::Reverb { wet, seconds } => self.reverb.set(unit(wet), seconds, self.rate),
             MixCue::Voices { count } => {
                 self.limit = usize::from(count).clamp(1, MAX_VOICES);
-                // The voices past the new count are taken as a full mixer
-                // takes one: a looped one parked to resume.
-                for i in self.limit..MAX_VOICES {
-                    if self.voices[i].active {
-                        let v = self.voices[i];
-                        self.voices[i].active = false;
-                        self.park(v);
-                    }
+                while self.sounding(None) > self.limit {
+                    let Some(i) = self.quietest(None) else { break };
+                    self.give_way(i);
                 }
             }
+            MixCue::Pool { bus, voices } => {
+                let Some(pool) = self.pools.get_mut(usize::from(bus.0)) else {
+                    return;
+                };
+                *pool = voices;
+                let bus = Some(bus.0);
+                while voices > 0 && self.sounding(bus) > usize::from(voices) {
+                    let Some(i) = self.quietest(bus) else { break };
+                    self.give_way(i);
+                }
+            }
+            MixCue::Dynamics(d) => self.master.set(&d, self.rate),
+            MixCue::Budget { share, shed } => {
+                self.budget = if share.is_finite() {
+                    share.clamp(0.01, 1.0)
+                } else {
+                    0.25
+                };
+                self.shed = shed;
+            }
+            MixCue::Vehicle { key, input } => {
+                let mut told = [false; MAX_VEHICLES];
+                for (_, v) in self.keyed(key) {
+                    if let Some(t) = told.get_mut(usize::from(v.vehicle)) {
+                        *t = true;
+                    }
+                }
+                for (slot, _) in self.vehicles.iter_mut().zip(told).filter(|(_, t)| *t) {
+                    slot.sound.set(&input);
+                }
+            }
+            MixCue::Thump { key, strength } => {
+                let mut told = [false; MAX_VEHICLES];
+                for (_, v) in self.keyed(key) {
+                    if let Some(t) = told.get_mut(usize::from(v.vehicle)) {
+                        *t = true;
+                    }
+                }
+                for (slot, _) in self.vehicles.iter_mut().zip(told).filter(|(_, t)| *t) {
+                    slot.sound.thump(strength);
+                }
+            }
+            MixCue::Music(cue) => self.music.apply(&cue, &self.bank),
         }
+    }
+
+    /// Shifts the vehicles `doppler` names by their factor.
+    fn tell_doppler(&mut self, doppler: &[Option<f32>; MAX_VEHICLES]) {
+        for (slot, d) in self.vehicles.iter_mut().zip(doppler) {
+            if let Some(d) = d {
+                slot.sound.set_doppler(*d);
+            }
+        }
+    }
+
+    /// The voices sounding, on `bus` when given.
+    fn sounding(&self, bus: Option<u8>) -> usize {
+        self.voices[..self.high]
+            .iter()
+            .filter(|v| v.sounding() && bus.is_none_or(|b| v.bus == b))
+            .count()
+    }
+
+    /// The quietest voice sounding, on `bus` when given.
+    fn quietest(&self, bus: Option<u8>) -> Option<usize> {
+        self.voices[..self.high]
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.sounding() && bus.is_none_or(|b| v.bus == b))
+            .min_by(|a, b| a.1.yields_before(b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Has voice `i` yield its place over [`YIELD`] seconds; a looped clip
+    /// is parked to resume.
+    fn give_way(&mut self, i: usize) {
+        let v = self.voices[i];
+        if v.parks() {
+            // The voice fading out keeps its decoder; the parked one takes
+            // one again as it resumes.
+            self.park(Voice {
+                cursor: Cursor::START,
+                ..v
+            });
+        }
+        let v = &mut self.voices[i];
+        v.yielding = true;
+        if v.fade_left <= 0.0 || v.fade_left > YIELD {
+            v.fade_left = YIELD;
+            v.fade_len = YIELD;
+        }
+    }
+
+    /// The slot a sound on `bus` starts in: a free one, the quietest of a
+    /// full pool yielding to it; when none is free, the quietest voice's,
+    /// cut.
+    fn slot_for(&mut self, bus: u8) -> usize {
+        let pool = usize::from(self.pools.get(usize::from(bus)).copied().unwrap_or(0));
+        let full = if pool > 0 && self.sounding(Some(bus)) >= pool {
+            Some(Some(bus))
+        } else {
+            (self.sounding(None) >= self.limit).then_some(None)
+        };
+        if let Some(i) = full.and_then(|of| self.quietest(of)) {
+            self.give_way(i);
+        }
+        if let Some(i) = self.voices.iter().position(|v| !v.active) {
+            self.high = self.high.max(i + 1);
+            return i;
+        }
+        let i = (0..MAX_VOICES)
+            .min_by(|&a, &b| self.voices[a].yields_before(&self.voices[b]))
+            .unwrap_or(0);
+        let v = self.voices[i];
+        if v.parks() {
+            self.park(v);
+            self.voices[i].active = false;
+        } else {
+            retire(&mut self.voices[i], &self.bank, &mut self.vehicles);
+        }
+        i
     }
 
     /// Keeps the looped `v`, whose voice another takes, to resume once one
     /// is free; the oldest parked goes when there is no room.
     fn park(&mut self, v: Voice) {
-        if !(v.looped && v.clip != NO_CLIP) {
+        if !v.parks() {
             return;
         }
         if self.parked_len == PARKED {
+            retire(&mut self.parked[0].0, &self.bank, &mut self.vehicles);
             self.parked.copy_within(1.., 0);
             self.parked_len -= 1;
         }
-        self.parked[self.parked_len] = (v, self.frames);
+        self.parked[self.parked_len] = (
+            Voice {
+                yielding: false,
+                ..v
+            },
+            self.frames,
+        );
         self.parked_len += 1;
     }
 
@@ -649,7 +1083,9 @@ impl Synth {
     fn unpark(&mut self, drop: impl Fn(&Voice) -> bool) {
         let mut kept = 0;
         for i in 0..self.parked_len {
-            if !drop(&self.parked[i].0) {
+            if drop(&self.parked[i].0) {
+                retire(&mut self.parked[i].0, &self.bank, &mut self.vehicles);
+            } else {
                 self.parked[kept] = self.parked[i];
                 kept += 1;
             }
@@ -657,15 +1093,20 @@ impl Synth {
         self.parked_len = kept;
     }
 
-    /// Sounds the parked voices again, newest first, while voices are free:
+    /// Sounds the parked voices again, newest first, while there is room:
     /// each where it would be had it sounded on, rising again from silence.
     fn resume(&mut self) {
         while self.parked_len > 0 {
-            let Some(slot) = self.voices[..self.limit].iter().position(|v| !v.active) else {
+            let (mut v, since) = self.parked[self.parked_len - 1];
+            let pool = usize::from(self.pools.get(usize::from(v.bus)).copied().unwrap_or(0));
+            if self.sounding(None) >= self.limit || (pool > 0 && self.sounding(Some(v.bus)) >= pool)
+            {
+                return;
+            }
+            let Some(slot) = self.voices.iter().position(|v| !v.active) else {
                 return;
             };
             self.parked_len -= 1;
-            let (mut v, since) = self.parked[self.parked_len];
             if let Some(clip) = self.bank.at(v.clip) {
                 let frames = clip.frames().max(1) as f64;
                 let gone = (self.frames - since) as f64 * v.step * f64::from(v.pitch);
@@ -673,17 +1114,25 @@ impl Synth {
             }
             v.t = 0.0;
             v.fade_in = v.fade_in.max(ATTACK);
-            v.cursor = Cursor::START;
+            v.cursor.rewind();
+            if let Some(place) = &v.place {
+                self.spaces[slot] = Spatializer::new(self.rate);
+                self.spaces[slot].snap(place);
+            }
             self.voices[slot] = v;
+            self.high = self.high.max(slot + 1);
         }
     }
 
     /// Starts `cue`.
     pub fn play(&mut self, cue: &Cue) {
-        let (left, right) = gains(cue.gain, cue.pan);
+        let (left, right) = match cue.place {
+            Some(_) => (unit(cue.gain), unit(cue.gain)),
+            None => gains(cue.gain, cue.pan),
+        };
         let pass = pass_of(cue.muffle, self.rate);
         let (pitch, send) = (pitch_of(cue.pitch), unit(cue.send));
-        let (bus, key) = (cue.bus.0, cue.key);
+        let (bus, key, place) = (cue.bus.0, cue.key, cue.place);
         let finite = |v: f32, low: f32, high: f32| {
             if v.is_finite() {
                 v.clamp(low, high)
@@ -691,139 +1140,221 @@ impl Synth {
                 low
             }
         };
-        if let Sound::Clip { id, looped, fade } = cue.sound {
-            let Some(index) = self.bank.find(id) else {
-                return;
-            };
-            let Some(clip) = self.bank.at(index) else {
-                return;
-            };
-            let step = f64::from(clip.rate()) / f64::from(self.rate);
-            let slot = self.free_voice();
-            let taken = self.voices[slot];
-            if taken.active {
-                self.park(taken);
-            }
-            self.voices[slot] = Voice {
-                left,
-                right,
-                to_left: left,
-                to_right: right,
-                clip: index,
-                at: 0.0,
-                step,
-                looped,
-                fade_in: finite(fade, 0.0, 10.0),
-                bus,
-                key,
-                pass,
-                to_pass: pass,
-                pitch,
-                to_pitch: pitch,
-                send,
-                to_send: send,
-                active: true,
-                ..SILENT
-            };
-            return;
-        }
-        let mut start = |n: &Note| {
-            let slot = self.free_voice();
-            let taken = self.voices[slot];
-            if taken.active {
-                self.park(taken);
-            }
-            let level = finite(n.gain, 0.0, 1.0);
-            self.voices[slot] = Voice {
-                wave: n.wave,
-                from: finite(n.from, 20.0, 8000.0),
-                to: finite(n.to, 20.0, 8000.0),
-                length: finite(n.seconds, 0.01, 3.0),
-                left: left * level,
-                right: right * level,
-                to_left: left * level,
-                to_right: right * level,
-                delay: finite(n.delay, 0.0, 3.0),
-                noise: 0x02f6_e2b1 ^ slot as u32,
-                bus,
-                key,
-                level,
-                pass,
-                to_pass: pass,
-                pitch,
-                to_pitch: pitch,
-                send,
-                to_send: send,
-                active: true,
-                ..SILENT
-            };
+        let base = Voice {
+            left,
+            right,
+            to_left: left,
+            to_right: right,
+            bus,
+            key,
+            pass,
+            to_pass: pass,
+            pitch,
+            to_pitch: pitch,
+            send,
+            to_send: send,
+            place,
+            loud: left.max(right),
+            active: true,
+            ..SILENT
         };
         match cue.sound {
-            Sound::Sfx(sfx) => bank(sfx).iter().for_each(start),
+            Sound::Clip { id, looped, fade } => {
+                let Some(index) = self.bank.find(id) else {
+                    return;
+                };
+                let Some(clip) = self.bank.at(index) else {
+                    return;
+                };
+                let step = f64::from(clip.rate()) / f64::from(self.rate);
+                let slot = self.slot_for(bus);
+                self.start(
+                    slot,
+                    Voice {
+                        clip: index,
+                        step,
+                        looped,
+                        fade_in: finite(fade, 0.0, 10.0),
+                        ..base
+                    },
+                );
+            }
+            Sound::Vehicle { engine, seed } => {
+                let Some(j) = self.vehicles.iter().position(|s| !s.used) else {
+                    return;
+                };
+                let slot = self.slot_for(bus);
+                let vehicle = &mut self.vehicles[j];
+                vehicle.sound.reset(EngineSpec::preset(engine), seed);
+                vehicle.sound.set_doppler(pitch);
+                vehicle.used = true;
+                self.start(
+                    slot,
+                    Voice {
+                        vehicle: j as u8,
+                        fade_in: ATTACK,
+                        ..base
+                    },
+                );
+            }
+            Sound::Sfx(sfx) => {
+                for n in bank(sfx) {
+                    self.note(n, base, finite);
+                }
+            }
             Sound::Tone {
                 wave,
                 from,
                 to,
                 seconds,
-            } => start(&note(wave, from, to, seconds, 1.0, 0.0)),
-            Sound::Clip { .. } => {}
+            } => self.note(&note(wave, from, to, seconds, 1.0, 0.0), base, finite),
         }
     }
 
-    /// Adds every sounding voice to `out`, interleaved frames of `channels`
-    /// samples: left then right, and the mono mix when `channels` is 1;
-    /// channels past the second are left alone.
+    /// Starts `n` as a voice like `base`.
+    fn note(&mut self, n: &Note, base: Voice, finite: impl Fn(f32, f32, f32) -> f32) {
+        let slot = self.slot_for(base.bus);
+        let level = finite(n.gain, 0.0, 1.0);
+        self.start(
+            slot,
+            Voice {
+                wave: n.wave,
+                from: finite(n.from, 20.0, 8000.0),
+                to: finite(n.to, 20.0, 8000.0),
+                length: finite(n.seconds, 0.01, 3.0),
+                left: base.left * level,
+                right: base.right * level,
+                to_left: base.left * level,
+                to_right: base.right * level,
+                delay: finite(n.delay, 0.0, 3.0),
+                noise: 0x02f6_e2b1 ^ slot as u32,
+                level,
+                loud: base.loud * level,
+                ..base
+            },
+        );
+    }
+
+    /// Puts `v` in `slot`, its path through the head at its place.
+    fn start(&mut self, slot: usize, v: Voice) {
+        if let Some(place) = &v.place {
+            self.spaces[slot] = Spatializer::new(self.rate);
+            self.spaces[slot].snap(place);
+        }
+        self.voices[slot] = v;
+        self.high = self.high.max(slot + 1);
+    }
+
+    /// Mixes every sounding voice and the music into `out`, interleaved
+    /// frames of `channels` samples — left then right, and the mono mix
+    /// when `channels` is 1 — and passes the sum, with what `out` held,
+    /// through the master bus; channels past the second are left alone.
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
-        self.resume();
-        if let Some(frames) = out.len().checked_div(channels) {
-            self.frames += frames as u64;
-        }
-        if channels == 0 || self.silent() {
-            self.mix = self.volumes;
-            return;
-        }
-        for frame in out.chunks_exact_mut(channels) {
-            let (l, r) = self.next_frame();
-            if channels == 1 {
-                frame[0] += soft_clip((l + r) * core::f32::consts::FRAC_1_SQRT_2);
-            } else {
-                frame[0] += soft_clip(l);
-                frame[1] += soft_clip(r);
-            }
-        }
+        self.render_into(out, channels, false);
     }
 
     /// [`render`](Self::render) into `out` laid out channel-major, as an
     /// audio device's block is: each of `channels` channels' frames in turn.
     pub fn render_planar(&mut self, out: &mut [f32], channels: usize) {
+        self.render_into(out, channels, true);
+    }
+
+    fn render_into(&mut self, out: &mut [f32], channels: usize, planar: bool) {
+        let start = started();
         self.resume();
-        if let Some(frames) = out.len().checked_div(channels) {
-            self.frames += frames as u64;
-        }
-        if channels == 0 || self.silent() {
-            self.mix = self.volumes;
+        let Some(frames) = out.len().checked_div(channels) else {
             return;
+        };
+        self.frames += frames as u64;
+        if self.silent() {
+            self.mix = self.volumes;
         }
-        let frames = out.len() / channels;
-        for i in 0..frames {
-            let (l, r) = self.next_frame();
-            if channels == 1 {
-                out[i] += soft_clip((l + r) * core::f32::consts::FRAC_1_SQRT_2);
-            } else {
-                out[i] += soft_clip(l);
-                out[frames + i] += soft_clip(r);
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(CHUNK);
+            self.fill_ahead(n);
+            for i in 0..n {
+                let (l, r) = self.next_frame(i);
+                let f = done + i;
+                if channels == 1 {
+                    let m = out[f] + (l + r) * core::f32::consts::FRAC_1_SQRT_2;
+                    out[f] = self.master.next(m, m).0;
+                } else {
+                    let (a, b) = if planar {
+                        (f, frames + f)
+                    } else {
+                        (f * channels, f * channels + 1)
+                    };
+                    let (yl, yr) = self.master.next(out[a] + l, out[b] + r);
+                    out[a] = yl;
+                    out[b] = yr;
+                }
             }
+            done += n;
         }
+        while self.high > 0 && !self.voices[self.high - 1].active {
+            self.high -= 1;
+        }
+        self.measure(start, frames);
     }
 
-    /// Whether nothing sounds: no voice, and no reverb ringing on.
+    /// Fills the vehicles' and the music's next `n` frames.
+    fn fill_ahead(&mut self, n: usize) {
+        for slot in self.vehicles.iter_mut().filter(|s| s.used) {
+            slot.sound.fill(&mut slot.buf[..n]);
+        }
+        let [l, r] = &mut *self.music_buf;
+        l[..n].fill(0.0);
+        r[..n].fill(0.0);
+        self.music.render(&self.bank, &mut l[..n], &mut r[..n]);
+    }
+
+    /// Times the render begun at `start` of `frames` frames against its
+    /// budget, sheds the quietest voice when asked and over it, and
+    /// publishes the load.
+    fn measure(&mut self, start: Started, frames: usize) {
+        let nanos = elapsed(start);
+        let budget = (frames as f64 / f64::from(self.rate) * 1e9 * f64::from(self.budget)) as u64;
+        let load = &mut self.load;
+        load.nanos = nanos;
+        load.peak_nanos = load.peak_nanos.max(nanos);
+        load.budget_nanos = budget;
+        load.load = if budget > 0 {
+            nanos as f32 / budget as f32
+        } else {
+            0.0
+        };
+        load.average = if load.renders == 0 {
+            load.load
+        } else {
+            load.average + (load.load - load.average) * 0.05
+        };
+        load.renders += 1;
+        let over = nanos > budget && budget > 0;
+        if over {
+            load.overruns += 1;
+        }
+        if over
+            && self.shed
+            && let Some(i) = self.quietest(None)
+        {
+            self.give_way(i);
+        }
+        self.load.voices = self.sounding(None) as u32;
+        self.load.reduction = self.master.reduction_db();
+        self.meter.publish(&self.load);
+    }
+
+    /// Whether nothing sounds: no voice, no music, and no reverb ringing on.
     fn silent(&self) -> bool {
-        self.reverb.ringing == 0 && !self.voices[..self.limit].iter().any(|v| v.active)
+        self.reverb.ringing == 0
+            && !self.music.playing()
+            && !self.voices[..self.high].iter().any(|v| v.active)
     }
 
-    /// The next frame of every sounding voice and the reverb, left and
-    /// right, before the clip.
-    fn next_frame(&mut self) -> (f32, f32) {
+    /// Frame `i` of the chunk: every sounding voice, the music and the
+    /// reverb, left and right, before the master bus.
+    fn next_frame(&mut self, i: usize) -> (f32, f32) {
         let dt = 1.0 / self.rate;
         let k = self.glide;
         for (m, &v) in self.mix.iter_mut().zip(&self.volumes) {
@@ -831,9 +1362,14 @@ impl Synth {
         }
         let mix = self.mix;
         let bank = &*self.bank;
+        let vehicles = &mut self.vehicles;
         let (mut l, mut r) = (0.0f32, 0.0f32);
         let mut sent = 0.0f32;
-        for v in self.voices[..self.limit].iter_mut().filter(|v| v.active) {
+        for (v, space) in self.voices[..self.high]
+            .iter_mut()
+            .zip(self.spaces.iter_mut())
+            .filter(|(v, _)| v.active)
+        {
             if v.delay > 0.0 {
                 v.delay -= dt;
                 continue;
@@ -848,13 +1384,27 @@ impl Synth {
                 level *= v.fade_left / v.fade_len;
                 v.fade_left -= dt;
                 if v.fade_left <= 0.0 {
-                    v.active = false;
+                    retire(v, bank, vehicles);
                     continue;
                 }
             }
-            let (sl, sr) = if v.clip != NO_CLIP {
+            let rise = |v: &mut Voice| {
+                let rise = if v.fade_in > 0.0 {
+                    (v.t / v.fade_in).min(1.0)
+                } else {
+                    (v.t / ATTACK).min(1.0)
+                };
+                v.t += dt;
+                rise
+            };
+            // The samples, their envelope, and the share of it past the
+            // attack, which says how loud the voice is to be.
+            let (sl, sr, env, sustain) = if let Some(slot) = vehicles.get(usize::from(v.vehicle)) {
+                let x = slot.buf[i];
+                (x, x, rise(v), slot.sound.level().max(0.05))
+            } else if v.clip != NO_CLIP {
                 let Some(clip) = bank.at(v.clip) else {
-                    v.active = false;
+                    retire(v, bank, vehicles);
                     continue;
                 };
                 let frames = clip.frames();
@@ -862,28 +1412,23 @@ impl Synth {
                     if v.looped && frames > 0 {
                         v.at %= frames as f64;
                     } else {
-                        v.active = false;
+                        retire(v, bank, vehicles);
                         continue;
                     }
                 }
-                let i = v.at as usize;
-                let u = (v.at - i as f64) as f32;
-                let [p, a, b, n] = clip.window(&mut v.cursor, i, v.looped);
+                let at = v.at as usize;
+                let u = (v.at - at as f64) as f32;
+                let [p, a, b, n] = clip.window(&mut v.cursor, at, v.looped);
                 v.at += v.step * f64::from(v.pitch);
-                let rise = if v.fade_in > 0.0 {
-                    (v.t / v.fade_in).min(1.0)
-                } else {
-                    (v.t / ATTACK).min(1.0)
-                };
-                v.t += dt;
-                let level = level * rise;
                 (
-                    hermite(p.0, a.0, b.0, n.0, u) * level,
-                    hermite(p.1, a.1, b.1, n.1, u) * level,
+                    hermite(p.0, a.0, b.0, n.0, u),
+                    hermite(p.1, a.1, b.1, n.1, u),
+                    rise(v),
+                    1.0,
                 )
             } else {
                 if v.t >= v.length {
-                    v.active = false;
+                    retire(v, bank, vehicles);
                     continue;
                 }
                 let u = v.t / v.length;
@@ -891,11 +1436,22 @@ impl Synth {
                 let step = (hz * dt).min(0.5);
                 let raw = wave(v, step);
                 v.phase = (v.phase + step).fract();
-                let s = raw * level * (v.t / ATTACK).min(1.0) * (1.0 - u) * (1.0 - u);
+                let decay = (1.0 - u) * (1.0 - u);
+                let env = (v.t / ATTACK).min(1.0) * decay;
                 v.t += dt;
-                (s, s)
+                (raw, raw, env, decay)
             };
-            let (sl, sr) = (sl * v.left, sr * v.right);
+            v.loud = level * sustain * v.left.max(v.right);
+            let level = level * env;
+            let (sl, sr) = if v.place.is_some() {
+                let (a, b) = space.next((sl + sr) * 0.5 * level);
+                (a * v.left, b * v.right)
+            } else {
+                (sl * level * v.left, sr * level * v.right)
+            };
+            if v.place.is_some() {
+                v.loud *= space.gain();
+            }
             let (ol, or) = if v.pass < 1.0 {
                 v.low.0 += (sl - v.low.0) * v.pass;
                 v.low.1 += (sr - v.low.1) * v.pass;
@@ -909,19 +1465,21 @@ impl Synth {
             sent += (ol + or) * v.send;
         }
         let (rl, rr) = self.reverb.next(sent * 0.5);
-        (l + rl, r + rr)
+        let music = mix[0] * mix[usize::from(Bus::MUSIC.0)];
+        let [ml, mr] = &*self.music_buf;
+        (l + rl + ml[i] * music, r + rr + mr[i] * music)
     }
 
-    /// The voices sounding or waiting to.
+    /// The voices sounding or waiting to, not those yielding.
     pub fn voices(&self) -> usize {
-        self.voices.iter().filter(|v| v.active).count()
+        self.sounding(None)
     }
 
     /// The voices of `key` sounding.
     pub fn voices_of(&self, key: u32) -> usize {
-        self.voices
+        self.voices[..self.high]
             .iter()
-            .filter(|v| v.active && v.key == key && key != 0)
+            .filter(|v| v.sounding() && v.key == key && key != 0)
             .count()
     }
 
@@ -930,25 +1488,9 @@ impl Synth {
         self.parked_len
     }
 
-    /// A silent voice, or the one nearest its end; a looped clip last.
-    fn free_voice(&self) -> usize {
-        if let Some(i) = self.voices[..self.limit].iter().position(|v| !v.active) {
-            return i;
-        }
-        let bank = &*self.bank;
-        let progress = |v: &Voice| {
-            if v.delay > 0.0 || v.looped {
-                0.0
-            } else if v.clip != NO_CLIP {
-                let frames = bank.at(v.clip).map_or(1, |c| c.frames().max(1));
-                (v.at / frames as f64) as f32
-            } else {
-                v.t / v.length
-            }
-        };
-        (0..self.limit)
-            .max_by(|&a, &b| progress(&self.voices[a]).total_cmp(&progress(&self.voices[b])))
-            .unwrap_or(0)
+    /// The vehicles sounding.
+    pub fn vehicles(&self) -> usize {
+        self.vehicles.iter().filter(|s| s.used).count()
     }
 }
 
@@ -957,7 +1499,7 @@ impl Synth {
 /// sound read between its samples, nearer the sound it was sampled from
 /// than a straight line, a sine of eight samples a cycle eight times so.
 #[inline]
-fn hermite(p: f32, a: f32, b: f32, n: f32, u: f32) -> f32 {
+pub(super) fn hermite(p: f32, a: f32, b: f32, n: f32, u: f32) -> f32 {
     let c1 = 0.5 * (b - p);
     let c2 = p - 2.5 * a + 2.0 * b - 0.5 * n;
     let c3 = 0.5 * (n - p) + 1.5 * (a - b);
@@ -1007,13 +1549,7 @@ fn blep(t: f32, step: f32) -> f32 {
         0.0
     }
 }
-
-/// A smooth limit of `x` to `(-1, 1)`: linear near 0, a Padé `tanh` beyond.
-fn soft_clip(x: f32) -> f32 {
-    let x = x.clamp(-3.0, 3.0);
-    x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
-}
-
+#[cfg(test)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1343,7 +1879,8 @@ mod tests {
             },
             0.5,
         );
-        assert!((329..=331).contains(&rises(&out)), "{}", rises(&out));
+        // 660 Hz for half a second, less the master bus's latency.
+        assert!((327..=331).contains(&rises(&out)), "{}", rises(&out));
         // A clip moved to a lower pitch plays slower.
         let mut synth = Synth::new(48000.0);
         synth.play(&Cue {
@@ -1429,5 +1966,307 @@ mod tests {
             .fold(0.0f32, f32::max);
         assert!(worst < 0.03, "off by {worst}");
         assert!(energy(streamed.iter().copied()) > 1000.0);
+    }
+
+    fn looped(id: u64, key: u32, gain: f32, bus: Bus) -> Cue {
+        Cue {
+            key,
+            gain,
+            ..Cue::new(
+                Sound::Clip {
+                    id,
+                    looped: true,
+                    fade: 0.0,
+                },
+                bus,
+            )
+        }
+    }
+
+    fn frames(synth: &mut Synth, n: usize) -> Vec<f32> {
+        let mut out = vec![0.0; n * 2];
+        synth.render(&mut out, 2);
+        out
+    }
+
+    #[test]
+    fn the_quietest_voice_yields_its_place_within_three_milliseconds() {
+        let mut synth = clip_synth(vec![0.5; 48000], 48000.0);
+        synth.mix(&MixCue::Voices { count: 2 });
+        synth.play(&looped(7, 1, 1.0, Bus::SFX));
+        synth.play(&looped(7, 2, 0.1, Bus::SFX));
+        frames(&mut synth, 480);
+        synth.play(&looped(7, 3, 0.5, Bus::SFX));
+        // The quiet loop gives way, parked to come back; the loud plays on.
+        assert_eq!(
+            (synth.voices_of(1), synth.voices_of(2), synth.voices_of(3)),
+            (1, 0, 1)
+        );
+        assert_eq!((synth.voices(), synth.parked()), (2, 1));
+        let fading = |s: &Synth| s.voices.iter().filter(|v| v.active).count();
+        assert_eq!(fading(&synth), 3, "it fades, not cut");
+        frames(&mut synth, (YIELD * 48000.0) as usize + 1);
+        assert_eq!(fading(&synth), 2, "gone within its fade");
+        // Room again, it resumes.
+        synth.mix(&MixCue::Stop {
+            key: 3,
+            seconds: 0.0,
+        });
+        frames(&mut synth, 16);
+        assert_eq!((synth.voices_of(2), synth.parked()), (1, 0));
+    }
+
+    #[test]
+    fn a_pool_holds_its_bus_to_its_voices() {
+        let mut synth = clip_synth(vec![0.5; 48000], 48000.0);
+        synth.mix(&MixCue::Pool {
+            bus: Bus::SFX,
+            voices: 2,
+        });
+        for key in 1..=4 {
+            synth.play(&looped(7, key, 0.2 * key as f32, Bus::SFX));
+            frames(&mut synth, 64);
+        }
+        synth.play(&looped(7, 9, 0.1, Bus::MUSIC));
+        // The two loudest of the bus, and the music beside them.
+        assert_eq!(synth.voices(), 3);
+        assert_eq!((synth.voices_of(3), synth.voices_of(4)), (1, 1));
+        assert_eq!(synth.voices_of(9), 1);
+        // Lifting the limit lets the parked ones back.
+        synth.mix(&MixCue::Pool {
+            bus: Bus::SFX,
+            voices: 0,
+        });
+        frames(&mut synth, 16);
+        assert_eq!(synth.voices(), 5);
+    }
+
+    #[test]
+    fn a_placed_voice_is_heard_through_the_head_and_moves() {
+        let tone = Sound::Tone {
+            wave: Wave::Sine,
+            from: 3000.0,
+            to: 3000.0,
+            seconds: 2.0,
+        };
+        let place = |x: f32| Placement {
+            dir: [x, 0.0, 0.3],
+            ..Placement::ahead(2.0)
+        };
+        let mut synth = Synth::new(48000.0);
+        synth.play(&Cue {
+            key: 4,
+            place: Some(place(1.0)),
+            ..Cue::new(tone, Bus::SFX)
+        });
+        let ears = |out: &[f32]| {
+            (
+                energy(out.iter().step_by(2).copied()),
+                energy(out.iter().skip(1).step_by(2).copied()),
+            )
+        };
+        let (l, r) = ears(&frames(&mut synth, 4800));
+        assert!(r > l * 4.0, "{l} {r}");
+        synth.mix(&MixCue::Move {
+            key: 4,
+            place: place(-1.0),
+            gain: 1.0,
+            pitch: 1.0,
+            send: 0.0,
+        });
+        let (l, r) = ears(&frames(&mut synth, 4800)[4800..]);
+        assert!(l > r * 4.0, "{l} {r}");
+        // Far off it is quieter by the distance.
+        let far = Placement {
+            distance: 20.0,
+            ..place(-1.0)
+        };
+        synth.mix(&MixCue::Move {
+            key: 4,
+            place: far,
+            gain: 1.0,
+            pitch: 1.0,
+            send: 0.0,
+        });
+        let (l2, _) = ears(&frames(&mut synth, 4800)[4800..]);
+        assert!(l2 < l * 0.05, "{l2} vs {l}");
+    }
+
+    #[test]
+    fn a_vehicle_sounds_as_it_is_driven_until_stopped() {
+        let mut synth = Synth::new(48000.0);
+        synth.play(&Cue {
+            key: 5,
+            ..Cue::new(
+                Sound::Vehicle {
+                    engine: EnginePreset::V8CrossPlane,
+                    seed: 1,
+                },
+                Bus::SFX,
+            )
+        });
+        assert_eq!((synth.vehicles(), synth.voices()), (1, 1));
+        let level = |synth: &mut Synth, rpm: f32| {
+            synth.mix(&MixCue::Vehicle {
+                key: 5,
+                input: VehicleInput {
+                    rpm,
+                    throttle: 0.7,
+                    load: 0.6,
+                    gear: 2,
+                    speed: 15.0,
+                    ..VehicleInput::default()
+                },
+            });
+            let out = frames(synth, 24000);
+            energy(out[12000..].iter().copied())
+        };
+        let idle = level(&mut synth, 900.0);
+        let revved = level(&mut synth, 5000.0);
+        assert!(idle > 1.0 && revved > idle, "{idle} {revved}");
+        synth.mix(&MixCue::Thump {
+            key: 5,
+            strength: 1.0,
+        });
+        synth.mix(&MixCue::Stop {
+            key: 5,
+            seconds: 0.0,
+        });
+        assert_eq!((synth.vehicles(), synth.voices()), (0, 0));
+    }
+
+    #[test]
+    fn the_master_bus_keeps_a_loud_mix_under_its_ceiling() {
+        let mut synth = clip_synth(vec![0.9; 48000], 48000.0);
+        synth.mix(&MixCue::Voices { count: 64 });
+        for key in 1..=40 {
+            synth.play(&looped(7, key, 1.0, Bus::SFX));
+            synth.play(&Cue::new(Sound::Sfx(Sfx::Explode), Bus::SFX));
+        }
+        let ceiling = 10.0f32.powf(Dynamics::default().ceiling / 20.0);
+        let out = frames(&mut synth, 48000);
+        let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak <= ceiling && peak > ceiling * 0.9, "{peak}");
+        assert!(synth.load().reduction > 10.0, "{:?}", synth.load());
+    }
+
+    #[test]
+    fn each_render_is_timed_against_its_budget() {
+        let mut synth = Synth::new(48000.0);
+        let meter = synth.meter();
+        synth.mix(&MixCue::Budget {
+            share: 0.5,
+            shed: false,
+        });
+        synth.play(&Cue::new(Sound::Sfx(Sfx::Coin), Bus::SFX));
+        frames(&mut synth, 480);
+        let load = synth.load();
+        assert_eq!(load.renders, 1);
+        assert_eq!(load.budget_nanos, 5_000_000);
+        if cfg!(not(target_arch = "wasm32")) {
+            assert!(load.nanos > 0 && load.load > 0.0, "{load:?}");
+        }
+        assert_eq!(meter.load(), load);
+        // Asked to shed, a mixer over its budget yields its quietest voice.
+        synth.mix(&MixCue::Budget {
+            share: 1.0e-9,
+            shed: true,
+        });
+        synth.play(&Cue::new(Sound::Sfx(Sfx::Coin), Bus::SFX));
+        let before = synth.voices();
+        frames(&mut synth, 48);
+        assert!(synth.load().overruns > 0 && synth.voices() < before);
+    }
+
+    #[test]
+    fn a_compressed_clip_streams_as_its_decoded_one_sounds() {
+        use super::super::clip::decode_sound_after;
+        let bytes = include_bytes!("../../tests/sounds/codec/vorbis_stereo.ogg");
+        let play = |clip: super::super::clip::Clip| {
+            let mut synth = Synth::new(48000.0);
+            synth.set_bank(Arc::new(ClipBank::new([(5, clip)])));
+            synth.play(&looped(5, 1, 1.0, Bus::SFX));
+            // Past its end and round again, pitched up so it reads ahead.
+            synth.mix(&MixCue::Place {
+                key: 1,
+                gain: 1.0,
+                pan: 0.2,
+                muffle: 0.0,
+                pitch: 1.7,
+                send: 0.0,
+            });
+            frames(&mut synth, 30000)
+        };
+        let whole = play(decode_sound_after(bytes, f32::INFINITY).unwrap());
+        let streamed = play(decode_sound_after(bytes, 0.0).unwrap());
+        assert_eq!(whole, streamed);
+        assert!(energy(whole.iter().copied()) > 10.0);
+    }
+
+    #[test]
+    fn the_music_changes_section_on_the_bar_it_was_asked_for() {
+        use crate::audio::realtime_queue;
+        use crate::kit::music::{MusicCue, MusicEvent, Quantize, Score, Section, Stem};
+        // Two sections of two bars at 120 bpm: a bar is 96000 frames.
+        let mut bank = ClipBank::new([
+            (
+                1,
+                super::super::clip::Clip::new(48000.0, 1, vec![0.25; 480_000]).unwrap(),
+            ),
+            (
+                2,
+                super::super::clip::Clip::new(48000.0, 1, vec![0.5; 480_000]).unwrap(),
+            ),
+        ]);
+        bank.insert_score(
+            9,
+            Score::new(
+                120.0,
+                vec![
+                    Section::new(2, vec![Stem::new(1)]),
+                    Section::new(2, vec![Stem::new(2)]),
+                ],
+            ),
+        );
+        let mut synth = Synth::new(48000.0);
+        synth.set_bank(Arc::new(bank));
+        let (events, heard) = realtime_queue(256);
+        synth.set_music_events(events);
+        synth.mix(&MixCue::Music(MusicCue::Play {
+            score: 9,
+            section: 0,
+            fade: 0.0,
+        }));
+        let mut out = frames(&mut synth, 30_000);
+        synth.mix(&MixCue::Music(MusicCue::Goto {
+            section: 1,
+            at: Quantize::Bar,
+        }));
+        out.extend(frames(&mut synth, 170_000));
+        let lat = synth.latency();
+        let left = |f: usize| out[2 * (f + lat)];
+        assert!((left(95_990) - 0.25).abs() < 1e-4, "{}", left(95_990));
+        assert!((left(96_000 + 960) - 0.5).abs() < 1e-4, "{}", left(96_960));
+        let mut got = Vec::new();
+        while let Some(e) = heard.pop() {
+            got.push(e);
+        }
+        let at = |event| got.iter().find(|t| t.event == event).map(|t| t.frame);
+        assert_eq!(at(MusicEvent::Section { section: 0 }), Some(0));
+        assert_eq!(
+            at(MusicEvent::Beat {
+                section: 0,
+                bar: 0,
+                beat: 3
+            }),
+            Some(72_000)
+        );
+        assert_eq!(at(MusicEvent::Section { section: 1 }), Some(96_000));
+        assert_eq!(at(MusicEvent::Bar { section: 1, bar: 1 }), Some(192_000));
+        assert_eq!(
+            at(MusicEvent::Bar { section: 0, bar: 1 }),
+            None,
+            "left at the bar"
+        );
     }
 }

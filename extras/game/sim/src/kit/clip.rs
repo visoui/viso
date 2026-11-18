@@ -1,25 +1,38 @@
-//! Sampled sounds: the WAV files a package names with `asset("….wav")`,
-//! decoded into [`Clip`]s of float samples, gathered into a [`ClipBank`]
-//! the synthesizer plays them from, and handed to the audio thread through
-//! a [`BankSlot`] without a lock or an allocation there.
+//! Sampled sounds: the WAV, MP3, FLAC and Ogg Vorbis files a package names
+//! with `asset("….wav")`, decoded into [`Clip`]s of float samples, gathered
+//! into a [`ClipBank`] the synthesizer plays them from, and handed to the
+//! audio thread through a [`BankSlot`] without a lock or an allocation
+//! there.
 //!
 //! A WAV of IMA ADPCM (4 bits a sample, a quarter of 16-bit PCM) is kept
 //! as it is and decoded as it plays: each voice reads it forward through a
 //! [`Cursor`], a few integer steps a frame, so a long track streams from
-//! its compressed bytes instead of being decoded into memory whole.
+//! its compressed bytes instead of being decoded into memory whole. An MP3,
+//! FLAC or Vorbis file longer than [`STREAMED_AFTER`] seconds is kept the
+//! same way: each voice playing it takes one of the decoders made for it
+//! when it loaded and decodes it a block at a time, seeking when it loops
+//! or resumes; shorter ones are decoded whole.
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
 use core::fmt;
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+
+use super::codec::{self, CodecError, Limits, Stream, StreamDecoder};
+use super::music::Score;
 
 /// The longest clip decoded, in frames: ten minutes at 48 kHz.
 pub const MAX_CLIP_FRAMES: usize = 48_000 * 600;
 /// The longest clip kept compressed, in frames: an hour at 48 kHz.
 pub const MAX_STREAMED_FRAMES: usize = 48_000 * 3600;
+/// The seconds past which an MP3, FLAC or Vorbis file is kept compressed
+/// and decoded as it plays.
+pub const STREAMED_AFTER: f32 = 20.0;
+/// The voices that can play one compressed clip at once.
+pub const STREAM_DECODERS: usize = 2;
 
 /// A sound: frames of one or two channels at a sample rate.
 #[derive(Clone, PartialEq)]
@@ -36,7 +49,50 @@ enum Samples {
     /// Interleaved, `channels` a frame, in `[-1, 1]`.
     Pcm(Arc<[f32]>),
     Ima(Arc<Ima>),
+    Coded(Arc<Coded>),
 }
+
+/// A compressed file decoded as it plays: its bytes, what was read of them
+/// once, the decoders its voices take, one a voice, and its first and last
+/// frames, for a loop coming round.
+struct Coded {
+    bytes: Box<[u8]>,
+    stream: Stream,
+    decoders: Box<[Decoder]>,
+    head: [(f32, f32); 3],
+    last: (f32, f32),
+}
+
+impl PartialEq for Coded {
+    fn eq(&self, other: &Coded) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+/// A decoder a voice takes: its flag set while one holds it.
+struct Decoder {
+    taken: AtomicBool,
+    reader: UnsafeCell<Reader>,
+}
+
+// SAFETY: `reader` is reached only through `Coded::reader`, by the one
+// cursor whose compare-exchange set `taken`, until `Coded::release` clears
+// it; the flag's acquire and release order each holder's accesses after the
+// last one's. Everything else in a `Decoder` is immutable or atomic.
+unsafe impl Sync for Decoder {}
+
+/// A decoder and the block it gave last, its first two channels.
+struct Reader {
+    decoder: StreamDecoder,
+    block: Box<[(f32, f32)]>,
+    len: usize,
+    /// Where in the block the next frame is.
+    read: usize,
+    ended: bool,
+}
+
+/// No decoder taken.
+const NO_DECODER: u8 = u8::MAX;
 
 /// IMA ADPCM blocks: each starts, for every channel of the file, with its
 /// first sample and step index, then holds 4-bit codes in groups of eight
@@ -97,6 +153,9 @@ pub(crate) struct Cursor {
     base: usize,
     pred: [i32; 2],
     index: [i32; 2],
+    /// The decoder of a compressed clip it holds, or [`NO_DECODER`]; a copy
+    /// of a cursor holding one must not be read through while it is.
+    decoder: u8,
 }
 
 impl Cursor {
@@ -109,7 +168,186 @@ impl Cursor {
         base: 0,
         pred: [0; 2],
         index: [0; 2],
+        decoder: NO_DECODER,
     };
+
+    /// At no frame yet, keeping the decoder it holds.
+    pub(crate) fn rewind(&mut self) {
+        *self = Cursor {
+            decoder: self.decoder,
+            ..Cursor::START
+        };
+    }
+}
+
+impl Coded {
+    /// The clip of `bytes`, a compressed file `stream` read, with
+    /// [`STREAM_DECODERS`] decoders.
+    fn new(bytes: &[u8], stream: Stream) -> Result<Coded, CodecError> {
+        let block = stream.max_block().max(1);
+        let decoders = (0..STREAM_DECODERS)
+            .map(|_| Decoder {
+                taken: AtomicBool::new(false),
+                reader: UnsafeCell::new(Reader {
+                    decoder: StreamDecoder::new(&stream),
+                    block: alloc::vec![(0.0, 0.0); block].into_boxed_slice(),
+                    len: 0,
+                    read: 0,
+                    ended: false,
+                }),
+            })
+            .collect();
+        let mut coded = Coded {
+            bytes: bytes.into(),
+            stream,
+            decoders,
+            head: [(0.0, 0.0); 3],
+            last: (0.0, 0.0),
+        };
+        // The ends, read once through the first decoder, which is then let
+        // go of at the start.
+        let frames = coded.stream.frames();
+        let mut cursor = Cursor::START;
+        if let Some(reader) = coded.reader(&mut cursor) {
+            reader.seek(&coded.stream, &coded.bytes, 0);
+            let first = reader
+                .pull(&coded.stream, &coded.bytes)
+                .unwrap_or((0.0, 0.0));
+            let second = reader.pull(&coded.stream, &coded.bytes).unwrap_or(first);
+            let third = reader.pull(&coded.stream, &coded.bytes).unwrap_or(second);
+            let head = [first, second, third];
+            reader.seek(&coded.stream, &coded.bytes, frames.saturating_sub(1));
+            let last = reader.pull(&coded.stream, &coded.bytes).unwrap_or(first);
+            reader.seek(&coded.stream, &coded.bytes, 0);
+            coded.head = head;
+            coded.last = last;
+        }
+        coded.release(&mut cursor);
+        Ok(coded)
+    }
+
+    /// The reader `cursor` holds, taking a free one when it holds none;
+    /// `None` when every one is taken.
+    #[allow(clippy::mut_from_ref)]
+    fn reader(&self, cursor: &mut Cursor) -> Option<&mut Reader> {
+        if cursor.decoder == NO_DECODER {
+            let free = self.decoders.iter().position(|d| {
+                d.taken
+                    .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+            })?;
+            cursor.decoder = free as u8;
+        }
+        let decoder = self.decoders.get(usize::from(cursor.decoder))?;
+        // SAFETY: `cursor` set `taken` (above, or when it took the decoder
+        // before), and only the cursor holding a decoder reaches its reader,
+        // so no other reference to it exists until `release`.
+        Some(unsafe { &mut *decoder.reader.get() })
+    }
+
+    /// Lets go of the decoder `cursor` holds.
+    fn release(&self, cursor: &mut Cursor) {
+        if let Some(decoder) = self.decoders.get(usize::from(cursor.decoder)) {
+            decoder.taken.store(false, Ordering::Release);
+        }
+        cursor.decoder = NO_DECODER;
+    }
+
+    /// The frames `i - 1` to `i + 2`, read forward through `cursor` as an
+    /// IMA ADPCM clip's are; silence when no decoder is free.
+    fn window(
+        &self,
+        cursor: &mut Cursor,
+        i: usize,
+        frames: usize,
+        looped: bool,
+    ) -> [(f32, f32); 4] {
+        // Past this many frames ahead, a seek is cheaper than decoding on.
+        const JUMP: usize = 1 << 15;
+        let at = cursor.at;
+        let (stream, bytes) = (&self.stream, &self.bytes[..]);
+        let Some(reader) = self.reader(cursor) else {
+            return [(0.0, 0.0); 4];
+        };
+        if at != i {
+            if at == usize::MAX || i < at || i - at > JUMP {
+                reader.seek(stream, bytes, i.saturating_sub(1) as u64);
+                let a = reader.pull(stream, bytes).unwrap_or((0.0, 0.0));
+                let a0 = if i == 0 {
+                    a
+                } else {
+                    reader.pull(stream, bytes).unwrap_or(a)
+                };
+                let b = reader.pull(stream, bytes).unwrap_or(a0);
+                let c = reader.pull(stream, bytes).unwrap_or(b);
+                cursor.window = [a, a0, b, c];
+                cursor.at = i;
+            }
+            while cursor.at < i {
+                cursor.at += 1;
+                let w = cursor.window;
+                let next = reader.pull(stream, bytes).unwrap_or(w[3]);
+                cursor.window = [w[1], w[2], w[3], next];
+            }
+        }
+        let mut w = cursor.window;
+        if looped {
+            if i == 0 {
+                w[0] = self.last;
+            }
+            for d in 1..=2 {
+                if i + d >= frames {
+                    w[d + 1] = self.head[((i + d) % frames.max(1)).min(2)];
+                }
+            }
+        }
+        w
+    }
+}
+
+impl Reader {
+    /// Makes the next frame pulled frame `frame`.
+    fn seek(&mut self, stream: &Stream, bytes: &[u8], frame: u64) {
+        self.len = 0;
+        self.read = 0;
+        self.ended = self.decoder.seek(stream, bytes, frame).is_err();
+    }
+
+    /// The next frame, left and right; `None` past the end or where the file
+    /// stops decoding.
+    fn pull(&mut self, stream: &Stream, bytes: &[u8]) -> Option<(f32, f32)> {
+        if self.read == self.len {
+            if self.ended {
+                return None;
+            }
+            let channels = usize::from(stream.channels().max(1));
+            match self.decoder.next(stream, bytes) {
+                Ok(Some(block)) => {
+                    let mut len = 0;
+                    for (out, frame) in self.block.iter_mut().zip(block.chunks_exact(channels)) {
+                        *out = if channels == 1 {
+                            (frame[0], frame[0])
+                        } else {
+                            (frame[0], frame[1])
+                        };
+                        len += 1;
+                    }
+                    self.len = len;
+                    self.read = 0;
+                    if len == 0 {
+                        return None;
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    self.ended = true;
+                    return None;
+                }
+            }
+        }
+        let frame = self.block[self.read];
+        self.read += 1;
+        Some(frame)
+    }
 }
 
 impl Ima {
@@ -182,7 +420,7 @@ impl Clip {
 
     /// Whether it is kept compressed and decoded as it plays.
     pub fn is_streamed(&self) -> bool {
-        matches!(self.samples, Samples::Ima(_))
+        matches!(self.samples, Samples::Ima(_) | Samples::Coded(_))
     }
 
     /// The bytes it holds its frames in.
@@ -190,6 +428,15 @@ impl Clip {
         match &self.samples {
             Samples::Pcm(s) => s.len() * 4,
             Samples::Ima(ima) => ima.data.len(),
+            Samples::Coded(coded) => coded.bytes.len(),
+        }
+    }
+
+    /// Lets go of the decoder `cursor` holds of a compressed clip, for
+    /// another voice to take.
+    pub(crate) fn release(&self, cursor: &mut Cursor) {
+        if let Samples::Coded(coded) = &self.samples {
+            coded.release(cursor);
         }
     }
 
@@ -223,6 +470,15 @@ impl Clip {
                 }
                 ima.at(i)
             }
+            Samples::Coded(coded) => {
+                if i >= self.frames {
+                    return (0.0, 0.0);
+                }
+                let mut cursor = Cursor::START;
+                let frame = coded.window(&mut cursor, i, self.frames, false)[1];
+                coded.release(&mut cursor);
+                frame
+            }
         }
     }
 
@@ -246,6 +502,7 @@ impl Clip {
                 return [-1, 0, 1, 2].map(|d| pcm_frame(samples, self.channels, index(d)));
             }
             Samples::Ima(ima) => ima,
+            Samples::Coded(coded) => return coded.window(cursor, i, frames, looped),
         };
         if cursor.at != i {
             if cursor.at == usize::MAX || i < cursor.at {
@@ -346,79 +603,128 @@ impl fmt::Display for WavError {
     }
 }
 
-/// Why Ogg bytes did not decode.
+/// Why a sound file did not decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OggError {
-    /// Not an Ogg file.
-    NotOgg,
-    /// An Opus stream: the game plays Vorbis alone.
+pub enum SoundError {
+    /// A WAV file that did not decode.
+    Wav(WavError),
+    /// An Ogg Opus stream: the game plays Ogg Vorbis.
     Opus,
-    /// A Vorbis stream that did not decode, and why.
-    Vorbis(String),
+    /// An MP3, FLAC or Vorbis file that did not decode, and why.
+    Codec(CodecError),
     /// No channel, or a rate of 0.
     Shape,
-    /// Longer than [`MAX_CLIP_FRAMES`]: a Vorbis sound is decoded whole as
-    /// it loads.
+    /// Longer than [`MAX_CLIP_FRAMES`], or [`MAX_STREAMED_FRAMES`] kept
+    /// compressed.
     TooLong,
 }
 
-impl fmt::Display for OggError {
+impl fmt::Display for SoundError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OggError::NotOgg => f.write_str("not an Ogg file"),
-            OggError::Opus => {
-                f.write_str("an Ogg Opus sound: the game plays Ogg Vorbis, WAV and IMA ADPCM WAV")
+            SoundError::Wav(e) => e.fmt(f),
+            SoundError::Opus => {
+                f.write_str("an Ogg Opus sound: the game plays WAV, MP3, FLAC and Ogg Vorbis")
             }
-            OggError::Vorbis(why) => write!(f, "an Ogg Vorbis sound that does not decode: {why}"),
-            OggError::Shape => f.write_str("an Ogg Vorbis sound without channels or rate"),
-            OggError::TooLong => f.write_str(
-                "an Ogg Vorbis sound longer than ten minutes: keep a longer one as IMA ADPCM",
-            ),
+            SoundError::Codec(e) => write!(f, "a sound that does not decode: {e}"),
+            SoundError::Shape => f.write_str("a sound without channels or rate"),
+            SoundError::TooLong => {
+                f.write_str("a sound longer than an hour, or ten minutes decoded whole")
+            }
         }
     }
 }
 
-/// Decodes the Ogg Vorbis file `bytes` into a clip, whole: its first two
-/// channels, more dropped, mono kept mono.
+impl From<WavError> for SoundError {
+    fn from(e: WavError) -> SoundError {
+        SoundError::Wav(e)
+    }
+}
+
+/// Decodes the sound file `bytes` — WAV, MP3, FLAC or Ogg Vorbis, told by
+/// its bytes — into a clip of its first two channels, more dropped, mono
+/// kept mono. A compressed file longer than [`STREAMED_AFTER`] seconds is
+/// kept compressed and decoded as it plays.
 ///
 /// # Errors
 ///
-/// [`OggError`]: not an Ogg file, an Opus one, or a Vorbis stream that does
-/// not decode or runs past [`MAX_CLIP_FRAMES`].
-#[cfg(feature = "std")]
-pub fn decode_ogg(bytes: &[u8]) -> Result<Clip, OggError> {
-    use alloc::string::ToString;
-    use lewton::inside_ogg::OggStreamReader;
-    use lewton::samples::InterleavedSamples;
-    if !bytes.starts_with(b"OggS") {
-        return Err(OggError::NotOgg);
+/// [`SoundError`]: none of those formats, an Opus stream, a file that does
+/// not decode, or one too long.
+pub fn decode_sound(bytes: &[u8]) -> Result<Clip, SoundError> {
+    decode_sound_after(bytes, STREAMED_AFTER)
+}
+
+/// [`decode_sound`], but a compressed file of any length is kept compressed
+/// and decoded as it plays: a music stem, say, heard once and long.
+///
+/// # Errors
+///
+/// As [`decode_sound`].
+pub fn stream_sound(bytes: &[u8]) -> Result<Clip, SoundError> {
+    decode_sound_after(bytes, 0.0)
+}
+
+/// [`decode_sound`], keeping a compressed file longer than `streamed_after`
+/// seconds compressed.
+pub(crate) fn decode_sound_after(bytes: &[u8], streamed_after: f32) -> Result<Clip, SoundError> {
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        return Ok(decode_wav(bytes)?);
     }
-    // The first page holds the stream's identification header alone.
-    let head = &bytes[..bytes.len().min(64)];
-    if head.windows(8).any(|w| w == b"OpusHead") {
-        return Err(OggError::Opus);
+    // The first Ogg page holds the stream's identification header alone.
+    if bytes.starts_with(b"OggS")
+        && bytes[..bytes.len().min(64)]
+            .windows(8)
+            .any(|w| w == b"OpusHead")
+    {
+        return Err(SoundError::Opus);
     }
-    let why = |e: lewton::VorbisError| OggError::Vorbis(e.to_string());
-    let mut reader = OggStreamReader::new(std::io::Cursor::new(bytes)).map_err(why)?;
-    let channels = usize::from(reader.ident_hdr.audio_channels);
-    let rate = reader.ident_hdr.audio_sample_rate;
-    if channels == 0 || rate == 0 {
-        return Err(OggError::Shape);
+    let limits = Limits {
+        max_frames: MAX_STREAMED_FRAMES,
+        max_channels: 8,
+    };
+    let stream = Stream::open(bytes, limits).map_err(|e| match e {
+        CodecError::TooLarge(_) => SoundError::TooLong,
+        e => SoundError::Codec(e),
+    })?;
+    let (rate, channels) = (stream.rate(), usize::from(stream.channels()));
+    if rate == 0 || channels == 0 {
+        return Err(SoundError::Shape);
     }
     let keep = channels.min(2);
-    let mut samples = Vec::new();
-    while let Some(packet) = reader
-        .read_dec_packet_generic::<InterleavedSamples<f32>>()
-        .map_err(why)?
-    {
-        for frame in packet.samples.chunks_exact(channels) {
-            samples.extend(frame[..keep].iter().map(|s| s.clamp(-1.0, 1.0)));
-        }
-        if samples.len() / keep > MAX_CLIP_FRAMES {
-            return Err(OggError::TooLong);
-        }
+    let frames = usize::try_from(stream.frames()).unwrap_or(usize::MAX);
+    if frames as f32 > streamed_after * rate as f32 {
+        let coded = Coded::new(bytes, stream).map_err(SoundError::Codec)?;
+        return Ok(Clip {
+            rate: rate as f32,
+            channels: keep as u8,
+            frames,
+            samples: Samples::Coded(Arc::new(coded)),
+        });
     }
-    Clip::new(rate as f32, keep as u8, samples).ok_or(OggError::Shape)
+    if frames > MAX_CLIP_FRAMES {
+        return Err(SoundError::TooLong);
+    }
+    let decoded = codec::decode(bytes, limits).map_err(SoundError::Codec)?;
+    let samples = if channels == keep {
+        decoded.samples
+    } else {
+        decoded
+            .samples
+            .chunks_exact(channels)
+            .flat_map(|frame| frame[..keep].iter().copied())
+            .collect()
+    };
+    let samples = samples
+        .into_iter()
+        .map(|s| {
+            if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    Clip::new(rate as f32, keep as u8, samples).ok_or(SoundError::Shape)
 }
 
 /// The encoding of a WAVE file's samples.
@@ -595,11 +901,13 @@ fn samples(data: &[u8], format: Format) -> Result<Clip, WavError> {
     Clip::new(format.rate as f32, kept as u8, out).ok_or(WavError::Shape)
 }
 
-/// The clips a game plays, by the resource id of the file each came from.
+/// The clips a game plays, by the resource id of the file each came from,
+/// and the scores its music plays them in.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClipBank {
     /// Sorted by id.
     clips: Vec<(u64, Clip)>,
+    scores: Vec<(u64, Score)>,
 }
 
 impl ClipBank {
@@ -631,6 +939,20 @@ impl ClipBank {
     /// The clip of resource `id`.
     pub fn get(&self, id: u64) -> Option<&Clip> {
         self.find(id).map(|at| &self.clips[at as usize].1)
+    }
+
+    /// Puts `score` under `id`, in place of the one there.
+    pub fn insert_score(&mut self, id: u64, score: Score) {
+        match self.scores.binary_search_by_key(&id, |(k, _)| *k) {
+            Ok(at) => self.scores[at].1 = score,
+            Err(at) => self.scores.insert(at, (id, score)),
+        }
+    }
+
+    /// The score of `id`.
+    pub fn score(&self, id: u64) -> Option<&Score> {
+        let at = self.scores.binary_search_by_key(&id, |(k, _)| *k).ok()?;
+        Some(&self.scores[at].1)
     }
 
     pub(crate) fn at(&self, index: u32) -> Option<&Clip> {
@@ -917,6 +1239,86 @@ mod tests {
         let good = encode_wav16(8000, 2, &[0.3; 40]);
         for cut in 0..good.len() {
             let _ = decode_wav(&good[..cut]);
+        }
+    }
+
+    /// The compressed fixtures of every codec.
+    const CODED: [&[u8]; 4] = [
+        include_bytes!("../../tests/sounds/codec/mp3_vbr_stereo.mp3"),
+        include_bytes!("../../tests/sounds/codec/flac24_mono.flac"),
+        include_bytes!("../../tests/sounds/codec/vorbis_stereo.ogg"),
+        include_bytes!("../../tests/sounds/codec/mp3_mpeg2_mono.mp3"),
+    ];
+
+    #[test]
+    fn a_compressed_file_streams_as_its_decoded_clip_reads() {
+        for bytes in CODED {
+            let whole = decode_sound_after(bytes, f32::INFINITY).expect("decoded whole");
+            let streamed = decode_sound_after(bytes, 0.0).expect("kept compressed");
+            assert!(!whole.is_streamed() && streamed.is_streamed());
+            assert_eq!(
+                (whole.rate(), whole.channels(), whole.frames()),
+                (streamed.rate(), streamed.channels(), streamed.frames())
+            );
+            assert!(streamed.bytes() < whole.bytes());
+            let frames = whole.frames();
+            // Read forward, as a voice does, then back to the start and
+            // into the middle, looped and not: frame for frame the same.
+            for looped in [false, true] {
+                let (mut a, mut b) = (Cursor::START, Cursor::START);
+                let reads = (0..frames)
+                    .step_by(3)
+                    .chain(0..50)
+                    .chain(frames / 2..frames / 2 + 50)
+                    .chain(frames - 5..frames);
+                for i in reads {
+                    assert_eq!(
+                        whole.window(&mut a, i, looped),
+                        streamed.window(&mut b, i, looped),
+                        "{i} {looped}"
+                    );
+                }
+                streamed.release(&mut b);
+            }
+            // Two voices at once take both decoders; a third reads silence
+            // until one lets go.
+            let mut cursors = [Cursor::START; 3];
+            let mut fresh = Cursor::START;
+            let expected = whole.window(&mut fresh, 10, false);
+            for c in &mut cursors[..2] {
+                assert_eq!(streamed.window(c, 10, false), expected);
+            }
+            let mut third = Cursor::START;
+            assert_eq!(streamed.window(&mut third, 10, false), [(0.0, 0.0); 4]);
+            streamed.release(&mut cursors[0]);
+            assert_eq!(streamed.window(&mut third, 10, false), expected);
+        }
+    }
+
+    #[test]
+    fn a_sound_file_of_any_kind_decodes_or_says_why() {
+        for bytes in CODED {
+            assert!(decode_sound(bytes).is_ok());
+        }
+        assert_eq!(
+            decode_sound(b"RIFF\0\0\0\0WAVE").err(),
+            Some(SoundError::Wav(WavError::NoFormat))
+        );
+        assert!(matches!(
+            decode_sound(b"not a sound at all"),
+            Err(SoundError::Codec(CodecError::UnknownFormat))
+        ));
+        // Cut anywhere, a compressed file decodes or refuses, and never
+        // panics; kept compressed, it plays through what is left.
+        let bytes = CODED[0];
+        for cut in (0..bytes.len()).step_by(97) {
+            if let Ok(clip) = decode_sound_after(&bytes[..cut], 0.0) {
+                let mut cursor = Cursor::START;
+                for i in 0..clip.frames() {
+                    clip.window(&mut cursor, i, true);
+                }
+                clip.release(&mut cursor);
+            }
         }
     }
 

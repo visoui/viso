@@ -31,12 +31,17 @@ mod air;
 pub mod anim;
 pub mod camera;
 pub mod clip;
+pub mod codec;
+mod dynamics;
+pub mod music;
 mod particles;
+pub mod spatial;
 pub mod sprite;
 mod stage;
 pub(crate) mod steer;
 mod synth;
 mod terrain;
+pub mod vehicle_sound;
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -56,18 +61,25 @@ pub use anim::{
     When,
 };
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
-#[cfg(feature = "std")]
-pub use clip::decode_ogg;
-pub use clip::{BankSlot, Clip, ClipBank, OggError, WavError, decode_wav};
+pub use clip::{
+    BankSlot, Clip, ClipBank, SoundError, WavError, decode_sound, decode_wav, stream_sound,
+};
+pub use dynamics::Dynamics;
+pub use music::{MusicCue, MusicEvent, MusicPlayer, Quantize, Score, Section, Stem};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
+pub use spatial::{DistanceModel, Falloff, Placement};
 pub use sprite::Sprite;
 pub use stage::{
     AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_FOLLOWS,
     MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion, Stage, StageAim,
     StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
 };
-pub use synth::{AudioCue, Cue, DEFAULT_VOICES, MAX_VOICES, MixCue, Sound, Synth, sfx_seconds};
+pub use synth::{
+    AudioCue, Cue, DEFAULT_VOICES, LoadMeter, MAX_VEHICLES, MAX_VOICES, MixCue, MixerLoad, Sound,
+    Synth, YIELD, sfx_seconds,
+};
 pub use terrain::{Sculpt, Terrain};
+pub use vehicle_sound::{EnginePreset, EngineSpec, Surface, VehicleInput, VehicleSound};
 
 use steer::{Chase, Control, Patrol, Wander};
 

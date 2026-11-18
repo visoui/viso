@@ -190,14 +190,16 @@ fn clips_play_follow_their_entity_and_keep_the_volume() {
         Some(Ok("music 0.5\nvoice 0.25\n".to_owned()))
     );
 
-    // As the car drives off the loop on it is moved: quieter and more
-    // muffled the farther it gets.
+    // As the car drives off the loop on it is moved: quieter and darker
+    // (the air's low-pass lower) the farther it gets.
     let mut placed = Vec::new();
     for _ in 0..110 {
         game.frame(1.0 / 60.0);
         let (_, mixes) = drain(&mut game, &mut synth);
         placed.extend(mixes.into_iter().filter_map(|m| match m {
-            MixCue::Place { gain, muffle, .. } => Some((gain, muffle)),
+            MixCue::Move { place, .. } => {
+                Some((place.gain(), -place.falloff.air_corner(place.distance)))
+            }
             _ => None,
         }));
     }
@@ -318,7 +320,7 @@ export system Heard implements Startup + FixedUpdate + FrameUpdate {
 "#;
 
 #[test]
-fn a_sound_behind_a_wall_is_muffled_and_one_coming_nearer_rises() {
+fn a_sound_behind_a_wall_is_occluded_and_one_coming_nearer_rises() {
     use viso_dsl::assets::{AssetCatalog, AssetFormat};
     let origin = Origin {
         package: "app".to_owned(),
@@ -361,16 +363,18 @@ fn a_sound_behind_a_wall_is_muffled_and_one_coming_nearer_rises() {
         .iter()
         .find(|c| c.sound == Sound::Sfx(viso_game::kit::Sfx::Coin))
         .expect("the coin");
-    assert!(coin.muffle >= 0.6 && coin.gain < 0.3, "{coin:?}");
+    let heard = |c: &viso_game::kit::Cue| {
+        let place = c.place.expect("a placed sound");
+        (place.gain(), place.occlusion, c.send)
+    };
+    let (gain, occlusion, _) = heard(coin);
+    assert!(occlusion == 1.0 && gain < 0.3, "{coin:?}");
     let keys: Vec<u32> = cues.iter().filter(|c| c.key != 0).map(|c| c.key).collect();
     assert_eq!(keys.len(), 2);
     let behind = cues.iter().find(|c| c.key == keys[1]).unwrap();
-    assert_eq!(
-        (behind.gain, behind.muffle, behind.send),
-        (coin.gain, coin.muffle, coin.send)
-    );
+    assert_eq!(heard(behind), heard(coin));
     let open = cues.iter().find(|c| c.key == keys[0]).unwrap();
-    assert!(open.muffle < 0.6 && open.send < behind.send, "{open:?}");
+    assert!(heard(open).1 == 0.0 && open.send < behind.send, "{open:?}");
     // The first car comes on at 12 m/s: higher by 343 / (343 - 12), less
     // as it passes the camera's side; the one behind the wall stands.
     let mut pitches = Vec::new();
@@ -378,7 +382,7 @@ fn a_sound_behind_a_wall_is_muffled_and_one_coming_nearer_rises() {
         game.frame(1.0 / 60.0);
         let mixes: Vec<_> = game.stage_mut().drain_mixes().collect();
         for m in mixes {
-            if let MixCue::Place { key, pitch, .. } = m {
+            if let MixCue::Move { key, pitch, .. } = m {
                 pitches.push((key, pitch));
             }
         }
@@ -400,29 +404,29 @@ fn a_sound_behind_a_wall_is_muffled_and_one_coming_nearer_rises() {
     for _ in 0..200 {
         game.frame(1.0 / 60.0);
         away.extend(game.stage_mut().drain_mixes().filter_map(|m| match m {
-            MixCue::Place { key, pitch, .. } if key == keys[0] => Some(pitch),
+            MixCue::Move { key, pitch, .. } if key == keys[0] => Some(pitch),
             _ => None,
         }));
     }
     assert!(away.last().is_some_and(|&p| p < 0.98), "{away:?}");
-    // The wall a body: only statics muffling, the one behind it is heard
-    // clear; everything muffling, it is muffled again.
-    let muffle = |game: &mut Scheduler, occlusion| {
+    // The wall a body: only statics occluding, the one behind it is heard
+    // clear; everything occluding, it is occluded again.
+    let occluded = |game: &mut Scheduler, occlusion| {
         game.stage_mut().set_occlusion(occlusion);
         game.frame(1.0 / 60.0);
         let mixes: Vec<_> = game.stage_mut().drain_mixes().collect();
         mixes
             .into_iter()
             .find_map(|m| match m {
-                MixCue::Place { key, muffle, .. } if key == keys[1] => Some(muffle),
+                MixCue::Move { key, place, .. } if key == keys[1] => Some(place.occlusion),
                 _ => None,
             })
             .expect("placed")
     };
-    let clear = muffle(&mut game, viso_game::kit::SoundOcclusion::Statics);
-    assert!(clear < 0.6, "{clear}");
-    let walled = muffle(&mut game, viso_game::kit::SoundOcclusion::All);
-    assert!(walled >= 0.6, "{walled}");
+    let clear = occluded(&mut game, viso_game::kit::SoundOcclusion::Statics);
+    assert_eq!(clear, 0.0);
+    let walled = occluded(&mut game, viso_game::kit::SoundOcclusion::All);
+    assert_eq!(walled, 1.0);
 }
 
 const CROWD: &str = r#"
@@ -504,10 +508,10 @@ fn a_stop_is_never_dropped_however_many_sounds_follow() {
 #[test]
 fn an_ogg_vorbis_sound_plays_and_an_opus_one_is_refused() {
     use viso_dsl::assets::AssetFormat;
-    use viso_game::kit::{OggError, decode_ogg};
+    use viso_game::kit::{SoundError, decode_sound};
     let vorbis = include_bytes!("sounds/tone.ogg");
     assert_eq!(AssetFormat::sniff(vorbis), Some(AssetFormat::Ogg));
-    let clip = decode_ogg(vorbis).expect("a Vorbis clip");
+    let clip = decode_sound(vorbis).expect("a Vorbis clip");
     assert_eq!((clip.rate(), clip.channels()), (22050.0, 2));
     // A quarter of a second, give or take the encoder's padding.
     assert!((clip.seconds() - 0.25).abs() < 0.03, "{}", clip.seconds());
@@ -534,5 +538,5 @@ fn an_ogg_vorbis_sound_plays_and_an_opus_one_is_refused() {
 
     let opus = include_bytes!("sounds/tone.opus");
     assert_eq!(AssetFormat::sniff(opus), Some(AssetFormat::Ogg));
-    assert_eq!(decode_ogg(opus).err(), Some(OggError::Opus));
+    assert_eq!(decode_sound(opus).err(), Some(SoundError::Opus));
 }

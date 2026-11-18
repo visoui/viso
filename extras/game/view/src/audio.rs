@@ -6,7 +6,8 @@
 //! through a synthesizer of its own, mixed over the systems' output. A game
 //! a view runs starts its audio here when its module has audio systems or
 //! cues sounds, and a reload swaps the systems on the running device without
-//! a gap ([`GameAudio::swap`]).
+//! a gap ([`GameAudio::swap`]). The mixer's load and the music's events come
+//! back from the callback without a lock.
 
 pub use viso_game::{AudioFault, AudioLink, AudioStatus};
 pub use viso_platform::audio::{AudioError, AudioFormat, AudioOutput};
@@ -17,11 +18,18 @@ use viso_behavior::Module;
 use viso_behavior::aot::NativeCode;
 use viso_behavior::native::Natives;
 
-use viso_game::kit::{AudioCue, BankSlot, ClipBank, Cue, MixCue, Synth, plays_sound};
-use viso_game::{AudioHost, AudioSwap, RealtimeSender, has_audio_systems, realtime_queue};
+use viso_game::kit::music::Timed;
+use viso_game::kit::{
+    AudioCue, BankSlot, ClipBank, Cue, LoadMeter, MixCue, MixerLoad, Synth, plays_sound,
+};
+use viso_game::{
+    AudioHost, AudioSwap, RealtimeReceiver, RealtimeSender, has_audio_systems, realtime_queue,
+};
 
 /// The sound cues waiting for the audio thread at most; more are dropped.
 const CUE_CAPACITY: usize = 256;
+/// The music events waiting for the game at most; more are dropped.
+const MUSIC_CAPACITY: usize = 256;
 
 /// A game's audio rendering on the default output device; dropping it stops
 /// it.
@@ -36,6 +44,10 @@ pub struct GameAudio {
     /// to it the device may still hold: they are let go of here.
     slot: Arc<BankSlot>,
     banks: Vec<Arc<ClipBank>>,
+    /// The mixer's load, published by the callback.
+    meter: Arc<LoadMeter>,
+    /// The sections, bars, beats and cues the music reached.
+    music: RealtimeReceiver<Timed>,
 }
 
 impl GameAudio {
@@ -83,6 +95,9 @@ impl GameAudio {
         let slot = Arc::new(BankSlot::default());
         let taken = Arc::clone(&slot);
         let mut synth = Synth::new(format.sample_rate as f32);
+        let meter = synth.meter();
+        let (events, music) = realtime_queue::<Timed>(MUSIC_CAPACITY);
+        synth.set_music_events(events);
         let channels = format.channels;
         output.start(move |block| {
             match &mut host {
@@ -103,6 +118,8 @@ impl GameAudio {
             cues,
             slot,
             banks: Vec::new(),
+            meter,
+            music,
         };
         Ok(Some((audio, link)))
     }
@@ -157,6 +174,14 @@ impl GameAudioDevice for GameAudio {
     fn set_bank(&mut self, bank: Arc<ClipBank>) {
         self.slot.publish(&bank);
         self.banks.push(bank);
+    }
+
+    fn mixer_load(&self) -> Option<MixerLoad> {
+        Some(self.meter.load())
+    }
+
+    fn music_event(&mut self) -> Option<Timed> {
+        self.music.pop()
     }
 
     fn pause(&mut self) -> bool {

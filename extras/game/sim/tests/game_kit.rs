@@ -194,10 +194,10 @@ fn presentation_commands_land_on_the_stage_once() {
     assert_eq!(stage.cues().len(), 1);
     let coin = stage.cues()[0];
     assert_eq!(coin.sound, Sound::Sfx(Sfx::Coin));
+    let place = coin.place.expect("a placed coin");
     assert!(
-        coin.pan > 0.0,
-        "the coin sounds right of the camera: {}",
-        coin.pan
+        place.dir[0] > 0.0,
+        "the coin sounds right of the camera: {place:?}"
     );
     assert!(stage.particles() > 0 && stage.particles() <= 40);
     // Release builds strip debug drawing.

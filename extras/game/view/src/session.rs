@@ -34,7 +34,8 @@ use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Module, Value, Vm};
 use viso_dev_protocol::wire::{MAX_RECORD_TICKS, RecordSpan, SessionRefusal, SessionTier};
-use viso_game::kit::{ClipBank, Cue, MixCue, decode_ogg, decode_wav};
+use viso_game::kit::music::Timed;
+use viso_game::kit::{ClipBank, Cue, MixCue, MixerLoad, decode_sound};
 use viso_game::{
     AudioLink, Clock, Committed, GameControl, GameError, GameSnapshot, InputTape, PreparedSwap,
     Rebuild, Scheduler, SystemFault, has_audio_systems,
@@ -100,6 +101,18 @@ pub trait GameAudioDevice {
     /// Plays clips from `bank` from now on. Default: nothing plays.
     fn set_bank(&mut self, bank: Arc<ClipBank>) {
         let _ = bank;
+    }
+
+    /// How long the mixer's renders take against their budget. Default:
+    /// `None`, unmeasured.
+    fn mixer_load(&self) -> Option<MixerLoad> {
+        None
+    }
+
+    /// The next section, bar, beat or cue the music reached, oldest first.
+    /// Default: `None`, no music plays.
+    fn music_event(&mut self) -> Option<Timed> {
+        None
     }
 }
 
@@ -501,15 +514,14 @@ impl GameSession {
         self.give_sounds();
     }
 
-    /// Decodes the sound assets the view ships (WAV and Ogg Vorbis) into
-    /// the clips the game plays, handing them to the device and their
-    /// lengths to the stage.
+    /// Decodes the sound assets the view ships (WAV, MP3, FLAC and Ogg
+    /// Vorbis) into the clips the game plays, handing them to the device
+    /// and their lengths to the stage.
     fn give_sounds(&mut self) {
         let mut clips = Vec::new();
         for (id, bytes) in &self.assets {
-            let clip = match AssetFormat::sniff(bytes) {
-                Some(AssetFormat::Wav) => decode_wav(bytes).map_err(|e| e.to_string()),
-                Some(AssetFormat::Ogg) => decode_ogg(bytes).map_err(|e| e.to_string()),
+            let clip = match AssetFormat::sniff(bytes).map(AssetFormat::kind) {
+                Some(AssetKind::Audio) => decode_sound(bytes).map_err(|e| e.to_string()),
                 _ => continue,
             };
             match clip {
@@ -825,6 +837,18 @@ impl GameSession {
     /// Whether an audio device is attached.
     pub fn has_audio(&self) -> bool {
         self.audio.is_some()
+    }
+
+    /// How long the device's mixer takes against its budget: `None` with
+    /// no device or one that does not measure it.
+    pub fn mixer_load(&self) -> Option<MixerLoad> {
+        self.audio.as_ref().and_then(|audio| audio.mixer_load())
+    }
+
+    /// The next section, bar, beat or cue the game's music reached since
+    /// last asked, oldest first.
+    pub fn music_event(&mut self) -> Option<Timed> {
+        self.audio.as_mut().and_then(|audio| audio.music_event())
     }
 
     /// Whether the game reaches audio systems on the device: a link is
