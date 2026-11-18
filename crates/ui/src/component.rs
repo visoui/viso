@@ -537,6 +537,9 @@ impl<T> SlotBytes for Sparse<T> {
 }
 
 /// The bytes the boxes of a boxed column hold.
+/// The most request boxes [`NodeStore`] keeps for reuse.
+const SPARE_TEXT_REQUESTS: usize = 1 << 14;
+
 fn boxed_bytes<T>(column: &[Option<Box<T>>]) -> usize {
     column.iter().filter(|value| value.is_some()).count() * size_of::<T>()
 }
@@ -938,6 +941,11 @@ pub struct NodeStore {
     /// Boxed off the hot columns like `semantics`; a cold `String` in sparse
     /// side storage, never touched by the hot per-node traversal.
     text_request: Vec<Option<Box<TextRequest>>>,
+    /// Boxes of requests the shaping tier let go, for the next declared to
+    /// move into: text declared every frame boxes nothing anew. The boxes
+    /// themselves are what is kept.
+    #[allow(clippy::vec_box)]
+    spare_text_requests: Vec<Box<TextRequest>>,
     /// Cold, not index-aligned: the look properties moving toward a new value,
     /// at most one per node and property. Empty while nothing moves, so a
     /// settled frame never walks it.
@@ -3912,7 +3920,12 @@ impl NodeStore {
         let Some(held) = self.content_payload(id) else {
             return classes;
         };
-        if held == content {
+        // Text tells by its box and its glyphs first, each compared once.
+        if !matches!(
+            (held, content),
+            (Content::Text { .. }, Content::Text { .. })
+        ) && held == content
+        {
             return DirtyClass::EMPTY;
         }
         match (held, content) {
@@ -3940,10 +3953,12 @@ impl NodeStore {
                     ..
                 },
             ) if (n0, b0, w0, u0, lo0, hi0) == (n1, b1, w1, u1, lo1, hi1) => {
-                if g0 == g1 && c0 == c1 {
-                    DirtyClass::PAINT
-                } else {
+                if !(g0 == g1 && c0 == c1) {
                     DirtyClass::PAINT | (classes & DirtyClass::SEMANTICS)
+                } else if held == content {
+                    DirtyClass::EMPTY
+                } else {
+                    DirtyClass::PAINT
                 }
             }
             _ => classes,
@@ -4895,7 +4910,28 @@ impl NodeStore {
         }
         let mut request = request;
         self.theme_color(self.arena.slot(id), ColorSlot::Text, &mut request.color);
-        self.text_request[self.arena.slot(id)] = Some(Box::new(request));
+        let slot = &mut self.text_request[self.arena.slot(id)];
+        match slot {
+            Some(pending) => **pending = request,
+            None => {
+                *slot = Some(match self.spare_text_requests.pop() {
+                    Some(mut spare) => {
+                        *spare = request;
+                        spare
+                    }
+                    None => Box::new(request),
+                });
+            }
+        }
+    }
+
+    /// Hand back the box of a request taken with
+    /// [`take_text_requests`](Self::take_text_requests) once it is no longer
+    /// kept, for a request declared later to move into.
+    pub fn recycle_text_request(&mut self, request: Box<TextRequest>) {
+        if self.spare_text_requests.len() < SPARE_TEXT_REQUESTS {
+            self.spare_text_requests.push(request);
+        }
     }
 
     /// Show `request` on text node `id` in place of the text it shows: it is

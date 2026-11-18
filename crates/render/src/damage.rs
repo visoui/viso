@@ -353,6 +353,28 @@ impl Key {
     }
 
     pub fn bytes(mut self, bytes: &[u8]) -> Key {
+        // Four words at a time in four lanes, each its own chain, so a long
+        // run of bytes does not wait on one multiply after another.
+        let (blocks, bytes) = bytes.as_chunks::<32>();
+        if !blocks.is_empty() {
+            let mut lanes = [
+                self.0,
+                self.0.rotate_left(17),
+                self.0.rotate_left(31),
+                self.0.rotate_left(47),
+            ];
+            for block in blocks {
+                let (words, _) = block.as_chunks::<8>();
+                for (lane, w) in lanes.iter_mut().zip(words) {
+                    *lane = (lane.rotate_left(5) ^ u64::from_le_bytes(*w)).wrapping_mul(K);
+                }
+            }
+            self = Key(lanes[0])
+                .word(lanes[1])
+                .word(lanes[2])
+                .word(lanes[3])
+                .word(blocks.len() as u64);
+        }
         let (chunks, rest) = bytes.as_chunks::<8>();
         for c in chunks {
             self = self.word(u64::from_le_bytes(*c));

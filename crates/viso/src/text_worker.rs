@@ -238,7 +238,7 @@ pub(crate) enum ToWorker {
     /// A memory trim: drop the spans no recent layout reused and the record
     /// of what was rasterized.
     ShedCold,
-    Layout(Box<LayoutJob>),
+    Layout(LayoutJob),
     /// Rasterize the coverage of these glyphs.
     Raster {
         id: u64,
@@ -298,7 +298,7 @@ pub(crate) struct LayoutDone {
     pub(crate) needs: Vec<Need>,
     /// Spans this layout handed to the shaper.
     pub(crate) shaped_runs: u64,
-    /// The paragraph's cumulative shape invocations.
+    /// Shape invocations this layout made.
     pub(crate) shape_calls: u64,
     /// The thread the layout ran on.
     pub(crate) thread: ThreadId,
@@ -675,7 +675,14 @@ pub(crate) struct WorkerState {
     coverage_reported: u64,
     shaper: Shaper,
     spans: SpanCache,
+    /// Each long paragraph, kept so an edit reflows only near it.
     paragraphs: crate::slot_map::SlotMap<u64, Paragraph>,
+    /// The paragraph every short one is laid out in, one after another: a
+    /// short one lays out anew as cheaply as it reflows, and one paragraph
+    /// stays in cache where one per slot would not.
+    short: Option<Paragraph>,
+    /// The thread the layouts run on.
+    thread: Option<ThreadId>,
     /// The vectors each layout works in, lent to the paragraph it lays out.
     scratch: LineScratch,
     routes: crate::slot_map::SlotMap<FallbackPlanKey, Vec<FontFaceId>>,
@@ -685,7 +692,7 @@ pub(crate) struct WorkerState {
     /// again explicitly.
     sent: crate::slot_map::SlotSet<GlyphKey>,
     work: TextWork,
-    layouts: crate::slot_map::SlotMap<u64, Box<LayoutJob>>,
+    layouts: crate::slot_map::SlotMap<u64, LayoutJob>,
     rasters: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     fields: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     generator: MtsdfGenerator,
@@ -713,6 +720,8 @@ impl WorkerState {
             shaper: Shaper::new(),
             spans: SpanCache::with_budget(span_budget_bytes),
             paragraphs: Default::default(),
+            short: None,
+            thread: None,
             scratch: LineScratch::default(),
             routes: Default::default(),
             assigned: Default::default(),
@@ -806,7 +815,7 @@ impl WorkerState {
         };
         let reply = match job.kind {
             JobKind::Paragraph { paragraph } => match self.layouts.remove(&paragraph) {
-                Some(job) => FromWorker::Laid(Box::new(self.layout(*job))),
+                Some(job) => FromWorker::Laid(Box::new(self.layout(job))),
                 // Cancelled by its slot's drop.
                 None => return true,
             },
@@ -830,8 +839,19 @@ impl WorkerState {
     pub(crate) fn layout(&mut self, job: LayoutJob) -> LayoutDone {
         let rich = job.rich.clone();
         let epoch = RichShape::epoch(rich.as_deref(), job.base);
-        let mut paragraph = match self.paragraphs.remove(&job.slot) {
-            Some(mut paragraph) => {
+        let short = job.text.len() <= SHORT_PARAGRAPH_BYTES;
+        let kept = self.paragraphs.remove(&job.slot);
+        let mut paragraph = match (short, kept) {
+            (true, _) => match self.short.take() {
+                Some(mut paragraph) => {
+                    paragraph.set_text_in_place(&job.text);
+                    paragraph.set_style_epoch(epoch);
+                    paragraph.set_base(job.direction);
+                    paragraph
+                }
+                None => Paragraph::new(&*job.text, job.direction, epoch),
+            },
+            (false, Some(mut paragraph)) => {
                 if job.full {
                     paragraph.set_text(&*job.text);
                 } else {
@@ -841,8 +861,9 @@ impl WorkerState {
                 paragraph.set_base(job.direction);
                 paragraph
             }
-            None => Paragraph::new(&*job.text, job.direction, epoch),
+            (false, None) => Paragraph::new(&*job.text, job.direction, epoch),
         };
+        let calls = paragraph.shape_call_count();
         paragraph.set_tailoring(job.tailoring);
         paragraph.set_styles(rich.as_ref().map_or(&[][..], |rich| &rich.runs[..]));
         self.needs.clear();
@@ -878,7 +899,7 @@ impl WorkerState {
         // A short paragraph lays out anew as cheaply as it reflows, so its
         // lines go to the owner rather than a copy of them.
         let lines = limited.unwrap_or_else(|| {
-            if paragraph.text().len() <= SHORT_PARAGRAPH_BYTES || paragraph.lines().len() <= 1 {
+            if short || paragraph.lines().len() <= 1 {
                 paragraph.take_lines()
             } else {
                 paragraph.lines().to_vec()
@@ -932,15 +953,19 @@ impl WorkerState {
             relaid,
             needs: std::mem::take(&mut self.needs),
             shaped_runs: self.shaped,
-            shape_calls: paragraph.shape_call_count(),
-            thread: thread::current().id(),
+            shape_calls: paragraph.shape_call_count() - calls,
+            thread: *self.thread.get_or_insert_with(|| thread::current().id()),
             glyphs,
             spans: self.spans.stats(),
             span_ledger: self.spans.changed_ledger(),
             coverage_parses: self.coverage.face_parses(),
             coverage_ledger: self.changed_coverage_ledger(),
         };
-        self.paragraphs.insert(job.slot, paragraph);
+        if short {
+            self.short = Some(paragraph);
+        } else {
+            self.paragraphs.insert(job.slot, paragraph);
+        }
         done
     }
 
@@ -1442,6 +1467,8 @@ impl Outbox {
     const BATCH: usize = 64;
     /// How long the oldest reply waits for a batch to fill.
     const WAIT: Duration = Duration::from_micros(500);
+    /// Replies between two looks at the clock.
+    const CLOCK_EVERY: usize = 4;
 
     fn new(to: Sender<Vec<FromWorker>>) -> Self {
         Self {
@@ -1459,10 +1486,12 @@ impl Outbox {
     }
 
     /// Send the pending replies when the batch is full or its oldest reply
-    /// has waited long enough.
+    /// has waited long enough, as told every few replies: a reply is a
+    /// little work, and reading the clock after each was a tenth of it.
     fn flush_due(&mut self) {
-        if self.pending.len() >= Self::BATCH
-            || (!self.pending.is_empty() && self.since.elapsed() >= Self::WAIT)
+        let len = self.pending.len();
+        if len >= Self::BATCH
+            || (len % Self::CLOCK_EVERY == 1 && self.since.elapsed() >= Self::WAIT)
         {
             self.flush();
         }

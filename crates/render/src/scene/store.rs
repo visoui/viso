@@ -1189,7 +1189,7 @@ impl GlyphRunStore {
     }
 
     /// Whether `glyphs` can replace run `run`'s glyphs in place: as many, on
-    /// the same atlas and lane, each covering the same rect.
+    /// the same atlas and lane.
     pub fn fits(
         &self,
         run: u32,
@@ -1200,12 +1200,17 @@ impl GlyphRunStore {
         let Some(entry) = self.runs.get(run as usize) else {
             return false;
         };
-        entry.count as usize == glyphs.len()
-            && entry.atlas == atlas
-            && entry.lane == lane
-            && self.glyphs(entry).iter().zip(glyphs).all(|(a, b)| {
-                a.rect_pos == b.rect_pos && a.rect_size == b.rect_size && a.turn == b.turn
-            })
+        entry.count as usize == glyphs.len() && entry.atlas == atlas && entry.lane == lane
+    }
+
+    /// Whether `glyphs` cover the rects run `run`'s glyphs cover, one for one.
+    pub fn covers(&self, run: u32, glyphs: impl Iterator<Item = GlyphInstance>) -> bool {
+        let Some(entry) = self.runs.get(run as usize) else {
+            return false;
+        };
+        self.glyphs(entry).iter().zip(glyphs).all(|(a, b)| {
+            a.rect_pos == b.rect_pos && a.rect_size == b.rect_size && a.turn == b.turn
+        })
     }
 
     /// Write `glyphs` over run `run`'s in place, outside a frame's walk; the
@@ -1216,7 +1221,11 @@ impl GlyphRunStore {
         let now = &mut self.instances[start..start + entry.count as usize];
         let mut dirty = DirtyPlanes::default();
         for (slot, g) in now.iter_mut().zip(glyphs) {
-            dirty.geometry |= slot.uv_pos != g.uv_pos || slot.uv_size != g.uv_size;
+            dirty.geometry |= slot.uv_pos != g.uv_pos
+                || slot.uv_size != g.uv_size
+                || slot.rect_pos != g.rect_pos
+                || slot.rect_size != g.rect_size
+                || slot.turn != g.turn;
             dirty.paint |= slot.color != g.color;
             *slot = g;
         }

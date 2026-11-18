@@ -352,6 +352,19 @@ fn claim_clusters(glyphs: &mut [PrintGlyph], end: usize) {
     }
 }
 
+impl PreparedLayout {
+    /// The top of each line's box, and after the last the bottom of the
+    /// text: one more than there are lines.
+    fn rows(&self) -> &[f32] {
+        &self.lines_at[..self.lines_at.len().div_ceil(2)]
+    }
+
+    /// Each line's inline offset within the box, its alignment.
+    fn offsets(&self) -> &[f32] {
+        &self.lines_at[self.lines_at.len().div_ceil(2)..]
+    }
+}
+
 /// A paragraph's lines placed in logical pixels as a [`Placing`] asks.
 #[derive(Debug, Clone, Default)]
 struct PreparedLayout {
@@ -362,11 +375,8 @@ struct PreparedLayout {
     /// The width the text takes on one line per hard break.
     max_content: f32,
     baseline: f32,
-    /// The top of each line's box, and after the last the bottom of the
-    /// text: one more than there are lines.
-    rows: Vec<f32>,
-    /// Each line's inline offset within the box, its alignment.
-    offsets: Vec<f32>,
+    /// [`Self::rows`] then [`Self::offsets`], in one allocation.
+    lines_at: Vec<f32>,
     /// The backgrounds its spans draw under their glyphs.
     fills: Vec<TextMark>,
     /// The underlines and strikethroughs its spans draw over them.
@@ -591,15 +601,29 @@ struct Committed {
     faces: Arc<[FontFaceId]>,
 }
 
-/// The faces `lines` draw with, each once.
-fn faces_of(lines: &[LineLayout]) -> Arc<[FontFaceId]> {
-    let mut faces = Vec::new();
+/// The faces `lines` draw with, each once: `last` again when they are its,
+/// as paragraphs laid out one after another mostly draw with the same.
+fn faces_of(lines: &[LineLayout], last: &mut Arc<[FontFaceId]>) -> Arc<[FontFaceId]> {
+    let mut faces = [FontFaceId(0); 4];
+    let mut len = 0;
+    let mut more = Vec::new();
     for run in lines.iter().flat_map(|line| &line.runs) {
-        if !faces.contains(&run.face) {
-            faces.push(run.face);
+        if faces[..len].contains(&run.face) || more.contains(&run.face) {
+            continue;
+        }
+        if len < faces.len() {
+            faces[len] = run.face;
+            len += 1;
+        } else {
+            more.push(run.face);
         }
     }
-    faces.into()
+    if more.is_empty() && **last == faces[..len] {
+        return last.clone();
+    }
+    let all: Arc<[FontFaceId]> = faces[..len].iter().chain(&more).copied().collect();
+    *last = all.clone();
+    all
 }
 
 /// What a laid-out paragraph measures, in logical pixels.
@@ -629,8 +653,28 @@ const KNOWN_SIZES: usize = 1024;
 /// were laid out and placed for.
 #[derive(Debug, Default)]
 struct KnownSizes {
-    by_text: crate::slot_map::SlotMap<Arc<str>, Vec<(LayoutTarget, Placing, Measured)>>,
+    by_text: crate::slot_map::SlotMap<Arc<str>, Sizes>,
     len: usize,
+}
+
+/// A size known of a text: what it was laid out and placed for.
+type KnownSize = (LayoutTarget, Placing, Measured);
+
+/// The sizes known of one text: the first in place, as most texts have one.
+#[derive(Debug)]
+struct Sizes {
+    first: KnownSize,
+    more: Vec<KnownSize>,
+}
+
+impl Sizes {
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut KnownSize> {
+        std::iter::once(&mut self.first).chain(&mut self.more)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &KnownSize> {
+        std::iter::once(&self.first).chain(&self.more)
+    }
 }
 
 impl KnownSizes {
@@ -647,11 +691,18 @@ impl KnownSizes {
             self.by_text.clear();
             self.len = 0;
         }
-        self.by_text.entry(target.text.clone()).or_default().push((
-            target.clone(),
-            placing.clone(),
-            measured,
-        ));
+        let known = (target.clone(), placing.clone(), measured);
+        match self.by_text.entry(target.text.clone()) {
+            std::collections::hash_map::Entry::Occupied(mut sizes) => {
+                sizes.get_mut().more.push(known);
+            }
+            std::collections::hash_map::Entry::Vacant(at) => {
+                at.insert(Sizes {
+                    first: known,
+                    more: Vec::new(),
+                });
+            }
+        }
         self.len += 1;
     }
 
@@ -697,12 +748,14 @@ struct TextSlot {
     /// The next layout reshapes every run: a cluster the last one could not
     /// cover has a face now.
     full: bool,
-    /// The worker paragraph's cumulative shape invocations.
+    /// The shape invocations its layouts made, summed.
     shape_calls: u64,
     /// The pump that last reported it updated.
     reported: u64,
     /// How it draws while turned or settling back; `None` drawn as laid out.
     look: Option<Box<RunLook>>,
+    /// The round it was last shaped in.
+    shaped: u64,
 }
 
 impl TextSlot {
@@ -722,6 +775,7 @@ impl TextSlot {
             shape_calls: 0,
             reported: 0,
             look: None,
+            shaped: 0,
         }
     }
 }
@@ -783,6 +837,12 @@ pub(crate) struct TextShaper {
     /// resolved, so a steady frame never asks the system for a font.
     primary_queries: u64,
     next_asset: u32,
+    /// The round of declared text now ([`Self::begin_round`]).
+    round: u64,
+    /// The faces the last committed layout drew with.
+    last_faces: Arc<[FontFaceId]>,
+    /// The quads of the run drawn last, kept for the next to build in.
+    quad_scratch: Vec<GlyphInstanceData>,
     /// Every mounted text node, pruned with the tree. Boxed: a slot is taken
     /// out and put back each time it is shaped or committed.
     slots: crate::slot_map::SlotMap<ParagraphSlot, Box<TextSlot>>,
@@ -950,6 +1010,9 @@ impl TextShaper {
             styled: Default::default(),
             family: FontFamily::SystemUi,
             primary_queries: 0,
+            round: 0,
+            last_faces: Arc::new([]),
+            quad_scratch: Vec::new(),
             next_asset: 0,
             slots: Default::default(),
             last_locale: Arc::from(""),
@@ -1111,7 +1174,7 @@ impl TextShaper {
     /// its text, in node-local logical pixels.
     pub(crate) fn line_rows(&self, slot: ParagraphSlot) -> Option<&[f32]> {
         let drawn = self.slots.get(&slot)?.drawn.as_ref()?;
-        Some(&drawn.placed.rows)
+        Some(drawn.placed.rows())
     }
 
     /// The bytes, index and instance of a face a layout draws with.
@@ -1487,10 +1550,10 @@ impl TextShaper {
             .get(row)
             .and_then(|line: &LineLayout| line.caret_x(position))
             .unwrap_or(0.0);
-        let rows = &drawn.placed.rows;
+        let rows = drawn.placed.rows();
         let top = rows.get(row).copied().unwrap_or(0.0);
         let bottom = rows.get(row + 1).copied().unwrap_or(top);
-        let offset = drawn.placed.offsets.get(row).copied().unwrap_or(0.0);
+        let offset = drawn.placed.offsets().get(row).copied().unwrap_or(0.0);
         Some(Rect {
             x: x * drawn.placing.font_size + offset,
             y: top,
@@ -1578,15 +1641,15 @@ impl TextShaper {
                 .map(|run| run.glyphs.len())
                 .sum(),
         );
-        let mut offsets = Vec::with_capacity(lines.len());
-        let mut rows = Vec::with_capacity(lines.len() + 1);
+        // Each line's top, the text's bottom, then each line's offset.
+        let mut lines_at = vec![0.0f32; lines.len() * 2 + 1];
         let (mut fills, mut strokes, mut cues) = (Vec::new(), Vec::new(), Vec::new());
         let mut links: Vec<LinkBox> = Vec::new();
         let mut boxes: Vec<(Rect, u16)> = Vec::new();
         let placed_boxes = placing.boxes.as_deref().unwrap_or(&[]);
         let mut first_baseline = None;
         let mut y = 0.0f32;
-        for line in lines {
+        for (row, line) in lines.iter().enumerate() {
             let free = room - line.width * size;
             let offset = match (placing.align, line.rtl) {
                 _ if free <= 0.0 => {
@@ -1603,7 +1666,7 @@ impl TextShaper {
             // The line starts on a whole device pixel, so a pen's phase is
             // its place along the line alone.
             let offset = (offset * placing.dpi).round() / placing.dpi;
-            offsets.push(offset);
+            lines_at[lines.len() + 1 + row] = offset;
             let (above, below) = if line.runs.is_empty() {
                 (own_look.top, own_look.bottom)
             } else {
@@ -1612,7 +1675,7 @@ impl TextShaper {
                     (a.max(look.top), b.max(look.bottom))
                 })
             };
-            rows.push(y);
+            lines_at[row] = y;
             let baseline = y + above;
             first_baseline.get_or_insert(baseline);
             for run in &line.runs {
@@ -1748,15 +1811,14 @@ impl TextShaper {
             }
             y += above + below;
         }
-        rows.push(y);
+        lines_at[lines.len()] = y;
         PreparedLayout {
             glyphs,
             natural: Vec2 { x: widest, y },
             min_content: content_em.min * size,
             max_content: content_em.max * size,
             baseline: first_baseline.unwrap_or(own_look.top),
-            rows,
-            offsets,
+            lines_at,
             fills,
             strokes,
             cues,
@@ -1919,6 +1981,34 @@ impl TextShaper {
             .unwrap_or_else(|| unreachable!("nothing shown to keep"))
     }
 
+    /// Starts a round of declared text: what a run is shaped with from now
+    /// on is this round's, until the next.
+    pub(crate) fn begin_round(&mut self) {
+        self.round += 1;
+    }
+
+    /// `slot`'s content for `request` once its new layout landed, as
+    /// [`Self::shape`] gives it, when it was shaped this round: its inputs
+    /// are those it was shaped with, so its layout only promotes and draws.
+    /// `None` when it was not, for [`Self::shape`] to look afresh.
+    pub(crate) fn render_shaped<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        slot: ParagraphSlot,
+        request: &TextRequest,
+        dpi_factor: f32,
+    ) -> Option<Content> {
+        let mut entry = self.slots.remove(&slot)?;
+        if entry.shaped != self.round || entry.placing.dpi != dpi_factor {
+            self.slots.insert(slot, entry);
+            return None;
+        }
+        self.try_promote(slot, &mut entry);
+        let content = self.render(backend, slot, &entry, request, dpi_factor);
+        self.slots.insert(slot, entry);
+        Some(content)
+    }
+
     /// [`Self::shape`] for a run already drawn from `shown`: `None` when it
     /// would draw what it drew — its text edited and its new lines still on
     /// the way, nothing else of it moved — so the node keeps its content.
@@ -1962,7 +2052,7 @@ impl TextShaper {
         // What the node shows, if it may keep it.
         let kept = shown
             .filter(|shown| drawn_alike(shown, request))
-            .and_then(|_| stale.as_ref())
+            .and(stale.as_ref())
             .and_then(|entry| Some((Arc::as_ptr(&entry.drawn.as_ref()?.placed), entry.bound)));
         let rtl = stale
             .as_ref()
@@ -2059,6 +2149,7 @@ impl TextShaper {
             }
         }
         self.try_promote(slot, &mut entry);
+        entry.shaped = self.round;
         let drawn = entry.drawn.as_ref().map(|drawn| Arc::as_ptr(&drawn.placed));
         if kept.is_some_and(|kept| Some(kept) == drawn.map(|d| (d, entry.bound))) {
             // Still drawn: its faces stay as recent as a draw keeps them.
@@ -2108,10 +2199,13 @@ impl TextShaper {
             return self.text_content(entry, request, glyphs, Vec::new(), None, fields);
         }
         let mut whole = true;
-        let mut glyphs = Vec::with_capacity(layout.glyphs.len());
+        let mut glyphs = std::mem::take(&mut self.quad_scratch);
+        glyphs.clear();
+        glyphs.reserve(layout.glyphs.len());
         let mut color_glyphs = Vec::new();
         let mut inks: Vec<InkRun> = Vec::new();
         let mut ink: Option<Rgba> = None;
+        let mut touched = usize::MAX;
         for &glyph in &layout.glyphs {
             if glyph.emoji {
                 let key = GlyphKey {
@@ -2183,8 +2277,13 @@ impl TextShaper {
                 });
                 let packed = match self.coverage_uv.get(&key) {
                     Some(&cached) => {
-                        self.residency
-                            .touch_page(GlyphImageKind::MaskA8, cached.page);
+                        // A run's glyphs mostly share a page: it is told
+                        // it is in use once for them.
+                        if cached.page != touched {
+                            touched = cached.page;
+                            self.residency
+                                .touch_page(GlyphImageKind::MaskA8, cached.page);
+                        }
                         Some(cached)
                     }
                     None => self.coverage_miss(backend, at, key),
@@ -2267,7 +2366,9 @@ impl TextShaper {
             })
         });
         self.upload_dirty(backend);
-        let glyphs = viso_render::GlyphQuads::from(glyphs);
+        let quads = viso_render::GlyphQuads::from(&glyphs[..]);
+        self.quad_scratch = glyphs;
+        let glyphs = quads;
         if plain && whole && color_glyphs.is_empty() && ink.is_none() {
             self.quads.insert(
                 memo,
@@ -2731,7 +2832,7 @@ impl TextShaper {
                 .unwrap_or(NO_LEAD);
             self.leading.push((seq, entry.target.clone(), blank, next));
             let target = &entry.target;
-            self.outbox.push(ToWorker::Layout(Box::new(LayoutJob {
+            self.outbox.push(ToWorker::Layout(LayoutJob {
                 slot: at.key(),
                 seq,
                 text: target.text.clone(),
@@ -2752,7 +2853,7 @@ impl TextShaper {
                 } else {
                     Priority::InteractiveEdit
                 },
-            })));
+            }));
             self.in_flight += 1;
         }
         pending.clear();
@@ -3057,7 +3158,7 @@ impl TextShaper {
             .iter()
             .flat_map(|line| &line.runs)
             .any(|run| !self.worker_faces.contains(&run.face));
-        let faces = faces_of(&lines);
+        let faces = faces_of(&lines, &mut self.last_faces);
         // The placement of the last slot staged, for the next placed alike.
         let mut shared: Option<(Placing, Arc<PreparedLayout>)> = None;
         // The last placement found with every glyph resident.
@@ -3078,7 +3179,7 @@ impl TextShaper {
                 if let Some(ledger) = done.coverage_ledger.take() {
                     self.layout_coverage_ledger = ledger;
                 }
-                entry.shape_calls = done.shape_calls;
+                entry.shape_calls += done.shape_calls;
             }
             // Replies arrive in order, so every older layout still listed was
             // superseded on the worker before it ran. A slot following another's
@@ -3584,8 +3685,8 @@ impl EditGeometry for TextShaper {
             text: &drawn.target.text,
             lines: &drawn.lines,
             font_size: drawn.placing.font_size,
-            rows: &drawn.placed.rows,
-            offsets: &drawn.placed.offsets,
+            rows: drawn.placed.rows(),
+            offsets: drawn.placed.offsets(),
         })
     }
 }

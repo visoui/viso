@@ -44,7 +44,7 @@
 
 use std::cell::RefCell;
 
-use crate::bidi::{BaseDirection, BidiInfo, BidiLevel};
+use crate::bidi::{BaseDirection, BidiInfo, BidiLevel, DirectionRun};
 use crate::line_break::{BreakOpportunity, LineBreaker};
 use crate::line_break_tailoring::LineBreakTailoring;
 use crate::segment::Segmenter;
@@ -817,6 +817,9 @@ pub struct Paragraph {
     /// number of runs actually (re)shaped, which the steady-state contract test
     /// asserts is zero.
     shape_calls: u64,
+    /// The last layout was of one word ([`Self::one_word_line`]): its line
+    /// is the narrowest it lays out in too.
+    one_word: bool,
     /// The vectors its layouts work in, lent by whoever lays it out.
     scratch: RefCell<LineScratch>,
 }
@@ -905,6 +908,7 @@ impl Paragraph {
             dirty_delta: 0,
             dirty_to: None,
             shape_calls: 0,
+            one_word: false,
             scratch: RefCell::default(),
         }
     }
@@ -949,6 +953,7 @@ impl Paragraph {
     /// reflowing its edit would.
     pub fn take_lines(&mut self) -> Vec<LineLayout> {
         self.key = None;
+        self.one_word = false;
         std::mem::take(&mut self.lines)
     }
 
@@ -977,6 +982,10 @@ impl Paragraph {
     /// inside, in em, its trailing spaces hanging: the narrowest width the
     /// text lays out in without overflowing.
     pub fn min_content_width(&self) -> f32 {
+        // No line breaks inside one word, and it has no trailing space.
+        if self.one_word {
+            return self.lines.first().map_or(0.0, |line| line.width);
+        }
         let text = &self.text;
         let breaker = LineBreaker::with_tailoring(self.tailoring);
         let mut scratch = self.scratch.borrow_mut();
@@ -1039,6 +1048,16 @@ impl Paragraph {
         self.dirty_from = Some(TextOffset(0));
         // A whole-text replacement reflows from the top; no tail is retained, so
         // the delta is irrelevant and reset, and the whole text is dirty.
+        self.dirty_delta = 0;
+        self.dirty_to = Some(TextOffset(self.text.len()));
+    }
+
+    /// [`Self::set_text`] into the text's own buffer, as a paragraph laid out
+    /// for one text after another does without allocating.
+    pub fn set_text_in_place(&mut self, text: &str) {
+        self.text.clear();
+        self.text.push_str(text);
+        self.dirty_from = Some(TextOffset(0));
         self.dirty_delta = 0;
         self.dirty_to = Some(TextOffset(self.text.len()));
     }
@@ -1121,6 +1140,21 @@ impl Paragraph {
         if self.key == Some(key) && self.dirty_from.is_none() {
             return false;
         }
+
+        // One word lays out straight, at any width, without BiDi, breaking
+        // or a shape memo.
+        if let Some(line) = self.one_word_line(shape) {
+            self.lines.clear();
+            self.lines.push(line);
+            self.shape_calls += 1;
+            self.one_word = true;
+            self.key = Some(key);
+            self.dirty_from = None;
+            self.dirty_to = None;
+            self.dirty_delta = 0;
+            return true;
+        }
+        self.one_word = false;
 
         // A width or style change (key differs) forces reflow from the top; a
         // pure edit reflows from the dirtied line. When both, the earliest wins.
@@ -1226,6 +1260,54 @@ impl Paragraph {
         breaks.clear();
         breaks.extend(breaker.break_opportunities(text));
         self.fit_lines(&bidi, width, from, stop_floor, old_tail, breaks, shape)
+    }
+
+    /// The one line of a paragraph of one style whose text is ASCII letters
+    /// and digits alone, laid out in a left-to-right paragraph: no break
+    /// opportunity lies between two of them (UAX#14 AL and NU), none is
+    /// right to left, and each is a grapheme of its own, so it is one line of
+    /// one left-to-right run at any width, its caret stops a byte apart.
+    /// `None` for any other paragraph.
+    fn one_word_line(&self, shape: &mut ShapeFn<'_>) -> Option<LineLayout> {
+        let text = &self.text;
+        if text.is_empty()
+            || !self.styles.is_empty()
+            || matches!(
+                self.base,
+                BaseDirection::AutoRightToLeft | BaseDirection::RightToLeft
+            )
+            || !text.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        let end = TextOffset(text.len());
+        let run = DirectionRun {
+            start: TextOffset(0),
+            end,
+            level: BidiLevel(0),
+            direction: Direction::LeftToRight,
+        };
+        let span = shape(text, Direction::LeftToRight, 0);
+        let mut runs = Vec::with_capacity(span.segments.len().max(1));
+        let mut x = 0.0f32;
+        if span.segments.is_empty() {
+            let built = build_visual_run(text, &run, 0, (run.start, end), None, x);
+            x = built.visual_inline_range.1;
+            runs.push(built);
+        }
+        for segment in span.segments.iter() {
+            let start = TextOffset(segment.start as usize);
+            let range = (start, TextOffset(start.0 + segment.run.text_len as usize));
+            let built = build_visual_run(text, &run, 0, range, Some(&segment.run), x);
+            x = built.visual_inline_range.1;
+            runs.push(built);
+        }
+        Some(LineLayout {
+            runs,
+            logical_range: (TextOffset(0), end),
+            width: x,
+            rtl: false,
+        })
     }
 
     /// [`Self::compute_lines`] once the text's breaks are known.
@@ -1617,6 +1699,44 @@ mod tests {
     /// wrap width that forces a known number of lines without a magic constant.
     fn measured_width(text: &str) -> f32 {
         shape_run(text, Direction::LeftToRight).width_ems
+    }
+
+    #[test]
+    fn one_word_lays_out_as_every_paragraph_does() {
+        for (text, base) in [
+            ("001234", BaseDirection::Auto),
+            ("Hello", BaseDirection::LeftToRight),
+            ("abc123XYZ", BaseDirection::Auto),
+            ("W", BaseDirection::Auto),
+        ] {
+            for width in [f32::INFINITY, 1.0, 0.5] {
+                let mut p = Paragraph::new(text, base, 0);
+                let mut shape = fixture_shaper();
+                assert!(p.layout(width, &mut shape));
+                assert!(p.one_word, "{text:?} is one word");
+                let min = p.min_content_width();
+                let (general, _) =
+                    p.compute_lines(width, TextOffset(0), TextOffset(0), &[], &mut shape);
+                assert!(lines_eq(p.lines(), &general), "{text:?} at {width}");
+                for (a, b) in p.lines()[0].runs.iter().zip(&general[0].runs) {
+                    assert_eq!(a.glyphs.len(), b.glyphs.len());
+                    assert_eq!(a.face, b.face);
+                }
+                p.one_word = false;
+                assert_eq!(min.to_bits(), p.min_content_width().to_bits(), "{text:?}");
+            }
+        }
+        // Anything else lays out the general way.
+        for (text, base) in [
+            ("hello world", BaseDirection::Auto),
+            ("12.5", BaseDirection::Auto),
+            ("1234", BaseDirection::AutoRightToLeft),
+            ("", BaseDirection::Auto),
+        ] {
+            let mut p = Paragraph::new(text, base, 0);
+            p.layout(f32::INFINITY, &mut fixture_shaper());
+            assert!(!p.one_word, "{text:?}");
+        }
     }
 
     #[test]

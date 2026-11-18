@@ -358,7 +358,13 @@ impl Renderer {
                 {
                     return None;
                 }
-                false
+                // Glyphs over other rects move the run's extent, as a leaf
+                // that moves does.
+                let moved = !self.scene.glyph_runs.covers(run, draw.instances());
+                if moved && !self.moves_in_place(entry, index) {
+                    return None;
+                }
+                moved
             }
             (Primitive::Quads(batch), StoreRef::QuadBatch(id)) => {
                 let held = self.scene.quad_batches.get(id)?;
@@ -1013,6 +1019,42 @@ mod tests {
         });
         let (patched, _) = agree(&before, &after, &[1, 2]);
         assert_eq!(patched.r.holes, 0, "rewritten where they were lowered");
+    }
+
+    #[test]
+    fn a_run_whose_glyphs_take_other_boxes_is_rewritten_in_place() {
+        use crate::primitive::GlyphInstanceData;
+        let mut gpu = Gpu::new();
+        let texture = gpu.texture();
+        let before = kinds(texture, 0.2);
+        let mut after = before.clone();
+        // Another text of as many glyphs, each over a box of its own.
+        let Primitive::GlyphRun(run) = &mut after[7] else {
+            panic!("a glyph run");
+        };
+        let moved: Vec<GlyphInstanceData> = (run.glyphs.iter().enumerate())
+            .map(|(i, g)| GlyphInstanceData {
+                rect: rect(
+                    g.rect.x + i as f32,
+                    g.rect.y - 2.0,
+                    g.rect.w + 1.0,
+                    g.rect.h + 3.0,
+                ),
+                ..*g
+            })
+            .collect();
+        run.glyphs = moved.into();
+        let (patched, _) = agree(&before, &after, &[7]);
+        assert_eq!(patched.r.holes, 0, "rewritten where it was lowered");
+        let mut kept = Gpu::new();
+        kept.upload(&before);
+        kept.present();
+        kept.present();
+        assert!(kept.patch(&after, &[7]));
+        let shown = kept.present();
+        let mut fresh = Gpu::new();
+        fresh.upload(&after);
+        assert!(shown == fresh.present(), "pixel-identical to a fresh frame");
     }
 
     /// `n` quads in rows, moved right by `dx` and tinted `t`, as one batch

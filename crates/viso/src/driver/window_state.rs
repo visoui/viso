@@ -293,6 +293,7 @@ impl WindowState {
         let (Some(gpu), Some(text)) = (self.gpu.as_mut(), self.text.as_mut()) else {
             return;
         };
+        text.begin_round();
         self.store.take_text_requests(&mut self.text_scratch);
         let refamilied = text.set_family(self.store.text_family());
         let resized = self.store.take_text_resized() || refamilied;
@@ -338,7 +339,9 @@ impl WindowState {
             // reshape it (the store drops the request on drain). Re-declaring a
             // run (edit/rebuild) overwrites its entry; the reflow drain and the
             // trim prune freed nodes.
-            self.text_sources.insert(id, request);
+            if let Some(old) = self.text_sources.insert(id, request) {
+                self.store.recycle_text_request(old);
+            }
             if let Some(content) = content {
                 self.store.set_content_payload(id, content);
                 self.store.set_text_estimated(id, text.is_estimated(slot));
@@ -402,9 +405,15 @@ impl WindowState {
             let Some(request) = self.text_sources.get(&id) else {
                 continue;
             };
-            let sizing = self.store.text_sizing(id, request);
-            let width = text.box_width(slot);
-            let content = text.shape(&mut gpu.backend, slot, request, sizing, dpi, width);
+            // Shaped this round, it lands with the inputs it was shaped with.
+            let content = match text.render_shaped(&mut gpu.backend, slot, request, dpi) {
+                Some(content) => content,
+                None => {
+                    let sizing = self.store.text_sizing(id, request);
+                    let width = text.box_width(slot);
+                    text.shape(&mut gpu.backend, slot, request, sizing, dpi, width)
+                }
+            };
             // The request is unchanged, so its accessible name is too.
             self.store.set_reflowed_content(id, content);
             self.store.set_text_estimated(id, text.is_estimated(slot));
