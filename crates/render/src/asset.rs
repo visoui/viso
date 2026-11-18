@@ -18,6 +18,7 @@ use crate::primitive::{Path, PathCmd, Point, Rect, Rgba};
 
 pub use viso_image::raster::{
     AssetError, MAX_DIMENSION, MAX_PIXELS, RasterImage, Texels, decode_raster, decode_raster_asset,
+    decode_raster_for,
 };
 /// A converted image's bytes: an image the build converted, or one made at
 /// run time that needs no decode to show.

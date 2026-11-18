@@ -281,7 +281,7 @@ const fn unquantize_color(range: usize, v: u32) -> u8 {
 }
 
 /// Every stored weight of every weight range unquantized to `0..=64`.
-pub(super) const WEIGHTS: [[u8; 32]; WEIGHT_RANGES] = {
+pub(in crate::codec) const WEIGHTS: [[u8; 32]; WEIGHT_RANGES] = {
     let mut out = [[0; 32]; WEIGHT_RANGES];
     let mut r = 0;
     while r < WEIGHT_RANGES {
@@ -296,7 +296,7 @@ pub(super) const WEIGHTS: [[u8; 32]; WEIGHT_RANGES] = {
 };
 
 /// Every stored color value of every range unquantized to `0..=255`.
-pub(super) const COLORS: [[u8; 256]; 21] = {
+pub(in crate::codec) const COLORS: [[u8; 256]; 21] = {
     let mut out = [[0; 256]; 21];
     let mut r = MIN_COLOR_RANGE;
     while r < 21 {

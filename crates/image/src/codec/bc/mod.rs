@@ -1,5 +1,6 @@
-//! BC1, BC3 and BC7, the desktop GPUs' formats: 4×4 texels per block,
-//! sampled as stored (no sRGB decode).
+//! BC1, BC3 and BC7, the desktop GPUs' color formats, and BC4 and BC5, their
+//! formats of one and two channels of data: 4×4 texels per block, sampled as
+//! stored (no sRGB decode).
 //!
 //! - BC1: two RGB565 endpoints and a 2-bit index per texel, 8 bytes.
 //!   Endpoints in descending order pick four opaque colors; otherwise three
@@ -9,6 +10,8 @@
 //! - BC7: 16 bytes in one of eight modes trading subsets (one to three, each
 //!   its own endpoint pair, laid out by a partition table), endpoint
 //!   precision, index precision and alpha.
+//! - BC4: one channel as the alpha block of BC3, 8 bytes; BC5: two of them,
+//!   red then green, 16 bytes.
 //!
 //! The encoders fit endpoints along the principal axis of each subset's
 //! texels and refine them by least squares against the indices they select;
@@ -22,6 +25,9 @@
 mod alpha;
 mod bc7;
 mod color;
+mod rgtc;
+
+pub(in crate::codec) use bc7::{Block as Bc7Block, pack as pack_bc7, settle_anchors};
 
 use super::Effort;
 
@@ -72,6 +78,72 @@ pub fn encode_bc7(texels: &[[u8; 4]; 16], effort: Effort) -> [u8; 16] {
 /// black.
 pub fn decode_bc7(block: &[u8; 16]) -> [[u8; 4]; 16] {
     bc7::decode(block)
+}
+
+/// One 4×4 block of a channel of data, row by row, as BC4.
+pub fn encode_bc4(values: &[u8; 16], effort: Effort) -> [u8; 8] {
+    rgtc::encode(values, effort)
+}
+
+/// A BC4 block decoded, row by row.
+pub fn decode_bc4(block: &[u8; 8]) -> [u8; 16] {
+    alpha::decode(block)
+}
+
+/// One 4×4 block of two channels of data, row by row, as BC5: the first
+/// channel's BC4 block, then the second's.
+pub fn encode_bc5(values: &[[u8; 2]; 16], effort: Effort) -> [u8; 16] {
+    let mut out = [0; 16];
+    for c in 0..2 {
+        out[c * 8..c * 8 + 8].copy_from_slice(&rgtc::encode(&values.map(|v| v[c]), effort));
+    }
+    out
+}
+
+/// A BC5 block decoded, row by row.
+pub fn decode_bc5(block: &[u8; 16]) -> [[u8; 2]; 16] {
+    let (r, g) = block.split_at(8);
+    let (r, g) = (
+        alpha::decode(r.try_into().expect("8 bytes")),
+        alpha::decode(g.try_into().expect("8 bytes")),
+    );
+    std::array::from_fn(|i| [r[i], g[i]])
+}
+
+/// `values`, `width × height` of one channel row by row from the top, as
+/// BC4: rows of 8-byte blocks, top first, a partial block at an edge
+/// repeating the edge texels. Block rows spread over the machine's threads.
+///
+/// # Panics
+///
+/// When `values` does not hold `width × height` texels.
+pub fn encode_bc4_image(width: u32, height: u32, values: &[u8], effort: Effort) -> Vec<u8> {
+    rgtc::encode_image(width, height, values.as_chunks::<1>().0, effort)
+}
+
+/// `data`, a `width × height` BC4 image as [`encode_bc4_image`] lays it out,
+/// decoded to one channel row by row; `None` when it is not that image's
+/// size.
+pub fn decode_bc4_image(width: u32, height: u32, data: &[u8]) -> Option<Vec<u8>> {
+    rgtc::decode_image::<1>(width, height, data).map(|v| v.into_flattened())
+}
+
+/// `values`, `width × height` texels of two channels row by row from the
+/// top — a normal map's X and Y — as BC5, laid out as [`encode_bc4_image`]
+/// lays out BC4 with 16-byte blocks.
+///
+/// # Panics
+///
+/// When `values` does not hold `width × height` texels.
+pub fn encode_bc5_image(width: u32, height: u32, values: &[[u8; 2]], effort: Effort) -> Vec<u8> {
+    rgtc::encode_image(width, height, values, effort)
+}
+
+/// `data`, a `width × height` BC5 image as [`encode_bc5_image`] lays it out,
+/// decoded to two channels a texel row by row; `None` when it is not that
+/// image's size.
+pub fn decode_bc5_image(width: u32, height: u32, data: &[u8]) -> Option<Vec<[u8; 2]>> {
+    rgtc::decode_image(width, height, data)
 }
 
 /// The texels of a block `pick` holds for, a bit per texel.
@@ -443,6 +515,188 @@ mod tests {
             decode_bc7(&encode_bc7(&[[0; 4]; 16], Effort::Fast)),
             [[0; 4]; 16]
         );
+    }
+
+    /// A `w × h` tangent-space normal map of a bumpy, grooved surface: the
+    /// unit normals, and X and Y stored as bytes.
+    fn normal_map(w: usize, h: usize) -> (Vec<[f32; 3]>, Vec<[u8; 2]>) {
+        let height = |x: f32, y: f32| {
+            let mut v =
+                (x * 0.21).sin() * (y * 0.17).cos() * 3.0 + (x * 0.05 + y * 0.08).sin() * 6.0;
+            // Rivets on a 16-texel grid and a groove every 32.
+            let (rx, ry) = (x % 16.0 - 8.0, y % 16.0 - 8.0);
+            v += (9.0 - rx * rx - ry * ry).max(0.0).sqrt();
+            if x % 32.0 < 2.0 {
+                v -= 2.0;
+            }
+            v
+        };
+        let mut normals = Vec::with_capacity(w * h);
+        let mut stored = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let (fx, fy) = (x as f32, y as f32);
+                let dx = height(fx + 0.5, fy) - height(fx - 0.5, fy);
+                let dy = height(fx, fy + 0.5) - height(fx, fy - 0.5);
+                let len = (dx * dx + dy * dy + 1.0).sqrt();
+                let n = [-dx / len, -dy / len, 1.0 / len];
+                normals.push(n);
+                let byte = |c: f32| ((c * 0.5 + 0.5) * 255.0).round() as u8;
+                stored.push([byte(n[0]), byte(n[1])]);
+            }
+        }
+        (normals, stored)
+    }
+
+    /// The normal a shader rebuilds from stored X and Y.
+    fn rebuilt([x, y]: [u8; 2]) -> [f32; 3] {
+        let (x, y) = (f32::from(x) / 127.5 - 1.0, f32::from(y) / 127.5 - 1.0);
+        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        let len = (x * x + y * y + z * z).sqrt();
+        [x / len, y / len, z / len]
+    }
+
+    /// The mean angle in degrees between `normals` and those rebuilt from
+    /// `stored`.
+    fn mean_angle(normals: &[[f32; 3]], stored: &[[u8; 2]]) -> f64 {
+        let sum: f64 = normals
+            .iter()
+            .zip(stored)
+            .map(|(n, &s)| {
+                let r = rebuilt(s);
+                let dot = (n[0] * r[0] + n[1] * r[1] + n[2] * r[2]).clamp(-1.0, 1.0);
+                f64::from(dot.acos().to_degrees())
+            })
+            .sum();
+        sum / normals.len() as f64
+    }
+
+    /// The PSNR of one channel of data.
+    fn channel_psnr(a: &[u8], b: &[u8]) -> f64 {
+        let mse = a
+            .iter()
+            .zip(b)
+            .map(|(&p, &q)| (f64::from(p) - f64::from(q)).powi(2))
+            .sum::<f64>()
+            / a.len() as f64;
+        if mse == 0.0 {
+            f64::INFINITY
+        } else {
+            10.0 * (255.0f64 * 255.0 / mse).log10()
+        }
+    }
+
+    #[test]
+    fn bc4_decodes_both_modes() {
+        let mut block = [200, 40, 0, 0, 0, 0, 0, 0];
+        let indices: u64 = (0..16).map(|i| (i as u64 % 8) << (3 * i)).sum();
+        block[2..].copy_from_slice(&indices.to_le_bytes()[..6]);
+        let eight = [200, 40, 177, 154, 131, 109, 86, 63];
+        assert_eq!(decode_bc4(&block), std::array::from_fn(|i| eight[i % 8]));
+        block[..2].copy_from_slice(&[40, 200]);
+        let six = [40, 200, 72, 104, 136, 168, 0, 255];
+        assert_eq!(decode_bc4(&block), std::array::from_fn(|i| six[i % 8]));
+        let mut bc5 = [0u8; 16];
+        bc5[..8].copy_from_slice(&block);
+        bc5[8..10].copy_from_slice(&[9, 9]);
+        assert_eq!(decode_bc5(&bc5), std::array::from_fn(|i| [six[i % 8], 9]));
+    }
+
+    #[test]
+    fn bc4_holds_flat_and_extreme_blocks_exactly() {
+        for effort in [Effort::Fast, Effort::Thorough] {
+            for v in [0, 1, 128, 254, 255] {
+                assert_eq!(decode_bc4(&encode_bc4(&[v; 16], effort)), [v; 16]);
+            }
+            // Black, white and one gray: the six-level mode holds all three.
+            let mixed: [u8; 16] = std::array::from_fn(|i| [0, 255, 90][i % 3]);
+            assert_eq!(decode_bc4(&encode_bc4(&mixed, effort)), mixed);
+            // Two values, the eight-level mode's endpoints.
+            let two: [u8; 16] = std::array::from_fn(|i| if i < 7 { 17 } else { 230 });
+            assert_eq!(decode_bc4(&encode_bc4(&two, effort)), two);
+        }
+    }
+
+    #[test]
+    fn bc4_round_trips_a_photo_channel() {
+        let photo = fixtures::photo(64, 48);
+        for (c, floor) in [(0, 43.0), (1, 43.0)] {
+            let values: Vec<u8> = photo.iter().map(|t| t[c]).collect();
+            let fast = decode_bc4_image(64, 48, &encode_bc4_image(64, 48, &values, Effort::Fast))
+                .expect("decodes");
+            let thorough =
+                decode_bc4_image(64, 48, &encode_bc4_image(64, 48, &values, Effort::Thorough))
+                    .expect("decodes");
+            let (fast, thorough) = (
+                channel_psnr(&values, &fast),
+                channel_psnr(&values, &thorough),
+            );
+            assert!(fast > floor, "channel {c}: {fast:.2} dB");
+            assert!(thorough >= fast - 0.01, "{thorough:.2} < {fast:.2} dB");
+        }
+    }
+
+    #[test]
+    fn bc5_keeps_a_bumpy_normal_map_within_a_degree_and_a_half() {
+        let (normals, stored) = normal_map(128, 96);
+        let quantized = mean_angle(&normals, &stored);
+        for (effort, ceiling) in [(Effort::Fast, 1.55), (Effort::Thorough, 1.5)] {
+            let back = decode_bc5_image(128, 96, &encode_bc5_image(128, 96, &stored, effort))
+                .expect("decodes");
+            let angle = mean_angle(&normals, &back);
+            assert!(
+                angle < ceiling,
+                "{effort:?}: {angle:.3}° (8-bit storage alone {quantized:.3}°)"
+            );
+        }
+    }
+
+    #[test]
+    fn rgtc_images_take_partial_blocks_and_refuse_wrong_sizes() {
+        let (_, stored) = normal_map(13, 7);
+        let bytes = encode_bc5_image(13, 7, &stored, Effort::Fast);
+        assert_eq!(bytes.len(), 4 * 2 * 16);
+        let back = decode_bc5_image(13, 7, &bytes).expect("decodes");
+        assert_eq!(back.len(), 13 * 7);
+        for (s, b) in stored.iter().zip(&back) {
+            assert!(s[0].abs_diff(b[0]) <= 12 && s[1].abs_diff(b[1]) <= 12);
+        }
+        assert!(decode_bc5_image(13, 7, &bytes[1..]).is_none());
+        assert!(decode_bc4_image(13, 7, &bytes).is_none());
+        assert!(decode_bc4_image(u32::MAX, u32::MAX, &[]).is_none());
+        assert!(encode_bc4_image(0, 0, &[], Effort::Fast).is_empty());
+        // A wide image spreads over threads and agrees with block by block.
+        let (_, wide) = normal_map(256, 64);
+        let bytes = encode_bc5_image(256, 64, &wide, Effort::Fast);
+        let first: [[u8; 2]; 16] = std::array::from_fn(|i| wide[(i / 4) * 256 + i % 4]);
+        assert_eq!(bytes[..16], encode_bc5(&first, Effort::Fast));
+        let last: [[u8; 2]; 16] = std::array::from_fn(|i| wide[(60 + i / 4) * 256 + 252 + i % 4]);
+        assert_eq!(bytes[bytes.len() - 16..], encode_bc5(&last, Effort::Fast));
+    }
+
+    /// Release-mode BC4 and BC5 throughput:
+    /// `cargo test --release -p viso-image --lib rgtc_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a release-mode measurement"]
+    fn rgtc_speed() {
+        let (normals, stored) = normal_map(2048, 2048);
+        for effort in [Effort::Fast, Effort::Thorough] {
+            let start = std::time::Instant::now();
+            let bytes = encode_bc5_image(2048, 2048, &stored, effort);
+            let took = start.elapsed().as_secs_f64();
+            let start = std::time::Instant::now();
+            let back = decode_bc5_image(2048, 2048, &bytes).expect("decodes");
+            let decode = start.elapsed().as_secs_f64();
+            let mpx = 2048.0 * 2048.0 / 1e6;
+            println!(
+                "BC5 {effort:?}: encode {:.0} Mtexel/s ({:.0} MB/s of RG8), decode {:.0} Mtexel/s, \
+                 mean angle {:.3}°",
+                mpx / took,
+                mpx * 2.0 / took,
+                mpx / decode,
+                mean_angle(&normals, &back)
+            );
+        }
     }
 
     /// Release-mode speed and quality at both efforts, for the report:

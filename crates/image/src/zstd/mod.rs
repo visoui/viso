@@ -12,9 +12,6 @@
 //! format's limits and the output's size, and broken input is an error,
 //! never a panic.
 
-// Called by the KTX2 reader.
-#![cfg_attr(not(test), allow(dead_code))]
-
 mod bits;
 mod fse;
 mod literals;

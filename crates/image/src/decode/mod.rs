@@ -53,6 +53,11 @@ pub(crate) fn still(bytes: &[u8]) -> Result<RasterImage, AssetError> {
         Some(AssetFormat::Bmp) => bmp::bmp(bytes),
         Some(AssetFormat::Ico) => bmp::ico(bytes),
         Some(AssetFormat::Qoi) => qoi(bytes),
+        Some(AssetFormat::Exr | AssetFormat::Hdr) => Ok(crate::hdr::decode_hdr(bytes)?.to_raster()),
+        Some(AssetFormat::Ktx2) => crate::ktx2::decode_ktx2(
+            &viso_schema::resource::AssetBytes::Shared(bytes.into()),
+            viso_gpu_abi::SampledFormats::empty(),
+        ),
         Some(format) => Err(AssetError::Kind(format)),
         None => Err(AssetError::Format),
     }

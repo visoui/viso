@@ -83,7 +83,7 @@ pub(super) fn decode(stream: u128, range: usize, out: &mut [u8]) {
 
 /// `values`, each below the levels of range `range`, packed into a stream
 /// [`sequence_bits`] long.
-pub(super) fn encode(values: &[u8], range: usize) -> u128 {
+pub(in crate::codec) fn encode(values: &[u8], range: usize) -> u128 {
     let (base, bits) = RANGES[range];
     let mut stream = 0u128;
     let mut pos = 0;

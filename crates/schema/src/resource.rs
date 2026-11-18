@@ -63,6 +63,13 @@ pub enum AssetFormat {
     /// A Windows icon: the largest of the images it holds.
     Ico,
     Qoi,
+    /// OpenEXR: high-dynamic-range float texels.
+    Exr,
+    /// Radiance RGBE (`.hdr`): high-dynamic-range texels, an environment
+    /// map's usual format.
+    Hdr,
+    /// A KTX2 texture: GPU block formats or Basis Universal UASTC.
+    Ktx2,
     Svg,
     /// MPEG-4 video: `.mp4`, `.m4v`.
     Mp4,
@@ -137,6 +144,17 @@ impl AssetFormat {
         if bytes.starts_with(b"qoif") {
             return Some(AssetFormat::Qoi);
         }
+        if bytes.starts_with(&[0x76, 0x2f, 0x31, 0x01]) {
+            return Some(AssetFormat::Exr);
+        }
+        if bytes.starts_with(&[
+            0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+        ]) {
+            return Some(AssetFormat::Ktx2);
+        }
+        if is_radiance(bytes) {
+            return Some(AssetFormat::Hdr);
+        }
         if bytes.len() >= 12 && bytes.starts_with(b"glTF") {
             return Some(AssetFormat::Gltf);
         }
@@ -197,6 +215,9 @@ impl AssetFormat {
             AssetFormat::Bmp => "BMP",
             AssetFormat::Ico => "ICO",
             AssetFormat::Qoi => "QOI",
+            AssetFormat::Exr => "OpenEXR",
+            AssetFormat::Hdr => "Radiance HDR",
+            AssetFormat::Ktx2 => "KTX2",
             AssetFormat::Svg => "SVG",
             AssetFormat::Mp4 => "MP4",
             AssetFormat::Mov => "QuickTime",
@@ -224,6 +245,22 @@ fn is_mp3_frame(bytes: &[u8]) -> bool {
         && (b1 >> 1) & 3 == 1
         && !matches!(b2 >> 4, 0 | 15)
         && (b2 >> 2) & 3 != 3
+}
+
+/// Whether `bytes` open as a Radiance file: `#?`, a program name (`RADIANCE`,
+/// `RGBE` or another) of at most 64 printable characters, and the end of the
+/// line.
+fn is_radiance(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"#?") else {
+        return false;
+    };
+    let head = &rest[..rest.len().min(66)];
+    let Some(end) = head.iter().position(|&b| b == b'\n') else {
+        return false;
+    };
+    let name = &head[..end];
+    let name = name.strip_suffix(b"\r").unwrap_or(name);
+    !name.is_empty() && name.len() <= 64 && name.iter().all(u8::is_ascii_graphic)
 }
 
 /// Whether `bytes` open with an ISO media `ftyp` box naming an AVIF brand —
@@ -344,6 +381,21 @@ mod tests {
         ico[4] = 0;
         assert_eq!(sniff(&ico), None, "no image in it");
         assert_eq!(AssetFormat::Avif.kind(), AssetKind::Raster);
+        assert_eq!(sniff(b"v/1\x01\x02\0\0\0"), Some(AssetFormat::Exr));
+        assert_eq!(
+            sniff(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n"),
+            Some(AssetFormat::Hdr)
+        );
+        assert_eq!(sniff(b"#?RGBE\r\n"), Some(AssetFormat::Hdr));
+        assert_eq!(sniff(b"#? not a program\n"), None);
+        assert_eq!(sniff(b"#?RADIANCE"), None, "no end of line");
+        assert_eq!(
+            sniff(b"\xabKTX 20\xbb\r\n\x1a\n\0\0\0\0"),
+            Some(AssetFormat::Ktx2)
+        );
+        for format in [AssetFormat::Exr, AssetFormat::Hdr, AssetFormat::Ktx2] {
+            assert_eq!(format.kind(), AssetKind::Raster);
+        }
     }
 
     #[test]

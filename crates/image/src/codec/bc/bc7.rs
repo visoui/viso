@@ -242,17 +242,17 @@ fn anchors(subsets: usize, partition: usize) -> [usize; 3] {
 
 /// A BC7 block's fields.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-struct Block {
-    mode: usize,
-    partition: usize,
-    rotation: u32,
-    select: u32,
+pub(in crate::codec) struct Block {
+    pub(in crate::codec) mode: usize,
+    pub(in crate::codec) partition: usize,
+    pub(in crate::codec) rotation: u32,
+    pub(in crate::codec) select: u32,
     /// Stored endpoint codes by subset, endpoint and channel, without p-bits.
-    endpoints: [[[u8; 4]; 2]; 3],
+    pub(in crate::codec) endpoints: [[[u8; 4]; 2]; 3],
     /// P-bits by subset and endpoint; a shared one is in both.
-    pbits: [[u8; 2]; 3],
+    pub(in crate::codec) pbits: [[u8; 2]; 3],
     /// The index sets by texel: the first, and the second of modes 4 and 5.
-    indices: [[u8; 16]; 2],
+    pub(in crate::codec) indices: [[u8; 16]; 2],
 }
 
 /// Reads fields from the low bits of a block up.
@@ -336,7 +336,7 @@ fn parse(bytes: &[u8; 16]) -> Option<Block> {
 
 /// A block's fields as bytes; every anchor index must have its top bit
 /// clear.
-fn pack(block: &Block) -> [u8; 16] {
+pub(in crate::codec) fn pack(block: &Block) -> [u8; 16] {
     let m = &MODES[block.mode];
     let mut w = Writer::default();
     w.write(1 << block.mode, block.mode as u32 + 1);
@@ -426,7 +426,7 @@ fn texels(block: &Block) -> [[u8; 4]; 16] {
 
 /// Swaps the endpoints of every subset whose anchor index has its top bit
 /// set, inverting its indices, so the anchors store without it.
-fn settle_anchors(block: &mut Block) {
+pub(in crate::codec) fn settle_anchors(block: &mut Block) {
     let m = &MODES[block.mode];
     if m.index2_bits == 0 {
         let top = 1 << (m.index_bits - 1);

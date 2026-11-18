@@ -4,10 +4,13 @@
 //! - [`packed`]: the 16-bit formats (`Rgb565Unorm`, `Rgba4444Unorm`,
 //!   `Rgba5551Unorm`), quantized through an ordered dither so smooth ramps do
 //!   not band.
-//! - [`bc`]: BC1, BC3 and BC7, the desktop GPUs' formats.
+//! - [`bc`]: BC1, BC3 and BC7, the desktop GPUs' formats, and BC4 and BC5
+//!   for one and two channels of data.
 //! - [`etc`]: ETC2 RGB, RGB with punch-through alpha, and RGBA (EAC alpha),
 //!   mandatory on OpenGL ES 3.
 //! - [`astc`]: ASTC LDR at 4×4, 6×6 and 8×8 texel blocks, the mobile GPUs'.
+//! - [`uastc`]: Basis Universal's UASTC blocks, turned at load into ASTC,
+//!   BC7, ETC2 or texels.
 //!
 //! Each block codec works on one block of texels, row by row from its top
 //! left; [`encode`] and [`decode`] walk an image's blocks, padding a partial
@@ -22,6 +25,7 @@ pub mod astc;
 pub mod bc;
 pub mod etc;
 pub mod packed;
+pub mod uastc;
 
 use viso_gpu_abi::TextureFormat;
 

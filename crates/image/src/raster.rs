@@ -1,6 +1,7 @@
 //! A raster asset as the renderer uploads it: an encoded image — PNG, JPEG,
-//! GIF, WebP, AVIF, BMP, ICO or QOI ([`crate::decode`]) — decoded to the
-//! texture convention, or a converted image ([`crate::texture`]) read in
+//! GIF, WebP, AVIF, BMP, ICO, QOI, OpenEXR or Radiance HDR
+//! ([`crate::decode`]) — decoded to the texture convention, a KTX2 texture
+//! ([`crate::ktx2`]), or a converted image ([`crate::texture`]) read in
 //! place. An animated image decodes to its first frame here; its frames play
 //! through [`crate::animation`].
 //!
@@ -11,7 +12,7 @@
 
 use std::sync::Arc;
 
-use viso_gpu_abi::{TextureFormat, srgb};
+use viso_gpu_abi::{SampledFormats, TextureFormat, srgb};
 use viso_schema::resource::{AssetBytes, AssetFormat};
 
 /// The longest side a raster may have.
@@ -340,8 +341,26 @@ pub fn decode_raster(bytes: &[u8]) -> Result<RasterImage, AssetError> {
 ///
 /// As [`decode_raster`].
 pub fn decode_raster_asset(bytes: &AssetBytes) -> Result<RasterImage, AssetError> {
+    decode_raster_for(bytes, SampledFormats::empty())
+}
+
+/// [`decode_raster_asset`] for a device that samples `sampled`: a KTX2
+/// texture keeps its format where the device samples it, and turns UASTC
+/// into one it does ([`crate::ktx2::decode_ktx2`]); every other image
+/// decodes as there.
+///
+/// # Errors
+///
+/// As [`decode_raster`].
+pub fn decode_raster_for(
+    bytes: &AssetBytes,
+    sampled: SampledFormats,
+) -> Result<RasterImage, AssetError> {
     if crate::texture::is_texture(bytes) {
         return crate::texture::read(bytes);
+    }
+    if crate::ktx2::is_ktx2(bytes) {
+        return crate::ktx2::decode_ktx2(bytes, sampled);
     }
     decode_encoded(bytes)
 }

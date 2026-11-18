@@ -8,7 +8,7 @@
 use super::{Effort, PENALTY};
 
 /// The levels of a block with endpoints `a0` and `a1`, by index.
-fn levels(a0: u8, a1: u8) -> [u8; 8] {
+pub(super) fn levels(a0: u8, a1: u8) -> [u8; 8] {
     let (a, b) = (u32::from(a0), u32::from(a1));
     let mut out = [a0, a1, 0, 0, 0, 0, 0, 255];
     if a0 > a1 {

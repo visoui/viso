@@ -14,7 +14,9 @@ const SAMPLES: u32 = 48;
 /// the diffuse light it sheds.
 ///
 /// Build one from an equirectangular radiance map with
-/// [`from_equirect`](Self::from_equirect), or from the colors of the sky and
+/// [`from_equirect`](Self::from_equirect) — or straight from an OpenEXR or
+/// Radiance `.hdr` file of one with [`from_hdr`](Self::from_hdr) — or from
+/// the colors of the sky and
 /// the ground with [`gradient`](Self::gradient), and set it as a frame's
 /// [`environment`](super::SceneFrame::environment). Building one runs on
 /// the calling thread and costs a few milliseconds; the renderer uploads it
@@ -127,6 +129,23 @@ impl Environment {
             height: h,
             texels: radiance[..w * h].to_vec(),
         })
+    }
+
+    /// The environment of the equirectangular radiance map an OpenEXR or
+    /// Radiance `.hdr` file holds, as [`from_equirect`](Self::from_equirect)
+    /// takes it: its color channels, linear, its alpha dropped.
+    ///
+    /// # Errors
+    ///
+    /// Bytes in neither format, a malformed file, or one past the raster
+    /// limits.
+    pub fn from_hdr(bytes: &[u8]) -> Result<Environment, viso_image::AssetError> {
+        let image = viso_image::decode_hdr(bytes)?;
+        Ok(Environment::from_equirect(
+            image.width,
+            image.height,
+            &image.rgb(),
+        ))
     }
 
     /// A sky that brightens from `horizon` to `sky` overhead, over ground
@@ -373,6 +392,21 @@ mod tests {
             let r = f16_to_f32(env.texels[at]);
             assert!((r - 0.5).abs() < 0.01, "level {level}: {r}");
         }
+    }
+
+    #[test]
+    fn a_radiance_file_lights_like_its_radiance() {
+        // A 16 × 8 flat Radiance map of one color, near (0.5, 0.25, 1).
+        let mut file = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 16\n".to_vec();
+        for _ in 0..128 {
+            file.extend_from_slice(&[63, 31, 127, 129]);
+        }
+        let env = Environment::from_hdr(&file).expect("decodes");
+        let e = env.irradiance([0.0, 1.0, 0.0]);
+        for (a, b) in e.iter().zip([0.5, 0.25, 1.0]) {
+            assert!((a - b).abs() < 0.03, "{e:?}");
+        }
+        assert!(Environment::from_hdr(b"not an image").is_err());
     }
 
     #[test]

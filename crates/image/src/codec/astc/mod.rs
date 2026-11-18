@@ -22,6 +22,12 @@ mod tests;
 
 use super::Effort;
 
+pub(in crate::codec) use decode::interpolate;
+#[cfg(test)]
+pub(in crate::codec) use decode::select_partition;
+pub(in crate::codec) use ise::encode as encode_sequence;
+pub(in crate::codec) use tables::{COLORS, WEIGHTS};
+
 /// One block of premultiplied texels, `footprint.0 × footprint.1` row by row,
 /// as an ASTC LDR block of that footprint.
 ///

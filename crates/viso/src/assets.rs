@@ -361,7 +361,9 @@ pub(crate) fn decode(
         // the game that plays it, never decoded here.
         Some((format, AssetKind::Video | AssetKind::Audio)) => Err(AssetError::Kind(format)),
         #[cfg(not(viso_converted_rasters))]
-        Some((_, AssetKind::Raster)) => raster(viso_render::asset::decode_raster_asset(bytes)?),
+        Some((_, AssetKind::Raster)) => {
+            raster(viso_render::asset::decode_raster_for(bytes, sampled)?)
+        }
         #[cfg(not(viso_converted_svg))]
         Some((_, AssetKind::Vector)) => viso_render::svg::parse_svg(bytes)
             .map(|scene| AssetPayload::Vector(Arc::new(scene.into_vector())))

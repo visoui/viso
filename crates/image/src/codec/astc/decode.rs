@@ -80,7 +80,13 @@ pub(super) fn color_range(values: u32, remaining: i32) -> Option<usize> {
 
 /// The partition texel `(x, y)` of a block belongs to, as the spec's
 /// `select_partition` hashes it.
-pub(super) fn select_partition(seed: u32, x: u32, y: u32, count: u32, small: bool) -> usize {
+pub(in crate::codec) fn select_partition(
+    seed: u32,
+    x: u32,
+    y: u32,
+    count: u32,
+    small: bool,
+) -> usize {
     let (x, y, z) = if small {
         (x << 1, y << 1, 0)
     } else {
@@ -196,7 +202,7 @@ pub(super) fn interpolate16(c0: u8, c1: u8, w: u32) -> u16 {
 
 /// [`interpolate16`] narrowed to 8 bits by [`unorm8`].
 #[inline]
-pub(super) fn interpolate(c0: u8, c1: u8, w: u32) -> u8 {
+pub(in crate::codec) fn interpolate(c0: u8, c1: u8, w: u32) -> u8 {
     unorm8(interpolate16(c0, c1, w))
 }
 
