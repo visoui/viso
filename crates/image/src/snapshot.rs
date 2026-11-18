@@ -166,6 +166,27 @@ impl Image {
             rgba,
         })
     }
+
+    /// The image as a baseline JPEG file, its alpha dropped: the colors as
+    /// they are, not composited over any background.
+    ///
+    /// # Errors
+    ///
+    /// A side of zero or over 65 535 pixels, or `rgba` not `width × height`
+    /// pixels.
+    pub fn to_jpeg(
+        &self,
+        options: &crate::encode::jpeg::JpegOptions,
+    ) -> Result<Vec<u8>, crate::encode::jpeg::JpegError> {
+        use crate::encode::jpeg::{PixelLayout, encode_jpeg};
+        encode_jpeg(
+            self.width,
+            self.height,
+            &self.rgba,
+            PixelLayout::Rgba,
+            options,
+        )
+    }
 }
 
 /// Compares `actual` with `expected`, a pixel differing above `threshold`.
