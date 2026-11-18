@@ -543,16 +543,30 @@ impl LayoutTarget {
 
 /// A layout the worker returned, placed at one font size. It holds one
 /// face-cache pin on each face its lines draw with.
+///
+/// Its lines, placement and faces are shared: every node laying out the
+/// same text alike draws from one copy of each.
 #[derive(Debug)]
 struct Committed {
     target: LayoutTarget,
-    lines: Vec<LineLayout>,
+    lines: Arc<[LineLayout]>,
     /// The narrowest and widest the paragraph lays out, in em.
     content_em: ContentWidths,
     /// What `placed` was placed for.
     placing: Placing,
-    placed: PreparedLayout,
-    faces: Vec<FontFaceId>,
+    placed: Arc<PreparedLayout>,
+    faces: Arc<[FontFaceId]>,
+}
+
+/// The faces `lines` draw with, each once.
+fn faces_of(lines: &[LineLayout]) -> Arc<[FontFaceId]> {
+    let mut faces = Vec::new();
+    for run in lines.iter().flat_map(|line| &line.runs) {
+        if !faces.contains(&run.face) {
+            faces.push(run.face);
+        }
+    }
+    faces.into()
 }
 
 /// What a laid-out paragraph measures, in logical pixels.
@@ -641,7 +655,9 @@ struct TextSlot {
     /// one line running past the box. `Some(None)` when nothing drew.
     prior: Option<Option<Committed>>,
     /// Layouts sent to the worker and not yet returned, oldest first.
-    laying: Vec<(u64, LayoutTarget)>,
+    /// Each with whether it was sent for this slot, rather than another's
+    /// it follows.
+    laying: Vec<(u64, LayoutTarget, bool)>,
     committed_seq: u64,
     /// Waiting in the pending list for the next dispatch.
     queued: bool,
@@ -825,7 +841,21 @@ pub(crate) struct TextShaper {
     /// The sizes of text laid out lately, so a node asking for the same text
     /// measures exactly before its own layout lands.
     known: KnownSizes,
+    /// The slots waiting on another slot's layout of the same target, by the
+    /// layout they wait on: they commit its lines and send no job of their own.
+    followers: HashMap<u64, Vec<ParagraphSlot>>,
+    /// Emptied follower lists, kept for the next ones.
+    spare_followers: Vec<Vec<ParagraphSlot>>,
+    /// The layouts the dispatch in progress sent, by their text: the first
+    /// of a chain in `leading`.
+    leads: HashMap<Arc<str>, u32>,
+    /// Each sent layout's sequence, target, whether it was sent to show a
+    /// node drawing nothing yet, and the next with the same text.
+    leading: Vec<(u64, LayoutTarget, bool, u32)>,
 }
+
+/// The end of a chain in [`TextShaper::leading`].
+const NO_LEAD: u32 = u32::MAX;
 
 impl TextShaper {
     pub(crate) fn new() -> Self {
@@ -935,6 +965,10 @@ impl TextShaper {
             color_raster: PlatformColorRaster::new(live),
             counters: TextCounters::default(),
             known: KnownSizes::default(),
+            followers: HashMap::new(),
+            spare_followers: Vec::new(),
+            leads: HashMap::new(),
+            leading: Vec::new(),
         }
     }
 
@@ -1311,18 +1345,39 @@ impl TextShaper {
     pub(crate) fn retain_paragraphs(&mut self, mut live: impl FnMut(ParagraphSlot) -> bool) {
         let faces = &mut self.faces;
         let outbox = &mut self.outbox;
+        let followers = &mut self.followers;
+        let mut orphans: Vec<(u64, Vec<ParagraphSlot>)> = Vec::new();
         self.slots.retain(|slot, entry| {
             let keep = live(*slot);
             if !keep {
                 for committed in [&entry.drawn, &entry.staged].into_iter().flatten() {
-                    for &face in &committed.faces {
+                    for &face in committed.faces.iter() {
                         faces.unpin(face);
                     }
                 }
                 outbox.push(ToWorker::DropSlot(slot.key()));
+                // Its layouts are cancelled: what waited on them lays out
+                // on its own.
+                for &(seq, _, own) in &entry.laying {
+                    if own && let Some(waiting) = followers.remove(&seq) {
+                        orphans.push((seq, waiting));
+                    }
+                }
             }
             keep
         });
+        for (seq, mut waiting) in orphans {
+            for follower in waiting.drain(..) {
+                if let Some(f) = self.slots.get_mut(&follower)
+                    && f.laying.last().is_some_and(|&(s, ..)| s == seq)
+                    && !f.queued
+                {
+                    f.queued = true;
+                    self.pending.push(follower);
+                }
+            }
+            self.spare_followers.push(waiting);
+        }
     }
 
     /// The box width `slot`'s text is laid out to, if it wraps, cuts or
@@ -1883,13 +1938,13 @@ impl TextShaper {
         }
         for committed in [&mut entry.drawn, &mut entry.staged].into_iter().flatten() {
             if committed.placing != entry.placing {
-                committed.placed = self.place(
+                committed.placed = Arc::new(self.place(
                     &committed.target,
                     &committed.lines,
                     committed.content_em,
                     &entry.placing,
                     None,
-                );
+                ));
                 committed.placing = entry.placing.clone();
             }
         }
@@ -1914,7 +1969,7 @@ impl TextShaper {
         };
         // Once per draw, not per glyph, and folded into recency once per face
         // at the frame boundary.
-        for &face in &drawn.faces {
+        for &face in drawn.faces.iter() {
             self.faces.touch(face);
         }
         let layout = &drawn.placed;
@@ -2067,6 +2122,24 @@ impl TextShaper {
                 links: layout.links.clone(),
             })
         });
+        self.upload_dirty(backend);
+        self.text_content(entry, request, glyphs, color_glyphs, ink, fields)
+    }
+
+    /// `entry`'s drawn layout as content, drawing `glyphs` and `color_glyphs`.
+    fn text_content(
+        &self,
+        entry: &TextSlot,
+        request: &TextRequest,
+        glyphs: Vec<GlyphInstanceData>,
+        color_glyphs: Vec<GlyphInstanceData>,
+        ink: Option<Box<TextInk>>,
+        fields: bool,
+    ) -> Content {
+        let Some(drawn) = &entry.drawn else {
+            return empty_content(request, entry.bound);
+        };
+        let layout = &drawn.placed;
         let (atlas, lane) = if fields {
             let atlas = self.mtsdf_atlas.as_ref();
             (
@@ -2080,7 +2153,6 @@ impl TextShaper {
                 viso_render::GlyphLane::CoverageA8,
             )
         };
-        self.upload_dirty(backend);
         Content::Text {
             glyphs,
             atlas,
@@ -2410,16 +2482,76 @@ impl TextShaper {
     pub(crate) fn dispatch(&mut self) {
         let mut pending = std::mem::take(&mut self.pending);
         let first = self.next_seq + 1;
-        for at in pending.drain(..) {
+        let mut i = 0;
+        while let Some(&at) = pending.get(i) {
+            i += 1;
             let Some(entry) = self.slots.get_mut(&at) else {
                 continue;
             };
             if !std::mem::take(&mut entry.queued) {
                 continue;
             }
+            // The worker replaces this slot's older layouts with the new one:
+            // the slots following them lay out on their own.
+            for k in 0..entry.laying.len() {
+                let Some(seq) = self
+                    .slots
+                    .get(&at)
+                    .and_then(|e| e.laying.get(k))
+                    .and_then(|&(seq, _, own)| own.then_some(seq))
+                else {
+                    continue;
+                };
+                if let Some(mut waiting) = self.followers.remove(&seq) {
+                    for follower in waiting.drain(..) {
+                        if let Some(f) = self.slots.get_mut(&follower)
+                            && f.laying.last().is_some_and(|&(s, ..)| s == seq)
+                            && !f.queued
+                        {
+                            f.queued = true;
+                            pending.push(follower);
+                        }
+                    }
+                    self.spare_followers.push(waiting);
+                }
+            }
+            let Some(entry) = self.slots.get_mut(&at) else {
+                continue;
+            };
+            let blank = entry.drawn.is_none();
+            // A layout of the same target already sent this dispatch serves
+            // this slot too: shaping is in em, so its lines fit any size.
+            if !entry.full {
+                let mut lead = self
+                    .leads
+                    .get(&entry.target.text)
+                    .copied()
+                    .unwrap_or(NO_LEAD);
+                while let Some((seq, target, critical, next)) = self.leading.get(lead as usize) {
+                    if *target == entry.target && (*critical || !blank) {
+                        let seq = *seq;
+                        entry.laying.push((seq, entry.target.clone(), false));
+                        let spare = &mut self.spare_followers;
+                        self.followers
+                            .entry(seq)
+                            .or_insert_with(|| spare.pop().unwrap_or_default())
+                            .push(at);
+                        break;
+                    }
+                    lead = *next;
+                }
+                if lead != NO_LEAD {
+                    continue;
+                }
+            }
             self.next_seq += 1;
             let seq = self.next_seq;
-            entry.laying.push((seq, entry.target.clone()));
+            entry.laying.push((seq, entry.target.clone(), true));
+            let next = self
+                .leads
+                .insert(entry.target.text.clone(), self.leading.len() as u32)
+                .unwrap_or(NO_LEAD);
+            self.leading.push((seq, entry.target.clone(), blank, next));
             let target = &entry.target;
             self.outbox.push(ToWorker::Layout(Box::new(LayoutJob {
                 slot: at.key(),
@@ -2437,7 +2569,7 @@ impl TextShaper {
                 px: entry.placing.font_size * entry.placing.dpi,
                 dpi: entry.placing.dpi,
                 // A node with nothing drawn yet shows a hole until it lands.
-                priority: if entry.drawn.is_none() {
+                priority: if blank {
                     Priority::CriticalVisible
                 } else {
                     Priority::InteractiveEdit
@@ -2445,7 +2577,10 @@ impl TextShaper {
             })));
             self.in_flight += 1;
         }
+        pending.clear();
         self.pending = pending;
+        self.leads.clear();
+        self.leading.clear();
         if self.next_seq >= first {
             if self.batches.len() == BATCHES_KEPT {
                 self.batches.pop_front();
@@ -2695,12 +2830,12 @@ impl TextShaper {
     fn commit_layout<B: GpuBackend>(
         &mut self,
         backend: &mut B,
-        done: LayoutDone,
+        mut done: LayoutDone,
         updated: &mut Vec<ParagraphSlot>,
     ) {
-        self.admit_rastered(backend, done.glyphs);
+        self.admit_rastered(backend, std::mem::take(&mut done.glyphs));
         let needs = !done.needs.is_empty();
-        for need in done.needs {
+        for need in std::mem::take(&mut done.needs) {
             let face = match self.fallback.plan_run(
                 &need.key,
                 &need.cluster,
@@ -2736,80 +2871,108 @@ impl TextShaper {
                 face,
             });
         }
-        let at = ParagraphSlot::from_key(done.slot);
-        let Some(mut entry) = self.slots.remove(&at) else {
-            return;
-        };
-        self.counters
-            .record_shaped_runs(done.shaped_runs, done.thread == thread::current().id());
-        self.span_stats = done.spans;
-        if let Some(ledger) = done.span_ledger {
-            self.span_ledger = ledger;
-        }
-        self.layout_coverage_parses = done.coverage_parses;
-        if let Some(ledger) = done.coverage_ledger {
-            self.layout_coverage_ledger = ledger;
-        }
-        entry.shape_calls = done.shape_calls;
-        // Replies arrive in order, so every older layout still listed was
-        // superseded on the worker before it ran.
-        let target = entry
-            .laying
+        let lead = ParagraphSlot::from_key(done.slot);
+        let mut waiting = self.followers.remove(&done.seq).unwrap_or_default();
+        let lines: Arc<[LineLayout]> = done.lines.into();
+        // A face the lines draw with was dropped since they were laid out.
+        let dropped = lines
             .iter()
-            .position(|&(seq, _)| seq == done.seq)
-            .and_then(|i| entry.laying.drain(..=i).next_back())
-            .map(|(_, target)| target);
-        if let Some(target) = target {
-            // A face the lines draw with was dropped since they were laid out.
-            let dropped = done
-                .lines
+            .flat_map(|line| &line.runs)
+            .any(|run| !self.worker_faces.contains(&run.face));
+        let faces = faces_of(&lines);
+        // The placement of the last slot staged, for the next placed alike.
+        let mut shared: Option<(Placing, Arc<PreparedLayout>)> = None;
+        for (i, at) in std::iter::once(lead).chain(waiting.drain(..)).enumerate() {
+            let following = i > 0;
+            let Some(mut entry) = self.slots.remove(&at) else {
+                continue;
+            };
+            if !following {
+                self.counters
+                    .record_shaped_runs(done.shaped_runs, done.thread == thread::current().id());
+                self.span_stats = std::mem::take(&mut done.spans);
+                if let Some(ledger) = done.span_ledger.take() {
+                    self.span_ledger = ledger;
+                }
+                self.layout_coverage_parses = done.coverage_parses;
+                if let Some(ledger) = done.coverage_ledger.take() {
+                    self.layout_coverage_ledger = ledger;
+                }
+                entry.shape_calls = done.shape_calls;
+            }
+            // Replies arrive in order, so every older layout still listed was
+            // superseded on the worker before it ran. A slot following another's
+            // layout takes it only while it asks for nothing newer.
+            let target = entry
+                .laying
                 .iter()
-                .flat_map(|line| &line.runs)
-                .any(|run| !self.worker_faces.contains(&run.face));
-            if needs || dropped {
-                entry.full = true;
-                if !entry.queued {
-                    entry.queued = true;
-                    self.pending.push(at);
-                }
-            } else if done.seq > entry.committed_seq {
-                entry.committed_seq = done.seq;
-                if done.relaid {
-                    self.counters.record_shape(target.width_em != 0);
-                }
-                let staged = self.stage(target, done.lines, done.content_em, entry.placing.clone());
-                if let Some(old) = entry.staged.replace(staged) {
-                    self.unpin(&old.faces);
-                }
-                if self.try_promote(at, &mut entry) {
-                    self.report(&mut entry, at, updated);
+                .position(|&(seq, ..)| seq == done.seq)
+                .filter(|&i| !following || i + 1 == entry.laying.len())
+                .and_then(|i| entry.laying.drain(..=i).next_back())
+                .map(|(_, target, _)| target);
+            if let Some(target) = target {
+                if needs || dropped {
+                    // The lead lays out again in full; the rest follow it.
+                    entry.full |= !following;
+                    if !entry.queued {
+                        entry.queued = true;
+                        self.pending.push(at);
+                    }
+                } else if done.seq > entry.committed_seq {
+                    entry.committed_seq = done.seq;
+                    if done.relaid && !following {
+                        self.counters.record_shape(target.width_em != 0);
+                    }
+                    let placed = shared
+                        .as_ref()
+                        .filter(|(placing, _)| *placing == entry.placing)
+                        .map(|(_, placed)| placed.clone());
+                    let staged = self.stage(
+                        target,
+                        lines.clone(),
+                        done.content_em,
+                        faces.clone(),
+                        entry.placing.clone(),
+                        placed,
+                    );
+                    shared = Some((staged.placing.clone(), staged.placed.clone()));
+                    if let Some(old) = entry.staged.replace(staged) {
+                        self.unpin(&old.faces);
+                    }
+                    if self.try_promote(at, &mut entry) {
+                        self.report(&mut entry, at, updated);
+                    }
                 }
             }
+            self.slots.insert(at, entry);
         }
-        self.slots.insert(at, entry);
+        self.spare_followers.push(waiting);
     }
 
-    /// Place `lines` as `placing` asks, pinning every face they draw with.
-    /// The pins are taken before the layout they replace releases its own,
-    /// so a face both use is never unpinned in between.
+    /// Place `lines` as `placing` asks, unless `placed` already is, pinning
+    /// every face they draw with. The pins are taken before the layout they
+    /// replace releases its own, so a face both use is never unpinned in
+    /// between.
     fn stage(
         &mut self,
         target: LayoutTarget,
-        lines: Vec<LineLayout>,
+        lines: Arc<[LineLayout]>,
         content_em: ContentWidths,
+        faces: Arc<[FontFaceId]>,
         placing: Placing,
+        placed: Option<Arc<PreparedLayout>>,
     ) -> Committed {
-        let mut faces = Vec::new();
-        for run in lines.iter().flat_map(|line| &line.runs) {
-            if !faces.contains(&run.face) {
-                faces.push(run.face);
-            }
-        }
-        for &face in &faces {
+        for &face in faces.iter() {
             self.faces.pin(face);
         }
-        let placed = self.place(&target, &lines, content_em, &placing, None);
-        self.known.learn(&target, &placing, Measured::of(&placed));
+        let placed = match placed {
+            Some(placed) => placed,
+            None => {
+                let placed = self.place(&target, &lines, content_em, &placing, None);
+                self.known.learn(&target, &placing, Measured::of(&placed));
+                Arc::new(placed)
+            }
+        };
         Committed {
             target,
             lines,
@@ -4252,6 +4415,67 @@ mod tests {
         let (fast, fast_frames) = run(Duration::MAX);
         assert_eq!(slow, fast);
         assert!(slow_frames > fast_frames);
+    }
+
+    #[test]
+    fn slots_asking_for_the_same_layout_share_one_job_and_its_lines() {
+        let mut shaper = tiny_shaper();
+        let mut gpu = headless();
+        let text = wrapped("the quick brown fox jumps over the lazy dog");
+        for n in 0..3 {
+            shaper.shape_at(&mut gpu, slot(n), &text, 1.0, Some(90.0));
+        }
+        let sent = shaper.next_seq;
+        let updated = drain(&mut shaper, &mut gpu);
+        assert_eq!(
+            shaper.next_seq, 1,
+            "one layout for three slots (sent {sent})"
+        );
+        for n in 0..3 {
+            assert!(updated.contains(&slot(n)));
+        }
+        let drawn = |n| shaper.slots[&slot(n)].drawn.as_ref().expect("drawn");
+        assert!(Arc::ptr_eq(&drawn(0).lines, &drawn(2).lines));
+        assert!(Arc::ptr_eq(&drawn(0).placed, &drawn(2).placed));
+        assert!(shaper.followers.is_empty());
+        let one = shaper.shape_at(&mut gpu, slot(0), &text, 1.0, Some(90.0));
+        let three = shaper.shape_at(&mut gpu, slot(2), &text, 1.0, Some(90.0));
+        assert_eq!(one, three);
+    }
+
+    #[test]
+    fn a_follower_whose_lead_moves_on_lays_out_its_own_text() {
+        let mut shaper = tiny_shaper();
+        let mut gpu = headless();
+        let first = wrapped("tick tock tick tock");
+        let second = wrapped("a different line");
+        shaper.shape_at(&mut gpu, slot(0), &first, 1.0, Some(90.0));
+        shaper.shape_at(&mut gpu, slot(1), &first, 1.0, Some(90.0));
+        shaper.dispatch();
+        // The lead asks for something else before its first layout lands.
+        shaper.shape_at(&mut gpu, slot(0), &second, 1.0, Some(90.0));
+        drain(&mut shaper, &mut gpu);
+        let text_of = |n| {
+            let drawn = shaper.slots[&slot(n)].drawn.as_ref().expect("drawn");
+            drawn.target.text.to_string()
+        };
+        assert_eq!(text_of(0), "a different line");
+        assert_eq!(text_of(1), "tick tock tick tock");
+        assert!(shaper.followers.is_empty());
+    }
+
+    #[test]
+    fn a_dropped_lead_leaves_its_follower_to_lay_out_alone() {
+        let mut shaper = tiny_shaper();
+        let mut gpu = headless();
+        let text = wrapped("tick tock tick tock");
+        shaper.shape_at(&mut gpu, slot(0), &text, 1.0, Some(90.0));
+        shaper.shape_at(&mut gpu, slot(1), &text, 1.0, Some(90.0));
+        shaper.dispatch();
+        shaper.retain_paragraphs(|at| at != slot(0));
+        drain(&mut shaper, &mut gpu);
+        assert!(shaper.slots[&slot(1)].drawn.is_some());
+        assert!(shaper.followers.is_empty());
     }
 
     /// Run the worker until it owes nothing, committing everything it
