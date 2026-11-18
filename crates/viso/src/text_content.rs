@@ -509,6 +509,146 @@ impl ParagraphSlot {
     }
 }
 
+/// Values by [`ParagraphSlot`], each a vector index away and tagged with
+/// the generation it belongs to: a newer node at the index finds nothing.
+struct SlotTable<V> {
+    cells: Vec<Option<(u32, V)>>,
+}
+
+impl<V> Default for SlotTable<V> {
+    fn default() -> Self {
+        Self { cells: Vec::new() }
+    }
+}
+
+impl<V> SlotTable<V> {
+    #[inline]
+    fn get(&self, at: &ParagraphSlot) -> Option<&V> {
+        match self.cells.get(at.index as usize) {
+            Some(Some((generation, value))) if *generation == at.generation => Some(value),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self, at: &ParagraphSlot) -> Option<&mut V> {
+        match self.cells.get_mut(at.index as usize) {
+            Some(Some((generation, value))) if *generation == at.generation => Some(value),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, at: &ParagraphSlot) -> Option<V> {
+        let cell = self.cells.get_mut(at.index as usize)?;
+        if cell.as_ref()?.0 != at.generation {
+            return None;
+        }
+        cell.take().map(|(_, value)| value)
+    }
+
+    /// Put `value` at `at`, handing back what held its index before, with
+    /// the slot it held it for.
+    #[inline]
+    fn insert(&mut self, at: ParagraphSlot, value: V) -> Option<(ParagraphSlot, V)> {
+        let i = at.index as usize;
+        if i >= self.cells.len() {
+            self.cells.resize_with(i + 1, || None);
+        }
+        self.cells[i]
+            .replace((at.generation, value))
+            .map(|(generation, value)| {
+                (
+                    ParagraphSlot {
+                        index: at.index,
+                        generation,
+                    },
+                    value,
+                )
+            })
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (ParagraphSlot, &V)> {
+        self.cells.iter().enumerate().filter_map(|(i, cell)| {
+            let (generation, value) = cell.as_ref()?;
+            Some((
+                ParagraphSlot {
+                    index: i as u32,
+                    generation: *generation,
+                },
+                value,
+            ))
+        })
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn iter_mut(&mut self) -> impl Iterator<Item = (ParagraphSlot, &mut V)> {
+        self.cells.iter_mut().enumerate().filter_map(|(i, cell)| {
+            let (generation, value) = cell.as_mut()?;
+            Some((
+                ParagraphSlot {
+                    index: i as u32,
+                    generation: *generation,
+                },
+                value,
+            ))
+        })
+    }
+
+    fn values(&self) -> impl Iterator<Item = &V> {
+        self.cells
+            .iter()
+            .filter_map(|cell| cell.as_ref().map(|(_, value)| value))
+    }
+
+    /// Keep the values `keep` accepts.
+    fn retain(&mut self, mut keep: impl FnMut(&ParagraphSlot, &mut V) -> bool) {
+        for (i, cell) in self.cells.iter_mut().enumerate() {
+            if let Some((generation, value)) = cell {
+                let at = ParagraphSlot {
+                    index: i as u32,
+                    generation: *generation,
+                };
+                if !keep(&at, value) {
+                    *cell = None;
+                }
+            }
+        }
+    }
+}
+
+impl<V> std::ops::Index<&ParagraphSlot> for SlotTable<V> {
+    type Output = V;
+
+    fn index(&self, at: &ParagraphSlot) -> &V {
+        self.get(at).expect("no value at the slot")
+    }
+}
+
+/// Let go of what `entry`, the slot of a node gone, holds: its faces' pins
+/// and the worker's paragraph. Its layouts are cancelled, so what waited on
+/// them goes onto `orphans` to lay out on its own.
+fn release_slot(
+    faces: &mut FontCache,
+    outbox: &mut Vec<ToWorker>,
+    followers: &mut crate::slot_map::SlotMap<u64, Vec<ParagraphSlot>>,
+    orphans: &mut Vec<(u64, Vec<ParagraphSlot>)>,
+    slot: ParagraphSlot,
+    entry: &TextSlot,
+) {
+    for committed in [&entry.drawn, &entry.staged].into_iter().flatten() {
+        for &face in committed.faces.iter() {
+            faces.unpin(face);
+        }
+    }
+    outbox.push(ToWorker::DropSlot(slot.key()));
+    for &(seq, _, own) in &entry.laying {
+        if own && let Some(waiting) = followers.remove(&seq) {
+            orphans.push((seq, waiting));
+        }
+    }
+}
+
 impl From<NodeId> for ParagraphSlot {
     fn from(id: NodeId) -> Self {
         Self {
@@ -843,9 +983,9 @@ pub(crate) struct TextShaper {
     last_faces: Arc<[FontFaceId]>,
     /// The quads of the run drawn last, kept for the next to build in.
     quad_scratch: Vec<GlyphInstanceData>,
-    /// Every mounted text node, pruned with the tree. Boxed: a slot is taken
-    /// out and put back each time it is shaped or committed.
-    slots: crate::slot_map::SlotMap<ParagraphSlot, Box<TextSlot>>,
+    /// Every mounted text node by its slot, pruned with the tree. Boxed: a
+    /// slot is taken out and put back each time it is shaped or committed.
+    slots: SlotTable<Box<TextSlot>>,
     /// Slots whose target changed since the last dispatch.
     pending: Vec<ParagraphSlot>,
     /// The locale the latest layout target named, shared by the next that
@@ -1279,7 +1419,7 @@ impl TextShaper {
             }
         }
         let mut affected = Vec::new();
-        for (&at, entry) in &mut self.slots {
+        for (at, entry) in self.slots.iter_mut() {
             let uses = retired.contains(&entry.target.base)
                 || [&entry.drawn, &entry.staged]
                     .into_iter()
@@ -1455,22 +1595,33 @@ impl TextShaper {
         self.slots.retain(|slot, entry| {
             let keep = live(*slot);
             if !keep {
-                for committed in [&entry.drawn, &entry.staged].into_iter().flatten() {
-                    for &face in committed.faces.iter() {
-                        faces.unpin(face);
-                    }
-                }
-                outbox.push(ToWorker::DropSlot(slot.key()));
-                // Its layouts are cancelled: what waited on them lays out
-                // on its own.
-                for &(seq, _, own) in &entry.laying {
-                    if own && let Some(waiting) = followers.remove(&seq) {
-                        orphans.push((seq, waiting));
-                    }
-                }
+                release_slot(faces, outbox, followers, &mut orphans, *slot, entry);
             }
             keep
         });
+        self.requeue_orphans(orphans);
+    }
+
+    /// Put `entry` back at `at`. What held the index for an older node is
+    /// let go as a pruned slot is.
+    fn put(&mut self, at: ParagraphSlot, entry: Box<TextSlot>) {
+        if let Some((old, entry)) = self.slots.insert(at, entry) {
+            let mut orphans = Vec::new();
+            release_slot(
+                &mut self.faces,
+                &mut self.outbox,
+                &mut self.followers,
+                &mut orphans,
+                old,
+                &entry,
+            );
+            self.requeue_orphans(orphans);
+        }
+    }
+
+    /// Queue each slot that followed a cancelled layout to lay out on its
+    /// own.
+    fn requeue_orphans(&mut self, orphans: Vec<(u64, Vec<ParagraphSlot>)>) {
         for (seq, mut waiting) in orphans {
             for follower in waiting.drain(..) {
                 if let Some(f) = self.slots.get_mut(&follower)
@@ -2000,12 +2151,12 @@ impl TextShaper {
     ) -> Option<Content> {
         let mut entry = self.slots.remove(&slot)?;
         if entry.shaped != self.round || entry.placing.dpi != dpi_factor {
-            self.slots.insert(slot, entry);
+            self.put(slot, entry);
             return None;
         }
         self.try_promote(slot, &mut entry);
         let content = self.render(backend, slot, &entry, request, dpi_factor);
-        self.slots.insert(slot, entry);
+        self.put(slot, entry);
         Some(content)
     }
 
@@ -2156,11 +2307,11 @@ impl TextShaper {
             for &face in entry.drawn.iter().flat_map(|drawn| drawn.faces.iter()) {
                 self.faces.touch(face);
             }
-            self.slots.insert(slot, entry);
+            self.put(slot, entry);
             return None;
         }
         let content = self.render(backend, slot, &entry, request, dpi_factor);
-        self.slots.insert(slot, entry);
+        self.put(slot, entry);
         Some(content)
     }
 
@@ -2946,13 +3097,13 @@ impl TextShaper {
         for at in std::mem::take(&mut self.startup.redraw) {
             if let Some(mut entry) = self.slots.remove(&at) {
                 self.report(&mut entry, at, updated);
-                self.slots.insert(at, entry);
+                self.put(at, entry);
             }
         }
         for at in std::mem::take(&mut self.lost) {
             if let Some(mut entry) = self.slots.remove(&at) {
                 self.report(&mut entry, at, updated);
-                self.slots.insert(at, entry);
+                self.put(at, entry);
             }
         }
         if self.ready.is_empty() {
@@ -3091,7 +3242,7 @@ impl TextShaper {
                     };
                     self.try_promote(at, &mut entry);
                     self.report(&mut entry, at, updated);
-                    self.slots.insert(at, entry);
+                    self.put(at, entry);
                 }
                 waiters.append(&mut self.raster_waiters);
                 self.raster_waiters = waiters;
@@ -3226,7 +3377,7 @@ impl TextShaper {
                     }
                 }
             }
-            self.slots.insert(at, entry);
+            self.put(at, entry);
         }
         self.spare_followers.push(waiting);
     }
@@ -3625,7 +3776,7 @@ impl TextShaper {
             return;
         }
         let lost = &self.lost_glyphs;
-        for (&at, entry) in self.slots.iter() {
+        for (at, entry) in self.slots.iter() {
             let draws_lost = [
                 entry.drawn.as_ref(),
                 entry.prior.as_ref().and_then(Option::as_ref),
@@ -4954,7 +5105,7 @@ mod tests {
             let drawn = shaper.slots[&slot(0)].drawn.as_ref().expect("drawn");
             drawn.faces.clone()
         };
-        assert_eq!(drawn(&shaper), [old]);
+        assert_eq!(*drawn(&shaper), [old]);
 
         assert!(shaper.replace_packaged(1, TEST_FONT.into()).is_empty());
         let bytes: Arc<[u8]> = TEST_FONT.into();
@@ -4969,7 +5120,7 @@ mod tests {
         assert_eq!(glyph_count(&content), 2);
         let new = shaper.primary.expect("the packaged family again");
         assert_ne!(new, old);
-        assert_eq!(drawn(&shaper), [new]);
+        assert_eq!(*drawn(&shaper), [new]);
         let (read, _) = shaper.resolver.face_bytes(new).expect("read");
         assert_eq!(read.as_ptr(), bytes.as_ptr(), "the replacement's bytes");
         shaper.end_frame();
