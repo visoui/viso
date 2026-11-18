@@ -215,6 +215,7 @@ regex = "1.13"
 # path uses; decoded RGBA is premultiplied into the color glyph atlas.
 zune-png = "0.5"
 miniz_oxide = "0.9"
+zune-inflate = { version = "0.2", default-features = false, features = ["zlib", "std"] }
 zune-jpeg = "0.5"
 zune-core = "0.5"
 # The other raster formats an image asset may be in: BMP and QOI of the same

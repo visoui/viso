@@ -6,3 +6,11 @@ Geofabrik extract luxembourg-latest.osm.pbf of 2026-10-26.
 
 Map data © OpenStreetMap contributors, available under the Open Database
 Licence (ODbL) 1.0: https://www.openstreetmap.org/copyright
+
+small.gpkg
+
+A synthetic GeoPackage made with Python's sqlite3 (SQLite 3.53, 1 KiB pages,
+vacuumed): a Web Mercator tile pyramid of zooms 0–3 whose tiles' bytes name
+them, inserted in a shuffled order, and a feature table `places` of 120
+points, lines and polygons (some with holes, some with notes long enough to
+overflow their page) in EPSG:4326 GeoPackage geometry blobs.

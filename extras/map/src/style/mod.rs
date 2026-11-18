@@ -411,6 +411,9 @@ pub enum DemEncoding {
     Terrarium,
     /// `−10000 + (R × 65536 + G × 256 + B) × 0.1` meters.
     MapboxRgb,
+    /// Meters as they are, as [`encode_meters`](crate::raster::encode_meters)
+    /// writes them: what a GeoTIFF elevation source serves.
+    Meters,
 }
 
 /// What a layer draws.

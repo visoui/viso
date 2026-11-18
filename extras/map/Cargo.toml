@@ -19,6 +19,7 @@ viso-ui = { workspace = true }
 viso-ende = { workspace = true }
 viso-widgets = { workspace = true }
 miniz_oxide = { workspace = true }
+zune-inflate = { workspace = true }
 
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }

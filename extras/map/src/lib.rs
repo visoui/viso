@@ -13,6 +13,7 @@ pub mod camera;
 pub mod geo;
 pub mod geojson;
 pub mod icons;
+pub mod ingest;
 pub mod label;
 pub mod load;
 pub mod mvt;

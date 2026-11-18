@@ -250,8 +250,58 @@ pub fn decode_image(tile: TileId, bytes: &[u8]) -> Result<Arc<RasterImage>, Serv
         .map_err(|e| failed(tile, e))
 }
 
+/// The first bytes of an elevation tile [`encode_meters`] writes.
+const METERS_MAGIC: &[u8; 4] = b"VDEM";
+
+/// `dem` as the bytes of an elevation tile read by
+/// [`DemEncoding::Meters`]: a tag, its width and height, then each
+/// elevation, all little-endian.
+pub fn encode_meters(dem: &Dem) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + dem.meters.len() * 4);
+    out.extend_from_slice(METERS_MAGIC);
+    out.extend_from_slice(&dem.width.to_le_bytes());
+    out.extend_from_slice(&dem.height.to_le_bytes());
+    for m in &dem.meters {
+        out.extend_from_slice(&m.to_le_bytes());
+    }
+    out
+}
+
+fn decode_meters(tile: TileId, bytes: &[u8]) -> Result<Dem, ServiceError> {
+    let word = |i: usize| {
+        bytes
+            .get(i..i + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    if bytes.get(..4) != Some(METERS_MAGIC) {
+        return Err(failed(tile, "not an elevation tile"));
+    }
+    let (Some(width), Some(height)) = (word(4), word(8)) else {
+        return Err(failed(tile, "a cut elevation tile"));
+    };
+    let n = width as usize * height as usize;
+    let body = bytes
+        .get(12..12 + n * 4)
+        .filter(|_| width > 0 && height > 0)
+        .ok_or_else(|| failed(tile, "a cut elevation tile"))?;
+    let meters = body
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    Ok(Dem {
+        width,
+        height,
+        meters,
+    })
+}
+
 /// A terrain tile's elevations, read from its pixels by `encoding`.
 pub fn decode_dem(tile: TileId, bytes: &[u8], encoding: DemEncoding) -> Result<Dem, ServiceError> {
+    if encoding == DemEncoding::Meters {
+        return decode_meters(tile, bytes);
+    }
     let image = decode_raster(bytes).map_err(|e| failed(tile, e))?;
     let pixels = image
         .to_straight_rgba8()
@@ -265,6 +315,7 @@ pub fn decode_dem(tile: TileId, bytes: &[u8], encoding: DemEncoding) -> Result<D
             match encoding {
                 DemEncoding::Terrarium => r * 256.0 + g + b / 256.0 - 32768.0,
                 DemEncoding::MapboxRgb => -10000.0 + (r * 65536.0 + g * 256.0 + b) * 0.1,
+                DemEncoding::Meters => unreachable!("read above"),
             }
         })
         .collect();
@@ -400,6 +451,14 @@ pub(crate) mod tests {
         let dem = decode_dem(tile, &png(1, 1, &mb), DemEncoding::MapboxRgb).unwrap();
         assert!((dem.meters[0] - 1000.0).abs() < 0.01);
         assert!(decode_dem(tile, b"nope", DemEncoding::Terrarium).is_err());
+        let raw = Dem {
+            width: 2,
+            height: 1,
+            meters: vec![-3.5, 4810.25],
+        };
+        let bytes = encode_meters(&raw);
+        assert_eq!(decode_dem(tile, &bytes, DemEncoding::Meters).unwrap(), raw);
+        assert!(decode_dem(tile, &bytes[..15], DemEncoding::Meters).is_err());
     }
 
     /// `f` over pixel columns `x0..x0 + 8` and 8 rows: one of a row of tiles

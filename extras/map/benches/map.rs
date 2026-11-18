@@ -1,5 +1,6 @@
 //! What the map costs: a tile's build off the loop (decode, tessellate,
-//! extract labels), its raise into a 3D model for a tilted camera (flat and
+//! extract labels), a Cloud Optimized GeoTIFF tile decoded and resampled,
+//! its raise into a 3D model for a tilted camera (flat and
 //! over relief), and the view's own work in a frame of a drag (its pointer
 //! handler and structure hook, the frame's layout and paint aside).
 //!
@@ -209,5 +210,41 @@ fn pan_frame(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, tile_build, tile_raise, pan_frame);
+/// A Float32 elevation COG, Deflate with the floating-point predictor, in
+/// 200-pixel tiles: one tile decoded, and one map tile resampled from the
+/// COG tiles under it.
+fn cog_tile(c: &mut Criterion) {
+    use viso_map::ingest::geotiff::{GeoTiff, write::cog};
+    let file = cog(2048, 200, |x, y| {
+        ((x * 0.01).sin() * (y * 0.013).cos() * 900.0 + 1200.0) as f32
+    });
+    let g = GeoTiff::read(file.as_slice()).expect("reads");
+    let image = g.image();
+    let index = image.chunk_index(3, 2, 0);
+    let range = image.chunk_range(index).expect("a chunk");
+    let bytes = file[range.start as usize..range.end as usize].to_vec();
+    c.bench_function("cog/decode_tile_200_f32_deflate_fp", |b| {
+        b.iter(|| black_box(g.decode(0, index, &bytes).expect("decodes")));
+    });
+    // Zoom 3 at 256 pixels reads the full image (2048 across): map tile
+    // (3, 3, 2) spans pixels 768..1024 and 512..768, parts of six COG
+    // tiles.
+    let tile = TileId::new(3, 3, 2);
+    let plan = g
+        .plan(tile, 256, g.level_for(3, 256))
+        .expect("plans")
+        .expect("covers");
+    assert_eq!(plan.chunks.len(), 6);
+    c.bench_function("cog/elevation_map_tile_256", |b| {
+        b.iter(|| {
+            black_box(
+                g.elevation_tile(file.as_slice(), tile, 256)
+                    .expect("reads")
+                    .expect("covers"),
+            )
+        });
+    });
+}
+
+criterion_group!(benches, tile_build, cog_tile, tile_raise, pan_frame);
 criterion_main!(benches);

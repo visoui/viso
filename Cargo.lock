@@ -3521,6 +3521,7 @@ dependencies = [
  "viso-text",
  "viso-ui",
  "viso-widgets",
+ "zune-inflate",
 ]
 
 [[package]]
