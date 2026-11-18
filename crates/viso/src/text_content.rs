@@ -758,6 +758,10 @@ struct TextSlot {
     target: LayoutTarget,
     /// The box width the text was shaped for, when it depends on it.
     bound: Option<f32>,
+    /// Whether no box width it is given changes its lines or their place:
+    /// it neither wraps, cuts nor aligns. What drew before its newest
+    /// layout then never draws again.
+    width_ignored: bool,
     /// How its lines are placed now.
     placing: Placing,
     /// The size and direction it was last shaped for.
@@ -794,6 +798,7 @@ impl TextSlot {
         Self {
             target,
             bound: None,
+            width_ignored: false,
             placing: Placing::default(),
             sizing: None,
             drawn: None,
@@ -2100,7 +2105,8 @@ impl TextShaper {
             .as_ref()
             .and_then(|entry| entry.drawn.as_ref())
             .is_some_and(|drawn| drawn.lines.iter().any(|line| line.rtl));
-        let bound = match request.style.width_use(request.soft_wrap, rtl) {
+        let width_use = request.style.width_use(request.soft_wrap, rtl);
+        let bound = match width_use {
             WidthUse::Ignored => None,
             WidthUse::Narrower | WidthUse::Any => max_width,
         };
@@ -2161,6 +2167,7 @@ impl TextShaper {
             }
         };
         entry.bound = bound;
+        entry.width_ignored = width_use == WidthUse::Ignored;
         entry.placing = Placing {
             font_size: size,
             dpi: dpi_factor,
@@ -2713,7 +2720,11 @@ impl TextShaper {
             return false;
         }
         let staged = entry.staged.take();
-        let measured = staged.as_ref().is_some_and(|s| s.placing.width.is_none());
+        // A run whose width matters, laid out unconstrained to be measured.
+        let measured = staged.as_ref().is_some_and(|s| {
+            s.placing.width.is_none()
+                && !(entry.width_ignored && !s.lines.iter().any(|line| line.rtl))
+        });
         let old = std::mem::replace(&mut entry.drawn, staged);
         if measured {
             // The oldest of the frame is the one that drew.
