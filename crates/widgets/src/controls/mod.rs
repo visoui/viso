@@ -44,6 +44,7 @@ mod text_input;
 mod time_picker;
 mod toast;
 mod toggle;
+mod toolbar;
 pub(crate) mod tooltip;
 
 pub use adaptive_navigation::{
@@ -105,4 +106,7 @@ pub use text_input::{TextInput, TextInputStyle, text_input};
 pub use time_picker::{TimeNames, TimePicker, TimePickerStyle, time_picker};
 pub use toast::{Toast, ToastEdge, ToastHandle, ToastStyle, toast};
 pub use toggle::{Toggle, ToggleStyle, toggle};
+pub use toolbar::{
+    Toolbar, ToolbarHandle, ToolbarItem, ToolbarStyle, give_way, toolbar, toolbar_item,
+};
 pub use tooltip::{TOOLTIP_GRACE, TOOLTIP_LINGER, TOOLTIP_TOUCH, Tooltip, TooltipStyle, tooltip};

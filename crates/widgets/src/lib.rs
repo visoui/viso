@@ -103,6 +103,9 @@ pub use controls::{
 pub use controls::{Stepper, StepperStyle, stepper};
 pub use controls::{TOOLTIP_GRACE, TOOLTIP_LINGER, TOOLTIP_TOUCH, Tooltip, TooltipStyle, tooltip};
 pub use controls::{TimeNames, TimePicker, TimePickerStyle, time_picker};
+pub use controls::{
+    Toolbar, ToolbarHandle, ToolbarItem, ToolbarStyle, give_way, toolbar, toolbar_item,
+};
 pub use document::{
     Document, DocumentStyle, DocumentText, MathTypesetter, TypesetMath, html, markdown,
 };
