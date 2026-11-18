@@ -368,11 +368,7 @@ fn long_lines_wrap_to_the_width_and_keys_move_a_row_at_a_time() {
 
 fn with_inlays_and_diagnostics(e: CodeEditor) -> CodeEditor {
     e.setup(|s| {
-        s.set_inlays(vec![Inlay {
-            at: 5,
-            text: ": Int".into(),
-            kind: InlayKind::Type,
-        }]);
+        s.set_inlays(vec![Inlay::new(5, ": Int", InlayKind::Type)]);
         s.decorations_mut().set(
             DIAGNOSTICS,
             vec![Decoration::diagnostic(
@@ -417,6 +413,49 @@ fn inlays_and_diagnostics_draw_where_their_text_is() {
         &[focus(), key(Key::End), key(Key::Home), key(Key::Right)],
     );
     assert_eq!(carets(&handle()), [1]);
+    setup(None);
+}
+
+fn with_hints_of_each_kind(e: CodeEditor) -> CodeEditor {
+    e.setup(|s| {
+        s.set_inlays(vec![
+            Inlay::new(5, ": Int", InlayKind::Type),
+            Inlay::new(12, "x:", InlayKind::Parameter).padded(false, true),
+        ]);
+    })
+}
+
+#[test]
+fn hints_of_each_kind_draw_in_their_own_look_their_padding_outside_their_box() {
+    setup(Some(with_hints_of_each_kind));
+    let _app = run("let a = add(1)", &[focus()]);
+    let h = handle();
+    let theme = Theme::default();
+    let (cell, _, x) = metrics();
+    let row = &h.drawn()[0];
+    let texts: Vec<&str> = row.text.iter().map(|t| t.3.as_str()).collect();
+    assert_eq!(texts, ["let a", ": Int", " = add(", "x:", "1)"]);
+    // A type in the hint color, a parameter's name in its own.
+    assert!(row.colors[1].iter().all(|&c| c == theme.inlay_text));
+    assert!(row.colors[3].iter().all(|&c| c == theme.inlay_parameter));
+    assert_ne!(theme.inlay_text, theme.inlay_parameter);
+    assert!(theme.inlay(InlayKind::Parameter).italic);
+    // The padded hint's box spans its text and room, not its padding:
+    // three cells from where it starts, then a cell of space before `1`.
+    let start = x + (12.0 + 6.0) * cell;
+    let boxes: Vec<_> = row
+        .marks
+        .iter()
+        .filter(|m| m.4 == theme.inlay_background)
+        .collect();
+    assert_eq!(boxes.len(), 2);
+    let b = boxes[1];
+    assert!(
+        b.1 >= start && b.1 + b.3 <= start + 3.0 * cell + 0.5,
+        "{b:?}"
+    );
+    let one = row.text[4].1;
+    assert!((one - (start + 4.0 * cell)).abs() < 0.5, "{one}");
     setup(None);
 }
 

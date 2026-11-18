@@ -705,6 +705,31 @@ fn completion_kind(n: f64) -> CompletionKind {
         .unwrap_or_default()
 }
 
+/// The inlay of LSP inlay hint `h` in `text`: its label's parts joined,
+/// the space around it and the server's padding flags as padding; none
+/// for a hint with nothing to show.
+fn inlay_hint(h: &JsonValue, text: &Rope, enc: Encoding) -> Option<Inlay> {
+    let at = wire::offset(text, h.get("position")?, enc)?;
+    let label = match h.get("label")? {
+        JsonValue::String(s) => s.clone(),
+        JsonValue::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p.get("value")?.as_str())
+            .collect(),
+        _ => return None,
+    };
+    let kind = match h.get("kind").and_then(JsonValue::as_f64) {
+        Some(1.0) => InlayKind::Type,
+        Some(2.0) => InlayKind::Parameter,
+        _ => InlayKind::Other,
+    };
+    let pad = |key: &str| h.get(key).and_then(JsonValue::as_bool).unwrap_or(false);
+    let before = pad("paddingLeft") || label.starts_with(char::is_whitespace);
+    let after = pad("paddingRight") || label.ends_with(char::is_whitespace);
+    let shown = label.trim();
+    (!shown.is_empty()).then(|| Inlay::new(at, shown, kind).padded(before, after))
+}
+
 fn completion(item: &JsonValue, text: &Rope, enc: Encoding) -> Option<Completion> {
     let label = item.get("label")?.as_str()?.to_owned();
     let get = |k: &str| item.get(k).and_then(JsonValue::as_str).map(str::to_owned);
@@ -898,27 +923,7 @@ impl LanguageService for LspClient {
                         .as_array()
                         .unwrap_or(&[])
                         .iter()
-                        .filter_map(|h| {
-                            let at = wire::offset(text, h.get("position")?, enc)?;
-                            let label = match h.get("label")? {
-                                JsonValue::String(s) => s.clone(),
-                                JsonValue::Array(parts) => parts
-                                    .iter()
-                                    .filter_map(|p| p.get("value")?.as_str())
-                                    .collect(),
-                                _ => return None,
-                            };
-                            let kind = match h.get("kind").and_then(JsonValue::as_f64) {
-                                Some(1.0) => InlayKind::Type,
-                                Some(2.0) => InlayKind::Parameter,
-                                _ => InlayKind::Other,
-                            };
-                            Some(Inlay {
-                                at,
-                                text: label.trim().to_owned(),
-                                kind,
-                            })
-                        })
+                        .filter_map(|h| inlay_hint(h, text, enc))
                         .collect(),
                 )
             },
@@ -973,6 +978,38 @@ fn incremental(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inlay_hint_joins_its_parts_and_keeps_its_padding() {
+        let text = Rope::from("let n = f(1);");
+        let ty = JsonValue::parse(
+            r#"{"position":{"line":0,"character":5},"label":[{"value":": "},{"value":"usize"}],"kind":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            inlay_hint(&ty, &text, Encoding::Utf16),
+            Some(Inlay::new(5, ": usize", InlayKind::Type))
+        );
+        let param = JsonValue::parse(
+            r#"{"position":{"line":0,"character":10},"label":"x:","kind":2,"paddingRight":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            inlay_hint(&param, &text, Encoding::Utf16),
+            Some(Inlay::new(10, "x:", InlayKind::Parameter).padded(false, true))
+        );
+        // Space in the label is padding too; an empty one shows nothing.
+        let spaced =
+            JsonValue::parse(r#"{"position":{"line":0,"character":12},"label":" -> i32"}"#)
+                .unwrap();
+        assert_eq!(
+            inlay_hint(&spaced, &text, Encoding::Utf16),
+            Some(Inlay::new(12, "-> i32", InlayKind::Other).padded(true, false))
+        );
+        let empty =
+            JsonValue::parse(r#"{"position":{"line":0,"character":1},"label":"  "}"#).unwrap();
+        assert_eq!(inlay_hint(&empty, &text, Encoding::Utf16), None);
+    }
 
     #[test]
     fn hover_markdown_keeps_the_code_without_its_fences() {

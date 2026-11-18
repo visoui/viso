@@ -4,6 +4,7 @@ use viso_ui::Rgba;
 
 use crate::decoration::Severity;
 use crate::highlight::TokenKind;
+use crate::session::InlayKind;
 
 /// The linear color of sRGB `0xRRGGBB`.
 fn hex(v: u32) -> Rgba {
@@ -66,7 +67,10 @@ pub struct Theme {
     pub find_current: Rgba,
     /// Behind the bracket paired with the one at the caret.
     pub bracket: Rgba,
+    /// A type hint's text, and any other hint's but a parameter's.
     pub inlay_text: Rgba,
+    /// A parameter name hint's text, drawn in italics.
+    pub inlay_parameter: Rgba,
     pub inlay_background: Rgba,
     /// A folded line's placeholder.
     pub fold_text: Rgba,
@@ -156,6 +160,7 @@ impl Theme {
             find_current: hex(0x515c6a),
             bracket: alpha(hex(0x888888), 0.3),
             inlay_text: hex(0x969696),
+            inlay_parameter: hex(0x8fa4bd),
             inlay_background: alpha(hex(0x444444), 0.6),
             fold_text: hex(0xa0a0a0),
             fold_background: alpha(hex(0x444444), 0.8),
@@ -233,7 +238,8 @@ impl Theme {
             find_match: alpha(hex(0xa8ac94), 0.6),
             find_current: hex(0xa8ac94),
             bracket: alpha(hex(0x888888), 0.3),
-            inlay_text: hex(0x969696),
+            inlay_text: hex(0x8a8a8a),
+            inlay_parameter: hex(0x5f7389),
             inlay_background: alpha(hex(0xcccccc), 0.4),
             fold_text: hex(0x606060),
             fold_background: alpha(hex(0xd0d0d0), 0.8),
@@ -262,6 +268,14 @@ impl Theme {
     #[inline]
     pub fn token(&self, kind: TokenKind) -> TokenLook {
         self.tokens[kind as usize]
+    }
+
+    /// How an inlay hint of `kind` draws.
+    pub fn inlay(&self, kind: InlayKind) -> TokenLook {
+        match kind {
+            InlayKind::Parameter => TokenLook::color(self.inlay_parameter).italic(),
+            InlayKind::Type | InlayKind::Other => TokenLook::color(self.inlay_text),
+        }
     }
 
     /// The color of a diagnostic of `severity`.

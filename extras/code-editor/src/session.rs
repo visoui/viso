@@ -71,12 +71,51 @@ pub enum InlayKind {
 }
 
 /// Text drawn in a line that is not in it: an inlay hint.
+///
+/// It takes cells in the line but no bytes of the document: a caret steps
+/// over it as over nothing, a selection across it and a copy of one leave
+/// it out, and a click on it lands at its byte. Text typed at its byte
+/// goes before a parameter's name and after a type, so each stays with
+/// the text it is of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inlay {
     /// The byte of the document it sits before.
     pub at: usize,
     pub text: String,
     pub kind: InlayKind,
+    /// A cell of space before it, outside its box.
+    pub pad_before: bool,
+    /// A cell of space after it, outside its box.
+    pub pad_after: bool,
+}
+
+impl Inlay {
+    /// `text`, of `kind`, before byte `at`, unpadded.
+    pub fn new(at: usize, text: impl Into<String>, kind: InlayKind) -> Inlay {
+        Inlay {
+            at,
+            text: text.into(),
+            kind,
+            pad_before: false,
+            pad_after: false,
+        }
+    }
+
+    /// With a cell of space before it, after it, or both.
+    pub fn padded(mut self, before: bool, after: bool) -> Inlay {
+        self.pad_before = before;
+        self.pad_after = after;
+        self
+    }
+
+    /// The cells it takes: its text's, the room its box keeps, and its
+    /// padding.
+    pub fn cells(&self, tab: u32) -> u32 {
+        crate::text::cells(&self.text, 0, tab)
+            + INLAY_PAD
+            + u32::from(self.pad_before)
+            + u32::from(self.pad_after)
+    }
 }
 
 /// An input method's composition, shown at the primary caret until it
@@ -470,7 +509,11 @@ impl Session {
                 let touched = cs
                     .iter()
                     .any(|c| c.range.start < i.at && i.at < c.range.end);
-                i.at = changes.map(i.at, Assoc::Before);
+                let assoc = match i.kind {
+                    InlayKind::Parameter => Assoc::Before,
+                    _ => Assoc::After,
+                };
+                i.at = changes.map(i.at, assoc);
                 !touched
             });
         }
@@ -1011,7 +1054,7 @@ fn line_inlays(
     for (k, i) in inlays[a..b].iter().enumerate() {
         out.spans.push(InlaySpan {
             at: i.at - range.start,
-            cells: crate::text::cells(&i.text, 0, tab) + INLAY_PAD,
+            cells: i.cells(tab),
         });
         out.sources.push(InlaySource::Inlay(a + k));
     }

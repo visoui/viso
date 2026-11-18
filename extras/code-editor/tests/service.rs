@@ -94,11 +94,9 @@ impl LanguageService for Fake {
 
     fn inlay_hints(&self, doc: &Snapshot, _: Range<usize>) -> Reply<Vec<Inlay>> {
         let text = doc.text.slice(0..doc.text.len()).into_owned();
-        let hints = text.find("let x").map(|at| Inlay {
-            at: at + 5,
-            text: ": i32".into(),
-            kind: InlayKind::Type,
-        });
+        let hints = text
+            .find("let x")
+            .map(|at| Inlay::new(at + 5, ": i32", InlayKind::Type));
         ready(Some(hints.into_iter().collect()))
     }
 

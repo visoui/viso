@@ -3075,6 +3075,7 @@ dependencies = [
 name = "viso-code-editor"
 version = "0.0.0"
 dependencies = [
+ "criterion",
  "icu_properties",
  "regex",
  "unicode-segmentation",

@@ -14,7 +14,7 @@ use super::{Metrics, Shared, text_request};
 use crate::decoration::{DecorationStyle, Severity};
 use crate::highlight::{Token, TokenKind};
 use crate::layout::{self, InlaySpan, ItemKind, RowSpan};
-use crate::session::{InlaySource, LineInlays, Session};
+use crate::session::{Inlay, InlaySource, LineInlays, Session};
 use crate::theme::Theme;
 
 /// One drawn text segment.
@@ -63,7 +63,8 @@ impl Mark {
 struct TextKey {
     text: String,
     tokens: Vec<Token>,
-    inlays: Vec<(usize, String)>,
+    /// The line's inlays, at bytes of the line.
+    inlays: Vec<Inlay>,
     preedit: Option<(usize, String)>,
     folded: bool,
     rows: usize,
@@ -288,7 +289,10 @@ fn draw_text(
         inlays: session
             .line_inlay_list(line)
             .iter()
-            .map(|i| (i.at - start, i.text.clone()))
+            .map(|i| Inlay {
+                at: i.at - start,
+                ..i.clone()
+            })
             .collect(),
         preedit,
         folded: session.folds().at(line).is_some(),
@@ -304,11 +308,11 @@ fn draw_text(
     let mut segs = Vec::new();
     let mut boxes = Vec::new();
     // The session's inlays on this line, in the order the spans hold them.
-    let mut inlay_texts = key.inlays.iter().map(|(_, t)| t);
-    let mut texts: Vec<Option<&String>> = Vec::with_capacity(inl.sources.len());
+    let mut line_inlays = key.inlays.iter();
+    let mut hints: Vec<Option<&Inlay>> = Vec::with_capacity(inl.sources.len());
     for source in &inl.sources {
-        texts.push(match source {
-            InlaySource::Inlay(_) => inlay_texts.next(),
+        hints.push(match source {
+            InlaySource::Inlay(_) => line_inlays.next(),
             _ => None,
         });
     }
@@ -366,18 +370,41 @@ fn draw_text(
                 ItemKind::Inlay(k) => {
                     flush(&mut run, item.start, &mut segs);
                     let source = inl.sources[k];
+                    // A hint's padding is space outside its box.
+                    let hint = hints[k];
+                    let (lead, trail) = hint.map_or((0, 0), |h| {
+                        (u32::from(h.pad_before), u32::from(h.pad_after))
+                    });
+                    let (col, cells) = (item.col + lead, item.cells.saturating_sub(lead + trail));
                     boxes.push(InlayBox {
                         row: r,
-                        col: item.col,
-                        cells: item.cells,
+                        col,
+                        cells,
                         source,
                     });
                     // Centered in its cells, whatever widths its glyphs come in.
-                    let (text, color) = match source {
+                    let (text, color, spans) = match source {
                         InlaySource::Inlay(_) => {
-                            (texts[k].cloned().unwrap_or_default(), theme.inlay_text)
+                            let Some(h) = hint else { continue };
+                            let look = theme.inlay(h.kind);
+                            let spans = if look.italic || look.bold {
+                                vec![TextSpan {
+                                    range: 0..h.text.len(),
+                                    style: SpanStyle {
+                                        color: Some(look.color),
+                                        slant: look.italic.then_some(FontSlant::Italic),
+                                        weight: look.bold.then_some(FontWeight::BOLD),
+                                        ..SpanStyle::default()
+                                    },
+                                }]
+                            } else {
+                                Vec::new()
+                            };
+                            (h.text.clone(), look.color, spans)
                         }
-                        InlaySource::Fold => (session.fold_label(line), theme.fold_text),
+                        InlaySource::Fold => {
+                            (session.fold_label(line), theme.fold_text, Vec::new())
+                        }
                         InlaySource::Preedit => {
                             if let Some((_, p)) = &key.preedit {
                                 composition_segs(&m, theme, p, item.col, y, tab, &mut segs);
@@ -386,12 +413,12 @@ fn draw_text(
                         }
                     };
                     segs.push(Seg {
-                        x: m.x(item.col),
+                        x: m.x(col),
                         y,
                         text,
                         color,
-                        spans: Vec::new(),
-                        cells_w: Some(item.cells as f32 * m.cell),
+                        spans,
+                        cells_w: Some(cells as f32 * m.cell),
                     });
                 }
             }
