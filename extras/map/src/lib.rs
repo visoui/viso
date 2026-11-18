@@ -26,6 +26,7 @@ pub mod style;
 pub mod tess;
 pub mod tilt;
 pub mod view;
+pub mod weather;
 
 pub use camera::{Camera, Limits, MAX_PITCH, Motion, Padding, TILE_SIZE, View};
 pub use geo::{LngLat, LngLatBounds, WorldPoint};
@@ -40,6 +41,7 @@ pub use source::{
 };
 pub use view::{
     BentLabel, CameraCells, Cluster, ClusterContent, MapHandle, MapPoint, MapTiles, MapView,
-    Marker, MarkerContent, MarkerHandler, PlaceHandler, PlacedGlyph, ShapeId, ViewportHandler,
-    map_view,
+    Marker, MarkerContent, MarkerHandler, PlaceHandler, PlacedGlyph, RadarTimeline, ShapeId,
+    ViewportHandler, map_view, radar_timeline,
 };
+pub use weather::{Particles, Radar, RadarCells, Wind, WindField};

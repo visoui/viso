@@ -246,5 +246,43 @@ fn cog_tile(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, tile_build, cog_tile, tile_raise, pan_frame);
+fn wind_step(c: &mut Criterion) {
+    use viso_map::geo::LngLatBounds;
+    use viso_map::{Particles, View, Wind, WindField};
+    let (w, h) = (360u32, 181u32);
+    let mut u = Vec::with_capacity((w * h) as usize);
+    let mut v = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32 * 0.07, y as f32 * 0.09);
+            u.push(fx.sin() * 12.0 + 4.0);
+            v.push(fy.cos() * 9.0);
+        }
+    }
+    let bounds = LngLatBounds {
+        west: -180.0,
+        south: -90.0,
+        east: 180.0,
+        north: 90.0,
+    };
+    let field = Arc::new(WindField::new(bounds, w, h, u, v).expect("a field"));
+    let wind = Wind::new(field).particles(10_000);
+    let view = View::new(Camera::new(LngLat::new(10.0, 45.0), 4.0), [1280.0, 800.0]);
+    let mut p = Particles::new(&wind);
+    p.step(&wind, &view, 0.0);
+    c.bench_function("wind/step_10k", |b| {
+        b.iter(|| p.step(&wind, &view, 1.0 / 60.0));
+    });
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    c.bench_function("wind/trails_10k", |b| {
+        b.iter(|| {
+            p.trails(&wind, &view, &mut vertices, &mut indices);
+            black_box(vertices.len());
+        });
+    });
+}
+
+criterion_group!(
+    benches, tile_build, cog_tile, wind_step, tile_raise, pan_frame
+);
 criterion_main!(benches);

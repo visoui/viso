@@ -28,6 +28,7 @@ use super::labels::Labels;
 use super::overlays::Overlays;
 use super::rasters::Rasters;
 use super::tilted::{Frame, Tilted};
+use super::weather::Weather;
 use crate::camera::{Camera, Limits, MAX_PITCH, Motion, Padding, TILE_SIZE, View};
 use crate::geo::LngLat;
 use crate::geojson::DataLayer;
@@ -171,6 +172,8 @@ pub(crate) struct CoreNodes {
     pub tiles: NodeId,
     pub rasters: NodeId,
     pub over: NodeId,
+    pub radar: NodeId,
+    pub weather: NodeId,
     pub shapes: NodeId,
     pub accuracy: NodeId,
     pub overlay: NodeId,
@@ -187,6 +190,7 @@ pub(crate) struct Core {
     pub overlays: Overlays,
     pub labels: Labels,
     pub rasters: Rasters,
+    pub weather: Weather,
     pub tilted: Tilted,
     /// The app's data layers, by name, and all of them for the builds.
     data_layers: Vec<(String, Arc<DataLayer>)>,
@@ -267,7 +271,8 @@ impl Core {
                 over_node: nodes.over,
                 overlays: Overlays::new(nodes.shapes, nodes.accuracy, nodes.overlay, nodes.labels),
                 labels: Labels::new(nodes.labels),
-                rasters: Rasters::new(nodes.rasters),
+                rasters: Rasters::new(nodes.rasters, nodes.radar),
+                weather: Weather::new(nodes.weather),
                 tilted: Tilted::new(root, nodes.overlay),
                 data_layers: Vec::new(),
                 data: Arc::new([]),
@@ -433,7 +438,10 @@ impl Core {
 
     /// Whether the frame clock should keep running.
     pub fn animating(&self) -> bool {
-        self.moving() || self.labels.fading() || self.labels.measuring()
+        self.moving()
+            || self.labels.fading()
+            || self.labels.measuring()
+            || self.weather.animating(self.reduced_motion)
     }
 
     /// Whether the camera moves on its own.
@@ -445,6 +453,7 @@ impl Core {
     /// moved.
     pub fn tick(&mut self, dt: f64) -> bool {
         self.clock += dt;
+        let weather = self.weather.tick(dt, self.reduced_motion);
         let mut moved = false;
         if let Some((m, t)) = &mut self.motion {
             *t += dt;
@@ -482,7 +491,7 @@ impl Core {
         if self.labels.measuring() {
             return true;
         }
-        moved
+        moved || weather
     }
 
     /// Uses `style` from now on, rebuilding the tiles from what they hold.
@@ -753,6 +762,7 @@ impl Core {
             self.place_tiles(s, &plan.draw, band, rebase);
             self.plan = plan;
         }
+        self.weather.apply(s, &self.view, &mut self.rasters);
         self.rasters.apply(
             s,
             &self.style,

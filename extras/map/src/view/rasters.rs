@@ -89,11 +89,23 @@ struct Set {
     dirty: bool,
     /// The opacity its nodes are tinted with.
     tint: f32,
+    /// How much of it shows, times its opacity: a radar frame's share of
+    /// the crossfade, `1` for a style's layer.
+    weight: f32,
+    /// Whether it is a radar frame, under the radar's node.
+    frame: bool,
+    /// Whether its node is culled for showing nothing.
+    culled: bool,
 }
 
 /// The view's image layers.
 pub(crate) struct Rasters {
     parent: NodeId,
+    /// Where radar frames draw, over every vector layer, and what they are.
+    frames_parent: NodeId,
+    frames: Vec<RasterSource>,
+    frame_opacity: f32,
+    frame_weights: Vec<f32>,
     sources: HashMap<String, RasterSource>,
     sets: Vec<Set>,
     /// Bumped when the style or the sources change, to set the layers up
@@ -104,9 +116,13 @@ pub(crate) struct Rasters {
 }
 
 impl Rasters {
-    pub fn new(parent: NodeId) -> Self {
+    pub fn new(parent: NodeId, frames_parent: NodeId) -> Self {
         Self {
             parent,
+            frames_parent,
+            frames: Vec::new(),
+            frame_opacity: 1.0,
+            frame_weights: Vec::new(),
             sources: HashMap::new(),
             sets: Vec::new(),
             generation: 1,
@@ -122,6 +138,20 @@ impl Rasters {
             None => self.sources.remove(name),
         };
         self.generation += 1;
+    }
+
+    /// Draws `frames` over every vector layer at `opacity`, each by its
+    /// weight ([`set_weights`](Self::set_weights)), none shown until then.
+    pub fn set_frames(&mut self, frames: Vec<RasterSource>, opacity: f32) {
+        self.frames = frames;
+        self.frame_opacity = opacity;
+        self.generation += 1;
+    }
+
+    /// How much of each radar frame shows.
+    pub fn set_weights(&mut self, weights: &[f32]) {
+        self.frame_weights.clear();
+        self.frame_weights.extend_from_slice(weights);
     }
 
     /// The style changes from `old` to `new`: its image layers are set up
@@ -194,10 +224,56 @@ impl Rasters {
                 Paint::Raster { opacity } => opacity.clone(),
                 _ => Prop::Const(1.0),
             };
-            let Some(source) = self.sources.get(&layer.source) else {
+            let Some(source) = self.sources.get(&layer.source).cloned() else {
                 continue;
             };
-            let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, self.parent);
+            let set = Self::set(
+                s,
+                self.parent,
+                source,
+                kind,
+                opacity,
+                (layer.min_zoom, layer.max_zoom),
+                false,
+            );
+            self.sets.push(set);
+        }
+        for source in self.frames.clone() {
+            let opacity = Prop::Const(self.frame_opacity);
+            let set = Self::set(
+                s,
+                self.frames_parent,
+                source,
+                ImageKind::Image,
+                opacity,
+                (0.0, 99.0),
+                true,
+            );
+            self.sets.push(set);
+        }
+        s.store.mark_dirty(
+            self.parent,
+            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
+        );
+        s.store.mark_dirty(
+            self.frames_parent,
+            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
+        );
+        self.built = self.generation;
+    }
+
+    /// A layer's set of tiles, its node under `parent`.
+    fn set(
+        s: &mut StructureCx<'_>,
+        parent: NodeId,
+        source: RasterSource,
+        kind: ImageKind,
+        opacity: Prop<f32>,
+        zooms: (f32, f32),
+        frame: bool,
+    ) -> Set {
+        {
+            let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, parent);
             let node = cx
                 .stack(
                     StackStyle {
@@ -210,14 +286,14 @@ impl Rasters {
                 .id();
             let mut pyramid = Pyramid::new(source.min_zoom, source.max_zoom);
             pyramid.budget = Budget {
-                bytes: KEEP,
+                bytes: if frame { KEEP / 4 } else { KEEP },
                 ..Budget::default()
             };
-            self.sets.push(Set {
-                zooms: (layer.min_zoom, layer.max_zoom),
+            Set {
+                zooms,
                 opacity,
                 kind,
-                source: source.clone(),
+                source,
                 node,
                 pyramid,
                 requests: HashMap::new(),
@@ -230,13 +306,11 @@ impl Rasters {
                 to_shade: Vec::new(),
                 dirty: true,
                 tint: f32::NAN,
-            });
+                weight: if frame { 0.0 } else { 1.0 },
+                frame,
+                culled: false,
+            }
         }
-        s.store.mark_dirty(
-            self.parent,
-            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
-        );
-        self.built = self.generation;
     }
 
     /// A tile of layer `set` arrived, for `generation`.
@@ -315,7 +389,12 @@ impl Rasters {
         }
         let zoom = view.camera.zoom as f32;
         let generation = self.built;
+        let mut frame = 0;
         for (index, set) in self.sets.iter_mut().enumerate() {
+            if set.frame {
+                set.weight = self.frame_weights.get(frame).copied().unwrap_or(0.0);
+                frame += 1;
+            }
             set.shade_arrived(s, index, generation, me);
             let z = set
                 .pyramid
@@ -330,9 +409,15 @@ impl Rasters {
                 std::mem::swap(&mut set.visible, &mut set.prefetch);
                 set.dirty = true;
             }
-            let tint = set.opacity.at(f32::from(band)).clamp(0.0, 1.0);
+            let tint = (set.opacity.at(f32::from(band)) * set.weight).clamp(0.0, 1.0);
             let retint = tint != set.tint;
             set.tint = tint;
+            // A frame that shows nothing is culled whole.
+            let cull = set.frame && tint <= 0.0;
+            if cull != set.culled {
+                set.culled = cull;
+                s.store.set_opacity(set.node, if cull { 0.0 } else { 1.0 });
+            }
             if set.dirty {
                 set.dirty = false;
                 if shows {

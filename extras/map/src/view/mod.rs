@@ -31,6 +31,7 @@ mod labels;
 mod overlays;
 mod rasters;
 mod tilted;
+mod weather;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -47,6 +48,7 @@ use self::core::{Core, CoreNodes, Told, band_of};
 pub use self::labels::{BentLabel, PlacedGlyph};
 use self::overlays::Pressed;
 pub use self::overlays::{Cluster, ClusterContent, Marker, MarkerContent, ShapeId};
+pub use self::weather::{RadarTimeline, radar_timeline};
 use crate::camera::{Camera, Limits, Padding, View};
 use crate::geo::{LngLat, LngLatBounds};
 use crate::geojson::GeoJson;
@@ -57,6 +59,7 @@ use crate::query::QueriedFeature;
 use crate::raster::RasterSource;
 use crate::source::TileSource;
 use crate::style::{Style, builtin};
+use crate::weather::{Radar, RadarCells, Wind};
 
 /// How far one key press pans, in points.
 const KEY_PAN: f64 = 100.0;
@@ -331,6 +334,41 @@ impl MapHandle {
     pub fn set_data(self, w: &mut dyn StateWriter, name: &str, data: Option<&GeoJson>) {
         if let Some(parts) = w.control::<MapParts>(self.0) {
             parts.set_data(w, name, data);
+        }
+    }
+
+    /// Plays radar loop `radar` over the map from its first frame, or
+    /// none with `None`.
+    pub fn set_radar(self, w: &mut dyn StateWriter, radar: Option<Radar>, playing: bool) {
+        if let Some(parts) = w.control::<MapParts>(self.0) {
+            parts.set_radar(w, radar, playing);
+        }
+    }
+
+    /// Plays or pauses the radar.
+    pub fn play_radar(self, w: &mut dyn StateWriter, playing: bool) {
+        if let Some(parts) = w.control::<MapParts>(self.0) {
+            parts.play_radar(w, playing);
+        }
+    }
+
+    /// Shows the radar at `seconds` after its first frame.
+    pub fn seek_radar(self, w: &mut dyn StateWriter, seconds: f64) {
+        if let Some(parts) = w.control::<MapParts>(self.0) {
+            parts.seek_radar(w, seconds);
+        }
+    }
+
+    /// The radar's time since its first frame, whether it plays, and the
+    /// span of its frames, in seconds.
+    pub fn radar_time(self, cx: &(impl Controls + ?Sized)) -> Option<(f64, bool, f64)> {
+        cx.control::<MapParts>(self.0)?.radar_time()
+    }
+
+    /// Moves wind particles over the map, or none with `None`.
+    pub fn set_wind(self, w: &mut dyn StateWriter, wind: Option<Wind>) {
+        if let Some(parts) = w.control::<MapParts>(self.0) {
+            parts.set_wind(w, wind);
         }
     }
 
@@ -612,6 +650,44 @@ impl MapParts {
         self.with(w, |c| c.rasters.set_source(name, source));
     }
 
+    /// Plays radar loop `radar`, or none.
+    pub fn set_radar(&self, w: &mut dyn StateWriter, radar: Option<Radar>, playing: bool) {
+        self.with(w, |c| {
+            let c = &mut *c;
+            c.weather.set_radar(radar, None, playing, &mut c.rasters);
+        });
+    }
+
+    /// Plays or pauses the radar.
+    pub fn play_radar(&self, w: &mut dyn StateWriter, playing: bool) {
+        self.with(w, |c| {
+            if let Some(r) = &mut c.weather.radar {
+                r.playing = playing;
+            }
+        });
+    }
+
+    /// Shows the radar `seconds` after its first frame.
+    pub fn seek_radar(&self, w: &mut dyn StateWriter, seconds: f64) {
+        self.with(w, |c| {
+            if let Some(r) = &mut c.weather.radar {
+                let first = r.radar.span().map_or(0.0, |s| s.0);
+                r.time = first + seconds;
+            }
+        });
+    }
+
+    /// The radar's time since its first frame, whether it plays, and its
+    /// span.
+    pub fn radar_time(&self) -> Option<(f64, bool, f64)> {
+        self.core.borrow().weather.radar_time()
+    }
+
+    /// Moves wind particles, or none.
+    pub fn set_wind(&self, w: &mut dyn StateWriter, wind: Option<Wind>) {
+        self.with(w, |c| c.weather.set_wind(wind));
+    }
+
     /// What the view holds now: the vector tiles it draws, in paint order,
     /// the image tiles it draws, the requests in flight and the builds it
     /// started.
@@ -676,6 +752,10 @@ pub struct MapView {
     languages: Vec<String>,
     icons: Option<Rc<IconSet>>,
     rasters: Vec<(String, RasterSource)>,
+    radar: Option<Radar>,
+    radar_cells: Option<RadarCells>,
+    radar_playing: bool,
+    wind: Option<Wind>,
 }
 
 /// A map view of `source`, filling its parent, over the whole world in the
@@ -704,6 +784,10 @@ pub fn map_view(source: impl TileSource) -> MapView {
         languages: Vec::new(),
         icons: None,
         rasters: Vec::new(),
+        radar: None,
+        radar_cells: None,
+        radar_playing: true,
+        wind: None,
     }
 }
 
@@ -858,6 +942,31 @@ impl MapView {
         self
     }
 
+    /// Plays radar loop `radar` over the map, from its first frame.
+    pub fn radar(mut self, radar: Radar) -> Self {
+        self.radar = Some(radar);
+        self
+    }
+
+    /// Writes the radar's playback into `cells` and seeks or plays it as
+    /// they are written: what a [`radar_timeline`] binds.
+    pub fn radar_cells(mut self, cells: RadarCells) -> Self {
+        self.radar_cells = Some(cells);
+        self
+    }
+
+    /// Starts the radar paused at its first frame.
+    pub fn radar_paused(mut self) -> Self {
+        self.radar_playing = false;
+        self
+    }
+
+    /// Moves wind particles over the map.
+    pub fn wind(mut self, wind: Wind) -> Self {
+        self.wind = Some(wind);
+        self
+    }
+
     /// Shows labels' icons from `icons`.
     pub fn icons(mut self, icons: IconSet) -> Self {
         self.icons = Some(Rc::new(icons));
@@ -943,6 +1052,7 @@ impl Component for MapView {
         let mut overlay = None;
         let mut parts = None;
         let mut labels_node = None;
+        let mut weather_node = None;
         let root = cx.stack(
             StackStyle {
                 align: Alignment2D::Center,
@@ -963,6 +1073,7 @@ impl Component for MapView {
                         cx.stack(sizeless(), |_| {}).id(),
                         cx.stack(sizeless(), |_| {}).id(),
                         cx.stack(sizeless(), |_| {}).id(),
+                        cx.stack(sizeless(), |_| {}).id(),
                     ]);
                 }));
                 overlay = Some(cx.stack(
@@ -972,6 +1083,7 @@ impl Component for MapView {
                         ..StackStyle::default()
                     },
                     |cx| {
+                        weather_node = Some(cx.stack(sizeless(), |_| {}).id());
                         labels_node = Some(cx.stack(sizeless(), |_| {}).id());
                     },
                 ));
@@ -985,8 +1097,10 @@ impl Component for MapView {
             tiles: parts[0],
             rasters: parts[1],
             over: parts[2],
-            shapes: parts[3],
-            accuracy: parts[4],
+            radar: parts[3],
+            weather: weather_node.expect("built"),
+            shapes: parts[4],
+            accuracy: parts[5],
             overlay: overlay.id(),
         };
         cx.clip(root, true);
@@ -1033,6 +1147,16 @@ impl Component for MapView {
             for (name, source) in &self.rasters {
                 c.rasters.set_source(name, Some(source.clone()));
             }
+            let c = &mut *c;
+            if let Some(radar) = &self.radar {
+                c.weather.set_radar(
+                    Some(radar.clone()),
+                    self.radar_cells,
+                    self.radar_playing,
+                    &mut c.rasters,
+                );
+            }
+            c.weather.set_wind(self.wind.clone());
         }
         cx.semantics(root, core.borrow().semantics());
         if let Some(bound) = self.handle {
@@ -1045,28 +1169,30 @@ impl Component for MapView {
             );
         }
         let on_viewport = self.on_viewport.clone();
+        let radar_cells = self.radar_cells.filter(|_| self.radar.is_some());
         let hook_core = Rc::clone(&core);
         let watch_core = Rc::clone(&core);
         cx.structure(|s| {
-            s.store.add_structure_hook(
-                [
-                    wake,
-                    cells.lon,
-                    cells.lat,
-                    cells.zoom,
-                    cells.bearing,
-                    cells.pitch,
-                ],
-                move |s, _| {
-                    let told = probe::around(|| match hook_core.try_borrow_mut() {
-                        Ok(mut core) => core.apply(s),
-                        Err(_) => None,
-                    });
-                    if let (Some(Told::Settled(camera)), Some(f)) = (told, &on_viewport) {
-                        f(s.states, &camera);
-                    }
-                },
-            );
+            let mut watched = vec![
+                wake,
+                cells.lon,
+                cells.lat,
+                cells.zoom,
+                cells.bearing,
+                cells.pitch,
+            ];
+            if let Some(r) = radar_cells {
+                watched.extend([r.time, r.playing]);
+            }
+            s.store.add_structure_hook(watched, move |s, _| {
+                let told = probe::around(|| match hook_core.try_borrow_mut() {
+                    Ok(mut core) => core.apply(s),
+                    Err(_) => None,
+                });
+                if let (Some(Told::Settled(camera)), Some(f)) = (told, &on_viewport) {
+                    f(s.states, &camera);
+                }
+            });
             s.store.add_frame_client(
                 root.id(),
                 Rc::new(RefCell::new(Clock {
