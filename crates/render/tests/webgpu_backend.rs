@@ -194,6 +194,7 @@ async fn glyph_a8_coverage_direct_sample_on_webgpu() {
             uv_pos: [0.0, 0.0],
             uv_size: [1.0, 1.0],
             color,
+            turn: [1.0, 0.0],
         },
     );
     draw_one(&mut gpu, out, W, 1, pipe, bg, inst, None);

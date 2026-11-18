@@ -105,6 +105,7 @@ pub mod text_edit;
 pub mod text_entry;
 pub mod text_shadow;
 pub mod text_style;
+pub mod text_warp;
 pub mod theme;
 pub mod timer;
 pub mod transform;

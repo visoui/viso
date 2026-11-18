@@ -113,6 +113,7 @@ fn mtsdf_run(gpu: &mut CpuRaster, at_px_per_em: f32, origin: [f32; 2]) -> GlyphR
                 h: meta.height as f32 * s,
             },
             uv,
+            turn: 0.0,
         }],
         atlas: texture,
         color: Rgba::new(1.0, 1.0, 1.0, 1.0),
@@ -154,6 +155,7 @@ fn coverage_run(
                 h: bitmap.height as f32 * s,
             },
             uv,
+            turn: 0.0,
         }],
         atlas: texture,
         color: Rgba::new(1.0, 1.0, 1.0, 1.0),
@@ -347,4 +349,54 @@ fn the_edge_band_tracks_the_quad_scale() {
         "a 4x quad grew its edge band {}x — the range is not tracking the scale",
         n4 / n1
     );
+}
+
+/// The box `[x0, y0, x1, y1]` of pixels with any ink.
+fn inked_box(cov: &[f32]) -> [usize; 4] {
+    let mut b = [usize::MAX, usize::MAX, 0, 0];
+    for (i, c) in cov.iter().enumerate() {
+        if *c > 0.5 {
+            let (x, y) = (i % W as usize, i / W as usize);
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+    }
+    b
+}
+
+/// A glyph turned a quarter about its centre draws the same ink, its box
+/// standing on its side about the same centre, on both lanes.
+#[test]
+fn a_turned_glyph_draws_its_ink_turned_about_its_centre() {
+    for field in [true, false] {
+        let run = |gpu: &mut CpuRaster, turn: f32| {
+            let mut run = if field {
+                mtsdf_run(gpu, BUCKET * 3.0, [60.0, 140.0])
+            } else {
+                coverage_run(gpu, BUCKET * 3.0, BUCKET * 3.0, [60.0, 140.0])
+            };
+            run.glyphs[0].turn = turn;
+            vec![Primitive::GlyphRun(run)]
+        };
+        let mut gpu = CpuRaster::new();
+        let upright = coverage_of(&mut gpu, |g| run(g, 0.0));
+        let turned = coverage_of(&mut gpu, |g| run(g, std::f32::consts::FRAC_PI_2));
+        let (a, b) = (ink(&upright), ink(&turned));
+        assert!((a - b).abs() / a < 0.03, "field {field}: ink {a} vs {b}");
+        let [ux0, uy0, ux1, uy1] = inked_box(&upright);
+        let [tx0, ty0, tx1, ty1] = inked_box(&turned);
+        let (uw, uh, tw, th) = (ux1 - ux0, uy1 - uy0, tx1 - tx0, ty1 - ty0);
+        assert!(
+            uw.abs_diff(th) <= 2 && uh.abs_diff(tw) <= 2,
+            "field {field}: {uw}x{uh} vs {tw}x{th}"
+        );
+        let centre = |x0: usize, x1: usize| (x0 + x1) as f32 * 0.5;
+        assert!(
+            (centre(ux0, ux1) - centre(tx0, tx1)).abs() <= 2.0,
+            "field {field}"
+        );
+        assert!(
+            (centre(uy0, uy1) - centre(ty0, ty1)).abs() <= 2.0,
+            "field {field}"
+        );
+    }
 }

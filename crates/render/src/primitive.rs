@@ -1221,7 +1221,8 @@ impl ImageDraw {
 }
 
 /// `(cos, sin)` of a turn of `radians`; exactly `[1, 0]` for none.
-fn turn_of(radians: f32) -> [f32; 2] {
+#[inline]
+pub(crate) fn turn_of(radians: f32) -> [f32; 2] {
     if radians == 0.0 {
         return [1.0, 0.0];
     }
@@ -1838,6 +1839,10 @@ pub struct GlyphInstanceData {
     pub rect: Rect,
     /// Source sub-rect in the atlas, in normalized texture coordinates (`0..1`).
     pub uv: Rect,
+    /// How far the glyph is turned about the centre of `rect`, in radians,
+    /// clockwise on screen; `0` draws it upright. Text set along a path or
+    /// moved glyph by glyph turns each one.
+    pub turn: f32,
 }
 
 /// Which representation a [`GlyphRunDraw`]'s atlas holds, and therefore which
@@ -1889,6 +1894,7 @@ impl GlyphRunDraw {
             uv_pos: [glyph.uv.x, glyph.uv.y],
             uv_size: [glyph.uv.w, glyph.uv.h],
             color: [self.color.r, self.color.g, self.color.b, self.color.a],
+            turn: turn_of(glyph.turn),
         }
     }
 }
@@ -2973,6 +2979,22 @@ pub struct GlyphInstance {
     pub uv_size: [f32; 2],
     /// Straight linear RGBA color for the whole run (a = opacity).
     pub color: [f32; 4],
+    /// The glyph's turn about its rect's centre, `(cos, sin)`; `(1, 0)`
+    /// upright.
+    pub turn: [f32; 2],
+}
+
+impl GlyphInstance {
+    /// The axis-aligned box the glyph covers: its rect, or around it turned.
+    pub fn bounds(&self) -> Rect {
+        let rect = Rect::new(
+            self.rect_pos[0],
+            self.rect_pos[1],
+            self.rect_size[0],
+            self.rect_size[1],
+        );
+        turned_bounds(rect, self.turn)
+    }
 }
 
 /// One vertex of the general triangle mesh built-in (shared by [`Path`] and
@@ -4614,6 +4636,7 @@ mod tests {
                 w: 0.3,
                 h: 0.4,
             },
+            turn: 0.0,
         };
         let inst = run.instance(&glyph);
         assert_eq!(inst.rect_pos, [5.0, 6.0]);

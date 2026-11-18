@@ -899,7 +899,7 @@ mod tests {
         let ir_names: Vec<&str> = glyphrun_ir().attributes.iter().map(|f| f.name).collect();
         assert_eq!(
             ir_names,
-            ["rect_pos", "rect_size", "uv_pos", "uv_size", "color"]
+            ["rect_pos", "rect_size", "uv_pos", "uv_size", "color", "turn"]
         );
         assert_three_legs_agree(GLYPHRUN_MSL(), &glyphrun_schema(), &ir_names);
     }

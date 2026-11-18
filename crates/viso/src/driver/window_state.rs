@@ -868,6 +868,14 @@ impl WindowState {
                     !linear.is_scale_translate(),
                 )
             }));
+        // A warped text turns its glyphs one by one.
+        for (id, scale) in self.store.warped_text() {
+            let slot = ParagraphSlot::from(id);
+            match self.text_turned_runs.iter_mut().find(|r| r.0 == slot) {
+                Some(run) => (run.1, run.2) = (run.1.max(scale), true),
+                None => self.text_turned_runs.push((slot, scale, true)),
+            }
+        }
         let epoch = *self.text_epoch.get_or_insert(now);
         text.represent(
             now.saturating_duration_since(epoch),

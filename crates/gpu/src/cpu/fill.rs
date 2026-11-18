@@ -83,6 +83,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("uv_pos", F2),
             ("uv_size", F2),
             ("color", F4),
+            ("turn", F2),
         ],
         BuiltinShader::Blur => &[
             RECT[0],
@@ -489,12 +490,14 @@ pub(super) fn bounds(
                 scale,
             )
         }
-        BuiltinShader::Image if Turn::of(i).is_some() => {
+        BuiltinShader::Image | BuiltinShader::GlyphRun | BuiltinShader::Mtsdf
+            if Turn::of(builtin, i).is_some() =>
+        {
             let (pos, _, size) = rect(i);
             if size[0] <= 0.0 || size[1] <= 0.0 {
                 return None;
             }
-            let [x0, y0, x1, y1] = Turn::of(i)?.bounds(pos, size);
+            let [x0, y0, x1, y1] = Turn::of(builtin, i)?.bounds(pos, size);
             padded([x0, y0], [x1, y1], [0.0; 2], place, scale)
         }
         BuiltinShader::Image
@@ -553,9 +556,7 @@ pub(super) fn source_region(
             (clip[3] as f32 - 0.5) / scale,
         ],
     );
-    if builtin == BuiltinShader::Image
-        && let Some(turn) = Turn::of(i)
-    {
+    if let Some(turn) = Turn::of(builtin, i) {
         r = turn.undone_bounds([r[0], r[1]], [r[2], r[3]]);
     }
     let lo = map.at([r[0], r[1]]);
@@ -649,7 +650,7 @@ pub(super) fn draw(
             let center = [mask_pos[0] + half[0], mask_pos[1] + half[1]];
             let ramp = cx.aa();
             let (pos, size) = (i.f2(0), i.f2(1));
-            let turn = Turn::of(i);
+            let turn = Turn::of(builtin, i);
             shade(cx, out, clip, |p| {
                 // A turned draw is sampled in its upright frame, its own
                 // rect deciding which pixels it covers.
@@ -686,11 +687,12 @@ pub(super) fn draw(
             let color = i.f4(4);
             let ink = Ink::of(color);
             let (pos, size) = (i.f2(0), i.f2(1));
+            let turn = Turn::of(builtin, i);
             // R8 coverage is replicated into every channel, so any is it.
             shade(cx, out, clip, |p| {
-                if !cx.covers(p, pos, size) {
+                let Some(p) = upright(cx, &turn, p, pos, size) else {
                     return [0.0; 4];
-                }
+                };
                 let [u, v] = map.at(p);
                 let a = color[3] * ink.coverage(sample(&tex, &samp, u, v)[0]);
                 [color[0] * a, color[1] * a, color[2] * a, a]
@@ -708,10 +710,11 @@ pub(super) fn draw(
             let span = i.f2(1)[0] * cx.pixels() / i.f2(3)[0].max(1e-6);
             let px_range = MTSDF_DISTANCE_RANGE * span / (tex.width as f32).max(1.0);
             let (pos, size) = (i.f2(0), i.f2(1));
+            let turn = Turn::of(builtin, i);
             shade(cx, out, clip, |p| {
-                if !cx.covers(p, pos, size) {
+                let Some(p) = upright(cx, &turn, p, pos, size) else {
                     return [0.0; 4];
-                }
+                };
                 let [u, v] = map.at(p);
                 let s = sample(&tex, &samp, u, v);
                 let md = s[0].min(s[1]).max(s[2].min(s[0].max(s[1])));
@@ -854,10 +857,35 @@ struct Turn {
     sin: f32,
 }
 
+/// Where pixel `p` of a draw at `pos`, `size`, turned by `turn`, sits in its
+/// upright frame; `None` outside the draw.
+#[inline]
+fn upright(
+    cx: &Cx<'_>,
+    turn: &Option<Turn>,
+    p: [f32; 2],
+    pos: [f32; 2],
+    size: [f32; 2],
+) -> Option<[f32; 2]> {
+    match turn {
+        None => cx.covers(p, pos, size).then_some(p),
+        Some(turn) => {
+            let p = turn.undo(p);
+            inside(p, pos, size).then_some(p)
+        }
+    }
+}
+
 impl Turn {
-    /// Image instance `i`'s turn, `None` when it is upright.
-    fn of(i: &Inst<'_>) -> Option<Turn> {
-        let [cos, sin] = i.f2(8);
+    /// The turn of instance `i` of `builtin`, `None` when it is upright or
+    /// the built-in does not turn.
+    fn of(builtin: BuiltinShader, i: &Inst<'_>) -> Option<Turn> {
+        let field = match builtin {
+            BuiltinShader::Image => 8,
+            BuiltinShader::GlyphRun | BuiltinShader::Mtsdf => 5,
+            _ => return None,
+        };
+        let [cos, sin] = i.f2(field);
         if cos == 1.0 && sin == 0.0 {
             return None;
         }

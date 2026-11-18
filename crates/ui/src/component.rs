@@ -1056,6 +1056,8 @@ pub struct NodeStore {
     pub(crate) backgrounds: crate::background::Backgrounds,
     /// Cold: the nodes whose text casts shadows.
     pub(crate) text_shadows: crate::text_shadow::TextShadows,
+    /// Cold: the nodes whose text is drawn off its line.
+    pub(crate) text_warps: crate::text_warp::TextWarps,
     /// Cold: the leaves whose content keeps from their edges.
     pub(crate) content_insets: crate::content_inset::ContentInsets,
     /// Cold: the nodes whose boxes are glass.
@@ -1290,6 +1292,7 @@ impl NodeStore {
         self.shadows.clear();
         self.backgrounds.clear();
         self.text_shadows.clear();
+        self.text_warps.clear();
         self.content_insets.clear();
         self.backdrops.clear();
         self.feedback.clear();
@@ -6641,6 +6644,7 @@ impl NodeStore {
         self.anchors.forget(i as u32);
         self.shadows.forget(i as u32);
         self.text_shadows.forget(i as u32);
+        self.text_warps.forget(i as u32);
         self.content_insets.forget(i as u32);
         self.backdrops.forget(i as u32);
         self.feedback.forget(i as u32);
@@ -11343,6 +11347,7 @@ mod tests {
                         w: 1.0,
                         h: 1.0,
                     },
+                    turn: 0.0,
                 }],
                 atlas: TextureId::new(1),
                 lane: viso_render::GlyphLane::CoverageA8,

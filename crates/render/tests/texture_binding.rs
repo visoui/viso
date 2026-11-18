@@ -93,6 +93,7 @@ fn glyph_run(atlas: TextureId, glyphs: u32, y: f32) -> Primitive {
                     w: 0.125,
                     h: 0.125,
                 },
+                turn: 0.0,
             })
             .collect(),
         atlas,

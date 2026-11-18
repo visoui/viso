@@ -2087,6 +2087,7 @@ impl TextShaper {
                             h: size[1] as f32 * inv,
                         },
                         uv,
+                        turn: 0.0,
                     });
                     continue;
                 }
@@ -2106,6 +2107,7 @@ impl TextShaper {
                             h: placement.size[1] as f32 * t,
                         },
                         uv: placement.uv,
+                        turn: 0.0,
                     }
                 })
             } else {
@@ -2139,6 +2141,7 @@ impl TextShaper {
                                     h: size[1] as f32 * inv,
                                 },
                                 uv,
+                                turn: 0.0,
                             }
                         }
                         None => {
@@ -2153,6 +2156,7 @@ impl TextShaper {
                                     h: size[1] as f32 * inv,
                                 },
                                 uv,
+                                turn: 0.0,
                             }
                         }
                     },

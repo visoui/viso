@@ -2829,6 +2829,7 @@ impl Renderer {
             uv_pos: [res.slot.x as f32 / size, res.slot.y as f32 / size],
             uv_size: [res.slot.w as f32 / size, res.slot.h as f32 / size],
             color: [fill.r, fill.g, fill.b, fill.a],
+            turn: [1.0, 0.0],
         };
         let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
         self.scene.ingest_glyph_run(
@@ -2942,6 +2943,7 @@ impl Renderer {
                 shadow.color.b,
                 shadow.color.a,
             ],
+            turn: [1.0, 0.0],
         };
         let filter = 3.0 * shadow.sigma + shadow.spread.max(0.0);
         let bounds = crate::scene::bounds::Bounds::from_world(shadow_rect, 0.0, filter);
@@ -7537,6 +7539,7 @@ mod tests {
                         .map(|g| crate::GlyphInstanceData {
                             rect: Rect::new(2.0 + g as f32 * 5.0, y + 1.0, 4.0, 5.0),
                             uv,
+                            turn: 0.0,
                         })
                         .collect(),
                     atlas,
@@ -7621,6 +7624,7 @@ mod tests {
                         .map(|g| crate::GlyphInstanceData {
                             rect: Rect::new(2.0 + g as f32 * 5.0, y + 1.0, 4.0, 5.0),
                             uv,
+                            turn: 0.0,
                         })
                         .collect(),
                     atlas,

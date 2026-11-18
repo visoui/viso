@@ -1083,6 +1083,7 @@ mod tests {
                     w: 0.1,
                     h: 0.1,
                 },
+                turn: 0.0,
             }],
             atlas,
             color: Rgba {

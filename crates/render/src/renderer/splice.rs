@@ -511,6 +511,7 @@ mod tests {
                 .map(|i| GlyphInstanceData {
                     rect: rect(x + i as f32 * 5.0, y, 4.0, 6.0),
                     uv: rect(0.0, 0.0, 0.5, 0.5),
+                    turn: 0.0,
                 })
                 .collect(),
             atlas: texture,

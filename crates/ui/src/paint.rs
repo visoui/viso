@@ -699,6 +699,10 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
                     rect: world,
                     radius: Corners::uniform(radius),
                 });
+                let warped = store
+                    .text_warp(node)
+                    .and_then(|w| crate::text_warp::warped(content, w));
+                let content = warped.as_ref().unwrap_or(content);
                 let shadows = store.text_shadows(node);
                 if !shadows.is_empty() {
                     crate::text_shadow::paint_text_shadows(content, inner, shadows, false, out);
@@ -983,7 +987,7 @@ pub(crate) fn paint_content(
                         texture: *color_atlas,
                         sampler: SamplerDesc::LINEAR_CLAMP,
                         mask: None,
-                        turn: 0.0,
+                        turn: g.turn,
                     }));
                 }
             }
@@ -1575,6 +1579,7 @@ mod tests {
                 glyphs: vec![GlyphInstanceData {
                     rect: Rect::new(60.0, 3.0, 8.0, 10.0),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    turn: 0.0,
                 }],
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,
@@ -1673,6 +1678,7 @@ mod tests {
                         w: 1.0,
                         h: 1.0,
                     },
+                    turn: 0.0,
                 }],
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,
@@ -1802,6 +1808,7 @@ mod tests {
                         w: 1.0,
                         h: 1.0,
                     },
+                    turn: 0.0,
                 }],
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,
@@ -1957,6 +1964,7 @@ mod tests {
                         w: 0.1,
                         h: 0.1,
                     },
+                    turn: 0.0,
                 }],
                 atlas: TextureId::new(3),
                 lane: viso_render::GlyphLane::CoverageA8,
@@ -1973,6 +1981,7 @@ mod tests {
                         w: 0.125,
                         h: 0.125,
                     },
+                    turn: 0.0,
                 }],
                 color_atlas: Some(TextureId::new(5)),
                 color: RED,
@@ -2077,6 +2086,7 @@ mod tests {
                         w: 0.1,
                         h: 0.1,
                     },
+                    turn: 0.0,
                 }],
                 atlas: TextureId::new(3),
                 lane: viso_render::GlyphLane::CoverageA8,

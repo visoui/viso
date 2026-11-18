@@ -157,7 +157,7 @@ pub(crate) fn paint_text_shadows(
                         texture: *color_atlas,
                         sampler: SamplerDesc::LINEAR_CLAMP,
                         mask: None,
-                        turn: 0.0,
+                        turn: g.turn,
                     }));
                 }
             }
@@ -244,6 +244,7 @@ mod tests {
                 glyphs: vec![GlyphInstanceData {
                     rect: Rect::new(2.0, 3.0, 8.0, 10.0),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    turn: 0.0,
                 }],
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,

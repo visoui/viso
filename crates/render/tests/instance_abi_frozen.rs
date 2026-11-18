@@ -148,13 +148,14 @@ fn glyph_instance_layout_is_frozen() {
     // The leading fields of ImageInstance, frozen independently: the two are
     // separate types bound to separate shader families, and diverge only by a
     // deliberate, re-frozen ABI change.
-    assert_eq!(size_of::<GlyphInstance>(), 48, "GlyphInstance stride");
+    assert_eq!(size_of::<GlyphInstance>(), 56, "GlyphInstance stride");
     assert_eq!(align_of::<GlyphInstance>(), 4, "GlyphInstance align");
     assert_eq!(offset_of!(GlyphInstance, rect_pos), 0);
     assert_eq!(offset_of!(GlyphInstance, rect_size), 8);
     assert_eq!(offset_of!(GlyphInstance, uv_pos), 16);
     assert_eq!(offset_of!(GlyphInstance, uv_size), 24);
     assert_eq!(offset_of!(GlyphInstance, color), 32);
+    assert_eq!(offset_of!(GlyphInstance, turn), 48);
 }
 
 #[test]

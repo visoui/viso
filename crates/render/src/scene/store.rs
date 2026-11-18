@@ -1151,6 +1151,7 @@ impl GlyphRunStore {
                         || a.rect_size != b.rect_size
                         || a.uv_pos != b.uv_pos
                         || a.uv_size != b.uv_size
+                        || a.turn != b.turn
                     {
                         geometry = true;
                     }
@@ -1202,11 +1203,9 @@ impl GlyphRunStore {
         entry.count as usize == glyphs.len()
             && entry.atlas == atlas
             && entry.lane == lane
-            && self
-                .glyphs(entry)
-                .iter()
-                .zip(glyphs)
-                .all(|(a, b)| a.rect_pos == b.rect_pos && a.rect_size == b.rect_size)
+            && self.glyphs(entry).iter().zip(glyphs).all(|(a, b)| {
+                a.rect_pos == b.rect_pos && a.rect_size == b.rect_size && a.turn == b.turn
+            })
     }
 
     /// Write `glyphs` over run `run`'s in place, outside a frame's walk; the
@@ -2257,6 +2256,7 @@ pub fn glyph_instances<'a>(
         uv_pos: [g.uv.x, g.uv.y],
         uv_size: [g.uv.w, g.uv.h],
         color,
+        turn: crate::primitive::turn_of(g.turn),
     })
 }
 

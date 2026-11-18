@@ -201,6 +201,7 @@ fn every_shape_has_its_own_primitive() {
                 .map(|i| GlyphInstanceData {
                     rect: rect(16.0 + i as f32 * 12.0, 180.0, 10.0, 14.0),
                     uv: rect(0.0, 0.0, 0.1, 0.1),
+                    turn: 0.0,
                 })
                 .collect(),
             atlas,
