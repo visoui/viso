@@ -102,6 +102,19 @@ fn run(
     (app, handle)
 }
 
+/// Redraws until no tile is building, however slow the machine: the
+/// workers' builds land between frames.
+fn settle(app: &mut DrivenApp<MapApp>, handle: MapHandle) {
+    for _ in 0..5000 {
+        if handle.tiles(app.states()).is_none_or(|t| t.in_flight == 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        app.step(redraws(1), 1);
+    }
+    app.step(redraws(2), 2);
+}
+
 fn picture(app: &DrivenApp<MapApp>, name: &str) -> (u32, u32, Vec<u8>) {
     let (w, h, px) = app.pixels().expect("a software surface");
     support::save(name, w, h, &px);
@@ -306,7 +319,7 @@ fn buildings_stand_up_as_the_view_tilts() {
     let at = downtown();
     let mut shots = Vec::new();
     for raised in [false, true] {
-        let (app, handle) = run(
+        let (mut app, handle) = run(
             move |slot| {
                 let mut style = builtin::shortbread_light();
                 if !raised {
@@ -326,6 +339,7 @@ fn buildings_stand_up_as_the_view_tilts() {
             },
             redraws(40),
         );
+        settle(&mut app, handle);
         assert!(
             handle.tiles(app.states()).expect("the map").raised >= 1,
             "{:?}",
