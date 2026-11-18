@@ -79,6 +79,7 @@ fn quad(x: f32) -> Primitive {
 /// One shaped run of `glyphs` glyphs sampling `atlas`.
 fn glyph_run(atlas: TextureId, glyphs: u32, y: f32) -> Primitive {
     Primitive::GlyphRun(GlyphRunDraw {
+        origin: viso_render::Point::ZERO,
         glyphs: (0..glyphs)
             .map(|i| GlyphInstanceData {
                 rect: Rect {

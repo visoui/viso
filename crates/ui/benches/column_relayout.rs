@@ -28,7 +28,7 @@ const SURFACE: Rect = Rect {
 fn text(n: u32) -> Content {
     let width = n as f32 * 7.0;
     Content::Text {
-        glyphs: Vec::new(),
+        glyphs: viso_render::GlyphQuads::default(),
         atlas: TextureId::new(1),
         lane: viso_render::GlyphLane::CoverageA8,
         color_glyphs: Vec::new(),

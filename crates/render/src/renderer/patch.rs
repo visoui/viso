@@ -24,11 +24,11 @@ use viso_gpu::GpuBackend;
 
 use super::{CompositeLowering, LayerDrawn, Renderer, Splice};
 use crate::effect_plan::plan_layer;
-use crate::primitive::{GlyphRunDraw, LayerClip, Primitive};
+use crate::primitive::{LayerClip, Primitive};
 use crate::scene::PaintEntry;
 use crate::scene::bounds::Bounds;
 use crate::scene::ingest::Instance;
-use crate::scene::store::{DirtyPlanes, StoreRef, glyph_instances};
+use crate::scene::store::{DirtyPlanes, StoreRef};
 
 /// An entry a patch cannot rewrite in place, or one culled from its pass.
 pub(super) const NOT_LOWERED: u32 = u32::MAX;
@@ -164,9 +164,7 @@ impl Renderer {
                     let dirty = match (&primitives[source as usize], store) {
                         (Primitive::GlyphRun(draw), StoreRef::GlyphRun(run)) => {
                             grows = true;
-                            self.scene
-                                .glyph_runs
-                                .set(run, glyph_instances(&draw.glyphs, color(draw)))
+                            self.scene.glyph_runs.set(run, draw.instances())
                         }
                         (Primitive::Quads(batch), StoreRef::QuadBatch(id)) => {
                             if moved && let Some(world) = batch.bounds() {
@@ -351,7 +349,7 @@ impl Renderer {
         let fold = fold.unwrap_or(entry.context.fold);
         let moved = match (prim, entry.store) {
             (Primitive::GlyphRun(draw), StoreRef::GlyphRun(run)) => {
-                let glyphs = glyph_instances(&draw.glyphs, color(draw));
+                let glyphs = draw.instances();
                 if fold != entry.context.fold
                     || !self
                         .scene
@@ -743,10 +741,6 @@ fn plain_bounds(prim: &Primitive, store: StoreRef) -> Option<Bounds> {
 }
 
 /// A glyph run's color, as its instances carry it.
-fn color(draw: &GlyphRunDraw) -> [f32; 4] {
-    [draw.color.r, draw.color.g, draw.color.b, draw.color.a]
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
@@ -986,7 +980,7 @@ mod tests {
         // Another glyph count, beside a recolored box.
         let mut after = before.clone();
         if let Primitive::GlyphRun(run) = &mut after[7] {
-            run.glyphs.pop();
+            run.glyphs = run.glyphs[..run.glyphs.len() - 1].into();
         }
         after[6] = before[6].clone();
         after[1] = kinds(texture, 0.9)[1].clone();

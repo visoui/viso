@@ -147,6 +147,7 @@ pub(super) fn kinds(texture: viso_gpu::TextureId, t: f32) -> Vec<Primitive> {
                     turn: 0.0,
                 })
                 .collect(),
+            origin: crate::Point::ZERO,
             atlas: texture,
             color,
             lane: GlyphLane::CoverageA8,

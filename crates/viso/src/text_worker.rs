@@ -658,6 +658,10 @@ fn segment_bytes(span: &ShapedSpan) -> u64 {
 #[derive(Debug)]
 pub(crate) struct WorkerState {
     faces: crate::slot_map::SlotMap<FontFaceId, FaceData>,
+    /// Whether a span shaped pair by pair from memos skips the span cache:
+    /// shaping it again costs less than keeping it. Off in tests of the
+    /// cache itself.
+    skip_pairwise: bool,
     /// The faces of `faces` whose glyphs the build baked.
     baked: crate::slot_map::SlotMap<FontFaceId, BakedFace<'static>>,
     /// Each face and size drawn from another size's baked glyphs, reported
@@ -699,6 +703,7 @@ impl WorkerState {
     pub(crate) fn new(span_budget_bytes: u64) -> Self {
         Self {
             faces: Default::default(),
+            skip_pairwise: !cfg!(test),
             baked: Default::default(),
             #[cfg(not(feature = "rasterizer"))]
             resampled: Default::default(),
@@ -1039,7 +1044,15 @@ impl WorkerState {
         text: &str,
         direction: Direction,
     ) -> ShapedSpan {
-        let key = (text.len() <= SPAN_CACHE_TEXT).then_some(SpanKeyRef {
+        // A span shaped pair by pair from memos is cheaper to shape again
+        // than to keep.
+        let pairwise = self.skip_pairwise
+            && direction == Direction::LeftToRight
+            && self.faces.get(&base).is_some_and(|data| {
+                self.shaper
+                    .shapes_pairwise(base, &data.bytes, data.index, &data.variations, text)
+            });
+        let key = (!pairwise && text.len() <= SPAN_CACHE_TEXT).then_some(SpanKeyRef {
             face: base,
             style: self.style,
             direction,
@@ -1211,6 +1224,11 @@ impl WorkerState {
     #[cfg(test)]
     pub(crate) fn drop_face(&mut self, face: FontFaceId) {
         self.forget_face(face);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn skip_pairwise(&mut self, skip: bool) {
+        self.skip_pairwise = skip;
     }
 
     #[cfg(test)]

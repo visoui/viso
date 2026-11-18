@@ -35,10 +35,9 @@ use crate::style::BoxStyle;
 use crate::theme::Palette;
 use crate::transform::{Moves, TransformTable};
 use viso_render::{
-    AddressMode, AnalyticEllipse, AnalyticRRect, AnalyticShadow, Border, Corners,
-    GlyphInstanceData, GlyphRunDraw, ImageDraw, LayerClip, Path, PathCmd, Point, Primitive,
-    ProgramTextures, Quad, Rect, Rgba, RoundMask, SamplerDesc, ShaderDraw, ShadowShape,
-    TransformSlot,
+    AddressMode, AnalyticEllipse, AnalyticRRect, AnalyticShadow, Border, Corners, GlyphRunDraw,
+    ImageDraw, LayerClip, Path, PathCmd, Point, Primitive, ProgramTextures, Quad, Rect, Rgba,
+    RoundMask, SamplerDesc, ShaderDraw, ShadowShape, TransformSlot,
 };
 
 /// The opaque white tint that passes a premultiplied color-atlas texel through
@@ -911,20 +910,7 @@ pub(crate) fn paint_content(
             ink,
             ..
         } => {
-            let shifted = |glyphs: &[GlyphInstanceData]| {
-                glyphs
-                    .iter()
-                    .map(|g| GlyphInstanceData {
-                        rect: Rect {
-                            x: g.rect.x + ox,
-                            y: g.rect.y + oy,
-                            w: g.rect.w,
-                            h: g.rect.h,
-                        },
-                        ..*g
-                    })
-                    .collect()
-            };
+            let origin = viso_render::Point::new(ox, oy);
             let mark = |mark: &crate::content::TextMark| {
                 Primitive::Quad(Quad {
                     rect: Rect::new(ox + mark.rect.x, oy + mark.rect.y, mark.rect.w, mark.rect.h),
@@ -935,7 +921,8 @@ pub(crate) fn paint_content(
             };
             match ink.as_deref() {
                 None => out.push(Primitive::GlyphRun(GlyphRunDraw {
-                    glyphs: shifted(glyphs),
+                    glyphs: glyphs.clone(),
+                    origin,
                     atlas: *atlas,
                     color: *color,
                     lane: *lane,
@@ -951,7 +938,12 @@ pub(crate) fn paint_content(
                         let to = (run.end as usize).min(glyphs.len());
                         if from < to {
                             out.push(Primitive::GlyphRun(GlyphRunDraw {
-                                glyphs: shifted(&glyphs[from..to]),
+                                glyphs: if from == 0 && to == glyphs.len() {
+                                    glyphs.clone()
+                                } else {
+                                    viso_render::GlyphQuads::from(&glyphs[from..to])
+                                },
+                                origin,
                                 atlas: *atlas,
                                 color: run.color.unwrap_or(*color),
                                 lane: *lane,
@@ -1583,7 +1575,8 @@ mod tests {
                     rect: Rect::new(60.0, 3.0, 8.0, 10.0),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                     turn: 0.0,
-                }],
+                }]
+                .into(),
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),
@@ -1625,7 +1618,7 @@ mod tests {
             panic!("the text: {out:?}");
         };
         assert_eq!(
-            run.glyphs[0].rect.x,
+            run.placed(0).unwrap().rect.x,
             world.x + 30.0,
             "shifted by the scroll"
         );
@@ -1682,7 +1675,8 @@ mod tests {
                         h: 1.0,
                     },
                     turn: 0.0,
-                }],
+                }]
+                .into(),
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),
@@ -1722,7 +1716,7 @@ mod tests {
         let Primitive::GlyphRun(run) = &out[2] else {
             panic!("the caption after: {out:?}");
         };
-        assert_eq!(run.glyphs[0].rect.x, world.x + 30.0 + 2.0);
+        assert_eq!(run.placed(0).unwrap().rect.x, world.x + 30.0 + 2.0);
 
         // Unchecking fades the fill and draws the tick back along its stroke.
         store.set_check_mark(check, mark(false));
@@ -1812,7 +1806,8 @@ mod tests {
                         h: 1.0,
                     },
                     turn: 0.0,
-                }],
+                }]
+                .into(),
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),
@@ -1890,8 +1885,8 @@ mod tests {
             })
             .expect("a glyph run");
         assert_eq!(run.atlas, TextureId::new(7));
-        assert_eq!(run.glyphs[0].rect.x, text_world.x + 2.0);
-        assert_eq!(run.glyphs[0].rect.y, text_world.y + 3.0);
+        assert_eq!(run.placed(0).unwrap().rect.x, text_world.x + 2.0);
+        assert_eq!(run.placed(0).unwrap().rect.y, text_world.y + 3.0);
 
         // image: fills its world box.
         let image = out
@@ -1968,7 +1963,8 @@ mod tests {
                         h: 0.1,
                     },
                     turn: 0.0,
-                }],
+                }]
+                .into(),
                 atlas: TextureId::new(3),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: vec![GlyphInstanceData {
@@ -2090,7 +2086,8 @@ mod tests {
                         h: 0.1,
                     },
                     turn: 0.0,
-                }],
+                }]
+                .into(),
                 atlas: TextureId::new(3),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),

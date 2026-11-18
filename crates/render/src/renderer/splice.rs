@@ -36,7 +36,6 @@ use crate::primitive::Primitive;
 use crate::scene::EmitContext;
 use crate::scene::bounds::Bounds;
 use crate::scene::splice::{Draw, Inserted};
-use crate::scene::store::glyph_instances;
 
 /// A segment beside a spliced run is lowered again with it while it draws
 /// at most this many instances; a longer one is cut where the run meets it.
@@ -172,9 +171,8 @@ impl Renderer {
                         if run.glyphs.is_empty() {
                             continue;
                         }
-                        let color = [run.color.r, run.color.g, run.color.b, run.color.a];
                         let from = glyphs.len();
-                        glyphs.extend(glyph_instances(&run.glyphs, color));
+                        glyphs.extend(run.instances());
                         let draw = Draw::Glyphs {
                             count: (glyphs.len() - from) as u32,
                             atlas: run.atlas,
@@ -514,6 +512,7 @@ mod tests {
                     turn: 0.0,
                 })
                 .collect(),
+            origin: crate::Point::ZERO,
             atlas: texture,
             color: rgba(0.9, 1.0),
             lane: GlyphLane::CoverageA8,

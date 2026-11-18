@@ -204,6 +204,7 @@ fn every_shape_has_its_own_primitive() {
                     turn: 0.0,
                 })
                 .collect(),
+            origin: viso_render::Point::ZERO,
             atlas,
             color: Rgba::new(0.05, 0.05, 0.05, 1.0),
             lane: GlyphLane::CoverageA8,

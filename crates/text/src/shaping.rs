@@ -357,6 +357,21 @@ impl Shaper {
         Self::default()
     }
 
+    /// Whether `text` shapes left to right in `face` pair by pair, from
+    /// memos: so cheaply that keeping what it shaped costs more than
+    /// shaping it again. `false` when the bytes do not parse.
+    pub fn shapes_pairwise(
+        &mut self,
+        face: FontFaceId,
+        sfnt: &Arc<[u8]>,
+        index: u32,
+        variations: &Variations,
+        text: &str,
+    ) -> bool {
+        parsed(&mut self.faces, face, sfnt, index, variations)
+            .is_some_and(|parsed| pairwise::Pairwise::eligible(parsed, text))
+    }
+
     /// Shape one single-face, single-direction run into positioned glyphs.
     ///
     /// `face` is the resolved identity carried onto the run; `sfnt` and `index`

@@ -3736,7 +3736,7 @@ mod tests {
             id,
             Content::Text {
                 ink: None,
-                glyphs: Vec::new(),
+                glyphs: Vec::new().into(),
                 atlas: TextureId::new(0),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),
@@ -4997,7 +4997,7 @@ mod tests {
         for (&id, &(_, min, max)) in ids.iter().zip(leaves) {
             let content = Content::Text {
                 ink: None,
-                glyphs: Vec::new(),
+                glyphs: Vec::new().into(),
                 atlas: TextureId::new(0),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),
@@ -5120,7 +5120,7 @@ mod tests {
                 id,
                 Content::Text {
                     ink: None,
-                    glyphs: Vec::new(),
+                    glyphs: Vec::new().into(),
                     atlas: TextureId::new(0),
                     lane: viso_render::GlyphLane::CoverageA8,
                     color_glyphs: Vec::new(),

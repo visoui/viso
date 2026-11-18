@@ -1100,7 +1100,9 @@ mod tests {
                     h: 0.1,
                 },
                 turn: 0.0,
-            }],
+            }]
+            .into(),
+            origin: crate::Point::ZERO,
             atlas,
             color: Rgba {
                 r: 1.0,

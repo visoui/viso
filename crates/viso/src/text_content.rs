@@ -380,6 +380,15 @@ struct PreparedLayout {
     boxes: Vec<(Rect, u16)>,
 }
 
+/// A layout's quads as drawn this frame (see [`TextShaper::quads`]).
+struct DrawnQuads {
+    /// Held so its address names no other layout while the entry lives.
+    layout: Arc<PreparedLayout>,
+    representation: viso_text::glyph_representation::Representation,
+    dpi: u32,
+    glyphs: viso_render::GlyphQuads,
+}
+
 /// A glyph in no painted span.
 const NO_PAINT: u16 = u16::MAX;
 
@@ -873,6 +882,12 @@ pub(crate) struct TextShaper {
     /// The layouts the dispatch in progress sent, by their text: the first
     /// of a chain in `leading`.
     leads: crate::slot_map::SlotMap<Arc<str>, u32>,
+    /// This frame's quads of each layout drawn plainly (no spans painting,
+    /// boxes or color glyphs, every glyph resident), by the layout: runs
+    /// laid out and placed alike share them instead of drawing them again.
+    quads: crate::slot_map::SlotMap<usize, DrawnQuads>,
+    /// The last locale a run asked to break lines by, and how it does.
+    last_tailoring: (Arc<str>, LineBreakTailoring),
     /// Each sent layout's sequence, target, whether it was sent to show a
     /// node drawing nothing yet, and the next with the same text.
     leading: Vec<(u64, LayoutTarget, bool, u32)>,
@@ -992,6 +1007,8 @@ impl TextShaper {
             followers: Default::default(),
             spare_followers: Vec::new(),
             leads: Default::default(),
+            quads: Default::default(),
+            last_tailoring: (Arc::from(""), LineBreakTailoring::for_locale("")),
             leading: Vec::new(),
         }
     }
@@ -1275,6 +1292,7 @@ impl TextShaper {
         self.residency.forget_face(face);
         self.coverage_uv.retain(|key, _| key.face != face);
         self.color_uv.retain(|key, _| key.face != face);
+        self.quads.clear();
         self.color_raster.forget_face(face);
     }
 
@@ -1939,7 +1957,7 @@ impl TextShaper {
             Some(locale) => locale,
             None => process_locale(),
         };
-        let tailoring = LineBreakTailoring::for_locale(locale);
+        let tailoring = self.tailoring_of(locale);
         let stale = self.slots.remove(&slot);
         // What the node shows, if it may keep it.
         let kept = shown
@@ -2078,6 +2096,18 @@ impl TextShaper {
         let base = entry.base_bucket();
         let representation = entry.representation();
         let fields = representation.kind == GlyphImageKind::ScalableMtsdf;
+        let plain = paint.is_none() && layout.boxes.is_empty();
+        let memo = Arc::as_ptr(layout) as usize;
+        if plain
+            && let Some(quads) = self.quads.get(&memo)
+            && Arc::ptr_eq(&quads.layout, layout)
+            && quads.representation == representation
+            && quads.dpi == dpi_factor.to_bits()
+        {
+            let glyphs = quads.glyphs.clone();
+            return self.text_content(entry, request, glyphs, Vec::new(), None, fields);
+        }
+        let mut whole = true;
         let mut glyphs = Vec::with_capacity(layout.glyphs.len());
         let mut color_glyphs = Vec::new();
         let mut inks: Vec<InkRun> = Vec::new();
@@ -2195,6 +2225,7 @@ impl TextShaper {
                 )
             };
             let Some(quad) = quad else {
+                whole = false;
                 continue;
             };
             let color = paint
@@ -2236,6 +2267,18 @@ impl TextShaper {
             })
         });
         self.upload_dirty(backend);
+        let glyphs = viso_render::GlyphQuads::from(glyphs);
+        if plain && whole && color_glyphs.is_empty() && ink.is_none() {
+            self.quads.insert(
+                memo,
+                DrawnQuads {
+                    layout: layout.clone(),
+                    representation,
+                    dpi: dpi_factor.to_bits(),
+                    glyphs: glyphs.clone(),
+                },
+            );
+        }
         self.text_content(entry, request, glyphs, color_glyphs, ink, fields)
     }
 
@@ -2244,7 +2287,7 @@ impl TextShaper {
         &self,
         entry: &TextSlot,
         request: &TextRequest,
-        glyphs: Vec<GlyphInstanceData>,
+        glyphs: viso_render::GlyphQuads,
         color_glyphs: Vec<GlyphInstanceData>,
         ink: Option<Box<TextInk>>,
         fields: bool,
@@ -2480,11 +2523,23 @@ impl TextShaper {
     /// staged one draws can draw now, asking the worker for the coverage of
     /// those that cannot. `true` when it did.
     fn try_promote(&mut self, at: ParagraphSlot, entry: &mut TextSlot) -> bool {
+        self.try_promote_known(at, entry, None)
+    }
+
+    /// [`Self::try_promote`], knowing every glyph of `ready` is resident:
+    /// a staged layout that is it promotes without looking at its glyphs.
+    fn try_promote_known(
+        &mut self,
+        at: ParagraphSlot,
+        entry: &mut TextSlot,
+        ready: Option<&Arc<PreparedLayout>>,
+    ) -> bool {
         let Some(staged) = &entry.staged else {
             return false;
         };
+        let known = ready.is_some_and(|ready| Arc::ptr_eq(ready, &staged.placed));
         let mut ready = true;
-        for glyph in &staged.placed.glyphs {
+        for glyph in staged.placed.glyphs.iter().filter(|_| !known) {
             // Color glyphs rasterize on the main thread as they draw.
             if glyph.emoji {
                 continue;
@@ -2582,6 +2637,15 @@ impl TextShaper {
         }
     }
 
+    /// How `locale` breaks lines, kept for the next run of the same locale:
+    /// reading the tag is most of what an edited run's shaping costs here.
+    fn tailoring_of(&mut self, locale: &str) -> LineBreakTailoring {
+        if *self.last_tailoring.0 != *locale {
+            self.last_tailoring = (Arc::from(locale), LineBreakTailoring::for_locale(locale));
+        }
+        self.last_tailoring.1
+    }
+
     /// `locale`, shared with the latest target that named it.
     fn locale_of(&mut self, locale: &str) -> Arc<str> {
         if *self.last_locale != *locale {
@@ -2593,6 +2657,7 @@ impl TextShaper {
     /// Send every queued layout and coverage request to the worker in one
     /// batch.
     pub(crate) fn dispatch(&mut self) {
+        self.quads.clear();
         let mut pending = std::mem::take(&mut self.pending);
         let first = self.next_seq + 1;
         let mut i = 0;
@@ -2995,6 +3060,8 @@ impl TextShaper {
         let faces = faces_of(&lines);
         // The placement of the last slot staged, for the next placed alike.
         let mut shared: Option<(Placing, Arc<PreparedLayout>)> = None;
+        // The last placement found with every glyph resident.
+        let mut resident: Option<Arc<PreparedLayout>> = None;
         for (i, at) in std::iter::once(lead).chain(waiting.drain(..)).enumerate() {
             let following = i > 0;
             let Some(mut entry) = self.slots.remove(&at) else {
@@ -3052,7 +3119,8 @@ impl TextShaper {
                     if let Some(old) = entry.staged.replace(staged) {
                         self.unpin(&old.faces);
                     }
-                    if self.try_promote(at, &mut entry) {
+                    if self.try_promote_known(at, &mut entry, resident.as_ref()) {
+                        resident = entry.drawn.as_ref().map(|drawn| drawn.placed.clone());
                         self.report(&mut entry, at, updated);
                     }
                 }
@@ -3399,6 +3467,9 @@ impl TextShaper {
         if !reclaims.is_empty() {
             self.fate.retain(|_, fate| *fate != Fate::Refused);
         }
+        if !reclaims.is_empty() {
+            self.quads.clear();
+        }
         for reclaimed in reclaims.drain(..) {
             self.counters.record_eviction();
             let lost = &mut self.lost_glyphs;
@@ -3597,7 +3668,7 @@ fn drawn_alike(a: &TextRequest, b: &TextRequest) -> bool {
 
 fn empty_content(request: &TextRequest, shaped_at_width: Option<f32>) -> Content {
     Content::Text {
-        glyphs: Vec::new(),
+        glyphs: viso_render::GlyphQuads::default(),
         atlas: TextureId::new(0),
         lane: viso_render::GlyphLane::CoverageA8,
         color_glyphs: Vec::new(),
@@ -4268,6 +4339,26 @@ mod tests {
         assert_eq!(spans.evictions(), 0);
         assert_eq!(spans.len(), 1, "the app face's span stays");
         assert!(spans.hits() > 0);
+    }
+
+    #[test]
+    fn a_span_shaped_pair_by_pair_is_not_kept() {
+        let mut worker = WorkerState::new(4 * 1024);
+        worker.skip_pairwise(true);
+        let app = FontFaceId(1);
+        worker.add_face(
+            app,
+            FaceData {
+                bytes: Arc::from(TEST_FONT),
+                index: 0,
+                variations: viso_text::Variations::DEFAULT,
+            },
+        );
+        let first = worker.shape_text(app, PAIR);
+        let again = worker.shape_text(app, PAIR);
+        assert_eq!(first.width_ems(), again.width_ems(), "shaped alike again");
+        let stats = worker.span_stats();
+        assert_eq!((stats.len(), stats.hits(), stats.misses()), (0, 0, 0));
     }
 
     #[test]

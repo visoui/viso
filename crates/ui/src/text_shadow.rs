@@ -12,10 +12,7 @@ use crate::component::NodeStore;
 use crate::content::Content;
 use crate::layout::Vec2;
 use crate::node::NodeId;
-use viso_render::{
-    Blend, GlyphInstanceData, GlyphRunDraw, ImageDraw, LayerClip, Primitive, Rect, Rgba,
-    SamplerDesc,
-};
+use viso_render::{Blend, GlyphRunDraw, ImageDraw, LayerClip, Primitive, Rect, Rgba, SamplerDesc};
 
 /// A soft copy of a text's glyphs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,7 +122,8 @@ pub(crate) fn paint_text_shadows(
     };
     let run = |offset: Vec2, color: Rgba| {
         Primitive::GlyphRun(GlyphRunDraw {
-            glyphs: placed(glyphs, world, offset),
+            glyphs: glyphs.clone(),
+            origin: viso_render::Point::new(world.x + offset.x, world.y + offset.y),
             atlas: *atlas,
             color,
             lane: *lane,
@@ -196,23 +194,13 @@ fn shifted(rect: Rect, world: Rect, offset: Vec2) -> Rect {
     )
 }
 
-fn placed(glyphs: &[GlyphInstanceData], world: Rect, offset: Vec2) -> Vec<GlyphInstanceData> {
-    glyphs
-        .iter()
-        .map(|g| GlyphInstanceData {
-            rect: shifted(g.rect, world, offset),
-            ..*g
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::component::{BuildCx, LeafStyle};
     use crate::layout::Sizing;
     use crate::style::BoxStyle;
-    use viso_render::TextureId;
+    use viso_render::{GlyphInstanceData, TextureId};
 
     const INK: Rgba = Rgba {
         r: 0.1,
@@ -245,7 +233,8 @@ mod tests {
                     rect: Rect::new(2.0, 3.0, 8.0, 10.0),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                     turn: 0.0,
-                }],
+                }]
+                .into(),
                 atlas: TextureId::new(7),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),
@@ -270,7 +259,7 @@ mod tests {
     fn runs(out: &[Primitive]) -> Vec<(Rgba, f32)> {
         out.iter()
             .filter_map(|p| match p {
-                Primitive::GlyphRun(r) => Some((r.color, r.glyphs[0].rect.x)),
+                Primitive::GlyphRun(r) => Some((r.color, r.placed(0).unwrap().rect.x)),
                 _ => None,
             })
             .collect()

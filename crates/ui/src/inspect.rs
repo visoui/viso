@@ -711,7 +711,7 @@ mod tests {
     fn text_content() -> Content {
         Content::Text {
             ink: None,
-            glyphs: Vec::new(),
+            glyphs: Vec::new().into(),
             atlas: viso_render::TextureId::new(1),
             lane: viso_render::GlyphLane::CoverageA8,
             color_glyphs: Vec::new(),

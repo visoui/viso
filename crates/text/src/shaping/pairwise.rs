@@ -154,6 +154,18 @@ impl Pairwise {
         this
     }
 
+    /// Whether `text` shapes pairwise in `face`.
+    pub(super) fn eligible(face: &mut ParsedFace, text: &str) -> bool {
+        let pairwise = face
+            .pairwise
+            .get_or_insert_with(|| Box::new(Pairwise::analyze(&face.face)));
+        let bytes = text.as_bytes();
+        !bytes.is_empty()
+            && bytes
+                .iter()
+                .all(|&c| (FIRST..=LAST).contains(&c) && pairwise.eligible >> (c - FIRST) & 1 != 0)
+    }
+
     /// Shape `text` pairwise into `out`, in em units of `units_per_em`;
     /// `false`, with `out` left empty, when it does not shape pairwise.
     pub(super) fn shape(

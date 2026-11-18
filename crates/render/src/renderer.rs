@@ -50,7 +50,7 @@ use crate::primitive::{
 use crate::program::{BrushProgram, ProgramError, ProgramTable};
 use crate::raster_mask::{path_bounds, rasterize_path_coverage};
 use crate::scene::ingest::Instance;
-use crate::scene::store::{ClipFillRule, StoreRef, glyph_instances};
+use crate::scene::store::{ClipFillRule, StoreRef};
 use crate::scene::{EmitContext, PaintEntry, Scene};
 use crate::transform::{NO_CHAIN, NO_ROUND, Space, TransformUpdate, Transforms};
 use crate::transient::{TargetDesc, TargetId, TargetUsage, TransientTargets};
@@ -3199,9 +3199,8 @@ impl Renderer {
                     if run.glyphs.is_empty() {
                         continue;
                     }
-                    let color = [run.color.r, run.color.g, run.color.b, run.color.a];
                     self.scene.ingest_glyph_run(
-                        glyph_instances(&run.glyphs, color),
+                        run.instances(),
                         run.atlas,
                         run.lane,
                         ctx,
@@ -7510,7 +7509,8 @@ mod tests {
                     g.rect.y += y;
                 }
                 Primitive::GlyphRun(crate::GlyphRunDraw {
-                    glyphs,
+                    glyphs: glyphs.into(),
+                    origin: crate::Point::ZERO,
                     atlas,
                     color: tg.color,
                     lane: crate::GlyphLane::CoverageA8,
@@ -7567,7 +7567,8 @@ mod tests {
                     g.rect.y += y;
                 }
                 Primitive::GlyphRun(crate::GlyphRunDraw {
-                    glyphs,
+                    glyphs: glyphs.into(),
+                    origin: crate::Point::ZERO,
                     atlas,
                     color: tg.color,
                     lane: crate::GlyphLane::CoverageA8,
@@ -7660,6 +7661,7 @@ mod tests {
                             turn: 0.0,
                         })
                         .collect(),
+                    origin: crate::Point::ZERO,
                     atlas,
                     color: tg.color,
                     lane: crate::GlyphLane::CoverageA8,
@@ -7738,6 +7740,7 @@ mod tests {
                 }));
                 let n = if i % 5 == 0 { n } else { 1 };
                 prims.push(Primitive::GlyphRun(crate::GlyphRunDraw {
+                    origin: crate::Point::ZERO,
                     glyphs: (0..n + i % 3)
                         .map(|g| crate::GlyphInstanceData {
                             rect: Rect::new(2.0 + g as f32 * 5.0, y + 1.0, 4.0, 5.0),
@@ -7820,7 +7823,8 @@ mod tests {
         assert!(!tg.glyphs.is_empty(), "test run produced glyphs");
 
         let run = crate::GlyphRunDraw {
-            glyphs: tg.glyphs.clone(),
+            glyphs: tg.glyphs.clone().into(),
+            origin: crate::Point::ZERO,
             atlas,
             color: tg.color,
             lane: crate::GlyphLane::CoverageA8,

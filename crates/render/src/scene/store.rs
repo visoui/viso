@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use crate::primitive::{
     AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance, AnalyticRRectInstance,
-    GlyphInstance, GlyphInstanceData, GradientInstance, ImageInstance, MeshVertex, Path,
-    PathGeometry, ProgramSlot, ProgramTextures, QuadInstance, Rgba, ShaderDraw, ShadowInstance,
+    GlyphInstance, GradientInstance, ImageInstance, MeshVertex, Path, PathGeometry, ProgramSlot,
+    ProgramTextures, QuadInstance, Rgba, ShaderDraw, ShadowInstance,
 };
 
 use super::ids::{
@@ -2334,23 +2334,6 @@ impl TransformStore {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
-}
-
-/// Convenience: build a glyph instance iterator's worth of instances from a run
-/// draw's glyphs and color, matching `GlyphRunDraw::instance` exactly. Kept here
-/// so the store's glyph lowering stays paired with its consumers.
-pub fn glyph_instances<'a>(
-    glyphs: &'a [GlyphInstanceData],
-    color: [f32; 4],
-) -> impl ExactSizeIterator<Item = GlyphInstance> + 'a {
-    glyphs.iter().map(move |g| GlyphInstance {
-        rect_pos: [g.rect.x, g.rect.y],
-        rect_size: [g.rect.w, g.rect.h],
-        uv_pos: [g.uv.x, g.uv.y],
-        uv_size: [g.uv.w, g.uv.h],
-        color,
-        turn: crate::primitive::turn_of(g.turn),
-    })
 }
 
 /// Reference to a primitive's dense slot, tagged by kind. The paint-order

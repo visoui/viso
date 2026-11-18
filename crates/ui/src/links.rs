@@ -389,7 +389,7 @@ mod tests {
                     links: boxes.to_vec(),
                     ..TextInk::default()
                 })),
-                glyphs: Vec::new(),
+                glyphs: Vec::new().into(),
                 atlas: TextureId::new(1),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),

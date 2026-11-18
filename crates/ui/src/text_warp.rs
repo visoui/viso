@@ -135,7 +135,8 @@ pub(crate) fn warped(content: &Content, warp: &TextWarp) -> Option<Content> {
     else {
         return None;
     };
-    let all = glyphs.iter_mut().chain(color_glyphs.iter_mut());
+    let mut own = glyphs.to_vec();
+    let all = own.iter_mut().chain(color_glyphs.iter_mut());
     match warp {
         TextWarp::Path { path, start } => {
             let line = Polyline::of(path);
@@ -153,6 +154,7 @@ pub(crate) fn warped(content: &Content, warp: &TextWarp) -> Option<Content> {
             }
         }
     }
+    *glyphs = own.into();
     Some(out)
 }
 
@@ -290,7 +292,7 @@ mod tests {
 
     fn text(glyphs: Vec<GlyphInstanceData>) -> Content {
         Content::Text {
-            glyphs,
+            glyphs: glyphs.into(),
             atlas: viso_render::TextureId::new(1),
             lane: viso_render::GlyphLane::CoverageA8,
             color_glyphs: Vec::new(),

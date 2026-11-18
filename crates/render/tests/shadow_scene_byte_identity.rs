@@ -49,7 +49,8 @@ fn scene_lowering_is_stable_across_frames() {
     });
     gpu.write_texture(atlas, 0, 0, tg.atlas_size, tg.atlas_size, &tg.atlas_pixels);
     let glyphs = GlyphRunDraw {
-        glyphs: tg.glyphs,
+        glyphs: tg.glyphs.into(),
+        origin: viso_render::Point::ZERO,
         atlas,
         color: tg.color,
         lane: GlyphLane::CoverageA8,

@@ -29,7 +29,8 @@ use crate::layout::Vec2;
 use crate::text_style::{FontSize, SpanStyle, TextSpan, TextStyle, WidthUse};
 use viso_render::asset::ResourceId;
 use viso_render::{
-    GlyphInstanceData, GlyphLane, PathCmd, ProgramSlot, Rect, Rgba, SceneSlot, Stroke, TextureId,
+    GlyphInstanceData, GlyphLane, GlyphQuads, PathCmd, ProgramSlot, Rect, Rgba, SceneSlot, Stroke,
+    TextureId,
 };
 
 /// A node's drawable content plus its measured intrinsic size.
@@ -51,8 +52,9 @@ pub enum Content {
     /// `None`, and pays nothing for the color path.
     Text {
         /// The positioned outline glyphs, one screen quad each, in node-local
-        /// space, sampling `atlas` on `lane`.
-        glyphs: Vec<GlyphInstanceData>,
+        /// space, sampling `atlas` on `lane`. Shared: runs laid out and
+        /// placed alike hold the same quads.
+        glyphs: GlyphQuads,
         /// The pool the outline glyphs sample: A8 coverage, or the MTSDF
         /// fields of a run drawn scaled or rotated.
         atlas: TextureId,
@@ -535,7 +537,7 @@ mod tests {
     fn natural_reads_each_variant() {
         let text = Content::Text {
             ink: None,
-            glyphs: Vec::new(),
+            glyphs: Vec::new().into(),
             atlas: TextureId::new(1),
             lane: viso_render::GlyphLane::CoverageA8,
             color_glyphs: Vec::new(),

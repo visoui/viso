@@ -803,7 +803,7 @@ mod tests {
     fn text(color: Rgba) -> crate::content::Content {
         crate::content::Content::Text {
             ink: None,
-            glyphs: Vec::new(),
+            glyphs: Vec::new().into(),
             atlas: viso_render::TextureId::new(1),
             lane: viso_render::GlyphLane::CoverageA8,
             color_glyphs: Vec::new(),

@@ -1872,11 +1872,16 @@ pub enum GlyphLane {
 ///
 /// The glyphs are pre-laid-out by [`viso_text`]; the run carries them as flat
 /// per-glyph instance data plus the atlas [`TextureId`] they sample. The whole
-/// run is a single color (`color`); per-glyph color is not supported.
+/// run is a single color (`color`); per-glyph color is not supported. The
+/// glyphs are shared: runs drawing the same quads at other places hold the
+/// same slice, each moved by its own `origin`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlyphRunDraw {
-    /// The positioned glyphs, one screen quad each.
-    pub glyphs: Vec<GlyphInstanceData>,
+    /// The positioned glyphs, one quad each, `origin` away from where they
+    /// draw.
+    pub glyphs: GlyphQuads,
+    /// What moves each glyph to where it draws.
+    pub origin: Point,
     /// The atlas the glyphs sample. Its content must match `lane`.
     pub atlas: TextureId,
     /// Straight linear RGBA color applied to the entire run (a = opacity).
@@ -1885,17 +1890,95 @@ pub struct GlyphRunDraw {
     pub lane: GlyphLane,
 }
 
+/// A run's glyph quads, shared by every run and text drawing them: a clone
+/// is a count, and two compare equal at once when they are the same.
+#[derive(Debug, Clone, Default)]
+pub struct GlyphQuads(Arc<[GlyphInstanceData]>);
+
+impl GlyphQuads {
+    /// Whether `self` and `other` are the same quads, not only equal ones.
+    pub fn ptr_eq(&self, other: &GlyphQuads) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::ops::Deref for GlyphQuads {
+    type Target = [GlyphInstanceData];
+
+    fn deref(&self) -> &[GlyphInstanceData] {
+        &self.0
+    }
+}
+
+impl PartialEq for GlyphQuads {
+    /// Compared from the end: an edit most often changes a text's last
+    /// glyphs, so unequal runs tell soonest there.
+    fn eq(&self, other: &GlyphQuads) -> bool {
+        self.ptr_eq(other)
+            || (self.len() == other.len()
+                && self
+                    .iter()
+                    .rev()
+                    .zip(other.iter().rev())
+                    .all(|(a, b)| a == b))
+    }
+}
+
+impl From<Vec<GlyphInstanceData>> for GlyphQuads {
+    fn from(glyphs: Vec<GlyphInstanceData>) -> GlyphQuads {
+        GlyphQuads(glyphs.into())
+    }
+}
+
+impl From<&[GlyphInstanceData]> for GlyphQuads {
+    fn from(glyphs: &[GlyphInstanceData]) -> GlyphQuads {
+        GlyphQuads(glyphs.into())
+    }
+}
+
+impl<const N: usize> From<[GlyphInstanceData; N]> for GlyphQuads {
+    fn from(glyphs: [GlyphInstanceData; N]) -> GlyphQuads {
+        GlyphQuads(Arc::new(glyphs))
+    }
+}
+
+impl FromIterator<GlyphInstanceData> for GlyphQuads {
+    fn from_iter<I: IntoIterator<Item = GlyphInstanceData>>(iter: I) -> GlyphQuads {
+        GlyphQuads(iter.into_iter().collect())
+    }
+}
+
 impl GlyphRunDraw {
-    /// Lower one glyph to its GPU instance, applying the run's color.
+    /// Lower one glyph to its GPU instance where it draws, applying the
+    /// run's color.
     pub fn instance(&self, glyph: &GlyphInstanceData) -> GlyphInstance {
         GlyphInstance {
-            rect_pos: [glyph.rect.x, glyph.rect.y],
+            rect_pos: [glyph.rect.x + self.origin.x, glyph.rect.y + self.origin.y],
             rect_size: [glyph.rect.w, glyph.rect.h],
             uv_pos: [glyph.uv.x, glyph.uv.y],
             uv_size: [glyph.uv.w, glyph.uv.h],
             color: [self.color.r, self.color.g, self.color.b, self.color.a],
             turn: turn_of(glyph.turn),
         }
+    }
+
+    /// Each glyph's GPU instance, in order.
+    pub fn instances(&self) -> impl ExactSizeIterator<Item = GlyphInstance> + '_ {
+        self.glyphs.iter().map(|g| self.instance(g))
+    }
+
+    /// Glyph `i` where it draws.
+    pub fn placed(&self, i: usize) -> Option<GlyphInstanceData> {
+        let g = *self.glyphs.get(i)?;
+        Some(GlyphInstanceData {
+            rect: Rect::new(
+                g.rect.x + self.origin.x,
+                g.rect.y + self.origin.y,
+                g.rect.w,
+                g.rect.h,
+            ),
+            ..g
+        })
     }
 }
 
@@ -4828,7 +4911,8 @@ mod tests {
     #[test]
     fn glyphrun_lowers_to_instance_with_run_color() {
         let run = GlyphRunDraw {
-            glyphs: vec![],
+            glyphs: vec![].into(),
+            origin: crate::Point::ZERO,
             atlas: TextureId::new(0),
             color: Rgba {
                 r: 0.1,

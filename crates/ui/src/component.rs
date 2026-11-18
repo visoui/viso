@@ -10008,7 +10008,7 @@ mod tests {
     fn label_text(n: u32) -> Content {
         Content::Text {
             ink: None,
-            glyphs: Vec::new(),
+            glyphs: Vec::new().into(),
             atlas: TextureId::new(1),
             lane: viso_render::GlyphLane::CoverageA8,
             color_glyphs: Vec::new(),
@@ -11570,7 +11570,8 @@ mod tests {
                         h: 1.0,
                     },
                     turn: 0.0,
-                }],
+                }]
+                .into(),
                 atlas: TextureId::new(1),
                 lane: viso_render::GlyphLane::CoverageA8,
                 color_glyphs: Vec::new(),
@@ -12912,7 +12913,7 @@ mod tests {
     fn text_run(natural: Vec2, at: Option<f32>, wrap: bool) -> Content {
         Content::Text {
             ink: None,
-            glyphs: Vec::new(),
+            glyphs: Vec::new().into(),
             atlas: TextureId::new(1),
             lane: viso_render::GlyphLane::CoverageA8,
             color_glyphs: Vec::new(),

@@ -105,6 +105,7 @@ fn mtsdf_run(gpu: &mut CpuRaster, at_px_per_em: f32, origin: [f32; 2]) -> GlyphR
     // scale of the quad, which is exactly the lane's purpose.
     let s = meta.scale_for(at_px_per_em);
     GlyphRunDraw {
+        origin: viso_render::Point::ZERO,
         glyphs: vec![GlyphInstanceData {
             rect: Rect {
                 x: origin[0] + meta.left * s,
@@ -114,7 +115,8 @@ fn mtsdf_run(gpu: &mut CpuRaster, at_px_per_em: f32, origin: [f32; 2]) -> GlyphR
             },
             uv,
             turn: 0.0,
-        }],
+        }]
+        .into(),
         atlas: texture,
         color: Rgba::new(1.0, 1.0, 1.0, 1.0),
         lane: GlyphLane::Mtsdf,
@@ -147,6 +149,7 @@ fn coverage_run(
 
     let s = at_px_per_em / raster_px_per_em;
     GlyphRunDraw {
+        origin: viso_render::Point::ZERO,
         glyphs: vec![GlyphInstanceData {
             rect: Rect {
                 x: origin[0] + bitmap.left * s,
@@ -156,7 +159,8 @@ fn coverage_run(
             },
             uv,
             turn: 0.0,
-        }],
+        }]
+        .into(),
         atlas: texture,
         color: Rgba::new(1.0, 1.0, 1.0, 1.0),
         lane: GlyphLane::CoverageA8,
@@ -374,7 +378,9 @@ fn a_turned_glyph_draws_its_ink_turned_about_its_centre() {
             } else {
                 coverage_run(gpu, BUCKET * 3.0, BUCKET * 3.0, [60.0, 140.0])
             };
-            run.glyphs[0].turn = turn;
+            let mut quads = run.glyphs.to_vec();
+            quads[0].turn = turn;
+            run.glyphs = quads.into();
             vec![Primitive::GlyphRun(run)]
         };
         let mut gpu = CpuRaster::new();

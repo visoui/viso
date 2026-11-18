@@ -210,7 +210,7 @@ fn setup() -> Harness {
         text_id,
         Content::Text {
             ink: None,
-            glyphs: tg.glyphs.clone(),
+            glyphs: tg.glyphs.clone().into(),
             atlas,
             lane: viso::render::GlyphLane::CoverageA8,
             color_glyphs: Vec::new(),
