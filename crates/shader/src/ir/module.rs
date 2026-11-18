@@ -4386,19 +4386,40 @@ float4 pp = float4(post.params);
 float4 pb = float4(post.bound);
 float2 t = tx.xy;
 float2 b = tx.zw;
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.03125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
+// The thirteen taps in five overlapping blocks of four: the inner one
+// counts half, the corner ones an eighth each; from the picture each also
+// by 1 / (1 + luminance), so a lone blazing texel does not flicker.
+float4 o = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 i0 = source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 i1 = source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 i2 = source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 i3 = source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 tl = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 tc = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 tr = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 ml = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 mr = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 bl = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 bc = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 br = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 q0 = (i0 + i1 + i2 + i3) * 0.25;
+float4 q1 = (tl + tc + ml + o) * 0.25;
+float4 q2 = (tc + tr + o + mr) * 0.25;
+float4 q3 = (ml + o + bl + bc) * 0.25;
+float4 q4 = (o + mr + bc + br) * 0.25;
+float w0 = 0.5;
+float w1 = 0.125;
+float w2 = 0.125;
+float w3 = 0.125;
+float w4 = 0.125;
+if (pp.w > 0.5) {
+    w0 = w0 / (1.0 + q0.x * 0.2126 + q0.y * 0.7152 + q0.z * 0.0722);
+    w1 = w1 / (1.0 + q1.x * 0.2126 + q1.y * 0.7152 + q1.z * 0.0722);
+    w2 = w2 / (1.0 + q2.x * 0.2126 + q2.y * 0.7152 + q2.z * 0.0722);
+    w3 = w3 / (1.0 + q3.x * 0.2126 + q3.y * 0.7152 + q3.z * 0.0722);
+    w4 = w4 / (1.0 + q4.x * 0.2126 + q4.y * 0.7152 + q4.z * 0.0722);
+}
+float4 c = (q0 * w0 + q1 * w1 + q2 * w2 + q3 * w3 + q4 * w4) / (w0 + w1 + w2 + w3 + w4);
 float keep = 1.0;
 if (pp.w > 0.5) {
     float bright = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722;
@@ -5003,7 +5024,8 @@ c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float
 c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
 c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
 float4 d = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
-return float4((d.x + c.x) * 0.5, (d.y + c.y) * 0.5, (d.z + c.z) * 0.5, 1.0);";
+// Mixed into this level's downsample by the scatter.
+return float4(d.xyz + (c.xyz - d.xyz) * pp.x, 1.0);";
 
 const SCENE_METER_FRAGMENT_BODY: &str = "\
 float4 tx = float4(post.texel);

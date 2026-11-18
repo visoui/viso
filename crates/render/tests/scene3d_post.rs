@@ -165,6 +165,56 @@ fn the_bloom_spreads_light_past_the_bright() {
 }
 
 #[test]
+fn a_wider_scatter_spreads_the_bloom_farther() {
+    // A small cube four times past white on black.
+    let glow = |scatter| {
+        let mut k = Kit::new();
+        let mut f = frame(Post {
+            bloom: 1.0,
+            threshold: 0.9,
+            bloom_scatter: scatter,
+            ..Post::NONE
+        });
+        f.clear_instances();
+        let lit = k.r.create_scene_material(
+            &mut k.gpu,
+            &Material {
+                base_color: LinearStraight::new(0.0, 0.0, 0.0, 1.0),
+                emissive: [4.0; 3],
+                ..Material::default()
+            },
+        );
+        f.push_with(
+            Shape::Cube,
+            lit,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::splat(0.4),
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            ),
+        );
+        k.draw(f)
+    };
+    let (near, wide) = (glow(0.2), glow(0.9));
+    // Far off the small bright cube, the wide scatter's glow; near it,
+    // the narrow one's.
+    let far = |px: &[u8]| (24..34).map(|x| u32::from(red(px, x, 48))).sum::<u32>();
+    assert!(
+        far(&wide) > far(&near) + 10,
+        "{} {}",
+        far(&wide),
+        far(&near)
+    );
+    assert!(
+        red(&near, 42, 48) >= red(&wide, 42, 48),
+        "{} {}",
+        red(&near, 42, 48),
+        red(&wide, 42, 48)
+    );
+}
+
+#[test]
 fn a_brighter_light_past_white_glows_farther() {
     // A small glowing cube, white in the middle however bright it is.
     let glow_of = |light: f32| {
@@ -205,7 +255,7 @@ fn a_brighter_light_past_white_glows_farther() {
         lit(&bright),
         lit(&dim)
     );
-    assert!(red(&bright, 48, 20) > red(&dim, 48, 20) + 8);
+    assert!(red(&bright, 48, 26) > red(&dim, 48, 26) + 8);
 }
 
 /// The white cube turned on black, seen from `eye`.

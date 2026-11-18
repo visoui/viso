@@ -36,10 +36,12 @@ fn mad(acc: [f32; 4], c: [f32; 4], w: f32) -> [f32; 4] {
 pub const BLOOM_PEAK: f32 = 4.0;
 
 /// A bloom downsample at clip-space `ndc`: thirteen bilinear taps of the
-/// level above (texture slot 7), weighted so each block of four texels
-/// counts once; the first, from the picture, keeps only what is brighter
-/// (by luminance) than the threshold, with a soft knee below it, and at most
-/// [`BLOOM_PEAK`] of it.
+/// level above (texture slot 7) in five overlapping blocks of four, the
+/// inner one counting half, the corner ones an eighth each. The first,
+/// from the picture, weighs each block also by `1 / (1 + luminance)`, so
+/// a lone blazing texel does not flicker as it moves across texels, and
+/// keeps only what is brighter (by luminance) than the threshold, with a
+/// soft knee below it, and at most [`BLOOM_PEAK`] of it.
 pub fn shade_bloom_down(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = uv_of(ndc);
     let b = [post.texel[2], post.texel[3]];
@@ -47,18 +49,44 @@ pub fn shade_bloom_down(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextu
         let at = [uv[0] + x * post.texel[0], uv[1] + y * post.texel[1]];
         tap(tex, 7, at, b)
     };
-    let mut c = mad([0.0; 4], s(0.0, 0.0), 0.125);
-    for (x, y) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)] {
-        c = mad(c, s(x, y), 0.03125);
+    let first = post.params[3] > 0.5;
+    // The thirteen taps, once each: the centre, the inner four, the outer
+    // eight.
+    let o = s(0.0, 0.0);
+    let [i0, i1, i2, i3] =
+        [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, y)| s(x, y));
+    let [tl, tc, tr, ml, mr, bl, bc, br] = [
+        (-2.0, -2.0),
+        (0.0, -2.0),
+        (2.0, -2.0),
+        (-2.0, 0.0),
+        (2.0, 0.0),
+        (-2.0, 2.0),
+        (0.0, 2.0),
+        (2.0, 2.0),
+    ]
+    .map(|(x, y)| s(x, y));
+    let quad = |q: [[f32; 4]; 4]| q.iter().fold([0.0; 4], |acc, &t| mad(acc, t, 0.25));
+    let blocks = [
+        (quad([i0, i1, i2, i3]), 0.5),
+        (quad([tl, tc, ml, o]), 0.125),
+        (quad([tc, tr, o, mr]), 0.125),
+        (quad([ml, o, bl, bc]), 0.125),
+        (quad([o, mr, bc, br]), 0.125),
+    ];
+    let (mut c, mut sum) = ([0.0; 4], 0.0);
+    for (q, w) in blocks {
+        let w = if first {
+            w / (1.0 + q[0] * 0.2126 + q[1] * 0.7152 + q[2] * 0.0722)
+        } else {
+            w
+        };
+        c = mad(c, q, w);
+        sum += w;
     }
-    for (x, y) in [(0.0, -2.0), (-2.0, 0.0), (2.0, 0.0), (0.0, 2.0)] {
-        c = mad(c, s(x, y), 0.0625);
-    }
-    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        c = mad(c, s(x, y), 0.125);
-    }
+    let c = c.map(|v| v / sum);
     let mut keep = 1.0;
-    if post.params[3] > 0.5 {
+    if first {
         let bright = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
         let (threshold, knee) = (post.params[0], post.params[1]);
         let soft = (bright - threshold + knee).clamp(0.0, 2.0 * knee);
@@ -69,8 +97,9 @@ pub fn shade_bloom_down(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextu
 }
 
 /// A bloom upsample at clip-space `ndc`: a tent of nine bilinear taps of
-/// the level below (texture slot 7), averaged with this level's
-/// downsample (slot 5).
+/// the level below (texture slot 7) mixed into this level's downsample
+/// (slot 5) by the scatter (`params[0]`): how much of the wider glow each
+/// level keeps.
 pub fn shade_bloom_up(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = uv_of(ndc);
     let b = [post.texel[2], post.texel[3]];
@@ -86,10 +115,11 @@ pub fn shade_bloom_up(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTexture
         c = mad(c, s(x, y), 0.0625);
     }
     let d = tap(tex, 5, uv, [post.bound[0], post.bound[1]]);
+    let k = post.params[0];
     [
-        (d[0] + c[0]) * 0.5,
-        (d[1] + c[1]) * 0.5,
-        (d[2] + c[2]) * 0.5,
+        d[0] + (c[0] - d[0]) * k,
+        d[1] + (c[1] - d[1]) * k,
+        d[2] + (c[2] - d[2]) * k,
         1.0,
     ]
 }
@@ -1047,9 +1077,52 @@ mod tests {
     }
 
     #[test]
-    fn an_upsample_averages_the_levels() {
-        let up = shade_bloom_up(&post([0.0; 4]), [0.0; 2], &Flat([0.5, 0.5, 0.5, 1.0]));
-        assert!((up[0] - 0.5).abs() < 1e-6);
+    fn an_upsample_mixes_the_wider_glow_in_by_the_scatter() {
+        struct Levels;
+        impl SceneTextures for Levels {
+            fn sample(&self, slot: usize, _: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+                if slot == 5 { [0.2; 4] } else { [1.0; 4] }
+            }
+        }
+        for (k, want) in [(0.5, 0.6), (0.8, 0.84), (0.0, 0.2)] {
+            let up = shade_bloom_up(&post([k, 0.0, 0.0, 0.0]), [0.0; 2], &Levels);
+            assert!((up[0] - want).abs() < 1e-6, "{k}: {up:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_downsample_holds_a_lone_blazing_texel_down() {
+        // One texel at the 13 taps' centre a thousand times past white.
+        struct Blaze(f32);
+        impl SceneTextures for Blaze {
+            fn sample(&self, _: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+                let at = [uv[0] * 64.0, uv[1] * 64.0];
+                let near = (at[0] - 32.5 - self.0).abs() < 0.5 && (at[1] - 32.5).abs() < 0.5;
+                if near {
+                    [1000.0, 1000.0, 1000.0, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0]
+                }
+            }
+        }
+        let u = PostUniforms {
+            texel: [1.0 / 64.0, 1.0 / 64.0, 1.0, 1.0],
+            ..post([0.0, 0.0, 1.0, 1.0])
+        };
+        let plain = PostUniforms {
+            params: [0.0, 0.0, 1.0, 0.0],
+            ..u
+        };
+        let ndc = [0.5 / 64.0 * 2.0, -0.5 / 64.0 * 2.0];
+        // Weighed by its brightness the blaze adds a few times white, not
+        // tens of times as a plain average of it does.
+        let held = shade_bloom_down(&u, ndc, &Blaze(0.0))[0];
+        let averaged = shade_bloom_down(&plain, ndc, &Blaze(0.0))[0];
+        assert!(held < 5.0 && averaged > 40.0, "{held} {averaged}");
+        // Moved two texels aside, into two of the outer blocks, it adds
+        // about as much.
+        let moved = shade_bloom_down(&u, ndc, &Blaze(2.0))[0];
+        assert!((moved - held).abs() < held * 0.5 + 0.5, "{moved} {held}");
     }
 
     #[test]

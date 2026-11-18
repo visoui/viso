@@ -33,8 +33,8 @@ use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_
 use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
-    self, BLOOM_LEVELS, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, NEARED, OUTLINED, OUTPUT,
-    PREVIOUS, RESOLVED, STREAKED, STREAKS, Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
+    self, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, NEARED, OUTLINED, OUTPUT, PREVIOUS,
+    RESOLVED, STREAKED, STREAKS, Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
@@ -824,7 +824,8 @@ struct OcclusionTargets {
 #[derive(Debug)]
 struct PostTargets {
     size: [u32; 2],
-    blooms: bool,
+    /// How many levels the bloom goes down, `0` none.
+    blooms: usize,
     /// Whether the picture and the levels are past white.
     hdr: bool,
     /// The picture, then the chain's levels.
@@ -4011,6 +4012,11 @@ impl SceneLane {
         slot.sky_drawn = slot.frame.sky.is_some();
         // The post chain: made for the targets' size while the frame has
         // one, its blocks written for the pixels drawn.
+        let blooms = if post.blooms() {
+            post::bloom_levels(size[1])
+        } else {
+            0
+        };
         let look = post
             .grade
             .lut
@@ -4018,7 +4024,7 @@ impl SceneLane {
         if slot.post.as_ref().is_some_and(|c| {
             !post.on()
                 || c.size != size
-                || c.blooms != post.blooms()
+                || c.blooms != blooms
                 || c.hdr != hdr
                 || c.history.is_some() != post.taa
                 || c.focus.is_some() != post.focus.on()
@@ -4041,7 +4047,7 @@ impl SceneLane {
                     &shared,
                     frame_buffer,
                     size,
-                    post.blooms(),
+                    blooms,
                     hdr,
                     post.taa,
                     hdr && post.exposure.meters(),
@@ -4817,7 +4823,7 @@ impl SceneLane {
                     let Some(pipeline) = self.post_pipelines[past][k] else {
                         continue;
                     };
-                    let level = post::level(step.target);
+                    let level = post::level(step.target, chain.blooms);
                     let (target, depth) = match (step.target, chain.history) {
                         (OUTPUT, _) => (targets.color, targets.depth),
                         (RESOLVED, Some(history)) => (history[usize::from(odd)], targets.depth),
@@ -4942,7 +4948,7 @@ fn make_post<B: GpuBackend>(
     shared: &Shared,
     frame: BufferId,
     size: [u32; 2],
-    blooms: bool,
+    blooms: usize,
     hdr: bool,
     taa: bool,
     meter: bool,
@@ -4970,12 +4976,12 @@ fn make_post<B: GpuBackend>(
             } else {
                 "scene-bloom"
             };
-            texture(backend, post::level(t), format, label)
+            texture(backend, post::level(t, blooms), format, label)
         })
         .collect();
     // The depth of field draws at half the size too.
-    let levels = if blooms {
-        BLOOM_LEVELS as u32
+    let levels = if blooms > 0 {
+        blooms as u32
     } else {
         u32::from(focus)
     };

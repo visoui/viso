@@ -30,8 +30,19 @@ use viso_math::LinearStraight;
 
 use super::LutId;
 
-/// How many half-size levels the bloom goes down.
-pub(crate) const BLOOM_LEVELS: usize = 4;
+/// The most half-size levels the bloom goes down.
+pub(crate) const BLOOM_LEVELS: usize = 8;
+
+/// How many half-size levels the bloom of a picture `height` texels tall
+/// goes down: until a level is 24 to 48 texels tall, so its glow reaches
+/// about as far across any picture; at least one.
+pub(crate) fn bloom_levels(height: u32) -> usize {
+    let mut n = 1;
+    while n < BLOOM_LEVELS && height >> (n + 1) >= 24 {
+        n += 1;
+    }
+    n
+}
 
 /// A scene's post passes. [`Post::NONE`], the default, draws the picture
 /// straight into the scene's target.
@@ -47,6 +58,10 @@ pub struct Post {
     /// The straight linear color the bloom is added in, white none: a
     /// warm red-orange like [`Post::HALATION`] for a film's halation.
     pub bloom_tint: [f32; 3],
+    /// How much of the wider glow each of the bloom's levels keeps over
+    /// its own, in `0..=1`: higher spreads the light farther, lower holds
+    /// it near what blooms.
+    pub bloom_scatter: f32,
     /// Smooths the picture's edges with FXAA.
     pub fxaa: bool,
     /// Smooths the picture's edges over fills: each drawn jittered and
@@ -364,6 +379,7 @@ impl Post {
         threshold: 0.8,
         knee: 0.2,
         bloom_tint: [1.0; 3],
+        bloom_scatter: 0.5,
         fxaa: false,
         taa: false,
         grade: Grade::NONE,
@@ -379,6 +395,7 @@ impl Post {
         threshold: 0.9,
         knee: 0.1,
         bloom_tint: [1.0; 3],
+        bloom_scatter: 0.5,
         fxaa: true,
         taa: false,
         grade: Grade::NONE,
@@ -395,6 +412,7 @@ impl Post {
         threshold: 0.75,
         knee: 0.25,
         bloom_tint: [1.0, 0.32, 0.12],
+        bloom_scatter: 0.7,
         ..Post::GLOW
     };
 
@@ -523,7 +541,7 @@ pub(crate) struct Step {
 /// when it blooms, then the last pass; past the resolve the chain reads
 /// its [`RESOLVED`], past the depth of field its [`FOCUSED`].
 pub(crate) fn steps(
-    blooms: bool,
+    blooms: usize,
     taa: bool,
     meter: bool,
     focus: bool,
@@ -645,9 +663,9 @@ pub(crate) fn steps(
     (extra, steps)
 }
 
-fn bloom_steps(blooms: bool) -> (usize, Vec<Step>) {
+fn bloom_steps(blooms: usize) -> (usize, Vec<Step>) {
     let mut steps = Vec::new();
-    if !blooms {
+    if blooms == 0 {
         steps.push(Step {
             kind: StepKind::Last,
             source: 0,
@@ -656,7 +674,7 @@ fn bloom_steps(blooms: bool) -> (usize, Vec<Step>) {
         });
         return (0, steps);
     }
-    let l = BLOOM_LEVELS;
+    let l = blooms;
     for k in 0..l {
         steps.push(Step {
             kind: StepKind::Down,
@@ -683,17 +701,18 @@ fn bloom_steps(blooms: bool) -> (usize, Vec<Step>) {
     (2 * l - 1, steps)
 }
 
-/// The level of texture `t` of the chain: 0 the picture, `k + 1` the
-/// downsample `k` and the upsample the size of it.
-pub(crate) fn level(t: usize) -> u32 {
+/// The level of texture `t` of a chain blooming down `blooms` levels: 0
+/// the picture, `k + 1` the downsample `k` and the upsample the size of
+/// it.
+pub(crate) fn level(t: usize, blooms: usize) -> u32 {
     if t == UNFOCUSED || t == DEFOCUSED {
         1
     } else if t == 0 || t >= STREAKS {
         0
-    } else if t <= BLOOM_LEVELS {
+    } else if t <= blooms {
         t as u32
     } else {
-        (t - BLOOM_LEVELS) as u32
+        (t - blooms) as u32
     }
 }
 
@@ -718,16 +737,21 @@ pub(crate) fn uniforms(
     hdr: bool,
     lut: Option<u32>,
 ) -> PostUniforms {
+    let n = if post.blooms() {
+        bloom_levels(size[1])
+    } else {
+        0
+    };
     let bound = |t: usize| {
-        let l = level(t);
+        let l = level(t, n);
         let (s, u) = (level_size(size, l), level_used(used, size, l));
         [0, 1].map(|i| (u[i] as f32 - 0.5) / s[i] as f32)
     };
-    let s = level_size(size, level(step.source));
+    let s = level_size(size, level(step.source, n));
     let [bx, by] = bound(step.source);
     let [cx, cy] = step.second.map_or([1.0; 2], bound);
     let flag = match step.kind {
-        StepKind::Down => level(step.source) == 0,
+        StepKind::Down => level(step.source, n) == 0,
         StepKind::Up
         | StepKind::Taa
         | StepKind::Meter
@@ -759,7 +783,9 @@ pub(crate) fn uniforms(
     } else {
         1.0
     };
-    let params = if step.kind == StepKind::Meter {
+    let params = if step.kind == StepKind::Up {
+        [post.bloom_scatter.clamp(0.0, 1.0), 0.0, 0.0, 0.0]
+    } else if step.kind == StepKind::Meter {
         [
             e.speed.clamp(0.0, 1.0),
             0.0,
@@ -829,11 +855,11 @@ pub(crate) fn dof_uniforms(
     inv_view_proj: [f32; 16],
 ) -> DofUniforms {
     let bound = |t: usize| {
-        let l = level(t);
+        let l = level(t, 0);
         let (s, u) = (level_size(size, l), level_used(used, size, l));
         [0, 1].map(|i| (u[i] as f32 - 0.5) / s[i] as f32)
     };
-    let s = level_size(size, level(step.source));
+    let s = level_size(size, level(step.source, 0));
     let [bx, by] = bound(step.source);
     let [cx, cy] = step.second.map_or([1.0; 2], bound);
     let most = lens.radius(used[1]);
@@ -844,7 +870,7 @@ pub(crate) fn dof_uniforms(
         params: [
             lens.distance,
             lens.range.max(0.0),
-            if level(step.target) == 0 {
+            if level(step.target, 0) == 0 {
                 most
             } else {
                 most * 0.5
@@ -941,19 +967,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_bloom_goes_down_as_many_levels_as_the_picture_is_tall() {
+        assert_eq!(bloom_levels(96), 2);
+        assert_eq!(bloom_levels(720), 4);
+        assert_eq!(bloom_levels(1080), 5);
+        assert_eq!(bloom_levels(2160), 6);
+        assert_eq!(bloom_levels(10), 1);
+        assert_eq!(bloom_levels(1 << 20), BLOOM_LEVELS);
+    }
+
+    #[test]
     fn a_bloom_goes_down_its_levels_and_back_up_each_upsample_its_size() {
-        let (extra, chain) = steps(true, false, false, false, false, false);
-        assert_eq!(extra, 2 * BLOOM_LEVELS - 1);
-        assert_eq!(chain.len(), 2 * BLOOM_LEVELS);
+        let (extra, chain) = steps(4, false, false, false, false, false);
+        assert_eq!(extra, 2 * 4 - 1);
+        assert_eq!(chain.len(), 2 * 4);
         for s in &chain {
-            let (from, to) = (level(s.source), level(s.target));
+            let (from, to) = (level(s.source, 4), level(s.target, 4));
             match s.kind {
                 StepKind::Down => assert_eq!(to, from + 1, "{s:?}"),
                 StepKind::Up => {
                     assert_eq!(to + 1, from, "{s:?}");
-                    assert_eq!(level(s.second.unwrap()), to, "{s:?}");
+                    assert_eq!(level(s.second.unwrap(), 4), to, "{s:?}");
                 }
-                StepKind::Last => assert_eq!(level(s.second.unwrap()), 1),
+                StepKind::Last => assert_eq!(level(s.second.unwrap(), 4), 1),
                 _ => unreachable!(),
             }
         }
@@ -964,13 +1000,13 @@ mod tests {
             assert!(s.second.is_none_or(|t| written.contains(&t)), "{s:?}");
             written.push(s.target);
         }
-        assert_eq!(steps(false, false, false, false, false, false).1.len(), 1);
+        assert_eq!(steps(0, false, false, false, false, false).1.len(), 1);
     }
 
     #[test]
     fn the_resolve_comes_first_and_the_chain_reads_what_it_resolved() {
         for blooms in [false, true] {
-            let (_, chain) = steps(blooms, true, false, false, false, false);
+            let (_, chain) = steps(usize::from(blooms) * 4, true, false, false, false, false);
             assert_eq!(chain[0].kind, StepKind::Taa);
             assert_eq!((chain[0].source, chain[0].target), (0, RESOLVED));
             assert!(chain[1..].iter().all(|s| s.source != 0), "{chain:?}");
@@ -981,7 +1017,7 @@ mod tests {
     #[test]
     fn the_meter_reads_the_picture_and_its_last_texel_before_the_last_pass() {
         for (blooms, taa) in [(false, false), (true, false), (true, true)] {
-            let (_, chain) = steps(blooms, taa, true, false, false, false);
+            let (_, chain) = steps(usize::from(blooms) * 4, taa, true, false, false, false);
             let k = chain.len();
             assert_eq!(chain[k - 1].kind, StepKind::Last);
             let meter = chain[k - 2];
@@ -996,7 +1032,7 @@ mod tests {
             exposure: AutoExposure::EYE,
             ..Post::NONE
         };
-        let (_, chain) = steps(false, false, true, false, false, false);
+        let (_, chain) = steps(0, false, true, false, false, false);
         let last = uniforms(&chain[1], &post, [64, 64], [64, 64], true, None);
         assert_eq!(last.bound[3], 1.0);
         assert!((last.grade[0] - 0.18).abs() < 1e-6);
@@ -1014,7 +1050,7 @@ mod tests {
             (true, false, true),
             (true, true, true),
         ] {
-            let (_, chain) = steps(blooms, taa, meter, true, false, false);
+            let (_, chain) = steps(usize::from(blooms) * 4, taa, meter, true, false, false);
             let k = usize::from(taa);
             let from = if taa { RESOLVED } else { 0 };
             let kinds: Vec<_> = chain[k..k + 3].iter().map(|s| s.kind).collect();
@@ -1039,12 +1075,12 @@ mod tests {
             assert!(chain[k + 3..].iter().any(|s| s.source == FOCUSED));
         }
         assert_eq!(
-            (level(FOCUSED), level(UNFOCUSED), level(DEFOCUSED)),
+            (level(FOCUSED, 4), level(UNFOCUSED, 4), level(DEFOCUSED, 4)),
             (0, 1, 1)
         );
         // The first downsample of what was resolved and focused still
         // thresholds.
-        let (_, chain) = steps(true, true, false, true, false, false);
+        let (_, chain) = steps(4, true, false, true, false, false);
         let down = chain.iter().find(|s| s.kind == StepKind::Down).unwrap();
         let u = uniforms(down, &Post::GLOW, [64, 64], [64, 64], false, None);
         assert_eq!(u.params[3], 1.0);
@@ -1058,7 +1094,7 @@ mod tests {
         assert!(!DepthOfField::OFF.on() && lens.on());
         // The gather reads the downsample in its own texels, the last pass
         // the picture in its own and the blur where it holds it.
-        let (_, chain) = steps(false, false, false, true, false, false);
+        let (_, chain) = steps(0, false, false, true, false, false);
         let [down, gather, last] = [0, 1, 2]
             .map(|i| dof_uniforms(&chain[i], &lens, [128, 128], [100, 100], true, [0.0; 16]));
         assert_eq!(down.texel[0], 1.0 / 128.0);
@@ -1073,13 +1109,13 @@ mod tests {
 
     #[test]
     fn outlines_come_after_the_resolve_and_before_the_depth_of_field() {
-        let (_, chain) = steps(true, true, false, true, true, false);
+        let (_, chain) = steps(4, true, false, true, true, false);
         let kinds: Vec<_> = chain[..3].iter().map(|s| s.kind).collect();
         assert_eq!(kinds, [StepKind::Taa, StepKind::Outline, StepKind::DofDown]);
         assert_eq!((chain[1].source, chain[1].target), (RESOLVED, OUTLINED));
         assert!(chain[2..].iter().all(|s| s.source != RESOLVED), "{chain:?}");
         assert_eq!(chain[2].source, OUTLINED);
-        assert_eq!(level(OUTLINED), 0);
+        assert_eq!(level(OUTLINED, 4), 0);
         let u = outline_uniforms(&Outline::INK, [128, 64], [100, 50], 2.0);
         assert_eq!(u.params[0], 3.0, "a point and a half at two texels a point");
         assert_eq!(u.color, [0.0, 0.0, 0.0, 1.0]);
@@ -1088,7 +1124,7 @@ mod tests {
 
     #[test]
     fn the_motion_blur_comes_after_the_depth_of_field_and_before_the_bloom() {
-        let (_, chain) = steps(true, true, true, true, false, true);
+        let (_, chain) = steps(4, true, true, true, false, true);
         let kinds: Vec<_> = chain[..8].iter().map(|s| s.kind).collect();
         assert_eq!(
             kinds,
@@ -1117,7 +1153,7 @@ mod tests {
         assert!(
             [STREAKED, STREAKS, TILED, NEARED]
                 .iter()
-                .all(|&t| level(t) == 0)
+                .all(|&t| level(t, 4) == 0)
         );
         // At 720 texels tall a film's streak reaches 21.6 texels, its tiles
         // 22 wide; a tall picture's is held to the widest tile.
@@ -1156,7 +1192,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_only_the_texels_holding_the_picture() {
-        let (_, chain) = steps(true, false, false, false, false, false);
+        let (_, chain) = steps(bloom_levels(64), false, false, false, false, false);
         let post = Post::GLOW;
         let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false, None);
         assert_eq!(u.texel[0], 1.0 / 128.0);
