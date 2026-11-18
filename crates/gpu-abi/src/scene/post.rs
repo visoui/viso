@@ -7,7 +7,8 @@
 
 use super::screen::{unproject, view_depth};
 use super::{
-    PostUniforms, SceneTextures, TaaUniforms, ToneCurve, read_motion, tone_curve, tonemap,
+    DofUniforms, FrameUniforms, PostUniforms, SceneTextures, TaaUniforms, ToneCurve, read_motion,
+    tone_curve, tonemap,
 };
 
 /// The target coordinate of clip-space `ndc`, `y` down.
@@ -331,6 +332,196 @@ pub fn shade_taa(taa: &TaaUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [
     core::array::from_fn(|i| (c[i] * wc + h[i] * wh) * w)
 }
 
+/// How many taps of the downsample the depth of field gathers per texel.
+pub const DOF_TAPS: usize = 32;
+
+/// The distance treated as where nothing was drawn, the sky: far past any
+/// focus.
+const DOF_FAR: f32 = 1.0e9;
+
+/// How far from the camera the surface at `uv` (clip-space `ndc`) is, by
+/// the view's depth (slot 6).
+fn distance_at(
+    frame: &FrameUniforms,
+    dof: &DofUniforms,
+    ndc: [f32; 2],
+    uv: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> f32 {
+    let z = view_depth(tex, uv);
+    if z <= 0.0 {
+        return DOF_FAR;
+    }
+    let p = unproject(&dof.inv_view_proj, ndc, z);
+    let v = [
+        p[0] - frame.camera[0],
+        p[1] - frame.camera[1],
+        p[2] - frame.camera[2],
+    ];
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// How blurred a surface at distance `d` is, `0` to `1` of the most: none
+/// within `range` of the focus `distance`, growing over the next `range`.
+fn blur_at(dof: &DofUniforms, d: f32) -> f32 {
+    let range = dof.params[1].max(0.001);
+    (((d - dof.params[0]).abs() - range) / range).clamp(0.0, 1.0)
+}
+
+/// The depth of field's downsample at clip-space `ndc`: the picture
+/// (texture slot 7) at half its size, one bilinear tap amid each block of
+/// four texels; its alpha the block's signed blur in texels of the
+/// downsample, negative in front of the focus, by the nearest of the four
+/// depths under it (slot 6), so a near edge keeps its own blur.
+pub fn shade_dof_down(
+    frame: &FrameUniforms,
+    dof: &DofUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let t = [dof.texel[0], dof.texel[1]];
+    let b = [dof.texel[2], dof.texel[3]];
+    let c = tap(tex, 7, uv, b);
+    let mut d = DOF_FAR;
+    for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+        let at = [uv[0] + x * t[0], uv[1] + y * t[1]];
+        d = d.min(distance_at(frame, dof, ndc_of(at), at, tex));
+    }
+    let most = dof.params[2];
+    let blur = most * blur_at(dof, d);
+    let signed = if d < dof.params[0] { -blur } else { blur };
+    let a = if dof.params[3] > 0.5 {
+        signed
+    } else {
+        signed / most.max(0.000001) * 0.5 + 0.5
+    };
+    [c[0], c[1], c[2], a]
+}
+
+/// The signed blur a downsample texel's alpha `a` holds, in its texels,
+/// whose most is `most`.
+#[inline]
+fn signed_blur(dof: &DofUniforms, a: f32, most: f32) -> f32 {
+    if dof.params[3] > 0.5 {
+        a
+    } else {
+        (a - 0.5) * 2.0 * most
+    }
+}
+
+/// The depth of field's blur at clip-space `ndc`: the downsample (texture
+/// slot 7) gathered over a disc as wide as the most blur, [`DOF_TAPS`]
+/// taps on a golden-angle spiral, each at a texel's centre and its own
+/// signed blur. A tap counts as far as its blur reaches the texel; one
+/// behind the texel's surface reaches at most twice the texel's own blur,
+/// so a sharp surface keeps its edge over a blurred background, while a
+/// blurred one in front spreads over it. Alpha is how much such a blurred
+/// surface in front covers the texel, which the last pass blurs by.
+pub fn shade_dof_gather(dof: &DofUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let t = [dof.texel[0], dof.texel[1]];
+    let b = [dof.texel[2], dof.texel[3]];
+    let c0 = tap(tex, 7, uv, b);
+    let z0 = signed_blur(dof, c0[3], dof.params[2]);
+    let s0 = z0.abs();
+    let most = dof.params[2];
+    let mut acc = [c0[0], c0[1], c0[2]];
+    let mut n = 1.0f32;
+    let mut front = 0.0f32;
+    for k in 0..DOF_TAPS {
+        let kf = k as f32;
+        let r = most * ((kf + 0.5) / DOF_TAPS as f32).sqrt();
+        let a = kf * 2.3999632;
+        // At a texel's centre, so a tap never takes in its neighbour's
+        // light across an edge.
+        let at = [0, 1].map(|i| {
+            let off = if i == 0 { a.cos() } else { a.sin() };
+            let p = uv[i] + off * r * t[i];
+            (((p / t[i]).floor() + 0.5) * t[i]).clamp(0.0, b[i])
+        });
+        let c = tex.sample(7, at, [0.0; 2], [0.0; 2]);
+        let z = signed_blur(dof, c[3], dof.params[2]);
+        let mut s = z.abs();
+        if z > z0 {
+            s = s.min(s0 * 2.0);
+        }
+        let m = smoothstep(r - 0.5, r + 0.5, s);
+        if z < z0 - 0.5 {
+            front += m;
+        }
+        acc = core::array::from_fn(|i| acc[i] + acc[i] / n * (1.0 - m) + c[i] * m);
+        n += 1.0;
+    }
+    let cover = (front * 2.0 / DOF_TAPS as f32).min(1.0);
+    [acc[0] / n, acc[1] / n, acc[2] / n, cover]
+}
+
+/// The depth of field's last pass at clip-space `ndc`: the picture
+/// (texture slot 7) mixed into its blur (slot 5, half its size) by how
+/// blurred the surface at the pixel is, by the view's depth (slot 6), or
+/// how much a blurred surface in front covers it, whichever is more. A
+/// blur under a texel and a half stays the picture's. The blur is taken
+/// from its four texels about the pixel, each weighed by how near the
+/// signed blur the downsample (slot 4, bilinear) holds there is the
+/// pixel's, so a sharp edge's texels do not halo the blurred surface
+/// beside it; where the downsample's blur about the pixel is the pixel's
+/// own, bilinear. Its alpha is the picture's.
+pub fn shade_dof(
+    frame: &FrameUniforms,
+    dof: &DofUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let b = [dof.texel[2], dof.texel[3]];
+    let c = tap(tex, 7, uv, b);
+    let d = distance_at(frame, dof, ndc, uv, tex);
+    let blur = dof.params[2] * blur_at(dof, d);
+    let half = dof.params[2] * 0.5;
+    let own = if d < dof.params[0] { -blur } else { blur } * 0.5;
+    let ht = [dof.bound[2], dof.bound[3]];
+    let bb = [dof.bound[0], dof.bound[1]];
+    let blurred = if (signed_blur(dof, tap(tex, 4, uv, bb)[3], half) - own).abs() < 0.02 {
+        // No edge in the blur about it: as it lies.
+        tap(tex, 5, uv, bb)
+    } else {
+        let p = [uv[0] / ht[0] - 0.5, uv[1] / ht[1] - 0.5];
+        let base = [p[0].floor(), p[1].floor()];
+        let f = [p[0] - base[0], p[1] - base[1]];
+        let mut sum = [0.0f32; 4];
+        let mut weight = 0.0f32;
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let at = [
+                ((base[0] + dx + 0.5) * ht[0]).clamp(0.0, bb[0]),
+                ((base[1] + dy + 0.5) * ht[1]).clamp(0.0, bb[1]),
+            ];
+            let near = signed_blur(dof, tex.sample(4, at, [0.0; 2], [0.0; 2])[3], half);
+            let wb = (if dx > 0.5 { f[0] } else { 1.0 - f[0] })
+                * (if dy > 0.5 { f[1] } else { 1.0 - f[1] });
+            let gap = near - own;
+            let w = wb * ((-4.0 * gap * gap).exp() + 0.0001);
+            let t = tex.sample(5, at, [0.0; 2], [0.0; 2]);
+            sum = core::array::from_fn(|i| sum[i] + t[i] * w);
+            weight += w;
+        }
+        sum.map(|v| v / weight.max(0.000001))
+    };
+    let w = smoothstep(0.5, 1.5, blur).max(blurred[3]);
+    [
+        c[0] + (blurred[0] - c[0]) * w,
+        c[1] + (blurred[1] - c[1]) * w,
+        c[2] + (blurred[2] - c[2]) * w,
+        c[3],
+    ]
+}
+
+/// The clip-space coordinate of target coordinate `uv`.
+#[inline]
+fn ndc_of(uv: [f32; 2]) -> [f32; 2] {
+    [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,5 +720,136 @@ mod tests {
         let c = shade_post(&p, [0.0; 2], &Flat([0.4, 0.4, 0.4, 0.0]));
         assert!((c[0] - 0.6).abs() < 1e-6, "{c:?}");
         assert!((c[3] - 0.6).abs() < 1e-6, "{c:?}");
+    }
+
+    /// A picture black left of the middle and white right of it, the
+    /// left at distance `left` and the right at `right` from the camera
+    /// at the origin, looking down `z` through [`lens`]'s view; as a
+    /// downsample, each side's alpha its signed blur `blur`.
+    struct Lens {
+        left: f32,
+        right: f32,
+        blur: [f32; 2],
+    }
+
+    impl SceneTextures for Lens {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            let right = uv[0] >= 0.5;
+            let v = if right { 1.0 } else { 0.0 };
+            match slot {
+                7 => [v, v, v, self.blur[usize::from(right)]],
+                _ => {
+                    let d = if right { self.right } else { self.left };
+                    crate::scene::pack_depth(1.0 - d / 100.0)
+                }
+            }
+        }
+    }
+
+    /// A block over 64 texels, depth `z` a hundredth of the distance, the
+    /// most blur `most` texels, the downsample in half floats.
+    fn lens(distance: f32, range: f32, most: f32) -> DofUniforms {
+        let mut m = [0.0; 16];
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = 100.0;
+        m[15] = 1.0;
+        DofUniforms {
+            inv_view_proj: m,
+            texel: [1.0 / 64.0, 1.0 / 64.0, 1.0, 1.0],
+            params: [distance, range, most, 1.0],
+            bound: [1.0, 1.0, 1.0 / 32.0, 1.0 / 32.0],
+        }
+    }
+
+    #[test]
+    fn the_downsample_holds_each_side_s_signed_blur_by_its_nearest_depth() {
+        let frame = FrameUniforms::default();
+        let sides = Lens {
+            left: 10.0,
+            right: 60.0,
+            blur: [0.0; 2],
+        };
+        let u = lens(30.0, 5.0, 6.0);
+        let (l, r) = ([-0.5, 0.0], [0.5, 0.0]);
+        assert!((shade_dof_down(&frame, &u, l, &sides)[3] + 6.0).abs() < 1e-3);
+        assert!((shade_dof_down(&frame, &u, r, &sides)[3] - 6.0).abs() < 1e-3);
+        // In focus: none.
+        let u = lens(60.0, 5.0, 6.0);
+        assert!(shade_dof_down(&frame, &u, r, &sides)[3].abs() < 1e-6);
+        // Packed into [0, 1] where the downsample is not half floats.
+        let packed = DofUniforms {
+            params: [30.0, 5.0, 6.0, 0.0],
+            ..lens(30.0, 5.0, 6.0)
+        };
+        let a = shade_dof_down(&frame, &packed, l, &sides)[3];
+        assert!(a.abs() < 1e-6, "{a}");
+        assert!((signed_blur(&packed, a, 6.0) + 6.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_gather_blurs_what_is_blurred_and_keeps_a_sharp_edge() {
+        let u = lens(0.0, 1.0, 6.0);
+        // Two texels either side of the edge.
+        let (l, r) = ([-2.0 / 32.0 - 0.01, 0.0], [2.0 / 32.0 + 0.01, 0.0]);
+        let sharp = Lens {
+            left: 0.0,
+            right: 0.0,
+            blur: [0.0; 2],
+        };
+        assert_eq!(shade_dof_gather(&u, l, &sharp)[0], 0.0);
+        assert_eq!(shade_dof_gather(&u, r, &sharp)[0], 1.0);
+        let behind = Lens {
+            blur: [6.0; 2],
+            ..sharp
+        };
+        let (a, b) = (
+            shade_dof_gather(&u, l, &behind)[0],
+            shade_dof_gather(&u, r, &behind)[0],
+        );
+        assert!(a > 0.1 && a < 0.5 && b > 0.5 && b < 0.9, "{a} {b}");
+        // Far from the edge a blur of one color is that color.
+        let far = shade_dof_gather(&u, [0.8, 0.0], &behind);
+        assert!(far[..3].iter().all(|v| (v - 1.0).abs() < 1e-5), "{far:?}");
+        assert_eq!(far[3], 0.0, "nothing in front");
+        // The white right sharp before a blurred left behind: its edge
+        // stays.
+        let back = Lens {
+            blur: [6.0, 0.0],
+            ..sharp
+        };
+        assert_eq!(shade_dof_gather(&u, r, &back)[0], 1.0);
+        // A blurred black left in front of it: spreads over it, and says
+        // how much.
+        let front = Lens {
+            blur: [-6.0, 0.0],
+            ..sharp
+        };
+        let c = shade_dof_gather(&u, r, &front);
+        assert!(c[0] < 0.9 && c[3] > 0.2, "{c:?}");
+    }
+
+    #[test]
+    fn the_last_pass_keeps_the_sharp_and_takes_the_blur_where_out_of_focus() {
+        let frame = FrameUniforms::default();
+        // The picture white at distance `.0`, its blur grey `.1` covered by
+        // what is in front, the downsample's blur none.
+        struct Both(f32, f32);
+        impl SceneTextures for Both {
+            fn sample(&self, slot: usize, _: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+                match slot {
+                    7 => [1.0; 4],
+                    5 => [0.5, 0.5, 0.5, self.1],
+                    4 => [0.0; 4],
+                    _ => crate::scene::pack_depth(1.0 - self.0 / 100.0),
+                }
+            }
+        }
+        let u = lens(30.0, 5.0, 6.0);
+        assert_eq!(shade_dof(&frame, &u, [0.0; 2], &Both(30.0, 0.0)), [1.0; 4]);
+        let out = shade_dof(&frame, &u, [0.0; 2], &Both(80.0, 0.0));
+        assert!((out[0] - 0.5).abs() < 1e-6 && out[3] == 1.0, "{out:?}");
+        let out = shade_dof(&frame, &u, [0.0; 2], &Both(30.0, 0.5));
+        assert!((out[0] - 0.75).abs() < 1e-6, "{out:?}");
     }
 }

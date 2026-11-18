@@ -158,11 +158,28 @@ pub enum SceneProgram {
     /// (slot 7), eased from the last fill's (slot 5) by a fraction
     /// ([`shade_meter`]). Uniform slot 1 holds the [`PostUniforms`].
     Meter = 21,
+    /// The depth of field's last pass ([`shade_dof`]): the picture (slot
+    /// 7) where it is sharp, its blur (slot 5, half its size) where the
+    /// view's depth (slot 6, [`pack_depth`]ed `1 - z`) puts it out of focus
+    /// or a blurred surface in front spreads over it; the blur's texels
+    /// weighed by how near their blur in the downsample (slot 4, through
+    /// a linear sampler in sampler slot 0) is the pixel's. Uniform slot 1 holds the
+    /// [`DofUniforms`].
+    Dof = 22,
+    /// The depth of field's downsample ([`shade_dof_down`]): the picture
+    /// (slot 7) at half its size, each texel's alpha its signed blur by
+    /// the nearest of the view's depths (slot 6) under it.
+    DofDown = 23,
+    /// The depth of field's blur ([`shade_dof_gather`]): a disc of the
+    /// downsample (slot 7) gathered about each texel, each tap kept as far
+    /// as its own blur reaches; alpha how much of it a blurred surface in
+    /// front covers.
+    DofGather = 24,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 22] = [
+    pub const ALL: [SceneProgram; 25] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -185,6 +202,9 @@ impl SceneProgram {
         SceneProgram::Gi,
         SceneProgram::LitMesh,
         SceneProgram::Meter,
+        SceneProgram::Dof,
+        SceneProgram::DofDown,
+        SceneProgram::DofGather,
     ];
 
     /// The vertex layout it reads.
@@ -259,6 +279,9 @@ impl SceneProgram {
                 | SceneProgram::Taa
                 | SceneProgram::Gi
                 | SceneProgram::Meter
+                | SceneProgram::Dof
+                | SceneProgram::DofDown
+                | SceneProgram::DofGather
         )
     }
 
@@ -1010,6 +1033,31 @@ pub struct TaaUniforms {
     pub params: [f32; 4],
 }
 
+/// The depth of field's uniform block, uniform slot 1 of a
+/// [`SceneProgram::Dof`], [`SceneProgram::DofDown`] or
+/// [`SceneProgram::DofGather`] draw, whose frame block is the one the
+/// view's depth was drawn with. 112 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct DofUniforms {
+    /// Clip to world space of the view's depth, column-major: a texel's
+    /// depth is unprojected by it.
+    pub inv_view_proj: [f32; 16],
+    /// One texel of the texture in slot 7 in its coordinates, then the
+    /// largest coordinates it holds the picture at.
+    pub texel: [f32; 4],
+    /// The distance from the camera in focus, how far either side of it
+    /// stays sharp (and over how much farther the blur grows to its
+    /// most), the most blur, a radius in texels of the target the pass
+    /// draws; then `1.0` where the downsample holds half floats, its alpha
+    /// the signed blur in its texels, else `0.0`, the blur over the most
+    /// mapped into `[0, 1]`.
+    pub params: [f32; 4],
+    /// The largest coordinates the texture in slot 5 holds the picture
+    /// at; then one texel of the downsample in its coordinates.
+    pub bound: [f32; 4],
+}
+
 /// The motion pass's uniform block, uniform slot 1 of a
 /// [`SceneProgram::Motion`] draw (and of its skinned and extra kin), whose
 /// frame block is the one the view's depth was drawn with. 96 bytes.
@@ -1216,6 +1264,7 @@ as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 112);
 as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
+as_bytes!(DofUniforms, 112);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
 /// dithers out.
@@ -1359,7 +1408,10 @@ mod post;
 mod screen;
 mod shade;
 
-pub use post::{shade_bloom_down, shade_bloom_up, shade_meter, shade_post, shade_taa};
+pub use post::{
+    DOF_TAPS, shade_bloom_down, shade_bloom_up, shade_dof, shade_dof_down, shade_dof_gather,
+    shade_meter, shade_post, shade_taa,
+};
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 
 pub use shade::{

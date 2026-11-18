@@ -1,11 +1,15 @@
 //! The scene's post chain: FXAA smooths a silhouette's stair steps and
 //! leaves flat color alone; the bloom spreads light past what is near white;
-//! a frame without a chain draws as it did, and lets the chain go.
+//! a frame without a chain draws as it did, and lets the chain go; the
+//! depth of field blurs what is out of focus alone.
+
+mod devices;
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    AutoExposure, Camera, Grade, Material, MaterialId, Post, SceneFrame, Shape, ToneCurve, instance,
+    AutoExposure, Camera, DepthOfField, Grade, Material, MaterialId, Post, SceneFrame, Shape,
+    ToneCurve, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -709,3 +713,168 @@ fn the_meter_eases_from_one_fill_to_the_next() {
     assert!(seen.windows(2).all(|w| w[1] <= w[0] + 1), "{seen:?}");
     assert!(seen[39].abs_diff(settled) < 24, "{settled} then {seen:?}");
 }
+
+/// A white cube near the camera on the left and a grey one far on the
+/// right, through `post`.
+fn near_and_far(post: Post) -> SceneFrame {
+    let mut frame = SceneFrame::new();
+    frame.camera = Camera {
+        eye: vec3(0.0, 0.0, 5.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    frame.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+    frame.post = post;
+    let turn = Quat::from_axis_angle(vec3(0.3, 1.0, 0.2).normalize(), 0.6);
+    for (at, size, grey) in [
+        (vec3(-0.9, 0.0, 1.5), 0.6, 1.0),
+        (vec3(4.0, 0.0, -6.0), 2.0, 0.6),
+    ] {
+        frame.push_with(
+            Shape::Cube,
+            MaterialId::UNLIT,
+            instance(
+                at,
+                turn,
+                Vec3::splat(size),
+                LinearStraight::new(grey, grey, grey, 1.0),
+            ),
+        );
+    }
+    frame
+}
+
+fn focused(distance: f32) -> Post {
+    Post {
+        focus: DepthOfField {
+            distance,
+            range: 2.5,
+            blur: 0.03,
+        },
+        ..Post::NONE
+    }
+}
+
+/// How many pixels left of the gap between the cubes and right of it are
+/// neither black nor either cube's color: the white near one's, the grey
+/// far one's.
+fn soft_halves(px: &[u8]) -> (usize, usize) {
+    let grey = red(&Kit::new().draw(near_and_far(Post::NONE)), 66, 48);
+    let mut halves = (0, 0);
+    for y in 0..H {
+        for x in 0..W {
+            let r = red(px, x, y);
+            let soft = [0, grey, 255].iter().all(|c| r.abs_diff(*c) > 8);
+            if soft && x < 52 {
+                halves.0 += 1;
+            } else if soft {
+                halves.1 += 1;
+            }
+        }
+    }
+    halves
+}
+
+#[test]
+fn the_depth_of_field_blurs_what_is_out_of_focus_and_keeps_what_is_in_it() {
+    let mut k = Kit::new();
+    let sharp = k.draw(near_and_far(Post::NONE));
+    let (near0, far0) = soft_halves(&sharp);
+    let mut k = Kit::new();
+    let on_near = k.draw(near_and_far(focused(3.6)));
+    assert_eq!(k.r.take_scene_stats().post_passes, 1);
+    let (near1, far1) = soft_halves(&on_near);
+    let mut k = Kit::new();
+    let on_far = k.draw(near_and_far(focused(11.7)));
+    let (near2, far2) = soft_halves(&on_far);
+    // In focus near: the near cube as sharp as without, the far one soft.
+    assert!(
+        near1 <= near0 + 8,
+        "{near1} soft near pixels, {near0} sharp"
+    );
+    assert!(far1 > far0 + 40, "{far1} soft far pixels, {far0} sharp");
+    // In focus far: the other way about.
+    assert!(far2 <= far0 + 8, "{far2} soft far pixels, {far0} sharp");
+    assert!(
+        near2 > near0 + 40,
+        "{near2} soft near pixels, {near0} sharp"
+    );
+    // The middles of each cube keep their color.
+    assert!(red(&on_near, 24, 48).abs_diff(red(&sharp, 24, 48)) <= 1);
+    assert!(red(&on_far, 66, 48).abs_diff(red(&sharp, 66, 48)) <= 1);
+}
+
+#[test]
+fn the_depth_of_field_runs_under_taa_and_the_bloom_and_lets_its_targets_go() {
+    let mut k = Kit::new();
+    let lens = focused(11.7).focus;
+    for post in [
+        Post {
+            focus: lens,
+            ..Post::TEMPORAL
+        },
+        Post {
+            focus: lens,
+            ..Post::GLOW
+        },
+        Post::NONE,
+    ] {
+        let px = (0..3).map(|_| k.draw(near_and_far(post))).last().unwrap();
+        let (near, _) = soft_halves(&px);
+        if post.focus.on() {
+            assert!(near > 40, "{post:?}: {near} soft near pixels");
+        }
+        assert!(red(&px, 66, 48) > 100, "{post:?}: the far cube shows");
+    }
+}
+
+/// [`near_and_far`] in focus far, drawn on a device.
+struct Lens;
+
+impl devices::Draw for Lens {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        use viso_gpu::{TextureDesc, TextureFormat};
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let mut frame = near_and_far(focused(11.7));
+        r.swap_scene(SLOT, &mut frame);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "lens",
+        });
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        gpu.read(target)
+    }
+}
+
+#[test]
+fn the_depth_of_field_draws_alike_on_every_device_here() {
+    use devices::Draw as _;
+    let cpu = Lens.draw(&mut CpuRaster::new());
+    for (device, px) in devices::on_devices(&Lens) {
+        let off = devices::differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}
+

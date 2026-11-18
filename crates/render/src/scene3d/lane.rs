@@ -11,11 +11,11 @@ use viso_gpu::backend::{
 };
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
-    Alpha, AoUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT, LIGHT_MAP_WIDTH,
-    LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL,
-    MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionUniforms,
-    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading, SkinnedVertex, SkyUniforms,
-    TEXTURE_SLOTS, TaaUniforms, VertexExtra,
+    Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT,
+    LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
+    MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
+    MotionUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading,
+    SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -32,8 +32,8 @@ use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_
 use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
-    self, BLOOM_LEVELS, METERED, METERED_BEFORE, OUTPUT, PREVIOUS, RESOLVED, Step, StepKind,
-    TAA_KEEP,
+    self, BLOOM_LEVELS, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, OUTPUT, PREVIOUS, RESOLVED,
+    Step, StepKind, TAA_KEEP, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
@@ -832,6 +832,12 @@ struct PostTargets {
     steps: Vec<Step>,
     blocks: Vec<BufferId>,
     groups: Vec<BindGroupId>,
+    /// With TAA or a depth of field, the view's packed depth, which the
+    /// resolve reprojects by and the depth of field blurs by.
+    view_depth: Option<TextureId>,
+    /// With a depth of field, the picture through it, then its downsample
+    /// and the blur of that, half the picture's size.
+    focus: Option<[TextureId; 3]>,
     /// With TAA, its targets, and the steps' groups of an odd fill, which
     /// writes the other history.
     taa: Option<TaaTargets>,
@@ -853,13 +859,11 @@ struct MeterTargets {
     depth: TextureId,
 }
 
-/// The temporal resolve's targets, the picture's size: the view's packed
-/// depth it reprojects by, the motion target of how far what moved did,
-/// and the two histories it writes in turn; the motion pass's block and
-/// its group for draws that are not skinned.
+/// The temporal resolve's targets, the picture's size: the motion target
+/// of how far what moved did, and the two histories it writes in turn; the
+/// motion pass's block and its group for draws that are not skinned.
 #[derive(Debug, Clone, Copy)]
 struct TaaTargets {
-    view_depth: TextureId,
     motion: TextureId,
     history: [TextureId; 2],
     motion_block: BufferId,
@@ -1079,7 +1083,7 @@ pub(crate) struct SceneLane {
     ao_pipelines: [Option<PipelineId>; 3],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
-    post_pipelines: [[Option<PipelineId>; 5]; 2],
+    post_pipelines: [[Option<PipelineId>; 8]; 2],
     /// The motion program's pipelines by [`depth_index`], into a packed
     /// motion target and then into one of half floats.
     motion_pipelines: [[Option<PipelineId>; 4]; 2],
@@ -3954,6 +3958,7 @@ impl SceneLane {
                 || c.blooms != post.blooms()
                 || c.hdr != hdr
                 || c.taa.is_some() != post.taa
+                || c.focus.is_some() != post.focus.on()
                 || c.meter.is_some() != (hdr && post.exposure.meters())
         }) {
             release_post(backend, slot.post.take().expect("checked"));
@@ -3974,6 +3979,7 @@ impl SceneLane {
                     hdr,
                     post.taa,
                     hdr && post.exposure.meters(),
+                    post.focus.on(),
                 )
             });
             let mut bytes = [0u8; PostUniforms::SIZE];
@@ -4010,6 +4016,17 @@ impl SceneLane {
                     backend.write_buffer(block, 0, &taa_bytes);
                     continue;
                 }
+                if matches!(
+                    step.kind,
+                    StepKind::DofDown | StepKind::DofGather | StepKind::Dof
+                ) {
+                    let inv = drawn.invert().v;
+                    let block_of = post::dof_uniforms(step, &post.focus, size, used, hdr, inv);
+                    let mut dof_bytes = [0u8; DofUniforms::SIZE];
+                    block_of.write_to(&mut dof_bytes);
+                    backend.write_buffer(block, 0, &dof_bytes);
+                    continue;
+                }
                 let mut block_of = post::uniforms(step, &post, size, used, hdr);
                 // A first fill starts where it meters.
                 if step.kind == StepKind::Meter && !slot.meter_prev {
@@ -4023,7 +4040,7 @@ impl SceneLane {
                 self.post_pipelines[past][k]
                     .get_or_insert_with(|| post_pipeline(backend, step.kind, past == 1));
             }
-            if post.taa {
+            if chain.view_depth.is_some() {
                 for d in &draws[..opaque] {
                     if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
                         let k = depth_index(mesh);
@@ -4031,7 +4048,7 @@ impl SceneLane {
                     }
                 }
             }
-            if let Some(taa) = chain.taa {
+            if let (Some(taa), Some(view_depth)) = (chain.taa, chain.view_depth) {
                 // How much of its motion an instance moved since the fill
                 // the history holds: as much as the lag fell, or one step
                 // less than it rose, a step having passed.
@@ -4073,7 +4090,7 @@ impl SceneLane {
                                 backend,
                                 &shared,
                                 [frame_buffer, taa.motion_block, slot.palettes[p]],
-                                taa.view_depth,
+                                view_depth,
                             )
                         });
                     }
@@ -4505,9 +4522,10 @@ impl SceneLane {
                 }
                 self.stats.occlusion_passes += 1;
             }
-            // With TAA, the view's depth of the opaque draws, which the
-            // resolve reprojects by.
-            if let Some(taa) = slot.post.as_ref().and_then(|c| c.taa) {
+            // With TAA or a depth of field, the view's depth of the opaque
+            // draws, which the resolve reprojects by and the depth of field
+            // blurs by.
+            if let Some(view_depth) = slot.post.as_ref().and_then(|c| c.view_depth) {
                 let first_command = commands.len() as u32;
                 for draw in &slot.draws[..slot.opaque.min(slot.draws.len())] {
                     let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
@@ -4544,7 +4562,7 @@ impl SceneLane {
                     });
                 }
                 passes.push(RenderPass {
-                    target: RenderTarget::Texture(taa.view_depth),
+                    target: RenderTarget::Texture(view_depth),
                     load: LoadOp::Clear([1.0; 4]),
                     depth: Some(DepthAttachment {
                         texture: targets.depth,
@@ -4707,6 +4725,12 @@ impl SceneLane {
                             Some(m) => (m.texels[usize::from(odd)], m.depth),
                             None => continue,
                         },
+                        (FOCUSED | UNFOCUSED | DEFOCUSED, _) => match chain.focus {
+                            Some(f) if step.target == FOCUSED => (f[0], targets.depth),
+                            Some(f) if step.target == UNFOCUSED => (f[1], chain.depths[0]),
+                            Some(f) => (f[2], chain.depths[0]),
+                            None => continue,
+                        },
                         (t, _) => (chain.textures[t], chain.depths[level as usize - 1]),
                     };
                     let [w, h] = if step.target == METERED {
@@ -4792,7 +4816,8 @@ fn mesh_pipeline<B: GpuBackend>(
 }
 
 /// A post chain for targets of `size`, blooming or not, resolving over
-/// fills or not, its groups over the frame's block `frame`.
+/// fills or not, metering or not, through a depth of field or not, its
+/// groups over the frame's block `frame`.
 #[allow(clippy::too_many_arguments)]
 fn make_post<B: GpuBackend>(
     backend: &mut B,
@@ -4803,8 +4828,9 @@ fn make_post<B: GpuBackend>(
     hdr: bool,
     taa: bool,
     meter: bool,
+    focus: bool,
 ) -> PostTargets {
-    let (extra, steps) = post::steps(blooms, taa, meter);
+    let (extra, steps) = post::steps(blooms, taa, meter, focus);
     let texture = |backend: &mut B, level: u32, format, label| {
         let [width, height] = post::level_size(size, level);
         backend.create_texture(&TextureDesc {
@@ -4826,12 +4852,24 @@ fn make_post<B: GpuBackend>(
             texture(backend, post::level(t), format, label)
         })
         .collect();
-    let levels = if blooms { BLOOM_LEVELS as u32 } else { 0 };
+    // The depth of field draws at half the size too.
+    let levels = if blooms {
+        BLOOM_LEVELS as u32
+    } else {
+        u32::from(focus)
+    };
     let depths = (1..=levels)
         .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
         .collect();
-    let taa = taa.then(|| {
-        let view_depth = texture(backend, 0, SHADOW_FORMAT, "scene-view-depth");
+    let view_depth = (taa || focus).then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
+    let focus = focus.then(|| {
+        [
+            texture(backend, 0, format, "scene-focused"),
+            texture(backend, 1, format, "scene-unfocused"),
+            texture(backend, 1, format, "scene-defocused"),
+        ]
+    });
+    let taa = view_depth.filter(|_| taa).map(|view_depth| {
         // Half floats where the picture is past white, else packed.
         let motion_format = if hdr { HDR_FORMAT } else { SHADOW_FORMAT };
         let motion_block = backend.create_buffer(&BufferDesc {
@@ -4840,7 +4878,6 @@ fn make_post<B: GpuBackend>(
             label: "scene-motion",
         });
         TaaTargets {
-            view_depth,
             motion: texture(backend, 0, motion_format, "scene-motion"),
             history: [0, 1].map(|_| texture(backend, 0, format, "scene-history")),
             motion_block,
@@ -4869,6 +4906,9 @@ fn make_post<B: GpuBackend>(
         }
     });
     let resolve = |t: usize, h: usize| match (t, taa, meter) {
+        (FOCUSED, _, _) => focus.expect("a chain through a depth of field")[0],
+        (UNFOCUSED, _, _) => focus.expect("a chain through a depth of field")[1],
+        (DEFOCUSED, _, _) => focus.expect("a chain through a depth of field")[2],
         (RESOLVED, Some(taa), _) => taa.history[h],
         (PREVIOUS, Some(taa), _) => taa.history[1 - h],
         (METERED, _, Some(m)) => m.texels[h],
@@ -4877,8 +4917,12 @@ fn make_post<B: GpuBackend>(
     };
     let group = |backend: &mut B, step: &Step, block: BufferId, h: usize| {
         let second = step.second.map_or(shared.white, |t| resolve(t, h));
+        let view_depth = view_depth.unwrap_or(shared.white);
         let (depth, motion) = match (step.kind, taa) {
-            (StepKind::Taa, Some(taa)) => (taa.view_depth, taa.motion),
+            (StepKind::Taa, Some(taa)) => (view_depth, taa.motion),
+            (StepKind::DofDown, _) => (view_depth, shared.white),
+            // The last pass reads the downsample's blur in slot 4.
+            (StepKind::Dof, _) => (view_depth, resolve(UNFOCUSED, h)),
             // The last pass reads the meter's texel in slot 6.
             (StepKind::Last, _) if meter.is_some() => (resolve(METERED, h), shared.white),
             _ => (shared.white, shared.white),
@@ -4890,14 +4934,20 @@ fn make_post<B: GpuBackend>(
         ];
         bindings.extend([Binding::Texture(shared.white); 4]);
         // The motion target is read texel by texel, through the nearest
-        // sampler in slot 0.
+        // sampler in slot 0; the depth of field's downsample, through the
+        // linear one.
+        let first = if step.kind == StepKind::Dof {
+            shared.linear
+        } else {
+            shared.point
+        };
         bindings.extend([
             Binding::Texture(motion),
             Binding::Texture(second),
             Binding::Texture(depth),
             Binding::Texture(resolve(step.source, h)),
             Binding::Texture(shared.white),
-            Binding::Sampler(shared.point),
+            Binding::Sampler(first),
             Binding::Sampler(shared.linear),
             Binding::Sampler(shared.point),
         ]);
@@ -4911,10 +4961,10 @@ fn make_post<B: GpuBackend>(
     let mut odd = Vec::new();
     for step in &steps {
         let block = backend.create_buffer(&BufferDesc {
-            size: if step.kind == StepKind::Taa {
-                TaaUniforms::SIZE
-            } else {
-                PostUniforms::SIZE
+            size: match step.kind {
+                StepKind::Taa => TaaUniforms::SIZE,
+                StepKind::DofDown | StepKind::DofGather | StepKind::Dof => DofUniforms::SIZE,
+                _ => PostUniforms::SIZE,
             },
             usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
             label: "scene-post",
@@ -4934,6 +4984,8 @@ fn make_post<B: GpuBackend>(
         steps,
         blocks,
         groups,
+        view_depth,
+        focus,
         taa,
         odd,
         meter,
@@ -4989,7 +5041,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
     let taa = chain
         .taa
         .into_iter()
-        .flat_map(|t| [t.view_depth, t.motion, t.history[0], t.history[1]]);
+        .flat_map(|t| [t.motion, t.history[0], t.history[1]]);
     let meter = chain
         .meter
         .into_iter()
@@ -5000,6 +5052,8 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(chain.depths)
         .chain(taa)
         .chain(meter)
+        .chain(chain.view_depth)
+        .chain(chain.focus.into_iter().flatten())
     {
         backend.destroy_texture(texture);
     }
@@ -5014,6 +5068,9 @@ fn post_index(kind: StepKind, hdr: bool) -> (usize, usize) {
         StepKind::Last => 2,
         StepKind::Taa => 3,
         StepKind::Meter => 4,
+        StepKind::Dof => 5,
+        StepKind::DofDown => 6,
+        StepKind::DofGather => 7,
     };
     (k, usize::from(hdr && kind != StepKind::Last))
 }
@@ -5029,6 +5086,9 @@ fn post_pipeline<B: GpuBackend>(backend: &mut B, kind: StepKind, hdr: bool) -> P
         StepKind::Last => SceneProgram::Post,
         StepKind::Taa => SceneProgram::Taa,
         StepKind::Meter => SceneProgram::Meter,
+        StepKind::Dof => SceneProgram::Dof,
+        StepKind::DofDown => SceneProgram::DofDown,
+        StepKind::DofGather => SceneProgram::DofGather,
     };
     scene_pipeline(
         backend,

@@ -1,7 +1,8 @@
 //! What a scene costs to fill and draw on the Metal device: a ground of
 //! 400 shapes under the sun's shadow, with point and spot lights over it,
 //! some casting, drawn at 1280 × 720 while the camera turns, so every
-//! frame fills and renders anew. Run by hand:
+//! frame fills and renders anew; then the same through post chains. Run
+//! by hand:
 //!
 //! `cargo test --release -p viso-render --test scene3d_cost -- --ignored --nocapture`
 
@@ -11,7 +12,9 @@ use std::time::Instant;
 
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Light, SceneFrame, Shadows, Shape, instance};
+use viso_render::scene3d::{
+    Camera, DepthOfField, Light, Post, SceneFrame, Shadows, Shape, instance,
+};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 1280;
@@ -19,9 +22,17 @@ const H: u32 = 720;
 const FRAMES: u32 = 120;
 
 /// The scene at turn `t`, lit by `lights` lights of which `casting` cast,
-/// each rising and falling when `moving`.
-fn frame(t: f32, lights: usize, casting: usize, moving: bool, shadows: Shadows) -> SceneFrame {
+/// each rising and falling when `moving`, through `post`.
+fn frame(
+    t: f32,
+    lights: usize,
+    casting: usize,
+    moving: bool,
+    shadows: Shadows,
+    post: Post,
+) -> SceneFrame {
     let mut frame = SceneFrame::new();
+    frame.post = post;
     let a = 0.6 + t * 0.01;
     frame.camera = Camera {
         eye: vec3(18.0 * a.cos(), 9.0, 18.0 * a.sin()),
@@ -87,6 +98,18 @@ fn frame(t: f32, lights: usize, casting: usize, moving: bool, shadows: Shadows) 
 /// filled and drawn; prints the mean fill and the mean frame through the
 /// device.
 fn run(name: &str, lights: usize, casting: usize, moving: bool, shadows: Shadows) {
+    run_through(name, lights, casting, moving, shadows, Post::NONE);
+}
+
+/// [`run`] through `post`.
+fn run_through(
+    name: &str,
+    lights: usize,
+    casting: usize,
+    moving: bool,
+    shadows: Shadows,
+    post: Post,
+) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
@@ -115,7 +138,7 @@ fn run(name: &str, lights: usize, casting: usize, moving: bool, shadows: Shadows
             fill = 0.0;
             start = Instant::now();
         }
-        let mut next = frame(f as f32, lights, casting, moving, shadows);
+        let mut next = frame(f as f32, lights, casting, moving, shadows, post);
         r.swap_scene(slot, &mut next);
         let t = Instant::now();
         r.upload(
@@ -158,4 +181,31 @@ fn what_a_scene_costs() {
     run("sun + 1024 lights", 1024, 0, false, on);
     run("sun + 256 lights, 16 cast", 256, 16, false, on);
     run("sun + 256 lights, 16 cast moving", 256, 16, true, on);
+}
+
+#[test]
+#[ignore]
+fn what_the_post_chain_costs() {
+    let on = Shadows::default();
+    let lens = |blur| DepthOfField {
+        distance: 20.0,
+        range: 4.0,
+        blur,
+    };
+    let focus = |post: Post, blur| Post {
+        focus: lens(blur),
+        ..post
+    };
+    // In turn, so a busy machine weighs on each alike.
+    for _ in 0..6 {
+        for (name, post) in [
+            ("glow", Post::GLOW),
+            ("glow + depth of field", focus(Post::GLOW, 0.01)),
+            ("glow + wide depth of field", focus(Post::GLOW, 0.04)),
+            ("temporal", Post::TEMPORAL),
+            ("temporal + depth of field", focus(Post::TEMPORAL, 0.01)),
+        ] {
+            run_through(name, 8, 0, false, on, post);
+        }
+    }
 }

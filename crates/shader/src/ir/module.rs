@@ -1689,6 +1689,53 @@ static SCENE_TAA_BINDINGS: SceneBindings = SceneBindings {
     samplers: &["motion_samp", "linear_samp", "point_samp"],
 };
 
+/// The depth of field's uniform block, `dof`:
+/// `viso_gpu_abi::scene::DofUniforms`, its matrix as four columns.
+const SCENE_DOF: IrBlock = IrBlock {
+    name: "dof",
+    struct_name: "DofBlock",
+    fields: &[
+        IrField::new("inv_view_proj0", IrType::F32X4),
+        IrField::new("inv_view_proj1", IrType::F32X4),
+        IrField::new("inv_view_proj2", IrType::F32X4),
+        IrField::new("inv_view_proj3", IrType::F32X4),
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("bound", IrType::F32X4),
+    ],
+};
+
+/// The depth of field's resources past the frame's: its block, the
+/// downsample in slot 4 through sampler slot 0 (bound linear), the
+/// blur in slot 5 and the picture (or the downsample) in slot 7 through
+/// the linear one, the view's depth in slot 6 through the nearest.
+static SCENE_DOF_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_DOF],
+    textures: &[
+        unread("unread0"),
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        IrTexture {
+            name: "near_tex",
+            sampler: 0,
+        },
+        IrTexture {
+            name: "second_tex",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "depth_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "source_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["near_samp", "linear_samp", "point_samp"],
+};
+
 /// The motion pass's uniform block, `mvec`:
 /// `viso_gpu_abi::scene::MotionUniforms`, its matrix as four columns.
 const SCENE_MOTION: IrBlock = IrBlock {
@@ -1985,6 +2032,48 @@ pub fn scene_taa_ir() -> ShaderIr {
     )
 }
 
+/// The depth of field's last pass
+/// (`viso_gpu_abi::scene::SceneProgram::Dof`), as
+/// `viso_gpu_abi::scene::shade_dof` computes it.
+pub fn scene_dof_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_DOF_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_DOF_HELPERS,
+        SCENE_DOF_FRAGMENT_BODY,
+    )
+}
+
+/// The depth of field's downsample
+/// (`viso_gpu_abi::scene::SceneProgram::DofDown`), as
+/// `viso_gpu_abi::scene::shade_dof_down` computes it.
+pub fn scene_dof_down_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_DOF_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_DOF_HELPERS,
+        SCENE_DOF_DOWN_FRAGMENT_BODY,
+    )
+}
+
+/// The depth of field's blur
+/// (`viso_gpu_abi::scene::SceneProgram::DofGather`), as
+/// `viso_gpu_abi::scene::shade_dof_gather` computes it.
+pub fn scene_dof_gather_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_DOF_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_DOF_HELPERS,
+        SCENE_DOF_GATHER_FRAGMENT_BODY,
+    )
+}
+
 /// The scene's last pass (`viso_gpu_abi::scene::SceneProgram::Post`):
 /// FXAA and the bloom, as `viso_gpu_abi::scene::shade_post` computes them.
 pub fn scene_post_ir() -> ShaderIr {
@@ -2123,7 +2212,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 20] {
+pub fn scene_program_irs() -> [ShaderIr; 23] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2145,6 +2234,9 @@ pub fn scene_program_irs() -> [ShaderIr; 20] {
         scene_extra_skinned_motion_ir(),
         scene_gi_ir(),
         scene_meter_ir(),
+        scene_dof_ir(),
+        scene_dof_down_ir(),
+        scene_dof_gather_ir(),
     ]
 }
 
@@ -4288,6 +4380,186 @@ if (params.y > 0.5) {
     wh = wh / (1.0 + (h.x * 0.2126 + h.y * 0.7152 + h.z * 0.0722));
 }
 return (c * wc + h * wh) / max(wc + wh, 0.000001);";
+
+const SCENE_DOF_HELPERS: &str = concat!(
+    scene_depth_helpers!(),
+    "
+
+// Smoothstep over [0, 1].
+static inline float ramp(float t) {
+    float c = clamp(t, 0.0, 1.0);
+    return c * c * (3.0 - 2.0 * c);
+}
+
+// How far from `eye` the surface at clip-space `ndc` and depth `z` is;
+// far past any focus where nothing was drawn.
+static inline float distance_at(float4 i0, float4 i1, float4 i2, float4 i3, float3 eye, float2 ndc, float z) {
+    if (z <= 0.0) {
+        return 1000000000.0;
+    }
+    return length(unproject(i0, i1, i2, i3, ndc, z) - eye);
+}
+
+// How blurred a surface at distance `d` is, 0 to 1 of the most.
+static inline float blur_at(float4 params, float d) {
+    float range = max(params.y, 0.001);
+    return clamp((abs(d - params.x) - range) / range, 0.0, 1.0);
+}"
+);
+
+const SCENE_DOF_DOWN_FRAGMENT_BODY: &str = "\
+float4 texel = float4(dof.texel);
+float4 params = float4(dof.params);
+float4 bd = float4(dof.bound);
+float4 i0 = float4(dof.inv_view_proj0);
+float4 i1 = float4(dof.inv_view_proj1);
+float4 i2 = float4(dof.inv_view_proj2);
+float4 i3 = float4(dof.inv_view_proj3);
+float3 eye = float4(u.camera).xyz;
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 t = texel.xy;
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
+
+// The nearest of the four depths under the texel.
+float d = 1000000000.0;
+float2 at = uv + t * float2(-0.5, -0.5);
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
+at = uv + t * float2(0.5, -0.5);
+z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
+at = uv + t * float2(-0.5, 0.5);
+z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
+at = uv + t * float2(0.5, 0.5);
+z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
+
+// Its signed blur in the downsample's texels, negative in front.
+float blur = params.z * blur_at(params, d);
+float signed_blur = blur;
+if (d < params.x) {
+    signed_blur = -blur;
+}
+float a = signed_blur;
+if (params.w < 0.5) {
+    a = signed_blur / max(params.z, 0.000001) * 0.5 + 0.5;
+}
+return float4(c.x, c.y, c.z, a);";
+
+const SCENE_DOF_GATHER_FRAGMENT_BODY: &str = "\
+float4 texel = float4(dof.texel);
+float4 params = float4(dof.params);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 t = texel.xy;
+float2 b = texel.zw;
+float most = params.z;
+float4 c0 = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float z0 = c0.w;
+if (params.w < 0.5) {
+    z0 = (c0.w - 0.5) * 2.0 * most;
+}
+float s0 = abs(z0);
+float3 acc = c0.xyz;
+float n = 1.0;
+float front = 0.0;
+
+// A golden-angle spiral over the disc, each tap at a texel's centre and
+// kept as far as its own blur reaches the texel; one behind it reaching at
+// most twice its blur.
+for (int k = 0; k < 32; ++k) {
+    float kf = float(k);
+    float r = most * sqrt((kf + 0.5) / 32.0);
+    float a = kf * 2.3999632;
+    float2 at = uv + float2(cos(a) * r * t.x, sin(a) * r * t.y);
+    at = min(max((floor(at / t) + 0.5) * t, float2(0.0)), b);
+    float4 c = source_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0)));
+    float z = c.w;
+    if (params.w < 0.5) {
+        z = (c.w - 0.5) * 2.0 * most;
+    }
+    float s = abs(z);
+    if (z > z0) {
+        s = min(s, s0 * 2.0);
+    }
+    float m = ramp(s - r + 0.5);
+    if (z < z0 - 0.5) {
+        front = front + m;
+    }
+    acc = acc + acc / n * (1.0 - m) + c.xyz * m;
+    n = n + 1.0;
+}
+return float4(acc / n, min(front * 2.0 / 32.0, 1.0));";
+
+const SCENE_DOF_FRAGMENT_BODY: &str = "\
+float4 texel = float4(dof.texel);
+float4 params = float4(dof.params);
+float4 bd = float4(dof.bound);
+float4 i0 = float4(dof.inv_view_proj0);
+float4 i1 = float4(dof.inv_view_proj1);
+float4 i2 = float4(dof.inv_view_proj2);
+float4 i3 = float4(dof.inv_view_proj3);
+float3 eye = float4(u.camera).xyz;
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float d = distance_at(i0, i1, i2, i3, eye, ndc, z);
+float blur = params.z * blur_at(params, d);
+float half_most = params.z * 0.5;
+float own = blur * 0.5;
+if (d < params.x) {
+    own = -blur * 0.5;
+}
+
+// Where the downsample's blur about the pixel is its own, the blur as it
+// lies; else its four texels about the pixel, each weighed by how near the
+// downsample's blur there is the pixel's.
+float2 ht = bd.zw;
+float4 blurred = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), bd.xy), gradient2d(float2(0.0), float2(0.0)));
+float ga = near_tex.sample(near_samp, min(max(uv, float2(0.0)), bd.xy), gradient2d(float2(0.0), float2(0.0))).w;
+float guide = ga;
+if (params.w < 0.5) {
+    guide = (ga - 0.5) * 2.0 * half_most;
+}
+if (abs(guide - own) >= 0.02) {
+    float2 p = uv / ht - 0.5;
+    float2 base = floor(p);
+    float2 f = p - base;
+    float4 sum = float4(0.0);
+    float weight = 0.0;
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 2; ++i) {
+            float2 o = float2(float(i), float(j));
+            float2 at = min(max((base + o + 0.5) * ht, float2(0.0)), bd.xy);
+            float na = near_tex.sample(near_samp, at, gradient2d(float2(0.0), float2(0.0))).w;
+            float near = na;
+            if (params.w < 0.5) {
+                near = (na - 0.5) * 2.0 * half_most;
+            }
+            float wx = 1.0 - f.x;
+            if (i == 1) {
+                wx = f.x;
+            }
+            float wy = 1.0 - f.y;
+            if (j == 1) {
+                wy = f.y;
+            }
+            float gap = near - own;
+            float w = wx * wy * (exp(-4.0 * gap * gap) + 0.0001);
+            sum = sum + second_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))) * w;
+            weight = weight + w;
+        }
+    }
+    blurred = sum / max(weight, 0.000001);
+}
+
+// The blur where the surface is out of focus, or a blurred one in front
+// covers it.
+float w = max(ramp(blur - 0.5), blurred.w);
+return float4(c.xyz + (blurred.xyz - c.xyz) * w, c.w);";
 
 const SCENE_BLOOM_UP_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;

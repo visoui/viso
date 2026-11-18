@@ -24,8 +24,8 @@
 //! how its joints moved is not drawn. What came into view is held to the
 //! picture's neighbourhood. The chain past it reads the resolved picture.
 
-use viso_gpu::scene::PostUniforms;
 pub use viso_gpu::scene::ToneCurve;
+use viso_gpu::scene::{DofUniforms, PostUniforms};
 
 /// How many half-size levels the bloom goes down.
 pub(crate) const BLOOM_LEVELS: usize = 4;
@@ -50,6 +50,56 @@ pub struct Post {
     pub grade: Grade,
     /// Metering the picture for its exposure, where it is past white.
     pub exposure: AutoExposure,
+    /// Blurring what is out of a lens's focus.
+    pub focus: DepthOfField,
+}
+
+/// A lens's depth of field: what is nearer or farther than the focus by
+/// more than its range blurs, growing over the next range to the most blur.
+/// After the temporal resolve and before the bloom, the picture is
+/// downsampled to half its size, each texel with its signed blur by the
+/// view's depth; a disc of it is gathered about each texel, and the last
+/// pass mixes the picture into that blur by how blurred each pixel is. A
+/// blurred surface in front spreads over a sharp one behind, a blurred one
+/// behind never over a sharp edge in front.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthOfField {
+    /// The distance from the camera in focus, in world units.
+    pub distance: f32,
+    /// How far either side of the focus stays sharp, and over how much
+    /// farther the blur grows to its most.
+    pub range: f32,
+    /// The most blur, a radius as a fraction of the picture's height;
+    /// `0` blurs nothing. At most [`DepthOfField::MOST`].
+    pub blur: f32,
+}
+
+impl DepthOfField {
+    pub const OFF: DepthOfField = DepthOfField {
+        distance: 10.0,
+        range: 2.0,
+        blur: 0.0,
+    };
+
+    /// The most blur a pass takes, as a fraction of the picture's height.
+    pub const MOST: f32 = 0.04;
+
+    /// Whether it blurs anything.
+    pub fn on(&self) -> bool {
+        self.blur > 0.0
+    }
+
+    /// Its most blur, in texels of a picture `height` texels tall: at
+    /// least one, so a disc is gathered whenever it blurs.
+    pub(crate) fn radius(&self, height: u32) -> f32 {
+        (self.blur.min(Self::MOST) * height as f32).max(1.0)
+    }
+}
+
+impl Default for DepthOfField {
+    fn default() -> DepthOfField {
+        DepthOfField::OFF
+    }
 }
 
 /// How a picture past white meters its own exposure: each fill the
@@ -176,6 +226,7 @@ impl Post {
         taa: false,
         grade: Grade::NONE,
         exposure: AutoExposure::OFF,
+        focus: DepthOfField::OFF,
     };
 
     /// A glow of what is near white and smoothed edges.
@@ -187,6 +238,7 @@ impl Post {
         taa: false,
         grade: Grade::NONE,
         exposure: AutoExposure::OFF,
+        focus: DepthOfField::OFF,
     };
 
     /// [`GLOW`](Self::GLOW) smoothed over fills rather than by FXAA.
@@ -198,7 +250,12 @@ impl Post {
 
     /// Whether the picture goes through a pass at all.
     pub fn on(&self) -> bool {
-        self.blooms() || self.fxaa || self.taa || self.grade.grades() || self.exposure.meters()
+        self.blooms()
+            || self.fxaa
+            || self.taa
+            || self.grade.grades()
+            || self.exposure.meters()
+            || self.focus.on()
     }
 
     /// Whether the picture is drawn past white, where the device renders
@@ -233,6 +290,13 @@ pub(crate) const PREVIOUS: usize = usize::MAX - 2;
 pub(crate) const METERED: usize = usize::MAX - 3;
 /// The texel the meter wrote the fill before.
 pub(crate) const METERED_BEFORE: usize = usize::MAX - 4;
+/// The picture through the depth of field, which the chain past it reads.
+pub(crate) const FOCUSED: usize = usize::MAX - 5;
+/// The depth of field's downsample, half the picture's size, each texel's
+/// alpha its signed blur.
+pub(crate) const UNFOCUSED: usize = usize::MAX - 6;
+/// The depth of field's blur of it, the same size.
+pub(crate) const DEFOCUSED: usize = usize::MAX - 7;
 
 /// How much of each fill's picture the resolve keeps.
 pub(crate) const TAA_KEEP: f32 = 0.1;
@@ -261,6 +325,10 @@ pub(crate) enum StepKind {
     Last,
     Taa,
     Meter,
+    /// The depth of field's downsample, its blur and its last pass.
+    DofDown,
+    DofGather,
+    Dof,
 }
 
 /// One pass of the chain, by index into its textures: 0 the picture, then
@@ -275,9 +343,10 @@ pub(crate) struct Step {
 }
 
 /// The chain's textures past the picture, and its passes: the resolve
-/// with TAA, down [`BLOOM_LEVELS`] levels and back up when it blooms, then
-/// the last pass; past the resolve the chain reads its [`RESOLVED`].
-pub(crate) fn steps(blooms: bool, taa: bool, meter: bool) -> (usize, Vec<Step>) {
+/// with TAA, the depth of field, down [`BLOOM_LEVELS`] levels and back up
+/// when it blooms, then the last pass; past the resolve the chain reads
+/// its [`RESOLVED`], past the depth of field its [`FOCUSED`].
+pub(crate) fn steps(blooms: bool, taa: bool, meter: bool, focus: bool) -> (usize, Vec<Step>) {
     let (extra, mut steps) = bloom_steps(blooms);
     if meter {
         // The meter reads the picture before the last pass reads its texel.
@@ -290,6 +359,36 @@ pub(crate) fn steps(blooms: bool, taa: bool, meter: bool) -> (usize, Vec<Step>) 
                 second: Some(METERED_BEFORE),
                 target: METERED,
             },
+        );
+    }
+    if focus {
+        for s in &mut steps {
+            if s.source == 0 {
+                s.source = FOCUSED;
+            }
+        }
+        steps.splice(
+            0..0,
+            [
+                Step {
+                    kind: StepKind::DofDown,
+                    source: 0,
+                    second: None,
+                    target: UNFOCUSED,
+                },
+                Step {
+                    kind: StepKind::DofGather,
+                    source: UNFOCUSED,
+                    second: None,
+                    target: DEFOCUSED,
+                },
+                Step {
+                    kind: StepKind::Dof,
+                    source: 0,
+                    second: Some(DEFOCUSED),
+                    target: FOCUSED,
+                },
+            ],
         );
     }
     if taa {
@@ -352,7 +451,9 @@ fn bloom_steps(blooms: bool) -> (usize, Vec<Step>) {
 /// The level of texture `t` of the chain: 0 the picture, `k + 1` the
 /// downsample `k` and the upsample the size of it.
 pub(crate) fn level(t: usize) -> u32 {
-    if t == 0 || t >= METERED_BEFORE {
+    if t == UNFOCUSED || t == DEFOCUSED {
+        1
+    } else if t == 0 || t >= FOCUSED {
         0
     } else if t <= BLOOM_LEVELS {
         t as u32
@@ -390,8 +491,13 @@ pub(crate) fn uniforms(
     let [bx, by] = bound(step.source);
     let [cx, cy] = step.second.map_or([1.0; 2], bound);
     let flag = match step.kind {
-        StepKind::Down => step.source == 0,
-        StepKind::Up | StepKind::Taa | StepKind::Meter => false,
+        StepKind::Down => level(step.source) == 0,
+        StepKind::Up
+        | StepKind::Taa
+        | StepKind::Meter
+        | StepKind::DofDown
+        | StepKind::DofGather
+        | StepKind::Dof => false,
         StepKind::Last => post.fxaa,
     };
     let strength = if step.kind == StepKind::Last && step.second.is_some() {
@@ -456,13 +562,51 @@ pub(crate) fn uniforms(
     }
 }
 
+/// The block of depth of field `step` through `lens` over targets of
+/// `size`, `used` of them, the downsample in half floats where `hdr`,
+/// unprojecting the view's depth by `inv_view_proj`.
+pub(crate) fn dof_uniforms(
+    step: &Step,
+    lens: &DepthOfField,
+    size: [u32; 2],
+    used: [u32; 2],
+    hdr: bool,
+    inv_view_proj: [f32; 16],
+) -> DofUniforms {
+    let bound = |t: usize| {
+        let l = level(t);
+        let (s, u) = (level_size(size, l), level_used(used, size, l));
+        [0, 1].map(|i| (u[i] as f32 - 0.5) / s[i] as f32)
+    };
+    let s = level_size(size, level(step.source));
+    let [bx, by] = bound(step.source);
+    let [cx, cy] = step.second.map_or([1.0; 2], bound);
+    let most = lens.radius(used[1]);
+    let half = level_size(size, 1);
+    DofUniforms {
+        inv_view_proj,
+        texel: [1.0 / s[0] as f32, 1.0 / s[1] as f32, bx, by],
+        params: [
+            lens.distance,
+            lens.range.max(0.0),
+            if level(step.target) == 0 {
+                most
+            } else {
+                most * 0.5
+            },
+            f32::from(u8::from(hdr)),
+        ],
+        bound: [cx, cy, 1.0 / half[0] as f32, 1.0 / half[1] as f32],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_bloom_goes_down_its_levels_and_back_up_each_upsample_its_size() {
-        let (extra, chain) = steps(true, false, false);
+        let (extra, chain) = steps(true, false, false, false);
         assert_eq!(extra, 2 * BLOOM_LEVELS - 1);
         assert_eq!(chain.len(), 2 * BLOOM_LEVELS);
         for s in &chain {
@@ -474,7 +618,7 @@ mod tests {
                     assert_eq!(level(s.second.unwrap()), to, "{s:?}");
                 }
                 StepKind::Last => assert_eq!(level(s.second.unwrap()), 1),
-                StepKind::Taa | StepKind::Meter => unreachable!(),
+                _ => unreachable!(),
             }
         }
         // Each texture is written before it is read.
@@ -484,13 +628,13 @@ mod tests {
             assert!(s.second.is_none_or(|t| written.contains(&t)), "{s:?}");
             written.push(s.target);
         }
-        assert_eq!(steps(false, false, false).1.len(), 1);
+        assert_eq!(steps(false, false, false, false).1.len(), 1);
     }
 
     #[test]
     fn the_resolve_comes_first_and_the_chain_reads_what_it_resolved() {
         for blooms in [false, true] {
-            let (_, chain) = steps(blooms, true, false);
+            let (_, chain) = steps(blooms, true, false, false);
             assert_eq!(chain[0].kind, StepKind::Taa);
             assert_eq!((chain[0].source, chain[0].target), (0, RESOLVED));
             assert!(chain[1..].iter().all(|s| s.source != 0), "{chain:?}");
@@ -501,7 +645,7 @@ mod tests {
     #[test]
     fn the_meter_reads_the_picture_and_its_last_texel_before_the_last_pass() {
         for (blooms, taa) in [(false, false), (true, false), (true, true)] {
-            let (_, chain) = steps(blooms, taa, true);
+            let (_, chain) = steps(blooms, taa, true, false);
             let k = chain.len();
             assert_eq!(chain[k - 1].kind, StepKind::Last);
             let meter = chain[k - 2];
@@ -516,7 +660,7 @@ mod tests {
             exposure: AutoExposure::EYE,
             ..Post::NONE
         };
-        let (_, chain) = steps(false, false, true);
+        let (_, chain) = steps(false, false, true, false);
         let last = uniforms(&chain[1], &post, [64, 64], [64, 64], true);
         assert_eq!(last.bound[3], 1.0);
         assert!((last.grade[0] - 0.18).abs() < 1e-6);
@@ -525,6 +669,70 @@ mod tests {
             flat.bound[3], 0.0,
             "a picture not past white meters nothing"
         );
+    }
+
+    #[test]
+    fn the_depth_of_field_reads_the_resolved_picture_and_the_chain_reads_it() {
+        for (blooms, taa, meter) in [
+            (false, false, false),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let (_, chain) = steps(blooms, taa, meter, true);
+            let k = usize::from(taa);
+            let from = if taa { RESOLVED } else { 0 };
+            let kinds: Vec<_> = chain[k..k + 3].iter().map(|s| s.kind).collect();
+            assert_eq!(
+                kinds,
+                [StepKind::DofDown, StepKind::DofGather, StepKind::Dof]
+            );
+            assert_eq!((chain[k].source, chain[k].target), (from, UNFOCUSED));
+            assert_eq!(
+                (chain[k + 1].source, chain[k + 1].target),
+                (UNFOCUSED, DEFOCUSED)
+            );
+            assert_eq!(
+                (
+                    chain[k + 2].source,
+                    chain[k + 2].second,
+                    chain[k + 2].target
+                ),
+                (from, Some(DEFOCUSED), FOCUSED)
+            );
+            assert!(chain[k + 3..].iter().all(|s| s.source != from), "{chain:?}");
+            assert!(chain[k + 3..].iter().any(|s| s.source == FOCUSED));
+        }
+        assert_eq!(
+            (level(FOCUSED), level(UNFOCUSED), level(DEFOCUSED)),
+            (0, 1, 1)
+        );
+        // The first downsample of what was resolved and focused still
+        // thresholds.
+        let (_, chain) = steps(true, true, false, true);
+        let down = chain.iter().find(|s| s.kind == StepKind::Down).unwrap();
+        let u = uniforms(down, &Post::GLOW, [64, 64], [64, 64], false);
+        assert_eq!(u.params[3], 1.0);
+        let lens = DepthOfField {
+            blur: 0.01,
+            ..DepthOfField::OFF
+        };
+        assert_eq!(lens.radius(1000), 10.0);
+        assert_eq!(DepthOfField { blur: 1.0, ..lens }.radius(1000), 40.0);
+        assert_eq!(lens.radius(20), 1.0);
+        assert!(!DepthOfField::OFF.on() && lens.on());
+        // The gather reads the downsample in its own texels, the last pass
+        // the picture in its own and the blur where it holds it.
+        let (_, chain) = steps(false, false, false, true);
+        let [down, gather, last] = [0, 1, 2]
+            .map(|i| dof_uniforms(&chain[i], &lens, [128, 128], [100, 100], true, [0.0; 16]));
+        assert_eq!(down.texel[0], 1.0 / 128.0);
+        assert_eq!(gather.texel[0], 1.0 / 64.0);
+        assert_eq!(
+            (down.params[2], gather.params[2], last.params[2]),
+            (0.5, 0.5, 1.0)
+        );
+        assert_eq!(last.bound[2], 1.0 / 64.0);
+        assert!((last.bound[0] - 49.5 / 64.0).abs() < 1e-6);
     }
 
     #[test]
@@ -543,7 +751,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_only_the_texels_holding_the_picture() {
-        let (_, chain) = steps(true, false, false);
+        let (_, chain) = steps(true, false, false, false);
         let post = Post::GLOW;
         let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false);
         assert_eq!(u.texel[0], 1.0 / 128.0);
