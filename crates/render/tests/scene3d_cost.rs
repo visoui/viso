@@ -13,7 +13,10 @@ use std::time::Instant;
 
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
-use viso_render::scene3d::model::{ImageKind, ModelImage};
+use viso_render::scene3d::model::{
+    ImageKind, ModelAsset, ModelImage, ModelMesh, ModelNode, ModelPrimitive, ModelRig, MorphTarget,
+    NodeMorph, Trs,
+};
 use viso_render::scene3d::{
     BakeScene, Camera, Decal, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField,
     Highlight, Interior, Light, LightShafts, Material, MaterialId, MaterialMaps, MotionBlur,
@@ -1130,6 +1133,146 @@ fn what_particles_cost() {
                 &[],
                 floor,
             );
+        }
+    }
+}
+
+/// A grid of `n` × `n` cells a side, with `targets` morph targets each
+/// raising it in a ripple of its own, the node's weights at rest zero.
+fn morphing_grid(n: u32, targets: usize) -> ModelAsset {
+    let mut p = ModelPrimitive::default();
+    for y in 0..=n {
+        for x in 0..=n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            p.positions.push([u * 2.0 - 1.0, 0.0, v * 2.0 - 1.0]);
+            p.normals.push([0.0, 1.0, 0.0]);
+            p.uvs.push([u, v]);
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            let i = y * (n + 1) + x;
+            p.indices
+                .extend([i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2]);
+        }
+    }
+    p.bounds = ([-1.0, 0.0, -1.0], [1.0, 0.0, 1.0]);
+    for t in 0..targets {
+        let k = 3.0 + t as f32 * 2.0;
+        p.targets.push(MorphTarget {
+            positions: p
+                .positions
+                .iter()
+                .map(|q| [0.0, 0.2 * (q[0] * k).sin() * (q[2] * k).cos(), 0.0])
+                .collect(),
+            normals: p
+                .positions
+                .iter()
+                .map(|q| [-0.2 * (q[0] * k).cos(), 0.0, 0.2 * (q[2] * k).sin()])
+                .collect(),
+        });
+    }
+    ModelAsset {
+        rig: Arc::new(ModelRig {
+            nodes: vec![ModelNode {
+                name: "grid".into(),
+                parent: None,
+                children: Vec::new(),
+                rest: Trs::default(),
+                mesh: Some(0),
+                skin: None,
+            }],
+            roots: vec![0],
+            order: vec![0],
+            mesh_bounds: vec![p.bounds],
+            morphs: vec![NodeMorph {
+                node: 0,
+                weights: vec![0.0; targets],
+            }],
+            ..ModelRig::default()
+        }),
+        meshes: vec![ModelMesh {
+            name: "grid".into(),
+            primitives: vec![p],
+        }],
+        materials: Vec::new(),
+        textures: Vec::new(),
+        images: Vec::new(),
+        lights: Vec::new(),
+    }
+}
+
+/// What morphing costs: `count` grids of 64 × 64 cells, each mixing four
+/// targets by weights that change every frame, over the usual scene.
+#[test]
+#[ignore]
+fn what_morphs_cost() {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let asset = morphing_grid(64, 4);
+    for _ in 0..6 {
+        for count in [0u32, 16, 64] {
+            let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+            r.set_surface_size([W as f32, H as f32], 1.0);
+            let target = gpu.create_texture(&TextureDesc {
+                width: W,
+                height: H,
+                format: TextureFormat::Bgra8Unorm,
+                render_target: true,
+                label: "cost",
+            });
+            let model = r.create_scene_model(&mut gpu, &asset);
+            let rig = asset.rig.clone();
+            let mut pose = rig.rest_pose();
+            let slot = SceneSlot(0);
+            let rect = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            };
+            let mut fill = 0.0;
+            let mut start = Instant::now();
+            for f in 0..FRAMES + 10 {
+                if f == 10 {
+                    let _ = gpu.read_texture(target);
+                    fill = 0.0;
+                    start = Instant::now();
+                }
+                let mut next = frame(f as f32, 8, 0, false, Shadows::default(), Post::TEMPORAL);
+                let t = f as f32 / 60.0;
+                for k in 0..count {
+                    for (i, w) in pose.weights[0].iter_mut().enumerate() {
+                        *w = (t * (1.0 + i as f32 * 0.3) + k as f32).sin() * 0.5 + 0.5;
+                    }
+                    let (x, z) = ((k % 8) as f32 * 4.0 - 14.0, (k / 8) as f32 * 4.0 - 14.0);
+                    let at = Mat4::from_translation(vec3(x, 1.5, z));
+                    next.push_model(&model, &pose, &at, LinearStraight::new(1.0, 1.0, 1.0, 1.0));
+                }
+                r.swap_scene(slot, &mut next);
+                let t = Instant::now();
+                r.upload(
+                    &mut gpu,
+                    &[Primitive::Scene(SceneDraw {
+                        rect,
+                        slot,
+                        revision: u64::from(f) + 1,
+                        mask: None,
+                    })],
+                );
+                fill += t.elapsed().as_secs_f64();
+                r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+            }
+            let _ = gpu.read_texture(target);
+            let total = start.elapsed().as_secs_f64();
+            let name = format!("{count} morphing grids");
+            println!(
+                "{name:>30}: fill {:6.3} ms, frame {:6.3} ms",
+                fill * 1e3 / f64::from(FRAMES),
+                total * 1e3 / f64::from(FRAMES),
+            );
+            r.release_scene_model(&mut gpu, &model);
         }
     }
 }

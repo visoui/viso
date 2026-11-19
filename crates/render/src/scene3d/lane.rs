@@ -27,7 +27,7 @@ use viso_gpu::{
     GpuBackend, GpuPod, LoadOp, PipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureDesc,
     TextureFormat, TextureId,
 };
-use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel};
+use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel, MORPH_THREADS};
 
 use super::pass::{PassDraw, PassPipelines, PassStage};
 use viso_shader::scene_program_code;
@@ -1099,9 +1099,14 @@ struct Slot {
     palettes: Vec<BufferId>,
     /// Each morphed draw's mesh, by its place among the frame's morphed
     /// draws: an entry of the lane's meshes whose vertices are a buffer of
-    /// the slot's own (its bytes long) and whose indices are the morphed
-    /// mesh's.
-    morphs: Vec<(MeshId, BufferId, usize)>,
+    /// the slot's own (its bytes long, the device's to write where it
+    /// morphs them) and whose indices are the morphed mesh's.
+    morphs: Vec<(MeshId, BufferId, usize, bool)>,
+    /// The morphs the device does ahead of the fill's passes: the buffer
+    /// each writes, the one it reads and its vertices; and their jobs, a
+    /// record each, with how many the buffer holds.
+    morph_jobs: Vec<(BufferId, BufferId, u32)>,
+    morph_records: Option<(BufferId, usize)>,
     /// Each palette's bind group, with the material and its generation it
     /// was made for.
     skin_groups: Vec<Option<(MaterialId, u32, BindGroupId)>>,
@@ -1326,6 +1331,8 @@ pub(crate) struct SceneLane {
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
     palette_bytes: Vec<u8>,
+    /// The records of a fill's morph jobs being written.
+    morph_bytes: Vec<u8>,
     /// The retained groups the slots' frames hold, and each one's place
     /// there by its key.
     retained: Vec<Held>,
@@ -1358,6 +1365,8 @@ pub(crate) struct SceneLane {
     /// The cull and reset kernels, once made (`Some(None)`: they could not
     /// be).
     cull_kernels: Option<Option<[PipelineId; 3]>>,
+    /// The morph kernel, likewise.
+    morph_kernel: Option<Option<PipelineId>>,
 }
 
 /// [`SceneLane`]'s upload budget, [`UPLOAD_BUDGET`] unless set.
@@ -1471,7 +1480,10 @@ impl SceneLane {
         for draw in state.pass_draws {
             draw.release(backend);
         }
-        for (mesh, buffer, _) in state.morphs {
+        if let Some((buffer, _)) = state.morph_records {
+            backend.destroy_buffer(buffer);
+        }
+        for (mesh, buffer, _, _) in state.morphs {
             backend.destroy_buffer(buffer);
             // The indices are the morphed mesh's, kept with it.
             if let Some(entry) = self.meshes.get_mut(mesh.index()) {
@@ -2851,6 +2863,24 @@ impl SceneLane {
         })
     }
 
+    /// The morph kernel, made at its first use where the backend
+    /// dispatches and has it in its language.
+    fn morph_kernel<B: GpuBackend>(&mut self, backend: &mut B) -> Option<PipelineId> {
+        *self.morph_kernel.get_or_insert_with(|| {
+            if !backend.caps().compute_dispatch {
+                return None;
+            }
+            let k = Kernel::Morph;
+            backend.create_compute_pipeline(&ComputePipelineDesc {
+                label: k.entry(),
+                code: k.code(backend.shader_lang())?,
+                entry: k.entry(),
+                threads: k.threads(),
+                writes: k.writes(),
+            })
+        })
+    }
+
     /// A buffer over the pages of a batch's allocation `(number, start,
     /// bytes)`, made the first time it is read; `None` where the device
     /// reads no host memory.
@@ -3311,8 +3341,13 @@ impl SceneLane {
             skins += 1;
         }
         // Each morphed draw from its vertices, written to the slot's buffer
-        // of its place, the mesh's indices drawn over them.
+        // of its place, or morphed there by the device; the mesh's indices
+        // drawn over them.
         let mut morphs = core::mem::take(&mut slot.morphs);
+        let mut morph_jobs = core::mem::take(&mut slot.morph_jobs);
+        morph_jobs.clear();
+        let mut records = core::mem::take(&mut self.morph_bytes);
+        records.clear();
         for (k, (d, bytes, rows)) in slot.frame.morphed().enumerate() {
             let Some(base) = self.mesh(backend, d.mesh) else {
                 continue;
@@ -3320,16 +3355,32 @@ impl SceneLane {
             if base.skinned != rows.is_some() {
                 continue;
             }
-            if morphs.get(k).is_none_or(|&(_, _, size)| size < bytes.len()) {
+            let on_device = d.job.is_some();
+            if on_device && self.morph_kernel(backend).is_none() {
+                continue;
+            }
+            let len = match &d.job {
+                Some(job) => (job.source.vertices * job.source.stride * 4) as usize,
+                None => bytes.len(),
+            }
+            .max(4);
+            if morphs
+                .get(k)
+                .is_none_or(|&(_, _, size, device)| size < len || device != on_device)
+            {
                 let buffer = backend.create_buffer(&BufferDesc {
-                    size: bytes.len().max(4),
-                    usage: BufferUsage::VERTEX | BufferUsage::CPU_WRITE,
+                    size: len,
+                    usage: if on_device {
+                        BufferUsage::VERTEX | BufferUsage::STORAGE
+                    } else {
+                        BufferUsage::VERTEX | BufferUsage::CPU_WRITE
+                    },
                     label: "scene-morph",
                 });
                 match morphs.get_mut(k) {
                     Some(held) => {
                         backend.destroy_buffer(held.1);
-                        (held.1, held.2) = (buffer, bytes.len().max(4));
+                        (held.1, held.2, held.3) = (buffer, len, on_device);
                     }
                     None => {
                         let id = match self.free.pop() {
@@ -3340,12 +3391,26 @@ impl SceneLane {
                                 id
                             }
                         };
-                        morphs.push((MeshId::new(id), buffer, bytes.len().max(4)));
+                        morphs.push((MeshId::new(id), buffer, len, on_device));
                     }
                 }
             }
-            let (id, buffer, _) = morphs[k];
-            backend.write_buffer(buffer, 0, bytes);
+            let (id, buffer, _, _) = morphs[k];
+            match &d.job {
+                Some(job) => {
+                    morph_jobs.push((buffer, job.source.buffer, job.source.vertices));
+                    let src = job.source;
+                    for w in [src.vertices, src.stride, job.live, src.offsets] {
+                        records.extend_from_slice(&w.to_le_bytes());
+                    }
+                    for &(t, w) in &job.targets {
+                        records.extend_from_slice(&t.to_le_bytes());
+                        records.extend_from_slice(&w.to_le_bytes());
+                    }
+                    records.resize(morph_jobs.len() * JOB_BYTES, 0);
+                }
+                None => backend.write_buffer(buffer, 0, bytes),
+            }
             // A morph moves its vertices out of the base's clusters.
             let mesh = GpuMesh {
                 vertices: buffer,
@@ -3401,6 +3466,28 @@ impl SceneLane {
             skins += 1;
         }
         slot.morphs = morphs;
+        if !morph_jobs.is_empty() {
+            let held = slot.morph_records.filter(|&(_, cap)| cap >= records.len());
+            let buffer = match held {
+                Some((buffer, _)) => buffer,
+                None => {
+                    if let Some((old, _)) = slot.morph_records {
+                        backend.destroy_buffer(old);
+                    }
+                    let cap = records.len().next_power_of_two();
+                    let buffer = backend.create_buffer(&BufferDesc {
+                        size: cap,
+                        usage: BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
+                        label: "scene-morph-jobs",
+                    });
+                    slot.morph_records = Some((buffer, cap));
+                    buffer
+                }
+            };
+            backend.write_buffer(buffer, 0, &records);
+        }
+        slot.morph_jobs = morph_jobs;
+        self.morph_bytes = records;
         // The retained groups: each culled whole by its box, then a draw a
         // run from the group's own buffer; its runs cast into the cascades
         // they reach, seen or not.
@@ -5669,6 +5756,24 @@ impl SceneLane {
             let Some((instances, _)) = slot.instances else {
                 continue;
             };
+            // The morphs the device does, ahead of every pass of the slot.
+            if let (Some((records, _)), Some(Some(morph))) = (slot.morph_records, self.morph_kernel)
+            {
+                for (k, &(out, source, vertices)) in slot.morph_jobs.iter().enumerate() {
+                    dispatches.push(Dispatch {
+                        pipeline: morph,
+                        buffers: [
+                            Some((out, 0)),
+                            Some((source, 0)),
+                            Some((source, 0)),
+                            Some((records, k * JOB_BYTES)),
+                        ],
+                        groups: [vertices.div_ceil(MORPH_THREADS), 1, 1],
+                        before: passes.len() as u32,
+                    });
+                }
+                self.stats.compute_dispatches += slot.morph_jobs.len() as u32;
+            }
             // The buckets culled on the GPU, ahead of every pass of the slot:
             // their arguments started over, then each bucket's rows.
             let cull = slot.cull.filter(|_| !slot.cull_jobs.is_empty());

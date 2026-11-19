@@ -21,6 +21,7 @@ pub(crate) fn kernel_spirv(kernel: Kernel) -> Vec<u8> {
         Kernel::CullRows => k.cull_rows(),
         Kernel::CullClusters => k.cull_clusters(),
         Kernel::ResetArgs => k.reset_args(),
+        Kernel::Morph => k.morph(),
     }
     k.finish()
 }
@@ -127,7 +128,10 @@ impl Kx {
         self.m.decorate(block, DECO_BLOCK, &[]);
         let writes = self.kernel.writes() & (1 << binding) != 0;
         if !writes {
-            let members = if stride.is_some() { 1 } else { 10 };
+            let members = match stride {
+                Some(_) => 1,
+                None => 10,
+            };
             for i in 0..members {
                 self.m.member_decorate(block, i, DECO_NON_WRITABLE, &[]);
             }
@@ -455,6 +459,170 @@ impl Kx {
         self.f.store(j, next);
         self.f.branch(header);
         self.f.label(merge);
+    }
+
+    /// `for (j = 0; j < n; ++j) body(j)`.
+    fn repeat(&mut self, n: u32, mut body: impl FnMut(&mut Kx, u32)) {
+        let bool_ty = self.m.type_bool();
+        let zero = self.c(0);
+        let j = self.f.var(&mut self.m, self.u32);
+        self.f.store(j, zero);
+        let [header, check, inner, cont, merge] = [(); 5].map(|_| self.m.id());
+        self.f.branch(header);
+        self.f.label(header);
+        self.f.loop_merge(merge, cont);
+        self.f.branch(check);
+        self.f.label(check);
+        let jv = self.f.load(&mut self.m, self.u32, j);
+        let more = self.f.op(&mut self.m, OP_U_LESS_THAN, bool_ty, &[jv, n]);
+        self.f.branch_if(more, inner, merge);
+        self.f.label(inner);
+        body(self, jv);
+        self.f.branch(cont);
+        self.f.label(cont);
+        let one = self.c(1);
+        let next = self.add(jv, one);
+        self.f.store(j, next);
+        self.f.branch(header);
+        self.f.label(merge);
+    }
+
+    /// `if (cond) body()`.
+    fn when(&mut self, cond: u32, body: impl FnOnce(&mut Kx)) {
+        let (then, merge) = (self.m.id(), self.m.id());
+        self.f.selection_merge(merge);
+        self.f.branch_if(cond, then, merge);
+        self.f.label(then);
+        body(self);
+        self.f.branch(merge);
+        self.f.label(merge);
+    }
+
+    /// Word `at` of runtime array `var`, as a float.
+    fn float_at(&mut self, var: u32, at: u32) -> u32 {
+        let zero = self.c(0);
+        let w = self.load(var, self.u32, &[zero, at]);
+        self.f.op(&mut self.m, OP_BITCAST, self.f32, &[w])
+    }
+
+    /// Words `at..at + 3` of runtime array `var`, as a vector.
+    fn vec3_at(&mut self, var: u32, at: u32) -> u32 {
+        let lanes = [0, 1, 2].map(|k| {
+            let off = self.c(k);
+            let i = self.add(at, off);
+            self.float_at(var, i)
+        });
+        self.f.construct(&mut self.m, self.v3, &lanes)
+    }
+
+    /// Stores vector `v` into words `at..at + 3` of runtime array `var`.
+    fn store_vec3(&mut self, var: u32, at: u32, v: u32) {
+        let zero = self.c(0);
+        for k in 0..3 {
+            let lane = self.lane(v, k);
+            let bits = self.f.op(&mut self.m, OP_BITCAST, self.u32, &[lane]);
+            let off = self.c(k);
+            let i = self.add(at, off);
+            let q = self.ptr(var, self.u32, &[zero, i]);
+            self.f.store(q, bits);
+        }
+    }
+
+    fn morph(&mut self) {
+        let out = self.buffer(0, self.u32, Some(4));
+        let src = self.buffer(1, self.u32, Some(4));
+        let job = self.buffer(3, self.u32, Some(4));
+        let bool_ty = self.m.type_bool();
+        let zero = self.c(0);
+        let word = |k: &mut Kx, at: u32| {
+            let i = k.c(at);
+            k.load(job, k.u32, &[zero, i])
+        };
+        let v = self.thread();
+        let vertices = word(self, 0);
+        let past = self.ge_u(v, vertices);
+        self.return_if(past);
+        let stride = word(self, 1);
+        let live = word(self, 2);
+        let first = word(self, 3);
+        let base = self.mul(v, stride);
+        self.repeat(stride, |k, w| {
+            let i = k.add(base, w);
+            let x = k.load(src, k.u32, &[zero, i]);
+            let q = k.ptr(out, k.u32, &[zero, i]);
+            k.f.store(q, x);
+        });
+        let p = self.f.var(&mut self.m, self.v3);
+        let n = self.f.var(&mut self.m, self.v3);
+        let bent = self.f.var(&mut self.m, bool_ty);
+        let p0 = self.vec3_at(src, base);
+        self.f.store(p, p0);
+        let three = self.c(3);
+        let at_n = self.add(base, three);
+        let n0 = self.vec3_at(src, at_n);
+        self.f.store(n, n0);
+        let no = self.m.const_bool(false);
+        self.f.store(bent, no);
+        self.repeat(live, |k, t| {
+            let two = k.c(2);
+            let four = k.c(4);
+            let five = k.c(5);
+            let t2 = k.mul(t, two);
+            let at_t = k.add(t2, four);
+            let at_w = k.add(t2, five);
+            let target = k.load(job, k.u32, &[zero, at_t]);
+            let weight = k.float_at(job, at_w);
+            let mask = k.c(0x7fff_ffff);
+            let index = k.f.op(&mut k.m, OP_BITWISE_AND, k.u32, &[target, mask]);
+            let row = k.mul(index, vertices);
+            let row = k.add(row, v);
+            let six = k.c(6);
+            let d = k.mul(row, six);
+            let d = k.add(first, d);
+            let dp = k.vec3_at(src, d);
+            let dp =
+                k.f.op(&mut k.m, OP_VECTOR_TIMES_SCALAR, k.v3, &[dp, weight]);
+            let pv = k.f.load(&mut k.m, k.v3, p);
+            let pv = k.fadd(k.v3, pv, dp);
+            k.f.store(p, pv);
+            let shift = k.c(31);
+            let top =
+                k.f.op(&mut k.m, OP_SHIFT_RIGHT_LOGICAL, k.u32, &[target, shift]);
+            let normals = k.f.op(&mut k.m, OP_I_NOT_EQUAL, bool_ty, &[top, zero]);
+            k.when(normals, |k| {
+                let three = k.c(3);
+                let at = k.add(d, three);
+                let dn = k.vec3_at(src, at);
+                let dn =
+                    k.f.op(&mut k.m, OP_VECTOR_TIMES_SCALAR, k.v3, &[dn, weight]);
+                let nv = k.f.load(&mut k.m, k.v3, n);
+                let nv = k.fadd(k.v3, nv, dn);
+                k.f.store(n, nv);
+                let yes = k.m.const_bool(true);
+                k.f.store(bent, yes);
+            });
+        });
+        let nv = self.f.load(&mut self.m, self.v3, n);
+        let len = self.f.ext(&mut self.m, self.f32, GL_LENGTH, &[nv]);
+        let tiny = self.m.const_f32(1e-12);
+        let long = self
+            .f
+            .op(&mut self.m, OP_F_ORD_GREATER_THAN, bool_ty, &[len, tiny]);
+        let was = self.f.load(&mut self.m, bool_ty, bent);
+        let both = self
+            .f
+            .op(&mut self.m, OP_LOGICAL_AND, bool_ty, &[was, long]);
+        self.when(both, |k| {
+            let nv = k.f.load(&mut k.m, k.v3, n);
+            let one = k.m.const_f32(1.0);
+            let inv = k.f.op(&mut k.m, OP_F_DIV, k.f32, &[one, len]);
+            let unit = k.f.op(&mut k.m, OP_VECTOR_TIMES_SCALAR, k.v3, &[nv, inv]);
+            k.f.store(n, unit);
+        });
+        let pv = self.f.load(&mut self.m, self.v3, p);
+        self.store_vec3(out, base, pv);
+        let nv = self.f.load(&mut self.m, self.v3, n);
+        self.store_vec3(out, at_n, nv);
     }
 
     fn reset_args(&mut self) {

@@ -877,6 +877,19 @@ pub(crate) struct MorphedDraw {
     pub joints: Option<core::ops::Range<u32>>,
     /// The morphed (and posed) mesh's box in its own space.
     pub bounds: Bounds,
+    /// Morphed on the device, from no vertices of the frame's.
+    pub job: Option<MorphJob>,
+}
+
+/// A morph the device does: the vertices and offsets it reads, and its
+/// live targets with their weights.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MorphJob {
+    pub source: resident::MorphSource,
+    /// Each target's index (its top bit set where it moves normals) and
+    /// weight; the first `live` of them.
+    pub targets: [(u32, f32); viso_shader::kernel::MORPH_TARGETS],
+    pub live: u32,
 }
 
 /// The instances of one mesh in one material.
@@ -1263,7 +1276,8 @@ impl SceneFrame {
     /// mesh's, returning the box their positions span; skinned by `joints`
     /// (as [`push_skinned`](Self::push_skinned) takes them) when given.
     /// Its box in the mesh's space is `posed` when given, else the one
-    /// `write` returns, grown by `pad` either way.
+    /// `write` returns, grown by `pad` either way. With `job`, the device
+    /// morphs its vertices and `write` appends none.
     pub(crate) fn push_morphed(
         &mut self,
         (mesh, material, instance): (MeshId, MaterialId, SceneInstance),
@@ -1271,6 +1285,7 @@ impl SceneFrame {
         joints: Option<impl Iterator<Item = Mat4>>,
         posed: Option<([f32; 3], [f32; 3])>,
         pad: f32,
+        job: Option<MorphJob>,
     ) {
         let start = self.morph_bytes.len() as u32;
         let spanned = write(&mut self.morph_bytes);
@@ -1295,6 +1310,7 @@ impl SceneFrame {
                 centre: core::array::from_fn(|i| (lo[i] + hi[i]) * 0.5),
                 half: core::array::from_fn(|i| ((hi[i] - lo[i]) * 0.5).max(0.0) + pad),
             },
+            job,
         });
     }
 

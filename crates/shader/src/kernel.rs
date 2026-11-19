@@ -206,7 +206,29 @@ pub enum Kernel {
     /// Starts each job's arguments over at its five words. One thread a
     /// job, one a group, the whole job list in slot 3.
     ResetArgs,
+    /// Morphs one mesh's vertices by its live targets' weights: each vertex
+    /// copied from its base (slot 1) into slot 0, its position moved by
+    /// each target's offset times the target's weight, its normal too for
+    /// a target with normals and then normalized. One thread a vertex,
+    /// [`MORPH_THREADS`] a group; slot 3 the job, its words:
+    ///
+    /// ```text
+    ///  0  vertices, the words of one vertex, live targets, the first
+    ///     offset's word in slot 1
+    ///  4  each live target: its index (its top bit set where it moves
+    ///     normals), then its weight's bits, up to MORPH_TARGETS
+    /// ```
+    ///
+    /// Slot 1 holds the base vertices, laid out as the mesh's, then each
+    /// target's six words a vertex: its position's and its normal's offset.
+    Morph,
 }
+
+/// The threads of one of [`Kernel::Morph`]'s groups.
+pub const MORPH_THREADS: u32 = 64;
+
+/// The most targets one [`Kernel::Morph`] job blends.
+pub const MORPH_TARGETS: usize = (JOB_BYTES / 4 - 4) / 2;
 
 /// The threads of one of [`Kernel::CullRows`]' or [`Kernel::CullClusters`]'
 /// groups.
@@ -230,6 +252,7 @@ impl Kernel {
             Kernel::CullRows => "cull_rows",
             Kernel::CullClusters => "cull_clusters",
             Kernel::ResetArgs => "reset_args",
+            Kernel::Morph => "morph",
         }
     }
 
@@ -238,6 +261,7 @@ impl Kernel {
         match self {
             Kernel::CullRows | Kernel::CullClusters => CULL_THREADS,
             Kernel::ResetArgs => 1,
+            Kernel::Morph => MORPH_THREADS,
         }
     }
 
@@ -246,6 +270,7 @@ impl Kernel {
         match self {
             Kernel::CullRows => 0b0110,
             Kernel::CullClusters | Kernel::ResetArgs => 0b0100,
+            Kernel::Morph => 0b0001,
         }
     }
 
@@ -256,7 +281,7 @@ impl Kernel {
             ShaderLang::Wgsl => ShaderCode::Wgsl(self.wgsl()),
             ShaderLang::Hlsl => ShaderCode::Hlsl(self.source(HLSL)),
             ShaderLang::SpirV => {
-                static SPIRV: [OnceLock<Vec<u8>>; 3] = [const { OnceLock::new() }; 3];
+                static SPIRV: [OnceLock<Vec<u8>>; 4] = [const { OnceLock::new() }; 4];
                 let i = self as usize;
                 ShaderCode::SpirV(SPIRV[i].get_or_init(|| crate::kernel_spirv::kernel_spirv(self)))
             }
@@ -269,16 +294,17 @@ impl Kernel {
         self.source(WGSL)
     }
 
-    const fn source(self, of: [&'static str; 3]) -> &'static str {
+    const fn source(self, of: [&'static str; 4]) -> &'static str {
         match self {
             Kernel::CullRows => of[0],
             Kernel::CullClusters => of[1],
             Kernel::ResetArgs => of[2],
+            Kernel::Morph => of[3],
         }
     }
 }
 
-const MSL: [&str; 3] = [
+const MSL: [&str; 4] = [
     concat!(
         "#include <metal_stdlib>\nusing namespace metal;\n",
         msl_types!(),
@@ -366,9 +392,56 @@ kernel void reset_args(
 }
 "#
     ),
+    r#"#include <metal_stdlib>
+using namespace metal;
+
+kernel void morph(
+    device uint* out [[buffer(0)]],
+    device const uint* src [[buffer(1)]],
+    device const uint* job [[buffer(3)]],
+    uint v [[thread_position_in_grid]])
+{
+    uint vertices = job[0];
+    if (v >= vertices) {
+        return;
+    }
+    uint stride = job[1];
+    uint base = v * stride;
+    for (uint w = 0; w < stride; ++w) {
+        out[base + w] = src[base + w];
+    }
+    float3 p = float3(as_type<float>(src[base]), as_type<float>(src[base + 1]),
+        as_type<float>(src[base + 2]));
+    float3 n = float3(as_type<float>(src[base + 3]), as_type<float>(src[base + 4]),
+        as_type<float>(src[base + 5]));
+    bool bent = false;
+    for (uint k = 0; k < job[2]; ++k) {
+        uint t = job[4 + 2 * k];
+        float weight = as_type<float>(job[5 + 2 * k]);
+        uint d = job[3] + ((t & 0x7fffffffu) * vertices + v) * 6;
+        p += weight * float3(as_type<float>(src[d]), as_type<float>(src[d + 1]),
+            as_type<float>(src[d + 2]));
+        if ((t >> 31) != 0u) {
+            n += weight * float3(as_type<float>(src[d + 3]), as_type<float>(src[d + 4]),
+                as_type<float>(src[d + 5]));
+            bent = true;
+        }
+    }
+    float len = length(n);
+    if (bent && len > 1e-12) {
+        n = n / len;
+    }
+    out[base] = as_type<uint>(p.x);
+    out[base + 1] = as_type<uint>(p.y);
+    out[base + 2] = as_type<uint>(p.z);
+    out[base + 3] = as_type<uint>(n.x);
+    out[base + 4] = as_type<uint>(n.y);
+    out[base + 5] = as_type<uint>(n.z);
+}
+"#,
 ];
 
-const WGSL: [&str; 3] = [
+const WGSL: [&str; 4] = [
     concat!(
         wgsl_types!(),
         r#"
@@ -474,9 +547,55 @@ fn reset_args(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#
     ),
+    r#"
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@group(0) @binding(1) var<storage, read> src: array<u32>;
+@group(0) @binding(3) var<storage, read> job: array<u32>;
+
+@compute @workgroup_size(64)
+fn morph(@builtin(global_invocation_id) id: vec3<u32>) {
+    let v = id.x;
+    let vertices = job[0];
+    if (v >= vertices) {
+        return;
+    }
+    let stride = job[1];
+    let base = v * stride;
+    for (var w = 0u; w < stride; w = w + 1u) {
+        out[base + w] = src[base + w];
+    }
+    var p = vec3<f32>(bitcast<f32>(src[base]), bitcast<f32>(src[base + 1u]),
+        bitcast<f32>(src[base + 2u]));
+    var n = vec3<f32>(bitcast<f32>(src[base + 3u]), bitcast<f32>(src[base + 4u]),
+        bitcast<f32>(src[base + 5u]));
+    var bent = false;
+    for (var k = 0u; k < job[2]; k = k + 1u) {
+        let t = job[4u + 2u * k];
+        let weight = bitcast<f32>(job[5u + 2u * k]);
+        let d = job[3] + ((t & 0x7fffffffu) * vertices + v) * 6u;
+        p = p + weight * vec3<f32>(bitcast<f32>(src[d]), bitcast<f32>(src[d + 1u]),
+            bitcast<f32>(src[d + 2u]));
+        if ((t >> 31u) != 0u) {
+            n = n + weight * vec3<f32>(bitcast<f32>(src[d + 3u]), bitcast<f32>(src[d + 4u]),
+                bitcast<f32>(src[d + 5u]));
+            bent = true;
+        }
+    }
+    let len = length(n);
+    if (bent && len > 1e-12) {
+        n = n / len;
+    }
+    out[base] = bitcast<u32>(p.x);
+    out[base + 1u] = bitcast<u32>(p.y);
+    out[base + 2u] = bitcast<u32>(p.z);
+    out[base + 3u] = bitcast<u32>(n.x);
+    out[base + 4u] = bitcast<u32>(n.y);
+    out[base + 5u] = bitcast<u32>(n.z);
+}
+"#,
 ];
 
-const HLSL: [&str; 3] = [
+const HLSL: [&str; 4] = [
     concat!(
         hlsl_types!(),
         r#"
@@ -566,16 +685,58 @@ void reset_args(uint3 id : SV_DispatchThreadID)
 }
 "#
     ),
+    r#"
+RWByteAddressBuffer out_words : register(u0);
+ByteAddressBuffer src : register(t1);
+ByteAddressBuffer job : register(t3);
+
+[numthreads(64, 1, 1)]
+void morph(uint3 id : SV_DispatchThreadID)
+{
+    uint v = id.x;
+    uint vertices = job.Load(0);
+    if (v >= vertices) {
+        return;
+    }
+    uint stride = job.Load(4);
+    uint base = v * stride;
+    for (uint w = 0; w < stride; ++w) {
+        out_words.Store((base + w) * 4, src.Load((base + w) * 4));
+    }
+    float3 p = asfloat(src.Load3(base * 4));
+    float3 n = asfloat(src.Load3((base + 3) * 4));
+    bool bent = false;
+    uint live = job.Load(8);
+    uint first = job.Load(12);
+    for (uint k = 0; k < live; ++k) {
+        uint t = job.Load((4 + 2 * k) * 4);
+        float weight = asfloat(job.Load((5 + 2 * k) * 4));
+        uint d = first + ((t & 0x7fffffffu) * vertices + v) * 6;
+        p += weight * asfloat(src.Load3(d * 4));
+        if ((t >> 31) != 0u) {
+            n += weight * asfloat(src.Load3((d + 3) * 4));
+            bent = true;
+        }
+    }
+    float len = length(n);
+    if (bent && len > 1e-12) {
+        n = n / len;
+    }
+    out_words.Store3(base * 4, asuint(p));
+    out_words.Store3((base + 3) * 4, asuint(n));
+}
+"#,
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL: [(Kernel, &str); 3] = [
+    const ALL: [(Kernel, &str); 4] = [
         (Kernel::CullRows, "kernel_cull_rows"),
         (Kernel::CullClusters, "kernel_cull_clusters"),
         (Kernel::ResetArgs, "kernel_reset_args"),
+        (Kernel::Morph, "kernel_morph"),
     ];
 
     #[test]
@@ -619,8 +780,14 @@ mod tests {
                 assert!(kernel.code(lang).is_some());
             }
             assert!(kernel.code(ShaderLang::Glsl).is_none());
-            // Every kernel writes the arguments.
-            assert_ne!(kernel.writes() & 0b0100, 0);
+            // Every culling kernel writes the arguments; the morph its
+            // vertices.
+            let writes = if kernel == Kernel::Morph {
+                0b0001
+            } else {
+                0b0100
+            };
+            assert_ne!(kernel.writes() & writes, 0);
         }
     }
 }

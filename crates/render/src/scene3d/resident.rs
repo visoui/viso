@@ -4,19 +4,20 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use viso_gpu::TextureId;
 use viso_gpu::scene::{
     Alpha, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_SHEEN, MATERIAL_UV1,
     MaterialUniforms, Shading,
 };
 use viso_gpu::{AddressMode, FilterMode, GpuBackend, SamplerDesc, TextureDesc, TextureFormat};
+use viso_gpu::{BufferDesc, BufferId, BufferUsage, TextureId};
 use viso_math::Mat4;
+use viso_shader::kernel::{Kernel, MORPH_TARGETS};
 
 use super::model::{
     AlphaMode, ModelAsset, ModelImage, ModelLight, ModelMaterial, ModelRig, ModelSkin,
     ModelTexture, MorphTarget, Pose, TextureRef, Wrap,
 };
-use super::{LinearStraight, MaterialId, MeshId, SceneFrame, SceneInstance, SceneLane};
+use super::{LinearStraight, MaterialId, MeshId, MorphJob, SceneFrame, SceneInstance, SceneLane};
 use super::{MAX_JOINTS, SceneVertex, SkinnedVertex, VertexExtra, premultiplied};
 
 /// A model uploaded with [`Renderer::create_scene_model`]: what
@@ -52,6 +53,23 @@ struct Morph {
     targets: Vec<MorphTarget>,
     /// How far each target moves a vertex at most, at weight one.
     reach: Vec<f32>,
+    /// The box its vertices span unmorphed.
+    rest: ([f32; 3], [f32; 3]),
+    /// Its vertices and targets on the device, for a backend that morphs
+    /// them there ([`Kernel::Morph`]).
+    source: Option<MorphSource>,
+}
+
+/// A morph's vertices and its targets' offsets in one buffer, as
+/// [`Kernel::Morph`] reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MorphSource {
+    pub buffer: BufferId,
+    pub vertices: u32,
+    /// The words of one vertex.
+    pub stride: u32,
+    /// The word the first target's offsets start at.
+    pub offsets: u32,
 }
 
 impl Morph {
@@ -114,6 +132,64 @@ impl Morph {
             }
         }
         (lo, hi)
+    }
+
+    /// Its vertices and targets laid out as [`Kernel::Morph`] reads them,
+    /// on the device.
+    fn on_device<B: GpuBackend>(&self, backend: &mut B) -> MorphSource {
+        let mut bytes = Vec::new();
+        self.write(&vec![0.0; self.targets.len()], &mut bytes);
+        let words = (bytes.len() / 4) as u32;
+        let vertices = self.vertices.len();
+        for t in &self.targets {
+            for i in 0..vertices {
+                let d = t.positions.get(i).copied().unwrap_or([0.0; 3]);
+                let n = t.normals.get(i).copied().unwrap_or([0.0; 3]);
+                for v in d.into_iter().chain(n) {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+        let buffer = backend.create_buffer(&BufferDesc {
+            size: bytes.len().max(4),
+            usage: BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
+            label: "scene-morph-source",
+        });
+        backend.write_buffer(buffer, 0, &bytes);
+        MorphSource {
+            buffer,
+            vertices: vertices as u32,
+            stride: words / vertices.max(1) as u32,
+            offsets: words,
+        }
+    }
+
+    /// The job morphing it by `weights` on the device: its live targets
+    /// in their order, the heaviest [`MORPH_TARGETS`] of them where more
+    /// are live.
+    fn job(&self, source: MorphSource, weights: &[f32]) -> MorphJob {
+        let mut live: Vec<(u32, f32)> = weights
+            .iter()
+            .enumerate()
+            .take(self.targets.len())
+            .filter(|(_, w)| w.abs() > 1e-6)
+            .map(|(i, &w)| {
+                let normals = !self.targets[i].normals.is_empty();
+                (i as u32 | u32::from(normals) << 31, w)
+            })
+            .collect();
+        if live.len() > MORPH_TARGETS {
+            live.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+            live.truncate(MORPH_TARGETS);
+            live.sort_by_key(|&(t, _)| t & 0x7fff_ffff);
+        }
+        let mut targets = [(0, 0.0); MORPH_TARGETS];
+        targets[..live.len()].copy_from_slice(&live);
+        MorphJob {
+            source,
+            targets,
+            live: live.len() as u32,
+        }
     }
 
     /// How far `weights` move a vertex at most.
@@ -284,6 +360,9 @@ impl SceneModel {
         let mut skinned = Vec::new();
         let mut extras = Vec::new();
         let mut morphs = Vec::new();
+        // A backend that dispatches morphs its meshes itself.
+        let on_device =
+            backend.caps().compute_dispatch && Kernel::Morph.code(backend.shader_lang()).is_some();
         for mesh in &asset.meshes {
             let start = primitives.len() as u32;
             for p in &mesh.primitives {
@@ -374,7 +453,21 @@ impl SceneModel {
                             })
                             .collect(),
                         targets: p.targets.clone(),
+                        rest: vertices.iter().fold(
+                            ([f32::MAX; 3], [f32::MIN; 3]),
+                            |(lo, hi), v| {
+                                (
+                                    core::array::from_fn(|k| lo[k].min(v.position[k])),
+                                    core::array::from_fn(|k| hi[k].max(v.position[k])),
+                                )
+                            },
+                        ),
+                        source: None,
                     });
+                    let m = morphs.last_mut().expect("just pushed");
+                    if on_device {
+                        m.source = Some(m.on_device(backend));
+                    }
                     (morphs.len() - 1) as u32
                 });
                 primitives.push(Primitive {
@@ -408,6 +501,11 @@ impl SceneModel {
         }
         for &t in &self.textures {
             backend.destroy_texture(t);
+        }
+        for m in self.morphs.iter() {
+            if let Some(source) = m.source {
+                backend.destroy_buffer(source.buffer);
+            }
         }
     }
 
@@ -637,11 +735,18 @@ impl SceneFrame {
         skin: Option<&ModelSkin>,
         pose: &Pose,
     ) {
-        let write = |out: &mut Vec<u8>| m.write(weights, out);
         let draw = (p.mesh, p.material, instance);
+        // Morphed on the device: no vertex is written here, and the box is
+        // the unmorphed one grown by how far the targets reach.
+        let job = m.source.map(|source| m.job(source, weights));
+        let write = |out: &mut Vec<u8>| match job {
+            Some(_) => m.rest,
+            None => m.write(weights, out),
+        };
         if !p.skinned {
             let none = None::<core::iter::Empty<Mat4>>;
-            self.push_morphed(draw, write, none, None, 0.0);
+            let pad = if job.is_some() { m.reach(weights) } else { 0.0 };
+            self.push_morphed(draw, write, none, None, pad, job);
             return;
         }
         let (palette, posed): (Vec<Mat4>, _) = match skin {
@@ -661,13 +766,14 @@ impl SceneFrame {
             }
             None => (vec![Mat4::IDENTITY; MAX_JOINTS], None),
         };
-        // The posed box is its joints' reach, the morph's offsets past it.
-        let pad = if posed.is_some() {
+        // The posed box is its joints' reach, the morph's offsets past it;
+        // so is the unmorphed one the device morphs.
+        let pad = if posed.is_some() || job.is_some() {
             m.reach(weights)
         } else {
             0.0
         };
-        self.push_morphed(draw, write, Some(palette.into_iter()), posed, pad);
+        self.push_morphed(draw, write, Some(palette.into_iter()), posed, pad, job);
     }
 
     /// Adds `instance` of skinned mesh `mesh` in `material`, its joints
