@@ -62,6 +62,7 @@ mod sky;
 mod splats;
 mod static_lights;
 mod terrain;
+mod trace;
 mod unwrap;
 mod water;
 mod wind;
@@ -182,6 +183,7 @@ pub use static_lights::StaticLights;
 use static_lights::StaticLightsRef;
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
+pub use trace::{Denoise, PathTracer, Trace, trace_srgb8};
 pub use unwrap::Unwrapped;
 pub use viso_gpu::scene::{
     CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, LOCAL_SHADOWS, MAX_JOINTS, MAX_LIGHTS,

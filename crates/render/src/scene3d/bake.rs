@@ -124,6 +124,9 @@ pub struct BakeScene {
     tris: Vec<Tri>,
     /// Each triangle's diffuse color, linear, in the order of `tris`.
     albedo: Vec<[f32; 3]>,
+    /// Each triangle's vertex normals, in the order of `tris`; empty for a
+    /// world made without them ([`BakeScene::shaded`]).
+    smooth: Vec<[V3; 3]>,
     nodes: Vec<Node>,
     /// Its box's diagonal, what its rays' offsets scale with.
     size: f32,
@@ -142,9 +145,35 @@ impl BakeScene {
     pub fn tinted<'a>(
         meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32; 3])>,
     ) -> BakeScene {
+        BakeScene::made(meshes, false)
+    }
+
+    /// [`tinted`](Self::tinted), each triangle keeping its vertices'
+    /// normals, so a hit is shaded smooth across it
+    /// ([`shading`](Self::shading)): the world a path tracer draws.
+    pub fn shaded<'a>(
+        meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32; 3])>,
+    ) -> BakeScene {
+        BakeScene::made(meshes, true)
+    }
+
+    fn made<'a>(
+        meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32; 3])>,
+        smooth: bool,
+    ) -> BakeScene {
         let mut tris = Vec::new();
         let mut albedo = Vec::new();
+        let mut normals = Vec::new();
         for (mesh, at, tint) in meshes {
+            let turn = at.invert().transpose();
+            let n: Vec<V3> = if smooth {
+                mesh.vertices
+                    .iter()
+                    .map(|v| normal(&turn, v.normal))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let p: Vec<V3> = mesh
                 .vertices
                 .iter()
@@ -165,10 +194,13 @@ impl BakeScene {
                     albedo.push(core::array::from_fn(|k| {
                         (ca[k] + cb[k] + cc[k]) / 3.0 * tint[k]
                     }));
+                    if smooth {
+                        normals.push(t.map(|i| n[i as usize]));
+                    }
                 }
             }
         }
-        BakeScene::of(tris, albedo)
+        BakeScene::of(tris, albedo, normals)
     }
 
     /// The world of `triangles` as they are, white.
@@ -181,10 +213,10 @@ impl BakeScene {
             })
             .collect();
         let albedo = vec![[1.0; 3]; tris.len()];
-        BakeScene::of(tris, albedo)
+        BakeScene::of(tris, albedo, Vec::new())
     }
 
-    fn of(tris: Vec<Tri>, albedo: Vec<[f32; 3]>) -> BakeScene {
+    fn of(tris: Vec<Tri>, albedo: Vec<[f32; 3]>, smooth: Vec<[V3; 3]>) -> BakeScene {
         if tris.is_empty() {
             return BakeScene::default();
         }
@@ -202,9 +234,15 @@ impl BakeScene {
         let size = dot(sub(nodes[0].hi, nodes[0].lo), sub(nodes[0].hi, nodes[0].lo)).sqrt();
         let albedo = order.iter().map(|&i| albedo[i as usize]).collect();
         let tris = order.iter().map(|&i| tris[i as usize]).collect();
+        let smooth = if smooth.is_empty() {
+            smooth
+        } else {
+            order.iter().map(|&i| smooth[i as usize]).collect()
+        };
         BakeScene {
             tris,
             albedo,
+            smooth,
             nodes,
             size,
         }
@@ -246,6 +284,39 @@ impl BakeScene {
     pub(crate) fn face(&self, i: usize) -> (V3, [f32; 3]) {
         let t = &self.tris[i];
         (unit(cross(t.e1, t.e2)), self.albedo[i])
+    }
+
+    /// The normal to shade triangle `i` by where a ray from `from` along
+    /// `dir` meets it: its vertices' normals blended there where the world
+    /// keeps them, else its face's; unit, on the face's side.
+    pub(crate) fn shading(&self, i: usize, from: V3, dir: V3) -> V3 {
+        let t = &self.tris[i];
+        let face = unit(cross(t.e1, t.e2));
+        let Some(n) = self.smooth.get(i) else {
+            return face;
+        };
+        // The hit's barycentric coordinates, as the ray test finds them.
+        let p = cross(dir, t.e2);
+        let det = dot(t.e1, p);
+        if det.abs() < 1e-12 {
+            return face;
+        }
+        let s = sub(from, t.a);
+        let u = (dot(s, p) / det).clamp(0.0, 1.0);
+        let v = (dot(dir, cross(s, t.e1)) / det).clamp(0.0, 1.0 - u);
+        let w = 1.0 - u - v;
+        let m = add(add(scale(n[0], w), scale(n[1], u)), scale(n[2], v));
+        let l = dot(m, m);
+        // Normals that cancel, or are not numbers: the face's.
+        if l.is_nan() || l <= 1e-12 {
+            return face;
+        }
+        let m = scale(m, 1.0 / l.sqrt());
+        if dot(m, face) < 0.0 {
+            scale(m, -1.0)
+        } else {
+            m
+        }
     }
 
     /// [`cast`](Self::cast), setting `tri` to the triangle hit.
@@ -975,7 +1046,7 @@ mod tests {
             let e2 = [r() - 0.5, r() - 0.5, r() - 0.5];
             tris.push(Tri { a, e1, e2 });
         }
-        let scene = BakeScene::of(tris.clone(), vec![[1.0; 3]; 400]);
+        let scene = BakeScene::of(tris.clone(), vec![[1.0; 3]; 400], Vec::new());
         let mut hits = 0;
         for _ in 0..2000 {
             let from = [r() * 12.0 - 6.0, r() * 12.0 - 6.0, r() * 12.0 - 6.0];
