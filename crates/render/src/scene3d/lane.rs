@@ -281,6 +281,8 @@ pub struct SceneStats {
     /// groups' runs and body pages culled wholly behind them.
     pub occluders: u32,
     pub occluded: u32,
+    /// Instances drawn by a simpler level of their mesh.
+    pub simpler: u32,
     /// Instance bytes written to the device: fills' and groups'.
     pub uploaded: u64,
     /// Point and spot lights the fills lit with.
@@ -316,6 +318,57 @@ struct GpuMesh {
     joints: [u64; MAX_JOINTS / 64],
     /// A large still mesh's clusters on the device, and how many.
     clusters: Option<(BufferId, u32)>,
+    /// How many vertices it has.
+    vertex_count: u32,
+    /// Its simpler levels, by their index in [`SceneLane::lods`]; or
+    /// [`NO_LODS`].
+    lods: u32,
+    /// Its vertices are another mesh's: a level of it, its indices alone
+    /// its own.
+    shares: bool,
+}
+
+/// A mesh without simpler levels.
+const NO_LODS: u32 = u32::MAX;
+
+/// A mesh's simpler levels, the finest first: each a mesh over its
+/// vertices, and how far its surface strays from the mesh's.
+#[derive(Debug, Clone, Default)]
+struct Lods {
+    levels: Vec<(MeshId, f32)>,
+}
+
+/// How large a world unit is on screen at a depth along the view: what a
+/// level's error is weighed by.
+#[derive(Debug, Clone, Copy)]
+struct LodView {
+    eye: [f32; 3],
+    forward: [f32; 3],
+    near: f32,
+    /// A pixel's size in world units at depth `d`: `flat + per_depth * d`.
+    flat: f32,
+    per_depth: f32,
+    /// How many pixels a level may stray by.
+    pixels: f32,
+}
+
+impl LodView {
+    fn of(camera: &super::Camera, height: u32, pixels: f32) -> LodView {
+        let (_, _, forward) = camera.basis();
+        let h = height.max(1) as f32;
+        let (flat, per_depth) = match camera.projection {
+            super::Projection::Perspective { fov_y } => (0.0, 2.0 * (fov_y * 0.5).tan() / h),
+            super::Projection::Orthographic { height } => (height / h, 0.0),
+        };
+        LodView {
+            eye: camera.eye.to_array(),
+            forward: forward.to_array(),
+            near: camera.near,
+            flat,
+            per_depth,
+            pixels,
+        }
+    }
 }
 
 /// How a draw's placement turns the winding of its mesh's triangles.
@@ -1401,6 +1454,8 @@ pub(crate) struct SceneLane {
     /// Each mesh's occluder, by its index: its own triangles where it has
     /// few, or those given for it.
     occluders: Vec<Option<Box<Occluder>>>,
+    /// The meshes' simpler levels, by [`GpuMesh::lods`].
+    lods: Vec<Lods>,
     /// The coarse depth of a frame's occluders, which the encoding culls
     /// by.
     occlusion: OcclusionMap,
@@ -2192,6 +2247,125 @@ impl SceneLane {
         map.occluders() > 0
     }
 
+    /// Gives still mesh `mesh` simpler `levels`, each triangle indices
+    /// into its vertices and how far (in its units) its surface strays from
+    /// the mesh's; replacing any it had, none for `&[]`. `false`, and
+    /// nothing changed, for a built-in shape, a mesh not uploaded or
+    /// skinned, or a level without a triangle or with an index past its
+    /// vertices.
+    pub(crate) fn set_mesh_lods<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        mesh: MeshId,
+        levels: &[(&[u32], f32)],
+    ) -> bool {
+        let Some(Some(base)) = self.meshes.get(mesh.index()).copied() else {
+            return false;
+        };
+        if mesh.index() < Shape::ALL.len()
+            || base.skinned
+            || base.shares
+            || levels.iter().any(|(indices, error)| {
+                indices.len() < 3
+                    || indices.len() % 3 != 0
+                    || !error.is_finite()
+                    || indices.iter().any(|&i| i >= base.vertex_count)
+            })
+        {
+            return false;
+        }
+        if base.lods != NO_LODS {
+            for (level, _) in core::mem::take(&mut self.lods[base.lods as usize].levels) {
+                self.release_mesh(backend, level);
+            }
+        }
+        if levels.is_empty() {
+            return true;
+        }
+        let mut made: Vec<(MeshId, f32)> = Vec::with_capacity(levels.len());
+        for &(indices, error) in levels {
+            let bytes: Vec<u8> = match base.format {
+                IndexFormat::U16 => indices
+                    .iter()
+                    .flat_map(|&i| (i as u16).to_le_bytes())
+                    .collect(),
+                _ => indices.iter().flat_map(|&i| i.to_le_bytes()).collect(),
+            };
+            let buffer = backend.create_buffer(&BufferDesc {
+                size: bytes.len().max(4),
+                usage: BufferUsage::INDEX | BufferUsage::CPU_WRITE,
+                label: "scene-mesh-lod",
+            });
+            backend.write_buffer(buffer, 0, &bytes);
+            let level = GpuMesh {
+                indices: buffer,
+                count: indices.len() as u32,
+                clusters: None,
+                lods: NO_LODS,
+                shares: true,
+                ..base
+            };
+            let id = match self.free.pop() {
+                Some(id) => id,
+                None => {
+                    let id = self.meshes.len().max(Shape::ALL.len()) as u32;
+                    self.meshes.resize(id as usize + 1, None);
+                    id
+                }
+            };
+            self.meshes[id as usize] = Some(level);
+            if let Some(o) = self.occluders.get_mut(id as usize) {
+                *o = None;
+            }
+            made.push((MeshId::new(id), error.max(0.0)));
+        }
+        made.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let at = if base.lods != NO_LODS {
+            base.lods
+        } else {
+            self.lods.push(Lods::default());
+            self.lods.len() as u32 - 1
+        };
+        self.lods[at as usize].levels = made;
+        if let Some(Some(m)) = self.meshes.get_mut(mesh.index()) {
+            m.lods = at;
+        }
+        true
+    }
+
+    /// The mesh to draw for an instance of `mesh_id` (`mesh`) whose box is
+    /// `centre`, `half`, placed by `rows`: its coarsest level that strays
+    /// no more than `view` allows on screen, or itself.
+    #[inline]
+    fn level(
+        &self,
+        mesh_id: MeshId,
+        mesh: &GpuMesh,
+        rows: &[[f32; 4]; 3],
+        (centre, half): ([f32; 3], [f32; 3]),
+        view: &LodView,
+    ) -> MeshId {
+        if mesh.lods == NO_LODS || view.pixels <= 0.0 {
+            return mesh_id;
+        }
+        let levels = &self.lods[mesh.lods as usize].levels;
+        let col =
+            |j: usize| rows[0][j] * rows[0][j] + rows[1][j] * rows[1][j] + rows[2][j] * rows[2][j];
+        let scale = col(0).max(col(1)).max(col(2)).sqrt();
+        let reach = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
+        let along = (0..3)
+            .map(|k| (centre[k] - view.eye[k]) * view.forward[k])
+            .sum::<f32>();
+        let pixel = view.flat + view.per_depth * (along - reach).max(view.near);
+        // The most error in its own units its picture allows.
+        let allowed = view.pixels * pixel / scale.max(1e-12);
+        levels
+            .iter()
+            .rev()
+            .find(|&&(_, error)| error <= allowed)
+            .map_or(mesh_id, |&(level, _)| level)
+    }
+
     /// Cut still mesh `id` into clusters on the device, when it is large
     /// enough to be culled by them.
     fn cluster<B: GpuBackend>(
@@ -2345,6 +2519,7 @@ impl SceneLane {
         };
         let mut mesh = upload(backend, vertex_bytes, &index_bytes, format, indices.len());
         mesh.bounds = bounds;
+        mesh.vertex_count = count as u32;
         mesh.skinned = joints.is_some();
         mesh.joints = joints.unwrap_or_default();
         let id = match self.free.pop() {
@@ -2365,8 +2540,15 @@ impl SceneLane {
             return;
         }
         if let Some(m) = self.meshes.get_mut(mesh.index()).and_then(Option::take) {
-            backend.destroy_buffer(m.vertices);
+            if !m.shares {
+                backend.destroy_buffer(m.vertices);
+            }
             backend.destroy_buffer(m.indices);
+            if m.lods != NO_LODS {
+                for (level, _) in core::mem::take(&mut self.lods[m.lods as usize].levels) {
+                    self.release_mesh(backend, level);
+                }
+            }
             if let Some((clusters, _)) = m.clusters {
                 backend.destroy_buffer(clusters);
             }
@@ -3448,6 +3630,8 @@ impl SceneLane {
                 &mut occlusion,
             );
         let lag = slot.frame.lag;
+        // How far a mesh's simpler levels may stray on screen.
+        let lod_view = LodView::of(&slot.frame.camera, used[1], slot.frame.lod_pixels);
         // Whether an instance's box lies behind them, wherever between its
         // places at the step and before it the frame draws it.
         let hidden = |occlusion: &OcclusionMap, centre: [f32; 3], half: [f32; 3], m: &[f32; 4]| {
@@ -3647,11 +3831,12 @@ impl SceneLane {
                 self.stats.gpu_culled_batches += 1;
                 &[]
             } else {
-                const CULLED: usize = usize::MAX;
+                // A run is drawn by one program from one level of the mesh.
+                const CULLED: (usize, MeshId) = (usize::MAX, MeshId(u32::MAX));
                 let (mut start, mut run, mut moves) = (0, CULLED, false);
                 for (k, instance) in batch.iter().enumerate() {
                     let (centre, half) = mesh.bounds.placed(instance);
-                    let pipeline = if !frustum.sees(centre, half) {
+                    let drawn = if !frustum.sees(centre, half) {
                         self.stats.culled += 1;
                         CULLED
                     } else if hidden(&occlusion, centre, half, &instance.motion) {
@@ -3663,35 +3848,52 @@ impl SceneLane {
                             pipeline,
                             gpu.pipeline_of(&mesh, Winding::of(instance), instance)
                         );
-                        pipeline
+                        let level =
+                            self.level(mesh_id, &mesh, &instance.rows, (centre, half), &lod_view);
+                        self.stats.simpler += u32::from(level != mesh_id);
+                        (pipeline, level)
                     };
-                    if pipeline != run {
+                    if drawn != run {
                         if run != CULLED {
                             let instances = &batch[start..k];
                             SceneInstance::append_all(instances, &mut scratch);
-                            let place = (material, mesh_id, run, moves);
+                            let place = (material, run.1, run.0, moves);
                             extend_draws(&mut draws, &mut total, place, instances.len() as u32);
                         }
-                        (start, run, moves) = (k, pipeline, false);
+                        (start, run, moves) = (k, drawn, false);
                     }
-                    moves |= pipeline != CULLED && moved(instance);
+                    moves |= drawn != CULLED && moved(instance);
                 }
                 if run != CULLED {
                     let instances = &batch[start..];
                     SceneInstance::append_all(instances, &mut scratch);
-                    let place = (material, mesh_id, run, moves);
+                    let place = (material, run.1, run.0, moves);
                     extend_draws(&mut draws, &mut total, place, instances.len() as u32);
                 }
                 &[]
             };
             for instance in rest {
+                // Drawn, and cast, by its level.
+                let level = if mesh.lods == NO_LODS {
+                    mesh_id
+                } else {
+                    let placed = mesh.bounds.placed(instance);
+                    let level = self.level(mesh_id, &mesh, &instance.rows, placed, &lod_view);
+                    self.stats.simpler +=
+                        u32::from(level != mesh_id && frustum.sees(placed.0, placed.1));
+                    level
+                };
+                let drawn = match level == mesh_id {
+                    true => mesh,
+                    false => self.meshes[level.index()].unwrap_or(mesh),
+                };
                 place(
                     &mut scratch,
                     &mut draws,
                     &mut total,
                     &mut self.stats,
                     (material, &gpu),
-                    (mesh_id, &mesh),
+                    (level, &drawn),
                     &mesh.bounds,
                     None,
                     instance,
@@ -3813,6 +4015,7 @@ impl SceneLane {
                 vertices: buffer,
                 bounds: d.bounds,
                 clusters: None,
+                lods: NO_LODS,
                 ..base
             };
             self.meshes[id.index()] = Some(mesh);
@@ -7970,6 +8173,9 @@ fn upload<B: GpuBackend>(
         extra: false,
         joints: [0; MAX_JOINTS / 64],
         clusters: None,
+        vertex_count: 0,
+        lods: NO_LODS,
+        shares: false,
     }
 }
 

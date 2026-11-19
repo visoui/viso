@@ -109,6 +109,25 @@ impl Renderer {
         self.scene3d.set_mesh_occluder(mesh, occluder)
     }
 
+    /// Give still mesh `mesh` simpler `levels` (made by
+    /// [`scene3d::lods`](crate::scene3d::lods) or
+    /// [`scene3d::simplify`](crate::scene3d::simplify)), drawn under
+    /// [`SceneFrame::lod_pixels`] where an instance is small enough on
+    /// screen; replacing any it had, none for `&[]`. They share its
+    /// vertices, each its own triangles, and go with it. `false`, and
+    /// nothing changed, for a built-in shape, a mesh not uploaded or
+    /// skinned, or a level without a triangle or with an index past its
+    /// vertices.
+    pub fn set_scene_mesh_lods<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        mesh: MeshId,
+        levels: &[crate::scene3d::Simplified],
+    ) -> bool {
+        let levels: Vec<(&[u32], f32)> = levels.iter().map(|l| (&l.indices[..], l.error)).collect();
+        self.scene3d.set_mesh_lods(backend, mesh, &levels)
+    }
+
     /// Destroy a mesh [`create_scene_mesh`](Self::create_scene_mesh)
     /// uploaded. Its id may be handed out again; a frame that still names it
     /// draws whatever mesh holds the id then.

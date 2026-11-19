@@ -1540,3 +1540,148 @@ fn what_occlusion_culling_saves() {
         run_city("city, occlusion culled", true);
     }
 }
+
+/// A field of fine spheres (8k triangles each) out to the horizon, the
+/// camera walking through it; drawn whole or by levels within a pixel.
+fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplified]) {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "levels",
+    });
+    let slot = SceneSlot(0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    let (vertices, indices) = fine_sphere(64);
+    let ball = r.create_scene_mesh(&mut gpu, &vertices, &indices);
+    assert!(r.set_scene_mesh_lods(&mut gpu, ball, made));
+    let clay = r.create_scene_material(
+        &mut gpu,
+        &Material {
+            roughness: 0.6,
+            ..Material::default()
+        },
+    );
+    let (mut fill, mut start) = (0.0, Instant::now());
+    for f in 0..FRAMES + 10 {
+        if f == 10 {
+            let _ = gpu.read_texture(target);
+            (fill, start) = (0.0, Instant::now());
+        }
+        let mut next = SceneFrame::new();
+        let t = f as f32 / FRAMES as f32;
+        let eye = vec3(0.0, 2.0, 40.0 - 30.0 * t);
+        next.camera = Camera {
+            eye,
+            target: eye + vec3((t * 4.0).sin() * 0.4, -0.1, -1.0),
+            ..Camera::default()
+        };
+        next.post = Post::TEMPORAL;
+        next.lod_pixels = lod_pixels;
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        next.push_with(
+            Shape::Plane,
+            clay,
+            instance(Vec3::ZERO, Quat::IDENTITY, vec3(200.0, 1.0, 200.0), white),
+        );
+        for x in 0..40 {
+            for z in 0..50 {
+                next.push_with(
+                    ball,
+                    clay,
+                    instance(
+                        vec3(x as f32 * 4.0 - 78.0, 1.0, 40.0 - z as f32 * 4.0),
+                        Quat::IDENTITY,
+                        Vec3::ONE,
+                        LinearStraight::new(0.8, 0.5, 0.3, 1.0),
+                    ),
+                );
+            }
+        }
+        r.swap_scene(slot, &mut next);
+        let t = Instant::now();
+        r.upload(
+            &mut gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot,
+                revision: u64::from(f) + 1,
+                mask: None,
+            })],
+        );
+        fill += t.elapsed().as_secs_f64();
+        r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    let _ = gpu.read_texture(target);
+    let total = start.elapsed().as_secs_f64();
+    let stats = r.take_scene_stats();
+    let per = |n: u32| n / (FRAMES + 10);
+    println!(
+        "{name:>30}: fill {:6.3} ms, frame {:6.3} ms ({} instances, {} simpler)",
+        fill * 1e3 / f64::from(FRAMES),
+        total * 1e3 / f64::from(FRAMES),
+        per(stats.instances),
+        per(stats.simpler),
+    );
+}
+
+/// A sphere of `rings` rings and twice as many columns, unit radius.
+fn fine_sphere(rings: u32) -> (Vec<viso_render::scene3d::SceneVertex>, Vec<u32>) {
+    let cols = rings * 2;
+    let mut vertices = Vec::new();
+    for i in 0..=rings {
+        let phi = core::f32::consts::PI * i as f32 / rings as f32;
+        for j in 0..=cols {
+            let theta = core::f32::consts::TAU * j as f32 / cols as f32;
+            let n = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
+            vertices.push(viso_render::scene3d::SceneVertex {
+                position: n,
+                normal: n,
+                uv: [j as f32 / cols as f32, i as f32 / rings as f32],
+                ..Default::default()
+            });
+        }
+    }
+    let mut indices = Vec::new();
+    for i in 0..rings {
+        for j in 0..cols {
+            let a = i * (cols + 1) + j;
+            let b = a + cols + 1;
+            indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+    (vertices, indices)
+}
+
+#[test]
+#[ignore]
+fn what_mesh_levels_save() {
+    let (vertices, indices) = fine_sphere(64);
+    let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+    let t = Instant::now();
+    let made = viso_render::scene3d::lods(&positions, &indices, 6);
+    println!(
+        "{} levels of {} triangles in {:.1} ms: {:?}",
+        made.len(),
+        indices.len() / 3,
+        t.elapsed().as_secs_f64() * 1e3,
+        made.iter()
+            .map(|l| (l.indices.len() / 3, l.error))
+            .collect::<Vec<_>>()
+    );
+    for _ in 0..4 {
+        run_levels("2000 fine spheres, whole", 0.0, &made);
+        run_levels("2000 fine spheres, levels", 1.0, &made);
+    }
+}

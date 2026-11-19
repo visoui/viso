@@ -54,6 +54,7 @@ mod resident;
 mod river;
 mod shadow;
 mod shapes;
+mod simplify;
 mod sky;
 mod terrain;
 mod water;
@@ -124,6 +125,7 @@ pub use river::River;
 pub(crate) use river::create as create_river;
 pub use shadow::Shadows;
 pub use shapes::Shape;
+pub use simplify::{Simplified, lods, simplify};
 pub use sky::{Dome, Sky};
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
@@ -677,6 +679,14 @@ pub struct SceneFrame {
     ///
     /// [`Renderer::set_scene_mesh_occluder`]: crate::Renderer::set_scene_mesh_occluder
     pub occlusion_culling: bool,
+    /// How many pixels on screen a mesh's simpler level may stray from it
+    /// by: each instance of a mesh with levels
+    /// ([`Renderer::set_scene_mesh_lods`]) is drawn, and casts, by the
+    /// coarsest whose error is within this at its distance. `0.0` (the
+    /// default) draws every mesh whole.
+    ///
+    /// [`Renderer::set_scene_mesh_lods`]: crate::Renderer::set_scene_mesh_lods
+    pub lod_pixels: f32,
     /// What [`Material::reveal`] materials are dithered out in front of.
     pub reveal: Option<Reveal>,
     /// A water, drawn over the opaque meshes and the sky, under the
