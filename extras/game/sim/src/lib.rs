@@ -80,6 +80,7 @@ mod clock;
 mod control;
 pub mod delta;
 pub mod editor;
+pub mod field;
 mod entity;
 mod grid;
 #[cfg(all(

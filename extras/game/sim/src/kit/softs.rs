@@ -7,13 +7,15 @@
 //! Simulation reads it, and it goes with its entity.
 
 use alloc::format;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use viso_behavior::native::NativeError;
+use viso_behavior::native::{ModelRef, NativeError};
 use viso_math::Quat;
 
+use crate::field::DistanceField;
 use crate::soft::{SoftBody, SoftCollider, SoftMaterial, ball, sheet};
-use crate::world::{EntityId, GameWorld, Transform};
+use crate::world::{Collider, CollisionShape, EntityId, GameWorld, ShapeKind, Transform};
 
 type V = [f32; 3];
 
@@ -73,6 +75,58 @@ pub(super) fn place_of(world: &GameWorld, id: EntityId, alpha: f32) -> Option<(V
         .get::<Transform>(id)
         .map_or(Quat::IDENTITY, |t| t.rot);
     Some((at.to_array(), rot))
+}
+
+/// A distance field on an entity, where it is drawn.
+#[derive(Debug, Clone)]
+pub(super) struct PlacedField {
+    pub owner: EntityId,
+    pub field: Arc<DistanceField>,
+    pub at: V,
+    pub turn: Quat,
+}
+
+/// The distance fields of the world's colliders, each where its entity is
+/// drawn `alpha` of the way through the tick.
+pub(super) fn fields_of(world: &GameWorld, alpha: f32, out: &mut Vec<PlacedField>) {
+    out.clear();
+    let mut found: Vec<(EntityId, u64)> = Vec::new();
+    {
+        let store = world.store();
+        let Some(c) = store.component::<Collider>() else {
+            return;
+        };
+        for t in store.matching(&[c], &[]) {
+            let table = store.table(t);
+            for p in 0..table.pages() {
+                let Some(rows) = table.column::<Collider>(p) else {
+                    continue;
+                };
+                let ids = table.entities(p).iter().copied();
+                found.extend(
+                    ids.zip(rows.iter())
+                        .filter(|(_, c)| c.shape == ShapeKind::Field as u16)
+                        .map(|(id, c)| (id, c.asset)),
+                );
+            }
+        }
+    }
+    for (owner, asset) in found {
+        let Some(shape) = world.geometry(ModelRef(asset)) else {
+            continue;
+        };
+        let CollisionShape::Field(field) = &*shape else {
+            continue;
+        };
+        if let Some((at, turn)) = place_of(world, owner, alpha) {
+            out.push(PlacedField {
+                owner,
+                field: field.clone(),
+                at,
+                turn,
+            });
+        }
+    }
 }
 
 fn turned(q: Quat, v: V) -> V {
@@ -189,13 +243,15 @@ impl Softs {
 
     /// Steps each `dt` seconds, its owner where `place` says (a prop whose
     /// owner is gone goes with it), resting on the ground `ground` finds
-    /// under its owner's point, blown by `wind`.
+    /// under its owner's point and pushed out of `fields` but its owner's,
+    /// blown by `wind`.
     pub(super) fn step(
         &mut self,
         dt: f32,
         wind: V,
         place: impl Fn(EntityId) -> Option<(V, Quat)>,
         ground: impl Fn(EntityId, V) -> Option<f32>,
+        fields: &[PlacedField],
     ) {
         let dt = if dt.is_finite() {
             dt.clamp(0.0, LONGEST)
@@ -221,13 +277,22 @@ impl Softs {
                     s.body.blow(wind, CLOTH_DRAG);
                 }
             }
-            let floor = ground(s.owner, at);
-            let colliders: &[SoftCollider] = &[SoftCollider::Plane {
-                normal: [0.0, 1.0, 0.0],
-                at: floor.unwrap_or(f32::MIN),
-            }];
-            let colliders = if floor.is_some() { colliders } else { &[] };
-            s.body.step(dt, SUBSTEPS, G, colliders);
+            let mut colliders: Vec<SoftCollider<'_>> = fields
+                .iter()
+                .filter(|f| f.owner != s.owner)
+                .map(|f| SoftCollider::Field {
+                    field: &f.field,
+                    at: f.at,
+                    turn: f.turn,
+                })
+                .collect();
+            if let Some(floor) = ground(s.owner, at) {
+                colliders.push(SoftCollider::Plane {
+                    normal: [0.0, 1.0, 0.0],
+                    at: floor,
+                });
+            }
+            s.body.step(dt, SUBSTEPS, G, &colliders);
             true
         });
     }
@@ -282,7 +347,7 @@ mod tests {
                     _ => ([3.0, 2.0, 0.0], Quat::IDENTITY),
                 })
             };
-            softs.step(1.0 / 60.0, [0.0; 3], place, |_, _| Some(0.0));
+            softs.step(1.0 / 60.0, [0.0; 3], place, |_, _| Some(0.0), &[]);
         }
         let jelly = softs.iter().find(|s| s.kind == SoftKind::Jelly).unwrap();
         let c = centre(jelly);
@@ -303,6 +368,7 @@ mod tests {
             [0.0; 3],
             |e| (e.index() == 1).then_some(([2.0, 1.0, 0.0], Quat::IDENTITY)),
             |_, _| None,
+            &[],
         );
         assert_eq!(softs.iter().count(), 1);
     }
@@ -313,7 +379,7 @@ mod tests {
         softs.cloth(id(1), [0.0, 1.0, 0.0], Quat::IDENTITY, [1.0, 2.0], [1.0; 3]);
         let place = |_| Some(([0.0, 1.0, 0.0], Quat::IDENTITY));
         for _ in 0..240 {
-            softs.step(1.0 / 60.0, [0.0, 0.0, 5.0], place, |_, _| Some(0.0));
+            softs.step(1.0 / 60.0, [0.0, 0.0, 5.0], place, |_, _| Some(0.0), &[]);
         }
         let cloth = softs.iter().next().unwrap();
         let deepest = cloth
@@ -328,6 +394,43 @@ mod tests {
             .fold(f32::MIN, f32::max);
         assert!(deepest > -0.01, "on the ground, not through it: {deepest}");
         assert!(out > 0.2, "blown along the wind: {out}");
+    }
+
+    #[test]
+    fn a_cloth_hung_into_a_field_lies_on_its_surface() {
+        // A bowl: a box with a ball scooped out of its top.
+        let bowl = |p: V| {
+            crate::field::cuboid(p, [0.0; 3], [1.5, 0.5, 1.5]).max(-crate::field::sphere(
+                p,
+                [0.0, 1.0, 0.0],
+                1.2,
+            ))
+        };
+        let field = DistanceField::from_fn([41, 21, 41], 0.1, [-2.0, -1.0, -2.0], bowl).unwrap();
+        let fields = [PlacedField {
+            owner: id(9),
+            field: Arc::new(field),
+            at: [0.0, 0.0, 0.0],
+            turn: Quat::IDENTITY,
+        }];
+        let mut softs = Softs::default();
+        softs.cloth(id(1), [0.0, 1.5, 0.0], Quat::IDENTITY, [1.2, 2.5], [1.0; 3]);
+        for _ in 0..240 {
+            let place = |_| Some(([0.0, 1.5, 0.0], Quat::IDENTITY));
+            softs.step(1.0 / 60.0, [0.0; 3], place, |_, _| None, &fields);
+        }
+        let cloth = softs.iter().next().unwrap();
+        // It hangs into the bowl and lies on it, not through it.
+        let lowest = cloth
+            .positions()
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::MAX, f32::min);
+        assert!(lowest < 0.0, "into the bowl: {lowest}");
+        for p in cloth.positions() {
+            let d = fields[0].field.distance(*p);
+            assert!(d > -0.01, "outside the bowl: {p:?} {d}");
+        }
     }
 
     #[test]
@@ -365,6 +468,7 @@ mod tests {
                 [0.0, 0.0, 3.0],
                 |e| Some(([e.index() as f32 * 2.0 + sway, 1.5, 0.0], Quat::IDENTITY)),
                 |_, _| Some(0.0),
+                &[],
             );
         }
         let particles: usize = softs.iter().map(|s| s.positions().len()).sum();

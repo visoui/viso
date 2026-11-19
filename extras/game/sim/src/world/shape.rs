@@ -1,5 +1,6 @@
 //! A body's shape, `viso::game::physics::Shape`: a box, a ball, a capsule,
-//! or a hull, mesh or height field of a registered asset's geometry, by its
+//! or a hull, mesh, height field or distance field of a registered asset's
+//! geometry, by its
 //! kind and bounding half extents. A rigid engine collides the shape itself;
 //! `arcade` its bounding box.
 
@@ -30,6 +31,10 @@ pub enum ShapeKind {
     /// An asset's height field: for a static body; another collides the
     /// box that bounds it.
     HeightField,
+    /// An asset's distance field: its surface for a static or kinematic
+    /// body, the surface's hull for a moving one; soft bodies the field
+    /// itself.
+    Field,
 }
 
 impl ShapeKind {
@@ -42,6 +47,7 @@ impl ShapeKind {
             ShapeKind::Hull,
             ShapeKind::Mesh,
             ShapeKind::HeightField,
+            ShapeKind::Field,
         ]
         .get(usize::try_from(index).ok()?)
         .copied()
@@ -118,9 +124,11 @@ impl Collider {
     pub fn volume(&self) -> f32 {
         let [x, y, z] = self.half.to_array();
         match self.shape_of().kind {
-            ShapeKind::Cuboid | ShapeKind::Hull | ShapeKind::Mesh | ShapeKind::HeightField => {
-                8.0 * x * y * z
-            }
+            ShapeKind::Cuboid
+            | ShapeKind::Hull
+            | ShapeKind::Mesh
+            | ShapeKind::HeightField
+            | ShapeKind::Field => 8.0 * x * y * z,
             ShapeKind::Ball => 4.0 / 3.0 * core::f32::consts::PI * x * x * x,
             ShapeKind::Capsule => {
                 let segment = 2.0 * (y - x).max(0.0);
@@ -177,7 +185,7 @@ impl NativeData for Shape {
     const TYPE: NativeType = NativeType::record("Shape", Shape::FIELDS, &SHAPE_METHODS);
 }
 
-pub(crate) static SHAPE_METHODS: [NativeFunction; 6] = [
+pub(crate) static SHAPE_METHODS: [NativeFunction; 7] = [
     viso_behavior::native!(fn "hull" |_cx, model: ModelRef| -> Shape {
         Ok(Shape::of_asset(ShapeKind::Hull, model))
     })
@@ -188,6 +196,10 @@ pub(crate) static SHAPE_METHODS: [NativeFunction; 6] = [
     .constant(),
     viso_behavior::native!(fn "height_field" |_cx, model: ModelRef| -> Shape {
         Ok(Shape::of_asset(ShapeKind::HeightField, model))
+    })
+    .constant(),
+    viso_behavior::native!(fn "field" |_cx, model: ModelRef| -> Shape {
+        Ok(Shape::of_asset(ShapeKind::Field, model))
     })
     .constant(),
     viso_behavior::native!(fn "cuboid" |_cx, size: Vec3| -> Shape { Ok(Shape::cuboid(size)) })

@@ -132,9 +132,14 @@ impl Geometry {
     }
 }
 
-/// The points of a shape's hull: a hull's and a mesh's own, a field's box.
+/// The points of a shape's hull: a hull's and a mesh's own, a height
+/// field's box, a distance field's surface's.
 fn points_of(shape: &CollisionShape) -> Vec<b3::Vec3> {
     match shape {
+        CollisionShape::Field(field) => {
+            let (vertices, _) = field.surface();
+            vertices.iter().map(|&p| v3(zeroed(p))).collect()
+        }
         CollisionShape::Hull { points } => points.iter().map(|&p| v3(zeroed(p))).collect(),
         CollisionShape::Mesh { vertices, .. } => vertices.iter().map(|&p| v3(zeroed(p))).collect(),
         CollisionShape::HeightField {
@@ -186,14 +191,23 @@ fn hull_of(points: &[b3::Vec3], place: Option<(b3::Vec3, b3::Quat)>) -> Option<A
     create_hull(points, HULL_POINTS)
 }
 
+/// A mesh's triangles, or the surface a distance field bounds.
 fn mesh_of(shape: &CollisionShape) -> Option<Arc<MeshData>> {
-    let CollisionShape::Mesh {
-        vertices,
-        triangles,
-    } = shape
-    else {
-        return None;
+    let surface;
+    let (vertices, triangles) = match shape {
+        CollisionShape::Mesh {
+            vertices,
+            triangles,
+        } => (vertices, triangles),
+        CollisionShape::Field(field) => {
+            surface = field.surface();
+            (&surface.0, &surface.1)
+        }
+        _ => return None,
     };
+    if triangles.is_empty() {
+        return None;
+    }
     let vertices: Vec<b3::Vec3> = vertices.iter().map(|&p| v3(zeroed(p))).collect();
     let indices: Vec<i32> = triangles.iter().flatten().map(|&i| i as i32).collect();
     create_mesh(
@@ -238,8 +252,8 @@ fn field_of(shape: &CollisionShape) -> Option<Arc<HeightFieldData>> {
 
 /// Adds the shape of `collider` to `body` of `kind`, placed by `place` in
 /// its space (`None` for its centre): a mesh for a static or kinematic
-/// body's own collider, a field for a static one's, the hull of either
-/// otherwise; a box of its half extents when its asset has no geometry.
+/// body's own collider (a distance field's surface), a height field for a
+/// static one's, the hull of each otherwise; a box of its half extents when its asset has no geometry.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add_shape(
     world: &mut World,
@@ -281,9 +295,11 @@ pub(crate) fn add_shape(
             create_sphere_shape(world, body, def, &sphere);
             return;
         }
-        (BodyKind::Block | BodyKind::Sensor | BodyKind::Kinematic, ShapeKind::Mesh, Some(g))
-            if main =>
-        {
+        (
+            BodyKind::Block | BodyKind::Sensor | BodyKind::Kinematic,
+            ShapeKind::Mesh | ShapeKind::Field,
+            Some(g),
+        ) if main => {
             if let Some(mesh) = geometry.mesh(collider.asset, g) {
                 create_mesh_shape(world, body, def, &mesh, b3::Vec3::ONE);
                 return;
@@ -297,7 +313,11 @@ pub(crate) fn add_shape(
             }
             None
         }
-        (_, ShapeKind::Hull | ShapeKind::Mesh | ShapeKind::HeightField, Some(g)) => match place {
+        (
+            _,
+            ShapeKind::Hull | ShapeKind::Mesh | ShapeKind::HeightField | ShapeKind::Field,
+            Some(g),
+        ) => match place {
             None => geometry.hull(collider.asset, g),
             Some(place) => hull_of(&points_of(g), Some(place)),
         },

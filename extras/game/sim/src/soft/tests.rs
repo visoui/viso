@@ -6,7 +6,7 @@ fn cloth(n: usize, side: f32, top: f32) -> (Vec<V>, Vec<[u32; 3]>) {
     sheet(n, n, side, side, [0.0, top, 0.0])
 }
 
-const GROUND: SoftCollider = SoftCollider::Plane {
+const GROUND: SoftCollider<'static> = SoftCollider::Plane {
     normal: [0.0, 1.0, 0.0],
     at: 0.0,
 };

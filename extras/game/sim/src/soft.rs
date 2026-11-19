@@ -9,7 +9,8 @@
 //!   rigid): a cloth, a rope, a jelly's skin;
 //! - a closed surface keeps its volume times its `pressure`: a jelly, a
 //!   ball;
-//! - planes, spheres and boxes push particles out of them, with friction;
+//! - planes, spheres, boxes and distance fields push particles out of them,
+//!   with friction;
 //! - a particle of no mass is pinned where it is put;
 //! - goals draw each particle back toward a place as a spring of some
 //!   hertz, whatever its mass: a body that follows a shape and wobbles;
@@ -20,6 +21,10 @@
 //! a body stepped alike lands alike on every target.
 
 use alloc::vec::Vec;
+
+use viso_math::{Quat, Vec3};
+
+use crate::field::DistanceField;
 
 /// IEEE square root, correctly rounded either way: the same bits.
 #[cfg(feature = "std")]
@@ -37,6 +42,9 @@ type V = [f32; 3];
 /// Slower than this along what it touches, in m/s, a particle of a body with
 /// friction sticks.
 const STICK: f32 = 0.05;
+/// The fastest a particle moves, in m/s: a particle pushed far out in one
+/// substep leaves no faster.
+const MOST_SPEED: f32 = 60.0;
 
 fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -63,15 +71,30 @@ fn cross(a: V, b: V) -> V {
 }
 
 /// What pushes a body's particles out: a plane through `normal · p = at`
-/// (solid below), a sphere, or a box of half extents about a centre.
+/// (solid below), a sphere, a box of half extents about a centre, or a
+/// distance field placed at `at` turned by `turn`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SoftCollider {
-    Plane { normal: V, at: f32 },
-    Sphere { centre: V, radius: f32 },
-    Box { centre: V, half: V },
+pub enum SoftCollider<'a> {
+    Plane {
+        normal: V,
+        at: f32,
+    },
+    Sphere {
+        centre: V,
+        radius: f32,
+    },
+    Box {
+        centre: V,
+        half: V,
+    },
+    Field {
+        field: &'a DistanceField,
+        at: V,
+        turn: Quat,
+    },
 }
 
-impl SoftCollider {
+impl SoftCollider<'_> {
     /// How far `p` is inside, and the way out, if it is.
     fn contact(&self, p: V) -> Option<(f32, V)> {
         match *self {
@@ -105,6 +128,11 @@ impl SoftCollider {
                 let mut n = [0.0; 3];
                 n[k] = if r[k] < 0.0 { -1.0 } else { 1.0 };
                 Some((inside[k], n))
+            }
+            SoftCollider::Field { field, at, turn } => {
+                let local = turn.conjugate().rotate(Vec3::from_array(sub(p, at)));
+                let (depth, n) = field.contact(local.to_array())?;
+                Some((depth, turn.rotate(Vec3::from_array(n)).to_array()))
             }
         }
     }
@@ -357,7 +385,13 @@ impl SoftBody {
             self.collide(colliders, h);
             for i in 0..self.positions.len() {
                 if self.inverse_mass[i] != 0.0 {
-                    self.velocities[i] = scale(sub(self.positions[i], self.previous[i]), keep / h);
+                    let v = scale(sub(self.positions[i], self.previous[i]), keep / h);
+                    let speed = sqrt(dot(v, v));
+                    self.velocities[i] = if speed > MOST_SPEED {
+                        scale(v, MOST_SPEED / speed)
+                    } else {
+                        v
+                    };
                 }
             }
         }
@@ -471,7 +505,13 @@ impl SoftBody {
                 let l = sqrt(dot(along, along));
                 let hold = (mu * depth).max(if mu > 0.0 { STICK * h } else { 0.0 });
                 let cut = if l > 1e-9 { (hold / l).min(1.0) } else { 0.0 };
-                self.positions[i] = sub(p, scale(along, cut));
+                let held = sub(p, scale(along, cut));
+                // Held back where it was, it may be in again (it was in
+                // there, or the surface curves): out once more, unheld.
+                self.positions[i] = match c.contact(held) {
+                    Some((d, m)) => add(held, scale(m, d)),
+                    None => held,
+                };
             }
         }
     }

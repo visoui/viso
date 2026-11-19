@@ -607,6 +607,8 @@ pub struct Stage {
     debris: Debris,
     /// The soft props on entities.
     softs: Softs,
+    /// Scratch: the distance fields the soft props are pushed out of.
+    fields: Vec<super::softs::PlacedField>,
 }
 
 impl Stage {
@@ -1593,6 +1595,10 @@ impl Stage {
         });
         self.debris.advance(dt);
         let wind = self.wind;
+        let mut fields = core::mem::take(&mut self.fields);
+        if self.softs.iter().next().is_some() {
+            super::softs::fields_of(world, alpha, &mut fields);
+        }
         self.softs.step(
             dt,
             wind,
@@ -1604,15 +1610,22 @@ impl Stage {
                     max: GROUND_REACH,
                 };
                 let hits = world.physics_query(ray).ok()?;
+                // Not a field's surface: the soft props meet the field.
                 hits.iter()
                     .filter(|h| {
-                        h.entity
-                            .is_none_or(|e| e != owner && !world.is_character(e))
+                        h.entity.is_none_or(|e| {
+                            e != owner
+                                && !world.is_character(e)
+                                && !fields.iter().any(|f| f.owner == e)
+                        })
                     })
                     .map(|h| at[1] - h.distance)
                     .reduce(f32::max)
             },
+            &fields,
         );
+        fields.clear();
+        self.fields = fields;
         let eye = self.view().eye;
         self.particles
             .precipitate(dt, eye, self.precipitation, self.wind);

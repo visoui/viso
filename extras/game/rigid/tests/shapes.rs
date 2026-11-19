@@ -1,5 +1,5 @@
-//! A body's shapes on the rigid server: a hull, a mesh and a height field of
-//! a registered asset's geometry; a body's child colliders; a child's body
+//! A body's shapes on the rigid server: a hull, a mesh, a height field and a
+//! distance field of a registered asset's geometry; a body's child colliders; a child's body
 //! following its parent; a bullet that does not pass through a thin moving
 //! body; and a world of them restored bit for bit.
 
@@ -53,7 +53,8 @@ fn origin() -> Origin {
 fn game(spawn: &str) -> Scheduler {
     let catalog = AssetCatalog::of(
         "/nonexistent/assets".into(),
-        ["pyramid", "floor", "field"].map(|m| (format!("models/{m}.glb"), AssetFormat::Gltf)),
+        ["pyramid", "floor", "field", "bowl", "pebble"]
+            .map(|m| (format!("models/{m}.glb"), AssetFormat::Gltf)),
     );
     let profile = TargetProfile {
         assets: Some(Rc::new(catalog)),
@@ -183,6 +184,95 @@ fn a_static_mesh_and_a_height_field_hold_what_falls_on_them() {
     assert!((on_mesh[1] - 1.25).abs() < 0.03, "{on_mesh:?}");
     let on_field = at(&game, 1);
     assert!((on_field[1] - 2.25).abs() < 0.05, "{on_field:?}");
+}
+
+#[test]
+fn a_distance_fields_surface_holds_a_ball_in_its_bowl_and_a_moving_field_rolls_as_its_hull() {
+    use viso_game::field::{self, DistanceField};
+    let spawn = format!(
+        "{GROUND} cx.spawn(Bundle::fixed(Shape::field(asset(\"models/bowl.glb\"))).at({}));
+        ids.push(cx.spawn(Bundle::rigid(Shape::ball(0.2f32)).at({})));
+        ids.push(cx.spawn(Bundle::rigid(Shape::field(asset(\"models/pebble.glb\"))).at({})));",
+        v(0.0, 0.0, 0.0),
+        v(0.5, 0.8, 0.2),
+        v(6.0, 3.0, 0.0),
+    );
+    let mut game = game(&spawn);
+    // A block 3 m across and a metre high, a ball of 1.2 m scooped from its
+    // top: a concave bowl no hull holds.
+    let bowl = |p: [f32; 3]| {
+        field::cuboid(p, [0.0, 0.5, 0.0], [1.5, 0.5, 1.5]).max(-field::sphere(
+            p,
+            [0.0, 1.5, 0.0],
+            1.2,
+        ))
+    };
+    let bowl = DistanceField::from_fn([41, 21, 41], 0.1, [-2.0, -0.5, -2.0], bowl).unwrap();
+    let pebble = DistanceField::from_fn([16; 3], 0.1, [-0.75; 3], |p| {
+        field::sphere(p, [0.0; 3], 0.5)
+    })
+    .unwrap();
+    assert!(
+        game.world()
+            .register_geometry(model("bowl"), CollisionShape::Field(bowl.into()))
+    );
+    assert!(
+        game.world()
+            .register_geometry(model("pebble"), CollisionShape::Field(pebble.into()))
+    );
+    game.step(240);
+    // The ball rolls about in the bowl on its surface, a metre from the
+    // scoop's centre, never through it nor out.
+    for _ in 0..12 {
+        game.step(10);
+        let ball = at(&game, 0);
+        let r = ((ball[0]).powi(2) + (ball[1] - 1.5).powi(2) + ball[2].powi(2)).sqrt();
+        assert!(
+            (r - 1.0).abs() < 0.03 && ball[1] < 0.9,
+            "on the bowl: {ball:?} {r}"
+        );
+    }
+    // The moving field collides as its surface's hull: a ball on the ground.
+    let pebble = at(&game, 1);
+    assert!((pebble[1] - 0.5).abs() < 0.04, "{pebble:?}");
+}
+
+#[test]
+fn a_cloth_drapes_over_a_distance_field_outside_it() {
+    use viso_game::field::{self, DistanceField};
+    let spawn = format!(
+        "{GROUND} cx.spawn(Bundle::fixed(Shape::field(asset(\"models/pebble.glb\"))).at({}));
+        let pole = cx.spawn(Bundle::block(Vec3F32::new(0.1f32, 0.1f32, 0.1f32)).at({}));
+        cx.kit.cloth(pole, 1.6, 2.0, Vec3F32::new(1.0f32, 1.0f32, 1.0f32));",
+        v(0.0, 0.8, -0.3),
+        v(0.0, 2.0, 0.0),
+    );
+    let mut game = game(&spawn);
+    let ball = DistanceField::from_fn([16; 3], 0.1, [-0.75; 3], |p| {
+        field::sphere(p, [0.0; 3], 0.5)
+    })
+    .unwrap();
+    let ball = std::sync::Arc::new(ball);
+    assert!(
+        game.world()
+            .register_geometry(model("pebble"), CollisionShape::Field(ball.clone()))
+    );
+    for _ in 0..180 {
+        game.frame(1.0 / 60.0);
+    }
+    let stage = game.stage();
+    let cloth = stage.softs().next().expect("the cloth");
+    // Hung through the ball's front, pushed out over it, not through it.
+    let front = cloth
+        .positions()
+        .iter()
+        .map(|p| p[2])
+        .fold(f32::MIN, f32::max);
+    assert!(front > 0.15, "draped over it: {front}");
+    for p in cloth.positions() {
+        let d = ball.distance([p[0], p[1] - 0.8, p[2] + 0.3]);
+        assert!(d > -0.01, "outside the ball: {p:?} {d}");
+    }
 }
 
 #[test]

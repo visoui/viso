@@ -1,6 +1,6 @@
 //! Collision geometry a host registers by asset: a hull's points, a mesh's
-//! triangles, a height field's grid. A collider of shape `hull`, `mesh` or
-//! `height_field` names one by its asset id; the physics engine reads it at
+//! triangles, a height field's grid, a distance field. A collider of shape
+//! `hull`, `mesh`, `height_field` or `field` names one by its asset id; the physics engine reads it at
 //! its sync. Like a static cell's data it is the host's, not the world's: a
 //! snapshot holds the ids, and the game it restores into registers the
 //! same geometry.
@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use viso_behavior::native::ModelRef;
 
 use super::GameWorld;
+use crate::field::DistanceField;
 
 /// A collider's geometry, in the body's local space.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +32,8 @@ pub enum CollisionShape {
         heights: Vec<f32>,
         cell: [f32; 2],
     },
+    /// Signed distances on a grid, negative inside, in the body's space.
+    Field(Arc<DistanceField>),
 }
 
 impl CollisionShape {
@@ -58,13 +61,18 @@ impl CollisionShape {
                     cell[1] * rows.saturating_sub(1) as f32,
                 ]);
             }
+            CollisionShape::Field(field) => {
+                let (lo, hi) = field.bounds();
+                grow(lo);
+                grow(hi);
+            }
         }
         half
     }
 
     /// Whether it is whole: a hull of 4 points at least, a mesh whose
     /// triangles name its vertices, a field of 2 × 2 heights at least, as
-    /// many as its grid.
+    /// many as its grid; a distance field always is.
     pub fn is_valid(&self) -> bool {
         match self {
             CollisionShape::Hull { points } => points.len() >= 4,
@@ -89,6 +97,7 @@ impl CollisionShape {
                     && heights.len() == (*columns as usize) * (*rows as usize)
                     && cell.iter().all(|c| *c > 0.0)
             }
+            CollisionShape::Field(_) => true,
         }
     }
 }
