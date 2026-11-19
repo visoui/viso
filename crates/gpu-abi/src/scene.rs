@@ -1097,7 +1097,7 @@ pub struct DofUniforms {
 }
 
 /// The outline pass's uniform block, uniform slot 1 of a
-/// [`SceneProgram::Outline`] draw. 48 bytes.
+/// [`SceneProgram::Outline`] draw. 96 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct OutlineUniforms {
@@ -1111,6 +1111,16 @@ pub struct OutlineUniforms {
     pub params: [f32; 4],
     /// The line's color, premultiplied linear.
     pub color: [f32; 4],
+    /// The highlight's line around what the highlight mask (texture slot
+    /// 4, depth packed as the view's) holds: how far out it reaches, in
+    /// texels (`0` none); the share of its opacity where what it outlines
+    /// is behind the view's depth; then unused.
+    pub highlight: [f32; 4],
+    /// The highlight's color, premultiplied linear.
+    pub highlight_color: [f32; 4],
+    /// The box the highlight's line can be in, `[x0, y0, x1, y1]` in the
+    /// target's coordinates: the mask is read only there.
+    pub highlight_rect: [f32; 4],
 }
 
 /// The motion blur's uniform block, uniform slot 1 of a
@@ -1346,7 +1356,7 @@ as_bytes!(PostUniforms, 144);
 as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);
-as_bytes!(OutlineUniforms, 48);
+as_bytes!(OutlineUniforms, 96);
 as_bytes!(MotionBlurUniforms, 176);
 
 /// The part of an instance's fade distance (`motion.w`) over which it

@@ -3,7 +3,8 @@
 //! a frame without a chain draws as it did, and lets the chain go; the
 //! depth of field blurs what is out of focus alone; the motion blur
 //! streaks what moved along its motion alone; a look's table maps each
-//! color through it; an accumulation is the mean of its samples.
+//! color through it; an accumulation is the mean of its samples; a
+//! highlight rings what is highlighted, faintly where it is covered.
 
 mod devices;
 
@@ -1441,6 +1442,175 @@ fn an_accumulation_draws_alike_on_every_device_here() {
     use devices::Draw as _;
     let cpu = Accumulated.draw(&mut CpuRaster::new());
     for (device, px) in devices::on_devices(&Accumulated) {
+        let off = devices::differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}
+
+/// Two white cubes side by side, the left highlighted; with `cover`, a
+/// gray one nearer in front of the left's lower half.
+fn highlighted(post: Post, highlight: bool, cover: bool) -> SceneFrame {
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    f.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+    f.post = post;
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    let left = instance(
+        vec3(-1.1, 0.0, 0.0),
+        Quat::IDENTITY,
+        Vec3::splat(0.5),
+        white,
+    );
+    let right = instance(vec3(1.1, 0.0, 0.0), Quat::IDENTITY, Vec3::splat(0.5), white);
+    f.push_with(Shape::Cube, MaterialId::UNLIT, left);
+    f.push_with(Shape::Cube, MaterialId::UNLIT, right);
+    if cover {
+        let gray = LinearStraight::new(0.3, 0.3, 0.3, 1.0);
+        let wall = instance(
+            vec3(-1.1, -0.6, 2.0),
+            Quat::IDENTITY,
+            vec3(1.0, 0.45, 0.1),
+            gray,
+        );
+        f.push_with(Shape::Cube, MaterialId::UNLIT, wall);
+    }
+    if highlight {
+        f.highlight(Shape::Cube, MaterialId::UNLIT, left);
+    }
+    f
+}
+
+const SELECTING: Post = Post {
+    highlight: viso_render::scene3d::Highlight::SELECTED,
+    ..Post::NONE
+};
+
+/// The BGRA pixel at `(x, y)` is the highlight's orange, and how strongly:
+/// its red over its blue.
+fn orange(px: &[u8], x: u32, y: u32) -> i32 {
+    let i = ((y * W + x) * 4) as usize;
+    i32::from(px[i + 2]) - i32::from(px[i])
+}
+
+#[test]
+fn a_highlight_rings_what_is_highlighted_alone() {
+    let mut k = Kit::new();
+    let lit = k.draw(highlighted(SELECTING, true, false));
+    let plain = Kit::new().draw(highlighted(Post::NONE, false, false));
+    // Each cube's left edge along the middle row.
+    let edges: Vec<u32> = (1..W)
+        .filter(|&x| red(&plain, x - 1, 48) < 128 && red(&plain, x, 48) >= 128)
+        .collect();
+    assert_eq!(edges.len(), 2, "two cubes");
+    let ring = |px: &[u8], edge: u32| {
+        (edge.saturating_sub(4)..edge)
+            .map(|x| orange(px, x, 48))
+            .max()
+            .unwrap()
+    };
+    assert!(
+        ring(&lit, edges[0]) > 150,
+        "the left ringed: {}",
+        ring(&lit, edges[0])
+    );
+    assert!(
+        ring(&lit, edges[1]) < 20,
+        "the right not: {}",
+        ring(&lit, edges[1])
+    );
+    // Inside it and far from it as without.
+    for (x, y) in [(edges[0] + 4, 48), (2, 2), (93, 93)] {
+        assert!(red(&lit, x, y).abs_diff(red(&plain, x, y)) <= 2, "{x} {y}");
+    }
+    // Let go, the ring goes.
+    let after = k.draw(highlighted(SELECTING, false, false));
+    let worst = after
+        .iter()
+        .zip(&plain)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "{worst} off without the highlight");
+}
+
+#[test]
+fn a_highlight_shows_faintly_through_what_covers_it() {
+    let lit = Kit::new().draw(highlighted(SELECTING, true, true));
+    let plain = Kit::new().draw(highlighted(Post::NONE, false, true));
+    // The left cube's left edge, above the cover and behind it.
+    let edge =
+        |y: u32| (1..W / 2).find(|&x| red(&plain, x, y) >= 128 && red(&plain, x - 1, y) < 128);
+    let shown = edge(42).expect("the left cube above the cover");
+    let ring = |y: u32, from: u32| {
+        (from.saturating_sub(4)..from)
+            .map(|x| orange(&lit, x, y))
+            .max()
+            .unwrap()
+    };
+    let full = ring(42, shown);
+    // Behind the cover, the gray in front of it; its edge where the
+    // cube's is above.
+    let hidden = ring(57, shown);
+    assert!(full > 150, "a full line where seen: {full}");
+    assert!(
+        hidden > 15 && hidden < full / 2,
+        "a faint one where covered: {hidden} against {full}"
+    );
+}
+
+/// The highlighted cubes, one partly covered, drawn on a device.
+struct Highlighted;
+
+impl devices::Draw for Highlighted {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        use viso_gpu::{TextureDesc, TextureFormat};
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "highlighted",
+        });
+        let post = Post {
+            outline: Outline::INK,
+            ..SELECTING
+        };
+        let mut frame = highlighted(post, true, true);
+        r.swap_scene(SLOT, &mut frame);
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        gpu.read(target)
+    }
+}
+
+#[test]
+fn a_highlight_draws_alike_on_every_device_here() {
+    use devices::Draw as _;
+    let cpu = Highlighted.draw(&mut CpuRaster::new());
+    for (device, px) in devices::on_devices(&Highlighted) {
         let off = devices::differing(&cpu, &px, 4);
         assert!(
             off * 100 < (W * H) as usize,

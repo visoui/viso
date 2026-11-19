@@ -843,6 +843,11 @@ struct PostTargets {
     focus: Option<[TextureId; 3]>,
     /// With outlines, the picture with them.
     outlined: Option<TextureId>,
+    /// With a highlight, the depth of what the frame highlights, and
+    /// whether it holds what a fill drew: the next clears it even when
+    /// nothing is highlighted.
+    highlighted: Option<TextureId>,
+    highlight_stale: bool,
     /// With a motion blur, the picture through it, its streaks, their
     /// tiles, the tiles' neighbourhoods and the tiles' depth.
     streak: Option<[TextureId; 5]>,
@@ -955,6 +960,8 @@ struct Slot {
     /// by the first fill with lights.
     light_map: Option<TextureId>,
     draws: Vec<Draw>,
+    /// What the frame highlights, drawn into the highlight's mask.
+    highlights: Vec<Draw>,
     shadow: Option<ShadowTargets>,
     /// Each shadow tile's frame uniform block, for its casters' draws, and
     /// the clearing quad's.
@@ -3362,6 +3369,44 @@ impl SceneLane {
                 total += 1;
             }
         }
+        // What the frame highlights, after the rest, drawn into the
+        // highlight's mask alone.
+        let mut highlights = core::mem::take(&mut slot.highlights);
+        highlights.clear();
+        if slot.frame.post.highlight.on() {
+            for &(mesh_id, material, instance) in slot.frame.highlights() {
+                let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
+                    continue;
+                };
+                let (centre, half) = mesh.bounds.placed(&instance);
+                if !frustum.sees(centre, half) {
+                    continue;
+                }
+                let (material, _) = self.material(material);
+                push(&mut scratch, &instance);
+                match highlights.last_mut() {
+                    Some(d)
+                        if d.mesh == mesh_id
+                            && d.material == material
+                            && d.first + d.count == total =>
+                    {
+                        d.count += 1;
+                    }
+                    _ => highlights.push(Draw {
+                        material,
+                        mesh: mesh_id,
+                        first: total,
+                        count: 1,
+                        pipeline: 0,
+                        skin: None,
+                        buffer: None,
+                        moves: false,
+                        indirect: None,
+                    }),
+                }
+                total += 1;
+            }
+        }
         // The shadow: cascades fitted to the receivers within its reach,
         // each drawing the casters that reach its tile, a run of one mesh
         // cast as one material a draw.
@@ -4032,7 +4077,8 @@ impl SceneLane {
                 || c.hdr != hdr
                 || c.history.is_some() != post.resolves()
                 || c.focus.is_some() != post.focus.on()
-                || c.outlined.is_some() != post.outline.on()
+                || c.outlined.is_some() != post.outlines()
+                || c.highlighted.is_some() != post.highlight.on()
                 || c.streak.is_some() != post.motion_blur.on()
                 || c.lut != look.map(|(t, _)| t)
                 || c.meter.is_some() != (hdr && post.exposure.meters())
@@ -4056,7 +4102,8 @@ impl SceneLane {
                     post.resolves(),
                     hdr && post.exposure.meters(),
                     post.focus.on(),
-                    post.outline.on(),
+                    post.outlines(),
+                    post.highlight.on(),
                     post.motion_blur.on(),
                     look.map(|(t, _)| t),
                 )
@@ -4132,7 +4179,30 @@ impl SceneLane {
                 }
                 if step.kind == StepKind::Outline {
                     let scale = if slot.scale > 0.0 { slot.scale } else { 1.0 };
-                    let block_of = post::outline_uniforms(&post.outline, size, used, scale);
+                    // The box on the target the highlights' bounds cover,
+                    // so the pass looks for the mask only there.
+                    let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+                    for &(mesh, _, instance) in slot.frame.highlights() {
+                        let Some(Some(m)) = self.meshes.get(mesh.index()) else {
+                            continue;
+                        };
+                        let (centre, half) = m.bounds.placed(&instance);
+                        let at = screen_box(&drawn, centre, half).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                        rect = [
+                            rect[0].min(at[0]),
+                            rect[1].min(at[1]),
+                            rect[2].max(at[2]),
+                            rect[3].max(at[3]),
+                        ];
+                    }
+                    let block_of = post::outline_uniforms(
+                        &post.outline,
+                        &post.highlight,
+                        rect,
+                        size,
+                        used,
+                        scale,
+                    );
                     let mut outline_bytes = [0u8; OutlineUniforms::SIZE];
                     block_of.write_to(&mut outline_bytes);
                     backend.write_buffer(block, 0, &outline_bytes);
@@ -4236,8 +4306,12 @@ impl SceneLane {
                 bindings,
             })
         };
-        for d in &draws {
-            self.pipeline(backend, d.pipeline + if hdr { MESH_PIPELINES } else { 0 });
+        // The highlights' groups as well, which draw no mesh program.
+        let meshes = draws.iter().map(|d| (d, true));
+        for (d, meshed) in meshes.chain(highlights.iter().map(|d| (d, false))) {
+            if meshed {
+                self.pipeline(backend, d.pipeline + if hdr { MESH_PIPELINES } else { 0 });
+            }
             let (material, gpu) = self.material(d.material);
             match d.skin {
                 Some(k) => {
@@ -4342,6 +4416,7 @@ impl SceneLane {
             }
         }
         slot.draws = draws;
+        slot.highlights = highlights;
         slot.opaque = opaque;
         slot.shadow_draws = shadow_draws;
         slot.clear = slot.frame.clear_color();
@@ -4736,6 +4811,54 @@ impl SceneLane {
                 }
                 chain.motion_stale = count > 0;
             }
+            // With a highlight, the depth of what the frame highlights; cleared
+            // once after a fill that highlighted something, when nothing is.
+            if let Some(chain) = slot.post.as_mut()
+                && let Some(mask) = chain.highlighted
+            {
+                let first_command = commands.len() as u32;
+                for draw in &slot.highlights {
+                    let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
+                        continue;
+                    };
+                    let group = slot
+                        .groups
+                        .get(draw.material.index())
+                        .copied()
+                        .flatten()
+                        .map(|(_, g)| g);
+                    let (Some(group), Some(pipeline)) =
+                        (group, self.depth_pipelines[depth_index(mesh)])
+                    else {
+                        continue;
+                    };
+                    let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
+                    commands.push(DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                    });
+                }
+                let count = commands.len() as u32 - first_command;
+                if count > 0 || chain.highlight_stale {
+                    passes.push(RenderPass {
+                        target: RenderTarget::Texture(mask),
+                        load: LoadOp::Clear([1.0; 4]),
+                        depth: Some(DepthAttachment {
+                            texture: targets.depth,
+                            clear: 0.0,
+                        }),
+                        first_command,
+                        command_count: count,
+                    });
+                    self.stats.passes += 1;
+                }
+                chain.highlight_stale = count > 0;
+            }
             let first_command = commands.len() as u32;
             let hdr = slot.post.as_ref().is_some_and(|c| c.hdr);
             let sky = match (slot.sky, self.sky_pipeline[usize::from(hdr)], self.shared) {
@@ -4961,6 +5084,7 @@ fn make_post<B: GpuBackend>(
     meter: bool,
     focus: bool,
     outline: bool,
+    highlight: bool,
     motion_blur: bool,
     lut: Option<TextureId>,
 ) -> PostTargets {
@@ -5024,6 +5148,7 @@ fn make_post<B: GpuBackend>(
         ]
     });
     let outlined = outline.then(|| texture(backend, 0, format, "scene-outlined"));
+    let highlighted = highlight.then(|| texture(backend, 0, SHADOW_FORMAT, "scene-highlighted"));
     let focus = focus.then(|| {
         [
             texture(backend, 0, format, "scene-focused"),
@@ -5087,7 +5212,9 @@ fn make_post<B: GpuBackend>(
             (StepKind::Taa | StepKind::MotionStreak, Some(m)) => (view_depth, m.motion),
             // The tiles and the blur read the streaks in slot 6.
             (StepKind::MotionTile | StepKind::MotionBlur, _) => (resolve(STREAKS, h), shared.white),
-            (StepKind::DofDown | StepKind::Outline, _) => (view_depth, shared.white),
+            (StepKind::DofDown, _) => (view_depth, shared.white),
+            // The outlines read the highlight's mask in slot 4.
+            (StepKind::Outline, _) => (view_depth, highlighted.unwrap_or(shared.white)),
             // The last pass reads the downsample's blur in slot 4.
             (StepKind::Dof, _) => (view_depth, resolve(UNFOCUSED, h)),
             // The last pass reads the meter's texel in slot 6 and the
@@ -5163,6 +5290,8 @@ fn make_post<B: GpuBackend>(
         view_depth,
         focus,
         outlined,
+        highlighted,
+        highlight_stale: true,
         streak,
         tile: 8,
         lut,
@@ -5173,6 +5302,31 @@ fn make_post<B: GpuBackend>(
         motion_skins: Vec::new(),
         motion_stale: true,
     }
+}
+
+/// The box in target coordinates (`y` down) the box about `centre` of
+/// `half` extents covers through `view`: none where a corner is behind the
+/// camera.
+fn screen_box(view: &super::Mat4, centre: [f32; 3], half: [f32; 3]) -> Option<[f32; 4]> {
+    let m = &view.v;
+    let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for k in 0..8 {
+        let p: [f32; 3] =
+            core::array::from_fn(|i| centre[i] + if k >> i & 1 == 1 { half[i] } else { -half[i] });
+        let q: [f32; 4] =
+            core::array::from_fn(|i| m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
+        if q[3] <= 1e-6 {
+            return None;
+        }
+        let uv = [q[0] / q[3] * 0.5 + 0.5, 0.5 - q[1] / q[3] * 0.5];
+        rect = [
+            rect[0].min(uv[0]),
+            rect[1].min(uv[1]),
+            rect[2].max(uv[0]),
+            rect[3].max(uv[1]),
+        ];
+    }
+    Some(rect)
 }
 
 /// The motion pass's group over `blocks` (the frame's, the motion block
@@ -5234,6 +5388,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(chain.view_depth)
         .chain(chain.focus.into_iter().flatten())
         .chain(chain.outlined)
+        .chain(chain.highlighted)
         .chain(chain.streak.into_iter().flatten())
     {
         backend.destroy_texture(texture);

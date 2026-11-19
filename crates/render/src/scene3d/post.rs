@@ -75,6 +75,9 @@ pub struct Post {
     pub focus: DepthOfField,
     /// Lines along the silhouettes and creases the view's depth shows.
     pub outline: Outline,
+    /// The line around what the frame
+    /// [highlights](super::SceneFrame::highlight): a selection.
+    pub highlight: Highlight,
     /// Streaking what moved on the picture, as a camera's open shutter.
     pub motion_blur: MotionBlur,
     /// The sample of an accumulation this fill draws: the picture is the
@@ -198,6 +201,50 @@ impl Outline {
 impl Default for Outline {
     fn default() -> Outline {
         Outline::OFF
+    }
+}
+
+/// The line around what a frame highlights
+/// ([`SceneFrame::highlight`](super::SceneFrame::highlight)), a selection:
+/// those meshes are drawn into a mask of their depth, and in the outline
+/// pass a pixel outside the mask with some of it within the line's width
+/// takes the line, at its full opacity where that is in front of the rest
+/// of the view and at the `hidden` share where it is behind it, so a
+/// selection shows through what covers it. The view's depth is drawn for
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Highlight {
+    /// How far out the line reaches, in points: `0` draws none.
+    pub width: f32,
+    /// The line's straight linear color, its alpha how opaque.
+    pub color: LinearStraight,
+    /// The share of its opacity where what it outlines is hidden, in
+    /// `0..=1`.
+    pub hidden: f32,
+}
+
+impl Highlight {
+    pub const OFF: Highlight = Highlight {
+        width: 0.0,
+        color: LinearStraight::new(1.0, 0.45, 0.05, 1.0),
+        hidden: 0.35,
+    };
+
+    /// An orange line two points wide, faint where hidden: a selection.
+    pub const SELECTED: Highlight = Highlight {
+        width: 2.0,
+        ..Highlight::OFF
+    };
+
+    /// Whether it draws anything.
+    pub fn on(&self) -> bool {
+        self.width > 0.0 && self.color.a > 0.0
+    }
+}
+
+impl Default for Highlight {
+    fn default() -> Highlight {
+        Highlight::OFF
     }
 }
 
@@ -395,6 +442,7 @@ impl Post {
         exposure: AutoExposure::OFF,
         focus: DepthOfField::OFF,
         outline: Outline::OFF,
+        highlight: Highlight::OFF,
         motion_blur: MotionBlur::OFF,
         accumulate: None,
     };
@@ -412,6 +460,7 @@ impl Post {
         exposure: AutoExposure::OFF,
         focus: DepthOfField::OFF,
         outline: Outline::OFF,
+        highlight: Highlight::OFF,
         motion_blur: MotionBlur::OFF,
         accumulate: None,
     };
@@ -442,8 +491,13 @@ impl Post {
             || self.grade.grades()
             || self.exposure.meters()
             || self.focus.on()
-            || self.outline.on()
+            || self.outlines()
             || self.motion_blur.on()
+    }
+
+    /// Whether the outline pass runs: for depth outlines or a highlight.
+    pub(crate) fn outlines(&self) -> bool {
+        self.outline.on() || self.highlight.on()
     }
 
     /// Whether the picture is drawn past white, where the device renders
@@ -909,9 +963,12 @@ pub(crate) fn dof_uniforms(
 }
 
 /// The outline pass's block over targets of `size`, `used` of them, at
-/// `scale` texels a point.
+/// `scale` texels a point; the highlights within `rect` of the target
+/// (`[x0, y0, x1, y1]` in its coordinates, `y` down).
 pub(crate) fn outline_uniforms(
     line: &Outline,
+    highlight: &Highlight,
+    rect: [f32; 4],
     size: [u32; 2],
     used: [u32; 2],
     scale: f32,
@@ -919,6 +976,18 @@ pub(crate) fn outline_uniforms(
     let u = level_used(used, size, 0);
     let c = line.color;
     let a = c.a.clamp(0.0, 1.0);
+    let h = highlight.color;
+    let ha = h.a.clamp(0.0, 1.0);
+    let reach = if highlight.on() {
+        (highlight.width * scale).max(1.0)
+    } else {
+        0.0
+    };
+    // Where the line can be: the box out by its reach and a texel.
+    let (rx, ry) = (
+        (reach + 1.0) / size[0] as f32,
+        (reach + 1.0) / size[1] as f32,
+    );
     OutlineUniforms {
         texel: [
             1.0 / size[0] as f32,
@@ -927,12 +996,19 @@ pub(crate) fn outline_uniforms(
             (u[1] as f32 - 0.5) / size[1] as f32,
         ],
         params: [
-            (line.width * scale).max(0.5),
+            if line.on() {
+                (line.width * scale).max(0.5)
+            } else {
+                0.0
+            },
             line.silhouette.max(0.0),
             line.crease.max(0.0),
             0.0,
         ],
         color: [c.r * a, c.g * a, c.b * a, a],
+        highlight: [reach, highlight.hidden.clamp(0.0, 1.0), 0.0, 0.0],
+        highlight_color: [h.r * ha, h.g * ha, h.b * ha, ha],
+        highlight_rect: [rect[0] - rx, rect[1] - ry, rect[2] + rx, rect[3] + ry],
     }
 }
 
@@ -1143,10 +1219,33 @@ mod tests {
         assert!(chain[2..].iter().all(|s| s.source != RESOLVED), "{chain:?}");
         assert_eq!(chain[2].source, OUTLINED);
         assert_eq!(level(OUTLINED, 4), 0);
-        let u = outline_uniforms(&Outline::INK, [128, 64], [100, 50], 2.0);
+        let u = outline_uniforms(
+            &Outline::INK,
+            &Highlight::OFF,
+            [0.0; 4],
+            [128, 64],
+            [100, 50],
+            2.0,
+        );
         assert_eq!(u.params[0], 3.0, "a point and a half at two texels a point");
         assert_eq!(u.color, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(u.highlight[0], 0.0, "no highlight");
         assert!(Outline::INK.on() && !Outline::OFF.on());
+        // A highlight alone: no depth line, its own two points wide.
+        let u = outline_uniforms(
+            &Outline::OFF,
+            &Highlight::SELECTED,
+            [0.25, 0.25, 0.5, 0.5],
+            [128, 64],
+            [100, 50],
+            2.0,
+        );
+        assert_eq!((u.params[0], u.highlight[0]), (0.0, 4.0));
+        // Its box out by the line's reach and a texel.
+        assert_eq!(u.highlight_rect[0], 0.25 - 5.0 / 128.0);
+        assert_eq!(u.highlight_rect[3], 0.5 + 5.0 / 64.0);
+        assert_eq!(u.highlight[1], Highlight::SELECTED.hidden);
+        assert!(Highlight::SELECTED.on() && !Highlight::OFF.on());
     }
 
     #[test]

@@ -1747,12 +1747,15 @@ const SCENE_OUTLINE: IrBlock = IrBlock {
         IrField::new("texel", IrType::F32X4),
         IrField::new("params", IrType::F32X4),
         IrField::new("color", IrType::F32X4),
+        IrField::new("highlight", IrType::F32X4),
+        IrField::new("highlight_color", IrType::F32X4),
+        IrField::new("highlight_rect", IrType::F32X4),
     ],
 };
 
-/// The outline pass's resources past the frame's: its block, the view's
-/// depth in slot 6 through the nearest sampler and the picture in slot 7
-/// through the linear one.
+/// The outline pass's resources past the frame's: its block, the highlight
+/// mask in slot 4 and the view's depth in slot 6 through the nearest
+/// sampler, and the picture in slot 7 through the linear one.
 static SCENE_OUTLINE_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_OUTLINE],
     textures: &[
@@ -1760,7 +1763,10 @@ static SCENE_OUTLINE_BINDINGS: SceneBindings = SceneBindings {
         unread("unread1"),
         unread("unread2"),
         unread("unread3"),
-        unread("unread4"),
+        IrTexture {
+            name: "mask_tex",
+            sampler: 0,
+        },
         unread("unread5"),
         IrTexture {
             name: "depth_tex",
@@ -1771,7 +1777,7 @@ static SCENE_OUTLINE_BINDINGS: SceneBindings = SceneBindings {
             sampler: 1,
         },
     ],
-    samplers: &["unread_samp0", "linear_samp", "point_samp"],
+    samplers: &["mask_samp", "linear_samp", "point_samp"],
 };
 
 /// The motion blur's uniform block, `blur`:
@@ -4765,8 +4771,42 @@ float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float2 b = texel.zw;
 float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+
+// The highlight's line, outside what the mask holds and within its reach:
+// full where the nearest it reaches is in front of the view's depth there,
+// the hidden share where behind.
+float4 hl = float4(outline.highlight);
+float4 hr = float4(outline.highlight_rect);
+bool boxed = uv.x >= hr.x && uv.y >= hr.y && uv.x <= hr.z && uv.y <= hr.w;
+if (hl.x > 0.0 && boxed && 1.0 - unpack_depth(mask_tex.sample(mask_samp, uv, gradient2d(float2(0.0), float2(0.0)))) <= 0.0) {
+    float near = 0.0;
+    float2 nat = uv;
+    for (int k = 0; k < 8; ++k) {
+        float ang = float(k) * 0.78539816;
+        float2 dir = float2(cos(ang), sin(ang)) * texel.xy;
+        float2 p1 = min(max(uv + dir * hl.x, float2(0.0)), b);
+        float m1 = 1.0 - unpack_depth(mask_tex.sample(mask_samp, p1, gradient2d(float2(0.0), float2(0.0))));
+        if (m1 > near) {
+            near = m1;
+            nat = p1;
+        }
+        float2 p2 = min(max(uv + dir * (hl.x * 0.5), float2(0.0)), b);
+        float m2 = 1.0 - unpack_depth(mask_tex.sample(mask_samp, p2, gradient2d(float2(0.0), float2(0.0))));
+        if (m2 > near) {
+            near = m2;
+            nat = p2;
+        }
+    }
+    if (near > 0.0) {
+        float vz = 1.0 - unpack_depth(depth_tex.sample(point_samp, nat, gradient2d(float2(0.0), float2(0.0))));
+        float shown = near >= vz * 0.999 ? 1.0 : hl.y;
+        float4 hc = float4(outline.highlight_color);
+        float ha = hc.w * shown;
+        c = float4(c.xyz * (1.0 - ha) + hc.xyz * shown, c.w * (1.0 - ha) + ha);
+    }
+}
 float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
-if (z <= 0.0) {
+if (z <= 0.0 || params.x <= 0.0) {
     return c;
 }
 float2 step = texel.xy * params.x;

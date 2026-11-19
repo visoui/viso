@@ -13,7 +13,8 @@ use std::time::Instant;
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, DepthOfField, Light, MotionBlur, Outline, Post, SceneFrame, Shadows, Shape, instance,
+    Camera, DepthOfField, Highlight, Light, MaterialId, MotionBlur, Outline, Post, SceneFrame,
+    Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -57,15 +58,17 @@ fn frame(
             Shape::Cube
         };
         let h = 0.3 + (i % 7) as f32 * 0.15;
-        frame.push(
-            shape,
-            instance(
-                vec3(x, h, z),
-                Quat::from_axis_angle(vec3(0.0, 1.0, 0.0), i as f32 * 0.37),
-                vec3(0.4, h, 0.4),
-                LinearStraight::new(0.3 + (i % 5) as f32 * 0.1, 0.5, 0.7, 1.0),
-            ),
+        let placed = instance(
+            vec3(x, h, z),
+            Quat::from_axis_angle(vec3(0.0, 1.0, 0.0), i as f32 * 0.37),
+            vec3(0.4, h, 0.4),
+            LinearStraight::new(0.3 + (i % 5) as f32 * 0.1, 0.5, 0.7, 1.0),
         );
+        frame.push(shape, placed);
+        // A selection of a few.
+        if post.highlight.on() && i % 40 == 0 {
+            frame.highlight(shape, MaterialId::LIT, placed);
+        }
     }
     for k in 0..lights {
         let (x, z) = (
@@ -208,6 +211,13 @@ fn what_the_post_chain_costs() {
                 "temporal + outlines",
                 Post {
                     outline: Outline::INK,
+                    ..Post::TEMPORAL
+                },
+            ),
+            (
+                "temporal + highlight",
+                Post {
+                    highlight: Highlight::SELECTED,
                     ..Post::TEMPORAL
                 },
             ),

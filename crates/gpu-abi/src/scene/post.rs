@@ -8,7 +8,7 @@
 use super::screen::{unproject, view_depth};
 use super::{
     DofUniforms, FrameUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms, SceneTextures,
-    TaaUniforms, ToneCurve, motion_texel, read_motion, tone_curve, tonemap,
+    TaaUniforms, ToneCurve, motion_texel, read_motion, tone_curve, tonemap, unpack_depth,
 };
 
 /// The target coordinate of clip-space `ndc`, `y` down.
@@ -610,9 +610,9 @@ pub fn shade_dof(
 pub fn shade_outline(o: &OutlineUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = uv_of(ndc);
     let b = [o.texel[2], o.texel[3]];
-    let c = tap(tex, 7, uv, b);
+    let c = highlight(o, uv, tex, tap(tex, 7, uv, b));
     let z = view_depth(tex, uv);
-    if z <= 0.0 {
+    if z <= 0.0 || o.params[0] <= 0.0 {
         return c;
     }
     let w = o.params[0];
@@ -639,6 +639,61 @@ pub fn shade_outline(o: &OutlineUniforms, ndc: [f32; 2], tex: &dyn SceneTextures
         c[0] * (1.0 - a) + o.color[0] * edge,
         c[1] * (1.0 - a) + o.color[1] * edge,
         c[2] * (1.0 - a) + o.color[2] * edge,
+        c[3] * (1.0 - a) + a,
+    ]
+}
+
+/// How many directions the highlight's line looks out along, each at two
+/// reaches.
+pub const HIGHLIGHT_TAPS: usize = 8;
+
+/// The clip depth the highlight mask (slot 4) holds at `uv`, `0` none.
+fn mask_depth(tex: &dyn SceneTextures, uv: [f32; 2]) -> f32 {
+    1.0 - unpack_depth(tex.sample(4, uv, [0.0; 2], [0.0; 2]))
+}
+
+/// `c` with the highlight's line over it where `uv` is outside what the
+/// mask holds and within its reach of it: at the full opacity where the
+/// nearest of what it reaches is in front of the view's depth there, at
+/// the hidden share where it is behind.
+fn highlight(o: &OutlineUniforms, uv: [f32; 2], tex: &dyn SceneTextures, c: [f32; 4]) -> [f32; 4] {
+    let w = o.highlight[0];
+    let r = o.highlight_rect;
+    let inside = uv[0] >= r[0] && uv[1] >= r[1] && uv[0] <= r[2] && uv[1] <= r[3];
+    if w <= 0.0 || !inside || mask_depth(tex, uv) > 0.0 {
+        return c;
+    }
+    let b = [o.texel[2], o.texel[3]];
+    let (mut near, mut at) = (0.0f32, uv);
+    for k in 0..HIGHLIGHT_TAPS {
+        let a = k as f32 * (core::f32::consts::TAU / HIGHLIGHT_TAPS as f32);
+        let (s, cs) = a.sin_cos();
+        for reach in [w, w * 0.5] {
+            let p = [
+                (uv[0] + cs * reach * o.texel[0]).clamp(0.0, b[0]),
+                (uv[1] + s * reach * o.texel[1]).clamp(0.0, b[1]),
+            ];
+            let m = mask_depth(tex, p);
+            if m > near {
+                (near, at) = (m, p);
+            }
+        }
+    }
+    if near <= 0.0 {
+        return c;
+    }
+    // Nearer is larger: behind the view's depth by more than a hair, hidden.
+    let shown = if near >= view_depth(tex, at) * 0.999 {
+        1.0
+    } else {
+        o.highlight[1]
+    };
+    let k = o.highlight_color;
+    let a = k[3] * shown;
+    [
+        c[0] * (1.0 - a) + k[0] * shown,
+        c[1] * (1.0 - a) + k[1] * shown,
+        c[2] * (1.0 - a) + k[2] * shown,
         c[3] * (1.0 - a) + a,
     ]
 }
@@ -1322,7 +1377,71 @@ mod tests {
             texel: [1.0 / 64.0, 1.0 / 64.0, 1.0, 1.0],
             params: [width, 0.05, crease, 0.0],
             color: [0.0, 0.0, 0.0, 1.0],
+            ..OutlineUniforms::default()
         }
+    }
+
+    /// A highlighted box over `x` in `[0.4, 0.6)` at clip depth 0.4 in the
+    /// mask (slot 4); the view's depth (slot 6) the box's, or a nearer
+    /// cover's (0.6) over `y` past 0.5 when `covered`; the picture gray.
+    struct Masked {
+        covered: bool,
+    }
+
+    impl SceneTextures for Masked {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            let on = (0.4..0.6).contains(&uv[0]);
+            let z = match slot {
+                7 => return [0.5, 0.5, 0.5, 1.0],
+                4 if on => 0.4,
+                4 => 0.0,
+                _ if self.covered && uv[1] > 0.5 => 0.6,
+                _ if on => 0.4,
+                _ => 0.0,
+            };
+            crate::scene::pack_depth(1.0 - z)
+        }
+    }
+
+    #[test]
+    fn a_highlight_rings_its_mask_from_outside_faintly_where_covered() {
+        let u = OutlineUniforms {
+            texel: [1.0 / 64.0, 1.0 / 64.0, 1.0, 1.0],
+            highlight: [2.0, 0.25, 0.0, 0.0],
+            highlight_color: [1.0, 0.0, 0.0, 1.0],
+            highlight_rect: [0.0, 0.0, 1.0, 1.0],
+            ..OutlineUniforms::default()
+        };
+        let x = |px: f32| (px + 0.5) / 64.0 * 2.0 - 1.0;
+        let seen = Masked { covered: false };
+        // The box spans texels 25.6 to 38.4: just outside it, red; inside
+        // it and far from it, the picture.
+        assert_eq!(
+            shade_outline(&u, [x(24.0), 0.5], &seen),
+            [1.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            shade_outline(&u, [x(39.0), 0.5], &seen),
+            [1.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(shade_outline(&u, [x(30.0), 0.5], &seen)[1], 0.5);
+        assert_eq!(shade_outline(&u, [x(10.0), 0.5], &seen)[1], 0.5);
+        // Covered, a quarter of the line.
+        let covered = Masked { covered: true };
+        let c = shade_outline(&u, [x(24.0), -0.5], &covered);
+        assert!((c[0] - (0.5 * 0.75 + 0.25)).abs() < 1e-6, "{c:?}");
+        // Outside its box, nothing.
+        let boxed = OutlineUniforms {
+            highlight_rect: [0.45, 0.0, 1.0, 1.0],
+            ..u
+        };
+        assert_eq!(shade_outline(&boxed, [x(24.0), 0.5], &seen)[0], 0.5);
+        // Off, nothing.
+        let off = OutlineUniforms {
+            highlight: [0.0; 4],
+            ..u
+        };
+        assert_eq!(shade_outline(&off, [x(24.0), 0.5], &seen)[0], 0.5);
     }
 
     #[test]

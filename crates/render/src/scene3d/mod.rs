@@ -58,7 +58,9 @@ pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, Gi};
-pub use post::{AutoExposure, DepthOfField, Grade, MotionBlur, Outline, Post, ToneCurve};
+pub use post::{
+    AutoExposure, DepthOfField, Grade, Highlight, MotionBlur, Outline, Post, ToneCurve,
+};
 pub use resident::SceneModel;
 pub use shadow::Shadows;
 pub use shapes::Shape;
@@ -387,6 +389,8 @@ pub struct SceneFrame {
     bodies: Vec<BodiesRef>,
     /// The point and spot lights.
     lights: Vec<Light>,
+    /// What the post's [`Highlight`] outlines.
+    highlights: Vec<(MeshId, MaterialId, SceneInstance)>,
 }
 
 /// A point light, a spot light with a cone, or a rectangle: its color
@@ -790,6 +794,26 @@ impl SceneFrame {
         self.groups.clear();
         self.bodies.clear();
         self.lights.clear();
+        self.highlights.clear();
+    }
+
+    /// Outline `instance` of `mesh` with the post's
+    /// [`highlight`](Post::highlight): a selection. It is drawn into the
+    /// highlight's mask alone, so what the frame draws it as is pushed as
+    /// well; `material` is its own, for its cut-out. A skinned mesh is not
+    /// outlined.
+    pub fn highlight(
+        &mut self,
+        mesh: impl Into<MeshId>,
+        material: MaterialId,
+        instance: SceneInstance,
+    ) {
+        self.highlights.push((mesh.into(), material, instance));
+    }
+
+    /// What it outlines, in the order they were added.
+    pub fn highlights(&self) -> &[(MeshId, MaterialId, SceneInstance)] {
+        &self.highlights
     }
 
     /// Add `light`. A fill lights with the [`MAX_LIGHTS`] whose reach the
