@@ -622,3 +622,69 @@ fn a_baked_lightmap_shadows_and_occludes_the_ground_it_was_baked_over() {
     assert!(n > 4, "{n} box pixels occluded");
     assert_eq!(brighter, 0);
 }
+
+/// A lightmapped mesh keeps its material's maps: a ground in a green color
+/// map draws as green over a lightmap as without one.
+#[test]
+fn a_lightmapped_mesh_keeps_its_materials_maps() {
+    use viso_render::scene3d::model::{ImageKind, ModelImage};
+    use viso_render::scene3d::{Lightmap, Material, MaterialMaps, SceneMesh, SceneVertex};
+    let corner = |x: f32, z: f32, u: f32, v: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        uv: [u, v],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let ground = SceneMesh::new(
+        vec![
+            corner(-3.0, -3.0, 0.0, 0.0),
+            corner(3.0, -3.0, 1.0, 0.0),
+            corner(-3.0, 3.0, 0.0, 1.0),
+            corner(3.0, 3.0, 1.0, 1.0),
+        ],
+        &[],
+        &[0, 2, 1, 1, 2, 3],
+    );
+    let uv1 = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let open = Lightmap::new(2, 2, vec![255; 4]).expect("four texels");
+    let lit = ground.clone().lit_by(open, &uv1);
+    let green = ModelImage {
+        width: 1,
+        height: 1,
+        rgba: vec![30, 220, 30, 255],
+        kind: ImageKind::Color,
+        mips: Vec::new(),
+        encoded: None,
+    };
+    let mut k = Kit::new();
+    let material =
+        k.r.create_scene_material_mapped(
+            &mut k.gpu,
+            &Material::default(),
+            &MaterialMaps {
+                color: Some(green),
+                ..MaterialMaps::default()
+            },
+        )
+        .expect("mapped");
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    let mut drawn = Vec::new();
+    for (revision, mesh) in [ground, lit].into_iter().enumerate() {
+        let mut group = SceneGroup::new();
+        group.push_mesh(
+            &Arc::new(mesh),
+            material,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+        );
+        let group = Arc::new(group);
+        let mut f = frame(Shadows::NONE);
+        f.push_group(&group);
+        k.r.swap_scene(SLOT, &mut f);
+        drawn.push(at(&k.present(revision as u64 + 1), W / 2, H * 2 / 3));
+    }
+    let [plain, lit] = [drawn[0], drawn[1]];
+    assert!(plain[1] > plain[0] + 40, "green without: {plain:?}");
+    for c in 0..3 {
+        assert!(plain[c].abs_diff(lit[c]) < 8, "{plain:?} {lit:?}");
+    }
+}

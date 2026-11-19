@@ -283,11 +283,13 @@ pub fn lightmapped<B: GpuBackend>(gpu: &mut B) -> Drawn {
     ];
     let plain = SceneMesh::new(vertices, &[[0.8, 0.8, 0.8, 1.0]; 4], &[0, 2, 1, 1, 2, 3]);
     let sun = Lightmap::new(4, 1, vec![0, 0, 255, 255]).expect("four texels");
-    let lit = plain
-        .clone()
-        .lit_by(sun, &[[0.0, 0.5], [1.0, 0.5], [0.0, 0.5], [1.0, 0.5]]);
+    let uv1 = [[0.0, 0.5], [1.0, 0.5], [0.0, 0.5], [1.0, 0.5]];
+    let lit = plain.clone().lit_by(sun.clone(), &uv1);
+    // The same, a red lamp baked over it.
+    let red = viso_gpu::scene::pack_lamp([0.4, 0.0, 0.0]);
+    let lamps = plain.clone().lit_by(sun.with_lamps(vec![red; 4]), &uv1);
     let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
-    for (revision, mesh) in [plain, lit].into_iter().enumerate() {
+    for (revision, mesh) in [plain, lit, lamps].into_iter().enumerate() {
         let mut group = SceneGroup::new();
         group.push_mesh(
             &Arc::new(mesh),
@@ -321,5 +323,17 @@ pub fn check_lightmapped(name: &str, pixels: &[Vec<u8>]) {
     assert!(
         left + 60 < right,
         "{name}: the shadow takes the sun: {left} {right}"
+    );
+    // The baked lamp reddens the shadow: one channel up, the others as
+    // they were.
+    let channels = |frame: usize, x: u32| {
+        let i = ((80 * SIDE + x) * 4) as usize;
+        [0, 1, 2].map(|c| i32::from(pixels[frame][i + c]))
+    };
+    let (was, now) = (channels(1, 24), channels(2, 24));
+    let up: Vec<i32> = (0..3).map(|c| now[c] - was[c]).collect();
+    assert!(
+        up.iter().filter(|&&d| d > 40).count() == 1 && up.iter().all(|&d| d > 40 || d.abs() < 12),
+        "{name}: the lamp reddens the shadow: {was:?} {now:?}"
     );
 }

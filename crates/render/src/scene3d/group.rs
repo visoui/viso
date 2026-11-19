@@ -116,13 +116,15 @@ pub struct SceneMesh {
 /// second texture coordinates (`(0, 0)` the first texel's centre side,
 /// `(1, 1)` the last's). A mesh lit by one takes the directional light as
 /// the lesser of its shadow map's share and the lightmap's; where it holds
-/// the sky's occlusion too, the ambient light takes it.
+/// the sky's occlusion too, the ambient light takes it, and where it holds
+/// still lamps' light, the diffuse color takes that.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lightmap {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) sun: Vec<u8>,
     pub(crate) sky: Option<Vec<u8>>,
+    pub(crate) lamps: Option<Vec<[u8; 4]>>,
 }
 
 impl Lightmap {
@@ -134,6 +136,7 @@ impl Lightmap {
             height,
             sun,
             sky: None,
+            lamps: None,
         })
     }
 
@@ -144,6 +147,23 @@ impl Lightmap {
             self.sky = Some(sky);
         }
         self
+    }
+
+    /// The lightmap holding `lamps`, the light still lamps leave at each
+    /// texel as [`pack_lamp`](viso_gpu::scene::pack_lamp) stores it, too
+    /// (as [`BakeScene::lamps`](super::BakeScene::lamps) bakes it); a
+    /// mesh's material then takes it over its emission's map. Unchanged
+    /// where it does not fill it.
+    pub fn with_lamps(mut self, lamps: Vec<[u8; 4]>) -> Lightmap {
+        if lamps.len() == self.sun.len() {
+            self.lamps = Some(lamps);
+        }
+        self
+    }
+
+    /// The lamps' baked light at each texel, where it holds it.
+    pub fn lamps(&self) -> Option<&[[u8; 4]]> {
+        self.lamps.as_deref()
     }
 
     /// The sky's occlusion at each texel, where it holds it.
@@ -222,10 +242,9 @@ impl SceneMesh {
         } else {
             4
         };
-        let lightmap = self
-            .lightmap
-            .as_ref()
-            .map_or(0, |l| (l.width * l.height) as usize * 4);
+        let lightmap = self.lightmap.as_ref().map_or(0, |l| {
+            (l.width * l.height) as usize * if l.lamps.is_some() { 8 } else { 4 }
+        });
         self.vertices.len() * (SceneVertex::SIZE + VertexExtra::SIZE)
             + self.indices.len() * index
             + lightmap

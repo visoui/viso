@@ -266,7 +266,11 @@ impl Vehicle {
 
     /// Where wheel `k` hangs in its body's frame.
     pub fn mount_of(&self, k: usize) -> Vec3 {
-        let x = if k.is_multiple_of(2) { -self.track } else { self.track };
+        let x = if k.is_multiple_of(2) {
+            -self.track
+        } else {
+            self.track
+        };
         let z = if k < 2 { -self.axles.x } else { self.axles.y };
         Vec3::new(x, self.mount, z)
     }

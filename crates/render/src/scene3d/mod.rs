@@ -69,7 +69,7 @@ mod wind;
 use core::ptr::NonNull;
 use std::sync::Arc;
 
-pub use bake::{BakeScene, OcclusionBake, SunBake};
+pub use bake::{BakeScene, LampBake, OcclusionBake, SunBake};
 use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;

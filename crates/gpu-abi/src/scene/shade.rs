@@ -6,12 +6,13 @@ use core::f32::consts::PI;
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, Hooked, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
-    LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_IMPOSTOR, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL,
-    MATERIAL_SHEEN, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
-    MaterialUniforms, MotionUniforms, PROBE_CASCADES, REFLECT_SLOT, SHADOW_CASCADES,
-    SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot, impostor_pick, length,
-    light_map_uv, normalize, probe_irradiance, scale, sub,
+    LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_LAMPS, MATERIAL_BAKED_SUN, MATERIAL_COAT,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_IMPOSTOR, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP,
+    MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN, MATERIAL_TERRAIN, MATERIAL_UNMAPPED,
+    MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, PROBE_CASCADES,
+    REFLECT_SLOT, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross,
+    dither_keeps, dot, impostor_pick, length, light_map_uv, normalize, probe_irradiance, scale,
+    sub, unpack_lamp,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -1593,7 +1594,13 @@ pub fn shade_mesh_hooked(
                 * ambient_occlusion
                 * f.vertex_occlusion(material);
             let glow = sample(4);
-            let mut emissive: [f32; 3] = core::array::from_fn(|i| glow[i] * material.emissive[i]);
+            // A lightmap's baked lamps stand in the emission's map.
+            let lamps = bits & MATERIAL_BAKED_LAMPS != 0;
+            let mut emissive: [f32; 3] = if lamps {
+                core::array::from_fn(|i| material.emissive[i])
+            } else {
+                core::array::from_fn(|i| glow[i] * material.emissive[i])
+            };
             if rooms_on {
                 emissive = core::array::from_fn(|i| room[i] * emissive[i]);
             }
@@ -1607,6 +1614,12 @@ pub fn shade_mesh_hooked(
             let f0 = mix3([0.04 * specular; 3], c, metallic);
             let f90 = specular + (1.0 - specular) * metallic;
             let albedo = scale(c, 1.0 - metallic);
+            if lamps {
+                let lamp = unpack_lamp(glow);
+                for i in 0..3 {
+                    emissive[i] += albedo[i] * lamp[i];
+                }
+            }
             let alpha = roughness * roughness;
             let variance = 0.15 * (dot(f.normal_dx, f.normal_dx) + dot(f.normal_dy, f.normal_dy));
             let a2 = (alpha * alpha + (2.0 * variance).min(0.2) + flake_wide).clamp(0.0, 1.0);
@@ -1971,6 +1984,50 @@ mod tests {
         let dark = shade_mesh(&frame(), &m, &fragment([0.0, -1.0, 0.0], [0.5; 2]), &Plain).unwrap();
         assert!(lit[0] > 0.3 && dark[0] < 0.01, "{lit:?} {dark:?}");
         assert_eq!(lit[3], 1.0);
+    }
+
+    /// Slot 4 a baked lamp texel, the rest white, the environment black.
+    struct Lamps([u8; 4]);
+
+    impl SceneTextures for Lamps {
+        fn sample(&self, slot: usize, _: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            match slot {
+                4 => self.0.map(|c| f32::from(c) / 255.0),
+                5 => [0.0, 0.0, 0.0, 1.0],
+                _ => [1.0; 4],
+            }
+        }
+    }
+
+    #[test]
+    fn baked_lamps_light_the_diffuse_color_in_place_of_the_emission_map() {
+        assert_eq!(super::super::pack_lamp([0.0; 3]), [0; 4]);
+        for l in [[1.0, 0.5, 0.25], [12.0, 3.0, 0.01], [0.02, 0.01, 0.0]] {
+            let back = unpack_lamp(super::super::pack_lamp(l).map(|c| f32::from(c) / 255.0));
+            for i in 0..3 {
+                assert!(
+                    (back[i] - l[i]).abs() <= l[0].max(l[1]) * 0.01 + 1e-3,
+                    "{l:?} {back:?}"
+                );
+            }
+        }
+        let mut fr = frame();
+        fr.light_dir[3] = 0.0;
+        fr.ambient = [0.0; 4];
+        let mut m = material(Shading::Lit);
+        m.emissive = [0.1, 0.0, 0.0, 0.0];
+        let f = fragment([0.0, 1.0, 0.0], [0.5; 2]);
+        let glow = Lamps(super::super::pack_lamp([2.0, 1.0, 0.0]));
+        let plain = shade_mesh(&fr, &m, &f, &glow).unwrap();
+        m.mode[3] = MATERIAL_BAKED_LAMPS as f32;
+        let baked = shade_mesh(&fr, &m, &f, &glow).unwrap();
+        // The emission's map read as a color, then as the lamps' light on
+        // the base color, tone mapped.
+        assert!(plain[0] < 0.2 && plain[1] < 0.01, "{plain:?}");
+        let want = tonemap([0.1 + 0.5 * 2.0, 0.25 * 1.0, 0.0]);
+        for i in 0..3 {
+            assert!((baked[i] - want[i]).abs() < 0.03, "{baked:?} {want:?}");
+        }
     }
 
     #[test]

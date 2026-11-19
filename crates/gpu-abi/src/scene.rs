@@ -1879,6 +1879,44 @@ pub const MATERIAL_PARALLAX: u32 = 2_097_152;
 /// weighs most.
 pub const MATERIAL_IMPOSTOR: u32 = 4_194_304;
 
+/// [`MaterialUniforms::mode`]`[3]` flag, on a lightmapped mesh: texture
+/// slot 4 holds the lamps' baked light, the irradiance the still point,
+/// spot and rectangle lights leave on each texel as [`pack_lamp`] stores
+/// it, read at the second texture coordinates. The diffuse color takes it,
+/// and the emission is the material's color alone.
+pub const MATERIAL_BAKED_LAMPS: u32 = 8_388_608;
+
+/// The most baked lamp light [`pack_lamp`] stores, in each channel.
+pub const BAKED_LAMP_RANGE: f32 = 16.0;
+
+/// Linear `light` (each channel `0` up to [`BAKED_LAMP_RANGE`]) as the
+/// RGBM texel a baked lamp map holds: the colour over a shared scale in
+/// alpha, so a dim texel keeps its precision.
+pub fn pack_lamp(light: [f32; 3]) -> [u8; 4] {
+    let l = light.map(|c| {
+        if c.is_finite() {
+            c.clamp(0.0, BAKED_LAMP_RANGE)
+        } else {
+            0.0
+        }
+    });
+    let most = l[0].max(l[1]).max(l[2]) / BAKED_LAMP_RANGE;
+    if most <= 0.0 {
+        return [0; 4];
+    }
+    let m = (most * 255.0).ceil().clamp(1.0, 255.0);
+    let k = 255.0 / (m / 255.0 * BAKED_LAMP_RANGE);
+    let c = l.map(|c| (c * k + 0.5).min(255.0) as u8);
+    [c[0], c[1], c[2], m as u8]
+}
+
+/// The light an RGBM `texel` ([`pack_lamp`]'s, read as unit floats) holds.
+#[inline]
+pub fn unpack_lamp(texel: [f32; 4]) -> [f32; 3] {
+    let k = texel[3] * BAKED_LAMP_RANGE;
+    [texel[0] * k, texel[1] * k, texel[2] * k]
+}
+
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
 /// roughness level, the level `k` map `ENV_WIDTH >> k` by

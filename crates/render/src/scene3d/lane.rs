@@ -13,13 +13,13 @@ use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     HOOK_PARAMS, HOOKED_MATERIAL_SIZE, LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH,
-    LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR,
-    MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN, MATERIAL_SWAY,
-    MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
-    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PARTICLE_CHUNK, ParticleUniforms,
-    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
-    SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms,
-    VertexExtra, WaterUniforms, particle_chunk,
+    LOCAL_SHADOWS, MATERIAL_BAKED_LAMPS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
+    MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN,
+    MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
+    MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms, PARTICLE_CHUNK,
+    ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram,
+    Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SLOTS,
+    TaaUniforms, VertexExtra, WaterUniforms, particle_chunk,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -780,8 +780,9 @@ struct GpuGroup {
     buffer: Option<BufferId>,
     /// The meshes it owns, uploaded with it.
     meshes: Vec<MeshId>,
-    /// The materials over its meshes' lightmaps, and the lightmaps.
-    lightmaps: Vec<(MaterialId, TextureId)>,
+    /// The materials over its meshes' lightmaps, the lightmaps and their
+    /// baked lamps.
+    lightmaps: Vec<(MaterialId, TextureId, Option<TextureId>)>,
     runs: Vec<GroupRun>,
     centre: [f32; 3],
     half: [f32; 3],
@@ -1901,16 +1902,42 @@ impl SceneLane {
                     None => l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect(),
                 };
                 backend.write_texture(texture, 0, 0, l.width, l.height, &texels);
-                let mut uniforms = self.material(o.material).1.uniforms;
-                let flags = uniforms.flags() | MATERIAL_BAKED_SUN | (MATERIAL_UV1 << 3);
+                let original = self.material(o.material).1;
+                let mut uniforms = original.uniforms;
+                let mut flags = uniforms.flags() | MATERIAL_BAKED_SUN | (MATERIAL_UV1 << 3);
+                // The material's own maps stay; the lightmap takes the
+                // occlusion map's slot, its lamps the emission's, where the
+                // material does not read that slot its own way.
+                let mut maps = original.maps;
+                maps[3] = Some(texture);
+                let own_fifth = flags & (MATERIAL_TERRAIN | MATERIAL_INTERIOR) != 0;
+                let lamps = l.lamps.as_ref().filter(|_| !own_fifth).map(|lamps| {
+                    let t = backend.create_texture(&TextureDesc {
+                        width: l.width,
+                        height: l.height,
+                        format: TextureFormat::Rgba8Data,
+                        render_target: false,
+                        label: "scene-lightmap-lamps",
+                    });
+                    backend.write_texture(t, 0, 0, l.width, l.height, lamps.as_flattened());
+                    t
+                });
+                if let Some(t) = lamps {
+                    maps[4] = Some(t);
+                    flags |= MATERIAL_BAKED_LAMPS | (MATERIAL_UV1 << 4);
+                }
                 uniforms.mode[3] = flags as f32;
-                let id = self.create_material(
-                    backend,
-                    &uniforms,
-                    [None, None, None, Some(texture), None],
-                    SamplerDesc::LINEAR_CLAMP,
-                );
-                lightmaps.push((id, texture));
+                // Tiled maps keep their sampler; a lightmap alone clamps.
+                let sampler = match maps[..3].iter().any(Option::is_some) {
+                    true => self
+                        .samplers
+                        .iter()
+                        .find(|(_, id)| *id == original.sampler)
+                        .map_or(SamplerDesc::LINEAR_CLAMP, |(d, _)| *d),
+                    false => SamplerDesc::LINEAR_CLAMP,
+                };
+                let id = self.create_material(backend, &uniforms, maps, sampler);
+                lightmaps.push((id, texture, lamps));
                 id
             })
             .collect();
@@ -2096,9 +2123,12 @@ impl SceneLane {
             for mesh in gone.gpu.meshes {
                 self.release_mesh(backend, mesh);
             }
-            for (material, texture) in gone.gpu.lightmaps {
+            for (material, texture, lamps) in gone.gpu.lightmaps {
                 self.release_material(backend, material);
                 backend.destroy_texture(texture);
+                if let Some(lamps) = lamps {
+                    backend.destroy_texture(lamps);
+                }
             }
             if let Some(moved) = self.retained.get(k) {
                 self.retained_at.insert(moved.group.key, k as u32);

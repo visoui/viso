@@ -9076,9 +9076,15 @@ if (mode.x > 1.5) {
     float occlusion = (1.0 + params.w * (occ_map.x - 1.0))
         * (1.0 - occ_params.x * (1.0 - screen_ao)) * vertex_occlusion;
     float3 emissive = float4(material.emissive).xyz;
+    // A lightmap's baked lamps stand in the emission's map.
+    bool lamps_on = (bits & 8388608u) != 0u;
+    float4 glow = float4(1.0);
     if ((bits & 8192u) == 0u) {
-        emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, uv0, uv1),
-            gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz * emissive;
+        glow = emissive_tex.sample(material_samp, uv_set(bits, 64u, uv0, uv1),
+            gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy)));
+        if (!lamps_on) {
+            emissive = glow.xyz * emissive;
+        }
     }
     if (rooms_on) {
         emissive = room * emissive;
@@ -9090,6 +9096,10 @@ if (mode.x > 1.5) {
     float3 f0 = float3(0.04 * specular) + (c - float3(0.04 * specular)) * metallic;
     float f90 = specular + (1.0 - specular) * metallic;
     float3 albedo = c * (1.0 - metallic);
+    if (lamps_on) {
+        // RGBM over BAKED_LAMP_RANGE.
+        emissive = emissive + albedo * glow.xyz * (glow.w * 16.0);
+    }
     float alpha = roughness * roughness;
     // Roughness widened by how fast the normal turns across the pixel, so a
     // highlight never shrinks below what the pixel can hold.

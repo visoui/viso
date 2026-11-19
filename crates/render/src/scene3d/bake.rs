@@ -1,7 +1,7 @@
 //! Light baked over still meshes ahead of time: the triangles of a still
 //! world in a bounding volume hierarchy rays are cast against, each vertex's
-//! ambient occlusion, and a lightmap's sun and sky over a mesh's second
-//! texture coordinates (laid out by [`SceneMesh::unwrap`]).
+//! ambient occlusion, and a lightmap's sun, sky and still lamps over a
+//! mesh's second texture coordinates (laid out by [`SceneMesh::unwrap`]).
 //!
 //! The bake runs on the CPU, over every core where the target has threads;
 //! its rays are a low-discrepancy sequence turned per point, so a bake gives
@@ -9,6 +9,7 @@
 
 use viso_math::Mat4;
 
+use super::Light;
 use super::group::{Lightmap, SceneMesh};
 
 type V3 = [f32; 3];
@@ -482,6 +483,29 @@ impl SunBake {
     }
 }
 
+/// How a bake takes still lamps: `rays` a lamp a texel, aimed over a point
+/// or spot lamp's disc of `radius` (a wider one softens its shadows) or
+/// over a rectangle lamp's face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LampBake {
+    pub rays: u32,
+    pub radius: f32,
+}
+
+impl LampBake {
+    /// 16 rays a lamp, over a lamp five centimetres across.
+    pub const DEFAULT: LampBake = LampBake {
+        rays: 16,
+        radius: 0.025,
+    };
+}
+
+impl Default for LampBake {
+    fn default() -> LampBake {
+        LampBake::DEFAULT
+    }
+}
+
 /// Sample `k` of a point's sequence turned by `seed`: two numbers in `[0, 1)`.
 #[inline]
 pub(crate) fn sample(k: u32, seed: u32) -> (f32, f32) {
@@ -550,6 +574,132 @@ impl BakeScene {
             }
         }
         open as f32 / rays as f32
+    }
+
+    /// The light `lamp` leaves on a point at `p` facing unit `n`, as the
+    /// frame lights it (its color times its intensity, falling off to
+    /// nothing at its range, a spot within its cone), shadowed by the
+    /// world.
+    fn lamp(&self, p: V3, n: V3, lamp: &Light, bake: &LampBake, seed: u32) -> [f32; 3] {
+        let range = lamp.range;
+        let centre = lamp.position.to_array();
+        let to = sub(centre, p);
+        let d2 = dot(to, to).max(1e-4);
+        if range.is_nan() || range <= 0.0 || d2 >= range * range {
+            return [0.0; 3];
+        }
+        let q = d2 / (range * range);
+        let window = (1.0 - q * q).clamp(0.0, 1.0);
+        let window = window * window;
+        let rays = bake.rays.max(1);
+        let lift = self.offset();
+        let from = add(p, scale(n, lift));
+        // How much of it reaches, by the rays to its points that reach.
+        let open = |target: V3| {
+            let t = sub(target, from);
+            let d = dot(t, t).sqrt();
+            d > 1e-6
+                && self.cast(from, scale(t, 1.0 / d), -0.5 * lift, d * 0.999, true) >= d * 0.999
+        };
+        let lit = if let Some(area) = lamp.area {
+            let (ea, eb) = (area.across.to_array(), area.up.to_array());
+            let face = unit(cross(ea, eb));
+            if dot(sub(p, centre), face) <= 0.0 {
+                return [0.0; 3];
+            }
+            // The rectangle's light at its points, each a share of its
+            // area: the cosines at both ends over the squared distance,
+            // eased near it as the frame's is.
+            let spread = 4.0 * dot(ea, ea).sqrt() * dot(eb, eb).sqrt() / core::f32::consts::PI;
+            let mut sum = 0.0;
+            for k in 0..rays {
+                let (u, v) = sample(k, seed);
+                let at = add(
+                    centre,
+                    add(scale(ea, 2.0 * u - 1.0), scale(eb, 2.0 * v - 1.0)),
+                );
+                let t = sub(at, p);
+                let d2 = dot(t, t).max(1e-6);
+                let l = scale(t, 1.0 / d2.sqrt());
+                let (cs, cl) = (dot(n, l), -dot(l, face));
+                if cs > 0.0 && cl > 0.0 && open(at) {
+                    sum += cs * cl / (d2 + spread / rays as f32);
+                }
+            }
+            sum / rays as f32 * window
+        } else {
+            let ll = scale(to, 1.0 / d2.sqrt());
+            let nl = dot(n, ll);
+            if nl <= 0.0 {
+                return [0.0; 3];
+            }
+            let cone = match lamp.spot {
+                Some(spot) => {
+                    let dir = unit(spot.direction.to_array());
+                    let (lo, hi) = (spot.outer.cos(), spot.inner.cos());
+                    let t = ((-dot(ll, dir) - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0);
+                    t * t
+                }
+                None => 1.0,
+            };
+            if cone <= 0.0 {
+                return [0.0; 3];
+            }
+            // Over a disc of the lamp's radius facing the point.
+            let radius = bake.radius.max(0.0);
+            let rays = if radius > 0.0 { rays } else { 1 };
+            let (t, b) = frame(ll);
+            let reached = (0..rays)
+                .filter(|&k| {
+                    let (u, v) = sample(k, seed);
+                    let (s, c) = (v * core::f32::consts::TAU).sin_cos();
+                    let r = radius * u.sqrt();
+                    open(add(centre, add(scale(t, r * c), scale(b, r * s))))
+                })
+                .count();
+            nl * window / d2.max(0.01) * cone * reached as f32 / rays as f32
+        };
+        let e = lamp.intensity.max(0.0) * lit;
+        lamp.color.map(|c| c.max(0.0) * e)
+    }
+
+    /// The light the still `lamps` leave over `mesh`, placed by `at`, at
+    /// `size` texels over its second texture coordinates, each texel as
+    /// [`pack_lamp`](viso_gpu::scene::pack_lamp) stores it, for
+    /// [`Lightmap::with_lamps`]: the lamps the frame then need not light.
+    /// Texels no triangle covers take their covered neighbours'; `None` for
+    /// a size of no texels.
+    pub fn lamps(
+        &self,
+        mesh: &SceneMesh,
+        at: Mat4,
+        size: [u32; 2],
+        lamps: &[Light],
+        bake: LampBake,
+    ) -> Option<Vec<[u8; 4]>> {
+        let [w, h] = size;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let texels = texels(mesh, &at, size);
+        let mut out = vec![[0u8; 4]; (w * h) as usize];
+        parallel(&mut out, w as usize, |start, chunk| {
+            for (k, out) in chunk.iter_mut().enumerate() {
+                let Some((p, n)) = texels[start + k] else {
+                    continue;
+                };
+                let seed = (start + k) as u32 ^ 0x2c1b_3c6d;
+                let mut light = [0.0f32; 3];
+                for (j, lamp) in lamps.iter().enumerate() {
+                    let l = self.lamp(p, n, lamp, &bake, seed.wrapping_add(j as u32 * 0x9e37));
+                    light = add(light, l);
+                }
+                *out = viso_gpu::scene::pack_lamp(light);
+            }
+        });
+        let covered: Vec<bool> = texels.iter().map(Option::is_some).collect();
+        dilate(&mut out, covered, size);
+        Some(out)
     }
 
     /// How far off its surface a ray starts. A ray takes what it meets
@@ -677,7 +827,7 @@ fn texels(mesh: &SceneMesh, at: &Mat4, size: [u32; 2]) -> Vec<Option<(V3, V3)>> 
 
 /// Fills the texels of `values` not `covered` from their covered
 /// neighbours, a ring at a time, a few rings out.
-fn dilate(values: &mut [[u8; 2]], mut covered: Vec<bool>, [w, h]: [u32; 2]) {
+fn dilate<const N: usize>(values: &mut [[u8; N]], mut covered: Vec<bool>, [w, h]: [u32; 2]) {
     let (w, h) = (w as i64, h as i64);
     for _ in 0..4 {
         let mut next = covered.clone();
@@ -687,7 +837,7 @@ fn dilate(values: &mut [[u8; 2]], mut covered: Vec<bool>, [w, h]: [u32; 2]) {
                 if covered[i] {
                     continue;
                 }
-                let (mut sum, mut n) = ([0u32; 2], 0);
+                let (mut sum, mut n) = ([0u32; N], 0);
                 for (dx, dy) in [
                     (-1, 0),
                     (1, 0),
@@ -704,13 +854,14 @@ fn dilate(values: &mut [[u8; 2]], mut covered: Vec<bool>, [w, h]: [u32; 2]) {
                     }
                     let j = (ny * w + nx) as usize;
                     if covered[j] {
-                        sum[0] += u32::from(values[j][0]);
-                        sum[1] += u32::from(values[j][1]);
+                        for (s, &v) in sum.iter_mut().zip(&values[j]) {
+                            *s += u32::from(v);
+                        }
                         n += 1;
                     }
                 }
-                if let (Some(a), Some(b)) = (sum[0].checked_div(n), sum[1].checked_div(n)) {
-                    values[i] = [a as u8, b as u8];
+                if n > 0 {
+                    values[i] = sum.map(|s| (s / n) as u8);
                     next[i] = true;
                 }
             }
@@ -983,6 +1134,151 @@ mod tests {
             "darker by the box"
         );
         assert_eq!(sky[texel(-3.5, 3.5)], 255);
+    }
+
+    /// The texel of `u`, a ground mesh's unwrapping, under world `(x, z)`.
+    fn floor_texel(u: &super::super::unwrap::Unwrapped, x: f32, z: f32) -> usize {
+        let extras = &u.mesh.extras;
+        let corner = |i: usize| (u.mesh.vertices[i].position, extras[i].uv1);
+        let (p0, t0) = corner(0);
+        let (p3, t3) = corner(3);
+        let fx = (x - p0[0]) / (p3[0] - p0[0]);
+        let fz = (z - p0[2]) / (p3[2] - p0[2]);
+        let u_ = (t0[0] + (t3[0] - t0[0]) * fx) * u.size[0] as f32;
+        let v_ = (t0[1] + (t3[1] - t0[1]) * fz) * u.size[1] as f32;
+        (v_ as u32 * u.size[0] + u_ as u32) as usize
+    }
+
+    fn lamp_at(map: &[[u8; 4]], i: usize) -> [f32; 3] {
+        viso_gpu::scene::unpack_lamp(map[i].map(|c| f32::from(c) / 255.0))
+    }
+
+    #[test]
+    fn a_lamp_lights_the_ground_as_the_frame_does_and_a_box_shadows_it() {
+        use super::super::Light;
+        let floor = ground(4.0, 0.0);
+        let block = cube();
+        let at = placed([1.5, 0.25, 0.0], [0.25, 0.25, 0.25]);
+        let scene = BakeScene::new([(&floor, Mat4::IDENTITY), (&block, at)]);
+        let u = floor.unwrap(0.05, 512);
+        let lamp = Light::point(
+            viso_math::Vec3::new(0.0, 1.0, 0.0),
+            [1.0, 0.5, 0.25],
+            1.0,
+            10.0,
+        );
+        let bake = LampBake {
+            rays: 1,
+            radius: 0.0,
+        };
+        let map = scene
+            .lamps(&u.mesh, Mat4::IDENTITY, u.size, &[lamp], bake)
+            .expect("a map");
+        // Under it, its intensity; a unit off, the slant over the square of
+        // the distance, `cos 45° / 2`.
+        let under = lamp_at(&map, floor_texel(&u, 0.0, 0.0));
+        let off = lamp_at(&map, floor_texel(&u, 0.0, 1.0));
+        assert!((under[0] - 1.0).abs() < 0.04, "{under:?}");
+        assert!(
+            (under[1] / under[0] - 0.5).abs() < 0.02,
+            "its color: {under:?}"
+        );
+        assert!((off[0] - 0.3536).abs() < 0.03, "{off:?}");
+        // Behind the box from it, dark; beside the box, lit.
+        assert_eq!(lamp_at(&map, floor_texel(&u, 2.5, 0.0)), [0.0; 3]);
+        assert!(lamp_at(&map, floor_texel(&u, 2.5, 1.5))[0] > 0.02);
+        // Past its range, nothing.
+        let near = Light::point(viso_math::Vec3::new(0.0, 1.0, 0.0), [1.0; 3], 1.0, 2.0);
+        let map = scene
+            .lamps(&u.mesh, Mat4::IDENTITY, u.size, &[near], bake)
+            .expect("a map");
+        assert_eq!(lamp_at(&map, floor_texel(&u, 3.0, 3.0)), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_rectangle_lamp_casts_a_soft_shadow_where_a_point_casts_a_hard_one() {
+        use super::super::Light;
+        let floor = ground(4.0, 0.0);
+        let block = cube();
+        let at = placed([0.0, 1.0, 0.0], [0.25, 0.25, 0.25]);
+        let bare = BakeScene::new([(&floor, Mat4::IDENTITY)]);
+        let scene = BakeScene::new([(&floor, Mat4::IDENTITY), (&block, at)]);
+        let u = floor.unwrap(0.05, 512);
+        let above = viso_math::Vec3::new(0.0, 2.0, 0.0);
+        let rect = Light::point(above, [1.0; 3], 4.0, 20.0).rect(
+            viso_math::Vec3::new(1.0, 0.0, 0.0),
+            viso_math::Vec3::new(0.0, 0.0, 1.0),
+        );
+        let bake = LampBake {
+            rays: 128,
+            radius: 0.0,
+        };
+        let open = bare
+            .lamps(&u.mesh, Mat4::IDENTITY, u.size, &[rect], bake)
+            .expect("a map");
+        let map = scene
+            .lamps(&u.mesh, Mat4::IDENTITY, u.size, &[rect], bake)
+            .expect("a map");
+        let lit = |m: &[[u8; 4]], x: f32| lamp_at(m, floor_texel(&u, x, 0.0))[0];
+        // Under the box, some of the rectangle still shows past it.
+        let (shade, full) = (lit(&map, 0.0), lit(&open, 0.0));
+        assert!(
+            shade > 0.1 * full && shade < 0.8 * full,
+            "{shade} of {full}"
+        );
+        // Out of its shadow, as lit as with no box.
+        assert!((lit(&map, 3.0) - lit(&open, 3.0)).abs() < 0.02 * lit(&open, 3.0));
+        // From the shadow outward it brightens step by step.
+        let steps: Vec<u8> = (0..8)
+            .map(|k| map[floor_texel(&u, k as f32 * 0.2, 0.0)][0])
+            .collect();
+        let mut distinct = steps.clone();
+        distinct.dedup();
+        assert!(distinct.len() >= 5, "{steps:?}");
+        // A point lamp there: black under the box.
+        let point = Light::point(above, [1.0; 3], 4.0, 20.0);
+        let map = scene
+            .lamps(&u.mesh, Mat4::IDENTITY, u.size, &[point], bake)
+            .expect("a map");
+        assert_eq!(lit(&map, 0.0), 0.0);
+        assert!(lit(&map, 1.5) > 0.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn how_long_lamps_take_to_bake() {
+        use super::super::Light;
+        let floor = ground(8.0, 0.0);
+        let block = cube();
+        let at = placed([0.0, 1.0, 0.0], [0.5, 1.0, 0.5]);
+        let scene = BakeScene::new([(&floor, Mat4::IDENTITY), (&block, at)]);
+        let u = floor.unwrap(0.02, 1024);
+        let lamps: Vec<Light> = (0..8)
+            .map(|k| {
+                let a = k as f32 * 0.785;
+                let p = viso_math::Vec3::new(4.0 * a.cos(), 1.5, 4.0 * a.sin());
+                let l = Light::point(p, [1.0; 3], 2.0, 6.0);
+                if k % 2 == 0 {
+                    l.rect(
+                        viso_math::Vec3::new(0.3, 0.0, 0.0),
+                        viso_math::Vec3::new(0.0, 0.0, 0.3),
+                    )
+                } else {
+                    l
+                }
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let map = scene
+            .lamps(&u.mesh, Mat4::IDENTITY, u.size, &lamps, LampBake::DEFAULT)
+            .expect("a map");
+        let took = t.elapsed();
+        eprintln!(
+            "{} texels, {} lamps at {} rays: {took:?}",
+            map.len(),
+            lamps.len(),
+            LampBake::DEFAULT.rays
+        );
     }
 
     #[test]
