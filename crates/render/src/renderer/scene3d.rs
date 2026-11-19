@@ -153,6 +153,19 @@ impl Renderer {
         crate::scene3d::create_particles(&mut self.scene3d, backend, particles)
     }
 
+    /// Make a material laying `decal` over what lies inside the boxes a
+    /// frame pushes it in with [`SceneFrame::push_decal`]; it owns its
+    /// images, destroyed with it by
+    /// [`release_scene_material`](Self::release_scene_material). `None`
+    /// where an image is empty or does not decode on the device.
+    pub fn create_scene_decal<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        decal: &crate::scene3d::Decal,
+    ) -> Option<MaterialId> {
+        crate::scene3d::create_decal(&mut self.scene3d, backend, decal)
+    }
+
     /// Make a material drawing `interior`'s facade with rooms behind its
     /// windows, for scenes to draw building meshes in with
     /// [`SceneFrame::push_with`]; it owns the images it uploads, destroyed

@@ -31,6 +31,7 @@ mod bake;
 mod bodies;
 mod clusters;
 mod cull;
+mod decal;
 mod environment;
 mod fog;
 mod grass;
@@ -62,6 +63,8 @@ pub use bake::{BakeScene, OcclusionBake, SunBake, Unwrapped};
 use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;
+pub use decal::Decal;
+pub(crate) use decal::create as create_decal;
 pub use environment::{Environment, EnvironmentSun};
 pub use fog::FogVolume;
 pub use grass::{Grass, GrassField};
@@ -613,6 +616,7 @@ pub struct SceneFrame {
     batches: Batches,
     sprites: Vec<SceneSprite>,
     particles: Vec<ParticleEmitter>,
+    decals: Vec<(MaterialId, SceneInstance)>,
     skinned: Vec<SkinnedDraw>,
     /// The skinned draws' palettes: three rows of each joint's affine.
     joints: Vec<[f32; 4]>,
@@ -1025,6 +1029,7 @@ impl SceneFrame {
         self.batches.clear();
         self.sprites.clear();
         self.particles.clear();
+        self.decals.clear();
         self.skinned.clear();
         self.joints.clear();
         self.morphed.clear();
@@ -1320,6 +1325,21 @@ impl SceneFrame {
     /// The particle emitters, in the order they were pushed.
     pub fn particles(&self) -> &[ParticleEmitter] {
         &self.particles
+    }
+
+    /// Lay decal `material` (made by
+    /// [`Renderer::create_scene_decal`](crate::Renderer::create_scene_decal))
+    /// over the opaque surfaces inside the box `instance` places
+    /// [`Shape::Cube`] in, its
+    /// color tinting the decal's; drawn over the opaque meshes, under the
+    /// blended ones.
+    pub fn push_decal(&mut self, material: MaterialId, instance: SceneInstance) {
+        self.decals.push((material, instance));
+    }
+
+    /// The decals, in the order they were pushed.
+    pub fn decals(&self) -> &[(MaterialId, SceneInstance)] {
+        &self.decals
     }
 
     /// How many instances and sprites the frame holds, its body sets'

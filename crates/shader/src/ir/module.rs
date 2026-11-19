@@ -1847,6 +1847,17 @@ static SCENE_PARTICLE_BINDINGS: SceneBindings = SceneBindings {
     samplers: &["flip_samp", "linear_samp", "point_samp"],
 };
 
+/// The decal program's varyings: the box's back face in the world, and
+/// the box's world-to-box affine, three rows.
+static SCENE_DECAL_VARYINGS: &[Varying] = &[
+    Varying::new("position", IrType::F32X4, " [[position]]", ""),
+    Varying::new("world", IrType::F32X3, "", ""),
+    Varying::new("inv0", IrType::F32X4, " [[flat]]", ""),
+    Varying::new("inv1", IrType::F32X4, " [[flat]]", ""),
+    Varying::new("inv2", IrType::F32X4, " [[flat]]", ""),
+    Varying::new("tint", IrType::F32X4, " [[flat]]", ""),
+];
+
 /// A texture slot an occlusion pass binds but does not read.
 const fn unread(name: &'static str) -> IrTexture {
     IrTexture { name, sampler: 0 }
@@ -2482,6 +2493,20 @@ pub fn scene_particles_ir() -> ShaderIr {
     )
 }
 
+/// Decals (`viso_gpu_abi::scene::SceneProgram::Decal`): a box placed as
+/// a mesh is, shaded as `viso_gpu_abi::scene::shade_decal` shades it, over
+/// the mesh program's bindings with the view's depth in slot 9.
+pub fn scene_decal_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_DECAL_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_DECAL_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_DECAL_FRAGMENT_BODY,
+    )
+}
+
 /// Glass (`viso_gpu_abi::scene::SceneProgram::Glass`), as
 /// `viso_gpu_abi::scene::shade_glass` computes it: the mesh program's
 /// layouts and bindings, the picture under it in slot 7 and the view's
@@ -2826,7 +2851,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 38] {
+pub fn scene_program_irs() -> [ShaderIr; 39] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2866,6 +2891,7 @@ pub fn scene_program_irs() -> [ShaderIr; 38] {
         scene_glass_ir(),
         scene_behind_ir(),
         scene_particles_ir(),
+        scene_decal_ir(),
     ]
 }
 
@@ -7782,6 +7808,207 @@ if (ambient.w > 0.5) {
     col = clamp(col, 0.0, 1.0);
 }
 return float4(col * alpha, alpha * (1.0 - look.w));";
+
+const SCENE_DECAL_VERTEX_BODY: &str = "\
+VertexIn v = verts[vid];
+InstanceIn inst = instances[iid];
+float3 p = float3(v.position);
+float4 r0 = float4(inst.row0);
+float4 r1 = float4(inst.row1);
+float4 r2 = float4(inst.row2);
+float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+// The world-to-box affine: the cofactors' transpose over the determinant.
+float3 a = r0.xyz;
+float3 b = r1.xyz;
+float3 c = r2.xyz;
+float3 tr = float3(r0.w, r1.w, r2.w);
+float3 c0 = cross(b, c);
+float3 c1 = cross(c, a);
+float3 c2 = cross(a, b);
+float det = dot(a, c0);
+VOut out;
+out.inv0 = float4(0.0, 0.0, 0.0, 2.0);
+out.inv1 = float4(0.0, 0.0, 0.0, 2.0);
+out.inv2 = float4(0.0, 0.0, 0.0, 2.0);
+if (abs(det) >= 1e-12) {
+    float k = 1.0 / det;
+    float3 i0 = float3(c0.x, c1.x, c2.x) * k;
+    float3 i1 = float3(c0.y, c1.y, c2.y) * k;
+    float3 i2 = float3(c0.z, c1.z, c2.z) * k;
+    out.inv0 = float4(i0, -dot(i0, tr));
+    out.inv1 = float4(i1, -dot(i1, tr));
+    out.inv2 = float4(i2, -dot(i2, tr));
+}
+out.position = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
+    + float4(u.view_proj2) * world.z + float4(u.view_proj3);
+out.world = world;
+out.tint = float4(inst.color);
+return out;";
+
+const SCENE_DECAL_FRAGMENT_BODY: &str = "\
+float4 camera = float4(u.camera);
+float3 eye = camera.xyz;
+float2 texel = float4(u.occlusion).yz;
+float2 here = in.position.xy * texel;
+float held = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(here / texel) + float2(0.5)) * texel,
+    gradient2d(float2(0.0), float2(0.0))));
+float3 dir = normalize(in.world - eye);
+float4 ce = float4(u.view_proj0) * eye.x + float4(u.view_proj1) * eye.y
+    + float4(u.view_proj2) * eye.z + float4(u.view_proj3);
+float3 ahead = eye + dir;
+float4 vd = float4(u.view_proj0) * ahead.x + float4(u.view_proj1) * ahead.y
+    + float4(u.view_proj2) * ahead.z + float4(u.view_proj3) - ce;
+float den = vd.z - held * vd.w;
+float found = 0.0;
+float t = 0.0;
+if (held > 0.0000001 && abs(den) > 1e-12) {
+    found = 1.0;
+    t = (held * ce.w - ce.z) / den;
+}
+float3 p = eye + dir * t;
+float4 inv0 = in.inv0;
+float4 inv1 = in.inv1;
+float4 inv2 = in.inv2;
+float3 local = float3(dot(inv0.xyz, p) + inv0.w, dot(inv1.xyz, p) + inv1.w, dot(inv2.xyz, p) + inv2.w);
+float2 uv = float2(local.x * 0.5 + 0.5, 0.5 - local.z * 0.5);
+// The surface and the picture at the pixels beside, before any is dropped.
+float3 p_dx = dfdx(p);
+float3 p_dy = dfdy(p);
+float2 uv_dx = dfdx(uv);
+float2 uv_dy = dfdy(uv);
+if (found < 0.5 || abs(local.x) > 1.0 || abs(local.y) > 1.0 || abs(local.z) > 1.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+uint bits = uint(float4(material.mode).w);
+float4 tint = in.tint;
+float tint_a = tint.w;
+if (tint_a <= 0.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float4 picture = float4(1.0);
+if ((bits & 512u) == 0u) {
+    picture = base_tex.sample(material_samp, uv, gradient2d(uv_dx, uv_dy));
+}
+float4 base = picture * float4(material.base_color) * float4(tint.xyz / tint_a, tint_a);
+// The surface's normal, toward the eye; how far it turns from the box's up.
+float3 to_eye = -normalize(p - eye);
+float3 n_s = cross(p_dx, p_dy);
+if (length(n_s) < 1e-12) {
+    n_s = to_eye;
+}
+n_s = normalize(n_s);
+if (dot(n_s, to_eye) < 0.0) {
+    n_s = -n_s;
+}
+float3 up = normalize(inv1.xyz);
+float4 layers = float4(material.layers);
+float facing = clamp((dot(n_s, up) - layers.x) / max(layers.y - layers.x, 0.0001), 0.0, 1.0);
+float edge = clamp((1.0 - abs(local.y)) / 0.2, 0.0, 1.0);
+float alpha = base.w * facing * edge;
+if (alpha <= 0.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float4 params = float4(material.params);
+float3 n = n_s;
+if ((bits & 1u) != 0u) {
+    float4 m = float4(1.0);
+    if ((bits & 2048u) == 0u) {
+        m = normal_tex.sample(material_samp, uv, gradient2d(uv_dx, uv_dy));
+    }
+    float3 tn = float3((m.x * 2.0 - 1.0) * params.z, (m.y * 2.0 - 1.0) * params.z, m.z * 2.0 - 1.0);
+    float3 across = inv0.xyz;
+    float3 tt = across - n_s * dot(n_s, across);
+    if (length(tt) > 0.000001) {
+        tt = normalize(tt);
+        float3 bt = cross(n_s, tt);
+        n = normalize(tt * tn.x + bt * tn.y + n_s * tn.z);
+    }
+}
+float3 albedo = base.xyz;
+float roughness = clamp(params.y, 0.045, 1.0);
+float alpha_r = roughness * roughness;
+float a2 = alpha_r * alpha_r;
+float4 light_dir = float4(u.light_dir);
+float3 l = light_dir.xyz;
+float sun = light_dir.w;
+float nl = max(dot(n, l), 0.0);
+float nv = max(dot(n, to_eye), 0.0001);
+float4 light_color = float4(u.light_color);
+float3 col = float3(0.0);
+if (sun > 0.0 && nl > 0.0) {
+    float shadow = 1.0;
+    float4 sp = float4(u.shadow_params);
+    if (sp.x > 0.0) {
+        int kc = 4;
+        float3 sq = float3(0.0);
+        for (int ca = 0; ca < 4; ++ca) {
+            int kt = 3 - ca;
+            float3 qt = cascade_point(float4(u.shadow[kt * 4]), float4(u.shadow[kt * 4 + 1]),
+                float4(u.shadow[kt * 4 + 2]), p);
+            if (in_cascade(qt)) {
+                kc = kt;
+                sq = qt;
+            }
+        }
+        if (kc < 4) {
+            float4 sa = float4(u.shadow_atlas);
+            float e = sp.y;
+            float tu = clamp((floor((sq.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
+            float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
+        }
+    }
+    float3 h = normalize(l + to_eye);
+    float nh = max(dot(n, h), 0.0);
+    float vh = max(dot(to_eye, h), 0.0);
+    float fresnel = 0.04 + 0.96 * pow(1.0 - vh, 5.0);
+    float spec = ggx(nh, a2) * smith(nv, nl, a2) * 3.14159265;
+    float e = sun * nl * shadow;
+    col = (float3(fresnel * spec) + albedo * (1.0 - fresnel)) * light_color.xyz * e;
+}
+float3 sky = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n.y + float4(u.sh[2]).xyz * n.z
+    + float4(u.sh[3]).xyz * n.x + float4(u.sh[4]).xyz * (n.x * n.y)
+    + float4(u.sh[5]).xyz * (n.y * n.z) + float4(u.sh[6]).xyz * (3.0 * n.z * n.z - 1.0)
+    + float4(u.sh[7]).xyz * (n.x * n.z) + float4(u.sh[8]).xyz * (n.x * n.x - n.y * n.y);
+sky = max(sky, float3(0.0));
+float4 ambient = float4(u.ambient);
+col = col + albedo * sky * ambient.x;
+col = col * camera.w;
+if (ambient.w < 0.5) {
+    col = tonemap(col);
+}
+float dist = length(p - eye);
+float4 fog_color = float4(u.fog);
+float fog_start = ambient.z;
+float fog_k = light_color.w;
+float fog_through = max(dist - fog_start, 0.0);
+float fog_depth = fog_color.w * fog_through;
+if (fog_k > 0.0 && fog_through > 0.0) {
+    float fog_y0 = eye.y + (p.y - eye.y) * (min(fog_start, dist) / max(dist, 1e-6));
+    float fog_a = fog_k * (p.y - fog_y0);
+    float fog_shape = 1.0 - 0.5 * fog_a;
+    if (abs(fog_a) >= 1e-4) {
+        fog_shape = (1.0 - exp(-fog_a)) / fog_a;
+    }
+    fog_depth = fog_depth * exp(min(-fog_k * (fog_y0 - float4(u.motion).y), 80.0)) * fog_shape;
+}
+float fog = 1.0 - exp(-fog_depth);
+if (fog_color.w <= 0.0 || fog_through <= 0.0) {
+    fog = 0.0;
+}
+col = col + (fog_color.xyz - col) * fog;
+if (ambient.w > 0.5) {
+    col = min(max(col, float3(0.0)), float3(60000.0));
+} else {
+    col = clamp(col, 0.0, 1.0);
+}
+return float4(col * alpha, alpha);";
 
 /// The mesh program's fragment over vertices without extras: the first
 /// texture coordinate set in the second's place, a white vertex color.

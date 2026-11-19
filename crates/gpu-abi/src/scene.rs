@@ -259,11 +259,16 @@ pub enum SceneProgram {
     /// atlas slot 6, the view's depth slot 9. Uniform slot 1 holds the
     /// [`ParticleUniforms`].
     Particles = 39,
+    /// Decals ([`shade_decal`]): a box's back faces in a decal's material,
+    /// laying its picture (slot 0, its normal map slot 2) over the opaque
+    /// surfaces in it the view's depth (slot 9) holds; the shadow atlas is
+    /// slot 6. Its bind group is the mesh program's but for slot 9.
+    Decal = 40,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 40] = [
+    pub const ALL: [SceneProgram; 41] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -304,6 +309,7 @@ impl SceneProgram {
         SceneProgram::Glass,
         SceneProgram::Behind,
         SceneProgram::Particles,
+        SceneProgram::Decal,
     ];
 
     /// The vertex layout it reads.
@@ -2043,6 +2049,7 @@ impl MaterialUniforms {
     }
 }
 
+mod decal;
 mod glass;
 mod grass;
 mod particles;
@@ -2052,6 +2059,7 @@ mod shade;
 mod sway;
 mod water;
 
+pub use decal::{affine_inverse, shade_decal};
 pub use glass::{shade_behind, shade_glass};
 pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
 pub use particles::{

@@ -15,9 +15,9 @@ use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
-    BakeScene, Camera, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField, Highlight,
-    Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline, ParticleEmitter,
-    Particles, Post, ProbeGrid, ProbeLight, Probes, River, SceneFrame, SceneMesh,
+    BakeScene, Camera, Decal, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField,
+    Highlight, Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline,
+    ParticleEmitter, Particles, Post, ProbeGrid, ProbeLight, Probes, River, SceneFrame, SceneMesh,
     ScreenReflections, Shadows, Shape, Sky, Sway, Terrain, TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
@@ -160,6 +160,9 @@ enum Floor {
     /// Emitters among the shapes: sixteen each of smoke, fire and sparks,
     /// and a cloud of dust `n` strong.
     Particles(u32),
+    /// `n` decals over the ground about the shapes, each a picture with a
+    /// normal map.
+    Decals(u32),
     Sky(Sky),
     Dome(Dome),
 }
@@ -332,7 +335,7 @@ fn run_through_with(
                     ..Material::default()
                 },
             )),
-            Floor::Sky(_) | Floor::Dome(_) | Floor::Particles(_) => None,
+            Floor::Sky(_) | Floor::Dome(_) | Floor::Particles(_) | Floor::Decals(_) => None,
         });
     // The particles' looks: smoke, fire, sparks and the dust.
     let looks: Vec<MaterialId> = match &backdrop {
@@ -350,6 +353,39 @@ fn run_through_with(
         .filter_map(|p| r.create_scene_particles(&mut gpu, p))
         .collect(),
         _ => Vec::new(),
+    };
+    // The decals' look: a soft stain with a rippled normal map.
+    let decal = match &backdrop {
+        Some(Floor::Decals(_)) => {
+            let n = 64u32;
+            let mut color = Vec::new();
+            let mut normal = Vec::new();
+            for y in 0..n {
+                for x in 0..n {
+                    let (u, v) = (x as f32 / n as f32 - 0.5, y as f32 / n as f32 - 0.5);
+                    let r = (u * u + v * v).sqrt() * 2.0;
+                    let a = ((1.0 - r) * 3.0).clamp(0.0, 1.0);
+                    color.extend([90, 60, 40, (a * 255.0) as u8]);
+                    let s = (r * 20.0).sin();
+                    normal.extend([
+                        (128.0 + 60.0 * s * u) as u8,
+                        (128.0 + 60.0 * s * v) as u8,
+                        230,
+                        255,
+                    ]);
+                }
+            }
+            let image = |rgba, kind| ModelImage::mipped(n, n, rgba, kind);
+            r.create_scene_decal(
+                &mut gpu,
+                &Decal {
+                    image: Some(image(color, ImageKind::Color)),
+                    normal: Some(image(normal, ImageKind::Normal)),
+                    ..Decal::default()
+                },
+            )
+        }
+        _ => None,
     };
     let photographed = matches!(backdrop, Some(Floor::Dome(_))).then(photographed_sky);
     let mut fill = 0.0;
@@ -393,6 +429,20 @@ fn run_through_with(
                 });
             }
             next.push_particles(ParticleEmitter::new(dust, vec3(0.0, 3.0, 0.0), t));
+        }
+        if let (Some(decal), Some(Floor::Decals(n))) = (decal, &backdrop) {
+            for k in 0..*n {
+                let (x, z) = ((k % 16) as f32 * 2.0 - 15.0, (k / 16) as f32 * 2.0 - 15.0);
+                next.push_decal(
+                    decal,
+                    instance(
+                        vec3(x, 0.0, z),
+                        Quat::from_axis_angle(vec3(0.0, 1.0, 0.0), k as f32),
+                        vec3(1.2, 0.5, 1.2),
+                        LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+                    ),
+                );
+            }
         }
         if let (Some(trees), Some(Floor::Forest(_))) = (glossy, &backdrop) {
             for i in 0..400 {
@@ -949,6 +999,34 @@ fn what_swaying_costs() {
                 None,
                 &[],
                 Some(Floor::Forest(swaying)),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_decals_cost() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("no decals", None),
+            ("64 decals", Some(Floor::Decals(64))),
+            ("256 decals", Some(Floor::Decals(256))),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                floor,
             );
         }
     }

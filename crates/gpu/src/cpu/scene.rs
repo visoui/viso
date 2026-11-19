@@ -21,12 +21,12 @@ use crate::scene::{
     MeshFragment, MotionBlurUniforms, MotionUniforms, OutlineUniforms, ParticleUniforms,
     PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex,
     ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
-    TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, grass_vertex, normalize,
-    particle_vertex, shade_ao, shade_ao_blur, shade_behind, shade_bloom_down, shade_bloom_up,
-    shade_depth, shade_dof, shade_dof_down, shade_dof_gather, shade_gi, shade_glass, shade_grass,
-    shade_mesh, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
-    shade_motion_streak, shade_motion_tile, shade_outline, shade_particle, shade_post,
-    shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water,
+    TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse, grass_vertex,
+    normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind, shade_bloom_down,
+    shade_bloom_up, shade_decal, shade_depth, shade_dof, shade_dof_down, shade_dof_gather,
+    shade_gi, shade_glass, shade_grass, shade_mesh, shade_meter, shade_motion, shade_motion_blur,
+    shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline, shade_particle,
+    shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water,
     shade_water_filter, shade_water_trace, skin_vertex, sway, water_vertex,
 };
 
@@ -80,6 +80,8 @@ struct Flat {
     color: [f32; 4],
     fade: f32,
     moved: [f32; 3],
+    /// A decal box's world-to-box affine.
+    inverse: [[f32; 4]; 3],
 }
 
 /// A vertex in clip space with what the fragment interpolates.
@@ -504,6 +506,11 @@ pub(super) fn run<P: Px>(
                 color: instance.color,
                 fade: instance.fade([frame.camera[0], frame.camera[1], frame.camera[2]]),
                 moved: [instance.motion[0], instance.motion[1], instance.motion[2]],
+                inverse: if program == SceneProgram::Decal {
+                    affine_inverse(&instance.rows)
+                } else {
+                    [[0.0; 4]; 3]
+                },
             };
             // A screen or water program reads no instance, so draws whatever
             // fade the one it is given has; a grass tile or a particle chunk
@@ -909,6 +916,13 @@ fn shade(
         SceneProgram::Particles => {
             shade_particle(draw.frame, draw.particles, &fragment, draw.bound)
         }
+        SceneProgram::Decal => shade_decal(
+            draw.frame,
+            draw.material,
+            &fragment,
+            &flat.inverse,
+            draw.bound,
+        ),
         SceneProgram::MotionStreak => Some(shade_motion_streak(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionTile => Some(shade_motion_tile(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionNear => Some(shade_motion_near(draw.blur, ndc, draw.bound)),

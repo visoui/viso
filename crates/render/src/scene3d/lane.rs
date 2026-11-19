@@ -290,6 +290,8 @@ struct GpuMaterial {
     /// Particles: its buffer holds their block, drawn by the particle
     /// program where a frame's emitters place them.
     particles: Option<ParticleLook>,
+    /// A decal: drawn by the decal program over a box a frame pushes it in.
+    decal: bool,
     /// Distinguishes it from a material that held its id before.
     generation: u32,
 }
@@ -1241,6 +1243,9 @@ pub(crate) struct SceneLane {
     particle_pipelines: [Option<PipelineId>; 2],
     /// A particle chunk's template, once a frame draws particles.
     particle_mesh: Option<GpuMesh>,
+    /// The decal program's pipelines, into the target's format and into a
+    /// picture past white.
+    decal_pipelines: [Option<PipelineId>; 2],
     /// The frames' passes' pipelines.
     pass_pipelines: PassPipelines,
     /// The motion program's pipelines by [`depth_index`], into a packed
@@ -2205,6 +2210,13 @@ impl SceneLane {
         id
     }
 
+    /// Have material `id` drawn as a decal.
+    pub(crate) fn mark_decal(&mut self, id: MaterialId) {
+        if let Some(Some(m)) = self.materials.get_mut(id.index()) {
+            m.decal = true;
+        }
+    }
+
     /// Make a material of particles `uniforms`, placed by `look`, its
     /// flipbook `flipbook` its own, sampled by `sampler`.
     pub(crate) fn create_particles<B: GpuBackend>(
@@ -2255,6 +2267,7 @@ impl SceneLane {
             plain: false,
             owns_maps: true,
             particles: Some(look),
+            decal: false,
             generation: self.generation,
         });
         MaterialId(id)
@@ -2384,6 +2397,7 @@ impl SceneLane {
                 && maps.iter().all(Option::is_none),
             owns_maps: false,
             particles: None,
+            decal: false,
             generation: self.generation,
         }
     }
@@ -2841,6 +2855,8 @@ impl SceneLane {
         let mut has_glass = false;
         // Particles fading by the view's depth.
         let mut has_soft_particles = false;
+        // Decals, which find what they cover by the view's depth.
+        let mut has_decals = false;
         let mut casters = core::mem::take(&mut self.casters);
         casters.clear();
         let mut slot = self.slots[i].take().expect("the caller checked the slot");
@@ -3744,6 +3760,34 @@ impl SceneLane {
                     pipeline: 0,
                 });
             }
+        }
+        // The decals' boxes, drawn first of the blended, over the opaque.
+        for &(material, instance) in slot.frame.decals() {
+            if !self
+                .materials
+                .get(material.index())
+                .is_some_and(|m| m.is_some_and(|m| m.decal))
+            {
+                continue;
+            }
+            let r = instance.rows;
+            let half = core::array::from_fn(|i| r[i][0].abs() + r[i][1].abs() + r[i][2].abs());
+            if !frustum.sees([r[0][3], r[1][3], r[2][3]], half) {
+                self.stats.culled += 1;
+                continue;
+            }
+            has_decals = true;
+            blended.push(Blended {
+                depth: f32::MAX,
+                material,
+                mesh: Shape::Cube.into(),
+                skin: None,
+                instance,
+                pipeline: 0,
+            });
+        }
+        if has_decals {
+            self.mesh(backend, Shape::Cube.into());
         }
         if !blended.is_empty() {
             self.mesh(backend, Shape::Plane.into());
@@ -4914,7 +4958,7 @@ impl SceneLane {
         });
         // Glass and soft particles read the view's depth, so draw through a
         // chain that holds it.
-        let reads_depth = has_glass || has_soft_particles;
+        let reads_depth = has_glass || has_soft_particles || has_decals;
         if slot.post.as_ref().is_some_and(|c| {
             !(chained || reads_depth)
                 || c.size != size
@@ -5252,8 +5296,11 @@ impl SceneLane {
         // The highlights' groups as well, which draw no mesh program.
         let meshes = draws[..glass_first].iter().map(|d| (d, true));
         for (d, meshed) in meshes.chain(highlights.iter().map(|d| (d, false))) {
-            // Particles take groups of their own.
-            if meshed && self.material(d.material).1.particles.is_some() {
+            // Particles and decals take groups of their own.
+            if meshed && {
+                let gpu = self.material(d.material).1;
+                gpu.particles.is_some() || gpu.decal
+            } {
                 continue;
             }
             if meshed {
@@ -5352,12 +5399,14 @@ impl SceneLane {
             .and_then(|c| c.view_depth)
             .unwrap_or(shared.white);
         let mut particles_drawn = false;
+        let mut decals_drawn = false;
         for d in &draws[..glass_first] {
             let (material, gpu) = self.material(d.material);
-            if gpu.particles.is_none() {
+            if gpu.particles.is_none() && !gpu.decal {
                 continue;
             }
-            particles_drawn = true;
+            particles_drawn |= gpu.particles.is_some();
+            decals_drawn |= gpu.decal;
             let key = [bound[0], bound[1], shared.white, bound[3], view_depth];
             let index = material.index();
             if slot.glass_groups.len() <= index {
@@ -5386,10 +5435,18 @@ impl SceneLane {
                 Binding::Sampler(shared.point),
             ]);
             let group = backend.create_bind_group(&BindGroupDesc {
-                label: "scene-particles",
+                label: if gpu.decal {
+                    "scene-decal"
+                } else {
+                    "scene-particles"
+                },
                 bindings,
             });
             slot.glass_groups[index] = Some((gpu.generation, key, group));
+        }
+        if decals_drawn {
+            self.decal_pipelines[usize::from(hdr)]
+                .get_or_insert_with(|| decal_pipeline(backend, hdr));
         }
         if particles_drawn {
             self.particle_pipelines[usize::from(hdr)]
@@ -6042,20 +6099,30 @@ impl SceneLane {
                     commands.extend(sky);
                     commands.extend(water.into_iter().flatten());
                 }
-                // A run of particle chunks, over their template.
+                // A run of particle chunks over their template, or of decals'
+                // boxes.
                 if let Some(Some(gpu)) = self.materials.get(draw.material.index())
-                    && gpu.particles.is_some()
+                    && (gpu.particles.is_some() || gpu.decal)
                 {
                     let group = slot
                         .glass_groups
                         .get(draw.material.index())
                         .copied()
                         .flatten();
-                    if let (Some((_, _, group)), Some(mesh), Some(pipeline)) = (
-                        group,
-                        self.particle_mesh,
-                        self.particle_pipelines[usize::from(hdr)],
-                    ) {
+                    let (mesh, pipeline) = if gpu.decal {
+                        (
+                            self.meshes.get(draw.mesh.index()).copied().flatten(),
+                            self.decal_pipelines[usize::from(hdr)],
+                        )
+                    } else {
+                        (
+                            self.particle_mesh,
+                            self.particle_pipelines[usize::from(hdr)],
+                        )
+                    };
+                    if let (Some((_, _, group)), Some(mesh), Some(pipeline)) =
+                        (group, mesh, pipeline)
+                    {
                         let (geometry, instance_offset) = instanced(&mesh, draw.first, draw.count);
                         commands.push(DrawCommand {
                             pipeline,
@@ -6974,6 +7041,34 @@ fn particle_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
             depth: Some(DepthState::REVERSED_TEST_ONLY),
             cull: CullMode::None,
+            blend: BlendMode::PremultipliedOver,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The decals' pipeline: their boxes' back faces, so a box the eye is in
+/// is drawn too, blended over what lies behind, the depth neither tested
+/// nor written (what they cover lies in front of their back faces), into
+/// the target's format or a picture past white.
+fn decal_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+    let program = SceneProgram::Decal;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-decal",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(hdr) << 12,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            depth: Some(DepthState {
+                format: TextureFormat::Depth32Float,
+                compare: CompareFunction::Always,
+                write: false,
+            }),
+            cull: CullMode::Front,
             blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),
         },
