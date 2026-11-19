@@ -506,17 +506,28 @@ fn a_web_build_is_a_bundle_shaped_by_its_profile() {
 }
 
 /// The modification time of every file Cargo wrote for the release build
-/// under `root`: its binary and the facade's library.
+/// under `root`: its binary and the facade's library, wherever under the
+/// release directory this Cargo lays them (`deps/`, or a unit's own
+/// `build/<package>/<hash>/out/`).
 fn release_outputs(root: &Path) -> Vec<(String, std::time::SystemTime)> {
     let mut out = Vec::new();
-    for dir in [
-        root.join("target/release"),
-        root.join("target/release/deps"),
-    ] {
+    let mut dirs = vec![root.join("target/release")];
+    while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(&dir).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name == "probe" || name == "probe.exe" || name.starts_with("libviso-") {
-                out.push((name, entry.metadata().unwrap().modified().unwrap()));
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                if name != "incremental" {
+                    dirs.push(entry.path());
+                }
+            } else if name == "probe" || name == "probe.exe" || name.starts_with("libviso-") {
+                let at = entry
+                    .path()
+                    .strip_prefix(root)
+                    .unwrap()
+                    .display()
+                    .to_string();
+                out.push((at, meta.modified().unwrap()));
             }
         }
     }
