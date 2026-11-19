@@ -338,6 +338,15 @@ pub fn shade_taa(taa: &TaaUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [
     let t = [taa.texel[0], taa.texel[1]];
     let b = [taa.texel[2], taa.texel[3]];
     let c = tap(tex, 7, uv, b);
+    // An accumulation: its share of the mean, the history unmoved.
+    if taa.params[3] > 0.5 {
+        let keep = taa.params[0];
+        if keep >= 1.0 {
+            return c;
+        }
+        let h = tap(tex, 5, uv, b);
+        return core::array::from_fn(|i| c[i] * keep + h[i] * (1.0 - keep));
+    }
     let (mut lo, mut hi) = (c, c);
     // The nearest depth about it, so an edge moves with what is in front.
     let mut z = view_depth(tex, uv);

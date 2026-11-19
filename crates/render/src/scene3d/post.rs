@@ -77,6 +77,15 @@ pub struct Post {
     pub outline: Outline,
     /// Streaking what moved on the picture, as a camera's open shutter.
     pub motion_blur: MotionBlur,
+    /// The sample of an accumulation this fill draws: the picture is the
+    /// mean of this fill and those before it since a `Some(0)`, each drawn
+    /// a sub-pixel step aside along a sequence that does not repeat, so a
+    /// still converges on a supersampled picture and fills drawn at
+    /// successive moments average into a motion-blurred one, for an
+    /// export. It resolves as TAA does, without reprojecting or clamping
+    /// the history; a history of half floats holds a few hundred samples
+    /// before the later ones stop moving it.
+    pub accumulate: Option<u32>,
 }
 
 /// A camera's motion blur, after the depth of field and before the bloom:
@@ -387,6 +396,7 @@ impl Post {
         focus: DepthOfField::OFF,
         outline: Outline::OFF,
         motion_blur: MotionBlur::OFF,
+        accumulate: None,
     };
 
     /// A glow of what is near white and smoothed edges.
@@ -403,6 +413,7 @@ impl Post {
         focus: DepthOfField::OFF,
         outline: Outline::OFF,
         motion_blur: MotionBlur::OFF,
+        accumulate: None,
     };
 
     /// A film's halation: a red-orange glow bleeding from the
@@ -427,7 +438,7 @@ impl Post {
     pub fn on(&self) -> bool {
         self.blooms()
             || self.fxaa
-            || self.taa
+            || self.resolves()
             || self.grade.grades()
             || self.exposure.meters()
             || self.focus.on()
@@ -440,10 +451,16 @@ impl Post {
     /// exposure the last pass applies.
     pub(crate) fn past_white(&self) -> bool {
         self.blooms()
-            || self.taa
+            || self.resolves()
             || self.exposure.meters()
             || self.grade.curve != ToneCurve::Neutral
             || self.grade.exposure != 0.0
+    }
+
+    /// Whether a resolve blends each fill into a history: for TAA or an
+    /// accumulation.
+    pub(crate) fn resolves(&self) -> bool {
+        self.taa || self.accumulate.is_some()
     }
 
     pub(crate) fn blooms(&self) -> bool {
@@ -502,6 +519,16 @@ pub(crate) fn jitter(n: u32) -> [f32; 2] {
     };
     let i = n % 8 + 1;
     [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
+}
+
+/// The sub-pixel jitter of an accumulation's sample `n`, in pixels within
+/// `[-0.5, 0.5)`: the R2 sequence, which does not repeat and stays as
+/// even however many are drawn.
+pub(crate) fn sample_jitter(n: u32) -> [f32; 2] {
+    // The plastic number's reciprocals.
+    const A: [f64; 2] = [0.754_877_666_246_692_8, 0.569_840_290_998_053_3];
+    let n = f64::from(n);
+    A.map(|a| ((0.5 + a * n).fract() - 0.5) as f32)
 }
 
 /// What a step runs.
@@ -1188,6 +1215,26 @@ mod tests {
             .fold([0.0; 2], |m, j| [m[0] + j[0] / 8.0, m[1] + j[1] / 8.0]);
         assert!(mean.iter().all(|v| v.abs() < 0.1), "{mean:?}");
         assert_eq!(jitter(8), jitter(0));
+    }
+
+    #[test]
+    fn an_accumulation_s_jitter_fills_the_pixel_evenly_however_many() {
+        for count in [16u32, 64, 256] {
+            // Each of a 4 x 4 grid of cells holds about its share.
+            let mut cells = [0u32; 16];
+            for n in 0..count {
+                let j = sample_jitter(n);
+                assert!(j.iter().all(|v| (-0.5..0.5).contains(v)), "{j:?}");
+                let cell = |v: f32| (((v + 0.5) * 4.0) as usize).min(3);
+                cells[cell(j[1]) * 4 + cell(j[0])] += 1;
+            }
+            let share = count / 16;
+            assert!(
+                cells.iter().all(|&c| c.abs_diff(share) <= share / 2 + 1),
+                "{count}: {cells:?}"
+            );
+        }
+        assert_ne!(sample_jitter(8), sample_jitter(0), "it does not repeat");
     }
 
     #[test]

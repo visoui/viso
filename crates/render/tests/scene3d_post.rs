@@ -3,10 +3,11 @@
 //! a frame without a chain draws as it did, and lets the chain go; the
 //! depth of field blurs what is out of focus alone; the motion blur
 //! streaks what moved along its motion alone; a look's table maps each
-//! color through it.
+//! color through it; an accumulation is the mean of its samples.
 
 mod devices;
 
+use viso_gpu::scene::{tonemap, untonemap};
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
@@ -114,6 +115,13 @@ fn frame(post: Post) -> SceneFrame {
 /// How many pixels are neither black nor white.
 fn between(px: &[u8]) -> usize {
     px.chunks(4).filter(|p| p[2] > 12 && p[2] < 243).count()
+}
+
+/// How many pixels are neither black nor the gray's flat inside.
+fn between_gray(px: &[u8], inside: u8) -> usize {
+    px.chunks(4)
+        .filter(|p| p[2] > 12 && p[2].abs_diff(inside) > 12)
+        .count()
 }
 
 #[test]
@@ -1282,6 +1290,162 @@ fn the_motion_blur_draws_alike_on_every_device_here() {
                 "{off} pixels differ between the CPU raster and {device}, TAA {taa}"
             );
         }
+    }
+}
+
+/// The cube's places an accumulation's samples draw it at: a still, or
+/// moving across for a motion-blurred export.
+fn sampled(k: &mut Kit, n: u32, x: f32) -> Vec<u8> {
+    let post = Post {
+        accumulate: Some(n),
+        ..Post::NONE
+    };
+    k.draw(upright(post, x, 0.0, 0.0, vec3(0.0, 0.0, 5.0)))
+}
+
+/// The linear light an sRGB byte holds.
+fn linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[test]
+fn an_accumulation_is_the_mean_of_its_samples() {
+    let places = [-0.3, -0.1, 0.1, 0.3];
+    let mut k = Kit::new();
+    let mut mean = Vec::new();
+    for (n, &x) in places.iter().enumerate() {
+        mean = sampled(&mut k, n as u32, x);
+    }
+    // Each sample on its own: a first sample keeps nothing before it.
+    let alone: Vec<Vec<u8>> = places
+        .iter()
+        .enumerate()
+        .map(|(n, &x)| sampled(&mut Kit::new(), n as u32, x))
+        .collect();
+    // The mean is of the light, before the curve: an unlit white is far
+    // past white, so a quarter of it is still near white.
+    let mut worst = 0.0f32;
+    for i in (2..mean.len()).step_by(4) {
+        let light = |v: u8| untonemap([linear(v); 3])[0];
+        let sum = alone.iter().map(|px| light(px[i])).sum::<f32>();
+        let want = tonemap([sum / places.len() as f32; 3])[0];
+        worst = worst.max((linear(mean[i]) - want).abs());
+    }
+    assert!(worst < 0.02, "the mean off by {worst} of white");
+    // A first sample again starts anew.
+    let fresh = sampled(&mut k, 0, places[3]);
+    assert_eq!(fresh, sampled(&mut Kit::new(), 0, places[3]));
+}
+
+#[test]
+fn a_still_accumulates_into_a_smooth_edge_that_settles() {
+    // A gray cube, its light in reach of the curve, so a pixel it partly
+    // covers shows between.
+    let gray = |post: Post| {
+        let mut f = frame(post);
+        f.clear_instances();
+        let turn = Quat::from_axis_angle(vec3(0.0, 0.0, 1.0), 0.5);
+        let color = LinearStraight::new(0.5, 0.5, 0.5, 1.0);
+        f.push_with(
+            Shape::Cube,
+            MaterialId::UNLIT,
+            instance(Vec3::ZERO, turn, Vec3::splat(1.6), color),
+        );
+        f
+    };
+    let mut k = Kit::new();
+    let still = |n| {
+        gray(Post {
+            accumulate: Some(n),
+            ..Post::NONE
+        })
+    };
+    let sharp = Kit::new().draw(gray(Post::NONE));
+    let mut at16 = Vec::new();
+    for n in 0..32 {
+        let px = k.draw(still(n));
+        if n == 15 {
+            at16 = px;
+        } else if n == 31 {
+            let inside = red(&sharp, 48, 48);
+            assert!(
+                between_gray(&px, inside) > between_gray(&sharp, inside) + 20,
+                "{} edge pixels in between, {} without",
+                between_gray(&px, inside),
+                between_gray(&sharp, inside)
+            );
+            // Later samples move it ever less.
+            let moved = px
+                .chunks(4)
+                .zip(at16.chunks(4))
+                .filter(|(a, b)| a[2].abs_diff(b[2]) > 24)
+                .count();
+            assert!(moved < 8, "{moved} pixels moved from sample 16 to 32");
+            for (x, y) in [(48, 48), (2, 2)] {
+                assert!(red(&px, x, y).abs_diff(red(&sharp, x, y)) <= 2);
+            }
+        }
+    }
+}
+
+/// The upright cube's four samples moving across, drawn on a device.
+struct Accumulated;
+
+impl devices::Draw for Accumulated {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        use viso_gpu::{TextureDesc, TextureFormat};
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "accumulated",
+        });
+        for (n, x) in [-0.3, -0.1, 0.1, 0.3].into_iter().enumerate() {
+            let post = Post {
+                accumulate: Some(n as u32),
+                ..Post::GLOW
+            };
+            let mut frame = upright(post, x, 0.0, 0.0, vec3(0.0, 0.0, 5.0));
+            r.swap_scene(SLOT, &mut frame);
+            r.upload(
+                gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SLOT,
+                    revision: n as u64 + 1,
+                    mask: None,
+                })],
+            );
+            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        }
+        gpu.read(target)
+    }
+}
+
+#[test]
+fn an_accumulation_draws_alike_on_every_device_here() {
+    use devices::Draw as _;
+    let cpu = Accumulated.draw(&mut CpuRaster::new());
+    for (device, px) in devices::on_devices(&Accumulated) {
+        let off = devices::differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
     }
 }
 

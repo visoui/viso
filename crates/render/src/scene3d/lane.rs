@@ -3773,9 +3773,13 @@ impl SceneLane {
             slot.bound = Some(bound);
         }
         let fitted = fit_view(&view_proj, used, size);
-        // With TAA the frame is drawn a sub-pixel step aside each fill.
-        let jitter = post::jitter(slot.taa_fills);
-        let drawn = if post.taa {
+        // With TAA the frame is drawn a sub-pixel step aside each fill,
+        // an accumulation's sample along a sequence that does not repeat.
+        let jitter = match post.accumulate {
+            Some(n) => post::sample_jitter(n),
+            None => post::jitter(slot.taa_fills),
+        };
+        let drawn = if post.resolves() {
             jitter_view(&fitted, jitter, size)
         } else {
             fitted
@@ -4026,7 +4030,7 @@ impl SceneLane {
                 || c.size != size
                 || c.blooms != blooms
                 || c.hdr != hdr
-                || c.history.is_some() != post.taa
+                || c.history.is_some() != post.resolves()
                 || c.focus.is_some() != post.focus.on()
                 || c.outlined.is_some() != post.outline.on()
                 || c.streak.is_some() != post.motion_blur.on()
@@ -4049,7 +4053,7 @@ impl SceneLane {
                     size,
                     blooms,
                     hdr,
-                    post.taa,
+                    post.resolves(),
                     hdr && post.exposure.meters(),
                     post.focus.on(),
                     post.outline.on(),
@@ -4076,15 +4080,18 @@ impl SceneLane {
                             (bound[0] as f32 - 0.5) / size[0] as f32,
                             (bound[1] as f32 - 0.5) / size[1] as f32,
                         ],
+                        // An accumulation keeps its share of the mean, all
+                        // of the first sample.
                         params: [
-                            if slot.taa_prev.is_some() {
-                                TAA_KEEP
-                            } else {
-                                1.0
+                            match post.accumulate {
+                                Some(n) if slot.taa_prev.is_some() => 1.0 / (n as f32 + 1.0),
+                                Some(_) => 1.0,
+                                None if slot.taa_prev.is_some() => TAA_KEEP,
+                                None => 1.0,
                             },
                             f32::from(u8::from(hdr)),
                             f32::from(u8::from(half)),
-                            0.0,
+                            f32::from(u8::from(post.accumulate.is_some())),
                         ],
                     };
                     block_of.write_to(&mut taa_bytes);
@@ -4164,7 +4171,7 @@ impl SceneLane {
                     None => 0.0,
                 };
                 // The view is jittered with TAA alone.
-                let shift = if post.taa { jitter } else { [0.0; 2] };
+                let shift = if post.resolves() { jitter } else { [0.0; 2] };
                 let block = MotionUniforms {
                     prev_view_proj: slot.taa_prev.unwrap_or(fitted.v),
                     params: [

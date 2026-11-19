@@ -4439,6 +4439,14 @@ float2 b = texel.zw;
 
 // This frame's picture and its 3x3 neighbourhood's bounds.
 float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+// An accumulation: its share of the mean, the history unmoved.
+if (params.w > 0.5) {
+    if (params.x >= 1.0) {
+        return c;
+    }
+    float4 s = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+    return c * params.x + s * (1.0 - params.x);
+}
 float4 lo = c;
 float4 hi = c;
 float4 n = c;

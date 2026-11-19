@@ -1065,8 +1065,9 @@ pub struct TaaUniforms {
     /// How much of this frame's picture is kept, `1.0` where the history
     /// is new; `1.0` when the picture is past white, so the blend weighs
     /// each by its brightness; `1.0` when the motion target (texture slot
-    /// 4) holds half floats, else `0.0`, [`pack_motion`]ed texels; then
-    /// unused.
+    /// 4) holds half floats, else `0.0`, [`pack_motion`]ed texels; `1.0`
+    /// for an accumulation, the first its share of the mean and the
+    /// history neither moved nor clamped.
     pub params: [f32; 4],
 }
 
@@ -1503,7 +1504,7 @@ pub use shade::{
     faces_away, kernel_tap, kernel_turn, light_texel, light_visibility, motion_texel, pack_depth,
     pack_motion, read_motion, rect_lit, reveal_keep, sh_irradiance, shade_depth, shade_mesh,
     shade_motion, shadow_cascade, shadow_view_texel, shadow_visibility, tone_curve, tonemap,
-    unpack_depth, unpack_motion,
+    unpack_depth, unpack_motion, untonemap,
 };
 
 #[inline]
