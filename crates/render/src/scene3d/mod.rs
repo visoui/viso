@@ -213,8 +213,11 @@ impl MaterialId {
     /// specular reflection ([`Material::MATTE`]): the cheapest lit material,
     /// its color the instance's.
     pub const MATTE: MaterialId = MaterialId(4);
+    /// The instance's color, blended, its faces' backs culled: a projected
+    /// shadow's ([`SceneFrame::push_projected_shadow`]).
+    pub(crate) const SHADE: MaterialId = MaterialId(5);
     /// How many ids the built-ins take.
-    pub(crate) const BUILT_IN: u32 = 5;
+    pub(crate) const BUILT_IN: u32 = 6;
 
     /// The id's dense index.
     #[inline]
@@ -1482,6 +1485,36 @@ impl SceneFrame {
         );
     }
 
+    /// Add the projected shadow of `instance` of `mesh`: the mesh flattened
+    /// along the light of [`lighting`](Self::lighting)'s direction (as it
+    /// is now) onto the ground plane `y = ground`, `darkness` dark, blended
+    /// over what is there. A cheap shadow tier with the shape of its
+    /// caster: no pass, and every caster of a mesh one instanced draw. The
+    /// flattened mesh shows only the faces toward the light, so a convex
+    /// mesh (each built-in shape) covers its shadow once; a concave one
+    /// darkens twice where it overlaps itself. A light nearer the horizon
+    /// than [`LOWEST_SUN`] casts as from that height; one below it, none.
+    pub fn push_projected_shadow(
+        &mut self,
+        mesh: impl Into<MeshId>,
+        instance: &SceneInstance,
+        ground: f32,
+        darkness: f32,
+    ) {
+        let Some(rows) = projected(instance, self.lighting.direction, ground) else {
+            return;
+        };
+        self.push_with(
+            mesh,
+            MaterialId::SHADE,
+            SceneInstance {
+                rows,
+                color: [0.0, 0.0, 0.0, darkness.clamp(0.0, 1.0)],
+                motion: [0.0; 4],
+            },
+        );
+    }
+
     /// Add `sprite`, drawn over the meshes; the lane sorts the sprites back
     /// to front.
     pub fn push_sprite(&mut self, sprite: SceneSprite) {
@@ -1642,6 +1675,50 @@ fn premultiplied(color: LinearStraight) -> [f32; 4] {
 /// How far a blob shadow lies above the ground it is pushed at, so it
 /// draws over it.
 const BLOB_LIFT: f32 = 0.005;
+
+/// How high a light's direction must stand over the horizon (its sine) to
+/// cast a projected shadow ([`SceneFrame::push_projected_shadow`]) as it
+/// is; lower, it casts as from this height.
+pub const LOWEST_SUN: f32 = 0.15;
+
+/// How thick a projected shadow is left, a share of its caster's height:
+/// enough that its faces keep their facing.
+const SHADOW_THICKNESS: f32 = 1e-3;
+
+/// `instance`'s rows flattened along the light toward `toward` onto the
+/// plane `y = ground` (lifted a touch so it draws over it); `None` for a
+/// light below the horizon. The flattening leaves a sliver of the height,
+/// so the faces toward the light face up.
+fn projected(instance: &SceneInstance, toward: Vec3, ground: f32) -> Option<[[f32; 4]; 3]> {
+    if toward.length() < 1e-6 {
+        return None;
+    }
+    let l = toward.normalize();
+    if l.y <= 0.0 {
+        return None;
+    }
+    // As high as the lowest sun casts from, its bearing kept.
+    let flat = (l.x * l.x + l.z * l.z).sqrt();
+    let lowest = (1.0 - LOWEST_SUN * LOWEST_SUN).sqrt() / LOWEST_SUN;
+    let k = if flat > lowest * l.y {
+        lowest / flat
+    } else {
+        1.0 / l.y
+    };
+    let (sx, sz) = (l.x * k, l.z * k);
+    // p' = (p.x - sx (p.y - g), g + lift + t (p.y - g), p.z - sz (p.y - g)).
+    let shear = [[1.0, -sx, 0.0], [0.0, SHADOW_THICKNESS, 0.0], [0.0, -sz, 1.0]];
+    let shift = [sx * ground, ground * (1.0 - SHADOW_THICKNESS) + BLOB_LIFT, sz * ground];
+    let r = &instance.rows;
+    Some(core::array::from_fn(|i| {
+        let mut row = [0.0; 4];
+        for j in 0..4 {
+            row[j] = (0..3).map(|k| shear[i][k] * r[k][j]).sum::<f32>();
+        }
+        row[3] += shift[i];
+        row
+    }))
+}
 
 /// The blob ([`SceneFrame::push_blob`]) under a caster `half` wide whose
 /// lowest point is `height` above the ground: its radius and darkness,

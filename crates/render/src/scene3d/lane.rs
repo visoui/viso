@@ -3210,6 +3210,8 @@ impl SceneLane {
         let mut baked = lit;
         baked.mode[3] = MATERIAL_VERTEX_OCCLUSION as f32;
         let matte = Self::uniforms_of(&Material::MATTE);
+        let mut shade = unlit;
+        shade.mode[1] = Alpha::Blend as u8 as f32;
         let sampler = SamplerDesc::LINEAR_CLAMP;
         for (id, uniforms) in [
             (MaterialId::LIT, lit),
@@ -3217,6 +3219,7 @@ impl SceneLane {
             (MaterialId::SPRITE, sprite),
             (MaterialId::BAKED, baked),
             (MaterialId::MATTE, matte),
+            (MaterialId::SHADE, shade),
         ] {
             let m = self.material_on_device(backend, &uniforms, [None; 5], sampler);
             self.materials[id.index()] = Some(m);

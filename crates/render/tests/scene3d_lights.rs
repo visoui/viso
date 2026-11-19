@@ -461,3 +461,122 @@ fn a_blob_darkens_the_ground_under_it_softly() {
     assert!(high < 0.6 * 0.5);
     assert_eq!(viso_render::scene3d::blob_under(0.8, 5.0).1, 0.0);
 }
+
+/// The ground seen from above under a cube (and a sphere beside it) in the
+/// sun toward `toward`: its shadow mapped, or projected, or neither; the
+/// casters drawn too.
+fn sunlit(k: &mut Kit, toward: Vec3, shadow: Option<bool>) -> Vec<u8> {
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 14.0, 0.01),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    f.lighting.direction = toward;
+    f.lighting.ambient = 0.2;
+    f.lighting.reflections = 0.0;
+    f.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+    f.lighting.shadows = if shadow == Some(false) {
+        Shadows::default()
+    } else {
+        Shadows::NONE
+    };
+    f.push(
+        Shape::Plane,
+        instance(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            vec3(20.0, 1.0, 20.0),
+            LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+        ),
+    );
+    let grey = LinearStraight::new(0.3, 0.3, 0.9, 1.0);
+    let casters = [
+        (
+            Shape::Cube,
+            instance(
+                vec3(-1.5, 1.0, 0.0),
+                Quat::IDENTITY,
+                vec3(0.6, 1.0, 0.6),
+                grey,
+            ),
+        ),
+        (
+            Shape::Sphere,
+            instance(vec3(1.5, 0.7, 0.5), Quat::IDENTITY, Vec3::splat(0.7), grey),
+        ),
+    ];
+    for (shape, i) in casters {
+        f.push(shape, i);
+        if shadow == Some(true) {
+            f.push_projected_shadow(shape, &i, 0.0, 0.6);
+        }
+    }
+    k.draw_frame(f)
+}
+
+#[test]
+fn a_projected_shadow_falls_where_the_mapped_one_does_and_darkens_once() {
+    let mut k = Kit::new();
+    let toward = vec3(-0.5, 1.0, 0.3);
+    let lit = sunlit(&mut k, toward, None);
+    let mapped = sunlit(&mut k, toward, Some(false));
+    let projected = sunlit(&mut k, toward, Some(true));
+    // The ground's pixels each darkens: red, where the casters show blue.
+    let dark = |px: &[u8]| -> Vec<bool> {
+        lit.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(px.as_chunks::<4>().0)
+            .map(|(l, p)| {
+                u16::from(l[0]) <= u16::from(l[2]) + 10 && u16::from(p[2]) + 25 < u16::from(l[2])
+            })
+            .collect()
+    };
+    let (a, b) = (dark(&mapped), dark(&projected));
+    let both = a.iter().zip(&b).filter(|(x, y)| **x && **y).count();
+    let either = a.iter().zip(&b).filter(|(x, y)| **x || **y).count();
+    assert!(either > 80, "{either}");
+    assert!(both * 100 > either * 75, "{both} of {either} alike");
+    // Once over: the shadowed ground one shade.
+    let shades: Vec<u8> = projected
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(&b)
+        .filter(|(_, d)| **d)
+        .map(|(p, _)| p[2])
+        .collect();
+    let (lo, hi) = (shades.iter().min().unwrap(), shades.iter().max().unwrap());
+    assert!(hi - lo <= 2, "{lo}..{hi}");
+}
+
+#[test]
+fn a_low_sun_casts_as_from_the_lowest_and_one_below_the_horizon_none() {
+    let mut k = Kit::new();
+    let lit = sunlit(&mut k, vec3(1.0, -0.2, 0.0), None);
+    assert_eq!(sunlit(&mut k, vec3(1.0, -0.2, 0.0), Some(true)), lit);
+    // Grazing, the shadow stretches no farther than the lowest sun's: the
+    // same ground darkened.
+    let mut shadowed = |toward: Vec3| -> Vec<bool> {
+        let lit = sunlit(&mut k, toward, None);
+        let px = sunlit(&mut k, toward, Some(true));
+        lit.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(px.as_chunks::<4>().0)
+            .map(|(a, b)| u16::from(b[2]) * 10 < u16::from(a[2]) * 8)
+            .collect()
+    };
+    let lowest = viso_render::scene3d::LOWEST_SUN;
+    let at_lowest = shadowed(vec3(-(1.0 - lowest * lowest).sqrt(), lowest, 0.0));
+    let grazing = shadowed(vec3(-1.0, 0.01, 0.0));
+    let n = at_lowest.iter().filter(|&&d| d).count();
+    let apart = at_lowest
+        .iter()
+        .zip(&grazing)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(n > 100, "{n}");
+    assert!(apart * 50 < n, "{apart} of {n}");
+}

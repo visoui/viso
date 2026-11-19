@@ -2071,3 +2071,83 @@ fn what_static_lights_save() {
         }
     }
 }
+
+/// The 400 shapes under the sun with no shadow, its shadow maps, or each
+/// shape's projected shadow: the mean fill and frame.
+#[test]
+#[ignore]
+fn what_projected_shadows_cost() {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    for run in 0..6 {
+        let tier = run % 3;
+        let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "projected",
+        });
+        let slot = SceneSlot(0);
+        let (mut fill, mut start) = (0.0, Instant::now());
+        for f in 0..FRAMES + 10 {
+            if f == 10 {
+                let _ = gpu.read_texture(target);
+                (fill, start) = (0.0, Instant::now());
+            }
+            let shadows = if tier == 1 {
+                Shadows::default()
+            } else {
+                Shadows::NONE
+            };
+            let mut next = frame(f as f32, 0, 0, false, shadows, Post::NONE);
+            if tier == 2 {
+                let casters: Vec<(
+                    viso_render::scene3d::MeshId,
+                    viso_render::scene3d::SceneInstance,
+                )> = next
+                    .batches()
+                    .filter(|(_, mesh, _)| *mesh != Shape::Plane.into())
+                    .flat_map(|(_, mesh, all)| all.iter().map(move |i| (mesh, *i)))
+                    .collect();
+                for (mesh, i) in casters {
+                    next.push_projected_shadow(mesh, &i, 0.0, 0.6);
+                }
+            }
+            r.swap_scene(slot, &mut next);
+            let t = Instant::now();
+            r.upload(
+                &mut gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot,
+                    revision: u64::from(f) + 1,
+                    mask: None,
+                })],
+            );
+            fill += t.elapsed().as_secs_f64();
+            r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        }
+        let _ = gpu.read_texture(target);
+        let total = start.elapsed().as_secs_f64();
+        println!(
+            "400 shapes, {}: fill {:6.3} ms, frame {:6.3} ms",
+            [
+                "no shadows       ",
+                "shadow maps      ",
+                "projected shadows"
+            ][tier],
+            fill * 1e3 / f64::from(FRAMES),
+            total * 1e3 / f64::from(FRAMES),
+        );
+    }
+}
