@@ -17,9 +17,9 @@ use std::sync::Arc;
 
 use crate::skyline::{Footprint, skyline};
 use viso_game::kit::{
-    Atmosphere, Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, ParticleSprite,
-    PostLevel, Stage, StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook,
-    StageQuality, StageSocket,
+    Atmosphere, Camera as RigCamera, CameraRig, CameraView, DebrisChunk, DebugShape, Model,
+    ParticleSprite, PostLevel, Stage, StageAnimator, StageBar, StageCurve, StageLabel, StageLight,
+    StageLook, StageQuality, StageSocket,
 };
 use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -474,6 +474,34 @@ fn push_debug(frame: &mut SceneFrame, shape: &DebugShape) {
     }
 }
 
+/// A chunk of debris: a box turned by its quaternion.
+fn push_chunk(frame: &mut SceneFrame, c: &DebrisChunk, flat: bool) {
+    let [x, y, z, w] = c.turn;
+    let r = [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ];
+    let linear = core::array::from_fn(|i| core::array::from_fn(|j| r[i][j] * c.half[j]));
+    frame.push_with(
+        Shape::Cube,
+        material(flat),
+        instance(&linear, c.at, c.color),
+    );
+}
+
 /// The renderer's camera for a stage's view.
 pub fn camera_of(view: &CameraView) -> Camera {
     Camera {
@@ -528,6 +556,7 @@ pub struct WorldScene {
     /// By render slot: each body as last drawn; a free slot's is stale.
     bodies: Vec<Option<Extracted>>,
     sprites: Vec<ParticleSprite>,
+    debris: Vec<DebrisChunk>,
     shapes: Vec<DebugShape>,
     lights: Vec<StageLight>,
     bars: Vec<StageBar>,
@@ -1104,6 +1133,7 @@ impl WorldScene {
         scheduler.note_rows_uploaded(uploaded as u64);
         let lag = 1.0 - alpha;
         let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
+        let same_debris = self.debris.iter().copied().eq(stage.debris());
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
         let same_lights = self.lights.iter().eq(stage.lights());
         let same_bars = self.bars.iter().eq(stage.bars());
@@ -1125,6 +1155,7 @@ impl WorldScene {
             && !rewrite
             && !freed
             && same_sprites
+            && same_debris
             && same_shapes
             && same_lights
             && same_bars
@@ -1144,6 +1175,10 @@ impl WorldScene {
         if !same_sprites {
             self.sprites.clear();
             self.sprites.extend(stage.sprites());
+        }
+        if !same_debris {
+            self.debris.clear();
+            self.debris.extend(stage.debris());
         }
         if !same_shapes {
             self.shapes.clear();
@@ -1342,6 +1377,9 @@ impl WorldScene {
             let [r, g, b, a] = s.color;
             let color = LinearStraight::new(r, g, b, a);
             frame.push_sprite(SceneSprite::new(s.position, s.size * 0.5, color));
+        }
+        for chunk in &self.debris {
+            push_chunk(frame, chunk, view.flat);
         }
         for shape in &self.shapes {
             push_debug(frame, shape);
@@ -2028,6 +2066,28 @@ mod tests {
     }
 
     /// A debug box is its twelve edges, each a line.
+    #[test]
+    fn a_chunk_of_debris_draws_as_a_box_turned_by_its_quaternion() {
+        let mut frame = SceneFrame::new();
+        let (s, c) = (0.25f32 * core::f32::consts::PI).sin_cos();
+        // A quarter turn about y: its x half along -z.
+        let chunk = DebrisChunk {
+            at: [1.0, 2.0, 3.0],
+            turn: [0.0, s, 0.0, c],
+            half: [0.5, 0.25, 0.125],
+            color: [1.0, 0.0, 0.0],
+        };
+        push_chunk(&mut frame, &chunk, false);
+        let batches: Vec<_> = frame.batches().collect();
+        assert_eq!(batches.len(), 1);
+        let rows = batches[0].2[0].rows;
+        let column = |j: usize| [rows[0][j], rows[1][j], rows[2][j]];
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+        assert!(near(column(0), [0.0, 0.0, -0.5]), "{rows:?}");
+        assert!(near(column(1), [0.0, 0.25, 0.0]), "{rows:?}");
+        assert!(near(column(3), [1.0, 2.0, 3.0]), "{rows:?}");
+    }
+
     #[test]
     fn a_debug_box_draws_its_edges_as_lines() {
         let mut frame = SceneFrame::new();

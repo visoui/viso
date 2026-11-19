@@ -20,6 +20,7 @@ use alloc::vec::Vec;
 use super::air::{Atmosphere, Precipitation};
 use super::anim::AnimGraph;
 use super::camera::{Camera, CameraRig, CameraView};
+use super::debris::{BurstSpec, Debris, DebrisChunk, GROUND_REACH};
 use super::dynamics::Dynamics;
 use super::music::MusicCue;
 use super::particles::{ParticleSprite, Particles};
@@ -600,6 +601,8 @@ pub struct Stage {
     /// The sequence playing, and the entities cast in roles by name.
     sequence: Option<Box<Player>>,
     cast: Vec<(Box<str>, EntityId)>,
+    /// The bursts of debris.
+    debris: Debris,
 }
 
 impl Stage {
@@ -737,6 +740,22 @@ impl Stage {
         self.particles.len()
     }
 
+    /// The chunks of debris as the frame draws them.
+    pub fn debris(&self) -> impl Iterator<Item = DebrisChunk> + '_ {
+        self.debris.chunks()
+    }
+
+    /// The chunks of debris there are.
+    pub fn debris_count(&self) -> usize {
+        self.debris.len()
+    }
+
+    /// Flings a burst of debris as `spec` says, starting `age` seconds old.
+    pub fn burst_debris(&mut self, spec: BurstSpec, age: f32) {
+        let seed = u64::from(self.key()) | u64::from(spec.at[0].to_bits()) << 32;
+        self.debris.ask(spec, seed, age);
+    }
+
     /// The particle emitters running.
     pub fn emitters(&self) -> usize {
         self.particles.emitters()
@@ -844,6 +863,7 @@ impl Stage {
             Action::Param(on, name, value) => {
                 let _ = self.anim_param(on, name, value);
             }
+            Action::Debris(spec, seed, age) => self.debris.ask(spec, seed, age),
         }
     }
 
@@ -1478,6 +1498,7 @@ impl Stage {
         if let Some(p) = &mut self.sequence {
             p.shift(by.to_array());
         }
+        self.debris.shift(by.to_array());
         self.particles.shift(by.to_array());
         for (_, at) in &mut self.points {
             *at += by;
@@ -1516,6 +1537,20 @@ impl Stage {
             }
         }
         self.particles.advance(dt, world, alpha);
+        // A burst lands on what stands under its point as it starts.
+        self.debris.start(dt, |at| {
+            let ray = crate::physics::QueryShape::Ray {
+                from: at,
+                dir: [0.0, -1.0, 0.0],
+                max: GROUND_REACH,
+            };
+            let hits = world.physics_query(ray).ok()?;
+            hits.iter()
+                .filter(|h| h.entity.is_none_or(|e| !world.is_character(e)))
+                .map(|h| at[1] - h.distance)
+                .reduce(f32::max)
+        });
+        self.debris.advance(dt);
         let eye = self.view().eye;
         self.particles
             .precipitate(dt, eye, self.precipitation, self.wind);
@@ -1668,6 +1703,7 @@ impl Stage {
         self.frame_shapes.clear();
         self.sequence = None;
         self.cast.clear();
+        self.debris.clear();
     }
 
     fn cue(&mut self, cue: Cue) {

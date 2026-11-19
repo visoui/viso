@@ -13,7 +13,7 @@
 //!   body is driven on), committed and
 //!   discarded like hand-written ones; `facing` reads the committed world.
 //!   All reproduce on every target.
-//! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, the
+//! - Presentation: `camera`, `shake`, `burst`, `debris`, `emit`, `stop_emit`, the
 //!   lights `light`, `cone`, `light_at`, `unlight`, `clear_lights` and a flat
 //!   view's `ambient`, the
 //!   bars `bar` and `unbar`, the labels `label` and `unlabel`, the animation `animate`, `anim_param`,
@@ -35,6 +35,7 @@ pub mod anim;
 pub mod camera;
 pub mod clip;
 pub mod codec;
+pub mod debris;
 mod dynamics;
 pub mod music;
 mod particles;
@@ -69,6 +70,7 @@ pub use camera::{Camera, CameraRig, CameraView, RigKind};
 pub use clip::{
     BankSlot, Clip, ClipBank, SoundError, WavError, decode_sound, decode_wav, stream_sound,
 };
+pub use debris::{BurstSpec, DebrisChunk, MAX_BURST, MAX_DEBRIS};
 pub use dynamics::Dynamics;
 pub use music::{MusicCue, MusicEvent, MusicPlayer, Quantize, Score, Section, Stem};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
@@ -285,7 +287,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 88] = [
+static KIT_METHODS: [NativeFunction; 89] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -683,6 +685,12 @@ static KIT_METHODS: [NativeFunction; 88] = [
     .presentation(),
     viso_behavior::native!(action "glow_tint" |_cx, this: Obj<Kit>, color: Vec3| -> () {
         this.stage().look_mut().glow_tint = [color.x, color.y, color.z].map(|c| c.max(0.0));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "debris" |_cx, this: Obj<Kit>, at: Vec3, count: i64, size: f64, speed: f64, color: Vec3| -> () {
+        let spec = debris::spec(at, count, size, speed, color)?;
+        this.stage().burst_debris(spec, 0.0);
         Ok(())
     })
     .presentation(),

@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 
 use super::Sfx;
 use super::camera::CameraView;
+use super::debris::BurstSpec;
 use crate::world::EntityId;
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -71,6 +72,8 @@ pub enum Beat {
         name: Box<str>,
         value: f32,
     },
+    /// A burst of debris: a seek past it shows it as old as it is by then.
+    Debris(BurstSpec),
 }
 
 /// A ramp from what a value was to `to` over `seconds`, from `at`.
@@ -365,7 +368,9 @@ fn point(what: &str, v: Vec3) -> Result<[f32; 3], NativeError> {
     }
 }
 
-pub(super) static SEQUENCE_METHODS: [NativeFunction; 15] = [
+// A burst's beat takes its moment and the burst's five parts.
+#[allow(clippy::too_many_arguments)]
+pub(super) static SEQUENCE_METHODS: [NativeFunction; 16] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<Sequence> { Ok(Obj::new(Sequence::default())) })
         .constant(),
     viso_behavior::native!(fn "shot" |_cx, this: Obj<Sequence>, at: f64, eye: Vec3, look: Vec3| -> Obj<Sequence> {
@@ -447,6 +452,12 @@ pub(super) static SEQUENCE_METHODS: [NativeFunction; 15] = [
         })
     })
     .constant(),
+    viso_behavior::native!(fn "debris" |_cx, this: Obj<Sequence>, at: f64, place: Vec3, count: i64, size: f64, speed: f64, color: Vec3| -> Obj<Sequence> {
+        let at = time(at)?;
+        let spec = super::debris::spec(place, count, size, speed, color)?;
+        this.with(|s| s.beat(at, Beat::Debris(spec)))
+    })
+    .constant(),
     viso_behavior::native!(fn "end" |_cx, this: Obj<Sequence>, at: f64| -> Obj<Sequence> {
         let at = time(at)?;
         this.with(|s| {
@@ -460,6 +471,12 @@ pub(super) static SEQUENCE_METHODS: [NativeFunction; 15] = [
     })
     .constant(),
 ];
+
+/// The seed of the debris of beat `k` at `at`: the same however the clock
+/// reached it.
+fn debris_seed(k: usize, at: f32, spec: &BurstSpec) -> u64 {
+    ((k as u64) << 32) ^ u64::from(at.to_bits()) ^ u64::from(spec.at[0].to_bits()).rotate_left(17)
+}
 
 /// A sequence playing: its clock and what it found when it started.
 #[derive(Debug, Clone)]
@@ -490,6 +507,8 @@ pub(super) enum Action<'a> {
     Sound(Sfx),
     Shake(f32, f32),
     Param(EntityId, &'a str, f32),
+    /// A burst, its seed and how old it starts.
+    Debris(BurstSpec, u64, f32),
 }
 
 impl Player {
@@ -548,11 +567,17 @@ impl Player {
         } else {
             script.beats.partition_point(|(at, _)| *at < t)
         };
-        for (_, beat) in &script.beats[..self.next] {
-            if let Beat::Param { role, name, value } = beat
-                && let Some(e) = self.cast[*role as usize]
-            {
-                act(Action::Param(e, name, *value));
+        for (k, (at, beat)) in script.beats[..self.next].iter().enumerate() {
+            match beat {
+                Beat::Param { role, name, value } => {
+                    if let Some(e) = self.cast[*role as usize] {
+                        act(Action::Param(e, name, *value));
+                    }
+                }
+                Beat::Debris(spec) if t < self.end => {
+                    act(Action::Debris(*spec, debris_seed(k, *at, spec), t - at));
+                }
+                _ => {}
             }
         }
         self.time = t;
@@ -585,6 +610,10 @@ impl Player {
                     if let Some(e) = self.cast[*role as usize] {
                         act(Action::Param(e, name, *value));
                     }
+                }
+                Beat::Debris(spec) => {
+                    let seed = debris_seed(self.next, *at, spec);
+                    act(Action::Debris(*spec, seed, t - at));
                 }
             }
             self.next += 1;

@@ -709,14 +709,17 @@ const INTRO: Sequence = Sequence::new()
     .fade(3.5, 0.5, Vec3F32::new(0.0f32, 0.0f32, 0.0f32), 1.0)
     .sound(1.0, Sfx::coin)
     .say(1.0, 1.5, "Here he is.")
+    .debris(3.0, Vec3F32::new(0.0f32, 2.0f32, 0.0f32), 12, 0.3, 5.0, Vec3F32::new(0.5f32, 0.4f32, 0.3f32))
     .end(4.0);
 
 export system Intro implements QuickGame {
     action start(cx: QuickStart) {
         let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(2.0f32, 0.9f32, 0.0f32)));
         cx.kit.camera(CameraRig::fixed(Vec3F32::new(0.0f32, 10.0f32, 14.0f32), Vec3F32::new(0.0f32, 0.0f32, 0.0f32)));
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
         cx.kit.cast("hero", h);
         cx.kit.sequence(INTRO);
+        cx.kit.debris(Vec3F32::new(5.0f32, 1.0f32, 5.0f32), 20, 0.25, 4.0, Vec3F32::new(0.6f32, 0.6f32, 0.6f32));
     }
 
     action fixed(frame: QuickFrame) {}
@@ -770,6 +773,41 @@ fn a_sequence_moves_the_view_through_its_shots_and_cues_its_beats() {
     assert_eq!(stage.look().fade_amount, 1.0);
     assert_eq!(stage.look().bars, 0.12);
     assert_eq!(stage.cues().len(), 1, "the coin once");
+}
+
+#[test]
+fn debris_flies_lands_on_the_ground_and_a_seek_shows_it_as_old_as_it_is() {
+    let mut game = game_for(&format!("{IMPORTS}{CUTSCENE}"), 3);
+    // The start's burst, once the physics has stepped and knows the floor.
+    for _ in 0..15 {
+        game.frame(1.0 / 60.0);
+    }
+    assert_eq!(game.stage().debris_count(), 20, "the start's burst");
+    for _ in 0..60 {
+        game.frame(1.0 / 60.0);
+    }
+    for c in game.stage().debris() {
+        let low = c.half.iter().copied().fold(f32::MAX, f32::min);
+        assert!(c.at[1] >= low - 1e-3, "on the floor, not through it: {c:?}");
+    }
+    // The sequence's burst, at three seconds: none before; sought past
+    // it, there as it would be by then.
+    game.stage_mut().seek_sequence(2.5);
+    game.frame(1.0 / 60.0);
+    let before = game.stage().debris_count();
+    let mut fresh = game_for(&format!("{IMPORTS}{CUTSCENE}"), 3);
+    for _ in 0..15 {
+        fresh.frame(1.0 / 60.0);
+    }
+    fresh.stage_mut().seek_sequence(3.5);
+    fresh.frame(1.0 / 60.0);
+    assert_eq!(fresh.stage().debris_count(), 20 + 12);
+    assert_eq!(before, 20);
+    let late: Vec<_> = fresh.stage().debris().skip(20).collect();
+    assert!(
+        late.iter().any(|c| (c.at[0] - 0.0).abs() > 0.3),
+        "half a second out, flung apart: {late:?}"
+    );
 }
 
 #[test]
