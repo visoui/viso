@@ -125,6 +125,7 @@ mod sim_thread;
 #[path = "sim_thread_none.rs"]
 mod sim_thread;
 mod snapshot;
+pub mod soft;
 pub mod storage;
 mod tape;
 pub mod tilemap;
