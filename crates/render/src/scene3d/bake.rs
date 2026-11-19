@@ -7,6 +7,7 @@
 //! its rays are a low-discrepancy sequence turned per point, so a bake gives
 //! the same texels every time.
 
+use viso_gpu::scene::{TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_TRIANGLE_TEXELS, TRACE_WIDTH};
 use viso_math::Mat4;
 
 use super::Light;
@@ -109,7 +110,8 @@ struct Node {
     count: u32,
 }
 
-/// The most triangles a leaf holds where a split pays.
+/// The most triangles a leaf holds where a split pays; a leaf holds no
+/// more than four times as many (what a traced view reads of one).
 const LEAF: usize = 4;
 /// The bins a split is chosen among along each node's widest axis.
 const BINS: usize = 16;
@@ -319,6 +321,53 @@ impl BakeScene {
         }
     }
 
+    /// The world as a traced view reads it: its hierarchy's nodes, each
+    /// linked to the one past it and all under it, then its triangles, in
+    /// texels of a texture [`TRACE_WIDTH`] wide; with the first
+    /// triangle's texel and the texture's rows. `None` for an empty world
+    /// or one of more than [`TRACE_MAX_TRIANGLES`].
+    pub(crate) fn trace_texels(&self) -> Option<(Vec<[f32; 4]>, u32, u32)> {
+        if self.tris.is_empty() || self.tris.len() > TRACE_MAX_TRIANGLES {
+            return None;
+        }
+        let first = self.nodes.len() as u32 * TRACE_NODE_TEXELS;
+        let texels = first as usize + self.tris.len() * TRACE_TRIANGLE_TEXELS as usize;
+        let width = TRACE_WIDTH as usize;
+        let rows = texels.div_ceil(width);
+        let mut out = vec![[0.0f32; 4]; rows * width];
+        // Each node's link past it: its second child's for a first child,
+        // its parent's for a second, none for the root.
+        let mut past = vec![-1.0f32; self.nodes.len()];
+        for (i, n) in self.nodes.iter().enumerate() {
+            if n.count == 0 {
+                let second = n.start as usize;
+                past[i + 1] = second as f32;
+                past[second] = past[i];
+            }
+        }
+        for (i, n) in self.nodes.iter().enumerate() {
+            let leaf = if n.count == 0 {
+                -1.0
+            } else {
+                (n.start * 32 + n.count) as f32
+            };
+            out[i * 2] = [n.lo[0], n.lo[1], n.lo[2], past[i]];
+            out[i * 2 + 1] = [n.hi[0], n.hi[1], n.hi[2], leaf];
+        }
+        for (i, t) in self.tris.iter().enumerate() {
+            let at = first as usize + i * TRACE_TRIANGLE_TEXELS as usize;
+            let c = self.albedo[i];
+            out[at] = [t.a[0], t.a[1], t.a[2], c[0]];
+            out[at + 1] = [t.e1[0], t.e1[1], t.e1[2], c[1]];
+            out[at + 2] = [t.e2[0], t.e2[1], t.e2[2], c[2]];
+            let n = self.smooth.get(i).copied().unwrap_or([[0.0; 3]; 3]);
+            for k in 0..3 {
+                out[at + 3 + k] = [n[k][0], n[k][1], n[k][2], 0.0];
+            }
+        }
+        Some((out, first, rows as u32))
+    }
+
     /// [`cast`](Self::cast), setting `tri` to the triangle hit.
     fn walk(&self, from: V3, dir: V3, near: f32, far: f32, any: bool, tri: &mut usize) -> f32 {
         if self.nodes.is_empty() {
@@ -405,8 +454,25 @@ fn build(
     } else {
         2
     };
-    // Every centre on one point: no plane parts them.
+    // Every centre on one point: no plane parts them, so a leaf, halved
+    // past the most a leaf holds.
     if extent[axis] <= 0.0 {
+        if order.len() <= LEAF * 4 {
+            return;
+        }
+        let mid = order.len() / 2;
+        nodes[at].count = 0;
+        let (first, second) = order.split_at_mut(mid);
+        build(boxes, centres, first, offset, depth + 1, nodes);
+        nodes[at].start = nodes.len() as u32;
+        build(
+            boxes,
+            centres,
+            second,
+            offset + mid as u32,
+            depth + 1,
+            nodes,
+        );
         return;
     }
     let bin_of = |i: u32| {

@@ -12,7 +12,9 @@
 //! is the same however many threads trace it, and a GPU kernel hashing alike
 //! draws the same paths.
 
-use viso_gpu::scene::sh_irradiance;
+use std::sync::Arc;
+
+use viso_gpu::scene::{TRACE_MAX_BOUNCES, TraceUniforms, sh_irradiance, trace_random as random};
 use viso_math::{Mat4, Vec4};
 
 use super::bake::{BakeScene, frame, parallel};
@@ -57,26 +59,6 @@ fn unit(a: V3) -> V3 {
 fn luminance(c: V3) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
-
-/// The PCG hash of `v`.
-#[inline]
-pub(crate) fn pcg(v: u32) -> u32 {
-    let s = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-    let w = ((s >> ((s >> 28) + 4)) ^ s).wrapping_mul(277_803_737);
-    (w >> 22) ^ w
-}
-
-/// The `dim`th random number in `[0, 1)` of `sample` at `pixel`.
-#[inline]
-pub(crate) fn random(pixel: u32, sample: u32, dim: u32) -> f32 {
-    let h = pcg(pixel ^ pcg(sample.wrapping_mul(DIMS).wrapping_add(dim)));
-    (h >> 8) as f32 * (1.0 / (1u32 << 24) as f32)
-}
-
-/// The random dimensions one path draws from: the pixel's jitter, then
-/// four a bounce (the sun's two, the bounce's two), then one a bounce for
-/// Russian roulette.
-const DIMS: u32 = 64;
 
 /// How a path tracer traces.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,6 +117,115 @@ impl Denoise {
 impl Default for Denoise {
     fn default() -> Denoise {
         Denoise::DEFAULT
+    }
+}
+
+/// A still world packed for a traced view ([`TracedView`]): its hierarchy
+/// and triangles as the device reads them, built once and uploaded once
+/// while frames hold it. Two are alike only if they are the same one.
+#[derive(Debug)]
+pub struct TracedWorld {
+    pub(crate) texels: Vec<[f32; 4]>,
+    /// The first triangle's texel, and the rows of texels.
+    pub(crate) first: u32,
+    pub(crate) rows: u32,
+    /// How far a ray starts off the surface it leaves.
+    pub(crate) lift: f32,
+}
+
+impl TracedWorld {
+    /// `world` packed; `None` for an empty world or one of more than
+    /// [`TRACE_MAX_TRIANGLES`](viso_gpu::scene::TRACE_MAX_TRIANGLES)
+    /// triangles.
+    pub fn new(world: &BakeScene) -> Option<TracedWorld> {
+        let (texels, first, rows) = world.trace_texels()?;
+        Some(TracedWorld {
+            texels,
+            first,
+            rows,
+            lift: world.offset(),
+        })
+    }
+
+    /// The bytes it takes on the device.
+    pub fn bytes(&self) -> usize {
+        self.texels.len() * 16
+    }
+}
+
+impl PartialEq for TracedWorld {
+    fn eq(&self, other: &TracedWorld) -> bool {
+        core::ptr::eq(self, other)
+    }
+}
+
+/// A view path traced through a still world rather than drawn
+/// ([`SceneFrame::traced`](super::SceneFrame::traced)): the frame's meshes,
+/// sky and post passes give way to the world's light as [`PathTracer`]
+/// finds it, lit by the frame's sun and sky and exposed and tone mapped as
+/// its meshes are. Each fill traces one more path a pixel into the mean
+/// it holds, up to `samples`, starting over when the camera, the light,
+/// the world, `trace` or the view's size changes; a frame drawn while it
+/// converges fills again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TracedView {
+    pub world: Arc<TracedWorld>,
+    pub trace: Trace,
+    /// The most paths a pixel it gathers.
+    pub samples: u32,
+}
+
+impl TracedView {
+    /// `world` traced as [`Trace::DEFAULT`] does, to 1024 paths a pixel.
+    pub fn new(world: Arc<TracedWorld>) -> TracedView {
+        TracedView {
+            world,
+            trace: Trace::DEFAULT,
+            samples: 1024,
+        }
+    }
+}
+
+/// The traced view's block for `sample` (its share of the mean `1 /
+/// (sample + 1)`) of `world` lit by `light`, seen through clip-to-world
+/// `inverse` over a target `size` texels large.
+pub(crate) fn trace_uniforms(
+    world: &TracedWorld,
+    light: &ProbeLight,
+    trace: &Trace,
+    inverse: &Mat4,
+    eye: V3,
+    size: [u32; 2],
+    sample: u32,
+) -> TraceUniforms {
+    TraceUniforms {
+        inv_view_proj: inverse.v,
+        eye: [eye[0], eye[1], eye[2], sample as f32],
+        sun: [
+            light.toward[0],
+            light.toward[1],
+            light.toward[2],
+            (trace.sun_spread * 0.5).cos(),
+        ],
+        light: [light.sun[0], light.sun[1], light.sun[2], light.ambient],
+        sky: light.sky,
+        world: [
+            world.first as f32,
+            trace.bounces.min(TRACE_MAX_BOUNCES) as f32,
+            world.lift,
+            world.rows as f32,
+        ],
+        view: [
+            size[0] as f32,
+            size[1] as f32,
+            1.0 / (sample as f32 + 1.0),
+            if trace.clamp.is_finite() {
+                trace.clamp.max(1e-6)
+            } else {
+                0.0
+            },
+        ],
+        spare: [0.0; 4],
     }
 }
 

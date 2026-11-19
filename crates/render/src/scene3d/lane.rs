@@ -33,6 +33,8 @@ use super::pass::{PassDraw, PassPipelines, PassStage};
 use viso_shader::program::SurfaceHooks;
 use viso_shader::{hooked_scene_program_code, scene_program_code};
 
+mod traced;
+
 use super::ColorLut;
 use super::Dither;
 use super::Kinds;
@@ -307,6 +309,8 @@ pub struct SceneStats {
     /// Fills drawn straight into the surface they cover, in place of their
     /// picture and its composite.
     pub direct: u32,
+    /// Paths a pixel traced into traced views.
+    pub traced: u32,
 }
 
 /// A mesh on the device.
@@ -1454,6 +1458,8 @@ struct Slot {
     /// The last render went straight into the surface: the picture does not
     /// hold it.
     direct: bool,
+    /// The traced view, while its frames trace one.
+    traced: Option<traced::TracedSlot>,
 }
 
 /// A frame the device read where its batches lie, through `through`:
@@ -1622,6 +1628,8 @@ pub(crate) struct SceneLane {
     /// white; and the copy of the picture under the glass's.
     glass_pipelines: [[Option<PipelineId>; 3]; 2],
     behind_pipelines: [Option<PipelineId>; 2],
+    /// The traced view's pipelines: a path into a history, and one shown.
+    trace_pipelines: Option<[PipelineId; 2]>,
     /// A fill's shadow casters.
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
@@ -1759,6 +1767,7 @@ impl SceneLane {
             h.slots.retain(|&s| s != slot.0);
         }
         self.evict_bodies(backend);
+        traced::release(backend, &mut state);
         for (buffer, _) in state.ring.into_iter().flatten() {
             backend.destroy_buffer(buffer);
         }
@@ -4014,6 +4023,21 @@ impl SceneLane {
             for r in &mut slot.retired {
                 r.check(backend);
             }
+        }
+        // A traced view in place of the frame's draws.
+        if let Some(mut slot) = self.slots[i].take() {
+            let traces = slot
+                .frame
+                .traced
+                .as_ref()
+                .is_some_and(|v| traced::can_trace(backend, v));
+            if traces {
+                self.fill_traced(backend, &mut slot, size);
+                self.slots[i] = Some(slot);
+                return;
+            }
+            traced::release(backend, &mut slot);
+            self.slots[i] = Some(slot);
         }
         let mut scratch = core::mem::take(&mut self.scratch);
         scratch.clear();
@@ -7333,6 +7357,18 @@ impl SceneLane {
             };
             slot.pending = false;
             slot.direct = into.is_some();
+            if slot.traced.as_ref().is_some_and(|t| t.on) {
+                SceneLane::encode_traced(
+                    &mut self.stats,
+                    (self.shared, self.trace_pipelines),
+                    slot,
+                    targets,
+                    into,
+                    commands,
+                    passes,
+                );
+                continue;
+            }
             let Some((instances, _)) = slot.instances else {
                 continue;
             };

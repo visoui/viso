@@ -356,3 +356,87 @@ fn how_long_a_trace_takes() {
         t.elapsed()
     );
 }
+
+/// The world texture a traced view reads, nearest texel, and no mean yet.
+struct Packed<'a>(&'a TracedWorld);
+
+impl viso_gpu::scene::SceneTextures for Packed<'_> {
+    fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+        if slot != viso_gpu::scene::TRACE_WORLD_SLOT {
+            return [0.0; 4];
+        }
+        let w = viso_gpu::scene::TRACE_WIDTH as usize;
+        let x = ((uv[0] * w as f32) as usize).min(w - 1);
+        let y = ((uv[1] * self.0.rows as f32) as usize).min(self.0.rows as usize - 1);
+        self.0.texels[y * w + x]
+    }
+}
+
+#[test]
+fn the_device_program_traces_the_paths_this_tracer_does() {
+    let floor = ground(50.0);
+    let ball = shape(super::super::Shape::Sphere);
+    let cube = shape(super::super::Shape::Cube);
+    let world = BakeScene::shaded([
+        (&floor, Mat4::IDENTITY, [0.6; 3]),
+        (&ball, placed([-1.2, 1.0, 0.0], [1.0; 3]), [0.8, 0.3, 0.2]),
+        (&cube, placed([1.3, 0.7, 0.5], [0.7; 3]), [0.2, 0.5, 0.8]),
+    ]);
+    let light = ProbeLight {
+        toward: unit([0.5, 1.0, 0.4]),
+        sun: [2.5; 3],
+        sky: sky(0.4),
+        ambient: 1.0,
+    };
+    let camera = Camera {
+        eye: vec3(0.0, 3.0, 7.0),
+        target: vec3(0.0, 0.8, 0.0),
+        ..Camera::default()
+    };
+    let (w, h) = (64u32, 40u32);
+    let packed = TracedWorld::new(&world).expect("a world");
+    let trace = Trace {
+        clamp: 8.0,
+        ..Trace::DEFAULT
+    };
+    let inverse = camera.view_proj(w as f32 / h as f32).invert();
+    for sample in [0, 5] {
+        let mut tracer = PathTracer::new(w, h);
+        if sample > 0 {
+            tracer.trace(&world, &light, &camera, &trace, sample);
+        }
+        let before = tracer.image();
+        tracer.trace(&world, &light, &camera, &trace, 1);
+        let after = tracer.image();
+        let n = sample as f32;
+        let uniforms = trace_uniforms(
+            &packed,
+            &light,
+            &trace,
+            &inverse,
+            camera.eye.to_array(),
+            [w, h],
+            sample,
+        );
+        let mut off = 0;
+        for i in 0..(w * h) as usize {
+            let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+            let ndc = [
+                (x + 0.5) / w as f32 * 2.0 - 1.0,
+                1.0 - (y + 0.5) / h as f32 * 2.0,
+            ];
+            let got = viso_gpu::scene::trace_path(&uniforms, ndc, &Packed(&packed)).0;
+            // This tracer's path: the sum after it less the sum before.
+            let want: [f32; 3] =
+                core::array::from_fn(|k| after[i][k] * (n + 1.0) - before[i][k] * n);
+            if (0..3).any(|k| (got[k] - want[k]).abs() > 2e-3 * want[k].abs().max(1.0)) {
+                off += 1;
+            }
+        }
+        // A rare path may part where a ray grazes an edge.
+        assert!(
+            off * 200 < (w * h) as usize,
+            "sample {sample}: {off} paths apart"
+        );
+    }
+}

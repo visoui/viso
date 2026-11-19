@@ -31,8 +31,8 @@ use crate::ir::module::{
     scene_motion_ir, scene_motion_near_ir, scene_motion_streak_ir, scene_motion_tile_ir,
     scene_outline_ir, scene_particles_ir, scene_post_ir, scene_shaft_march_ir, scene_shafts_ir,
     scene_skinned_depth_ir, scene_skinned_ir, scene_skinned_motion_ir, scene_sky_ir,
-    scene_splat_depth_ir, scene_splats_ir, scene_ssr_ir, scene_taa_ir, scene_water_filter_ir,
-    scene_water_ir, scene_water_trace_ir,
+    scene_splat_depth_ir, scene_splats_ir, scene_ssr_ir, scene_taa_ir, scene_trace_ir,
+    scene_trace_show_ir, scene_water_filter_ir, scene_water_ir, scene_water_trace_ir,
 };
 use crate::msl::{PrimitiveKind, shader_source};
 
@@ -126,6 +126,8 @@ programs! {
     "scene_lines" => scene_lines_ir,
     "scene_splats" => scene_splats_ir,
     "scene_splat_depth" => scene_splat_depth_ir,
+    "scene_trace" => scene_trace_ir,
+    "scene_trace_show" => scene_trace_show_ir,
 }
 
 /// The index into [`PROGRAMS`] of `kind`'s program, if it is shaded.

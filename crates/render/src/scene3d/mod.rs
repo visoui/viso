@@ -183,7 +183,7 @@ pub use static_lights::StaticLights;
 use static_lights::StaticLightsRef;
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
-pub use trace::{Denoise, PathTracer, Trace, trace_srgb8};
+pub use trace::{Denoise, PathTracer, Trace, TracedView, TracedWorld, trace_srgb8};
 pub use unwrap::Unwrapped;
 pub use viso_gpu::scene::{
     CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, LOCAL_SHADOWS, MAX_JOINTS, MAX_LIGHTS,
@@ -762,6 +762,10 @@ pub struct SceneFrame {
     /// Boxes of mist and smoke the light shafts pass through, the first
     /// [`FOG_VOLUMES`](viso_gpu::scene::FOG_VOLUMES) of them.
     pub fog_volumes: Vec<FogVolume>,
+    /// A still world the view is path traced through instead of drawn,
+    /// where the device renders half floats; elsewhere the frame is drawn
+    /// as it is.
+    pub traced: Option<TracedView>,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     particles: Vec<ParticleEmitter>,

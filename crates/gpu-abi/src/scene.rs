@@ -292,11 +292,20 @@ pub enum SceneProgram {
     /// [`pack_depth`]ed depth of its centre. Uniform slot 1 holds the
     /// [`SplatUniforms`]; its bind group is the depth program's.
     SplatDepth = 47,
+    /// One more path a pixel of a traced view ([`shade_trace`]): a
+    /// triangle over the target, each fragment's path through the world
+    /// (texture slot 8, [`TRACE_WORLD_SLOT`]) blended into the mean so far
+    /// (slot 6, [`TRACE_HISTORY_SLOT`]). Uniform slot 1 holds the
+    /// [`TraceUniforms`].
+    Trace = 48,
+    /// A traced view's mean (slot 6) exposed and tone mapped as the sky is
+    /// ([`shade_trace_show`]).
+    TraceShow = 49,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 48] = [
+    pub const ALL: [SceneProgram; 50] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -345,6 +354,8 @@ impl SceneProgram {
         SceneProgram::Lines,
         SceneProgram::Splats,
         SceneProgram::SplatDepth,
+        SceneProgram::Trace,
+        SceneProgram::TraceShow,
     ];
 
     /// The vertex layout it reads.
@@ -450,6 +461,8 @@ impl SceneProgram {
                 | SceneProgram::Shafts
                 | SceneProgram::Ssr
                 | SceneProgram::Behind
+                | SceneProgram::Trace
+                | SceneProgram::TraceShow
         )
     }
 
@@ -2056,6 +2069,7 @@ as_bytes!(GrassUniforms, 224);
 as_bytes!(ParticleUniforms, 160);
 as_bytes!(MotionBlurUniforms, 176);
 as_bytes!(SplatUniforms, 64);
+as_bytes!(TraceUniforms, 304);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
 /// dithers out.
@@ -2235,6 +2249,7 @@ mod screen;
 mod shade;
 mod splats;
 mod sway;
+mod trace;
 mod water;
 
 pub use decal::{affine_inverse, shade_decal};
@@ -2267,6 +2282,12 @@ pub use splats::{
     splat_vertex, splat_vertex_above,
 };
 pub use sway::sway;
+pub use trace::{
+    TRACE_DIMS, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_TRIANGLES,
+    TRACE_NODE_TEXELS, TRACE_STEPS, TRACE_TRIANGLE_TEXELS, TRACE_WIDTH, TRACE_WORLD_SLOT,
+    TraceUniforms, shade_trace, shade_trace_show, trace_enter, trace_frame, trace_held,
+    trace_luminance, trace_meet, trace_path, trace_pcg, trace_random, trace_ray,
+};
 pub use water::{
     shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,
 };

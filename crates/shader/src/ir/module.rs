@@ -1654,6 +1654,51 @@ const SCENE_AO: IrBlock = IrBlock {
     ],
 };
 
+/// The traced view's uniform block, `trace`:
+/// `viso_gpu_abi::scene::TraceUniforms`, its matrix as four columns.
+const SCENE_TRACE: IrBlock = IrBlock {
+    name: "trace",
+    struct_name: "TraceBlock",
+    fields: &[
+        IrField::new("inv_view_proj0", IrType::F32X4),
+        IrField::new("inv_view_proj1", IrType::F32X4),
+        IrField::new("inv_view_proj2", IrType::F32X4),
+        IrField::new("inv_view_proj3", IrType::F32X4),
+        IrField::new("eye", IrType::F32X4),
+        IrField::new("sun", IrType::F32X4),
+        IrField::new("light", IrType::F32X4),
+        IrField::array("sky", IrType::F32X4, 9),
+        IrField::new("world", IrType::F32X4),
+        IrField::new("view", IrType::F32X4),
+        IrField::new("spare", IrType::F32X4),
+    ],
+};
+
+/// The traced view's resources past the frame's: its block, the mean so
+/// far in texture slot 6 and the world in slot 8, both through the nearest
+/// sampler.
+static SCENE_TRACE_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_TRACE],
+    textures: &[
+        unread("unread0"),
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        unread("unread5"),
+        IrTexture {
+            name: "history_tex",
+            sampler: 2,
+        },
+        unread("unread7"),
+        IrTexture {
+            name: "world_tex",
+            sampler: 2,
+        },
+    ],
+    samplers: &["unread_samp0", "unread_samp1", "point_samp"],
+};
+
 /// The screen's reflections' uniform block, `ssr`:
 /// `viso_gpu_abi::scene::SsrUniforms`, its matrices as four columns each.
 const SCENE_SSR: IrBlock = IrBlock {
@@ -2455,6 +2500,35 @@ pub fn scene_ao_ir() -> ShaderIr {
     )
 }
 
+/// One more path a pixel of a traced view
+/// (`viso_gpu_abi::scene::SceneProgram::Trace`): a triangle over the
+/// target, each fragment's path through the world texture blended into the
+/// mean so far, as `viso_gpu_abi::scene::shade_trace` computes it.
+pub fn scene_trace_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_TRACE_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_TRACE_HELPERS,
+        SCENE_TRACE_FRAGMENT_BODY,
+    )
+}
+
+/// A traced view's mean shown
+/// (`viso_gpu_abi::scene::SceneProgram::TraceShow`), as
+/// `viso_gpu_abi::scene::shade_trace_show` computes it.
+pub fn scene_trace_show_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_TRACE_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_TRACE_SHOW_HELPERS,
+        SCENE_TRACE_SHOW_FRAGMENT_BODY,
+    )
+}
+
 /// One axis of the depth-aware blur of the ambient occlusion
 /// (`viso_gpu_abi::scene::SceneProgram::AoBlur`), as
 /// `viso_gpu_abi::scene::shade_ao_blur` computes it.
@@ -3024,7 +3098,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 43] {
+pub fn scene_program_irs() -> [ShaderIr; 45] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3069,6 +3143,8 @@ pub fn scene_program_irs() -> [ShaderIr; 43] {
         scene_detail_skinned_ir(),
         scene_detail_extra_ir(),
         scene_detail_extra_skinned_ir(),
+        scene_trace_ir(),
+        scene_trace_show_ir(),
     ]
 }
 
@@ -5085,6 +5161,285 @@ static inline float3 unproject(float4 i0, float4 i1, float4 i2, float4 i3, float
 
 const SCENE_TAA_HELPERS: &str = scene_depth_helpers!();
 
+const SCENE_TRACE_SHOW_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float3 c = history_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+float3 m = c * float4(u.camera).w;
+if (float4(u.ambient).w > 0.5) {
+    return float4(min(max(m, float3(0.0)), float3(60000.0)), 1.0);
+}
+return float4(clamp(tonemap(m), 0.0, 1.0), 1.0);";
+
+const SCENE_TRACE_HELPERS: &str = "\
+// The PCG hash.
+static inline uint pcg(uint v) {
+    uint s = v * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+// The `dim`th random number in [0, 1) of `nth` at `pixel`.
+static inline float rnd(uint pixel, uint nth, uint dim) {
+    uint h = pcg(pixel ^ pcg(nth * 64u + dim));
+    return float(h >> 8u) * 0.000000059604645;
+}
+
+// Texel `i` of the world texture of `rows` rows, 1024 a row.
+static inline float2 world_uv(float i, float rows) {
+    float y = floor(i / 1024.0);
+    float x = i - y * 1024.0;
+    return float2((x + 0.5) / 1024.0, (y + 0.5) / rows);
+}
+
+// Where a ray of reciprocal direction `inv` enters the box before `far`,
+// else past every distance.
+static inline float enter_box(float3 lo, float3 hi, float3 from, float3 inv, float far) {
+    float3 a = (lo - from) * inv;
+    float3 b = (hi - from) * inv;
+    float3 mn = min(a, b);
+    float3 mx = max(a, b);
+    float t0 = max(max(max(0.0, mn.x), mn.y), mn.z);
+    float t1 = min(min(min(far, mx.x), mx.y), mx.z);
+    return t0 <= t1 ? t0 : 3.0e38;
+}
+
+// The distance to a triangle within (tmin, far) and the hit's barycentric
+// u and v, w 1; all zero for none.
+static inline float4 meet(float3 a, float3 e1, float3 e2, float3 from, float3 dir, float tmin, float far) {
+    float3 p = cross(dir, e2);
+    float det = dot(e1, p);
+    if (abs(det) < 0.000000000001) {
+        return float4(0.0);
+    }
+    float inv = 1.0 / det;
+    float3 s = from - a;
+    float u = dot(s, p) * inv;
+    if (!(u >= 0.0 && u <= 1.0)) {
+        return float4(0.0);
+    }
+    float3 q = cross(s, e1);
+    float v = dot(dir, q) * inv;
+    if (v < 0.0 || u + v > 1.0) {
+        return float4(0.0);
+    }
+    float d = dot(e2, q) * inv;
+    if (d > tmin && d < far) {
+        return float4(d, u, v, 1.0);
+    }
+    return float4(0.0);
+}
+
+// Two unit vectors across unit `n`.
+static inline float3 across_t(float3 n) {
+    float s = n.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float b = n.x * n.y * a;
+    return float3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+}
+static inline float3 across_b(float3 n) {
+    float s = n.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float b = n.x * n.y * a;
+    return float3(b, s + n.y * n.y * a, -n.y);
+}
+
+static inline float luma(float3 c) {
+    return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+}
+
+// Light `l` after `bounce` surfaces, held to `limit` (none at 0) past the
+// first.
+static inline float3 held(float3 l, int bounce, float limit) {
+    if (bounce <= 1 || limit <= 0.0) {
+        return l;
+    }
+    float y = luma(l);
+    return y > limit ? l * (limit / y) : l;
+}";
+
+const SCENE_TRACE_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float4 world = float4(trace.world);
+float w = view.x;
+float h = view.y;
+float px = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float py = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+uint pixel = uint(py * w + px);
+uint nth = uint(float4(trace.eye).w);
+float jx = (px + rnd(pixel, nth, 0u)) / w * 2.0 - 1.0;
+float jy = 1.0 - (py + rnd(pixel, nth, 1u)) / h * 2.0;
+float4 i0 = float4(trace.inv_view_proj0);
+float4 i1 = float4(trace.inv_view_proj1);
+float4 i2 = float4(trace.inv_view_proj2);
+float4 i3 = float4(trace.inv_view_proj3);
+float4 pn = i0 * jx + i1 * jy + i2 + i3;
+float4 pm = i0 * jx + i1 * jy + i2 * 0.5 + i3;
+float3 from = pn.xyz / pn.w;
+float3 dir = normalize(pm.xyz / pm.w - from);
+float4 sun = float4(trace.sun);
+float4 light = float4(trace.light);
+float3 toward = sun.xyz;
+float3 sun_t = across_t(toward);
+float3 sun_b = across_b(toward);
+int bounces = int(min(world.y, 8.0));
+float lift = world.z;
+float rows = world.w;
+float limit = view.w;
+float3 through = float3(1.0);
+float3 gathered = float3(0.0);
+float3 direct = float3(0.0);
+float tmin = 0.0;
+float alive = 1.0;
+for (int bounce = 0; bounce <= 8; ++bounce) {
+    if (alive > 0.5 && bounce <= bounces) {
+        // The nearest triangle along the ray, the hierarchy walked by its
+        // links past each node.
+        float3 inv = float3(1.0) / dir;
+        float best = 3.0e38;
+        float tri = -1.0;
+        float hu = 0.0;
+        float hv = 0.0;
+        float node = 0.0;
+        for (int walk = 0; walk < 4096 && node >= 0.0; ++walk) {
+            float4 na = world_tex.sample(point_samp, world_uv(node * 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            float4 nb = world_tex.sample(point_samp, world_uv(node * 2.0 + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            if (enter_box(na.xyz, nb.xyz, from, inv, best) >= best) {
+                node = na.w;
+            } else if (nb.w < 0.0) {
+                node = node + 1.0;
+            } else {
+                float first = floor(nb.w / 32.0);
+                float count = nb.w - first * 32.0;
+                for (int k = 0; k < 16 && float(k) < count; ++k) {
+                    float i = first + float(k);
+                    float base = world.x + i * 6.0;
+                    float4 p0 = world_tex.sample(point_samp, world_uv(base, rows), gradient2d(float2(0.0), float2(0.0)));
+                    float4 e1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                    float4 e2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                    float4 m = meet(p0.xyz, e1.xyz, e2.xyz, from, dir, tmin, best);
+                    if (m.w > 0.5) {
+                        best = m.x;
+                        tri = i;
+                        hu = m.y;
+                        hv = m.z;
+                    }
+                }
+                node = na.w;
+            }
+        }
+        if (tri < 0.0) {
+            // Out to the sky.
+            float3 d = dir;
+            float3 e = float4(trace.sky[0]).xyz + float4(trace.sky[1]).xyz * d.y + float4(trace.sky[2]).xyz * d.z
+                + float4(trace.sky[3]).xyz * d.x + float4(trace.sky[4]).xyz * (d.x * d.y)
+                + float4(trace.sky[5]).xyz * (d.y * d.z) + float4(trace.sky[6]).xyz * (3.0 * d.z * d.z - 1.0)
+                + float4(trace.sky[7]).xyz * (d.x * d.z) + float4(trace.sky[8]).xyz * (d.x * d.x - d.y * d.y);
+            gathered = gathered + held(through * max(e, float3(0.0)) * light.w, bounce, limit);
+            alive = 0.0;
+        } else if (bounce == bounces) {
+            alive = 0.0;
+        } else {
+            float base = world.x + tri * 6.0;
+            float4 t0 = world_tex.sample(point_samp, world_uv(base, rows), gradient2d(float2(0.0), float2(0.0)));
+            float4 t1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            float4 t2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            float3 n0 = world_tex.sample(point_samp, world_uv(base + 3.0, rows), gradient2d(float2(0.0), float2(0.0))).xyz;
+            float3 n1 = world_tex.sample(point_samp, world_uv(base + 4.0, rows), gradient2d(float2(0.0), float2(0.0))).xyz;
+            float3 n2 = world_tex.sample(point_samp, world_uv(base + 5.0, rows), gradient2d(float2(0.0), float2(0.0))).xyz;
+            float3 albedo = float3(t0.w, t1.w, t2.w);
+            float3 face = normalize(cross(t1.xyz, t2.xyz));
+            float side = dot(face, dir) > 0.0 ? -1.0 : 1.0;
+            face = face * side;
+            float bu = clamp(hu, 0.0, 1.0);
+            float bv = clamp(hv, 0.0, 1.0 - bu);
+            float3 mixed = n0 * (1.0 - bu - bv) + n1 * bu + n2 * bv;
+            float3 n = face;
+            if (dot(mixed, mixed) > 0.000000000001) {
+                n = normalize(mixed) * side;
+            }
+            if (dot(n, face) <= 0.0) {
+                n = face;
+            }
+            float3 hit = from + dir * best;
+            through = through * albedo;
+            float3 off = hit + face * lift;
+            uint k = 2u + uint(bounce) * 4u;
+            // The sun, over its disc.
+            float sa = rnd(pixel, nth, k);
+            float sbr = rnd(pixel, nth, k + 1u);
+            float z = 1.0 - sa * (1.0 - sun.w);
+            float sr = sqrt(max(1.0 - z * z, 0.0));
+            float ang = sbr * 6.2831855;
+            float3 l = sun_t * (sr * cos(ang)) + sun_b * (sr * sin(ang)) + toward * z;
+            float nl = dot(n, l);
+            if (nl > 0.0 && dot(face, l) > 0.0) {
+                float3 linv = float3(1.0) / l;
+                float blocked = 0.0;
+                float snode = 0.0;
+                for (int walk = 0; walk < 4096 && snode >= 0.0 && blocked < 0.5; ++walk) {
+                    float4 na = world_tex.sample(point_samp, world_uv(snode * 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                    float4 nb = world_tex.sample(point_samp, world_uv(snode * 2.0 + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                    if (enter_box(na.xyz, nb.xyz, off, linv, 3.0e38) >= 3.0e38) {
+                        snode = na.w;
+                    } else if (nb.w < 0.0) {
+                        snode = snode + 1.0;
+                    } else {
+                        float first = floor(nb.w / 32.0);
+                        float count = nb.w - first * 32.0;
+                        for (int j = 0; j < 16 && float(j) < count && blocked < 0.5; ++j) {
+                            float sbase = world.x + (first + float(j)) * 6.0;
+                            float4 p0 = world_tex.sample(point_samp, world_uv(sbase, rows), gradient2d(float2(0.0), float2(0.0)));
+                            float4 e1 = world_tex.sample(point_samp, world_uv(sbase + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                            float4 e2 = world_tex.sample(point_samp, world_uv(sbase + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                            if (meet(p0.xyz, e1.xyz, e2.xyz, off, l, -0.5 * lift, 3.0e38).w > 0.5) {
+                                blocked = 1.0;
+                            }
+                        }
+                        snode = na.w;
+                    }
+                }
+                if (blocked < 0.5) {
+                    float3 lit = through * light.xyz * nl;
+                    if (bounce == 0) {
+                        direct = lit;
+                    } else {
+                        gathered = gathered + held(lit, bounce, limit);
+                    }
+                }
+            }
+            // Onward, cosine-weighted about the shading normal.
+            float ba = rnd(pixel, nth, k + 2u);
+            float bb = rnd(pixel, nth, k + 3u);
+            float3 tn = across_t(n);
+            float3 bn = across_b(n);
+            float rr = sqrt(ba);
+            float bang = bb * 6.2831855;
+            float up = sqrt(max(1.0 - ba, 0.0));
+            dir = normalize(tn * (rr * cos(bang)) + bn * (rr * sin(bang)) + n * up);
+            if (dot(dir, face) <= 0.0) {
+                alive = 0.0;
+            } else {
+                from = off;
+                tmin = -0.5 * lift;
+                if (bounce >= 2) {
+                    float keep = min(max(max(through.x, through.y), through.z), 0.95);
+                    if (rnd(pixel, nth, 2u + uint(bounces) * 4u + uint(bounce)) >= keep) {
+                        alive = 0.0;
+                    } else {
+                        through = through / keep;
+                    }
+                }
+            }
+        }
+    }
+}
+float3 radiance = gathered + direct;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float3 was = history_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+return float4(was + (radiance - was) * view.z, 1.0);";
+
 const SCENE_AO_HELPERS: &str = concat!(
     scene_depth_helpers!(),
     "
@@ -6412,6 +6767,8 @@ static inline float3 tonemap(float3 c) {
 "
     };
 }
+
+const SCENE_TRACE_SHOW_HELPERS: &str = scene_tonemap!();
 
 const SCENE_POST_HELPERS: &str = concat!(
     scene_tonemap!(),
