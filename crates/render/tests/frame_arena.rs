@@ -14,23 +14,28 @@
 //! exact same byte total.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use viso_render::frame::Frame;
 
-/// A global allocator that counts heap allocations while `ARMED`, so an arena
-/// frame's allocation behavior can be asserted directly. Off by default so the
-/// test harness's own allocations are never counted.
+/// A global allocator that counts heap allocations while `ARMED` on the
+/// allocating thread, so an arena frame's allocation behavior can be asserted
+/// directly. Off by default, and per thread, so neither the test harness's own
+/// allocations nor another thread's are counted.
 struct CountingAlloc;
 
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
-static ARMED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    // A const initializer with no destructor: reading it never allocates.
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+}
 
 // SAFETY: forwards every call to the system allocator unchanged; the only added
 // behavior is a relaxed counter increment on allocation/reallocation while armed.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
+        if ARMED.get() {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         // SAFETY: `layout` is the caller's, valid for `alloc`; the system allocator gets it unchanged.
@@ -41,7 +46,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
+        if ARMED.get() {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         // SAFETY: `ptr` was allocated by `System` with `layout`, and the caller upholds `realloc`'s contract.
@@ -94,10 +99,10 @@ fn warmed_frame_is_allocation_free_and_byte_stable() {
 
     // Frame 2: warmed — identical workload within the high-water mark. Arm the
     // counting allocator only around this frame so nothing else is counted.
-    ARMED.store(true, Ordering::SeqCst);
+    ARMED.set(true);
     let frame2_bytes = lower_one_frame(&frame);
     let allocs = ALLOCS.load(Ordering::SeqCst);
-    ARMED.store(false, Ordering::SeqCst);
+    ARMED.set(false);
 
     assert_eq!(
         allocs, 0,
