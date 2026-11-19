@@ -3,13 +3,15 @@
 //! archive or as files of their own. Versions 2 and 3: means in sixteen
 //! bits over a logarithmic range, scales and the zeroth harmonic through
 //! codebooks, turns as a smallest-three quaternion (2) or an exponential
-//! map (3), opacity a byte (2) or its square over 204 (3).
+//! map (3), opacity a byte (2) or its square over 204 (3); the higher
+//! harmonics, where it has them, a palette of coefficients through a
+//! codebook and a label a splat.
 
 use viso_ende::JsonValue;
 use viso_image::raster::decode_straight;
 use viso_math::{LinearStraight, Quat, Vec3};
 
-use super::{SH_C0, Splat, srgb_to_linear};
+use super::{SH_C0, SPLAT_DEGREE, Splat, SplatHarmonics, Splats, coefficients_of, srgb_to_linear};
 
 /// Why a SOG archive does not read as splats.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,9 +44,9 @@ impl core::fmt::Display for SogError {
 impl std::error::Error for SogError {}
 
 /// The splats of `bytes`, a SOG archive: a ZIP of `meta.json` and the
-/// images it names, stored or deflated. Their higher harmonics are passed
-/// over; their colors are taken as sRGB.
-pub fn read_sog(bytes: &[u8]) -> Result<Vec<Splat>, SogError> {
+/// images it names, stored or deflated, with their higher harmonics to
+/// the third degree where it has them; their colors are taken as sRGB.
+pub fn read_sog(bytes: &[u8]) -> Result<Splats, SogError> {
     let entries = zip_entries(bytes)?;
     read_sog_with(|name| {
         let (_, method, data, size) = entries.iter().find(|e| e.0 == name)?;
@@ -58,9 +60,7 @@ pub fn read_sog(bytes: &[u8]) -> Result<Vec<Splat>, SogError> {
 
 /// The splats of a SOG whose files `file` gives by name, `meta.json`
 /// first: as [`read_sog`], its files of their own.
-pub fn read_sog_with(
-    mut file: impl FnMut(&str) -> Option<Vec<u8>>,
-) -> Result<Vec<Splat>, SogError> {
+pub fn read_sog_with(mut file: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<Splats, SogError> {
     let meta = file("meta.json").ok_or_else(|| SogError::Missing("meta.json".into()))?;
     let meta = core::str::from_utf8(&meta).map_err(|_| SogError::Meta("meta.json"))?;
     let meta = JsonValue::parse(meta).map_err(|_| SogError::Meta("meta.json"))?;
@@ -140,7 +140,77 @@ pub fn read_sog_with(
             color: LinearStraight::new(r, g, b, opacity),
         });
     }
-    Ok(splats)
+    let harmonics = match meta.get("shN") {
+        Some(sh) => Some(harmonics(sh, version, count, &mut file)?),
+        None => None,
+    };
+    Ok(Splats { splats, harmonics })
+}
+
+/// The higher harmonics `sh` (its `meta.json` part) holds of `count`
+/// splats: a palette of `count` entries, 64 a row, each its coefficients
+/// band by band a texel each, their channels codebook indices; and a label
+/// a splat, its palette entry, in two bytes (version 2) or three. A fourth
+/// band is passed over.
+fn harmonics(
+    sh: &JsonValue,
+    version: u32,
+    count: usize,
+    file: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<SplatHarmonics, SogError> {
+    let field = |name: &'static str| sh.get(name).ok_or(SogError::Meta(name));
+    let entries = field("count")?.as_f64().ok_or(SogError::Meta("count"))? as usize;
+    let bands = field("bands")?.as_f64().ok_or(SogError::Meta("bands"))? as u32;
+    let all = match bands {
+        1..=3 => coefficients_of(bands),
+        4 => Some(24),
+        _ => None,
+    }
+    .ok_or(SogError::Meta("bands"))?;
+    let degree = bands.min(SPLAT_DEGREE);
+    let per = coefficients_of(degree).ok_or(SogError::Meta("bands"))?;
+    let book: Vec<f32> = field("codebook")?
+        .as_array()
+        .ok_or(SogError::Meta("codebook"))?
+        .iter()
+        .map(|x| x.as_f64().map(|x| x as f32))
+        .collect::<Option<_>>()
+        .filter(|b: &Vec<f32>| b.len() >= 256)
+        .ok_or(SogError::Meta("codebook"))?;
+    let mut image = |k: usize, texels: usize| -> Result<(Vec<u8>, usize), SogError> {
+        let name = field("files")?
+            .as_array()
+            .and_then(|f| f.get(k))
+            .and_then(JsonValue::as_str)
+            .ok_or(SogError::Meta("files"))?;
+        let bytes = file(name).ok_or_else(|| SogError::Missing(name.into()))?;
+        match decode_straight(&bytes) {
+            Ok(img) if img.width as usize * img.height as usize >= texels => {
+                Ok((img.rgba, img.width as usize))
+            }
+            _ => Err(SogError::Image(name.into())),
+        }
+    };
+    let (palette, width) = image(0, entries * all)?;
+    let (labels, _) = image(1, count)?;
+    if width < 64 * all {
+        return Err(SogError::Image("shN".into()));
+    }
+    let mut coefficients = Vec::with_capacity(count * per);
+    for i in 0..count {
+        let l = &labels[i * 4..i * 4 + 3];
+        let mut label = usize::from(l[0]) | usize::from(l[1]) << 8;
+        if version >= 3 {
+            label |= usize::from(l[2]) << 16;
+        }
+        let label = label.min(entries.saturating_sub(1));
+        let (u, v) = ((label % 64) * all, label / 64);
+        for k in 0..per {
+            let t = (v * width + u + k) * 4;
+            coefficients.push(core::array::from_fn(|c| book[usize::from(palette[t + c])]));
+        }
+    }
+    SplatHarmonics::new(degree, &coefficients).ok_or(SogError::Meta("shN"))
 }
 
 /// A version 3 turn, `w x y z`: a point of the unit ball in three bytes,

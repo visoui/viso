@@ -170,7 +170,10 @@ pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use simplify::{Simplified, lods, simplify};
 pub use sky::{Dome, Sky};
-pub use splats::{PlyError, SogError, Splat, read_ply, read_sog, read_sog_with};
+pub use splats::{
+    PlyError, SPLAT_DEGREE, SogError, Splat, SplatHarmonics, Splats, read_ply, read_sog,
+    read_sog_with,
+};
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
 pub use viso_gpu::scene::{

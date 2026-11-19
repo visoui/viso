@@ -53,7 +53,7 @@ fn a_trained_splat_reads_back_as_its_gaussian() {
         0.0,
         0.0, // a turn of none, not of unit length
     ];
-    let splats = read_ply(&ply(&TRAINED, &[row])).unwrap();
+    let splats = read_ply(&ply(&TRAINED, &[row])).unwrap().splats;
     assert_eq!(splats.len(), 1);
     let s = splats[0];
     assert_eq!(s.position, Vec3::new(1.0, -2.0, 3.0));
@@ -107,7 +107,7 @@ fn a_cloud_of_byte_colors_and_more_elements_reads() {
             .iter()
             .copied(),
     );
-    let splats = read_ply(&bytes).unwrap();
+    let splats = read_ply(&bytes).unwrap().splats;
     assert_eq!(splats.len(), 2);
     assert_eq!(splats[0].color, LinearStraight::new(1.0, 0.0, 0.0, 1.0));
     // `w x y z`: a half turn about `z`.
@@ -218,18 +218,109 @@ fn a_large_clouds_order_is_sorted_off_the_frame_and_drawn_when_done() {
             color: LinearStraight::new(1.0, 1.0, 1.0, 1.0),
         })
         .collect();
-    let mut cloud = SplatCloud::new(&mut gpu, &splats).unwrap();
-    // The first order sorted at once; the same view needs none.
-    assert!(cloud.order(&mut gpu, [1.0, 0.0, 0.0]));
-    assert!(!cloud.order(&mut gpu, [1.0, 0.0, 0.0]));
+    let eye = [0.0, 0.0, 10.0];
+    let mut cloud = SplatCloud::new(&mut gpu, &splats, None).unwrap();
+    // The first order sorted at once; the same view needs none, nor does a
+    // move of the eye of a cloud colored the same every way.
+    assert!(cloud.order(&mut gpu, [1.0, 0.0, 0.0], eye));
+    assert!(!cloud.order(&mut gpu, [1.0, 0.0, 0.0], eye));
+    assert!(!cloud.order(&mut gpu, [1.0, 0.0, 0.0], [5.0, 0.0, 10.0]));
     // Turned, drawn in the order it had until the new one is done.
-    assert!(!cloud.order(&mut gpu, [-1.0, 0.0, 0.0]));
-    let start = std::time::Instant::now();
-    while !cloud.order(&mut gpu, [-1.0, 0.0, 0.0]) {
-        assert!(start.elapsed().as_secs() < 30, "the sort never finished");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert_eq!(cloud.sorted, Some([-1.0, 0.0, 0.0]));
-    assert!(!cloud.order(&mut gpu, [-1.0, 0.0, 0.0]));
+    let back = [-1.0, 0.0, 0.0];
+    assert!(!cloud.order(&mut gpu, back, eye));
+    let wait = |cloud: &mut SplatCloud, gpu: &mut viso_gpu::CpuRaster, eye| {
+        let start = std::time::Instant::now();
+        while !cloud.order(gpu, back, eye) {
+            assert!(start.elapsed().as_secs() < 30, "the sort never finished");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    wait(&mut cloud, &mut gpu, eye);
+    assert_eq!(cloud.sorted.map(|v| v.along), Some(back));
+    assert!(!cloud.order(&mut gpu, back, eye));
     cloud.destroy(&mut gpu);
+    // With higher harmonics, a move of the eye colors it again, a move
+    // of less than a hundredth of the way to it does not.
+    let coefficients = vec![[0.5, 0.0, 0.0]; n * 3];
+    let h = SplatHarmonics::new(1, &coefficients).unwrap();
+    let mut cloud = SplatCloud::new(&mut gpu, &splats, Some(&h)).unwrap();
+    assert!(cloud.shaded());
+    assert!(cloud.order(&mut gpu, back, eye));
+    assert!(!cloud.order(&mut gpu, back, [0.0, 0.0, 10.01]));
+    let moved = [0.0, 3.0, 10.0];
+    assert!(!cloud.order(&mut gpu, back, moved));
+    wait(&mut cloud, &mut gpu, moved);
+    assert_eq!(cloud.sorted.map(|v| v.eye), Some(moved));
+    cloud.destroy(&mut gpu);
+}
+
+#[test]
+fn a_trained_splats_higher_harmonics_read_back_by_channel() {
+    // Degree one: three coefficients a channel, red's, then green's, then
+    // blue's.
+    let mut props = TRAINED.to_vec();
+    let names: Vec<String> = (0..9).map(|k| format!("f_rest_{k}")).collect();
+    props.extend(names.iter().map(String::as_str));
+    let mut row = vec![0.0f32; 17];
+    row[13] = 1.0;
+    let rest = [0.5, -0.25, 0.1, 0.0, 0.3, 0.0, -0.4, 0.0, 0.2];
+    row.extend(rest);
+    let read = read_ply(&ply(&props, &[row.clone(), row])).unwrap();
+    let h = read.harmonics.expect("harmonics");
+    assert_eq!((h.degree(), h.per_splat(), h.len()), (1, 3, 2));
+    for k in 0..3 {
+        let c = h.coefficient(1, k);
+        for ch in 0..3 {
+            let want = rest[ch * 3 + k];
+            assert!((c[ch] - want).abs() < 0.01, "{k} {ch}: {c:?}");
+        }
+    }
+    // Fewer than a whole degree's: none.
+    let mut props = TRAINED.to_vec();
+    props.extend(["f_rest_0", "f_rest_1"]);
+    let read = read_ply(&ply(&props, &[vec![0.0; 19]])).unwrap();
+    assert!(read.harmonics.is_none());
+}
+
+#[test]
+fn harmonics_color_a_splat_by_the_way_it_is_seen() {
+    // Red along the first coefficient: `-y` from the eye adds it, `+y`
+    // takes it away, across the way adds nothing.
+    let h = SplatHarmonics::new(1, &[[1.0, 0.0, 0.0], [0.0; 3], [0.0; 3]]).unwrap();
+    let c1 = 0.488_602_5;
+    assert!((h.shade(0, [0.0, -1.0, 0.0])[0] - c1).abs() < 1e-3);
+    assert!((h.shade(0, [0.0, 1.0, 0.0])[0] + c1).abs() < 1e-3);
+    assert!(h.shade(0, [1.0, 0.0, 0.0])[0].abs() < 1e-6);
+    assert!(SplatHarmonics::new(4, &[[0.0; 3]; 24]).is_none());
+    assert!(SplatHarmonics::new(1, &[[0.0; 3]; 4]).is_none());
+    // A cloud colors each splat as its eye sees it: from above, from
+    // below, its base color between.
+    let splats = vec![Splat {
+        position: Vec3::ZERO,
+        scale: Vec3::splat(0.1),
+        rotation: Quat::IDENTITY,
+        color: LinearStraight::new(srgb_to_linear(0.5), 0.0, 0.0, 1.0),
+    }];
+    let shading = Shading::new(&splats, Some(&h)).unwrap();
+    let instances: Vec<SceneInstance> = splats.iter().map(Splat::instance).collect();
+    let red = |eye: [f32; 3]| {
+        let mut out = Vec::new();
+        let view = View {
+            along: [0.0, 0.0, 1.0],
+            eye,
+        };
+        sort_and_color(
+            &instances,
+            Some(&shading),
+            view,
+            &mut out,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        out[0].color[0]
+    };
+    let (above, below) = (red([0.0, 5.0, 0.0]), red([0.0, -5.0, 0.0]));
+    assert!((above - srgb_to_linear(0.5 + c1)).abs() < 2e-3, "{above}");
+    assert!((below - srgb_to_linear(0.5 - c1)).abs() < 2e-3, "{below}");
+    assert!((decode(0.5) - srgb_to_linear(0.5)).abs() < 1e-4);
 }

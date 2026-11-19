@@ -206,7 +206,8 @@ fn an_archive_of_either_version_reads_back_its_splats() {
     for version in [2, 3] {
         for deflate in [false, true] {
             let got = read_sog(&zip(&sog(&want, version), deflate)).unwrap();
-            close(&got, &want);
+            close(&got.splats, &want);
+            assert!(got.harmonics.is_none());
         }
     }
 }
@@ -216,7 +217,7 @@ fn its_files_read_as_files_of_their_own() {
     let files = sog(&splats(), 3);
     let got =
         read_sog_with(|name| files.iter().find(|f| f.0 == name).map(|f| f.1.clone())).unwrap();
-    close(&got, &splats());
+    close(&got.splats, &splats());
 }
 
 #[test]
@@ -237,4 +238,75 @@ fn broken_archives_say_why() {
         read_sog(&zip(&files, false)),
         Err(SogError::Image("sh0.webp".into()))
     );
+}
+
+/// `files` (a SOG of six splats) with higher harmonics of `bands`: a
+/// palette of two entries, the first all `lo`, the second `hi`, the splats
+/// labelled in turn (in two bytes, as either version reads them).
+fn with_harmonics(
+    mut files: Vec<(&'static str, Vec<u8>)>,
+    bands: usize,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let per = [3, 8, 15, 24][bands - 1];
+    let book: Vec<f32> = (0..256).map(|i| -1.0 + i as f32 * 2.0 / 255.0).collect();
+    let (lo, hi) = (64u8, 200u8);
+    // 64 entries a row, two used.
+    let width = 64 * per;
+    let mut palette = vec![0u8; width * 4];
+    for k in 0..per {
+        palette[k * 4..k * 4 + 3].copy_from_slice(&[lo, lo, lo]);
+        let t = (per + k) * 4;
+        palette[t..t + 3].copy_from_slice(&[hi, lo, hi]);
+    }
+    for t in palette.chunks_mut(4) {
+        t[3] = 255;
+    }
+    let mut labels = vec![0u8; 8 * 4];
+    for i in 0..6 {
+        labels[i * 4] = (i % 2) as u8;
+        labels[i * 4 + 3] = 255;
+    }
+    let list = book
+        .iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let meta = String::from_utf8(files[0].1.clone()).unwrap();
+    let meta = format!(
+        r#"{},"shN":{{"count":2,"bands":{bands},"codebook":[{list}],"files":["shN_centroids.webp","shN_labels.webp"]}}}}"#,
+        meta.strip_suffix('}').unwrap()
+    );
+    files[0].1 = meta.into_bytes();
+    files.push(("shN_centroids.webp", webp(&palette, width as u32)));
+    files.push(("shN_labels.webp", webp(&labels, 4)));
+    files
+}
+
+#[test]
+fn an_archives_higher_harmonics_read_back_through_its_palette() {
+    let book = |i: u8| -1.0 + f32::from(i) * 2.0 / 255.0;
+    for version in [2, 3] {
+        for bands in [1, 3, 4] {
+            let files = with_harmonics(sog(&splats(), version), bands);
+            let got = read_sog(&zip(&files, true)).unwrap();
+            close(&got.splats, &splats());
+            let h = got.harmonics.expect("harmonics");
+            // A fourth band is passed over.
+            assert_eq!(h.degree(), bands.min(3) as u32);
+            assert_eq!(h.len(), 6);
+            for i in 0..6 {
+                for k in 0..h.per_splat() {
+                    let c = h.coefficient(i, k);
+                    let want = if i % 2 == 0 {
+                        [book(64); 3]
+                    } else {
+                        [book(200), book(64), book(200)]
+                    };
+                    for ch in 0..3 {
+                        assert!((c[ch] - want[ch]).abs() < 0.01, "{version} {bands} {i} {k}");
+                    }
+                }
+            }
+        }
+    }
 }

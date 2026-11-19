@@ -233,13 +233,16 @@ impl Renderer {
     /// Make a material drawing the cloud of `splats` wherever a frame pushes
     /// it with [`SceneFrame::push_splats`], held on the device as one
     /// instance a splat until [`release_scene_material`](Self::release_scene_material);
-    /// `None` for no splats.
+    /// `None` for no splats. Its colors are seen from the eye by its
+    /// higher harmonics where it has them (as many as its splats), worked
+    /// out with each sort on the CPU.
     pub fn create_scene_splats<B: GpuBackend>(
         &mut self,
         backend: &mut B,
-        splats: &[crate::scene3d::Splat],
+        splats: &crate::scene3d::Splats,
     ) -> Option<MaterialId> {
-        self.scene3d.create_splats(backend, splats)
+        self.scene3d
+            .create_splats(backend, &splats.splats, splats.harmonics.as_ref())
     }
 
     /// Make a material laying `decal` over what lies inside the boxes a

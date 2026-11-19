@@ -48,7 +48,7 @@ use super::post::{
     Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
-use super::splats::{Splat, SplatCloud};
+use super::splats::{Splat, SplatCloud, SplatHarmonics};
 use super::{
     AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms, premultiplied,
 };
@@ -2955,8 +2955,9 @@ impl SceneLane {
         &mut self,
         backend: &mut B,
         splats: &[Splat],
+        harmonics: Option<&SplatHarmonics>,
     ) -> Option<MaterialId> {
-        let cloud = SplatCloud::new(backend, splats)?;
+        let cloud = SplatCloud::new(backend, splats, harmonics)?;
         self.built_in(backend);
         let id = match self.free_materials.pop() {
             Some(id) => id,
@@ -4968,7 +4969,27 @@ impl SceneLane {
             // Along the view in the cloud: the affine's transpose by it.
             let f = [forward.x, forward.y, forward.z];
             let along = core::array::from_fn(|j| r[0][j] * f[0] + r[1][j] * f[1] + r[2][j] * f[2]);
-            if c.order(backend, along) {
+            // The eye in the cloud: through the affine's inverse.
+            let seen_from = {
+                let m = [
+                    [r[0][0], r[0][1], r[0][2]],
+                    [r[1][0], r[1][1], r[1][2]],
+                    [r[2][0], r[2][1], r[2][2]],
+                ];
+                let e = [eye.x - r[0][3], eye.y - r[1][3], eye.z - r[2][3]];
+                let cof = |i: usize, j: usize| {
+                    let (a, b) = ((i + 1) % 3, (i + 2) % 3);
+                    let (c, d) = ((j + 1) % 3, (j + 2) % 3);
+                    m[a][c] * m[b][d] - m[a][d] * m[b][c]
+                };
+                let det = m[0][0] * cof(0, 0) + m[0][1] * cof(0, 1) + m[0][2] * cof(0, 2);
+                let k = if det.abs() > 1e-20 { 1.0 / det } else { 0.0 };
+                // The inverse is the cofactors' transpose over the determinant.
+                core::array::from_fn(|i| {
+                    (cof(0, i) * e[0] + cof(1, i) * e[1] + cof(2, i) * e[2]) * k
+                })
+            };
+            if c.order(backend, along, seen_from) {
                 self.stats.uploaded += u64::from(c.len()) * SceneInstance::SIZE as u64;
             }
             let a = place.color[3];

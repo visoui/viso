@@ -1,7 +1,10 @@
 //! Gaussian splat clouds: read from the PLY files splat training writes,
 //! held on the device as one instance of the splat program a splat, and
 //! drawn back to front, their order sorted along the view whenever it
-//! turns (off the frame's thread, for a large cloud).
+//! turns (off the frame's thread, for a large cloud). A cloud's higher
+//! spherical harmonics color each splat by the way the eye sees it, worked
+//! out with each sort (and when the eye moves) into its instance's color,
+//! so the device holds and draws no more for them.
 
 use std::sync::Arc;
 
@@ -31,6 +34,165 @@ impl Splat {
             [c.r, c.g, c.b, c.a],
         )
     }
+}
+
+/// A cloud's splats and the higher harmonics of their colors, where it
+/// has them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Splats {
+    pub splats: Vec<Splat>,
+    pub harmonics: Option<SplatHarmonics>,
+}
+
+impl From<Vec<Splat>> for Splats {
+    /// `splats`, colored the same from every way.
+    fn from(splats: Vec<Splat>) -> Splats {
+        Splats {
+            splats,
+            harmonics: None,
+        }
+    }
+}
+
+/// The most degree of spherical harmonics a cloud's colors take.
+pub const SPLAT_DEGREE: u32 = 3;
+
+/// A cloud's colors' spherical harmonics past the zeroth: for each splat,
+/// `(degree + 1)² − 1` coefficients of red, green and blue, in sRGB as
+/// splat training makes them, band by band, along each splat's direction
+/// from the eye in the cloud. Held in a byte each, scaled by the largest
+/// of each coefficient across the cloud.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplatHarmonics {
+    degree: u32,
+    scales: [f32; 15],
+    values: Vec<i8>,
+}
+
+impl SplatHarmonics {
+    /// The harmonics of degree `degree` (1 to 3) of `coefficients`, each
+    /// splat's [`per_splat`](Self::per_splat) in turn; `None` for another
+    /// degree or a count of coefficients not a whole number of splats.
+    pub fn new(degree: u32, coefficients: &[[f32; 3]]) -> Option<SplatHarmonics> {
+        let per = coefficients_of(degree)?;
+        if coefficients.is_empty() || !coefficients.len().is_multiple_of(per) {
+            return None;
+        }
+        let mut scales = [0.0f32; 15];
+        for (i, c) in coefficients.iter().enumerate() {
+            let k = i % per;
+            for v in c {
+                scales[k] = scales[k].max(v.abs());
+            }
+        }
+        for s in &mut scales {
+            *s /= 127.0;
+        }
+        let values = coefficients
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| {
+                let s = scales[i % per];
+                c.map(|v| if s > 0.0 { (v / s).round() as i8 } else { 0 })
+            })
+            .collect();
+        Some(SplatHarmonics {
+            degree,
+            scales,
+            values,
+        })
+    }
+
+    /// Their degree.
+    pub fn degree(&self) -> u32 {
+        self.degree
+    }
+
+    /// How many coefficients each splat has.
+    pub fn per_splat(&self) -> usize {
+        coefficients_of(self.degree).unwrap_or(0)
+    }
+
+    /// How many splats they color.
+    pub fn len(&self) -> usize {
+        self.values.len() / (self.per_splat() * 3).max(1)
+    }
+
+    /// Whether they color none.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Splat `i`'s coefficient `k`.
+    pub fn coefficient(&self, i: usize, k: usize) -> [f32; 3] {
+        let at = (i * self.per_splat() + k) * 3;
+        core::array::from_fn(|c| f32::from(self.values[at + c]) * self.scales[k])
+    }
+
+    /// What splat `i`'s harmonics add to its sRGB color seen along unit
+    /// `d` (from the eye toward it, in the cloud).
+    pub fn shade(&self, i: usize, d: [f32; 3]) -> [f32; 3] {
+        let basis = sh_basis(d);
+        let per = self.per_splat();
+        let at = i * per * 3;
+        let row = &self.values[at..at + per * 3];
+        let mut out = [0.0f32; 3];
+        for k in 0..per {
+            let b = basis[k] * self.scales[k];
+            for c in 0..3 {
+                out[c] += b * f32::from(row[k * 3 + c]);
+            }
+        }
+        out
+    }
+}
+
+/// How many coefficients past the zeroth harmonics of `degree` have.
+fn coefficients_of(degree: u32) -> Option<usize> {
+    (1..=SPLAT_DEGREE)
+        .contains(&degree)
+        .then(|| ((degree + 1) * (degree + 1) - 1) as usize)
+}
+
+/// The real spherical harmonics past the zeroth at unit `d`, to the third
+/// degree, as splat training orders and signs them.
+fn sh_basis(d: [f32; 3]) -> [f32; 15] {
+    const C1: f32 = 0.488_602_5;
+    const C2: [f32; 5] = [
+        1.092_548_4,
+        -1.092_548_4,
+        0.315_391_57,
+        -1.092_548_4,
+        0.546_274_2,
+    ];
+    const C3: [f32; 7] = [
+        -0.590_043_6,
+        2.890_611_4,
+        -0.457_045_8,
+        0.373_176_33,
+        -0.457_045_8,
+        1.445_305_7,
+        -0.590_043_6,
+    ];
+    let [x, y, z] = d;
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    [
+        -C1 * y,
+        C1 * z,
+        -C1 * x,
+        C2[0] * x * y,
+        C2[1] * y * z,
+        C2[2] * (2.0 * zz - xx - yy),
+        C2[3] * x * z,
+        C2[4] * (xx - yy),
+        C3[0] * y * (3.0 * xx - yy),
+        C3[1] * x * y * z,
+        C3[2] * y * (4.0 * zz - xx - yy),
+        C3[3] * z * (2.0 * zz - 3.0 * xx - 3.0 * yy),
+        C3[4] * x * (4.0 * zz - xx - yy),
+        C3[5] * z * (xx - yy),
+        C3[6] * x * (xx - 3.0 * yy),
+    ]
 }
 
 /// Why a PLY file does not read as splats.
@@ -64,9 +226,11 @@ const SH_C0: f32 = 0.282_094_8;
 /// training writes it: each vertex's `x y z`, its color's zeroth spherical
 /// harmonic `f_dc_0..2` (or `red green blue` bytes), its `opacity` before
 /// its logistic, its `scale_0..2` before their exponentials and its
-/// `rot_0..3` (`w x y z`). Its other properties (normals, the color's
-/// higher harmonics) are passed over; its colors are taken as sRGB.
-pub fn read_ply(bytes: &[u8]) -> Result<Vec<Splat>, PlyError> {
+/// `rot_0..3` (`w x y z`); and its color's higher harmonics where it has
+/// them, `f_rest_*` (red's, then green's, then blue's, up to the third
+/// degree). Its other properties are passed over; its colors are taken as
+/// sRGB.
+pub fn read_ply(bytes: &[u8]) -> Result<Splats, PlyError> {
     let end = bytes
         .windows(11)
         .position(|w| w == b"end_header\n")
@@ -147,11 +311,32 @@ pub fn read_ply(bytes: &[u8]) -> Result<Vec<Splat>, PlyError> {
         find("rot_2")?,
         find("rot_3")?,
     ];
+    // The higher harmonics: as many coefficients a channel as a whole
+    // degree takes, of those it has.
+    let rest: Vec<(usize, Scalar)> = (0..)
+        .map_while(|k| {
+            let name = format!("f_rest_{k}");
+            props
+                .iter()
+                .find(|p| p.0 == name)
+                .map(|&(_, at, ty)| (at, ty))
+        })
+        .collect();
+    let degree = (1..=SPLAT_DEGREE)
+        .rev()
+        .find(|&d| coefficients_of(d).is_some_and(|per| rest.len() >= per * 3));
     let need = count.checked_mul(stride).ok_or(PlyError::Short)?;
     let body = body.get(..need).ok_or(PlyError::Short)?;
     let mut splats = Vec::with_capacity(count);
+    let per = degree.and_then(coefficients_of).unwrap_or(0);
+    // Across the file a channel's coefficients, then the next channel's.
+    let all = rest.len() / 3;
+    let mut coefficients = Vec::with_capacity(count * per);
     for v in body.chunks_exact(stride.max(1)).take(count) {
         let read = |(at, ty): (usize, Scalar)| ty.read(&v[at..]);
+        for k in 0..per {
+            coefficients.push(core::array::from_fn(|c| read(rest[c * all + k])));
+        }
         let color = match dc {
             Color::Harmonic(c) => c.map(|c| (0.5 + SH_C0 * read(c)).clamp(0.0, 1.0)),
             Color::Bytes(c) => c.map(|c| read(c) / 255.0),
@@ -171,7 +356,10 @@ pub fn read_ply(bytes: &[u8]) -> Result<Vec<Splat>, PlyError> {
             color: LinearStraight::new(r, g, b, a),
         });
     }
-    Ok(splats)
+    Ok(Splats {
+        harmonics: degree.and_then(|d| SplatHarmonics::new(d, &coefficients)),
+        splats,
+    })
 }
 
 /// Where a splat's base color is.
@@ -243,6 +431,67 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// How many steps across `0..=1` the sRGB decode's table has.
+const DECODE_STEPS: usize = 1024;
+
+/// sRGB `c` decoded to linear, clamped to `0..=1`, through a table: what a
+/// cloud's colors are recolored by with each sort.
+fn decode(c: f32) -> f32 {
+    static TABLE: std::sync::OnceLock<[f32; DECODE_STEPS + 1]> = std::sync::OnceLock::new();
+    let t = TABLE
+        .get_or_init(|| core::array::from_fn(|i| srgb_to_linear(i as f32 / DECODE_STEPS as f32)));
+    let x = c.clamp(0.0, 1.0) * DECODE_STEPS as f32;
+    let i = (x as usize).min(DECODE_STEPS - 1);
+    let f = x - i as f32;
+    t[i] + (t[i + 1] - t[i]) * f
+}
+
+/// What colors a cloud's splats by the eye: their harmonics, and their
+/// base colors in sRGB.
+#[derive(Debug)]
+struct Shading {
+    harmonics: SplatHarmonics,
+    base: Vec<[f32; 3]>,
+}
+
+impl Shading {
+    fn new(splats: &[Splat], harmonics: Option<&SplatHarmonics>) -> Option<Shading> {
+        let harmonics = harmonics.filter(|h| h.len() == splats.len())?.clone();
+        let base = splats
+            .iter()
+            .map(|s| [s.color.r, s.color.g, s.color.b].map(linear_to_srgb))
+            .collect();
+        Some(Shading { harmonics, base })
+    }
+
+    /// `out`, the cloud's instances in some order, each recolored as seen
+    /// from `eye` (in the cloud); `out[k]` is splat `index[k]`.
+    fn recolor(&self, eye: [f32; 3], out: &mut [SceneInstance], index: &[u32]) {
+        for (s, &i) in out.iter_mut().zip(index) {
+            let i = i as usize;
+            let p = s.rows[0];
+            let d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if len <= 0.0 {
+                continue;
+            }
+            let add = self.harmonics.shade(i, d.map(|v| v / len));
+            let b = self.base[i];
+            for c in 0..3 {
+                s.color[c] = decode(b[c] + add[c]);
+            }
+        }
+    }
+}
+
 /// How many splats a cloud has at most for its order to be sorted on the
 /// frame's thread; a larger one's is sorted on its own, the frame drawing
 /// the latest order it finished.
@@ -252,15 +501,30 @@ const SORTED_IN_FRAME: usize = 1 << 16;
 /// least cosine between the directions it was sorted along and the view's.
 const RESORT_COSINE: f32 = 0.999_999;
 
+/// How far the eye moves before a cloud with higher harmonics is colored
+/// again: this share of its distance from the cloud's bounds (at least a
+/// tenth of their size).
+const RECOLOR_MOVE: f32 = 0.01;
+
+/// What a cloud's order is sorted along, and the eye its colors are seen
+/// from (both in the cloud).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct View {
+    along: [f32; 3],
+    eye: [f32; 3],
+}
+
 /// A cloud of splats on the device: its instances in the order last
 /// sorted, what that order was sorted along, and the splats it sorts.
 #[derive(Debug)]
 pub(crate) struct SplatCloud {
     /// Its splats' instances, as made.
     splats: Arc<[SceneInstance]>,
+    /// What colors them by the eye, where they have higher harmonics.
+    shading: Option<Arc<Shading>>,
     /// The instance buffer, in the order sorted along `sorted`.
     pub(crate) buffer: BufferId,
-    sorted: Option<[f32; 3]>,
+    sorted: Option<View>,
     /// Its splats' bounds: their centre and half extents, in the cloud.
     pub(crate) bounds: ([f32; 3], [f32; 3]),
     /// Its block as last written.
@@ -271,11 +535,17 @@ pub(crate) struct SplatCloud {
 }
 
 impl SplatCloud {
-    /// A cloud of `splats`, its buffer made on `backend`; `None` for none.
-    pub(crate) fn new<B: GpuBackend>(backend: &mut B, splats: &[Splat]) -> Option<SplatCloud> {
+    /// A cloud of `splats`, colored by the eye through `harmonics` where
+    /// they color as many, its buffer made on `backend`; `None` for none.
+    pub(crate) fn new<B: GpuBackend>(
+        backend: &mut B,
+        splats: &[Splat],
+        harmonics: Option<&SplatHarmonics>,
+    ) -> Option<SplatCloud> {
         if splats.is_empty() {
             return None;
         }
+        let shading = Shading::new(splats, harmonics).map(Arc::new);
         let splats: Arc<[SceneInstance]> = splats.iter().map(Splat::instance).collect();
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         for s in splats.iter() {
@@ -295,8 +565,9 @@ impl SplatCloud {
             label: "scene-splats",
         });
         Some(SplatCloud {
-            sorter: Sorter::new(splats.clone()),
+            sorter: Sorter::new(splats.clone(), shading.clone()),
             splats,
+            shading,
             buffer,
             sorted: None,
             bounds: (
@@ -313,40 +584,86 @@ impl SplatCloud {
         self.splats.len() as u32
     }
 
+    /// Whether its colors are seen from the eye.
+    #[cfg(test)]
+    pub(crate) fn shaded(&self) -> bool {
+        self.shading.is_some()
+    }
+
+    /// Whether a view sorted and colored as `had` still serves `want`: it
+    /// turned too little to sort again, and for a cloud with higher
+    /// harmonics, its eye moved too little to color again.
+    fn serves(&self, had: Option<View>, want: View) -> bool {
+        let Some(had) = had else {
+            return false;
+        };
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if dot(had.along, want.along) < RESORT_COSINE {
+            return false;
+        }
+        if self.shading.is_none() {
+            return true;
+        }
+        let (c, half) = self.bounds;
+        let size = dot(half, half).sqrt();
+        let to = [want.eye[0] - c[0], want.eye[1] - c[1], want.eye[2] - c[2]];
+        let away = (dot(to, to).sqrt() - size).max(0.1 * size);
+        let moved = [
+            want.eye[0] - had.eye[0],
+            want.eye[1] - had.eye[1],
+            want.eye[2] - had.eye[2],
+        ];
+        dot(moved, moved).sqrt() <= RECOLOR_MOVE * away
+    }
+
     /// Its buffer in an order back to front along `along` (in the cloud,
-    /// farther greater): sorted now on a first draw or for a small cloud,
-    /// else the latest order its sorter finished, a new one asked for
-    /// where the view turned since. Whether its buffer was written.
-    pub(crate) fn order<B: GpuBackend>(&mut self, backend: &mut B, along: [f32; 3]) -> bool {
+    /// farther greater), colored as seen from `eye` (in the cloud): sorted
+    /// now on a first draw or for a small cloud, else the latest order its
+    /// sorter finished, a new one asked for where the view turned (or the
+    /// eye moved) since. Whether its buffer was written.
+    pub(crate) fn order<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        along: [f32; 3],
+        eye: [f32; 3],
+    ) -> bool {
         let len = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
         if len <= 0.0 {
             return false;
         }
-        let along = along.map(|c| c / len);
-        let near = |to: Option<[f32; 3]>| {
-            to.is_some_and(|d| d[0] * along[0] + d[1] * along[1] + d[2] * along[2] >= RESORT_COSINE)
+        let want = View {
+            along: along.map(|c| c / len),
+            eye,
         };
         let mut wrote = false;
-        if let Some((dir, sorted)) = self.sorter.finished() {
+        if let Some((view, sorted)) = self.sorter.finished() {
             backend.write_buffer(self.buffer, 0, SceneInstance::as_bytes(&sorted));
-            self.sorted = Some(dir);
+            self.sorted = Some(view);
             self.sorter.give_back(sorted);
             wrote = true;
         }
-        if near(self.sorted) {
+        if self.serves(self.sorted, want) {
             return wrote;
         }
         if self.sorted.is_none() || self.splats.len() <= SORTED_IN_FRAME || !self.sorter.threaded()
         {
             let mut out = self.sorter.take_scratch();
-            sort_back_to_front(&self.splats, along, &mut out, &mut Vec::new());
+            let mut index = Vec::new();
+            sort_and_color(
+                &self.splats,
+                self.shading.as_deref(),
+                want,
+                &mut out,
+                &mut Vec::new(),
+                &mut index,
+            );
             backend.write_buffer(self.buffer, 0, SceneInstance::as_bytes(&out));
             self.sorter.give_back(out);
-            self.sorted = Some(along);
+            self.sorted = Some(want);
             return true;
         }
-        if !near(self.sorter.asked) {
-            self.sorter.ask(along);
+        if !self.serves(self.sorter.asked, want) {
+            self.sorter.ask(want);
         }
         wrote
     }
@@ -359,11 +676,44 @@ impl SplatCloud {
 /// `splats` written to `out` back to front along `along`: by their
 /// centres' depth along it, quantized to sixteen bits over their range,
 /// a counting sort; `order` its scratch.
+#[cfg(test)]
 pub(crate) fn sort_back_to_front(
     splats: &[SceneInstance],
     along: [f32; 3],
     out: &mut Vec<SceneInstance>,
     order: &mut Vec<u32>,
+) {
+    sort_into(splats, along, out, order, None);
+}
+
+/// `splats` sorted back to front along `view` into `out`, colored as
+/// seen from its eye by `shading` where there is one; `order` and `index`
+/// its scratch.
+fn sort_and_color(
+    splats: &[SceneInstance],
+    shading: Option<&Shading>,
+    view: View,
+    out: &mut Vec<SceneInstance>,
+    order: &mut Vec<u32>,
+    index: &mut Vec<u32>,
+) {
+    match shading {
+        Some(shading) => {
+            sort_into(splats, view.along, out, order, Some(index));
+            shading.recolor(view.eye, out, index);
+        }
+        None => sort_into(splats, view.along, out, order, None),
+    }
+}
+
+/// [`sort_back_to_front`], each splat's place in `splats` written to
+/// `index` beside it where given.
+fn sort_into(
+    splats: &[SceneInstance],
+    along: [f32; 3],
+    out: &mut Vec<SceneInstance>,
+    order: &mut Vec<u32>,
+    mut index: Option<&mut Vec<u32>>,
 ) {
     const BUCKETS: usize = 1 << 16;
     let depth = |s: &SceneInstance| {
@@ -397,40 +747,49 @@ pub(crate) fn sort_back_to_front(
     }
     out.clear();
     out.resize(splats.len(), SceneInstance::default());
-    for (s, &key) in splats.iter().zip(order.iter()) {
+    if let Some(index) = index.as_deref_mut() {
+        index.clear();
+        index.resize(splats.len(), 0);
+    }
+    for (i, (s, &key)) in splats.iter().zip(order.iter()).enumerate() {
         let at = &mut starts[key as usize];
         out[*at as usize] = *s;
+        if let Some(index) = index.as_deref_mut() {
+            index[*at as usize] = i as u32;
+        }
         *at += 1;
     }
 }
 
 /// A cloud's sorter: on its own thread where there are threads, sorting
-/// the cloud's splats along the directions asked for.
+/// (and coloring) the cloud's splats for the views asked for.
 #[derive(Debug)]
 struct Sorter {
     /// What was last asked for.
-    asked: Option<[f32; 3]>,
+    asked: Option<View>,
     scratch: Vec<SceneInstance>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: Option<Worker>,
     #[cfg(not(target_arch = "wasm32"))]
     splats: Arc<[SceneInstance]>,
+    #[cfg(not(target_arch = "wasm32"))]
+    shading: Option<Arc<Shading>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct Worker {
-    ask: std::sync::mpsc::Sender<([f32; 3], Vec<SceneInstance>)>,
-    done: std::sync::mpsc::Receiver<([f32; 3], Vec<SceneInstance>)>,
+    ask: std::sync::mpsc::Sender<(View, Vec<SceneInstance>)>,
+    done: std::sync::mpsc::Receiver<(View, Vec<SceneInstance>)>,
     busy: bool,
-    /// A direction asked for while it was busy, sent when it is done.
-    next: Option<[f32; 3]>,
+    /// A view asked for while it was busy, sent when it is done.
+    next: Option<View>,
 }
 
 impl Sorter {
-    fn new(splats: Arc<[SceneInstance]>) -> Sorter {
+    fn new(splats: Arc<[SceneInstance]>, shading: Option<Arc<Shading>>) -> Sorter {
         #[cfg(target_arch = "wasm32")]
-        let _ = splats;
+        let _ = (splats, shading);
         Sorter {
             asked: None,
             scratch: Vec::new(),
@@ -438,6 +797,8 @@ impl Sorter {
             worker: None,
             #[cfg(not(target_arch = "wasm32"))]
             splats,
+            #[cfg(not(target_arch = "wasm32"))]
+            shading,
         }
     }
 
@@ -456,9 +817,8 @@ impl Sorter {
         }
     }
 
-    /// The order it finished since asked, and the direction it was sorted
-    /// along.
-    fn finished(&mut self) -> Option<([f32; 3], Vec<SceneInstance>)> {
+    /// The order it finished since asked, and the view it was made for.
+    fn finished(&mut self) -> Option<(View, Vec<SceneInstance>)> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let w = self.worker.as_mut()?;
@@ -479,22 +839,30 @@ impl Sorter {
         None
     }
 
-    /// Sort along `along` on its thread, started at its first use.
-    fn ask(&mut self, along: [f32; 3]) {
-        self.asked = Some(along);
+    /// Sort for `view` on its thread, started at its first use.
+    fn ask(&mut self, view: View) {
+        self.asked = Some(view);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let worker = self.worker.get_or_insert_with(|| {
-                let (ask, asks) = std::sync::mpsc::channel::<([f32; 3], Vec<SceneInstance>)>();
+                let (ask, asks) = std::sync::mpsc::channel::<(View, Vec<SceneInstance>)>();
                 let (finish, done) = std::sync::mpsc::channel();
                 let splats = self.splats.clone();
+                let shading = self.shading.clone();
                 std::thread::Builder::new()
                     .name("viso-splat-sort".into())
                     .spawn(move || {
-                        let mut order = Vec::new();
-                        while let Ok((dir, mut out)) = asks.recv() {
-                            sort_back_to_front(&splats, dir, &mut out, &mut order);
-                            if finish.send((dir, out)).is_err() {
+                        let (mut order, mut index) = (Vec::new(), Vec::new());
+                        while let Ok((view, mut out)) = asks.recv() {
+                            sort_and_color(
+                                &splats,
+                                shading.as_deref(),
+                                view,
+                                &mut out,
+                                &mut order,
+                                &mut index,
+                            );
+                            if finish.send((view, out)).is_err() {
                                 break;
                             }
                         }
@@ -508,10 +876,10 @@ impl Sorter {
                 }
             });
             if worker.busy {
-                worker.next = Some(along);
+                worker.next = Some(view);
             } else {
                 let scratch = core::mem::take(&mut self.scratch);
-                if worker.ask.send((along, scratch)).is_ok() {
+                if worker.ask.send((view, scratch)).is_ok() {
                     worker.busy = true;
                 }
             }

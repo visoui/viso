@@ -1751,8 +1751,9 @@ fn what_rendering_scale_saves() {
 }
 
 /// `n` splats in a ball, as a capture's, orbited when `turning` (each
-/// frame's view turned, its order sorted again), else seen from one place.
-fn run_splats(name: &str, n: u32, turning: bool) {
+/// frame's view turned, its order sorted again), else seen from one place;
+/// colored by the eye through harmonics of the third degree where `shaded`.
+fn run_splats(name: &str, n: u32, turning: bool, shaded: bool) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
@@ -1791,8 +1792,21 @@ fn run_splats(name: &str, n: u32, turning: bool) {
             }
         })
         .collect();
+    let harmonics = shaded
+        .then(|| {
+            let c: Vec<[f32; 3]> = (0..n as usize * 15)
+                .map(|_| [next() - 0.5, next() - 0.5, next() - 0.5].map(|v| v * 0.4))
+                .collect();
+            viso_render::scene3d::SplatHarmonics::new(3, &c)
+        })
+        .flatten();
     let t = Instant::now();
-    let cloud = r.create_scene_splats(&mut gpu, &splats).unwrap();
+    let cloud = r
+        .create_scene_splats(
+            &mut gpu,
+            &viso_render::scene3d::Splats { splats, harmonics },
+        )
+        .unwrap();
     let made = t.elapsed().as_secs_f64();
     let (mut fill, mut start) = (0.0, Instant::now());
     for f in 0..FRAMES + 10 {
@@ -1847,8 +1861,9 @@ fn run_splats(name: &str, n: u32, turning: bool) {
 fn what_splats_cost() {
     for _ in 0..3 {
         for n in [100_000, 1_000_000] {
-            run_splats(&format!("{}k splats, still", n / 1000), n, false);
-            run_splats(&format!("{}k splats, orbited", n / 1000), n, true);
+            run_splats(&format!("{}k splats, still", n / 1000), n, false, false);
+            run_splats(&format!("{}k splats, orbited", n / 1000), n, true, false);
+            run_splats(&format!("{}k shaded, orbited", n / 1000), n, true, true);
         }
     }
 }

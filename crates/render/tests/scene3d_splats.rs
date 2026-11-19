@@ -11,7 +11,8 @@ use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Material, Post, SceneFrame, SceneStats, Shadows, Shape, Splat, instance,
+    Camera, Material, Post, SceneFrame, SceneStats, Shadows, Shape, Splat, SplatHarmonics, Splats,
+    instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -62,7 +63,9 @@ fn drawn<B: Device>(
             color: LinearStraight::new(0.1, 0.8, 0.2, 1.0),
         });
     }
-    let cloud = r.create_scene_splats(gpu, &splats).expect("a cloud");
+    let cloud = r
+        .create_scene_splats(gpu, &Splats::from(splats))
+        .expect("a cloud");
     let mut f = SceneFrame::new();
     f.camera = Camera {
         eye,
@@ -193,8 +196,11 @@ fn a_placements_color_tints_and_fades_the_cloud() {
 fn a_cloud_of_none_is_refused_and_one_goes_with_its_material() {
     let mut gpu = CpuRaster::new();
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
-    assert!(r.create_scene_splats(&mut gpu, &[]).is_none());
-    let one = [splat(Vec3::ZERO, 1.0, RED)];
+    assert!(
+        r.create_scene_splats(&mut gpu, &Splats::default())
+            .is_none()
+    );
+    let one = Splats::from(vec![splat(Vec3::ZERO, 1.0, RED)]);
     let a = r.create_scene_splats(&mut gpu, &one).unwrap();
     r.release_scene_material(&mut gpu, a);
     let b = r.create_scene_splats(&mut gpu, &one).unwrap();
@@ -213,6 +219,91 @@ impl Draw for Cloud {
 fn splats_draw_alike_on_every_device_here() {
     let cpu = Cloud.draw(&mut CpuRaster::new());
     for (device, px) in on_devices(&Cloud) {
+        let off = differing(&cpu, &px, 8);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}
+
+/// A grey splat whose harmonics blue it seen from in front (`+z`) and
+/// redden it from behind, seen from `eye`: the picture.
+fn shaded<B: Device>(gpu: &mut B, eye: Vec3) -> Vec<u8> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "shaded splats",
+    });
+    // sRGB half grey; the second coefficient goes with `z` along the way
+    // from the eye.
+    let grey = 0.214;
+    let splats = Splats {
+        splats: vec![splat(
+            Vec3::ZERO,
+            0.6,
+            LinearStraight::new(grey, grey, grey, 1.0),
+        )],
+        harmonics: SplatHarmonics::new(1, &[[0.0; 3], [0.8, 0.0, -0.8], [0.0; 3]]),
+    };
+    let cloud = r.create_scene_splats(gpu, &splats).expect("a cloud");
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye,
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    f.post = Post::NONE;
+    f.lighting.shadows = Shadows::NONE;
+    f.push_splats(
+        cloud,
+        instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, WHITE),
+    );
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    gpu.read(target)
+}
+
+#[test]
+fn a_splats_higher_harmonics_color_it_by_the_side_it_is_seen_from() {
+    let front = shaded(&mut CpuRaster::new(), vec3(0.0, 0.0, 4.0));
+    let behind = shaded(&mut CpuRaster::new(), vec3(0.0, 0.0, -4.0));
+    let [fr, _, fb] = rgb(&front, W / 2, H / 2);
+    let [br, _, bb] = rgb(&behind, W / 2, H / 2);
+    assert!(fb > fr + 60, "in front: {fr} red, {fb} blue");
+    assert!(br > bb + 60, "behind: {br} red, {bb} blue");
+}
+
+struct Shaded;
+
+impl Draw for Shaded {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        shaded(gpu, vec3(2.0, 1.0, -4.0))
+    }
+}
+
+#[test]
+fn shaded_splats_draw_alike_on_every_device_here() {
+    let cpu = Shaded.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Shaded) {
         let off = differing(&cpu, &px, 8);
         assert!(
             off * 100 < (W * H) as usize,
