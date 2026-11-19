@@ -25,7 +25,9 @@ use crate::control::{
     WindowConfig, WindowId,
 };
 use crate::event::{Appearance, CursorIcon, DisplayFeature, RawEvent};
-use crate::gamepad::{GamepadEvent, GamepadId, GamepadState, Pads, Rumble};
+use crate::gamepad::{
+    Caps, Force, GamepadEvent, GamepadId, GamepadKind, GamepadState, Haptic, Pads, Rumble,
+};
 use crate::handler::AppHandler;
 use crate::{ControlFlow, LoopWaker, PlatformApp, Window};
 
@@ -642,10 +644,23 @@ impl PlatformApp for HeadlessApp {
             .as_ref()
             .is_some_and(|pads| pads.rumble(id, rumble))
     }
+
+    fn force_gamepad(&mut self, id: GamepadId, force: Force) -> bool {
+        self.gamepads
+            .as_ref()
+            .is_some_and(|pads| pads.force(id, force))
+    }
+
+    fn haptic_gamepad(&mut self, id: GamepadId, haptic: Haptic) -> bool {
+        self.gamepads
+            .as_ref()
+            .is_some_and(|pads| pads.haptic(id, haptic))
+    }
 }
 
 /// A test's gamepads: what it does to them is queued, one step per poll,
-/// and reported through the same standard reading as a device's.
+/// and reported through the same standard reading as a device's. Each
+/// rumbles, pushes back and plays haptics, recording what it was asked.
 #[derive(Clone, Default)]
 pub struct HeadlessGamepads(Rc<RefCell<HeadlessPads>>);
 
@@ -659,10 +674,12 @@ struct HeadlessPads {
     next: u64,
     steps: VecDeque<PadStep>,
     rumbles: Vec<(GamepadId, Rumble)>,
+    forces: Vec<(GamepadId, Force)>,
+    haptics: Vec<(GamepadId, Haptic)>,
 }
 
 enum PadStep {
-    Connect(u64, String),
+    Connect(u64, String, GamepadKind),
     Set(u64, GamepadState),
     Disconnect(u64),
     Idle,
@@ -671,10 +688,16 @@ enum PadStep {
 impl HeadlessGamepads {
     /// Plugs in a pad named `name`.
     pub fn connect(&self, name: &str) -> HeadlessPad {
+        self.connect_as(name, GamepadKind::Gamepad)
+    }
+
+    /// Plugs in a device of `kind` named `name`.
+    pub fn connect_as(&self, name: &str, kind: GamepadKind) -> HeadlessPad {
         let mut pads = self.0.borrow_mut();
         pads.next += 1;
         let key = pads.next;
-        pads.steps.push_back(PadStep::Connect(key, name.to_owned()));
+        pads.steps
+            .push_back(PadStep::Connect(key, name.to_owned(), kind));
         HeadlessPad(key)
     }
 
@@ -714,12 +737,28 @@ impl HeadlessGamepads {
         self.0.borrow().rumbles.clone()
     }
 
+    /// The forces asked for, in order.
+    pub fn forces(&self) -> Vec<(GamepadId, Force)> {
+        self.0.borrow().forces.clone()
+    }
+
+    /// The haptics asked for, in order.
+    pub fn haptics(&self) -> Vec<(GamepadId, Haptic)> {
+        self.0.borrow().haptics.clone()
+    }
+
     fn poll(&self, events: &mut Vec<GamepadEvent>) {
         let mut pads = self.0.borrow_mut();
         let pads = &mut *pads;
         match pads.steps.pop_front() {
-            Some(PadStep::Connect(key, name)) => {
-                pads.pads.connect(key, &name, true, events);
+            Some(PadStep::Connect(key, name, kind)) => {
+                let caps = Caps {
+                    kind,
+                    force: true,
+                    haptics: true,
+                    ..Caps::pad(true)
+                };
+                pads.pads.connect_as(key, &name, caps, events);
             }
             Some(PadStep::Set(key, state)) => pads.pads.update(key, &state, events),
             Some(PadStep::Disconnect(key)) => pads.pads.disconnect(key, events),
@@ -733,6 +772,24 @@ impl HeadlessGamepads {
             return false;
         }
         pads.rumbles.push((id, rumble.clamped()));
+        true
+    }
+
+    fn force(&self, id: GamepadId, force: Force) -> bool {
+        let mut pads = self.0.borrow_mut();
+        if pads.pads.key(id).is_none() {
+            return false;
+        }
+        pads.forces.push((id, force.clamped()));
+        true
+    }
+
+    fn haptic(&self, id: GamepadId, haptic: Haptic) -> bool {
+        let mut pads = self.0.borrow_mut();
+        if pads.pads.key(id).is_none() {
+            return false;
+        }
+        pads.haptics.push((id, haptic.clamped()));
         true
     }
 }

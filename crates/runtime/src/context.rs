@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use viso_platform::{GamepadId, Instant, LoopWaker, Rumble};
+use viso_platform::{Force, GamepadId, Haptic, Instant, LoopWaker, Rumble};
 
 use viso_platform::{
     Appearance, CursorIcon, EditLabels, EditMenu, LogicalRect, Loupe, PlatformApp, PlatformCaps,
@@ -380,6 +380,18 @@ impl<'a> RuntimeCx<'a> {
     /// [`PlatformApp::rumble_gamepad`](viso_platform::PlatformApp::rumble_gamepad).
     pub fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool {
         self.app.rumble_gamepad(id, rumble)
+    }
+
+    /// Has wheel or stick `id` push back with `force`; whether it can. See
+    /// [`PlatformApp::force_gamepad`](viso_platform::PlatformApp::force_gamepad).
+    pub fn force_gamepad(&mut self, id: GamepadId, force: Force) -> bool {
+        self.app.force_gamepad(id, force)
+    }
+
+    /// Plays `haptic` on gamepad `id`; whether it played. See
+    /// [`PlatformApp::haptic_gamepad`](viso_platform::PlatformApp::haptic_gamepad).
+    pub fn haptic_gamepad(&mut self, id: GamepadId, haptic: Haptic) -> bool {
+        self.app.haptic_gamepad(id, haptic)
     }
 }
 

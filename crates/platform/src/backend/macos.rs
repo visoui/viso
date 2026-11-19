@@ -1008,6 +1008,14 @@ impl PlatformApp for MacApp {
         self.gamepads.rumble(id, rumble)
     }
 
+    fn force_gamepad(&mut self, id: crate::GamepadId, force: crate::Force) -> bool {
+        self.gamepads.force(id, force)
+    }
+
+    fn haptic_gamepad(&mut self, id: crate::GamepadId, haptic: crate::Haptic) -> bool {
+        self.gamepads.haptic(id, haptic)
+    }
+
     fn set_menu(&mut self, menu: &Menu) {
         // Only a `Main` root describes a menu bar; anything else is a no-op.
         let Menu::Main { items } = menu else {

@@ -81,10 +81,10 @@ pub use sequence::{Beat, Ramp, Script, Sequence, Shot};
 pub use spatial::{DistanceModel, Falloff, Placement};
 pub use sprite::Sprite;
 pub use stage::{
-    AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_FOLLOWS,
-    MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion, Stage, StageAim,
-    StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook, StageQuality,
-    StageSocket,
+    AimKind, DebugShape, ForceCue, HapticCue, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS,
+    MAX_CUES, MAX_FOLLOWS, MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue,
+    SoundOcclusion, Stage, StageAim, StageAnimator, StageBar, StageCurve, StageLabel, StageLight,
+    StageLook, StageQuality, StageSocket,
 };
 pub use synth::{
     AudioCue, Cue, DEFAULT_VOICES, LoadMeter, MAX_VEHICLES, MAX_VOICES, MixCue, MixerLoad, Sound,
@@ -158,6 +158,15 @@ impl Bus {
 
 /// The most buses a mixer has, the engine's three among them.
 pub const MAX_BUSES: usize = 16;
+
+schema_enum! {
+    /// Where on a gamepad a haptic plays: through the whole of it, one
+    /// handle or one trigger.
+    HapticSpot = "viso::game::kit::HapticSpot" {
+        Handles = "handles", LeftHandle = "left_handle", RightHandle = "right_handle",
+        LeftTrigger = "left_trigger", RightTrigger = "right_trigger",
+    }
+}
 
 schema_enum! {
     /// A tone's waveform.
@@ -234,6 +243,15 @@ fn too_many_buses(name: &str) -> NativeError {
 }
 
 /// `v` as a finite, non-negative `F32`, or an error naming `what`.
+/// `v` as a level from `lo` to 1, one beyond held to them.
+fn unit(what: &str, v: f64, lo: f64) -> Result<f32, NativeError> {
+    if v.is_finite() {
+        Ok(v.clamp(lo, 1.0) as f32)
+    } else {
+        Err(NativeError::new(format!("a {what} is finite, not {v}")))
+    }
+}
+
 fn amount(what: &str, v: f64) -> Result<f32, NativeError> {
     let f = v as f32;
     if f.is_finite() && f >= 0.0 {
@@ -290,7 +308,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 95] = [
+static KIT_METHODS: [NativeFunction; 100] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -905,6 +923,46 @@ static KIT_METHODS: [NativeFunction; 95] = [
         Ok(())
     })
     .presentation(),
+    viso_behavior::native!(action "force_push" |_cx, this: Obj<Kit>, level: f64, seconds: f64| -> () {
+        let cue = ForceCue::Push {
+            level: unit("force", level, -1.0)?,
+            seconds: amount("force length", seconds)?,
+        };
+        this.stage().force(cue);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "force_spring" |_cx, this: Obj<Kit>, centre: f64, stiffness: f64| -> () {
+        let cue = ForceCue::Spring {
+            centre: unit("spring centre", centre, -1.0)?,
+            stiffness: unit("spring stiffness", stiffness, 0.0)?,
+        };
+        this.stage().force(cue);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "force_damper" |_cx, this: Obj<Kit>, strength: f64| -> () {
+        let cue = ForceCue::Damper { strength: unit("damper strength", strength, 0.0)? };
+        this.stage().force(cue);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "force_stop" |_cx, this: Obj<Kit>| -> () {
+        this.stage().force(ForceCue::Stop);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "haptic" |_cx, this: Obj<Kit>, spot: HapticSpot, intensity: f64, sharpness: f64, seconds: f64| -> () {
+        let cue = HapticCue {
+            spot,
+            intensity: unit("haptic intensity", intensity, 0.0)?,
+            sharpness: unit("haptic sharpness", sharpness, 0.0)?,
+            seconds: amount("haptic length", seconds)?,
+        };
+        this.stage().haptic(cue);
+        Ok(())
+    })
+    .presentation(),
     viso_behavior::native!(action "debug_line" |_cx, this: Obj<Kit>, from: Vec3, to: Vec3| -> () {
         this.stage().debug(DebugShape::Line { from, to });
         Ok(())
@@ -1042,6 +1100,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::enumeration("Particle", Particle::VARIANTS),
         NativeType::enumeration("Sfx", Sfx::VARIANTS),
         NativeType::enumeration("Wave", Wave::VARIANTS),
+        NativeType::enumeration("HapticSpot", HapticSpot::VARIANTS),
     ],
     traits: &[],
     derives: &[],

@@ -41,8 +41,8 @@ pub use scheduler::Scheduler;
 pub use task::{TaskId, TaskOwner, TaskSet};
 pub use viso_platform::{
     Appearance, ColorScheme, CursorError, CursorIcon, CursorImage, CustomCursor, DisplayFeature,
-    DisplayFeatureKind, EditLabels, EditMenu, EditMenuAction, GamepadButton, GamepadEvent,
-    GamepadId, GamepadInfo, GamepadState, InputKind, Instant, LogicalInsets, LoopWaker, Loupe,
-    RawWindowHandle, Rumble,
+    DisplayFeatureKind, EditLabels, EditMenu, EditMenuAction, Force, GamepadAxis, GamepadButton,
+    GamepadEvent, GamepadId, GamepadInfo, GamepadKind, GamepadState, Haptic, HapticSpot, InputKind,
+    Instant, LogicalInsets, LoopWaker, Loupe, RawWindowHandle, Rumble,
 };
 pub use viso_platform::{source, thread};

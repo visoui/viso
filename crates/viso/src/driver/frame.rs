@@ -1532,6 +1532,23 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                             cx.rumble_gamepad(*pad, rumble);
                         }
                     }
+                    // So its wheels' and sticks' force, and its haptics.
+                    if let Some(force) = ws.store.take_frame_client_force()
+                        && ws.active
+                    {
+                        for pad in &self.gamepads {
+                            cx.force_gamepad(*pad, force);
+                        }
+                    }
+                    self.haptics.clear();
+                    ws.store.take_frame_client_haptics(&mut self.haptics);
+                    if ws.active {
+                        for &haptic in &self.haptics {
+                            for pad in &self.gamepads {
+                                cx.haptic_gamepad(*pad, haptic);
+                            }
+                        }
+                    }
                 }
             }
             FramePhase::FlushStateTransactions => {

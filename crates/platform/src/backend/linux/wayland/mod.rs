@@ -293,6 +293,14 @@ impl PlatformApp for WaylandApp {
         self.gamepads.rumble(id, rumble)
     }
 
+    fn force_gamepad(&mut self, id: crate::GamepadId, force: crate::Force) -> bool {
+        self.gamepads.force(id, force)
+    }
+
+    fn haptic_gamepad(&mut self, id: crate::GamepadId, haptic: crate::Haptic) -> bool {
+        self.gamepads.haptic(id, haptic)
+    }
+
     fn frame_timing(&self) -> Option<crate::FrameTiming> {
         let wl = self.wl.borrow();
         let state = &wl.state;

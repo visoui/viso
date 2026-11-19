@@ -1,6 +1,7 @@
 //! The stage: everything the Kit's Presentation commands produce, as the
 //! frame reads it. The camera's view, the particles' sprites, the sound cues
-//! waiting for the audio thread, the gamepad rumble waiting for the host,
+//! waiting for the audio thread, the gamepad rumble, force and haptics
+//! waiting for the host,
 //! the lights, the bars over entities, the animated entities with their
 //! graphs, aims and sockets, and the debug shapes.
 //!
@@ -66,6 +67,32 @@ pub const MAX_STAGE_LIGHTS: usize = 256;
 pub struct RumbleCue {
     pub strong: f32,
     pub weak: f32,
+    pub seconds: f32,
+}
+
+/// A force the local player's wheels and sticks push back with, in place
+/// of the one they pushed with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ForceCue {
+    /// A steady push, `-1` full left to `1` full right, for `seconds`.
+    Push { level: f32, seconds: f32 },
+    /// A spring toward `centre` (`-1..=1` of the travel), `stiffness` the
+    /// push a full travel away (`0..=1`).
+    Spring { centre: f32, stiffness: f32 },
+    /// A push against how fast it turns, `strength` at full speed.
+    Damper { strength: f32 },
+    /// Every force stops.
+    Stop,
+}
+
+/// A shaped vibration of the local player's gamepads: how strong and how
+/// sharp (`0` a dull rumble to `1` a crisp tick), each `0..=1`, for
+/// `seconds` (`0` for one tick), at `spot`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HapticCue {
+    pub spot: super::HapticSpot,
+    pub intensity: f32,
+    pub sharpness: f32,
     pub seconds: f32,
 }
 
@@ -563,6 +590,9 @@ pub struct Stage {
     /// The seconds each bank clip lasts, by resource id, sorted.
     clip_seconds: Vec<(u64, f32)>,
     rumble: Option<RumbleCue>,
+    force: Option<ForceCue>,
+    /// The haptics asked for since the host took them, one a spot.
+    haptics: Vec<HapticCue>,
     lights: Vec<HeldLight>,
     /// The light of a flat view where no stage light reaches, linear RGB;
     /// `None` for full light.
@@ -834,6 +864,17 @@ impl Stage {
     /// Takes the rumble last asked for, for the host to play.
     pub fn take_rumble(&mut self) -> Option<RumbleCue> {
         self.rumble.take()
+    }
+
+    /// Takes the force last asked for, for the host to push with.
+    pub fn take_force(&mut self) -> Option<ForceCue> {
+        self.force.take()
+    }
+
+    /// Takes the haptics asked for, the last at each spot, for the host to
+    /// play.
+    pub fn take_haptics(&mut self) -> alloc::vec::Drain<'_, HapticCue> {
+        self.haptics.drain(..)
     }
 
     /// The lights to draw this frame.
@@ -1506,6 +1547,19 @@ impl Stage {
     /// Asks for a rumble, replacing one not yet taken.
     pub(super) fn rumble(&mut self, cue: RumbleCue) {
         self.rumble = Some(cue);
+    }
+
+    /// Asks for a force, replacing one not yet taken.
+    pub(super) fn force(&mut self, cue: ForceCue) {
+        self.force = Some(cue);
+    }
+
+    /// Asks for a haptic, replacing one not yet taken at its spot.
+    pub(super) fn haptic(&mut self, cue: HapticCue) {
+        match self.haptics.iter_mut().find(|h| h.spot == cue.spot) {
+            Some(held) => *held = cue,
+            None => self.haptics.push(cue),
+        }
     }
 
     pub(super) fn debug(&mut self, shape: DebugShape) {

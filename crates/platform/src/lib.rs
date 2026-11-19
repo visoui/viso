@@ -97,7 +97,10 @@ pub use event::{
     RawImePreedit, RawKey, RawPointer, RawScroll, RawText, ScrollPhase, clipboard_shortcut,
     primary_is_logo,
 };
-pub use gamepad::{GamepadButton, GamepadEvent, GamepadId, GamepadInfo, GamepadState, Rumble};
+pub use gamepad::{
+    Force, GamepadAxis, GamepadButton, GamepadEvent, GamepadId, GamepadInfo, GamepadKind,
+    GamepadState, Haptic, HapticSpot, Rumble,
+};
 pub use handler::AppHandler;
 pub use launch::{launch_var, run_ended};
 pub use menu::{Accel, Menu, MenuCommandId, SystemAction};
@@ -368,6 +371,22 @@ pub trait PlatformApp {
     fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool {
         let _ = (id, rumble);
         false
+    }
+
+    /// Has wheel (or stick) `id` push back with `force`, in place of the
+    /// force it pushed with; whether it can.
+    fn force_gamepad(&mut self, id: GamepadId, force: Force) -> bool {
+        let _ = (id, force);
+        false
+    }
+
+    /// Plays `haptic` on gamepad `id`: on its own where it plays shaped
+    /// vibrations, else as the rumble nearest it ([`Haptic::as_rumble`]);
+    /// whether it played.
+    fn haptic_gamepad(&mut self, id: GamepadId, haptic: Haptic) -> bool {
+        haptic
+            .as_rumble()
+            .is_some_and(|rumble| self.rumble_gamepad(id, rumble))
     }
 }
 

@@ -16,7 +16,10 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, NSObject};
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSString};
 
-use super::{GamepadButton, GamepadEvent, GamepadId, GamepadState, Pads, Rumble};
+use super::{
+    Caps, Force, GamepadButton, GamepadEvent, GamepadId, GamepadState, Haptic, HapticSpot, Pads,
+    Rumble,
+};
 use crate::LoopWaker;
 
 const RTLD_NOW: c_int = 0x2;
@@ -67,13 +70,26 @@ struct Controller {
     buttons: [Option<Retained<AnyObject>>; 17],
     /// The sticks' x and y axes, left then right.
     axes: [Option<Retained<AnyObject>>; 4],
-    haptics: Option<Haptics>,
+    /// A started haptic engine a locality, by its name, and what it plays.
+    engines: Vec<Engine>,
 }
 
-/// A controller's haptic engine and the rumble it plays.
-struct Haptics {
+/// A controller's haptic engine for one locality, and what it plays.
+struct Engine {
+    locality: &'static CStr,
     engine: Retained<AnyObject>,
     player: Option<Retained<AnyObject>>,
+}
+
+/// The locality a haptic at `spot` plays at.
+fn locality_of(spot: HapticSpot) -> &'static CStr {
+    match spot {
+        HapticSpot::Handles => c"GCHapticsLocalityHandles",
+        HapticSpot::LeftHandle => c"GCHapticsLocalityLeftHandle",
+        HapticSpot::RightHandle => c"GCHapticsLocalityRightHandle",
+        HapticSpot::LeftTrigger => c"GCHapticsLocalityLeftTrigger",
+        HapticSpot::RightTrigger => c"GCHapticsLocalityRightTrigger",
+    }
 }
 
 /// The pads `GameController.framework` sees.
@@ -177,8 +193,12 @@ impl Source {
                 continue;
             };
             let name = controller.name();
-            let rumble = controller.has_haptics();
-            pads.connect(key(&controller.object), &name, rumble, events);
+            let haptics = controller.has_haptics();
+            let caps = Caps {
+                haptics,
+                ..Caps::pad(haptics)
+            };
+            pads.connect_as(key(&controller.object), &name, caps, events);
             self.controllers.push(controller);
         }
     }
@@ -195,6 +215,25 @@ impl Source {
             return false;
         };
         objc2::rc::autoreleasepool(|_| controller.rumble(rumble.clamped()))
+    }
+
+    /// `GameController.framework` pushes no force.
+    pub(crate) fn force(&mut self, _id: GamepadId, _force: Force) -> bool {
+        false
+    }
+
+    pub(crate) fn haptic(&mut self, id: GamepadId, haptic: Haptic) -> bool {
+        let Some(key) = self.pads.key(id) else {
+            return false;
+        };
+        let Some(controller) = self
+            .controllers
+            .iter_mut()
+            .find(|c| Retained::as_ptr(&c.object) as u64 == key)
+        else {
+            return false;
+        };
+        objc2::rc::autoreleasepool(|_| controller.haptic(haptic))
     }
 }
 
@@ -254,7 +293,7 @@ impl Controller {
             object,
             buttons,
             axes,
-            haptics: None,
+            engines: Vec::new(),
         })
     }
 
@@ -308,33 +347,79 @@ impl Controller {
     /// Plays `rumble`, replacing the one playing; whether the controller
     /// has haptics.
     fn rumble(&mut self, rumble: Rumble) -> bool {
-        if self.haptics.is_none() {
-            self.haptics = self.engine();
-        }
-        let Some(haptics) = &mut self.haptics else {
-            return false;
+        let strength = rumble.strong.max(rumble.weak);
+        let sharpness = if strength > 0.0 {
+            rumble.weak / (rumble.strong + rumble.weak)
+        } else {
+            0.0
         };
-        if let Some(player) = haptics.player.take() {
+        let stop = strength <= 0.0 || rumble.duration.is_zero();
+        self.play(
+            c"GCHapticsLocalityDefault",
+            strength,
+            sharpness,
+            (!stop).then_some(rumble.duration),
+            false,
+        )
+    }
+
+    /// Plays `haptic` at its locality; where the controller has none
+    /// there, at its handles as the rumble nearest it.
+    fn haptic(&mut self, haptic: Haptic) -> bool {
+        let transient = haptic.duration.is_zero();
+        let during = (haptic.intensity > 0.0).then_some(haptic.duration);
+        let at = locality_of(haptic.spot);
+        if self.play(at, haptic.intensity, haptic.sharpness, during, transient) {
+            return true;
+        }
+        haptic.as_rumble().is_some_and(|r| self.rumble(r))
+    }
+
+    /// Plays on the engine of `locality` an event of `intensity` and
+    /// `sharpness` lasting `during` (a tick when `transient`; `None` stops
+    /// what plays there), replacing the one playing; whether the
+    /// controller has an engine there.
+    fn play(
+        &mut self,
+        locality: &'static CStr,
+        intensity: f32,
+        sharpness: f32,
+        during: Option<std::time::Duration>,
+        transient: bool,
+    ) -> bool {
+        let at = match self.engines.iter().position(|e| e.locality == locality) {
+            Some(at) => at,
+            None => {
+                let Some(engine) = self.engine(locality) else {
+                    return false;
+                };
+                self.engines.push(Engine {
+                    locality,
+                    engine,
+                    player: None,
+                });
+                self.engines.len() - 1
+            }
+        };
+        let engine = &mut self.engines[at];
+        if let Some(player) = engine.player.take() {
             // SAFETY: `stopAtTime:error:` takes a time and an error out
             // parameter; time 0 is now.
             let _: Result<(), Retained<NSObject>> =
                 unsafe { msg_send![&*player, stopAtTime: 0.0f64, error: _] };
         }
-        let strength = rumble.strong.max(rumble.weak);
-        if strength <= 0.0 || rumble.duration.is_zero() {
+        let Some(duration) = during else {
             return true;
-        }
-        let sharpness = rumble.weak / (rumble.strong + rumble.weak);
-        if let Some(player) = continuous(&haptics.engine, strength, sharpness, rumble.duration) {
-            haptics.player = Some(player);
-        }
+        };
+        engine.player = event(&engine.engine, intensity, sharpness, duration, transient);
         true
     }
 
-    /// The controller's started haptic engine for all its actuators.
-    fn engine(&self) -> Option<Haptics> {
+    /// The controller's started haptic engine for `locality`, if it has
+    /// one there.
+    fn engine(&self, locality: &CStr) -> Option<Retained<AnyObject>> {
         let haptics = property(&self.object, c"haptics")?;
-        let locality = constant(c"GCHapticsLocalityDefault")?;
+        let locality = constant(locality)?;
         // SAFETY: `createEngineWithLocality:` takes a locality name and
         // returns an engine or nil; `startAndReturnError:` starts it.
         unsafe {
@@ -344,31 +429,33 @@ impl Controller {
             let started: Result<(), Retained<NSObject>> =
                 msg_send![&*engine, startAndReturnError: _];
             started.ok()?;
-            Some(Haptics {
-                engine,
-                player: None,
-            })
+            Some(engine)
         }
     }
 
     fn stop(&mut self) {
-        if let Some(haptics) = self.haptics.take() {
+        for e in self.engines.drain(..) {
             let none = None::<&block2::Block<dyn Fn(*mut AnyObject)>>;
             // SAFETY: `stopWithCompletionHandler:` takes an optional block.
-            let () = unsafe { msg_send![&*haptics.engine, stopWithCompletionHandler: none] };
+            let () = unsafe { msg_send![&*e.engine, stopWithCompletionHandler: none] };
         }
     }
 }
 
-/// Starts on `engine` a continuous haptic event of `intensity` and
-/// `sharpness` lasting `duration`, returning its player.
-fn continuous(
+/// Starts on `engine` a haptic event of `intensity` and `sharpness`: a
+/// tick when `transient`, else one lasting `duration`; its player.
+fn event(
     engine: &AnyObject,
     intensity: f32,
     sharpness: f32,
     duration: std::time::Duration,
+    transient: bool,
 ) -> Option<Retained<AnyObject>> {
-    let kind = constant(c"CHHapticEventTypeHapticContinuous")?;
+    let kind = constant(if transient {
+        c"CHHapticEventTypeHapticTransient"
+    } else {
+        c"CHHapticEventTypeHapticContinuous"
+    })?;
     let intensity_id = constant(c"CHHapticEventParameterIDHapticIntensity")?;
     let sharpness_id = constant(c"CHHapticEventParameterIDHapticSharpness")?;
     let parameter_class = AnyClass::get(c"CHHapticEventParameter")?;

@@ -14,7 +14,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use viso_runtime::{GamepadEvent, Rumble};
+use viso_runtime::{Force, GamepadEvent, Haptic, Rumble};
 
 use crate::component::NodeStore;
 use crate::content::Content;
@@ -54,6 +54,18 @@ pub trait FrameClient: Any {
     /// once. Default: none.
     fn take_rumble(&mut self) -> Option<Rumble> {
         None
+    }
+
+    /// The force its frame asked the window's wheels and sticks to push
+    /// back with, taken once. Default: none.
+    fn take_force(&mut self) -> Option<Force> {
+        None
+    }
+
+    /// Moves the haptics its frame asked the window's gamepads to play into
+    /// `into`. Default: none.
+    fn take_haptics(&mut self, into: &mut Vec<Haptic>) {
+        let _ = into;
     }
 
     /// Whether it needs the next frame, as a running clock does.
@@ -301,6 +313,29 @@ impl NodeStore {
         rumble
     }
 
+    /// Takes the force the clients' frames asked for: the last client's
+    /// that asked.
+    pub fn take_frame_client_force(&mut self) -> Option<Force> {
+        let mut force = None;
+        for (_, client) in &self.frame_clients().clients {
+            if let Ok(mut client) = client.try_borrow_mut()
+                && let Some(asked) = client.take_force()
+            {
+                force = Some(asked);
+            }
+        }
+        force
+    }
+
+    /// Moves the haptics the clients' frames asked for into `into`.
+    pub fn take_frame_client_haptics(&mut self, into: &mut Vec<Haptic>) {
+        for (_, client) in &self.frame_clients().clients {
+            if let Ok(mut client) = client.try_borrow_mut() {
+                client.take_haptics(into);
+            }
+        }
+    }
+
     /// Releases every client's input: the window lost focus.
     pub fn release_client_input(&mut self) {
         let clients = self.frame_clients_mut();
@@ -354,6 +389,8 @@ mod tests {
         pads: Vec<GamepadEvent>,
         released: Cell<u32>,
         rumble: Option<Rumble>,
+        force: Option<Force>,
+        haptics: Vec<Haptic>,
     }
 
     impl FrameClient for Clock {
@@ -372,6 +409,12 @@ mod tests {
         }
         fn take_rumble(&mut self) -> Option<Rumble> {
             self.rumble.take()
+        }
+        fn take_force(&mut self) -> Option<Force> {
+            self.force.take()
+        }
+        fn take_haptics(&mut self, into: &mut Vec<Haptic>) {
+            into.append(&mut self.haptics);
         }
         fn wants_frame(&self) -> bool {
             true
@@ -415,6 +458,24 @@ mod tests {
         clock.borrow_mut().rumble = Some(rumble);
         assert_eq!(store.take_frame_client_rumble(), Some(rumble));
         assert_eq!(store.take_frame_client_rumble(), None, "taken once");
+        let force = Force::Spring {
+            centre: 0.0,
+            stiffness: 0.5,
+        };
+        clock.borrow_mut().force = Some(force);
+        assert_eq!(store.take_frame_client_force(), Some(force));
+        assert_eq!(store.take_frame_client_force(), None, "taken once");
+        let haptic = Haptic {
+            spot: viso_runtime::HapticSpot::RightTrigger,
+            intensity: 0.8,
+            sharpness: 1.0,
+            duration: std::time::Duration::ZERO,
+        };
+        clock.borrow_mut().haptics.push(haptic);
+        let mut haptics = Vec::new();
+        store.take_frame_client_haptics(&mut haptics);
+        store.take_frame_client_haptics(&mut haptics);
+        assert_eq!(haptics, [haptic], "taken once");
 
         let mut effects = crate::reactive::EffectStore::new();
         store.free_tree(owner, &mut effects, &mut Vec::new());

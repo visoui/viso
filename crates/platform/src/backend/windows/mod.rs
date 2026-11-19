@@ -907,6 +907,14 @@ impl PlatformApp for WinApp {
         self.gamepads.rumble(id, rumble)
     }
 
+    fn force_gamepad(&mut self, id: crate::GamepadId, force: crate::Force) -> bool {
+        self.gamepads.force(id, force)
+    }
+
+    fn haptic_gamepad(&mut self, id: crate::GamepadId, haptic: crate::Haptic) -> bool {
+        self.gamepads.haptic(id, haptic)
+    }
+
     fn loop_waker(&self) -> LoopWaker {
         let woken = self.shared.borrow().woken.clone();
         let thread = self.ui_thread;

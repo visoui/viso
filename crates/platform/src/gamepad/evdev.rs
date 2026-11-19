@@ -13,8 +13,22 @@
 //! `ABS_Z`/`ABS_RZ` are the right stick — the d-pad `ABS_HAT0X`/`ABS_HAT0Y`
 //! or the `BTN_DPAD_*` keys, and a digital trigger reads fully pulled.
 //! Rumble uploads one `FF_RUMBLE` effect per pad and plays it.
+//!
+//! A device without the gamepad buttons but with a joystick's
+//! (`BTN_TRIGGER`.. and `BTN_TRIGGER_HAPPY*`, or a wheel's gear paddles)
+//! and an `ABS_X` (or `ABS_WHEEL`) is a joystick: a racing wheel when it
+//! has `ABS_WHEEL` or calls itself one, a flight stick when it has a
+//! throttle or a rudder or calls itself a stick, its buttons numbered in
+//! code order. A wheel steers by `ABS_WHEEL` (else `ABS_X`) and its pedals
+//! are `ABS_GAS`, `ABS_BRAKE` and then what is left of `ABS_Y`, `ABS_Z`
+//! and `ABS_RZ`, in order, each read the right way up by where it rests
+//! when the device opens (most rest at their top); a flight stick rolls on
+//! `ABS_X`, pitches on `ABS_Y`, yaws on `ABS_RZ` (else `ABS_RUDDER`) and
+//! has its throttle on `ABS_THROTTLE` (else `ABS_Z`), forward open. Force
+//! feedback uploads one effect a kind (`FF_CONSTANT`, `FF_SPRING`,
+//! `FF_DAMPER`) and updates it in place.
 
-use super::{GamepadButton, GamepadState};
+use super::{GamepadAxis, GamepadButton, GamepadKind, GamepadState};
 
 pub(crate) const EV_SYN: u16 = 0x00;
 pub(crate) const EV_KEY: u16 = 0x01;
@@ -39,8 +53,16 @@ const BTN_DPAD_UP: u16 = 0x220;
 const BTN_DPAD_DOWN: u16 = 0x221;
 const BTN_DPAD_LEFT: u16 = 0x222;
 const BTN_DPAD_RIGHT: u16 = 0x223;
-/// `xpad`'s d-pad, when it reports it as buttons: left, right, up, down.
+/// `xpad`'s d-pad, when it reports it as buttons: left, right, up, down;
+/// a joystick's buttons past its sixteenth.
 const BTN_TRIGGER_HAPPY1: u16 = 0x2c0;
+const BTN_TRIGGER_HAPPY40: u16 = 0x2e7;
+/// A joystick's first sixteen buttons.
+const BTN_TRIGGER: u16 = 0x120;
+const BTN_DEAD: u16 = 0x12f;
+/// A wheel's shift paddles.
+const BTN_GEAR_DOWN: u16 = 0x150;
+const BTN_GEAR_UP: u16 = 0x151;
 pub(crate) const KEY_MAX: u16 = 0x2ff;
 
 const ABS_X: u16 = 0x00;
@@ -49,6 +71,9 @@ const ABS_Z: u16 = 0x02;
 const ABS_RX: u16 = 0x03;
 const ABS_RY: u16 = 0x04;
 const ABS_RZ: u16 = 0x05;
+const ABS_THROTTLE: u16 = 0x06;
+const ABS_RUDDER: u16 = 0x07;
+const ABS_WHEEL: u16 = 0x08;
 const ABS_GAS: u16 = 0x09;
 const ABS_BRAKE: u16 = 0x0a;
 const ABS_HAT0X: u16 = 0x10;
@@ -66,6 +91,17 @@ enum Role {
     RightTrigger,
     HatX,
     HatY,
+    /// A joystick's own axis, read as `sense` says.
+    Own(GamepadAxis, Sense),
+}
+
+/// How a joystick's axis reads its range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sense {
+    /// `-1..=1` about its middle; `flip`ped, the other way.
+    Centred { flip: bool },
+    /// `0..=1` from its bottom; `flip`ped, from its top.
+    Unit { flip: bool },
 }
 
 /// An axis's range.
@@ -104,9 +140,114 @@ pub(crate) struct Layout {
     xpad: bool,
     /// The triggers have axes, so their buttons do not move them.
     analog: [bool; 2],
+    /// What it is: a gamepad, or a joystick of its numbered buttons.
+    pub(crate) kind: GamepadKind,
+}
+
+/// Whether `name` says it is one of `words`.
+fn calls_itself(name: &str, words: &[&str]) -> bool {
+    let name = name.to_ascii_lowercase();
+    words.iter().any(|w| name.contains(w))
+}
+
+/// The number a joystick gives its button `code`.
+fn numbered(code: u16) -> Option<u32> {
+    match code {
+        BTN_TRIGGER..=BTN_DEAD => Some(u32::from(code - BTN_TRIGGER)),
+        BTN_TRIGGER_HAPPY1..=BTN_TRIGGER_HAPPY40 => Some(16 + u32::from(code - BTN_TRIGGER_HAPPY1)),
+        BTN_GEAR_DOWN => Some(56),
+        BTN_GEAR_UP => Some(57),
+        _ => None,
+    }
 }
 
 impl Layout {
+    /// The layout of a joystick named `name` declaring `keys` and `abs`
+    /// with the ranges `range` reads; `None` when it is none.
+    pub(crate) fn joystick(
+        keys: &[u8],
+        abs: &[u8],
+        name: &str,
+        mut range: impl FnMut(u16) -> Option<Range>,
+    ) -> Option<Layout> {
+        let has = |code: u16| bit(abs, code);
+        let buttons = (BTN_TRIGGER..=BTN_DEAD)
+            .chain([BTN_GEAR_DOWN, BTN_GEAR_UP])
+            .chain(BTN_TRIGGER_HAPPY1..=BTN_TRIGGER_HAPPY40)
+            .any(|c| bit(keys, c));
+        if !buttons || !(has(ABS_X) || has(ABS_WHEEL)) {
+            return None;
+        }
+        let kind = if has(ABS_WHEEL) || calls_itself(name, &["wheel", "racing", "steering"]) {
+            GamepadKind::Wheel
+        } else if has(ABS_THROTTLE)
+            || has(ABS_RUDDER)
+            || calls_itself(name, &["hotas", "flight", "throttle", "yoke", "t.16000"])
+        {
+            GamepadKind::FlightStick
+        } else {
+            GamepadKind::Joystick
+        };
+        use GamepadAxis as A;
+        let two = |flip| Sense::Centred { flip };
+        let one = |flip| Sense::Unit { flip };
+        let mut roles: Vec<(u16, Role)> = Vec::new();
+        if kind == GamepadKind::Wheel {
+            let steer = if has(ABS_WHEEL) { ABS_WHEEL } else { ABS_X };
+            roles.push((steer, Role::Own(A::Steering, two(false))));
+            let mut pedals = Vec::new();
+            for (code, axis) in [(ABS_GAS, A::Gas), (ABS_BRAKE, A::Brake)] {
+                if has(code) {
+                    pedals.push((code, axis));
+                }
+            }
+            let left: Vec<GamepadAxis> = [A::Gas, A::Brake, A::Clutch]
+                .into_iter()
+                .filter(|a| !pedals.iter().any(|p| p.1 == *a))
+                .collect();
+            let mut rest = left.into_iter();
+            for code in [ABS_Y, ABS_Z, ABS_RZ] {
+                if has(code)
+                    && code != steer
+                    && let Some(axis) = rest.next()
+                {
+                    pedals.push((code, axis));
+                }
+            }
+            roles.extend(
+                pedals
+                    .into_iter()
+                    .map(|(c, a)| (c, Role::Own(a, one(false)))),
+            );
+        } else {
+            roles.push((ABS_X, Role::Own(A::Roll, two(false))));
+            roles.push((ABS_Y, Role::Own(A::Pitch, two(true))));
+            let yaw = if has(ABS_RZ) { ABS_RZ } else { ABS_RUDDER };
+            roles.push((yaw, Role::Own(A::Yaw, two(false))));
+            let throttle = if has(ABS_THROTTLE) {
+                ABS_THROTTLE
+            } else {
+                ABS_Z
+            };
+            roles.push((throttle, Role::Own(A::Throttle, one(true))));
+        }
+        roles.extend([(ABS_HAT0X, Role::HatX), (ABS_HAT0Y, Role::HatY)]);
+        let mut axes = Vec::with_capacity(roles.len());
+        for (code, role) in roles {
+            if has(code)
+                && let Some(range) = range(code)
+            {
+                axes.push((code, role, range));
+            }
+        }
+        Some(Layout {
+            axes,
+            xpad: false,
+            analog: [true; 2],
+            kind,
+        })
+    }
+
     /// The layout of a device declaring `keys` and `abs` (bit sets) with
     /// the ranges `range` reads; `None` when it is not a gamepad.
     pub(crate) fn of(
@@ -147,11 +288,35 @@ impl Layout {
             }
             axes.push((code, role, range));
         }
-        Some(Layout { axes, xpad, analog })
+        Some(Layout {
+            axes,
+            xpad,
+            analog,
+            kind: GamepadKind::Gamepad,
+        })
     }
 
     fn button(&self, code: u16) -> Option<GamepadButton> {
         use GamepadButton as B;
+        if self.kind != GamepadKind::Gamepad {
+            // A joystick's first buttons stand in for the standard ones,
+            // its paddles for the shoulders.
+            const BY_NUMBER: [GamepadButton; 8] = [
+                B::South,
+                B::East,
+                B::West,
+                B::North,
+                B::LeftShoulder,
+                B::RightShoulder,
+                B::Select,
+                B::Start,
+            ];
+            return match code {
+                BTN_GEAR_DOWN => Some(B::LeftShoulder),
+                BTN_GEAR_UP => Some(B::RightShoulder),
+                _ => BY_NUMBER.get(numbered(code)? as usize).copied(),
+            };
+        }
         Some(match code {
             BTN_SOUTH => B::South,
             BTN_EAST => B::East,
@@ -211,6 +376,12 @@ pub(crate) enum Step {
 }
 
 impl Decoder {
+    /// What the device is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn kind(&self) -> GamepadKind {
+        self.layout.kind
+    }
+
     pub(crate) fn new(layout: Layout) -> Decoder {
         Decoder {
             layout,
@@ -246,6 +417,15 @@ impl Decoder {
     }
 
     fn key(&mut self, code: u16, down: bool) {
+        if self.layout.kind != GamepadKind::Gamepad
+            && let Some(n) = numbered(code)
+        {
+            if down {
+                self.state.numbered |= 1 << n;
+            } else {
+                self.state.numbered &= !(1 << n);
+            }
+        }
         let Some(button) = self.layout.button(code) else {
             return;
         };
@@ -286,6 +466,55 @@ impl Decoder {
                 s.set(GamepadButton::DpadUp, value < 0);
                 s.set(GamepadButton::DpadDown, value > 0);
             }
+            Role::Own(axis, sense) => {
+                s.axes[axis as usize] = match sense {
+                    Sense::Centred { flip } => {
+                        let v = range.centred(value);
+                        if flip { -v } else { v }
+                    }
+                    Sense::Unit { flip } => {
+                        let v = range.unit(value);
+                        if flip { 1.0 - v } else { v }
+                    }
+                };
+                self.mirror();
+            }
+        }
+    }
+
+    /// The standard layout standing in for a joystick's own axes.
+    fn mirror(&mut self) {
+        use GamepadAxis as A;
+        let s = &mut self.state;
+        match self.layout.kind {
+            GamepadKind::Gamepad => {}
+            GamepadKind::Wheel => {
+                s.left_stick = [s.axis(A::Steering), 0.0];
+                s.right_trigger = s.axis(A::Gas);
+                s.left_trigger = s.axis(A::Brake);
+            }
+            GamepadKind::FlightStick | GamepadKind::Joystick => {
+                s.left_stick = [s.axis(A::Roll), s.axis(A::Pitch)];
+                s.right_stick = [s.axis(A::Yaw), 0.0];
+                s.right_trigger = s.axis(A::Throttle);
+            }
+        }
+    }
+
+    /// Turns each pedal the right way up by where it rests now, `value`
+    /// reading each axis: a pedal resting in the top half of its range
+    /// reads from its top.
+    pub(crate) fn settle(&mut self, mut value: impl FnMut(u16) -> Option<i32>) {
+        for (code, role, range) in &mut self.layout.axes {
+            if let Role::Own(axis, Sense::Unit { flip }) = role
+                && matches!(
+                    axis,
+                    GamepadAxis::Gas | GamepadAxis::Brake | GamepadAxis::Clutch
+                )
+                && let Some(v) = value(*code)
+            {
+                *flip = range.unit(v) > 0.5;
+            }
         }
     }
 
@@ -298,7 +527,7 @@ impl Decoder {
     ) -> GamepadState {
         self.state = GamepadState::default();
         self.triggers = [false; 2];
-        for code in BTN_SOUTH..=KEY_MAX {
+        for code in BTN_TRIGGER..=KEY_MAX {
             if bit(keys, code) {
                 self.key(code, true);
             }
@@ -322,14 +551,19 @@ mod native {
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-    use super::super::{GamepadEvent, GamepadId, Pads, Rumble};
+    use super::super::{Caps, Force, GamepadEvent, GamepadId, Haptic, Pads, Rumble};
     use super::{ABS_MAX, Decoder, EV_ABS, EV_KEY, KEY_MAX, Layout, Range, Step, bit};
     use crate::LoopWaker;
 
     const INPUT: &str = "/dev/input";
     const EV_FF: u16 = 0x15;
     const FF_RUMBLE: u16 = 0x50;
+    const FF_CONSTANT: u16 = 0x52;
+    const FF_SPRING: u16 = 0x53;
+    const FF_DAMPER: u16 = 0x55;
     const FF_MAX: u16 = 0x7f;
+    /// The kinds of force a device keeps an effect of, in [`Device::forces`].
+    const FORCES: [u16; 3] = [FF_CONSTANT, FF_SPRING, FF_DAMPER];
 
     /// `struct input_event`: the kernel's `__kernel_ulong_t` seconds and
     /// microseconds, then the type, code and value.
@@ -386,6 +620,10 @@ mod native {
         /// `FF_RUMBLE`; the effect uploaded, once one is.
         rumble: bool,
         effect: Option<i16>,
+        /// Which of [`FORCES`] it takes, and each one's effect once
+        /// uploaded.
+        takes: [bool; 3],
+        forces: [Option<i16>; 3],
     }
 
     /// The pads under `/dev/input`.
@@ -402,6 +640,16 @@ mod native {
         // SAFETY: each request named here writes at most `size_of::<T>()`
         // bytes, the size encoded in it, into `arg`.
         unsafe { libc::ioctl(fd, request, std::ptr::from_mut(arg)) >= 0 }
+    }
+
+    /// The name device `fd` gives.
+    fn name_of(fd: RawFd) -> String {
+        let mut name = [0u8; 128];
+        if !ioctl(fd, EVIOCGNAME, &mut name) {
+            return String::new();
+        }
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        String::from_utf8_lossy(&name[..end]).into_owned()
     }
 
     /// The `eventN` node number `name` names.
@@ -462,8 +710,13 @@ mod native {
                 return;
             };
             let name = device.name();
-            self.pads
-                .connect(u64::from(node), &name, device.rumble, events);
+            let caps = Caps {
+                kind: device.decoder.kind(),
+                rumble: device.rumble,
+                force: device.takes.iter().any(|&t| t),
+                haptics: false,
+            };
+            self.pads.connect_as(u64::from(node), &name, caps, events);
             if let Some(state) = device.read_whole() {
                 self.pads.update(u64::from(node), &state, events);
             }
@@ -548,6 +801,21 @@ mod native {
                 .find(|d| u64::from(d.node) == node)
                 .is_some_and(|d| d.rumble(rumble.clamped()))
         }
+
+        pub(crate) fn force(&mut self, id: GamepadId, force: Force) -> bool {
+            let Some(node) = self.pads.key(id) else {
+                return false;
+            };
+            self.devices
+                .iter_mut()
+                .find(|d| u64::from(d.node) == node)
+                .is_some_and(|d| d.force(force))
+        }
+
+        /// A haptic as the rumble nearest it: evdev plays no shaped one.
+        pub(crate) fn haptic(&mut self, id: GamepadId, haptic: Haptic) -> bool {
+            haptic.as_rumble().is_some_and(|r| self.rumble(id, r))
+        }
     }
 
     impl Device {
@@ -577,8 +845,9 @@ mod native {
                 return None;
             }
             ioctl(raw, eviocgbit(EV_ABS, ABS_BYTES), &mut abs);
-            let rumble =
-                writable && ioctl(raw, eviocgbit(EV_FF, FF_BYTES), &mut ff) && bit(&ff, FF_RUMBLE);
+            let ff_known = writable && ioctl(raw, eviocgbit(EV_FF, FF_BYTES), &mut ff);
+            let rumble = ff_known && bit(&ff, FF_RUMBLE);
+            let takes = FORCES.map(|f| ff_known && bit(&ff, f));
             let driver =
                 std::fs::read_link(format!("/sys/class/input/event{node}/device/device/driver"))
                     .ok();
@@ -586,29 +855,34 @@ mod native {
                 .as_ref()
                 .and_then(|d| d.file_name())
                 .is_some_and(|d| d == "xpad" || d.to_string_lossy().starts_with("xone"));
-            let layout = Layout::of(&keys, &abs, xpad, |code| {
+            let range = |code| {
                 let mut info = AbsInfo::default();
                 ioctl(raw, eviocgabs(code), &mut info).then_some(Range {
                     min: info.minimum,
                     max: info.maximum,
                 })
-            })?;
+            };
+            let name = name_of(raw);
+            let layout = Layout::of(&keys, &abs, xpad, range)
+                .or_else(|| Layout::joystick(&keys, &abs, &name, range))?;
+            let mut decoder = Decoder::new(layout);
+            decoder.settle(|code| {
+                let mut info = AbsInfo::default();
+                ioctl(raw, eviocgabs(code), &mut info).then_some(info.value)
+            });
             Some(Device {
                 node,
                 fd,
-                decoder: Decoder::new(layout),
+                decoder,
                 rumble,
                 effect: None,
+                takes,
+                forces: [None; 3],
             })
         }
 
         fn name(&self) -> String {
-            let mut name = [0u8; 128];
-            if !ioctl(self.fd.as_raw_fd(), EVIOCGNAME, &mut name) {
-                return String::new();
-            }
-            let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-            String::from_utf8_lossy(&name[..end]).into_owned()
+            name_of(self.fd.as_raw_fd())
         }
 
         /// The whole state, read through the ioctls.
@@ -713,6 +987,119 @@ mod native {
             };
             n == std::mem::size_of::<RawEvent>() as isize
         }
+
+        /// Has it push back with `force` (clamped): its effect of the kind
+        /// uploaded or updated and played, or every force stopped.
+        fn force(&mut self, force: Force) -> bool {
+            let raw = self.fd.as_raw_fd();
+            let Some((slot, effect)) = effect_of(force) else {
+                // Stop: each force playing stops.
+                let mut stopped = false;
+                for id in self.forces.iter().flatten() {
+                    stopped |= play(raw, *id, false);
+                }
+                return stopped || self.takes.iter().any(|&t| t);
+            };
+            if !self.takes[slot] {
+                return false;
+            }
+            let mut effect = effect;
+            effect.id = self.forces[slot].unwrap_or(-1);
+            if !ioctl(raw, EVIOCSFF, &mut effect) {
+                return false;
+            }
+            self.forces[slot] = Some(effect.id);
+            play(raw, effect.id, true)
+        }
+    }
+
+    /// Plays effect `id` of device `fd`, or stops it.
+    fn play(fd: RawFd, id: i16, on: bool) -> bool {
+        let event = RawEvent {
+            kind: EV_FF,
+            code: id as u16,
+            value: i32::from(on),
+            ..RawEvent::default()
+        };
+        // SAFETY: writing one live `input_event` to the device.
+        let n = unsafe {
+            libc::write(
+                fd,
+                std::ptr::from_ref(&event).cast(),
+                std::mem::size_of::<RawEvent>(),
+            )
+        };
+        n == std::mem::size_of::<RawEvent>() as isize
+    }
+
+    /// `struct ff_condition_effect`: one axis of a spring or damper.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Condition {
+        right_saturation: u16,
+        left_saturation: u16,
+        right_coeff: i16,
+        left_coeff: i16,
+        deadband: u16,
+        center: i16,
+    }
+
+    /// The effect `force` uploads, and its slot among [`FORCES`]; `None`
+    /// for a stop.
+    fn effect_of(force: Force) -> Option<(usize, libc::ff_effect)> {
+        let share = |v: f32| (v * 32767.0) as i16;
+        // SAFETY: an all-zero `ff_effect` is a valid value.
+        let mut effect: libc::ff_effect = unsafe { std::mem::zeroed() };
+        // Along the wheel's turn: a push from the left (0x4000) of a
+        // positive level pushes it right.
+        effect.direction = 0x4000;
+        let slot = match force {
+            Force::Stop => return None,
+            Force::Constant { level, duration } => {
+                effect.type_ = FF_CONSTANT;
+                // A constant of no length plays until replaced.
+                effect.replay.length = duration.as_millis().min(u128::from(u16::MAX)) as u16;
+                // SAFETY: the effect's union starts with the constant
+                // member: its level, then an envelope left zero.
+                unsafe {
+                    effect
+                        .u
+                        .as_mut_ptr()
+                        .cast::<i16>()
+                        .write_unaligned(share(level));
+                }
+                0
+            }
+            Force::Spring { centre, stiffness } => {
+                effect.type_ = FF_SPRING;
+                let c = Condition {
+                    right_saturation: u16::MAX,
+                    left_saturation: u16::MAX,
+                    right_coeff: share(stiffness),
+                    left_coeff: share(stiffness),
+                    deadband: 0,
+                    center: share(centre),
+                };
+                // SAFETY: the union holds two conditions, one an axis;
+                // the first is the wheel's.
+                unsafe { effect.u.as_mut_ptr().cast::<Condition>().write_unaligned(c) };
+                1
+            }
+            Force::Damper { strength } => {
+                effect.type_ = FF_DAMPER;
+                let c = Condition {
+                    right_saturation: u16::MAX,
+                    left_saturation: u16::MAX,
+                    right_coeff: share(strength),
+                    left_coeff: share(strength),
+                    ..Condition::default()
+                };
+                // SAFETY: as the spring's.
+                unsafe { effect.u.as_mut_ptr().cast::<Condition>().write_unaligned(c) };
+                2
+            }
+        };
+        Some((slot, effect))
     }
 
     #[cfg(test)]
@@ -896,11 +1283,9 @@ mod native {
             let pad = Virtual::new();
             let connected = |e: &[GamepadEvent]| {
                 e.iter().find_map(|e| match e {
-                    GamepadEvent::Connected(GamepadInfo { id, name, rumble })
-                        if name == "Viso Testpad" =>
-                    {
-                        Some((*id, *rumble))
-                    }
+                    GamepadEvent::Connected(GamepadInfo {
+                        id, name, rumble, ..
+                    }) if name == "Viso Testpad" => Some((*id, *rumble)),
                     _ => None,
                 })
             };
@@ -1067,6 +1452,106 @@ mod tests {
             state.left_trigger, 1.0,
             "a digital trigger reads fully pulled"
         );
+    }
+
+    fn joystick(name: &str, keys: &[u16], abs_codes: &[u16]) -> Option<Layout> {
+        let mut k = [0u8; KEY_MAX as usize / 8 + 1];
+        for &code in keys {
+            set(&mut k, code);
+        }
+        let mut abs = [0u8; ABS_MAX as usize / 8 + 1];
+        for &code in abs_codes {
+            set(&mut abs, code);
+        }
+        Layout::of(&k, &abs, false, |_| None).or_else(|| {
+            Layout::joystick(&k, &abs, name, |code| {
+                Some(match code {
+                    ABS_HAT0X | ABS_HAT0Y => Range { min: -1, max: 1 },
+                    ABS_X | ABS_WHEEL => Range { min: 0, max: 65535 },
+                    _ => Range { min: 0, max: 255 },
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn a_racing_wheel_steers_and_reads_its_pedals_the_right_way_up() {
+        let buttons = [BTN_TRIGGER, BTN_TRIGGER + 1, BTN_TRIGGER + 2, BTN_GEAR_UP];
+        let wheel = joystick(
+            "Logitech G29 Driving Force Racing Wheel",
+            &buttons,
+            &[ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y],
+        )
+        .expect("a joystick");
+        assert_eq!(wheel.kind, GamepadKind::Wheel);
+        let mut decoder = Decoder::new(wheel);
+        // Its pedals rest at the top of their range, but the clutch.
+        decoder.settle(|code| Some(if code == ABS_RZ { 0 } else { 255 }));
+        let steps = feed(
+            &mut decoder,
+            &[
+                (EV_ABS, ABS_X, 0),
+                (EV_ABS, ABS_Y, 0),
+                (EV_ABS, ABS_Z, 255),
+                (EV_ABS, ABS_RZ, 255),
+                (EV_KEY, BTN_TRIGGER + 1, 1),
+                (EV_KEY, BTN_GEAR_UP, 1),
+                (EV_SYN, SYN_REPORT, 0),
+            ],
+        );
+        let [Step::Report(s)] = steps[..] else {
+            panic!("one report: {steps:?}");
+        };
+        use GamepadAxis as A;
+        assert_eq!(s.axis(A::Steering), -1.0, "full left");
+        assert_eq!(s.axis(A::Gas), 1.0, "floored from its top");
+        assert_eq!(s.axis(A::Brake), 0.0, "at rest");
+        assert_eq!(s.axis(A::Clutch), 1.0, "one resting at its bottom reads up");
+        assert_eq!(s.numbered, 1 << 1 | 1 << 57);
+        // The standard layout stands in.
+        assert_eq!(
+            (s.left_stick[0], s.right_trigger, s.left_trigger),
+            (-1.0, 1.0, 0.0)
+        );
+        assert!(s.held(GamepadButton::East) && s.held(GamepadButton::RightShoulder));
+    }
+
+    #[test]
+    fn a_flight_stick_rolls_pitches_yaws_and_opens_its_throttle_forward() {
+        let stick = joystick(
+            "Thrustmaster T.16000M",
+            &[BTN_TRIGGER, BTN_TRIGGER + 1],
+            &[ABS_X, ABS_Y, ABS_RZ, ABS_THROTTLE],
+        )
+        .expect("a joystick");
+        assert_eq!(stick.kind, GamepadKind::FlightStick);
+        let mut decoder = Decoder::new(stick);
+        let steps = feed(
+            &mut decoder,
+            &[
+                (EV_ABS, ABS_X, 65535),
+                (EV_ABS, ABS_Y, 0),
+                (EV_ABS, ABS_RZ, 0),
+                (EV_ABS, ABS_THROTTLE, 0),
+                (EV_KEY, BTN_TRIGGER, 1),
+                (EV_SYN, SYN_REPORT, 0),
+            ],
+        );
+        let [Step::Report(s)] = steps[..] else {
+            panic!("one report: {steps:?}");
+        };
+        use GamepadAxis as A;
+        assert_eq!(s.axis(A::Roll), 1.0);
+        assert_eq!(s.axis(A::Pitch), 1.0, "pushed forward");
+        assert_eq!(s.axis(A::Yaw), -1.0);
+        assert_eq!(s.axis(A::Throttle), 1.0, "forward is open");
+        assert_eq!(s.left_stick, [1.0, 1.0]);
+        assert!(s.held(GamepadButton::South), "its trigger");
+        // A mouse or a pad's motion sensor is no joystick.
+        assert!(joystick("Mouse", &[0x110], &[ABS_X, ABS_Y]).is_none());
+        assert!(joystick("Motion Sensors", &[], &[ABS_X, ABS_Y, ABS_Z]).is_none());
+        let generic = joystick("USB Joystick", &[BTN_TRIGGER], &[ABS_X, ABS_Y]).unwrap();
+        assert_eq!(generic.kind, GamepadKind::Joystick);
     }
 
     #[test]

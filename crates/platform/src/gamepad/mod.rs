@@ -3,7 +3,15 @@
 //!
 //! Every backend reports the same [`GamepadState`]: four face buttons by
 //! position, the d-pad, two shoulders, two analog triggers, two sticks and
-//! the select, start and home buttons. The runtime polls once per frame
+//! the select, start and home buttons. A racing wheel and a flight stick
+//! ([`GamepadKind`]) read the same, the standard layout standing in for
+//! what they have (steering the left stick, the pedals the triggers; a
+//! stick's roll and pitch the left stick, its twist the right, its
+//! throttle the right trigger), and their own axes besides
+//! ([`GamepadAxis`]) and their numbered buttons. A wheel may push back
+//! ([`Force`]: a constant force, a spring, a damper), and a pad whose
+//! motors play shaped vibrations plays fine haptics ([`Haptic`]) at its
+//! handles or triggers. The runtime polls once per frame
 //! ([`PlatformApp::poll_gamepads`](crate::PlatformApp::poll_gamepads)) and
 //! receives a [`GamepadEvent`] only for what changed since the last poll: a
 //! pad that connected, one that went away, or a pad whose state moved. A
@@ -113,6 +121,47 @@ impl GamepadButton {
     }
 }
 
+/// What a controller is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum GamepadKind {
+    /// A gamepad in the standard layout.
+    #[default]
+    Gamepad,
+    /// A racing wheel and its pedals.
+    Wheel,
+    /// A flight stick (or a throttle, or a stick and throttle in one).
+    FlightStick,
+    /// Another joystick: axes and buttons the standard layout half covers.
+    Joystick,
+}
+
+/// An axis a wheel or a flight stick has beyond the standard layout, by
+/// its place in [`GamepadState::axes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum GamepadAxis {
+    /// A wheel's turn, `-1` full left to `1` full right.
+    Steering,
+    /// The pedals, `0` up to `1` down.
+    Gas,
+    Brake,
+    Clutch,
+    /// A flight stick leaning right, `-1..=1`.
+    Roll,
+    /// A flight stick pushed forward, `-1..=1` (nose down is `1`).
+    Pitch,
+    /// A flight stick twisted (or rudder pedals pushed) right, `-1..=1`.
+    Yaw,
+    /// A throttle, `0` closed to `1` open.
+    Throttle,
+}
+
+impl GamepadAxis {
+    /// How many there are.
+    pub const COUNT: usize = 8;
+}
+
 /// A gamepad's state in the standard layout.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct GamepadState {
@@ -126,9 +175,20 @@ pub struct GamepadState {
     pub left_trigger: f32,
     /// How far the right trigger is pulled.
     pub right_trigger: f32,
+    /// A wheel's or a flight stick's own axes, by [`GamepadAxis`]; zero on
+    /// a gamepad.
+    pub axes: [f32; GamepadAxis::COUNT],
+    /// A joystick's numbered buttons, bit `n` button `n` (as the device
+    /// counts them, from 0): its own, the standard ones besides.
+    pub numbered: u64,
 }
 
 impl GamepadState {
+    /// Axis `axis`.
+    pub fn axis(&self, axis: GamepadAxis) -> f32 {
+        self.axes[axis as usize]
+    }
+
     /// Whether `button` is held.
     pub fn held(&self, button: GamepadButton) -> bool {
         self.buttons & button.bit() != 0
@@ -153,6 +213,35 @@ pub struct GamepadInfo {
     /// Whether [`PlatformApp::rumble_gamepad`](crate::PlatformApp::rumble_gamepad)
     /// can shake it.
     pub rumble: bool,
+    /// What it is.
+    pub kind: GamepadKind,
+    /// Whether [`PlatformApp::force_gamepad`](crate::PlatformApp::force_gamepad)
+    /// can push it.
+    pub force: bool,
+    /// Whether it plays [`Haptic`]s of their own (where it does not, a
+    /// haptic plays as the rumble nearest it).
+    pub haptics: bool,
+}
+
+/// What a connected controller is and can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Caps {
+    pub kind: GamepadKind,
+    pub rumble: bool,
+    pub force: bool,
+    pub haptics: bool,
+}
+
+impl Caps {
+    /// A gamepad, shaken by rumble when `rumble`.
+    pub(crate) const fn pad(rumble: bool) -> Caps {
+        Caps {
+            kind: GamepadKind::Gamepad,
+            rumble,
+            force: false,
+            haptics: false,
+        }
+    }
 }
 
 /// What changed about the gamepads since the last poll.
@@ -192,6 +281,114 @@ impl Rumble {
             weak: unit(self.weak),
             duration: self.duration,
         }
+    }
+}
+
+/// A force a wheel (or a stick with force feedback) pushes back with, held
+/// until another replaces it. Levels are shares of the most it pushes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Force {
+    /// A steady push, `-1` full left to `1` full right, for `duration`.
+    Constant { level: f32, duration: Duration },
+    /// A spring toward `centre` (`-1..=1` of its travel), `stiffness` the
+    /// push a full travel away (`0..=1`).
+    Spring { centre: f32, stiffness: f32 },
+    /// A push against how fast it turns, `strength` at full speed
+    /// (`0..=1`).
+    Damper { strength: f32 },
+    /// Nothing: every force stops.
+    Stop,
+}
+
+impl Force {
+    /// The force with its levels clamped (non-finite is 0).
+    pub(crate) fn clamped(self) -> Force {
+        let unit = |v: f32, lo: f32| {
+            if v.is_finite() { v.clamp(lo, 1.0) } else { 0.0 }
+        };
+        match self {
+            Force::Constant { level, duration } => Force::Constant {
+                level: unit(level, -1.0),
+                duration,
+            },
+            Force::Spring { centre, stiffness } => Force::Spring {
+                centre: unit(centre, -1.0),
+                stiffness: unit(stiffness, 0.0),
+            },
+            Force::Damper { strength } => Force::Damper {
+                strength: unit(strength, 0.0),
+            },
+            Force::Stop => Force::Stop,
+        }
+    }
+}
+
+/// Where on a controller a [`Haptic`] plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum HapticSpot {
+    /// Through the whole controller.
+    #[default]
+    Handles,
+    LeftHandle,
+    RightHandle,
+    LeftTrigger,
+    RightTrigger,
+}
+
+/// A shaped vibration: how strong (`0..=1`) and how sharp (`0` a dull
+/// rumble to `1` a crisp tick), for `duration` (zero for one tick), at
+/// `spot`. A new one at a spot replaces one playing there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Haptic {
+    pub spot: HapticSpot,
+    pub intensity: f32,
+    pub sharpness: f32,
+    pub duration: Duration,
+}
+
+impl Haptic {
+    /// The longest a tick (a haptic of zero duration) lasts as a rumble.
+    pub const TICK: Duration = Duration::from_millis(20);
+
+    /// The haptic with its levels clamped to `0..=1` (non-finite is 0).
+    pub(crate) fn clamped(self) -> Haptic {
+        let unit = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        Haptic {
+            intensity: unit(self.intensity),
+            sharpness: unit(self.sharpness),
+            ..self
+        }
+    }
+
+    /// The rumble nearest it on a pad of two motors: the dull share on the
+    /// strong (left) motor, the sharp on the weak (right) one, a handle's
+    /// alone on its own side; `None` at a trigger.
+    pub fn as_rumble(self) -> Option<Rumble> {
+        let h = self.clamped();
+        let (dull, sharp) = (h.intensity * (1.0 - h.sharpness), h.intensity * h.sharpness);
+        let duration = if h.duration.is_zero() {
+            Haptic::TICK
+        } else {
+            h.duration
+        };
+        let (strong, weak) = match h.spot {
+            HapticSpot::Handles => (dull, sharp),
+            HapticSpot::LeftHandle => (h.intensity, 0.0),
+            HapticSpot::RightHandle => (0.0, h.intensity),
+            HapticSpot::LeftTrigger | HapticSpot::RightTrigger => return None,
+        };
+        Some(Rumble {
+            strong,
+            weak,
+            duration,
+        })
     }
 }
 
@@ -239,11 +436,23 @@ impl Default for Pads {
 impl Pads {
     /// Connects the pad the backend knows as `key`, reporting it; a key
     /// already connected keeps its id and reports nothing.
+    #[cfg_attr(not(any(target_os = "android", windows, test)), allow(dead_code))]
     pub(crate) fn connect(
         &mut self,
         key: u64,
         name: &str,
         rumble: bool,
+        events: &mut Vec<GamepadEvent>,
+    ) -> GamepadId {
+        self.connect_as(key, name, Caps::pad(rumble), events)
+    }
+
+    /// [`connect`](Self::connect)s a controller of `caps`.
+    pub(crate) fn connect_as(
+        &mut self,
+        key: u64,
+        name: &str,
+        caps: Caps,
         events: &mut Vec<GamepadEvent>,
     ) -> GamepadId {
         if let Some(id) = self.id(key) {
@@ -257,10 +466,19 @@ impl Pads {
             state: GamepadState::default(),
         });
         let name = name.trim();
+        let generic = match caps.kind {
+            GamepadKind::Gamepad => "Gamepad",
+            GamepadKind::Wheel => "Racing wheel",
+            GamepadKind::FlightStick => "Flight stick",
+            GamepadKind::Joystick => "Joystick",
+        };
         events.push(GamepadEvent::Connected(GamepadInfo {
             id,
-            name: if name.is_empty() { "Gamepad" } else { name }.to_owned(),
-            rumble,
+            name: if name.is_empty() { generic } else { name }.to_owned(),
+            rumble: caps.rumble,
+            kind: caps.kind,
+            force: caps.force,
+            haptics: caps.haptics,
         }));
         id
     }
@@ -336,6 +554,20 @@ impl Gamepads {
         }
     }
 
+    pub(crate) fn force(&mut self, id: GamepadId, force: Force) -> bool {
+        match &mut self.0 {
+            Some(Some(source)) => source.force(id, force.clamped()),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn haptic(&mut self, id: GamepadId, haptic: Haptic) -> bool {
+        match &mut self.0 {
+            Some(Some(source)) => source.haptic(id, haptic.clamped()),
+            _ => false,
+        }
+    }
+
     /// When the earliest rumble playing is due to stop, on a backend whose
     /// device does not stop it itself: the pump wakes for it.
     #[cfg(target_os = "windows")]
@@ -356,7 +588,7 @@ impl Gamepads {
     target_family = "wasm"
 )))]
 mod none {
-    use super::{GamepadEvent, GamepadId, Rumble};
+    use super::{Force, GamepadEvent, GamepadId, Haptic, Rumble};
     use crate::LoopWaker;
 
     pub(crate) struct Source;
@@ -369,6 +601,14 @@ mod none {
         pub(crate) fn poll(&mut self, _events: &mut Vec<GamepadEvent>) {}
 
         pub(crate) fn rumble(&mut self, _id: GamepadId, _rumble: Rumble) -> bool {
+            false
+        }
+
+        pub(crate) fn force(&mut self, _id: GamepadId, _force: Force) -> bool {
+            false
+        }
+
+        pub(crate) fn haptic(&mut self, _id: GamepadId, _haptic: Haptic) -> bool {
             false
         }
     }
@@ -401,12 +641,29 @@ fn standard(raw: &GamepadState, last: &GamepadState) -> GamepadState {
         };
         if v <= TRIGGER_REST { 0.0 } else { v }
     };
+    // A joystick's own axes: centred ones as a stick's, one-way as a
+    // trigger's, the rest radius alone (a wheel's steering, a flight
+    // stick's axes read exactly as they are past their own noise).
+    let mut axes = [0.0; GamepadAxis::COUNT];
+    for (k, v) in raw.axes.iter().enumerate() {
+        let two_way = matches!(k, 0 | 4 | 5 | 6);
+        let v = if !v.is_finite() {
+            0.0
+        } else if two_way {
+            v.clamp(-1.0, 1.0)
+        } else {
+            v.clamp(0.0, 1.0)
+        };
+        axes[k] = if v.abs() <= TRIGGER_REST { 0.0 } else { v };
+    }
     let mut state = GamepadState {
         buttons: raw.buttons & ((1 << GamepadButton::ALL.len()) - 1),
         left_stick: stick(raw.left_stick),
         right_stick: stick(raw.right_stick),
         left_trigger: trigger(raw.left_trigger),
         right_trigger: trigger(raw.right_trigger),
+        axes,
+        numbered: raw.numbered,
     };
     for (button, value) in [
         (GamepadButton::LeftTrigger, state.left_trigger),
@@ -430,6 +687,8 @@ fn differs(next: &GamepadState, last: &GamepadState) -> bool {
     let moved =
         |a: f32, b: f32| (a - b).abs() >= ANALOG_STEP || (a != b && (a == 0.0 || a.abs() == 1.0));
     next.buttons != last.buttons
+        || next.numbered != last.numbered
+        || next.axes.iter().zip(&last.axes).any(|(&a, &b)| moved(a, b))
         || moved(next.left_stick[0], last.left_stick[0])
         || moved(next.left_stick[1], last.left_stick[1])
         || moved(next.right_stick[0], last.right_stick[0])
@@ -463,7 +722,10 @@ mod tests {
             [GamepadEvent::Connected(GamepadInfo {
                 id,
                 name: "Pad".into(),
-                rumble: true
+                rumble: true,
+                kind: GamepadKind::Gamepad,
+                force: false,
+                haptics: false,
             })]
         );
         events.clear();
@@ -545,6 +807,72 @@ mod tests {
             "held until under the release threshold"
         );
         assert!(!held(&mut pads, 0.1));
+    }
+
+    #[test]
+    fn a_haptic_plays_as_the_rumble_nearest_it_and_forces_clamp() {
+        let h = |spot, intensity, sharpness, ms| Haptic {
+            spot,
+            intensity,
+            sharpness,
+            duration: Duration::from_millis(ms),
+        };
+        let r = h(HapticSpot::Handles, 0.8, 0.25, 50).as_rumble().unwrap();
+        assert_eq!(
+            (r.strong, r.weak, r.duration),
+            (0.6, 0.2, Duration::from_millis(50))
+        );
+        let tick = h(HapticSpot::RightHandle, 2.0, 0.0, 0).as_rumble().unwrap();
+        assert_eq!(
+            (tick.strong, tick.weak, tick.duration),
+            (0.0, 1.0, Haptic::TICK)
+        );
+        assert_eq!(h(HapticSpot::LeftTrigger, 1.0, 1.0, 10).as_rumble(), None);
+        let f = Force::Spring {
+            centre: -4.0,
+            stiffness: f32::NAN,
+        }
+        .clamped();
+        assert_eq!(
+            f,
+            Force::Spring {
+                centre: -1.0,
+                stiffness: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn a_wheels_own_axes_report_past_their_noise_and_clamp() {
+        let mut pads = Pads::default();
+        let mut events = Vec::new();
+        let caps = Caps {
+            kind: GamepadKind::Wheel,
+            rumble: false,
+            force: true,
+            haptics: false,
+        };
+        pads.connect_as(1, "", caps, &mut events);
+        assert!(
+            matches!(&events[0], GamepadEvent::Connected(i) if i.name == "Racing wheel" && i.force)
+        );
+        events.clear();
+        let mut raw = GamepadState::default();
+        raw.axes[GamepadAxis::Steering as usize] = 0.01;
+        raw.axes[GamepadAxis::Gas as usize] = -0.5;
+        pads.update(1, &raw, &mut events);
+        assert!(
+            events.is_empty(),
+            "noise and a pedal under rest: {events:?}"
+        );
+        raw.axes[GamepadAxis::Steering as usize] = -1.5;
+        raw.axes[GamepadAxis::Brake as usize] = 0.4;
+        raw.numbered = 1 << 20;
+        pads.update(1, &raw, &mut events);
+        let s = changed(&events)[0];
+        assert_eq!(s.axis(GamepadAxis::Steering), -1.0);
+        assert_eq!(s.axis(GamepadAxis::Brake), 0.4);
+        assert_eq!(s.numbered, 1 << 20);
     }
 
     #[test]

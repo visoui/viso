@@ -10,9 +10,93 @@
 //! Gamepad API places them; any other is read by the same indices, the
 //! closest guess the API allows. The standard y axes point down and are
 //! turned up here. Rumble plays a `"dual-rumble"` effect on the pad's
-//! `vibrationActuator`, where the browser has one.
+//! `vibrationActuator`, where the browser has one, and a haptic at a
+//! trigger a `"trigger-rumble"`.
+//!
+//! A device of no mapping that calls itself a wheel, a flight stick or a
+//! joystick is one ([`kind_of`]), read by the indices browsers give them: a wheel
+//! steers on axis 0 and has its pedals on axes 1, 2 and 5, each resting at
+//! `1`; a stick rolls on 0, pitches on 1, yaws on 5 (else 2) and has its
+//! throttle on 6 (else 2), forward open. Every button pressed is
+//! numbered as the browser numbers it.
 
-use super::{GamepadButton, GamepadState};
+use super::{GamepadAxis, GamepadButton, GamepadKind, GamepadState};
+
+/// What a pad of `mapping` that calls itself `id` is.
+pub(crate) fn kind_of(id: &str, mapping: &str) -> GamepadKind {
+    if mapping == "standard" {
+        return GamepadKind::Gamepad;
+    }
+    let id = id.to_ascii_lowercase();
+    let says = |words: &[&str]| words.iter().any(|w| id.contains(w));
+    if says(&["wheel", "racing", "steering"]) {
+        GamepadKind::Wheel
+    } else if says(&["hotas", "flight", "throttle", "yoke", "t.16000"]) {
+        GamepadKind::FlightStick
+    } else if says(&["joystick", "stick"]) {
+        GamepadKind::Joystick
+    } else {
+        GamepadKind::Gamepad
+    }
+}
+
+/// The state of a wheel or a flight stick (`kind`) whose buttons with
+/// index `i` are pressed where bit `i` of `pressed` is set and whose axes
+/// read `axes`: its own axes, and the standard layout standing in.
+pub(crate) fn joystick(kind: GamepadKind, pressed: u64, axes: &[f64]) -> GamepadState {
+    use GamepadAxis as A;
+    let at = |i: usize| axes.get(i).copied().unwrap_or(0.0) as f32;
+    let has = |i: usize| i < axes.len();
+    // A pedal rests at 1 and is down at -1.
+    let pedal = |i: usize| if has(i) { (1.0 - at(i)) * 0.5 } else { 0.0 };
+    let mut s = GamepadState {
+        numbered: pressed,
+        ..GamepadState::default()
+    };
+    let mut set = |a: A, v: f32| s.axes[a as usize] = v;
+    match kind {
+        GamepadKind::Wheel => {
+            set(A::Steering, at(0));
+            set(A::Gas, pedal(1));
+            set(A::Brake, pedal(2));
+            set(A::Clutch, pedal(5));
+        }
+        _ => {
+            set(A::Roll, at(0));
+            set(A::Pitch, -at(1));
+            set(A::Yaw, if has(5) { at(5) } else { at(2) });
+            set(A::Throttle, pedal(if has(6) { 6 } else { 2 }));
+        }
+    }
+    match kind {
+        GamepadKind::Wheel => {
+            s.left_stick = [s.axis(A::Steering), 0.0];
+            s.right_trigger = s.axis(A::Gas);
+            s.left_trigger = s.axis(A::Brake);
+        }
+        _ => {
+            s.left_stick = [s.axis(A::Roll), s.axis(A::Pitch)];
+            s.right_stick = [s.axis(A::Yaw), 0.0];
+            s.right_trigger = s.axis(A::Throttle);
+        }
+    }
+    for (n, button) in [
+        GamepadButton::South,
+        GamepadButton::East,
+        GamepadButton::West,
+        GamepadButton::North,
+        GamepadButton::LeftShoulder,
+        GamepadButton::RightShoulder,
+        GamepadButton::Select,
+        GamepadButton::Start,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.set(button, pressed & (1 << n) != 0);
+    }
+    s
+}
 
 /// The standard mapping's buttons, by index.
 const BUTTONS: [GamepadButton; 17] = [
@@ -72,8 +156,11 @@ mod native {
     use wasm_bindgen::prelude::{Closure, JsValue, wasm_bindgen};
     use web_sys::Event;
 
-    use super::super::{GamepadEvent, GamepadId, GamepadState, Pads, Rumble};
-    use super::standard;
+    use super::super::{
+        Caps, Force, GamepadEvent, GamepadId, GamepadKind, GamepadState, Haptic, HapticSpot, Pads,
+        Rumble,
+    };
+    use super::{joystick, kind_of, standard};
     use crate::LoopWaker;
 
     #[wasm_bindgen]
@@ -92,6 +179,9 @@ mod native {
 
         #[wasm_bindgen(method, getter)]
         fn timestamp(this: &Pad) -> f64;
+
+        #[wasm_bindgen(method, getter)]
+        fn mapping(this: &Pad) -> String;
 
         #[wasm_bindgen(method, getter)]
         fn buttons(this: &Pad) -> Array;
@@ -126,6 +216,7 @@ mod native {
     struct Slot {
         index: u32,
         timestamp: f64,
+        kind: GamepadKind,
     }
 
     /// An event listener on the window, by its event's name.
@@ -236,7 +327,7 @@ mod native {
                 let timestamp = pad.timestamp();
                 if timestamp != slot.timestamp || timestamp == 0.0 {
                     slot.timestamp = timestamp;
-                    pads.update(u64::from(slot.index), &read(&pad), events);
+                    pads.update(u64::from(slot.index), &read(&pad, slot.kind), events);
                 }
                 true
             });
@@ -252,13 +343,78 @@ mod native {
                 };
                 let actuator = pad.vibration_actuator();
                 let rumble = !actuator.is_undefined() && !actuator.is_null();
+                let name = pad.id();
+                let kind = kind_of(&name, &pad.mapping());
+                let caps = Caps {
+                    kind,
+                    ..Caps::pad(rumble)
+                };
+                self.pads.connect_as(u64::from(index), &name, caps, events);
                 self.pads
-                    .connect(u64::from(index), &pad.id(), rumble, events);
-                self.pads.update(u64::from(index), &read(&pad), events);
+                    .update(u64::from(index), &read(&pad, kind), events);
                 self.slots.push(Slot {
                     index,
                     timestamp: pad.timestamp(),
+                    kind,
                 });
+            }
+        }
+
+        /// The Gamepad API pushes no force.
+        pub(crate) fn force(&mut self, _id: GamepadId, _force: Force) -> bool {
+            false
+        }
+
+        /// A haptic at a trigger as a `"trigger-rumble"`, elsewhere as the
+        /// rumble nearest it.
+        pub(crate) fn haptic(&mut self, id: GamepadId, haptic: Haptic) -> bool {
+            let trigger = match haptic.spot {
+                HapticSpot::LeftTrigger => "leftTrigger",
+                HapticSpot::RightTrigger => "rightTrigger",
+                _ => return haptic.as_rumble().is_some_and(|r| self.rumble(id, r)),
+            };
+            let Some(actuator) = self.actuator(id) else {
+                return false;
+            };
+            let ms = if haptic.duration.is_zero() {
+                Haptic::TICK
+            } else {
+                haptic.duration
+            };
+            let params = Object::new();
+            for (name, value) in [
+                ("startDelay", 0.0),
+                ("duration", ms.as_secs_f64() * 1000.0),
+                ("strongMagnitude", 0.0),
+                ("weakMagnitude", 0.0),
+                (trigger, f64::from(haptic.intensity)),
+            ] {
+                let _ = Reflect::set(&params, &JsValue::from_str(name), &JsValue::from(value));
+            }
+            self.played(actuator.play_effect("trigger-rumble", &params))
+        }
+
+        /// Pad `id`'s haptic actuator, where it has one.
+        fn actuator(&self, id: GamepadId) -> Option<Actuator> {
+            let index = self.pads.key(id)?;
+            let pad = present(&self.list(), index as u32)?;
+            let actuator = pad.vibration_actuator();
+            if actuator.is_undefined() || actuator.is_null() {
+                return None;
+            }
+            Some(actuator.unchecked_into())
+        }
+
+        /// Whether an effect started, its rejection swallowed.
+        fn played(&self, played: Result<JsValue, JsValue>) -> bool {
+            match played {
+                Ok(promise) => {
+                    if let Ok(promise) = promise.dyn_into::<js_sys::Promise>() {
+                        let _ = promise.catch(&self.ignore);
+                    }
+                    true
+                }
+                Err(_) => false,
             }
         }
 
@@ -323,9 +479,26 @@ mod native {
         pad.connected().then_some(pad)
     }
 
-    /// `pad`'s state.
-    fn read(pad: &Pad) -> GamepadState {
+    /// `pad`'s state, as a `kind` reads.
+    fn read(pad: &Pad, kind: GamepadKind) -> GamepadState {
         let buttons = pad.buttons();
+        if kind != GamepadKind::Gamepad {
+            let mut pressed = 0u64;
+            for index in 0..buttons.length().min(64) {
+                let button = buttons.get(index);
+                if !button.is_undefined()
+                    && !button.is_null()
+                    && button.unchecked_into::<PadButton>().pressed()
+                {
+                    pressed |= 1 << index;
+                }
+            }
+            let list = pad.axes();
+            let axes: Vec<f64> = (0..list.length().min(16))
+                .map(|i| list.get(i).as_f64().unwrap_or(0.0))
+                .collect();
+            return joystick(kind, pressed, &axes);
+        }
         let mut pressed = 0u32;
         let mut triggers = [0.0; 2];
         for index in 0..buttons.length().min(17) {
@@ -379,5 +552,53 @@ mod tests {
         assert_eq!(state.left_stick, [-1.0, 1.0], "y is up");
         assert_eq!(state.right_stick, [0.5, -1.0]);
         assert_eq!((state.left_trigger, state.right_trigger), (0.0, 0.75));
+    }
+
+    #[test]
+    fn a_wheel_and_a_stick_of_no_mapping_read_their_own_axes() {
+        assert_eq!(
+            kind_of("Logitech G29 Racing Wheel (Vendor: 046d)", ""),
+            GamepadKind::Wheel
+        );
+        assert_eq!(
+            kind_of("T.16000M Flight Stick", ""),
+            GamepadKind::FlightStick
+        );
+        assert_eq!(kind_of("Racing wheel", "standard"), GamepadKind::Gamepad);
+        assert_eq!(kind_of("USB pad", ""), GamepadKind::Gamepad);
+        assert_eq!(kind_of("USB Joystick", ""), GamepadKind::Joystick);
+        use GamepadAxis as A;
+        let wheel = joystick(
+            GamepadKind::Wheel,
+            1 << 1 | 1 << 20,
+            &[0.5, -1.0, 1.0, 0.0, 0.0, 0.0],
+        );
+        assert_eq!(wheel.axis(A::Steering), 0.5);
+        assert_eq!(
+            (
+                wheel.axis(A::Gas),
+                wheel.axis(A::Brake),
+                wheel.axis(A::Clutch)
+            ),
+            (1.0, 0.0, 0.5)
+        );
+        assert_eq!((wheel.left_stick[0], wheel.right_trigger), (0.5, 1.0));
+        assert!(wheel.held(GamepadButton::East));
+        assert_eq!(wheel.numbered, 1 << 1 | 1 << 20);
+        let stick = joystick(
+            GamepadKind::FlightStick,
+            1,
+            &[-1.0, -1.0, 0.0, 0.0, 0.0, 0.25, -1.0],
+        );
+        assert_eq!(
+            (
+                stick.axis(A::Roll),
+                stick.axis(A::Pitch),
+                stick.axis(A::Yaw)
+            ),
+            (-1.0, 1.0, 0.25)
+        );
+        assert_eq!(stick.axis(A::Throttle), 1.0, "forward open");
+        assert!(stick.held(GamepadButton::South));
     }
 }

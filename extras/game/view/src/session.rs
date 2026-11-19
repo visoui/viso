@@ -42,7 +42,9 @@ use viso_game::{
 };
 use viso_schema::view::SessionRead;
 use viso_ui::frame_client::SceneFill;
-use viso_ui::input::{GamepadEvent, GamepadId, GamepadState, Key, Rumble};
+use viso_ui::input::{
+    Force, GamepadEvent, GamepadId, GamepadState, Haptic, HapticSpot, Key, Rumble,
+};
 use viso_ui::resource::{AssetFormat, AssetKind, ResourceId};
 use viso_ui::{
     Asset, AssetBytes, AssetSource, FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue,
@@ -1167,6 +1169,43 @@ impl FrameClient for GameClient {
             weak: cue.weak,
             duration: std::time::Duration::from_secs_f32(cue.seconds.min(60.0)),
         })
+    }
+
+    fn take_force(&mut self) -> Option<Force> {
+        use viso_game::kit::ForceCue;
+        let cue = self.0.borrow_mut().shown_mut().stage_mut().take_force()?;
+        Some(match cue {
+            ForceCue::Push { level, seconds } => Force::Constant {
+                level,
+                duration: std::time::Duration::from_secs_f32(seconds.min(60.0)),
+            },
+            ForceCue::Spring { centre, stiffness } => Force::Spring { centre, stiffness },
+            ForceCue::Damper { strength } => Force::Damper { strength },
+            ForceCue::Stop => Force::Stop,
+        })
+    }
+
+    fn take_haptics(&mut self, into: &mut Vec<Haptic>) {
+        use viso_game::kit::HapticSpot as Spot;
+        let mut session = self.0.borrow_mut();
+        into.extend(
+            session
+                .shown_mut()
+                .stage_mut()
+                .take_haptics()
+                .map(|cue| Haptic {
+                    spot: match cue.spot {
+                        Spot::Handles => HapticSpot::Handles,
+                        Spot::LeftHandle => HapticSpot::LeftHandle,
+                        Spot::RightHandle => HapticSpot::RightHandle,
+                        Spot::LeftTrigger => HapticSpot::LeftTrigger,
+                        Spot::RightTrigger => HapticSpot::RightTrigger,
+                    },
+                    intensity: cue.intensity,
+                    sharpness: cue.sharpness,
+                    duration: std::time::Duration::from_secs_f32(cue.seconds.min(60.0)),
+                }),
+        );
     }
 
     fn wants_frame(&self) -> bool {

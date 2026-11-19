@@ -2,7 +2,8 @@
 //! frame polls them, a pad's buttons and stick drive the game's actions and
 //! move vector, a pad that goes away releases what it held,
 //! `env.input.gamepad_available` follows the connections, and a system's
-//! `kit.rumble` plays on every pad connected.
+//! `kit.rumble`, `kit.force_*` and `kit.haptic` play on every pad
+//! connected.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use viso::ui::NodeId;
 use viso_behavior::Value;
 use viso_game_view::game_session;
 use viso_platform::backend::headless::HeadlessGamepads;
-use viso_platform::{GamepadButton, GamepadState, Rumble};
+use viso_platform::{Force, GamepadButton, GamepadState, Haptic, HapticSpot, Rumble};
 
 /// Runs the games this test starts in the frame, ticking on the frame that
 /// sends the tick (`threaded_session.rs` covers a simulation thread).
@@ -101,6 +102,32 @@ fn a_pad_presses_the_games_actions_and_moves_it() {
         pads.rumbles(),
         [(pads.id(pad).expect("connected"), rumble)],
         "the jump's rumble, once"
+    );
+    let id = pads.id(pad).expect("connected");
+    assert_eq!(
+        pads.forces(),
+        [(
+            id,
+            Force::Spring {
+                centre: 0.0,
+                stiffness: 0.5
+            }
+        )],
+        "the landing's spring, once"
+    );
+    let haptic = |spot, intensity, sharpness, seconds| Haptic {
+        spot,
+        intensity,
+        sharpness,
+        duration: Duration::from_secs_f32(seconds),
+    };
+    assert_eq!(
+        pads.haptics(),
+        [
+            (id, haptic(HapticSpot::LeftTrigger, 0.4, 0.1, 0.1)),
+            (id, haptic(HapticSpot::RightTrigger, 1.0, 1.0, 0.0)),
+        ],
+        "a haptic at each trigger, held to full"
     );
 }
 

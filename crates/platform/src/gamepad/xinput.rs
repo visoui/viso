@@ -233,6 +233,16 @@ mod native {
             unsafe { set(slot as u32, &mut vibration) == ERROR_SUCCESS }
         }
 
+        /// XInput pushes no force.
+        pub(crate) fn force(&mut self, _id: GamepadId, _force: super::super::Force) -> bool {
+            false
+        }
+
+        /// A haptic as the rumble nearest it: XInput's motors alone.
+        pub(crate) fn haptic(&mut self, id: GamepadId, haptic: super::super::Haptic) -> bool {
+            haptic.as_rumble().is_some_and(|r| self.rumble(id, r))
+        }
+
         pub(crate) fn rumble(&mut self, id: GamepadId, rumble: Rumble) -> bool {
             let Some(slot) = self.pads.key(id).map(|k| k as usize) else {
                 return false;

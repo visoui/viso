@@ -154,6 +154,8 @@ pub(crate) struct AppDriver<A: Application> {
     pub(crate) player: Option<crate::tape::TapePlayer>,
     /// The gamepads connected, in connection order.
     pub(crate) gamepads: Vec<viso_runtime::GamepadId>,
+    /// Scratch: the haptics a window's games asked for this frame.
+    haptics: Vec<viso_runtime::Haptic>,
 }
 
 /// The fonts an app registered at init, installed into every window's shaper.
@@ -654,6 +656,7 @@ impl<A: Application> AppDriver<A> {
             #[cfg(any(feature = "hot-reload", feature = "headless"))]
             player: None,
             gamepads: Vec::new(),
+            haptics: Vec::new(),
         }
     }
 

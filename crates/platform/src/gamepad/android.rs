@@ -80,6 +80,7 @@ impl Device {
             right_stick: [z, -rz],
             left_trigger: left.max(brake),
             right_trigger: right.max(gas),
+            ..GamepadState::default()
         };
         for (button, on) in [
             (GamepadButton::DpadLeft, hat_x < -0.5),
