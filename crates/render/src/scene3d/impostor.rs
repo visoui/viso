@@ -139,6 +139,16 @@ pub fn bake_impostor(
 }
 
 impl Impostor {
+    /// How far its pictures stray from its mesh, in the mesh's units: the
+    /// most a view between three of its grid's strays from the nearest
+    /// (half the grid's spacing across the sphere), or a texel, whichever
+    /// is more. A mesh it is the impostor of is drawn by it where this is
+    /// within the frame's pixels.
+    pub fn error(&self) -> f32 {
+        let spacing = core::f32::consts::PI / (self.views.max(2) - 1) as f32;
+        self.radius * (0.5 * spacing).max(2.0 / self.tile.max(1) as f32)
+    }
+
     /// Its quad: four corners at its sphere's box's, `x` and `y` saying
     /// which, and two counter-clockwise triangles.
     pub(crate) fn quad(&self) -> ([SceneVertex; 4], [VertexExtra; 4], [u32; 6]) {

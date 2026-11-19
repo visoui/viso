@@ -1,6 +1,8 @@
 //! Impostors: a mesh's baked pictures drawn as a quad facing the eye, lit
 //! as the mesh is, its colors where the mesh has them from every side
-//! about it, its shadow the mesh's; and each GPU device here draws alike.
+//! about it, its shadow the mesh's; a mesh's farthest level, pushed, in a
+//! group or in a body set, let go of with the impostor; and each GPU
+//! device here draws alike.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -11,8 +13,8 @@ use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
-    Camera, ImpostorLook, Material, MaterialMaps, Post, SceneFrame, SceneStats, SceneVertex,
-    Shadows, Shape, bake_impostor, instance,
+    Camera, ImpostorLook, Material, MaterialMaps, Post, SceneBodies, SceneFrame, SceneGroup,
+    SceneStats, SceneVertex, Shadows, Shape, bake_impostor, instance, lods,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -204,6 +206,168 @@ impl Draw for Far {
 fn impostors_draw_alike_on_every_device_here() {
     let cpu = Far.draw(&mut CpuRaster::new());
     for (device, px) in on_devices(&Far) {
+        let off = differing(&cpu, &px, 10);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}
+
+/// How a test's spheres reach the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    Pushed,
+    Group,
+    Bodies,
+}
+
+/// What a row's spheres are drawn by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Whole,
+    Levels,
+    Impostor,
+    /// Its impostor set, then let go of.
+    Released,
+}
+
+/// Two rows of spheres running far away: the picture, and what the frame
+/// counted.
+fn far_rows<B: Device>(gpu: &mut B, by: By, held: Held) -> (Vec<u8>, SceneStats) {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "impostor-rows",
+    });
+    let (vertices, indices) = sphere(16);
+    let ball = r.create_scene_mesh(gpu, &vertices, &indices);
+    let surface = Material {
+        base_color: LinearStraight::new(0.8, 0.5, 0.3, 1.0),
+        roughness: 0.6,
+        ..Material::default()
+    };
+    let clay = r.create_scene_material(gpu, &surface);
+    if by != By::Whole {
+        let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+        assert!(r.set_scene_mesh_lods(gpu, ball, &lods(&positions, &indices, 3)));
+    }
+    if matches!(by, By::Impostor | By::Released) {
+        let look = ImpostorLook {
+            base_color: surface.base_color,
+            ..ImpostorLook::default()
+        };
+        let baked = bake_impostor(&vertices, &indices, &look, 8, 32).unwrap();
+        let tinted = Material {
+            base_color: LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            ..surface
+        };
+        let (quad, paint) = r.create_scene_impostor(gpu, &baked, &tinted).unwrap();
+        assert!(r.set_scene_mesh_impostor(ball, Some(quad)));
+        assert!(
+            !r.set_scene_mesh_impostor(quad, Some(ball)),
+            "not an impostor's"
+        );
+        if by == By::Released {
+            r.release_scene_mesh(gpu, quad);
+            r.release_scene_material(gpu, paint);
+        }
+    }
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 1.5, 6.0),
+        target: vec3(0.0, 0.5, -10.0),
+        ..Camera::default()
+    };
+    f.post = Post::NONE;
+    f.lod_pixels = 1.0;
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    let placed = (0..300).map(|k| {
+        let z = 2.0 - (k / 2) as f32 * 3.0;
+        let x = if k % 2 == 0 { -1.5 } else { 1.5 };
+        instance(vec3(x, 0.0, z), Quat::IDENTITY, Vec3::splat(0.5), white)
+    });
+    let mut bodies = SceneBodies::new();
+    match held {
+        Held::Pushed => {
+            for i in placed {
+                f.push_with(ball, clay, i);
+            }
+        }
+        Held::Group => {
+            let mut group = SceneGroup::new();
+            for i in placed {
+                group.push_with(ball, clay, i);
+            }
+            f.push_group(&std::sync::Arc::new(group));
+        }
+        Held::Bodies => {
+            for (key, i) in placed.enumerate() {
+                let cell = (i.rows[2][3] / -12.0) as u32;
+                bodies.put(key as u32, ball, clay, cell, i);
+            }
+            f.push_bodies(&mut bodies);
+        }
+    }
+    f.push_with(
+        Shape::Plane,
+        clay,
+        instance(Vec3::ZERO, Quat::IDENTITY, vec3(40.0, 1.0, 1400.0), white),
+    );
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    let stats = r.take_scene_stats();
+    (gpu.read(target), stats)
+}
+
+#[test]
+fn far_instances_are_drawn_by_their_meshs_impostor() {
+    for held in [Held::Pushed, Held::Group, Held::Bodies] {
+        let (whole, _) = far_rows(&mut CpuRaster::new(), By::Whole, held);
+        let (levels, _) = far_rows(&mut CpuRaster::new(), By::Levels, held);
+        let (imp, stats) = far_rows(&mut CpuRaster::new(), By::Impostor, held);
+        assert!(stats.simpler > 0, "{held:?} {stats:?}");
+        // The impostor drawn far away, all but the same.
+        let changed = differing(&imp, &levels, 4);
+        assert!(changed > 0, "{held:?}: the impostor was not drawn");
+        let off = differing(&imp, &whole, 24);
+        assert!(off * 100 < (W * H) as usize * 2, "{held:?}: {off}");
+        // Let go of, the levels again.
+        let (gone, _) = far_rows(&mut CpuRaster::new(), By::Released, held);
+        assert_eq!(gone, levels, "{held:?}");
+    }
+}
+
+struct Rows;
+
+impl Draw for Rows {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        far_rows(gpu, By::Impostor, Held::Pushed).0
+    }
+}
+
+#[test]
+fn impostor_levels_draw_alike_on_every_device_here() {
+    let cpu = Rows.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Rows) {
         let off = differing(&cpu, &px, 10);
         assert!(
             off * 100 < (W * H) as usize,

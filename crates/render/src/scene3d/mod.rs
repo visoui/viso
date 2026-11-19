@@ -143,11 +143,12 @@ pub(crate) fn create_impostor<B: viso_gpu::GpuBackend>(
     let (vertices, extras, indices) = impostor.quad();
     let mesh = lane.create_mesh_extra(backend, &vertices, &extras, &indices);
     let material = lane.create_material_owning(backend, &uniforms, on_device, sampler);
+    lane.paint_mesh(mesh, material, impostor.error());
     Some((mesh, material))
 }
+pub use impostor::{Impostor, ImpostorLook, bake_impostor};
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
-pub use impostor::{Impostor, ImpostorLook, bake_impostor};
 pub use lines::{Axes, ViewCube};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;

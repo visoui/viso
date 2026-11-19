@@ -177,6 +177,20 @@ impl Renderer {
         crate::scene3d::create_impostor(&mut self.scene3d, backend, impostor, material)
     }
 
+    /// Draw `mesh` by `impostor` (a quad
+    /// [`create_scene_impostor`](Self::create_scene_impostor) made of it)
+    /// past its simpler levels: where the impostor's
+    /// [`error`](crate::scene3d::Impostor::error) is within the frame's
+    /// [`lod_pixels`](crate::scene3d::SceneFrame::lod_pixels), an instance
+    /// of `mesh` is drawn by the quad in the impostor's material,
+    /// crossfading in from its coarsest level as a level does; `None` to
+    /// stop. `false`, and nothing changed, for a built-in, skinned or
+    /// level mesh, or an `impostor` that is not one. The impostor stays the
+    /// caller's to release; released, `mesh` is drawn by its levels again.
+    pub fn set_scene_mesh_impostor(&mut self, mesh: MeshId, impostor: Option<MeshId>) -> bool {
+        self.scene3d.set_mesh_impostor(mesh, impostor)
+    }
+
     /// Make a material drawing `terrain`'s layers mixed by its splat map,
     /// for scenes to draw ground meshes in with [`SceneFrame::push_with`];
     /// it owns the images it uploads, destroyed with it by

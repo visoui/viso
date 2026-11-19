@@ -1574,8 +1574,9 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
         ..Material::default()
     };
     let clay = r.create_scene_material(&mut gpu, &surface);
-    // Held 3: every sphere its impostor.
-    let (ball, clay) = if held == 3 {
+    // Held 3: every sphere its impostor; 4 to 6: pushed, a group, bodies
+    // with the impostor past the levels.
+    let (ball, clay) = if held >= 3 {
         let t = Instant::now();
         let baked = viso_render::scene3d::bake_impostor(
             &vertices,
@@ -1589,10 +1590,17 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
             "impostor baked in {:.1} ms",
             t.elapsed().as_secs_f64() * 1e3
         );
-        r.create_scene_impostor(&mut gpu, &baked, &surface).unwrap()
+        let (quad, paint) = r.create_scene_impostor(&mut gpu, &baked, &surface).unwrap();
+        if held == 3 {
+            (quad, paint)
+        } else {
+            assert!(r.set_scene_mesh_impostor(ball, Some(quad)));
+            (ball, clay)
+        }
     } else {
         (ball, clay)
     };
+    let held = if held > 3 { held - 4 } else { held };
     let placed: Vec<_> = (0..40)
         .flat_map(|x| (0..50).map(move |z| (x, z)))
         .map(|(x, z)| {
@@ -1726,6 +1734,8 @@ fn what_mesh_levels_save() {
                 &made,
                 held,
             );
+            let name = format!("2000 fine spheres {how}, + impostor");
+            run_levels(&name, 1.0, &made, held + 4);
         }
     }
 }

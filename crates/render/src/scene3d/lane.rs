@@ -332,16 +332,23 @@ struct GpuMesh {
     /// Its vertices are another mesh's: a level of it, its indices alone
     /// its own.
     shares: bool,
+    /// An impostor's quad: the material it is drawn in whatever an
+    /// instance's is, and how far its pictures stray from the mesh baked,
+    /// in the mesh's units.
+    paints: Option<(MaterialId, f32)>,
 }
 
 /// A mesh without simpler levels.
 const NO_LODS: u32 = u32::MAX;
 
 /// A mesh's simpler levels, the finest first: each a mesh over its
-/// vertices, and how far its surface strays from the mesh's.
+/// vertices, and how far its surface strays from the mesh's; its impostor,
+/// drawn past them; and the two in the order they are chosen by.
 #[derive(Debug, Clone, Default)]
 struct Lods {
     levels: Vec<(MeshId, f32)>,
+    impostor: Option<MeshId>,
+    chain: Vec<(MeshId, f32)>,
 }
 
 /// How large a world unit is on screen at a depth along the view: what a
@@ -1550,8 +1557,9 @@ pub(crate) struct SceneLane {
     /// A batch's coarser copies of the instances crossfading between two
     /// levels, placed one by one: each with its level.
     crossfading: Vec<(MeshId, SceneInstance)>,
-    /// A batch's copies crossfading, drawn in runs: their program and level.
-    fading: Vec<(usize, MeshId, SceneInstance)>,
+    /// A batch's copies crossfading, and its instances drawn by an
+    /// impostor, drawn after its runs: their material, program and level.
+    fading: Vec<(MaterialId, usize, MeshId, SceneInstance)>,
     /// A fill's visible blended instances, by their distance along the view.
     blended: Vec<Blended>,
     /// A fill's visible glass instances, likewise.
@@ -2384,6 +2392,7 @@ impl SceneLane {
             for (level, _) in core::mem::take(&mut self.lods[base.lods as usize].levels) {
                 self.release_mesh(backend, level);
             }
+            self.relink(base.lods);
         }
         if levels.is_empty() {
             return true;
@@ -2409,6 +2418,7 @@ impl SceneLane {
                 clusters: None,
                 lods: NO_LODS,
                 shares: true,
+                paints: None,
                 ..base
             };
             let id = match self.free.pop() {
@@ -2433,10 +2443,76 @@ impl SceneLane {
             self.lods.len() as u32 - 1
         };
         self.lods[at as usize].levels = made;
+        self.relink(at);
         if let Some(Some(m)) = self.meshes.get_mut(mesh.index()) {
             m.lods = at;
         }
         true
+    }
+
+    /// Mesh `mesh`'s levels' chain made again: its levels, then its
+    /// impostor where it still is one.
+    fn relink(&mut self, at: u32) {
+        let lods = &self.lods[at as usize];
+        let mut chain = lods.levels.clone();
+        let impostor = lods.impostor.and_then(|id| {
+            let m = self.meshes.get(id.index()).copied().flatten()?;
+            Some((id, m.paints?.1))
+        });
+        chain.extend(impostor);
+        self.lods[at as usize].chain = chain;
+    }
+
+    /// Mark mesh `mesh` an impostor's quad, drawn in `material`, its
+    /// pictures straying by `error` from the mesh they were baked from.
+    pub(crate) fn paint_mesh(&mut self, mesh: MeshId, material: MaterialId, error: f32) {
+        if let Some(Some(m)) = self.meshes.get_mut(mesh.index()) {
+            m.paints = Some((material, error));
+        }
+    }
+
+    /// Draw `mesh` by `impostor` (an impostor's quad) past its levels,
+    /// where its pictures' error is within the frame's pixels; `None` to
+    /// stop. Whether it took it.
+    pub(crate) fn set_mesh_impostor(&mut self, mesh: MeshId, impostor: Option<MeshId>) -> bool {
+        let Some(Some(base)) = self.meshes.get(mesh.index()).copied() else {
+            return false;
+        };
+        if mesh.index() < Shape::ALL.len() || base.skinned || base.shares || base.paints.is_some() {
+            return false;
+        }
+        if let Some(id) = impostor
+            && self
+                .meshes
+                .get(id.index())
+                .copied()
+                .flatten()
+                .is_none_or(|m| m.paints.is_none())
+        {
+            return false;
+        }
+        let at = if base.lods != NO_LODS {
+            base.lods
+        } else {
+            self.lods.push(Lods::default());
+            let at = self.lods.len() as u32 - 1;
+            if let Some(Some(m)) = self.meshes.get_mut(mesh.index()) {
+                m.lods = at;
+            }
+            at
+        };
+        self.lods[at as usize].impostor = impostor;
+        self.relink(at);
+        true
+    }
+
+    /// What level `level` of a mesh is drawn in where it is an impostor's
+    /// quad: its own material, and the quad.
+    fn painted(&self, level: MeshId) -> Option<(MaterialId, GpuMaterial, GpuMesh)> {
+        let m = self.meshes.get(level.index()).copied().flatten()?;
+        let (paint, _) = m.paints?;
+        let (id, gpu) = self.material(paint);
+        Some((id, gpu, m))
     }
 
     /// The level of `mesh` (`mesh_id`) to draw instances of it scaled by
@@ -2470,7 +2546,7 @@ impl SceneLane {
         if mesh.lods == NO_LODS || view.pixels <= 0.0 {
             return (mesh_id, None);
         }
-        let levels = &self.lods[mesh.lods as usize].levels;
+        let levels = &self.lods[mesh.lods as usize].chain;
         let reach = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
         let along = (0..3)
             .map(|k| (centre[k] - view.eye[k]) * view.forward[k])
@@ -2675,6 +2751,18 @@ impl SceneLane {
             if m.lods != NO_LODS {
                 for (level, _) in core::mem::take(&mut self.lods[m.lods as usize].levels) {
                     self.release_mesh(backend, level);
+                }
+                // Its impostor is the caller's.
+                self.lods[m.lods as usize].impostor = None;
+                self.lods[m.lods as usize].chain.clear();
+            }
+            // An impostor no mesh is drawn by any more.
+            if m.paints.is_some() {
+                for at in 0..self.lods.len() {
+                    if self.lods[at].impostor == Some(mesh) {
+                        self.lods[at].impostor = None;
+                        self.relink(at as u32);
+                    }
                 }
             }
             if let Some((clusters, _)) = m.clusters {
@@ -4061,12 +4149,26 @@ impl SceneLane {
                             &lod_view,
                         );
                         self.stats.simpler += u32::from(level != mesh_id);
+                        // A copy drawn after the runs: an impostor's in its
+                        // own material and program.
+                        let aside = |lane: &SceneLane, level: MeshId, c: SceneInstance| match lane
+                            .painted(level)
+                        {
+                            Some((m, g, quad)) => {
+                                (m, g.pipeline_of(&quad, Winding::of(&c), &c), level, c)
+                            }
+                            None => (material, pipeline, level, c),
+                        };
                         match blend.filter(|_| instance.motion[3] >= 0.0) {
                             Some((next, share)) => {
                                 let (finer, coarser) = crossfade(instance, lod_view.eye, share);
-                                fading.extend(finer.map(|f| (pipeline, level, f)));
-                                fading.extend(coarser.map(|c| (pipeline, next, c)));
+                                fading.extend(finer.map(|f| aside(self, level, f)));
+                                fading.extend(coarser.map(|c| aside(self, next, c)));
                                 self.stats.crossfading += 1;
+                                CULLED
+                            }
+                            None if level != mesh_id && self.painted(level).is_some() => {
+                                fading.push(aside(self, level, *instance));
                                 CULLED
                             }
                             None => (pipeline, level),
@@ -4089,10 +4191,11 @@ impl SceneLane {
                     let place = (material, run.1, run.0, moves);
                     extend_draws(&mut draws, &mut total, place, instances.len() as u32);
                 }
-                fading.sort_by_key(|&(pipeline, level, _)| (pipeline, level.0));
-                for (pipeline, level, instance) in &fading {
+                fading
+                    .sort_by_key(|&(material, pipeline, level, _)| (material.0, pipeline, level.0));
+                for &(material, pipeline, level, ref instance) in &fading {
                     instance.append_to(&mut scratch);
-                    let place = (material, *level, *pipeline, moved(instance));
+                    let place = (material, level, pipeline, moved(instance));
                     extend_draws(&mut draws, &mut total, place, 1);
                 }
                 self.fading = fading;
@@ -4132,16 +4235,19 @@ impl SceneLane {
                     }
                     None => *instance,
                 };
-                let drawn = match level == mesh_id {
-                    true => mesh,
-                    false => self.meshes[level.index()].unwrap_or(mesh),
+                let (paint, drawn) = match level == mesh_id {
+                    true => ((material, gpu), mesh),
+                    false => match self.painted(level) {
+                        Some((m, g, quad)) => ((m, g), quad),
+                        None => ((material, gpu), self.meshes[level.index()].unwrap_or(mesh)),
+                    },
                 };
                 place(
                     &mut scratch,
                     &mut draws,
                     &mut total,
                     &mut self.stats,
-                    (material, &gpu),
+                    (paint.0, &paint.1),
                     (level, &drawn),
                     &mesh.bounds,
                     None,
@@ -4151,13 +4257,16 @@ impl SceneLane {
             }
             crossfading.sort_by_key(|(level, _)| level.0);
             for (level, instance) in &crossfading {
-                let drawn = self.meshes[level.index()].unwrap_or(mesh);
+                let (paint, drawn) = match self.painted(*level) {
+                    Some((m, g, quad)) => ((m, g), quad),
+                    None => ((material, gpu), self.meshes[level.index()].unwrap_or(mesh)),
+                };
                 place(
                     &mut scratch,
                     &mut draws,
                     &mut total,
                     &mut self.stats,
-                    (material, &gpu),
+                    (paint.0, &paint.1),
                     (*level, &drawn),
                     &mesh.bounds,
                     None,
@@ -4399,16 +4508,17 @@ impl SceneLane {
                     } else {
                         MaterialId::LIT
                     };
+                    let level = self.level_at(
+                        run.mesh,
+                        &mesh,
+                        run.scale,
+                        (run.centre, run.half),
+                        &lod_view,
+                    );
                     group_casters.push(GroupCaster {
                         buffer,
-                        material: cast_as,
-                        mesh: self.level_at(
-                            run.mesh,
-                            &mesh,
-                            run.scale,
-                            (run.centre, run.half),
-                            &lod_view,
-                        ),
+                        material: self.painted(level).map_or(cast_as, |p| p.0),
+                        mesh: level,
                         first: run.first,
                         count: run.count,
                         centre: run.centre,
@@ -4447,12 +4557,16 @@ impl SceneLane {
                 if level != run.mesh {
                     self.stats.simpler += run.count;
                 }
+                let (material, pipeline) = match self.painted(level) {
+                    Some((m, g, quad)) => (m, g.pipeline(&quad, run.winding)),
+                    None => (material, gpu.pipeline(&mesh, run.winding)),
+                };
                 draws.push(Draw {
                     material,
                     mesh: level,
                     first: run.first,
                     count: run.count,
-                    pipeline: gpu.pipeline(&mesh, run.winding),
+                    pipeline,
                     skin: None,
                     buffer: Some(buffer),
                     moves: run.moves,
@@ -4623,6 +4737,10 @@ impl SceneLane {
                             receivers.1.max(depth + reach),
                         );
                     }
+                    let (material, pipeline) = match self.painted(drawn) {
+                        Some((m, g, quad)) => (m, g.pipeline(&quad, winding)),
+                        None => (material, pipeline),
+                    };
                     let pages_of = &self.bodies[at as usize].buckets[b].pages[p0..p];
                     draws.push(Draw {
                         material,
@@ -4652,7 +4770,7 @@ impl SceneLane {
                     let level = self.level_at(bucket.mesh, &mesh, scale, (centre, half), &lod_view);
                     group_casters.push(GroupCaster {
                         buffer,
-                        material: cast_as,
+                        material: self.painted(level).map_or(cast_as, |p| p.0),
                         mesh: level,
                         first: (p0 * BODY_PAGE) as u32,
                         count: (p0..p1).map(rows_of).sum(),
@@ -8588,6 +8706,7 @@ fn upload<B: GpuBackend>(
         vertex_count: 0,
         lods: NO_LODS,
         shares: false,
+        paints: None,
     }
 }
 
