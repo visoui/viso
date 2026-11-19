@@ -112,3 +112,55 @@ impl Gi {
         radius: 3.0,
     };
 }
+
+/// Reflections found on the screen: each surface's mirror ray marched
+/// through the view's depth, at the ambient occlusion's size, and what it
+/// meets looked up where the fill before drew it, so a glossy floor shows
+/// what stands on it rather than the sky. Where a ray leaves the view or
+/// meets nothing, and as a surface roughens toward `roughness`, the
+/// environment's reflection stands in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenReflections {
+    /// How much of what the rays find stands in for the environment's
+    /// reflection: `1.0` all of it, `0.0` none, and then none is marched.
+    pub strength: f32,
+    /// How far a ray reaches, in world units.
+    pub reach: f32,
+    /// How far behind a surface a ray may pass and still meet it, in world
+    /// units: thicker finds thin things' backs, thinner keeps rays from
+    /// meeting what they pass behind.
+    pub thickness: f32,
+    /// The steps along a ray, at most [`SSR_STEPS`](viso_gpu::scene::SSR_STEPS).
+    pub steps: u32,
+    /// The roughness past which a surface keeps the environment's
+    /// reflection alone; from half of it the screen's fades into it.
+    pub roughness: f32,
+}
+
+impl Default for ScreenReflections {
+    fn default() -> ScreenReflections {
+        ScreenReflections::NONE
+    }
+}
+
+impl ScreenReflections {
+    /// No reflections found on the screen.
+    pub const NONE: ScreenReflections = ScreenReflections {
+        strength: 0.0,
+        reach: 12.0,
+        thickness: 0.3,
+        steps: 24,
+        roughness: 0.4,
+    };
+
+    /// Reflections a dozen metres long, at full strength.
+    pub const ON: ScreenReflections = ScreenReflections {
+        strength: 1.0,
+        ..ScreenReflections::NONE
+    };
+
+    /// Whether any are marched.
+    pub fn on(&self) -> bool {
+        self.strength > 0.0 && self.steps > 0 && self.reach > 0.0 && self.roughness > 0.0
+    }
+}

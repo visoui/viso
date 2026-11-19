@@ -8,8 +8,9 @@ use super::{
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
     LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
     MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms,
-    MotionUniforms, PROBE_CASCADES, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of,
-    cross, dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance, scale, sub,
+    MotionUniforms, PROBE_CASCADES, REFLECT_SLOT, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading,
+    add, cluster_of, cross, dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance,
+    scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -1006,6 +1007,39 @@ pub fn shade_motion(
     Some(motion_texel(d, half))
 }
 
+/// The screen's reflection at `pixel` ([`REFLECT_SLOT`]) of a surface
+/// `roughness` rough, as light before the exposure, and how much of it
+/// stands in for the environment's: none where the frame has none or
+/// past the roughness it fades out at.
+fn screen_reflection(
+    frame: &FrameUniforms,
+    pixel: [f32; 2],
+    roughness: f32,
+    tex: &dyn SceneTextures,
+) -> ([f32; 3], f32) {
+    let r = frame.reflect;
+    if r[0] <= 0.0 || roughness >= r[2] {
+        return ([0.0; 3], 0.0);
+    }
+    let s = tex.sample(
+        REFLECT_SLOT,
+        [pixel[0] * frame.occlusion[1], pixel[1] * frame.occlusion[2]],
+        [0.0; 2],
+        [0.0; 2],
+    );
+    let fade = 1.0 - ((roughness - r[1]) / (r[2] - r[1]).max(1e-4)).clamp(0.0, 1.0);
+    let light = if frame.past_white() {
+        [s[0], s[1], s[2]]
+    } else {
+        untonemap([s[0], s[1], s[2]])
+    };
+    let exposure = frame.camera[3].max(1e-6);
+    (
+        light.map(|v| v / exposure),
+        (s[3] * r[0] * fade).clamp(0.0, 1.0),
+    )
+}
+
 /// How much of a fragment `distance` from the eye, at height `at_y`, the
 /// fog takes, the eye at height `eye_y`: one less the light the air left
 /// between, past the fog's start. A fog that thins with height
@@ -1292,11 +1326,19 @@ pub fn shade_mesh(
             let (probed, share) = probed.unwrap_or(([0.0; 3], 0.0));
             let diffuse: [f32; 3] =
                 core::array::from_fn(|i| probed[i] + irradiance[i] * ambient[0] * (1.0 - share));
+            // The screen's reflection where it found one, faded into the
+            // environment's as the surface roughens: the light the fill
+            // before drew, its exposure and curve undone.
+            let (mirrored, trust) = screen_reflection(frame, f.pixel, roughness, tex);
             for i in 0..3 {
-                let reflected = prefiltered[i] * (f0[i] * ab[0] + ab[1] * f90);
+                let weight = f0[i] * ab[0] + ab[1] * f90;
+                let mut reflected = prefiltered[i] * weight * (spec_occ * ambient[1]);
+                if trust > 0.0 {
+                    reflected += (mirrored[i] * weight - reflected) * trust;
+                }
                 color[i] += albedo[i] * diffuse[i] * occlusion
                     + albedo[i] * screen[i + 1] * frame.occlusion[3]
-                    + reflected * (spec_occ * ambient[1])
+                    + reflected
                     + emissive[i];
             }
             // The cascade debug view: each cascade's fragments tinted.

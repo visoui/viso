@@ -1296,6 +1296,7 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("motion", IrType::F32X4),
     IrField::new("reveal", IrType::F32X4),
     IrField::array("probes", IrType::F32X4, 4),
+    IrField::new("reflect", IrType::F32X4),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -1481,6 +1482,10 @@ static SCENE_MESH_BINDINGS: SceneBindings = SceneBindings {
             name: "light_tex",
             sampler: 2,
         },
+        IrTexture {
+            name: "reflect_tex",
+            sampler: 1,
+        },
     ],
     samplers: &["material_samp", "linear_samp", "point_samp"],
 };
@@ -1595,6 +1600,35 @@ const SCENE_AO: IrBlock = IrBlock {
         IrField::new("prev_view_proj3", IrType::F32X4),
         IrField::new("gi", IrType::F32X4),
     ],
+};
+
+/// The screen's reflections' uniform block, `ssr`:
+/// `viso_gpu_abi::scene::SsrUniforms`, its matrices as four columns each.
+const SCENE_SSR: IrBlock = IrBlock {
+    name: "ssr",
+    struct_name: "SsrBlock",
+    fields: &[
+        IrField::new("inv_view_proj0", IrType::F32X4),
+        IrField::new("inv_view_proj1", IrType::F32X4),
+        IrField::new("inv_view_proj2", IrType::F32X4),
+        IrField::new("inv_view_proj3", IrType::F32X4),
+        IrField::new("prev_view_proj0", IrType::F32X4),
+        IrField::new("prev_view_proj1", IrType::F32X4),
+        IrField::new("prev_view_proj2", IrType::F32X4),
+        IrField::new("prev_view_proj3", IrType::F32X4),
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("bound", IrType::F32X4),
+    ],
+};
+
+/// The screen's reflections' resources past the frame's: their block, the
+/// fill before's picture in slot 0 through the linear sampler and the
+/// view's depth in slot 6 through the nearest.
+static SCENE_SSR_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_SSR],
+    textures: SCENE_AO_BINDINGS.textures,
+    samplers: SCENE_AO_BINDINGS.samplers,
 };
 
 /// A texture slot an occlusion pass binds but does not read.
@@ -2142,6 +2176,19 @@ pub fn scene_gi_ir() -> ShaderIr {
     )
 }
 
+/// The screen's reflections (`viso_gpu_abi::scene::SceneProgram::Ssr`), as
+/// `viso_gpu_abi::scene::shade_ssr` computes them.
+pub fn scene_ssr_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_SSR_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_AO_HELPERS,
+        SCENE_SSR_FRAGMENT_BODY,
+    )
+}
+
 /// A bloom downsample (`viso_gpu_abi::scene::SceneProgram::BloomDown`),
 /// as `viso_gpu_abi::scene::shade_bloom_down` computes it.
 pub fn scene_bloom_down_ir() -> ShaderIr {
@@ -2457,7 +2504,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 30] {
+pub fn scene_program_irs() -> [ShaderIr; 31] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2489,6 +2536,7 @@ pub fn scene_program_irs() -> [ShaderIr; 30] {
         scene_motion_blur_ir(),
         scene_shaft_march_ir(),
         scene_shafts_ir(),
+        scene_ssr_ir(),
     ]
 }
 
@@ -4377,6 +4425,172 @@ if (st.z > 0.5) {
     return float4(sum / max(weight, 0.0001), light.x, light.y, light.z);
 }
 return float4(sum / max(weight, 0.0001), c.y, c.z, 1.0);";
+
+const SCENE_SSR_FRAGMENT_BODY: &str = "\
+float4 i0 = float4(ssr.inv_view_proj0);
+float4 i1 = float4(ssr.inv_view_proj1);
+float4 i2 = float4(ssr.inv_view_proj2);
+float4 i3 = float4(ssr.inv_view_proj3);
+float4 params = float4(ssr.params);
+float3 eye = float4(u.camera).xyz;
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+int steps = int(params.z);
+if (z <= 0.0 || steps < 1) {
+    return float4(0.0);
+}
+float3 p = unproject(i0, i1, i2, i3, ndc, z);
+float d = length(p - eye);
+
+// The neighbours' points, each axis's slope from the side nearer in depth.
+float4 texel = float4(ssr.texel);
+float2 ul = uv + float2(-texel.x, 0.0);
+float2 ur = uv + float2(texel.x, 0.0);
+float2 uu = uv + float2(0.0, -texel.y);
+float2 ud = uv + float2(0.0, texel.y);
+float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, gradient2d(float2(0.0), float2(0.0))));
+float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, gradient2d(float2(0.0), float2(0.0))));
+float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, gradient2d(float2(0.0), float2(0.0))));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, gradient2d(float2(0.0), float2(0.0))));
+float3 pl = float3(0.0);
+float3 pr = float3(0.0);
+float3 pu = float3(0.0);
+float3 pd = float3(0.0);
+float dl = 0.0;
+float dr = 0.0;
+float du = 0.0;
+float dd = 0.0;
+if (zl > 0.0) {
+    pl = unproject(i0, i1, i2, i3, float2(ul.x * 2.0 - 1.0, 1.0 - ul.y * 2.0), zl);
+    dl = length(pl - eye);
+}
+if (zr > 0.0) {
+    pr = unproject(i0, i1, i2, i3, float2(ur.x * 2.0 - 1.0, 1.0 - ur.y * 2.0), zr);
+    dr = length(pr - eye);
+}
+if (zu > 0.0) {
+    pu = unproject(i0, i1, i2, i3, float2(uu.x * 2.0 - 1.0, 1.0 - uu.y * 2.0), zu);
+    du = length(pu - eye);
+}
+if (zd > 0.0) {
+    pd = unproject(i0, i1, i2, i3, float2(ud.x * 2.0 - 1.0, 1.0 - ud.y * 2.0), zd);
+    dd = length(pd - eye);
+}
+float3 ddx = pr - p;
+if (dr <= 0.0 || (dl > 0.0 && abs(dl - d) < abs(dr - d))) {
+    ddx = p - pl;
+}
+float3 ddy = pd - p;
+if (dd <= 0.0 || (du > 0.0 && abs(du - d) < abs(dd - d))) {
+    ddy = p - pu;
+}
+float3 to_eye = eye - p;
+float3 n = cross(ddx, ddy);
+if (length(n) < 0.000000000001) {
+    n = to_eye;
+}
+n = normalize(n);
+if (dot(n, to_eye) < 0.0) {
+    n = -n;
+}
+float3 v = (p - eye) / max(d, 0.000001);
+float3 r = v - n * (2.0 * dot(v, n));
+float3 from = p + n * (0.01 * d);
+float reach = params.x;
+float2 px = floor(uv * texel.zw);
+float jitter = fract(fract(52.982918 * fract(0.06711056 * px.x + 0.00583715 * px.y)) + params.w);
+float4 v0 = float4(u.view_proj0);
+float4 v1 = float4(u.view_proj1);
+float4 v2 = float4(u.view_proj2);
+float4 v3 = float4(u.view_proj3);
+
+// The march: each step farther than the one before, until the ray lies
+// behind the depth by no more than the thickness and the step.
+int going = 1;
+int met = 0;
+float lo = 0.0;
+float hi = 0.0;
+float before = 0.0;
+for (int i = 0; i < steps; ++i) {
+    if (going == 1) {
+        float f = (float(i) + jitter) / float(steps);
+        float t = reach * f * f;
+        float3 q = from + r * t;
+        float4 c = v0 * q.x + v1 * q.y + v2 * q.z + v3;
+        if (c.w <= 0.000001) {
+            going = 0;
+        } else {
+            float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+            if (!(su.x >= 0.0 && su.x <= 1.0 && su.y >= 0.0 && su.y <= 1.0)) {
+                going = 0;
+            } else {
+                float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+                // A texel and a half or more from where it left, which its
+                // own texel may hide.
+                float2 moved = (su - uv) * texel.zw;
+                if (dot(moved, moved) >= 2.25 && sz > 0.0 && c.z / c.w < sz) {
+                    float3 sq = unproject(i0, i1, i2, i3, float2(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0), sz);
+                    float behind = length(q - eye) - length(sq - eye);
+                    if (behind <= params.y + (t - before)) {
+                        met = 1;
+                        going = 0;
+                        lo = before;
+                        hi = t;
+                    }
+                }
+                before = t;
+            }
+        }
+    }
+}
+if (met == 0) {
+    return float4(0.0);
+}
+// The step it met the surface in, halved.
+for (int k = 0; k < 4; ++k) {
+    float mid = 0.5 * (lo + hi);
+    float3 q = from + r * mid;
+    float4 c = v0 * q.x + v1 * q.y + v2 * q.z + v3;
+    int inside = 0;
+    if (c.w > 0.000001) {
+        float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+        float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+        if (sz > 0.0 && c.z / c.w < sz) {
+            inside = 1;
+        }
+    }
+    if (inside == 1) {
+        hi = mid;
+    } else {
+        lo = mid;
+    }
+}
+float3 hq = from + r * hi;
+float4 hc = v0 * hq.x + v1 * hq.y + v2 * hq.z + v3;
+if (hc.w <= 0.000001) {
+    return float4(0.0);
+}
+float2 hu = float2(hc.x / hc.w * 0.5 + 0.5, 0.5 - hc.y / hc.w * 0.5);
+float hz = 1.0 - unpack_depth(depth_tex.sample(point_samp, hu, gradient2d(float2(0.0), float2(0.0))));
+if (hz <= 0.0) {
+    return float4(0.0);
+}
+float3 met_at = unproject(i0, i1, i2, i3, float2(hu.x * 2.0 - 1.0, 1.0 - hu.y * 2.0), hz);
+float4 pc = float4(ssr.prev_view_proj0) * met_at.x + float4(ssr.prev_view_proj1) * met_at.y
+    + float4(ssr.prev_view_proj2) * met_at.z + float4(ssr.prev_view_proj3);
+if (pc.w <= 0.000001) {
+    return float4(0.0);
+}
+float2 pu2 = float2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+float4 bound = float4(ssr.bound);
+if (!(pu2.x > 0.0 && pu2.x < bound.x && pu2.y > 0.0 && pu2.y < bound.y)) {
+    return float4(0.0);
+}
+float edge = min(min(hu.x, 1.0 - hu.x), min(hu.y, 1.0 - hu.y));
+float trust = ramp(edge / 0.1) * (1.0 - ramp((hi / max(reach, 0.000001) - 0.8) / 0.2));
+float4 lc = light_tex.sample(light_samp, pu2, gradient2d(float2(0.0), float2(0.0)));
+return float4(lc.xyz, trust);";
 
 const SCENE_GI_FRAGMENT_BODY: &str = "\
 float4 i0 = float4(ao.inv_view_proj0);
@@ -6297,9 +6511,25 @@ if (mode.x > 1.5) {
         }
         diffuse = pr_light + diffuse * pr_left;
     }
+    // The screen's reflection where it found one, faded into the
+    // environment's as the surface roughens: the light the fill before
+    // drew, its exposure and curve undone.
+    float3 spec_weight = f0 * ab.x + ab.y * f90;
+    float3 reflected = prefiltered * spec_weight * (spec_occ * ambient.y);
+    float4 rf = float4(u.reflect);
+    if (rf.x > 0.0 && roughness < rf.z) {
+        float4 ms = reflect_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
+            gradient2d(float2(0.0), float2(0.0)));
+        float fade = 1.0 - clamp((roughness - rf.y) / max(rf.z - rf.y, 0.0001), 0.0, 1.0);
+        float trust = clamp(ms.w * rf.x * fade, 0.0, 1.0);
+        float3 mirrored = (ambient.w > 0.5 ? ms.xyz : untonemap(ms.xyz)) / max(float4(u.camera).w, 0.000001);
+        if (trust > 0.0) {
+            reflected = reflected + (mirrored * spec_weight - reflected) * trust;
+        }
+    }
     color = color + albedo * diffuse * occlusion
         + albedo * screen.yzw * occ_params.w
-        + prefiltered * (f0 * ab.x + ab.y * f90) * (spec_occ * ambient.y) + emissive;
+        + reflected + emissive;
     // The cascade debug view: each cascade's fragments tinted.
     float4 debug_sp = float4(u.shadow_params);
     if (debug_sp.x > 0.0 && debug_sp.w > 0.5) {

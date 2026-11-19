@@ -26,9 +26,13 @@ pub const MAX_JOINTS: usize = 256;
 /// How many textures a scene draw's bind group holds, after its uniform
 /// buffers: the material's base color, metallic-roughness, normal, occlusion
 /// and emission maps, then the environment, the shadow atlas, the ambient
-/// occlusion and the light map, in that order. A pass over the scene's own
-/// images binds them in the slots its program names.
-pub const TEXTURE_SLOTS: usize = 9;
+/// occlusion, the light map and the screen's reflections, in that order. A
+/// pass over the scene's own images binds them in the slots its program
+/// names.
+pub const TEXTURE_SLOTS: usize = 10;
+
+/// The texture slot of the screen's reflections ([`shade_ssr`]).
+pub const REFLECT_SLOT: usize = 9;
 
 /// How many samplers a scene draw's bind group holds, after its textures:
 /// the material's, a linear clamp-to-edge and a nearest clamp-to-edge one.
@@ -40,12 +44,12 @@ pub const LIGHT_MAP_SLOT: usize = 8;
 /// The sampler slot each texture slot is sampled through. A backend whose
 /// texture unit carries its sampler state (GLES) binds this one with each
 /// texture; the programs sample no texture through another.
-pub const TEXTURE_SAMPLERS: [u8; TEXTURE_SLOTS] = [0, 0, 0, 0, 0, 1, 2, 1, 2];
+pub const TEXTURE_SAMPLERS: [u8; TEXTURE_SLOTS] = [0, 0, 0, 0, 0, 1, 2, 1, 2, 1];
 
 /// The bindings of the scene slots in the one descriptor set of a native
 /// (Vulkan) device, beside the 2D programs' `tex` (0), `dst_tex` (1),
 /// sampler (2) and uniform buffer (3), which slot 0 of each kind reuses.
-pub const NATIVE_TEXTURE_BINDINGS: [u32; TEXTURE_SLOTS] = [0, 1, 4, 5, 6, 7, 8, 9, 14];
+pub const NATIVE_TEXTURE_BINDINGS: [u32; TEXTURE_SLOTS] = [0, 1, 4, 5, 6, 7, 8, 9, 14, 15];
 pub const NATIVE_SAMPLER_BINDINGS: [u32; SAMPLER_SLOTS] = [2, 10, 11];
 pub const NATIVE_UNIFORM_BINDINGS: [u32; UNIFORM_SLOTS] = [3, 12, 13];
 
@@ -208,11 +212,17 @@ pub enum SceneProgram {
     /// four nearest texels weighed by how near the depth it marched to is
     /// the pixel's.
     Shafts = 31,
+    /// The screen's reflections ([`shade_ssr`]), at the ambient
+    /// occlusion's size: each texel's mirror ray marched through the view's
+    /// depth (slot 6, [`pack_depth`]ed `1 - z`), the surface it meets
+    /// looked up where the fill before drew it (slot 0). Uniform slot 1
+    /// holds the [`SsrUniforms`].
+    Ssr = 32,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 32] = [
+    pub const ALL: [SceneProgram; 33] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -245,6 +255,7 @@ impl SceneProgram {
         SceneProgram::MotionBlur,
         SceneProgram::ShaftMarch,
         SceneProgram::Shafts,
+        SceneProgram::Ssr,
     ];
 
     /// The vertex layout it reads.
@@ -329,6 +340,7 @@ impl SceneProgram {
                 | SceneProgram::MotionBlur
                 | SceneProgram::ShaftMarch
                 | SceneProgram::Shafts
+                | SceneProgram::Ssr
         )
     }
 
@@ -1044,6 +1056,12 @@ pub struct FrameUniforms {
     /// and in `w` one over the light map's height when they are read
     /// (`0.0`: not).
     pub probes: [[f32; 4]; PROBE_CASCADES + 1],
+    /// The screen's reflections ([`REFLECT_SLOT`], read at a fragment's
+    /// pixel as the ambient occlusion is): how much of them stands in for
+    /// the environment's (`0.0`: none, not read), then the roughness from
+    /// which they fade into it and the one past which none is left; then
+    /// unused.
+    pub reflect: [f32; 4],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
@@ -1298,6 +1316,32 @@ pub struct ShaftUniforms {
     pub reach: [f32; 4],
 }
 
+/// The screen's reflections' uniform block, uniform slot 1 of a
+/// [`SceneProgram::Ssr`] draw. 176 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct SsrUniforms {
+    /// Clip to world space, column-major: the inverse of the frame's
+    /// `view_proj`, which a texel's depth is unprojected by.
+    pub inv_view_proj: [f32; 16],
+    /// The view of the fill before, column-major: where what a ray meets
+    /// is looked up.
+    pub prev_view_proj: [f32; 16],
+    /// One texel of the target in its coordinates, then its width and
+    /// height in texels.
+    pub texel: [f32; 4],
+    /// How far a ray reaches, in world units; how far behind a surface it
+    /// may pass and still meet it, likewise; the steps along it; then the
+    /// share of a step its march starts at, past its texel's own.
+    pub params: [f32; 4],
+    /// The largest coordinates the fill before's picture holds; then
+    /// unused.
+    pub bound: [f32; 4],
+}
+
+/// The most steps a screen reflection's ray takes.
+pub const SSR_STEPS: u32 = 64;
+
 /// The most steps a light shafts march takes.
 pub const SHAFT_STEPS: u32 = 64;
 
@@ -1519,7 +1563,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 720);
+as_bytes!(FrameUniforms, 736);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights.
@@ -1536,6 +1580,7 @@ as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);
 as_bytes!(OutlineUniforms, 96);
 as_bytes!(ShaftUniforms, 128);
+as_bytes!(SsrUniforms, 176);
 as_bytes!(MotionBlurUniforms, 176);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
@@ -1686,7 +1731,7 @@ pub use post::{
     shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_shaft_march,
     shade_shafts, shade_taa,
 };
-pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
+pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, shade_ssr, sky_radiance};
 
 pub use shade::{
     KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,

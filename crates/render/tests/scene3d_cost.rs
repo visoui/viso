@@ -14,8 +14,9 @@ use std::time::Instant;
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    BakeScene, Camera, DepthOfField, Highlight, Light, LightShafts, MaterialId, MotionBlur,
-    Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh, Shadows, Shape, instance,
+    BakeScene, Camera, DepthOfField, Highlight, Light, LightShafts, Material, MaterialId,
+    MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh,
+    ScreenReflections, Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -102,10 +103,20 @@ fn frame(
 /// filled and drawn; prints the mean fill and the mean frame through the
 /// device.
 fn run(name: &str, lights: usize, casting: usize, moving: bool, shadows: Shadows) {
-    run_through(name, lights, casting, moving, shadows, Post::NONE, None);
+    run_through(
+        name,
+        lights,
+        casting,
+        moving,
+        shadows,
+        Post::NONE,
+        None,
+        ScreenReflections::NONE,
+    );
 }
 
-/// [`run`] through `post`, reading `probes`.
+/// [`run`] through `post`, reading `probes`, with `mirrors`.
+#[allow(clippy::too_many_arguments)]
 fn run_through(
     name: &str,
     lights: usize,
@@ -114,6 +125,7 @@ fn run_through(
     shadows: Shadows,
     post: Post,
     probes: Option<Arc<ProbeGrid>>,
+    mirrors: ScreenReflections,
 ) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
@@ -134,6 +146,17 @@ fn run_through(
         w: W as f32,
         h: H as f32,
     };
+    // With the screen's reflections set, on or not, a glossy floor over the
+    // ground to show them on.
+    let glossy = (mirrors != ScreenReflections::NONE).then(|| {
+        r.create_scene_material(
+            &mut gpu,
+            &Material {
+                roughness: 0.1,
+                ..Material::default()
+            },
+        )
+    });
     let mut fill = 0.0;
     let mut start = Instant::now();
     for f in 0..FRAMES + 10 {
@@ -147,6 +170,19 @@ fn run_through(
         next.probes = probes.clone();
         if post.shafts.on() {
             next.lighting.fog_density = 0.02;
+        }
+        next.lighting.screen_reflections = mirrors;
+        if let Some(glossy) = glossy {
+            next.push_with(
+                Shape::Plane,
+                glossy,
+                instance(
+                    vec3(0.0, 0.01, 0.0),
+                    Quat::IDENTITY,
+                    vec3(30.0, 1.0, 30.0),
+                    LinearStraight::new(0.5, 0.5, 0.55, 1.0),
+                ),
+            );
         }
         r.swap_scene(slot, &mut next);
         let t = Instant::now();
@@ -252,7 +288,7 @@ fn what_the_post_chain_costs() {
                 },
             ),
         ] {
-            run_through(name, 8, 0, false, on, post, None);
+            run_through(name, 8, 0, false, on, post, None, ScreenReflections::NONE);
         }
     }
 }
@@ -333,7 +369,16 @@ fn what_probes_cost() {
     let grid = probes.grid();
     let on = Shadows::default();
     for _ in 0..4 {
-        run_through("no probes", 0, 0, false, on, Post::NONE, None);
+        run_through(
+            "no probes",
+            0,
+            0,
+            false,
+            on,
+            Post::NONE,
+            None,
+            ScreenReflections::NONE,
+        );
         run_through(
             "probes, 3 cascades",
             0,
@@ -342,6 +387,37 @@ fn what_probes_cost() {
             on,
             Post::NONE,
             Some(Arc::clone(&grid)),
+            ScreenReflections::NONE,
         );
+    }
+}
+
+#[test]
+#[ignore]
+fn what_reflections_cost() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, mirrors) in [
+            ("glossy floor", ScreenReflections::NONE),
+            ("glossy floor + reflections", ScreenReflections::ON),
+            (
+                "glossy floor + 48-step reflections",
+                ScreenReflections {
+                    steps: 48,
+                    ..ScreenReflections::ON
+                },
+            ),
+        ] {
+            // The floor is glossy alike in each, reflecting or not.
+            let mirrors = if mirrors.on() {
+                mirrors
+            } else {
+                ScreenReflections {
+                    reach: 0.0,
+                    ..ScreenReflections::NONE
+                }
+            };
+            run_through(name, 8, 0, false, on, Post::TEMPORAL, None, mirrors);
+        }
     }
 }

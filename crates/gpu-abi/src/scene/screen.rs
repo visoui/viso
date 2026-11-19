@@ -3,8 +3,8 @@
 //! fragment, as every backend's program does, in the same order.
 
 use super::{
-    AoUniforms, FrameUniforms, SceneTextures, SkyUniforms, add, cross, dot, length, normalize,
-    scale, sub, tonemap, unpack_depth,
+    AoUniforms, FrameUniforms, SceneTextures, SkyUniforms, SsrUniforms, add, cross, dot, length,
+    normalize, scale, sub, tonemap, unpack_depth,
 };
 
 /// The night sky's color at the horizon and overhead, linear RGB.
@@ -402,6 +402,120 @@ pub fn shade_gi(
         (sum[2] * k).clamp(0.0, 1.0),
         1.0,
     ]
+}
+
+/// The times a reflection's ray halves the step it met a surface in.
+pub const SSR_REFINES: usize = 4;
+
+/// The screen's reflection at the view's texel at clip-space `ndc`: the
+/// light the fill before drew (texture slot 0) where the texel's mirror
+/// ray meets the view's depth (slot 6), and in alpha how far to trust it.
+///
+/// The surface and its normal are found as [`shade_ao`] finds them; the
+/// ray leaves a hundredth of the distance off it. It is marched in
+/// `steps` steps out to `reach`, each farther than the one before (the
+/// share `((i + j) / steps)²`, `j` the texel's interleaved gradient noise
+/// turned by the march's share), and meets a surface where it first lies
+/// behind the depth there by no more than `thickness` and the step's
+/// length, a texel and a half or more from its own texel on the view; the
+/// step it met it in is halved [`SSR_REFINES`] times. Where it
+/// leaves the view, passes the camera, or meets nothing, it is not
+/// trusted; where it meets a surface it fades out over the outer tenth of
+/// the view and the last fifth of its reach. What it met is looked up
+/// through `prev_view_proj` where the fill before drew it, inside `bound`.
+pub fn shade_ssr(
+    frame: &FrameUniforms,
+    s: &SsrUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let inv = &s.inv_view_proj;
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let uv = uv_of(ndc);
+    let z = view_depth(tex, uv);
+    let steps = s.params[2] as i32;
+    if z <= 0.0 || steps < 1 {
+        return [0.0; 4];
+    }
+    let p = unproject(inv, ndc, z);
+    let n = surface_normal(inv, eye, p, uv, s.texel, tex);
+    let d = length(sub(p, eye));
+    let v = scale(sub(p, eye), 1.0 / d.max(1e-6));
+    let r = sub(v, scale(n, 2.0 * dot(v, n)));
+    let from = add(p, scale(n, 0.01 * d));
+    let reach = s.params[0];
+    let px = [(uv[0] * s.texel[2]).floor(), (uv[1] * s.texel[3]).floor()];
+    let noise = 52.982_918 * (0.067_110_56 * px[0] + 0.005_837_15 * px[1]).fract();
+    let jitter = (noise.fract() + s.params[3]).fract();
+    // Where along the ray `t` lands on the view, and the depth it has there.
+    let at = |t: f32| {
+        let c = frame.clip(add(from, scale(r, t)));
+        if c[3] <= 1e-6 {
+            return None;
+        }
+        Some((
+            [c[0] / c[3] * 0.5 + 0.5, 0.5 - c[1] / c[3] * 0.5],
+            c[2] / c[3],
+        ))
+    };
+    let mut met = None;
+    let mut before = 0.0f32;
+    for i in 0..steps {
+        let f = (i as f32 + jitter) / steps as f32;
+        let t = reach * f * f;
+        let Some((su, rz)) = at(t) else {
+            break;
+        };
+        if !(su[0] >= 0.0 && su[0] <= 1.0 && su[1] >= 0.0 && su[1] <= 1.0) {
+            break;
+        }
+        let sz = view_depth(tex, su);
+        // Nearer is larger: behind the surface there, a texel and a half
+        // or more from where it left, which its own texel may hide.
+        let moved = [(su[0] - uv[0]) * s.texel[2], (su[1] - uv[1]) * s.texel[3]];
+        let away = moved[0] * moved[0] + moved[1] * moved[1] >= 2.25;
+        if away && sz > 0.0 && rz < sz {
+            let q = unproject(inv, ndc_of(su), sz);
+            let behind = length(sub(add(from, scale(r, t)), eye)) - length(sub(q, eye));
+            if behind <= s.params[1] + (t - before) {
+                met = Some((before, t));
+                break;
+            }
+        }
+        before = t;
+    }
+    let Some((mut lo, mut hi)) = met else {
+        return [0.0; 4];
+    };
+    for _ in 0..SSR_REFINES {
+        let mid = 0.5 * (lo + hi);
+        match at(mid) {
+            Some((su, rz)) if view_depth(tex, su) > 0.0 && rz < view_depth(tex, su) => hi = mid,
+            _ => lo = mid,
+        }
+    }
+    let Some((su, _)) = at(hi) else {
+        return [0.0; 4];
+    };
+    let sz = view_depth(tex, su);
+    if sz <= 0.0 {
+        return [0.0; 4];
+    }
+    let q = unproject(inv, ndc_of(su), sz);
+    let m = &s.prev_view_proj;
+    let pc: [f32; 4] =
+        core::array::from_fn(|i| m[i] * q[0] + m[4 + i] * q[1] + m[8 + i] * q[2] + m[12 + i]);
+    if pc[3] <= 1e-6 {
+        return [0.0; 4];
+    }
+    let pu = [pc[0] / pc[3] * 0.5 + 0.5, 0.5 - pc[1] / pc[3] * 0.5];
+    if !(pu[0] > 0.0 && pu[0] < s.bound[0] && pu[1] > 0.0 && pu[1] < s.bound[1]) {
+        return [0.0; 4];
+    }
+    let edge = su[0].min(1.0 - su[0]).min(su[1]).min(1.0 - su[1]);
+    let trust = smoothstep(0.0, 0.1, edge) * (1.0 - smoothstep(0.8, 1.0, hi / reach.max(1e-6)));
+    let c = tex.sample(0, pu, [0.0; 2], [0.0; 2]);
+    [c[0], c[1], c[2], trust]
 }
 
 /// The normal of the surface at `p`, the view's texel at `uv`: from the

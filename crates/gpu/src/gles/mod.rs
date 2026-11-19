@@ -1620,7 +1620,7 @@ impl GpuBackend for Gles3Backend {
         const SCENE_BLOCKS: [&str; scene::UNIFORM_SLOTS] = ["ViewBlock", "viso_b1", "viso_b2"];
         const SCENE_TEXTURES: [&str; scene::TEXTURE_SLOTS] = [
             "viso_t0", "viso_t1", "viso_t2", "viso_t3", "viso_t4", "viso_t5", "viso_t6", "viso_t7",
-            "viso_t8",
+            "viso_t8", "viso_t9",
         ];
         let (blocks, textures): (&[&str], &[&str]) = if desc.builtin == BuiltinShader::Scene {
             (&SCENE_BLOCKS, &SCENE_TEXTURES)

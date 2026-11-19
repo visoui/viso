@@ -61,7 +61,7 @@ pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
-pub use occlusion::{AmbientOcclusion, AoQuality, Gi};
+pub use occlusion::{AmbientOcclusion, AoQuality, Gi, ScreenReflections};
 pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, LightShafts, MotionBlur, Outline, Post, ToneCurve,
@@ -302,6 +302,9 @@ pub struct Lighting {
     pub occlusion: AmbientOcclusion,
     /// Light bounced once between the surfaces; [`Gi::NONE`] by default.
     pub gi: Gi,
+    /// Reflections found on the screen; [`ScreenReflections::NONE`] by
+    /// default.
+    pub screen_reflections: ScreenReflections,
 }
 
 impl Default for Lighting {
@@ -323,6 +326,7 @@ impl Default for Lighting {
             shadows: Shadows::default(),
             occlusion: AmbientOcclusion::default(),
             gi: Gi::NONE,
+            screen_reflections: ScreenReflections::NONE,
         }
     }
 }

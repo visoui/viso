@@ -15,8 +15,8 @@ use viso_gpu::scene::{
     LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED,
     MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
     MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
-    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading, ShaftUniforms,
-    SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
+    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
+    SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -378,6 +378,7 @@ fn only_sun_and_sky(uniforms: &FrameUniforms) -> bool {
         && uniforms.ambient[1] == 0.0
         && uniforms.fog[3] == 0.0
         && uniforms.light_color[3] == 0.0
+        && uniforms.reflect[0] == 0.0
 }
 
 /// The index in [`SceneLane::depth_pipelines`] of the depth program's
@@ -816,6 +817,8 @@ struct OcclusionTargets {
     across: TextureId,
     /// The light bounced onto each texel, which the last blur keeps.
     light: TextureId,
+    /// With the screen's reflections, what each texel's ray met.
+    reflect: Option<TextureId>,
     size: [u32; 2],
     /// The occlusion pass's group, then the two blur passes'.
     groups: [BindGroupId; 3],
@@ -1009,7 +1012,7 @@ struct Slot {
     groups: Vec<Option<(u32, BindGroupId)>>,
     /// The environment atlas, the shadow atlas, the ambient occlusion and
     /// the light map the groups bind.
-    bound: Option<[TextureId; 4]>,
+    bound: Option<[TextureId; 5]>,
     /// The light map its lights and their clusters are written into, made
     /// by the first fill with lights or probes.
     light_map: Option<TextureId>,
@@ -1089,6 +1092,15 @@ struct Slot {
     gi_prev: Option<([f32; 16], TextureId, [u32; 2])>,
     /// The fill gathers bounced light.
     gi_on: bool,
+    /// The screen's reflections' group over the picture they read, and
+    /// their block.
+    ssr_group: Option<(TextureId, BindGroupId)>,
+    ssr_block: Option<BufferId>,
+    /// The fill marches the screen's reflections.
+    ssr_on: bool,
+    /// The fill draws the ambient occlusion's passes: for the occlusion
+    /// or the bounced light.
+    ao_on: bool,
     /// The last render went straight into the surface: the picture does not
     /// hold it.
     direct: bool,
@@ -1162,7 +1174,7 @@ pub(crate) struct SceneLane {
     sky_pipeline: [Option<PipelineId>; 2],
     /// The occlusion program's, the occlusion blur's and the bounced
     /// light's pipelines.
-    ao_pipelines: [Option<PipelineId>; 3],
+    ao_pipelines: [Option<PipelineId>; 4],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 15]; 2],
@@ -1364,8 +1376,11 @@ impl SceneLane {
         if let Some(targets) = state.occlusion {
             release_occlusion(backend, targets);
         }
-        if let Some((_, group)) = state.gi_group {
+        for (_, group) in [state.gi_group, state.ssr_group].into_iter().flatten() {
             backend.destroy_bind_group(group);
+        }
+        if let Some(buffer) = state.ssr_block {
+            backend.destroy_buffer(buffer);
         }
         for buffer in state.occlusion_blocks.into_iter().flatten() {
             backend.destroy_buffer(buffer);
@@ -3799,18 +3814,22 @@ impl SceneLane {
         // opaque lit mesh is drawn, let go of otherwise.
         let occlusion = lighting.occlusion;
         let gi = lighting.gi;
-        let occluding = (occlusion.strength > 0.0 || gi.strength > 0.0)
+        let mirrors = lighting.screen_reflections;
+        let occluding = (occlusion.strength > 0.0 || gi.strength > 0.0 || mirrors.on())
             && draws[..opaque]
                 .iter()
                 .any(|d| self.material(d.material).1.lit);
         let ao_size = size.map(|n| (n / 2).max(1));
         if slot
             .occlusion
-            .is_some_and(|t| !occluding || t.size != ao_size)
+            .is_some_and(|t| !occluding || t.size != ao_size || t.reflect.is_some() != mirrors.on())
         {
             let old = slot.occlusion.take().expect("checked");
             release_occlusion(backend, old);
-            if let Some((_, group)) = slot.gi_group.take() {
+            for (_, group) in [slot.gi_group.take(), slot.ssr_group.take()]
+                .into_iter()
+                .flatten()
+            {
                 backend.destroy_bind_group(group);
             }
         }
@@ -3843,6 +3862,10 @@ impl SceneLane {
                 let occlusion = texture(backend, SHADOW_FORMAT, "scene-occlusion");
                 let across = texture(backend, SHADOW_FORMAT, "scene-occlusion-across");
                 let light = texture(backend, SHADOW_FORMAT, "scene-bounced-light");
+                let reflect_format = reflect_format(backend);
+                let reflect = mirrors
+                    .on()
+                    .then(|| texture(backend, reflect_format, "scene-reflections"));
                 let group =
                     |backend: &mut B, block: BufferId, read: TextureId, first: TextureId| {
                         let mut bindings = vec![
@@ -3854,6 +3877,7 @@ impl SceneLane {
                         bindings.extend([Binding::Texture(shared.white); 5]);
                         bindings.extend([
                             Binding::Texture(read),
+                            Binding::Texture(shared.white),
                             Binding::Texture(shared.white),
                             Binding::Texture(shared.white),
                             Binding::Sampler(shared.linear),
@@ -3876,13 +3900,24 @@ impl SceneLane {
                     occlusion,
                     across,
                     light,
+                    reflect,
                     size: ao_size,
                     groups,
                 });
             }
-            let programs = [SceneProgram::Ao, SceneProgram::AoBlur, SceneProgram::Gi];
+            let programs = [
+                SceneProgram::Ao,
+                SceneProgram::AoBlur,
+                SceneProgram::Gi,
+                SceneProgram::Ssr,
+            ];
             for (k, program) in programs.into_iter().enumerate() {
-                if program != SceneProgram::Gi || gi.strength > 0.0 {
+                let wanted = match program {
+                    SceneProgram::Gi => gi.strength > 0.0,
+                    SceneProgram::Ssr => mirrors.on(),
+                    _ => true,
+                };
+                if wanted {
                     self.ao_pipelines[k].get_or_insert_with(|| ao_pipeline(backend, program));
                 }
             }
@@ -3910,6 +3945,9 @@ impl SceneLane {
             shadow_texture.unwrap_or(shared.white),
             slot.occlusion.map_or(shared.white, |t| t.occlusion),
             slot.light_map.unwrap_or(shared.white),
+            slot.occlusion
+                .and_then(|t| t.reflect)
+                .unwrap_or(shared.white),
         ];
         if slot.bound != Some(bound) {
             for (_, group) in slot.groups.iter_mut().filter_map(Option::take) {
@@ -4064,6 +4102,8 @@ impl SceneLane {
         self.light_map = light_map;
         self.lit = lit;
         slot.gi_on = false;
+        slot.ssr_on = false;
+        slot.ao_on = false;
         if let (Some(targets), Some(blocks)) = (slot.occlusion, slot.occlusion_blocks) {
             // The light of the fill before, while its picture is still the
             // one this fill draws into, at its size.
@@ -4072,9 +4112,10 @@ impl SceneLane {
                 .as_ref()
                 .map(|c| c.textures[0])
                 .or(slot.targets.map(|t| t.color));
-            let light_from = slot
+            let before = slot
                 .gi_prev
-                .filter(|&(_, from, at)| gi.strength > 0.0 && Some(from) == picture && at == size);
+                .filter(|&(_, from, at)| Some(from) == picture && at == size);
+            let light_from = before.filter(|_| gi.strength > 0.0);
             if let Some((_, from, _)) = light_from
                 && slot.gi_group.is_none_or(|(had, _)| had != from)
             {
@@ -4092,6 +4133,7 @@ impl SceneLane {
                     Binding::Texture(targets.view_depth),
                     Binding::Texture(shared.white),
                     Binding::Texture(shared.white),
+                    Binding::Texture(shared.white),
                     Binding::Sampler(shared.linear),
                     Binding::Sampler(shared.linear),
                     Binding::Sampler(shared.point),
@@ -4103,6 +4145,78 @@ impl SceneLane {
                 slot.gi_group = Some((from, group));
             }
             slot.gi_on = light_from.is_some();
+            // The screen's reflections, from the same picture.
+            let mirror_from = before.filter(|_| targets.reflect.is_some());
+            if let Some((view, from, _)) = mirror_from {
+                let ssr_block = *slot.ssr_block.get_or_insert_with(|| {
+                    backend.create_buffer(&BufferDesc {
+                        size: SsrUniforms::SIZE,
+                        usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                        label: "scene-reflections",
+                    })
+                });
+                if slot.ssr_group.is_none_or(|(had, _)| had != from) {
+                    if let Some((_, group)) = slot.ssr_group.take() {
+                        backend.destroy_bind_group(group);
+                    }
+                    let mut bindings = vec![
+                        Binding::Uniform(frame_buffer),
+                        Binding::Uniform(ssr_block),
+                        Binding::Uniform(shared.spare),
+                        Binding::Texture(from),
+                    ];
+                    bindings.extend([Binding::Texture(shared.white); 5]);
+                    bindings.extend([
+                        Binding::Texture(targets.view_depth),
+                        Binding::Texture(shared.white),
+                        Binding::Texture(shared.white),
+                        Binding::Texture(shared.white),
+                        Binding::Sampler(shared.linear),
+                        Binding::Sampler(shared.linear),
+                        Binding::Sampler(shared.point),
+                    ]);
+                    let group = backend.create_bind_group(&BindGroupDesc {
+                        label: "scene-reflections",
+                        bindings,
+                    });
+                    slot.ssr_group = Some((from, group));
+                }
+                let [w, h] = targets.size.map(|n| n as f32);
+                // With a resolve the march turns every fill.
+                let turn = if post.resolves() {
+                    (slot.taa_fills as f32 * 0.618_034).fract()
+                } else {
+                    0.0
+                };
+                let block = SsrUniforms {
+                    inv_view_proj: drawn.invert().v,
+                    prev_view_proj: view,
+                    texel: [1.0 / w, 1.0 / h, w, h],
+                    params: [
+                        mirrors.reach.max(0.0),
+                        mirrors.thickness.max(0.0),
+                        mirrors.steps.min(SSR_STEPS) as f32,
+                        turn,
+                    ],
+                    bound: [
+                        used[0] as f32 / size[0] as f32,
+                        used[1] as f32 / size[1] as f32,
+                        0.0,
+                        0.0,
+                    ],
+                };
+                let mut ssr_bytes = [0u8; SsrUniforms::SIZE];
+                block.write_to(&mut ssr_bytes);
+                backend.write_buffer(ssr_block, 0, &ssr_bytes);
+                uniforms.reflect = [
+                    mirrors.strength.clamp(0.0, 1.0),
+                    mirrors.roughness * 0.5,
+                    mirrors.roughness,
+                    0.0,
+                ];
+            }
+            slot.ssr_on = mirror_from.is_some();
+            slot.ao_on = occlusion.strength > 0.0 || slot.gi_on;
             uniforms.occlusion = [
                 occlusion.strength.min(1.0),
                 1.0 / size[0] as f32,
@@ -4515,6 +4629,7 @@ impl SceneLane {
                 Binding::Texture(bound[1]),
                 Binding::Texture(bound[2]),
                 Binding::Texture(bound[3]),
+                Binding::Texture(bound[4]),
                 Binding::Sampler(gpu.sampler),
                 Binding::Sampler(shared.linear),
                 Binding::Sampler(shared.point),
@@ -4646,10 +4761,15 @@ impl SceneLane {
             .map(|c| c.textures[0])
             .or(slot.targets.map(|t| t.color));
         slot.gi_prev = picture
-            .filter(|_| gi.strength > 0.0)
+            .filter(|_| gi.strength > 0.0 || mirrors.on())
             .map(|p| (drawn.v, p, size));
         if gi.strength <= 0.0
             && let Some((_, group)) = slot.gi_group.take()
+        {
+            backend.destroy_bind_group(group);
+        }
+        if !mirrors.on()
+            && let Some((_, group)) = slot.ssr_group.take()
         {
             backend.destroy_bind_group(group);
         }
@@ -4831,7 +4951,7 @@ impl SceneLane {
             }
             // The ambient occlusion: the view's depth of the opaque draws,
             // its occlusion, then the blur across and down.
-            if let (Some(ao), [Some(raw), Some(blur), gi], Some(shared)) =
+            if let (Some(ao), [Some(raw), Some(blur), gi, ssr], Some(shared)) =
                 (slot.occlusion, self.ao_pipelines, self.shared)
             {
                 let scissor = Some((
@@ -4893,6 +5013,21 @@ impl SceneLane {
                 let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
                 // The light bounced from the fill before, which the last
                 // blur keeps beside the occlusion.
+                // The screen's reflections, from the fill before's picture.
+                if let (true, Some(ssr), Some((_, group)), Some(reflect)) =
+                    (slot.ssr_on, ssr, slot.ssr_group, ao.reflect)
+                {
+                    passes.push(pass(reflect, [0.0; 4], commands.len() as u32, 1));
+                    commands.push(DrawCommand {
+                        pipeline: ssr,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor,
+                    });
+                }
                 if let (true, Some(gi), Some((_, group))) = (slot.gi_on, gi, slot.gi_group) {
                     passes.push(pass(
                         ao.light,
@@ -4914,6 +5049,7 @@ impl SceneLane {
                     [(raw, ao.occlusion), (blur, ao.across), (blur, ao.occlusion)]
                         .into_iter()
                         .enumerate()
+                        .filter(|_| slot.ao_on)
                 {
                     passes.push(pass(target, [1.0, 0.0, 0.0, 1.0], commands.len() as u32, 1));
                     commands.push(DrawCommand {
@@ -5524,6 +5660,7 @@ fn make_post<B: GpuBackend>(
             Binding::Texture(depth),
             Binding::Texture(resolve(step.source, h)),
             Binding::Texture(shared.white),
+            Binding::Texture(shared.white),
             Binding::Sampler(first),
             Binding::Sampler(shared.linear),
             Binding::Sampler(shared.point),
@@ -5627,6 +5764,7 @@ fn motion_group<B: GpuBackend>(
     bindings.extend([Binding::Texture(shared.white); 6]);
     bindings.extend([
         Binding::Texture(view_depth),
+        Binding::Texture(shared.white),
         Binding::Texture(shared.white),
         Binding::Texture(shared.white),
         Binding::Sampler(shared.linear),
@@ -5774,7 +5912,10 @@ fn release_occlusion<B: GpuBackend>(backend: &mut B, targets: OcclusionTargets) 
         targets.occlusion,
         targets.across,
         targets.light,
-    ] {
+    ]
+    .into_iter()
+    .chain(targets.reflect)
+    {
         backend.destroy_texture(texture);
     }
 }
@@ -5788,6 +5929,7 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
             label: match program {
                 SceneProgram::AoBlur => "scene-occlusion-blur",
                 SceneProgram::Gi => "scene-bounced-light",
+                SceneProgram::Ssr => "scene-reflections",
                 _ => "scene-occlusion",
             },
             builtin: BuiltinShader::Scene,
@@ -5795,7 +5937,11 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
             code: scene_program_code(program, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
-            color_format: SHADOW_FORMAT,
+            color_format: if program == SceneProgram::Ssr {
+                reflect_format(backend)
+            } else {
+                SHADOW_FORMAT
+            },
             depth: Some(DepthState {
                 format: TextureFormat::Depth32Float,
                 compare: CompareFunction::Always,
@@ -5806,6 +5952,16 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
             instance_schema: program.vertex_schema(),
         },
     )
+}
+
+/// The format the screen's reflections are kept in: half floats, which
+/// hold a picture past white, where the device renders them.
+fn reflect_format<B: GpuBackend>(backend: &B) -> TextureFormat {
+    if backend.caps().renders_half_float {
+        HDR_FORMAT
+    } else {
+        SHADOW_FORMAT
+    }
 }
 
 /// The sky program's pipeline: drawn where the depth is still clear, never
