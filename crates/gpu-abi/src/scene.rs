@@ -280,11 +280,16 @@ pub enum SceneProgram {
     /// bind group is the particle program's; it reads none of it but the
     /// frame's block.
     Lines = 45,
+    /// Gaussian splats ([`shade_splat`]): a quad template placed by
+    /// [`splat_vertex`] over each instance, a [`splat_instance`]. Uniform
+    /// slot 1 holds the [`SplatUniforms`]; its bind group is the particle
+    /// program's.
+    Splats = 46,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 46] = [
+    pub const ALL: [SceneProgram; 47] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -331,6 +336,7 @@ impl SceneProgram {
         SceneProgram::DetailExtraMesh,
         SceneProgram::DetailExtraSkinnedMesh,
         SceneProgram::Lines,
+        SceneProgram::Splats,
     ];
 
     /// The vertex layout it reads.
@@ -489,6 +495,12 @@ impl SceneProgram {
     /// Whether it is the line program, whose instances are no mesh's.
     pub const fn lines(self) -> bool {
         matches!(self, SceneProgram::Lines)
+    }
+
+    /// Whether it draws Gaussian splats: its vertices a quad's template,
+    /// placed by [`splat_vertex`] over its instance, no mesh's.
+    pub const fn splats(self) -> bool {
+        matches!(self, SceneProgram::Splats)
     }
 
     /// Whether it draws a view's motion vectors.
@@ -1978,6 +1990,7 @@ as_bytes!(WaterUniforms, 480);
 as_bytes!(GrassUniforms, 224);
 as_bytes!(ParticleUniforms, 160);
 as_bytes!(MotionBlurUniforms, 176);
+as_bytes!(SplatUniforms, 64);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
 /// dithers out.
@@ -2128,6 +2141,7 @@ mod particles;
 mod post;
 mod screen;
 mod shade;
+mod splats;
 mod sway;
 mod water;
 
@@ -2150,6 +2164,10 @@ pub use post::{
     shade_shafts, shade_taa,
 };
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, shade_ssr, sky_radiance};
+pub use splats::{
+    SPLAT_DILATION, SPLAT_LEAST_ALPHA, SPLAT_MAX_RADIUS, SPLAT_REACH, SplatUniforms, SplatVertex,
+    shade_splat, splat_instance, splat_vertex,
+};
 pub use sway::sway;
 pub use water::{
     shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,

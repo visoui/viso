@@ -57,6 +57,7 @@ mod shadow;
 mod shapes;
 mod simplify;
 mod sky;
+mod splats;
 mod terrain;
 mod water;
 mod wind;
@@ -129,6 +130,7 @@ pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use simplify::{Simplified, lods, simplify};
 pub use sky::{Dome, Sky};
+pub use splats::{PlyError, Splat, read_ply};
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
 pub use viso_gpu::scene::{
@@ -709,6 +711,7 @@ pub struct SceneFrame {
     sprites: Vec<SceneSprite>,
     particles: Vec<ParticleEmitter>,
     decals: Vec<(MaterialId, SceneInstance)>,
+    splats: Vec<(MaterialId, SceneInstance)>,
     /// Lines and points hidden behind the opaque surfaces, and those drawn
     /// over everything.
     lines: Vec<SceneInstance>,
@@ -1139,6 +1142,7 @@ impl SceneFrame {
         self.sprites.clear();
         self.particles.clear();
         self.decals.clear();
+        self.splats.clear();
         self.lines.clear();
         self.lines_over.clear();
         self.skinned.clear();
@@ -1454,6 +1458,21 @@ impl SceneFrame {
     /// The decals, in the order they were pushed.
     pub fn decals(&self) -> &[(MaterialId, SceneInstance)] {
         &self.decals
+    }
+
+    /// Draw the splat cloud `splats` (made by
+    /// [`Renderer::create_scene_splats`](crate::Renderer::create_scene_splats))
+    /// placed by `place`'s affine, its color tinting the cloud's: blended
+    /// at its centre's depth among the frame's blended draws, its splats
+    /// back to front within it. A cloud draws once a frame: pushed again,
+    /// the first placement is drawn.
+    pub fn push_splats(&mut self, splats: MaterialId, place: SceneInstance) {
+        self.splats.push((splats, place));
+    }
+
+    /// The splat clouds, in the order they were pushed.
+    pub fn splats(&self) -> &[(MaterialId, SceneInstance)] {
+        &self.splats
     }
 
     /// How many instances and sprites the frame holds, its body sets'

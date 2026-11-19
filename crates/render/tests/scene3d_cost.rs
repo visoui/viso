@@ -1696,3 +1696,106 @@ fn what_rendering_scale_saves() {
         run_city("city at 0.7", false, 0.7);
     }
 }
+
+/// `n` splats in a ball, as a capture's, orbited when `turning` (each
+/// frame's view turned, its order sorted again), else seen from one place.
+fn run_splats(name: &str, n: u32, turning: bool) {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "splats",
+    });
+    let slot = SceneSlot(0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    let mut h = 0x9e37_79b9u32;
+    let mut next = move || {
+        h ^= h << 13;
+        h ^= h >> 17;
+        h ^= h << 5;
+        h as f32 / u32::MAX as f32
+    };
+    let splats: Vec<viso_render::scene3d::Splat> = (0..n)
+        .map(|_| {
+            let d = vec3(next() * 2.0 - 1.0, next() * 2.0 - 1.0, next() * 2.0 - 1.0);
+            let s = 0.01 + 0.03 * next();
+            viso_render::scene3d::Splat {
+                position: d.normalize() * (4.0 * next().cbrt()),
+                scale: vec3(s, s * (0.3 + next()), s * 0.3),
+                rotation: Quat::from_axis_angle(d.normalize(), next() * 6.0),
+                color: LinearStraight::new(next(), next(), next(), 0.2 + 0.8 * next()),
+            }
+        })
+        .collect();
+    let t = Instant::now();
+    let cloud = r.create_scene_splats(&mut gpu, &splats).unwrap();
+    let made = t.elapsed().as_secs_f64();
+    let (mut fill, mut start) = (0.0, Instant::now());
+    for f in 0..FRAMES + 10 {
+        if f == 10 {
+            let _ = gpu.read_texture(target);
+            (fill, start) = (0.0, Instant::now());
+        }
+        let mut frame = SceneFrame::new();
+        let a = if turning { f as f32 * 0.02 } else { 0.0 };
+        frame.camera = Camera {
+            eye: vec3(a.sin() * 10.0, 2.0, a.cos() * 10.0),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        frame.post = Post::TEMPORAL;
+        frame.lighting.shadows = Shadows::NONE;
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        frame.push_splats(
+            cloud,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+        );
+        r.swap_scene(slot, &mut frame);
+        let t = Instant::now();
+        r.upload(
+            &mut gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot,
+                revision: u64::from(f) + 1,
+                mask: None,
+            })],
+        );
+        fill += t.elapsed().as_secs_f64();
+        r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    let _ = gpu.read_texture(target);
+    let total = start.elapsed().as_secs_f64();
+    let stats = r.take_scene_stats();
+    let per = |n: u64| n / u64::from(FRAMES + 10);
+    println!(
+        "{name:>30}: made {:6.1} ms, fill {:6.3} ms, frame {:6.3} ms ({} splats, {} KB uploaded)",
+        made * 1e3,
+        fill * 1e3 / f64::from(FRAMES),
+        total * 1e3 / f64::from(FRAMES),
+        per(u64::from(stats.splats)),
+        per(stats.uploaded) / 1024,
+    );
+}
+
+#[test]
+#[ignore]
+fn what_splats_cost() {
+    for _ in 0..3 {
+        for n in [100_000, 1_000_000] {
+            run_splats(&format!("{}k splats, still", n / 1000), n, false);
+            run_splats(&format!("{}k splats, orbited", n / 1000), n, true);
+        }
+    }
+}

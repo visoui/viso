@@ -27,7 +27,7 @@ use crate::ir::module::{
     scene_detail_ir, scene_detail_skinned_ir, scene_dof_down_ir, scene_dof_gather_ir, scene_dof_ir,
     scene_extra_depth_ir, scene_extra_ir, scene_extra_motion_ir, scene_extra_skinned_depth_ir,
     scene_extra_skinned_ir, scene_extra_skinned_motion_ir, scene_gi_ir, scene_glass_ir,
-    scene_grass_ir, scene_ir, scene_lines_ir, scene_lit_ir, scene_meter_ir, scene_motion_blur_ir,
+    scene_grass_ir, scene_ir, scene_lines_ir, scene_splats_ir, scene_lit_ir, scene_meter_ir, scene_motion_blur_ir,
     scene_motion_ir, scene_motion_near_ir, scene_motion_streak_ir, scene_motion_tile_ir,
     scene_outline_ir, scene_particles_ir, scene_post_ir, scene_shaft_march_ir, scene_shafts_ir,
     scene_skinned_depth_ir, scene_skinned_ir, scene_skinned_motion_ir, scene_sky_ir, scene_ssr_ir,
@@ -123,6 +123,7 @@ programs! {
     "scene_detail_extra" => scene_detail_extra_ir,
     "scene_detail_extra_skinned" => scene_detail_extra_skinned_ir,
     "scene_lines" => scene_lines_ir,
+    "scene_splats" => scene_splats_ir,
 }
 
 /// The index into [`PROGRAMS`] of `kind`'s program, if it is shaded.

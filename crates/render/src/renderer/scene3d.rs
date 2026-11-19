@@ -200,6 +200,18 @@ impl Renderer {
         crate::scene3d::create_particles(&mut self.scene3d, backend, particles)
     }
 
+    /// Make a material drawing the cloud of `splats` wherever a frame pushes
+    /// it with [`SceneFrame::push_splats`], held on the device as one
+    /// instance a splat until [`release_scene_material`](Self::release_scene_material);
+    /// `None` for no splats.
+    pub fn create_scene_splats<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        splats: &[crate::scene3d::Splat],
+    ) -> Option<MaterialId> {
+        self.scene3d.create_splats(backend, splats)
+    }
+
     /// Make a material laying `decal` over what lies inside the boxes a
     /// frame pushes it in with [`SceneFrame::push_decal`]; it owns its
     /// images, destroyed with it by

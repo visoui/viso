@@ -20,15 +20,15 @@ use crate::scene::{
     AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, Hooked, MATERIAL_SWAY, MaterialUniforms,
     MeshFragment, MotionBlurUniforms, MotionUniforms, OutlineUniforms, ParticleUniforms,
     PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex,
-    ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
-    TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse, grass_vertex,
-    line_vertex, normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind,
+    ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SAMPLERS,
+    TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse,
+    grass_vertex, line_vertex, normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind,
     shade_bloom_down, shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down,
     shade_dof_gather, shade_gi, shade_glass, shade_grass, shade_line, shade_mesh_hooked,
     shade_meter, shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak,
     shade_motion_tile, shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts,
-    shade_sky, shade_ssr, shade_taa, shade_water, shade_water_filter, shade_water_trace,
-    skin_vertex, sway, water_vertex,
+    shade_sky, shade_splat, shade_ssr, shade_taa, shade_water, shade_water_filter,
+    shade_water_trace, skin_vertex, splat_vertex, sway, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -224,6 +224,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= ParticleUniforms::SIZE).then(|| ParticleUniforms::read_from(bytes))
     }
 
+    /// A splat cloud's block, uniform slot 1 of its draws.
+    fn splats(&self) -> Option<SplatUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= SplatUniforms::SIZE).then(|| SplatUniforms::read_from(bytes))
+    }
+
     /// The light shafts' block, uniform slot 1 of their draw.
     fn shafts(&self) -> Option<ShaftUniforms> {
         let bytes = self.uniforms[1]?;
@@ -324,10 +330,15 @@ pub(super) fn run<P: Px>(
         let Some(frame) = bound.frame() else {
             continue;
         };
-        // A screen, motion, water, grass or particle program's slot 1 holds
-        // its own block, not a material.
+        // A screen, motion, water, grass, particle or splat program's slot 1
+        // holds its own block, not a material.
         let material = match bound.material() {
-            _ if program.moves() || program.water() || program.grass() || program.particles() => {
+            _ if program.moves()
+                || program.water()
+                || program.grass()
+                || program.particles()
+                || program.splats() =>
+            {
                 MaterialUniforms::default()
             }
             Some(m) => m,
@@ -423,6 +434,14 @@ pub(super) fn run<P: Px>(
             particles
         } else {
             ParticleUniforms::default()
+        };
+        let splats = if program.splats() {
+            let Some(splats) = bound.splats() else {
+                continue;
+            };
+            splats
+        } else {
+            SplatUniforms::default()
         };
         let ssr = if program == SceneProgram::Ssr {
             let Some(ssr) = bound.ssr() else {
@@ -526,6 +545,7 @@ pub(super) fn run<P: Px>(
                 && !program.grass()
                 && !program.particles()
                 && !program.lines()
+                && !program.splats()
             {
                 continue;
             }
@@ -595,6 +615,29 @@ pub(super) fn run<P: Px>(
                                 vary: Varyings {
                                     uv: l.local,
                                     tangent: [l.shape[0], l.shape[1], 0.0, 0.0],
+                                    ..Varyings::default()
+                                },
+                            },
+                            None => Clip {
+                                pos: [2.0, 2.0, 0.5, 1.0],
+                                vary: Varyings::default(),
+                            },
+                        };
+                    }
+                    if program.splats() {
+                        // A splat's corner, its point in its deviations as
+                        // its texture coordinates, its color as its tangent.
+                        return match splat_vertex(
+                            &frame,
+                            &splats,
+                            &instance,
+                            [v.position[0], v.position[1]],
+                        ) {
+                            Some(s) => Clip {
+                                pos: s.clip,
+                                vary: Varyings {
+                                    uv: s.local,
+                                    tangent: s.color,
                                     ..Varyings::default()
                                 },
                             },
@@ -945,6 +988,7 @@ fn shade(
             shade_particle(draw.frame, draw.particles, &fragment, draw.bound)
         }
         SceneProgram::Lines => shade_line(draw.frame, &fragment),
+        SceneProgram::Splats => shade_splat(draw.frame, &fragment),
         SceneProgram::Decal => shade_decal(
             draw.frame,
             draw.material,

@@ -1,0 +1,222 @@
+//! Gaussian splat clouds: drawn where their splats are, blended back to
+//! front whichever side they are seen from, hidden behind the opaque
+//! surfaces, placed and tinted by their placement, gone with their
+//! material; and each GPU device here draws alike.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+mod devices;
+
+use devices::{Device, Draw, differing, on_devices};
+use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
+use viso_math::{LinearStraight, Quat, Vec3, vec3};
+use viso_render::scene3d::{
+    Camera, Material, Post, SceneFrame, SceneStats, Shadows, Shape, Splat, instance,
+};
+use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
+
+const W: u32 = 64;
+const H: u32 = 48;
+const SLOT: SceneSlot = SceneSlot(0);
+
+fn splat(position: Vec3, scale: f32, color: LinearStraight) -> Splat {
+    Splat {
+        position,
+        scale: Vec3::splat(scale),
+        rotation: Quat::IDENTITY,
+        color,
+    }
+}
+
+const RED: LinearStraight = LinearStraight::new(1.0, 0.0, 0.0, 0.9);
+const BLUE: LinearStraight = LinearStraight::new(0.0, 0.0, 1.0, 0.9);
+
+/// A red splat in front of a blue one along `z`, and a ring of green ones,
+/// seen from `eye`, an opaque cube in front of the ring's right side when
+/// `cube`: the picture, and what the frame counted.
+fn drawn<B: Device>(
+    gpu: &mut B,
+    eye: Vec3,
+    cube: bool,
+    tint: LinearStraight,
+) -> (Vec<u8>, SceneStats) {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "splats",
+    });
+    let mut splats = vec![
+        splat(vec3(0.0, 0.0, 0.5), 0.4, RED),
+        splat(vec3(0.0, 0.0, -0.5), 0.4, BLUE),
+    ];
+    for k in 0..24 {
+        let t = k as f32 / 24.0 * core::f32::consts::TAU;
+        splats.push(Splat {
+            position: vec3(t.cos() * 2.0, t.sin() * 1.2, 0.0),
+            scale: vec3(0.25, 0.1, 0.1),
+            rotation: Quat::from_axis_angle(Vec3::Z, t),
+            color: LinearStraight::new(0.1, 0.8, 0.2, 1.0),
+        });
+    }
+    let cloud = r.create_scene_splats(gpu, &splats).expect("a cloud");
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye,
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    f.post = Post::NONE;
+    f.lighting.shadows = Shadows::NONE;
+    if cube {
+        let grey = r.create_scene_material(
+            gpu,
+            &Material {
+                base_color: LinearStraight::new(0.5, 0.5, 0.5, 1.0),
+                ..Material::default()
+            },
+        );
+        let toward = eye.normalize();
+        f.push_with(
+            Shape::Cube,
+            grey,
+            instance(
+                vec3(2.0, 0.0, 0.0) + toward * 1.5,
+                Quat::IDENTITY,
+                Vec3::splat(0.8),
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            ),
+        );
+    }
+    f.push_splats(cloud, instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, tint));
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    let stats = r.take_scene_stats();
+    (gpu.read(target), stats)
+}
+
+/// The red, green and blue of the pixel at `x`, `y`.
+fn rgb(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * W + x) * 4) as usize;
+    [px[i + 2], px[i + 1], px[i]]
+}
+
+const WHITE: LinearStraight = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+
+#[test]
+fn the_nearer_splat_covers_the_farther_from_either_side() {
+    let (front, stats) = drawn(&mut CpuRaster::new(), vec3(0.0, 0.0, 6.0), false, WHITE);
+    assert_eq!(stats.splats, 26, "{stats:?}");
+    let [r, _, b] = rgb(&front, W / 2, H / 2);
+    assert!(r > 150 && b < 60, "{r} {b}");
+    let (back, _) = drawn(&mut CpuRaster::new(), vec3(0.0, 0.0, -6.0), false, WHITE);
+    let [r, _, b] = rgb(&back, W / 2, H / 2);
+    assert!(b > 150 && r < 60, "{r} {b}");
+    // The ring about them, its splats where they lie, the corners bare.
+    let ring = (0..W)
+        .flat_map(|x| (0..H).map(move |y| (x, y)))
+        .filter(|&(x, y)| {
+            let [r, g, b] = rgb(&front, x, y);
+            g > 100 && g > r && g > b
+        })
+        .count();
+    assert!(ring > 60, "{ring}");
+    assert_eq!(rgb(&front, 0, 0), [0, 0, 0]);
+}
+
+#[test]
+fn an_opaque_surface_hides_the_splats_behind_it() {
+    let eye = vec3(0.0, 0.0, 6.0);
+    let (open, _) = drawn(&mut CpuRaster::new(), eye, false, WHITE);
+    let (hidden, _) = drawn(&mut CpuRaster::new(), eye, true, WHITE);
+    let green = |px: &[u8]| {
+        (W / 2..W)
+            .flat_map(|x| (0..H).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                let [r, g, b] = rgb(px, x, y);
+                g > 100 && g > r + 40 && g > b + 40
+            })
+            .count()
+    };
+    assert!(
+        green(&hidden) * 2 < green(&open),
+        "{} {}",
+        green(&hidden),
+        green(&open)
+    );
+    // The middle, not behind it, as it was.
+    assert_eq!(rgb(&hidden, W / 2, H / 2), rgb(&open, W / 2, H / 2));
+}
+
+#[test]
+fn a_placements_color_tints_and_fades_the_cloud() {
+    let eye = vec3(0.0, 0.0, 6.0);
+    let (whole, _) = drawn(&mut CpuRaster::new(), eye, false, WHITE);
+    let (faded, _) = drawn(
+        &mut CpuRaster::new(),
+        eye,
+        false,
+        LinearStraight::new(1.0, 1.0, 1.0, 0.5),
+    );
+    let (r0, r1) = (rgb(&whole, W / 2, H / 2)[0], rgb(&faded, W / 2, H / 2)[0]);
+    assert!(r1 < r0 && r1 > r0 / 4, "{r0} {r1}");
+    let (gone, stats) = drawn(
+        &mut CpuRaster::new(),
+        eye,
+        false,
+        LinearStraight::new(1.0, 1.0, 1.0, 0.0),
+    );
+    assert!(
+        gone.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]),
+        "{stats:?}"
+    );
+}
+
+#[test]
+fn a_cloud_of_none_is_refused_and_one_goes_with_its_material() {
+    let mut gpu = CpuRaster::new();
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    assert!(r.create_scene_splats(&mut gpu, &[]).is_none());
+    let one = [splat(Vec3::ZERO, 1.0, RED)];
+    let a = r.create_scene_splats(&mut gpu, &one).unwrap();
+    r.release_scene_material(&mut gpu, a);
+    let b = r.create_scene_splats(&mut gpu, &one).unwrap();
+    assert_eq!(a, b, "its id handed out again");
+}
+
+struct Cloud;
+
+impl Draw for Cloud {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        drawn(gpu, vec3(1.5, 1.0, 6.0), true, WHITE).0
+    }
+}
+
+#[test]
+fn splats_draw_alike_on_every_device_here() {
+    let cpu = Cloud.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Cloud) {
+        let off = differing(&cpu, &px, 8);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}

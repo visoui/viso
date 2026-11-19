@@ -18,8 +18,8 @@ use viso_gpu::scene::{
     MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
     MotionBlurUniforms, MotionUniforms, OutlineUniforms, PARTICLE_CHUNK, ParticleUniforms,
     PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
-    SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
-    WaterUniforms, particle_chunk,
+    SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms,
+    VertexExtra, WaterUniforms, particle_chunk,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -48,6 +48,7 @@ use super::post::{
     Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
+use super::splats::{Splat, SplatCloud};
 use super::{
     AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms, premultiplied,
 };
@@ -283,6 +284,8 @@ pub struct SceneStats {
     pub occluded: u32,
     /// Instances drawn by a simpler level of their mesh.
     pub simpler: u32,
+    /// Gaussian splats drawn.
+    pub splats: u32,
     /// Instance bytes written to the device: fills' and groups'.
     pub uploaded: u64,
     /// Point and spot lights the fills lit with.
@@ -453,6 +456,9 @@ struct GpuMaterial {
     /// The lane's own of a frame's lines: drawn by the line program, over
     /// everything where `Some(true)`.
     lines: Option<bool>,
+    /// A splat cloud: its buffer holds the cloud's block, drawn by the splat
+    /// program from the cloud's instances, [`SceneLane::splat_clouds`].
+    splats: bool,
     /// Its hooks, by their index in [`SceneLane::hooked`].
     hooks: Option<u16>,
     /// Its hooks cut fragments away: it casts as itself, not as the lit
@@ -464,9 +470,9 @@ struct GpuMaterial {
 
 impl GpuMaterial {
     /// It is drawn by a program of its own over a template or a box, not a
-    /// mesh program: particles, a decal or lines.
+    /// mesh program: particles, a decal, lines or splats.
     fn own_program(&self) -> bool {
-        self.particles.is_some() || self.decal || self.lines.is_some()
+        self.particles.is_some() || self.decal || self.lines.is_some() || self.splats
     }
 
     /// It hides what is behind it wherever its triangles are: opaque, no
@@ -1164,6 +1170,8 @@ struct Blended {
     instance: SceneInstance,
     /// Into [`SceneLane::pipelines`].
     pipeline: usize,
+    /// A splat cloud's instances, drawn from its buffer: its splats.
+    splats: Option<(BufferId, u32)>,
 }
 
 /// A look frames name, on the device: a strip of its blue slices, its
@@ -1443,6 +1451,11 @@ pub(crate) struct SceneLane {
     /// over everything, each into the target's format and into a picture
     /// past white; their template; and the lane's materials of them.
     line_pipelines: [[Option<PipelineId>; 2]; 2],
+    /// The splat program's pipelines, into the target's format and into a
+    /// picture past white.
+    splat_pipelines: [Option<PipelineId>; 2],
+    /// The splat clouds, by their materials' index.
+    splat_clouds: Vec<Option<Box<SplatCloud>>>,
     line_mesh: Option<GpuMesh>,
     line_materials: Option<[MaterialId; 2]>,
     /// The frames' passes' pipelines.
@@ -2725,11 +2738,71 @@ impl SceneLane {
             particles: Some(look),
             decal: false,
             lines: None,
+            splats: false,
             hooks: None,
             cuts: false,
             generation: self.generation,
         });
         MaterialId(id)
+    }
+
+    /// Make a material of a cloud of `splats`, drawn by the splat program
+    /// where a frame pushes it; `None` for none.
+    pub(crate) fn create_splats<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        splats: &[Splat],
+    ) -> Option<MaterialId> {
+        let cloud = SplatCloud::new(backend, splats)?;
+        self.built_in(backend);
+        let id = match self.free_materials.pop() {
+            Some(id) => id,
+            None => {
+                let id = self.materials.len().max(MaterialId::BUILT_IN as usize) as u32;
+                self.materials.resize(id as usize + 1, None);
+                id
+            }
+        };
+        let buffer = backend.create_buffer(&BufferDesc {
+            size: SplatUniforms::SIZE,
+            usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+            label: "scene-splat-cloud",
+        });
+        self.generation = self.generation.wrapping_add(1);
+        let sampler = self.sampler(backend, SamplerDesc::default());
+        self.materials[id as usize] = Some(GpuMaterial {
+            buffer,
+            uniforms: MaterialUniforms {
+                mode: [
+                    Shading::Sprite as u8 as f32,
+                    Alpha::Blend as u8 as f32,
+                    0.5,
+                    0.0,
+                ],
+                ..MaterialUniforms::default()
+            },
+            maps: [None; 5],
+            sampler,
+            alpha: Alpha::Blend,
+            glass: false,
+            detail: false,
+            double_sided: true,
+            lit: false,
+            plain: false,
+            owns_maps: false,
+            particles: None,
+            decal: false,
+            lines: None,
+            splats: true,
+            hooks: None,
+            cuts: false,
+            generation: self.generation,
+        });
+        if self.splat_clouds.len() <= id as usize {
+            self.splat_clouds.resize_with(id as usize + 1, || None);
+        }
+        self.splat_clouds[id as usize] = Some(Box::new(cloud));
+        Some(MaterialId(id))
     }
 
     /// `material`'s uniform block, as the programs read it.
@@ -2876,6 +2949,7 @@ impl SceneLane {
             particles: None,
             decal: false,
             lines: None,
+            splats: false,
             hooks: None,
             cuts: false,
             generation: self.generation,
@@ -2921,6 +2995,9 @@ impl SceneLane {
             return;
         };
         backend.destroy_buffer(material.buffer);
+        if let Some(cloud) = self.splat_clouds.get_mut(id.index()).and_then(Option::take) {
+            cloud.destroy(backend);
+        }
         if material.owns_maps {
             for t in material.maps.into_iter().flatten() {
                 backend.destroy_texture(t);
@@ -3715,6 +3792,7 @@ impl SceneLane {
                         instance: *instance,
                         // Its culling alone.
                         pipeline: pipeline % 3,
+                        splats: None,
                     });
                 }
                 return;
@@ -3727,6 +3805,7 @@ impl SceneLane {
                     skin,
                     instance: *instance,
                     pipeline,
+                    splats: None,
                 });
                 return;
             }
@@ -4487,6 +4566,7 @@ impl SceneLane {
                 skin: None,
                 instance: sprite.facing((right, up, forward), least),
                 pipeline: sprite_pipeline,
+                splats: None,
             });
         }
         // The emitters' particles, a chunk an instance, each emitter's
@@ -4526,8 +4606,70 @@ impl SceneLane {
                         tint,
                     ),
                     pipeline: 0,
+                    splats: None,
                 });
             }
+        }
+        // The splat clouds, each drawn whole at its centre's depth, its
+        // splats sorted back to front along the view within it.
+        for &(cloud, place) in slot.frame.splats() {
+            let Some(Some(c)) = self.splat_clouds.get_mut(cloud.index()) else {
+                continue;
+            };
+            if c.drawn == self.fills {
+                continue;
+            }
+            let r = place.rows;
+            let (centre, half) = c.bounds;
+            let at = |i: usize| {
+                r[i][0] * centre[0] + r[i][1] * centre[1] + r[i][2] * centre[2] + r[i][3]
+            };
+            let world = [at(0), at(1), at(2)];
+            let reach = core::array::from_fn(|i| {
+                r[i][0].abs() * half[0] + r[i][1].abs() * half[1] + r[i][2].abs() * half[2]
+            });
+            if !frustum.sees(world, reach) {
+                self.stats.culled += 1;
+                continue;
+            }
+            c.drawn = self.fills;
+            // Along the view in the cloud: the affine's transpose by it.
+            let f = [forward.x, forward.y, forward.z];
+            let along = core::array::from_fn(|j| r[0][j] * f[0] + r[1][j] * f[1] + r[2][j] * f[2]);
+            if c.order(backend, along) {
+                self.stats.uploaded += u64::from(c.len()) * SceneInstance::SIZE as u64;
+            }
+            let a = place.color[3];
+            let tint = if a > 0.0 {
+                [
+                    place.color[0] / a,
+                    place.color[1] / a,
+                    place.color[2] / a,
+                    a,
+                ]
+            } else {
+                [0.0; 4]
+            };
+            let uniforms = SplatUniforms { rows: r, tint };
+            if c.uniforms != Some(uniforms) {
+                let mut bytes = [0u8; SplatUniforms::SIZE];
+                uniforms.write_to(&mut bytes);
+                if let Some(Some(gpu)) = self.materials.get(cloud.index()) {
+                    backend.write_buffer(gpu.buffer, 0, &bytes);
+                }
+                c.uniforms = Some(uniforms);
+            }
+            self.stats.splats += c.len();
+            let depth = (viso_math::Vec3::new(world[0], world[1], world[2]) - eye).dot(forward);
+            blended.push(Blended {
+                depth,
+                material: cloud,
+                mesh: Shape::Plane.into(),
+                skin: None,
+                instance: place,
+                pipeline: 0,
+                splats: Some((c.buffer, c.len())),
+            });
         }
         // The decals' boxes, drawn first of the blended, over the opaque.
         for &(material, instance) in slot.frame.decals() {
@@ -4552,6 +4694,7 @@ impl SceneLane {
                 skin: None,
                 instance,
                 pipeline: 0,
+                splats: None,
             });
         }
         if has_decals {
@@ -4578,6 +4721,7 @@ impl SceneLane {
                         skin: None,
                         instance,
                         pipeline: 0,
+                        splats: None,
                     });
                 }
             }
@@ -4588,6 +4732,20 @@ impl SceneLane {
             // one mesh in one material is one draw.
             blended.sort_by(|a, b| b.depth.total_cmp(&a.depth));
             for b in &blended {
+                if let Some((buffer, count)) = b.splats {
+                    draws.push(Draw {
+                        material: b.material,
+                        mesh: b.mesh,
+                        first: 0,
+                        count,
+                        pipeline: 0,
+                        skin: None,
+                        buffer: Some(buffer),
+                        moves: false,
+                        indirect: None,
+                    });
+                    continue;
+                }
                 push(&mut scratch, &b.instance);
                 let pipeline = b.pipeline;
                 match draws.last_mut() {
@@ -6196,11 +6354,13 @@ impl SceneLane {
         let mut particles_drawn = false;
         let mut decals_drawn = false;
         let mut lines_drawn = [false; 2];
+        let mut splats_drawn = false;
         for d in &draws[..glass_first] {
             let (material, gpu) = self.material(d.material);
             if !gpu.own_program() {
                 continue;
             }
+            splats_drawn |= gpu.splats;
             particles_drawn |= gpu.particles.is_some();
             decals_drawn |= gpu.decal;
             if let Some(over) = gpu.lines {
@@ -6238,6 +6398,8 @@ impl SceneLane {
                     "scene-decal"
                 } else if gpu.lines.is_some() {
                     "scene-lines"
+                } else if gpu.splats {
+                    "scene-splats"
                 } else {
                     "scene-particles"
                 },
@@ -6255,7 +6417,11 @@ impl SceneLane {
                     .get_or_insert_with(|| line_pipeline(backend, hdr, over));
             }
         }
-        if lines_drawn.contains(&true) && self.line_mesh.is_none() {
+        if splats_drawn {
+            self.splat_pipelines[usize::from(hdr)]
+                .get_or_insert_with(|| splat_pipeline(backend, hdr));
+        }
+        if (lines_drawn.contains(&true) || splats_drawn) && self.line_mesh.is_none() {
             let corner = |x: f32, y: f32| SceneVertex {
                 position: [x, y, 0.0],
                 normal: [0.0, 0.0, 1.0],
@@ -6994,6 +7160,8 @@ impl SceneLane {
                             self.line_mesh,
                             self.line_pipelines[usize::from(over)][usize::from(hdr)],
                         )
+                    } else if gpu.splats {
+                        (self.line_mesh, self.splat_pipelines[usize::from(hdr)])
                     } else if gpu.decal {
                         (
                             self.meshes.get(draw.mesh.index()).copied().flatten(),
@@ -7013,7 +7181,7 @@ impl SceneLane {
                             pipeline,
                             bind_group: Some(group),
                             geometry,
-                            instance_buffer: instances,
+                            instance_buffer: draw.buffer.unwrap_or(instances),
                             instance_offset,
                             uniforms: InlineUniforms::EMPTY,
                             scissor: Some((0, 0, slot.used[0], slot.used[1])),
@@ -7969,6 +8137,29 @@ fn line_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool, over: bool) -> Pipel
             } else {
                 DepthState::REVERSED_TEST_ONLY
             }),
+            cull: CullMode::None,
+            blend: BlendMode::PremultipliedOver,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The splats' pipeline: blended over what lies behind, both faces, the
+/// depth tested and not written; into the target's format or a picture
+/// past white.
+fn splat_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+    let program = SceneProgram::Splats;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-splats",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(hdr) << 12,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            depth: Some(DepthState::REVERSED_TEST_ONLY),
             cull: CullMode::None,
             blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),

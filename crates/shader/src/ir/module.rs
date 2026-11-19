@@ -1834,6 +1834,35 @@ static SCENE_PARTICLE_VARYINGS: &[Varying] = &[
     Varying::new("tint", IrType::F32X4, " [[flat]]", ""),
 ];
 
+/// A splat cloud's uniform block, `splats`:
+/// `viso_gpu_abi::scene::SplatUniforms`.
+const SCENE_SPLATS: IrBlock = IrBlock {
+    name: "splats",
+    struct_name: "SplatBlock",
+    fields: &[
+        IrField::new("row0", IrType::F32X4),
+        IrField::new("row1", IrType::F32X4),
+        IrField::new("row2", IrType::F32X4),
+        IrField::new("tint", IrType::F32X4),
+    ],
+};
+
+/// The splat program's varyings: the point in the splat's deviations, and
+/// its color and opacity.
+static SCENE_SPLAT_VARYINGS: &[Varying] = &[
+    Varying::new("position", IrType::F32X4, " [[position]]", ""),
+    Varying::new("local", IrType::F32X2, "", ""),
+    Varying::new("tint", IrType::F32X4, " [[flat]]", ""),
+];
+
+/// The splat program's resources past the frame's: its block, and the
+/// particle program's textures and samplers, unread.
+static SCENE_SPLAT_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_SPLATS],
+    textures: SCENE_PARTICLE_BINDINGS.textures,
+    samplers: SCENE_PARTICLE_BINDINGS.samplers,
+};
+
 /// The particle program's resources past the frame's: its block, its
 /// flipbook in slot 0, the shadow atlas in slot 6 and the view's depth in
 /// slot 9.
@@ -2553,6 +2582,20 @@ pub fn scene_lines_ir() -> ShaderIr {
         SCENE_LINE_VERTEX_BODY,
         SCENE_HELPERS,
         SCENE_LINE_FRAGMENT_BODY,
+    )
+}
+
+/// Gaussian splats (`viso_gpu_abi::scene::SceneProgram::Splats`): a quad
+/// template placed as `viso_gpu_abi::scene::splat_vertex` places it, shaded as `viso_gpu_abi::scene::shade_splat` shades it, over the
+/// particle program's bindings.
+pub fn scene_splats_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SPLAT_VARYINGS,
+        &SCENE_SPLAT_BINDINGS,
+        SCENE_SPLAT_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_SPLAT_FRAGMENT_BODY,
     )
 }
 
@@ -8023,6 +8066,93 @@ if (a <= 0.0) {
     return float4(0.0);
 }
 float3 c = tint.xyz / tint.w;
+if (float4(u.ambient).w > 0.5) {
+    c = untonemap(c);
+}
+return float4(c * a, a);";
+
+const SCENE_SPLAT_VERTEX_BODY: &str = "\
+VertexIn v = verts[vid];
+InstanceIn inst = instances[iid];
+float2 corner = float3(v.position).xy;
+float4 i0 = float4(inst.row0);
+float4 i1 = float4(inst.row1);
+float4 i2 = float4(inst.row2);
+float4 tint = float4(splats.tint);
+VOut out;
+out.position = float4(2.0, 2.0, 0.5, 1.0);
+out.local = float2(0.0);
+out.tint = float4(0.0);
+float opacity = i0.w * tint.w;
+if (opacity < 0.003921569) {
+    return out;
+}
+float4 r0 = float4(splats.row0);
+float4 r1 = float4(splats.row1);
+float4 r2 = float4(splats.row2);
+float3 p = i0.xyz;
+float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
+float4 vp0 = float4(u.view_proj0);
+float4 vp1 = float4(u.view_proj1);
+float4 vp2 = float4(u.view_proj2);
+float4 c = vp0 * world.x + vp1 * world.y + vp2 * world.z + float4(u.view_proj3);
+if (c.w < 0.0001) {
+    return out;
+}
+float2 ndc = c.xy / c.w;
+// The projection's derivative at the centre, in pixels (up the target),
+// carried back through the cloud's affine.
+float2 size = float2(1.0) / float4(u.occlusion).yz;
+float kx = size.x * 0.5 / c.w;
+float ky = size.y * 0.5 / c.w;
+float3 jx = float3(vp0.x - ndc.x * vp0.w, vp1.x - ndc.x * vp1.w, vp2.x - ndc.x * vp2.w) * kx;
+float3 jy = float3(vp0.y - ndc.y * vp0.w, vp1.y - ndc.y * vp1.w, vp2.y - ndc.y * vp2.w) * ky;
+float3 gx = r0.xyz * jx.x + r1.xyz * jx.y + r2.xyz * jx.z;
+float3 gy = r0.xyz * jy.x + r1.xyz * jy.y + r2.xyz * jy.z;
+// The covariance's rows.
+float3 c0 = i1.xyz;
+float3 c1 = float3(i1.y, i1.w, i2.x);
+float3 c2 = float3(i1.z, i2.x, i2.y);
+float3 sx = float3(dot(c0, gx), dot(c1, gx), dot(c2, gx));
+float fa = dot(gx, sx) + 0.3;
+float fb = dot(gy, sx);
+float3 sy = float3(dot(c0, gy), dot(c1, gy), dot(c2, gy));
+float fd = dot(gy, sy) + 0.3;
+// Its ellipse's axes: the footprint's eigenvectors.
+float mid = 0.5 * (fa + fd);
+float rad = sqrt(0.25 * (fa - fd) * (fa - fd) + fb * fb);
+float l1 = mid + rad;
+float l2 = max(mid - rad, 0.01);
+float2 dir = fa >= fd ? float2(1.0, 0.0) : float2(0.0, 1.0);
+if (abs(fb) > 0.000000001) {
+    dir = normalize(float2(fb, l1 - fa));
+}
+float reach = min(3.0, sqrt(2.0 * log2(opacity / 0.003921569) * 0.6931472));
+float s1 = sqrt(l1);
+float s2 = sqrt(l2);
+float e1 = min(s1 * reach, 1024.0);
+float e2 = min(s2 * reach, 1024.0);
+if (abs(ndc.x) - e1 * 2.0 / size.x > 1.0 || abs(ndc.y) - e1 * 2.0 / size.y > 1.0) {
+    return out;
+}
+float cx = corner.x;
+float cy = corner.y;
+float2 off = float2(dir.x * cx * e1 - dir.y * cy * e2, dir.y * cx * e1 + dir.x * cy * e2);
+out.position = float4(ndc.x + off.x * 2.0 / size.x, ndc.y + off.y * 2.0 / size.y, c.z / c.w, 1.0);
+out.local = float2(cx * e1 / s1, cy * e2 / s2);
+float4 color = float4(inst.color);
+out.tint = float4(color.x * tint.x, color.y * tint.y, color.z * tint.z, opacity);
+return out;";
+
+const SCENE_SPLAT_FRAGMENT_BODY: &str = "\
+float2 q = in.local;
+float4 tint = in.tint;
+float a = min(tint.w * exp(-0.5 * dot(q, q)), 1.0);
+if (a < 0.003921569) {
+    discard_fragment();
+    return float4(0.0);
+}
+float3 c = tint.xyz;
 if (float4(u.ambient).w > 0.5) {
     c = untonemap(c);
 }
