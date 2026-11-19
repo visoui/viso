@@ -1299,6 +1299,7 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("reflect", IrType::F32X4),
     IrField::array("water_waves", IrType::F32X4, 8),
     IrField::array("water", IrType::F32X4, 2),
+    IrField::array("wind", IrType::F32X4, 2),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -1700,6 +1701,60 @@ static SCENE_WATER_BINDINGS: SceneBindings = SceneBindings {
         },
     ],
     samplers: &["picture_samp", "linear_samp", "point_samp"],
+};
+
+/// The grass's uniform block, `grass`: `viso_gpu_abi::scene::GrassUniforms`.
+const SCENE_GRASS: IrBlock = IrBlock {
+    name: "grass",
+    struct_name: "GrassBlock",
+    fields: &[
+        IrField::new("shape", IrType::F32X4),
+        IrField::new("place", IrType::F32X4),
+        IrField::new("root", IrType::F32X4),
+        IrField::new("tip", IrType::F32X4),
+        IrField::new("dry", IrType::F32X4),
+        IrField::new("flower", IrType::F32X4),
+        IrField::array("trample", IrType::F32X4, 8),
+    ],
+};
+
+/// The grass program's varyings: the blade in the world, its face's
+/// normal, and its `t` along it, whether it flowers and its tint.
+static SCENE_GRASS_VARYINGS: &[Varying] = &[
+    Varying::new("position", IrType::F32X4, " [[position]]", ""),
+    Varying::new("world", IrType::F32X3, "", ""),
+    Varying::new("normal", IrType::F32X3, "", ""),
+    Varying::new("blade", IrType::F32X4, "", ""),
+];
+
+/// The grass program's resources past the frame's: its block, and the
+/// shadow atlas in slot 8 through the nearest sampler.
+static SCENE_GRASS_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_GRASS],
+    textures: &[
+        unread("unread0"),
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        IrTexture {
+            name: "unread5",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "unread6",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "unread7",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "shadow_tex",
+            sampler: 2,
+        },
+    ],
+    samplers: &["unread_samp", "linear_samp", "point_samp"],
 };
 
 /// A texture slot an occlusion pass binds but does not read.
@@ -2303,6 +2358,20 @@ pub fn scene_water_ir() -> ShaderIr {
     )
 }
 
+/// Grass (`viso_gpu_abi::scene::SceneProgram::Grass`): blades grown from
+/// a tile's template as `viso_gpu_abi::scene::grass_vertex` grows them, lit
+/// as `viso_gpu_abi::scene::shade_grass` lights them.
+pub fn scene_grass_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_GRASS_VARYINGS,
+        &SCENE_GRASS_BINDINGS,
+        SCENE_GRASS_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_GRASS_FRAGMENT_BODY,
+    )
+}
+
 /// A bloom downsample (`viso_gpu_abi::scene::SceneProgram::BloomDown`),
 /// as `viso_gpu_abi::scene::shade_bloom_down` computes it.
 pub fn scene_bloom_down_ir() -> ShaderIr {
@@ -2618,7 +2687,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 34] {
+pub fn scene_program_irs() -> [ShaderIr; 35] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2654,6 +2723,7 @@ pub fn scene_program_irs() -> [ShaderIr; 34] {
         scene_water_trace_ir(),
         scene_water_filter_ir(),
         scene_water_ir(),
+        scene_grass_ir(),
     ]
 }
 
@@ -6489,6 +6559,365 @@ if (ambient.w > 0.5) {
 }
 return float4(col, 0.0);"
 );
+
+/// One round of the blades' integer hash, of `h`.
+macro_rules! grass_mix {
+    ($h:literal) => {
+        concat!(
+            $h,
+            " = ",
+            $h,
+            " ^ (",
+            $h,
+            " >> 16u);\n",
+            $h,
+            " = ",
+            $h,
+            " * 2146121005u;\n",
+            $h,
+            " = ",
+            $h,
+            " ^ (",
+            $h,
+            " >> 15u);\n",
+            $h,
+            " = ",
+            $h,
+            " * 2221713035u;\n",
+            $h,
+            " = ",
+            $h,
+            " ^ (",
+            $h,
+            " >> 16u);\n"
+        )
+    };
+}
+
+/// The rows of a 3 × 3 grid of packed bytes, `q0` to `q2`, as values in
+/// `[0, 1]` named `name0` to `name2`.
+macro_rules! grass_unpack {
+    ($name:literal, $q0:literal, $q1:literal, $q2:literal) => {
+        concat!(
+            "uint ",
+            $name,
+            "q0 = uint(",
+            $q0,
+            ");\n",
+            "uint ",
+            $name,
+            "q1 = uint(",
+            $q1,
+            ");\n",
+            "uint ",
+            $name,
+            "q2 = uint(",
+            $q2,
+            ");\n",
+            "float3 ",
+            $name,
+            "0 = float3(float(",
+            $name,
+            "q0 & 255u), float((",
+            $name,
+            "q0 >> 8u) & 255u), float((",
+            $name,
+            "q0 >> 16u) & 255u)) / 255.0;\n",
+            "float3 ",
+            $name,
+            "1 = float3(float(",
+            $name,
+            "q1 & 255u), float((",
+            $name,
+            "q1 >> 8u) & 255u), float((",
+            $name,
+            "q1 >> 16u) & 255u)) / 255.0;\n",
+            "float3 ",
+            $name,
+            "2 = float3(float(",
+            $name,
+            "q2 & 255u), float((",
+            $name,
+            "q2 >> 8u) & 255u), float((",
+            $name,
+            "q2 >> 16u) & 255u)) / 255.0;\n",
+        )
+    };
+}
+
+/// A 3 × 3 grid's rows `name0` to `name2` at the blade, interpolated
+/// across its quarters and morphed into its corners', as `name`.
+macro_rules! grass_grid {
+    ($name:literal) => {
+        concat!(
+            "float ",
+            $name,
+            "_fine = dot(wzf, float3(dot(wxf, ",
+            $name,
+            "0), dot(wxf, ",
+            $name,
+            "1), dot(wxf, ",
+            $name,
+            "2)));\n",
+            "float ",
+            $name,
+            "_coarse = dot(wzc, float3(dot(wxc, ",
+            $name,
+            "0), dot(wxc, ",
+            $name,
+            "1), dot(wxc, ",
+            $name,
+            "2)));\n",
+            "float ",
+            $name,
+            " = ",
+            $name,
+            "_fine + (",
+            $name,
+            "_coarse - ",
+            $name,
+            "_fine) * morph;\n",
+        )
+    };
+}
+
+const SCENE_GRASS_VERTEX_BODY: &str = concat!(
+    "\
+VertexIn v = verts[vid];
+InstanceIn inst = instances[iid];
+float3 lp = float3(v.position);
+float4 r0 = float4(inst.row0);
+float4 r1 = float4(inst.row1);
+float4 r2 = float4(inst.row2);
+float4 r3 = float4(inst.color);
+float4 r4 = float4(inst.motion);
+float4 shape = float4(grass.shape);
+int level = int(r0.w);
+int top = int(float4(grass.place).x);
+float cell = r0.z / 16.0;
+// Each level's cells offset by its share of the finest's offset, so a
+// cell's coarser cell is its coordinates shifted.
+int offset = int(4194304u >> uint(level));
+uint gi = uint(int(floor(r0.x / cell + 0.5)) + int(lp.x) + offset);
+uint gj = uint(int(floor(r0.y / cell + 0.5)) + int(lp.z) + offset);
+// The coarsest level the cell lies on the grid of, whose hash it takes.
+int coarser = max(top - level, 0);
+uint bits = gi | gj;
+int m = 0;
+for (int k = 0; k < 8; ++k) {
+    if (m == k && k < coarser && (bits & (1u << uint(k))) == 0u) {
+        m = k + 1;
+    }
+}
+uint ci = gi >> uint(m);
+uint cj = gj >> uint(m);
+uint h1 = ((ci * 2376512323u) ^ (cj * 3625334849u)) ^ (uint(level + m) * 3407524639u);
+",
+    grass_mix!("h1"),
+    "uint h2 = h1 ^ 2654435769u;\n",
+    grass_mix!("h2"),
+    "uint h3 = h2 ^ 2654435769u;\n",
+    grass_mix!("h3"),
+    "\
+float span = cell * float(1u << uint(m));
+int off = int(4194304u >> uint(level + m));
+float x = (float(int(ci) - off) + float(h1 & 65535u) / 65536.0) * span;
+float z = (float(int(cj) - off) + float(h1 >> 16u) / 65536.0) * span;
+float thin = 1.0 / float(1u << uint(2 * m));
+float rank = thin * (0.25 + 0.75 * (float(h2 & 65535u) / 65536.0));
+if (m == coarser) {
+    rank = float(h2 & 65535u) / 65536.0 * thin;
+}
+float yaw = float((h2 >> 16u) & 255u) / 256.0 * 6.2831855;
+float tall = float(h2 >> 24u) / 256.0;
+float tint = float(h3 & 255u) / 256.0;
+float lean = float((h3 >> 8u) & 255u) / 256.0;
+float bloom = float((h3 >> 16u) & 65535u) / 65536.0;
+float flutter = float((h1 ^ h3) >> 24u) / 256.0;
+// The raster at the blade, morphed toward the next level's as the distance
+// nears where that level takes over.
+float3 eye = float4(u.camera).xyz;
+float d = length(float2(x - eye.x, z - eye.z));
+float near = shape.z;
+float takes_over = near * float(1u << uint(level + 1));
+float morph = 0.0;
+if (level < top) {
+    float mt = clamp((d - 0.7 * takes_over) / (takes_over - 0.7 * takes_over), 0.0, 1.0);
+    morph = mt * mt * (3.0 - 2.0 * mt);
+}
+float gu = clamp((x - r0.x) / r0.z, 0.0, 1.0);
+float gv = clamp((z - r0.y) / r0.z, 0.0, 1.0);
+float fu = gu * 2.0;
+float fv = gv * 2.0;
+float3 wxf = float3(max(1.0 - fu, 0.0), 1.0 - abs(fu - 1.0), max(fu - 1.0, 0.0));
+float3 wzf = float3(max(1.0 - fv, 0.0), 1.0 - abs(fv - 1.0), max(fv - 1.0, 0.0));
+float3 wxc = float3(1.0 - gu, 0.0, gu);
+float3 wzc = float3(1.0 - gv, 0.0, gv);
+float3 ground0 = float3(r1.x, r1.y, r1.z);
+float3 ground1 = float3(r1.w, r2.x, r2.y);
+float3 ground2 = float3(r2.z, r2.w, r3.x);
+",
+    grass_grid!("ground"),
+    grass_unpack!("cover", "r3.y", "r3.z", "r3.w"),
+    grass_grid!("cover"),
+    grass_unpack!("flowers", "r4.x", "r4.y", "r4.z"),
+    grass_grid!("flowers"),
+    "\
+// Which blades this distance keeps, the rest shrunk away; all of it faded
+// out toward the reach.
+float rk = near * float(1u << uint(level)) / max(d, 0.001);
+float keep = min(rk * rk, 1.0) * cover;
+float reach = shape.w;
+float grow = clamp((keep - rank) / max(0.25 * keep, 0.000001), 0.0, 1.0)
+    * clamp((reach - d) / (0.2 * reach), 0.0, 1.0);
+float flower = bloom < flowers ? 1.0 : 0.0;
+float height = shape.x * (0.55 + 0.45 * tall) * (0.4 + 0.6 * cover) * grow * (1.0 + 0.25 * flower);
+float width = shape.y * pow(max(d / near, 1.0), 0.75) * grow;
+// The tip's offset across: its own lean, the wind, and what tramples it,
+// at most nearly its height.
+float sy = sin(yaw);
+float cy = cos(yaw);
+float bx = cy * lean * 0.35 * height;
+float bz = sy * lean * 0.35 * height;
+float4 wind0 = float4(u.wind[0]);
+float4 wind1 = float4(u.wind[1]);
+float gust = 0.6 + 0.4 * sin(wind0.w * (wind0.x * x + wind0.y * z) - wind1.x);
+float sway = wind0.z * (gust + 0.15 * sin(wind1.y + flutter * 6.2831855));
+bx = bx + wind0.x * sway * 0.8 * height;
+bz = bz + wind0.y * sway * 0.8 * height;
+for (int ti = 0; ti < 8; ++ti) {
+    float4 s = float4(grass.trample[ti]);
+    if (s.w > 0.0) {
+        float3 off3 = float3(x, ground, z) - s.xyz;
+        float push = clamp(1.0 - length(off3) / s.w, 0.0, 1.0);
+        float sideways = max(length(float2(off3.x, off3.z)), 0.0001);
+        bx = bx + off3.x / sideways * push * 3.0 * height;
+        bz = bz + off3.z / sideways * push * 3.0 * height;
+    }
+}
+float bent = length(float2(bx, bz));
+if (bent > 0.98 * height) {
+    float bk = 0.98 * height / bent;
+    bx = bx * bk;
+    bz = bz * bk;
+}
+float bent2 = length(float2(bx, bz));
+float rise = sqrt(max(height * height - bent2 * bent2, 0.0025 * height * height));
+// The vertex at its row along the blade, either side of it.
+int kv = int(lp.y);
+float t = kv >= 6 ? 1.0 : float(kv / 2) / 3.0;
+float side = 0.0;
+if (kv < 6) {
+    side = kv - (kv / 2) * 2 == 0 ? -1.0 : 1.0;
+}
+float half_width = 0.5 * width * (1.0 - t);
+if (flower > 0.5 && kv / 2 == 2) {
+    half_width = 1.6 * width;
+}
+float3 across = float3(-sy, 0.0, cy);
+float3 world = float3(x + bx * t * t + across.x * half_width * side, ground + rise * t,
+    z + bz * t * t + across.z * half_width * side);
+float3 along = float3(2.0 * bx * t, rise, 2.0 * bz * t);
+float3 face = cross(across, along);
+float fl = length(face);
+float3 normal = float3(face.x + across.x * side * 0.4 * fl, face.y, face.z + across.z * side * 0.4 * fl);
+VOut out;
+out.position = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
+    + float4(u.view_proj2) * world.z + float4(u.view_proj3);
+out.world = world;
+out.normal = normal;
+out.blade = float4(t, flower, tint, 0.0);
+return out;"
+);
+
+const SCENE_GRASS_FRAGMENT_BODY: &str = "\
+float4 camera = float4(u.camera);
+float3 eye = camera.xyz;
+float3 p = in.world;
+float3 to_eye = eye - p;
+float dist = max(length(to_eye), 0.000001);
+float3 v = to_eye / dist;
+float3 n = normalize(in.normal);
+if (dot(n, v) < 0.0) {
+    n = -n;
+}
+// Lit as the sward is, more from above than its blade's face.
+n = normalize(float3(n.x, n.y + 0.7, n.z));
+float4 blade = in.blade;
+float4 root = float4(grass.root);
+float3 grown = root.xyz + (float4(grass.tip).xyz - root.xyz) * blade.x;
+float3 albedo = grown + (float4(grass.dry).xyz - grown) * (blade.z * root.w);
+if (blade.y > 0.5 && blade.x > 0.6) {
+    albedo = float4(grass.flower).xyz;
+}
+float among = 0.35 + 0.65 * blade.x;
+// The sun: one tap of the nearest cascade holding the point, on the
+// blade's face wrapped, and through it from behind.
+float4 light_dir = float4(u.light_dir);
+float3 l = light_dir.xyz;
+float sun = light_dir.w;
+float4 light_color = float4(u.light_color);
+float shadow = 0.0;
+if (sun > 0.0) {
+    shadow = 1.0;
+    float4 sp = float4(u.shadow_params);
+    if (sp.x > 0.0) {
+        int kc = 4;
+        float3 sq = float3(0.0);
+        for (int ca = 0; ca < 4; ++ca) {
+            int kt = 3 - ca;
+            float3 qt = cascade_point(float4(u.shadow[kt * 4]), float4(u.shadow[kt * 4 + 1]),
+                float4(u.shadow[kt * 4 + 2]), p);
+            if (in_cascade(qt)) {
+                kc = kt;
+                sq = qt;
+            }
+        }
+        if (kc < 4) {
+            float4 sa = float4(u.shadow_atlas);
+            float e = sp.y;
+            float tu = clamp((floor((sq.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
+            float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
+        }
+    }
+}
+float nl = dot(n, l);
+float lit = max((nl + 0.3) / 1.3, 0.0) + max(-nl, 0.0) * float4(grass.tip).w;
+float4 ambient = float4(u.ambient);
+// The sky's irradiance from above.
+float3 sky = max(float4(u.sh[0]).xyz + float4(u.sh[1]).xyz - float4(u.sh[6]).xyz - float4(u.sh[8]).xyz,
+    float3(0.0));
+float exposure = camera.w;
+float3 col = albedo * (light_color.xyz * (sun * shadow * lit) + sky * ambient.x * among) * exposure;
+if (ambient.w < 0.5) {
+    col = tonemap(col);
+}
+float4 fog_color = float4(u.fog);
+float fog_start = ambient.z;
+float fog_k = light_color.w;
+float fog_through = max(dist - fog_start, 0.0);
+float fog_depth = fog_color.w * fog_through;
+if (fog_k > 0.0 && fog_through > 0.0) {
+    float fog_y0 = eye.y + (p.y - eye.y) * (min(fog_start, dist) / max(dist, 1e-6));
+    float fog_a = fog_k * (p.y - fog_y0);
+    float fog_shape = 1.0 - 0.5 * fog_a;
+    if (abs(fog_a) >= 1e-4) {
+        fog_shape = (1.0 - exp(-fog_a)) / fog_a;
+    }
+    fog_depth = fog_depth * exp(min(-fog_k * (fog_y0 - float4(u.motion).y), 80.0)) * fog_shape;
+}
+float fog = 1.0 - exp(-fog_depth);
+col = col + (fog_color.xyz - col) * fog;
+if (ambient.w > 0.5) {
+    col = min(max(col, float3(0.0)), float3(60000.0));
+} else {
+    col = clamp(col, 0.0, 1.0);
+}
+return float4(col, 1.0);";
 
 /// The mesh program's fragment over vertices without extras: the first
 /// texture coordinate set in the second's place, a white vertex color.

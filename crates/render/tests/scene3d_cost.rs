@@ -14,8 +14,8 @@ use std::time::Instant;
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    BakeScene, Camera, DepthOfField, Highlight, Light, LightShafts, Material, MaterialId,
-    MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh,
+    BakeScene, Camera, DepthOfField, Grass, GrassField, Highlight, Light, LightShafts, Material,
+    MaterialId, MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh,
     ScreenReflections, Shadows, Shape, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
@@ -129,6 +129,25 @@ fn run_through(
     mirrors: ScreenReflections,
     water: Option<Water>,
 ) {
+    run_through_with(
+        name, lights, casting, moving, shadows, post, probes, mirrors, water, None,
+    );
+}
+
+/// [`run_through`] with a grass over the ground too.
+#[allow(clippy::too_many_arguments)]
+fn run_through_with(
+    name: &str,
+    lights: usize,
+    casting: usize,
+    moving: bool,
+    shadows: Shadows,
+    post: Post,
+    probes: Option<Arc<ProbeGrid>>,
+    mirrors: ScreenReflections,
+    water: Option<Water>,
+    grass: Option<Grass>,
+) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
@@ -178,6 +197,8 @@ fn run_through(
             time: f64::from(f) / 60.0,
             ..w
         });
+        next.grass = grass.clone();
+        next.wind.time = f64::from(f) / 60.0;
         if let Some(glossy) = glossy {
             next.push_with(
                 Shape::Plane,
@@ -475,6 +496,39 @@ fn what_water_costs() {
                 None,
                 ScreenReflections::NONE,
                 water,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_grass_costs() {
+    let on = Shadows::default();
+    let field = Arc::new(GrassField::meadow([-200.0, -200.0], [400.0, 400.0], 0.0));
+    for _ in 0..6 {
+        for (name, grass) in [
+            ("no grass", None),
+            ("meadow", Some(Grass::new(field.clone()))),
+            (
+                "sparse meadow",
+                Some(Grass {
+                    density: 64.0,
+                    ..Grass::new(field.clone())
+                }),
+            ),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                grass,
             );
         }
     }

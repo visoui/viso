@@ -32,6 +32,7 @@ mod bodies;
 mod clusters;
 mod cull;
 mod environment;
+mod grass;
 mod group;
 mod lane;
 mod local;
@@ -47,6 +48,7 @@ mod shadow;
 mod shapes;
 mod sky;
 mod water;
+mod wind;
 
 use core::ptr::NonNull;
 use std::sync::Arc;
@@ -56,6 +58,7 @@ use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;
 pub use environment::Environment;
+pub use grass::{Grass, GrassField};
 use group::GroupRef;
 pub use group::{Lightmap, SceneGroup, SceneMesh};
 pub(crate) use lane::SceneLane;
@@ -77,6 +80,7 @@ pub use viso_gpu::scene::{
     MaterialUniforms, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,
 };
 pub use water::{Water, Wave};
+pub use wind::Wind;
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 
@@ -395,6 +399,10 @@ pub struct SceneFrame {
     /// A water, drawn over the opaque meshes and the sky, under the
     /// blended ones.
     pub water: Option<Water>,
+    /// A grass, drawn with the opaque meshes.
+    pub grass: Option<Grass>,
+    /// The wind swaying its grass.
+    pub wind: Wind,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     skinned: Vec<SkinnedDraw>,
@@ -1138,6 +1146,7 @@ impl SceneFrame {
                     [w.caustics.max(0.0), 1.0, 0.0, 0.0],
                 ]
             }),
+            wind: self.wind.uniforms(),
             ..FrameUniforms::default()
         }
     }

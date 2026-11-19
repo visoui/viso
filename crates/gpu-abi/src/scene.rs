@@ -238,11 +238,16 @@ pub enum SceneProgram {
     /// scatters and its foam, added to the picture; the shadow atlas is
     /// slot 8.
     Water = 35,
+    /// Grass ([`shade_grass`]): tiles of blades grown from a template of
+    /// [`GRASS_BLADES`] squared ([`grass_vertex`]), each instance a tile
+    /// ([`grass_tile`]), lit as thin two-sided blades; the shadow atlas is
+    /// slot 8. Uniform slot 1 holds the [`GrassUniforms`].
+    Grass = 36,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 36] = [
+    pub const ALL: [SceneProgram; 37] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -279,6 +284,7 @@ impl SceneProgram {
         SceneProgram::WaterTrace,
         SceneProgram::WaterFilter,
         SceneProgram::Water,
+        SceneProgram::Grass,
     ];
 
     /// The vertex layout it reads.
@@ -398,6 +404,12 @@ impl SceneProgram {
             self,
             SceneProgram::WaterTrace | SceneProgram::WaterFilter | SceneProgram::Water
         )
+    }
+
+    /// Whether it draws grass: its vertices a tile's template, grown by
+    /// [`grass_vertex`] from its instance, a [`grass_tile`].
+    pub const fn grass(self) -> bool {
+        matches!(self, SceneProgram::Grass)
     }
 
     /// Whether it draws a view's motion vectors.
@@ -1104,6 +1116,11 @@ pub struct FrameUniforms {
     /// does, `0.0` none), and `1.0` while there is one, else `0.0`; then
     /// unused.
     pub water: [[f32; 4]; 2],
+    /// The frame's wind: its direction's `x` and `z` (a unit vector), its
+    /// strength (`0.0` still, `1.0` bending grass most of its height) and
+    /// its gusts' wavenumber along it; then the gusts' phase now and a
+    /// blade's flutter's, in radians, and unused.
+    pub wind: [[f32; 4]; 2],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
@@ -1439,6 +1456,42 @@ pub struct WaterUniforms {
     pub bound: [f32; 4],
 }
 
+/// The blades a side of a grass tile: its template holds this squared.
+pub const GRASS_BLADES: u32 = 16;
+
+/// The vertices of one blade of a grass tile's template: three pairs up it,
+/// then its tip.
+pub const GRASS_BLADE_VERTICES: u32 = 7;
+
+/// The most things trampling a frame's grass.
+pub const GRASS_TRAMPLERS: usize = 8;
+
+/// A grass's uniform block, uniform slot 1 of a [`SceneProgram::Grass`]
+/// draw. 224 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct GrassUniforms {
+    /// The tallest blade's height and a blade's width at its root, in
+    /// world units; the distance to which the finest level holds every
+    /// blade and past which they thin; and the grass's reach.
+    pub shape: [f32; 4],
+    /// The coarsest level of its tiles; then unused.
+    pub place: [f32; 4],
+    /// The linear color at a blade's root, then how much of the dry color
+    /// a blade's tint takes at most.
+    pub root: [f32; 4],
+    /// The linear color at its tip, then how much of the sun comes through
+    /// a blade lit from behind.
+    pub tip: [f32; 4],
+    /// The dry color, linear; then unused.
+    pub dry: [f32; 4],
+    /// A flower's head's color, linear; then unused.
+    pub flower: [f32; 4],
+    /// What tramples it: each a sphere's centre and radius (`0.0` none),
+    /// pushing the blades in it away and down.
+    pub trample: [[f32; 4]; GRASS_TRAMPLERS],
+}
+
 /// The most steps a light shafts march takes.
 pub const SHAFT_STEPS: u32 = 64;
 
@@ -1660,7 +1713,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 896);
+as_bytes!(FrameUniforms, 928);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights.
@@ -1679,6 +1732,7 @@ as_bytes!(OutlineUniforms, 96);
 as_bytes!(ShaftUniforms, 128);
 as_bytes!(SsrUniforms, 176);
 as_bytes!(WaterUniforms, 480);
+as_bytes!(GrassUniforms, 224);
 as_bytes!(MotionBlurUniforms, 176);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
@@ -1819,11 +1873,13 @@ impl MaterialUniforms {
     }
 }
 
+mod grass;
 mod post;
 mod screen;
 mod shade;
 mod water;
 
+pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
 pub use post::{
     DOF_TAPS, MOTION_BLUR_TAPS, MOTION_TILE_TAPS, shade_bloom_down, shade_bloom_up, shade_dof,
     shade_dof_down, shade_dof_gather, shade_meter, shade_motion_blur, shade_motion_near,

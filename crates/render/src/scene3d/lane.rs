@@ -11,9 +11,9 @@ use viso_gpu::backend::{
 };
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
-    Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT,
-    LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
+    LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
     MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
     PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
     SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
@@ -1112,6 +1112,12 @@ struct Slot {
     /// The fill draws the water, and marches its reflections first.
     water_on: bool,
     water_traced: bool,
+    /// The grass's block, and its group over it and the shadow atlas it
+    /// was made for.
+    grass_block: Option<BufferId>,
+    grass_group: Option<(TextureId, BindGroupId)>,
+    /// The fill's grass tiles: the first's instance and how many.
+    grass_tiles: (u32, u32),
     /// The fill draws the ambient occlusion's passes: for the occlusion
     /// or the bounced light.
     ao_on: bool,
@@ -1197,6 +1203,13 @@ pub(crate) struct SceneLane {
     water_pipelines: [Option<PipelineId>; 5],
     /// The water's ring mesh, once a frame draws water.
     water_mesh: Option<GpuMesh>,
+    /// The grass's pipelines, into the target's format and into a picture
+    /// past white.
+    grass_pipelines: [Option<PipelineId>; 2],
+    /// A grass tile's template, once a frame draws grass.
+    grass_mesh: Option<GpuMesh>,
+    /// A fill's grass tiles.
+    grass_scratch: Vec<SceneInstance>,
     /// The frames' passes' pipelines.
     pass_pipelines: PassPipelines,
     /// The motion program's pipelines by [`depth_index`], into a packed
@@ -1406,7 +1419,15 @@ impl SceneLane {
         {
             backend.destroy_bind_group(group);
         }
-        for buffer in state.ssr_block.into_iter().chain(state.water_block) {
+        if let Some((_, group)) = state.grass_group {
+            backend.destroy_bind_group(group);
+        }
+        for buffer in state
+            .ssr_block
+            .into_iter()
+            .chain(state.water_block)
+            .chain(state.grass_block)
+        {
             backend.destroy_buffer(buffer);
         }
         for buffer in state.occlusion_blocks.into_iter().flatten() {
@@ -3442,6 +3463,21 @@ impl SceneLane {
             slot.cull = Some(cull);
         }
         let opaque = draws.len();
+        // The grass's tiles the view sees, drawn with the opaque meshes.
+        slot.grass_tiles = (total, 0);
+        if let Some(grass) = &slot.frame.grass {
+            let mut tiles = core::mem::take(&mut self.grass_scratch);
+            tiles.clear();
+            let e = slot.frame.camera.eye;
+            grass.tiles([e.x, e.y, e.z], &|c, h| frustum.sees(c, h), &mut tiles);
+            for tile in &tiles {
+                push(&mut scratch, tile);
+            }
+            slot.grass_tiles = (total, tiles.len() as u32);
+            total += tiles.len() as u32;
+            self.stats.instances += tiles.len() as u32;
+            self.grass_scratch = tiles;
+        }
         // A sky and the screen passes draw over an instance buffer too, when
         // nothing else fills it, and a frame that draws nothing still clears
         // its targets to its background.
@@ -4469,6 +4505,65 @@ impl SceneLane {
             backend.write_buffer(buffer, 0, &sky_bytes);
         }
         slot.sky_drawn = slot.frame.sky.is_some();
+        // The grass's block, its group over it, the frame's and the shadow
+        // atlas, its pipeline and its tile's template.
+        if let Some(grass) = &slot.frame.grass {
+            self.grass_pipelines[usize::from(hdr)]
+                .get_or_insert_with(|| grass_pipeline(backend, hdr));
+            let block = *slot.grass_block.get_or_insert_with(|| {
+                backend.create_buffer(&BufferDesc {
+                    size: GrassUniforms::SIZE,
+                    usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                    label: "scene-grass",
+                })
+            });
+            let mut grass_bytes = [0u8; GrassUniforms::SIZE];
+            grass.uniforms().write_to(&mut grass_bytes);
+            backend.write_buffer(block, 0, &grass_bytes);
+            let atlas = shadow_texture.unwrap_or(shared.white);
+            if slot.grass_group.is_none_or(|(had, _)| had != atlas) {
+                if let Some((_, group)) = slot.grass_group.take() {
+                    backend.destroy_bind_group(group);
+                }
+                let mut bindings = vec![
+                    Binding::Uniform(frame_buffer),
+                    Binding::Uniform(block),
+                    Binding::Uniform(shared.spare),
+                ];
+                bindings.extend([Binding::Texture(shared.white); 8]);
+                bindings.extend([
+                    Binding::Texture(atlas),
+                    Binding::Texture(shared.white),
+                    Binding::Sampler(shared.linear),
+                    Binding::Sampler(shared.linear),
+                    Binding::Sampler(shared.point),
+                ]);
+                let group = backend.create_bind_group(&BindGroupDesc {
+                    label: "scene-grass",
+                    bindings,
+                });
+                slot.grass_group = Some((atlas, group));
+            }
+            if self.grass_mesh.is_none() {
+                let (vertices, indices) = super::grass::grass_mesh();
+                let mut vertex_bytes = Vec::with_capacity(vertices.len() * SceneVertex::SIZE);
+                SceneVertex::append_all(&vertices, &mut vertex_bytes);
+                let mut index_bytes: Vec<u8> = indices
+                    .iter()
+                    .flat_map(|&i| (i as u16).to_le_bytes())
+                    .collect();
+                index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
+                self.grass_mesh = Some(upload(
+                    backend,
+                    &vertex_bytes,
+                    &index_bytes,
+                    IndexFormat::U16,
+                    indices.len(),
+                ));
+            }
+        } else if let Some((_, group)) = slot.grass_group.take() {
+            backend.destroy_bind_group(group);
+        }
         // The post chain: made for the targets' size while the frame has
         // one, its blocks written for the pixels drawn.
         let blooms = if post.blooms() {
@@ -5448,8 +5543,30 @@ impl SceneLane {
                 }
                 _ => None,
             };
+            // The grass's tiles, with the opaque draws.
+            let grass = match (slot.grass_group, self.grass_mesh, slot.grass_tiles) {
+                (Some((_, group)), Some(mesh), (first, count)) if count > 0 => {
+                    self.grass_pipelines[usize::from(hdr)].map(|pipeline| {
+                        let (geometry, instance_offset) = instanced(&mesh, first, count);
+                        DrawCommand {
+                            pipeline,
+                            bind_group: Some(group),
+                            geometry,
+                            instance_buffer: instances,
+                            instance_offset,
+                            uniforms: InlineUniforms::EMPTY,
+                            scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                        }
+                    })
+                }
+                _ => None,
+            };
+            if grass.is_some() {
+                self.stats.draws += 1;
+            }
             for (k, draw) in slot.draws.iter().enumerate() {
                 if k == slot.opaque {
+                    commands.extend(grass);
                     commands.extend(sky);
                     commands.extend(water.into_iter().flatten());
                 }
@@ -5489,6 +5606,7 @@ impl SceneLane {
                 self.stats.instances += draw.count;
             }
             if slot.opaque >= slot.draws.len() {
+                commands.extend(grass);
                 commands.extend(sky);
                 commands.extend(water.into_iter().flatten());
             }
@@ -6214,6 +6332,28 @@ fn water_pipeline<B: GpuBackend>(
             depth: Some(depth),
             cull: CullMode::None,
             blend,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The grass's pipeline: opaque, both sides of its blades, into the
+/// target's format or a picture past white.
+fn grass_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+    let program = SceneProgram::Grass;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-grass",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(hdr) << 12,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            depth: Some(DepthState::REVERSED),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
             instance_schema: program.vertex_schema(),
         },
     )

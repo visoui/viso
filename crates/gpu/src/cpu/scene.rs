@@ -17,15 +17,16 @@ use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
 };
 use crate::scene::{
-    AoUniforms, DofUniforms, FrameUniforms, MaterialUniforms, MeshFragment, MotionBlurUniforms,
-    MotionUniforms, OutlineUniforms, PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram,
-    SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms,
-    TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms,
-    normalize, shade_ao, shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_dof,
-    shade_dof_down, shade_dof_gather, shade_gi, shade_mesh, shade_meter, shade_motion,
-    shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
-    shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water,
-    shade_water_filter, shade_water_trace, skin_vertex, water_vertex,
+    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, MaterialUniforms, MeshFragment,
+    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SAMPLER_SLOTS,
+    SceneInstance, SceneProgram, SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex,
+    SkyUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS,
+    VertexExtra, WaterUniforms, grass_vertex, normalize, shade_ao, shade_ao_blur, shade_bloom_down,
+    shade_bloom_up, shade_depth, shade_dof, shade_dof_down, shade_dof_gather, shade_gi,
+    shade_grass, shade_mesh, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
+    shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_shaft_march,
+    shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water, shade_water_filter,
+    shade_water_trace, skin_vertex, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -207,6 +208,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= WaterUniforms::SIZE).then(|| WaterUniforms::read_from(bytes))
     }
 
+    /// The grass's block, uniform slot 1 of its draw.
+    fn grass(&self) -> Option<GrassUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= GrassUniforms::SIZE).then(|| GrassUniforms::read_from(bytes))
+    }
+
     /// The light shafts' block, uniform slot 1 of their draw.
     fn shafts(&self) -> Option<ShaftUniforms> {
         let bytes = self.uniforms[1]?;
@@ -307,10 +314,12 @@ pub(super) fn run<P: Px>(
         let Some(frame) = bound.frame() else {
             continue;
         };
-        // A screen, motion or water program's slot 1 holds its own block,
-        // not a material.
+        // A screen, motion, water or grass program's slot 1 holds its own
+        // block, not a material.
         let material = match bound.material() {
-            _ if program.moves() || program.water() => MaterialUniforms::default(),
+            _ if program.moves() || program.water() || program.grass() => {
+                MaterialUniforms::default()
+            }
             Some(m) => m,
             None if program.screen() => MaterialUniforms::default(),
             None => continue,
@@ -389,6 +398,14 @@ pub(super) fn run<P: Px>(
         } else {
             WaterUniforms::default()
         };
+        let grass = if program.grass() {
+            let Some(grass) = bound.grass() else {
+                continue;
+            };
+            grass
+        } else {
+            GrassUniforms::default()
+        };
         let ssr = if program == SceneProgram::Ssr {
             let Some(ssr) = bound.ssr() else {
                 continue;
@@ -424,6 +441,7 @@ pub(super) fn run<P: Px>(
             shafts: &shafts,
             ssr: &ssr,
             water: &water,
+            grass: &grass,
             blur: &blur,
             motion: &motion,
             bound: &bound,
@@ -472,8 +490,8 @@ pub(super) fn run<P: Px>(
                 moved: [instance.motion[0], instance.motion[1], instance.motion[2]],
             };
             // A screen or water program reads no instance, so draws whatever
-            // fade the one it is given has.
-            if flat.fade <= 0.0 && !program.screen() && !program.water() {
+            // fade the one it is given has; a grass tile is no mesh's.
+            if flat.fade <= 0.0 && !program.screen() && !program.water() && !program.grass() {
                 continue;
             }
             // A motion program draws nothing of an instance that did not
@@ -506,6 +524,20 @@ pub(super) fn run<P: Px>(
                             vary: Varyings {
                                 world,
                                 uv: base,
+                                ..Varyings::default()
+                            },
+                        };
+                    }
+                    if program.grass() {
+                        // A blade grown from the tile; its `t`, flower and
+                        // tint as its tangent.
+                        let g = grass_vertex(&frame, &grass, &instance, v.position);
+                        return Clip {
+                            pos: frame.clip(g.world),
+                            vary: Varyings {
+                                world: g.world,
+                                normal: g.normal,
+                                tangent: g.blade,
                                 ..Varyings::default()
                             },
                         };
@@ -553,6 +585,8 @@ struct Draw<'a> {
     ssr: &'a SsrUniforms,
     /// The water's block, for its.
     water: &'a WaterUniforms,
+    /// The grass's block, for its.
+    grass: &'a GrassUniforms,
     /// The motion blur's block, for its.
     blur: &'a MotionBlurUniforms,
     /// The motion pass's block, for its.
@@ -820,6 +854,7 @@ fn shade(
             draw.frame, draw.water, &fragment, draw.bound,
         )),
         SceneProgram::Water => Some(shade_water(draw.frame, draw.water, &fragment, draw.bound)),
+        SceneProgram::Grass => Some(shade_grass(draw.frame, draw.grass, &fragment, draw.bound)),
         SceneProgram::MotionStreak => Some(shade_motion_streak(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionTile => Some(shade_motion_tile(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionNear => Some(shade_motion_near(draw.blur, ndc, draw.bound)),
