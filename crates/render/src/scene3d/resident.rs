@@ -525,6 +525,7 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
         glass: [m.transmission, m.ior, m.thickness, 0.0],
         layers: [1.0; 4],
         terrain: [0.0; 4],
+        interior: [[0.0; 4]; 2],
     }
 }
 

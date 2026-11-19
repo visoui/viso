@@ -13,11 +13,11 @@ use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
-    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_TERRAIN,
-    MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms,
-    MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS,
-    SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS,
-    TaaUniforms, VertexExtra, WaterUniforms,
+    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL,
+    MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
+    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
+    SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms,
+    SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -2239,6 +2239,7 @@ impl SceneLane {
             ],
             layers: [1.0; 4],
             terrain: [0.0; 4],
+            interior: [[0.0; 4]; 2],
         }
     }
 
@@ -2268,6 +2269,10 @@ impl SceneLane {
         // its own way: none is read as the map it stands in for.
         if flags & MATERIAL_TERRAIN != 0 {
             flags = (flags | (0x1f * MATERIAL_UNMAPPED)) & !MATERIAL_NORMAL_MAP;
+        }
+        // A facade's fifth slot holds its rooms' pictures, read its own way.
+        if flags & MATERIAL_INTERIOR != 0 {
+            flags |= MATERIAL_UNMAPPED << 4;
         }
         uniforms.mode[3] = flags as f32;
         let mut bytes = [0u8; MaterialUniforms::SIZE];

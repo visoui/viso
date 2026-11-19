@@ -7,10 +7,10 @@ use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
     LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1,
-    MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, PROBE_CASCADES, REFLECT_SLOT,
-    SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot,
-    length, light_map_uv, normalize, probe_irradiance, scale, sub,
+    MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_TERRAIN, MATERIAL_UNMAPPED,
+    MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, PROBE_CASCADES,
+    REFLECT_SLOT, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross,
+    dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance, scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -139,6 +139,87 @@ pub fn faces_away(f: &MeshFragment, camera: [f32; 3]) -> bool {
         face = scale(face, -1.0);
     }
     dot(f.normal, face) < 0.0
+}
+
+/// How much of fragment `f` of facade `material` is wall (its base color's
+/// alpha `wall`, clamped), and the light of the room behind its window,
+/// seen along `v` towards the eye over geometric normal `n`.
+///
+/// The ray from the eye goes into the cell of the first texture coordinates
+/// that holds `f`, in units of the cell, `u` and `v` along the gradients of
+/// the coordinates across the surface; it meets the room's box (its depth
+/// as far as the back wall's size in the picture says) and the point it
+/// meets is read from the room's picture, one of a strip in slot 4 the
+/// cell's hash picks, as that picture's perspective places it. The cell's
+/// hash also says whether the room is lit; the glass passes what Fresnel
+/// does not reflect.
+fn interior(
+    material: &MaterialUniforms,
+    f: &MeshFragment,
+    n: [f32; 3],
+    v: [f32; 3],
+    wall: f32,
+    tex: &dyn SceneTextures,
+) -> (f32, [f32; 3]) {
+    let [ia, ib] = material.interior;
+    let wall = wall.clamp(0.0, 1.0);
+    let p2 = cross(f.world_dy, n);
+    let p1 = cross(n, f.world_dx);
+    let det = dot(f.world_dx, p2);
+    if det.abs() <= 0.0 || wall >= 1.0 {
+        return (wall, [0.0; 3]);
+    }
+    let gu = scale(add(scale(p2, f.uv_dx[0]), scale(p1, f.uv_dy[0])), 1.0 / det);
+    let gv = scale(add(scale(p2, f.uv_dx[1]), scale(p1, f.uv_dy[1])), 1.0 / det);
+    let far = ia[2].clamp(0.01, 0.99);
+    let depth = 1.0 / (1.0 - far) - 1.0;
+    let mut dir = [
+        -dot(gu, v) * ia[0],
+        -dot(gv, v) * ia[1],
+        dot(n, v) * ia[0] * length(gu) * depth,
+    ];
+    for d in &mut dir[..2] {
+        if d.abs() < 0.000001 {
+            *d = 0.000001;
+        }
+    }
+    dir[2] = dir[2].max(0.000001);
+    let cells = [f.uv[0] * ia[0], f.uv[1] * ia[1]];
+    let cell = [cells[0].floor(), cells[1].floor()];
+    let mut pos = [
+        (cells[0] - cell[0]) * 2.0 - 1.0,
+        (cells[1] - cell[1]) * 2.0 - 1.0,
+        -1.0,
+    ];
+    let k: [f32; 3] = core::array::from_fn(|i| (1.0 / dir[i]).abs() - pos[i] / dir[i]);
+    let k_min = k[0].min(k[1]).min(k[2]);
+    pos = core::array::from_fn(|i| pos[i] + dir[i] * k_min);
+    let t = (pos[2] * 0.5 + 0.5).clamp(0.0, 1.0);
+    let t = (1.0 - 1.0 / (t / depth + 1.0)) * (depth + 1.0);
+    let shrink = (1.0 + (far - 1.0) * t) * 0.5;
+    let iuv = [pos[0] * shrink + 0.5, pos[1] * shrink + 0.5];
+    let h = flake_hash(cell[0] as i32, cell[1] as i32);
+    let pictures = ia[3].max(1.0);
+    let pick = ((h & 255) as f32 / 256.0 * pictures)
+        .floor()
+        .min(pictures - 1.0);
+    let lit = if ((h >> 8) & 1023) as f32 / 1024.0 < ib[0] {
+        1.0
+    } else {
+        ib[1]
+    };
+    let at = [
+        (pick + iuv[0].clamp(0.002, 0.998)) / pictures,
+        iuv[1].clamp(0.002, 0.998),
+    ];
+    let per = [ia[0] / pictures, ia[1]];
+    let dx = [f.uv_dx[0] * per[0], f.uv_dx[1] * per[1]];
+    let dy = [f.uv_dy[0] * per[0], f.uv_dy[1] * per[1]];
+    let nv = dot(n, v).max(0.0);
+    let through = 1.0 - (0.04 + 0.96 * (1.0 - nv).powf(5.0));
+    let seen = tex.sample(4, at, dx, dy);
+    let k = lit * through * (1.0 - wall);
+    (wall, [seen[0] * k, seen[1] * k, seen[2] * k])
 }
 
 /// What terrain `material` shows at fragment `f`: the color its four
@@ -1308,6 +1389,13 @@ pub fn shade_mesh(
             if coated && coat[2] > 0.0 {
                 (n, flake_wide) = flaked(n, f, coat);
             }
+            // Behind a facade's windows, rooms.
+            let rooms_on = bits & MATERIAL_INTERIOR != 0;
+            let (wall, room) = if rooms_on {
+                interior(material, f, n_geom, v, base[3] / tint_a, tex)
+            } else {
+                (1.0, [0.0; 3])
+            };
             let mut layer_rough = 1.0;
             if bits & MATERIAL_TERRAIN != 0 {
                 let (blend, rough) = terrain(material, f, tex);
@@ -1315,8 +1403,14 @@ pub fn shade_mesh(
                 layer_rough = rough;
             }
             let mr = sample(1);
-            let metallic = (params[0] * mr[2]).clamp(0.0, 1.0);
-            let roughness = (params[1] * mr[1] * layer_rough).clamp(0.045, 1.0);
+            let mut metallic = (params[0] * mr[2]).clamp(0.0, 1.0);
+            let mut roughness = (params[1] * mr[1] * layer_rough).clamp(0.045, 1.0);
+            // A window is dark glass: no diffuse, smooth, reflecting.
+            if rooms_on {
+                c = c.map(|c| c * wall);
+                metallic *= wall;
+                roughness += (0.05 - roughness) * (1.0 - wall);
+            }
             // The occlusion map's, and the view's ambient occlusion where
             // this pixel is.
             // Read only while the view's occlusion or bounce light is on:
@@ -1340,7 +1434,10 @@ pub fn shade_mesh(
                 * ambient_occlusion
                 * f.vertex_occlusion(material);
             let glow = sample(4);
-            let emissive: [f32; 3] = core::array::from_fn(|i| glow[i] * material.emissive[i]);
+            let mut emissive: [f32; 3] = core::array::from_fn(|i| glow[i] * material.emissive[i]);
+            if rooms_on {
+                emissive = core::array::from_fn(|i| room[i] * emissive[i]);
+            }
 
             // A turned-down specular dims a dielectric's reflection, at
             // every angle; a metal's stays.

@@ -42,19 +42,18 @@ pub(crate) fn create<B: GpuBackend>(
     backend: &mut B,
     terrain: &Terrain,
 ) -> Option<MaterialId> {
-    let mut maps: [Option<TextureId>; 5] = [None; 5];
-    let images = terrain.layers.iter().map(|l| (&l.image, true));
-    for (slot, (image, color)) in images.chain([(&terrain.splat, false)]).enumerate() {
-        match image_on_device(backend, image, color, "scene-terrain") {
-            Some((t, _)) => maps[slot] = Some(t),
-            None => {
-                for t in maps.into_iter().flatten() {
-                    backend.destroy_texture(t);
-                }
-                return None;
-            }
-        }
-    }
+    let [a, b, c, d] = &terrain.layers;
+    let maps = maps_on_device(
+        backend,
+        [
+            Some((&a.image, true)),
+            Some((&b.image, true)),
+            Some((&c.image, true)),
+            Some((&d.image, true)),
+            Some((&terrain.splat, false)),
+        ],
+        "scene-terrain",
+    )?;
     let mut uniforms = SceneLane::uniforms_of(&Material {
         roughness: 1.0,
         ..Material::default()
@@ -75,4 +74,29 @@ pub(crate) fn create<B: GpuBackend>(
         address: AddressMode::Repeat,
     };
     Some(lane.create_material_owning(backend, &uniforms, maps, sampler))
+}
+
+/// `images` on the device, each as color or data, in its slot; `None`, and
+/// none kept, where one is empty or does not decode.
+pub(super) fn maps_on_device<B: GpuBackend>(
+    backend: &mut B,
+    images: [Option<(&ModelImage, bool)>; 5],
+    label: &'static str,
+) -> Option<[Option<TextureId>; 5]> {
+    let mut maps = [None; 5];
+    for (slot, image) in images.into_iter().enumerate() {
+        let Some((image, color)) = image else {
+            continue;
+        };
+        match image_on_device(backend, image, color, label) {
+            Some((t, _)) => maps[slot] = Some(t),
+            None => {
+                for t in maps.into_iter().flatten() {
+                    backend.destroy_texture(t);
+                }
+                return None;
+            }
+        }
+    }
+    Some(maps)
 }

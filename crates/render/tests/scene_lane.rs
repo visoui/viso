@@ -281,6 +281,7 @@ fn material() -> MaterialUniforms {
         glass: [0.0; 4],
         layers: [1.0; 4],
         terrain: [0.0; 4],
+        interior: [[0.0; 4]; 2],
     }
 }
 

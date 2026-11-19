@@ -15,9 +15,10 @@ use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
-    BakeScene, Camera, DepthOfField, FogVolume, Grass, GrassField, Highlight, Light, LightShafts,
-    Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame,
-    SceneMesh, ScreenReflections, Shadows, Shape, Terrain, TerrainLayer, Water, instance,
+    BakeScene, Camera, DepthOfField, FogVolume, Grass, GrassField, Highlight, Interior, Light,
+    LightShafts, Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes,
+    SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Terrain, TerrainLayer, Water,
+    instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -152,6 +153,7 @@ fn run_through(
 enum Floor {
     Of(Material),
     Terrain,
+    Interior,
 }
 
 /// A terrain of four 256 × 256 layers of noise, each its own color and
@@ -204,6 +206,41 @@ fn terrain() -> Terrain {
     }
 }
 
+/// A facade of windows framed by wall, over rooms from a strip of four
+/// 256 × 256 pictures, half of them lit.
+fn interior() -> Interior {
+    let mut facade = Vec::with_capacity(256 * 256 * 4);
+    for y in 0..256u32 {
+        for x in 0..256u32 {
+            let window = (x % 64).abs_diff(32) < 24 && (y % 64).abs_diff(32) < 20;
+            facade.extend([180, 170, 150, if window { 0 } else { 255 }]);
+        }
+    }
+    let mut rooms = Vec::with_capacity(1024 * 256 * 4);
+    for y in 0..256u32 {
+        for x in 0..1024u32 {
+            let k = (x / 256) as u8;
+            rooms.extend([
+                90 + 30 * k,
+                80 + (y / 4) as u8,
+                70 + (x % 256 / 4) as u8,
+                255,
+            ]);
+        }
+    }
+    Interior {
+        facade: Some(ModelImage::mipped(256, 256, facade, ImageKind::Color)),
+        rooms: ModelImage::mipped(1024, 256, rooms, ImageKind::Color),
+        pictures: 4,
+        across: [4.0, 4.0],
+        back: 0.5,
+        light: [1.0, 0.9, 0.7],
+        lit: 0.5,
+        dark: 0.1,
+        roughness: 0.8,
+    }
+}
+
 fn run_through_with(
     name: &str,
     lights: usize,
@@ -252,6 +289,9 @@ fn run_through_with(
             Floor::Terrain => r
                 .create_scene_terrain(&mut gpu, &terrain())
                 .expect("the terrain uploads"),
+            Floor::Interior => r
+                .create_scene_interior(&mut gpu, &interior())
+                .expect("the facade uploads"),
         });
     let mut fill = 0.0;
     let mut start = Instant::now();
@@ -689,12 +729,13 @@ fn what_car_paint_costs() {
 
 #[test]
 #[ignore]
-fn what_terrain_costs() {
+fn what_terrain_and_interiors_cost() {
     let on = Shadows::default();
     for _ in 0..6 {
         for (name, floor) in [
             ("plain floor", Floor::Of(Material::default())),
             ("terrain floor", Floor::Terrain),
+            ("interior floor", Floor::Interior),
         ] {
             run_through_with(
                 name,

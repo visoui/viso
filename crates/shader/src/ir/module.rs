@@ -1401,6 +1401,7 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("glass", IrType::F32X4),
         IrField::new("layers", IrType::F32X4),
         IrField::new("terrain", IrType::F32X4),
+        IrField::array("interior", IrType::F32X4, 2),
     ],
 };
 
@@ -7375,6 +7376,64 @@ if (mode.x > 1.5) {
         c = c * (l0.xyz * b.x + l1.xyz * b.y + l2.xyz * b.z + l3.xyz * b.w);
         layer_rough = dot(float4(material.layers), b);
     }
+    // Behind a facade's windows, rooms: the ray from the eye, in cells of
+    // the first texture coordinates, met with its room's box and read from
+    // a picture of the room seen straight on, lit as far as the room is.
+    bool rooms_on = (bits & 131072u) != 0u;
+    float wall = 1.0;
+    float3 room = float3(0.0);
+    if (rooms_on) {
+        float4 ia = float4(material.interior[0]);
+        float4 ib = float4(material.interior[1]);
+        wall = clamp(base.w / tint_a, 0.0, 1.0);
+        float3 p2 = cross(world_ddy, n_geom);
+        float3 p1 = cross(n_geom, world_ddx);
+        float det = dot(world_ddx, p2);
+        if (abs(det) > 0.0 && wall < 1.0) {
+            float3 gu = (p2 * uv_dx.x + p1 * uv_dy.x) / det;
+            float3 gv = (p2 * uv_dx.y + p1 * uv_dy.y) / det;
+            float far = clamp(ia.z, 0.01, 0.99);
+            float depth = 1.0 / (1.0 - far) - 1.0;
+            float3 dir = float3(-dot(gu, v) * ia.x, -dot(gv, v) * ia.y,
+                dot(n_geom, v) * ia.x * length(gu) * depth);
+            if (abs(dir.x) < 0.000001) {
+                dir.x = 0.000001;
+            }
+            if (abs(dir.y) < 0.000001) {
+                dir.y = 0.000001;
+            }
+            dir.z = max(dir.z, 0.000001);
+            float2 cells = in.uv * float2(ia.x, ia.y);
+            float2 cell = floor(cells);
+            float3 pos = float3((cells - cell) * 2.0 - 1.0, -1.0);
+            float3 id = 1.0 / dir;
+            float3 k = abs(id) - pos * id;
+            pos = pos + dir * min(min(k.x, k.y), k.z);
+            float t = clamp(pos.z * 0.5 + 0.5, 0.0, 1.0);
+            t = (1.0 - 1.0 / (t / depth + 1.0)) * (depth + 1.0);
+            float2 iuv = pos.xy * ((1.0 + (far - 1.0) * t) * 0.5) + float2(0.5);
+            uint rx = uint(int(cell.x) + 1048576);
+            uint ry = uint(int(cell.y) + 1048576);
+            uint rh = (rx * 2376512323u) ^ (ry * 3625334849u);
+            rh = rh ^ (rh >> 16u);
+            rh = rh * 2146121005u;
+            rh = rh ^ (rh >> 15u);
+            rh = rh * 2221713035u;
+            rh = rh ^ (rh >> 16u);
+            float pictures = max(ia.w, 1.0);
+            float pick = min(floor(float(rh & 255u) / 256.0 * pictures), pictures - 1.0);
+            float lit = ib.y;
+            if (float((rh >> 8u) & 1023u) / 1024.0 < ib.x) {
+                lit = 1.0;
+            }
+            float2 at = float2((pick + clamp(iuv.x, 0.002, 0.998)) / pictures, clamp(iuv.y, 0.002, 0.998));
+            float2 per = float2(ia.x / pictures, ia.y);
+            float nv_room = max(dot(n_geom, v), 0.0);
+            float through = 1.0 - (0.04 + 0.96 * pow(1.0 - nv_room, 5.0));
+            room = emissive_tex.sample(material_samp, at, gradient2d(uv_dx * per, uv_dy * per)).xyz
+                * (lit * through * (1.0 - wall));
+        }
+    }
     float4 mr = float4(1.0);
     if ((bits & 1024u) == 0u) {
         mr = mr_tex.sample(material_samp, uv_set(bits, 8u, in.uv, uv1),
@@ -7382,6 +7441,12 @@ if (mode.x > 1.5) {
     }
     float metallic = clamp(params.x * mr.z, 0.0, 1.0);
     float roughness = clamp(params.y * mr.y * layer_rough, 0.045, 1.0);
+    // A window is dark glass: no diffuse, smooth, reflecting.
+    if (rooms_on) {
+        c = c * wall;
+        metallic = metallic * wall;
+        roughness = roughness + (0.05 - roughness) * (1.0 - wall);
+    }
     // The occlusion map's, and the view's ambient occlusion where this
     // pixel is.
     float4 occ_params = float4(u.occlusion);
@@ -7404,6 +7469,9 @@ if (mode.x > 1.5) {
     if ((bits & 8192u) == 0u) {
         emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, in.uv, uv1),
             gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz * emissive;
+    }
+    if (rooms_on) {
+        emissive = room * emissive;
     }
 
     // A turned-down specular dims a dielectric's reflection, at every

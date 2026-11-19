@@ -1136,7 +1136,7 @@ pub struct FrameUniforms {
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 128 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 160 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1172,6 +1172,12 @@ pub struct MaterialUniforms {
     /// wide the band of height over which neighbouring layers mix (`0.0`
     /// a hard edge), then unused.
     pub terrain: [f32; 4],
+    /// Under [`MATERIAL_INTERIOR`]: how many rooms lie across one unit of
+    /// the first texture coordinates along `u` and along `v`, how large a
+    /// room's back wall is in its picture (`0.5` a cube), how many pictures
+    /// the strip in slot 4 holds; then the share of rooms lit (`0.0` to
+    /// `1.0`) and how bright an unlit one is beside a lit one, then unused.
+    pub interior: [[f32; 4]; 2],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1655,6 +1661,15 @@ pub const MATERIAL_COAT: u32 = 32768;
 /// highest, mixed over [`MaterialUniforms::terrain`]'s band.
 pub const MATERIAL_TERRAIN: u32 = 65536;
 
+/// [`MaterialUniforms::mode`]`[3]` flag: a facade over rooms, its base
+/// color's alpha its wall (`1`) or window (`0`). Behind a window, the room
+/// of its cell of the first texture coordinates: the ray from the eye met
+/// with the room's walls, floor, ceiling or back, its color read from a
+/// picture of the room seen straight on (one of a strip of them, slot 4)
+/// and lit by the material's emission, as far as the room is lit. Over it,
+/// the window's glass reflects.
+pub const MATERIAL_INTERIOR: u32 = 131072;
+
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
 /// roughness level, the level `k` map `ENV_WIDTH >> k` by
@@ -1779,7 +1794,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 128);
+as_bytes!(MaterialUniforms, 160);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);

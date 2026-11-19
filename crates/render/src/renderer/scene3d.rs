@@ -127,6 +127,19 @@ impl Renderer {
         crate::scene3d::create_terrain(&mut self.scene3d, backend, terrain)
     }
 
+    /// Make a material drawing `interior`'s facade with rooms behind its
+    /// windows, for scenes to draw building meshes in with
+    /// [`SceneFrame::push_with`]; it owns the images it uploads, destroyed
+    /// with it by [`release_scene_material`](Self::release_scene_material).
+    /// `None` where an image is empty or does not decode on the device.
+    pub fn create_scene_interior<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        interior: &crate::scene3d::Interior,
+    ) -> Option<MaterialId> {
+        crate::scene3d::create_interior(&mut self.scene3d, backend, interior)
+    }
+
     /// Destroy a material [`create_scene_material`](Self::create_scene_material)
     /// made. Its id may be handed out again; a frame that still names it
     /// draws in whatever material holds the id then. A built-in material
