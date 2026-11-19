@@ -4,7 +4,8 @@
 //! depth of field blurs what is out of focus alone; the motion blur
 //! streaks what moved along its motion alone; a look's table maps each
 //! color through it; an accumulation is the mean of its samples; a
-//! highlight rings what is highlighted, faintly where it is covered.
+//! highlight rings what is highlighted, faintly where it is covered; a
+//! frame's own passes take the picture in light or as shown.
 
 mod devices;
 
@@ -13,7 +14,7 @@ use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
     AutoExposure, Camera, ColorLut, DepthOfField, Grade, Material, MaterialId, MotionBlur, Outline,
-    Post, SceneFrame, Shape, ToneCurve, instance,
+    PassStage, Post, SceneFrame, ScenePass, Shape, ToneCurve, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -1611,6 +1612,231 @@ fn a_highlight_draws_alike_on_every_device_here() {
     use devices::Draw as _;
     let cpu = Highlighted.draw(&mut CpuRaster::new());
     for (device, px) in devices::on_devices(&Highlighted) {
+        let off = devices::differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}
+
+/// A pass multiplying the picture by `k`, as a `.vs` shader that samples
+/// its `picture` at `uv` and returns it times `k` compiles to.
+fn scaling(k: [f32; 4]) -> std::sync::Arc<viso_render::BrushProgram> {
+    scaling_through("picture", k)
+}
+
+/// [`scaling`], its texture named `texture`.
+fn scaling_through(texture: &str, k: [f32; 4]) -> std::sync::Arc<viso_render::BrushProgram> {
+    use viso_shader::program::brush::{declare_builtins, finish_builtins};
+    use viso_shader::program::{
+        BinaryOp, Binding, Block, BrushLayout, Expr, ExprKind, Function, Intrinsic, Program, Span,
+        Stage, Stmt, Texel, Ty, code,
+    };
+    let e = Expr::new;
+    let binding = |name: &str, ty| Binding {
+        name: name.into(),
+        ty,
+        span: Span::default(),
+    };
+    let mut program = Program {
+        name: "Scale".into(),
+        ..Program::default()
+    };
+    declare_builtins(&mut program, true, Span::default());
+    program
+        .textures
+        .push(binding(texture, Ty::Texture(Texel::Vec4F32)));
+    program.samplers.push(binding("pixels", Ty::Sampler));
+    let texel = e(
+        Ty::VEC4,
+        ExprKind::Intrinsic(
+            Intrinsic::Sample,
+            vec![
+                e(Ty::Texture(Texel::Vec4F32), ExprKind::Texture(0)),
+                e(Ty::Sampler, ExprKind::Sampler(0)),
+                e(Ty::VEC2, ExprKind::Varying(0)),
+            ],
+        ),
+    );
+    let by = e(
+        Ty::VEC4,
+        ExprKind::Construct(k.iter().map(|v| e(Ty::F32, ExprKind::F32(*v))).collect()),
+    );
+    let scaled = e(
+        Ty::VEC4,
+        ExprKind::Binary(BinaryOp::Mul, Box::new(texel), Box::new(by)),
+    );
+    program.fragment = Some(Function {
+        name: "fragment".into(),
+        stage: Some(Stage::Fragment),
+        params: 0,
+        builtins: Vec::new(),
+        ret: Ty::VEC4,
+        locals: Vec::new(),
+        body: Block(vec![Stmt::Return(Some(scaled))]),
+        span: Span::default(),
+    });
+    finish_builtins(&mut program, true, Span::default());
+    program.validate().expect("a valid program");
+    let interface = program.interface();
+    let layout = BrushLayout::new(&program, &interface).expect("a brush");
+    let code = [viso_gpu::ShaderLang::None, viso_gpu::ShaderLang::Msl]
+        .into_iter()
+        .map(|lang| code(&program, &interface, lang).expect("its code"))
+        .collect();
+    std::sync::Arc::new(viso_render::BrushProgram {
+        name: "Scale".into(),
+        layout,
+        code,
+    })
+}
+
+/// The gray cube, through `passes`.
+fn passed(
+    post: Post,
+    passes: &[(&std::sync::Arc<viso_render::BrushProgram>, PassStage)],
+) -> SceneFrame {
+    let mut f = frame(post);
+    f.clear_instances();
+    let turn = Quat::from_axis_angle(vec3(0.0, 0.0, 1.0), 0.5);
+    let color = LinearStraight::new(0.5, 0.5, 0.5, 1.0);
+    f.push_with(
+        Shape::Cube,
+        MaterialId::UNLIT,
+        instance(Vec3::ZERO, turn, Vec3::splat(1.6), color),
+    );
+    f.passes = passes
+        .iter()
+        .map(|(program, stage)| ScenePass::new((*program).clone(), &[], *stage).expect("a pass"))
+        .collect();
+    f
+}
+
+/// The BGRA bytes at `(x, y)`.
+fn bgra(px: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * W + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+
+#[test]
+fn a_light_pass_takes_the_picture_before_the_curve() {
+    let quarter = scaling([0.25, 0.25, 0.25, 1.0]);
+    let half = scaling([0.5, 0.5, 0.5, 1.0]);
+    let plain = Kit::new().draw(passed(Post::NONE, &[]));
+    let mut k = Kit::new();
+    let dim = k.draw(passed(Post::NONE, &[(&quarter, PassStage::Light)]));
+    assert!(k.r.take_scene_stats().post_passes > 0);
+    let (lit, dimmed) = (bgra(&plain, 48, 48)[2], bgra(&dim, 48, 48)[2]);
+    assert!(
+        dimmed + 40 < lit,
+        "a quarter of the light: {dimmed} against {lit}"
+    );
+    // The background black either way, the cube's hue kept.
+    assert_eq!(bgra(&dim, 2, 2), bgra(&plain, 2, 2));
+    let c = bgra(&dim, 48, 48);
+    assert!(c[0] == c[1] && c[1] == c[2], "{c:?}");
+    // Two halves run in turn, as a quarter.
+    let twice = Kit::new().draw(passed(
+        Post::NONE,
+        &[(&half, PassStage::Light), (&half, PassStage::Light)],
+    ));
+    let worst = twice
+        .iter()
+        .zip(&dim)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap();
+    assert!(worst <= 2, "two halves {worst} off a quarter");
+    // Taken away, the chain goes with it.
+    let back = k.draw(passed(Post::NONE, &[]));
+    assert_eq!(back, plain);
+    assert_eq!(k.r.take_scene_stats().post_passes, 0);
+}
+
+#[test]
+fn a_program_reading_no_picture_is_no_pass() {
+    let other = scaling_through("image", [1.0; 4]);
+    assert_eq!(
+        ScenePass::new(other, &[], PassStage::Light).err(),
+        Some(viso_render::scene3d::PassError::NoPicture)
+    );
+}
+
+#[test]
+fn a_display_pass_takes_the_picture_as_shown_last() {
+    let no_red = scaling([0.0, 1.0, 1.0, 1.0]);
+    let plain = Kit::new().draw(passed(Post::GLOW, &[]));
+    let cyan = Kit::new().draw(passed(Post::GLOW, &[(&no_red, PassStage::Display)]));
+    for (x, y) in [(48, 48), (20, 20)] {
+        let (a, b) = (bgra(&plain, x, y), bgra(&cyan, x, y));
+        assert_eq!(b[2], 0, "no red at {x} {y}: {b:?}");
+        assert!(
+            a[1].abs_diff(b[1]) <= 1 && a[0].abs_diff(b[0]) <= 1,
+            "{a:?} {b:?}"
+        );
+    }
+    // Behind a light pass and through the glow and the resolve as well.
+    let both = Kit::new().draw(passed(
+        Post::TEMPORAL,
+        &[
+            (&no_red, PassStage::Display),
+            (&scaling([1.0; 4]), PassStage::Light),
+        ],
+    ));
+    assert_eq!(bgra(&both, 48, 48)[2], 0);
+    assert!(bgra(&both, 48, 48)[1] > 60);
+}
+
+/// The gray cube through a light pass and a display pass, under TAA and
+/// the glow, drawn on a device.
+struct Passed;
+
+impl devices::Draw for Passed {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        use viso_gpu::{TextureDesc, TextureFormat};
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "passed",
+        });
+        let (dim, no_red) = (scaling([0.5, 0.5, 0.5, 1.0]), scaling([0.0, 1.0, 1.0, 1.0]));
+        for revision in 1..=3 {
+            let mut frame = passed(
+                Post::TEMPORAL,
+                &[(&dim, PassStage::Light), (&no_red, PassStage::Display)],
+            );
+            r.swap_scene(SLOT, &mut frame);
+            r.upload(
+                gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SLOT,
+                    revision,
+                    mask: None,
+                })],
+            );
+            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        }
+        gpu.read(target)
+    }
+}
+
+#[test]
+fn passes_draw_alike_on_every_device_here() {
+    use devices::Draw as _;
+    let cpu = Passed.draw(&mut CpuRaster::new());
+    for (device, px) in devices::on_devices(&Passed) {
         let off = devices::differing(&cpu, &px, 4);
         assert!(
             off * 100 < (W * H) as usize,

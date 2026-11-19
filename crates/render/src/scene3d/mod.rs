@@ -38,6 +38,7 @@ mod lut;
 pub mod model;
 mod occlusion;
 mod pages;
+mod pass;
 mod post;
 mod resident;
 mod shadow;
@@ -58,6 +59,7 @@ pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, AoQuality, Gi};
+pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, MotionBlur, Outline, Post, ToneCurve,
 };
@@ -363,6 +365,9 @@ pub struct SceneFrame {
     pub background: LinearStraight,
     /// What the picture goes through once drawn: bloom and FXAA.
     pub post: Post,
+    /// Passes of its own over the picture, `.vs` brush programs, in the
+    /// order they run within their stage.
+    pub passes: Vec<ScenePass>,
     /// How far behind the latest step it draws, `0.0` (where the step left
     /// everything) to `1.0` (where it found it): each instance is drawn
     /// back along its `motion` by this much.

@@ -555,6 +555,12 @@ pub(crate) const TILED: usize = usize::MAX - 10;
 pub(crate) const NEARED: usize = usize::MAX - 11;
 /// The motion blur's streaks: each pixel's streak and depth.
 pub(crate) const STREAKS: usize = usize::MAX - 12;
+/// The picture through a frame's light passes, in turn.
+pub(crate) const PASSED: usize = usize::MAX - 13;
+pub(crate) const PASSED_AGAIN: usize = usize::MAX - 14;
+/// The picture as shown, through a frame's display passes, in turn.
+pub(crate) const SHOWN: usize = usize::MAX - 15;
+pub(crate) const SHOWN_AGAIN: usize = usize::MAX - 16;
 
 /// How much of each fill's picture the resolve keeps.
 pub(crate) const TAA_KEEP: f32 = 0.1;
@@ -604,6 +610,8 @@ pub(crate) enum StepKind {
     MotionTile,
     MotionNear,
     MotionBlur,
+    /// The frame's pass of this index.
+    Pass(u8),
 }
 
 /// One pass of the chain, by index into its textures: 0 the picture, then
@@ -744,6 +752,65 @@ pub(crate) fn steps(
     (extra, steps)
 }
 
+/// `steps` through a frame's passes: those of `light` (the frame's pass
+/// indices, in order) just before the glow, the meter and the last pass,
+/// reading what they read and handing them what they leave; those of
+/// `display` after the last pass, which then writes the shown picture for
+/// them, the last of them into the targets.
+pub(crate) fn with_passes(steps: &mut Vec<Step>, light: &[u8], display: &[u8]) {
+    if !light.is_empty()
+        && let Some(at) = steps
+            .iter()
+            .position(|s| matches!(s.kind, StepKind::Down | StepKind::Meter | StepKind::Last))
+    {
+        let picture = steps[at].source;
+        let mut from = picture;
+        let passes: Vec<Step> = light
+            .iter()
+            .enumerate()
+            .map(|(n, &i)| {
+                let target = if n % 2 == 0 { PASSED } else { PASSED_AGAIN };
+                let step = Step {
+                    kind: StepKind::Pass(i),
+                    source: from,
+                    second: None,
+                    target,
+                };
+                from = target;
+                step
+            })
+            .collect();
+        for s in &mut steps[at..] {
+            if s.source == picture {
+                s.source = from;
+            }
+        }
+        steps.splice(at..at, passes);
+    }
+    if !display.is_empty()
+        && let Some(last) = steps.iter_mut().find(|s| s.target == OUTPUT)
+    {
+        last.target = SHOWN;
+        let mut from = SHOWN;
+        for (n, &i) in display.iter().enumerate() {
+            let target = if n + 1 == display.len() {
+                OUTPUT
+            } else if n % 2 == 0 {
+                SHOWN_AGAIN
+            } else {
+                SHOWN
+            };
+            steps.push(Step {
+                kind: StepKind::Pass(i),
+                source: from,
+                second: None,
+                target,
+            });
+            from = target;
+        }
+    }
+}
+
 fn bloom_steps(blooms: usize) -> (usize, Vec<Step>) {
     let mut steps = Vec::new();
     if blooms == 0 {
@@ -788,7 +855,7 @@ fn bloom_steps(blooms: usize) -> (usize, Vec<Step>) {
 pub(crate) fn level(t: usize, blooms: usize) -> u32 {
     if t == UNFOCUSED || t == DEFOCUSED {
         1
-    } else if t == 0 || t >= STREAKS {
+    } else if t == 0 || t >= SHOWN_AGAIN {
         0
     } else if t <= blooms {
         t as u32
@@ -843,7 +910,8 @@ pub(crate) fn uniforms(
         | StepKind::MotionStreak
         | StepKind::MotionTile
         | StepKind::MotionNear
-        | StepKind::MotionBlur => false,
+        | StepKind::MotionBlur
+        | StepKind::Pass(_) => false,
         StepKind::Last => post.fxaa,
     };
     let strength = if step.kind == StepKind::Last && step.second.is_some() {

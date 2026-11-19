@@ -25,6 +25,8 @@ use viso_gpu::{
     TextureFormat, TextureId,
 };
 use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel};
+
+use super::pass::{PassDraw, PassPipelines, PassStage};
 use viso_shader::scene_program_code;
 
 use super::Kinds;
@@ -33,8 +35,9 @@ use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_
 use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
-    self, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, NEARED, OUTLINED, OUTPUT, PREVIOUS,
-    RESOLVED, STREAKED, STREAKS, Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
+    self, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, NEARED, OUTLINED, OUTPUT, PASSED,
+    PASSED_AGAIN, PREVIOUS, RESOLVED, SHOWN, SHOWN_AGAIN, STREAKED, STREAKS, Step, StepKind,
+    TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
@@ -843,6 +846,11 @@ struct PostTargets {
     focus: Option<[TextureId; 3]>,
     /// With outlines, the picture with them.
     outlined: Option<TextureId>,
+    /// How many light and display passes it runs, and with them the
+    /// pictures through them, in turn.
+    passes: (usize, usize),
+    passed: Option<[TextureId; 2]>,
+    shown: Option<[TextureId; 2]>,
     /// With a highlight, the depth of what the frame highlights, and
     /// whether it holds what a fill drew: the next clears it even when
     /// nothing is highlighted.
@@ -869,6 +877,34 @@ struct PostTargets {
     /// The motion target holds what a fill wrote, or nothing yet: the next
     /// fill clears it even when nothing moves.
     motion_stale: bool,
+}
+
+/// A pass's draw this fill: its program's pipeline, its instance, its group
+/// for each history, and its uniforms.
+#[derive(Debug, Clone, Copy)]
+struct PassReady {
+    pipeline: PipelineId,
+    buffer: BufferId,
+    groups: [Option<BindGroupId>; 2],
+    uniforms: [u8; InlineUniforms::MAX],
+    uniform_size: usize,
+}
+
+impl PostTargets {
+    /// The picture a pass reading `t` reads, for history `h`.
+    fn picture(&self, t: usize, h: usize) -> Option<TextureId> {
+        match t {
+            RESOLVED => self.history.map(|x| x[h]),
+            OUTLINED => self.outlined,
+            FOCUSED => self.focus.map(|f| f[0]),
+            STREAKED => self.streak.map(|s| s[0]),
+            PASSED => self.passed.map(|p| p[0]),
+            PASSED_AGAIN => self.passed.map(|p| p[1]),
+            SHOWN => self.shown.map(|p| p[0]),
+            SHOWN_AGAIN => self.shown.map(|p| p[1]),
+            t => self.textures.get(t).copied(),
+        }
+    }
 }
 
 /// The meter's two texels, written in turn, and the depth it draws against.
@@ -962,6 +998,10 @@ struct Slot {
     draws: Vec<Draw>,
     /// What the frame highlights, drawn into the highlight's mask.
     highlights: Vec<Draw>,
+    /// What each of the frame's passes draws from, and what its draw is
+    /// this fill, where it draws.
+    pass_draws: Vec<PassDraw>,
+    pass_ready: Vec<Option<PassReady>>,
     shadow: Option<ShadowTargets>,
     /// Each shadow tile's frame uniform block, for its casters' draws, and
     /// the clearing quad's.
@@ -1106,6 +1146,8 @@ pub(crate) struct SceneLane {
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 13]; 2],
+    /// The frames' passes' pipelines.
+    pass_pipelines: PassPipelines,
     /// The motion program's pipelines by [`depth_index`], into a packed
     /// motion target and then into one of half floats.
     motion_pipelines: [[Option<PipelineId>; 4]; 2],
@@ -1284,6 +1326,9 @@ impl SceneLane {
         }
         for buffer in state.palettes {
             backend.destroy_buffer(buffer);
+        }
+        for draw in state.pass_draws {
+            draw.release(backend);
         }
         for (mesh, buffer, _) in state.morphs {
             backend.destroy_buffer(buffer);
@@ -2358,7 +2403,8 @@ impl SceneLane {
         let i = draw.slot.0 as usize;
         // A scene without a post chain as large as the surface may render
         // straight into it.
-        let post = self.slots.get(i)?.as_ref()?.frame.post.on();
+        let frame = &self.slots.get(i)?.as_ref()?.frame;
+        let post = frame.post.on() || !frame.passes.is_empty();
         let size = if used == surface && !post {
             used
         } else {
@@ -2531,7 +2577,22 @@ impl SceneLane {
         // device renders half floats, so the bloom is of the light and not
         // of its curve, and the history blends finer than a byte.
         let post = slot.frame.post;
-        let hdr = post.past_white() && backend.caps().renders_half_float;
+        // The frame's passes, by stage, as the chain runs them.
+        let (mut light, mut display) = (Vec::new(), Vec::new());
+        for (i, pass) in slot
+            .frame
+            .passes
+            .iter()
+            .enumerate()
+            .take(usize::from(u8::MAX))
+        {
+            match pass.stage {
+                PassStage::Light => light.push(i as u8),
+                PassStage::Display => display.push(i as u8),
+            }
+        }
+        let chained = post.on() || !light.is_empty() || !display.is_empty();
+        let hdr = (post.past_white() || !light.is_empty()) && backend.caps().renders_half_float;
         // The lights the fill lights with, the brightest first, and the
         // views of those that cast: a spot's one, a point light's six cube
         // faces, a touch wider than a quarter turn so their seams filter.
@@ -4072,8 +4133,9 @@ impl SceneLane {
             .lut
             .and_then(|id| self.luts.get(id.0 as usize).copied().flatten());
         if slot.post.as_ref().is_some_and(|c| {
-            !post.on()
+            !chained
                 || c.size != size
+                || c.passes != (light.len(), display.len())
                 || c.blooms != blooms
                 || c.hdr != hdr
                 || c.history.is_some() != post.resolves()
@@ -4086,7 +4148,7 @@ impl SceneLane {
         }) {
             release_post(backend, slot.post.take().expect("checked"));
         }
-        if post.on() {
+        if chained {
             if slot.post.is_none() {
                 // New histories hold nothing yet.
                 slot.taa_prev = None;
@@ -4107,6 +4169,7 @@ impl SceneLane {
                     post.highlight.on(),
                     post.motion_blur.on(),
                     look.map(|(t, _)| t),
+                    (&light, &display),
                 )
             });
             let mut bytes = [0u8; PostUniforms::SIZE];
@@ -4116,7 +4179,69 @@ impl SceneLane {
             // With TAA the picture is past white, and the motion target
             // holds half floats, where the device renders them.
             let half = hdr;
+            self.pass_pipelines.begin(backend);
+            slot.pass_ready.clear();
+            slot.pass_ready.resize(slot.frame.passes.len(), None);
+            if slot.pass_draws.len() > slot.frame.passes.len() {
+                for draw in slot.pass_draws.drain(slot.frame.passes.len()..) {
+                    draw.release(backend);
+                }
+            }
+            slot.pass_draws
+                .resize_with(slot.frame.passes.len(), PassDraw::default);
             for (step, &block) in chain.steps.iter().zip(&chain.blocks) {
+                if let StepKind::Pass(i) = step.kind {
+                    let i = usize::from(i);
+                    let pass = &slot.frame.passes[i];
+                    // The last of the display passes draws into the targets.
+                    let format = match step.target {
+                        PASSED | PASSED_AGAIN if chain.hdr => HDR_FORMAT,
+                        _ => COLOR_FORMAT,
+                    };
+                    slot.pass_ready[i] = 'ready: {
+                        let Some((pipeline, samplers)) =
+                            self.pass_pipelines.get(backend, &pass.program, format)
+                        else {
+                            break 'ready None;
+                        };
+                        let samplers = samplers.to_vec();
+                        let draw = &mut slot.pass_draws[i];
+                        let buffer = draw.write(backend, pass, size);
+                        let mut groups = [None; 2];
+                        let both = chain.history.is_some() || chain.meter.is_some();
+                        for (h, group) in groups.iter_mut().enumerate().take(1 + usize::from(both))
+                        {
+                            let Some(picture) = chain.picture(step.source, h) else {
+                                break 'ready None;
+                            };
+                            *group = draw.group(backend, pass, picture, &samplers, h);
+                            let layout = &pass.program.layout;
+                            if group.is_none()
+                                && (!layout.textures.is_empty() || !samplers.is_empty())
+                            {
+                                break 'ready None;
+                            }
+                        }
+                        if !both {
+                            groups[1] = groups[0];
+                        }
+                        let mut uniforms = [0u8; InlineUniforms::MAX];
+                        let layout = &pass.program.layout;
+                        layout.write_uniforms(
+                            &mut uniforms,
+                            [size[0] as f32, size[1] as f32],
+                            pass.time,
+                        );
+                        Some(PassReady {
+                            pipeline,
+                            buffer,
+                            groups,
+                            uniforms,
+                            uniform_size: layout.uniform_size as usize,
+                        })
+                    };
+                    continue;
+                }
                 if step.kind == StepKind::Taa {
                     let bound = post::level_used(used, size, 0);
                     let block_of = TaaUniforms {
@@ -4217,7 +4342,11 @@ impl SceneLane {
                 block_of.write_to(&mut bytes);
                 backend.write_buffer(block, 0, &bytes);
             }
-            for step in &chain.steps {
+            for step in chain
+                .steps
+                .iter()
+                .filter(|s| !matches!(s.kind, StepKind::Pass(_)))
+            {
                 let (k, past) = post_index(step.kind, hdr);
                 self.post_pipelines[past][k]
                     .get_or_insert_with(|| post_pipeline(backend, step.kind, past == 1));
@@ -4951,7 +5080,16 @@ impl SceneLane {
                 };
                 for (step, &group) in chain.steps.iter().zip(groups) {
                     let (k, past) = post_index(step.kind, hdr);
-                    let Some(pipeline) = self.post_pipelines[past][k] else {
+                    // A pass with its own program, or a step of the chain's.
+                    let own = match step.kind {
+                        StepKind::Pass(i) => match slot.pass_ready.get(usize::from(i)) {
+                            Some(Some(ready)) => Some(ready),
+                            _ => continue,
+                        },
+                        _ => None,
+                    };
+                    let Some(pipeline) = own.map(|r| r.pipeline).or(self.post_pipelines[past][k])
+                    else {
                         continue;
                     };
                     let level = post::level(step.target, chain.blooms);
@@ -4973,6 +5111,14 @@ impl SceneLane {
                             Some(o) => (o, targets.depth),
                             None => continue,
                         },
+                        (PASSED | PASSED_AGAIN, _) => match chain.passed {
+                            Some(p) => (p[usize::from(step.target == PASSED_AGAIN)], targets.depth),
+                            None => continue,
+                        },
+                        (SHOWN | SHOWN_AGAIN, _) => match chain.shown {
+                            Some(p) => (p[usize::from(step.target == SHOWN_AGAIN)], targets.depth),
+                            None => continue,
+                        },
                         (FOCUSED | UNFOCUSED | DEFOCUSED, _) => match chain.focus {
                             Some(f) if step.target == FOCUSED => (f[0], targets.depth),
                             Some(f) if step.target == UNFOCUSED => (f[1], chain.depths[0]),
@@ -4991,21 +5137,33 @@ impl SceneLane {
                     passes.push(RenderPass {
                         target: RenderTarget::Texture(target),
                         load: LoadOp::Clear([0.0; 4]),
-                        depth: Some(DepthAttachment {
+                        // A pass's program draws without a depth.
+                        depth: own.is_none().then_some(DepthAttachment {
                             texture: depth,
                             clear: 0.0,
                         }),
                         first_command: commands.len() as u32,
                         command_count: 1,
                     });
-                    commands.push(DrawCommand {
-                        pipeline,
-                        bind_group: Some(group),
-                        geometry,
-                        instance_buffer: instances,
-                        instance_offset,
-                        uniforms: InlineUniforms::EMPTY,
-                        scissor: Some((0, 0, w, h)),
+                    commands.push(match own {
+                        Some(ready) => DrawCommand {
+                            pipeline,
+                            bind_group: ready.groups[usize::from(odd)],
+                            geometry: Geometry::Generated { count: 1 },
+                            instance_buffer: ready.buffer,
+                            instance_offset: 0,
+                            uniforms: InlineUniforms::new(&ready.uniforms[..ready.uniform_size]),
+                            scissor: Some((0, 0, w, h)),
+                        },
+                        None => DrawCommand {
+                            pipeline,
+                            bind_group: Some(group),
+                            geometry,
+                            instance_buffer: instances,
+                            instance_offset,
+                            uniforms: InlineUniforms::EMPTY,
+                            scissor: Some((0, 0, w, h)),
+                        },
                     });
                 }
                 self.stats.post_passes += 1;
@@ -5088,8 +5246,10 @@ fn make_post<B: GpuBackend>(
     highlight: bool,
     motion_blur: bool,
     lut: Option<TextureId>,
+    (light, display): (&[u8], &[u8]),
 ) -> PostTargets {
-    let (extra, steps) = post::steps(blooms, taa, meter, focus, outline, motion_blur);
+    let (extra, mut steps) = post::steps(blooms, taa, meter, focus, outline, motion_blur);
+    post::with_passes(&mut steps, light, display);
     let texture = |backend: &mut B, level: u32, format, label| {
         let [width, height] = post::level_size(size, level);
         backend.create_texture(&TextureDesc {
@@ -5150,6 +5310,10 @@ fn make_post<B: GpuBackend>(
     });
     let outlined = outline.then(|| texture(backend, 0, format, "scene-outlined"));
     let highlighted = highlight.then(|| texture(backend, 0, SHADOW_FORMAT, "scene-highlighted"));
+    let passed =
+        (!light.is_empty()).then(|| [0, 1].map(|_| texture(backend, 0, format, "scene-passed")));
+    let shown = (!display.is_empty())
+        .then(|| [0, 1].map(|_| texture(backend, 0, COLOR_FORMAT, "scene-shown")));
     let focus = focus.then(|| {
         [
             texture(backend, 0, format, "scene-focused"),
@@ -5193,6 +5357,10 @@ fn make_post<B: GpuBackend>(
     });
     let resolve = |t: usize, h: usize| match (t, history, meter) {
         (OUTLINED, _, _) => outlined.expect("a chain with outlines"),
+        (PASSED, _, _) => passed.expect("a chain with light passes")[0],
+        (PASSED_AGAIN, _, _) => passed.expect("a chain with light passes")[1],
+        (SHOWN, _, _) => shown.expect("a chain with display passes")[0],
+        (SHOWN_AGAIN, _, _) => shown.expect("a chain with display passes")[1],
         (STREAKED, _, _) => streak.expect("a chain through a motion blur")[0],
         (STREAKS, _, _) => streak.expect("a chain through a motion blur")[1],
         (TILED, _, _) => streak.expect("a chain through a motion blur")[2],
@@ -5291,6 +5459,9 @@ fn make_post<B: GpuBackend>(
         view_depth,
         focus,
         outlined,
+        passes: (light.len(), display.len()),
+        passed,
+        shown,
         highlighted,
         highlight_stale: true,
         streak,
@@ -5390,6 +5561,8 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(chain.focus.into_iter().flatten())
         .chain(chain.outlined)
         .chain(chain.highlighted)
+        .chain(chain.passed.into_iter().flatten())
+        .chain(chain.shown.into_iter().flatten())
         .chain(chain.streak.into_iter().flatten())
     {
         backend.destroy_texture(texture);
@@ -5413,6 +5586,8 @@ fn post_index(kind: StepKind, hdr: bool) -> (usize, usize) {
         StepKind::MotionNear => 10,
         StepKind::MotionBlur => 11,
         StepKind::MotionStreak => 12,
+        // A pass draws with its own program's pipeline.
+        StepKind::Pass(_) => 0,
     };
     (k, usize::from(hdr && kind != StepKind::Last))
 }
@@ -5436,6 +5611,7 @@ fn post_pipeline<B: GpuBackend>(backend: &mut B, kind: StepKind, hdr: bool) -> P
         StepKind::MotionTile => SceneProgram::MotionTile,
         StepKind::MotionNear => SceneProgram::MotionNear,
         StepKind::MotionBlur => SceneProgram::MotionBlur,
+        StepKind::Pass(_) => unreachable!("a pass draws with its own program"),
     };
     // The streaks and tiles hold motion: half floats past white, else
     // packed.
