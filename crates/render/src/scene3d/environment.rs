@@ -27,6 +27,43 @@ pub struct Environment {
     pub(crate) texels: Vec<u16>,
     /// The diffuse irradiance over π, as the frame's uniforms hold it.
     pub(crate) sh: [[f32; 4]; 9],
+    /// The sun taken out of its light, where one was.
+    pub(crate) sun: Option<EnvironmentSun>,
+    /// The mean radiance about the horizon.
+    pub(crate) horizon: [f32; 3],
+}
+
+/// The sun a photographed sky holds, found and taken out of its light by
+/// [`Environment::from_equirect_sunlit`]: to light the scene as a
+/// frame's [`Lighting`](super::Lighting) does, casting shadows, rather
+/// than from the environment, which cannot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvironmentSun {
+    /// The unit direction toward it.
+    pub direction: [f32; 3],
+    /// The light it sheds on a face turned to it, over π: what a lighting's
+    /// color times its intensity holds.
+    pub light: [f32; 3],
+}
+
+/// How far from its brightest texel a sun's disc and glow reach, in
+/// radians.
+const SUN_REACH: f32 = 0.105;
+
+/// How far out the ring the sky about the sun is measured on reaches.
+const SUN_RING: f32 = 0.175;
+
+/// How much brighter than the sky's mean the brightest texel must be to be
+/// a sun.
+const SUN_OVER_MEAN: f32 = 40.0;
+
+/// How much brighter than the ring about it a texel must be to be the
+/// sun's.
+const SUN_OVER_RING: f32 = 3.0;
+
+/// The luminance of linear RGB `c`.
+fn luminance(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
 impl core::fmt::Debug for Environment {
@@ -146,6 +183,96 @@ impl Environment {
             image.height,
             &image.rgb(),
         ))
+    }
+
+    /// [`from_equirect`](Self::from_equirect) of a map with its sun taken
+    /// out: the texels near its brightest, where it is far brighter than
+    /// the sky's mean, that stand well over the ring of sky about them are
+    /// brought down to the ring's, and what they held over it becomes the
+    /// [`sun`](Self::sun), its direction their weighted mean. A map with no
+    /// such texel keeps its light and has no sun.
+    ///
+    /// # Panics
+    ///
+    /// If `radiance` holds fewer than `width × height` texels.
+    pub fn from_equirect_sunlit(width: u32, height: u32, radiance: &[[f32; 3]]) -> Environment {
+        let (w, h) = (width.max(1) as usize, height.max(1) as usize);
+        assert!(
+            radiance.len() >= w * h,
+            "an equirect map {w}×{h} texels large"
+        );
+        let mut map = Equirect {
+            width: w,
+            height: h,
+            texels: radiance[..w * h].to_vec(),
+        };
+        let sun = take_sun(&mut map);
+        let mut env = prefilter(map);
+        env.sun = sun;
+        env
+    }
+
+    /// [`from_hdr`](Self::from_hdr) with its sun taken out, as
+    /// [`from_equirect_sunlit`](Self::from_equirect_sunlit) takes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_hdr`](Self::from_hdr).
+    pub fn from_hdr_sunlit(bytes: &[u8]) -> Result<Environment, viso_image::AssetError> {
+        let image = viso_image::decode_hdr(bytes)?;
+        Ok(Environment::from_equirect_sunlit(
+            image.width,
+            image.height,
+            &image.rgb(),
+        ))
+    }
+
+    /// The environment of a painted or photographed panorama in an
+    /// ordinary image file (PNG, JPEG, WebP, …), its sRGB colors taken as
+    /// linear radiance times `strength`; or of an OpenEXR or Radiance
+    /// `.hdr` file, as [`from_hdr`](Self::from_hdr) takes it, times
+    /// `strength`.
+    ///
+    /// # Errors
+    ///
+    /// Bytes in no format the image decoder reads, or a malformed file.
+    pub fn from_image(bytes: &[u8], strength: f32) -> Result<Environment, viso_image::AssetError> {
+        let (width, height, mut radiance) = match viso_image::decode_hdr(bytes) {
+            Ok(image) => (image.width, image.height, image.rgb()),
+            Err(_) => {
+                let image = viso_image::raster::decode_straight(bytes)?;
+                let linear = |c: u8| {
+                    let c = f32::from(c) / 255.0;
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let texels = image
+                    .rgba
+                    .chunks_exact(4)
+                    .map(|p| [linear(p[0]), linear(p[1]), linear(p[2])])
+                    .collect();
+                (image.width, image.height, texels)
+            }
+        };
+        for t in &mut radiance {
+            *t = t.map(|c| c * strength);
+        }
+        Ok(Environment::from_equirect(width, height, &radiance))
+    }
+
+    /// The sun [`from_equirect_sunlit`](Self::from_equirect_sunlit) took
+    /// out of its light, if it found one.
+    pub fn sun(&self) -> Option<EnvironmentSun> {
+        self.sun
+    }
+
+    /// Its mean radiance about the horizon, a little below to a little
+    /// above: the color of distant air seen against it.
+    pub fn horizon(&self) -> [f32; 3] {
+        self.horizon
     }
 
     /// A sky that brightens from `horizon` to `sky` overhead, over ground
@@ -289,8 +416,11 @@ fn prefilter(source: Equirect) -> Environment {
             }
         }
     }
+    let horizon = horizon_of(&chain);
     Environment {
         texels,
+        sun: None,
+        horizon,
         sh: irradiance_sh(
             chain
                 .iter()
@@ -298,6 +428,112 @@ fn prefilter(source: Equirect) -> Environment {
                 .unwrap_or(&chain[chain.len() - 1]),
         ),
     }
+}
+
+/// The mean radiance between a little below the horizon and a little
+/// above, of the first of `chain` at most 256 texels wide.
+fn horizon_of(chain: &[Equirect]) -> [f32; 3] {
+    let map = chain
+        .iter()
+        .find(|m| m.width <= 256)
+        .unwrap_or(&chain[chain.len() - 1]);
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for y in 0..map.height {
+        let up = ((y as f32 + 0.5) / map.height as f32 * PI).cos();
+        if !(-0.05..=0.06).contains(&up) {
+            continue;
+        }
+        for t in &map.texels[y * map.width..(y + 1) * map.width] {
+            for i in 0..3 {
+                sum[i] += t[i];
+            }
+            n += 1.0;
+        }
+    }
+    if n == 0.0 {
+        // Too coarse to have a row there: the middle row.
+        let y = map.height / 2;
+        for t in &map.texels[y * map.width..(y + 1) * map.width] {
+            for i in 0..3 {
+                sum[i] += t[i];
+            }
+            n += 1.0;
+        }
+    }
+    sum.map(|s| s / n.max(1.0))
+}
+
+/// The sun of `map`, taken out of it: see
+/// [`Environment::from_equirect_sunlit`].
+fn take_sun(map: &mut Equirect) -> Option<EnvironmentSun> {
+    let (w, h) = (map.width, map.height);
+    let row_solid = |y: usize| {
+        let theta = (y as f32 + 0.5) / h as f32 * PI;
+        (2.0 * PI / w as f32) * (PI / h as f32) * theta.sin()
+    };
+    let uv = |x: usize, y: usize| [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+    let (mut total, mut peak, mut at) = (0.0f32, 0.0f32, 0usize);
+    for y in 0..h {
+        let solid = row_solid(y);
+        for x in 0..w {
+            let l = luminance(map.texels[y * w + x]);
+            total += l * solid;
+            if l > peak {
+                (peak, at) = (l, y * w + x);
+            }
+        }
+    }
+    let mean = total / (4.0 * PI);
+    if peak <= mean * SUN_OVER_MEAN || peak <= 0.0 {
+        return None;
+    }
+    let centre = direction(uv(at % w, at / w));
+    // The rows the ring reaches.
+    let row_of = |theta: f32| ((theta / PI * h as f32) as isize).clamp(0, h as isize - 1) as usize;
+    let theta_c = centre[1].clamp(-1.0, 1.0).acos();
+    let rows = row_of(theta_c - SUN_RING)..=row_of(theta_c + SUN_RING);
+    let (reach, ring_out) = (SUN_REACH.cos(), SUN_RING.cos());
+    let (mut ring, mut ring_n) = ([0.0f32; 3], 0.0f32);
+    for y in rows.clone() {
+        for x in 0..w {
+            let c = dot(direction(uv(x, y)), centre);
+            if c < reach && c >= ring_out {
+                let t = map.texels[y * w + x];
+                for i in 0..3 {
+                    ring[i] += t[i];
+                }
+                ring_n += 1.0;
+            }
+        }
+    }
+    let ring = ring.map(|r| r / ring_n.max(1.0));
+    let over = luminance(ring).max(mean) * SUN_OVER_RING;
+    let (mut light, mut toward) = ([0.0f32; 3], [0.0f32; 3]);
+    for y in rows {
+        let solid = row_solid(y);
+        for x in 0..w {
+            let d = direction(uv(x, y));
+            let t = &mut map.texels[y * w + x];
+            if dot(d, centre) < reach || luminance(*t) <= over {
+                continue;
+            }
+            let excess: [f32; 3] = core::array::from_fn(|i| (t[i] - ring[i]).max(0.0));
+            let weight = luminance(excess) * solid;
+            for i in 0..3 {
+                light[i] += excess[i] * solid / PI;
+                toward[i] += d[i] * weight;
+            }
+            *t = ring;
+        }
+    }
+    let length = dot(toward, toward).sqrt();
+    if length <= 0.0 {
+        return None;
+    }
+    Some(EnvironmentSun {
+        direction: toward.map(|t| t / length),
+        light,
+    })
 }
 
 /// The irradiance over π of `map` as nine spherical harmonic terms, each
@@ -366,6 +602,10 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
 fn normalize(a: [f32; 3]) -> [f32; 3] {
     let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
     if len > 0.0 { a.map(|v| v / len) } else { a }
@@ -375,6 +615,91 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
 mod tests {
     use super::*;
     use viso_gpu::f16_to_f32;
+
+    /// A 512 × 256 sky of `sky` with a sun toward `sun` a little over
+    /// half a degree wide, of radiance `bright`.
+    fn sunny(sky: [f32; 3], sun: [f32; 3], bright: f32) -> Vec<[f32; 3]> {
+        let (w, h) = (512usize, 256usize);
+        let sun = normalize(sun);
+        let mut map = vec![sky; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let d = direction([(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32]);
+                if dot(d, sun) > 0.006f32.cos() {
+                    map[y * w + x] = [bright, bright * 0.95, bright * 0.85];
+                }
+            }
+        }
+        map
+    }
+
+    #[test]
+    fn a_photographed_sun_is_taken_out_of_the_sky_into_a_light() {
+        let toward = [0.3, 0.6, -0.74];
+        let map = sunny([0.4, 0.5, 0.7], toward, 20_000.0);
+        // What the sun's texels hold over the sky, on a face turned to it.
+        let (w, h) = (512usize, 256usize);
+        let mut want = 0.0f32;
+        for y in 0..h {
+            let theta = (y as f32 + 0.5) / h as f32 * PI;
+            let solid = (2.0 * PI / w as f32) * (PI / h as f32) * theta.sin();
+            for x in 0..w {
+                let r = map[y * w + x][0];
+                if r > 1.0 {
+                    want += (r - 0.4) * solid / PI;
+                }
+            }
+        }
+        let env = Environment::from_equirect_sunlit(512, 256, &map);
+        let sun = env.sun().expect("a sun");
+        let d = normalize(toward);
+        assert!(dot(sun.direction, d) > 0.9998, "{:?}", sun.direction);
+        assert!((sun.light[0] - want).abs() < want * 0.02, "{sun:?}, {want}");
+        assert!(sun.light[2] < sun.light[0]);
+        // What is left lights as the sky alone does.
+        let left = env.irradiance([0.0, 1.0, 0.0]);
+        assert!((left[0] - 0.4).abs() < 0.03, "{left:?}");
+        // Without taking it, the sky's light holds it.
+        let whole = Environment::from_equirect(512, 256, &map);
+        assert!(whole.sun().is_none());
+        assert!(whole.irradiance(d)[0] > 0.4 + want * 0.5);
+    }
+
+    #[test]
+    fn a_painted_panorama_lights_by_its_colors_in_linear_light() {
+        // A flat 16 × 8 picture of sRGB (188, 137, 255): linear about
+        // (0.5, 0.25, 1).
+        let bgra: Vec<u8> = [255u8, 137, 188, 255].repeat(128);
+        let png = viso_image::snapshot::Image::from_bgra8(16, 8, &bgra).to_png();
+        let env = Environment::from_image(&png, 2.0).expect("decodes");
+        let e = env.irradiance([0.0, 1.0, 0.0]);
+        for (a, b) in e.iter().zip([1.0, 0.5, 2.0]) {
+            assert!((a - b).abs() < 0.05, "{e:?}");
+        }
+        assert!(Environment::from_image(b"not an image", 1.0).is_err());
+    }
+
+    #[test]
+    fn an_overcast_sky_has_no_sun() {
+        let map = sunny([0.4, 0.5, 0.7], [0.0, 1.0, 0.2], 2.0);
+        assert!(
+            Environment::from_equirect_sunlit(512, 256, &map)
+                .sun()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_horizon_is_the_color_about_it() {
+        let env = Environment::gradient([0.6, 0.7, 1.0], [0.4, 0.3, 0.2], [0.1, 0.1, 0.1]);
+        // Its rows nearest, a little above and below, half way to the sky
+        // and the ground.
+        let c = env.horizon();
+        for (a, b) in c.iter().zip([0.4, 0.3, 0.2]) {
+            assert!((a - b).abs() < 0.1, "{c:?}");
+        }
+        assert!(c[0] > c[1] && c[1] > c[2], "{c:?}");
+    }
 
     #[test]
     fn a_constant_environment_is_its_constant_everywhere() {

@@ -60,7 +60,7 @@ pub use bake::{BakeScene, OcclusionBake, SunBake, Unwrapped};
 use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;
-pub use environment::Environment;
+pub use environment::{Environment, EnvironmentSun};
 pub use fog::FogVolume;
 pub use grass::{Grass, GrassField};
 use group::GroupRef;
@@ -415,7 +415,51 @@ impl Default for Lighting {
     }
 }
 
+/// The light on an upward face of the default lighting, its sky's and its
+/// sun's, by luminance: what [`Lighting::from_environment`] exposes an
+/// environment's to.
+const DEFAULT_LIGHT: f32 = 1.149;
+
 impl Lighting {
+    /// The default lighting driven by `env`: lit by its
+    /// [`sun`](Environment::sun) where it has one, none otherwise; exposed
+    /// so an upward face is as bright as under the default lighting,
+    /// however bright the environment's light; fogged in the color of its
+    /// [`horizon`](Environment::horizon), exposed alike. Set the
+    /// environment as the frame's too.
+    pub fn from_environment(env: &Environment) -> Lighting {
+        let defaults = Lighting::default();
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let (direction, color, intensity) = match env.sun() {
+            Some(sun) => {
+                let brightest = sun.light.iter().copied().fold(0.0f32, f32::max);
+                let d = sun.direction;
+                (
+                    vec3(d[0], d[1], d[2]),
+                    sun.light.map(|c| c / brightest.max(1e-12)),
+                    brightest,
+                )
+            }
+            None => (defaults.direction, defaults.color, 0.0),
+        };
+        let up = vec3(0.0, 1.0, 0.0);
+        let sun_up = intensity * lum(color) * direction.normalize().dot(up).max(0.0);
+        let light = lum(env.irradiance([0.0, 1.0, 0.0])) + sun_up;
+        let exposure = if light > 0.0 {
+            DEFAULT_LIGHT / light
+        } else {
+            1.0
+        };
+        Lighting {
+            direction,
+            color,
+            intensity,
+            exposure,
+            fog: env.horizon().map(|c| c * exposure),
+            ..defaults
+        }
+    }
+
     /// The environment of a frame that names none: [`Environment::gradient`]
     /// of its sky and ground.
     pub fn sky_environment(&self) -> Environment {
@@ -1464,6 +1508,53 @@ impl Bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_environment_drives_the_lighting_and_keeps_an_upward_face_as_bright() {
+        // The default sky's environment exposes as the default lighting.
+        let defaults = Lighting::default();
+        let env = defaults.sky_environment();
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let sun = lum(defaults.color) * defaults.direction.normalize().y;
+        let light = lum(env.irradiance([0.0, 1.0, 0.0])) + sun;
+        assert!((light - DEFAULT_LIGHT).abs() < 0.002, "{light}");
+        // A sky a thousand times as bright, its sun taken out: lit by it,
+        // exposed down as far, fogged in its horizon's color.
+        let (w, h) = (256usize, 128usize);
+        let toward = vec3(-0.5, 0.7, 0.3).normalize();
+        let mut map = vec![[300.0, 360.0, 450.0]; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+                let (phi, theta) = (
+                    (u - 0.5) * 2.0 * core::f32::consts::PI,
+                    v * core::f32::consts::PI,
+                );
+                let d = vec3(
+                    phi.sin() * theta.sin(),
+                    theta.cos(),
+                    -phi.cos() * theta.sin(),
+                );
+                if d.dot(toward) > 0.9995 {
+                    map[y * w + x] = [4.0e6, 3.8e6, 3.4e6];
+                }
+            }
+        }
+        let env = Environment::from_equirect_sunlit(w as u32, h as u32, &map);
+        let lit = Lighting::from_environment(&env);
+        assert!(lit.direction.dot(toward) > 0.999, "{:?}", lit.direction);
+        assert!(lit.intensity > 100.0 && lit.color[0] == 1.0 && lit.color[2] < 0.95);
+        let up =
+            lum(env.irradiance([0.0, 1.0, 0.0])) + lit.intensity * lum(lit.color) * lit.direction.y;
+        assert!((up * lit.exposure - DEFAULT_LIGHT).abs() < 0.01);
+        let fog = lit.fog.map(|c| c / lit.exposure);
+        assert!((fog[0] - 300.0).abs() < 10.0 && fog[2] > fog[0], "{fog:?}");
+        // With no sun, no direct light.
+        let overcast =
+            Lighting::from_environment(&Environment::from_equirect(16, 8, &[[2.0; 3]; 128]));
+        assert_eq!(overcast.intensity, 0.0);
+        assert!((overcast.exposure * 2.0 - DEFAULT_LIGHT).abs() < 0.05);
+    }
 
     fn cam(eye: Vec3) -> Camera {
         Camera {
