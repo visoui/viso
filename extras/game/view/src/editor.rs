@@ -31,7 +31,7 @@ use viso_game::kit::CameraView;
 #[cfg(feature = "editor")]
 use viso_game::scene_edit::{add_prefab, add_scatter, add_sculpt, place_keyed_hash, terrain_scene};
 use viso_game::{EntityId, Extracted, GameWorld, Keyed, Transform};
-use viso_ui::scene3d::{LinearStraight, SceneFrame, Shape, Vec3, affine};
+use viso_ui::scene3d::{LinearStraight, SceneFrame, Vec3};
 #[cfg(feature = "editor")]
 use viso_view::source_edit::SourceEdit;
 
@@ -421,14 +421,14 @@ impl Editor {
         }
     }
 
-    /// Outlines the World's cells and regions into `frame`, seen through
-    /// `view`: the static cells' geometry, the streamed cells by state and
-    /// the regions holding rows by how they are simulated
+    /// Outlines the World's cells and regions into `frame`, over
+    /// everything: the static cells' geometry, the streamed cells by state
+    /// and the regions holding rows by how they are simulated
     /// ([`cell_overlays`]).
-    pub fn draw_overlays(&self, frame: &mut SceneFrame, view: &CameraView, world: &GameWorld) {
+    pub fn draw_overlays(&self, frame: &mut SceneFrame, world: &GameWorld) {
         for o in cell_overlays(world) {
             let (c, h) = ((o.min + o.max) * 0.5, (o.max - o.min) * 0.5);
-            outline_in(frame, view.eye, c, h, o.kind.color());
+            outline_in(frame, c, h, o.kind.color());
         }
     }
 
@@ -451,9 +451,8 @@ impl Editor {
     /// Draws the selection's box and gizmo into `frame`, seen through
     /// `view`, `bodies` as drawn.
     pub fn draw(&self, frame: &mut SceneFrame, view: &CameraView, bodies: &[Extracted]) {
-        let eye = view.eye;
         if let Some(hit) = self.selected_static {
-            outline(frame, eye, hit.centre, hit.half);
+            outline(frame, hit.centre, hit.half);
             return;
         }
         let Some(id) = self.selected else {
@@ -463,21 +462,21 @@ impl Editor {
             return;
         };
         let (c, h) = (body.position, body.half_extents);
-        outline(frame, eye, c, h);
+        outline(frame, c, h);
         let mode = self.drag.map_or(GizmoMode::Move, |(_, d)| d.mode);
         for (from, to, color) in gizmo_lines(mode, c, Self::size(view, c)) {
-            line(frame, eye, from, to, color);
+            line(frame, from, to, color);
         }
     }
 }
 
 /// The selection's box about `c`, `h` its half extents.
-fn outline(frame: &mut SceneFrame, eye: Vec3, c: Vec3, h: Vec3) {
-    outline_in(frame, eye, c, h, SELECTED);
+fn outline(frame: &mut SceneFrame, c: Vec3, h: Vec3) {
+    outline_in(frame, c, h, SELECTED);
 }
 
 /// The box about `c`, `h` its half extents, outlined in `color`.
-fn outline_in(frame: &mut SceneFrame, eye: Vec3, c: Vec3, h: Vec3, color: [f32; 3]) {
+fn outline_in(frame: &mut SceneFrame, c: Vec3, h: Vec3, color: [f32; 3]) {
     let corner = |i: u32| {
         let s = |bit: u32| if i & bit != 0 { 1.0 } else { -1.0 };
         c + Vec3::new(h.x * s(1), h.y * s(2), h.z * s(4))
@@ -485,31 +484,14 @@ fn outline_in(frame: &mut SceneFrame, eye: Vec3, c: Vec3, h: Vec3, color: [f32; 
     for i in 0..8u32 {
         for bit in [1, 2, 4] {
             if i & bit == 0 {
-                line(frame, eye, corner(i), corner(i | bit), color);
+                line(frame, corner(i), corner(i | bit), color);
             }
         }
     }
 }
 
-/// A line from `from` to `to` in `color`, a thin unlit box as thick as a
-/// pixel or so is seen from `eye`.
-fn line(frame: &mut SceneFrame, eye: Vec3, from: Vec3, to: Vec3, color: [f32; 3]) {
-    let along = (to - from) * 0.5;
-    let centre = from + along;
-    let t = (eye.distance(centre) * 0.0025).max(1e-3);
-    if along.length() < 1e-6 {
-        return;
-    }
-    let unit = along.normalize();
-    let other = if unit.y.abs() < 0.9 {
-        Vec3::new(0.0, 1.0, 0.0)
-    } else {
-        Vec3::new(1.0, 0.0, 0.0)
-    };
-    let side = unit.cross(other).normalize();
-    let across = side.cross(unit);
-    let (a, b, c) = (along, side * t, across * t);
-    let linear = [[a.x, b.x, c.x], [a.y, b.y, c.y], [a.z, b.z, c.z]];
+/// A line from `from` to `to` in `color`, over everything.
+fn line(frame: &mut SceneFrame, from: Vec3, to: Vec3, color: [f32; 3]) {
     let color = LinearStraight::new(color[0], color[1], color[2], 1.0);
-    frame.push_unlit(Shape::Cube, affine(&linear, centre.to_array(), color));
+    frame.push_line_over(from, to, color, 2.0);
 }

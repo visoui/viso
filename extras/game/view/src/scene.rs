@@ -400,37 +400,14 @@ pub(crate) struct Models<'a, 'b> {
 
 /// The color of debug shapes.
 const DEBUG: [f32; 3] = [0.25, 1.0, 0.35];
-/// How thick a debug line is per metre of distance from the eye: about two
-/// pixels at a common field of view and window size.
-const DEBUG_THICKNESS: f32 = 0.003;
+/// How wide a debug line is, in pixels.
+const DEBUG_WIDTH: f32 = 2.0;
 
-/// Pushes a debug line from `from` to `to` into `frame`, seen from `eye`.
-fn push_line(frame: &mut SceneFrame, eye: Vec3, from: Vec3, to: Vec3) {
-    let along = (to - from) * 0.5;
-    let centre = from + along;
-    let t = (eye.distance(centre) * DEBUG_THICKNESS).max(1e-3);
-    let unit = if along.length() > 1e-6 {
-        along.normalize()
-    } else {
-        vec3(1.0, 0.0, 0.0)
-    };
-    // Any two axes across the line.
-    let other = if unit.y.abs() < 0.9 {
-        vec3(0.0, 1.0, 0.0)
-    } else {
-        vec3(1.0, 0.0, 0.0)
-    };
-    let side = unit.cross(other).normalize();
-    let across = side.cross(unit);
-    let a = if along.length() > 1e-6 {
-        along
-    } else {
-        unit * t
-    };
-    let (b, c) = (side * t, across * t);
-    let linear = [[a.x, b.x, c.x], [a.y, b.y, c.y], [a.z, b.z, c.z]];
+/// A debug line from `from` to `to`, two pixels wide, hidden behind what
+/// stands in front of it.
+fn push_line(frame: &mut SceneFrame, from: Vec3, to: Vec3) {
     let color = LinearStraight::new(DEBUG[0], DEBUG[1], DEBUG[2], 1.0);
-    frame.push_unlit(Shape::Cube, affine(&linear, centre.to_array(), color));
+    frame.push_line(from, to, color, DEBUG_WIDTH);
 }
 
 /// A bar's width and height, in metres, and how far its fill stands in
@@ -472,9 +449,9 @@ fn push_bar(frame: &mut SceneFrame, camera: &Camera, bar: &StageBar) {
 
 /// Pushes a debug shape into `frame`, seen from `eye`: a line, or a box's
 /// twelve edges.
-fn push_debug(frame: &mut SceneFrame, eye: Vec3, shape: &DebugShape) {
+fn push_debug(frame: &mut SceneFrame, shape: &DebugShape) {
     match *shape {
-        DebugShape::Line { from, to } => push_line(frame, eye, from, to),
+        DebugShape::Line { from, to } => push_line(frame, from, to),
         DebugShape::Box {
             center,
             half_extents,
@@ -487,7 +464,7 @@ fn push_debug(frame: &mut SceneFrame, eye: Vec3, shape: &DebugShape) {
             for i in 0..8u32 {
                 for bit in [1, 2, 4] {
                     if i & bit == 0 {
-                        push_line(frame, eye, corner(i), corner(i | bit));
+                        push_line(frame, corner(i), corner(i | bit));
                     }
                 }
             }
@@ -1375,7 +1352,7 @@ impl WorldScene {
             frame.push_sprite(SceneSprite::new(s.position, s.size * 0.5, color));
         }
         for shape in &self.shapes {
-            push_debug(frame, camera.eye, shape);
+            push_debug(frame, shape);
         }
         for bar in &self.bars {
             push_bar(frame, &camera, bar);
@@ -1872,7 +1849,7 @@ pub(crate) fn fill_viewport(
     if filled && paused {
         viewport
             .editor
-            .draw_overlays(target.frame, &shown, scheduler.world());
+            .draw_overlays(target.frame, scheduler.world());
         if viewport.editor.selected().is_some() {
             scheduler
                 .world()
@@ -1958,33 +1935,25 @@ mod tests {
         }
     }
 
-    /// A debug box is its twelve edges, each a thin unlit box spanning the
-    /// edge.
+    /// A debug box is its twelve edges, each a line.
     #[test]
-    fn a_debug_box_draws_its_edges_as_thin_unlit_boxes() {
+    fn a_debug_box_draws_its_edges_as_lines() {
         let mut frame = SceneFrame::new();
         let shape = DebugShape::Box {
             center: vec3(1.0, 2.0, 3.0),
             half_extents: vec3(1.0, 0.5, 2.0),
         };
-        push_debug(&mut frame, vec3(0.0, 0.0, 10.0), &shape);
-        let batches: Vec<_> = frame.batches().collect();
-        assert_eq!(batches.len(), 1);
-        let (material, mesh, edges) = batches[0];
-        assert_eq!(
-            (material, mesh),
-            (viso_ui::scene3d::MaterialId::UNLIT, Shape::Cube.into())
-        );
+        push_debug(&mut frame, &shape);
+        assert!(frame.batches().next().is_none());
+        let (edges, over) = frame.lines();
+        assert!(over.is_empty());
         assert_eq!(edges.len(), 12);
         let mut lengths: Vec<f32> = edges
             .iter()
             .map(|e| {
-                let r = &e.rows;
-                let col =
-                    |j: usize| (r[0][j] * r[0][j] + r[1][j] * r[1][j] + r[2][j] * r[2][j]).sqrt();
-                let (a, b, c) = (col(0), col(1), col(2));
-                assert!(b < 0.1 && c < 0.1, "thin: {b} {c}");
-                a * 2.0
+                let [a, b, _] = e.rows;
+                assert_eq!(a[3], DEBUG_WIDTH);
+                vec3(a[0] - b[0], a[1] - b[1], a[2] - b[2]).length()
             })
             .collect();
         lengths.sort_by(f32::total_cmp);

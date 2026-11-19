@@ -199,11 +199,12 @@ fn a_press_picks_and_a_drag_of_the_handle_moves_the_body_snapped() {
     world.extract(1.0, &mut bodies);
     let mut frame = SceneFrame::new();
     editor.draw(&mut frame, &view(), &bodies);
-    assert!(frame.instance_count() > 12, "{}", frame.instance_count());
+    let drawn = frame.lines().1.len();
+    assert!(drawn > 12, "{drawn}");
     editor.select(None);
     let mut empty = SceneFrame::new();
     editor.draw(&mut empty, &view(), &bodies);
-    assert_eq!(empty.instance_count(), 0, "nothing selected draws nothing");
+    assert!(empty.lines().1.is_empty(), "nothing selected draws nothing");
 }
 
 /// A press on the ground, a static cell's box, selects that box; a press on
@@ -230,7 +231,7 @@ fn a_press_on_a_static_box_selects_it_and_a_body_before_it_wins() {
     );
     let mut frame = SceneFrame::new();
     editor.draw(&mut frame, &view(), &bodies);
-    assert_eq!(frame.instance_count(), 12, "its box's edges, no gizmo");
+    assert_eq!(frame.lines().1.len(), 12, "its box's edges, no gizmo");
     let pivot = world.position(id).unwrap();
     editor.pointer(&at(Press::Down, pivot), world, &view(), &bodies);
     assert_eq!(editor.selected(), Some(id));
@@ -251,8 +252,9 @@ fn the_editor_outlines_the_cells_and_shows_the_selections_components() {
     );
     let mut editor = Editor::default();
     let mut frame = SceneFrame::new();
-    editor.draw_overlays(&mut frame, &view(), world);
-    assert!(frame.instance_count() >= 12, "{}", frame.instance_count());
+    editor.draw_overlays(&mut frame, world);
+    let edges = frame.lines().1.len();
+    assert!(edges >= 12, "{edges}");
     let panels = editor.panels(&game);
     assert_eq!(panels.len(), 2, "the counters and the tools alone");
     assert!(

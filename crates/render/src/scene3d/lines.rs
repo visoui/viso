@@ -65,7 +65,7 @@ impl SceneFrame {
     /// The lines and points hidden behind the opaque surfaces, and those
     /// drawn over everything, in the order they were pushed; the anchor of
     /// one of the view, a share of it, in the place of its origin.
-    pub(crate) fn lines(&self) -> (&[SceneInstance], &[SceneInstance]) {
+    pub fn lines(&self) -> (&[SceneInstance], &[SceneInstance]) {
         (&self.lines, &self.lines_over)
     }
 }
