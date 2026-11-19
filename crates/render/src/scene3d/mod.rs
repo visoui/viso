@@ -29,6 +29,7 @@
 
 mod bake;
 mod bodies;
+mod boolean;
 mod clusters;
 mod cull;
 mod decal;
@@ -148,6 +149,7 @@ pub(crate) fn create_impostor<B: viso_gpu::GpuBackend>(
     lane.paint_mesh(mesh, material, impostor.error());
     Some((mesh, material))
 }
+pub use boolean::Boolean;
 pub use impostor::{Impostor, ImpostorLook, bake_impostor};
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};

@@ -170,6 +170,19 @@ impl BakeScene {
         BakeScene::of(tris, albedo)
     }
 
+    /// The world of `triangles` as they are, white.
+    pub(crate) fn of_triangles(triangles: impl IntoIterator<Item = [V3; 3]>) -> BakeScene {
+        let tris: Vec<Tri> = triangles
+            .into_iter()
+            .filter_map(|[a, b, c]| {
+                let (e1, e2) = (sub(b, a), sub(c, a));
+                (dot(cross(e1, e2), cross(e1, e2)) > 0.0).then_some(Tri { a, e1, e2 })
+            })
+            .collect();
+        let albedo = vec![[1.0; 3]; tris.len()];
+        BakeScene::of(tris, albedo)
+    }
+
     fn of(tris: Vec<Tri>, albedo: Vec<[f32; 3]>) -> BakeScene {
         if tris.is_empty() {
             return BakeScene::default();
