@@ -25,7 +25,9 @@
 //! picture's neighbourhood. The chain past it reads the resolved picture.
 
 pub use viso_gpu::scene::ToneCurve;
-use viso_gpu::scene::{DofUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms};
+use viso_gpu::scene::{
+    DofUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms, SHAFT_STEPS, ShaftUniforms,
+};
 use viso_math::LinearStraight;
 
 /// The most half-size levels the bloom goes down.
@@ -78,6 +80,9 @@ pub struct Post {
     pub highlight: Highlight,
     /// Streaking what moved on the picture, as a camera's open shutter.
     pub motion_blur: MotionBlur,
+    /// The sun's light the frame's fog scatters toward the eye, shadowed:
+    /// shafts through gaps, a glow about the sun.
+    pub shafts: LightShafts,
     /// The sample of an accumulation this fill draws: the picture is the
     /// mean of this fill and those before it since a `Some(0)`, each drawn
     /// a sub-pixel step aside along a sequence that does not repeat, so a
@@ -87,6 +92,56 @@ pub struct Post {
     /// the history; a history of half floats holds a few hundred samples
     /// before the later ones stop moving it.
     pub accumulate: Option<u32>,
+}
+
+/// The sun's light the frame's fog scatters toward the eye, the first of
+/// the chain: a march along each pixel's ray to the surface it shows, the
+/// fog as thick at each step as the frame's fog is there and the sun
+/// reaching it where the shadow cascades hold it in the light, so light
+/// falls in shafts through the gaps between what casts and the air glows
+/// about the sun. It gathers the sun alone, the fog's own color being the
+/// rest of the light the air holds; without the frame's fog it gathers
+/// nothing. Each pixel's march starts a step's share in by its noise, and
+/// with TAA that share turns every fill, so the resolve smooths the steps
+/// out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightShafts {
+    /// How much of the light the fog takes it scatters toward the eye: `1`
+    /// all of it, `0` none.
+    pub strength: f32,
+    /// How much of it goes on forward, in `(-1, 1)`: `0` alike every way,
+    /// `0.6` a haze bright about the sun, below `0` back toward it.
+    pub forward: f32,
+    /// The steps along a ray, at most [`SHAFT_STEPS`].
+    pub steps: u32,
+    /// How far a ray is marched, in world units: the sky's no farther.
+    pub reach: f32,
+}
+
+impl LightShafts {
+    pub const OFF: LightShafts = LightShafts {
+        strength: 0.0,
+        forward: 0.6,
+        steps: 16,
+        reach: 64.0,
+    };
+
+    /// A haze the sun shines through.
+    pub const HAZE: LightShafts = LightShafts {
+        strength: 1.0,
+        ..LightShafts::OFF
+    };
+
+    /// Whether it gathers anything.
+    pub fn on(&self) -> bool {
+        self.strength > 0.0 && self.steps > 0 && self.reach > 0.0
+    }
+}
+
+impl Default for LightShafts {
+    fn default() -> LightShafts {
+        LightShafts::OFF
+    }
 }
 
 /// A camera's motion blur, after the depth of field and before the bloom:
@@ -438,6 +493,7 @@ impl Post {
         outline: Outline::OFF,
         highlight: Highlight::OFF,
         motion_blur: MotionBlur::OFF,
+        shafts: LightShafts::OFF,
         accumulate: None,
     };
 
@@ -456,6 +512,7 @@ impl Post {
         outline: Outline::OFF,
         highlight: Highlight::OFF,
         motion_blur: MotionBlur::OFF,
+        shafts: LightShafts::OFF,
         accumulate: None,
     };
 
@@ -487,6 +544,7 @@ impl Post {
             || self.focus.on()
             || self.outlines()
             || self.motion_blur.on()
+            || self.shafts.on()
     }
 
     /// Whether the outline pass runs: for depth outlines or a highlight.
@@ -503,6 +561,7 @@ impl Post {
             || self.exposure.meters()
             || self.grade.curve != ToneCurve::Neutral
             || self.grade.exposure != 0.0
+            || self.shafts.on()
     }
 
     /// Whether a resolve blends each fill into a history: for TAA or an
@@ -555,6 +614,10 @@ pub(crate) const PASSED_AGAIN: usize = usize::MAX - 14;
 /// The picture as shown, through a frame's display passes, in turn.
 pub(crate) const SHOWN: usize = usize::MAX - 15;
 pub(crate) const SHOWN_AGAIN: usize = usize::MAX - 16;
+/// The picture with the light shafts, which the chain past them reads.
+pub(crate) const SHAFTED: usize = usize::MAX - 17;
+/// The light shafts' march, half the picture's size.
+pub(crate) const SHAFT_LIGHT: usize = usize::MAX - 18;
 
 /// How much of each fill's picture the resolve keeps.
 pub(crate) const TAA_KEEP: f32 = 0.1;
@@ -604,6 +667,10 @@ pub(crate) enum StepKind {
     MotionTile,
     MotionNear,
     MotionBlur,
+    /// The light shafts' march at half the picture's size, and the
+    /// picture with them.
+    ShaftMarch,
+    Shafts,
     /// The frame's pass of this index.
     Pass(u8),
 }
@@ -630,6 +697,7 @@ pub(crate) fn steps(
     focus: bool,
     outline: bool,
     motion_blur: bool,
+    shafts: bool,
 ) -> (usize, Vec<Step>) {
     let (extra, mut steps) = bloom_steps(blooms);
     if meter {
@@ -743,6 +811,30 @@ pub(crate) fn steps(
             },
         );
     }
+    if shafts {
+        for s in &mut steps {
+            if s.source == 0 {
+                s.source = SHAFTED;
+            }
+        }
+        steps.splice(
+            0..0,
+            [
+                Step {
+                    kind: StepKind::ShaftMarch,
+                    source: 0,
+                    second: None,
+                    target: SHAFT_LIGHT,
+                },
+                Step {
+                    kind: StepKind::Shafts,
+                    source: 0,
+                    second: Some(SHAFT_LIGHT),
+                    target: SHAFTED,
+                },
+            ],
+        );
+    }
     (extra, steps)
 }
 
@@ -847,9 +939,9 @@ fn bloom_steps(blooms: usize) -> (usize, Vec<Step>) {
 /// the picture, `k + 1` the downsample `k` and the upsample the size of
 /// it.
 pub(crate) fn level(t: usize, blooms: usize) -> u32 {
-    if t == UNFOCUSED || t == DEFOCUSED {
+    if t == UNFOCUSED || t == DEFOCUSED || t == SHAFT_LIGHT {
         1
-    } else if t == 0 || t >= SHOWN_AGAIN {
+    } else if t == 0 || t >= SHAFTED {
         0
     } else if t <= blooms {
         t as u32
@@ -905,6 +997,8 @@ pub(crate) fn uniforms(
         | StepKind::MotionTile
         | StepKind::MotionNear
         | StepKind::MotionBlur
+        | StepKind::ShaftMarch
+        | StepKind::Shafts
         | StepKind::Pass(_) => false,
         StepKind::Last => post.fxaa,
     };
@@ -1021,6 +1115,43 @@ pub(crate) fn dof_uniforms(
             f32::from(u8::from(hdr)),
         ],
         bound: [cx, cy, 1.0 / half[0] as f32, 1.0 / half[1] as f32],
+    }
+}
+
+/// The light shafts' block over targets of `size`, `used` of them, past
+/// white where `hdr`, unprojecting the view's depth by `inv_view_proj`;
+/// its march started `turn` of a step further in.
+pub(crate) fn shaft_uniforms(
+    shafts: &LightShafts,
+    size: [u32; 2],
+    used: [u32; 2],
+    hdr: bool,
+    inv_view_proj: [f32; 16],
+    turn: f32,
+) -> ShaftUniforms {
+    let u = level_used(used, size, 0);
+    let (hs, hu) = (level_size(size, 1), level_used(used, size, 1));
+    ShaftUniforms {
+        inv_view_proj,
+        texel: [
+            1.0 / size[0] as f32,
+            1.0 / size[1] as f32,
+            (u[0] as f32 - 0.5) / size[0] as f32,
+            (u[1] as f32 - 0.5) / size[1] as f32,
+        ],
+        march: [
+            1.0 / hs[0] as f32,
+            1.0 / hs[1] as f32,
+            hu[0] as f32,
+            hu[1] as f32,
+        ],
+        params: [
+            shafts.strength.max(0.0),
+            shafts.forward.clamp(-0.99, 0.99),
+            shafts.steps.min(SHAFT_STEPS) as f32,
+            turn,
+        ],
+        reach: [shafts.reach.max(0.0), f32::from(u8::from(hdr)), 0.0, 0.0],
     }
 }
 
@@ -1143,7 +1274,7 @@ mod tests {
 
     #[test]
     fn a_bloom_goes_down_its_levels_and_back_up_each_upsample_its_size() {
-        let (extra, chain) = steps(4, false, false, false, false, false);
+        let (extra, chain) = steps(4, false, false, false, false, false, false);
         assert_eq!(extra, 2 * 4 - 1);
         assert_eq!(chain.len(), 2 * 4);
         for s in &chain {
@@ -1165,13 +1296,24 @@ mod tests {
             assert!(s.second.is_none_or(|t| written.contains(&t)), "{s:?}");
             written.push(s.target);
         }
-        assert_eq!(steps(0, false, false, false, false, false).1.len(), 1);
+        assert_eq!(
+            steps(0, false, false, false, false, false, false).1.len(),
+            1
+        );
     }
 
     #[test]
     fn the_resolve_comes_first_and_the_chain_reads_what_it_resolved() {
         for blooms in [false, true] {
-            let (_, chain) = steps(usize::from(blooms) * 4, true, false, false, false, false);
+            let (_, chain) = steps(
+                usize::from(blooms) * 4,
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+            );
             assert_eq!(chain[0].kind, StepKind::Taa);
             assert_eq!((chain[0].source, chain[0].target), (0, RESOLVED));
             assert!(chain[1..].iter().all(|s| s.source != 0), "{chain:?}");
@@ -1182,7 +1324,15 @@ mod tests {
     #[test]
     fn the_meter_reads_the_picture_and_its_last_texel_before_the_last_pass() {
         for (blooms, taa) in [(false, false), (true, false), (true, true)] {
-            let (_, chain) = steps(usize::from(blooms) * 4, taa, true, false, false, false);
+            let (_, chain) = steps(
+                usize::from(blooms) * 4,
+                taa,
+                true,
+                false,
+                false,
+                false,
+                false,
+            );
             let k = chain.len();
             assert_eq!(chain[k - 1].kind, StepKind::Last);
             let meter = chain[k - 2];
@@ -1197,7 +1347,7 @@ mod tests {
             exposure: AutoExposure::EYE,
             ..Post::NONE
         };
-        let (_, chain) = steps(0, false, true, false, false, false);
+        let (_, chain) = steps(0, false, true, false, false, false, false);
         let last = uniforms(&chain[1], &post, [64, 64], [64, 64], true, None);
         assert_eq!(last.bound[3], 1.0);
         assert!((last.grade[0] - 0.18).abs() < 1e-6);
@@ -1215,7 +1365,15 @@ mod tests {
             (true, false, true),
             (true, true, true),
         ] {
-            let (_, chain) = steps(usize::from(blooms) * 4, taa, meter, true, false, false);
+            let (_, chain) = steps(
+                usize::from(blooms) * 4,
+                taa,
+                meter,
+                true,
+                false,
+                false,
+                false,
+            );
             let k = usize::from(taa);
             let from = if taa { RESOLVED } else { 0 };
             let kinds: Vec<_> = chain[k..k + 3].iter().map(|s| s.kind).collect();
@@ -1245,7 +1403,7 @@ mod tests {
         );
         // The first downsample of what was resolved and focused still
         // thresholds.
-        let (_, chain) = steps(4, true, false, true, false, false);
+        let (_, chain) = steps(4, true, false, true, false, false, false);
         let down = chain.iter().find(|s| s.kind == StepKind::Down).unwrap();
         let u = uniforms(down, &Post::GLOW, [64, 64], [64, 64], false, None);
         assert_eq!(u.params[3], 1.0);
@@ -1259,7 +1417,7 @@ mod tests {
         assert!(!DepthOfField::OFF.on() && lens.on());
         // The gather reads the downsample in its own texels, the last pass
         // the picture in its own and the blur where it holds it.
-        let (_, chain) = steps(0, false, false, true, false, false);
+        let (_, chain) = steps(0, false, false, true, false, false, false);
         let [down, gather, last] = [0, 1, 2]
             .map(|i| dof_uniforms(&chain[i], &lens, [128, 128], [100, 100], true, [0.0; 16]));
         assert_eq!(down.texel[0], 1.0 / 128.0);
@@ -1273,8 +1431,46 @@ mod tests {
     }
 
     #[test]
+    fn shafts_come_first_marched_at_half_the_size() {
+        let (_, chain) = steps(0, true, false, false, true, false, true);
+        let kinds: Vec<_> = chain.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                StepKind::ShaftMarch,
+                StepKind::Shafts,
+                StepKind::Taa,
+                StepKind::Outline,
+                StepKind::Last
+            ]
+        );
+        assert_eq!((chain[0].source, chain[0].target), (0, SHAFT_LIGHT));
+        assert_eq!(chain[1].second, Some(SHAFT_LIGHT));
+        assert_eq!((chain[2].source, chain[2].target), (SHAFTED, RESOLVED));
+        assert_eq!((level(SHAFT_LIGHT, 0), level(SHAFTED, 0)), (1, 0));
+        let u = shaft_uniforms(
+            &LightShafts::HAZE,
+            [64, 32],
+            [49, 31],
+            true,
+            [0.0; 16],
+            0.25,
+        );
+        assert_eq!(u.march, [1.0 / 32.0, 1.0 / 16.0, 25.0, 16.0]);
+        assert_eq!(u.params, [1.0, 0.6, 16.0, 0.25]);
+        assert!(LightShafts::HAZE.on() && !LightShafts::OFF.on());
+        assert!(
+            Post {
+                shafts: LightShafts::HAZE,
+                ..Post::NONE
+            }
+            .past_white()
+        );
+    }
+
+    #[test]
     fn outlines_come_after_the_resolve_and_before_the_depth_of_field() {
-        let (_, chain) = steps(4, true, false, true, true, false);
+        let (_, chain) = steps(4, true, false, true, true, false, false);
         let kinds: Vec<_> = chain[..3].iter().map(|s| s.kind).collect();
         assert_eq!(kinds, [StepKind::Taa, StepKind::Outline, StepKind::DofDown]);
         assert_eq!((chain[1].source, chain[1].target), (RESOLVED, OUTLINED));
@@ -1312,7 +1508,7 @@ mod tests {
 
     #[test]
     fn the_motion_blur_comes_after_the_depth_of_field_and_before_the_bloom() {
-        let (_, chain) = steps(4, true, true, true, false, true);
+        let (_, chain) = steps(4, true, true, true, false, true, false);
         let kinds: Vec<_> = chain[..8].iter().map(|s| s.kind).collect();
         assert_eq!(
             kinds,
@@ -1400,7 +1596,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_only_the_texels_holding_the_picture() {
-        let (_, chain) = steps(bloom_levels(64), false, false, false, false, false);
+        let (_, chain) = steps(bloom_levels(64), false, false, false, false, false, false);
         let post = Post::GLOW;
         let u = uniforms(&chain[0], &post, [128, 64], [100, 50], false, None);
         assert_eq!(u.texel[0], 1.0 / 128.0);

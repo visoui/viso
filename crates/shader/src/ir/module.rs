@@ -1781,6 +1781,54 @@ static SCENE_OUTLINE_BINDINGS: SceneBindings = SceneBindings {
     samplers: &["mask_samp", "linear_samp", "point_samp"],
 };
 
+/// The light shafts' uniform block, `shafts`:
+/// `viso_gpu_abi::scene::ShaftUniforms`, its matrix as four columns.
+const SCENE_SHAFTS: IrBlock = IrBlock {
+    name: "shafts",
+    struct_name: "ShaftBlock",
+    fields: &[
+        IrField::new("inv_view_proj0", IrType::F32X4),
+        IrField::new("inv_view_proj1", IrType::F32X4),
+        IrField::new("inv_view_proj2", IrType::F32X4),
+        IrField::new("inv_view_proj3", IrType::F32X4),
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("march", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("reach", IrType::F32X4),
+    ],
+};
+
+/// The light shafts' resources past the frame's: their block, the shadow
+/// atlas in slot 0 and the view's depth in slot 6 through the nearest
+/// sampler, and the march in slot 5 and the picture in slot 7 through the
+/// linear one.
+static SCENE_SHAFTS_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_SHAFTS],
+    textures: &[
+        IrTexture {
+            name: "shadow_tex",
+            sampler: 0,
+        },
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        IrTexture {
+            name: "march_tex",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "depth_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "source_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["shadow_samp", "linear_samp", "point_samp"],
+};
+
 /// The motion blur's uniform block, `blur`:
 /// `viso_gpu_abi::scene::MotionBlurUniforms`, its matrices as four columns
 /// each.
@@ -2188,6 +2236,34 @@ pub fn scene_outline_ir() -> ShaderIr {
     )
 }
 
+/// The light shafts' march
+/// (`viso_gpu_abi::scene::SceneProgram::ShaftMarch`), as
+/// `viso_gpu_abi::scene::shade_shaft_march` computes it.
+pub fn scene_shaft_march_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_SHAFTS_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_SHAFTS_HELPERS,
+        SCENE_SHAFT_MARCH_FRAGMENT_BODY,
+    )
+}
+
+/// The light shafts over the picture
+/// (`viso_gpu_abi::scene::SceneProgram::Shafts`), as
+/// `viso_gpu_abi::scene::shade_shafts` computes them.
+pub fn scene_shafts_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_SHAFTS_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_SHAFTS_HELPERS,
+        SCENE_SHAFTS_FRAGMENT_BODY,
+    )
+}
+
 /// The motion blur's streaks
 /// (`viso_gpu_abi::scene::SceneProgram::MotionStreak`), as
 /// `viso_gpu_abi::scene::shade_motion_streak` computes them.
@@ -2381,7 +2457,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 28] {
+pub fn scene_program_irs() -> [ShaderIr; 30] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2411,6 +2487,8 @@ pub fn scene_program_irs() -> [ShaderIr; 28] {
         scene_motion_tile_ir(),
         scene_motion_near_ir(),
         scene_motion_blur_ir(),
+        scene_shaft_march_ir(),
+        scene_shafts_ir(),
     ]
 }
 
@@ -5343,6 +5421,147 @@ static inline float luma(float4 c, float hdr) {
 }
 "
 );
+
+const SCENE_SHAFTS_HELPERS: &str = concat!(
+    scene_depth_helpers!(),
+    "
+",
+    scene_tonemap!(),
+    "
+// `p` in a cascade's space, by its three rows: x and y over its tile in
+// [-1, 1], and the depth from the light.
+static inline float3 cascade_point(float4 rx, float4 ry, float4 rz, float3 p) {
+    return float3(dot(rx.xyz, p) + rx.w, dot(ry.xyz, p) + ry.w, dot(rz.xyz, p) + rz.w);
+}
+
+// Whether cascade point `q` lies inside its cascade.
+static inline bool in_cascade(float3 q) {
+    return max(abs(q.x), abs(q.y)) < 1.0 && q.z >= 0.0 && q.z <= 1.0;
+}"
+);
+
+const SCENE_SHAFT_MARCH_FRAGMENT_BODY: &str = "\
+float4 texel = float4(shafts.texel);
+float4 half_texel = float4(shafts.march);
+float4 params = float4(shafts.params);
+float4 reach = float4(shafts.reach);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+// The first full-size pixel the texel covers: where it marches to.
+float2 h = floor(uv / half_texel.xy);
+float2 at = (2.0 * h + float2(0.5)) * texel.xy;
+float4 fog = float4(u.fog);
+float4 light_dir = float4(u.light_dir);
+float4 light_color = float4(u.light_color);
+int steps = int(params.z);
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+// Past white the march keeps the depth it marched to, which the upsample
+// weighs it by.
+float kept = reach.y > 0.5 ? z : 1.0;
+if (fog.w <= 0.0 || params.x <= 0.0 || steps < 1 || light_dir.w <= 0.0) {
+    return float4(0.0, 0.0, 0.0, kept);
+}
+float4 cam = float4(u.camera);
+float3 eye = cam.xyz;
+float3 toward = unproject(float4(shafts.inv_view_proj0), float4(shafts.inv_view_proj1),
+    float4(shafts.inv_view_proj2), float4(shafts.inv_view_proj3),
+    float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z > 0.0 ? z : 0.5) - eye;
+float span = max(length(toward), 0.000001);
+float3 dir = toward / span;
+float dist = z > 0.0 ? min(span, reach.x) : reach.x;
+float dt = dist / float(steps);
+
+// The march's start in its first step: the texel's interleaved gradient
+// noise, turned by the march's own share.
+float jitter = fract(fract(52.982918 * fract(0.06711056 * h.x + 0.00583715 * h.y)) + params.w);
+float4 sp = float4(u.shadow_params);
+float4 sa = float4(u.shadow_atlas);
+float4 fm = float4(u.motion);
+float4 amb = float4(u.ambient);
+// Each cascade's point along the ray, affine in the distance: where it
+// starts and how it moves.
+float3 qa = cascade_point(float4(u.shadow[0]), float4(u.shadow[1]), float4(u.shadow[2]), eye);
+float3 qb = cascade_point(float4(u.shadow[4]), float4(u.shadow[5]), float4(u.shadow[6]), eye);
+float3 qc = cascade_point(float4(u.shadow[8]), float4(u.shadow[9]), float4(u.shadow[10]), eye);
+float3 qd = cascade_point(float4(u.shadow[12]), float4(u.shadow[13]), float4(u.shadow[14]), eye);
+float3 da = cascade_point(float4(u.shadow[0]), float4(u.shadow[1]), float4(u.shadow[2]), eye + dir) - qa;
+float3 db = cascade_point(float4(u.shadow[4]), float4(u.shadow[5]), float4(u.shadow[6]), eye + dir) - qb;
+float3 dc = cascade_point(float4(u.shadow[8]), float4(u.shadow[9]), float4(u.shadow[10]), eye + dir) - qc;
+float3 dd = cascade_point(float4(u.shadow[12]), float4(u.shadow[13]), float4(u.shadow[14]), eye + dir) - qd;
+float left = 1.0;
+float gathered = 0.0;
+for (int i = 0; i < steps; ++i) {
+    float t = (float(i) + jitter) * dt;
+    if (t >= amb.z) {
+        float py = eye.y + dir.y * t;
+        float thick = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (py - fm.y), 80.0)) : fog.w;
+        float through = exp(-thick * dt);
+        // The sun at the step: one tap of the nearest cascade holding it.
+        float lit = 1.0;
+        if (sp.x > 0.0) {
+            int k = 0;
+            float3 q = qa + da * t;
+            if (!in_cascade(q)) {
+                k = 1;
+                q = qb + db * t;
+                if (!in_cascade(q)) {
+                    k = 2;
+                    q = qc + dc * t;
+                    if (!in_cascade(q)) {
+                        k = 3;
+                        q = qd + dd * t;
+                    }
+                }
+            }
+            if (in_cascade(q)) {
+                float e = sp.y;
+                float tu = clamp((floor((q.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                float tv = clamp((floor((0.5 - q.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                float2 st = float2((float(k & 1) + tu) * sa.x, (float(k / 2) + tv) * sa.y);
+                float reference = q.z - float4(u.shadow[k * 4 + 3]).x;
+                float held = unpack_depth(shadow_tex.sample(shadow_samp, st, gradient2d(float2(0.0), float2(0.0))));
+                lit = reference <= held ? 1.0 : 1.0 - sp.x;
+            }
+        }
+        gathered = gathered + left * (1.0 - through) * lit;
+        left = left * through;
+    }
+}
+float g = clamp(params.y, -0.99, 0.99);
+float cosv = dot(dir, light_dir.xyz);
+float phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosv, 0.0001), 1.5);
+float3 light = light_color.xyz * (gathered * phase * params.x * light_dir.w * cam.w);
+return float4(reach.y > 0.5 ? light : tonemap(light), kept);";
+
+const SCENE_SHAFTS_FRAGMENT_BODY: &str = "\
+float4 texel = float4(shafts.texel);
+float4 half_texel = float4(shafts.march);
+float4 reach = float4(shafts.reach);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+
+// The march's four nearest texels, each weighed bilinearly and, past white,
+// by how near the depth it marched to is the pixel's.
+float2 f = uv / half_texel.xy - float2(0.5);
+float2 base = floor(f);
+float2 fr = f - base;
+float3 sum = float3(0.0);
+float weight = 0.0;
+for (int k = 0; k < 4; ++k) {
+    float2 o = float2(float(k & 1), float(k / 2));
+    float2 h = clamp(base + o, float2(0.0), half_texel.zw - float2(1.0));
+    float2 bw = mix(float2(1.0) - fr, fr, o);
+    float4 l = march_tex.sample(linear_samp, (h + float2(0.5)) * half_texel.xy, gradient2d(float2(0.0), float2(0.0)));
+    float w = reach.y > 0.5 ? bw.x * bw.y / (0.02 + abs(l.w - z) / max(z, 0.000001)) + 0.000001 : bw.x * bw.y + 0.000001;
+    sum = sum + l.xyz * w;
+    weight = weight + w;
+}
+float3 light = sum / weight;
+float3 rgb = reach.y > 0.5 ? c.xyz + light : c.xyz + light * (float3(1.0) - c.xyz);
+float alpha = max(c.w, min(max(rgb.x, max(rgb.y, rgb.z)), 1.0));
+return float4(rgb, alpha);";
 
 const SCENE_HELPERS: &str = concat!(
     reveal_helper!(),

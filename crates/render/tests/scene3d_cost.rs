@@ -14,8 +14,8 @@ use std::time::Instant;
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    BakeScene, Camera, DepthOfField, Highlight, Light, MaterialId, MotionBlur, Outline, Post,
-    ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh, Shadows, Shape, instance,
+    BakeScene, Camera, DepthOfField, Highlight, Light, LightShafts, MaterialId, MotionBlur,
+    Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh, Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -145,6 +145,9 @@ fn run_through(
         }
         let mut next = frame(f as f32, lights, casting, moving, shadows, post);
         next.probes = probes.clone();
+        if post.shafts.on() {
+            next.lighting.fog_density = 0.02;
+        }
         r.swap_scene(slot, &mut next);
         let t = Instant::now();
         r.upload(
@@ -228,6 +231,23 @@ fn what_the_post_chain_costs() {
                 "temporal + motion blur",
                 Post {
                     motion_blur: MotionBlur::FILM,
+                    ..Post::TEMPORAL
+                },
+            ),
+            (
+                "temporal + shafts",
+                Post {
+                    shafts: LightShafts::HAZE,
+                    ..Post::TEMPORAL
+                },
+            ),
+            (
+                "temporal + 32-step shafts",
+                Post {
+                    shafts: LightShafts {
+                        steps: 32,
+                        ..LightShafts::HAZE
+                    },
                     ..Post::TEMPORAL
                 },
             ),

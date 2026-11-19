@@ -19,11 +19,12 @@ use crate::resource::{
 use crate::scene::{
     AoUniforms, DofUniforms, FrameUniforms, MaterialUniforms, MeshFragment, MotionBlurUniforms,
     MotionUniforms, OutlineUniforms, PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram,
-    SceneTextures, SceneVertex, SkinnedVertex, SkyUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
-    TaaUniforms, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao, shade_ao_blur, shade_bloom_down,
-    shade_bloom_up, shade_depth, shade_dof, shade_dof_down, shade_dof_gather, shade_gi, shade_mesh,
-    shade_meter, shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak,
-    shade_motion_tile, shade_outline, shade_post, shade_sky, shade_taa, skin_vertex,
+    SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex, SkyUniforms, TEXTURE_SAMPLERS,
+    TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao, shade_ao_blur,
+    shade_bloom_down, shade_bloom_up, shade_depth, shade_dof, shade_dof_down, shade_dof_gather,
+    shade_gi, shade_mesh, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
+    shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_shaft_march,
+    shade_shafts, shade_sky, shade_taa, skin_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -193,6 +194,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= OutlineUniforms::SIZE).then(|| OutlineUniforms::read_from(bytes))
     }
 
+    /// The light shafts' block, uniform slot 1 of their draw.
+    fn shafts(&self) -> Option<ShaftUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= ShaftUniforms::SIZE).then(|| ShaftUniforms::read_from(bytes))
+    }
+
     /// The motion blur's block, uniform slot 1 of its draws.
     fn motion_blur(&self) -> Option<MotionBlurUniforms> {
         let bytes = self.uniforms[1]?;
@@ -353,6 +360,14 @@ pub(super) fn run<P: Px>(
         } else {
             OutlineUniforms::default()
         };
+        let shafts = if matches!(program, SceneProgram::ShaftMarch | SceneProgram::Shafts) {
+            let Some(shafts) = bound.shafts() else {
+                continue;
+            };
+            shafts
+        } else {
+            ShaftUniforms::default()
+        };
         let blur = if matches!(
             program,
             SceneProgram::MotionStreak
@@ -377,6 +392,7 @@ pub(super) fn run<P: Px>(
             taa: &taa,
             dof: &dof,
             outline: &outline,
+            shafts: &shafts,
             blur: &blur,
             motion: &motion,
             bound: &bound,
@@ -485,6 +501,8 @@ struct Draw<'a> {
     dof: &'a DofUniforms,
     /// The outline pass's block, for its.
     outline: &'a OutlineUniforms,
+    /// The light shafts' block, for theirs.
+    shafts: &'a ShaftUniforms,
     /// The motion blur's block, for its.
     blur: &'a MotionBlurUniforms,
     /// The motion pass's block, for its.
@@ -730,6 +748,10 @@ fn shade(
         SceneProgram::DofDown => Some(shade_dof_down(draw.frame, draw.dof, ndc, draw.bound)),
         SceneProgram::DofGather => Some(shade_dof_gather(draw.dof, ndc, draw.bound)),
         SceneProgram::Outline => Some(shade_outline(draw.outline, ndc, draw.bound)),
+        SceneProgram::ShaftMarch => {
+            Some(shade_shaft_march(draw.frame, draw.shafts, ndc, draw.bound))
+        }
+        SceneProgram::Shafts => Some(shade_shafts(draw.shafts, ndc, draw.bound)),
         SceneProgram::MotionStreak => Some(shade_motion_streak(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionTile => Some(shade_motion_tile(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionNear => Some(shade_motion_near(draw.blur, ndc, draw.bound)),

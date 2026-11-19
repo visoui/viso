@@ -64,7 +64,7 @@ pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, AoQuality, Gi};
 pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
-    AutoExposure, DepthOfField, Grade, Highlight, MotionBlur, Outline, Post, ToneCurve,
+    AutoExposure, DepthOfField, Grade, Highlight, LightShafts, MotionBlur, Outline, Post, ToneCurve,
 };
 pub use probes::{ProbeGrid, ProbeLight, Probes};
 pub use resident::SceneModel;

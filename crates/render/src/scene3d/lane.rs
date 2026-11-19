@@ -15,8 +15,8 @@ use viso_gpu::scene::{
     LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED,
     MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
     MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
-    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading, SkinnedVertex, SkyUniforms,
-    TEXTURE_SLOTS, TaaUniforms, VertexExtra,
+    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading, ShaftUniforms,
+    SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -37,8 +37,8 @@ use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
     self, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, NEARED, OUTLINED, OUTPUT, PASSED,
-    PASSED_AGAIN, PREVIOUS, RESOLVED, SHOWN, SHOWN_AGAIN, STREAKED, STREAKS, Step, StepKind,
-    TAA_KEEP, TILED, UNFOCUSED,
+    PASSED_AGAIN, PREVIOUS, RESOLVED, SHAFT_LIGHT, SHAFTED, SHOWN, SHOWN_AGAIN, STREAKED, STREAKS,
+    Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
 use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
@@ -846,6 +846,10 @@ struct PostTargets {
     focus: Option<[TextureId; 3]>,
     /// With outlines, the picture with them.
     outlined: Option<TextureId>,
+    /// With light shafts, the picture with them, their march, and the
+    /// shadow atlas they read.
+    shafted: Option<[TextureId; 2]>,
+    shaft_atlas: Option<TextureId>,
     /// How many light and display passes it runs, and with them the
     /// pictures through them, in turn.
     passes: (usize, usize),
@@ -896,6 +900,7 @@ impl PostTargets {
         match t {
             RESOLVED => self.history.map(|x| x[h]),
             OUTLINED => self.outlined,
+            SHAFTED => self.shafted.map(|s| s[0]),
             FOCUSED => self.focus.map(|f| f[0]),
             STREAKED => self.streak.map(|s| s[0]),
             PASSED => self.passed.map(|p| p[0]),
@@ -1160,7 +1165,7 @@ pub(crate) struct SceneLane {
     ao_pipelines: [Option<PipelineId>; 3],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
-    post_pipelines: [[Option<PipelineId>; 13]; 2],
+    post_pipelines: [[Option<PipelineId>; 15]; 2],
     /// The frames' passes' pipelines.
     pass_pipelines: PassPipelines,
     /// The motion program's pipelines by [`depth_index`], into a packed
@@ -4189,7 +4194,16 @@ impl SceneLane {
             0
         };
         self.retire_luts(backend);
-        let look = slot.frame.lut.clone().map(|table| self.lut(backend, &table));
+        let look = slot
+            .frame
+            .lut
+            .clone()
+            .map(|table| self.lut(backend, &table));
+        // The light shafts read the shadow atlas, or in full light none.
+        let shaft_atlas = post
+            .shafts
+            .on()
+            .then(|| shadow_texture.unwrap_or(shared.white));
         if slot.post.as_ref().is_some_and(|c| {
             !chained
                 || c.size != size
@@ -4202,6 +4216,7 @@ impl SceneLane {
                 || c.highlighted.is_some() != post.highlight.on()
                 || c.streak.is_some() != post.motion_blur.on()
                 || c.lut != look.map(|(t, _)| t)
+                || c.shaft_atlas != shaft_atlas
                 || c.meter.is_some() != (hdr && post.exposure.meters())
         }) {
             release_post(backend, slot.post.take().expect("checked"));
@@ -4227,6 +4242,7 @@ impl SceneLane {
                     post.highlight.on(),
                     post.motion_blur.on(),
                     look.map(|(t, _)| t),
+                    shaft_atlas,
                     (&light, &display),
                 )
             });
@@ -4359,6 +4375,20 @@ impl SceneLane {
                     let mut blur_bytes = [0u8; MotionBlurUniforms::SIZE];
                     block_of.write_to(&mut blur_bytes);
                     backend.write_buffer(block, 0, &blur_bytes);
+                    continue;
+                }
+                if matches!(step.kind, StepKind::ShaftMarch | StepKind::Shafts) {
+                    // With a resolve the march turns every fill.
+                    let turn = if post.resolves() {
+                        (slot.taa_fills as f32 * 0.618_034).fract()
+                    } else {
+                        0.0
+                    };
+                    let block_of =
+                        post::shaft_uniforms(&post.shafts, size, used, hdr, drawn.invert().v, turn);
+                    let mut shaft_bytes = [0u8; ShaftUniforms::SIZE];
+                    block_of.write_to(&mut shaft_bytes);
+                    backend.write_buffer(block, 0, &shaft_bytes);
                     continue;
                 }
                 if step.kind == StepKind::Outline {
@@ -5169,6 +5199,11 @@ impl SceneLane {
                             Some(o) => (o, targets.depth),
                             None => continue,
                         },
+                        (SHAFTED | SHAFT_LIGHT, _) => match chain.shafted {
+                            Some(o) if step.target == SHAFTED => (o[0], targets.depth),
+                            Some(o) => (o[1], chain.depths[0]),
+                            None => continue,
+                        },
                         (PASSED | PASSED_AGAIN, _) => match chain.passed {
                             Some(p) => (p[usize::from(step.target == PASSED_AGAIN)], targets.depth),
                             None => continue,
@@ -5304,9 +5339,11 @@ fn make_post<B: GpuBackend>(
     highlight: bool,
     motion_blur: bool,
     lut: Option<TextureId>,
+    shaft_atlas: Option<TextureId>,
     (light, display): (&[u8], &[u8]),
 ) -> PostTargets {
-    let (extra, mut steps) = post::steps(blooms, taa, meter, focus, outline, motion_blur);
+    let shafts = shaft_atlas.is_some();
+    let (extra, mut steps) = post::steps(blooms, taa, meter, focus, outline, motion_blur, shafts);
     post::with_passes(&mut steps, light, display);
     let texture = |backend: &mut B, level: u32, format, label| {
         let [width, height] = post::level_size(size, level);
@@ -5333,12 +5370,12 @@ fn make_post<B: GpuBackend>(
     let levels = if blooms > 0 {
         blooms as u32
     } else {
-        u32::from(focus)
+        u32::from(focus || shafts)
     };
     let depths = (1..=levels)
         .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
         .collect();
-    let view_depth = (taa || focus || outline || motion_blur)
+    let view_depth = (taa || focus || outline || motion_blur || shafts)
         .then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
     // Half floats where the picture is past white, else packed.
     let motion_format = if hdr { HDR_FORMAT } else { SHADOW_FORMAT };
@@ -5367,6 +5404,12 @@ fn make_post<B: GpuBackend>(
         ]
     });
     let outlined = outline.then(|| texture(backend, 0, format, "scene-outlined"));
+    let shafted = shafts.then(|| {
+        [
+            texture(backend, 0, format, "scene-shafted"),
+            texture(backend, 1, format, "scene-shaft-march"),
+        ]
+    });
     let highlighted = highlight.then(|| texture(backend, 0, SHADOW_FORMAT, "scene-highlighted"));
     let passed =
         (!light.is_empty()).then(|| [0, 1].map(|_| texture(backend, 0, format, "scene-passed")));
@@ -5415,6 +5458,8 @@ fn make_post<B: GpuBackend>(
     });
     let resolve = |t: usize, h: usize| match (t, history, meter) {
         (OUTLINED, _, _) => outlined.expect("a chain with outlines"),
+        (SHAFTED, _, _) => shafted.expect("a chain with light shafts")[0],
+        (SHAFT_LIGHT, _, _) => shafted.expect("a chain with light shafts")[1],
         (PASSED, _, _) => passed.expect("a chain with light passes")[0],
         (PASSED_AGAIN, _, _) => passed.expect("a chain with light passes")[1],
         (SHOWN, _, _) => shown.expect("a chain with display passes")[0],
@@ -5442,6 +5487,7 @@ fn make_post<B: GpuBackend>(
             (StepKind::DofDown, _) => (view_depth, shared.white),
             // The outlines read the highlight's mask in slot 4.
             (StepKind::Outline, _) => (view_depth, highlighted.unwrap_or(shared.white)),
+            (StepKind::ShaftMarch | StepKind::Shafts, _) => (view_depth, shared.white),
             // The last pass reads the downsample's blur in slot 4.
             (StepKind::Dof, _) => (view_depth, resolve(UNFOCUSED, h)),
             // The last pass reads the meter's texel in slot 6 and the
@@ -5457,7 +5503,13 @@ fn make_post<B: GpuBackend>(
             Binding::Uniform(block),
             Binding::Uniform(shared.spare),
         ];
-        bindings.extend([Binding::Texture(shared.white); 4]);
+        // The light shafts read the shadow atlas in slot 0.
+        let atlas = match step.kind {
+            StepKind::ShaftMarch => shaft_atlas.unwrap_or(shared.white),
+            _ => shared.white,
+        };
+        bindings.push(Binding::Texture(atlas));
+        bindings.extend([Binding::Texture(shared.white); 3]);
         // The motion target is read texel by texel, through the nearest
         // sampler in slot 0; the depth of field's downsample, through the
         // linear one.
@@ -5490,6 +5542,7 @@ fn make_post<B: GpuBackend>(
                 StepKind::Taa => TaaUniforms::SIZE,
                 StepKind::DofDown | StepKind::DofGather | StepKind::Dof => DofUniforms::SIZE,
                 StepKind::Outline => OutlineUniforms::SIZE,
+                StepKind::ShaftMarch | StepKind::Shafts => ShaftUniforms::SIZE,
                 StepKind::MotionStreak
                 | StepKind::MotionTile
                 | StepKind::MotionNear
@@ -5517,6 +5570,8 @@ fn make_post<B: GpuBackend>(
         view_depth,
         focus,
         outlined,
+        shafted,
+        shaft_atlas,
         passes: (light.len(), display.len()),
         passed,
         shown,
@@ -5618,6 +5673,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(chain.view_depth)
         .chain(chain.focus.into_iter().flatten())
         .chain(chain.outlined)
+        .chain(chain.shafted.into_iter().flatten())
         .chain(chain.highlighted)
         .chain(chain.passed.into_iter().flatten())
         .chain(chain.shown.into_iter().flatten())
@@ -5644,6 +5700,8 @@ fn post_index(kind: StepKind, hdr: bool) -> (usize, usize) {
         StepKind::MotionNear => 10,
         StepKind::MotionBlur => 11,
         StepKind::MotionStreak => 12,
+        StepKind::Shafts => 13,
+        StepKind::ShaftMarch => 14,
         // A pass draws with its own program's pipeline.
         StepKind::Pass(_) => 0,
     };
@@ -5669,6 +5727,8 @@ fn post_pipeline<B: GpuBackend>(backend: &mut B, kind: StepKind, hdr: bool) -> P
         StepKind::MotionTile => SceneProgram::MotionTile,
         StepKind::MotionNear => SceneProgram::MotionNear,
         StepKind::MotionBlur => SceneProgram::MotionBlur,
+        StepKind::ShaftMarch => SceneProgram::ShaftMarch,
+        StepKind::Shafts => SceneProgram::Shafts,
         StepKind::Pass(_) => unreachable!("a pass draws with its own program"),
     };
     // The streaks and tiles hold motion: half floats past white, else

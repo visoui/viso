@@ -6,9 +6,11 @@
 //! order.
 
 use super::screen::{unproject, view_depth};
+use super::shade::{cascade_point, in_cascade};
 use super::{
-    DofUniforms, FrameUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms, SceneTextures,
-    TaaUniforms, ToneCurve, motion_texel, read_motion, tone_curve, tonemap, unpack_depth,
+    DofUniforms, FrameUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
+    SceneTextures, ShadowTile, ShaftUniforms, TaaUniforms, ToneCurve, dot, length, motion_texel,
+    read_motion, scale, sub, tone_curve, tonemap, unpack_depth,
 };
 
 /// The target coordinate of clip-space `ndc`, `y` down.
@@ -641,6 +643,182 @@ pub fn shade_outline(o: &OutlineUniforms, ndc: [f32; 2], tex: &dyn SceneTextures
         c[2] * (1.0 - a) + o.color[2] * edge,
         c[3] * (1.0 - a) + a,
     ]
+}
+
+/// How much of the sun reaches world point `p` in the air: one point tap
+/// of the shadow atlas (texture slot 0) in the nearest cascade that holds
+/// it, a texel's bias nearer the light; in full light past the cascades.
+fn sun_reach(frame: &FrameUniforms, p: [f32; 3], tex: &dyn SceneTextures) -> f32 {
+    let strength = frame.shadow_params[0];
+    if strength <= 0.0 {
+        return 1.0;
+    }
+    let Some((c, q)) = (0..SHADOW_CASCADES)
+        .map(|c| (c, cascade_point(frame, c, p)))
+        .find(|&(_, q)| in_cascade(q))
+    else {
+        return 1.0;
+    };
+    let tile = ShadowTile::cascade(frame, c);
+    let e = tile.texel;
+    let snap = |t: f32| (((t / e).floor() + 0.5) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
+    let at = [
+        tile.origin[0] + snap(q[0] * 0.5 + 0.5) * tile.size[0],
+        tile.origin[1] + snap(0.5 - q[1] * 0.5) * tile.size[1],
+    ];
+    let reference = q[2] - frame.shadow[c * 4 + 3][0];
+    if reference <= unpack_depth(tex.sample(0, at, [0.0; 2], [0.0; 2])) {
+        1.0
+    } else {
+        1.0 - strength
+    }
+}
+
+/// The full-size pixel half-size march texel `h` takes its depth from:
+/// the first of the four it covers, its centre in the picture's
+/// coordinates.
+#[inline]
+fn marched_at(s: &ShaftUniforms, h: [f32; 2]) -> [f32; 2] {
+    [
+        (2.0 * h[0] + 0.5) * s.texel[0],
+        (2.0 * h[1] + 0.5) * s.texel[1],
+    ]
+}
+
+/// The light shafts' march at clip-space `ndc` of a target half the
+/// picture's size: the sun's light the frame's fog scatters toward the eye
+/// along the ray to the surface the view's depth (slot 6) holds at the
+/// first full-size pixel the texel covers, or `reach` through none.
+///
+/// The ray is marched in `steps` even steps, each started a share of a
+/// step in by the texel's interleaved gradient noise, turned by the
+/// march's own share: at each the fog is as thick as the frame's fog is
+/// there (thinning with height as it does, none before its start), the
+/// light it scatters is the light the air before it left times the share
+/// the step takes, and the sun reaches it as the shadow atlas holds
+/// ([`sun_reach`]). What is gathered goes toward the eye by the
+/// Henyey-Greenstein phase of the angle between the ray and the sun, in
+/// the sun's color and intensity, exposed as the frame is; tone mapped
+/// where the picture is.
+pub fn shade_shaft_march(
+    frame: &FrameUniforms,
+    s: &ShaftUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let h = [(uv[0] / s.march[0]).floor(), (uv[1] / s.march[1]).floor()];
+    let at = marched_at(s, h);
+    let density = frame.fog[3];
+    let steps = s.params[2] as i32;
+    let z = view_depth(tex, at);
+    // Past white the march keeps the depth it marched to, which the
+    // upsample weighs it by.
+    let hdr = s.reach[1] > 0.5;
+    let kept = if hdr { z } else { 1.0 };
+    if density <= 0.0 || s.params[0] <= 0.0 || steps < 1 || frame.light_dir[3] <= 0.0 {
+        return [0.0, 0.0, 0.0, kept];
+    }
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let toward = sub(
+        unproject(
+            &s.inv_view_proj,
+            [at[0] * 2.0 - 1.0, 1.0 - at[1] * 2.0],
+            if z > 0.0 { z } else { 0.5 },
+        ),
+        eye,
+    );
+    let span = length(toward).max(1e-6);
+    let dir = scale(toward, 1.0 / span);
+    let dist = if z > 0.0 {
+        span.min(s.reach[0])
+    } else {
+        s.reach[0]
+    };
+    let dt = dist / steps as f32;
+    let noise = 52.982_918 * (0.067_110_56 * h[0] + 0.005_837_15 * h[1]).fract();
+    let jitter = (noise.fract() + s.params[3]).fract();
+    let (k, height, start) = (frame.light_color[3], frame.motion[1], frame.ambient[2]);
+    let (mut left, mut gathered) = (1.0f32, 0.0f32);
+    for i in 0..steps {
+        let t = (i as f32 + jitter) * dt;
+        if t < start {
+            continue;
+        }
+        let p = [
+            eye[0] + dir[0] * t,
+            eye[1] + dir[1] * t,
+            eye[2] + dir[2] * t,
+        ];
+        let thick = if k > 0.0 {
+            density * (-k * (p[1] - height)).min(80.0).exp()
+        } else {
+            density
+        };
+        let kept = (-thick * dt).exp();
+        gathered += left * (1.0 - kept) * sun_reach(frame, p, tex);
+        left *= kept;
+    }
+    let g = s.params[1].clamp(-0.99, 0.99);
+    let cos = dot(
+        dir,
+        [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]],
+    );
+    let phase = (1.0 - g * g) / (1.0 + g * g - 2.0 * g * cos).max(1e-4).powf(1.5);
+    let a = gathered * phase * s.params[0] * frame.light_dir[3] * frame.camera[3];
+    let light = [
+        frame.light_color[0] * a,
+        frame.light_color[1] * a,
+        frame.light_color[2] * a,
+    ];
+    let m = if hdr { light } else { tonemap(light) };
+    [m[0], m[1], m[2], kept]
+}
+
+/// The light shafts over the picture at clip-space `ndc`: the picture
+/// (slot 7) and the march (slot 5) about the pixel, its four nearest
+/// texels weighed bilinearly and, past white, each by how near the depth
+/// it marched to (its alpha) is the pixel's, relative to it; added to a
+/// picture past white, screened over a tone mapped one.
+pub fn shade_shafts(s: &ShaftUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let c = tap(tex, 7, uv, [s.texel[2], s.texel[3]]);
+    let z = view_depth(tex, uv);
+    let f = [uv[0] / s.march[0] - 0.5, uv[1] / s.march[1] - 0.5];
+    let base = [f[0].floor(), f[1].floor()];
+    let fr = [f[0] - base[0], f[1] - base[1]];
+    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let h = [
+            (base[0] + x).clamp(0.0, s.march[2] - 1.0),
+            (base[1] + y).clamp(0.0, s.march[3] - 1.0),
+        ];
+        let bilinear = (if x > 0.5 { fr[0] } else { 1.0 - fr[0] })
+            * (if y > 0.5 { fr[1] } else { 1.0 - fr[1] });
+        let l = tex.sample(
+            5,
+            [(h[0] + 0.5) * s.march[0], (h[1] + 0.5) * s.march[1]],
+            [0.0; 2],
+            [0.0; 2],
+        );
+        let w = if s.reach[1] > 0.5 {
+            bilinear / (0.02 + (l[3] - z).abs() / z.max(1e-6)) + 1e-6
+        } else {
+            bilinear + 1e-6
+        };
+        for i in 0..3 {
+            sum[i] += l[i] * w;
+        }
+        weight += w;
+    }
+    let light = sum.map(|v| v / weight);
+    let rgb: [f32; 3] = if s.reach[1] > 0.5 {
+        core::array::from_fn(|i| c[i] + light[i])
+    } else {
+        core::array::from_fn(|i| c[i] + light[i] * (1.0 - c[i]))
+    };
+    let alpha = c[3].max(rgb[0].max(rgb[1]).max(rgb[2]).min(1.0));
+    [rgb[0], rgb[1], rgb[2], alpha]
 }
 
 /// How many directions the highlight's line looks out along, each at two

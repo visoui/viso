@@ -439,7 +439,7 @@ pub fn unpack_depth(t: [f32; 4]) -> f32 {
 /// `p` in cascade `c`'s space: its x and y in `[-1, 1]` over the tile and
 /// its depth from the light.
 #[inline]
-fn cascade_point(frame: &FrameUniforms, c: usize, p: [f32; 3]) -> [f32; 3] {
+pub(super) fn cascade_point(frame: &FrameUniforms, c: usize, p: [f32; 3]) -> [f32; 3] {
     let row = |k: usize| {
         let r = frame.shadow[c * 4 + k];
         r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]
@@ -449,7 +449,7 @@ fn cascade_point(frame: &FrameUniforms, c: usize, p: [f32; 3]) -> [f32; 3] {
 
 /// Whether cascade point `q` lies inside its cascade.
 #[inline]
-fn in_cascade(q: [f32; 3]) -> bool {
+pub(super) fn in_cascade(q: [f32; 3]) -> bool {
     q[0].abs().max(q[1].abs()) < 1.0 && q[2] >= 0.0 && q[2] <= 1.0
 }
 

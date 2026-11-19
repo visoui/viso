@@ -196,11 +196,23 @@ pub enum SceneProgram {
     /// weighed by which of it and the pixel is in front and how far each
     /// one's own streak (slot 6) reaches.
     MotionBlur = 29,
+    /// The sun's light the fog scatters toward the eye, marched at half the
+    /// picture's size ([`shade_shaft_march`]): along each texel's ray to the
+    /// view's depth (slot 6, [`pack_depth`]ed `1 - z`), each step lit where
+    /// the shadow atlas (slot 0, its cascades as the frame's block places
+    /// them) holds it in the light. Uniform slot 1 holds the
+    /// [`ShaftUniforms`].
+    ShaftMarch = 30,
+    /// The light shafts over the picture ([`shade_shafts`]): the picture
+    /// (slot 7) and the march (slot 5) brought up to its size, each of the
+    /// four nearest texels weighed by how near the depth it marched to is
+    /// the pixel's.
+    Shafts = 31,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 30] = [
+    pub const ALL: [SceneProgram; 32] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -231,6 +243,8 @@ impl SceneProgram {
         SceneProgram::MotionTile,
         SceneProgram::MotionNear,
         SceneProgram::MotionBlur,
+        SceneProgram::ShaftMarch,
+        SceneProgram::Shafts,
     ];
 
     /// The vertex layout it reads.
@@ -313,6 +327,8 @@ impl SceneProgram {
                 | SceneProgram::MotionTile
                 | SceneProgram::MotionNear
                 | SceneProgram::MotionBlur
+                | SceneProgram::ShaftMarch
+                | SceneProgram::Shafts
         )
     }
 
@@ -1257,6 +1273,34 @@ pub struct OutlineUniforms {
     pub highlight_rect: [f32; 4],
 }
 
+/// The light shafts' uniform block, uniform slot 1 of a
+/// [`SceneProgram::ShaftMarch`] or [`SceneProgram::Shafts`] draw. 128
+/// bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct ShaftUniforms {
+    /// Clip to world space of the view as drawn, column-major: a texel's
+    /// depth is unprojected by it.
+    pub inv_view_proj: [f32; 16],
+    /// One texel of the picture in its coordinates, then the largest
+    /// coordinates it holds the picture at.
+    pub texel: [f32; 4],
+    /// One texel of the march in its coordinates, then how many of its
+    /// texels across and down hold it.
+    pub march: [f32; 4],
+    /// How much of the light the fog scatters (`0` none); how much of it
+    /// goes forward, the Henyey-Greenstein `g` in `(-1, 1)`; the steps
+    /// along a ray; then the share of a step the march starts at, past
+    /// its pixel's own.
+    pub params: [f32; 4],
+    /// How far a march reaches, in world units; `1.0` where the picture
+    /// is past white, else tone mapped; then unused.
+    pub reach: [f32; 4],
+}
+
+/// The most steps a light shafts march takes.
+pub const SHAFT_STEPS: u32 = 64;
+
 /// The motion blur's uniform block, uniform slot 1 of a
 /// [`SceneProgram::MotionStreak`], [`SceneProgram::MotionTile`],
 /// [`SceneProgram::MotionNear`] or [`SceneProgram::MotionBlur`] draw. 176
@@ -1491,6 +1535,7 @@ as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);
 as_bytes!(OutlineUniforms, 96);
+as_bytes!(ShaftUniforms, 128);
 as_bytes!(MotionBlurUniforms, 176);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
@@ -1638,7 +1683,8 @@ mod shade;
 pub use post::{
     DOF_TAPS, MOTION_BLUR_TAPS, MOTION_TILE_TAPS, shade_bloom_down, shade_bloom_up, shade_dof,
     shade_dof_down, shade_dof_gather, shade_meter, shade_motion_blur, shade_motion_near,
-    shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_taa,
+    shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_shaft_march,
+    shade_shafts, shade_taa,
 };
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, sky_radiance};
 
