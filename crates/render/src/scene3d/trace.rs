@@ -173,17 +173,67 @@ pub struct TracedView {
     pub trace: Trace,
     /// The most paths a pixel it gathers.
     pub samples: u32,
+    /// How the mean is filtered before it shows, as
+    /// [`PathTracer::denoised`] filters (passes past
+    /// [`TRACE_MAX_PASSES`](viso_gpu::scene::TRACE_MAX_PASSES) not taken),
+    /// the light of each pixel's first surface the one its centre's ray
+    /// meets; `None` shows the mean as it is.
+    pub denoise: Option<Denoise>,
 }
 
 impl TracedView {
-    /// `world` traced as [`Trace::DEFAULT`] does, to 1024 paths a pixel.
+    /// `world` traced as [`Trace::DEFAULT`] does, to 1024 paths a pixel,
+    /// denoised as [`Denoise::DEFAULT`] does.
     pub fn new(world: Arc<TracedWorld>) -> TracedView {
         TracedView {
             world,
             trace: Trace::DEFAULT,
             samples: 1024,
+            denoise: Some(Denoise::DEFAULT),
         }
     }
+
+    /// The wavelet passes its denoising takes.
+    pub(crate) fn passes(&self) -> u32 {
+        self.denoise
+            .map_or(0, |d| d.passes.min(viso_gpu::scene::TRACE_MAX_PASSES))
+    }
+}
+
+/// A pixel's width a unit from `camera`'s eye on a view `height` pixels
+/// tall, negative (its width anywhere) for an orthographic one, as a
+/// traced view's filter reads it.
+pub(crate) fn footprint(camera: &Camera, height: u32) -> f32 {
+    match camera.projection {
+        Projection::Perspective { fov_y } => 2.0 * (fov_y * 0.5).tan() / height.max(1) as f32,
+        Projection::Orthographic { height: h } => -(h / height.max(1) as f32).max(1e-12),
+    }
+}
+
+/// `block` for a traced view's filter pass `pass` of `denoise` (0 the one
+/// parting the light from the mean, then each wavelet step) over a view
+/// whose pixel is `footprint` wide.
+pub(crate) fn filter_uniforms(
+    block: &TraceUniforms,
+    denoise: &Denoise,
+    pass: u32,
+    footprint: f32,
+) -> TraceUniforms {
+    let mut b = *block;
+    b.eye[3] = footprint;
+    b.view[3] = denoise.plane;
+    let step = if pass == 0 {
+        1.0
+    } else {
+        (1u32 << (pass - 1)) as f32
+    };
+    b.spare = [
+        step,
+        if pass == 0 { 1.0 } else { 0.0 },
+        denoise.normal,
+        denoise.light,
+    ];
+    b
 }
 
 /// The traced view's block for `sample` (its share of the mean `1 /

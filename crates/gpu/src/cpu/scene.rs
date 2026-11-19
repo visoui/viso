@@ -29,8 +29,9 @@ use crate::scene::{
     shade_grass, shade_line, shade_mesh_hooked, shade_meter, shade_motion, shade_motion_blur,
     shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline, shade_particle,
     shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_splat_depth,
-    shade_ssr, shade_taa, shade_trace, shade_trace_show, shade_water, shade_water_filter,
-    shade_water_trace, skin_vertex, splat_seed, splat_vertex_above, sway, water_vertex,
+    shade_ssr, shade_taa, shade_trace, shade_trace_filter, shade_trace_guide, shade_trace_show,
+    shade_water, shade_water_filter, shade_water_trace, skin_vertex, splat_seed,
+    splat_vertex_above, sway, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -473,7 +474,13 @@ pub(super) fn run<P: Px>(
         } else {
             MotionBlurUniforms::default()
         };
-        let trace = if program == SceneProgram::Trace {
+        let trace = if matches!(
+            program,
+            SceneProgram::Trace
+                | SceneProgram::TraceShow
+                | SceneProgram::TraceGuide
+                | SceneProgram::TraceFilter
+        ) {
             let Some(trace) = bound.trace() else {
                 continue;
             };
@@ -1047,7 +1054,9 @@ fn shade(
         SceneProgram::MotionNear => Some(shade_motion_near(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionBlur => Some(shade_motion_blur(draw.blur, ndc, draw.bound)),
         SceneProgram::Trace => Some(shade_trace(draw.trace, ndc, draw.bound)),
-        SceneProgram::TraceShow => Some(shade_trace_show(draw.frame, ndc, draw.bound)),
+        SceneProgram::TraceShow => Some(shade_trace_show(draw.frame, draw.trace, ndc, draw.bound)),
+        SceneProgram::TraceGuide => Some(shade_trace_guide(draw.trace, ndc, draw.bound)),
+        SceneProgram::TraceFilter => Some(shade_trace_filter(draw.trace, ndc, draw.bound)),
         p if p.moves() => shade_motion(draw.frame, draw.motion, &fragment, flat.moved, draw.bound),
         p if p.casts() => shade_depth_hooked(
             draw.frame,

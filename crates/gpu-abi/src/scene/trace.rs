@@ -48,12 +48,33 @@ pub const TRACE_MAX_BOUNCES: u32 = 8;
 pub const TRACE_DIMS: u32 = 64;
 /// The texture slot of the world, read through the nearest sampler.
 pub const TRACE_WORLD_SLOT: usize = LIGHT_MAP_SLOT;
-/// The texture slot of the mean so far, read through the nearest sampler.
+/// The texture slot of the mean so far, read through the nearest sampler:
+/// the light, and in alpha the mean share of the sun's light the first
+/// surface takes (its cosine toward the sun where the sun is seen), so the
+/// denoising parts the sun's light on it from the light around it.
 pub const TRACE_HISTORY_SLOT: usize = 6;
+/// The texture slots of each pixel's first surface: its albedo and
+/// distance along the ray, and its normal and `1` (all zero where none).
+pub const TRACE_ALBEDO_SLOT: usize = 0;
+pub const TRACE_NORMAL_SLOT: usize = 1;
+/// The texture slot of the light a denoising pass filters: the light
+/// arriving at each first surface, and its variance.
+pub const TRACE_FILTER_SLOT: usize = 2;
+/// The most wavelet passes the denoising takes.
+pub const TRACE_MAX_PASSES: u32 = 8;
 
-/// The traced view's uniform block, uniform slot 1 of a
-/// [`SceneProgram::Trace`](super::SceneProgram::Trace) or
-/// [`TraceShow`](super::SceneProgram::TraceShow) draw. 304 bytes.
+/// The traced view's uniform block, uniform slot 1 of each of its programs'
+/// draws. 304 bytes. A [`TraceFilter`](super::SceneProgram::TraceFilter)
+/// pass reads `eye[3]` as a pixel's width a unit away (negative for an
+/// orthographic view, its magnitude the width anywhere), `view[3]` as how
+/// far off a pixel's plane another may lie in widths there, and `spare` as
+/// its step in pixels, `1` for the pass parting the light from the mean,
+/// how alike two normals must be (the power their cosine is raised to), and
+/// how many standard errors apart two lights may read. A
+/// [`TraceGuide`](super::SceneProgram::TraceGuide) draw writes the albedo
+/// at `spare[0]` 0, the normal at 1; a
+/// [`TraceShow`](super::SceneProgram::TraceShow) draw shows the filtered
+/// light where `spare[2]` is 1.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct TraceUniforms {
@@ -77,7 +98,7 @@ pub struct TraceUniforms {
     /// fill's path takes (`1 / (sample + 1)`), and the brightest a path's
     /// light past its first surface reads (`0` for no limit).
     pub view: [f32; 4],
-    /// Spare.
+    /// What a guide, filter or show pass reads (above).
     pub spare: [f32; 4],
 }
 
@@ -304,12 +325,63 @@ pub fn trace_ray(inv: &[f32; 16], ndc: [f32; 2]) -> (V3, V3) {
     (near, unit(sub(mid, near)))
 }
 
-/// The light sample `t.eye[3]` of the path through clip-space point `ndc`
-/// brings, and of it the sun's on its first surface.
-pub fn trace_path(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> (V3, V3) {
+/// What a path meets where it meets triangle `tri` at barycentric `u`,
+/// `v` along `dir`: the triangle's albedo, its face's normal and its
+/// shading normal, both toward where the ray came from.
+fn surface(
+    t: &TraceUniforms,
+    tex: &dyn SceneTextures,
+    tri: f32,
+    (u, v): (f32, f32),
+    dir: V3,
+) -> (V3, V3, V3) {
+    let rows = t.world[3];
+    let base = t.world[0] + tri * TRACE_TRIANGLE_TEXELS as f32;
+    let t0 = fetch(tex, base, rows);
+    let t1 = fetch(tex, base + 1.0, rows);
+    let t2 = fetch(tex, base + 2.0, rows);
+    let albedo = [t0[3], t1[3], t2[3]];
+    let face = unit(cross(xyz(t1), xyz(t2)));
+    let side = if dot(face, dir) > 0.0 { -1.0 } else { 1.0 };
+    let face = scale(face, side);
+    let n0 = xyz(fetch(tex, base + 3.0, rows));
+    let n1 = xyz(fetch(tex, base + 4.0, rows));
+    let n2 = xyz(fetch(tex, base + 5.0, rows));
+    let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0 - u.clamp(0.0, 1.0)));
+    let m = add(add(scale(n0, 1.0 - u - v), scale(n1, u)), scale(n2, v));
+    let mut n = if dot(m, m) > 1e-12 {
+        scale(unit(m), side)
+    } else {
+        face
+    };
+    if dot(n, face) <= 0.0 {
+        n = face;
+    }
+    (albedo, face, n)
+}
+
+/// The pixel of a `w × h` target clip-space point `ndc` falls in.
+#[inline]
+fn pixel_of(ndc: [f32; 2], w: f32, h: f32) -> (f32, f32) {
+    (
+        ((ndc[0] * 0.5 + 0.5) * w).floor().clamp(0.0, w - 1.0),
+        ((0.5 - ndc[1] * 0.5) * h).floor().clamp(0.0, h - 1.0),
+    )
+}
+
+/// The clip-space point of pixel `(x, y)`'s centre on a `w × h` target.
+#[inline]
+fn centre(x: f32, y: f32, w: f32, h: f32) -> [f32; 2] {
+    [(x + 0.5) / w * 2.0 - 1.0, 1.0 - (y + 0.5) / h * 2.0]
+}
+
+/// What the path of sample `t.eye[3]` through clip-space point `ndc`
+/// brings: its light, of it the sun's on its first surface, and that
+/// surface's share of the sun (its cosine toward the sun where the sun is
+/// seen; `0` where none).
+pub fn trace_path(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> (V3, V3, f32) {
     let [w, h] = [t.view[0], t.view[1]];
-    let px = ((ndc[0] * 0.5 + 0.5) * w).floor().clamp(0.0, w - 1.0);
-    let py = ((0.5 - ndc[1] * 0.5) * h).floor().clamp(0.0, h - 1.0);
+    let (px, py) = pixel_of(ndc, w, h);
     let pixel = (py * w + px) as u32;
     let sample = t.eye[3] as u32;
     let r = |dim: u32| trace_random(pixel, sample, dim);
@@ -323,11 +395,11 @@ pub fn trace_path(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> 
     let bounces = (t.world[1] as u32).min(TRACE_MAX_BOUNCES);
     let lift = t.world[2];
     let clamp = t.view[3];
-    let rows = t.world[3];
     let (sun_t, sun_b) = trace_frame(toward);
     let mut through = [1.0f32; 3];
     let mut gathered = [0.0f32; 3];
     let mut direct = [0.0f32; 3];
+    let mut share = 0.0f32;
     let mut near = 0.0f32;
     for bounce in 0..=bounces {
         let Some((d, tri, u, v)) = cast(t, tex, from, dir, near, f32::MAX, false) else {
@@ -338,27 +410,7 @@ pub fn trace_path(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> 
         if bounce == bounces {
             break;
         }
-        let base = t.world[0] + tri * TRACE_TRIANGLE_TEXELS as f32;
-        let t1 = fetch(tex, base + 1.0, rows);
-        let t2 = fetch(tex, base + 2.0, rows);
-        let t0 = fetch(tex, base, rows);
-        let albedo = [t0[3], t1[3], t2[3]];
-        let face = unit(cross(xyz(t1), xyz(t2)));
-        let side = if dot(face, dir) > 0.0 { -1.0 } else { 1.0 };
-        let face = scale(face, side);
-        let n0 = xyz(fetch(tex, base + 3.0, rows));
-        let n1 = xyz(fetch(tex, base + 4.0, rows));
-        let n2 = xyz(fetch(tex, base + 5.0, rows));
-        let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0 - u.clamp(0.0, 1.0)));
-        let m = add(add(scale(n0, 1.0 - u - v), scale(n1, u)), scale(n2, v));
-        let mut n = if dot(m, m) > 1e-12 {
-            scale(unit(m), side)
-        } else {
-            face
-        };
-        if dot(n, face) <= 0.0 {
-            n = face;
-        }
+        let (albedo, face, n) = surface(t, tex, tri, (u, v), dir);
         let hit = add(from, scale(dir, d));
         through = mul(through, albedo);
         let off = add(hit, scale(face, lift));
@@ -380,6 +432,7 @@ pub fn trace_path(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> 
             let lit = mul(through, scale(sun_color, nl));
             if bounce == 0 {
                 direct = lit;
+                share = nl;
             } else {
                 gathered = add(gathered, trace_held(lit, bounce, clamp));
             }
@@ -407,15 +460,15 @@ pub fn trace_path(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> 
             through = scale(through, 1.0 / keep);
         }
     }
-    (add(gathered, direct), direct)
+    (add(gathered, direct), direct, share)
 }
 
 /// A [`SceneProgram::Trace`](super::SceneProgram::Trace) fragment at
 /// clip-space point `ndc`: the mean so far (slot
 /// [`TRACE_HISTORY_SLOT`]) moved toward this fill's path by
-/// `t.view[2]`.
+/// `t.view[2]`, its light and its first surface's share of the sun.
 pub fn shade_trace(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
-    let (light, _) = trace_path(t, ndc, tex);
+    let (light, _, share) = trace_path(t, ndc, tex);
     let uv = [ndc[0] * 0.5 + 0.5, 0.5 - ndc[1] * 0.5];
     let was = tex.sample(TRACE_HISTORY_SLOT, uv, [0.0; 2], [0.0; 2]);
     let k = t.view[2];
@@ -423,17 +476,198 @@ pub fn shade_trace(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) ->
         was[0] + (light[0] - was[0]) * k,
         was[1] + (light[1] - was[1]) * k,
         was[2] + (light[2] - was[2]) * k,
-        1.0,
+        was[3] + (share - was[3]) * k,
     ]
 }
 
+/// A [`SceneProgram::TraceGuide`](super::SceneProgram::TraceGuide)
+/// fragment at clip-space point `ndc`: the first surface the ray through
+/// its pixel's centre meets, its albedo and distance along the ray
+/// (`t.spare[0]` 0) or its shading normal and `1` (1); zero where none.
+pub fn shade_trace_guide(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let [w, h] = [t.view[0], t.view[1]];
+    let (px, py) = pixel_of(ndc, w, h);
+    let (from, dir) = trace_ray(&t.inv_view_proj, centre(px, py, w, h));
+    let Some((d, tri, u, v)) = cast(t, tex, from, dir, 0.0, f32::MAX, false) else {
+        return [0.0; 4];
+    };
+    let (albedo, _, n) = surface(t, tex, tri, (u, v), dir);
+    if t.spare[0] < 0.5 {
+        [albedo[0], albedo[1], albedo[2], d]
+    } else {
+        [n[0], n[1], n[2], 1.0]
+    }
+}
+
+/// The first surface of pixel `(x, y)` of a `w × h` target as the guides
+/// hold it: its normal, where it lies, its albedo and a pixel's width
+/// there; `None` where the pixel meets none.
+fn guide_at(
+    t: &TraceUniforms,
+    tex: &dyn SceneTextures,
+    (x, y): (f32, f32),
+    (w, h): (f32, f32),
+) -> Option<(V3, V3, V3, f32)> {
+    let uv = [(x + 0.5) / w, (y + 0.5) / h];
+    let n = tex.sample(TRACE_NORMAL_SLOT, uv, [0.0; 2], [0.0; 2]);
+    if n[3] < 0.5 {
+        return None;
+    }
+    let a = tex.sample(TRACE_ALBEDO_SLOT, uv, [0.0; 2], [0.0; 2]);
+    let (from, dir) = trace_ray(&t.inv_view_proj, centre(x, y, w, h));
+    let at = add(from, scale(dir, a[3]));
+    let foot = if t.eye[3] >= 0.0 {
+        let e = sub(at, xyz(t.eye));
+        t.eye[3] * dot(e, e).sqrt()
+    } else {
+        -t.eye[3]
+    };
+    Some((unit(xyz(n)), at, xyz(a), foot))
+}
+
+/// The light arriving at pixel `(x, y)`'s first surface of `albedo` from
+/// around it: the mean less the sun's light on it, its albedo divided out.
+fn arriving(t: &TraceUniforms, tex: &dyn SceneTextures, (x, y): (f32, f32), albedo: V3) -> V3 {
+    let uv = [(x + 0.5) / t.view[0], (y + 0.5) / t.view[1]];
+    let m = tex.sample(TRACE_HISTORY_SLOT, uv, [0.0; 2], [0.0; 2]);
+    core::array::from_fn(|k| {
+        let sun = albedo[k] * t.light[k] * m[3];
+        (m[k] - sun).max(0.0) / albedo[k].max(1e-3)
+    })
+}
+
+/// A [`SceneProgram::TraceFilter`](super::SceneProgram::TraceFilter)
+/// fragment at clip-space point `ndc`. The first pass (`t.spare[1]` 1)
+/// parts the light arriving at the pixel's first surface from the mean
+/// (slot [`TRACE_HISTORY_SLOT`]) with its variance, its luminance's
+/// spread over the same surface's pixels about it; each later pass is a
+/// step of an edge-stopping wavelet filter `t.spare[0]` pixels apart over
+/// the last's (slot [`TRACE_FILTER_SLOT`]), kept from crossing a change of
+/// normal, of plane or of light, as [`trace_luminance`]'s standard error
+/// says. A pixel meeting no surface keeps what it holds.
+pub fn shade_trace_filter(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let (w, h) = (t.view[0], t.view[1]);
+    let (x, y) = pixel_of(ndc, w, h);
+    let uv = [(x + 0.5) / w, (y + 0.5) / h];
+    let inside = |qx: f32, qy: f32| qx >= 0.0 && qy >= 0.0 && qx < w && qy < h;
+    let plane = t.view[3];
+    let same = |p: &(V3, V3, V3, f32), q: &(V3, V3, V3, f32)| {
+        dot(p.0, q.0) > 0.9 && dot(p.0, sub(q.1, p.1)).abs() < plane * p.3 * 2.0
+    };
+    let Some(p) = guide_at(t, tex, (x, y), (w, h)) else {
+        return if t.spare[1] > 0.5 {
+            [0.0; 4]
+        } else {
+            tex.sample(TRACE_FILTER_SLOT, uv, [0.0; 2], [0.0; 2])
+        };
+    };
+    if t.spare[1] > 0.5 {
+        let l = arriving(t, tex, (x, y), p.2);
+        let (mut m1, mut m2, mut k) = (0.0f32, 0.0f32, 0.0f32);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (qx, qy) = (x + dx as f32, y + dy as f32);
+                if !inside(qx, qy) {
+                    continue;
+                }
+                let Some(q) = guide_at(t, tex, (qx, qy), (w, h)) else {
+                    continue;
+                };
+                if same(&p, &q) {
+                    let y = trace_luminance(arriving(t, tex, (qx, qy), q.2));
+                    (m1, m2, k) = (m1 + y, m2 + y * y, k + 1.0);
+                }
+            }
+        }
+        let m = m1 / k;
+        return [l[0], l[1], l[2], (m2 / k - m * m).max(0.0)];
+    }
+    let at = |qx: f32, qy: f32| {
+        tex.sample(
+            TRACE_FILTER_SLOT,
+            [(qx + 0.5) / w, (qy + 0.5) / h],
+            [0.0; 2],
+            [0.0; 2],
+        )
+    };
+    let lp = at(x, y);
+    // Its variance blurred about it, so one odd estimate stops nothing.
+    let (mut vp, mut vw) = (0.0f32, 0.0f32);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (qx, qy) = (x + dx as f32, y + dy as f32);
+            if inside(qx, qy) && guide_at(t, tex, (qx, qy), (w, h)).is_some() {
+                let k = [0.25, 0.5, 0.25][(dx + 1) as usize] * [0.25, 0.5, 0.25][(dy + 1) as usize];
+                (vp, vw) = (vp + k * at(qx, qy)[3], vw + k);
+            }
+        }
+    }
+    let sigma = t.spare[3] * (vp / vw).sqrt() + 1e-4;
+    let lp_y = trace_luminance(xyz(lp));
+    let step = t.spare[0];
+    let reach = plane * p.3 * step + 1e-6;
+    const H: [f32; 5] = [1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
+    let (mut sum, mut var, mut weight) = ([0.0f32; 3], 0.0f32, 0.0f32);
+    for (dy, hy) in H.iter().enumerate() {
+        let qy = y + (dy as f32 - 2.0) * step;
+        for (dx, hx) in H.iter().enumerate() {
+            let qx = x + (dx as f32 - 2.0) * step;
+            if !inside(qx, qy) {
+                continue;
+            }
+            let Some(q) = guide_at(t, tex, (qx, qy), (w, h)) else {
+                continue;
+            };
+            let c = dot(p.0, q.0);
+            if c <= 0.0 {
+                continue;
+            }
+            let lq = at(qx, qy);
+            let off = t.spare[2] * (1.0 - c)
+                + dot(p.0, sub(q.1, p.1)).abs() / reach
+                + (lp_y - trace_luminance(xyz(lq))).abs() / sigma;
+            let wq = hx * hy * (-off).exp();
+            sum = add(sum, scale(xyz(lq), wq));
+            var += wq * wq * lq[3];
+            weight += wq;
+        }
+    }
+    if weight > 0.0 {
+        let s = scale(sum, 1.0 / weight);
+        [s[0], s[1], s[2], var / (weight * weight)]
+    } else {
+        lp
+    }
+}
+
 /// A [`SceneProgram::TraceShow`](super::SceneProgram::TraceShow) fragment
-/// at clip-space point `ndc`: the mean (slot [`TRACE_HISTORY_SLOT`])
-/// exposed, and tone mapped where the target holds no more than white.
-pub fn shade_trace_show(frame: &FrameUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+/// at clip-space point `ndc`: the mean (slot [`TRACE_HISTORY_SLOT`]), or
+/// where `t.spare[2]` is 1 the filtered light arriving at its first
+/// surface (slot [`TRACE_FILTER_SLOT`]) times its albedo and the sun's
+/// light on it added, exposed, and tone mapped where the target holds no
+/// more than white.
+pub fn shade_trace_show(
+    frame: &FrameUniforms,
+    t: &TraceUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
     let uv = [ndc[0] * 0.5 + 0.5, 0.5 - ndc[1] * 0.5];
     let c = tex.sample(TRACE_HISTORY_SLOT, uv, [0.0; 2], [0.0; 2]);
-    let m = [c[0], c[1], c[2]].map(|v| v * frame.camera[3]);
+    let mut light = [c[0], c[1], c[2]];
+    if t.spare[2] > 0.5 {
+        let (w, h) = (t.view[0], t.view[1]);
+        let (x, y) = pixel_of(ndc, w, h);
+        let at = [(x + 0.5) / w, (y + 0.5) / h];
+        let n = tex.sample(TRACE_NORMAL_SLOT, at, [0.0; 2], [0.0; 2]);
+        if n[3] > 0.5 {
+            let a = tex.sample(TRACE_ALBEDO_SLOT, at, [0.0; 2], [0.0; 2]);
+            let f = tex.sample(TRACE_FILTER_SLOT, at, [0.0; 2], [0.0; 2]);
+            let m = tex.sample(TRACE_HISTORY_SLOT, at, [0.0; 2], [0.0; 2]);
+            light = core::array::from_fn(|k| f[k] * a[k].max(1e-3) + a[k] * t.light[k] * m[3]);
+        }
+    }
+    let m = light.map(|v| v * frame.camera[3]);
     if frame.past_white() {
         let m = m.map(|v| v.clamp(0.0, super::shade::PAST_WHITE));
         return [m[0], m[1], m[2], 1.0];

@@ -1628,8 +1628,9 @@ pub(crate) struct SceneLane {
     /// white; and the copy of the picture under the glass's.
     glass_pipelines: [[Option<PipelineId>; 3]; 2],
     behind_pipelines: [Option<PipelineId>; 2],
-    /// The traced view's pipelines: a path into a history, and one shown.
-    trace_pipelines: Option<[PipelineId; 2]>,
+    /// The traced view's pipelines: a path into a history, one shown, a
+    /// guide and a filter pass.
+    trace_pipelines: Option<[PipelineId; 4]>,
     /// A fill's shadow casters.
     casters: Vec<Caster>,
     /// The bytes of a palette being written.

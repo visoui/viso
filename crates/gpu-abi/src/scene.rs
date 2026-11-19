@@ -299,13 +299,22 @@ pub enum SceneProgram {
     /// [`TraceUniforms`].
     Trace = 48,
     /// A traced view's mean (slot 6) exposed and tone mapped as the sky is
-    /// ([`shade_trace_show`]).
+    /// ([`shade_trace_show`]), denoised where its block says (the filtered
+    /// light in slot 2 over the first surfaces in slots 0 and 1).
     TraceShow = 49,
+    /// The first surface the ray through each pixel's centre meets
+    /// ([`shade_trace_guide`]): its albedo and distance, or its normal,
+    /// as the block's `spare[0]` names.
+    TraceGuide = 50,
+    /// One pass of a traced view's denoising ([`shade_trace_filter`]):
+    /// the light arriving at each first surface parted from the mean, or
+    /// an edge-stopping wavelet step over it.
+    TraceFilter = 51,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 50] = [
+    pub const ALL: [SceneProgram; 52] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -356,6 +365,8 @@ impl SceneProgram {
         SceneProgram::SplatDepth,
         SceneProgram::Trace,
         SceneProgram::TraceShow,
+        SceneProgram::TraceGuide,
+        SceneProgram::TraceFilter,
     ];
 
     /// The vertex layout it reads.
@@ -463,6 +474,8 @@ impl SceneProgram {
                 | SceneProgram::Behind
                 | SceneProgram::Trace
                 | SceneProgram::TraceShow
+                | SceneProgram::TraceGuide
+                | SceneProgram::TraceFilter
         )
     }
 
@@ -2283,9 +2296,10 @@ pub use splats::{
 };
 pub use sway::sway;
 pub use trace::{
-    TRACE_DIMS, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_TRIANGLES,
-    TRACE_NODE_TEXELS, TRACE_STEPS, TRACE_TRIANGLE_TEXELS, TRACE_WIDTH, TRACE_WORLD_SLOT,
-    TraceUniforms, shade_trace, shade_trace_show, trace_enter, trace_frame, trace_held,
+    TRACE_ALBEDO_SLOT, TRACE_DIMS, TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF,
+    TRACE_MAX_BOUNCES, TRACE_MAX_PASSES, TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_NORMAL_SLOT,
+    TRACE_STEPS, TRACE_TRIANGLE_TEXELS, TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, shade_trace,
+    shade_trace_filter, shade_trace_guide, shade_trace_show, trace_enter, trace_frame, trace_held,
     trace_luminance, trace_meet, trace_path, trace_pcg, trace_random, trace_ray,
 };
 pub use water::{
