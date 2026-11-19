@@ -31,15 +31,12 @@ pub(crate) fn stroke_shape(cmds: &[PathCmd], stroke: Stroke, bucket: u16) -> Vec
         shadow: None,
         paint: PathPaint::default(),
     };
-    let geometry = outline.tessellate_geometry_at(bucket);
+    let geometry = outline.stroke_shape_at(bucket);
     let verts = &geometry.verts;
     let mut out = Vec::new();
     let mut corners = geometry.indices.iter_u32();
     while let (Some(a), Some(b), Some(c)) = (corners.next(), corners.next(), corners.next()) {
         let [a, b, c] = [a, b, c].map(|i| verts[i as usize]);
-        if a.edge < 1.0 || b.edge < 1.0 || c.edge < 1.0 {
-            continue;
-        }
         let at = |v: crate::primitive::GeoVertex| crate::primitive::Point::new(v.pos[0], v.pos[1]);
         let (a, mut b, mut c) = (at(a), at(b), at(c));
         let turn = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);

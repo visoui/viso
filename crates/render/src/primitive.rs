@@ -3325,9 +3325,10 @@ impl GlyphInstance {
 ///
 /// Field names/formats match [`mesh_schema`] and the headless mesh reader.
 /// `color` is a **straight** (non-premultiplied) linear RGBA; the shader
-/// premultiplies. `edge` is a `[0, 1]` coverage weight — `1` at interior
-/// vertices, ramping to `0` at antialiased fringe vertices — interpolated across
-/// the triangle so the fragment shader gets smooth edge coverage. Unlike the
+/// premultiplies. `edge` is a coverage weight — `1` at interior vertices,
+/// ramping to `0` at antialiased fringe vertices — interpolated across the
+/// triangle and clamped to `[0, 1]` per fragment, so a vertex may weigh more
+/// than `1` to put full coverage partway across a triangle. Unlike the
 /// quad/image instance structs this is *per-vertex* data drawn as an indexed
 /// triangle list, not a `vertex_id`-generated quad. `#[repr(C)]`, stride 36.
 ///
@@ -3343,7 +3344,7 @@ pub struct MeshVertex {
     pub pos: [f32; 2],
     /// Straight linear RGBA.
     pub color: [f32; 4],
-    /// Coverage-AA weight (`1` interior, `0` fringe).
+    /// Coverage-AA weight (`1` interior, `0` fringe; clamped per fragment).
     pub edge: f32,
     /// Screen offset in points, turned but never scaled by the draw's place.
     pub extrude: [f32; 2],
@@ -3477,7 +3478,10 @@ impl LineVertex {
 pub struct GeoVertex {
     /// Position in the path's local space (points before transform).
     pub pos: [f32; 2],
-    /// Coverage-AA weight (`1` interior, `0` fringe).
+    /// Coverage-AA weight: `0` on the outline of what is drawn, interpolated
+    /// across each triangle and clamped to `[0, 1]`. A stroke's centerline
+    /// weighs more than `1`, so its coverage is full until half a fringe
+    /// inside the stroke's edge and ramps to `0` half a fringe past it.
     pub edge: f32,
 }
 
@@ -3605,6 +3609,29 @@ pub struct PathGeometry {
     pub bounds: Rect,
 }
 
+impl PathGeometry {
+    /// Make this `from` moved by `by`: the geometry of the same outline
+    /// translated, its buffers reused.
+    pub(crate) fn copy_moved(&mut self, from: &PathGeometry, by: [f32; 2]) {
+        self.verts.clear();
+        self.verts.extend(from.verts.iter().map(|v| GeoVertex {
+            pos: [v.pos[0] + by[0], v.pos[1] + by[1]],
+            edge: v.edge,
+        }));
+        self.indices.clone_from(&from.indices);
+        self.fill_vert_end = from.fill_vert_end;
+        self.bounds = if from.verts.is_empty() {
+            Rect::ZERO
+        } else {
+            Rect {
+                x: from.bounds.x + by[0],
+                y: from.bounds.y + by[1],
+                ..from.bounds
+            }
+        };
+    }
+}
+
 impl Default for PathGeometry {
     fn default() -> PathGeometry {
         PathGeometry::empty()
@@ -3618,6 +3645,12 @@ struct Tessellation {
     subpaths: Vec<Subpath>,
     verts: Vec<GeoVertex>,
     indices: Vec<u32>,
+    /// The outline one fill or stroke works on.
+    line: Vec<Point>,
+    /// A stroke's centerline moved to its alignment.
+    shifted: Vec<Point>,
+    /// The segments of the centerline a stroke works on.
+    segs: Vec<Seg>,
 }
 
 thread_local! {
@@ -3641,9 +3674,26 @@ impl PathGeometry {
 /// Bézier curves to line segments.
 const FLATTEN_TOLERANCE: f32 = 0.25;
 
-/// Width of the antialiasing fringe, in points, added around fills and
-/// strokes. The fringe vertices carry `edge = 0`; interior vertices `edge = 1`.
+/// Width of the antialiasing fringe added around fills and strokes, in points
+/// at the identity scale. A quality bucket drawn at a higher device scale
+/// narrows it by the bucket's lowest scale ([`fringe_at`]), so the ramp stays
+/// about a device pixel wide. The ramp is centered on the shape's edge:
+/// coverage `0.5` on it, `1` half a fringe inside and `0` half a fringe out.
 const AA_FRINGE: f32 = 1.0;
+
+/// The fringe width, in points, of a tessellation at quality `bucket`.
+fn fringe_at(bucket: u16) -> f32 {
+    let steps = crate::scene::store::QUALITY_STEPS;
+    let scale = match bucket {
+        0 => 1.0,
+        b => steps[(b as usize - 1).min(steps.len() - 1)],
+    };
+    AA_FRINGE / scale
+}
+
+/// The longest a fill's fringe reaches past a corner, as a multiple of the
+/// fringe width; a sharper corner bevels its fringe.
+const FILL_FRINGE_MITER: f32 = 4.0;
 
 /// The default miter limit for [`Stroke::new`]: the bevel-fallback threshold
 /// for miter joins, as a multiple of the stroke's half-width. Corners sharper
@@ -3672,8 +3722,9 @@ impl Path {
     /// Tessellate this path's geometry at quality `bucket`. A higher
     /// bucket flattens curves finer — the chord tolerance is
     /// `FLATTEN_TOLERANCE / (bucket + 1)` — so a path drawn at a larger device
-    /// scale stays smooth. Bucket 0 matches [`tessellate_geometry`]. Only the
-    /// flatten tolerance changes; the emitted layout is unaffected.
+    /// scale stays smooth, and its antialiasing fringe narrows by the bucket's
+    /// lowest scale, so the ramp stays about a device pixel wide. Bucket 0
+    /// matches [`tessellate_geometry`].
     ///
     /// [`tessellate_geometry`]: Self::tessellate_geometry
     pub fn tessellate_geometry_at(&self, bucket: u16) -> PathGeometry {
@@ -3686,11 +3737,28 @@ impl Path {
     /// reusing its buffers: a path rebuilt every frame allocates nothing once
     /// they have grown to it.
     pub fn tessellate_geometry_into(&self, bucket: u16, out: &mut PathGeometry) {
+        self.tessellate_parts(bucket, fringe_at(bucket), self.fill.is_some(), out);
+    }
+
+    /// The shape this path's stroke covers at quality `bucket`, without its
+    /// fringe or its fill: every vertex has `edge = 1`.
+    pub(crate) fn stroke_shape_at(&self, bucket: u16) -> PathGeometry {
+        let mut geometry = PathGeometry::default();
+        self.tessellate_parts(bucket, 0.0, false, &mut geometry);
+        geometry
+    }
+
+    /// Tessellate at quality `bucket` with a stroke fringe `fringe` points
+    /// wide (none at `0`), the fill only when `fill`.
+    fn tessellate_parts(&self, bucket: u16, fringe: f32, fill: bool, out: &mut PathGeometry) {
         TESSELLATION.with_borrow_mut(|scratch| {
             let Tessellation {
                 subpaths,
                 verts,
                 indices,
+                line,
+                shifted,
+                segs,
             } = scratch;
             let tolerance = FLATTEN_TOLERANCE / (bucket as f32 + 1.0);
             let count = flatten_into(&self.cmds, tolerance, subpaths);
@@ -3698,15 +3766,22 @@ impl Path {
             verts.clear();
             indices.clear();
 
-            if self.fill.is_some() {
+            if fill {
+                let mut emit = Emit { verts, indices };
                 for sub in subpaths {
-                    fill_subpath(&sub.points, verts, indices);
+                    fill_subpath(&sub.points, fringe, line, segs, &mut emit);
                 }
             }
             let fill_vert_end = verts.len() as u32;
             if let Some(stroke) = self.stroke {
+                let mut emit = Emit { verts, indices };
                 for sub in subpaths {
-                    stroke_subpath(&sub.points, sub.closed, stroke, verts, indices);
+                    let lines = Lines {
+                        line,
+                        shifted,
+                        segs,
+                    };
+                    stroke_subpath(&sub.points, sub.closed, stroke, fringe, lines, &mut emit);
                 }
             }
 
@@ -3757,7 +3832,7 @@ impl Path {
     /// The first anchor point of the outline — the reference the translation-
     /// invariant fingerprint subtracts, and the origin a transform is measured
     /// from. `None` for an empty command list.
-    fn anchor(&self) -> Option<Point> {
+    pub(crate) fn anchor(&self) -> Option<Point> {
         self.cmds.iter().find_map(|c| match *c {
             PathCmd::MoveTo(p) | PathCmd::LineTo(p) => Some(p),
             PathCmd::QuadTo(_, p) | PathCmd::CubicTo(_, _, p) => Some(p),
@@ -4097,80 +4172,151 @@ fn point_line_dist(p: Point, a: Point, b: Point) -> f32 {
     ((p.x - a.x) * dy - (p.y - a.y) * dx).abs() / len
 }
 
-/// Fan-triangulate a filled subpath from its centroid, with a 1px coverage-AA
-/// fringe around the outline. Assumes a simple, roughly convex polygon. No-op for
-/// degenerate outlines (< 3 points).
-fn fill_subpath(points: &[Point], verts: &mut Vec<GeoVertex>, indices: &mut Vec<u32>) {
-    // Drop a duplicated closing point so the outline is a clean ring.
-    let ring: &[Point] = match points.split_last() {
-        Some((last, head)) if head.first() == Some(last) && head.len() >= 3 => head,
-        _ => points,
-    };
-    if ring.len() < 3 {
+/// The vertices and triangles a tessellation appends to.
+struct Emit<'a> {
+    verts: &'a mut Vec<GeoVertex>,
+    indices: &'a mut Vec<u32>,
+}
+
+impl Emit<'_> {
+    /// Append a vertex at `p` of coverage weight `edge`; its index.
+    fn vert(&mut self, p: Point, edge: f32) -> u32 {
+        let at = self.verts.len() as u32;
+        self.verts.push(geo_vert(p, edge));
+        at
+    }
+
+    fn tri(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.extend_from_slice(&[a, b, c]);
+    }
+}
+
+/// `points` without repeats: no point equals the one before it, and a closed
+/// outline (`closed`) does not end on its first point.
+fn distinct_into(points: &[Point], closed: bool, out: &mut Vec<Point>) {
+    out.clear();
+    for &p in points {
+        if out
+            .last()
+            .is_none_or(|&q| (p.x - q.x).abs() > 1e-5 || (p.y - q.y).abs() > 1e-5)
+        {
+            out.push(p);
+        }
+    }
+    while closed
+        && out.len() > 1
+        && let (Some(&first), Some(&last)) = (out.first(), out.last())
+        && (first.x - last.x).abs() <= 1e-5
+        && (first.y - last.y).abs() <= 1e-5
+    {
+        out.pop();
+    }
+}
+
+/// Fan-triangulate a filled subpath from its centroid, with a coverage fringe
+/// `fringe` wide centered on the outline (coverage `0.5` on it). The fan
+/// assumes an outline every point of which the centroid sees (convex, or
+/// star-shaped about it). The fringe is one ring between the outline moved in
+/// and out by half the fringe, each corner where the edges' moved lines meet,
+/// so the ramp is `fringe` wide along every edge; a corner sharper than
+/// [`FILL_FRINGE_MITER`] bevels its outer side. No-op for degenerate outlines
+/// (< 3 points).
+fn fill_subpath(
+    points: &[Point],
+    fringe: f32,
+    ring: &mut Vec<Point>,
+    normals: &mut Vec<Seg>,
+    out: &mut Emit,
+) {
+    distinct_into(points, true, ring);
+    let n = ring.len();
+    if n < 3 {
         return;
     }
-
-    let cx = ring.iter().map(|p| p.x).sum::<f32>() / ring.len() as f32;
-    let cy = ring.iter().map(|p| p.y).sum::<f32>() / ring.len() as f32;
-    let center = Point::new(cx, cy);
-
-    // Interior ring: centroid + each outline point (edge = 1, full coverage).
-    let center_idx = verts.len() as u32;
-    verts.push(geo_vert(center, 1.0));
-    let inner_start = verts.len() as u32;
-    for &p in ring {
-        verts.push(geo_vert(p, 1.0));
+    let cx = ring.iter().map(|p| p.x).sum::<f32>() / n as f32;
+    let cy = ring.iter().map(|p| p.y).sum::<f32>() / n as f32;
+    let center = out.vert(Point::new(cx, cy), 1.0);
+    if fringe <= 0.0 {
+        let inner = out.verts.len() as u32;
+        for &p in ring.iter() {
+            out.vert(p, 1.0);
+        }
+        for i in 0..n as u32 {
+            out.tri(center, inner + i, inner + (i + 1) % n as u32);
+        }
+        return;
     }
-    let n = ring.len() as u32;
-    for i in 0..n {
-        let a = inner_start + i;
-        let b = inner_start + (i + 1) % n;
-        indices.extend_from_slice(&[center_idx, a, b]);
-    }
+    let half = fringe * 0.5;
 
-    // AA fringe: a ring of edge=0 vertices pushed outward along the outward
-    // normal, bridged to the interior ring with two triangles per segment.
-    let outer_start = verts.len() as u32;
-    for i in 0..ring.len() {
+    // Which side the inside lies on: left of every edge when the signed area
+    // is positive.
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    let outward = if area > 0.0 { -1.0 } else { 1.0 };
+    // The outward unit normal of each edge `i` (ring[i] -> ring[i + 1]).
+    normals.clear();
+    normals.extend((0..n).map(|i| {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        let d = norm(b.x - a.x, b.y - a.y);
+        Seg {
+            dir: (-d.1 * outward, d.0 * outward),
+            len: 0.0,
+        }
+    }));
+    let normal = |i: usize| normals[i % n].dir;
+
+    // Per corner: its fully covered vertex half a fringe in, and its outer
+    // fringe vertices half a fringe out — the one that ends the edge before
+    // it and the one that starts the edge after it, the same unless it bevels.
+    let corner = |i: usize, out: &mut Emit| -> (u32, u32, u32) {
         let p = ring[i];
-        let normal = outward_normal(ring, i, center);
-        let outer = Point::new(p.x + normal.0 * AA_FRINGE, p.y + normal.1 * AA_FRINGE);
-        verts.push(geo_vert(outer, 0.0));
-    }
-    for i in 0..n {
-        let j = (i + 1) % n;
-        let i0 = inner_start + i;
-        let i1 = inner_start + j;
-        let o0 = outer_start + i;
-        let o1 = outer_start + j;
-        indices.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
+        let (u0, u1) = (normal(i + n - 1), normal(i));
+        let dot = u0.0 * u1.0 + u0.1 * u1.1;
+        let limit = FILL_FRINGE_MITER;
+        let m = (1.0 + dot > 1e-3).then(|| {
+            let k = 1.0 / (1.0 + dot);
+            ((u0.0 + u1.0) * k, (u0.1 + u1.1) * k)
+        });
+        let len = m.map_or(0.0, |m| (m.0 * m.0 + m.1 * m.1).sqrt());
+        let inward = match m {
+            Some(m) if len > limit => (m.0 * limit / len, m.1 * limit / len),
+            Some(m) => m,
+            None => (0.0, 0.0),
+        };
+        let inner = out.vert(
+            Point::new(p.x - inward.0 * half, p.y - inward.1 * half),
+            1.0,
+        );
+        if let Some(m) = m
+            && len <= limit
+        {
+            let at = out.vert(Point::new(p.x + m.0 * half, p.y + m.1 * half), 0.0);
+            return (inner, at, at);
+        }
+        let end = out.vert(Point::new(p.x + u0.0 * half, p.y + u0.1 * half), 0.0);
+        let start = out.vert(Point::new(p.x + u1.0 * half, p.y + u1.1 * half), 0.0);
+        // A convex corner's bevel closes the fringe across its tip.
+        if (u0.0 * u1.1 - u0.1 * u1.0) * area > 0.0 {
+            out.tri(inner, end, start);
+        }
+        (inner, end, start)
+    };
+    let first = corner(0, out);
+    let mut prev = first;
+    for i in 1..=n {
+        let next = if i < n { corner(i, out) } else { first };
+        let ((a, _, a_start), (b, b_end, _)) = (prev, next);
+        out.tri(center, a, b);
+        out.tri(a, a_start, b_end);
+        out.tri(a, b_end, b);
+        prev = next;
     }
 }
 
-/// The (approximate) outward unit normal at outline vertex `i`, using the two
-/// adjacent edges and disambiguated against the polygon centroid.
-fn outward_normal(ring: &[Point], i: usize, center: Point) -> (f32, f32) {
-    let n = ring.len();
-    let prev = ring[(i + n - 1) % n];
-    let p = ring[i];
-    let next = ring[(i + 1) % n];
-    // Average the two edge directions, take the perpendicular.
-    let d0 = norm(p.x - prev.x, p.y - prev.y);
-    let d1 = norm(next.x - p.x, next.y - p.y);
-    let tx = d0.0 + d1.0;
-    let ty = d0.1 + d1.1;
-    let (mut nx, mut ny) = norm(-ty, tx);
-    // Flip so it points away from the centroid.
-    if (p.x - center.x) * nx + (p.y - center.y) * ny < 0.0 {
-        nx = -nx;
-        ny = -ny;
-    }
-    (nx, ny)
-}
-
-/// Expand a polyline into a stroke: one quad per segment, plus miter/bevel joins
-/// at interior vertices, with a coverage-AA fringe along both sides. Butt ends
-/// (no caps) for open subpaths.
 /// Whether two strokes share the geometry-affecting style (everything but
 /// color). Used to route a color-only change to the paint plane while any shape
 /// change routes to a geometry rebuild.
@@ -4262,12 +4408,27 @@ fn dash_runs(ring: &[Point], closed: bool, dash: &DashPattern) -> Vec<Vec<Point>
     out
 }
 
+/// The scratch a stroke builds its centerline in.
+struct Lines<'a> {
+    line: &'a mut Vec<Point>,
+    shifted: &'a mut Vec<Point>,
+    segs: &'a mut Vec<Seg>,
+}
+
+/// A centerline segment: its unit direction and length.
+#[derive(Clone, Copy, Default)]
+struct Seg {
+    dir: (f32, f32),
+    len: f32,
+}
+
 fn stroke_subpath(
     points: &[Point],
     closed: bool,
     stroke: Stroke,
-    verts: &mut Vec<GeoVertex>,
-    indices: &mut Vec<u32>,
+    fringe: f32,
+    mut lines: Lines,
+    out: &mut Emit,
 ) {
     let hw = if stroke.hairline {
         // One device pixel; DPI scaling is threaded with surface/layer DPI later.
@@ -4290,311 +4451,390 @@ fn stroke_subpath(
         Some(dash) if dash.len > 0 => {
             for run in dash_runs(ring, closed, dash) {
                 // Each "on" run is a standalone open polyline with the stroke's caps.
-                stroke_polyline(&run, false, hw, &stroke, verts, indices);
+                stroke_polyline(&run, false, hw, &stroke, fringe, &mut lines, out);
             }
         }
-        _ => stroke_polyline(ring, closed, hw, &stroke, verts, indices),
+        _ => stroke_polyline(ring, closed, hw, &stroke, fringe, &mut lines, out),
     }
 }
 
-/// Stroke one polyline (or closed ring) of centerline points at half-width `hw`.
+/// How a stroke's strip is built: its outline's offset from the centerline,
+/// the weights of its center and outline vertices, and its join and cap.
+struct Strip {
+    /// Half-width plus half the fringe: how far the outline vertices sit
+    /// from the centerline.
+    reach: f32,
+    fringe: f32,
+    /// The center vertices' weight, `reach / fringe` (`1` without a fringe).
+    center: f32,
+    /// The outline vertices' weight, `0` (`1` without a fringe).
+    rim: f32,
+    join: LineJoin,
+    miter_limit: f32,
+    cap: LineCap,
+}
+
+/// The vertices a stroke's strip has at one centerline point: its center, and
+/// on each side (`[left, right]`) the outline vertex that ends the segment
+/// coming in and the one that starts the segment going out — one vertex
+/// where the outline runs straight on.
+#[derive(Clone, Copy)]
+struct Section {
+    center: u32,
+    end: [u32; 2],
+    start: [u32; 2],
+}
+
+/// Stroke one polyline (or closed ring) of centerline points at half-width
+/// `hw`, with a coverage fringe `fringe` wide (none at `0`).
+///
+/// The stroke is one strip: at every centerline point a center vertex, and on
+/// each side the outline vertices `hw + fringe / 2` out. The center weighs
+/// that reach over `fringe` and the outline `0`, so the interpolated weight,
+/// which the shader clamps to `[0, 1]`, is the distance to the outline over
+/// the fringe: coverage ramps across a fringe centered on the stroke's edge
+/// (`0.5` at `hw`), along a segment, around a join or cap and up to a miter's
+/// tip alike.
+/// Neighbouring segments share their section's vertices, so no triangle
+/// overlaps another but inside a corner too tight for its inner offset lines
+/// to meet on both segments.
+#[allow(clippy::too_many_arguments)]
 fn stroke_polyline(
-    ring: &[Point],
+    points: &[Point],
     closed: bool,
     hw: f32,
     stroke: &Stroke,
-    verts: &mut Vec<GeoVertex>,
-    indices: &mut Vec<u32>,
+    fringe: f32,
+    lines: &mut Lines,
+    out: &mut Emit,
 ) {
-    if ring.len() < 2 {
+    let Lines {
+        line,
+        shifted,
+        segs,
+    } = lines;
+    distinct_into(points, closed, line);
+    // A closed outline of two points is a line out and back.
+    let closed = closed && line.len() >= 3;
+    if line.len() < 2 {
         return;
     }
-    let count = ring.len();
-    let seg_count = if closed { count } else { count - 1 };
-    // Alignment shifts the whole stroke along the left normal by `mid`; open
-    // subpaths have no inside/outside and stay centered.
+    // Alignment moves a closed centerline toward its inside or outside; an
+    // open one has neither and stays centered.
     let (off_l, off_r) = stroke.align.rails(hw, closed);
     let mid = (off_l + off_r) * 0.5;
-
-    for s in 0..seg_count {
-        let a = ring[s];
-        let b = ring[(s + 1) % count];
-        let dir = norm(b.x - a.x, b.y - a.y);
-        // Left normal (perpendicular).
-        let nx = -dir.1;
-        let ny = dir.0;
-        emit_stroke_quad(a, b, nx, ny, hw, mid, verts, indices);
-
-        // Join at `b` with the next segment (interior vertices only).
-        let is_interior = closed || (s + 1) < seg_count;
-        if is_interior {
-            let c = ring[(s + 2) % count];
-            emit_join(b, a, c, nx, ny, hw, mid, stroke, verts, indices);
+    let pts = if closed && mid != 0.0 {
+        offset_ring(line, mid, shifted);
+        shifted
+    } else {
+        line
+    };
+    let n = pts.len();
+    if !closed && stroke.cap == LineCap::Square {
+        // A square cap is the line run on by its half-width, ended flat.
+        for (end, next) in [(0, 1), (n - 1, n - 2)] {
+            let (p, q) = (pts[end], pts[next]);
+            let d = norm(p.x - q.x, p.y - q.y);
+            pts[end] = Point::new(p.x + d.0 * hw, p.y + d.1 * hw);
         }
     }
-
-    // Caps at the two open endpoints (closed rings have none).
-    if !closed {
-        let a0 = ring[0];
-        let a1 = ring[1];
-        emit_cap(
-            a0,
-            norm(a0.x - a1.x, a0.y - a1.y),
-            hw,
-            mid,
-            stroke,
-            verts,
-            indices,
-        );
-        let bn = ring[count - 1];
-        let bp = ring[count - 2];
-        emit_cap(
-            bn,
-            norm(bn.x - bp.x, bn.y - bp.y),
-            hw,
-            mid,
-            stroke,
-            verts,
-            indices,
-        );
-    }
-}
-
-/// Emit one filled+fringed stroke quad for segment `a`→`b` with left normal
-/// `(nx, ny)`, half-width `hw`, shifted along the normal by `mid` (alignment).
-#[allow(clippy::too_many_arguments)]
-fn emit_stroke_quad(
-    a: Point,
-    b: Point,
-    nx: f32,
-    ny: f32,
-    hw: f32,
-    mid: f32,
-    verts: &mut Vec<GeoVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let base = verts.len() as u32;
-    // Left/right rail offsets along the normal after the alignment shift.
-    let ol = mid + hw;
-    let or = mid - hw;
-    // Core quad corners (edge = 1) then fringe corners (edge = 0) on each side.
-    let al = Point::new(a.x + nx * ol, a.y + ny * ol);
-    let ar = Point::new(a.x + nx * or, a.y + ny * or);
-    let bl = Point::new(b.x + nx * ol, b.y + ny * ol);
-    let br = Point::new(b.x + nx * or, b.y + ny * or);
-    verts.push(geo_vert(al, 1.0)); // 0
-    verts.push(geo_vert(ar, 1.0)); // 1
-    verts.push(geo_vert(bl, 1.0)); // 2
-    verts.push(geo_vert(br, 1.0)); // 3
-    indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
-
-    // Fringe on the left (+normal) and right (-normal) edges.
-    let alf = Point::new(al.x + nx * AA_FRINGE, al.y + ny * AA_FRINGE);
-    let blf = Point::new(bl.x + nx * AA_FRINGE, bl.y + ny * AA_FRINGE);
-    let arf = Point::new(ar.x - nx * AA_FRINGE, ar.y - ny * AA_FRINGE);
-    let brf = Point::new(br.x - nx * AA_FRINGE, br.y - ny * AA_FRINGE);
-    let f = verts.len() as u32;
-    verts.push(geo_vert(alf, 0.0)); // f+0
-    verts.push(geo_vert(blf, 0.0)); // f+1
-    verts.push(geo_vert(arf, 0.0)); // f+2
-    verts.push(geo_vert(brf, 0.0)); // f+3
-    // Left fringe bridges core edge (al=base, bl=base+2) to (alf, blf).
-    indices.extend_from_slice(&[base, f, f + 1, base, f + 1, base + 2]);
-    // Right fringe bridges core edge (ar=base+1, br=base+3) to (arf, brf).
-    indices.extend_from_slice(&[base + 1, f + 2, f + 3, base + 1, f + 3, base + 3]);
-}
-
-/// Fill the wedge at corner `b` between the incoming segment (left normal
-/// `(pnx, pny)`) and the outgoing segment toward `c`. Miter within the limit,
-/// round when requested, bevel otherwise.
-#[allow(clippy::too_many_arguments)]
-fn emit_join(
-    b: Point,
-    a: Point,
-    c: Point,
-    pnx: f32,
-    pny: f32,
-    hw: f32,
-    mid: f32,
-    stroke: &Stroke,
-    verts: &mut Vec<GeoVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let ndir = norm(c.x - b.x, c.y - b.y);
-    let nnx = -ndir.1;
-    let nny = ndir.0;
-
-    // Turn direction: cross of incoming dir and outgoing dir.
-    let idir = norm(b.x - a.x, b.y - a.y);
-    let cross = idir.0 * ndir.1 - idir.1 * ndir.0;
-    if cross.abs() < 1e-4 {
-        return; // straight — nothing to fill.
-    }
-    // Corner point after the alignment shift (about which the outer rails pivot).
-    let bc = Point::new(b.x + pnx * mid, b.y + pny * mid);
-    // Outer side is opposite the turn. For a left turn (cross > 0) the outer
-    // corner is on the -normal side; for a right turn, the +normal side.
-    let sign = if cross > 0.0 { -1.0 } else { 1.0 };
-    let p_out = Point::new(bc.x + sign * pnx * hw, bc.y + sign * pny * hw);
-    let n_out = Point::new(bc.x + sign * nnx * hw, bc.y + sign * nny * hw);
-
-    if stroke.join == LineJoin::Round {
-        fan(bc, p_out, n_out, hw, verts, indices);
-        return;
-    }
-
-    let base = verts.len() as u32;
-    verts.push(geo_vert(bc, 1.0));
-    verts.push(geo_vert(p_out, 1.0));
-    verts.push(geo_vert(n_out, 1.0));
-
-    // Miter apex: intersection of the two outer edges. Fall back to bevel if the
-    // miter grows past `miter_limit × hw`.
-    if stroke.join == LineJoin::Miter
-        && normals_diverge(pnx, pny, nnx, nny, sign)
-        && let Some(apex) = miter_apex(p_out, idir, n_out, ndir)
-    {
-        let dx = apex.x - bc.x;
-        let dy = apex.y - bc.y;
-        if (dx * dx + dy * dy).sqrt() <= stroke.miter_limit * hw {
-            let apex_idx = verts.len() as u32;
-            verts.push(geo_vert(apex, 1.0));
-            indices.extend_from_slice(&[base, base + 1, apex_idx, base, apex_idx, base + 2]);
-            return;
+    let reach = hw + fringe * 0.5;
+    let (center, rim) = if fringe > 0.0 {
+        (reach / fringe, 0.0)
+    } else {
+        (1.0, 1.0)
+    };
+    let strip = Strip {
+        reach,
+        fringe,
+        center,
+        rim,
+        join: stroke.join,
+        miter_limit: stroke.miter_limit,
+        cap: stroke.cap,
+    };
+    let pts: &[Point] = pts;
+    segs.clear();
+    segs.extend((0..n).map(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
+        Seg {
+            dir: norm(b.x - a.x, b.y - a.y),
+            len,
         }
-    }
-    // Bevel: single triangle across the corner.
-    indices.extend_from_slice(&[base, base + 1, base + 2]);
-}
-
-/// Emit the end cap at open endpoint `end` whose outward direction is `dir`
-/// (pointing away from the polyline), half-width `hw`, alignment shift `mid`.
-#[allow(clippy::too_many_arguments)]
-fn emit_cap(
-    end: Point,
-    dir: (f32, f32),
-    hw: f32,
-    mid: f32,
-    stroke: &Stroke,
-    verts: &mut Vec<GeoVertex>,
-    indices: &mut Vec<u32>,
-) {
-    if dir == (0.0, 0.0) {
-        return;
-    }
-    // Left normal of the outward direction.
-    let nx = -dir.1;
-    let ny = dir.0;
-    let center = Point::new(end.x + nx * mid, end.y + ny * mid);
-    let l = Point::new(center.x + nx * hw, center.y + ny * hw);
-    let r = Point::new(center.x - nx * hw, center.y - ny * hw);
-    match stroke.cap {
-        LineCap::Butt => {}
-        LineCap::Square => {
-            // Project the rail ends `hw` along the outward direction.
-            let base = verts.len() as u32;
-            let lp = Point::new(l.x + dir.0 * hw, l.y + dir.1 * hw);
-            let rp = Point::new(r.x + dir.0 * hw, r.y + dir.1 * hw);
-            verts.push(geo_vert(l, 1.0));
-            verts.push(geo_vert(r, 1.0));
-            verts.push(geo_vert(lp, 1.0));
-            verts.push(geo_vert(rp, 1.0));
-            indices.extend_from_slice(&[base, base + 2, base + 3, base, base + 3, base + 1]);
+    }));
+    let line = Centerline { pts, segs, closed };
+    let mut first = None;
+    let mut prev: Option<Section> = None;
+    for v in 0..n {
+        let section = stroke_section(&line, v, &strip, out);
+        if let Some(prev) = prev {
+            stroke_segment(prev, section, out);
         }
-        LineCap::Round => {
-            // Half-circle bulging outward: sweep π starting at the left rail so
-            // the arc midpoint points along `dir` (outward), covering the cap and
-            // not the interior of the segment. The midpoint of an arc from
-            // `start` sweeping `s` is `start + s/2`; choose the sign of `s` so
-            // that midpoint aligns with `dir`.
-            let start = ny.atan2(nx);
-            let dir_ang = dir.1.atan2(dir.0);
-            // Rotate from `start` toward `dir` the short way; the half-circle then
-            // sweeps that same direction so its midpoint lands on `dir`.
-            let mut delta = dir_ang - start;
-            while delta > std::f32::consts::PI {
-                delta -= std::f32::consts::TAU;
-            }
-            while delta < -std::f32::consts::PI {
-                delta += std::f32::consts::TAU;
-            }
-            let sweep = std::f32::consts::PI.copysign(delta);
-            arc_fan(center, start, sweep, hw, verts, indices);
+        first.get_or_insert(section);
+        prev = Some(section);
+    }
+    if closed && let (Some(last), Some(first)) = (prev, first) {
+        stroke_segment(last, first, out);
+    }
+}
+
+/// The strip between two sections: on each side, the quad from the center
+/// line to the outline.
+fn stroke_segment(a: Section, b: Section, out: &mut Emit) {
+    out.tri(a.center, a.start[0], b.end[0]);
+    out.tri(a.center, b.end[0], b.center);
+    out.tri(a.center, b.center, b.end[1]);
+    out.tri(a.center, b.end[1], a.start[1]);
+}
+
+/// A stroke's centerline: its points, and segment `i` from point `i` to the
+/// next (wrapping round a closed one).
+struct Centerline<'a> {
+    pts: &'a [Point],
+    segs: &'a [Seg],
+    closed: bool,
+}
+
+impl Centerline<'_> {
+    /// The segments coming into and going out of point `v`. `None` at an
+    /// open end.
+    fn turn_at(&self, v: usize) -> Option<(Seg, Seg)> {
+        let n = self.pts.len();
+        if !self.closed && (v == 0 || v + 1 >= n) {
+            return None;
         }
+        Some((self.segs[(v + n - 1) % n], self.segs[v]))
     }
 }
 
-/// A rounded corner: a triangle fan centered at `c` sweeping the shorter arc
-/// from `from` to `to`, both at radius `hw`. Falls back to a single triangle
-/// when the radius is degenerate.
-fn fan(
-    c: Point,
-    from: Point,
-    to: Point,
-    hw: f32,
-    verts: &mut Vec<GeoVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let a0 = (from.y - c.y).atan2(from.x - c.x);
-    let a1 = (to.y - c.y).atan2(to.x - c.x);
-    // Sweep the shorter way around.
-    let mut sweep = a1 - a0;
-    while sweep > std::f32::consts::PI {
-        sweep -= std::f32::consts::TAU;
-    }
-    while sweep < -std::f32::consts::PI {
-        sweep += std::f32::consts::TAU;
-    }
-    arc_fan(c, a0, sweep, hw, verts, indices);
-}
-
-/// A triangle fan centered at `c`, radius `hw`, starting at angle `start` and
-/// sweeping the signed angle `sweep`. Segment count follows the arc length.
-fn arc_fan(
-    c: Point,
-    start: f32,
-    sweep: f32,
-    hw: f32,
-    verts: &mut Vec<GeoVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let arc = sweep.abs() * hw;
-    let steps = ((arc / ROUND_STEP).ceil() as u32).max(1);
-    let center_idx = verts.len() as u32;
-    verts.push(geo_vert(c, 1.0));
-    let mut prev = verts.len() as u32;
-    verts.push(geo_vert(
-        Point::new(c.x + start.cos() * hw, c.y + start.sin() * hw),
-        1.0,
-    ));
-    for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        let ang = start + sweep * t;
-        let p = Point::new(c.x + ang.cos() * hw, c.y + ang.sin() * hw);
-        let cur = verts.len() as u32;
-        verts.push(geo_vert(p, 1.0));
-        indices.extend_from_slice(&[center_idx, prev, cur]);
-        prev = cur;
-    }
-}
-
-/// Whether the two outer edge normals diverge enough that a miter apex is
-/// meaningful (guards against near-parallel edges where the apex shoots to
-/// infinity).
-fn normals_diverge(pnx: f32, pny: f32, nnx: f32, nny: f32, sign: f32) -> bool {
-    let dot = (sign * pnx) * (sign * nnx) + (sign * pny) * (sign * nny);
-    dot < 0.999
-}
-
-/// Intersection of the outer edge line through `p` along `pdir` with the line
-/// through `q` along `qdir`. `None` if near-parallel.
-fn miter_apex(p: Point, pdir: (f32, f32), q: Point, qdir: (f32, f32)) -> Option<Point> {
-    let denom = pdir.0 * qdir.1 - pdir.1 * qdir.0;
-    if denom.abs() < 1e-6 {
+/// The side a turn's outer corner lies on (`1` left of the path, `-1`
+/// right), and how far back along each segment its inner offset lines meet,
+/// per unit of reach. `None` for a straight run or a reversal.
+fn inner_reach(d0: (f32, f32), d1: (f32, f32)) -> Option<(f32, f32)> {
+    let cross = d0.0 * d1.1 - d0.1 * d1.0;
+    let dot = d0.0 * d1.0 + d0.1 * d1.1;
+    if (cross.abs() < 1e-4 && dot > 0.0) || 1.0 + dot < 1e-3 {
         return None;
     }
-    let t = ((q.x - p.x) * qdir.1 - (q.y - p.y) * qdir.0) / denom;
-    Some(Point::new(p.x + pdir.0 * t, p.y + pdir.1 * t))
+    let outer = if cross > 0.0 { -1.0 } else { 1.0 };
+    Some((outer, cross.abs() / (1.0 + dot)))
+}
+
+/// Emit the vertices of the strip at centerline point `v`, with its join or
+/// cap.
+fn stroke_section(line: &Centerline, v: usize, strip: &Strip, out: &mut Emit) -> Section {
+    let n = line.pts.len();
+    let p = line.pts[v];
+    let reach = strip.reach;
+    let at = |dir: (f32, f32), k: f32| Point::new(p.x + dir.0 * k, p.y + dir.1 * k);
+    let left = |d: (f32, f32)| (-d.1, d.0);
+    let center = out.vert(p, strip.center);
+    let Some((s0, s1)) = line.turn_at(v) else {
+        // An open end: its cap.
+        let (d, away) = if v == 0 {
+            let d = line.segs[0].dir;
+            (d, (-d.0, -d.1))
+        } else {
+            let d = line.segs[n - 2].dir;
+            (d, d)
+        };
+        let nl = left(d);
+        let l = out.vert(at(nl, reach), strip.rim);
+        let r = out.vert(at(nl, -reach), strip.rim);
+        match strip.cap {
+            LineCap::Round => {
+                let sweep = std::f32::consts::PI.copysign(nl.0 * away.1 - nl.1 * away.0);
+                arc(
+                    out,
+                    center,
+                    p,
+                    l,
+                    nl.1.atan2(nl.0),
+                    sweep,
+                    r,
+                    reach,
+                    strip.rim,
+                );
+            }
+            // A square cap's run-on was added to the centerline.
+            LineCap::Butt | LineCap::Square if strip.fringe > 0.0 => {
+                let f = strip.fringe * 0.5;
+                let past = |q: Point| Point::new(q.x + away.0 * f, q.y + away.1 * f);
+                let lx = out.vert(past(at(nl, reach)), 0.0);
+                let rx = out.vert(past(at(nl, -reach)), 0.0);
+                out.tri(center, l, lx);
+                out.tri(center, lx, rx);
+                out.tri(center, rx, r);
+            }
+            LineCap::Butt | LineCap::Square => {}
+        }
+        return Section {
+            center,
+            end: [l, r],
+            start: [l, r],
+        };
+    };
+    let (d0, d1) = (s0.dir, s1.dir);
+    let (n0, n1) = (left(d0), left(d1));
+    let Some((outer, pull)) = inner_reach(d0, d1) else {
+        let dot = d0.0 * d1.0 + d0.1 * d1.1;
+        if dot > 0.0 {
+            // Straight on: one vertex per side.
+            let nm = norm(n0.0 + n1.0, n0.1 + n1.1);
+            let l = out.vert(at(nm, reach), strip.rim);
+            let r = out.vert(at(nm, -reach), strip.rim);
+            return Section {
+                center,
+                end: [l, r],
+                start: [l, r],
+            };
+        }
+        // Back the way it came: each segment ends square, a round join
+        // turning about the end.
+        let end = [
+            out.vert(at(n0, reach), strip.rim),
+            out.vert(at(n0, -reach), strip.rim),
+        ];
+        if strip.join == LineJoin::Round {
+            let sweep = std::f32::consts::PI.copysign(n0.0 * d0.1 - n0.1 * d0.0);
+            arc(
+                out,
+                center,
+                p,
+                end[0],
+                n0.1.atan2(n0.0),
+                sweep,
+                end[1],
+                reach,
+                strip.rim,
+            );
+        }
+        return Section {
+            center,
+            end,
+            start: [end[1], end[0]],
+        };
+    };
+    let (o, i) = if outer > 0.0 { (0, 1) } else { (1, 0) };
+    let k = 1.0 / (1.0 + n0.0 * n1.0 + n0.1 * n1.1);
+    let m = ((n0.0 + n1.0) * k, (n0.1 + n1.1) * k);
+
+    // The outer side: each segment ends square, the join filling the wedge.
+    let p0 = out.vert(at(n0, outer * reach), strip.rim);
+    let p1 = out.vert(at(n1, outer * reach), strip.rim);
+    let limit = strip.miter_limit;
+    match strip.join {
+        LineJoin::Miter if m.0 * m.0 + m.1 * m.1 <= limit * limit => {
+            let apex = out.vert(at(m, outer * reach), strip.rim);
+            out.tri(center, p0, apex);
+            out.tri(center, apex, p1);
+        }
+        LineJoin::Round => {
+            let a0 = (outer * n0.1).atan2(outer * n0.0);
+            let a1 = (outer * n1.1).atan2(outer * n1.0);
+            let mut sweep = a1 - a0;
+            if sweep > std::f32::consts::PI {
+                sweep -= std::f32::consts::TAU;
+            } else if sweep < -std::f32::consts::PI {
+                sweep += std::f32::consts::TAU;
+            }
+            arc(out, center, p, p0, a0, sweep, p1, reach, strip.rim);
+        }
+        _ => out.tri(center, p0, p1),
+    }
+
+    // The inner side: the segments meet where their offset lines cross,
+    // unless that lies past what either segment (less a neighbour pulling at
+    // the same side) has to give.
+    let room = |len: f32, other: usize| {
+        let theirs = line
+            .turn_at(other)
+            .and_then(|(a, b)| inner_reach(a.dir, b.dir))
+            .filter(|&(side, _)| side == outer)
+            .map_or(0.0, |(_, pull)| pull * reach);
+        len - theirs
+    };
+    let (len0, len1) = (s0.len, s1.len);
+    let need = pull * reach;
+    let (inner_end, inner_start) =
+        if need <= room(len0, (v + n - 1) % n) && need <= room(len1, (v + 1) % n) {
+            let meet = out.vert(at(m, -outer * reach), strip.rim);
+            (meet, meet)
+        } else {
+            (
+                out.vert(at(n0, -outer * reach), strip.rim),
+                out.vert(at(n1, -outer * reach), strip.rim),
+            )
+        };
+    let mut end = [0; 2];
+    let mut start = [0; 2];
+    (end[o], start[o]) = (p0, p1);
+    (end[i], start[i]) = (inner_end, inner_start);
+    Section { center, end, start }
+}
+
+/// A fan about vertex `center` (at `c`) along an arc of radius `r`: from vertex
+/// `from` at angle `start`, sweeping `sweep`, to vertex `to`, its points
+/// weighing `rim`.
+#[allow(clippy::too_many_arguments)]
+fn arc(
+    out: &mut Emit,
+    center: u32,
+    c: Point,
+    from: u32,
+    start: f32,
+    sweep: f32,
+    to: u32,
+    r: f32,
+    rim: f32,
+) {
+    let steps = ((sweep.abs() * r / ROUND_STEP).ceil() as u32).max(1);
+    let mut prev = from;
+    for s in 1..steps {
+        let ang = start + sweep * s as f32 / steps as f32;
+        let q = out.vert(Point::new(c.x + ang.cos() * r, c.y + ang.sin() * r), rim);
+        out.tri(center, prev, q);
+        prev = q;
+    }
+    out.tri(center, prev, to);
+}
+
+/// Move closed outline `ring` `by` along its left normal into `out`, each
+/// corner where its two edges' moved lines meet (at most four times as far
+/// out).
+fn offset_ring(ring: &[Point], by: f32, out: &mut Vec<Point>) {
+    let n = ring.len();
+    // Which side the inside lies on: left of every edge when the signed area
+    // is positive. `by` is toward the right of an outline whose inside is the
+    // right, so it flips for one whose inside is the left.
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    let by = if area > 0.0 { -by } else { by };
+    out.clear();
+    for i in 0..n {
+        let (a, p, b) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
+        let d0 = norm(p.x - a.x, p.y - a.y);
+        let d1 = norm(b.x - p.x, b.y - p.y);
+        let (n0, n1) = ((-d0.1, d0.0), (-d1.1, d1.0));
+        let dot = n0.0 * n1.0 + n0.1 * n1.1;
+        let m = if 1.0 + dot > 0.125 {
+            let k = 1.0 / (1.0 + dot);
+            ((n0.0 + n1.0) * k, (n0.1 + n1.1) * k)
+        } else {
+            let b = norm(n0.0 + n1.0, n0.1 + n1.1);
+            if b == (0.0, 0.0) {
+                n0
+            } else {
+                (b.0 * 4.0, b.1 * 4.0)
+            }
+        };
+        out.push(Point::new(p.x + m.0 * by, p.y + m.1 * by));
+    }
 }
 
 /// Normalize a 2D vector; returns `(0, 0)` for a near-zero input.
@@ -5564,6 +5804,154 @@ mod tests {
         let bv = bevel.tessellate_geometry().verts.len();
         let rv = round.tessellate_geometry().verts.len();
         assert!(rv > bv, "round join fan ({rv}) must exceed bevel ({bv})");
+    }
+
+    /// A closed 40×40 square at (20, 20), filled and/or stroked.
+    fn square(fill: bool, stroke: Option<Stroke>) -> Path {
+        Path {
+            cmds: vec![
+                PathCmd::MoveTo(Point::new(20.0, 20.0)),
+                PathCmd::LineTo(Point::new(60.0, 20.0)),
+                PathCmd::LineTo(Point::new(60.0, 60.0)),
+                PathCmd::LineTo(Point::new(20.0, 60.0)),
+                PathCmd::Close,
+            ],
+            fill: fill.then_some(Rgba::new(0.0, 0.0, 0.0, 1.0)),
+            stroke,
+            shadow: None,
+            paint: Default::default(),
+        }
+    }
+
+    /// The triangles of `geo` from vertex `from` on, as corner triples.
+    fn triangles(geo: &PathGeometry, from: u32) -> Vec<[GeoVertex; 3]> {
+        let idx: Vec<u32> = geo.indices.iter_u32().collect();
+        idx.chunks(3)
+            .filter(|t| t[0] >= from)
+            .map(|t| [0, 1, 2].map(|k| geo.verts[t[k] as usize]))
+            .collect()
+    }
+
+    fn tri_area(t: &[GeoVertex; 3]) -> f32 {
+        let [a, b, c] = t.map(|v| v.pos);
+        ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+    }
+
+    /// The interpolated, clamped weight at `p`, from the first triangle that
+    /// holds it.
+    fn coverage_at(tris: &[[GeoVertex; 3]], p: [f32; 2]) -> Option<f32> {
+        tris.iter().find_map(|t| {
+            let [a, b, c] = t.map(|v| v.pos);
+            let e = |a: [f32; 2], b: [f32; 2]| {
+                (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+            };
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-9 {
+                return None;
+            }
+            let w = [e(b, c) / area, e(c, a) / area, e(a, b) / area];
+            w.iter()
+                .all(|&w| w >= -1e-5)
+                .then(|| (w[0] * t[0].edge + w[1] * t[1].edge + w[2] * t[2].edge).clamp(0.0, 1.0))
+        })
+    }
+
+    #[test]
+    fn a_mitered_stroke_covers_its_ring_once() {
+        // Width 8 at bucket 0 (a one-point fringe): the strip reaches 4.5 out
+        // either side, so it is the ring between a 49- and a 31-point square,
+        // every point of it under exactly one triangle.
+        let stroke = Stroke {
+            join: LineJoin::Miter,
+            ..Stroke::new(8.0, Rgba::new(0.0, 0.0, 0.0, 1.0))
+        };
+        let geo = square(false, Some(stroke)).tessellate_geometry();
+        let sum: f32 = triangles(&geo, 0).iter().map(tri_area).sum();
+        let ring = 49.0f32 * 49.0 - 31.0 * 31.0;
+        assert!(
+            (sum - ring).abs() < 1e-2,
+            "triangles cover {sum}, the ring is {ring}"
+        );
+    }
+
+    #[test]
+    fn a_strokes_coverage_ramps_across_its_edge_up_to_the_miters_tip() {
+        // Coverage is the distance inside the strip's outline over the fringe,
+        // `0.5` on the stroke's edge: along a side and all the way into the
+        // mitered corner, where the outline is the nearer of the two edges.
+        let stroke = Stroke {
+            join: LineJoin::Miter,
+            ..Stroke::new(8.0, Rgba::new(0.0, 0.0, 0.0, 1.0))
+        };
+        let geo = square(false, Some(stroke)).tessellate_geometry();
+        let tris = triangles(&geo, 0);
+        // The stroke covers [16, 24] about x = 20 and y = 20; its ramp spans
+        // [15.5, 16.5] outside and [23.5, 24.5] inside.
+        let want = |p: [f32; 2]| {
+            let outer = (p[0] - 15.5).min(p[1] - 15.5);
+            let inner = (24.5 - p[0]).max(24.5 - p[1]);
+            outer.min(inner).clamp(0.0, 1.0)
+        };
+        let mut checked = 0;
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let p = [15.5 + i as f32 * 0.225, 15.5 + j as f32 * 0.225];
+                if let Some(got) = coverage_at(&tris, p) {
+                    assert!(
+                        (got - want(p)).abs() < 1e-3,
+                        "at {p:?}: {got} vs {}",
+                        want(p)
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 1000, "only {checked} samples fell on the stroke");
+        // Half coverage exactly on the stroke's outer edge, at the corner too.
+        assert!((coverage_at(&tris, [16.0, 16.0]).unwrap() - 0.5).abs() < 1e-3);
+        assert!((coverage_at(&tris, [40.0, 16.0]).unwrap() - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_fills_fringe_straddles_its_outline_once() {
+        // The fill's fully covered core is the square moved in by half the
+        // fringe (39²) and its ramp reaches half a fringe out: 41² in all, no
+        // triangle over another.
+        let geo = square(true, None).tessellate_geometry();
+        let sum: f32 = triangles(&geo, 0).iter().map(tri_area).sum();
+        assert!((sum - 41.0 * 41.0).abs() < 1e-2, "{sum}");
+        let tris = triangles(&geo, 0);
+        assert!((coverage_at(&tris, [20.0, 40.0]).unwrap() - 0.5).abs() < 1e-3);
+        assert!((coverage_at(&tris, [20.0, 20.0]).unwrap() - 0.5).abs() < 1e-3);
+        assert_eq!(coverage_at(&tris, [21.0, 40.0]), Some(1.0));
+    }
+
+    #[test]
+    fn a_stroke_without_its_fringe_is_its_bare_shape() {
+        let stroke = Stroke::new(8.0, Rgba::new(0.0, 0.0, 0.0, 1.0));
+        let geo = square(true, Some(stroke)).stroke_shape_at(0);
+        assert!(geo.verts.iter().all(|v| v.edge == 1.0));
+        assert_eq!(geo.fill_vert_end, 0);
+        let sum: f32 = triangles(&geo, 0).iter().map(tri_area).sum();
+        assert!((sum - (48.0f32 * 48.0 - 32.0 * 32.0)).abs() < 1e-2, "{sum}");
+    }
+
+    #[test]
+    fn inner_alignment_strokes_inside_either_winding() {
+        let stroke = Stroke {
+            align: StrokeAlign::Inner,
+            ..Stroke::new(8.0, Rgba::new(0.0, 0.0, 0.0, 1.0))
+        };
+        let clockwise = square(false, Some(stroke));
+        let mut counter = clockwise.clone();
+        counter.cmds[1..4].reverse();
+        for path in [clockwise, counter] {
+            let b = path.stroke_shape_at(0).bounds;
+            assert!(
+                (b.x - 20.0).abs() < 1e-3 && (b.w - 40.0).abs() < 1e-3,
+                "{b:?}"
+            );
+        }
     }
 
     #[test]

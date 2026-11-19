@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use crate::primitive::{
     AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance, AnalyticRRectInstance,
-    GlyphInstance, GradientInstance, ImageInstance, MeshVertex, Path, PathGeometry, ProgramSlot,
-    ProgramTextures, QuadInstance, Rgba, ShaderDraw, ShadowInstance,
+    GlyphInstance, GradientInstance, ImageInstance, MeshVertex, Path, PathGeometry, Point,
+    ProgramSlot, ProgramTextures, QuadInstance, Rgba, ShaderDraw, ShadowInstance,
 };
 
 use super::ids::{
@@ -1411,9 +1411,10 @@ pub struct PathEntry {
 pub struct VectorPathStore {
     entries: Vec<PathEntry>,
     cursor: usize,
-    /// Tessellations made ahead of the walk, sorted by key; the walk takes
-    /// each one it meets.
-    prepared: Vec<(GeometryKey, Option<PathGeometry>)>,
+    /// Tessellations made ahead of the walk, sorted by key, each with the
+    /// anchor of the outline it was made from: the key holds no position, so
+    /// every path of the key the walk meets takes a copy moved to its own.
+    prepared: Vec<(GeometryKey, Point, Option<PathGeometry>)>,
     /// Commands the last walk tessellated: a store that churned keeps
     /// preparing.
     churned: usize,
@@ -1539,23 +1540,29 @@ impl VectorPathStore {
         drop(jobs);
         drop(closures);
         drop(runs);
-        self.prepared
-            .extend(misses.iter().map(|(key, _)| *key).zip(made));
+        self.prepared.extend(
+            misses
+                .iter()
+                .zip(made)
+                .map(|((key, path), made)| (*key, anchor_of(path), made)),
+        );
         forked
     }
 
-    /// `out` made the geometry of `path` at `key`: what was made ahead when it
-    /// was (`out`'s buffers kept for a later one), else tessellated into it.
+    /// `out` made the geometry of `path` at `key`: what was made ahead for
+    /// its key, moved from the outline it was made from to `path`'s place
+    /// (outlines of one key are one shape up to a move), else tessellated
+    /// into it.
     fn geometry(&mut self, path: &Path, key: GeometryKey, out: &mut PathGeometry) {
         self.churning += path.cmds.len();
         if let Ok(at) = self
             .prepared
-            .binary_search_by_key(&key.fingerprint, |(k, _)| k.fingerprint)
-            && self.prepared[at].0 == key
-            && let Some(geometry) = self.prepared[at].1.take()
+            .binary_search_by_key(&key.fingerprint, |(k, _, _)| k.fingerprint)
+            && let (made_key, from, Some(geometry)) = &self.prepared[at]
+            && *made_key == key
         {
-            let old = std::mem::replace(out, geometry);
-            self.spare.push(old);
+            let to = anchor_of(path);
+            out.copy_moved(geometry, [to.x - from.x, to.y - from.y]);
             return;
         }
         path.tessellate_geometry_into(key.quality_bucket, out);
@@ -1566,7 +1573,7 @@ impl VectorPathStore {
         // What was made ahead and not taken is kept for its buffers, as many
         // as a frame of the store could fill.
         let keep = self.cursor.max(self.entries.len());
-        for (_, geometry) in self.prepared.drain(..) {
+        for (_, _, geometry) in self.prepared.drain(..) {
             if let Some(geometry) = geometry
                 && self.spare.len() < keep
             {
@@ -1710,7 +1717,7 @@ pub const DEFAULT_QUALITY: u16 = 0;
 ///
 /// Boundaries are the *enter* thresholds: bucket `i` (0-based) covers roughly
 /// `[QUALITY_STEPS[i-1], QUALITY_STEPS[i])`. Bucket 0 is the identity scale.
-const QUALITY_STEPS: [f32; 3] = [1.5, 2.5, 4.0];
+pub(crate) const QUALITY_STEPS: [f32; 3] = [1.5, 2.5, 4.0];
 
 /// Hysteresis band around each bucket boundary, as a fraction of the boundary
 /// scale. A bucket only steps *up* once the scale exceeds `boundary * (1 + H)`
@@ -1727,6 +1734,11 @@ const QUALITY_HYSTERESIS: f32 = 0.1;
 /// upward requires `scale > boundary * (1 + H)`, crossing downward requires
 /// `scale < boundary * (1 - H)`, and inside the band the previous bucket wins.
 /// The result is monotone in `device_scale` and stable across small wobble.
+/// Where `path` starts, the origin its geometry fingerprint is taken from.
+fn anchor_of(path: &Path) -> Point {
+    path.anchor().unwrap_or(Point::new(0.0, 0.0))
+}
+
 pub fn quality_bucket(device_scale: f32, prev: u16) -> u16 {
     let scale = device_scale.max(0.0);
     let prev = prev as usize;
@@ -2606,7 +2618,6 @@ mod tests {
         for path in &paths {
             ahead.ingest(path, 1.0);
         }
-        assert!(ahead.prepared.iter().all(|(_, g)| g.is_none()));
         for (a, b) in inline.entries.iter().zip(&ahead.entries) {
             assert_eq!(a.geometry, b.geometry);
         }
@@ -2618,6 +2629,53 @@ mod tests {
         }
         ahead.finish_frame();
         assert!(!ahead.worth_preparing(commands));
+    }
+
+    #[test]
+    fn copies_of_one_outline_tessellated_ahead_each_land_in_their_place() {
+        // Four copies of each outline, moved apart: one key, four places.
+        // Each must get its own place's geometry, not another copy's.
+        let paths: Vec<Path> = (0..512)
+            .flat_map(|i| {
+                (0..4).map(move |copy| {
+                    let (dx, dy) = (copy as f32 * 3.0, copy as f32 * 2.0);
+                    let mut path = curved_path();
+                    let mut cmds = vec![PathCmd::MoveTo(Point::new(dx, dy))];
+                    for k in 0..12 {
+                        let x = (k + 1) as f32 * 3.0 + dx;
+                        cmds.push(PathCmd::LineTo(Point::new(
+                            x,
+                            ((k * 7) % 13 + i) as f32 + dy,
+                        )));
+                    }
+                    cmds.push(PathCmd::Close);
+                    path.cmds = cmds;
+                    path
+                })
+            })
+            .collect();
+        let mut ahead = VectorPathStore::default();
+        ahead.begin_frame();
+        let commands = paths.iter().map(|p| p.cmds.len()).sum();
+        assert!(ahead.worth_preparing(commands));
+        assert!(ahead.prepare(paths.iter(), |jobs| jobs.iter_mut().for_each(|job| job())) >= 2);
+        for path in &paths {
+            ahead.ingest(path, 1.0);
+        }
+        for (path, entry) in paths.iter().zip(&ahead.entries) {
+            let want = path.tessellate_geometry();
+            assert_eq!(entry.geometry.verts.len(), want.verts.len());
+            for (got, want) in entry.geometry.verts.iter().zip(&want.verts) {
+                assert!(
+                    (got.pos[0] - want.pos[0]).abs() < 1e-3
+                        && (got.pos[1] - want.pos[1]).abs() < 1e-3,
+                    "{:?} drawn at {:?}, not {:?}",
+                    path.cmds[0],
+                    got.pos,
+                    want.pos
+                );
+            }
+        }
     }
 
     #[test]
