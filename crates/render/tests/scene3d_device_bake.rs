@@ -1,7 +1,7 @@
 //! A lightmap baked on the device ([`TracedWorld::lightmap`]): a ground
 //! under a box, its sun's shadow and its sky's occlusion, draws as the same
 //! lightmap baked on the CPU does, on the CPU raster and each GPU device
-//! here.
+//! here; and its still lamps baked there as the CPU bakes them.
 
 mod devices;
 
@@ -11,8 +11,8 @@ use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    BakeScene, Camera, Lightmap, MaterialId, OcclusionBake, SceneFrame, SceneGroup, SceneMesh,
-    SceneVertex, Shadows, Shape, SunBake, TracedWorld, Unwrapped, instance,
+    BakeScene, Camera, LampBake, Light, Lightmap, MaterialId, OcclusionBake, SceneFrame,
+    SceneGroup, SceneMesh, SceneVertex, Shadows, Shape, SunBake, TracedWorld, Unwrapped, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -169,6 +169,55 @@ fn a_lightmap_baked_on_the_device_draws_as_one_baked_on_the_cpu() {
     assert!(off * 200 < (W * H) as usize, "{off} pixels apart");
 }
 
+/// A warm point lamp casting the box's shadow, a blue spot and a green
+/// rectangle facing down, over the ground.
+fn lamps() -> Vec<Light> {
+    vec![
+        Light::point(vec3(1.6, 0.8, 0.4), [1.0, 0.6, 0.3], 1.5, 4.0),
+        Light::point(vec3(-1.5, 2.0, -1.0), [0.3, 0.5, 1.0], 3.0, 5.0).spot(
+            vec3(0.2, -1.0, 0.3),
+            0.3,
+            0.6,
+        ),
+        Light::point(vec3(-1.0, 1.2, 1.6), [0.3, 1.0, 0.4], 1.0, 4.0)
+            .rect(vec3(0.4, 0.0, 0.0), vec3(0.0, 0.0, -0.3)),
+    ]
+}
+
+#[test]
+fn lamps_baked_on_the_device_draw_as_lamps_baked_on_the_cpu() {
+    let s = scene();
+    let size = s.ground.size;
+    let bake = LampBake::DEFAULT;
+    let texels = s
+        .world
+        .lamps(&s.ground.mesh, Mat4::IDENTITY, size, &lamps(), bake)
+        .expect("lamps");
+    let cpu = drawn(
+        &mut CpuRaster::new(),
+        &s,
+        &baked_on_cpu(&s).with_lamps(texels),
+    );
+    let on_device = baked_on_device(&s).with_device_lamps(&lamps(), bake);
+    let device = drawn(&mut CpuRaster::new(), &s, &on_device);
+    // Lit by them at all: unlike the ground without them.
+    let unlit = drawn(&mut CpuRaster::new(), &s, &baked_on_device(&s));
+    assert!(
+        differing(&unlit, &device, 6) > 300,
+        "{}",
+        differing(&unlit, &device, 6)
+    );
+    let off = differing(&cpu, &device, 3);
+    assert!(off * 100 < (W * H) as usize, "{off} pixels apart");
+    for (name, px) in on_devices(&Baked(on_device.clone())) {
+        let off = differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU's lamps and {name}'s"
+        );
+    }
+}
+
 struct Baked(Lightmap);
 
 impl Draw for Baked {
@@ -281,16 +330,44 @@ fn how_long_a_lightmap_takes_on_metal_and_the_cpu() {
         let _ = gpu.read(target);
         t.elapsed()
     };
+    let lamps: Vec<Light> = (0..8)
+        .map(|k| {
+            let a = k as f32 * 0.785;
+            Light::point(
+                vec3(12.0 * a.cos(), 2.0, 12.0 * a.sin()),
+                [1.0, 0.8, 0.6],
+                4.0,
+                10.0,
+            )
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    let _ = world.lamps(
+        &unwrapped.mesh,
+        Mat4::IDENTITY,
+        size,
+        &lamps,
+        LampBake::DEFAULT,
+    );
+    let cpu_lamps = t.elapsed();
+    let lamped = Arc::new(
+        unwrapped
+            .mesh
+            .clone()
+            .with_lightmap(map.clone().with_device_lamps(&lamps, LampBake::DEFAULT)),
+    );
     let lit = Arc::new(unwrapped.mesh.clone().with_lightmap(map));
     let plain = Arc::new(unwrapped.mesh.clone());
     frame_of(&mut gpu, &mut r, &plain);
     let without = frame_of(&mut gpu, &mut r, &plain);
     let with = frame_of(&mut gpu, &mut r, &lit);
+    let with_lamps = frame_of(&mut gpu, &mut r, &lamped);
     eprintln!(
-        "{}×{} texels, {} triangles, 16 sun + 64 sky rays: CPU {cpu:?}, Metal {:?}",
+        "{}×{} texels, {} triangles, 16 sun + 64 sky rays: CPU {cpu:?}, Metal {:?}; 8 lamps at 16 rays: CPU {cpu_lamps:?}, Metal {:?} more",
         size[0],
         size[1],
         world.triangles(),
-        with.saturating_sub(without)
+        with.saturating_sub(without),
+        with_lamps.saturating_sub(with)
     );
 }

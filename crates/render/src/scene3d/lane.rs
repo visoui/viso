@@ -1644,7 +1644,7 @@ pub(crate) struct SceneLane {
     /// and the bake's and a ring's pipelines.
     bakes: Vec<baking::Bake>,
     bake_worlds: Vec<baking::BakeWorld>,
-    bake_pipelines: Option<[PipelineId; 2]>,
+    bake_pipelines: Option<[PipelineId; 5]>,
     /// A fill's shadow casters.
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
@@ -1913,7 +1913,7 @@ impl SceneLane {
                 let Some(l) = &o.mesh.lightmap else {
                     return o.material;
                 };
-                let texture = match &l.device {
+                let (texture, device_lamps) = match &l.device {
                     Some(d) => self.bake_lightmap(backend, [l.width, l.height], d),
                     None => {
                         let texture = backend.create_texture(&TextureDesc {
@@ -1933,7 +1933,7 @@ impl SceneLane {
                             None => l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect(),
                         };
                         backend.write_texture(texture, 0, 0, l.width, l.height, &texels);
-                        texture
+                        (texture, None)
                     }
                 };
                 let original = self.material(o.material).1;
@@ -1945,17 +1945,27 @@ impl SceneLane {
                 let mut maps = original.maps;
                 maps[3] = Some(texture);
                 let own_fifth = flags & (MATERIAL_TERRAIN | MATERIAL_INTERIOR) != 0;
-                let lamps = l.lamps.as_ref().filter(|_| !own_fifth).map(|lamps| {
-                    let t = backend.create_texture(&TextureDesc {
-                        width: l.width,
-                        height: l.height,
-                        format: TextureFormat::Rgba8Data,
-                        render_target: false,
-                        label: "scene-lightmap-lamps",
-                    });
-                    backend.write_texture(t, 0, 0, l.width, l.height, lamps.as_flattened());
-                    t
+                let lamps = device_lamps.or_else(|| {
+                    l.lamps.as_ref().map(|lamps| {
+                        let t = backend.create_texture(&TextureDesc {
+                            width: l.width,
+                            height: l.height,
+                            format: TextureFormat::Rgba8Data,
+                            render_target: false,
+                            label: "scene-lightmap-lamps",
+                        });
+                        backend.write_texture(t, 0, 0, l.width, l.height, lamps.as_flattened());
+                        t
+                    })
                 });
+                // A material reading its fifth map its own way takes no lamps.
+                let lamps = match lamps {
+                    Some(t) if own_fifth => {
+                        backend.destroy_texture(t);
+                        None
+                    }
+                    lamps => lamps,
+                };
                 if let Some(t) = lamps {
                     maps[4] = Some(t);
                     flags |= MATERIAL_BAKED_LAMPS | (MATERIAL_UV1 << 4);

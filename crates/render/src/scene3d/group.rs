@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use viso_math::Mat4;
 
-use super::{Batches, MaterialId, MeshId, SceneInstance, SceneVertex, VertexExtra};
+use super::{
+    Batches, LampBake, Light, MaterialId, MeshId, SceneInstance, SceneVertex, VertexExtra,
+};
 
 /// A frame's hold on a group, and the part of its pixels it keeps: groups
 /// compare by identity, not content.
@@ -135,13 +137,16 @@ pub struct Lightmap {
 /// A lightmap's texels as the device bakes them
 /// ([`TracedWorld::lightmap`](super::TracedWorld::lightmap)): each texel's
 /// point, rounded to half floats and what that rounding left, and its
-/// normal, against the world; how it takes the sun and the sky.
-#[derive(Debug)]
+/// normal, against the world; how it takes the sun and the sky, and the
+/// still lamps it bakes.
+#[derive(Debug, Clone)]
 pub(crate) struct DeviceLightmap {
     pub(crate) world: Arc<super::TracedWorld>,
     pub(crate) points: [Vec<[u16; 4]>; 3],
     pub(crate) sun: Option<super::SunBake>,
     pub(crate) sky: Option<super::OcclusionBake>,
+    pub(crate) lamps: Vec<Light>,
+    pub(crate) lamp_bake: LampBake,
 }
 
 impl PartialEq for DeviceLightmap {
@@ -181,6 +186,22 @@ impl Lightmap {
     pub fn with_lamps(mut self, lamps: Vec<[u8; 4]>) -> Lightmap {
         if lamps.len() == (self.width * self.height) as usize {
             self.lamps = Some(lamps);
+        }
+        self
+    }
+
+    /// A lightmap baked on the device
+    /// ([`TracedWorld::lightmap`](super::TracedWorld::lightmap)) baking
+    /// `lamps` there too, as [`BakeScene::lamps`](super::BakeScene::lamps)
+    /// bakes them by `bake`: the lamps the frame then need not light, the
+    /// material taking their light over its emission's map. Unchanged for
+    /// one baked on the CPU, which takes its lamps by
+    /// [`with_lamps`](Self::with_lamps).
+    pub fn with_device_lamps(mut self, lamps: &[Light], bake: LampBake) -> Lightmap {
+        if let Some(d) = &mut self.device {
+            let d = Arc::make_mut(d);
+            d.lamps = lamps.to_vec();
+            d.lamp_bake = bake;
         }
         self
     }

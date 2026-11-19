@@ -816,6 +816,150 @@ pub fn shade_lightmap_dilate(
     }
 }
 
+/// The light still lamp `t` names leaves at the point of a device
+/// lightmap's texel `(x, y)` facing `n`, as the CPU baker finds it: by
+/// `t.spare[0]` rays to its points that reach (over a disc
+/// `t.spare[1]` across facing the point for a point or spot lamp, over
+/// the face for a rectangle), each texel's own turn of the sequence.
+fn lamp_light(t: &TraceUniforms, tex: &dyn SceneTextures, p: V3, n: V3, seed: u32) -> V3 {
+    let centre = xyz(t.sun);
+    let range = t.sun[3];
+    let to = sub(centre, p);
+    let d2 = dot(to, to).max(1e-4);
+    if range.is_nan() || range <= 0.0 || d2 >= range * range {
+        return [0.0; 3];
+    }
+    let q = d2 / (range * range);
+    let window = (1.0 - q * q).clamp(0.0, 1.0);
+    let window = window * window;
+    let rays = (t.spare[0] as u32).clamp(1, LIGHTMAP_RAYS);
+    let lift = t.world[2];
+    let from = add(p, scale(n, lift));
+    let open = |target: V3| {
+        let d = sub(target, from);
+        let len = dot(d, d).sqrt();
+        len > 1e-6
+            && cast(
+                t,
+                tex,
+                from,
+                scale(d, 1.0 / len),
+                -0.5 * lift,
+                len * 0.999,
+                true,
+            )
+            .is_none()
+    };
+    let kind = t.light[3];
+    let lit = if kind > 1.5 {
+        let (ea, eb) = (
+            xyz(t.eye),
+            [t.inv_view_proj[0], t.inv_view_proj[1], t.inv_view_proj[2]],
+        );
+        let face = unit(cross(ea, eb));
+        if dot(sub(p, centre), face) <= 0.0 {
+            return [0.0; 3];
+        }
+        let spread = 4.0 * dot(ea, ea).sqrt() * dot(eb, eb).sqrt() / core::f32::consts::PI;
+        let mut sum = 0.0;
+        for k in 0..rays {
+            let (u, v) = bake_sample(k, seed);
+            let at = add(
+                centre,
+                add(scale(ea, 2.0 * u - 1.0), scale(eb, 2.0 * v - 1.0)),
+            );
+            let d = sub(at, p);
+            let d2 = dot(d, d).max(1e-6);
+            let l = scale(d, 1.0 / d2.sqrt());
+            let (cs, cl) = (dot(n, l), -dot(l, face));
+            if cs > 0.0 && cl > 0.0 && open(at) {
+                sum += cs * cl / (d2 + spread / rays as f32);
+            }
+        }
+        sum / rays as f32 * window
+    } else {
+        let ll = scale(to, 1.0 / d2.sqrt());
+        let nl = dot(n, ll);
+        if nl <= 0.0 {
+            return [0.0; 3];
+        }
+        let cone = if kind > 0.5 {
+            let dir = unit(xyz(t.eye));
+            let (lo, hi) = (t.eye[3], t.inv_view_proj[0]);
+            let c = ((-dot(ll, dir) - lo) / (hi - lo).max(1e-4)).clamp(0.0, 1.0);
+            c * c
+        } else {
+            1.0
+        };
+        if cone <= 0.0 {
+            return [0.0; 3];
+        }
+        let radius = t.spare[1].max(0.0);
+        let rays = if radius > 0.0 { rays } else { 1 };
+        let (tn, bn) = trace_frame(ll);
+        let mut reached = 0;
+        for k in 0..rays {
+            let (u, v) = bake_sample(k, seed);
+            let (s, c) = (v * core::f32::consts::TAU).sin_cos();
+            let r = radius * u.sqrt();
+            if open(add(centre, add(scale(tn, r * c), scale(bn, r * s)))) {
+                reached += 1;
+            }
+        }
+        nl * window / d2.max(0.01) * cone * reached as f32 / rays as f32
+    };
+    scale(xyz(t.light), lit)
+}
+
+/// A [`SceneProgram::LightmapLamp`](super::SceneProgram::LightmapLamp)
+/// fragment at clip-space point `ndc` of a `t.view[0] × t.view[1]`
+/// lightmap: where a triangle covers its texel, the light the lamp the
+/// block names leaves there ([`lamp_light`]: `t.sun` its place and range,
+/// `t.light` its color by its intensity and its kind, 0 a point, 1 a spot,
+/// 2 a rectangle; a spot's `t.eye` the way it points and its outer cone's
+/// cosine and `t.inv_view_proj[0]` its inner's, a rectangle's `t.eye` and
+/// `t.inv_view_proj[0..3]` its half sides) added to what the lamps before
+/// it left in slot [`LIGHTMAP_BAKED_SLOT`] (none where `t.spare[3]` is 1),
+/// `1` in alpha; zero elsewhere. `t.spare[2]` is the lamp's place among
+/// them, turning its sequence as the CPU baker does.
+pub fn shade_lightmap_lamp(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let (w, h) = (t.view[0], t.view[1]);
+    let (x, y) = pixel_of(ndc, w, h);
+    let uv = [(x + 0.5) / w, (y + 0.5) / h];
+    let read = |slot: usize| tex.sample(slot, uv, [0.0; 2], [0.0; 2]);
+    let [hi, lo, n] = LIGHTMAP_POINT_SLOTS.map(read);
+    if hi[3] < 0.5 {
+        return [0.0; 4];
+    }
+    let before = if t.spare[3] > 0.5 {
+        [0.0; 3]
+    } else {
+        xyz(read(LIGHTMAP_BAKED_SLOT))
+    };
+    let p = add(xyz(hi), xyz(lo));
+    let n = unit(xyz(n));
+    let seed =
+        ((y * w + x) as u32 ^ 0x2c1b_3c6d).wrapping_add((t.spare[2] as u32).wrapping_mul(0x9e37));
+    let l = add(before, lamp_light(t, tex, p, n, seed));
+    [l[0], l[1], l[2], 1.0]
+}
+
+/// A [`SceneProgram::LightmapPack`](super::SceneProgram::LightmapPack)
+/// fragment at clip-space point `ndc`: the lamps' light in slot
+/// [`LIGHTMAP_BAKED_SLOT`] as [`pack_lamp`](super::pack_lamp) stores it,
+/// each byte over 255.
+pub fn shade_lightmap_pack(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let (w, h) = (t.view[0], t.view[1]);
+    let (x, y) = pixel_of(ndc, w, h);
+    let c = tex.sample(
+        LIGHTMAP_BAKED_SLOT,
+        [(x + 0.5) / w, (y + 0.5) / h],
+        [0.0; 2],
+        [0.0; 2],
+    );
+    super::pack_lamp(xyz(c)).map(|b| f32::from(b) / 255.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

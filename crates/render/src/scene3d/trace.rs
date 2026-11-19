@@ -205,6 +205,8 @@ impl TracedWorld {
                 points,
                 sun,
                 sky,
+                lamps: Vec::new(),
+                lamp_bake: super::LampBake::DEFAULT,
             })),
         })
     }

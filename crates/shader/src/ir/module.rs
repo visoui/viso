@@ -2630,6 +2630,34 @@ pub fn scene_lightmap_dilate_ir() -> ShaderIr {
     )
 }
 
+/// One still lamp's light over a device lightmap added to the lamps'
+/// before it (`viso_gpu_abi::scene::SceneProgram::LightmapLamp`), as
+/// `viso_gpu_abi::scene::shade_lightmap_lamp` computes it.
+pub fn scene_lightmap_lamp_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_LIGHTMAP_HELPERS,
+        SCENE_LIGHTMAP_LAMP_FRAGMENT_BODY,
+    )
+}
+
+/// A device lightmap's lamps' light as RGBM texels
+/// (`viso_gpu_abi::scene::SceneProgram::LightmapPack`), as
+/// `viso_gpu_abi::scene::shade_lightmap_pack` computes it.
+pub fn scene_lightmap_pack_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        "",
+        SCENE_LIGHTMAP_PACK_FRAGMENT_BODY,
+    )
+}
+
 /// One axis of the depth-aware blur of the ambient occlusion
 /// (`viso_gpu_abi::scene::SceneProgram::AoBlur`), as
 /// `viso_gpu_abi::scene::shade_ao_blur` computes it.
@@ -3199,7 +3227,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 49] {
+pub fn scene_program_irs() -> [ShaderIr; 51] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3250,6 +3278,8 @@ pub fn scene_program_irs() -> [ShaderIr; 49] {
         scene_trace_filter_ir(),
         scene_lightmap_bake_ir(),
         scene_lightmap_dilate_ir(),
+        scene_lightmap_lamp_ir(),
+        scene_lightmap_pack_ir(),
     ]
 }
 
@@ -11067,6 +11097,141 @@ if (sky_rays > 0) {
 }
 return float4(sky, sun, 0.0, 1.0);"
 );
+
+const SCENE_LIGHTMAP_LAMP_FRAGMENT_BODY: &str = concat!(
+    "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float4 world = float4(trace.world);
+float4 spare = float4(trace.spare);
+float4 lamp = float4(trace.sun);
+float4 lightv = float4(trace.light);
+float4 eyev = float4(trace.eye);
+float4 extra = float4(trace.inv_view_proj0);
+float rows = world.w;
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
+float4 hi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+if (hi.w < 0.5) {
+    return float4(0.0);
+}
+float3 before = float3(0.0);
+if (spare.w < 0.5) {
+    before = baked_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+}
+float3 p = hi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+float3 n = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
+float lift = world.z;
+float3 from = p + n * lift;
+float tmin = -0.5 * lift;
+uint seed = (uint(y * w + x) ^ 739982445u) + uint(spare.z) * 40503u;
+float3 centre = lamp.xyz;
+float range = lamp.w;
+float3 to = centre - p;
+float d2 = max(dot(to, to), 0.0001);
+float lit = 0.0;
+if (range > 0.0 && d2 < range * range) {
+    float q = d2 / (range * range);
+    float win = clamp(1.0 - q * q, 0.0, 1.0);
+    win = win * win;
+    int rays = int(clamp(spare.x, 1.0, 1024.0));
+    if (lightv.w > 1.5) {
+        float3 ea = eyev.xyz;
+        float3 eb = extra.xyz;
+        float3 face = normalize(cross(ea, eb));
+        if (dot(p - centre, face) > 0.0) {
+            float spread = 4.0 * length(ea) * length(eb) / 3.14159265;
+            float sum = 0.0;
+            for (int k = 0; k < 1024 && k < rays; ++k) {
+                float2 r = bake_r2(uint(k), seed);
+                float3 at = centre + ea * (2.0 * r.x - 1.0) + eb * (2.0 * r.y - 1.0);
+                float3 dd = at - p;
+                float dist2 = max(dot(dd, dd), 0.000001);
+                float3 ll = dd / sqrt(dist2);
+                float cs = dot(n, ll);
+                float cl = -dot(ll, face);
+                if (cs > 0.0 && cl > 0.0) {
+                    float3 ray = at - from;
+                    float len = length(ray);
+                    if (len > 0.000001) {
+                        float3 off = from;
+                        float3 l = ray / len;
+                        float far = len * 0.999;
+",
+    scene_trace_blocked!(),
+    "\
+                        if (blocked < 0.5) {
+                            sum = sum + cs * cl / (dist2 + spread / float(rays));
+                        }
+                    }
+                }
+            }
+            lit = sum / float(rays) * win;
+        }
+    } else {
+        float3 ll = to / sqrt(d2);
+        float nl = dot(n, ll);
+        float cone = 1.0;
+        if (lightv.w > 0.5) {
+            float3 dir = normalize(eyev.xyz);
+            float c = clamp((-dot(ll, dir) - eyev.w) / max(extra.x - eyev.w, 0.0001), 0.0, 1.0);
+            cone = c * c;
+        }
+        if (nl > 0.0 && cone > 0.0) {
+            float radius = max(spare.y, 0.0);
+            int taken = rays;
+            if (radius <= 0.0) {
+                taken = 1;
+            }
+            float3 tn = across_t(ll);
+            float3 bn = across_b(ll);
+            float reached = 0.0;
+            for (int k = 0; k < 1024 && k < taken; ++k) {
+                float2 r = bake_r2(uint(k), seed);
+                float ang = r.y * 6.2831855;
+                float rr = radius * sqrt(r.x);
+                float3 at = centre + tn * (rr * cos(ang)) + bn * (rr * sin(ang));
+                float3 ray = at - from;
+                float len = length(ray);
+                if (len > 0.000001) {
+                    float3 off = from;
+                    float3 l = ray / len;
+                    float far = len * 0.999;
+",
+    scene_trace_blocked!(),
+    "\
+                    if (blocked < 0.5) {
+                        reached = reached + 1.0;
+                    }
+                }
+            }
+            lit = nl * win / max(d2, 0.01) * cone * reached / float(taken);
+        }
+    }
+}
+return float4(before + lightv.xyz * lit, 1.0);"
+);
+
+const SCENE_LIGHTMAP_PACK_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+float3 c = baked_tex.sample(point_samp, float2((x + 0.5) / w, (y + 0.5) / h), gradient2d(float2(0.0), float2(0.0))).xyz;
+c = clamp(c, float3(0.0), float3(16.0));
+float most = max(max(c.x, c.y), c.z) / 16.0;
+if (most <= 0.0) {
+    return float4(0.0);
+}
+float m = clamp(ceil(most * 255.0), 1.0, 255.0);
+float k = 255.0 / (m / 255.0 * 16.0);
+float3 b = min(floor(c * k + 0.5), float3(255.0));
+return float4(b / 255.0, m / 255.0);";
 
 const SCENE_LIGHTMAP_DILATE_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;

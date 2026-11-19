@@ -1,7 +1,9 @@
 //! Lightmaps baked on the device: each queued when its group uploads, its
 //! points and its world's texture uploaded, then baked and dilated by the
-//! next render ahead of every scene's passes, what it took let go of a few
-//! fills later. The lightmap itself stays with its group.
+//! next render ahead of every scene's passes, its still lamps added one by
+//! one into half floats, dilated and packed into a baked lamp map; what it
+//! took let go of a few fills later. The lightmap and the lamp map stay
+//! with its group.
 
 use std::sync::Arc;
 
@@ -21,7 +23,8 @@ use viso_shader::scene_program_code;
 
 use super::super::TracedWorld;
 use super::super::group::DeviceLightmap;
-use super::{INSTANCE_RING, SceneLane, SceneStats, Shared, scene_pipeline};
+use super::super::{LampBake, Light};
+use super::{HDR_FORMAT, INSTANCE_RING, SceneLane, SceneStats, Shared, scene_pipeline};
 
 /// The rings of uncovered texels a bake fills.
 const RINGS: usize = 4;
@@ -35,25 +38,35 @@ pub(super) struct BakeWorld {
     used: u64,
 }
 
-/// One lightmap the device bakes: into `target`, through `scratch`.
+/// One lightmap the device bakes, pass by pass, and what the passes take.
 #[derive(Debug)]
 pub(super) struct Bake {
-    target: TextureId,
-    scratch: TextureId,
+    /// Each pass: the texture it draws, its pipeline (by place in the
+    /// lane's bake pipelines) and its group.
+    steps: Vec<(TextureId, usize, BindGroupId)>,
     depth: TextureId,
-    points: [TextureId; 3],
     size: [u32; 2],
-    blocks: [BufferId; 3],
-    frame: BufferId,
+    /// What the passes alone use, let go of once baked.
+    textures: Vec<TextureId>,
+    buffers: Vec<BufferId>,
     instance: BufferId,
-    /// The bake's group, then each ring's.
-    groups: Vec<BindGroupId>,
     /// The fill whose render baked it.
     baked: Option<u64>,
 }
 
-/// The pipeline of a bake's `program`, into bytes.
-fn pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> PipelineId {
+/// The bake pipelines, by place.
+const BAKE: usize = 0;
+const DILATE: usize = 1;
+const LAMP: usize = 2;
+const DILATE_LAMPS: usize = 3;
+const PACK: usize = 4;
+
+/// The pipeline of a bake's `program` into `format`.
+fn pipeline<B: GpuBackend>(
+    backend: &mut B,
+    program: SceneProgram,
+    format: TextureFormat,
+) -> PipelineId {
     scene_pipeline(
         backend,
         &PipelineDesc {
@@ -63,7 +76,7 @@ fn pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> PipelineId
             code: scene_program_code(program, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
-            color_format: TextureFormat::Rgba8Unorm,
+            color_format: format,
             depth: Some(DepthState {
                 format: TextureFormat::Depth32Float,
                 compare: CompareFunction::Always,
@@ -76,36 +89,92 @@ fn pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> PipelineId
     )
 }
 
+/// `lamp`'s block for a lamp pass: [`shade_lightmap_lamp`] reads it.
+///
+/// [`shade_lightmap_lamp`]: viso_gpu::scene::shade_lightmap_lamp
+fn lamp_block(base: &TraceUniforms, lamp: &Light, bake: LampBake, k: usize) -> TraceUniforms {
+    let mut b = *base;
+    let p = lamp.position;
+    b.sun = [p.x, p.y, p.z, lamp.range];
+    let e = lamp.intensity.max(0.0);
+    let c = lamp.color.map(|c| c.max(0.0) * e);
+    let (kind, eye, extra) = match (lamp.area, lamp.spot) {
+        (Some(a), _) => (
+            2.0,
+            [a.across.x, a.across.y, a.across.z, 0.0],
+            [a.up.x, a.up.y, a.up.z, 0.0],
+        ),
+        (None, Some(s)) => (
+            1.0,
+            [s.direction.x, s.direction.y, s.direction.z, s.outer.cos()],
+            [s.inner.cos(), 0.0, 0.0, 0.0],
+        ),
+        (None, None) => (0.0, [0.0; 4], [0.0; 4]),
+    };
+    b.light = [c[0], c[1], c[2], kind];
+    b.eye = eye;
+    b.inv_view_proj[..4].copy_from_slice(&extra);
+    b.spare = [
+        bake.rays.clamp(1, LIGHTMAP_RAYS) as f32,
+        bake.radius,
+        k as f32,
+        if k == 0 { 1.0 } else { 0.0 },
+    ];
+    b
+}
+
 impl SceneLane {
     /// The lightmap of `device`'s texels, `size` large, on the device: a
     /// texture the next render bakes, or all lit where the device cannot
-    /// trace the world.
+    /// trace the world; and its lamps' light as a baked lamp map, where it
+    /// bakes lamps and the device renders half floats.
     pub(super) fn bake_lightmap<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         size: [u32; 2],
         device: &DeviceLightmap,
-    ) -> TextureId {
+    ) -> (TextureId, Option<TextureId>) {
         let [w, h] = size;
-        let target_desc = |label| TextureDesc {
+        let target_desc = |label, format| TextureDesc {
             width: w,
             height: h,
-            format: TextureFormat::Rgba8Unorm,
+            format,
             render_target: true,
             label,
         };
-        let target = backend.create_texture(&target_desc("scene-lightmap"));
+        let target =
+            backend.create_texture(&target_desc("scene-lightmap", TextureFormat::Rgba8Unorm));
         let caps = backend.caps();
         if device.world.rows > caps.max_texture_size {
             let lit: Vec<u8> = (0..w * h).flat_map(|_| [255, 255, 0, 255]).collect();
             backend.write_texture(target, 0, 0, w, h, &lit);
-            return target;
+            return (target, None);
         }
+        let lamps = if caps.renders_half_float {
+            &device.lamps[..]
+        } else {
+            &[]
+        };
         let shared = self.shared(backend);
         if self.bake_pipelines.is_none() {
             self.bake_pipelines = Some([
-                pipeline(backend, SceneProgram::LightmapBake),
-                pipeline(backend, SceneProgram::LightmapDilate),
+                pipeline(
+                    backend,
+                    SceneProgram::LightmapBake,
+                    TextureFormat::Rgba8Unorm,
+                ),
+                pipeline(
+                    backend,
+                    SceneProgram::LightmapDilate,
+                    TextureFormat::Rgba8Unorm,
+                ),
+                pipeline(backend, SceneProgram::LightmapLamp, HDR_FORMAT),
+                pipeline(backend, SceneProgram::LightmapDilate, HDR_FORMAT),
+                pipeline(
+                    backend,
+                    SceneProgram::LightmapPack,
+                    TextureFormat::Rgba8Unorm,
+                ),
             ]);
         }
         let fill = self.fills;
@@ -143,16 +212,18 @@ impl SceneLane {
                 texture
             }
         };
-        let scratch = backend.create_texture(&target_desc("scene-lightmap-scratch"));
+        let scratch = backend.create_texture(&target_desc(
+            "scene-lightmap-scratch",
+            TextureFormat::Rgba8Unorm,
+        ));
         let depth = backend.create_texture(&TextureDesc {
-            format: TextureFormat::Depth32Float,
-            ..target_desc("scene-lightmap-depth")
+            render_target: true,
+            ..target_desc("scene-lightmap-depth", TextureFormat::Depth32Float)
         });
         let points = device.points.each_ref().map(|texels| {
             let t = backend.create_texture(&TextureDesc {
-                format: TextureFormat::Rgba16Float,
                 render_target: false,
-                ..target_desc("scene-lightmap-points")
+                ..target_desc("scene-lightmap-points", TextureFormat::Rgba16Float)
             });
             let bytes: Vec<u8> = texels
                 .iter()
@@ -162,6 +233,8 @@ impl SceneLane {
             backend.write_texture(t, 0, 0, w, h, &bytes);
             t
         });
+        let mut textures = vec![scratch];
+        textures.extend(points);
         // The bake's block, a ring's and the last ring's.
         let world_of = &device.world;
         let base = TraceUniforms {
@@ -188,18 +261,25 @@ impl SceneLane {
             bake.spare[1] = sky.rays.clamp(1, LIGHTMAP_RAYS) as f32;
             bake.spare[2] = sky.reach;
         }
-        let ring = base;
         let mut last = base;
         last.spare[3] = 1.0;
-        let blocks = [bake, ring, last].map(|b| {
+        let mut buffers = Vec::new();
+        let mut block = |backend: &mut B, b: TraceUniforms| {
             let buffer = backend.create_buffer(&BufferDesc {
                 size: TraceUniforms::SIZE,
                 usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
                 label: "scene-lightmap-bake",
             });
             backend.write_buffer(buffer, 0, TraceUniforms::as_bytes(&[b]));
+            buffers.push(buffer);
             buffer
-        });
+        };
+        let [bake, ring, last] = [bake, base, last].map(|b| block(backend, b));
+        let lamp_blocks: Vec<BufferId> = lamps
+            .iter()
+            .enumerate()
+            .map(|(k, l)| block(backend, lamp_block(&base, l, device.lamp_bake, k)))
+            .collect();
         let frame = backend.create_buffer(&BufferDesc {
             size: FrameUniforms::SIZE,
             usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
@@ -210,6 +290,7 @@ impl SceneLane {
             0,
             FrameUniforms::as_bytes(&[FrameUniforms::default()]),
         );
+        buffers.push(frame);
         let instance = backend.create_buffer(&BufferDesc {
             size: SceneInstance::SIZE,
             usage: BufferUsage::VERTEX | BufferUsage::CPU_WRITE,
@@ -244,26 +325,51 @@ impl SceneLane {
         };
         // The bake into the target, then the rings back and forth, the
         // last into the target again.
-        let mut groups = vec![group(backend, blocks[0], shared.white)];
+        let mut steps = vec![(target, BAKE, group(backend, bake, shared.white))];
         for k in 0..RINGS {
-            let from = if k % 2 == 0 { target } else { scratch };
-            let block = if k + 1 == RINGS { blocks[2] } else { blocks[1] };
-            groups.push(group(backend, block, from));
+            let (from, into) = if k % 2 == 0 {
+                (target, scratch)
+            } else {
+                (scratch, target)
+            };
+            let block = if k + 1 == RINGS { last } else { ring };
+            steps.push((into, DILATE, group(backend, block, from)));
         }
+        // Each lamp added to the ones before, back and forth between two
+        // half float maps, the rings filled there (unlit past them), then
+        // packed into the lamp map.
+        let lamp_map = (!lamps.is_empty()).then(|| {
+            let sums = [0, 1].map(|_| {
+                backend.create_texture(&target_desc("scene-lightmap-lamp-sum", HDR_FORMAT))
+            });
+            textures.extend(sums);
+            let mut at = 0;
+            for &b in &lamp_blocks {
+                steps.push((sums[at], LAMP, group(backend, b, sums[1 - at])));
+                at = 1 - at;
+            }
+            for _ in 0..RINGS {
+                steps.push((sums[at], DILATE_LAMPS, group(backend, ring, sums[1 - at])));
+                at = 1 - at;
+            }
+            let map = backend.create_texture(&target_desc(
+                "scene-lightmap-lamps",
+                TextureFormat::Rgba8Unorm,
+            ));
+            steps.push((map, PACK, group(backend, ring, sums[1 - at])));
+            map
+        });
         self.bakes.push(Bake {
-            target,
-            scratch,
+            steps,
             depth,
-            points,
             size,
-            blocks,
-            frame,
+            textures,
+            buffers,
             instance,
-            groups,
             baked: None,
         });
         self.stats.lightmaps_baked += 1;
-        target
+        (target, lamp_map)
     }
 
     /// Lets go of what the bakes took once the device is done with it, and
@@ -275,13 +381,13 @@ impl SceneLane {
         while k < self.bakes.len() {
             if self.bakes[k].baked.is_some_and(done) {
                 let b = self.bakes.swap_remove(k);
-                for g in b.groups {
+                for (_, _, g) in b.steps {
                     backend.destroy_bind_group(g);
                 }
-                for t in [b.scratch, b.depth].into_iter().chain(b.points) {
+                for t in b.textures.into_iter().chain([b.depth]) {
                     backend.destroy_texture(t);
                 }
-                for buffer in b.blocks.into_iter().chain([b.frame, b.instance]) {
+                for buffer in b.buffers.into_iter().chain([b.instance]) {
                     backend.destroy_buffer(buffer);
                 }
             } else {
@@ -299,26 +405,20 @@ impl SceneLane {
     }
 
     /// The passes of each lightmap queued since the last render: baked,
-    /// then filled out ring by ring.
+    /// then filled out ring by ring, its lamps added one by one, filled
+    /// out and packed.
     pub(super) fn encode_bakes(
         &mut self,
         commands: &mut Vec<DrawCommand>,
         passes: &mut Vec<RenderPass>,
     ) {
-        let (Some(shared), Some([bake, dilate])) = (self.shared, self.bake_pipelines) else {
+        let (Some(shared), Some(pipelines)) = (self.shared, self.bake_pipelines) else {
             return;
         };
         let fill = self.fills;
         for b in self.bakes.iter_mut().filter(|b| b.baked.is_none()) {
             b.baked = Some(fill);
-            encode(
-                &mut self.stats,
-                &shared,
-                [bake, dilate],
-                b,
-                commands,
-                passes,
-            );
+            encode(&mut self.stats, &shared, &pipelines, b, commands, passes);
         }
         for w in &mut self.bake_worlds {
             w.used = w.used.max(fill);
@@ -330,7 +430,7 @@ impl SceneLane {
 fn encode(
     stats: &mut SceneStats,
     shared: &Shared,
-    [bake, dilate]: [PipelineId; 2],
+    pipelines: &[PipelineId; 5],
     b: &Bake,
     commands: &mut Vec<DrawCommand>,
     passes: &mut Vec<RenderPass>,
@@ -344,10 +444,7 @@ fn encode(
         index_count: screen.count,
         count: 1,
     };
-    for (k, &group) in b.groups.iter().enumerate() {
-        // The bake and the last ring into the target, the rings between
-        // back and forth.
-        let into = if k % 2 == 0 { b.target } else { b.scratch };
+    for &(into, pipeline, group) in &b.steps {
         passes.push(RenderPass {
             target: RenderTarget::Texture(into),
             load: LoadOp::Clear([0.0; 4]),
@@ -359,7 +456,7 @@ fn encode(
             command_count: 1,
         });
         commands.push(DrawCommand {
-            pipeline: if k == 0 { bake } else { dilate },
+            pipeline: pipelines[pipeline],
             bind_group: Some(group),
             geometry,
             instance_buffer: b.instance,

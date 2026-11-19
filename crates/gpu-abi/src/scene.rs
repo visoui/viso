@@ -319,11 +319,17 @@ pub enum SceneProgram {
     /// from those it does ([`shade_lightmap_dilate`]), the last pass's
     /// read in slot 6.
     LightmapDilate = 53,
+    /// One still lamp's light over a device lightmap's texels added to
+    /// what the lamps before it left ([`shade_lightmap_lamp`]), slot 6.
+    LightmapLamp = 54,
+    /// A device lightmap's lamps' light, in slot 6, as the RGBM texels a
+    /// baked lamp map holds ([`shade_lightmap_pack`]).
+    LightmapPack = 55,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 54] = [
+    pub const ALL: [SceneProgram; 56] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -378,6 +384,8 @@ impl SceneProgram {
         SceneProgram::TraceFilter,
         SceneProgram::LightmapBake,
         SceneProgram::LightmapDilate,
+        SceneProgram::LightmapLamp,
+        SceneProgram::LightmapPack,
     ];
 
     /// The vertex layout it reads.
@@ -489,6 +497,8 @@ impl SceneProgram {
                 | SceneProgram::TraceFilter
                 | SceneProgram::LightmapBake
                 | SceneProgram::LightmapDilate
+                | SceneProgram::LightmapLamp
+                | SceneProgram::LightmapPack
         )
     }
 
@@ -2313,9 +2323,9 @@ pub use trace::{
     TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_PASSES,
     TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_NORMAL_SLOT, TRACE_STEPS, TRACE_TRIANGLE_TEXELS,
     TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, bake_sample, shade_lightmap_bake,
-    shade_lightmap_dilate, shade_trace, shade_trace_filter, shade_trace_guide, shade_trace_show,
-    trace_enter, trace_frame, trace_held, trace_luminance, trace_meet, trace_path, trace_pcg,
-    trace_random, trace_ray,
+    shade_lightmap_dilate, shade_lightmap_lamp, shade_lightmap_pack, shade_trace,
+    shade_trace_filter, shade_trace_guide, shade_trace_show, trace_enter, trace_frame, trace_held,
+    trace_luminance, trace_meet, trace_path, trace_pcg, trace_random, trace_ray,
 };
 pub use water::{
     shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,
