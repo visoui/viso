@@ -788,9 +788,133 @@ const _: () =
 const _: () = assert!(CLUSTERS / 4 <= LIGHT_MAP_WIDTH as usize);
 const _: () = assert!(LOCAL_SHADOWS * SHADOW_VIEW_TEXELS <= LIGHT_MAP_WIDTH as usize);
 
+/// The light map's first row of irradiance probes ([`FrameUniforms::probes`]):
+/// [`PROBE_TEXELS`] texels a probe, cascade by cascade, each cascade's
+/// probes `x` fastest, then `y`, then `z`, a probe at a cell's place modulo
+/// the cascade's counts (so a cascade that follows the eye rewrites only
+/// the probes it moved onto). A probe's texel holds its irradiance over π
+/// at unit normal `n` as `a · (1 + dot(r, n))`: the three channels' `a`s
+/// (red negative for a probe inside geometry, which weighs nothing), and
+/// in `w` the ratio `r` of their luminance's first band to its constant,
+/// packed by [`pack_probe_ratio`].
+pub const LIGHT_MAP_PROBE_ROW: u32 =
+    LIGHT_MAP_ENTRY_ROW + (CLUSTER_ENTRIES / 8) as u32 / LIGHT_MAP_WIDTH;
+
+/// The texels of one irradiance probe in the light map.
+pub const PROBE_TEXELS: usize = 1;
+
+/// The most cascades of irradiance probes a frame reads.
+pub const PROBE_CASCADES: usize = 3;
+
+/// The most irradiance probes the light map holds, every cascade's.
+pub const MAX_PROBES: usize = 8192;
+
+const _: () = assert!((MAX_PROBES * PROBE_TEXELS).is_multiple_of(LIGHT_MAP_WIDTH as usize));
+// The mesh programs read the probes from texel 14336, one a probe.
+const _: () = assert!(LIGHT_MAP_PROBE_ROW == 14 && LIGHT_MAP_WIDTH == 1024 && PROBE_TEXELS == 1);
+
 /// The light map's height in texels.
 pub const LIGHT_MAP_HEIGHT: u32 =
-    LIGHT_MAP_ENTRY_ROW + (CLUSTER_ENTRIES / 8) as u32 / LIGHT_MAP_WIDTH;
+    LIGHT_MAP_PROBE_ROW + (MAX_PROBES * PROBE_TEXELS) as u32 / LIGHT_MAP_WIDTH;
+
+/// A probe's ratio `r` of its luminance's first band to its constant, each
+/// of its three held to `[-2, 2]` in eight bits, as one whole float.
+pub fn pack_probe_ratio(r: [f32; 3]) -> f32 {
+    let q = r.map(|v| ((v.clamp(-2.0, 2.0) + 2.0) * (255.0 / 4.0) + 0.5) as u32);
+    ((q[0] * 256 + q[1]) * 256 + q[2]) as f32
+}
+
+/// The ratio [`pack_probe_ratio`] packed into `v`.
+pub fn unpack_probe_ratio(v: f32) -> [f32; 3] {
+    let x = (v * (1.0 / 65536.0)).floor();
+    let rest = v - x * 65536.0;
+    let y = (rest * (1.0 / 256.0)).floor();
+    let z = rest - y * 256.0;
+    [x, y, z].map(|q| q * (4.0 / 255.0) - 2.0)
+}
+
+/// The irradiance over π at world point `p` facing unit `n` of the frame's
+/// probes ([`FrameUniforms::probes`]), `fetch` reading the light map's
+/// probe texel `i` (from [`LIGHT_MAP_PROBE_ROW`]), and the share of the
+/// light it stands for: the rest is the environment's. `None` outside every
+/// cascade or where none of the probes about it counts.
+///
+/// Each cascade holding `p` (nudged a fifth of a cell along `n`), finest
+/// first, takes what the finer ones left of the share, all of it a cell in
+/// from its edge, fading to none at the edge: its eight probes about the
+/// point trilinearly, each weighed too by how far it lies in front of the
+/// surface, squared, plus a little; one inside geometry by nothing.
+pub fn probe_irradiance(
+    probes: &[[f32; 4]; PROBE_CASCADES + 1],
+    fetch: impl Fn(usize) -> [f32; 4],
+    p: [f32; 3],
+    n: [f32; 3],
+) -> Option<([f32; 3], f32)> {
+    let counts = probes[PROBE_CASCADES];
+    if counts[3] <= 0.0 {
+        return None;
+    }
+    let per = (counts[0] * counts[1] * counts[2]) as usize;
+    let (mut light, mut left) = ([0.0f32; 3], 1.0f32);
+    for (c, cascade) in probes[..PROBE_CASCADES].iter().enumerate() {
+        let spacing = cascade[3];
+        if spacing <= 0.0 || left <= 0.0 {
+            break;
+        }
+        let q: [f32; 3] = core::array::from_fn(|k| (p[k] + n[k] * spacing * 0.2) / spacing);
+        let cell = q.map(f32::floor);
+        let inside =
+            (0..3).all(|k| cell[k] >= cascade[k] && cell[k] + 1.0 <= cascade[k] + counts[k] - 1.0);
+        if !inside {
+            continue;
+        }
+        // How far in from its edge, in cells.
+        let depth = (0..3).fold(f32::MAX, |d, k| {
+            d.min(q[k] - cascade[k])
+                .min(cascade[k] + counts[k] - 1.0 - q[k])
+        });
+        let f: [f32; 3] = core::array::from_fn(|k| q[k] - cell[k]);
+        let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+        for corner in 0..8 {
+            let o = [
+                (corner & 1) as f32,
+                ((corner >> 1) & 1) as f32,
+                (corner >> 2) as f32,
+            ];
+            let at: [f32; 3] = core::array::from_fn(|k| cell[k] + o[k]);
+            let slot: [f32; 3] =
+                core::array::from_fn(|k| at[k] - counts[k] * (at[k] / counts[k]).floor());
+            let i = c * per + ((slot[2] * counts[1] + slot[1]) * counts[0] + slot[0]) as usize;
+            let t = fetch(i * PROBE_TEXELS);
+            if t[0] < 0.0 {
+                continue;
+            }
+            let tri = (0..3).fold(1.0, |w, k| w * if o[k] > 0.5 { f[k] } else { 1.0 - f[k] });
+            // Toward the probe from the point, against the normal.
+            let to: [f32; 3] = core::array::from_fn(|k| at[k] * spacing - p[k]);
+            let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
+                .sqrt()
+                .max(1e-6);
+            let front = ((to[0] * n[0] + to[1] * n[1] + to[2] * n[2]) / len + 1.0) * 0.5;
+            let w = tri * (front * front + 0.2);
+            let r = unpack_probe_ratio(t[3]);
+            let turn = (1.0 + r[0] * n[0] + r[1] * n[1] + r[2] * n[2]).max(0.0);
+            for k in 0..3 {
+                sum[k] += w * t[k] * turn;
+            }
+            weight += w;
+        }
+        if weight <= 1e-6 {
+            continue;
+        }
+        let share = left * depth.clamp(0.0, 1.0);
+        for k in 0..3 {
+            light[k] += share * sum[k] / weight;
+        }
+        left -= share;
+    }
+    (left < 1.0).then_some((light, 1.0 - left))
+}
 
 /// The light map coordinate of its texel `i`, row by row, for a map one
 /// over `inv_height` texels tall.
@@ -829,7 +953,7 @@ pub fn cluster_slice(frame: &FrameUniforms, depth: f32) -> usize {
     s.clamp(0.0, (CLUSTER_SLICES - 1) as f32) as usize
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 656 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 720 bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -895,6 +1019,15 @@ pub struct FrameUniforms {
     /// from the eye reaches, negative for a cylinder (an orthographic
     /// view), `0.0` for none.
     pub reveal: [f32; 4],
+    /// The irradiance probes the light map holds ([`LIGHT_MAP_PROBE_ROW`]),
+    /// whose light stands in for the environment's diffuse light where
+    /// they are: each of [`PROBE_CASCADES`] cascades, finest first, its
+    /// least cell (`xyz`, in cells of its spacing from the world's origin,
+    /// a probe at each cell's corner) and its spacing in `w`, `0.0` past
+    /// the last; then how many probes each holds along `x`, `y` and `z`,
+    /// and in `w` one over the light map's height when they are read
+    /// (`0.0`: not).
+    pub probes: [[f32; 4]; PROBE_CASCADES + 1],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
@@ -1342,7 +1475,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 656);
+as_bytes!(FrameUniforms, 720);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights.

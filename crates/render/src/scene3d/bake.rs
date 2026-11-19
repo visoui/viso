@@ -124,34 +124,56 @@ const DEEP: u32 = 32;
 #[derive(Debug, Clone, Default)]
 pub struct BakeScene {
     tris: Vec<Tri>,
+    /// Each triangle's diffuse color, linear, in the order of `tris`.
+    albedo: Vec<[f32; 3]>,
     nodes: Vec<Node>,
     /// Its box's diagonal, what its rays' offsets scale with.
     size: f32,
 }
 
 impl BakeScene {
-    /// The world of `meshes`, each placed by its transform.
+    /// The world of `meshes`, each placed by its transform, its triangles'
+    /// colors their vertices'.
     pub fn new<'a>(meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4)>) -> BakeScene {
+        BakeScene::tinted(meshes.into_iter().map(|(m, at)| (m, at, [1.0; 3])))
+    }
+
+    /// The world of `meshes`, each placed by its transform, its triangles'
+    /// colors their vertices' times its tint (linear): what the light a
+    /// probe gathers bounces off.
+    pub fn tinted<'a>(
+        meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32; 3])>,
+    ) -> BakeScene {
         let mut tris = Vec::new();
-        for (mesh, at) in meshes {
+        let mut albedo = Vec::new();
+        for (mesh, at, tint) in meshes {
             let p: Vec<V3> = mesh
                 .vertices
                 .iter()
                 .map(|v| point(&at, v.position))
                 .collect();
+            let color = |i: u32| {
+                let c = mesh.extras[i as usize].color;
+                let unit = |v: u32| (v & 0xffff) as f32 / 65535.0;
+                [unit(c[0]), unit(c[0] >> 16), unit(c[1])]
+            };
             for t in mesh.indices.as_chunks::<3>().0 {
                 let [a, b, c] = t.map(|i| p[i as usize]);
                 let (e1, e2) = (sub(b, a), sub(c, a));
                 // A triangle of no area stops no ray.
                 if dot(cross(e1, e2), cross(e1, e2)) > 0.0 {
                     tris.push(Tri { a, e1, e2 });
+                    let [ca, cb, cc] = t.map(color);
+                    albedo.push(core::array::from_fn(|k| {
+                        (ca[k] + cb[k] + cc[k]) / 3.0 * tint[k]
+                    }));
                 }
             }
         }
-        BakeScene::of(tris)
+        BakeScene::of(tris, albedo)
     }
 
-    fn of(tris: Vec<Tri>) -> BakeScene {
+    fn of(tris: Vec<Tri>, albedo: Vec<[f32; 3]>) -> BakeScene {
         if tris.is_empty() {
             return BakeScene::default();
         }
@@ -167,8 +189,14 @@ impl BakeScene {
         let mut nodes = Vec::with_capacity(tris.len() * 2 / LEAF + 1);
         build(&boxes, &centres, &mut order, 0, 0, &mut nodes);
         let size = dot(sub(nodes[0].hi, nodes[0].lo), sub(nodes[0].hi, nodes[0].lo)).sqrt();
+        let albedo = order.iter().map(|&i| albedo[i as usize]).collect();
         let tris = order.iter().map(|&i| tris[i as usize]).collect();
-        BakeScene { tris, nodes, size }
+        BakeScene {
+            tris,
+            albedo,
+            nodes,
+            size,
+        }
     }
 
     /// Its triangles.
@@ -191,7 +219,26 @@ impl BakeScene {
 
     /// The nearest hit in `near..far`, or `far`; the first found where
     /// `any`.
-    fn cast(&self, from: V3, dir: V3, near: f32, far: f32, any: bool) -> f32 {
+    pub(crate) fn cast(&self, from: V3, dir: V3, near: f32, far: f32, any: bool) -> f32 {
+        let mut tri = 0;
+        self.walk(from, dir, near, far, any, &mut tri)
+    }
+
+    /// The nearest hit in `near..far` and the triangle it is on.
+    pub(crate) fn nearest(&self, from: V3, dir: V3, near: f32, far: f32) -> Option<(f32, usize)> {
+        let mut tri = usize::MAX;
+        let t = self.walk(from, dir, near, far, false, &mut tri);
+        (t < far).then_some((t, tri))
+    }
+
+    /// Triangle `i`'s unit face normal (its winding's) and its color.
+    pub(crate) fn face(&self, i: usize) -> (V3, [f32; 3]) {
+        let t = &self.tris[i];
+        (unit(cross(t.e1, t.e2)), self.albedo[i])
+    }
+
+    /// [`cast`](Self::cast), setting `tri` to the triangle hit.
+    fn walk(&self, from: V3, dir: V3, near: f32, far: f32, any: bool, tri: &mut usize) -> f32 {
         if self.nodes.is_empty() {
             return far;
         }
@@ -204,8 +251,12 @@ impl BakeScene {
             let node = self.nodes[stack[top] as usize];
             if node.count > 0 {
                 let start = node.start as usize;
-                for t in &self.tris[start..start + node.count as usize] {
+                for (k, t) in self.tris[start..start + node.count as usize]
+                    .iter()
+                    .enumerate()
+                {
                     if let Some(d) = meet(t, from, dir, near, best) {
+                        *tri = start + k;
                         if any {
                             return d;
                         }
@@ -423,7 +474,7 @@ impl SunBake {
 
 /// Sample `k` of a point's sequence turned by `seed`: two numbers in `[0, 1)`.
 #[inline]
-fn sample(k: u32, seed: u32) -> (f32, f32) {
+pub(crate) fn sample(k: u32, seed: u32) -> (f32, f32) {
     // The R2 sequence, shifted per point by a hash.
     const A1: f32 = 0.754_877_7;
     const A2: f32 = 0.569_840_3;
@@ -439,7 +490,7 @@ fn sample(k: u32, seed: u32) -> (f32, f32) {
 
 /// Two unit vectors across unit `n`.
 #[inline]
-fn frame(n: V3) -> (V3, V3) {
+pub(crate) fn frame(n: V3) -> (V3, V3) {
     let s = 1.0f32.copysign(n[2]);
     let a = -1.0 / (s + n[2]);
     let b = n[0] * n[1] * a;
@@ -495,7 +546,7 @@ impl BakeScene {
     /// from half that behind its start, so a surface the point lies on (a
     /// wall's foot on the ground) stops it, its own surface (farther behind)
     /// never.
-    fn offset(&self) -> f32 {
+    pub(crate) fn offset(&self) -> f32 {
         (self.size * 2e-5).max(1e-4)
     }
 
@@ -660,7 +711,7 @@ fn dilate(values: &mut [[u8; 2]], mut covered: Vec<bool>, [w, h]: [u32; 2]) {
 
 /// Runs `f` over `out` in chunks of whole multiples of `grain`, on every
 /// core where the target has threads; `f` takes a chunk's first index.
-fn parallel<T: Send>(out: &mut [T], grain: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub(crate) fn parallel<T: Send>(out: &mut [T], grain: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let grain = grain.max(1);
     // Chunks a few to a thread, so an uneven one does not hold the rest.
@@ -932,7 +983,7 @@ mod tests {
             let e2 = [r() - 0.5, r() - 0.5, r() - 0.5];
             tris.push(Tri { a, e1, e2 });
         }
-        let scene = BakeScene::of(tris.clone());
+        let scene = BakeScene::of(tris.clone(), vec![[1.0; 3]; 400]);
         let mut hits = 0;
         for _ in 0..2000 {
             let from = [r() * 12.0 - 6.0, r() * 12.0 - 6.0, r() * 12.0 - 6.0];

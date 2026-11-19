@@ -8,13 +8,14 @@
 
 #![cfg(target_vendor = "apple")]
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
-use viso_math::{LinearStraight, Quat, Vec3, vec3};
+use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, DepthOfField, Highlight, Light, MaterialId, MotionBlur, Outline, Post, SceneFrame,
-    Shadows, Shape, instance,
+    BakeScene, Camera, DepthOfField, Highlight, Light, MaterialId, MotionBlur, Outline, Post,
+    ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh, Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -101,10 +102,10 @@ fn frame(
 /// filled and drawn; prints the mean fill and the mean frame through the
 /// device.
 fn run(name: &str, lights: usize, casting: usize, moving: bool, shadows: Shadows) {
-    run_through(name, lights, casting, moving, shadows, Post::NONE);
+    run_through(name, lights, casting, moving, shadows, Post::NONE, None);
 }
 
-/// [`run`] through `post`.
+/// [`run`] through `post`, reading `probes`.
 fn run_through(
     name: &str,
     lights: usize,
@@ -112,6 +113,7 @@ fn run_through(
     moving: bool,
     shadows: Shadows,
     post: Post,
+    probes: Option<Arc<ProbeGrid>>,
 ) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
@@ -142,6 +144,7 @@ fn run_through(
             start = Instant::now();
         }
         let mut next = frame(f as f32, lights, casting, moving, shadows, post);
+        next.probes = probes.clone();
         r.swap_scene(slot, &mut next);
         let t = Instant::now();
         r.upload(
@@ -229,7 +232,96 @@ fn what_the_post_chain_costs() {
                 },
             ),
         ] {
-            run_through(name, 8, 0, false, on, post);
+            run_through(name, 8, 0, false, on, post, None);
         }
+    }
+}
+
+/// The scene's shapes, each its shape, place, turn, half extents and color.
+fn shapes() -> Vec<(Shape, Vec3, Quat, Vec3, [f32; 3])> {
+    let mut out = vec![(
+        Shape::Plane,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        vec3(30.0, 1.0, 30.0),
+        [0.6, 0.6, 0.6],
+    )];
+    for i in 0..400 {
+        let (x, z) = ((i % 20) as f32 * 2.0 - 19.0, (i / 20) as f32 * 2.0 - 19.0);
+        let shape = if i % 3 == 0 {
+            Shape::Sphere
+        } else {
+            Shape::Cube
+        };
+        let h = 0.3 + (i % 7) as f32 * 0.15;
+        out.push((
+            shape,
+            vec3(x, h, z),
+            Quat::from_axis_angle(vec3(0.0, 1.0, 0.0), i as f32 * 0.37),
+            vec3(0.4, h, 0.4),
+            [0.3 + (i % 5) as f32 * 0.1, 0.5, 0.7],
+        ));
+    }
+    out
+}
+
+#[test]
+#[ignore]
+fn what_probes_cost() {
+    let mesh = |s: Shape| {
+        let (v, i) = s.geometry();
+        let i: Vec<u32> = i.into_iter().map(u32::from).collect();
+        SceneMesh::new(v, &[], &i)
+    };
+    let meshes = [Shape::Plane, Shape::Cube, Shape::Sphere].map(|s| (s, mesh(s)));
+    let placed: Vec<(&SceneMesh, Mat4, [f32; 3])> = shapes()
+        .into_iter()
+        .map(|(shape, at, turn, half, color)| {
+            let m = &meshes.iter().find(|(s, _)| *s == shape).expect("a mesh").1;
+            let place = Mat4::from_translation(at)
+                .mul(&turn.to_mat4())
+                .mul(&Mat4::from_scale(half));
+            (m, place, color)
+        })
+        .collect();
+    let t = Instant::now();
+    let world = BakeScene::tinted(placed.iter().map(|(m, p, c)| (*m, *p, *c)));
+    println!(
+        "world: {} triangles in {:.1} ms",
+        world.triangles(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    let f = frame(0.0, 0, 0, false, Shadows::default(), Post::NONE);
+    let light = ProbeLight::of(&f.lighting, &f.lighting.sky_environment());
+    let mut probes = Probes::new([16, 8, 16], 1.0, 3);
+    probes.follow([0.0, 2.0, 0.0]);
+    let (mut calls, mut traced) = (0, 0);
+    let t = Instant::now();
+    loop {
+        let n = probes.trace(&world, &light, 512);
+        if n == 0 {
+            break;
+        }
+        calls += 1;
+        traced += n;
+    }
+    let total = t.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "settled: {traced} probe traces in {calls} calls of 512, {total:.0} ms, {:.2} ms a call",
+        total / f64::from(calls)
+    );
+    let grid = probes.grid();
+    let on = Shadows::default();
+    for _ in 0..4 {
+        run_through("no probes", 0, 0, false, on, Post::NONE, None);
+        run_through(
+            "probes, 3 cascades",
+            0,
+            0,
+            false,
+            on,
+            Post::NONE,
+            Some(Arc::clone(&grid)),
+        );
     }
 }

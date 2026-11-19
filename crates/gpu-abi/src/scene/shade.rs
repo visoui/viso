@@ -5,11 +5,11 @@ use core::f32::consts::PI;
 
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
-    LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN,
-    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
-    MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, SHADOW_CASCADES,
-    SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot, length, light_map_uv,
-    normalize, scale, sub,
+    LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
+    LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
+    MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms,
+    MotionUniforms, PROBE_CASCADES, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of,
+    cross, dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance, scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -1277,9 +1277,24 @@ pub fn shade_mesh(
                 + occlusion)
                 .clamp(0.0, 1.0);
             let ambient = frame.ambient;
+            // The probes' light where they hold the point, else the
+            // environment's.
+            let probed = probe_irradiance(
+                &frame.probes,
+                |i| {
+                    let first = LIGHT_MAP_PROBE_ROW as usize * LIGHT_MAP_WIDTH as usize;
+                    let uv = light_map_uv(first + i, frame.probes[PROBE_CASCADES][3]);
+                    tex.sample(LIGHT_MAP_SLOT, uv, [0.0; 2], [0.0; 2])
+                },
+                f.world,
+                n,
+            );
+            let (probed, share) = probed.unwrap_or(([0.0; 3], 0.0));
+            let diffuse: [f32; 3] =
+                core::array::from_fn(|i| probed[i] + irradiance[i] * ambient[0] * (1.0 - share));
             for i in 0..3 {
                 let reflected = prefiltered[i] * (f0[i] * ab[0] + ab[1] * f90);
-                color[i] += albedo[i] * irradiance[i] * occlusion * ambient[0]
+                color[i] += albedo[i] * diffuse[i] * occlusion
                     + albedo[i] * screen[i + 1] * frame.occlusion[3]
                     + reflected * (spec_occ * ambient[1])
                     + emissive[i];

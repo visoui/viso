@@ -12,11 +12,11 @@ use viso_gpu::backend::{
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, LIGHT_MAP_HEIGHT,
-    LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
-    MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
-    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
-    SHADOW_TILES, SceneProgram, Shading, SkinnedVertex, SkyUniforms, TEXTURE_SLOTS, TaaUniforms,
-    VertexExtra,
+    LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED,
+    MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
+    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SceneProgram, Shading, SkinnedVertex, SkyUniforms,
+    TEXTURE_SLOTS, TaaUniforms, VertexExtra,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -993,8 +993,10 @@ struct Slot {
     /// the light map the groups bind.
     bound: Option<[TextureId; 4]>,
     /// The light map its lights and their clusters are written into, made
-    /// by the first fill with lights.
+    /// by the first fill with lights or probes.
     light_map: Option<TextureId>,
+    /// The probe grid whose rows the light map holds.
+    probes_written: Option<u64>,
     draws: Vec<Draw>,
     /// What the frame highlights, drawn into the highlight's mask.
     highlights: Vec<Draw>,
@@ -3861,8 +3863,10 @@ impl SceneLane {
                 }
             }
         }
-        // The light map, made by the first fill that lights with any.
-        if !lit.is_empty() && slot.light_map.is_none() {
+        // The light map, made by the first fill that lights with any or
+        // reads probes.
+        if (!lit.is_empty() || slot.frame.probes.is_some()) && slot.light_map.is_none() {
+            slot.probes_written = None;
             slot.light_map = Some(backend.create_texture(&TextureDesc {
                 width: LIGHT_MAP_WIDTH,
                 height: LIGHT_MAP_HEIGHT,
@@ -3996,6 +4000,29 @@ impl SceneLane {
             let debug = f32::from(u8::from(shadows.debug));
             uniforms.shadow_params = [sun, 1.0 / fit.tile as f32, shadows.softness, debug];
             uniforms.shadow_atlas = [0.5, 2.0 / fit.rows() as f32, 0.0, 0.0];
+        }
+        // The probes' rows, written when they changed.
+        if let (Some(map), Some(grid)) = (slot.light_map, &slot.frame.probes)
+            && slot.probes_written != Some(grid.key)
+        {
+            let w = LIGHT_MAP_WIDTH as usize;
+            let rows = grid.texels.len().div_ceil(w);
+            let mut bytes = vec![0u8; rows * w * 16];
+            for (out, texel) in bytes.as_chunks_mut::<16>().0.iter_mut().zip(&grid.texels) {
+                for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(texel) {
+                    o.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            backend.write_texture(
+                map,
+                0,
+                LIGHT_MAP_PROBE_ROW,
+                LIGHT_MAP_WIDTH,
+                rows as u32,
+                &bytes,
+            );
+            self.stats.uploaded += bytes.len() as u64;
+            slot.probes_written = Some(grid.key);
         }
         if let Some(map) = slot.light_map {
             for (x, y, w, h, bytes) in light_map.regions() {

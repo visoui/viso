@@ -41,6 +41,7 @@ mod occlusion;
 mod pages;
 mod pass;
 mod post;
+mod probes;
 mod resident;
 mod shadow;
 mod shapes;
@@ -65,6 +66,7 @@ pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, MotionBlur, Outline, Post, ToneCurve,
 };
+pub use probes::{ProbeGrid, ProbeLight, Probes};
 pub use resident::SceneModel;
 pub use shadow::Shadows;
 pub use shapes::Shape;
@@ -370,6 +372,10 @@ pub struct SceneFrame {
     /// Passes of its own over the picture, `.vs` brush programs, in the
     /// order they run within their stage.
     pub passes: Vec<ScenePass>,
+    /// Irradiance probes over its still world ([`Probes::grid`]), whose
+    /// light stands in for the environment's diffuse light where they
+    /// hold the point; `None` reads none.
+    pub probes: Option<Arc<ProbeGrid>>,
     /// How far behind the latest step it draws, `0.0` (where the step left
     /// everything) to `1.0` (where it found it): each instance is drawn
     /// back along its `motion` by this much.
@@ -1115,6 +1121,7 @@ impl SceneFrame {
                 }
                 _ => [0.0; 4],
             },
+            probes: self.probes.as_ref().map_or([[0.0; 4]; 4], |g| g.uniforms),
             ..FrameUniforms::default()
         }
     }

@@ -1295,6 +1295,7 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("cluster", IrType::F32X4),
     IrField::new("motion", IrType::F32X4),
     IrField::new("reveal", IrType::F32X4),
+    IrField::array("probes", IrType::F32X4, 4),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -5483,6 +5484,16 @@ static inline float2 light_map_uv(int i, float inv_height) {
     return float2((float(i & 1023) + 0.5) * (1.0 / 1024.0), (float(i / 1024) + 0.5) * inv_height);
 }
 
+// A probe's three ratios of its first band to its constant, each eight
+// bits of [-2, 2], packed as one whole float.
+static inline float3 probe_ratio(float v) {
+    float x = floor(v * (1.0 / 65536.0));
+    float rest = v - x * 65536.0;
+    float y = floor(rest * (1.0 / 256.0));
+    float z = rest - y * 256.0;
+    return float3(x, y, z) * (4.0 / 255.0) - float3(2.0);
+}
+
 // Tap `k` of the sun's shadow filter on the unit disc: the centre, four on
 // the rim, four between them at 0.72 and four under them at 0.36.
 static inline float2 kernel_tap(int k) {
@@ -6014,7 +6025,60 @@ if (mode.x > 1.5) {
     }
     float2 ab = env_brdf(roughness, nv);
     float spec_occ = clamp(pow(nv + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion, 0.0, 1.0);
-    color = color + albedo * irradiance * (occlusion * ambient.x)
+    // The probes' light where their cascades hold the point (nudged a fifth
+    // of a cell along the normal), the environment's for the rest: each
+    // cascade, finest first, takes what the finer left of the share, all of
+    // it a cell in from its edge, none at the edge; its eight probes about
+    // the point trilinearly, each weighed too by how far it lies in front
+    // of the surface, one inside geometry by nothing.
+    float3 diffuse = irradiance * ambient.x;
+    float4 pr_counts = float4(u.probes[3]);
+    if (pr_counts.w > 0.0) {
+        int pr_per = int(pr_counts.x * pr_counts.y * pr_counts.z);
+        float3 pr_light = float3(0.0);
+        float pr_left = 1.0;
+        for (int pc = 0; pc < 3; ++pc) {
+            float4 pr_cascade = float4(u.probes[pc]);
+            float pr_spacing = max(pr_cascade.w, 0.0001);
+            float3 pr_q = (in.world + n * (pr_spacing * 0.2)) / pr_spacing;
+            float3 pr_cell = floor(pr_q);
+            float3 pr_hi = pr_cascade.xyz + pr_counts.xyz - float3(2.0);
+            bool pr_inside = pr_cell.x >= pr_cascade.x && pr_cell.y >= pr_cascade.y && pr_cell.z >= pr_cascade.z
+                && pr_cell.x <= pr_hi.x && pr_cell.y <= pr_hi.y && pr_cell.z <= pr_hi.z;
+            if (pr_left > 0.0 && pr_cascade.w > 0.0 && pr_inside) {
+                float3 pr_lo = pr_q - pr_cascade.xyz;
+                float3 pr_up = pr_cascade.xyz + pr_counts.xyz - float3(1.0) - pr_q;
+                float pr_depth = min(min(min(pr_lo.x, pr_lo.y), min(pr_lo.z, pr_up.x)), min(pr_up.y, pr_up.z));
+                float3 pr_f = pr_q - pr_cell;
+                float3 pr_sum = float3(0.0);
+                float pr_weight = 0.0;
+                for (int corner = 0; corner < 8; ++corner) {
+                    float3 o = float3(float(corner & 1), float((corner >> 1) & 1), float(corner >> 2));
+                    float3 pr_at = pr_cell + o;
+                    float3 pr_slot = pr_at - pr_counts.xyz * floor(pr_at / pr_counts.xyz);
+                    int pi = pc * pr_per + int((pr_slot.z * pr_counts.y + pr_slot.y) * pr_counts.x + pr_slot.x);
+                    float4 t0 = light_tex.sample(point_samp, light_map_uv(14336 + pi, pr_counts.w),
+                        gradient2d(float2(0.0), float2(0.0)));
+                    if (t0.x >= 0.0) {
+                        float3 tri3 = mix(float3(1.0) - pr_f, pr_f, o);
+                        float3 pr_to = pr_at * pr_spacing - in.world;
+                        float front = (dot(pr_to, n) / max(length(pr_to), 0.000001) + 1.0) * 0.5;
+                        float pw = tri3.x * tri3.y * tri3.z * (front * front + 0.2);
+                        float pr_turn = max(1.0 + dot(probe_ratio(t0.w), n), 0.0);
+                        pr_sum = pr_sum + t0.xyz * (pw * pr_turn);
+                        pr_weight = pr_weight + pw;
+                    }
+                }
+                if (pr_weight > 0.000001) {
+                    float pr_share = pr_left * clamp(pr_depth, 0.0, 1.0);
+                    pr_light = pr_light + pr_sum * (pr_share / pr_weight);
+                    pr_left = pr_left - pr_share;
+                }
+            }
+        }
+        diffuse = pr_light + diffuse * pr_left;
+    }
+    color = color + albedo * diffuse * occlusion
         + albedo * screen.yzw * occ_params.w
         + prefiltered * (f0 * ab.x + ab.y * f90) * (spec_occ * ambient.y) + emissive;
     // The cascade debug view: each cascade's fragments tinted.
