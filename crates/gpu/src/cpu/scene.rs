@@ -17,18 +17,19 @@ use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
 };
 use crate::scene::{
-    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, Hooked, MATERIAL_SWAY, MaterialUniforms,
-    MeshFragment, MotionBlurUniforms, MotionUniforms, OutlineUniforms, ParticleUniforms,
-    PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex,
-    ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SAMPLERS,
-    TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse,
-    grass_vertex, line_vertex, normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind,
-    shade_bloom_down, shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down,
-    shade_dof_gather, shade_gi, shade_glass, shade_grass, shade_line, shade_mesh_hooked,
-    shade_meter, shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak,
-    shade_motion_tile, shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts,
-    shade_sky, shade_splat, shade_ssr, shade_taa, shade_water, shade_water_filter,
-    shade_water_trace, skin_vertex, splat_vertex, sway, water_vertex,
+    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, Hooked, MATERIAL_IMPOSTOR,
+    MATERIAL_SWAY, MaterialUniforms, MeshFragment, MotionBlurUniforms, MotionUniforms,
+    OutlineUniforms, ParticleUniforms, PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram,
+    SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms,
+    SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra,
+    WaterUniforms, affine_inverse, grass_vertex, impostor_corner, impostor_dominant, line_vertex,
+    normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind, shade_bloom_down,
+    shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather,
+    shade_gi, shade_glass, shade_grass, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
+    shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
+    shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_ssr,
+    shade_taa, shade_water, shade_water_filter, shade_water_trace, skin_vertex, splat_vertex, sway,
+    water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -557,7 +558,21 @@ pub(super) fn run<P: Px>(
             for t in 0..index_count / 3 {
                 let corner = |k: u32| {
                     let i = read_index(indices, index_format, index_offset + t * 3 + k) as usize;
-                    let (v, uv1, color) = fetch(i);
+                    let (mut v, mut uv1, mut color) = fetch(i);
+                    if program.extra() && material.flags() & MATERIAL_IMPOSTOR != 0 {
+                        // An impostor's corner: facing the eye, its three
+                        // views' tiles in its texture coordinates and the
+                        // first two's weights, or a caster's one view.
+                        let c = impostor_corner(&frame, &material, &instance, v.position);
+                        (v.position, v.normal, v.tangent) = (c.position, c.normal, c.tangent);
+                        if program.casts() {
+                            v.uv = c.uv[impostor_dominant(c.weights)];
+                            (uv1, color) = (v.uv, [1.0; 4]);
+                        } else {
+                            (v.uv, uv1) = (c.uv[0], c.uv[1]);
+                            color = [c.uv[2][0], c.uv[2][1], c.weights[0], c.weights[1]];
+                        }
+                    }
                     if program.screen() {
                         // Its position is clip-space x and y, at the far
                         // plane.

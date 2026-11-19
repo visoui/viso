@@ -161,6 +161,22 @@ impl Renderer {
         crate::scene3d::create_mapped(&mut self.scene3d, backend, material, maps)
     }
 
+    /// Make `impostor`'s quad and its material (`material`'s surface, its
+    /// base color tinting the pictures), for scenes to draw the mesh it was
+    /// baked from far away with [`SceneFrame::push_with`], placed as that
+    /// mesh would be: the quad turns to face the eye, painted from the
+    /// pictures nearest its direction, and lit as any surface. The
+    /// material owns the atlases; release the mesh and the material as
+    /// any. `None` where an atlas does not decode on the device.
+    pub fn create_scene_impostor<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        impostor: &crate::scene3d::Impostor,
+        material: &Material,
+    ) -> Option<(MeshId, MaterialId)> {
+        crate::scene3d::create_impostor(&mut self.scene3d, backend, impostor, material)
+    }
+
     /// Make a material drawing `terrain`'s layers mixed by its splat map,
     /// for scenes to draw ground meshes in with [`SceneFrame::push_with`];
     /// it owns the images it uploads, destroyed with it by

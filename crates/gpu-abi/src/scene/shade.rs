@@ -7,11 +7,11 @@ use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, Hooked, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
     LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN,
-    MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms,
-    MotionUniforms, PROBE_CASCADES, REFLECT_SLOT, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading,
-    add, cluster_of, cross, dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance,
-    scale, sub,
+    MATERIAL_IMPOSTOR, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL,
+    MATERIAL_SHEEN, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
+    MaterialUniforms, MotionUniforms, PROBE_CASCADES, REFLECT_SLOT, SHADOW_CASCADES,
+    SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot, impostor_pick, length,
+    light_map_uv, normalize, probe_irradiance, scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -1417,6 +1417,21 @@ pub fn shade_mesh_hooked(
         return None;
     }
     let n_geom = normalize(f.normal);
+    // An impostor's one view of the three, its texture coordinates.
+    let picked;
+    let f = if material.flags() & MATERIAL_IMPOSTOR != 0 {
+        let c = f.vertex_color;
+        let uv = [f.uv, f.uv1, [c[0], c[1]]][impostor_pick([c[2], c[3]], f.pixel)];
+        picked = MeshFragment {
+            uv,
+            uv1: uv,
+            vertex_color: [1.0; 4],
+            ..*f
+        };
+        &picked
+    } else {
+        f
+    };
     // Its texture coordinates moved over its height.
     let moved;
     let f = if material.flags() & MATERIAL_PARALLAX != 0
@@ -1488,8 +1503,17 @@ pub fn shade_mesh_hooked(
             };
             let mut n = scale(n_geom, side);
             let params = material.params;
+            // Where shadows are looked up: an impostor's surface at its
+            // picture's depth off its quad, which does not shadow itself.
+            let mut surface = f.world;
             if bits & MATERIAL_NORMAL_MAP != 0 {
                 let m = sample(2);
+                if bits & MATERIAL_IMPOSTOR != 0 {
+                    let reach = (m[3] * 2.0 - 1.0)
+                        * material.interior[0][3]
+                        * length([f.tangent[0], f.tangent[1], f.tangent[2]]);
+                    surface = add(f.world, scale(n_geom, reach));
+                }
                 let tn = [
                     (m[0] * 2.0 - 1.0) * params[2],
                     (m[1] * 2.0 - 1.0) * params[2],
@@ -1606,7 +1630,7 @@ pub fn shade_mesh_hooked(
             let (sun_through, sky_through) = under_water(frame, f.world, l, foot);
             let mut color = [0.0f32; 3];
             if nl > 0.0 {
-                let mut shadow = shadow_visibility(frame, f.world, scale(n_geom, side), tex);
+                let mut shadow = shadow_visibility(frame, surface, scale(n_geom, side), tex);
                 // A lightmap's baked sun, past the cascades' reach as well.
                 if material.flags() & MATERIAL_BAKED_SUN != 0 {
                     shadow = shadow.min(occ_map[1]);
@@ -1694,7 +1718,7 @@ pub fn shade_mesh_hooked(
                 if falloff * cone > 0.0 && nl > 0.0 {
                     let at = [lp[0], lp[1], lp[2]];
                     let shadow = if lp[3] < 0.0 {
-                        light_visibility(frame, light, at, f.world, scale(n_geom, side), ll, tex)
+                        light_visibility(frame, light, at, surface, scale(n_geom, side), ll, tex)
                     } else {
                         1.0
                     };

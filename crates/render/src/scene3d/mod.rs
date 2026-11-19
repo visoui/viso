@@ -37,6 +37,7 @@ mod fog;
 mod grass;
 mod group;
 mod hooks;
+mod impostor;
 mod interior;
 mod lane;
 mod lines;
@@ -107,8 +108,46 @@ pub(crate) fn create_mapped<B: viso_gpu::GpuBackend>(
     };
     Some(lane.create_material_owning(backend, &uniforms, on_device, sampler))
 }
+/// An impostor's quad and its material: `material`'s surface (its base
+/// color tinting the albedo atlas), masked by the atlas's coverage, its
+/// normal map the normal atlas; the atlases owned by the material.
+pub(crate) fn create_impostor<B: viso_gpu::GpuBackend>(
+    lane: &mut SceneLane,
+    backend: &mut B,
+    impostor: &Impostor,
+    material: &Material,
+) -> Option<(MeshId, MaterialId)> {
+    let images = [
+        Some((&impostor.albedo, true)),
+        None,
+        Some((&impostor.normal, false)),
+        None,
+        None,
+    ];
+    let on_device = terrain::maps_on_device(backend, images, "scene-impostor")?;
+    let mut uniforms = SceneLane::uniforms_of(&Material {
+        alpha: AlphaMode::Mask(0.5),
+        double_sided: false,
+        ..*material
+    });
+    uniforms.mode[3] = (uniforms.flags()
+        | viso_gpu::scene::MATERIAL_NORMAL_MAP
+        | viso_gpu::scene::MATERIAL_IMPOSTOR) as f32;
+    let c = impostor.centre.to_array();
+    uniforms.interior[0] = [c[0], c[1], c[2], impostor.radius];
+    uniforms.interior[1] = [impostor.views as f32, 0.0, 0.0, 0.0];
+    let sampler = viso_gpu::SamplerDesc {
+        filter: viso_gpu::FilterMode::MipmapLinear,
+        address: viso_gpu::AddressMode::ClampToEdge,
+    };
+    let (vertices, extras, indices) = impostor.quad();
+    let mesh = lane.create_mesh_extra(backend, &vertices, &extras, &indices);
+    let material = lane.create_material_owning(backend, &uniforms, on_device, sampler);
+    Some((mesh, material))
+}
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
+pub use impostor::{Impostor, ImpostorLook, bake_impostor};
 pub use lines::{Axes, ViewCube};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;

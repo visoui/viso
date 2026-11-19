@@ -4589,6 +4589,145 @@ out.fade = fade_at > 0.0
     };
 }
 
+/// Where `q` falls in the tile of the impostor's view at grid point `$g`
+/// (`float2`), into `$out`, as `viso_gpu_abi::scene::impostor_tile_uv`:
+/// the view's direction on the hemi-octahedron, its right and up, the
+/// point across them.
+macro_rules! scene_impostor_tile {
+    ($g:literal, $out:literal, $k:literal) => {
+        concat!(
+            "float2 io", $k, " = ", $g, " / (im_views - 1.0) * 2.0 - 1.0;
+float3 iv", $k, " = float3((io", $k, ".x + io", $k, ".y) * 0.5, 0.0, (io", $k, ".x - io", $k, ".y) * 0.5);
+iv", $k, ".y = 1.0 - abs(iv", $k, ".x) - abs(iv", $k, ".z);
+iv", $k, " = iv", $k, " / max(length(iv", $k, "), 0.000000000001);
+float3 ih", $k, " = iv", $k, ".y > 0.999 ? float3(0.0, 0.0, -1.0) : float3(0.0, 1.0, 0.0);
+float3 ir", $k, " = cross(-iv", $k, ", ih", $k, ");
+ir", $k, " = ir", $k, " / max(length(ir", $k, "), 0.000000000001);
+float3 iu", $k, " = cross(iv", $k, ", ir", $k, ");
+", $out, " = float2((", $g, ".x + 0.5 + dot(im_q, ir", $k, ") * im_k) / im_views,
+    (", $g, ".y + 0.5 - dot(im_q, iu", $k, ") * im_k) / im_views);
+"
+        )
+    };
+}
+
+/// An impostor's corner (`MATERIAL_IMPOSTOR`), before the tail places it,
+/// as `viso_gpu_abi::scene::impostor_corner`: its quad across its sphere
+/// turned to face the eye (solved from the view's projection, or the
+/// direction toward it for an orthographic one) in the instance, which
+/// corner by the vertex's `x` and `y` from the centre over the radius; `p`,
+/// `n` and `t` its corner, normal and right; its three views about the eye's
+/// direction, their weights `im_w` and its corner in each's tile, `im_t0`
+/// to `im_t2`.
+macro_rules! scene_impostor_head {
+    () => {
+        concat!(
+            "\
+bool im_on = (uint(float4(material.mode).w) & 4194304u) != 0u;
+float2 im_t0 = float2(0.0);
+float2 im_t1 = float2(0.0);
+float2 im_t2 = float2(0.0);
+float3 im_w = float3(1.0, 0.0, 0.0);
+if (im_on) {
+    float4 im_sphere = float4(material.interior[0]);
+    float im_views = max(floor(float4(material.interior[1]).x), 2.0);
+    float4 iq0 = float4(inst.row0);
+    float4 iq1 = float4(inst.row1);
+    float4 iq2 = float4(inst.row2);
+    float3 ia0 = float3(iq0.x, iq1.x, iq2.x);
+    float3 ia1 = float3(iq0.y, iq1.y, iq2.y);
+    float3 ia2 = float3(iq0.z, iq1.z, iq2.z);
+    float3 ic = im_sphere.xyz;
+    float3 icw = float3(dot(iq0.xyz, ic) + iq0.w, dot(iq1.xyz, ic) + iq1.w, dot(iq2.xyz, ic) + iq2.w);
+    float4 vp0 = float4(u.view_proj0);
+    float4 vp1 = float4(u.view_proj1);
+    float4 vp2 = float4(u.view_proj2);
+    float4 vp3 = float4(u.view_proj3);
+    float3 rx = float3(vp0.x, vp1.x, vp2.x);
+    float3 ry = float3(vp0.y, vp1.y, vp2.y);
+    float3 rz = float3(vp0.z, vp1.z, vp2.z);
+    float3 rw = float3(vp0.w, vp1.w, vp2.w);
+    float3 itoward = rz;
+    if (dot(rw, rw) > 0.000000000001) {
+        float3 ieye = -(cross(ry, rw) * vp3.x + cross(rw, rx) * vp3.y + cross(rx, ry) * vp3.w)
+            / dot(rx, cross(ry, rw));
+        itoward = ieye - icw;
+    }
+    float3 id = float3(dot(ia0, itoward) / max(dot(ia0, ia0), 0.000000000001),
+        dot(ia1, itoward) / max(dot(ia1, ia1), 0.000000000001),
+        dot(ia2, itoward) / max(dot(ia2, ia2), 0.000000000001));
+    id.y = max(id.y, 0.0);
+    float idl = length(id);
+    id = idl > 0.000000000001 ? id / idl : float3(0.0, 1.0, 0.0);
+    float3 ihint0 = id.y > 0.999 ? float3(0.0, 0.0, -1.0) : float3(0.0, 1.0, 0.0);
+    float3 iright = cross(-id, ihint0);
+    iright = iright / max(length(iright), 0.000000000001);
+    float3 iup = cross(id, iright);
+    float2 icorner = (p.xy - ic.xy) / max(im_sphere.w, 0.000000000001);
+    float3 im_q = (iright * icorner.x + iup * icorner.y) * im_sphere.w;
+    p = ic + im_q;
+    n = id;
+    t = float4(iright, 1.0);
+    // The three views about it: the triangle of its grid cell it is in.
+    float is = max(abs(id.x) + abs(id.y) + abs(id.z), 0.000000000001);
+    float2 igrid = float2((id.x + id.z) / is * 0.5 + 0.5, (id.x - id.z) / is * 0.5 + 0.5);
+    float2 iat = clamp(igrid, float2(0.0), float2(1.0)) * (im_views - 1.0);
+    float2 icell = min(floor(iat), float2(im_views - 2.0));
+    float2 if0 = iat - icell;
+    float2 ig0 = icell;
+    float2 ig1 = icell + float2(1.0, 0.0);
+    float2 ig2 = icell + float2(0.0, 1.0);
+    im_w = float3(1.0 - if0.x - if0.y, if0.x, if0.y);
+    if (if0.x + if0.y > 1.0) {
+        ig0 = icell + float2(1.0, 1.0);
+        ig1 = icell + float2(0.0, 1.0);
+        ig2 = icell + float2(1.0, 0.0);
+        im_w = float3(if0.x + if0.y - 1.0, 1.0 - if0.x, 1.0 - if0.y);
+    }
+",
+            "float im_k = 0.5 / max(im_sphere.w, 0.000000000001);\n",
+            scene_impostor_tile!("ig0", "im_t0", "0"),
+            scene_impostor_tile!("ig1", "im_t1", "1"),
+            scene_impostor_tile!("ig2", "im_t2", "2"),
+            "}\n"
+        )
+    };
+}
+
+/// An impostor's varyings, after the mesh program's extra: its three
+/// views' tiles in its two texture coordinate sets and its color's first
+/// two, the first two views' weights in its last two.
+macro_rules! scene_impostor_mesh_out {
+    () => {
+        "\
+if (im_on) {
+    out.uv = im_t0;
+    out.uv1 = im_t1;
+    out.vertex_color = float4(im_t2, im_w.x, im_w.y);
+}
+"
+    };
+}
+
+/// An impostor's varyings, after the depth program's extra: the tile of
+/// the view that weighs most, opaque.
+macro_rules! scene_impostor_depth_out {
+    () => {
+        "\
+if (im_on) {
+    out.uv = im_t0;
+    if (im_w.y > im_w.x && im_w.y >= im_w.z) {
+        out.uv = im_t1;
+    } else if (im_w.z > im_w.x && im_w.z > im_w.y) {
+        out.uv = im_t2;
+    }
+    out.uv1 = out.uv;
+    out.vertex_alpha = 1.0;
+}
+"
+    };
+}
+
 /// The mesh program's varyings of a vertex's extra: its second texture
 /// coordinate set and its color, unpacked.
 macro_rules! scene_mesh_extra {
@@ -4622,8 +4761,10 @@ const SCENE_SKINNED_DEPTH_VERTEX_BODY: &str =
     concat!(scene_skinned_head!(), scene_depth_tail!(), "return out;");
 const SCENE_EXTRA_VERTEX_BODY: &str = concat!(
     scene_vertex_head!(),
+    scene_impostor_head!(),
     scene_mesh_tail!(),
     scene_mesh_extra!(),
+    scene_impostor_mesh_out!(),
     "return out;"
 );
 const SCENE_EXTRA_SKINNED_VERTEX_BODY: &str = concat!(
@@ -4634,8 +4775,10 @@ const SCENE_EXTRA_SKINNED_VERTEX_BODY: &str = concat!(
 );
 const SCENE_EXTRA_DEPTH_VERTEX_BODY: &str = concat!(
     scene_vertex_head!(),
+    scene_impostor_head!(),
     scene_depth_tail!(),
     scene_depth_extra!(),
+    scene_impostor_depth_out!(),
     "return out;"
 );
 const SCENE_EXTRA_SKINNED_DEPTH_VERTEX_BODY: &str = concat!(
@@ -8366,16 +8509,35 @@ macro_rules! scene_fragment_plain {
         "\
 float2 uv1 = in.uv;
 float4 vertex_color = float4(1.0);
+float2 uv_first = in.uv;
 "
     };
 }
 
-/// The mesh program's fragment over vertices with extras.
+/// The mesh program's fragment over vertices with extras; an impostor's
+/// (`MATERIAL_IMPOSTOR`) first texture coordinates its view of the three
+/// the 4 x 4 threshold picks by their weights, as
+/// `viso_gpu_abi::scene::impostor_pick`, its vertex color white.
 macro_rules! scene_fragment_extra {
     () => {
         "\
 float2 uv1 = in.uv1;
 float4 vertex_color = in.vertex_color;
+float2 uv_first = in.uv;
+if ((uint(float4(material.mode).w) & 4194304u) != 0u) {
+    uint ipx = uint(in.position.x) & 3u;
+    uint ipy = uint(in.position.y) & 3u;
+    uint ipa = ipx ^ ipy;
+    uint ipv = ((ipa & 1u) << 3u) | ((ipy & 1u) << 2u) | (((ipa >> 1u) & 1u) << 1u)
+        | ((ipy >> 1u) & 1u);
+    float ith = (float(ipv) + 0.5) / 16.0;
+    float4 iw = in.vertex_color;
+    if (ith >= iw.z) {
+        uv_first = ith < iw.z + iw.w ? in.uv1 : iw.xy;
+    }
+    uv1 = uv_first;
+    vertex_color = float4(1.0);
+}
 "
     };
 }
@@ -8384,7 +8546,7 @@ float4 vertex_color = in.vertex_color;
 /// fragment of the quad leaves, and the material's mode.
 macro_rules! scene_fragment_head {
     () => {
-        concat!(scene_fragment_head!(@), "float2 uv0 = in.uv;\n")
+        concat!(scene_fragment_head!(@), "float2 uv0 = uv_first;\n")
     };
     (parallax) => {
         concat!(
@@ -8600,9 +8762,17 @@ if (mode.x > 1.5) {
     }
     float3 n = n_geom * side;
     float4 params = float4(material.params);
+    // Where the surface is that shadows are looked up at: an impostor's
+    // its picture's depth off its quad (the normal map's alpha, across its
+    // sphere scaled as its tangent is), so the quad does not shadow itself.
+    float3 surface_at = in.world;
     if ((bits & 1u) != 0u) {
         float4 m = normal_tex.sample(material_samp, uv_set(bits, 16u, uv0, uv1),
             gradient2d(uv_set(bits, 16u, uv_dx, uv1_dx), uv_set(bits, 16u, uv_dy, uv1_dy)));
+        if ((bits & 4194304u) != 0u) {
+            surface_at = in.world + n_geom * ((m.w * 2.0 - 1.0) * float4(material.interior[0]).w
+                * length(in.tangent.xyz));
+        }
         float3 tn = float3((m.x * 2.0 - 1.0) * params.z, (m.y * 2.0 - 1.0) * params.z, m.z * 2.0 - 1.0);
         float3 t = in.tangent.xyz * side;
         t = t - n * dot(n, t);
@@ -8833,7 +9003,7 @@ if (mode.x > 1.5) {
             for (int ca = 0; ca < 4; ++ca) {
                 int kc = 3 - ca;
                 float3 qa = cascade_point(float4(u.shadow[kc * 4]), float4(u.shadow[kc * 4 + 1]),
-                    float4(u.shadow[kc * 4 + 2]), in.world);
+                    float4(u.shadow[kc * 4 + 2]), surface_at);
                 if (in_cascade(qa)) {
                     first = kc;
                 }
@@ -8845,7 +9015,7 @@ if (mode.x > 1.5) {
                 for (int cb = 0; cb < 4; ++cb) {
                     float4 extra = float4(u.shadow[cb * 4 + 3]);
                     float3 q = cascade_point(float4(u.shadow[cb * 4]), float4(u.shadow[cb * 4 + 1]),
-                        float4(u.shadow[cb * 4 + 2]), in.world + ns * (extra.y * (0.5 + 1.5 * sin_t)));
+                        float4(u.shadow[cb * 4 + 2]), surface_at + ns * (extra.y * (0.5 + 1.5 * sin_t)));
                     if (cb >= first && left > 0.0 && !in_cascade(q)) {
                         visible = visible + left;
                         left = 0.0;
@@ -9009,7 +9179,7 @@ if (mode.x > 1.5) {
                         float4 rec = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
                             gradient2d(float2(0.0), float2(0.0)));
                         if (rec.x > 0.5) {
-                            float3 fd = in.world - lp.xyz;
+                            float3 fd = surface_at - lp.xyz;
                             float3 fa = abs(fd);
                             int face = 0;
                             if (rec.y > 1.5) {
@@ -9024,7 +9194,7 @@ if (mode.x > 1.5) {
                             float snl = clamp(dot(sn, ll), 0.0, 1.0);
                             float ssin = sqrt(max(1.0 - snl * snl, 0.0));
                             float stan = min(ssin / max(snl, 0.05), 8.0);
-                            float3 sat = in.world + sn * (vparams.x * dl * (0.5 + 1.5 * ssin));
+                            float3 sat = surface_at + sn * (vparams.x * dl * (0.5 + 1.5 * ssin));
                             float4 sr3 = light_tex.sample(point_samp, light_map_uv(vi + 3, lparams.w),
                                 gradient2d(float2(0.0), float2(0.0)));
                             float sw = dot(sr3.xyz, sat) + sr3.w;

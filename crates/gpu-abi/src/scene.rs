@@ -1852,6 +1852,16 @@ pub const MATERIAL_SHEEN: u32 = 1_048_576;
 /// straight on to 32 grazing and met between the last two.
 pub const MATERIAL_PARALLAX: u32 = 2_097_152;
 
+/// [`MaterialUniforms::mode`]`[3]` flag, on a mesh whose vertices carry
+/// [`VertexExtra`]s (a quad, its corners `±1`): an impostor. Its quad turns
+/// across the sphere [`MaterialUniforms::interior`]`[0]` (centre, radius)
+/// to face the eye, and its base color and normal maps are atlases of
+/// pictures from the `interior[1][0]` × that directions of
+/// [`impostor_direction`], three of them dithered between
+/// ([`impostor_corner`], [`impostor_pick`]); a caster reads the one that
+/// weighs most.
+pub const MATERIAL_IMPOSTOR: u32 = 4_194_304;
+
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
 /// roughness level, the level `k` map `ENV_WIDTH >> k` by
@@ -2162,6 +2172,7 @@ mod decal;
 mod glass;
 mod grass;
 mod hooks;
+mod impostor;
 mod lines;
 mod particles;
 mod post;
@@ -2175,6 +2186,11 @@ pub use decal::{affine_inverse, shade_decal};
 pub use glass::{shade_behind, shade_glass};
 pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
 pub use hooks::{CpuHooks, HOOK_PARAMS, HOOKED_MATERIAL_SIZE, HookPoint, Hooked, SurfaceHooks};
+pub use impostor::{
+    IMPOSTOR_MIN_VIEWS, ImpostorCorner, eye_of, impostor_basis, impostor_corner,
+    impostor_direction, impostor_dominant, impostor_grid, impostor_pick, impostor_tile_uv,
+    impostor_views,
+};
 pub use lines::{
     LINE_QUAD, LINE_SCREEN, LINE_WORLD, LineVertex, line_segment, line_vertex, screen_quad,
     screen_segment, shade_line,

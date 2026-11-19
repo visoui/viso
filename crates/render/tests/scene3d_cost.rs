@@ -1544,7 +1544,8 @@ fn what_occlusion_culling_saves() {
 
 /// A field of fine spheres (8k triangles each) out to the horizon, the
 /// camera walking through it; drawn whole or by levels within a pixel,
-/// pushed each frame (`held` 0), a retained group (1) or a body set (2).
+/// pushed each frame (`held` 0), a retained group (1) or a body set (2),
+/// or each its impostor (3).
 fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplified], held: u8) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
@@ -1568,13 +1569,30 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
     let (vertices, indices) = fine_sphere(64);
     let ball = r.create_scene_mesh(&mut gpu, &vertices, &indices);
     assert!(r.set_scene_mesh_lods(&mut gpu, ball, made));
-    let clay = r.create_scene_material(
-        &mut gpu,
-        &Material {
-            roughness: 0.6,
-            ..Material::default()
-        },
-    );
+    let surface = Material {
+        roughness: 0.6,
+        ..Material::default()
+    };
+    let clay = r.create_scene_material(&mut gpu, &surface);
+    // Held 3: every sphere its impostor.
+    let (ball, clay) = if held == 3 {
+        let t = Instant::now();
+        let baked = viso_render::scene3d::bake_impostor(
+            &vertices,
+            &indices,
+            &viso_render::scene3d::ImpostorLook::default(),
+            12,
+            64,
+        )
+        .unwrap();
+        println!(
+            "impostor baked in {:.1} ms",
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        r.create_scene_impostor(&mut gpu, &baked, &surface).unwrap()
+    } else {
+        (ball, clay)
+    };
     let placed: Vec<_> = (0..40)
         .flat_map(|x| (0..50).map(move |z| (x, z)))
         .map(|(x, z)| {
@@ -1618,7 +1636,7 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
             instance(Vec3::ZERO, Quat::IDENTITY, vec3(200.0, 1.0, 200.0), white),
         );
         match held {
-            0 => {
+            0 | 3 => {
                 for &i in &placed {
                     next.push_with(ball, clay, i);
                 }
@@ -1699,6 +1717,7 @@ fn what_mesh_levels_save() {
             .collect::<Vec<_>>()
     );
     for _ in 0..4 {
+        run_levels("2000 fine spheres, impostors", 0.0, &made, 3);
         for (held, how) in [(0, "pushed"), (1, "a group"), (2, "bodies")] {
             run_levels(&format!("2000 fine spheres {how}, whole"), 0.0, &made, held);
             run_levels(
