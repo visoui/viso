@@ -17,15 +17,16 @@ use std::sync::Arc;
 
 use viso_game::kit::{
     Atmosphere, Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, ParticleSprite,
-    PostLevel, StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
+    PostLevel, StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook, StageSocket,
 };
 use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
-    Camera, Light, Lighting, LinearStraight, MaterialId, Post, Projection, SceneBodies, SceneFrame,
-    SceneGroup, SceneInstance, SceneMesh, SceneSprite, SceneVertex, Shape, Vec3, affine, vec3,
+    Camera, DepthOfField, Grade, Light, Lighting, LinearStraight, MaterialId, MotionBlur, Outline,
+    Post, Projection, SceneBodies, SceneFrame, SceneGroup, SceneInstance, SceneMesh, SceneSprite,
+    SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
@@ -552,8 +553,9 @@ pub struct WorldScene {
     lights: Vec<StageLight>,
     bars: Vec<StageBar>,
     camera: Option<CameraView>,
-    /// What the picture went through.
+    /// What the picture went through, and how it was graded.
     post: PostLevel,
+    look: StageLook,
     /// Whether big crowds were culled on the GPU.
     gpu_cull: bool,
     /// The resident static cells as last drawn, and what each draws.
@@ -1186,6 +1188,7 @@ impl WorldScene {
             && same_sockets
             && same_statics
             && self.post == stage.post()
+            && self.look == *stage.look()
             && self.gpu_cull == stage.gpu_cull()
             && !self.waiting
             && self.camera == Some(view)
@@ -1239,7 +1242,8 @@ impl WorldScene {
             frame.lighting.direction = vec3(t[0], t[1], t[2]);
         }
         self.post = stage.post();
-        frame.post = post_of(view.flat, self.post);
+        self.look = *stage.look();
+        frame.post = looked(post_of(view.flat, self.post), &self.look);
         self.gpu_cull = stage.gpu_cull();
         frame.gpu_cull = self.gpu_cull;
         for drawn in &mut self.models {
@@ -1512,6 +1516,58 @@ fn post_of(flat: bool, level: PostLevel) -> Post {
         Post { bloom: 0.0, ..post }
     } else {
         post
+    }
+}
+
+/// `post` graded and lensed as `look` says. A view with its post off
+/// takes the look all the same: a stage that asks for one wants it.
+fn looked(post: Post, look: &StageLook) -> Post {
+    let curve = match look.curve {
+        StageCurve::Neutral => ToneCurve::Neutral,
+        StageCurve::Aces => ToneCurve::Aces,
+        StageCurve::Agx => ToneCurve::Agx,
+        StageCurve::Filmic => ToneCurve::Filmic,
+        StageCurve::Reinhard => ToneCurve::Reinhard,
+        StageCurve::Linear => ToneCurve::Linear,
+    };
+    let [r, g, b, a] = look.outline_color;
+    Post {
+        grade: Grade {
+            curve,
+            exposure: look.exposure,
+            contrast: look.contrast,
+            saturation: look.saturation,
+            temperature: look.temperature,
+            tint: look.tint,
+            vignette: look.vignette,
+            aberration: look.aberration,
+            grain: look.grain,
+            fade: look.fade,
+            fade_amount: look.fade_amount,
+            zoom: look.zoom,
+            ..post.grade
+        },
+        focus: DepthOfField {
+            distance: look.focus[0],
+            range: look.focus[1],
+            blur: look.focus[2],
+        },
+        outline: Outline {
+            width: look.outline_width,
+            color: LinearStraight::new(r, g, b, a),
+            crease: if look.creases {
+                Outline::INK.crease
+            } else {
+                0.0
+            },
+            ..Outline::OFF
+        },
+        motion_blur: MotionBlur {
+            shutter: look.motion_blur,
+            ..post.motion_blur
+        },
+        bloom_tint: look.glow_tint,
+        ..post
     }
 }
 
@@ -2505,8 +2561,6 @@ system Idle implements FixedUpdate {
         assert_eq!(b.color, [0.9, 0.0, 0.1, 1.0]);
     }
 
-    /// The stage's lights light a lit view, a spot with its cone, and a
-    /// fill whose lights did not change draws nothing new.
     /// A stage's post level picks the view's passes; a flat view never
     /// glows, and on a desktop `auto` glows.
     #[test]
@@ -2523,6 +2577,70 @@ system Idle implements FixedUpdate {
         assert!(!post_of(true, PostLevel::Off).on());
     }
 
+    /// A stage's look grades the view's picture over its post level, and
+    /// a fill whose look did not change draws nothing new.
+    #[test]
+    fn the_stage_look_grades_the_picture() {
+        let source = "
+import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
+import viso::math::Vec3F32;
+system Looks implements QuickGame {
+    action start(cx: QuickStart) {
+        cx.kit.look(\"ink\");
+        cx.kit.tone_curve(\"agx\");
+        cx.kit.grade(0.5, 1.2, 0.8);
+        cx.kit.focus(6.0, 1.0, 0.02);
+        cx.kit.motion_blur(0.5);
+        cx.kit.glow_tint(Vec3F32::new(1.0f32, 0.5f32, 0.25f32));
+    }
+    action fixed(frame: QuickFrame) {}
+}
+";
+        let game = game_of(source);
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        let post = frame.post;
+        assert_eq!(post.grade.curve, ToneCurve::Agx);
+        assert_eq!(
+            [
+                post.grade.exposure,
+                post.grade.contrast,
+                post.grade.saturation
+            ],
+            [0.5, 1.2, 0.8]
+        );
+        assert!(post.outline.on() && post.outline.crease > 0.0, "ink");
+        assert_eq!(
+            [post.focus.distance, post.focus.range, post.focus.blur],
+            [6.0, 1.0, 0.02]
+        );
+        assert_eq!(post.motion_blur.shutter, 0.5);
+        assert_eq!(post.bloom_tint, [1.0, 0.5, 0.25]);
+        assert_eq!(post.bloom, Post::GLOW.bloom, "over the post level");
+        assert!(!scene.fill(&game, None, &mut frame), "nothing changed");
+
+        assert_eq!(looked(Post::GLOW, &StageLook::NONE), Post::GLOW);
+        assert!(StageLook::named("film").is_some() && StageLook::named("sepia").is_none());
+    }
+
+    fn game_of(source: &str) -> Scheduler {
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        Scheduler::new(vm).expect("a game")
+    }
+
+    /// The stage's lights light a lit view, a spot with its cone, and a
+    /// fill whose lights did not change draws nothing new.
     #[test]
     fn the_stage_lights_light_a_lit_view() {
         let source = "

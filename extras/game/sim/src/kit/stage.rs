@@ -154,6 +154,140 @@ impl PostLevel {
     }
 }
 
+/// The curve a view's picture past white is tone mapped by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StageCurve {
+    /// Hues kept, only the highlights rolled.
+    #[default]
+    Neutral,
+    /// Contrasty, highlights desaturating: the ACES fit.
+    Aces,
+    /// Highlights desaturating towards white without hue shifts.
+    Agx,
+    /// The Uncharted 2 filmic curve.
+    Filmic,
+    /// Each channel over one plus itself.
+    Reinhard,
+    /// Clipped at white.
+    Linear,
+}
+
+impl StageCurve {
+    /// The curve `name` names: `neutral`, `aces`, `agx`, `filmic`,
+    /// `reinhard` or `linear`.
+    pub fn named(name: &str) -> Option<StageCurve> {
+        Some(match name {
+            "neutral" => StageCurve::Neutral,
+            "aces" => StageCurve::Aces,
+            "agx" => StageCurve::Agx,
+            "filmic" => StageCurve::Filmic,
+            "reinhard" => StageCurve::Reinhard,
+            "linear" => StageCurve::Linear,
+            _ => return None,
+        })
+    }
+}
+
+/// How a view's picture is graded and what a lens does to it, over its
+/// [`PostLevel`]: each part at its [`StageLook::NONE`] value costs
+/// nothing. Colors are linear RGB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageLook {
+    /// The tone curve, for a picture past white.
+    pub curve: StageCurve,
+    /// Stops added before the curve; contrast and saturation, `1` none.
+    pub exposure: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// White balance: warmer above `0`, and magenta above `0`, in
+    /// `-1..=1`.
+    pub temperature: f32,
+    pub tint: f32,
+    /// How much the corners darken, film grain's strength, and how far
+    /// red and blue spread apart towards the edge.
+    pub vignette: f32,
+    pub grain: f32,
+    pub aberration: f32,
+    /// The color the picture fades to, and how far, in `0..=1`.
+    pub fade: [f32; 3],
+    pub fade_amount: f32,
+    /// How far the picture is zoomed in about its centre, `1` none.
+    pub zoom: f32,
+    /// A depth of field: the distance in focus, how far either side stays
+    /// sharp, and the most blur as a fraction of the height (`0` none).
+    pub focus: [f32; 3],
+    /// Outlines: their width in points (`0` none), their color and
+    /// opacity, and whether creases are drawn as well as silhouettes.
+    pub outline_width: f32,
+    pub outline_color: [f32; 4],
+    pub creases: bool,
+    /// A motion blur: how much of a frame's motion a streak spans, `0`
+    /// none.
+    pub motion_blur: f32,
+    /// The color the glow is added in, white none.
+    pub glow_tint: [f32; 3],
+}
+
+impl StageLook {
+    pub const NONE: StageLook = StageLook {
+        curve: StageCurve::Neutral,
+        exposure: 0.0,
+        contrast: 1.0,
+        saturation: 1.0,
+        temperature: 0.0,
+        tint: 0.0,
+        vignette: 0.0,
+        grain: 0.0,
+        aberration: 0.0,
+        fade: [0.0; 3],
+        fade_amount: 0.0,
+        zoom: 1.0,
+        focus: [10.0, 2.0, 0.0],
+        outline_width: 0.0,
+        outline_color: [0.0, 0.0, 0.0, 1.0],
+        creases: false,
+        motion_blur: 0.0,
+        glow_tint: [1.0; 3],
+    };
+
+    /// The look `name` names: `none`; `film` (a filmic curve, a little
+    /// grain and vignette, a warm glow off the highlights); `noir` (no
+    /// color, more contrast, dark corners, grain); `ink` (black outlines
+    /// along silhouettes and creases).
+    pub fn named(name: &str) -> Option<StageLook> {
+        let none = StageLook::NONE;
+        Some(match name {
+            "none" => none,
+            "film" => StageLook {
+                curve: StageCurve::Filmic,
+                vignette: 0.25,
+                grain: 0.03,
+                glow_tint: [1.0, 0.32, 0.12],
+                ..none
+            },
+            "noir" => StageLook {
+                saturation: 0.0,
+                contrast: 1.25,
+                vignette: 0.45,
+                grain: 0.05,
+                ..none
+            },
+            "ink" => StageLook {
+                outline_width: 1.5,
+                creases: true,
+                ..none
+            },
+            _ => return None,
+        })
+    }
+}
+
+impl Default for StageLook {
+    fn default() -> StageLook {
+        StageLook::NONE
+    }
+}
+
 /// What stands between the camera and a sound to muffle it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SoundOcclusion {
@@ -383,6 +517,8 @@ pub struct Stage {
     atmosphere: Option<Atmosphere>,
     /// What the picture goes through.
     post: PostLevel,
+    /// How the picture is graded and what a lens does to it.
+    look: StageLook,
     /// Whether a big crowd of one mesh is culled on the GPU.
     gpu_cull: bool,
     /// What muffles a sound.
@@ -411,6 +547,16 @@ impl Stage {
 
     pub fn set_post(&mut self, post: PostLevel) {
         self.post = post;
+    }
+
+    /// How the picture is graded and what a lens does to it, held until
+    /// set again.
+    pub fn look(&self) -> &StageLook {
+        &self.look
+    }
+
+    pub fn look_mut(&mut self) -> &mut StageLook {
+        &mut self.look
     }
 
     /// Whether a big crowd of one mesh is culled on the GPU, a row at a

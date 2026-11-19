@@ -72,7 +72,7 @@ pub use sprite::Sprite;
 pub use stage::{
     AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_FOLLOWS,
     MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion, Stage, StageAim,
-    StageAnimator, StageBar, StageLabel, StageLight, StageSocket,
+    StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook, StageSocket,
 };
 pub use synth::{
     AudioCue, Cue, DEFAULT_VOICES, LoadMeter, MAX_VEHICLES, MAX_VOICES, MixCue, MixerLoad, Sound,
@@ -277,7 +277,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 63] = [
+static KIT_METHODS: [NativeFunction; 76] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -558,6 +558,95 @@ static KIT_METHODS: [NativeFunction; 63] = [
             ))
         })?;
         this.stage().set_post(level);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "look" |_cx, this: Obj<Kit>, name: alloc::string::String| -> () {
+        let look = StageLook::named(&name).ok_or_else(|| {
+            NativeError::new(format!(
+                "a look is `none`, `film`, `noir` or `ink`, not `{name}`"
+            ))
+        })?;
+        *this.stage().look_mut() = look;
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "tone_curve" |_cx, this: Obj<Kit>, name: alloc::string::String| -> () {
+        let curve = StageCurve::named(&name).ok_or_else(|| {
+            NativeError::new(format!(
+                "a tone curve is `neutral`, `aces`, `agx`, `filmic`, `reinhard` or `linear`, not `{name}`"
+            ))
+        })?;
+        this.stage().look_mut().curve = curve;
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "grade" |_cx, this: Obj<Kit>, exposure: f32, contrast: f32, saturation: f32| -> () {
+        let mut stage = this.stage();
+        let look = stage.look_mut();
+        look.exposure = exposure;
+        look.contrast = contrast.max(0.0);
+        look.saturation = saturation.max(0.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "white_balance" |_cx, this: Obj<Kit>, temperature: f32, tint: f32| -> () {
+        let mut stage = this.stage();
+        let look = stage.look_mut();
+        look.temperature = temperature.clamp(-1.0, 1.0);
+        look.tint = tint.clamp(-1.0, 1.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "vignette" |_cx, this: Obj<Kit>, strength: f32| -> () {
+        this.stage().look_mut().vignette = strength.clamp(0.0, 1.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "film_grain" |_cx, this: Obj<Kit>, strength: f32| -> () {
+        this.stage().look_mut().grain = strength.max(0.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "aberration" |_cx, this: Obj<Kit>, amount: f32| -> () {
+        this.stage().look_mut().aberration = amount.max(0.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "fade" |_cx, this: Obj<Kit>, color: Vec3, amount: f32| -> () {
+        let mut stage = this.stage();
+        let look = stage.look_mut();
+        look.fade = [color.x, color.y, color.z];
+        look.fade_amount = amount.clamp(0.0, 1.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "zoom" |_cx, this: Obj<Kit>, zoom: f32| -> () {
+        this.stage().look_mut().zoom = zoom.max(0.01);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "focus" |_cx, this: Obj<Kit>, distance: f32, range: f32, blur: f32| -> () {
+        this.stage().look_mut().focus = [distance.max(0.0), range.max(0.0), blur.max(0.0)];
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "outlines" |_cx, this: Obj<Kit>, width: f32, color: Vec3, creases: bool| -> () {
+        let mut stage = this.stage();
+        let look = stage.look_mut();
+        look.outline_width = width.max(0.0);
+        look.outline_color = [color.x, color.y, color.z, 1.0];
+        look.creases = creases;
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "motion_blur" |_cx, this: Obj<Kit>, shutter: f32| -> () {
+        this.stage().look_mut().motion_blur = shutter.clamp(0.0, 1.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "glow_tint" |_cx, this: Obj<Kit>, color: Vec3| -> () {
+        this.stage().look_mut().glow_tint = [color.x, color.y, color.z].map(|c| c.max(0.0));
         Ok(())
     })
     .presentation(),
