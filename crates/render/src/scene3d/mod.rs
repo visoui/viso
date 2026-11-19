@@ -149,6 +149,21 @@ pub struct Material {
     /// fading instance is, so the target shows through it: for walls and
     /// roofs a follow camera looks through. Its shadow stays.
     pub reveal: bool,
+    /// How much clear coat lies over it, `0.0` (none) to `1.0`: a smooth
+    /// dielectric layer with its own highlight and reflection, over the
+    /// base, which it dims by what it reflects. Car paint, lacquer,
+    /// varnish.
+    pub clearcoat: f32,
+    /// The coat's roughness, `0.0` mirror-smooth to `1.0`.
+    pub clearcoat_roughness: f32,
+    /// How far metallic flakes under the coat turn the base's normal, `0.0`
+    /// (none) to `1.0`: each a cell of the first texture coordinates, each
+    /// glinting on its own up close and widening the base's highlight
+    /// where a pixel holds many.
+    pub flakes: f32,
+    /// How many flakes lie along one unit of the first texture
+    /// coordinates.
+    pub flake_density: f32,
 }
 
 impl Default for Material {
@@ -164,6 +179,10 @@ impl Default for Material {
             unlit: false,
             specular: 1.0,
             reveal: false,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.03,
+            flakes: 0.0,
+            flake_density: 256.0,
         }
     }
 }
@@ -181,7 +200,25 @@ impl Material {
         unlit: false,
         specular: 0.0,
         reveal: false,
+        clearcoat: 0.0,
+        clearcoat_roughness: 0.03,
+        flakes: 0.0,
+        flake_density: 256.0,
     };
+
+    /// Metallic car paint of `color` (linear): a metallic base half rough,
+    /// flaked, under a full, smooth clear coat.
+    pub fn car_paint(color: [f32; 3]) -> Material {
+        Material {
+            base_color: LinearStraight::new(color[0], color[1], color[2], 1.0),
+            metallic: 0.7,
+            roughness: 0.45,
+            clearcoat: 1.0,
+            clearcoat_roughness: 0.03,
+            flakes: 0.4,
+            ..Material::default()
+        }
+    }
 }
 
 /// A mesh the scene lane draws: a built-in [`Shape`] or an uploaded mesh.

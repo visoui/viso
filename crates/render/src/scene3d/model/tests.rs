@@ -364,3 +364,24 @@ fn punctual_lights_come_at_their_nodes_and_light_the_scene_from_there() {
     // The sun's a scene's own.
     assert!(model.lights[2].light(&Mat4::IDENTITY, 1.0).is_none());
 }
+
+#[test]
+fn a_clear_coat_comes_with_its_material() {
+    let json = r#"{
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_clearcoat"],
+        "extensionsRequired": ["KHR_materials_clearcoat"],
+        "materials": [
+            {"extensions": {"KHR_materials_clearcoat":
+                {"clearcoatFactor": 0.8, "clearcoatRoughnessFactor": 0.1}}},
+            {}
+        ]
+    }"#;
+    let model = ModelAsset::decode_embedded(json.as_bytes()).unwrap();
+    let coats: Vec<(f32, f32)> = model
+        .materials
+        .iter()
+        .map(|m| (m.clearcoat, m.clearcoat_roughness))
+        .collect();
+    assert_eq!(coats, [(0.8, 0.1), (0.0, 0.0)]);
+}

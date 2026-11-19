@@ -43,6 +43,7 @@ const SUPPORTED: &[&str] = &[
     "KHR_lights_punctual",
     "KHR_materials_unlit",
     "KHR_materials_emissive_strength",
+    "KHR_materials_clearcoat",
     "KHR_mesh_quantization",
 ];
 
@@ -786,6 +787,7 @@ impl<'a> Doc<'a> {
                 };
                 let normal = m.get("normalTexture");
                 let occlusion = m.get("occlusionTexture");
+                let coat = ext.and_then(|e| e.get("KHR_materials_clearcoat"));
                 Ok(ModelMaterial {
                     name: name(m),
                     base_color: floats(p, "baseColorFactor", [1.0; 4]),
@@ -807,6 +809,12 @@ impl<'a> Doc<'a> {
                     specular: ext
                         .and_then(|e| e.get("KHR_materials_specular"))
                         .map_or(1.0, |s| number(s, "specularFactor", 1.0))
+                        .clamp(0.0, 1.0),
+                    clearcoat: coat
+                        .map_or(0.0, |c| number(c, "clearcoatFactor", 0.0))
+                        .clamp(0.0, 1.0),
+                    clearcoat_roughness: coat
+                        .map_or(0.0, |c| number(c, "clearcoatRoughnessFactor", 0.0))
                         .clamp(0.0, 1.0),
                 })
             })

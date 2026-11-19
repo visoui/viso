@@ -1123,7 +1123,7 @@ pub struct FrameUniforms {
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 80 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1142,6 +1142,11 @@ pub struct MaterialUniforms {
     /// [`MATERIAL_DOUBLE_SIDED`], [`MATERIAL_UV1`] and
     /// [`MATERIAL_VERTEX_OCCLUSION`] flags.
     pub mode: [f32; 4],
+    /// Under [`MATERIAL_COAT`]: how much clear coat lies over it (`0.0` to
+    /// `1.0`), the coat's roughness, how far its flakes turn the base's
+    /// normal (`0.0` none) and how many flakes lie along one unit of its
+    /// first texture coordinates.
+    pub coat: [f32; 4],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1610,6 +1615,9 @@ pub const MATERIAL_UNMAPPED: u32 = 512;
 /// the frame's [`FrameUniforms::reveal`] target are dithered out, as a
 /// fading instance's are, so the target shows through.
 pub const MATERIAL_REVEAL: u32 = 16384;
+/// [`MaterialUniforms::mode`]`[3]` flag: a clear coat lies over it, and
+/// flakes may turn its base, as [`MaterialUniforms::coat`] holds: car paint.
+pub const MATERIAL_COAT: u32 = 32768;
 
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
@@ -1735,7 +1743,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 64);
+as_bytes!(MaterialUniforms, 80);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);

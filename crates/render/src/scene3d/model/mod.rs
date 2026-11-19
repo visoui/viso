@@ -290,6 +290,10 @@ pub struct ModelMaterial {
     /// `KHR_materials_specular`'s factor: how much of a dielectric's
     /// specular reflection it keeps, 1 all of it.
     pub specular: f32,
+    /// `KHR_materials_clearcoat`'s factors: how much clear coat lies over
+    /// it, and the coat's roughness.
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
 }
 
 impl Default for ModelMaterial {
@@ -312,6 +316,8 @@ impl Default for ModelMaterial {
             double_sided: false,
             unlit: false,
             specular: 1.0,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
         }
     }
 }

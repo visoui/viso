@@ -1397,6 +1397,7 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("emissive", IrType::F32X4),
         IrField::new("params", IrType::F32X4),
         IrField::new("mode", IrType::F32X4),
+        IrField::new("coat", IrType::F32X4),
     ],
 };
 
@@ -6197,6 +6198,17 @@ static inline float smith(float nv, float nl, float a2) {
 
 // What a surface of normal `n` seen along `v` reflects of a light toward
 // `l` of unit color: its diffuse and its specular, times the cosine.
+// What a clear coat over normal `nc`, `coat` of it and its lobe `a2`, seen
+// along `v`, does with the light from `l`: the share it lets through to the
+// base, and what it reflects itself per unit of the light, its cosine in.
+static inline float2 coat_by(float3 nc, float3 v, float3 l, float coat, float a2) {
+    float3 h = normalize(l + v);
+    float nl = max(dot(nc, l), 0.0);
+    float fc = (0.04 + 0.96 * pow(1.0 - max(dot(v, h), 0.0), 5.0)) * coat;
+    float nv = max(dot(nc, v), 0.0001);
+    return float2(1.0 - fc, fc * ggx(max(dot(nc, h), 0.0), a2) * smith(nv, nl, a2) * M_PI_F * nl);
+}
+
 static inline float3 lit_by(float3 n, float3 v, float3 l, float3 f0, float f90, float3 albedo, float a2, float nv) {
     float nl = max(dot(n, l), 0.0);
     float3 h = normalize(l + v);
@@ -7274,6 +7286,32 @@ if (mode.x > 1.5) {
             n = normalize(t * tn.x + b * tn.y + n * tn.z);
         }
     }
+    // The clear coat lies over the base, smooth over its flakes: each cell
+    // of the first texture coordinates a flake tilted its own way, as far
+    // as the pixel holds a cell, the lobe widened for those it cannot.
+    bool coated = (bits & 32768u) != 0u;
+    float4 coat = float4(material.coat);
+    float3 n_coat = n;
+    float flake_wide = 0.0;
+    if (coated && coat.z > 0.0) {
+        float fwide = max(length(uv_dx), length(uv_dy)) * coat.w;
+        float held = clamp(1.5 - fwide, 0.0, 1.0);
+        uint fx = uint(int(floor(in.uv.x * coat.w)) + 1048576);
+        uint fy = uint(int(floor(in.uv.y * coat.w)) + 1048576);
+        uint fh = (fx * 2376512323u) ^ (fy * 3625334849u);
+        fh = fh ^ (fh >> 16u);
+        fh = fh * 2146121005u;
+        fh = fh ^ (fh >> 15u);
+        fh = fh * 2221713035u;
+        fh = fh ^ (fh >> 16u);
+        float3 ft = normalize(abs(n.y) < 0.99 ? cross(float3(0.0, 1.0, 0.0), n) : cross(float3(1.0, 0.0, 0.0), n));
+        float3 fb = cross(n, ft);
+        float r0 = float(fh & 1023u) / 1024.0 - 0.5;
+        float r1 = float((fh >> 10u) & 1023u) / 1024.0 - 0.5;
+        float3 nf = normalize(n + (ft * r0 + fb * r1) * (1.2 * coat.z));
+        n = normalize(n + (nf - n) * held);
+        flake_wide = coat.z * 0.12 * (1.0 - held);
+    }
     float4 mr = float4(1.0);
     if ((bits & 1024u) == 0u) {
         mr = mr_tex.sample(material_samp, uv_set(bits, 8u, in.uv, uv1),
@@ -7315,7 +7353,9 @@ if (mode.x > 1.5) {
     // Roughness widened by how fast the normal turns across the pixel, so a
     // highlight never shrinks below what the pixel can hold.
     float variance = 0.15 * (dot(n_dx, n_dx) + dot(n_dy, n_dy));
-    float a2 = clamp(alpha * alpha + min(2.0 * variance, 0.2), 0.0, 1.0);
+    float a2 = clamp(alpha * alpha + min(2.0 * variance, 0.2) + flake_wide, 0.0, 1.0);
+    float coat_rough = clamp(coat.y, 0.045, 1.0);
+    float coat_a2 = clamp(coat_rough * coat_rough * coat_rough * coat_rough + min(2.0 * variance, 0.2), 0.0, 1.0);
     float nv = max(dot(n, v), 0.0001);
 
     // The light: diffuse and specular, scaled so a white diffuse surface
@@ -7462,6 +7502,10 @@ if (mode.x > 1.5) {
         float spec = ggx(nh, a2) * smith(nv, nl, a2);
         float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
         color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow)) * sun_through;
+        if (coated) {
+            float2 cb = coat_by(n_coat, v, l, coat.x, coat_a2);
+            color = color * cb.x + float4(u.light_color).xyz * (light_dir.w * shadow * cb.y) * sun_through;
+        }
     }
 
     // The point and spot lights the cluster this pixel is in lists: each
@@ -7599,7 +7643,12 @@ if (mode.x > 1.5) {
                             }
                         }
                     }
-                    color = color + lit_by(n, v, ll, f0, f90, albedo, a2, nv) * (lc.xyz * (falloff * cone * shade));
+                    float3 lb = lit_by(n, v, ll, f0, f90, albedo, a2, nv);
+                    if (coated) {
+                        float2 cl = coat_by(n_coat, v, ll, coat.x, coat_a2);
+                        lb = lb * cl.x + float3(cl.y);
+                    }
+                    color = color + lb * (lc.xyz * (falloff * cone * shade));
                 }
             }
         }
@@ -7686,19 +7735,52 @@ if (mode.x > 1.5) {
     float3 spec_weight = f0 * ab.x + ab.y * f90;
     float3 reflected = prefiltered * spec_weight * (spec_occ * ambient.y);
     float4 rf = float4(u.reflect);
-    if (rf.x > 0.0 && roughness < rf.z) {
-        float4 ms = reflect_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
+    float4 ms = float4(0.0);
+    float3 mirrored = float3(0.0);
+    if (rf.x > 0.0 && min(roughness, coated ? coat_rough : 1.0) < rf.z) {
+        ms = reflect_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
             gradient2d(float2(0.0), float2(0.0)));
-        float fade = 1.0 - clamp((roughness - rf.y) / max(rf.z - rf.y, 0.0001), 0.0, 1.0);
-        float trust = clamp(ms.w * rf.x * fade, 0.0, 1.0);
-        float3 mirrored = (ambient.w > 0.5 ? ms.xyz : untonemap(ms.xyz)) / max(float4(u.camera).w, 0.000001);
-        if (trust > 0.0) {
-            reflected = reflected + (mirrored * spec_weight - reflected) * trust;
+        mirrored = (ambient.w > 0.5 ? ms.xyz : untonemap(ms.xyz)) / max(float4(u.camera).w, 0.000001);
+        if (roughness < rf.z) {
+            float fade = 1.0 - clamp((roughness - rf.y) / max(rf.z - rf.y, 0.0001), 0.0, 1.0);
+            float trust = clamp(ms.w * rf.x * fade, 0.0, 1.0);
+            if (trust > 0.0) {
+                reflected = reflected + (mirrored * spec_weight - reflected) * trust;
+            }
         }
     }
-    color = color + (albedo * diffuse * occlusion
+    float3 under_coat = (albedo * diffuse * occlusion
         + albedo * screen.yzw * occ_params.w
-        + reflected) * sky_through + emissive;
+        + reflected) * sky_through;
+    // The coat's own reflection, of the environment along its normal's
+    // mirror and of the screen, over what it lets through.
+    if (coated) {
+        float cnv = max(dot(n_coat, v), 0.0001);
+        float coat_through = 1.0 - (0.04 + 0.96 * pow(1.0 - cnv, 5.0)) * coat.x;
+        float3 cr = n_coat * (2.0 * dot(n_coat, v)) - v;
+        float clod = coat_rough * 5.0;
+        float2 cdir = env_direction(cr);
+        float c0 = floor(clod);
+        float c1 = min(c0 + 1.0, 5.0);
+        float3 seen = float3(0.0);
+        if (ambient.y > 0.0) {
+            float3 ce0 = env_tex.sample(linear_samp, env_atlas(cdir, c0), gradient2d(float2(0.0), float2(0.0))).xyz;
+            float3 ce1 = env_tex.sample(linear_samp, env_atlas(cdir, c1), gradient2d(float2(0.0), float2(0.0))).xyz;
+            seen = ce0 + (ce1 - ce0) * (clod - c0);
+        }
+        float2 cab = env_brdf(coat_rough, cnv);
+        float coat_weight = (0.04 * cab.x + cab.y) * coat.x;
+        float3 coat_reflected = seen * coat_weight * (spec_occ * ambient.y);
+        if (rf.x > 0.0 && coat_rough < rf.z) {
+            float cfade = 1.0 - clamp((coat_rough - rf.y) / max(rf.z - rf.y, 0.0001), 0.0, 1.0);
+            float ctrust = clamp(ms.w * rf.x * cfade, 0.0, 1.0);
+            if (ctrust > 0.0) {
+                coat_reflected = coat_reflected + (mirrored * coat_weight - coat_reflected) * ctrust;
+            }
+        }
+        under_coat = under_coat * coat_through + coat_reflected * sky_through;
+    }
+    color = color + under_coat + emissive;
     // The cascade debug view: each cascade's fragments tinted.
     float4 debug_sp = float4(u.shadow_params);
     if (debug_sp.x > 0.0 && debug_sp.w > 0.5) {

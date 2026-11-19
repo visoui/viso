@@ -6,11 +6,11 @@ use core::f32::consts::PI;
 use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
-    LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP,
-    MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms,
-    MotionUniforms, PROBE_CASCADES, REFLECT_SLOT, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading,
-    add, cluster_of, cross, dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance,
-    scale, sub,
+    LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
+    MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, PROBE_CASCADES, REFLECT_SLOT,
+    SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot,
+    length, light_map_uv, normalize, probe_irradiance, scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -330,6 +330,65 @@ pub(super) fn smith(nv: f32, nl: f32, a2: f32) -> f32 {
     let gv = nl * (nv * nv * (1.0 - a2) + a2).sqrt();
     let gl = nv * (nl * nl * (1.0 - a2) + a2).sqrt();
     0.5 / (gv + gl)
+}
+
+/// What a clear coat over normal `nc`, `coat` of it and its lobe `a2`,
+/// seen along `v`, does with the light from `l`: the share it lets through
+/// to the base under it, and what it reflects itself per unit of the
+/// light, its cosine in.
+#[inline]
+fn coat_by(nc: [f32; 3], v: [f32; 3], l: [f32; 3], coat: f32, a2: f32) -> (f32, f32) {
+    let h = normalize(add(l, v));
+    let nl = dot(nc, l).max(0.0);
+    let fc = (0.04 + 0.96 * (1.0 - dot(v, h).max(0.0)).powf(5.0)) * coat;
+    let nv = dot(nc, v).max(0.0001);
+    (
+        1.0 - fc,
+        fc * ggx(dot(nc, h).max(0.0), a2) * smith(nv, nl, a2) * PI * nl,
+    )
+}
+
+/// The hash of flake cell `x`, `y`.
+#[inline]
+fn flake_hash(x: i32, y: i32) -> u32 {
+    let mut h = (x.wrapping_add(1_048_576) as u32).wrapping_mul(2_376_512_323)
+        ^ (y.wrapping_add(1_048_576) as u32).wrapping_mul(3_625_334_849);
+    h ^= h >> 16;
+    h = h.wrapping_mul(2_146_121_005);
+    h ^= h >> 15;
+    h = h.wrapping_mul(2_221_713_035);
+    h ^= h >> 16;
+    h
+}
+
+/// Normal `n` turned by the flake of `f`'s cell, `coat` its material's
+/// [`MaterialUniforms::coat`]: each cell of its first texture coordinates
+/// a flake tilted its own way, as far as the pixel holds a cell, and how
+/// much wider the lobe is for the flakes it cannot hold.
+fn flaked(n: [f32; 3], f: &MeshFragment, coat: [f32; 4]) -> ([f32; 3], f32) {
+    let wide = f.uv_dx[0]
+        .hypot(f.uv_dx[1])
+        .max(f.uv_dy[0].hypot(f.uv_dy[1]))
+        * coat[3];
+    let held = (1.5 - wide).clamp(0.0, 1.0);
+    let h = flake_hash(
+        (f.uv[0] * coat[3]).floor() as i32,
+        (f.uv[1] * coat[3]).floor() as i32,
+    );
+    let ft = if n[1].abs() < 0.99 {
+        normalize(cross([0.0, 1.0, 0.0], n))
+    } else {
+        normalize(cross([1.0, 0.0, 0.0], n))
+    };
+    let fb = cross(n, ft);
+    let r0 = (h & 1023) as f32 / 1024.0 - 0.5;
+    let r1 = ((h >> 10) & 1023) as f32 / 1024.0 - 0.5;
+    let spread = 1.2 * coat[2];
+    let nf = normalize(add(n, scale(add(scale(ft, r0), scale(fb, r1)), spread)));
+    (
+        normalize(add(n, scale(sub(nf, n), held))),
+        coat[2] * 0.12 * (1.0 - held),
+    )
 }
 
 /// What a surface point `p` of normal `n` seen along `v` reflects of a
@@ -1202,6 +1261,14 @@ pub fn shade_mesh(
                     n = normalize(add(add(scale(t, tn[0]), scale(b, tn[1])), scale(n, tn[2])));
                 }
             }
+            // The clear coat lies over the base, smooth over its flakes.
+            let coated = bits & MATERIAL_COAT != 0;
+            let coat = material.coat;
+            let n_coat = n;
+            let mut flake_wide = 0.0;
+            if coated && coat[2] > 0.0 {
+                (n, flake_wide) = flaked(n, f, coat);
+            }
             let mr = sample(1);
             let metallic = (params[0] * mr[2]).clamp(0.0, 1.0);
             let roughness = (params[1] * mr[1]).clamp(0.045, 1.0);
@@ -1238,7 +1305,9 @@ pub fn shade_mesh(
             let albedo = scale(c, 1.0 - metallic);
             let alpha = roughness * roughness;
             let variance = 0.15 * (dot(f.normal_dx, f.normal_dx) + dot(f.normal_dy, f.normal_dy));
-            let a2 = (alpha * alpha + (2.0 * variance).min(0.2)).clamp(0.0, 1.0);
+            let a2 = (alpha * alpha + (2.0 * variance).min(0.2) + flake_wide).clamp(0.0, 1.0);
+            let coat_rough = coat[1].clamp(0.045, 1.0);
+            let coat_a2 = (coat_rough.powi(4) + (2.0 * variance).min(0.2)).clamp(0.0, 1.0);
             let nv = dot(n, v).max(0.0001);
 
             let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
@@ -1263,6 +1332,15 @@ pub fn shade_mesh(
                     let fresnel = f0[i] + (f90 - f0[i]) * k;
                     let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
                     color[i] = brdf * (frame.light_color[i] * e) * sun_through[i];
+                }
+                if coated {
+                    let (through, lit) = coat_by(n_coat, v, l, coat[0], coat_a2);
+                    for i in 0..3 {
+                        color[i] = color[i] * through
+                            + frame.light_color[i]
+                                * (frame.light_dir[3] * shadow * lit)
+                                * sun_through[i];
+                    }
                 }
             }
 
@@ -1330,10 +1408,16 @@ pub fn shade_mesh(
                     let vh = dot(v, h).max(0.0);
                     let k = (1.0 - vh).powf(5.0);
                     let spec = ggx(nh, a2) * smith(nv, nl, a2);
+                    let (through, coat_lit) = if coated {
+                        coat_by(n_coat, v, ll, coat[0], coat_a2)
+                    } else {
+                        (1.0, 0.0)
+                    };
                     for i in 0..3 {
                         let fresnel = f0[i] + (f90 - f0[i]) * k;
                         let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
-                        color[i] += brdf * nl * (lc[i] * (falloff * cone * shadow));
+                        color[i] +=
+                            (brdf * nl * through + coat_lit) * (lc[i] * (falloff * cone * shadow));
                     }
                 }
             }
@@ -1377,6 +1461,38 @@ pub fn shade_mesh(
             // environment's as the surface roughens: the light the fill
             // before drew, its exposure and curve undone.
             let (mirrored, trust) = screen_reflection(frame, f.pixel, roughness, tex);
+            // The coat's own reflection, of the environment along its
+            // normal's mirror and of the screen, over what it lets through.
+            let (coat_through, coat_reflected) = if coated {
+                let cnv = dot(n_coat, v).max(0.0001);
+                let through = 1.0 - (0.04 + 0.96 * (1.0 - cnv).powf(5.0)) * coat[0];
+                let cr = sub(scale(n_coat, 2.0 * dot(n_coat, v)), v);
+                let clod = coat_rough * (ENV_LEVELS - 1) as f32;
+                let cdir = env_direction_uv(cr);
+                let c0 = clod.floor();
+                let c1 = (c0 + 1.0).min((ENV_LEVELS - 1) as f32);
+                let seen = if frame.ambient[1] > 0.0 {
+                    let e0 = tex.sample(5, env_atlas_uv(cdir, c0), [0.0; 2], [0.0; 2]);
+                    let e1 = tex.sample(5, env_atlas_uv(cdir, c1), [0.0; 2], [0.0; 2]);
+                    mix3([e0[0], e0[1], e0[2]], [e1[0], e1[1], e1[2]], clod - c0)
+                } else {
+                    [0.0; 3]
+                };
+                let cab = env_brdf(coat_rough, cnv);
+                let weight = (0.04 * cab[0] + cab[1]) * coat[0];
+                let (m, t) = screen_reflection(frame, f.pixel, coat_rough, tex);
+                let reflected: [f32; 3] = core::array::from_fn(|i| {
+                    let r = seen[i] * weight * (spec_occ * ambient[1]);
+                    if t > 0.0 {
+                        r + (m[i] * weight - r) * t
+                    } else {
+                        r
+                    }
+                });
+                (through, reflected)
+            } else {
+                (1.0, [0.0; 3])
+            };
             for i in 0..3 {
                 let weight = f0[i] * ab[0] + ab[1] * f90;
                 let mut reflected = prefiltered[i] * weight * (spec_occ * ambient[1]);
@@ -1387,6 +1503,8 @@ pub fn shade_mesh(
                     + albedo[i] * screen[i + 1] * frame.occlusion[3]
                     + reflected)
                     * sky_through[i]
+                    * coat_through
+                    + coat_reflected[i] * sky_through[i]
                     + emissive[i];
             }
             // The cascade debug view: each cascade's fragments tinted.

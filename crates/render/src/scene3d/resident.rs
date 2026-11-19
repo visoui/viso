@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use viso_gpu::TextureId;
 use viso_gpu::scene::{
-    Alpha, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UV1, MaterialUniforms, Shading,
+    Alpha, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UV1,
+    MaterialUniforms, Shading,
 };
 use viso_gpu::{AddressMode, FilterMode, GpuBackend, SamplerDesc, TextureDesc, TextureFormat};
 use viso_math::Mat4;
@@ -473,6 +474,9 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
     if m.double_sided {
         flags |= MATERIAL_DOUBLE_SIDED;
     }
+    if m.clearcoat > 0.0 && !m.unlit {
+        flags |= MATERIAL_COAT;
+    }
     for (k, (texture, _)) in maps(m).into_iter().enumerate() {
         if texture.is_some_and(|t| t.uv_set == 1) {
             flags |= MATERIAL_UV1 << k;
@@ -498,6 +502,7 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
             cutoff,
             flags as f32,
         ],
+        coat: [m.clearcoat, m.clearcoat_roughness, 0.0, 256.0],
     }
 }
 

@@ -141,6 +141,7 @@ fn run_through(
         water,
         None,
         &[],
+        None,
     );
 }
 
@@ -158,6 +159,7 @@ fn run_through_with(
     water: Option<Water>,
     grass: Option<Grass>,
     volumes: &[FogVolume],
+    floor: Option<Material>,
 ) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
@@ -180,15 +182,13 @@ fn run_through_with(
     };
     // With the screen's reflections set, on or not, a glossy floor over the
     // ground to show them on.
-    let glossy = (mirrors != ScreenReflections::NONE).then(|| {
-        r.create_scene_material(
-            &mut gpu,
-            &Material {
-                roughness: 0.1,
-                ..Material::default()
-            },
-        )
-    });
+    // Or `floor` over it.
+    let glossy = floor
+        .or((mirrors != ScreenReflections::NONE).then(|| Material {
+            roughness: 0.1,
+            ..Material::default()
+        }))
+        .map(|m| r.create_scene_material(&mut gpu, &m));
     let mut fill = 0.0;
     let mut start = Instant::now();
     for f in 0..FRAMES + 10 {
@@ -552,6 +552,7 @@ fn what_grass_costs() {
                 None,
                 grass,
                 &[],
+                None,
             );
         }
     }
@@ -583,6 +584,40 @@ fn what_smoke_costs() {
                 None,
                 None,
                 volumes,
+                None,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_car_paint_costs() {
+    let on = Shadows::default();
+    let flaked = Material {
+        flakes: 0.5,
+        flake_density: 4096.0,
+        ..Material::car_paint([0.5, 0.05, 0.03])
+    };
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("plain floor", Material::default()),
+            ("clear coat floor", Material::car_paint([0.5, 0.05, 0.03])),
+            ("flaked floor", flaked),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                Some(floor),
             );
         }
     }

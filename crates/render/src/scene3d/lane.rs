@@ -13,11 +13,11 @@ use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
-    MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
-    MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
-    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
-    SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
-    WaterUniforms,
+    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED,
+    MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms,
+    OutlineUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading,
+    ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms,
+    VertexExtra, WaterUniforms,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -2163,7 +2163,12 @@ impl SceneLane {
             MATERIAL_DOUBLE_SIDED
         } else {
             0
-        } | if material.reveal { MATERIAL_REVEAL } else { 0 };
+        } | if material.reveal { MATERIAL_REVEAL } else { 0 }
+            | if material.clearcoat > 0.0 && !material.unlit {
+                MATERIAL_COAT
+            } else {
+                0
+            };
         MaterialUniforms {
             base_color: [c.r, c.g, c.b, c.a],
             emissive: [
@@ -2178,6 +2183,12 @@ impl SceneLane {
                 alpha as u8 as f32,
                 cutoff,
                 flags as f32,
+            ],
+            coat: [
+                material.clearcoat.clamp(0.0, 1.0),
+                material.clearcoat_roughness.clamp(0.0, 1.0),
+                material.flakes.clamp(0.0, 1.0),
+                material.flake_density.max(0.0),
             ],
         }
     }
@@ -2221,6 +2232,7 @@ impl SceneLane {
             lit: uniforms.shading() == Shading::Lit,
             plain: uniforms.shading() == Shading::Lit
                 && uniforms.alpha() == Alpha::Opaque
+                && uniforms.flags() & MATERIAL_COAT == 0
                 && maps.iter().all(Option::is_none),
             generation: self.generation,
         }
