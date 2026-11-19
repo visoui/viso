@@ -1618,6 +1618,10 @@ pub(crate) struct SceneLane {
     /// A fill's lights by how much they light, and those that cast by how
     /// large their views would be.
     lit: Vec<(f32, u32)>,
+    /// A fill's lights: its frame's, then those its static sets offer.
+    frame_lights: Vec<super::Light>,
+    /// The static sets' cells a fill visits, nearest first.
+    static_order: Vec<(f32, u32)>,
     wants: Vec<Want>,
     /// A fill's quads clearing the shadow tiles it draws anew.
     clears: Vec<ShadowDraw>,
@@ -3349,7 +3353,11 @@ impl SceneLane {
                 // Its dithered copies' too.
                 for d in self.dithered.iter().filter(|d| d.from == id) {
                     if let Some(Some(c)) = self.materials.get(d.id.index()) {
-                        backend.write_buffer(c.buffer, at, &hooked_block(&c.uniforms, params)[at..]);
+                        backend.write_buffer(
+                            c.buffer,
+                            at,
+                            &hooked_block(&c.uniforms, params)[at..],
+                        );
                     }
                 }
                 true
@@ -3961,13 +3969,19 @@ impl SceneLane {
         // Their tiles are sized by how bright and how large on screen the
         // light is, and placed in the atlas's room below the cascades, the
         // largest wanted first.
+        // The frame's lights, and those of its static sets that may light it.
+        let mut lights = core::mem::take(&mut self.frame_lights);
+        lights.clear();
+        lights.extend_from_slice(slot.frame.lights());
+        for set in slot.frame.static_lights() {
+            set.pick(&frustum, eye, &mut lights, &mut self.static_order);
+        }
         let mut lit = core::mem::take(&mut self.lit);
-        slot.frame.pick_lights(&frustum, eye, &mut lit);
+        SceneFrame::pick_lights(&lights, &frustum, eye, &mut lit);
         let mut local = [None; LOCAL_SHADOWS];
         let mut wants = core::mem::take(&mut self.wants);
         wants.clear();
         if shadows.strength > 0.0 {
-            let lights = slot.frame.lights();
             let brightest = lit
                 .iter()
                 .find(|&&(_, i)| lights[i as usize].shadow && lights[i as usize].area.is_none())
@@ -3998,7 +4012,7 @@ impl SceneLane {
         let placed = slot.local.place(&wants, LOCAL_SHADOWS);
         let mut views = 0;
         for p in placed {
-            let l = &slot.frame.lights()[p.light as usize];
+            let l = &lights[p.light as usize];
             let Some(k) = lit.iter().position(|&(_, i)| i == p.light) else {
                 continue;
             };
@@ -5812,7 +5826,7 @@ impl SceneLane {
         let mut light_map = core::mem::take(&mut self.light_map);
         light_map.build(
             &mut uniforms,
-            slot.frame.lights(),
+            &lights,
             &lit,
             (eye, [right, up, forward], camera.near),
         );
@@ -5936,6 +5950,7 @@ impl SceneLane {
         self.stats.lights += light_map.lights as u32;
         self.light_map = light_map;
         self.lit = lit;
+        self.frame_lights = lights;
         slot.gi_on = false;
         slot.ssr_on = false;
         slot.ao_on = false;

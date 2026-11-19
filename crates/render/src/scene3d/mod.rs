@@ -59,6 +59,7 @@ mod shapes;
 mod simplify;
 mod sky;
 mod splats;
+mod static_lights;
 mod terrain;
 mod water;
 mod wind;
@@ -174,6 +175,8 @@ pub use splats::{
     PlyError, SPLAT_DEGREE, SogError, Splat, SplatHarmonics, Splats, read_ply, read_sog,
     read_sog_with,
 };
+pub use static_lights::StaticLights;
+use static_lights::StaticLightsRef;
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
 pub use viso_gpu::scene::{
@@ -772,6 +775,7 @@ pub struct SceneFrame {
     bodies: Vec<BodiesRef>,
     /// The point and spot lights.
     lights: Vec<Light>,
+    static_lights: Vec<StaticLightsRef>,
     /// What the post's [`Highlight`] outlines.
     highlights: Vec<(MeshId, MaterialId, SceneInstance)>,
 }
@@ -1195,6 +1199,7 @@ impl SceneFrame {
         self.groups.clear();
         self.bodies.clear();
         self.lights.clear();
+        self.static_lights.clear();
         self.highlights.clear();
     }
 
@@ -1231,12 +1236,30 @@ impl SceneFrame {
         &self.lights
     }
 
-    /// The lights a fill seen through `frustum` from `eye` lights with,
-    /// into `lit` by index, the brightest first: the [`MAX_LIGHTS`] whose
-    /// reach the frustum sees that light the most where the camera is.
-    pub(crate) fn pick_lights(&self, frustum: &Frustum, eye: Vec3, lit: &mut Vec<(f32, u32)>) {
+    /// Light it with `lights` too, lights that never move: indexed once, so
+    /// a fill picks among them by the cells about its view, not by every
+    /// light, as it picks among those pushed.
+    pub fn push_static_lights(&mut self, lights: &Arc<StaticLights>) {
+        self.static_lights.push(StaticLightsRef(lights.clone()));
+    }
+
+    /// The static lights it is lit by, in the order they were pushed.
+    pub fn static_lights(&self) -> impl Iterator<Item = &Arc<StaticLights>> {
+        self.static_lights.iter().map(|s| &s.0)
+    }
+
+    /// The lights a fill seen through `frustum` from `eye` lights with of
+    /// `lights`, into `lit` by index, the brightest first: the
+    /// [`MAX_LIGHTS`] whose reach the frustum sees that light the most where
+    /// the camera is.
+    pub(crate) fn pick_lights(
+        lights: &[Light],
+        frustum: &Frustum,
+        eye: Vec3,
+        lit: &mut Vec<(f32, u32)>,
+    ) {
         lit.clear();
-        for (i, l) in self.lights.iter().enumerate() {
+        for (i, l) in lights.iter().enumerate() {
             let (c, r) = l.bounds();
             if l.intensity > 0.0 && l.range > 0.0 && frustum.sees(c.to_array(), [r; 3]) {
                 lit.push((l.weight(eye), i as u32));

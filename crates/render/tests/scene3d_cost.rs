@@ -1981,3 +1981,93 @@ fn what_a_large_group_costs() {
         );
     }
 }
+
+/// A city's street lights (`n` over 2 km square), pushed with each frame
+/// or held as a static set, a ground and 400 shapes under them: the mean
+/// fill and frame as the camera walks.
+#[test]
+#[ignore]
+fn what_static_lights_save() {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    for n in [5_000usize, 20_000, 80_000] {
+        let side = (n as f32).sqrt().ceil() as usize;
+        let spacing = 2000.0 / side as f32;
+        let lights: Vec<Light> = (0..n)
+            .map(|k| {
+                let (x, z) = ((k % side) as f32, (k / side) as f32);
+                Light::point(
+                    vec3(x * spacing - 1000.0, 4.0, z * spacing - 1000.0),
+                    [1.0, 0.8, 0.5],
+                    2.0 + (k % 5) as f32,
+                    spacing * 1.5,
+                )
+            })
+            .collect();
+        let set = Arc::new(viso_render::scene3d::StaticLights::new(lights.clone()));
+        for held in [false, true] {
+            let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+            r.set_surface_size([W as f32, H as f32], 1.0);
+            let target = gpu.create_texture(&TextureDesc {
+                width: W,
+                height: H,
+                format: TextureFormat::Bgra8Unorm,
+                render_target: true,
+                label: "lights",
+            });
+            let slot = SceneSlot(0);
+            let (mut fill, mut start) = (0.0, Instant::now());
+            for f in 0..FRAMES + 10 {
+                if f == 10 {
+                    let _ = gpu.read_texture(target);
+                    (fill, start) = (0.0, Instant::now());
+                }
+                let mut next = frame(f as f32, 0, 0, false, Shadows::NONE, Post::NONE);
+                let walk = f as f32 * 0.5;
+                next.camera = Camera {
+                    eye: vec3(walk, 2.0, 0.0),
+                    target: vec3(walk + 30.0, 1.0, 8.0),
+                    far: 2000.0,
+                    ..Camera::default()
+                };
+                if held {
+                    next.push_static_lights(&set);
+                } else {
+                    for l in &lights {
+                        next.push_light(*l);
+                    }
+                }
+                r.swap_scene(slot, &mut next);
+                let t = Instant::now();
+                r.upload(
+                    &mut gpu,
+                    &[Primitive::Scene(SceneDraw {
+                        rect,
+                        slot,
+                        revision: u64::from(f) + 1,
+                        mask: None,
+                    })],
+                );
+                fill += t.elapsed().as_secs_f64();
+                r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+            }
+            let _ = gpu.read_texture(target);
+            let total = start.elapsed().as_secs_f64();
+            let stats = r.take_scene_stats();
+            println!(
+                "{n:>6} street lights {}: fill {:6.3} ms, frame {:6.3} ms ({} lit)",
+                if held { "held static" } else { "pushed     " },
+                fill * 1e3 / f64::from(FRAMES),
+                total * 1e3 / f64::from(FRAMES),
+                stats.lights / (FRAMES + 10),
+            );
+        }
+    }
+}

@@ -9,7 +9,9 @@
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Light, MAX_LIGHTS, SceneFrame, Shadows, Shape, instance};
+use viso_render::scene3d::{
+    Camera, Light, MAX_LIGHTS, SceneFrame, Shadows, Shape, StaticLights, instance,
+};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -191,6 +193,54 @@ fn a_fill_lights_with_the_brightest_lights_it_holds() {
     let behind = Light::point(vec3(0.0, 30.0, 0.0), [1.0, 1.0, 1.0], 100.0, 5.0);
     k.draw(&[behind]);
     assert_eq!(k.r.take_scene_stats().lights, 0);
+}
+
+#[test]
+fn static_lights_light_as_the_same_lights_pushed_do() {
+    // More than a fill holds, of brightnesses that differ, the bright one
+    // among them.
+    let mut lights: Vec<Light> = (0..MAX_LIGHTS + 200)
+        .map(|i| {
+            let (x, z) = ((i % 35) as f32 * 0.17 - 3.0, (i / 35) as f32 * 0.17 - 3.0);
+            let warm = [1.0, 0.4 + (i % 7) as f32 * 0.1, 0.2];
+            Light::point(vec3(x, 0.3, z), warm, 0.01 + (i % 13) as f32 * 0.003, 0.5)
+        })
+        .collect();
+    lights.push(Light::point(vec3(3.0, 1.0, 3.0), [1.0, 1.0, 1.0], 2.0, 3.0));
+    let mut k = Kit::new();
+    let pushed = k.draw(&lights);
+    let n = k.r.take_scene_stats().lights;
+    let mut frame = SceneFrame::new();
+    frame.camera = Camera {
+        eye: vec3(0.0, 10.0, 0.01),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    frame.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+    frame.lighting.intensity = 0.0;
+    frame.lighting.ambient = 0.0;
+    frame.lighting.reflections = 0.0;
+    frame.lighting.shadows = Shadows::NONE;
+    frame.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+    frame.push(
+        Shape::Plane,
+        instance(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            vec3(20.0, 1.0, 20.0),
+            LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+        ),
+    );
+    frame.push_static_lights(&std::sync::Arc::new(StaticLights::new(lights)));
+    let held = k.draw_frame(frame);
+    assert_eq!(k.r.take_scene_stats().lights, n);
+    // Alike but for the order a cluster sums its lights in.
+    let off = pushed
+        .iter()
+        .zip(&held)
+        .filter(|(a, b)| a.abs_diff(**b) > 1)
+        .count();
+    assert_eq!(off, 0);
 }
 
 #[test]
