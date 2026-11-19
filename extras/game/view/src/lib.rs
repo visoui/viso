@@ -27,6 +27,7 @@ mod sheet;
 mod skyline;
 mod threaded;
 mod viewport;
+mod voxel;
 
 use viso_view::{SessionHost, WidgetImpl};
 
@@ -44,6 +45,7 @@ pub use sheet::render as render_sheet;
 pub use threaded::{SessionExecutor, set_session_executor};
 pub use viso_game;
 pub use viso_game::NATIVES;
+pub use voxel::voxel_mesh;
 
 /// The package's Rust widgets: `GameViewport`.
 pub static WIDGETS: &[WidgetImpl] = &[WidgetImpl {

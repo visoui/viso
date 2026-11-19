@@ -129,6 +129,7 @@ pub mod storage;
 mod tape;
 pub mod tilemap;
 mod timer;
+pub mod voxel;
 mod world;
 
 use alloc::boxed::Box;
