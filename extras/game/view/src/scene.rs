@@ -635,6 +635,9 @@ impl Default for CellBudget {
     }
 }
 
+/// How much farther than the proxy distance a cell keeps its group.
+const PROXY_HOLD: f32 = 1.1;
+
 /// Instances by the shape they draw.
 type ByShape = Vec<(Shape, Vec<SceneInstance>)>;
 
@@ -1286,7 +1289,16 @@ impl WorldScene {
             if cell.is_empty() {
                 continue;
             }
-            let far = (cell.centre - eye).length() > self.budget.proxy_beyond as f32;
+            // A cell holding its group keeps it a tenth farther, so an eye
+            // about the distance neither flickers between the two nor
+            // uploads the group again each time it comes back.
+            let beyond = self.budget.proxy_beyond as f32
+                * if cell.group.is_some() {
+                    PROXY_HOLD
+                } else {
+                    1.0
+                };
+            let far = (cell.centre - eye).length() > beyond;
             if far || held + cell.bytes > self.budget.gpu_bytes {
                 cell.group = None;
                 if let Some(g) = cell.stand_in(want) {
@@ -2321,6 +2333,27 @@ system Idle implements FixedUpdate {
         assert!(scene.fill(&game, None, &mut frame));
         assert_eq!(made(&frame), 0);
         assert_eq!(drawn(&frame), proxies);
+        // About the distance, a cell holding its group keeps it, and one
+        // drawing its stand-in keeps that, until a tenth past it.
+        let eye = game.stage().view().eye;
+        let d = scene
+            .cells
+            .iter()
+            .map(|c| (c.centre - eye).length())
+            .fold(f32::MAX, f32::min);
+        let mut at = |scene: &mut WorldScene, beyond: f32| {
+            scene.set_budget(CellBudget {
+                proxy_beyond: beyond as u32,
+                ..CellBudget::default()
+            });
+            scene.invalidate();
+            scene.fill(&game, None, &mut frame);
+            scene.cells.iter().filter(|c| c.group.is_some()).count()
+        };
+        assert_eq!(at(&mut scene, d * 0.97), 0, "came within it from afar");
+        assert!(at(&mut scene, d + 1.0) >= 1);
+        assert!(at(&mut scene, d * 0.95) >= 1, "held a tenth past");
+        assert_eq!(at(&mut scene, d * 0.85), 0);
     }
 
     /// A cell's scatter draws as a group of its own within the scatter's
