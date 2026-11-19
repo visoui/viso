@@ -176,12 +176,6 @@ impl Material {
     };
 }
 
-/// A color lookup table
-/// [`Renderer::create_color_lut`](crate::Renderer::create_color_lut)
-/// uploaded, for a [`Grade::lut`] to name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LutId(pub(crate) u32);
-
 /// A mesh the scene lane draws: a built-in [`Shape`] or an uploaded mesh.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MeshId(u32);
@@ -359,6 +353,11 @@ pub struct SceneFrame {
     /// ([`Environment::from_sky`]), or without one its lighting's
     /// [`sky_environment`](Lighting::sky_environment).
     pub environment: Option<Arc<Environment>>,
+    /// A look: a color lookup table each display color is mapped through
+    /// in the last pass, after the contrast and saturation, by the grade's
+    /// [`lut_amount`](Grade::lut_amount). Uploaded once while frames hold
+    /// it; another table makes the post chain again, its histories new.
+    pub lut: Option<Arc<ColorLut>>,
     /// The sky drawn where no opaque mesh is, behind the blended ones and
     /// the sprites, exposed and tone mapped as the meshes are; `None` shows
     /// the background.

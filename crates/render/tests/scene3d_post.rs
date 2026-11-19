@@ -9,6 +9,8 @@
 
 mod devices;
 
+use std::sync::Arc;
+
 use viso_gpu::scene::{tonemap, untonemap};
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
@@ -1846,13 +1848,13 @@ fn passes_draw_alike_on_every_device_here() {
 }
 
 /// A gray cube on a lighter gray, graded through `lut` by `amount`.
-fn looked(k: &mut Kit, lut: Option<viso_render::scene3d::LutId>, amount: f32) -> Vec<u8> {
+fn looked(k: &mut Kit, lut: Option<&Arc<ColorLut>>, amount: f32) -> Vec<u8> {
     let post = graded(Grade {
-        lut,
         lut_amount: amount,
         ..Grade::NONE
     });
-    let f = lit_frame(k, post, [0.2; 3], 1.0);
+    let mut f = lit_frame(k, post, [0.2; 3], 1.0);
+    f.lut = lut.cloned();
     k.draw(f)
 }
 
@@ -1860,8 +1862,7 @@ fn looked(k: &mut Kit, lut: Option<viso_render::scene3d::LutId>, amount: f32) ->
 fn a_look_maps_each_color_through_its_table() {
     let mut k = Kit::new();
     let plain = looked(&mut k, None, 1.0);
-    let id = k.r.create_color_lut(&mut k.gpu, &ColorLut::identity(17));
-    let same = looked(&mut k, Some(id), 1.0);
+    let same = looked(&mut k, Some(&Arc::new(ColorLut::identity(17))), 1.0);
     let worst = same
         .iter()
         .zip(&plain)
@@ -1871,8 +1872,8 @@ fn a_look_maps_each_color_through_its_table() {
     assert!(worst <= 2, "an identity moves a color {worst}");
     // A table that inverts the display color, and swaps red and blue.
     let invert = ColorLut::from_fn(33, |c| [1.0 - c[2], 1.0 - c[1], 1.0 - c[0]]);
-    let inverted = k.r.create_color_lut(&mut k.gpu, &invert);
-    let out = looked(&mut k, Some(inverted), 1.0);
+    let inverted = Arc::new(invert);
+    let out = looked(&mut k, Some(&inverted), 1.0);
     for (x, y) in [(48, 48), (2, 2)] {
         let [r, g, b] = at(&plain, x, y);
         let [r2, g2, b2] = at(&out, x, y);
@@ -1886,7 +1887,7 @@ fn a_look_maps_each_color_through_its_table() {
         }
     }
     // Half of it: half way between, in linear light.
-    let half = looked(&mut k, Some(inverted), 0.5);
+    let half = looked(&mut k, Some(&inverted), 0.5);
     let lin = |v: u8| {
         let v = f32::from(v) / 255.0;
         if v <= 0.04045 {
@@ -1904,15 +1905,19 @@ fn a_look_maps_each_color_through_its_table() {
         ((lin(p) + lin(o)) * 0.5 - lin(h)).abs() < 0.01,
         "{h} between {p} and {o}"
     );
-    // Let go, the grade looks through nothing.
-    k.r.release_color_lut(&mut k.gpu, inverted);
-    let gone = looked(&mut k, Some(inverted), 1.0);
+    // Taken away, the frame looks through nothing.
+    let gone = looked(&mut k, None, 1.0);
     assert!(
         at(&gone, 48, 48)
             .iter()
             .zip(at(&plain, 48, 48))
             .all(|(a, b)| a.abs_diff(b) <= 2)
     );
+    // Long unnamed, the table is let go; named again, it is uploaded anew.
+    for _ in 0..121 {
+        looked(&mut k, None, 1.0);
+    }
+    assert_eq!(looked(&mut k, Some(&inverted), 1.0), out);
 }
 
 #[test]
@@ -1924,21 +1929,16 @@ fn a_look_draws_alike_on_every_device_here() {
             let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
             r.set_surface_size([W as f32, H as f32], 1.0);
             // A teal-orange look, warm highlights and cool shadows.
-            let lut = r.create_color_lut(
-                gpu,
-                &ColorLut::from_fn(17, |c| {
-                    let l = c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1;
-                    [
-                        l + (c[0] - l) * 1.3 + 0.1 * l,
-                        c[1],
-                        c[2] * 0.8 + 0.2 * (1.0 - l),
-                    ]
-                }),
-            );
-            let mut frame = near_and_far(graded(Grade {
-                lut: Some(lut),
-                ..Grade::NONE
+            let lut = Arc::new(ColorLut::from_fn(17, |c| {
+                let l = c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1;
+                [
+                    l + (c[0] - l) * 1.3 + 0.1 * l,
+                    c[1],
+                    c[2] * 0.8 + 0.2 * (1.0 - l),
+                ]
             }));
+            let mut frame = near_and_far(graded(Grade::NONE));
+            frame.lut = Some(lut);
             frame.background = LinearStraight::new(0.3, 0.4, 0.5, 1.0);
             r.swap_scene(SLOT, &mut frame);
             let rect = Rect {

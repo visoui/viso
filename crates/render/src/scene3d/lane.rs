@@ -29,6 +29,7 @@ use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel};
 use super::pass::{PassDraw, PassPipelines, PassStage};
 use viso_shader::scene_program_code;
 
+use super::ColorLut;
 use super::Kinds;
 use super::clusters::LightMap;
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
@@ -44,7 +45,6 @@ use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, Mater
 use super::{
     BODY_PAGE, BodySet, MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape,
 };
-use super::{ColorLut, LutId};
 use super::{fit_view, jitter_view};
 use crate::primitive::{ImageDraw, Rect, SceneDraw, SceneSlot};
 
@@ -951,6 +951,19 @@ struct Blended {
     pipeline: usize,
 }
 
+/// A look frames name, on the device: a strip of its blue slices, its
+/// size, and the last fill that named it.
+#[derive(Debug)]
+struct LutEntry {
+    table: Arc<ColorLut>,
+    texture: TextureId,
+    size: u32,
+    used: u64,
+}
+
+/// How many fills a look no frame names is kept.
+const IDLE_LUT_FILLS: u64 = 120;
+
 /// What the renderer holds for one scene slot.
 #[derive(Debug, Default)]
 struct Slot {
@@ -1159,11 +1172,10 @@ pub(crate) struct SceneLane {
     materials: Vec<Option<GpuMaterial>>,
     /// Material ids free for reuse.
     free_materials: Vec<u32>,
-    /// The color lookup tables, each a strip of its blue slices and its
-    /// size, by id.
-    luts: Vec<Option<(TextureId, u32)>>,
-    /// Table ids free for reuse.
-    free_luts: Vec<u32>,
+    /// The looks frames have named, uploaded.
+    luts: Vec<LutEntry>,
+    /// The fill count the looks are stamped with.
+    lut_fill: u64,
     generation: u32,
     shared: Option<Shared>,
     /// Every sampler a material samples through, made once each.
@@ -2220,8 +2232,14 @@ impl SceneLane {
         self.free_materials.push(id.0);
     }
 
-    /// Upload `lut` as a strip of its blue slices side by side.
-    pub(crate) fn create_lut<B: GpuBackend>(&mut self, backend: &mut B, lut: &ColorLut) -> LutId {
+    /// The texture of `lut`, a strip of its blue slices side by side, and
+    /// its size: uploaded the first fill that names it.
+    fn lut<B: GpuBackend>(&mut self, backend: &mut B, lut: &Arc<ColorLut>) -> (TextureId, u32) {
+        let fill = self.lut_fill;
+        if let Some(e) = self.luts.iter_mut().find(|e| Arc::ptr_eq(&e.table, lut)) {
+            e.used = fill;
+            return (e.texture, e.size);
+        }
         let n = lut.size();
         let texture = backend.create_texture(&TextureDesc {
             width: n * n,
@@ -2231,32 +2249,38 @@ impl SceneLane {
             label: "scene-lut",
         });
         backend.write_texture(texture, 0, 0, n * n, n, &lut.strip());
-        let entry = Some((texture, n));
-        match self.free_luts.pop() {
-            Some(i) => {
-                self.luts[i as usize] = entry;
-                LutId(i)
-            }
-            None => {
-                self.luts.push(entry);
-                LutId(self.luts.len() as u32 - 1)
-            }
-        }
+        self.luts.push(LutEntry {
+            table: Arc::clone(lut),
+            texture,
+            size: n,
+            used: fill,
+        });
+        (texture, n)
     }
 
-    /// Destroy a table [`create_lut`](Self::create_lut) made, and the post
-    /// chains that read it.
-    pub(crate) fn release_lut<B: GpuBackend>(&mut self, backend: &mut B, id: LutId) {
-        let Some((texture, _)) = self.luts.get_mut(id.0 as usize).and_then(Option::take) else {
-            return;
-        };
-        for slot in self.slots.iter_mut().flatten() {
-            if slot.post.as_ref().is_some_and(|c| c.lut == Some(texture)) {
-                release_post(backend, slot.post.take().expect("checked"));
+    /// Lets go of the tables no fill has named for a while, and the post
+    /// chains that read them.
+    fn retire_luts<B: GpuBackend>(&mut self, backend: &mut B) {
+        self.lut_fill += 1;
+        let fill = self.lut_fill;
+        let mut k = 0;
+        while k < self.luts.len() {
+            if fill - self.luts[k].used <= IDLE_LUT_FILLS {
+                k += 1;
+                continue;
             }
+            let gone = self.luts.swap_remove(k);
+            for slot in self.slots.iter_mut().flatten() {
+                if slot
+                    .post
+                    .as_ref()
+                    .is_some_and(|c| c.lut == Some(gone.texture))
+                {
+                    release_post(backend, slot.post.take().expect("checked"));
+                }
+            }
+            backend.destroy_texture(gone.texture);
         }
-        backend.destroy_texture(texture);
-        self.free_luts.push(id.0);
     }
 
     /// The mesh `id` on the device: a built-in shape is generated and
@@ -2414,7 +2438,7 @@ impl SceneLane {
         // A scene without a post chain as large as the surface may render
         // straight into it.
         let frame = &self.slots.get(i)?.as_ref()?.frame;
-        let post = frame.post.on() || !frame.passes.is_empty();
+        let post = frame.post.on() || !frame.passes.is_empty() || frame.lut.is_some();
         let size = if used == surface && !post {
             used
         } else {
@@ -2601,7 +2625,8 @@ impl SceneLane {
                 PassStage::Display => display.push(i as u8),
             }
         }
-        let chained = post.on() || !light.is_empty() || !display.is_empty();
+        let chained =
+            post.on() || !light.is_empty() || !display.is_empty() || slot.frame.lut.is_some();
         let hdr = (post.past_white() || !light.is_empty()) && backend.caps().renders_half_float;
         // The lights the fill lights with, the brightest first, and the
         // views of those that cast: a spot's one, a point light's six cube
@@ -4163,10 +4188,11 @@ impl SceneLane {
         } else {
             0
         };
-        let look = post
-            .grade
-            .lut
-            .and_then(|id| self.luts.get(id.0 as usize).copied().flatten());
+        self.retire_luts(backend);
+        let look = match slot.frame.lut.clone() {
+            Some(table) => Some(self.lut(backend, &table)),
+            None => None,
+        };
         if slot.post.as_ref().is_some_and(|c| {
             !chained
                 || c.size != size

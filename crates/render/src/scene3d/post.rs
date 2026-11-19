@@ -28,8 +28,6 @@ pub use viso_gpu::scene::ToneCurve;
 use viso_gpu::scene::{DofUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms};
 use viso_math::LinearStraight;
 
-use super::LutId;
-
 /// The most half-size levels the bloom goes down.
 pub(crate) const BLOOM_LEVELS: usize = 8;
 
@@ -379,11 +377,8 @@ pub struct Grade {
     /// height: a shake, a new offset each frame. Its edge holds where it
     /// moves past it.
     pub shake: [f32; 2],
-    /// A look: a [`ColorLut`](super::ColorLut) each display color is
-    /// mapped through after the contrast and saturation, mixed in by
-    /// `lut_amount` in `0..=1`. Naming another table makes the chain
-    /// again, its histories new.
-    pub lut: Option<LutId>,
+    /// How much of the frame's look ([`SceneFrame::lut`](super::SceneFrame::lut))
+    /// is mixed in, in `0..=1`.
     pub lut_amount: f32,
 }
 
@@ -404,7 +399,6 @@ impl Grade {
         fade_amount: 0.0,
         zoom: 1.0,
         shake: [0.0; 2],
-        lut: None,
         lut_amount: 1.0,
     };
 
@@ -923,7 +917,7 @@ pub(crate) fn uniforms(
     let g = if last { post.grade } else { Grade::NONE };
     let w = g.balance();
     // The look's table, its size, in the last pass alone.
-    let look = lut.filter(|_| last && g.lut.is_some());
+    let look = lut.filter(|_| last);
     let e = post.exposure;
     let metered = last && hdr && e.meters();
     // The metered mean is brought to middle grey.
