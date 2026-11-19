@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use viso_game::kit::{
     Atmosphere, Camera as RigCamera, CameraRig, CameraView, DebugShape, Model, ParticleSprite,
-    PostLevel, StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook, StageSocket,
+    PostLevel, Stage, StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook,
+    StageQuality, StageSocket,
 };
 use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
@@ -25,8 +26,8 @@ use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
     Camera, DepthOfField, Grade, Light, Lighting, LinearStraight, MaterialId, MotionBlur, Outline,
-    Post, Projection, SceneBodies, SceneFrame, SceneGroup, SceneInstance, SceneMesh, SceneSprite,
-    SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
+    Post, Projection, Quality, SceneBodies, SceneFrame, SceneGroup, SceneInstance, SceneMesh,
+    SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
@@ -535,6 +536,8 @@ pub struct WorldScene {
     look: StageLook,
     /// Whether big crowds were culled on the GPU.
     gpu_cull: bool,
+    /// How finely it was drawn: [`detail_of`] the stage.
+    detail: (bool, StageQuality, f32),
     /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
     cells: Vec<CellDraw>,
@@ -1167,6 +1170,7 @@ impl WorldScene {
             && self.post == stage.post()
             && self.look == *stage.look()
             && self.gpu_cull == stage.gpu_cull()
+            && self.detail == detail_of(&stage)
             && !self.waiting
             && self.camera == Some(view)
         {
@@ -1223,6 +1227,9 @@ impl WorldScene {
         frame.post = looked(post_of(view.flat, self.post), &self.look);
         self.gpu_cull = stage.gpu_cull();
         frame.gpu_cull = self.gpu_cull;
+        self.detail = detail_of(&stage);
+        frame.occlusion_culling = self.detail.0;
+        detailed(frame, self.detail.1, self.detail.2);
         for drawn in &mut self.models {
             drawn.seen = false;
         }
@@ -1473,6 +1480,39 @@ const LEAN: bool = cfg!(any(
     target_os = "ios",
     target_arch = "wasm32"
 ));
+
+/// What a stage says of how finely its frames are drawn: whether they
+/// leave what is hidden undrawn, their tier and their meshes' detail.
+fn detail_of(stage: &Stage) -> (bool, StageQuality, f32) {
+    (
+        stage.occlusion_culling(),
+        stage.quality(),
+        stage.detail_pixels(),
+    )
+}
+
+/// `frame` drawn at `quality`'s tier (as it is set at
+/// [`StageQuality::Auto`], every mesh whole, every pixel), its meshes'
+/// simpler levels off by `pixels` where that is not `0.0`.
+fn detailed(frame: &mut SceneFrame, quality: StageQuality, pixels: f32) {
+    let tier = match quality {
+        StageQuality::Auto => None,
+        StageQuality::Low => Some(Quality::Low),
+        StageQuality::Medium => Some(Quality::Medium),
+        StageQuality::High => Some(Quality::High),
+        StageQuality::Ultra => Some(Quality::Ultra),
+    };
+    match tier {
+        Some(tier) => tier.apply(frame),
+        None => {
+            frame.lod_pixels = 0.0;
+            frame.render_scale = 0.0;
+        }
+    }
+    if pixels > 0.0 {
+        frame.lod_pixels = pixels;
+    }
+}
 
 /// What a view's picture goes through at `level`: [`PostLevel::Auto`] a
 /// glow where it is near white and smoothed edges, only the smoothing on a
@@ -2082,6 +2122,18 @@ system Idle implements FixedUpdate {
         game.stage_mut().set_gpu_cull(true);
         assert!(scene.fill(&game, None, &mut frame), "a change draws anew");
         assert!(frame.gpu_cull);
+        // And its word on what is hidden, its tier and its detail.
+        assert!(!frame.occlusion_culling);
+        game.stage_mut().set_occlusion_culling(true);
+        assert!(scene.fill(&game, None, &mut frame));
+        assert!(frame.occlusion_culling);
+        game.stage_mut().set_quality(StageQuality::Medium);
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(frame.render_scale, 0.85);
+        game.stage_mut().set_detail_pixels(3.0);
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(frame.lod_pixels, 3.0);
+        assert!(!scene.fill(&game, None, &mut frame));
     }
 
     /// The resident static cells draw with the bodies, once each change: a
@@ -2532,6 +2584,23 @@ system Idle implements FixedUpdate {
 
     /// A stage's post level picks the view's passes; a flat view never
     /// glows, and on a desktop `auto` glows.
+    #[test]
+    fn a_stages_quality_and_detail_set_the_frames() {
+        let mut frame = SceneFrame::new();
+        detailed(&mut frame, StageQuality::Low, 0.0);
+        assert_eq!((frame.lod_pixels, frame.render_scale), (4.0, 0.7));
+        let shadows = frame.lighting.shadows.resolution;
+        // Back to as set: every mesh whole, every pixel.
+        detailed(&mut frame, StageQuality::Auto, 0.0);
+        assert_eq!((frame.lod_pixels, frame.render_scale), (0.0, 0.0));
+        assert_eq!(frame.lighting.shadows.resolution, shadows);
+        // The detail asked for over the tier's.
+        detailed(&mut frame, StageQuality::Ultra, 3.0);
+        assert_eq!((frame.lod_pixels, frame.render_scale), (3.0, 1.0));
+        detailed(&mut frame, StageQuality::Auto, 2.0);
+        assert_eq!(frame.lod_pixels, 2.0);
+    }
+
     #[test]
     fn the_post_level_picks_the_passes_and_a_flat_view_never_glows() {
         assert_eq!(post_of(false, PostLevel::Auto), Post::GLOW);

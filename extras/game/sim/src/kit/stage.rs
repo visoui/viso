@@ -154,6 +154,34 @@ impl PostLevel {
     }
 }
 
+/// How finely a view's costly effects are drawn: its shadow maps' size,
+/// ambient occlusion's search, its reflections' march, bounced light, its
+/// meshes' levels of detail and the share of its pixels it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StageQuality {
+    /// As the view sets each.
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+    Ultra,
+}
+
+impl StageQuality {
+    /// The tier `name` names: `auto`, `low`, `medium`, `high` or `ultra`.
+    pub fn named(name: &str) -> Option<StageQuality> {
+        Some(match name {
+            "auto" => StageQuality::Auto,
+            "low" => StageQuality::Low,
+            "medium" => StageQuality::Medium,
+            "high" => StageQuality::High,
+            "ultra" => StageQuality::Ultra,
+            _ => return None,
+        })
+    }
+}
+
 /// The curve a view's picture past white is tone mapped by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StageCurve {
@@ -541,6 +569,13 @@ pub struct Stage {
     look: StageLook,
     /// Whether a big crowd of one mesh is culled on the GPU.
     gpu_cull: bool,
+    /// Whether what the largest opaque bodies hide is left undrawn.
+    occlusion_culling: bool,
+    /// How many pixels a mesh's simpler level may be off by, `0.0` for
+    /// none: each mesh drawn whole.
+    detail_pixels: f32,
+    /// How finely the costly effects are drawn.
+    quality: StageQuality,
     /// What muffles a sound.
     occlusion: SoundOcclusion,
     /// How a positioned sound falls off with distance; `None` for inverse
@@ -589,6 +624,41 @@ impl Stage {
 
     pub fn set_gpu_cull(&mut self, on: bool) {
         self.gpu_cull = on;
+    }
+
+    /// Whether what the largest opaque bodies on screen hide is left
+    /// undrawn, held until set again. Off by default; the picture is the
+    /// same either way, a frame among walls drawn in less time.
+    pub fn occlusion_culling(&self) -> bool {
+        self.occlusion_culling
+    }
+
+    pub fn set_occlusion_culling(&mut self, on: bool) {
+        self.occlusion_culling = on;
+    }
+
+    /// How many pixels a mesh with simpler levels may be off by where it
+    /// draws one, held until set again; `0.0` (the default) draws each
+    /// whole, or as its quality tier says.
+    pub fn detail_pixels(&self) -> f32 {
+        self.detail_pixels
+    }
+
+    pub fn set_detail_pixels(&mut self, pixels: f32) {
+        self.detail_pixels = if pixels.is_finite() {
+            pixels.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// How finely the costly effects are drawn, held until set again.
+    pub fn quality(&self) -> StageQuality {
+        self.quality
+    }
+
+    pub fn set_quality(&mut self, quality: StageQuality) {
+        self.quality = quality;
     }
 
     /// What muffles a sound, held until set again.

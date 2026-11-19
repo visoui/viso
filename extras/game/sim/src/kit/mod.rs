@@ -72,7 +72,8 @@ pub use sprite::Sprite;
 pub use stage::{
     AimKind, DebugShape, LightCone, MAX_AIMS, MAX_ANIMATORS, MAX_BARS, MAX_CUES, MAX_FOLLOWS,
     MAX_LABELS, MAX_STAGE_LIGHTS, PostLevel, RebindCue, RumbleCue, SoundOcclusion, Stage, StageAim,
-    StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook, StageSocket,
+    StageAnimator, StageBar, StageCurve, StageLabel, StageLight, StageLook, StageQuality,
+    StageSocket,
 };
 pub use synth::{
     AudioCue, Cue, DEFAULT_VOICES, LoadMeter, MAX_VEHICLES, MAX_VOICES, MixCue, MixerLoad, Sound,
@@ -277,7 +278,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 79] = [
+static KIT_METHODS: [NativeFunction; 82] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -675,6 +676,26 @@ static KIT_METHODS: [NativeFunction; 79] = [
     .presentation(),
     viso_behavior::native!(action "gpu_cull" |_cx, this: Obj<Kit>, on: bool| -> () {
         this.stage().set_gpu_cull(on);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "occlusion_culling" |_cx, this: Obj<Kit>, on: bool| -> () {
+        this.stage().set_occlusion_culling(on);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "detail" |_cx, this: Obj<Kit>, pixels: f32| -> () {
+        this.stage().set_detail_pixels(pixels);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "quality" |_cx, this: Obj<Kit>, tier: alloc::string::String| -> () {
+        let quality = StageQuality::named(&tier).ok_or_else(|| {
+            NativeError::new(format!(
+                "a quality is `auto`, `low`, `medium`, `high` or `ultra`, not `{tier}`"
+            ))
+        })?;
+        this.stage().set_quality(quality);
         Ok(())
     })
     .presentation(),
