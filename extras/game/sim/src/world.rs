@@ -85,7 +85,7 @@ pub use stream::{
 pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
     Appearance, AssetModel, Body, Character, Collider, Facing, GlobalTransform, Joint, Keyed,
-    NOBODY, Parent, Tags, Transform, Vehicle, Velocity,
+    NOBODY, Parent, Tags, Transform, Tube, Vehicle, Velocity,
 };
 pub(crate) use cursor::CURSOR_METHODS;
 pub use geometry::CollisionShape;
@@ -1090,6 +1090,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     };
     // After the others, so their ids stay as they were.
     c(s.register::<Vehicle>());
+    c(s.register::<Tube>());
     (s, ids)
 }
 

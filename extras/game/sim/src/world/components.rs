@@ -343,5 +343,15 @@ crate::component! {
     pub struct Facing { pub dir: Vec2 }
 }
 
-/// No entity: the `ground` of a character in the air.
-pub const NOBODY: EntityId = EntityId::new(u32::MAX, u32::MAX);
+crate::component! {
+    "viso::game::physics::Tube",
+    /// A link of a tube (`kit.rope`): a capsule body the frame draws as part
+    /// of one smooth tube of `radius` in linear `color` through its chain,
+    /// `next` the link after it (`NOBODY` for the last).
+    pub struct Tube { pub next: EntityId, pub radius: f32, pub color: Vec3 }
+}
+
+/// No entity: the `ground` of a character in the air. The id a commit
+/// stores for one, so a field set to it in place and one set through a
+/// commit compare alike.
+pub const NOBODY: EntityId = EntityId::new(u32::MAX, 0);

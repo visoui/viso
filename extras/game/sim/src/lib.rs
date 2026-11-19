@@ -194,7 +194,7 @@ pub use world::{
     GameTag, GameWorld, GlobalTransform, Joint, JointKind, Keyed, LevelReload, NOBODY, Parent,
     Removed, RenderSlot, RenderSlots, ResidentCell, ResidentStatic, STEP_UP, Shape, ShapeKind,
     StaticCellKey, StaticCells, StreamCell, StreamCells, StreamConfig, StreamError, StreamStats,
-    Streamed, Tag, Tags, Transform, Vehicle, Velocity, WorldPhysics,
+    Streamed, Tag, Tags, Transform, Tube, Vehicle, Velocity, WorldPhysics,
 };
 pub use world::{
     NavAgent, NavAgentShape, NavLink, NavLinkKind, NavState, NavStats, Paths, Play, Playing,

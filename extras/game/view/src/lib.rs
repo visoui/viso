@@ -26,6 +26,7 @@ mod session;
 mod sheet;
 mod skyline;
 mod threaded;
+mod tube;
 mod viewport;
 mod voxel;
 

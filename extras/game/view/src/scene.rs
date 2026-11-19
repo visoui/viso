@@ -654,6 +654,8 @@ pub struct WorldScene {
     sprites: Vec<ParticleSprite>,
     debris: Vec<DebrisChunk>,
     softs: Vec<DrawnSoft>,
+    /// The ropes' tubes as last drawn: each path, its mesh and vertices.
+    tubes: Vec<(crate::tube::TubePath, Arc<SceneMesh>, Vec<SceneVertex>)>,
     shapes: Vec<DebugShape>,
     lights: Vec<StageLight>,
     bars: Vec<StageBar>,
@@ -1231,6 +1233,9 @@ impl WorldScene {
         let lag = 1.0 - alpha;
         let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
         let same_debris = self.debris.iter().copied().eq(stage.debris());
+        let tubes = crate::tube::tubes(scheduler.world(), alpha);
+        let same_tubes = self.tubes.len() == tubes.len()
+            && self.tubes.iter().zip(&tubes).all(|(d, t)| d.0 == *t);
         let same_softs = self.softs.len() == stage.softs().count()
             && self.softs.iter().zip(stage.softs()).all(|(d, s)| d.is(s));
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
@@ -1256,6 +1261,7 @@ impl WorldScene {
             && same_sprites
             && same_debris
             && same_softs
+            && same_tubes
             && same_shapes
             && same_lights
             && same_bars
@@ -1279,6 +1285,22 @@ impl WorldScene {
         if !same_debris {
             self.debris.clear();
             self.debris.extend(stage.debris());
+        }
+        if !same_tubes {
+            // A tube drawn before keeps its mesh while its length does.
+            let mut was = core::mem::take(&mut self.tubes);
+            for path in tubes {
+                let held = was
+                    .iter()
+                    .position(|d| d.0.head == path.head && d.0.points.len() == path.points.len());
+                let mut vertices = Vec::new();
+                crate::tube::vertices(&path, &mut vertices);
+                let mesh = match held {
+                    Some(k) => was.swap_remove(k).1,
+                    None => crate::tube::mesh(path.points.len(), vertices.clone()),
+                };
+                self.tubes.push((path, mesh, vertices));
+            }
         }
         if !same_softs {
             // A prop drawn before keeps its mesh while its shape does.
@@ -1508,6 +1530,11 @@ impl WorldScene {
         }
         for soft in &self.softs {
             push_soft(frame, soft, view.flat);
+        }
+        for (path, mesh, vertices) in &self.tubes {
+            const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            let place = instance(&IDENTITY, [0.0; 3], path.color);
+            frame.push_deformed(mesh, material(view.flat), place, vertices);
         }
         for shape in &self.shapes {
             push_debug(frame, shape);
