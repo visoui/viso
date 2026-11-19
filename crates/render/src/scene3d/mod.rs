@@ -1130,6 +1130,14 @@ impl SceneFrame {
                 _ => [0.0; 4],
             },
             probes: self.probes.as_ref().map_or([[0.0; 4]; 4], |g| g.uniforms),
+            water_waves: self.water.map_or([[0.0; 4]; 8], |w| w.waves_seen()),
+            water: self.water.map_or([[0.0; 4]; 2], |w| {
+                let a = w.absorption.map(|a| a.max(0.0));
+                [
+                    [a[0], a[1], a[2], w.level],
+                    [w.caustics.max(0.0), 1.0, 0.0, 0.0],
+                ]
+            }),
             ..FrameUniforms::default()
         }
     }

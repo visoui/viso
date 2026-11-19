@@ -1297,6 +1297,8 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::new("reveal", IrType::F32X4),
     IrField::array("probes", IrType::F32X4, 4),
     IrField::new("reflect", IrType::F32X4),
+    IrField::array("water_waves", IrType::F32X4, 8),
+    IrField::array("water", IrType::F32X4, 2),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -6523,6 +6525,7 @@ float2 uv1_dy = dfdy(uv1);
 float3 n_geom = normalize(in.normal);
 float3 n_dx = dfdx(n_geom);
 float3 n_dy = dfdy(n_geom);
+float under_foot = max(length(dfdx(in.world)), length(dfdy(in.world)));
 
 float4 mode = float4(material.mode);
 uint bits = uint(mode.w);
@@ -6686,6 +6689,33 @@ if (mode.x > 1.5) {
     float4 light_dir = float4(u.light_dir);
     float3 l = light_dir.xyz;
     float nl = max(dot(n, l), 0.0);
+    // Under the water: the share of each color it leaves of the sun along
+    // its slant and of the sky straight down, the sun's focused into
+    // caustics by the curvature of the surface its ray came through.
+    float3 sun_through = float3(1.0);
+    float3 sky_through = float3(1.0);
+    float4 water_a = float4(u.water[0]);
+    float4 water_b = float4(u.water[1]);
+    if (water_b.y > 0.5 && in.world.y < water_a.w) {
+        float deep = water_a.w - in.world.y;
+        float slant = deep / max(l.y, 0.05);
+        sky_through = float3(exp(-water_a.x * deep), exp(-water_a.y * deep), exp(-water_a.z * deep));
+        sun_through = float3(exp(-water_a.x * slant), exp(-water_a.y * slant), exp(-water_a.z * slant));
+        if (water_b.x > 0.0) {
+            float2 crossed = float2(in.world.x + l.x * slant, in.world.z + l.z * slant);
+            float curve = 0.0;
+            for (int wi = 0; wi < 8; ++wi) {
+                float4 wave = float4(u.water_waves[wi]);
+                float wk = sqrt(wave.x * wave.x + wave.y * wave.y);
+                if (wk > 0.0) {
+                    float wfade = clamp(6.2831855 / (wk * max(under_foot * 2.0, 0.000001)) - 1.0, 0.0, 1.0);
+                    curve = curve - wk * wk * wave.w * wfade * sin(wave.x * crossed.x + wave.y * crossed.y - wave.z);
+                }
+            }
+            float focus = 1.0 + min(deep, 4.0) * 0.25 * water_b.x * curve;
+            sun_through = sun_through * (1.0 / max(abs(focus), 0.2));
+        }
+    }
     float3 color = float3(0.0);
     if (nl > 0.0) {
         // The share of the light the shadow lets through: the nearest
@@ -6797,7 +6827,7 @@ if (mode.x > 1.5) {
         float3 fresnel = f0 + (float3(f90) - f0) * k;
         float spec = ggx(nh, a2) * smith(nv, nl, a2);
         float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
-        color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow));
+        color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow)) * sun_through;
     }
 
     // The point and spot lights the cluster this pixel is in lists: each
@@ -7032,9 +7062,9 @@ if (mode.x > 1.5) {
             reflected = reflected + (mirrored * spec_weight - reflected) * trust;
         }
     }
-    color = color + albedo * diffuse * occlusion
+    color = color + (albedo * diffuse * occlusion
         + albedo * screen.yzw * occ_params.w
-        + reflected + emissive;
+        + reflected) * sky_through + emissive;
     // The cascade debug view: each cascade's fragments tinted.
     float4 debug_sp = float4(u.shadow_params);
     if (debug_sp.x > 0.0 && debug_sp.w > 0.5) {

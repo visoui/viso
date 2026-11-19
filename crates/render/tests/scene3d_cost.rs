@@ -455,6 +455,13 @@ fn what_water_costs() {
                     ..Water::CALM
                 })),
             ),
+            (
+                "calm water, no caustics",
+                Some(low(Water {
+                    caustics: 0.0,
+                    ..Water::CALM
+                })),
+            ),
             ("calm water", Some(low(Water::CALM))),
             ("ocean", Some(low(Water::OCEAN))),
         ] {

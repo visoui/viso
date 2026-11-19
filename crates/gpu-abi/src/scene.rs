@@ -1094,6 +1094,16 @@ pub struct FrameUniforms {
     /// which they fade into it and the one past which none is left; then
     /// unused.
     pub reflect: [f32; 4],
+    /// The frame's water's waves, the swell's first: each one's wavevector
+    /// (`x` and `z`, its direction times its wavenumber), its phase now,
+    /// and its height; a zero wavevector for none.
+    pub water_waves: [[f32; 4]; WATER_WAVES],
+    /// The frame's water over its surfaces: how much of each of red, green
+    /// and blue it takes per world unit and its level; then the gain on its
+    /// surface's focusing of the sun into caustics (`1.0` as refraction
+    /// does, `0.0` none), and `1.0` while there is one, else `0.0`; then
+    /// unused.
+    pub water: [[f32; 4]; 2],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 64 bytes.
@@ -1650,7 +1660,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 736);
+as_bytes!(FrameUniforms, 896);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights.

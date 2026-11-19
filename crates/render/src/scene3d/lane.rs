@@ -380,6 +380,7 @@ fn only_sun_and_sky(uniforms: &FrameUniforms) -> bool {
         && uniforms.fog[3] == 0.0
         && uniforms.light_color[3] == 0.0
         && uniforms.reflect[0] == 0.0
+        && uniforms.water[1][1] == 0.0
 }
 
 /// The index in [`SceneLane::depth_pipelines`] of the depth program's

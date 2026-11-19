@@ -65,6 +65,10 @@ pub struct Water {
     /// How much foam it whips up where it shoals and where its crests
     /// fold, `0.0` to `1.0`.
     pub foam: f32,
+    /// How strongly its surface focuses the sun into caustics on what lies
+    /// under it: `1.0` as its curvature refracts the light, more to show
+    /// them over shallower water or gentler waves, `0.0` none.
+    pub caustics: f32,
     /// How far about the camera its mesh holds the waves, in world units;
     /// past it the mesh reaches the horizon, its waves only turning the
     /// normal.
@@ -108,6 +112,7 @@ impl Water {
         scatter: [0.02, 0.06, 0.06],
         absorption: [0.45, 0.09, 0.07],
         foam: 0.4,
+        caustics: 4.0,
         reach: 400.0,
         reflection_steps: 16,
         reflection_reach: 40.0,
@@ -149,6 +154,7 @@ impl Water {
         scatter: [0.004, 0.03, 0.05],
         absorption: [0.6, 0.12, 0.06],
         foam: 0.8,
+        caustics: 2.0,
         reach: 600.0,
         reflection_steps: 16,
         reflection_reach: 80.0,
@@ -169,6 +175,16 @@ impl Water {
         let (_, up) = water_swell(&w, base, 0.0);
         let (n, _, _) = water_normal(&w, base, 0.0);
         (self.level + up, Vec3::new(n[0], n[1], n[2]))
+    }
+
+    /// Its waves as the frame's block holds them for what lies under it:
+    /// each one's wavevector, its phase now and its height.
+    pub(crate) fn waves_seen(&self) -> [[f32; 4]; WATER_WAVES] {
+        let w = self.uniforms_at([0.0, 0.0]);
+        core::array::from_fn(|i| {
+            let [dx, dz, k, a] = w.waves[i];
+            [dx * k, dz * k, w.motion[i][1], a]
+        })
     }
 
     /// Its block with its mesh about the eye at `eye`, its centre held to

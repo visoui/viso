@@ -1040,6 +1040,50 @@ fn screen_reflection(
     )
 }
 
+/// What reaches surface point `p` under the frame's water of the sun,
+/// shining along `l`, and of the sky: the share of each color the water
+/// over it leaves, the sun's along its slant down to it, the sky's
+/// straight down; the sun's focused into caustics by the curvature of the
+/// surface where its ray came through, `1 / |1 + d c g ∇²h|` for depth `d`
+/// (to four units), refraction `c` of a quarter and the water's gain `g`
+/// on it, each wave faded where a
+/// pixel `foot` world units across cannot hold it. All of either above the
+/// water or without one.
+pub(super) fn under_water(
+    frame: &FrameUniforms,
+    p: [f32; 3],
+    l: [f32; 3],
+    foot: f32,
+) -> ([f32; 3], [f32; 3]) {
+    let [absorb_r, absorb_g, absorb_b, level] = frame.water[0];
+    let [caustics, on, _, _] = frame.water[1];
+    if on < 0.5 || p[1] >= level {
+        return ([1.0; 3], [1.0; 3]);
+    }
+    let absorb = [absorb_r, absorb_g, absorb_b];
+    let deep = level - p[1];
+    let slant = deep / l[1].max(0.05);
+    let sky = absorb.map(|a| (-a * deep).exp());
+    let mut sun = absorb.map(|a| (-a * slant).exp());
+    if caustics > 0.0 {
+        let crossed = [p[0] + l[0] * slant, p[2] + l[2] * slant];
+        let mut curve = 0.0f32;
+        for wave in &frame.water_waves {
+            let k = (wave[0] * wave[0] + wave[1] * wave[1]).sqrt();
+            if k > 0.0 {
+                let fade =
+                    (core::f32::consts::TAU / (k * (foot * 2.0).max(1e-6)) - 1.0).clamp(0.0, 1.0);
+                let phase = wave[0] * crossed[0] + wave[1] * crossed[1] - wave[2];
+                curve -= k * k * wave[3] * fade * phase.sin();
+            }
+        }
+        let focus = 1.0 + deep.min(4.0) * 0.25 * caustics * curve;
+        let caustic = 1.0 / focus.abs().max(0.2);
+        sun = sun.map(|s| s * caustic);
+    }
+    (sun, sky)
+}
+
 /// How much of a fragment `distance` from the eye, at height `at_y`, the
 /// fog takes, the eye at height `eye_y`: one less the light the air left
 /// between, past the fog's start. A fog that thins with height
@@ -1199,6 +1243,9 @@ pub fn shade_mesh(
 
             let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
             let nl = dot(n, l).max(0.0);
+            let len3 = |d: [f32; 3]| dot(d, d).sqrt();
+            let foot = len3(f.world_dx).max(len3(f.world_dy));
+            let (sun_through, sky_through) = under_water(frame, f.world, l, foot);
             let mut color = [0.0f32; 3];
             if nl > 0.0 {
                 let mut shadow = shadow_visibility(frame, f.world, scale(n_geom, side), tex);
@@ -1215,7 +1262,7 @@ pub fn shade_mesh(
                 for i in 0..3 {
                     let fresnel = f0[i] + (f90 - f0[i]) * k;
                     let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
-                    color[i] = brdf * (frame.light_color[i] * e);
+                    color[i] = brdf * (frame.light_color[i] * e) * sun_through[i];
                 }
             }
 
@@ -1336,9 +1383,10 @@ pub fn shade_mesh(
                 if trust > 0.0 {
                     reflected += (mirrored[i] * weight - reflected) * trust;
                 }
-                color[i] += albedo[i] * diffuse[i] * occlusion
+                color[i] += (albedo[i] * diffuse[i] * occlusion
                     + albedo[i] * screen[i + 1] * frame.occlusion[3]
-                    + reflected
+                    + reflected)
+                    * sky_through[i]
                     + emissive[i];
             }
             // The cascade debug view: each cascade's fragments tinted.
@@ -1489,6 +1537,42 @@ mod tests {
         let c = shade_mesh(&fr, &m, &f, &Plain).unwrap();
         // Diffuse 0.48, a little specular, through the neutral curve.
         assert!((c[0] - 0.5).abs() < 0.06, "{c:?}");
+    }
+
+    #[test]
+    fn the_water_takes_the_sun_along_its_slant_and_focuses_it_where_it_curves() {
+        let mut f = FrameUniforms::default();
+        let up = [0.0, 1.0, 0.0];
+        f.water = [[0.5, 0.1, 0.05, 1.0], [0.0, 1.0, 0.0, 0.0]];
+        // Above the water, and without one, all of both.
+        assert_eq!(
+            under_water(&f, [0.0, 1.5, 0.0], up, 0.01),
+            ([1.0; 3], [1.0; 3])
+        );
+        let (sun, sky) = under_water(&f, [0.0, -1.0, 0.0], up, 0.01);
+        assert!((sky[0] - (-1.0f32).exp()).abs() < 1e-6 && sun == sky);
+        // A low sun crosses more water than the sky's straight path.
+        let low = normalize([1.0, 0.5, 0.0]);
+        let (sun, sky) = under_water(&f, [0.0, -1.0, 0.0], low, 0.01);
+        assert!(sun[0] < sky[0] && sun[2] < sky[2]);
+        // Under a crest (the height's curvature negative) the sun gathers;
+        // under a trough it spreads.
+        f.water[1][0] = 1.0;
+        let k = 2.0;
+        f.water_waves[0] = [k, 0.0, 0.0, 0.3];
+        let at = |x: f32| under_water(&f, [x, 0.0, 0.0], up, 0.01).0[1] / (-0.1f32).exp();
+        let (crest, trough) = (
+            at(core::f32::consts::FRAC_PI_2 / k),
+            at(-core::f32::consts::FRAC_PI_2 / k),
+        );
+        assert!(
+            crest > 1.3 && trough < 0.85,
+            "{crest} under a crest, {trough} under a trough"
+        );
+        // A pixel too wide for the wave sees none of it.
+        assert!(
+            (under_water(&f, [0.7, 0.0, 0.0], up, 4.0).0[1] / (-0.1f32).exp() - 1.0).abs() < 1e-5
+        );
     }
 
     #[test]

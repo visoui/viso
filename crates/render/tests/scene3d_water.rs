@@ -166,6 +166,37 @@ fn still_water_mirrors_the_box_standing_over_it() {
     );
 }
 
+#[test]
+fn the_waves_focus_the_sun_into_caustics_on_the_floor_under_them() {
+    let lit = |caustics| {
+        // A metre over the shallow floor.
+        let water = Water {
+            caustics,
+            foam: 0.0,
+            level: 1.0,
+            ..Water::CALM
+        };
+        let mut f = frame(Some(water), false);
+        f.lighting.direction = vec3(0.1, 1.0, 0.2);
+        drawn(&mut CpuRaster::new(), &f, 1)
+    };
+    let (flat, focused) = (lit(0.0), lit(Water::CALM.caustics));
+    // Over the shallow floor some pixels gather the sun, some lose it.
+    let (mut brighter, mut darker) = (0, 0);
+    for y in H / 2..H - 2 {
+        for x in 4..W / 2 - 8 {
+            let i = ((y * W + x) * 4 + 1) as usize;
+            let d = i32::from(focused[i]) - i32::from(flat[i]);
+            brighter += usize::from(d > 3);
+            darker += usize::from(d < -3);
+        }
+    }
+    assert!(
+        brighter > 40 && darker > 40,
+        "{brighter} pixels brighter, {darker} darker"
+    );
+}
+
 struct Watered;
 
 impl Draw for Watered {
