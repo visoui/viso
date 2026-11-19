@@ -61,13 +61,14 @@ mod sky;
 mod splats;
 mod static_lights;
 mod terrain;
+mod unwrap;
 mod water;
 mod wind;
 
 use core::ptr::NonNull;
 use std::sync::Arc;
 
-pub use bake::{BakeScene, OcclusionBake, SunBake, Unwrapped};
+pub use bake::{BakeScene, OcclusionBake, SunBake};
 use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;
@@ -179,6 +180,7 @@ pub use static_lights::StaticLights;
 use static_lights::StaticLightsRef;
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
+pub use unwrap::Unwrapped;
 pub use viso_gpu::scene::{
     CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, LOCAL_SHADOWS, MAX_JOINTS, MAX_LIGHTS,
     MaterialUniforms, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,

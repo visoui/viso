@@ -1,15 +1,12 @@
 //! Light baked over still meshes ahead of time: the triangles of a still
 //! world in a bounding volume hierarchy rays are cast against, each vertex's
-//! ambient occlusion, a lightmap's sun and sky over a mesh's second texture
-//! coordinates, and the charts that lay a mesh out over a lightmap.
+//! ambient occlusion, and a lightmap's sun and sky over a mesh's second
+//! texture coordinates (laid out by [`SceneMesh::unwrap`]).
 //!
 //! The bake runs on the CPU, over every core where the target has threads;
 //! its rays are a low-discrepancy sequence turned per point, so a bake gives
 //! the same texels every time.
 
-use std::collections::HashMap;
-
-use viso_gpu::scene::SceneVertex;
 use viso_math::Mat4;
 
 use super::group::{Lightmap, SceneMesh};
@@ -737,178 +734,6 @@ pub(crate) fn parallel<T: Send>(out: &mut [T], grain: usize, f: impl Fn(usize, &
     });
 }
 
-/// A mesh laid out over a lightmap by [`SceneMesh::unwrap`]: the mesh, its
-/// vertices split where charts part, each vertex's second texture
-/// coordinates on its chart, and the lightmap's size in texels.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Unwrapped {
-    pub mesh: SceneMesh,
-    pub size: [u32; 2],
-    /// The charts it was laid out in.
-    pub charts: usize,
-}
-
-/// The texels around each chart, so a bilinear read stays on it.
-const GUTTER: f32 = 2.0;
-
-impl SceneMesh {
-    /// The mesh laid out over a lightmap of about a texel each `texel` of
-    /// its own units (coarser where that would pass `most` texels a side, unless its
-    /// charts' gutters alone do):
-    /// its triangles in charts of neighbours facing the same of the six
-    /// axes, each chart projected flat along it, the charts packed in
-    /// shelves with a gutter between. A chart that folds back over itself
-    /// along its axis overlaps itself.
-    pub fn unwrap(&self, texel: f32, most: u32) -> Unwrapped {
-        let tris = self.indices.as_chunks::<3>().0;
-        let p = |i: u32| self.vertices[i as usize].position;
-        // Each triangle's axis: the face normal's largest component, signed.
-        let axes: Vec<u8> = tris
-            .iter()
-            .map(|t| {
-                let n = cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])));
-                let k: usize = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
-                    0
-                } else if n[1].abs() >= n[2].abs() {
-                    1
-                } else {
-                    2
-                };
-                (k * 2) as u8 + u8::from(n[k] < 0.0)
-            })
-            .collect();
-        // Charts: neighbours across a shared edge on the same axis.
-        let mut edges: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-        for (i, t) in tris.iter().enumerate() {
-            for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                edges
-                    .entry((a.min(b), a.max(b)))
-                    .or_default()
-                    .push(i as u32);
-            }
-        }
-        let mut chart = vec![u32::MAX; tris.len()];
-        let mut charts = 0u32;
-        let mut stack = Vec::new();
-        for seed in 0..tris.len() {
-            if chart[seed] != u32::MAX {
-                continue;
-            }
-            chart[seed] = charts;
-            stack.push(seed as u32);
-            while let Some(i) = stack.pop() {
-                let t = tris[i as usize];
-                for k in 0..3 {
-                    let (a, b) = (t[k], t[(k + 1) % 3]);
-                    for &j in &edges[&(a.min(b), a.max(b))] {
-                        if chart[j as usize] == u32::MAX && axes[j as usize] == axes[i as usize] {
-                            chart[j as usize] = charts;
-                            stack.push(j);
-                        }
-                    }
-                }
-            }
-            charts += 1;
-        }
-        // Each chart's flat coordinates' range along its axis's plane.
-        let flat = |axis: u8, q: V3| -> [f32; 2] {
-            match axis / 2 {
-                0 => [q[2], q[1]],
-                1 => [q[0], q[2]],
-                _ => [q[0], q[1]],
-            }
-        };
-        let mut ranges = vec![([f32::MAX; 2], [f32::MIN; 2]); charts as usize];
-        for (i, t) in tris.iter().enumerate() {
-            let r = &mut ranges[chart[i] as usize];
-            for &v in t {
-                let f = flat(axes[i], p(v));
-                r.0 = [r.0[0].min(f[0]), r.0[1].min(f[1])];
-                r.1 = [r.1[0].max(f[0]), r.1[1].max(f[1])];
-            }
-        }
-        // Pack them, coarser until they fit.
-        let most = most.max(8);
-        let mut texel = texel.max(1e-6);
-        let mut tries = 0;
-        let (places, size) = loop {
-            let (places, size) = pack(&ranges, texel);
-            let side = size[0].max(size[1]);
-            // So many charts their gutters alone pass it: as small as it goes.
-            tries += 1;
-            if side <= most || tries == 32 {
-                break (places, size);
-            }
-            texel *= side as f32 / most as f32 * 1.02;
-        };
-        // Split each vertex once a chart it is in.
-        let mut vertices: Vec<SceneVertex> = Vec::new();
-        let mut extras = Vec::new();
-        let mut seen: HashMap<(u32, u32), u32> = HashMap::new();
-        let mut indices = Vec::with_capacity(self.indices.len());
-        for (i, t) in tris.iter().enumerate() {
-            let c = chart[i];
-            for &v in t {
-                let at = *seen.entry((c, v)).or_insert_with(|| {
-                    let f = flat(axes[i], p(v));
-                    let (lo, place) = (ranges[c as usize].0, places[c as usize]);
-                    let u = (f[0] - lo[0]) / texel + place[0];
-                    let w = (f[1] - lo[1]) / texel + place[1];
-                    let mut extra = self.extras[v as usize];
-                    extra.uv1 = [u / size[0] as f32, w / size[1] as f32];
-                    vertices.push(self.vertices[v as usize]);
-                    extras.push(extra);
-                    vertices.len() as u32 - 1
-                });
-                indices.push(at);
-            }
-        }
-        Unwrapped {
-            mesh: SceneMesh {
-                vertices,
-                extras,
-                indices,
-                lightmap: None,
-            },
-            size,
-            charts: charts as usize,
-        }
-    }
-}
-
-/// Where each chart of flat `ranges` lands at `texel` units a texel, in
-/// texels (its range's low corner, past the gutter), and the size they take.
-fn pack(ranges: &[([f32; 2], [f32; 2])], texel: f32) -> (Vec<[f32; 2]>, [u32; 2]) {
-    let sizes: Vec<[u32; 2]> = ranges
-        .iter()
-        .map(|(lo, hi)| {
-            let side = |k: usize| ((hi[k] - lo[k]) / texel).ceil() as u32 + 1 + 2 * GUTTER as u32;
-            [side(0), side(1)]
-        })
-        .collect();
-    let area: u64 = sizes
-        .iter()
-        .map(|s| u64::from(s[0]) * u64::from(s[1]))
-        .sum();
-    let widest = sizes.iter().map(|s| s[0]).max().unwrap_or(1);
-    let width = ((area as f64 * 1.1).sqrt().ceil() as u32).max(widest);
-    let mut by_height: Vec<usize> = (0..sizes.len()).collect();
-    by_height.sort_by(|&a, &b| sizes[b][1].cmp(&sizes[a][1]).then(a.cmp(&b)));
-    let mut places = vec![[0.0; 2]; sizes.len()];
-    let (mut x, mut y, mut shelf) = (0u32, 0u32, 0u32);
-    for i in by_height {
-        let [cw, ch] = sizes[i];
-        if x + cw > width {
-            (x, y, shelf) = (0, y + shelf, 0);
-        }
-        places[i] = [x as f32 + GUTTER + 0.5, y as f32 + GUTTER + 0.5];
-        x += cw;
-        shelf = shelf.max(ch);
-    }
-    (places, [width.max(1), (y + shelf).max(1)])
-}
-
 impl SceneMesh {
     /// The mesh, its vertex colors' alpha each vertex's `occlusion` (as
     /// [`BakeScene::vertex_occlusion`] bakes it), which
@@ -923,7 +748,7 @@ impl SceneMesh {
     }
 
     /// The mesh lit by `lightmap` at the second texture coordinates it
-    /// has (an [`Unwrapped`] mesh's).
+    /// has (an [`Unwrapped`](super::Unwrapped) mesh's).
     pub fn with_lightmap(mut self, lightmap: Lightmap) -> SceneMesh {
         self.lightmap = Some(lightmap);
         self
@@ -932,6 +757,9 @@ impl SceneMesh {
 
 #[cfg(test)]
 mod tests {
+    use viso_gpu::scene::SceneVertex;
+
+    use super::super::unwrap::GUTTER;
     use super::*;
 
     /// A quad `half` across at height `y`, facing up.
