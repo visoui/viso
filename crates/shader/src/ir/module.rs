@@ -1973,6 +1973,7 @@ const SCENE_POST: IrBlock = IrBlock {
         IrField::new("fade", IrType::F32X4),
         IrField::new("lens", IrType::F32X4),
         IrField::new("glow", IrType::F32X4),
+        IrField::new("bars", IrType::F32X4),
     ],
 };
 
@@ -6381,6 +6382,12 @@ if (pf.w > 0.0) {
 }
 rgb = clamp(rgb, float3(0.0), float3(1.0));
 float alpha = min(max(c.w, max(rgb.x, max(rgb.y, rgb.z))), 1.0);
+// Black bars across the top and the bottom.
+float bar = float4(post.bars).x;
+if (bar > 0.0 && (screen.y < b.y * bar || screen.y > b.y * (1.0 - bar))) {
+    rgb = float3(0.0);
+    alpha = 1.0;
+}
 return float4(rgb, alpha);";
 
 /// The tone curve, shared by the mesh, sky and last post programs.

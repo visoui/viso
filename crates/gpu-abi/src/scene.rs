@@ -1396,10 +1396,14 @@ pub struct PostUniforms {
     pub fade: [f32; 4],
     /// How far the picture is zoomed in about its centre, `1` none, then
     /// how far it is moved, as a fraction of its width and height; then
-    /// unused.
+    /// the size of the look's table.
     pub lens: [f32; 4],
-    /// The color the bloom is added in, then unused.
+    /// The color the bloom is added in, then how much of the look's
+    /// table is mixed in.
     pub glow: [f32; 4],
+    /// The fraction of the picture's height black bars cover at its top
+    /// and at its bottom each, `0` none; then unused.
+    pub bars: [f32; 4],
 }
 
 /// The curve a picture past white is tone mapped by into `[0, 1]`.
@@ -2002,7 +2006,7 @@ impl Default for FrameUniforms {
 as_bytes!(MaterialUniforms, 256);
 as_bytes!(SkyUniforms, 240);
 as_bytes!(AoUniforms, 192);
-as_bytes!(PostUniforms, 144);
+as_bytes!(PostUniforms, 160);
 as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);

@@ -650,6 +650,25 @@ fn no_saturation_draws_grey_and_a_fade_reaches_its_color() {
 }
 
 #[test]
+fn bars_black_out_the_top_and_bottom_of_the_picture() {
+    let mut k = Kit::new();
+    let bars = Grade {
+        bars: 0.2,
+        ..Grade::NONE
+    };
+    let f = lit_frame(&mut k, graded(bars), [0.6; 3], 1.0);
+    let px = k.draw(f);
+    assert_eq!(k.r.take_scene_stats().post_passes, 1);
+    let h = H as f32;
+    for y in [0, (h * 0.2) as u32 - 2, (h * 0.8) as u32 + 2, H - 1] {
+        assert_eq!(at(&px, W / 2, y), [0; 3], "{y}");
+    }
+    for y in [(h * 0.2) as u32 + 2, H / 2, (h * 0.8) as u32 - 2] {
+        assert!(at(&px, W / 2, y)[0] > 150, "{y}: {:?}", at(&px, W / 2, y));
+    }
+}
+
+#[test]
 fn the_curves_take_light_past_white_each_its_own_way() {
     let look = |curve: ToneCurve, exposure: f32| {
         let mut k = Kit::new();

@@ -440,6 +440,9 @@ pub struct Grade {
     /// How much of the frame's look ([`SceneFrame::lut`](super::SceneFrame::lut))
     /// is mixed in, in `0..=1`.
     pub lut_amount: f32,
+    /// The fraction of the picture's height black bars cover at its top
+    /// and at its bottom each, in `0..=0.5`: a letterbox.
+    pub bars: f32,
 }
 
 impl Grade {
@@ -460,6 +463,7 @@ impl Grade {
         zoom: 1.0,
         shake: [0.0; 2],
         lut_amount: 1.0,
+        bars: 0.0,
     };
 
     /// Whether it changes the picture at all.
@@ -1074,6 +1078,7 @@ pub(crate) fn uniforms(
             post.bloom_tint[2].max(0.0),
             look.map_or(0.0, |_| g.lut_amount.clamp(0.0, 1.0)),
         ],
+        bars: [g.bars.clamp(0.0, 0.5), 0.0, 0.0, 0.0],
         texel: [1.0 / s[0] as f32, 1.0 / s[1] as f32, bx, by],
         params,
         bound: [

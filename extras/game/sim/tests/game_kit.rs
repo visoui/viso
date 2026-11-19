@@ -696,3 +696,94 @@ fn a_graph_naming_a_state_it_lacks_fails_to_compile() {
     let errors: Vec<String> = compiled.errors().map(|e| format!("{e:?}")).collect();
     assert!(errors.iter().any(|e| e.contains("swim")), "{errors:#?}");
 }
+
+const CUTSCENE: &str = r#"
+import viso::game::kit::Sequence;
+
+const INTRO: Sequence = Sequence::new()
+    .blend(0.5, 0.5)
+    .shot(0.0, Vec3F32::new(0.0f32, 3.0f32, 10.0f32), Vec3F32::new(0.0f32, 1.0f32, 0.0f32))
+    .shot_on(2.0, "hero", Vec3F32::new(0.0f32, 1.5f32, 3.0f32), Vec3F32::new(0.0f32, 1.0f32, 0.0f32)).fov(40.0)
+    .cut(3.0, Vec3F32::new(20.0f32, 5.0f32, 0.0f32), Vec3F32::new(0.0f32, 0.0f32, 0.0f32))
+    .bars(0.0, 0.5, 0.12)
+    .fade(3.5, 0.5, Vec3F32::new(0.0f32, 0.0f32, 0.0f32), 1.0)
+    .sound(1.0, Sfx::coin)
+    .say(1.0, 1.5, "Here he is.")
+    .end(4.0);
+
+export system Intro implements QuickGame {
+    action start(cx: QuickStart) {
+        let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(2.0f32, 0.9f32, 0.0f32)));
+        cx.kit.camera(CameraRig::fixed(Vec3F32::new(0.0f32, 10.0f32, 14.0f32), Vec3F32::new(0.0f32, 0.0f32, 0.0f32)));
+        cx.kit.cast("hero", h);
+        cx.kit.sequence(INTRO);
+    }
+
+    action fixed(frame: QuickFrame) {}
+}
+"#;
+
+#[test]
+fn a_sequence_moves_the_view_through_its_shots_and_cues_its_beats() {
+    let mut game = game_for(&format!("{IMPORTS}{CUTSCENE}"), 3);
+    game.stage_mut().drain_cues().for_each(drop);
+    let until = |game: &mut Scheduler, t: f32| {
+        while game.stage().sequence_time().is_some_and(|s| s < t) {
+            game.frame(1.0 / 60.0);
+        }
+        game.stage().sequence_time()
+    };
+    // Eased over from the game camera, its bars coming in.
+    until(&mut game, 0.2);
+    let view = game.stage().view();
+    assert!(view.eye.y < 10.0 && view.eye.y > 3.0, "{view:?}");
+    assert!(game.stage().look().bars > 0.0 && game.stage().look().bars < 0.12);
+    assert_eq!(game.stage().caption(), None);
+    // The coin and the caption at a second.
+    until(&mut game, 1.05);
+    let cues: Vec<_> = game.stage().cues().iter().map(|c| c.sound).collect();
+    assert_eq!(cues, [Sound::Sfx(Sfx::Coin)]);
+    assert_eq!(game.stage().caption(), Some("Here he is."));
+    assert_eq!(game.stage().look().bars, 0.12);
+    // On the hero, falling, at two seconds, through its own lens.
+    until(&mut game, 2.0).expect("playing");
+    let view = game.stage().view();
+    let id = by_model(&game, Model::Hero).id;
+    let hero = game
+        .world()
+        .interpolated(id, game.frame_alpha())
+        .expect("the hero");
+    let want = hero + Vec3::new(0.0, 1.5, 3.0);
+    assert!((view.eye - want).length() < 0.05, "{view:?} {want:?}");
+    assert!((view.fov - 40.0).abs() < 0.5, "{}", view.fov);
+    // Cut away: there at once.
+    until(&mut game, 3.0);
+    let view = game.stage().view();
+    assert_eq!(view.eye, Vec3::new(20.0, 5.0, 0.0));
+    assert_eq!(game.stage().caption(), None, "its second and a half over");
+    // Ended: faded out, the game camera back, the bars left as they were.
+    until(&mut game, 9.0);
+    game.frame(1.0 / 60.0);
+    let stage = game.stage();
+    assert_eq!(stage.sequence_time(), None);
+    assert_eq!(stage.view().eye, Vec3::new(0.0, 10.0, 14.0));
+    assert_eq!(stage.look().fade_amount, 1.0);
+    assert_eq!(stage.look().bars, 0.12);
+    assert_eq!(stage.cues().len(), 1, "the coin once");
+}
+
+#[test]
+fn a_skipped_sequence_ends_as_it_would_with_nothing_cued() {
+    let mut game = game_for(&format!("{IMPORTS}{CUTSCENE}"), 3);
+    game.frame(1.0 / 60.0);
+    game.stage_mut().drain_cues().for_each(drop);
+    game.stage_mut().seek_sequence(3.2);
+    game.frame(1.0 / 60.0);
+    assert_eq!(game.stage().view().eye, Vec3::new(20.0, 5.0, 0.0));
+    game.stage_mut().skip_sequence();
+    let stage = game.stage();
+    assert_eq!(stage.sequence_time(), None);
+    assert_eq!(stage.look().fade_amount, 1.0);
+    assert_eq!(stage.look().bars, 0.12);
+    assert!(stage.cues().is_empty(), "the coin passed by");
+}

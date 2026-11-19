@@ -238,6 +238,11 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     }
     let rgb = rgb.map(|v| v.clamp(0.0, 1.0));
     let a = c[3].max(rgb[0].max(rgb[1]).max(rgb[2])).min(1.0);
+    // Black bars across the top and the bottom.
+    let bar = post.bars[0];
+    if bar > 0.0 && (screen[1] < b[1] * bar || screen[1] > b[1] * (1.0 - bar)) {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
     [rgb[0], rgb[1], rgb[2], a]
 }
 
@@ -1458,6 +1463,7 @@ mod tests {
             fade: [0.0; 4],
             lens: [1.0, 0.0, 0.0, 0.0],
             glow: [1.0, 1.0, 1.0, 0.0],
+            bars: [0.0; 4],
         }
     }
 
@@ -1494,6 +1500,19 @@ mod tests {
         }
         let c = shade_post(&red, [0.0; 2], &Bloom);
         assert!(c[0] > 0.0 && c[1] == 0.0 && c[2] == 0.0, "{c:?}");
+    }
+
+    #[test]
+    fn bars_black_out_the_top_and_bottom_alone() {
+        let white = Flat([1.0; 4]);
+        let barred = PostUniforms {
+            bars: [0.1, 0.0, 0.0, 0.0],
+            ..post([0.0; 4])
+        };
+        for (y, want) in [(0.95, 0.0), (-0.95, 0.0), (0.75, 1.0), (0.0, 1.0)] {
+            let c = shade_post(&barred, [0.3, y], &white);
+            assert_eq!(c, [want, want, want, 1.0], "{y}");
+        }
     }
 
     #[test]

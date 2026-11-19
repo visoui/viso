@@ -23,6 +23,7 @@ use super::camera::{Camera, CameraRig, CameraView};
 use super::dynamics::Dynamics;
 use super::music::MusicCue;
 use super::particles::{ParticleSprite, Particles};
+use super::sequence::{Action, Player, Sequence};
 use super::spatial::{self, Falloff, Placement};
 use super::synth::{Cue, MixCue, Sound, sfx_seconds};
 use super::vehicle_sound::{EnginePreset, VehicleInput};
@@ -259,6 +260,9 @@ pub struct StageLook {
     pub motion_blur: f32,
     /// The color the glow is added in, white none.
     pub glow_tint: [f32; 3],
+    /// The fraction of the height black bars cover at the top and at the
+    /// bottom each, in `0..=0.5`: a letterbox.
+    pub bars: f32,
 }
 
 impl StageLook {
@@ -281,6 +285,7 @@ impl StageLook {
         creases: false,
         motion_blur: 0.0,
         glow_tint: [1.0; 3],
+        bars: 0.0,
     };
 
     /// The look `name` names: `none`; `film` (a filmic curve, a little
@@ -592,12 +597,18 @@ pub struct Stage {
     wind: [f32; 3],
     /// The world's origin its places are measured from.
     origin: Vec3,
+    /// The sequence playing, and the entities cast in roles by name.
+    sequence: Option<Box<Player>>,
+    cast: Vec<(Box<str>, EntityId)>,
 }
 
 impl Stage {
     /// The camera's view.
     pub fn view(&self) -> CameraView {
-        self.camera.view()
+        match self.sequence.as_ref().and_then(|p| p.view) {
+            Some(view) => view,
+            None => self.camera.view(),
+        }
     }
 
     /// What the picture goes through, held until set again.
@@ -772,6 +783,81 @@ impl Stage {
     /// The bars to draw this frame.
     pub fn bars(&self) -> impl Iterator<Item = &StageBar> {
         self.bars.iter().filter(|b| b.placed).map(|b| &b.bar)
+    }
+
+    /// The caption a sequence shows now.
+    pub fn caption(&self) -> Option<&str> {
+        self.sequence.as_ref()?.caption()
+    }
+
+    /// Plays `sequence` from its start, in place of any playing.
+    pub fn play_sequence(&mut self, sequence: &Sequence) {
+        let l = &self.look;
+        let fade = [l.fade[0], l.fade[1], l.fade[2], l.fade_amount];
+        let mut player = Player::new(sequence, fade, l.bars);
+        player.cast(&self.cast);
+        self.sequence = Some(Box::new(player));
+    }
+
+    /// Casts `on` in the role `role` of the sequences played, from now on.
+    pub fn cast(&mut self, role: &str, on: EntityId) {
+        match self.cast.iter_mut().find(|(r, _)| **r == *role) {
+            Some(c) => c.1 = on,
+            None => self.cast.push((role.into(), on)),
+        }
+        if let Some(p) = &mut self.sequence {
+            p.cast(&self.cast);
+        }
+    }
+
+    /// Where the sequence playing is, in seconds; `None` for none.
+    pub fn sequence_time(&self) -> Option<f32> {
+        self.sequence.as_ref().map(|p| p.time())
+    }
+
+    /// Moves the sequence playing to `seconds` in, passing by what lies
+    /// between.
+    pub fn seek_sequence(&mut self, seconds: f32) {
+        let Some(mut p) = self.sequence.take() else {
+            return;
+        };
+        p.seek(seconds, &mut |a| self.act(a));
+        self.sequence = Some(p);
+    }
+
+    /// Ends the sequence playing as it would end, passing by what is left.
+    pub fn skip_sequence(&mut self) {
+        let Some(mut p) = self.sequence.take() else {
+            return;
+        };
+        p.seek(f32::INFINITY, &mut |a| self.act(a));
+        self.take_look(&p);
+    }
+
+    /// What a sequence's step asks of the stage.
+    fn act(&mut self, action: Action<'_>) {
+        match action {
+            Action::Sound(sfx) => self.sound(sfx, None),
+            Action::Shake(strength, seconds) => self.shake(strength, seconds),
+            // An entity not animated, or a graph without the parameter: a
+            // cutscene plays on.
+            Action::Param(on, name, value) => {
+                let _ = self.anim_param(on, name, value);
+            }
+        }
+    }
+
+    /// The fade and bars `player` has them at.
+    fn take_look(&mut self, player: &Player) {
+        let (fade, bars) = player.look();
+        let script = player.script();
+        if !script.fades.is_empty() {
+            self.look.fade = [fade[0], fade[1], fade[2]];
+            self.look.fade_amount = fade[3];
+        }
+        if !script.bars.is_empty() {
+            self.look.bars = bars;
+        }
     }
 
     /// The labels to draw this frame, by entity.
@@ -1389,6 +1475,9 @@ impl Stage {
     /// entities were drawn and aim.
     fn shift(&mut self, by: Vec3) {
         self.camera.shift(by);
+        if let Some(p) = &mut self.sequence {
+            p.shift(by.to_array());
+        }
         self.particles.shift(by.to_array());
         for (_, at) in &mut self.points {
             *at += by;
@@ -1417,8 +1506,17 @@ impl Stage {
     pub(crate) fn end_frame(&mut self, dt: f32, world: &GameWorld, alpha: f32) {
         self.in_frame = false;
         self.camera.advance(dt, world, alpha);
+        if let Some(mut p) = self.sequence.take() {
+            let game = self.camera.view();
+            let place = |e| world.interpolated(e, alpha).map(Vec3::to_array);
+            let playing = p.step(dt, game, place, &mut |a| self.act(a));
+            self.take_look(&p);
+            if playing {
+                self.sequence = Some(p);
+            }
+        }
         self.particles.advance(dt, world, alpha);
-        let eye = self.camera.view().eye;
+        let eye = self.view().eye;
         self.particles
             .precipitate(dt, eye, self.precipitation, self.wind);
         // An entity's light goes where the entity is drawn, and out with it.
@@ -1568,6 +1666,8 @@ impl Stage {
         self.sockets.clear();
         self.tick_shapes.clear();
         self.frame_shapes.clear();
+        self.sequence = None;
+        self.cast.clear();
     }
 
     fn cue(&mut self, cue: Cue) {
@@ -1578,7 +1678,7 @@ impl Stage {
 
     /// The distance of `at` from the camera.
     fn distance(&self, at: Vec3) -> f32 {
-        let eye = self.camera.view().eye;
+        let eye = self.view().eye;
         let d = [at.x - eye.x, at.y - eye.y, at.z - eye.z];
         d.iter().map(|c| c * c).sum::<f32>().sqrt()
     }
@@ -1626,7 +1726,7 @@ impl Stage {
         if !(distance > 0.5 && distance.is_finite()) || self.occlusion == SoundOcclusion::Off {
             return false;
         }
-        let eye = self.camera.view().eye;
+        let eye = self.view().eye;
         let dir = [
             (at.x - eye.x) / distance,
             (at.y - eye.y) / distance,
@@ -1655,7 +1755,7 @@ impl Stage {
     /// Where a sound at `at` is around the camera: its direction in the
     /// camera's frame (right, up, ahead) and its distance, clear.
     fn placement(&self, at: Vec3) -> Placement {
-        let view = self.camera.view();
+        let view = self.view();
         let sub = |a: Vec3, b: Vec3| [a.x - b.x, a.y - b.y, a.z - b.z];
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let cross = |a: [f32; 3], b: [f32; 3]| {

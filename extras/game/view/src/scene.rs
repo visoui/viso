@@ -1594,6 +1594,7 @@ fn looked(post: Post, look: &StageLook) -> Post {
             fade: look.fade,
             fade_amount: look.fade_amount,
             zoom: look.zoom,
+            bars: look.bars,
             ..post.grade
         },
         focus: DepthOfField {
@@ -1782,24 +1783,30 @@ pub fn take_viewport_edits(
 /// A scene that is not a viewport's is left to whoever fills it.
 /// Writes the stage's `labels` as the scene's, in their order: a label
 /// keeps the text it had when its text did not change.
-fn write_labels<'a>(labels: impl Iterator<Item = &'a StageLabel>, out: &mut Vec<SceneLabel>) {
+fn write_labels<'a>(
+    labels: impl Iterator<Item = &'a StageLabel>,
+    caption: Option<&str>,
+    out: &mut Vec<SceneLabel>,
+) {
     let mut k = 0;
-    for l in labels {
-        let color = Rgba::new(l.color[0], l.color[1], l.color[2], 1.0);
-        let at = l.at.to_array();
+    // A sequence's caption across the bottom, over its bars.
+    let caption = caption.map(|text| (text, [0.0; 3], CAPTION, [1.0; 3], Some(CAPTION_PIN)));
+    let labels = labels.map(|l| (&*l.text, l.at.to_array(), l.size, l.color, None));
+    for (text, at, size, c, pin) in labels.chain(caption) {
+        let color = Rgba::new(c[0], c[1], c[2], 1.0);
         match out.get_mut(k) {
-            Some(was) if *was.text == *l.text => {
+            Some(was) if *was.text == *text && was.pin == pin => {
                 was.at = at;
-                was.size = l.size;
+                was.size = size;
                 was.color = color;
             }
             _ => {
                 let label = SceneLabel {
-                    text: Arc::from(&*l.text),
+                    text: Arc::from(text),
                     at,
-                    size: l.size,
+                    size,
                     color,
-                    pin: None,
+                    pin,
                 };
                 if k < out.len() {
                     out[k] = label;
@@ -1812,6 +1819,10 @@ fn write_labels<'a>(labels: impl Iterator<Item = &'a StageLabel>, out: &mut Vec<
     }
     out.truncate(k);
 }
+
+/// A sequence's caption's text size, in dp, and where it is pinned.
+const CAPTION: f32 = 18.0;
+const CAPTION_PIN: [f32; 2] = [0.0, -0.92];
 
 /// The editor's panels' text size, in dp.
 const PANEL_TEXT: f32 = 11.0;
@@ -1907,7 +1918,9 @@ pub(crate) fn fill_viewport(
             stage.sound(sfx, Some(at));
         }
     }
-    write_labels(scheduler.stage().labels(), target.labels);
+    let stage = scheduler.stage();
+    write_labels(stage.labels(), stage.caption(), target.labels);
+    drop(stage);
     if paused {
         // The editor's panels after the stage's labels, within the label
         // nodes the viewport lends.
@@ -2054,17 +2067,22 @@ mod tests {
             color: [1.0, 0.5, 0.0],
         };
         let mut out = Vec::new();
-        write_labels([stage("Ann", 0.0), stage("Bo", 1.0)].iter(), &mut out);
+        write_labels([stage("Ann", 0.0), stage("Bo", 1.0)].iter(), None, &mut out);
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].at, [1.0, 1.0, 0.0]);
         let ann = Arc::clone(&out[0].text);
-        write_labels([stage("Ann", 2.0)].iter(), &mut out);
+        write_labels([stage("Ann", 2.0)].iter(), None, &mut out);
         assert_eq!(out.len(), 1, "Bo went");
         assert!(Arc::ptr_eq(&out[0].text, &ann), "the same text kept");
         assert_eq!(out[0].at, [2.0, 1.0, 0.0]);
         assert_eq!(out[0].color, Rgba::new(1.0, 0.5, 0.0, 1.0));
-        write_labels([stage("Cy", 2.0)].iter(), &mut out);
+        write_labels([stage("Cy", 2.0)].iter(), None, &mut out);
         assert_eq!(&*out[0].text, "Cy");
+        // A caption after them, pinned to the bottom.
+        write_labels([stage("Cy", 2.0)].iter(), Some("Hello."), &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!((&*out[1].text, out[1].pin), ("Hello.", Some(CAPTION_PIN)));
+        assert_eq!(out[0].pin, None);
     }
 
     /// A bar faces the camera: its back the full width, its fill the

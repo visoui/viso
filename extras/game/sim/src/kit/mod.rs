@@ -18,6 +18,8 @@
 //!   bars `bar` and `unbar`, the labels `label` and `unlabel`, the animation `animate`, `anim_param`,
 //!   `unanimate`, the aims `look_at`, `look_along`, `reach`, `reach_toward`,
 //!   `aim_weight` and `unaim`, the sockets `attach` and `detach`,
+//!   the cutscenes `sequence`, `cast`, `seek_sequence`, `skip_sequence`
+//!   and the `letterbox`,
 //!   `sound`, `sound_at`, `beep`, `rumble`, and the debug draws
 //!   `debug_line` and `debug_box`.
 //!   Called from the Simulation they are deferred commands delivered after
@@ -35,6 +37,7 @@ pub mod codec;
 mod dynamics;
 pub mod music;
 mod particles;
+pub mod sequence;
 pub mod spatial;
 pub mod sprite;
 mod stage;
@@ -67,6 +70,7 @@ pub use clip::{
 pub use dynamics::Dynamics;
 pub use music::{MusicCue, MusicEvent, MusicPlayer, Quantize, Score, Section, Stem};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
+pub use sequence::{Beat, Ramp, Script, Sequence, Shot};
 pub use spatial::{DistanceModel, Falloff, Placement};
 pub use sprite::Sprite;
 pub use stage::{
@@ -278,7 +282,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 82] = [
+static KIT_METHODS: [NativeFunction; 87] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -674,6 +678,37 @@ static KIT_METHODS: [NativeFunction; 82] = [
         Ok(())
     })
     .presentation(),
+    viso_behavior::native!(action "letterbox" |_cx, this: Obj<Kit>, height: f32| -> () {
+        if !height.is_finite() {
+            return Err(NativeError::new("a letterbox's height is finite"));
+        }
+        this.stage().look_mut().bars = height.clamp(0.0, 0.5);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "sequence" |_cx, this: Obj<Kit>, sequence: Obj<Sequence>| -> () {
+        this.stage().play_sequence(&sequence);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "cast" |_cx, this: Obj<Kit>, role: alloc::string::String, id: EntityId| -> () {
+        this.stage().cast(&role, id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "seek_sequence" |_cx, this: Obj<Kit>, seconds: f32| -> () {
+        if !seconds.is_finite() {
+            return Err(NativeError::new("a moment of a sequence is finite"));
+        }
+        this.stage().seek_sequence(seconds);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "skip_sequence" |_cx, this: Obj<Kit>| -> () {
+        this.stage().skip_sequence();
+        Ok(())
+    })
+    .presentation(),
     viso_behavior::native!(action "gpu_cull" |_cx, this: Obj<Kit>, on: bool| -> () {
         this.stage().set_gpu_cull(on);
         Ok(())
@@ -945,6 +980,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
         <Atmosphere as NativeData>::TYPE,
         <Precipitation as NativeData>::TYPE,
         NativeType::new("AnimGraph", &anim::ANIM_GRAPH_METHODS),
+        NativeType::new("Sequence", &sequence::SEQUENCE_METHODS),
         NativeType::enumeration("Model", Model::VARIANTS),
         NativeType::enumeration("Prefab", Prefab::VARIANTS),
         NativeType::enumeration("Particle", Particle::VARIANTS),
