@@ -38,6 +38,7 @@ mod grass;
 mod group;
 mod interior;
 mod lane;
+mod lines;
 mod local;
 mod lut;
 pub mod model;
@@ -102,6 +103,7 @@ pub(crate) fn create_mapped<B: viso_gpu::GpuBackend>(
 }
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
+pub use lines::{Axes, ViewCube};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, AoQuality, Gi, ScreenReflections};
@@ -679,6 +681,10 @@ pub struct SceneFrame {
     sprites: Vec<SceneSprite>,
     particles: Vec<ParticleEmitter>,
     decals: Vec<(MaterialId, SceneInstance)>,
+    /// Lines and points hidden behind the opaque surfaces, and those drawn
+    /// over everything.
+    lines: Vec<SceneInstance>,
+    lines_over: Vec<SceneInstance>,
     skinned: Vec<SkinnedDraw>,
     /// The skinned draws' palettes: three rows of each joint's affine.
     joints: Vec<[f32; 4]>,
@@ -1105,6 +1111,8 @@ impl SceneFrame {
         self.sprites.clear();
         self.particles.clear();
         self.decals.clear();
+        self.lines.clear();
+        self.lines_over.clear();
         self.skinned.clear();
         self.joints.clear();
         self.morphed.clear();

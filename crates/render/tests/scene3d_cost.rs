@@ -169,6 +169,9 @@ enum Floor {
     /// `n` decals over the ground about the shapes, each a picture with a
     /// normal map.
     Decals(u32),
+    /// Lines a pixel and a half wide over the ground, the axes and the
+    /// view cube.
+    Lines(u32),
     Sky(Sky),
     Dome(Dome),
 }
@@ -342,7 +345,11 @@ fn run_through_with(
                     ..Material::default()
                 },
             )),
-            Floor::Sky(_) | Floor::Dome(_) | Floor::Particles(_) | Floor::Decals(_) => None,
+            Floor::Sky(_)
+            | Floor::Dome(_)
+            | Floor::Particles(_)
+            | Floor::Decals(_)
+            | Floor::Lines(_) => None,
         });
     // The particles' looks: smoke, fire, sparks and the dust.
     let looks: Vec<MaterialId> = match &backdrop {
@@ -450,6 +457,17 @@ fn run_through_with(
                     ),
                 );
             }
+        }
+        if let Some(Floor::Lines(n)) = &backdrop {
+            let side = (*n as f32 / 2.0).max(1.0);
+            let gray = LinearStraight::new(0.9, 0.9, 0.9, 0.6);
+            for k in 0..*n / 2 {
+                let t = k as f32 / side * 40.0 - 20.0;
+                next.push_line(vec3(t, 0.02, -20.0), vec3(t, 0.02, 20.0), gray, 1.5);
+                next.push_line(vec3(-20.0, 0.02, t), vec3(20.0, 0.02, t), gray, 1.5);
+            }
+            viso_render::scene3d::Axes::default().push(&mut next);
+            viso_render::scene3d::ViewCube::default().push(&mut next);
         }
         if let (Some(trees), Some(Floor::Forest(_))) = (glossy, &backdrop) {
             for i in 0..400 {
@@ -1090,6 +1108,34 @@ fn what_decals_cost() {
             ("no decals", None),
             ("64 decals", Some(Floor::Decals(64))),
             ("256 decals", Some(Floor::Decals(256))),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                floor,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_lines_cost() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("no lines", None),
+            ("200 lines and gizmos", Some(Floor::Lines(200))),
+            ("2000 lines and gizmos", Some(Floor::Lines(2000))),
         ] {
             run_through_with(
                 name,

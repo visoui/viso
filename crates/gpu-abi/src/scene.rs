@@ -274,11 +274,17 @@ pub enum SceneProgram {
     DetailSkinnedMesh = 42,
     DetailExtraMesh = 43,
     DetailExtraSkinnedMesh = 44,
+    /// Lines ([`shade_line`]): segments of a width in pixels and quads of
+    /// the target, each an instance ([`line_segment`], [`screen_segment`],
+    /// [`screen_quad`]) of a quad template placed by [`line_vertex`]. Its
+    /// bind group is the particle program's; it reads none of it but the
+    /// frame's block.
+    Lines = 45,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 45] = [
+    pub const ALL: [SceneProgram; 46] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -324,6 +330,7 @@ impl SceneProgram {
         SceneProgram::DetailSkinnedMesh,
         SceneProgram::DetailExtraMesh,
         SceneProgram::DetailExtraSkinnedMesh,
+        SceneProgram::Lines,
     ];
 
     /// The vertex layout it reads.
@@ -477,6 +484,11 @@ impl SceneProgram {
     /// by [`particle_vertex`] from its instance, a [`particle_chunk`].
     pub const fn particles(self) -> bool {
         matches!(self, SceneProgram::Particles)
+    }
+
+    /// Whether it is the line program, whose instances are no mesh's.
+    pub const fn lines(self) -> bool {
+        matches!(self, SceneProgram::Lines)
     }
 
     /// Whether it draws a view's motion vectors.
@@ -2109,6 +2121,7 @@ impl MaterialUniforms {
 mod decal;
 mod glass;
 mod grass;
+mod lines;
 mod particles;
 mod post;
 mod screen;
@@ -2119,6 +2132,10 @@ mod water;
 pub use decal::{affine_inverse, shade_decal};
 pub use glass::{shade_behind, shade_glass};
 pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
+pub use lines::{
+    LINE_QUAD, LINE_SCREEN, LINE_WORLD, LineVertex, line_segment, line_vertex, screen_quad,
+    screen_segment, shade_line,
+};
 pub use particles::{
     MIN_PARTICLE_PIXELS, PARTICLE_CHUNK, PARTICLE_WIND_SPEED, PARTICLES_NEVER_STOP, ParticleVertex,
     particle_chunk, particle_vertex, shade_particle,

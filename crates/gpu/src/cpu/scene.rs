@@ -22,12 +22,13 @@ use crate::scene::{
     PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex,
     ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
     TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse, grass_vertex,
-    normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind, shade_bloom_down,
-    shade_bloom_up, shade_decal, shade_depth, shade_dof, shade_dof_down, shade_dof_gather,
-    shade_gi, shade_glass, shade_grass, shade_mesh, shade_meter, shade_motion, shade_motion_blur,
-    shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline, shade_particle,
-    shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water,
-    shade_water_filter, shade_water_trace, skin_vertex, sway, water_vertex,
+    line_vertex, normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind,
+    shade_bloom_down, shade_bloom_up, shade_decal, shade_depth, shade_dof, shade_dof_down,
+    shade_dof_gather, shade_gi, shade_glass, shade_grass, shade_line, shade_mesh, shade_meter,
+    shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile,
+    shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky,
+    shade_ssr, shade_taa, shade_water, shade_water_filter, shade_water_trace, skin_vertex, sway,
+    water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -520,6 +521,7 @@ pub(super) fn run<P: Px>(
                 && !program.water()
                 && !program.grass()
                 && !program.particles()
+                && !program.lines()
             {
                 continue;
             }
@@ -569,6 +571,26 @@ pub(super) fn run<P: Px>(
                                     normal: q.right,
                                     tangent: q.life,
                                     uv: q.corner,
+                                    ..Varyings::default()
+                                },
+                            },
+                            None => Clip {
+                                pos: [2.0, 2.0, 0.5, 1.0],
+                                vary: Varyings::default(),
+                            },
+                        };
+                    }
+                    if program.lines() {
+                        // A segment's or a quad's corner, its point across
+                        // the segment as its texture coordinates, its half
+                        // length and width as its tangent.
+                        return match line_vertex(&frame, &instance, [v.position[0], v.position[1]])
+                        {
+                            Some(l) => Clip {
+                                pos: l.clip,
+                                vary: Varyings {
+                                    uv: l.local,
+                                    tangent: [l.shape[0], l.shape[1], 0.0, 0.0],
                                     ..Varyings::default()
                                 },
                             },
@@ -916,6 +938,7 @@ fn shade(
         SceneProgram::Particles => {
             shade_particle(draw.frame, draw.particles, &fragment, draw.bound)
         }
+        SceneProgram::Lines => shade_line(draw.frame, &fragment),
         SceneProgram::Decal => shade_decal(
             draw.frame,
             draw.material,

@@ -1860,6 +1860,15 @@ static SCENE_DECAL_VARYINGS: &[Varying] = &[
     Varying::new("tint", IrType::F32X4, " [[flat]]", ""),
 ];
 
+/// The line program's varyings: the point across the segment in pixels,
+/// and the segment's half length and half width, and its color.
+static SCENE_LINE_VARYINGS: &[Varying] = &[
+    Varying::new("position", IrType::F32X4, " [[position]]", ""),
+    Varying::new("local", IrType::F32X2, "", ""),
+    Varying::new("shape", IrType::F32X2, " [[flat]]", ""),
+    Varying::new("tint", IrType::F32X4, " [[flat]]", ""),
+];
+
 /// A texture slot an occlusion pass binds but does not read.
 const fn unread(name: &'static str) -> IrTexture {
     IrTexture { name, sampler: 0 }
@@ -2506,6 +2515,21 @@ pub fn scene_decal_ir() -> ShaderIr {
         SCENE_DECAL_VERTEX_BODY,
         SCENE_HELPERS,
         SCENE_DECAL_FRAGMENT_BODY,
+    )
+}
+
+/// Lines (`viso_gpu_abi::scene::SceneProgram::Lines`): a quad template
+/// placed over a segment or a quad as `viso_gpu_abi::scene::line_vertex`
+/// places it, shaded as `viso_gpu_abi::scene::shade_line` shades it, over
+/// the particle program's bindings.
+pub fn scene_lines_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_LINE_VARYINGS,
+        &SCENE_PARTICLE_BINDINGS,
+        SCENE_LINE_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_LINE_FRAGMENT_BODY,
     )
 }
 
@@ -7887,6 +7911,99 @@ if (ambient.w > 0.5) {
     col = clamp(col, 0.0, 1.0);
 }
 return float4(col * alpha, alpha * (1.0 - look.w));";
+
+const SCENE_LINE_VERTEX_BODY: &str = "\
+VertexIn v = verts[vid];
+InstanceIn inst = instances[iid];
+float2 corner = float3(v.position).xy;
+float4 r0 = float4(inst.row0);
+float4 r1 = float4(inst.row1);
+float4 r2 = float4(inst.row2);
+float2 texel = float4(u.occlusion).yz;
+float2 size = float2(1.0) / texel;
+VOut out;
+out.position = float4(2.0, 2.0, 0.5, 1.0);
+out.local = float2(0.0);
+out.shape = float2(0.0, 1000000.0);
+out.tint = float4(inst.color);
+float kind = r2.w;
+float2 anchor = r2.xy;
+float2 pa = anchor + r0.xy;
+float2 pb = anchor + r1.xy;
+float za = 0.0;
+float zb = 0.0;
+if (kind > 1.5) {
+    // A quad: its corner, wholly covered.
+    float2 q = r1.zw;
+    if (corner.y < 0.0) {
+        q = corner.x < 0.0 ? r0.xy : r0.zw;
+    } else if (corner.x > 0.0) {
+        q = r1.xy;
+    }
+    float2 at = anchor + q;
+    out.position = float4(at.x * texel.x * 2.0 - 1.0, 1.0 - at.y * texel.y * 2.0, 0.0, 1.0);
+    return out;
+}
+if (kind < 0.5) {
+    float3 eye = float4(u.camera).xyz;
+    float3 a = r0.xyz + (eye - r0.xyz) * 0.001;
+    float3 b = r1.xyz + (eye - r1.xyz) * 0.001;
+    float4 ca = float4(u.view_proj0) * a.x + float4(u.view_proj1) * a.y
+        + float4(u.view_proj2) * a.z + float4(u.view_proj3);
+    float4 cb = float4(u.view_proj0) * b.x + float4(u.view_proj1) * b.y
+        + float4(u.view_proj2) * b.z + float4(u.view_proj3);
+    if (ca.w < 0.0001 && cb.w < 0.0001) {
+        return out;
+    }
+    // An end behind the eye cut to where the segment passes it.
+    if (ca.w < 0.0001) {
+        ca = ca + (cb - ca) * ((0.0001 - ca.w) / (cb.w - ca.w));
+    } else if (cb.w < 0.0001) {
+        cb = cb + (ca - cb) * ((0.0001 - cb.w) / (ca.w - cb.w));
+    }
+    pa = float2((ca.x / ca.w * 0.5 + 0.5) * size.x, (0.5 - ca.y / ca.w * 0.5) * size.y);
+    pb = float2((cb.x / cb.w * 0.5 + 0.5) * size.x, (0.5 - cb.y / cb.w * 0.5) * size.y);
+    za = ca.z / ca.w;
+    zb = cb.z / cb.w;
+}
+float2 d = pb - pa;
+float len = length(d);
+float2 dir = float2(1.0, 0.0);
+if (len > 0.0001) {
+    dir = d / len;
+}
+float2 across = float2(-dir.y, dir.x);
+float r = r0.w * 0.5;
+float reach = r + 1.0;
+float half_len = len * 0.5;
+float s = corner.x * (half_len + reach);
+float t = corner.y * reach;
+float2 p = (pa + pb) * 0.5 + dir * s + across * t;
+float z = corner.x < 0.0 ? za : zb;
+out.position = float4(p.x * texel.x * 2.0 - 1.0, 1.0 - p.y * texel.y * 2.0, z, 1.0);
+out.local = float2(s, t);
+out.shape = float2(half_len, r);
+return out;";
+
+const SCENE_LINE_FRAGMENT_BODY: &str = "\
+float2 q = in.local;
+float2 shape = in.shape;
+float along = max(abs(q.x) - shape.x, 0.0);
+float d = length(float2(along, q.y));
+float thin = min(shape.y * 2.0, 1.0);
+float r = max(shape.y, 0.5);
+float cover = clamp(r + 0.5 - d, 0.0, 1.0) * thin;
+float4 tint = in.tint;
+float a = tint.w * cover;
+if (a <= 0.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float3 c = tint.xyz / tint.w;
+if (float4(u.ambient).w > 0.5) {
+    c = untonemap(c);
+}
+return float4(c * a, a);";
 
 const SCENE_DECAL_VERTEX_BODY: &str = "\
 VertexIn v = verts[vid];

@@ -324,11 +324,20 @@ struct GpuMaterial {
     particles: Option<ParticleLook>,
     /// A decal: drawn by the decal program over a box a frame pushes it in.
     decal: bool,
+    /// The lane's own of a frame's lines: drawn by the line program, over
+    /// everything where `Some(true)`.
+    lines: Option<bool>,
     /// Distinguishes it from a material that held its id before.
     generation: u32,
 }
 
 impl GpuMaterial {
+    /// It is drawn by a program of its own over a template or a box, not a
+    /// mesh program: particles, a decal or lines.
+    fn own_program(&self) -> bool {
+        self.particles.is_some() || self.decal || self.lines.is_some()
+    }
+
     /// The index in [`SceneLane::pipelines`] of its pipeline over `mesh`,
     /// placed with `winding`: a mirrored placement's faces wind the other
     /// way, so a one-sided material culls its front faces instead; where
@@ -1284,6 +1293,12 @@ pub(crate) struct SceneLane {
     /// The decal program's pipelines, into the target's format and into a
     /// picture past white.
     decal_pipelines: [Option<PipelineId>; 2],
+    /// The line program's pipelines, hidden behind the opaque surfaces and
+    /// over everything, each into the target's format and into a picture
+    /// past white; their template; and the lane's materials of them.
+    line_pipelines: [[Option<PipelineId>; 2]; 2],
+    line_mesh: Option<GpuMesh>,
+    line_materials: Option<[MaterialId; 2]>,
     /// The frames' passes' pipelines.
     pass_pipelines: PassPipelines,
     /// The motion program's pipelines by [`depth_index`], into a packed
@@ -2314,6 +2329,7 @@ impl SceneLane {
             owns_maps: true,
             particles: Some(look),
             decal: false,
+            lines: None,
             generation: self.generation,
         });
         MaterialId(id)
@@ -2462,6 +2478,7 @@ impl SceneLane {
             owns_maps: false,
             particles: None,
             decal: false,
+            lines: None,
             generation: self.generation,
         }
     }
@@ -2861,6 +2878,28 @@ impl SceneLane {
                 }
             }
         })
+    }
+
+    /// The lane's materials of a frame's lines, hidden behind the opaque
+    /// surfaces and over everything, made at their first use.
+    fn line_materials<B: GpuBackend>(&mut self, backend: &mut B) -> [MaterialId; 2] {
+        if let Some(held) = self.line_materials {
+            return held;
+        }
+        let made = [false, true].map(|over| {
+            let id = self.create_material(
+                backend,
+                &MaterialUniforms::default(),
+                [None; 5],
+                SamplerDesc::default(),
+            );
+            if let Some(Some(m)) = self.materials.get_mut(id.index()) {
+                m.lines = Some(over);
+            }
+            id
+        });
+        self.line_materials = Some(made);
+        made
     }
 
     /// The morph kernel, made at its first use where the backend
@@ -3935,6 +3974,31 @@ impl SceneLane {
         }
         if has_decals {
             self.mesh(backend, Shape::Cube.into());
+        }
+        // The lines, after every other blended draw: those hidden behind
+        // the opaque surfaces, then those over everything.
+        let (lines, over) = slot.frame.lines();
+        if !lines.is_empty() || !over.is_empty() {
+            let [hidden, shown] = self.line_materials(backend);
+            for (material, depth, all) in [(hidden, -1e30, lines), (shown, f32::MIN, over)] {
+                for &instance in all {
+                    // One of the view: its anchor, a share of the view,
+                    // as the pixel it is.
+                    let mut instance = instance;
+                    if instance.rows[2][3] > 0.5 {
+                        instance.rows[2][0] *= used[0] as f32;
+                        instance.rows[2][1] *= used[1] as f32;
+                    }
+                    blended.push(Blended {
+                        depth,
+                        material,
+                        mesh: Shape::Plane.into(),
+                        skin: None,
+                        instance,
+                        pipeline: 0,
+                    });
+                }
+            }
         }
         if !blended.is_empty() {
             self.mesh(backend, Shape::Plane.into());
@@ -5446,7 +5510,7 @@ impl SceneLane {
             // Particles and decals take groups of their own.
             if meshed && {
                 let gpu = self.material(d.material).1;
-                gpu.particles.is_some() || gpu.decal
+                gpu.own_program()
             } {
                 continue;
             }
@@ -5547,13 +5611,17 @@ impl SceneLane {
             .unwrap_or(shared.white);
         let mut particles_drawn = false;
         let mut decals_drawn = false;
+        let mut lines_drawn = [false; 2];
         for d in &draws[..glass_first] {
             let (material, gpu) = self.material(d.material);
-            if gpu.particles.is_none() && !gpu.decal {
+            if !gpu.own_program() {
                 continue;
             }
             particles_drawn |= gpu.particles.is_some();
             decals_drawn |= gpu.decal;
+            if let Some(over) = gpu.lines {
+                lines_drawn[usize::from(over)] = true;
+            }
             let key = [bound[0], bound[1], shared.white, bound[3], view_depth];
             let index = material.index();
             if slot.glass_groups.len() <= index {
@@ -5584,6 +5652,8 @@ impl SceneLane {
             let group = backend.create_bind_group(&BindGroupDesc {
                 label: if gpu.decal {
                     "scene-decal"
+                } else if gpu.lines.is_some() {
+                    "scene-lines"
                 } else {
                     "scene-particles"
                 },
@@ -5594,6 +5664,39 @@ impl SceneLane {
         if decals_drawn {
             self.decal_pipelines[usize::from(hdr)]
                 .get_or_insert_with(|| decal_pipeline(backend, hdr));
+        }
+        for over in [false, true] {
+            if lines_drawn[usize::from(over)] {
+                self.line_pipelines[usize::from(over)][usize::from(hdr)]
+                    .get_or_insert_with(|| line_pipeline(backend, hdr, over));
+            }
+        }
+        if lines_drawn.contains(&true) && self.line_mesh.is_none() {
+            let corner = |x: f32, y: f32| SceneVertex {
+                position: [x, y, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [0.0; 2],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            };
+            let vertices = [
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 1.0),
+                corner(-1.0, 1.0),
+            ];
+            let mut vertex_bytes = Vec::with_capacity(4 * SceneVertex::SIZE);
+            SceneVertex::append_all(&vertices, &mut vertex_bytes);
+            let index_bytes: Vec<u8> = [0u16, 1, 2, 0, 2, 3]
+                .iter()
+                .flat_map(|i| i.to_le_bytes())
+                .collect();
+            self.line_mesh = Some(upload(
+                backend,
+                &vertex_bytes,
+                &index_bytes,
+                IndexFormat::U16,
+                6,
+            ));
         }
         if particles_drawn {
             self.particle_pipelines[usize::from(hdr)]
@@ -6267,14 +6370,19 @@ impl SceneLane {
                 // A run of particle chunks over their template, or of decals'
                 // boxes.
                 if let Some(Some(gpu)) = self.materials.get(draw.material.index())
-                    && (gpu.particles.is_some() || gpu.decal)
+                    && gpu.own_program()
                 {
                     let group = slot
                         .glass_groups
                         .get(draw.material.index())
                         .copied()
                         .flatten();
-                    let (mesh, pipeline) = if gpu.decal {
+                    let (mesh, pipeline) = if let Some(over) = gpu.lines {
+                        (
+                            self.line_mesh,
+                            self.line_pipelines[usize::from(over)][usize::from(hdr)],
+                        )
+                    } else if gpu.decal {
                         (
                             self.meshes.get(draw.mesh.index()).copied().flatten(),
                             self.decal_pipelines[usize::from(hdr)],
@@ -7205,6 +7313,37 @@ fn particle_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             fragment_entry: "fragment_main",
             color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
             depth: Some(DepthState::REVERSED_TEST_ONLY),
+            cull: CullMode::None,
+            blend: BlendMode::PremultipliedOver,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The lines' pipeline: blended over what lies behind, both faces, the
+/// depth tested and not written, or neither for those drawn `over`
+/// everything; into the target's format or a picture past white.
+fn line_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool, over: bool) -> PipelineId {
+    let program = SceneProgram::Lines;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-lines",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(hdr) << 12 | u32::from(over) << 13,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            depth: Some(if over {
+                DepthState {
+                    format: TextureFormat::Depth32Float,
+                    compare: CompareFunction::Always,
+                    write: false,
+                }
+            } else {
+                DepthState::REVERSED_TEST_ONLY
+            }),
             cull: CullMode::None,
             blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),
