@@ -153,6 +153,28 @@ impl<T: Copy> LoweredArray<T> {
         self.truncate(0);
     }
 
+    /// Grow to `len` slots, the new ones holding `value`.
+    pub fn grow_to(&mut self, len: usize, value: T) {
+        let more = len.saturating_sub(self.len());
+        if more == 0 {
+            return;
+        }
+        if let Some((ptr, held)) = self.room(more) {
+            for i in 0..more {
+                // SAFETY: `held + more <= cap`, so the slot lies in the
+                // buffer's mapped bytes, which the device does not read
+                // while the array is writable.
+                unsafe { ptr.as_ptr().add(*held + i).write(value) };
+            }
+            *held += more;
+            return;
+        }
+        match &mut self.store {
+            Store::Heap(heap) => heap.resize(len, value),
+            Store::Mapped { .. } => self.spill(more).resize(len, value),
+        }
+    }
+
     pub fn truncate(&mut self, at: usize) {
         match &mut self.store {
             Store::Heap(heap) => heap.truncate(at),
@@ -411,7 +433,6 @@ impl<T: Copy + 'static> FamilyPool<T> {
     }
 
     /// Whether the family is lowered in place.
-    #[cfg(test)]
     pub(crate) fn maps(&self) -> bool {
         self.mode == Mode::Mapped
     }

@@ -9,13 +9,186 @@
 //! path. A rewrite of the same size goes over the slot's own range; any other
 //! goes after the last, and once the ranges left behind outnumber the live
 //! ones the next frame lays every slot out again from the start.
+//!
+//! Where the backend maps its buffers the arrays lie in a [`FamilyPool`]'s
+//! ring: a frame that writes nothing keeps drawing the shown buffer, one that
+//! writes goes straight into a buffer no frame in flight reads, and nothing is
+//! uploaded. Elsewhere an [`InstancePool`] holds the arrays and uploads the
+//! ranges written.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
-use viso_gpu::{BufferUsage, GpuBackend};
+use viso_gpu::{BufferId, BufferUsage, GpuBackend};
 
-use super::InstancePool;
+use super::{FamilyPool, InstancePool, LoweredArray};
 use crate::primitive::MeshVertex;
+
+/// One resident array and the device buffer it lies in.
+struct Resident<T: Copy + 'static> {
+    held: Held<T>,
+    usage: BufferUsage,
+    label: &'static str,
+    /// The next frame that writes lays the array out from empty.
+    restart: bool,
+}
+
+enum Held<T: Copy + 'static> {
+    /// No frame wrote yet: whether the backend maps is not known.
+    Unknown,
+    /// In a ring of mapped buffers; `open` once a frame began writing, `whole`
+    /// when it began from empty.
+    Mapped {
+        pool: FamilyPool<T>,
+        array: LoweredArray<T>,
+        open: bool,
+        whole: bool,
+    },
+    /// In memory of the pool's own, uploaded by range.
+    Uploaded(InstancePool<T>),
+}
+
+impl<T: Copy + 'static> Resident<T> {
+    fn new(usage: BufferUsage, label: &'static str) -> Self {
+        Resident {
+            held: Held::Unknown,
+            usage,
+            label,
+            restart: false,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match &self.held {
+            Held::Unknown => 0,
+            Held::Mapped { array, .. } => array.len(),
+            Held::Uploaded(pool) => pool.len(),
+        }
+    }
+
+    /// Ready the array to be written this frame.
+    fn open<B: GpuBackend>(&mut self, backend: &mut B) {
+        if let Held::Unknown = self.held {
+            let mut pool = FamilyPool::new(self.usage, self.label);
+            let mut array = LoweredArray::default();
+            pool.begin(backend, &mut array, true);
+            self.restart = false;
+            self.held = if pool.maps() {
+                Held::Mapped {
+                    pool,
+                    array,
+                    open: true,
+                    whole: true,
+                }
+            } else {
+                Held::Uploaded(InstancePool::new(self.usage, self.label))
+            };
+            return;
+        }
+        let restart = std::mem::take(&mut self.restart);
+        match &mut self.held {
+            Held::Mapped {
+                pool,
+                array,
+                open,
+                whole,
+            } => {
+                if !*open {
+                    pool.begin(backend, array, restart);
+                    *open = true;
+                    *whole = restart;
+                }
+                if restart {
+                    array.clear();
+                }
+            }
+            Held::Uploaded(pool) => {
+                if restart {
+                    pool.resident_mut().clear();
+                }
+            }
+            Held::Unknown => {}
+        }
+    }
+
+    /// Grow the opened array to `len` slots of `value`.
+    fn grow_to(&mut self, len: usize, value: T) {
+        match &mut self.held {
+            Held::Mapped { array, .. } => array.grow_to(len, value),
+            Held::Uploaded(pool) => pool.resident_mut().resize(len, value),
+            Held::Unknown => unreachable!("an array is opened before it grows"),
+        }
+    }
+
+    /// The opened array's `range`, to write.
+    fn slots(&mut self, range: Range<usize>) -> &mut [T] {
+        match &mut self.held {
+            Held::Mapped { array, .. } => &mut array[range],
+            Held::Uploaded(pool) => &mut pool.resident_mut()[range],
+            Held::Unknown => unreachable!("an array is opened before it is written"),
+        }
+    }
+
+    #[cfg(test)]
+    fn get(&self, i: usize) -> T {
+        match &self.held {
+            Held::Mapped { array, .. } => array[i],
+            Held::Uploaded(pool) => pool.shadow()[i],
+            Held::Unknown => unreachable!("an array is written before it is read"),
+        }
+    }
+
+    /// Close the frame's writes, `dirty` the `(start, len)` ranges written.
+    fn finish<B: GpuBackend>(&mut self, backend: &mut B, dirty: &mut [(usize, usize)]) -> usize {
+        match &mut self.held {
+            Held::Mapped {
+                pool,
+                array,
+                open,
+                whole,
+            } => {
+                if !std::mem::take(open) {
+                    return 0;
+                }
+                if *whole {
+                    pool.sync(backend, array)
+                } else if dirty.is_empty() {
+                    pool.finish_unchanged(array);
+                    0
+                } else {
+                    dirty.sort_unstable_by_key(|&(start, _)| start);
+                    pool.write_slots(backend, array, dirty.iter().copied())
+                }
+            }
+            Held::Uploaded(pool) => pool.flush(backend, dirty),
+            Held::Unknown => 0,
+        }
+    }
+
+    fn buffer(&self) -> Option<BufferId> {
+        match &self.held {
+            Held::Mapped { pool, .. } => pool.buffer(),
+            Held::Uploaded(pool) => pool.buffer(),
+            Held::Unknown => None,
+        }
+    }
+
+    fn last_upload_bytes(&self) -> usize {
+        match &self.held {
+            Held::Mapped { pool, .. } => pool.last_upload_bytes(),
+            Held::Uploaded(pool) => pool.last_upload_bytes(),
+            Held::Unknown => 0,
+        }
+    }
+
+    fn bytes(&self) -> u64 {
+        match &self.held {
+            Held::Mapped { pool, .. } => pool.bytes(),
+            Held::Uploaded(pool) => pool.bytes(),
+            Held::Unknown => 0,
+        }
+    }
+}
 
 /// Slots of the vertex buffer below which ranges left behind are never laid
 /// out again: so few cost less to keep than to rewrite.
@@ -65,8 +238,8 @@ struct Placed {
 /// The resident vertex and index buffers of the frame's paths and meshes, and
 /// where each slot lies in them.
 pub(crate) struct ResidentMeshes {
-    vertices: InstancePool<MeshVertex>,
-    indices: InstancePool<u32>,
+    vertices: Resident<MeshVertex>,
+    indices: Resident<u32>,
     /// By slot, the main walk's ranges.
     paths: Vec<Option<Placed>>,
     meshes: Vec<Option<Placed>>,
@@ -84,8 +257,8 @@ pub(crate) struct ResidentMeshes {
 impl ResidentMeshes {
     pub(crate) fn new() -> Self {
         ResidentMeshes {
-            vertices: InstancePool::new(BufferUsage::VERTEX, "mesh-vertices"),
-            indices: InstancePool::new(BufferUsage::INDEX, "mesh-indices"),
+            vertices: Resident::new(BufferUsage::VERTEX, "mesh-vertices"),
+            indices: Resident::new(BufferUsage::INDEX, "mesh-indices"),
             paths: Vec::new(),
             meshes: Vec::new(),
             captured: HashMap::new(),
@@ -101,10 +274,10 @@ impl ResidentMeshes {
     /// live ones, every slot is laid out again from the start as it lowers.
     pub(crate) fn begin(&mut self) {
         self.frame += 1;
-        let held = self.vertices.resident_mut().len();
+        let held = self.vertices.len();
         if held >= COMPACT_FLOOR && self.dead_vertices * 2 > held {
-            self.vertices.resident_mut().clear();
-            self.indices.resident_mut().clear();
+            self.vertices.restart = true;
+            self.indices.restart = true;
             self.paths.clear();
             self.meshes.clear();
             self.captured.clear();
@@ -121,8 +294,10 @@ impl ResidentMeshes {
     /// lowered alike, else one `vertices` fills and `indices` fills with the
     /// base its first vertex lies at. Indices rewritten over themselves from
     /// the same revision are left as they lie.
-    pub(crate) fn place(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn place<B: GpuBackend>(
         &mut self,
+        backend: &mut B,
         owner: Owner,
         capture: Option<u32>,
         lowered: Lowered,
@@ -153,8 +328,7 @@ impl ResidentMeshes {
             self.store(owner, capture, Placed { frame, ..p });
             return (p.indices, ic);
         }
-        let held_vertices = self.vertices.resident_mut();
-        let held_indices = self.indices.resident_mut();
+        self.vertices.open(backend);
         let (v0, i0, same_indices) = match held {
             Some(p) if p.vertex_count == vc && p.index_count == ic && p.frame != frame => (
                 p.vertices as usize,
@@ -166,18 +340,21 @@ impl ResidentMeshes {
                     self.dead_vertices += p.vertex_count as usize;
                     self.dead_indices += p.index_count as usize;
                 }
-                let (v0, i0) = (held_vertices.len(), held_indices.len());
-                held_vertices.resize(v0 + vertex_count, MeshVertex::new([0.0; 2], [0.0; 4], 0.0));
-                held_indices.resize(i0 + index_count, 0);
+                self.indices.open(backend);
+                let (v0, i0) = (self.vertices.len(), self.indices.len());
+                self.vertices
+                    .grow_to(v0 + vertex_count, MeshVertex::new([0.0; 2], [0.0; 4], 0.0));
+                self.indices.grow_to(i0 + index_count, 0);
                 (v0, i0, false)
             }
         };
-        vertices(&mut held_vertices[v0..v0 + vertex_count]);
+        vertices(self.vertices.slots(v0..v0 + vertex_count));
         if vertex_count > 0 {
             self.dirty_vertices.push((v0, vertex_count));
         }
         if !same_indices {
-            indices(&mut held_indices[i0..i0 + index_count], v0 as u32);
+            self.indices.open(backend);
+            indices(self.indices.slots(i0..i0 + index_count), v0 as u32);
             if index_count > 0 {
                 self.dirty_indices.push((i0, index_count));
             }
@@ -246,8 +423,8 @@ impl ResidentMeshes {
         });
         self.dead_vertices += dv;
         self.dead_indices += di;
-        let writes = self.vertices.flush(backend, &mut self.dirty_vertices)
-            + self.indices.flush(backend, &mut self.dirty_indices);
+        let writes = self.vertices.finish(backend, &mut self.dirty_vertices)
+            + self.indices.finish(backend, &mut self.dirty_indices);
         self.dirty_vertices.clear();
         self.dirty_indices.clear();
         writes
@@ -279,6 +456,30 @@ mod tests {
     use super::*;
     use viso_gpu::CpuRaster;
 
+    /// A device that maps its buffers, as Metal does, or that copies
+    /// writes in, as Vulkan does: every test runs over both.
+    fn gpu() -> CpuRaster {
+        let mut gpu = CpuRaster::new();
+        gpu.map_buffers(maps());
+        gpu
+    }
+
+    fn maps() -> bool {
+        MAPS.with(|m| m.get())
+    }
+
+    thread_local! {
+        static MAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// `test` over a device that copies writes in, then one that maps.
+    fn both(test: impl Fn()) {
+        for maps in [false, true] {
+            MAPS.with(|m| m.set(maps));
+            test();
+        }
+    }
+
     fn lowered(revision: u64, color: f32) -> Lowered {
         Lowered::new(revision, [color])
     }
@@ -287,6 +488,7 @@ mod tests {
     /// by `color`.
     fn place(
         m: &mut ResidentMeshes,
+        gpu: &mut CpuRaster,
         owner: Owner,
         capture: Option<u32>,
         at: Lowered,
@@ -294,6 +496,7 @@ mod tests {
     ) -> (u32, u32) {
         let color = f32::from_bits(at.words[0]);
         m.place(
+            gpu,
             owner,
             capture,
             at,
@@ -314,116 +517,213 @@ mod tests {
 
     #[test]
     fn a_slot_lowered_alike_draws_from_where_it_lies_and_writes_nothing() {
-        let mut gpu = CpuRaster::new();
-        let mut m = ResidentMeshes::new();
-        m.begin();
-        let a = place(&mut m, Owner::Path(0), None, lowered(1, 0.5), 3);
-        let b = place(&mut m, Owner::Path(1), None, lowered(2, 0.5), 4);
-        assert_eq!((a, b), ((0, 3), (3, 4)));
-        m.finish(&mut gpu, 2, 0);
-        m.begin();
-        assert_eq!(place(&mut m, Owner::Path(0), None, lowered(1, 0.5), 3), a);
-        assert_eq!(place(&mut m, Owner::Path(1), None, lowered(2, 0.5), 4), b);
-        assert_eq!(dirty(&m), (0, 0));
-        m.finish(&mut gpu, 2, 0);
-        assert_eq!(m.last_upload_bytes(), 0);
+        both(|| {
+            let mut gpu = gpu();
+            let mut m = ResidentMeshes::new();
+            m.begin();
+            let a = place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+            let b = place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.5), 4);
+            assert_eq!((a, b), ((0, 3), (3, 4)));
+            m.finish(&mut gpu, 2, 0);
+            m.begin();
+            assert_eq!(
+                place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3),
+                a
+            );
+            assert_eq!(
+                place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.5), 4),
+                b
+            );
+            assert_eq!(dirty(&m), (0, 0));
+            m.finish(&mut gpu, 2, 0);
+            assert_eq!(m.last_upload_bytes(), 0);
+            assert_eq!(matches!(m.vertices.held, Held::Mapped { .. }), maps());
+        });
     }
 
     #[test]
     fn a_recolor_rewrites_its_vertices_over_themselves_and_keeps_its_indices() {
-        let mut gpu = CpuRaster::new();
-        let mut m = ResidentMeshes::new();
-        m.begin();
-        place(&mut m, Owner::Path(0), None, lowered(1, 0.5), 3);
-        place(&mut m, Owner::Path(1), None, lowered(2, 0.5), 4);
-        m.finish(&mut gpu, 2, 0);
-        m.begin();
-        place(&mut m, Owner::Path(0), None, lowered(1, 0.5), 3);
-        assert_eq!(
-            place(&mut m, Owner::Path(1), None, lowered(2, 0.9), 4),
-            (3, 4)
-        );
-        assert_eq!(dirty(&m), (4, 0));
-        m.finish(&mut gpu, 2, 0);
-        assert_eq!(m.vertices.resident_mut()[3].color, [0.9; 4]);
-        assert_eq!(m.last_upload_bytes(), 4 * size_of::<MeshVertex>());
-        // A new tessellation of the same size rewrites its indices too.
-        m.begin();
-        place(&mut m, Owner::Path(0), None, lowered(1, 0.5), 3);
-        place(&mut m, Owner::Path(1), None, lowered(3, 0.9), 4);
-        assert_eq!(dirty(&m), (4, 4));
+        both(|| {
+            let mut gpu = gpu();
+            let mut m = ResidentMeshes::new();
+            m.begin();
+            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.5), 4);
+            m.finish(&mut gpu, 2, 0);
+            m.begin();
+            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+            assert_eq!(
+                place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.9), 4),
+                (3, 4)
+            );
+            assert_eq!(dirty(&m), (4, 0));
+            m.finish(&mut gpu, 2, 0);
+            assert_eq!(m.vertices.get(3).color, [0.9; 4]);
+            let uploaded = if maps() {
+                0
+            } else {
+                4 * size_of::<MeshVertex>()
+            };
+            assert_eq!(
+                m.last_upload_bytes(),
+                uploaded,
+                "a mapped ring uploads nothing"
+            );
+            // A new tessellation of the same size rewrites its indices too.
+            m.begin();
+            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(3, 0.9), 4);
+            assert_eq!(dirty(&m), (4, 4));
+        });
     }
 
     #[test]
     fn a_slot_of_another_size_moves_past_the_last_and_the_ranges_left_behind_are_laid_out_again() {
-        let mut gpu = CpuRaster::new();
-        let mut m = ResidentMeshes::new();
-        let n = COMPACT_FLOOR / 2;
-        m.begin();
-        place(&mut m, Owner::Path(0), None, lowered(1, 0.5), n);
-        place(&mut m, Owner::Mesh(0), None, lowered(1, 0.5), n);
-        m.finish(&mut gpu, 1, 1);
-        // The path grows: it lies past the mesh, and its old range is dead.
-        m.begin();
-        assert_eq!(
-            place(&mut m, Owner::Path(0), None, lowered(2, 0.5), n + 1),
-            (2 * n as u32, n as u32 + 1)
-        );
-        place(&mut m, Owner::Mesh(0), None, lowered(1, 0.5), n);
-        m.finish(&mut gpu, 1, 1);
-        assert_eq!(m.dead_vertices, n);
-        // Both grown, the dead outnumber the live: the next frame starts over.
-        m.begin();
-        place(&mut m, Owner::Path(0), None, lowered(3, 0.5), n + 2);
-        place(&mut m, Owner::Mesh(0), None, lowered(2, 0.5), n + 1);
-        m.finish(&mut gpu, 1, 1);
-        assert!(m.dead_vertices * 2 > m.vertices.resident_mut().len());
-        m.begin();
-        assert_eq!(m.vertices.resident_mut().len(), 0);
-        assert_eq!(
-            place(&mut m, Owner::Path(0), None, lowered(3, 0.5), n + 2),
-            (0, n as u32 + 2)
-        );
-        assert_eq!(
-            place(&mut m, Owner::Mesh(0), None, lowered(2, 0.5), n + 1),
-            (n as u32 + 2, n as u32 + 1)
-        );
-        m.finish(&mut gpu, 1, 1);
-        assert_eq!(m.dead_vertices, 0);
-        let indices = m.indices.resident_mut();
-        assert_eq!(
-            indices[n + 2],
-            n as u32 + 2,
-            "a moved slot's indices follow it"
-        );
+        both(|| {
+            let mut gpu = gpu();
+            let mut m = ResidentMeshes::new();
+            let n = COMPACT_FLOOR / 2;
+            m.begin();
+            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), n);
+            place(&mut m, &mut gpu, Owner::Mesh(0), None, lowered(1, 0.5), n);
+            m.finish(&mut gpu, 1, 1);
+            // The path grows: it lies past the mesh, and its old range is dead.
+            m.begin();
+            assert_eq!(
+                place(
+                    &mut m,
+                    &mut gpu,
+                    Owner::Path(0),
+                    None,
+                    lowered(2, 0.5),
+                    n + 1
+                ),
+                (2 * n as u32, n as u32 + 1)
+            );
+            place(&mut m, &mut gpu, Owner::Mesh(0), None, lowered(1, 0.5), n);
+            m.finish(&mut gpu, 1, 1);
+            assert_eq!(m.dead_vertices, n);
+            // Both grown, the dead outnumber the live: the next frame starts over.
+            m.begin();
+            place(
+                &mut m,
+                &mut gpu,
+                Owner::Path(0),
+                None,
+                lowered(3, 0.5),
+                n + 2,
+            );
+            place(
+                &mut m,
+                &mut gpu,
+                Owner::Mesh(0),
+                None,
+                lowered(2, 0.5),
+                n + 1,
+            );
+            m.finish(&mut gpu, 1, 1);
+            assert!(m.dead_vertices * 2 > m.vertices.len());
+            m.begin();
+            assert_eq!(
+                m.indices_of(Owner::Path(0)),
+                None,
+                "every slot is laid out again"
+            );
+            assert_eq!(
+                place(
+                    &mut m,
+                    &mut gpu,
+                    Owner::Path(0),
+                    None,
+                    lowered(3, 0.5),
+                    n + 2
+                ),
+                (0, n as u32 + 2)
+            );
+            assert_eq!(
+                place(
+                    &mut m,
+                    &mut gpu,
+                    Owner::Mesh(0),
+                    None,
+                    lowered(2, 0.5),
+                    n + 1
+                ),
+                (n as u32 + 2, n as u32 + 1)
+            );
+            m.finish(&mut gpu, 1, 1);
+            assert_eq!(m.dead_vertices, 0);
+            assert_eq!(
+                m.indices.get(n + 2),
+                n as u32 + 2,
+                "a moved slot's indices follow it"
+            );
+        });
+    }
+
+    #[test]
+    fn each_frame_sees_every_write_before_it_whichever_buffer_it_lies_in() {
+        both(|| {
+            let mut gpu = gpu();
+            let mut m = ResidentMeshes::new();
+            let mut frame = |m: &mut ResidentMeshes, a: f32, b: f32| {
+                m.begin();
+                place(m, &mut gpu, Owner::Path(0), None, lowered(1, a), 3);
+                place(m, &mut gpu, Owner::Path(1), None, lowered(1, b), 3);
+                m.finish(&mut gpu, 2, 0);
+            };
+            frame(&mut m, 0.1, 0.2);
+            frame(&mut m, 0.3, 0.2);
+            frame(&mut m, 0.3, 0.4);
+            frame(&mut m, 0.3, 0.4);
+            assert_eq!(m.vertices.get(0).color, [0.3; 4]);
+            assert_eq!(m.vertices.get(3).color, [0.4; 4]);
+            assert_eq!(m.indices.get(4), 4);
+        });
     }
 
     #[test]
     fn a_capture_lowers_a_slot_apart_and_lets_it_go_once_it_stops() {
-        let mut gpu = CpuRaster::new();
-        let mut m = ResidentMeshes::new();
-        m.begin();
-        let main = place(&mut m, Owner::Path(0), None, lowered(1, 0.5), 3);
-        let under = place(&mut m, Owner::Path(0), Some(0), lowered(1, 0.25), 3);
-        assert_ne!(main, under, "the capture's origin is not the main walk's");
-        m.finish(&mut gpu, 1, 0);
-        m.begin();
-        assert_eq!(
-            place(&mut m, Owner::Path(0), Some(0), lowered(1, 0.25), 3),
-            under
-        );
-        m.finish(&mut gpu, 1, 0);
-        assert_eq!(m.dead_vertices, 0);
-        m.begin();
-        m.finish(&mut gpu, 1, 0);
-        assert_eq!(
-            m.dead_vertices, 3,
-            "the capture no frame lowers is left behind"
-        );
-        assert_eq!(m.indices_of(Owner::Path(0)), Some(main));
-        // A slot past the store's end goes too.
-        m.begin();
-        m.finish(&mut gpu, 0, 0);
-        assert_eq!(m.indices_of(Owner::Path(0)), None);
+        both(|| {
+            let mut gpu = gpu();
+            let mut m = ResidentMeshes::new();
+            m.begin();
+            let main = place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+            let under = place(
+                &mut m,
+                &mut gpu,
+                Owner::Path(0),
+                Some(0),
+                lowered(1, 0.25),
+                3,
+            );
+            assert_ne!(main, under, "the capture's origin is not the main walk's");
+            m.finish(&mut gpu, 1, 0);
+            m.begin();
+            assert_eq!(
+                place(
+                    &mut m,
+                    &mut gpu,
+                    Owner::Path(0),
+                    Some(0),
+                    lowered(1, 0.25),
+                    3
+                ),
+                under
+            );
+            m.finish(&mut gpu, 1, 0);
+            assert_eq!(m.dead_vertices, 0);
+            m.begin();
+            m.finish(&mut gpu, 1, 0);
+            assert_eq!(
+                m.dead_vertices, 3,
+                "the capture no frame lowers is left behind"
+            );
+            assert_eq!(m.indices_of(Owner::Path(0)), Some(main));
+            // A slot past the store's end goes too.
+            m.begin();
+            m.finish(&mut gpu, 0, 0);
+            assert_eq!(m.indices_of(Owner::Path(0)), None);
+        });
     }
 }

@@ -4612,6 +4612,7 @@ impl Renderer {
                         .chain([opacity, ox, oy, scale, origin[0], origin[1]]),
                 );
                 let (start, count) = self.meshes.place(
+                    backend,
                     Owner::Path(id.index()),
                     target.capture(),
                     lowered,
@@ -4647,6 +4648,7 @@ impl Renderer {
                     place.scale.into_iter().chain(place.offset).chain(origin),
                 );
                 let (start, count) = self.meshes.place(
+                    backend,
                     Owner::Mesh(id.index()),
                     target.capture(),
                     lowered,
