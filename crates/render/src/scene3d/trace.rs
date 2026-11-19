@@ -158,7 +158,8 @@ impl TracedWorld {
     /// when a group holding the mesh is uploaded: the texels' points found
     /// here, the sun's and the sky's rays traced there (each texel turning
     /// the sequence as the CPU's does, so the two bake alike), the texels
-    /// no triangle covers filled from their neighbours four rings out.
+    /// no triangle covers filled from their neighbours four rings out; the
+    /// sun's distance field made there too where the sun's `field` asks.
     /// Where the device cannot trace the world it bakes all lit. `None`
     /// for a size of no texels.
     pub fn lightmap(
@@ -176,8 +177,14 @@ impl TracedWorld {
         let texels = texels(mesh, &at, size);
         let half = |v: f32| f32_to_f16(v);
         let mut points = [0, 1, 2].map(|_| Vec::with_capacity(texels.len()));
+        let mut steps = [0, 1].map(|_| Vec::with_capacity(texels.len()));
         for t in &texels {
-            let (hi, lo, n) = match t {
+            let [across, down] = t.map_or([[0; 4]; 2], |t| {
+                [t.across, t.down].map(|v| [half(v[0]), half(v[1]), half(v[2]), 0])
+            });
+            steps[0].push(across);
+            steps[1].push(down);
+            let (hi, lo, n) = match t.map(|t| (t.p, t.n)) {
                 Some((p, n)) => {
                     let hi = p.map(half);
                     let lo: [u16; 3] = core::array::from_fn(|k| half(p[k] - f16_to_f32(hi[k])));
@@ -199,10 +206,12 @@ impl TracedWorld {
             height: h,
             sun: Vec::new(),
             sky: None,
+            field: None,
             lamps: None,
             device: Some(Arc::new(DeviceLightmap {
                 world: Arc::clone(self),
                 points,
+                steps,
                 sun,
                 sky,
                 lamps: Vec::new(),

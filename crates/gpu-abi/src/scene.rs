@@ -331,11 +331,20 @@ pub enum SceneProgram {
     /// ([`shade_ao_depth_down`]). Uniform slot 1 holds the [`AoUniforms`],
     /// its texel the level's.
     AoDepthDown = 56,
+    /// A device lightmap's hard sun shadow ([`shade_lightmap_mask`]): at
+    /// each of [`SUN_FIELD_SPLIT`]² points over a texel, whether the sun's
+    /// centre is seen, a bit each. Uniform slot 1 holds the bake's
+    /// [`TraceUniforms`].
+    LightmapMask = 57,
+    /// A device lightmap's sun as a distance field
+    /// ([`shade_lightmap_field`]): the baked and filled lightmap in slot 6
+    /// with its blue and alpha the field the masks in slot 7 make.
+    LightmapField = 58,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 57] = [
+    pub const ALL: [SceneProgram; 59] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -393,6 +402,8 @@ impl SceneProgram {
         SceneProgram::LightmapLamp,
         SceneProgram::LightmapPack,
         SceneProgram::AoDepthDown,
+        SceneProgram::LightmapMask,
+        SceneProgram::LightmapField,
     ];
 
     /// The vertex layout it reads.
@@ -507,6 +518,8 @@ impl SceneProgram {
                 | SceneProgram::LightmapLamp
                 | SceneProgram::LightmapPack
                 | SceneProgram::AoDepthDown
+                | SceneProgram::LightmapMask
+                | SceneProgram::LightmapField
         )
     }
 
@@ -1342,7 +1355,8 @@ pub struct MaterialUniforms {
     pub sheen: [f32; 4],
     /// Under [`MATERIAL_PARALLAX`]: how deep its height (the normal map's
     /// alpha) reaches, in units of its first texture coordinates; then
-    /// unused.
+    /// unused; then, under [`MATERIAL_BAKED_SUN`], the lightmap's width and
+    /// height in texels, which its sun field's edge is filtered by.
     pub parallax: [f32; 4],
     /// The band of each 4 × 4 block's dither thresholds a draw in it keeps
     /// ([`dither_band`]; `0.0` all of them), over what its instances keep:
@@ -2292,6 +2306,7 @@ mod post;
 mod screen;
 mod shade;
 mod splats;
+mod sun_field;
 mod sway;
 mod trace;
 mod water;
@@ -2328,15 +2343,21 @@ pub use splats::{
     SplatUniforms, SplatVertex, shade_splat, shade_splat_depth, splat_instance, splat_seed,
     splat_vertex, splat_vertex_above,
 };
+pub use sun_field::{
+    FieldTexel, SUN_FIELD_MASK_SLOT, SUN_FIELD_MOST_WIDTH, SUN_FIELD_REACH, SUN_FIELD_SPLIT,
+    SUN_FIELD_STEP_SLOTS, SUN_FIELD_WIDEST, SunEdge, pack_sun_field, sun_field_edge,
+    sun_field_offset, sun_field_width, sun_from_field,
+};
 pub use sway::sway;
 pub use trace::{
     LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, TRACE_ALBEDO_SLOT, TRACE_DIMS,
     TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_PASSES,
     TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_NORMAL_SLOT, TRACE_STEPS, TRACE_TRIANGLE_TEXELS,
     TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, bake_sample, shade_lightmap_bake,
-    shade_lightmap_dilate, shade_lightmap_lamp, shade_lightmap_pack, shade_trace,
-    shade_trace_filter, shade_trace_guide, shade_trace_show, trace_enter, trace_frame, trace_held,
-    trace_luminance, trace_meet, trace_path, trace_pcg, trace_random, trace_ray,
+    shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask,
+    shade_lightmap_pack, shade_trace, shade_trace_filter, shade_trace_guide, shade_trace_show,
+    trace_enter, trace_frame, trace_held, trace_luminance, trace_meet, trace_path, trace_pcg,
+    trace_random, trace_ray,
 };
 pub use water::{
     shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,

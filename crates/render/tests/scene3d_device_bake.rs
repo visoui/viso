@@ -218,6 +218,62 @@ fn lamps_baked_on_the_device_draw_as_lamps_baked_on_the_cpu() {
     }
 }
 
+#[test]
+fn a_coarse_maps_sun_field_draws_its_shadow_as_a_fine_maps() {
+    // The ground at two texels a unit, and at forty.
+    let mut coarse = scene();
+    coarse.ground = coarse.ground.mesh.unwrap(0.5, 256);
+    let mut fine = scene();
+    fine.ground = fine.ground.mesh.unwrap(0.025, 1024);
+    let baked = |s: &Scene, field: bool| {
+        let sun = SunBake { field, ..s.sun };
+        let size = s.ground.size;
+        s.world
+            .lightmap(&s.ground.mesh, Mat4::IDENTITY, size, Some(sun), None)
+            .expect("a lightmap")
+    };
+    let truth = drawn(&mut CpuRaster::new(), &fine, &baked(&fine, false));
+    let plain = drawn(&mut CpuRaster::new(), &coarse, &baked(&coarse, false));
+    let sharp = drawn(&mut CpuRaster::new(), &coarse, &baked(&coarse, true));
+    let (off_plain, off_sharp) = (differing(&truth, &plain, 8), differing(&truth, &sharp, 8));
+    assert!(
+        off_sharp * 3 < off_plain,
+        "{off_sharp} pixels off with the field, {off_plain} without"
+    );
+    // Baked on the device alike, there and on every device here.
+    let on_device = coarse
+        .traced
+        .lightmap(
+            &coarse.ground.mesh,
+            Mat4::IDENTITY,
+            coarse.ground.size,
+            Some(coarse.sun),
+            None,
+        )
+        .expect("a lightmap");
+    let device = drawn(&mut CpuRaster::new(), &coarse, &on_device);
+    let off = differing(&sharp, &device, 4);
+    assert!(off * 200 < (W * H) as usize, "{off} pixels apart");
+    for (name, px) in on_devices(&Coarse(on_device)) {
+        let off = differing(&sharp, &px, 4);
+        assert!(
+            off * 200 < (W * H) as usize,
+            "{off} pixels differ between the CPU's field and {name}'s"
+        );
+    }
+}
+
+/// A lightmap of the ground at two texels a unit.
+struct Coarse(Lightmap);
+
+impl Draw for Coarse {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let mut s = scene();
+        s.ground = s.ground.mesh.unwrap(0.5, 256);
+        drawn(gpu, &s, &self.0)
+    }
+}
+
 struct Baked(Lightmap);
 
 impl Draw for Baked {

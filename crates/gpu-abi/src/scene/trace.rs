@@ -26,6 +26,10 @@
 //!   2  the other edge, blue            5  the third's
 //! ```
 
+use super::sun_field::{
+    FieldTexel, SUN_FIELD_MASK_SLOT, SUN_FIELD_REACH, SUN_FIELD_SPLIT, SUN_FIELD_STEP_SLOTS,
+    SUN_FIELD_WIDEST, pack_sun_field, sun_field_edge, sun_field_offset, sun_field_width,
+};
 use super::{FrameUniforms, LIGHT_MAP_SLOT, SceneTextures, sh_irradiance, tonemap};
 
 /// The texels a row of the world texture holds.
@@ -958,6 +962,116 @@ pub fn shade_lightmap_pack(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneText
         [0.0; 2],
     );
     super::pack_lamp(xyz(c)).map(|b| f32::from(b) / 255.0)
+}
+
+/// A [`SceneProgram::LightmapMask`](super::SceneProgram::LightmapMask)
+/// fragment at clip-space point `ndc` of a `t.view[0] × t.view[1]`
+/// lightmap: where a triangle covers its texel, bit `k` set where point
+/// `k` of its [`SUN_FIELD_SPLIT`]² ([`sun_field_offset`], on its tangent
+/// plane by its steps in [`SUN_FIELD_STEP_SLOTS`]) sees the sun's centre
+/// toward `t.sun`, the low byte in red and the high in green, and `1` in
+/// alpha; zero elsewhere.
+pub fn shade_lightmap_mask(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let (w, h) = (t.view[0], t.view[1]);
+    let (x, y) = pixel_of(ndc, w, h);
+    let Some(c) = field_texel(tex, x, y, w, h) else {
+        return [0.0; 4];
+    };
+    let toward = xyz(t.sun);
+    let lift = t.world[2];
+    let mut mask = 0u32;
+    if dot(toward, c.n) > 0.0 {
+        for k in 0..SUN_FIELD_SPLIT * SUN_FIELD_SPLIT {
+            let from = add(c.at(sun_field_offset(k)), scale(c.n, lift));
+            if cast(t, tex, from, toward, -0.5 * lift, f32::MAX, true).is_none() {
+                mask |= 1 << k;
+            }
+        }
+    }
+    [
+        (mask & 255) as f32 / 255.0,
+        (mask >> 8) as f32 / 255.0,
+        0.0,
+        1.0,
+    ]
+}
+
+/// A [`SceneProgram::LightmapField`](super::SceneProgram::LightmapField)
+/// fragment at clip-space point `ndc`: the lightmap read in slot
+/// [`LIGHTMAP_BAKED_SLOT`] (baked and filled) with its blue and alpha the
+/// sun field ([`pack_sun_field`]) the hard masks in slot
+/// [`SUN_FIELD_MASK_SLOT`] make about the texel ([`sun_field_edge`]); the
+/// penumbra's width from what casts the nearest shadow within reach (a ray
+/// from it toward the sun's centre), and where none is within reach none,
+/// or the widest where the visibility over the disc is partial (a penumbra
+/// wider than the reach, which it then holds).
+pub fn shade_lightmap_field(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let (w, h) = (t.view[0], t.view[1]);
+    let (x, y) = pixel_of(ndc, w, h);
+    let c = tex.sample(
+        LIGHTMAP_BAKED_SLOT,
+        [(x + 0.5) / w, (y + 0.5) / h],
+        [0.0; 2],
+        [0.0; 2],
+    );
+    let texel = |dx: i32, dy: i32| {
+        let (qx, qy) = (x + dx as f32, y + dy as f32);
+        let q = field_texel(tex, qx, qy, w, h)?;
+        let m = tex.sample(
+            SUN_FIELD_MASK_SLOT,
+            [(qx + 0.5) / w, (qy + 0.5) / h],
+            [0.0; 2],
+            [0.0; 2],
+        );
+        let byte = |v: f32| (v * 255.0 + 0.5) as u32;
+        Some((q, byte(m[0]) | byte(m[1]) << 8))
+    };
+    let Some(edge) = sun_field_edge(texel) else {
+        let [f, w] = pack_sun_field(
+            if c[1] >= 0.5 {
+                SUN_FIELD_REACH
+            } else {
+                -SUN_FIELD_REACH
+            },
+            0.0,
+        );
+        return [c[0], c[1], f, w];
+    };
+    let lift = t.world[2];
+    let width = match edge.shadowed {
+        Some((p, n)) => {
+            let from = add(p, scale(n, lift));
+            match cast(t, tex, from, xyz(t.sun), -0.5 * lift, f32::MAX, false) {
+                Some((d, ..)) => sun_field_width(d, edge.size, t.sun[3]),
+                None => 0.0,
+            }
+        }
+        None if c[1] > 0.02 && c[1] < 0.98 => SUN_FIELD_WIDEST,
+        None => 0.0,
+    };
+    let [f, w] = pack_sun_field(edge.distance, width);
+    [c[0], c[1], f, w]
+}
+
+/// Texel `(x, y)` of a `w × h` device lightmap as its sun field reads it,
+/// where a triangle covers it.
+fn field_texel(tex: &dyn SceneTextures, x: f32, y: f32, w: f32, h: f32) -> Option<FieldTexel> {
+    if x < 0.0 || y < 0.0 || x >= w || y >= h {
+        return None;
+    }
+    let uv = [(x + 0.5) / w, (y + 0.5) / h];
+    let read = |slot: usize| tex.sample(slot, uv, [0.0; 2], [0.0; 2]);
+    let [hi, lo, n] = LIGHTMAP_POINT_SLOTS.map(read);
+    if hi[3] < 0.5 {
+        return None;
+    }
+    let [across, down] = SUN_FIELD_STEP_SLOTS.map(|s| xyz(read(s)));
+    Some(FieldTexel {
+        p: add(xyz(hi), xyz(lo)),
+        n: unit(xyz(n)),
+        across,
+        down,
+    })
 }
 
 #[cfg(test)]

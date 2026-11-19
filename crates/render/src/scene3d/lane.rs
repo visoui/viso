@@ -1659,7 +1659,7 @@ pub(crate) struct SceneLane {
     /// and the bake's and a ring's pipelines.
     bakes: Vec<baking::Bake>,
     bake_worlds: Vec<baking::BakeWorld>,
-    bake_pipelines: Option<[PipelineId; 5]>,
+    bake_pipelines: Option<[PipelineId; 7]>,
     /// A fill's shadow casters.
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
@@ -1938,15 +1938,15 @@ impl SceneLane {
                             render_target: false,
                             label: "scene-lightmap",
                         });
-                        let texels: Vec<u8> = match &l.sky {
-                            Some(sky) => l
-                                .sun
-                                .iter()
-                                .zip(sky)
-                                .flat_map(|(&s, &k)| [k, s, 0, 255])
-                                .collect(),
-                            None => l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect(),
-                        };
+                        // The sky in red, the sun in green, its field in blue
+                        // and alpha where it holds one.
+                        let texels: Vec<u8> = (0..l.sun.len())
+                            .flat_map(|i| {
+                                let sky = l.sky.as_ref().map_or(255, |k| k[i]);
+                                let [f, w] = l.field.as_ref().map_or([0, 255], |f| f[i]);
+                                [sky, l.sun[i], f, w]
+                            })
+                            .collect();
                         backend.write_texture(texture, 0, 0, l.width, l.height, &texels);
                         (texture, None)
                     }
@@ -1986,6 +1986,9 @@ impl SceneLane {
                     flags |= MATERIAL_BAKED_LAMPS | (MATERIAL_UV1 << 4);
                 }
                 uniforms.mode[3] = flags as f32;
+                // The lightmap's size, its sun field's edge filtered by.
+                uniforms.parallax[2] = l.width as f32;
+                uniforms.parallax[3] = l.height as f32;
                 // Tiled maps keep their sampler; a lightmap alone clamps.
                 let sampler = match maps[..3].iter().any(Option::is_some) {
                     true => self

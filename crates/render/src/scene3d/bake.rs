@@ -600,22 +600,27 @@ impl Default for OcclusionBake {
 
 /// How a bake takes the sun: unit `toward` it, `rays` over its disc of
 /// `spread` radians across (a wider one softens a shadow's edge with its
-/// distance from what casts it).
+/// distance from what casts it); with `field`, its shadow as a distance
+/// field too (`viso_gpu::scene::sun_from_field`), which keeps the
+/// shadow's shape and sharpness however few texels span it, at a ray more
+/// a sixteenth of a texel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SunBake {
     pub toward: [f32; 3],
     pub spread: f32,
     pub rays: u32,
+    pub field: bool,
 }
 
 impl SunBake {
     /// The sun toward `toward` (made unit), a degree across, 16 rays a
-    /// texel.
+    /// texel, its shadow as a distance field too.
     pub fn new(toward: [f32; 3]) -> SunBake {
         SunBake {
             toward: unit(toward),
             spread: 0.0175,
             rays: 16,
+            field: true,
         }
     }
 }
@@ -822,7 +827,7 @@ impl BakeScene {
         let mut out = vec![[0u8; 4]; (w * h) as usize];
         parallel(&mut out, w as usize, |start, chunk| {
             for (k, out) in chunk.iter_mut().enumerate() {
-                let Some((p, n)) = texels[start + k] else {
+                let Some(TexelPoint { p, n, .. }) = texels[start + k] else {
                     continue;
                 };
                 let seed = (start + k) as u32 ^ 0x2c1b_3c6d;
@@ -883,7 +888,7 @@ impl BakeScene {
         let mut lit = vec![[255u8; 2]; (w * h) as usize];
         parallel(&mut lit, w as usize, |start, chunk| {
             for (k, out) in chunk.iter_mut().enumerate() {
-                let Some((p, n)) = texels[start + k] else {
+                let Some(TexelPoint { p, n, .. }) = texels[start + k] else {
                     continue;
                 };
                 let seed = (start + k) as u32;
@@ -902,13 +907,115 @@ impl BakeScene {
         if sky.is_some() {
             map.sky = Some(lit.iter().map(|l| l[1]).collect());
         }
+        if let Some(sun) = sun.filter(|s| s.field) {
+            map.field = Some(self.sun_field(&texels, &map.sun, size, &sun));
+        }
         Some(map)
+    }
+
+    /// The sun field of a lightmap of `texels`, its sun's visibility
+    /// `soft`, as the device's `LightmapMask` and `LightmapField` passes
+    /// make it: each texel's hard shadow at its points, then its distance
+    /// to the edge and the penumbra there.
+    fn sun_field(
+        &self,
+        texels: &[Option<TexelPoint>],
+        soft: &[u8],
+        [w, h]: [u32; 2],
+        sun: &SunBake,
+    ) -> Vec<[u8; 2]> {
+        use viso_gpu::scene::{
+            FieldTexel, SUN_FIELD_REACH, SUN_FIELD_SPLIT, SUN_FIELD_WIDEST, pack_sun_field,
+            sun_field_edge, sun_field_offset, sun_field_width,
+        };
+        let lift = self.offset();
+        let toward = sun.toward;
+        let place = |t: &TexelPoint| FieldTexel {
+            p: t.p,
+            n: t.n,
+            across: t.across,
+            down: t.down,
+        };
+        let mut masks = vec![0u32; texels.len()];
+        parallel(&mut masks, w as usize, |start, chunk| {
+            for (k, mask) in chunk.iter_mut().enumerate() {
+                let Some(t) = &texels[start + k] else {
+                    continue;
+                };
+                if dot(toward, t.n) <= 0.0 {
+                    continue;
+                }
+                let c = place(t);
+                for j in 0..SUN_FIELD_SPLIT * SUN_FIELD_SPLIT {
+                    let from = add(c.at(sun_field_offset(j)), scale(t.n, lift));
+                    if self.cast(from, toward, -0.5 * lift, f32::MAX, true) == f32::MAX {
+                        *mask |= 1 << j;
+                    }
+                }
+            }
+        });
+        let cos_edge = (sun.spread * 0.5).cos();
+        let to_byte = |v: f32| (v * 255.0 + 0.5) as u8;
+        let mut out = vec![[0u8; 2]; texels.len()];
+        parallel(&mut out, w as usize, |start, chunk| {
+            for (k, out) in chunk.iter_mut().enumerate() {
+                let i = start + k;
+                let (x, y) = ((i % w as usize) as i32, (i / w as usize) as i32);
+                let texel = |dx: i32, dy: i32| {
+                    let (qx, qy) = (x + dx, y + dy);
+                    if qx < 0 || qy < 0 || qx >= w as i32 || qy >= h as i32 {
+                        return None;
+                    }
+                    let j = (qy * w as i32 + qx) as usize;
+                    texels[j].as_ref().map(|t| (place(t), masks[j]))
+                };
+                let g = f32::from(soft[i]) / 255.0;
+                let [f, a] = match sun_field_edge(texel) {
+                    None => pack_sun_field(
+                        if g >= 0.5 {
+                            SUN_FIELD_REACH
+                        } else {
+                            -SUN_FIELD_REACH
+                        },
+                        0.0,
+                    ),
+                    Some(edge) => {
+                        let width = match edge.shadowed {
+                            Some((p, n)) => {
+                                let from = add(p, scale(n, lift));
+                                let d = self.cast(from, toward, -0.5 * lift, f32::MAX, false);
+                                if d < f32::MAX {
+                                    sun_field_width(d, edge.size, cos_edge)
+                                } else {
+                                    0.0
+                                }
+                            }
+                            None if g > 0.02 && g < 0.98 => SUN_FIELD_WIDEST,
+                            None => 0.0,
+                        };
+                        pack_sun_field(edge.distance, width)
+                    }
+                };
+                *out = [to_byte(f), to_byte(a)];
+            }
+        });
+        out
     }
 }
 
-/// The world position and normal at each texel centre of `size` a triangle
-/// of `mesh` covers at its second texture coordinates.
-pub(super) fn texels(mesh: &SceneMesh, at: &Mat4, size: [u32; 2]) -> Vec<Option<(V3, V3)>> {
+/// A lightmap texel's place in the world: its point and unit normal, and
+/// how far the world moves a texel right and a texel down the map there.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TexelPoint {
+    pub(super) p: V3,
+    pub(super) n: V3,
+    pub(super) across: V3,
+    pub(super) down: V3,
+}
+
+/// Each texel centre of `size` a triangle of `mesh` covers at its second
+/// texture coordinates, placed in the world.
+pub(super) fn texels(mesh: &SceneMesh, at: &Mat4, size: [u32; 2]) -> Vec<Option<TexelPoint>> {
     let [w, h] = size;
     let normals = at.invert().transpose();
     let mut out = vec![None; (w * h) as usize];
@@ -934,6 +1041,12 @@ pub(super) fn texels(mesh: &SceneMesh, at: &Mat4, size: [u32; 2]) -> Vec<Option<
         if area.abs() < 1e-12 {
             continue;
         }
+        // The world's steps along the map: the edges' world over their
+        // texels, solved.
+        let (e1, e2) = (sub(p[b], p[a]), sub(p[c], p[a]));
+        let (m00, m01, m10, m11) = (ub[0] - ua[0], uc[0] - ua[0], ub[1] - ua[1], uc[1] - ua[1]);
+        let across = scale(sub(scale(e1, m11), scale(e2, m10)), 1.0 / area);
+        let down = scale(sub(scale(e2, m00), scale(e1, m01)), 1.0 / area);
         let x0 = ua[0].min(ub[0]).min(uc[0]).floor().max(0.0) as u32;
         let y0 = ua[1].min(ub[1]).min(uc[1]).floor().max(0.0) as u32;
         let x1 = (ua[0].max(ub[0]).max(uc[0]).ceil() as u32).min(w);
@@ -954,7 +1067,12 @@ pub(super) fn texels(mesh: &SceneMesh, at: &Mat4, size: [u32; 2]) -> Vec<Option<
                 if slot.is_none() {
                     let pos = add(add(scale(p[a], wa), scale(p[b], wb)), scale(p[c], wc));
                     let nor = unit(add(add(scale(n[a], wa), scale(n[b], wb)), scale(n[c], wc)));
-                    *slot = Some((pos, nor));
+                    *slot = Some(TexelPoint {
+                        p: pos,
+                        n: nor,
+                        across,
+                        down,
+                    });
                 }
             }
         }
@@ -1284,6 +1402,88 @@ mod tests {
         let u_ = (t0[0] + (t3[0] - t0[0]) * fx) * u.size[0] as f32;
         let v_ = (t0[1] + (t3[1] - t0[1]) * fz) * u.size[1] as f32;
         (v_ as u32 * u.size[0] + u_ as u32) as usize
+    }
+
+    #[test]
+    fn the_suns_field_keeps_a_coarse_maps_shadow_sharp_and_true() {
+        let floor = ground(4.0, 0.0);
+        let block = cube();
+        // A box turned a third of a right angle, so its shadow's edges run
+        // across the texels, under the sun 45° up toward +x.
+        let turn =
+            viso_math::Quat::from_axis_angle(viso_math::Vec3::new(0.0, 1.0, 0.0), 0.5).to_mat4();
+        let at = Mat4::from_translation(viso_math::Vec3::new(0.0, 0.5, 0.0))
+            .mul(&turn)
+            .mul(&Mat4::from_scale(viso_math::Vec3::splat(0.5)));
+        let scene = BakeScene::new([(&floor, Mat4::IDENTITY), (&block, at)]);
+        // Four texels a unit.
+        let u = floor.unwrap(0.25, 512);
+        let sun = SunBake::new([1.0, 1.0, 0.0]);
+        let bake = |field: bool| {
+            scene
+                .lightmap(
+                    &u.mesh,
+                    Mat4::IDENTITY,
+                    u.size,
+                    Some(SunBake { field, ..sun }),
+                    None,
+                )
+                .expect("a map")
+        };
+        let (sharp, soft) = (bake(true), bake(false));
+        assert!(soft.field.is_none());
+        let field = sharp.field.as_ref().expect("a field");
+        // A map's channel at world (x, z), bilinear as the device reads it.
+        let extras = &u.mesh.extras;
+        let corner = |i: usize| (u.mesh.vertices[i].position, extras[i].uv1);
+        let ((p0, t0), (p3, t3)) = (corner(0), corner(3));
+        let [w, h] = u.size;
+        let read = |x: f32, z: f32, channel: &dyn Fn(usize) -> f32| {
+            let fx = (x - p0[0]) / (p3[0] - p0[0]);
+            let fz = (z - p0[2]) / (p3[2] - p0[2]);
+            let tx = (t0[0] + (t3[0] - t0[0]) * fx) * w as f32 - 0.5;
+            let ty = (t0[1] + (t3[1] - t0[1]) * fz) * h as f32 - 0.5;
+            let (ix, iy) = (tx.floor(), ty.floor());
+            let (ax, ay) = (tx - ix, ty - iy);
+            let at = |dx: f32, dy: f32| {
+                let qx = (ix + dx).clamp(0.0, w as f32 - 1.0) as u32;
+                let qy = (iy + dy).clamp(0.0, h as f32 - 1.0) as u32;
+                channel((qy * w + qx) as usize)
+            };
+            let top = at(0.0, 0.0) + (at(1.0, 0.0) - at(0.0, 0.0)) * ax;
+            let bottom = at(0.0, 1.0) + (at(1.0, 1.0) - at(0.0, 1.0)) * ax;
+            top + (bottom - top) * ay
+        };
+        let byte = |v: u8| f32::from(v) / 255.0;
+        let lift = scene.offset();
+        let toward = sun.toward;
+        let (mut off_sharp, mut off_soft, mut n) = (0.0f32, 0.0f32, 0);
+        for i in 0..120 {
+            for j in 0..120 {
+                let (x, z) = (-2.5 + i as f32 * 0.025, -1.5 + j as f32 * 0.025);
+                // Inside the box's foot nothing shows.
+                let local = turn
+                    .invert()
+                    .transform_point(viso_math::Vec3::new(x, 0.0, z));
+                if local.x.abs() < 0.55 && local.z.abs() < 0.55 {
+                    continue;
+                }
+                let blocked = scene.cast([x, lift, z], toward, -0.5 * lift, f32::MAX, true);
+                let truth = if blocked == f32::MAX { 1.0 } else { 0.0 };
+                let g = read(x, z, &|k| byte(sharp.sun[k]));
+                let f = read(x, z, &|k| byte(field[k][0]));
+                let a = read(x, z, &|k| byte(field[k][1]));
+                // Magnified ten times: a pixel a tenth of a texel.
+                let got = viso_gpu::scene::sun_from_field(g, f, a, 0.1);
+                off_sharp += (got - truth).abs();
+                off_soft += (read(x, z, &|k| byte(soft.sun[k])) - truth).abs();
+                n += 1;
+            }
+        }
+        let (off_sharp, off_soft) = (off_sharp / n as f32, off_soft / n as f32);
+        eprintln!("mean off the true shadow: field {off_sharp}, visibility {off_soft}");
+        assert!(off_sharp * 3.0 < off_soft, "{off_sharp} against {off_soft}");
+        assert!(off_sharp < 0.02, "{off_sharp}");
     }
 
     fn lamp_at(map: &[[u8; 4]], i: usize) -> [f32; 3] {

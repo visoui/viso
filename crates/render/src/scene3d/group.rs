@@ -128,6 +128,9 @@ pub struct Lightmap {
     pub(crate) height: u32,
     pub(crate) sun: Vec<u8>,
     pub(crate) sky: Option<Vec<u8>>,
+    /// The sun's shadow as a distance field at each texel, as
+    /// `viso_gpu::scene::pack_sun_field` stores it.
+    pub(crate) field: Option<Vec<[u8; 2]>>,
     pub(crate) lamps: Option<Vec<[u8; 4]>>,
     /// What the device bakes it from, for one baked there: its texels'
     /// points, its sun and sky left to the device.
@@ -143,6 +146,9 @@ pub struct Lightmap {
 pub(crate) struct DeviceLightmap {
     pub(crate) world: Arc<super::TracedWorld>,
     pub(crate) points: [Vec<[u16; 4]>; 3],
+    /// Each texel's world steps a texel right and a texel down the map,
+    /// half floats, for the sun's distance field.
+    pub(crate) steps: [Vec<[u16; 4]>; 2],
     pub(crate) sun: Option<super::SunBake>,
     pub(crate) sky: Option<super::OcclusionBake>,
     pub(crate) lamps: Vec<Light>,
@@ -164,6 +170,7 @@ impl Lightmap {
             height,
             sun,
             sky: None,
+            field: None,
             lamps: None,
             device: None,
         })

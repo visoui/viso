@@ -26,13 +26,13 @@ use crate::scene::{
     grass_vertex, impostor_corner, impostor_dominant, line_vertex, normalize, particle_vertex,
     shade_ao, shade_ao_blur, shade_ao_depth_down, shade_behind, shade_bloom_down, shade_bloom_up,
     shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather, shade_gi,
-    shade_glass, shade_grass, shade_lightmap_bake, shade_lightmap_dilate, shade_lightmap_lamp,
-    shade_lightmap_pack, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
-    shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
-    shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat,
-    shade_splat_depth, shade_ssr, shade_taa, shade_trace, shade_trace_filter, shade_trace_guide,
-    shade_trace_show, shade_water, shade_water_filter, shade_water_trace, skin_vertex, splat_seed,
-    splat_vertex_above, sway, water_vertex,
+    shade_glass, shade_grass, shade_lightmap_bake, shade_lightmap_dilate, shade_lightmap_field,
+    shade_lightmap_lamp, shade_lightmap_mask, shade_lightmap_pack, shade_line, shade_mesh_hooked,
+    shade_meter, shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak,
+    shade_motion_tile, shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts,
+    shade_sky, shade_splat, shade_splat_depth, shade_ssr, shade_taa, shade_trace,
+    shade_trace_filter, shade_trace_guide, shade_trace_show, shade_water, shade_water_filter,
+    shade_water_trace, skin_vertex, splat_seed, splat_vertex_above, sway, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -485,6 +485,8 @@ pub(super) fn run<P: Px>(
                 | SceneProgram::LightmapDilate
                 | SceneProgram::LightmapLamp
                 | SceneProgram::LightmapPack
+                | SceneProgram::LightmapMask
+                | SceneProgram::LightmapField
         ) {
             let Some(trace) = bound.trace() else {
                 continue;
@@ -1069,6 +1071,8 @@ fn shade(
         SceneProgram::LightmapDilate => Some(shade_lightmap_dilate(draw.trace, ndc, draw.bound)),
         SceneProgram::LightmapLamp => Some(shade_lightmap_lamp(draw.trace, ndc, draw.bound)),
         SceneProgram::LightmapPack => Some(shade_lightmap_pack(draw.trace, ndc, draw.bound)),
+        SceneProgram::LightmapMask => Some(shade_lightmap_mask(draw.trace, ndc, draw.bound)),
+        SceneProgram::LightmapField => Some(shade_lightmap_field(draw.trace, ndc, draw.bound)),
         p if p.moves() => shade_motion(draw.frame, draw.motion, &fragment, flat.moved, draw.bound),
         p if p.casts() => shade_depth_hooked(
             draw.frame,

@@ -1693,14 +1693,23 @@ static SCENE_LIGHTMAP_BINDINGS: SceneBindings = SceneBindings {
             name: "point_normal",
             sampler: 2,
         },
-        unread("unread3"),
-        unread("unread4"),
+        IrTexture {
+            name: "step_across",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "step_down",
+            sampler: 2,
+        },
         unread("unread5"),
         IrTexture {
             name: "baked_tex",
             sampler: 2,
         },
-        unread("unread7"),
+        IrTexture {
+            name: "mask_tex",
+            sampler: 2,
+        },
         IrTexture {
             name: "world_tex",
             sampler: 2,
@@ -2669,6 +2678,34 @@ pub fn scene_lightmap_pack_ir() -> ShaderIr {
     )
 }
 
+/// A device lightmap's hard sun shadow
+/// (`viso_gpu_abi::scene::SceneProgram::LightmapMask`), as
+/// `viso_gpu_abi::scene::shade_lightmap_mask` finds it.
+pub fn scene_lightmap_mask_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_LIGHTMAP_HELPERS,
+        SCENE_LIGHTMAP_MASK_FRAGMENT_BODY,
+    )
+}
+
+/// A device lightmap's sun as a distance field
+/// (`viso_gpu_abi::scene::SceneProgram::LightmapField`), as
+/// `viso_gpu_abi::scene::shade_lightmap_field` makes it.
+pub fn scene_lightmap_field_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_LIGHTMAP_HELPERS,
+        SCENE_LIGHTMAP_FIELD_FRAGMENT_BODY,
+    )
+}
+
 /// One level of the view's depth the ambient occlusion's far taps read
 /// (`viso_gpu_abi::scene::SceneProgram::AoDepthDown`), as
 /// `viso_gpu_abi::scene::shade_ao_depth_down` computes it.
@@ -3252,7 +3289,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 52] {
+pub fn scene_program_irs() -> [ShaderIr; 54] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3306,6 +3343,8 @@ pub fn scene_program_irs() -> [ShaderIr; 52] {
         scene_lightmap_lamp_ir(),
         scene_lightmap_pack_ir(),
         scene_ao_depth_down_ir(),
+        scene_lightmap_mask_ir(),
+        scene_lightmap_field_ir(),
     ]
 }
 
@@ -7192,6 +7231,22 @@ static inline float2 uv_set(uint bits, uint flag, float2 first, float2 second) {
     return (bits & flag) != 0u ? second : first;
 }
 
+// The sun's visibility a lightmap texel holds: `soft` over the sun's disc,
+// shaped by its distance field (`field` the distance to the hard shadow's
+// edge over eight texels about a half, `width` the penumbra over twelve)
+// where it holds one (`width` below one), its edge at least `footprint`
+// (the texels a pixel spans) wide.
+static inline float sun_from_field(float soft, float field, float width, float footprint) {
+    if (width > 0.998039) {
+        return soft;
+    }
+    float d = (field - 0.5) * 8.0;
+    float w = width * 12.0;
+    float sharp = clamp(0.5 + d / max(max(w, footprint), 0.015625), 0.0, 1.0);
+    float k = clamp((11.952941 - w) * 0.25, 0.0, 1.0);
+    return soft + (sharp - soft) * k;
+}
+
 // The GGX distribution of microfacet normals at `nh`, for roughness squared
 // squared `a2`.
 static inline float ggx(float nh, float a2) {
@@ -9586,7 +9641,11 @@ if (mode.x > 1.5) {
         }
         // A lightmap's baked sun, past the cascades' reach as well.
         if ((bits & 256u) != 0u) {
-            shadow = min(shadow, occ_map.y);
+            float2 lsize = float4(material.parallax).zw;
+            float2 ldx = uv_set(bits, 32u, uv_dx, uv1_dx) * lsize;
+            float2 ldy = uv_set(bits, 32u, uv_dy, uv1_dy) * lsize;
+            float lfoot = max(length(ldx), length(ldy));
+            shadow = min(shadow, sun_from_field(occ_map.y, occ_map.z, occ_map.w, lfoot));
         }
         float3 h = normalize(l + v);
         float nh = max(dot(n, h), 0.0);
@@ -11226,6 +11285,229 @@ if (sky_rays > 0) {
     sky = open / float(sky_rays);
 }
 return float4(sky, sun, 0.0, 1.0);"
+);
+
+const SCENE_LIGHTMAP_MASK_FRAGMENT_BODY: &str = concat!(
+    "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float4 world = float4(trace.world);
+float4 sunv = float4(trace.sun);
+float rows = world.w;
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
+float4 hi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+if (hi.w < 0.5) {
+    return float4(0.0);
+}
+float3 p = hi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+float3 n = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
+float3 across = step_across.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+float3 down = step_down.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+float lift = world.z;
+float tmin = -0.5 * lift;
+float3 l = sunv.xyz;
+uint mask = 0u;
+if (dot(l, n) > 0.0) {
+    for (int k = 0; k < 16; ++k) {
+        uint kk = uint(k);
+        float ox = (float(kk & 3u) + 0.5) * 0.25 - 0.5;
+        float oy = (float(kk >> 2u) + 0.5) * 0.25 - 0.5;
+        float3 off = p + across * ox + down * oy + n * lift;
+        float far = 3.0e38;
+",
+    scene_trace_blocked!(),
+    "\
+        if (blocked < 0.5) {
+            mask = mask | (1u << kk);
+        }
+    }
+}
+return float4(float(mask & 255u) / 255.0, float(mask >> 8u) / 255.0, 0.0, 1.0);"
+);
+
+const SCENE_LIGHTMAP_FIELD_FRAGMENT_BODY: &str = concat!(
+    "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float4 world = float4(trace.world);
+float4 sunv = float4(trace.sun);
+float rows = world.w;
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
+float4 c = baked_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float lit_side = 0.0;
+if (c.y >= 0.5) {
+    lit_side = 1.0;
+}
+// The texel's surface, or an uncovered one's first covered neighbour's
+// carried on to it.
+float3 cp = float3(0.0);
+float3 cn = float3(0.0, 1.0, 0.0);
+float3 ca = float3(0.0);
+float3 cd = float3(0.0);
+float found = 0.0;
+float4 chi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+if (chi.w > 0.5) {
+    cp = chi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+    cn = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
+    ca = step_across.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+    cd = step_down.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+    found = 1.0;
+}
+for (int r = 0; r < 8 && found < 0.5; ++r) {
+    float rx = 0.0;
+    float ry = 0.0;
+    if (r == 0) {
+        rx = -1.0;
+    }
+    if (r == 1) {
+        rx = 1.0;
+    }
+    if (r == 2) {
+        ry = -1.0;
+    }
+    if (r == 3) {
+        ry = 1.0;
+    }
+    if (r >= 4) {
+        rx = -1.0;
+        ry = -1.0;
+        if (r == 5 || r == 7) {
+            rx = 1.0;
+        }
+        if (r >= 6) {
+            ry = 1.0;
+        }
+    }
+    float rqx = x + rx;
+    float rqy = y + ry;
+    if (rqx >= 0.0 && rqy >= 0.0 && rqx < w && rqy < h) {
+        float2 ru = float2((rqx + 0.5) / w, (rqy + 0.5) / h);
+        float4 rhi = point_hi.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0)));
+        if (rhi.w > 0.5) {
+            ca = step_across.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz;
+            cd = step_down.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz;
+            cn = normalize(point_normal.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz);
+            cp = rhi.xyz + point_lo.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz - ca * rx - cd * ry;
+            found = 1.0;
+        }
+    }
+}
+if (found < 0.5) {
+    return float4(c.x, c.y, lit_side, 0.0);
+}
+float size = max(sqrt(length(ca) * length(cd)), 0.000000000001);
+// All lit or all shadowed about it: past the reach.
+float uniform_state = -1.0;
+float mixed = 0.0;
+for (int uy = 0; uy < 9 && mixed < 0.5; ++uy) {
+    for (int ux = 0; ux < 9 && mixed < 0.5; ++ux) {
+        float vx = x + float(ux) - 4.0;
+        float vy = y + float(uy) - 4.0;
+        if (vx >= 0.0 && vy >= 0.0 && vx < w && vy < h) {
+            float2 vu = float2((vx + 0.5) / w, (vy + 0.5) / h);
+            float4 vm = mask_tex.sample(point_samp, vu, gradient2d(float2(0.0), float2(0.0)));
+            if (vm.w > 0.5) {
+                float state = -2.0;
+                if (vm.x > 0.998 && vm.y > 0.998) {
+                    state = 1.0;
+                }
+                if (vm.x < 0.002 && vm.y < 0.002) {
+                    state = 0.0;
+                }
+                if (state < -1.5 || (uniform_state > -0.5 && state != uniform_state)) {
+                    mixed = 1.0;
+                }
+                uniform_state = state;
+            }
+        }
+    }
+}
+if (mixed < 0.5 && uniform_state > -0.5) {
+    float partial = 0.0;
+    if (c.y > 0.02 && c.y < 0.98) {
+        partial = 0.996078;
+    }
+    return float4(c.x, c.y, uniform_state, partial);
+}
+float to_lit = 3.0e38;
+float to_shadow = 3.0e38;
+float3 sp = float3(0.0);
+float3 sn = float3(0.0, 1.0, 0.0);
+for (int jy = 0; jy < 9; ++jy) {
+    float fy = float(jy) - 4.0;
+    for (int jx = 0; jx < 9; ++jx) {
+        float fx = float(jx) - 4.0;
+        float qx = x + fx;
+        float qy = y + fy;
+        if (qx >= 0.0 && qy >= 0.0 && qx < w && qy < h) {
+            float2 qu = float2((qx + 0.5) / w, (qy + 0.5) / h);
+            float4 qhi = point_hi.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0)));
+            if (qhi.w > 0.5) {
+                float3 qp = qhi.xyz + point_lo.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz;
+                float3 qn = normalize(point_normal.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz);
+                float off = length(qp - (cp + ca * fx + cd * fy));
+                if (off <= size * (0.5 + 0.125 * (fx * fx + fy * fy)) && dot(qn, cn) >= 0.5) {
+                    float4 mk = mask_tex.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0)));
+                    uint bits = uint(floor(mk.x * 255.0 + 0.5)) | (uint(floor(mk.y * 255.0 + 0.5)) << 8u);
+                    for (int ks = 0; ks < 16; ++ks) {
+                        uint kk = uint(ks);
+                        float sx = (float(kk & 3u) + 0.5) * 0.25 - 0.5;
+                        float sy = (float(kk >> 2u) + 0.5) * 0.25 - 0.5;
+                        float ex = fx + sx;
+                        float ey = fy + sy;
+                        float dd = sqrt(ex * ex + ey * ey);
+                        if (((bits >> kk) & 1u) == 1u) {
+                            to_lit = min(to_lit, dd);
+                        } else {
+                            if (dd < to_shadow) {
+                                float3 qa = step_across.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz;
+                                float3 qd = step_down.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz;
+                                to_shadow = dd;
+                                sp = qp + qa * sx + qd * sy;
+                                sn = qn;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+if (to_lit > 1.0e38 && to_shadow > 1.0e38) {
+    return float4(c.x, c.y, lit_side, 0.0);
+}
+float dist = 0.0;
+if (to_lit <= to_shadow) {
+    dist = min(to_shadow - 0.125, 4.0);
+} else {
+    dist = -min(to_lit - 0.125, 4.0);
+}
+float width = 0.0;
+float lift = world.z;
+if (abs(dist) < 4.0 && to_shadow < 1.0e38) {
+    float3 from = sp + sn * lift;
+    float3 dir = sunv.xyz;
+    float tmin = -0.5 * lift;
+",
+    scene_trace_nearest!(),
+    "\
+    if (tri >= 0.0) {
+        width = 2.0 * acos(clamp(sunv.w, -1.0, 1.0)) * best / size;
+    }
+} else {
+    if (c.y > 0.02 && c.y < 0.98) {
+        width = 12.0;
+    }
+}
+return float4(c.x, c.y, clamp(0.5 + dist / 8.0, 0.0, 1.0), clamp(width / 12.0, 0.0, 0.996078));"
 );
 
 const SCENE_LIGHTMAP_LAMP_FRAGMENT_BODY: &str = concat!(

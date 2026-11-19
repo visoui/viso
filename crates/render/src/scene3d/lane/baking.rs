@@ -1,9 +1,10 @@
 //! Lightmaps baked on the device: each queued when its group uploads, its
 //! points and its world's texture uploaded, then baked and dilated by the
-//! next render ahead of every scene's passes, its still lamps added one by
-//! one into half floats, dilated and packed into a baked lamp map; what it
-//! took let go of a few fills later. The lightmap and the lamp map stay
-//! with its group.
+//! next render ahead of every scene's passes, the sun's hard shadow found
+//! at points over each texel and made a distance field beside it, its
+//! still lamps added one by one into half floats, dilated and packed into
+//! a baked lamp map; what it took let go of a few fills later. The
+//! lightmap and the lamp map stay with its group.
 
 use std::sync::Arc;
 
@@ -11,8 +12,9 @@ use viso_gpu::backend::{
     DepthAttachment, DrawCommand, Geometry, InlineUniforms, RenderPass, RenderTarget,
 };
 use viso_gpu::scene::{
-    FrameUniforms, LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, SceneInstance,
-    SceneProgram, TEXTURE_SLOTS, TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms,
+    FrameUniforms, LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, SUN_FIELD_MASK_SLOT,
+    SUN_FIELD_STEP_SLOTS, SceneInstance, SceneProgram, TEXTURE_SLOTS, TRACE_WIDTH,
+    TRACE_WORLD_SLOT, TraceUniforms,
 };
 use viso_gpu::{
     BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -60,6 +62,8 @@ const DILATE: usize = 1;
 const LAMP: usize = 2;
 const DILATE_LAMPS: usize = 3;
 const PACK: usize = 4;
+const MASK: usize = 5;
+const FIELD: usize = 6;
 
 /// The pipeline of a bake's `program` into `format`.
 fn pipeline<B: GpuBackend>(
@@ -175,6 +179,16 @@ impl SceneLane {
                     SceneProgram::LightmapPack,
                     TextureFormat::Rgba8Unorm,
                 ),
+                pipeline(
+                    backend,
+                    SceneProgram::LightmapMask,
+                    TextureFormat::Rgba8Unorm,
+                ),
+                pipeline(
+                    backend,
+                    SceneProgram::LightmapField,
+                    TextureFormat::Rgba8Unorm,
+                ),
             ]);
         }
         let fill = self.fills;
@@ -235,6 +249,30 @@ impl SceneLane {
         });
         let mut textures = vec![scratch];
         textures.extend(points);
+        // With the sun's field, each texel's steps and the hard masks.
+        let field = device.sun.is_some_and(|s| s.field);
+        let step_maps = field.then(|| {
+            device.steps.each_ref().map(|texels| {
+                let t = backend.create_texture(&TextureDesc {
+                    render_target: false,
+                    ..target_desc("scene-lightmap-steps", TextureFormat::Rgba16Float)
+                });
+                let bytes: Vec<u8> = texels
+                    .iter()
+                    .flatten()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect();
+                backend.write_texture(t, 0, 0, w, h, &bytes);
+                t
+            })
+        });
+        let mask = field.then(|| {
+            backend.create_texture(&target_desc(
+                "scene-lightmap-mask",
+                TextureFormat::Rgba8Unorm,
+            ))
+        });
+        textures.extend(step_maps.into_iter().flatten().chain(mask));
         // The bake's block, a ring's and the last ring's.
         let world_of = &device.world;
         let base = TraceUniforms {
@@ -304,13 +342,16 @@ impl SceneLane {
                 Binding::Uniform(shared.spare),
             ];
             bindings.extend((0..TEXTURE_SLOTS).map(|s| {
+                let at = |slots: &[usize]| slots.iter().position(|&p| p == s);
                 Binding::Texture(match s {
                     TRACE_WORLD_SLOT => world,
                     LIGHTMAP_BAKED_SLOT => baked,
-                    s => LIGHTMAP_POINT_SLOTS
-                        .iter()
-                        .position(|&p| p == s)
-                        .map_or(shared.white, |k| points[k]),
+                    SUN_FIELD_MASK_SLOT => mask.unwrap_or(shared.white),
+                    _ => match (at(&SUN_FIELD_STEP_SLOTS), at(&LIGHTMAP_POINT_SLOTS)) {
+                        (Some(k), _) => step_maps.map_or(shared.white, |t| t[k]),
+                        (None, Some(k)) => points[k],
+                        (None, None) => shared.white,
+                    },
                 })
             }));
             bindings.extend([
@@ -323,17 +364,27 @@ impl SceneLane {
                 bindings,
             })
         };
-        // The bake into the target, then the rings back and forth, the
-        // last into the target again.
-        let mut steps = vec![(target, BAKE, group(backend, bake, shared.white))];
+        // The bake, then the rings back and forth, the last into the
+        // target again; with the sun's field into the scratch, the masks
+        // found and the field made from them into the target.
+        let (first, second) = if field {
+            (scratch, target)
+        } else {
+            (target, scratch)
+        };
+        let mut steps = vec![(first, BAKE, group(backend, bake, shared.white))];
         for k in 0..RINGS {
             let (from, into) = if k % 2 == 0 {
-                (target, scratch)
+                (first, second)
             } else {
-                (scratch, target)
+                (second, first)
             };
             let block = if k + 1 == RINGS { last } else { ring };
             steps.push((into, DILATE, group(backend, block, from)));
+        }
+        if let Some(mask) = mask {
+            steps.push((mask, MASK, group(backend, bake, shared.white)));
+            steps.push((target, FIELD, group(backend, bake, first)));
         }
         // Each lamp added to the ones before, back and forth between two
         // half float maps, the rings filled there (unlit past them), then
@@ -430,7 +481,7 @@ impl SceneLane {
 fn encode(
     stats: &mut SceneStats,
     shared: &Shared,
-    pipelines: &[PipelineId; 5],
+    pipelines: &[PipelineId; 7],
     b: &Bake,
     commands: &mut Vec<DrawCommand>,
     passes: &mut Vec<RenderPass>,

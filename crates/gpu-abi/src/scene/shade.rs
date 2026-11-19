@@ -1646,9 +1646,21 @@ pub fn shade_mesh_hooked(
             let mut color = [0.0f32; 3];
             if nl > 0.0 {
                 let mut shadow = shadow_visibility(frame, surface, scale(n_geom, side), tex);
-                // A lightmap's baked sun, past the cascades' reach as well.
+                // A lightmap's baked sun, past the cascades' reach as well,
+                // shaped by its distance field where it holds one.
                 if material.flags() & MATERIAL_BAKED_SUN != 0 {
-                    shadow = shadow.min(occ_map[1]);
+                    let size = [material.parallax[2], material.parallax[3]];
+                    let (dx, dy) = if bits & (MATERIAL_UV1 << 3) != 0 {
+                        (f.uv1_dx, f.uv1_dy)
+                    } else {
+                        (f.uv_dx, f.uv_dy)
+                    };
+                    let span =
+                        |d: [f32; 2]| ((d[0] * size[0]).powi(2) + (d[1] * size[1]).powi(2)).sqrt();
+                    let footprint = span(dx).max(span(dy));
+                    shadow = shadow.min(super::sun_from_field(
+                        occ_map[1], occ_map[2], occ_map[3], footprint,
+                    ));
                 }
                 let h = normalize(add(l, v));
                 let nh = dot(n, h).max(0.0);
