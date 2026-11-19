@@ -2,11 +2,12 @@
 //! scene's surfaces keep the environment's light out.
 //!
 //! The view's depth is drawn at half the target's size by the depth
-//! program; the occlusion program takes a dozen hemisphere taps about every
-//! texel's surface against it, and a depth-aware blur along each axis
-//! smooths the taps' noise without crossing a silhouette. The mesh program
-//! scales the environment's light — never the direct light — by the
-//! result at its pixel.
+//! program; the occlusion program searches it for the horizons about every
+//! texel's surface along a few slices of the view, and integrates the
+//! cosine-weighted light between them about the surface's normal; a
+//! depth-aware blur along each axis smooths the slices' noise without
+//! crossing a silhouette. The mesh program scales the environment's light
+//! — never the direct light — by the result at its pixel.
 
 /// How strongly, and over what reach, a scene's surfaces occlude the
 /// environment's light from each other.
@@ -23,6 +24,36 @@ pub struct AmbientOcclusion {
     /// to occlude it at least: surfaces closer together than this (a decal,
     /// layers of one wall) never shade each other.
     pub bias: f32,
+    /// How many slices and steps along each its horizons are searched by.
+    pub quality: AoQuality,
+}
+
+/// How finely ambient occlusion is searched for: slices of the view about
+/// each texel, and steps each way along each. More cost more and show less
+/// noise before the blur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AoQuality {
+    /// One slice of four steps a side: eight taps.
+    Low,
+    /// Two slices of four: sixteen taps.
+    #[default]
+    Medium,
+    /// Three slices of six: thirty-six taps.
+    High,
+    /// Four slices of eight: sixty-four taps, for stills.
+    Ultra,
+}
+
+impl AoQuality {
+    /// Its slices, and its steps each way along each.
+    pub fn search(self) -> (u32, u32) {
+        match self {
+            AoQuality::Low => (1, 4),
+            AoQuality::Medium => (2, 4),
+            AoQuality::High => (3, 6),
+            AoQuality::Ultra => (4, 8),
+        }
+    }
 }
 
 impl Default for AmbientOcclusion {
@@ -31,6 +62,7 @@ impl Default for AmbientOcclusion {
             strength: 0.7,
             radius: 0.5,
             bias: 0.02,
+            quality: AoQuality::Medium,
         }
     }
 }
@@ -41,6 +73,7 @@ impl AmbientOcclusion {
         strength: 0.0,
         radius: 0.0,
         bias: 0.0,
+        quality: AoQuality::Medium,
     };
 }
 

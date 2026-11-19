@@ -961,9 +961,9 @@ pub struct AoUniforms {
     /// Clip to world space, column-major: the inverse of the frame's
     /// `view_proj`, which a texel's depth is unprojected by.
     pub inv_view_proj: [f32; 16],
-    /// The hemisphere's radius, in world units; how far in front of a tap
-    /// a surface must stand to occlude it at least, and how much farther
-    /// per unit of distance from the camera.
+    /// The hemisphere's radius, in world units; how far off its surface
+    /// a point's horizons are measured from, and how much farther per unit
+    /// of distance from the camera; the slices of the view searched.
     pub params: [f32; 4],
     /// One texel of the passes' targets in their coordinates, then their
     /// width and height in texels.
@@ -975,7 +975,8 @@ pub struct AoUniforms {
     /// is looked up.
     pub prev_view_proj: [f32; 16],
     /// How far, in world units, light bounces from, then the largest
-    /// coordinates the fill before's picture holds.
+    /// coordinates the fill before's picture holds; the steps each way
+    /// along a slice the occlusion searches.
     pub gi: [f32; 4],
 }
 

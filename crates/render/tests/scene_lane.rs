@@ -920,9 +920,11 @@ fn draw_occlusion<B: GpuBackend>(
     frame.write_to(&mut frame_bytes);
     let block = viso_gpu::scene::AoUniforms {
         inv_view_proj: Mat4 { v: frame.view_proj }.invert().v,
-        params: [0.5, 0.02, 0.002, 0.0],
+        // Two slices of four steps: the default quality.
+        params: [1.0, 0.02, 0.002, 2.0],
         texel: [1.0 / W as f32, 1.0 / H as f32, W as f32, H as f32],
         step: [1.0 / W as f32, 0.0, 0.0, 0.0],
+        gi: [0.0, 0.0, 0.0, 4.0],
         ..Default::default()
     };
     let mut block_bytes = [0u8; viso_gpu::scene::AoUniforms::SIZE];

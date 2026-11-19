@@ -150,25 +150,33 @@ fn occlusion_distance(t: [f32; 4]) -> f32 {
     (v / 65535.0 * 16.0).exp2() - 1.0
 }
 
+/// The most texels a horizon search reaches across the occlusion's target:
+/// past it a near surface's radius is held, so its taps stay in the cache.
+pub const AO_REACH: f32 = 64.0;
+
 /// The ambient occlusion of the view's texel at clip-space `ndc`, packed
-/// with its distance from the camera (red the share of the hemisphere
-/// open, `1.0` unoccluded).
+/// with its distance from the camera (red the share of the cosine-weighted
+/// hemisphere's light that reaches it, `1.0` unoccluded).
 ///
 /// The surface there is unprojected from the view's depth; its normal comes
 /// from the neighbouring texels' points, each axis from the side nearer in
-/// depth so a silhouette lends it no false slope. Twelve taps spiral over
-/// the hemisphere about the normal, lifted off the tangent plane and
-/// denser near the point, turned per texel by a fixed noise; a tap is
-/// occluded by the surface its texel shows when that stands in front of
-/// it by more than the bias — so surfaces closer together than the bias
-/// never occlude each other — fading out where the surface is more than
-/// a radius farther or nearer than the point, a different object.
+/// depth so a silhouette lends it no false slope. The hemisphere is cut
+/// into slices through the view direction (`params[3]` of them, turned per
+/// texel by a fixed noise); along each slice the view's depth is searched
+/// both ways (`gi[3]` steps a side, denser near the point, out to the
+/// radius on screen) for the highest horizon, which falls back to the
+/// tangent plane over the last part of the radius so a far surface does
+/// not occlude; the light between the two horizons is integrated about the
+/// normal projected into the slice, exactly. Horizons are measured from the
+/// point lifted off its surface by the bias, so surfaces closer together
+/// than that never occlude each other.
 pub fn shade_ao(
     frame: &FrameUniforms,
     ao: &AoUniforms,
     ndc: [f32; 2],
     tex: &dyn SceneTextures,
 ) -> [f32; 4] {
+    use core::f32::consts::{FRAC_PI_2, PI};
     let inv = &ao.inv_view_proj;
     let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
     let uv = uv_of(ndc);
@@ -179,50 +187,86 @@ pub fn shade_ao(
     let p = unproject(inv, ndc, z);
     let d = length(sub(p, eye));
     let n = surface_normal(inv, eye, p, uv, ao.texel, tex);
-    let up = if n[1].abs() > 0.9 {
-        [1.0, 0.0, 0.0]
-    } else {
-        [0.0, 1.0, 0.0]
-    };
-    let t = normalize(cross(up, n));
-    let b = cross(n, t);
-    // Interleaved gradient noise of the texel: fixed, so it never crawls.
-    let px = (uv[0] * ao.texel[2]).floor();
-    let py = (uv[1] * ao.texel[3]).floor();
-    let inner = 0.06711056 * px + 0.00583715 * py;
-    let outer = 52.982_92 * (inner - inner.floor());
-    let rot = (outer - outer.floor()) * core::f32::consts::TAU;
+    let v = normalize(sub(eye, p));
     let radius = ao.params[0];
     let bias = ao.params[1] + d * ao.params[2];
-    let mut occ = 0.0f32;
-    for k in 0..AO_TAPS {
-        let kf = k as f32;
-        let fi = (kf + 0.5) / AO_TAPS as f32;
-        let ang = kf * 2.3999632 + rot;
-        let zt = 0.18 + 0.74 * fi;
-        let r = (1.0 - zt * zt).max(0.0).sqrt();
-        let reach = (0.2 + 0.8 * fi * fi) * radius;
-        let dir = add(
-            add(scale(t, ang.cos() * r), scale(b, ang.sin() * r)),
-            scale(n, zt),
-        );
-        let s = add(p, scale(dir, reach));
-        let c = frame.clip(s);
-        if c[3] > 0.0 {
-            let su = [c[0] / c[3] * 0.5 + 0.5, 0.5 - c[1] / c[3] * 0.5];
-            if su[0] > 0.0 && su[0] < 1.0 && su[1] > 0.0 && su[1] < 1.0 {
-                let sz = view_depth(tex, su);
-                if sz > 0.0 {
-                    let q = unproject(inv, ndc_of(su), sz);
-                    let sd = length(sub(q, eye));
-                    let ahead = length(sub(s, eye)) - sd;
-                    let range = 1.0 - smoothstep(radius, radius * 2.0, (d - sd).abs());
-                    occ += smoothstep(bias, bias * 2.0, ahead) * range;
+    let lifted = add(p, scale(n, bias));
+    let slices = (ao.params[3] as u32).max(1);
+    let steps = (ao.gi[3] as u32).max(1);
+    // The radius on screen, in texels: by the world one texel spans here.
+    let across = unproject(inv, [ndc[0] + 2.0 * ao.texel[0], ndc[1]], z);
+    let texel_world = length(sub(across, p)).max(1e-9);
+    let reach = (radius / texel_world).min(AO_REACH);
+    if reach < 1.0 {
+        return pack_occlusion(1.0, d);
+    }
+    // Interleaved gradient noise of the texel turns the slices and moves
+    // the steps: fixed, so it never crawls.
+    let px = (uv[0] * ao.texel[2]).floor();
+    let py = (uv[1] * ao.texel[3]).floor();
+    let ign = |x: f32, y: f32| {
+        let inner = 0.06711056 * x + 0.00583715 * y;
+        let outer = 52.982_92 * (inner - inner.floor());
+        outer - outer.floor()
+    };
+    let turn = ign(px, py);
+    let shift = ign(px + 5.588_238, py + 5.588_238);
+    // The horizon falls back to the tangent plane over the radius's last
+    // part.
+    let from = radius * 0.4;
+    let fall = |dist: f32| (1.0 - (dist - from) / (radius - from)).clamp(0.0, 1.0);
+    let mut seen = 0.0f32;
+    for i in 0..slices {
+        let phi = (i as f32 + turn) / slices as f32 * PI;
+        let (sy, sx) = phi.sin_cos();
+        let dir = [sx * ao.texel[0], sy * ao.texel[1]];
+        // The slice's direction in the world, square to the view.
+        let ahead = unproject(inv, ndc_of([uv[0] + dir[0], uv[1] + dir[1]]), z);
+        let t = sub(ahead, p);
+        let ortho = normalize(sub(t, scale(v, dot(t, v))));
+        let axis = normalize(cross(ortho, v));
+        let projected = sub(n, scale(axis, dot(n, axis)));
+        let len = length(projected);
+        if len < 1e-6 {
+            continue;
+        }
+        let cos_n = (dot(projected, v) / len).clamp(0.0, 1.0);
+        let sign = if dot(ortho, projected) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let gamma = sign * cos_n.acos();
+        let low = [(gamma + FRAC_PI_2).cos(), (gamma - FRAC_PI_2).cos()];
+        let mut high = low;
+        for j in 0..steps {
+            let s = (j as f32 + shift) / steps as f32;
+            let r = (s * s * reach).max(1.0);
+            for (side, sgn) in [(0usize, 1.0f32), (1, -1.0)] {
+                let at = [uv[0] + sgn * dir[0] * r, uv[1] + sgn * dir[1] * r];
+                if at[0] < 0.0 || at[1] < 0.0 || at[0] > 1.0 || at[1] > 1.0 {
+                    continue;
                 }
+                let sz = view_depth(tex, at);
+                if sz <= 0.0 {
+                    continue;
+                }
+                let q = unproject(inv, ndc_of(at), sz);
+                let delta = sub(q, lifted);
+                let dist = length(delta).max(1e-9);
+                let c = dot(delta, v) / dist;
+                let c = low[side] + (c - low[side]) * fall(dist);
+                high[side] = high[side].max(c);
             }
         }
+        let h1 = high[0].clamp(-1.0, 1.0).acos();
+        let h0 = -high[1].clamp(-1.0, 1.0).acos();
+        let h0 = gamma + (h0 - gamma).clamp(-FRAC_PI_2, FRAC_PI_2);
+        let h1 = gamma + (h1 - gamma).clamp(-FRAC_PI_2, FRAC_PI_2);
+        let arc = |h: f32| (cos_n + 2.0 * h * gamma.sin() - (2.0 * h - gamma).cos()) / 4.0;
+        seen += len * (arc(h0) + arc(h1));
     }
-    pack_occlusion((1.0 - occ / AO_TAPS as f32).clamp(0.0, 1.0), d)
+    pack_occlusion((seen / slices as f32).clamp(0.0, 1.0), d)
 }
 
 /// One axis of the occlusion blur at clip-space `ndc`: nine taps of the
@@ -421,5 +465,113 @@ mod tests {
             assert!((back - d).abs() <= d * 0.002 + 1e-3, "{d}: {back}");
         }
         assert_eq!(occlusion_distance(pack_occlusion(1.0, 0.0)), 0.0);
+    }
+
+    /// A unit sphere resting on the ground (`y = -1`) five ahead of a
+    /// camera at the origin looking down `-z`, its view's depth cast
+    /// exactly for each coordinate; a projection of reversed depth with
+    /// its near plane at `NEAR`.
+    struct Resting;
+
+    const NEAR: f32 = 0.1;
+    const FOCAL: f32 = 1.0;
+
+    impl Resting {
+        fn ray(ndc: [f32; 2]) -> [f32; 3] {
+            normalize([ndc[0] / FOCAL, ndc[1] / FOCAL, -1.0])
+        }
+
+        /// What the ray from the eye along `d` meets first, if anything.
+        fn hit(o: [f32; 3], d: [f32; 3]) -> Option<f32> {
+            let c = [0.0, 0.0, -5.0];
+            let oc = sub(o, c);
+            let b = dot(oc, d);
+            let disc = b * b - (dot(oc, oc) - 1.0);
+            let mut t = f32::MAX;
+            if disc >= 0.0 {
+                let near = -b - disc.sqrt();
+                if near > 1e-4 {
+                    t = near;
+                }
+            }
+            if d[1] < 0.0 {
+                let g = (-1.0 - o[1]) / d[1];
+                if g > 1e-4 {
+                    t = t.min(g);
+                }
+            }
+            (t < f32::MAX).then_some(t)
+        }
+
+        fn inv() -> [f32; 16] {
+            let mut m = [0.0; 16];
+            m[0] = 1.0 / FOCAL;
+            m[5] = 1.0 / FOCAL;
+            m[11] = 1.0 / NEAR;
+            m[14] = -1.0;
+            m
+        }
+    }
+
+    impl SceneTextures for Resting {
+        fn sample(&self, _: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            let d = Resting::ray(ndc_of(uv));
+            match Resting::hit([0.0; 3], d) {
+                Some(t) => crate::scene::pack_depth(1.0 - NEAR / (t * -d[2])),
+                None => crate::scene::pack_depth(1.0),
+            }
+        }
+    }
+
+    /// The share of the cosine-weighted hemisphere over the ground at `p`
+    /// the sphere leaves open, by rays.
+    fn open_over(p: [f32; 3]) -> f32 {
+        let (mut open, n) = (0.0, 64);
+        for i in 0..n {
+            for j in 0..n {
+                let (u, w) = ((i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
+                let (r, a) = (u.sqrt(), w * core::f32::consts::TAU);
+                let d = [r * a.cos(), (1.0 - u).sqrt(), r * a.sin()];
+                if Resting::hit(p, d).is_none_or(|t| t > 4.0) {
+                    open += 1.0;
+                }
+            }
+        }
+        open / (n * n) as f32
+    }
+
+    #[test]
+    fn the_horizons_occlude_as_rays_do() {
+        let frame = FrameUniforms::default();
+        let size = 512.0;
+        let search = |slices: f32, steps: f32| AoUniforms {
+            inv_view_proj: Resting::inv(),
+            params: [4.0, 0.0, 0.0, slices],
+            texel: [1.0 / size, 1.0 / size, size, size],
+            gi: [0.0, 0.0, 0.0, steps],
+            ..AoUniforms::default()
+        };
+        let at = |ao: &AoUniforms, p: [f32; 3]| {
+            let c = [p[0] / -p[2] * FOCAL, p[1] / -p[2] * FOCAL];
+            shade_ao(&frame, ao, c, &Resting)[0]
+        };
+        // In front of the sphere and beside it, within the radius: about
+        // as open as rays find it, nearer the finer the search; a horizon
+        // takes the sphere beside a point as deep as its silhouette, so a
+        // little darker there.
+        let fine = search(16.0, 32.0);
+        for (p, within) in [
+            ([0.0, -1.0, -3.9], 0.02),
+            ([0.0, -1.0, -3.0], 0.06),
+            ([1.1, -1.0, -5.0], 0.08),
+        ] {
+            let (got, rays) = (at(&fine, p), open_over(p));
+            assert!((got - rays).abs() <= within, "{p:?}: {got} against {rays}");
+        }
+        let medium = search(2.0, 4.0);
+        let p = [0.0, -1.0, -3.9];
+        assert!((at(&medium, p) - open_over(p)).abs() <= 0.1);
+        // Beyond the radius, open.
+        assert_eq!(at(&medium, [3.5, -1.0, -4.0]), 1.0);
     }
 }

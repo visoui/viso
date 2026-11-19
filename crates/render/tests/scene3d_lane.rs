@@ -576,6 +576,7 @@ fn ambient_occlusion_shades_where_the_cube_meets_the_ground() {
         &mut occluded,
         AmbientOcclusion {
             strength: 1.0,
+            radius: 1.0,
             ..AmbientOcclusion::default()
         },
     );

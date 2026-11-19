@@ -3984,6 +3984,7 @@ impl SceneLane {
                 if slot.gi_on { gi.strength } else { 0.0 },
             ];
             let [w, h] = targets.size.map(|n| n as f32);
+            let (slices, steps) = occlusion.quality.search();
             let mut block = AoUniforms {
                 inv_view_proj: fitted.invert().v,
                 // The bias grows with distance at least as fast as a texel's
@@ -3993,7 +3994,7 @@ impl SceneLane {
                     occlusion.radius.max(1e-6),
                     occlusion.bias.max(1e-6),
                     BIAS_PER_DISTANCE.max(slot.frame.camera.pixel_at(1.0, targets.size[1]) * 0.5),
-                    0.0,
+                    slices as f32,
                 ],
                 texel: [1.0 / w, 1.0 / h, w, h],
                 step: [1.0 / w, 0.0, 0.0, 0.0],
@@ -4002,7 +4003,7 @@ impl SceneLane {
                     gi.radius.max(1e-6),
                     used[0] as f32 / size[0] as f32,
                     used[1] as f32 / size[1] as f32,
-                    0.0,
+                    steps as f32,
                 ],
             };
             let mut ao_bytes = [0u8; AoUniforms::SIZE];

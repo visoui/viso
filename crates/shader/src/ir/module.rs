@@ -4178,50 +4178,86 @@ n = normalize(n);
 if (dot(n, to_eye) < 0.0) {
     n = -n;
 }
-float3 up = float3(0.0, 1.0, 0.0);
-if (abs(n.y) > 0.9) {
-    up = float3(1.0, 0.0, 0.0);
-}
-float3 t = normalize(cross(up, n));
-float3 b = cross(n, t);
-
-// Interleaved gradient noise of the texel turns the spiral.
-float px = floor(uv.x * texel.z);
-float py = floor(uv.y * texel.w);
-float inner = 0.06711056 * px + 0.00583715 * py;
-float outer = 52.9829189 * (inner - floor(inner));
-float rot = (outer - floor(outer)) * 6.2831853;
+float3 view = normalize(eye - p);
 float4 params = float4(ao.params);
 float radius = params.x;
 float bias = params.y + d * params.z;
-float occ = 0.0;
-for (int k = 0; k < 12; ++k) {
-    float kf = float(k);
-    float fi = (kf + 0.5) / 12.0;
-    float ang = kf * 2.3999632 + rot;
-    float zt = 0.18 + 0.74 * fi;
-    float r = sqrt(max(1.0 - zt * zt, 0.0));
-    float reach = (0.2 + 0.8 * fi * fi) * radius;
-    float3 s = p + (t * (cos(ang) * r) + b * (sin(ang) * r) + n * zt) * reach;
-    float4 c = float4(u.view_proj0) * s.x + float4(u.view_proj1) * s.y
-        + float4(u.view_proj2) * s.z + float4(u.view_proj3);
-    if (c.w > 0.0) {
-        float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-        if (su.x > 0.0 && su.x < 1.0 && su.y > 0.0 && su.y < 1.0) {
-            float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
-            if (sz > 0.0) {
-                float3 q = unproject(i0, i1, i2, i3, float2(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0), sz);
-                float sd = length(q - eye);
-                float ahead = length(s - eye) - sd;
-                float range = 1.0 - ramp((abs(d - sd) - radius) / (radius * 2.0 - radius));
-                occ = occ + ramp((ahead - bias) / (bias * 2.0 - bias)) * range;
+float3 lifted = p + n * bias;
+int slices = max(int(params.w), 1);
+int steps = max(int(float4(ao.gi).w), 1);
+
+// The radius on screen, in texels, by the world one texel spans here.
+float3 across = unproject(i0, i1, i2, i3, float2(ndc.x + 2.0 * texel.x, ndc.y), z);
+float reach = min(radius / max(length(across - p), 0.000000001), 64.0);
+float a = 1.0;
+if (reach >= 1.0) {
+    // Interleaved gradient noise of the texel turns the slices and moves
+    // the steps.
+    float px = floor(uv.x * texel.z);
+    float py = floor(uv.y * texel.w);
+    float inner = 0.06711056 * px + 0.00583715 * py;
+    float outer = 52.9829189 * (inner - floor(inner));
+    float turn = outer - floor(outer);
+    float inner2 = 0.06711056 * (px + 5.588238) + 0.00583715 * (py + 5.588238);
+    float outer2 = 52.9829189 * (inner2 - floor(inner2));
+    float shift = outer2 - floor(outer2);
+    float fall_from = radius * 0.4;
+    float seen = 0.0;
+    for (int i = 0; i < slices; ++i) {
+        float phi = (float(i) + turn) / float(slices) * 3.14159265;
+        float2 dir = float2(cos(phi), sin(phi)) * texel.xy;
+        float2 au = uv + dir;
+        float3 t = unproject(i0, i1, i2, i3, float2(au.x * 2.0 - 1.0, 1.0 - au.y * 2.0), z) - p;
+        float3 ortho = normalize(t - view * dot(t, view));
+        float3 axis = normalize(cross(ortho, view));
+        float3 projected = n - axis * dot(n, axis);
+        float len = length(projected);
+        if (len >= 0.000001) {
+            float cos_n = clamp(dot(projected, view) / len, 0.0, 1.0);
+            float gamma = (dot(ortho, projected) < 0.0 ? -1.0 : 1.0) * acos(cos_n);
+            float low0 = cos(gamma + 1.57079633);
+            float low1 = cos(gamma - 1.57079633);
+            float high0 = low0;
+            float high1 = low1;
+            for (int j = 0; j < steps; ++j) {
+                float sj = (float(j) + shift) / float(steps);
+                float r = max(sj * sj * reach, 1.0);
+                float2 u0 = uv + dir * r;
+                if (u0.x >= 0.0 && u0.y >= 0.0 && u0.x <= 1.0 && u0.y <= 1.0) {
+                    float z0 = 1.0 - unpack_depth(depth_tex.sample(point_samp, u0, gradient2d(float2(0.0), float2(0.0))));
+                    if (z0 > 0.0) {
+                        float3 q0 = unproject(i0, i1, i2, i3, float2(u0.x * 2.0 - 1.0, 1.0 - u0.y * 2.0), z0);
+                        float3 e0 = q0 - lifted;
+                        float l0 = max(length(e0), 0.000000001);
+                        float f0 = clamp(1.0 - (l0 - fall_from) / (radius - fall_from), 0.0, 1.0);
+                        high0 = max(high0, low0 + (dot(e0, view) / l0 - low0) * f0);
+                    }
+                }
+                float2 u1 = uv - dir * r;
+                if (u1.x >= 0.0 && u1.y >= 0.0 && u1.x <= 1.0 && u1.y <= 1.0) {
+                    float z1 = 1.0 - unpack_depth(depth_tex.sample(point_samp, u1, gradient2d(float2(0.0), float2(0.0))));
+                    if (z1 > 0.0) {
+                        float3 q1 = unproject(i0, i1, i2, i3, float2(u1.x * 2.0 - 1.0, 1.0 - u1.y * 2.0), z1);
+                        float3 e1 = q1 - lifted;
+                        float l1 = max(length(e1), 0.000000001);
+                        float f1 = clamp(1.0 - (l1 - fall_from) / (radius - fall_from), 0.0, 1.0);
+                        high1 = max(high1, low1 + (dot(e1, view) / l1 - low1) * f1);
+                    }
+                }
             }
+            float h1 = acos(clamp(high0, -1.0, 1.0));
+            float h0 = -acos(clamp(high1, -1.0, 1.0));
+            h0 = gamma + clamp(h0 - gamma, -1.57079633, 1.57079633);
+            h1 = gamma + clamp(h1 - gamma, -1.57079633, 1.57079633);
+            float arc0 = (cos_n + 2.0 * h0 * sin(gamma) - cos(2.0 * h0 - gamma)) * 0.25;
+            float arc1 = (cos_n + 2.0 * h1 * sin(gamma) - cos(2.0 * h1 - gamma)) * 0.25;
+            seen = seen + len * (arc0 + arc1);
         }
     }
+    a = clamp(seen / float(slices), 0.0, 1.0);
 }
 
 // The occlusion, and the distance in sixteen bits for the blur.
-float a = clamp(1.0 - occ / 12.0, 0.0, 1.0);
 float e = clamp(log2(1.0 + d) / 16.0, 0.0, 1.0);
 float v = floor(e * 65535.0);
 float hi = floor(v / 256.0);

@@ -57,7 +57,7 @@ pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
-pub use occlusion::{AmbientOcclusion, Gi};
+pub use occlusion::{AmbientOcclusion, AoQuality, Gi};
 pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, MotionBlur, Outline, Post, ToneCurve,
 };
