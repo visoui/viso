@@ -50,6 +50,7 @@ mod particles;
 mod pass;
 mod post;
 mod probes;
+mod quality;
 mod resident;
 mod river;
 mod shadow;
@@ -120,6 +121,7 @@ pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, LightShafts, MotionBlur, Outline, Post, ToneCurve,
 };
 pub use probes::{ProbeGrid, ProbeLight, Probes};
+pub use quality::{Quality, QualityGovernor};
 pub use resident::SceneModel;
 pub use river::River;
 pub(crate) use river::create as create_river;
@@ -687,6 +689,10 @@ pub struct SceneFrame {
     ///
     /// [`Renderer::set_scene_mesh_lods`]: crate::Renderer::set_scene_mesh_lods
     pub lod_pixels: f32,
+    /// The share of its device pixels across it renders at, its picture
+    /// drawn up over its rect: `0.0` (the default) is `1.0`, all of them;
+    /// at least `0.25`. What a [`QualityGovernor`] turns down first.
+    pub render_scale: f32,
     /// What [`Material::reveal`] materials are dithered out in front of.
     pub reveal: Option<Reveal>,
     /// A water, drawn over the opaque meshes and the sky, under the

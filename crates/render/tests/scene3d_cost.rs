@@ -1423,7 +1423,7 @@ fn what_morphs_cost() {
 /// A city at street level: a grid of tall blocks along streets, a crowd of
 /// spheres in every block's yard, the camera walking down a street and
 /// turning; culled behind the blocks or not.
-fn run_city(name: &str, culling: bool) {
+fn run_city(name: &str, culling: bool, render_scale: f32) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
@@ -1467,6 +1467,7 @@ fn run_city(name: &str, culling: bool) {
         };
         next.post = Post::TEMPORAL;
         next.occlusion_culling = culling;
+        next.render_scale = render_scale;
         let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
         next.push_with(
             Shape::Plane,
@@ -1536,8 +1537,8 @@ fn run_city(name: &str, culling: bool) {
 #[ignore]
 fn what_occlusion_culling_saves() {
     for _ in 0..4 {
-        run_city("city", false);
-        run_city("city, occlusion culled", true);
+        run_city("city", false, 1.0);
+        run_city("city, occlusion culled", true, 1.0);
     }
 }
 
@@ -1683,5 +1684,15 @@ fn what_mesh_levels_save() {
     for _ in 0..4 {
         run_levels("2000 fine spheres, whole", 0.0, &made);
         run_levels("2000 fine spheres, levels", 1.0, &made);
+    }
+}
+
+#[test]
+#[ignore]
+fn what_rendering_scale_saves() {
+    for _ in 0..4 {
+        run_city("city", false, 1.0);
+        run_city("city at 0.85", false, 0.85);
+        run_city("city at 0.7", false, 0.7);
     }
 }

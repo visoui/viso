@@ -3283,15 +3283,22 @@ impl SceneLane {
         max_size: u32,
         surface: [u32; 2],
     ) -> Option<TextureId> {
+        let i = draw.slot.0 as usize;
+        let frame = &self.slots.get(i)?.as_ref()?.frame;
+        // Its pixels at the frame's rendering scale, drawn up over its
+        // rect.
+        let scale = scale
+            * match frame.render_scale {
+                s if s > 0.0 => s.clamp(0.25, 1.0),
+                _ => 1.0,
+            };
         let px = |points: f32| ((points * scale).ceil().max(0.0) as u32).min(max_size);
         let used = [px(draw.rect.w), px(draw.rect.h)];
         if used[0] == 0 || used[1] == 0 {
             return None;
         }
-        let i = draw.slot.0 as usize;
         // A scene without a post chain as large as the surface may render
         // straight into it.
-        let frame = &self.slots.get(i)?.as_ref()?.frame;
         let post = frame.post.on() || !frame.passes.is_empty() || frame.lut.is_some();
         let size = if used == surface && !post {
             used
