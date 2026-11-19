@@ -26,12 +26,12 @@ use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
     Camera, DepthOfField, Grade, Light, Lighting, LinearStraight, MaterialId, MotionBlur, Outline,
-    Post, Projection, Quality, SceneBodies, SceneFrame, SceneGroup, SceneInstance, SceneMesh,
-    SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
+    Post, Projection, Quality, QualityGovernor, SceneBodies, SceneFrame, SceneGroup, SceneInstance,
+    SceneMesh, SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
-use viso_ui::{Asset, NodeStore, Rgba, SceneTarget};
+use viso_ui::{Asset, FrameWork, NodeStore, Rgba, SceneTarget};
 
 /// One shape of a composite model, in metres about the model's centre at
 /// its reference size.
@@ -569,7 +569,18 @@ pub struct WorldScene {
     /// for: either changed, every row is written anew.
     rows_flat: Option<bool>,
     rows_sockets: Vec<viso_game::EntityId>,
+    /// An adaptive stage's tier, steered by what its frames cost.
+    governor: Option<QualityGovernor>,
 }
+
+/// The share of the display's period the GPU's time on a frame is kept
+/// within at [`StageQuality::Adaptive`], and the period taken where it is
+/// not known.
+const ADAPTIVE_SHARE: f32 = 0.85;
+const ADAPTIVE_PERIOD_MS: f32 = 1000.0 / 60.0;
+
+/// How far past the display's period a frame presents to have missed it.
+const MISSED: f32 = 1.25;
 
 /// The most shapes a Kit model draws.
 const PARTS: u32 = {
@@ -1232,7 +1243,7 @@ impl WorldScene {
         frame.gpu_cull = self.gpu_cull;
         self.detail = detail_of(&stage);
         frame.occlusion_culling = self.detail.0;
-        detailed(frame, self.detail.1, self.detail.2);
+        detailed(frame, self.detail.1, self.detail.2, self.governor.as_ref());
         for drawn in &mut self.models {
             drawn.seen = false;
         }
@@ -1483,6 +1494,40 @@ impl WorldScene {
     pub fn invalidate(&mut self) {
         self.camera = None;
     }
+
+    /// Steers an adaptive stage's tier by what `work` says its frames
+    /// cost, the latest presented `interval_ms` after the last, drawing
+    /// anew when it steps (whether it did); a stage not `adaptive` forgets
+    /// it.
+    ///
+    /// A GPU that clocks itself down to fill the period reads near it
+    /// however light its frames are, so a frame weighs over the budget only
+    /// once frames miss the display; otherwise its GPU time, held under it,
+    /// says how much room is left to step up.
+    fn govern(&mut self, adaptive: bool, work: FrameWork, interval_ms: f32) -> bool {
+        if !adaptive {
+            self.governor = None;
+            return false;
+        }
+        let period = work.period_ms.unwrap_or(ADAPTIVE_PERIOD_MS);
+        let budget = period * ADAPTIVE_SHARE;
+        let governor = self
+            .governor
+            .get_or_insert_with(|| QualityGovernor::new(budget, Quality::High));
+        let missed = interval_ms > period * MISSED;
+        let work = work.gpu_ms.map(|ms| {
+            if missed {
+                ms.max(interval_ms)
+            } else {
+                ms.min(budget * 0.95)
+            }
+        });
+        let stepped = work.is_some_and(|ms| governor.record(ms));
+        if stepped {
+            self.invalidate();
+        }
+        stepped
+    }
 }
 
 /// Whether the target pays dearly for a picture's bandwidth: a phone, a
@@ -1504,22 +1549,35 @@ fn detail_of(stage: &Stage) -> (bool, StageQuality, f32) {
 }
 
 /// `frame` drawn at `quality`'s tier (as it is set at
-/// [`StageQuality::Auto`], every mesh whole, every pixel), its meshes'
+/// [`StageQuality::Auto`], every mesh whole, every pixel; at
+/// [`StageQuality::Adaptive`], `governor`'s tier and scale), its meshes'
 /// simpler levels off by `pixels` where that is not `0.0`.
-fn detailed(frame: &mut SceneFrame, quality: StageQuality, pixels: f32) {
+fn detailed(
+    frame: &mut SceneFrame,
+    quality: StageQuality,
+    pixels: f32,
+    governor: Option<&QualityGovernor>,
+) {
     let tier = match quality {
-        StageQuality::Auto => None,
+        StageQuality::Adaptive => match governor {
+            Some(g) => {
+                g.apply(frame);
+                None
+            }
+            None => Some(Quality::High),
+        },
+        StageQuality::Auto => {
+            frame.lod_pixels = 0.0;
+            frame.render_scale = 0.0;
+            None
+        }
         StageQuality::Low => Some(Quality::Low),
         StageQuality::Medium => Some(Quality::Medium),
         StageQuality::High => Some(Quality::High),
         StageQuality::Ultra => Some(Quality::Ultra),
     };
-    match tier {
-        Some(tier) => tier.apply(frame),
-        None => {
-            frame.lod_pixels = 0.0;
-            frame.render_scale = 0.0;
-        }
+    if let Some(tier) = tier {
+        tier.apply(frame);
     }
     if pixels > 0.0 {
         frame.lod_pixels = pixels;
@@ -1803,6 +1861,12 @@ pub(crate) fn fill_viewport(
     wake: &crate::editor::Wake,
     asset: &dyn Fn(ResourceId) -> Option<Asset>,
 ) -> bool {
+    let adaptive = scheduler.stage().quality() == StageQuality::Adaptive;
+    let work = if adaptive {
+        target.frame_work()
+    } else {
+        FrameWork::default()
+    };
     let Some(viewport) = target
         .state
         .as_mut()
@@ -1858,6 +1922,7 @@ pub(crate) fn fill_viewport(
     if redraw {
         viewport.scene.invalidate();
     }
+    viewport.scene.govern(adaptive, work, dt * 1000.0);
     let models = Models {
         models: &mut target.models,
         asset,
@@ -2620,18 +2685,76 @@ system Idle implements FixedUpdate {
     #[test]
     fn a_stages_quality_and_detail_set_the_frames() {
         let mut frame = SceneFrame::new();
-        detailed(&mut frame, StageQuality::Low, 0.0);
+        detailed(&mut frame, StageQuality::Low, 0.0, None);
         assert_eq!((frame.lod_pixels, frame.render_scale), (4.0, 0.7));
         let shadows = frame.lighting.shadows.resolution;
         // Back to as set: every mesh whole, every pixel.
-        detailed(&mut frame, StageQuality::Auto, 0.0);
+        detailed(&mut frame, StageQuality::Auto, 0.0, None);
         assert_eq!((frame.lod_pixels, frame.render_scale), (0.0, 0.0));
         assert_eq!(frame.lighting.shadows.resolution, shadows);
         // The detail asked for over the tier's.
-        detailed(&mut frame, StageQuality::Ultra, 3.0);
+        detailed(&mut frame, StageQuality::Ultra, 3.0, None);
         assert_eq!((frame.lod_pixels, frame.render_scale), (3.0, 1.0));
-        detailed(&mut frame, StageQuality::Auto, 2.0);
+        detailed(&mut frame, StageQuality::Auto, 2.0, None);
         assert_eq!(frame.lod_pixels, 2.0);
+    }
+
+    /// An adaptive stage draws at the tier and scale its governor steers
+    /// to by the GPU's time on its frames, at `high` until it has one.
+    #[test]
+    fn an_adaptive_stage_steps_down_while_its_frames_take_too_long() {
+        assert_eq!(
+            StageQuality::named("adaptive"),
+            Some(StageQuality::Adaptive)
+        );
+        let mut frame = SceneFrame::new();
+        detailed(&mut frame, StageQuality::Adaptive, 0.0, None);
+        assert_eq!((frame.lod_pixels, frame.render_scale), (1.0, 1.0));
+        let mut scene = WorldScene::default();
+        let slow = FrameWork {
+            gpu_ms: Some(30.0),
+            period_ms: Some(1000.0 / 60.0),
+        };
+        let period = 1000.0 / 60.0;
+        let scale = |scene: &WorldScene| {
+            let mut frame = SceneFrame::new();
+            detailed(
+                &mut frame,
+                StageQuality::Adaptive,
+                0.0,
+                scene.governor.as_ref(),
+            );
+            frame.render_scale
+        };
+        // Untimed frames weigh nothing, and a busy GPU meeting the display
+        // does not step down.
+        for _ in 0..200 {
+            scene.govern(true, FrameWork::default(), period * 3.0);
+            assert!(!scene.govern(true, slow, period));
+        }
+        assert_eq!(scale(&scene), 1.0);
+        // Missing it does.
+        let missing = |scene: &mut WorldScene| scene.govern(true, slow, period * 2.0);
+        assert!((0..200).filter(|_| missing(&mut scene)).count() > 0);
+        assert!(scale(&scene) < 0.9, "{}", scale(&scene));
+        // Twice the budget long: past the least scale, a lower tier.
+        for _ in 0..600 {
+            missing(&mut scene);
+        }
+        let low = scene.governor.as_ref().unwrap().quality();
+        assert!(low < Quality::High, "{low:?}");
+        // A GPU with room to spare steps back up.
+        let light = FrameWork {
+            gpu_ms: Some(2.0),
+            ..slow
+        };
+        for _ in 0..2000 {
+            scene.govern(true, light, period);
+        }
+        let back = scene.governor.as_ref().unwrap().quality();
+        assert!(back > low, "{back:?}");
+        scene.govern(false, slow, period);
+        assert!(scene.governor.is_none());
     }
 
     #[test]

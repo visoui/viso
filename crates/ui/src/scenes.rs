@@ -253,10 +253,26 @@ impl SceneModels<'_> {
     }
 }
 
+/// What a window's frames cost, for a filler that steers its own: the
+/// GPU's time on the latest frame it finished since the last fill (`None`
+/// where none did, or it is not timed), and the display's period, in
+/// milliseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameWork {
+    pub gpu_ms: Option<f32>,
+    pub period_ms: Option<f32>,
+}
+
 /// The scenes of one node store, by slot.
 #[derive(Default)]
 pub struct SceneSlots {
     entries: Vec<Option<Entry>>,
+    /// What the window's frames cost, as the facade last told it.
+    work: FrameWork,
+    /// A fill asked for it since the facade last looked, and one had
+    /// before that.
+    wants_work: bool,
+    asked_before: bool,
     /// Slots emptied since the facade last synced.
     released: Vec<SceneSlot>,
     /// The nodes whose frames were committed since the store last marked them.
@@ -297,6 +313,18 @@ pub struct SceneTarget<'a> {
     /// The flat drawing over it: a fill that reports a change writes it
     /// whole.
     pub overlay: &'a mut SceneOverlay,
+    work: FrameWork,
+    wants_work: &'a mut bool,
+}
+
+impl SceneTarget<'_> {
+    /// What the window's frames cost. Asking has the window time its GPU
+    /// from then on (while some fill keeps asking), so the first frames
+    /// asked for know nothing of it.
+    pub fn frame_work(&mut self) -> FrameWork {
+        *self.wants_work = true;
+        self.work
+    }
 }
 
 impl SceneSlots {
@@ -407,6 +435,23 @@ impl SceneSlots {
         }
     }
 
+    /// What the fills are told the window's frames cost.
+    pub fn frame_work(&self) -> FrameWork {
+        self.work
+    }
+
+    /// Tells the fills what the window's frames cost.
+    pub fn set_frame_work(&mut self, work: FrameWork) {
+        self.work = work;
+    }
+
+    /// Whether a fill asked what the window's frames cost since this was
+    /// last called, and whether one had before that.
+    pub fn take_wants_frame_work(&mut self) -> (bool, bool) {
+        let now = core::mem::take(&mut self.wants_work);
+        (now, core::mem::replace(&mut self.asked_before, now))
+    }
+
     /// Hands the frame of `slot` over as its next revision: its node paints
     /// it and the renderer takes it.
     pub fn commit(&mut self, slot: SceneSlot) {
@@ -450,6 +495,8 @@ impl SceneSlots {
                 },
                 labels: &mut entry.labels,
                 overlay: &mut entry.overlay,
+                work: self.work,
+                wants_work: &mut self.wants_work,
             };
             let drew = fill(target);
             if std::mem::take(&mut entry.overlay.moved) {
@@ -624,6 +671,31 @@ mod tests {
         assert_eq!(frames(&mut scenes), (vec![], vec![sb]));
         assert_eq!(scenes.take(b), sb, "a released slot is reused");
         assert_eq!(scenes.revision(sb), 0);
+    }
+
+    #[test]
+    fn a_fill_asking_what_frames_cost_is_told_and_keeps_the_gpu_timed() {
+        let mut arena = NodeArena::new();
+        let node = arena.alloc();
+        let mut scenes = SceneSlots::default();
+        scenes.take(node);
+        let assets = AssetTable::default();
+        let work = FrameWork {
+            gpu_ms: Some(7.5),
+            period_ms: Some(16.0),
+        };
+        scenes.set_frame_work(work);
+        let mut seen = None;
+        scenes.fill_under(&arena, &assets, node, &mut |mut t| {
+            seen = Some(t.frame_work());
+            false
+        });
+        assert_eq!(seen, Some(work));
+        // Asked this frame, not before; then not asked, but asked before.
+        assert_eq!(scenes.take_wants_frame_work(), (true, false));
+        scenes.fill_under(&arena, &assets, node, &mut |_| false);
+        assert_eq!(scenes.take_wants_frame_work(), (false, true));
+        assert_eq!(scenes.take_wants_frame_work(), (false, false));
     }
 
     #[test]

@@ -166,13 +166,18 @@ pub enum StageQuality {
     Medium,
     High,
     Ultra,
+    /// Moved between the tiers, and the share of its pixels within one, to
+    /// keep the GPU's time on a frame within the display's period.
+    Adaptive,
 }
 
 impl StageQuality {
-    /// The tier `name` names: `auto`, `low`, `medium`, `high` or `ultra`.
+    /// The tier `name` names: `auto`, `low`, `medium`, `high`, `ultra` or
+    /// `adaptive`.
     pub fn named(name: &str) -> Option<StageQuality> {
         Some(match name {
             "auto" => StageQuality::Auto,
+            "adaptive" => StageQuality::Adaptive,
             "low" => StageQuality::Low,
             "medium" => StageQuality::Medium,
             "high" => StageQuality::High,

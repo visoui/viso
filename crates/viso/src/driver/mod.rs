@@ -143,6 +143,9 @@ pub(crate) struct AppDriver<A: Application> {
     /// The capture of the app's frames a tool asked for, if any.
     #[cfg(any(feature = "hot-reload", feature = "headless"))]
     pub(crate) profiler: crate::profile::Profiler,
+    /// The GPU's frame times read for the windows' scenes, kept between
+    /// frames.
+    pub(crate) gpu_times: Vec<(u64, u64)>,
     /// The first window's input, recorded while the launch names a tape.
     #[cfg(any(feature = "hot-reload", feature = "headless"))]
     pub(crate) recorder: Option<crate::tape::TapeRecorder>,
@@ -644,6 +647,7 @@ impl<A: Application> AppDriver<A> {
             harness: crate::headless::Harness::default(),
             #[cfg(any(feature = "hot-reload", feature = "headless"))]
             profiler: crate::profile::Profiler::default(),
+            gpu_times: Vec::new(),
             #[cfg(any(feature = "hot-reload", feature = "headless"))]
             recorder: viso_platform::launch_var(viso_view::tape::RECORD_ENV)
                 .map(|path| crate::tape::TapeRecorder::new(Some(path.into()))),

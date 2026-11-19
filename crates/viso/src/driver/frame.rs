@@ -7,9 +7,9 @@ use viso_gpu::GpuBackend;
 use viso_platform::{LogicalInsets, LogicalRect, RawWindowHandle, WindowId};
 use viso_runtime::{FramePhase, Instant, RuntimeCx};
 use viso_ui::{
-    BuildCx, DirtyCause, DirtyClass, ImeEvent, KeyEvent, KeyRouter, LinkPointer, Modifiers,
-    PointerButtons, PointerEvent, PointerPhase, PointerRouter, ScrollEvent, ScrollRouter,
-    focus_next, text_edit, virtual_list,
+    BuildCx, DirtyCause, DirtyClass, FrameWork, ImeEvent, KeyEvent, KeyRouter, LinkPointer,
+    Modifiers, PointerButtons, PointerEvent, PointerPhase, PointerRouter, ScrollEvent,
+    ScrollRouter, focus_next, text_edit, virtual_list,
 };
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
 use viso_view::profile::Count;
@@ -1462,6 +1462,18 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 }
             }
             FramePhase::AdvanceAnimations => {
+                // A capture under way reads the GPU's times itself.
+                #[cfg(any(feature = "hot-reload", feature = "headless"))]
+                let profiling = self.profiler.is_on();
+                #[cfg(not(any(feature = "hot-reload", feature = "headless")))]
+                let profiling = false;
+                let period = cx
+                    .frame_timing()
+                    .map(|t| t.refresh_interval.as_secs_f32() * 1e3)
+                    .filter(|&ms| ms > 0.0);
+                for ws in &mut self.windows {
+                    time_scenes(ws, profiling, period, &mut self.gpu_times);
+                }
                 for ws in &mut self.windows {
                     // Advance every moving look property and animation by this
                     // frame's delta, writing the value each node shows (a
@@ -2445,6 +2457,33 @@ fn report_cycle(
     #[cfg(not(feature = "hot-reload"))]
     let _ = ws;
     eprintln!("[viso] {cycle}");
+}
+
+/// Tells `ws`'s scenes what its frames cost, while a fill asks: its GPU
+/// timed from the first frame one asks to the first none does (while
+/// `profiling`, the capture reads the times), and the display's `period`.
+fn time_scenes(
+    ws: &mut WindowState,
+    profiling: bool,
+    period: Option<f32>,
+    times: &mut Vec<(u64, u64)>,
+) {
+    let (wants, wanted) = ws.store.scenes_mut().take_wants_frame_work();
+    let mut work = FrameWork::default();
+    if let Some(gpu) = ws.gpu.as_mut() {
+        if wants {
+            gpu.backend.time_frames(true);
+            if !profiling {
+                times.clear();
+                gpu.backend.finished_frame_times(times);
+                work.gpu_ms = times.last().map(|&(_, ns)| ns as f32 / 1e6);
+            }
+        } else if wanted && !profiling {
+            gpu.backend.time_frames(false);
+        }
+    }
+    work.period_ms = period;
+    ws.store.scenes_mut().set_frame_work(work);
 }
 
 #[cfg(test)]

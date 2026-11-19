@@ -692,7 +692,7 @@ static KIT_METHODS: [NativeFunction; 82] = [
     viso_behavior::native!(action "quality" |_cx, this: Obj<Kit>, tier: alloc::string::String| -> () {
         let quality = StageQuality::named(&tier).ok_or_else(|| {
             NativeError::new(format!(
-                "a quality is `auto`, `low`, `medium`, `high` or `ultra`, not `{tier}`"
+                "a quality is `auto`, `low`, `medium`, `high`, `ultra` or `adaptive`, not `{tier}`"
             ))
         })?;
         this.stage().set_quality(quality);
