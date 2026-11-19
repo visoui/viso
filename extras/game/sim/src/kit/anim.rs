@@ -20,7 +20,9 @@
 //! (`event`). A `layer` starts another state machine over the subtree of
 //! one node, weighted by a parameter: the states and transitions after it
 //! are its own, its pose laid over the layers before it on that subtree
-//! alone, an upper body aiming over the legs that walk.
+//! alone, an upper body aiming over the legs that walk. An `additive`
+//! layer adds its clips' change from their first frame instead, a breath,
+//! a flinch or a lean over whatever the layers before it play.
 //!
 //! ```text
 //! const HERO: AnimGraph = AnimGraph::new()
@@ -171,12 +173,14 @@ impl AnimState {
 /// A layer of a graph: a state machine of its own, its pose laid over the
 /// layers before it on the subtree of `mask` (the whole model for `None`),
 /// by its `weight` parameter's value clamped to `[0, 1]` (fully, for
-/// `None`).
+/// `None`); `additive`, its clips' change from their first frame added to
+/// theirs instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layer {
     pub name: Box<str>,
     pub mask: Option<Box<str>>,
     pub weight: Option<u16>,
+    pub additive: bool,
 }
 
 /// When a transition fires.
@@ -220,6 +224,7 @@ impl Default for Graph {
                 name: "base".into(),
                 mask: None,
                 weight: None,
+                additive: false,
             }],
         }
     }
@@ -312,6 +317,35 @@ impl AnimGraph {
         })
     }
 
+    /// A layer named `name` over the subtree of `node` (the whole model
+    /// where empty), weighted by parameter `weight` (fully where empty),
+    /// added when `additive`; its states are those declared after it.
+    fn add_layer(
+        &self,
+        name: &str,
+        node: &str,
+        weight: &str,
+        additive: bool,
+    ) -> Result<Obj<AnimGraph>, NativeError> {
+        self.with(|g| {
+            if g.layers.iter().any(|l| *l.name == *name) {
+                return Err(format!("the graph already has a layer `{name}`"));
+            }
+            if g.first_of((g.layers.len() - 1) as u16).is_none() {
+                return Err("a layer has a state before the next layer starts".into());
+            }
+            let weight = (!weight.is_empty()).then(|| g.param_or_new(weight));
+            let mask = (!node.is_empty()).then(|| node.into());
+            g.layers.push(Layer {
+                name: name.into(),
+                mask,
+                weight,
+                additive,
+            });
+            Ok(())
+        })
+    }
+
     fn add_transition(
         &self,
         from: &str,
@@ -364,7 +398,7 @@ fn finite(what: &str, v: f64) -> Result<f32, NativeError> {
     }
 }
 
-pub(super) static ANIM_GRAPH_METHODS: [NativeFunction; 13] = [
+pub(super) static ANIM_GRAPH_METHODS: [NativeFunction; 14] = [
     viso_behavior::native!(fn "new" |_cx| -> Obj<AnimGraph> { Ok(Obj::new(AnimGraph::default())) })
         .constant(),
     viso_behavior::native!(fn "clip" |_cx, this: Obj<AnimGraph>, state: String, clip: String| -> Obj<AnimGraph> {
@@ -433,18 +467,11 @@ pub(super) static ANIM_GRAPH_METHODS: [NativeFunction; 13] = [
     })
     .constant(),
     viso_behavior::native!(fn "layer" |_cx, this: Obj<AnimGraph>, name: String, node: String, weight: String| -> Obj<AnimGraph> {
-        this.with(|g| {
-            if g.layers.iter().any(|l| *l.name == *name) {
-                return Err(format!("the graph already has a layer `{name}`"));
-            }
-            if g.first_of((g.layers.len() - 1) as u16).is_none() {
-                return Err("a layer has a state before the next layer starts".into());
-            }
-            let weight = (!weight.is_empty()).then(|| g.param_or_new(&weight));
-            let mask = (!node.is_empty()).then(|| node.into());
-            g.layers.push(Layer { name: name.into(), mask, weight });
-            Ok(())
-        })
+        this.add_layer(&name, &node, &weight, false)
+    })
+    .constant(),
+    viso_behavior::native!(fn "additive" |_cx, this: Obj<AnimGraph>, name: String, node: String, weight: String| -> Obj<AnimGraph> {
+        this.add_layer(&name, &node, &weight, true)
     })
     .constant(),
     viso_behavior::native!(fn "rate" |_cx, this: Obj<AnimGraph>, rate: f64| -> Obj<AnimGraph> {
@@ -484,10 +511,18 @@ pub struct ClipSample<'g> {
 
 /// An entity's place in its graph: the state playing and how far in, and
 /// the state it fades from.
+///
+/// How far in is a phase, the share of the state's length played, laps
+/// and all: each step adds its time over the length the state has under
+/// the parameters then, so a blend whose mix changes keeps its clips'
+/// step where they are rather than jumping to where the new length puts
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Animator {
     state: u16,
     time: f32,
+    phase: f32,
+    /// The state it fades from, and its phase.
     from: Option<(u16, f32)>,
     fade: f32,
     faded: f32,
@@ -572,29 +607,34 @@ impl Animator {
         cue: &mut dyn FnMut(Sfx),
     ) {
         let rate = |s: u16| graph.states.get(s as usize).map_or(1.0, |s| s.rate);
-        let before = self.time;
+        let before = self.phase;
+        let whole = Self::length(graph, self.state, params, length);
         self.time += dt * rate(self.state);
+        if whole > 0.0 {
+            self.phase += dt * rate(self.state) / whole;
+        }
         if let Some(state) = graph.states.get(self.state as usize)
             && !state.events.is_empty()
+            && whole > 0.0
         {
-            let whole = Self::length(graph, self.state, params, length);
-            if whole > 0.0 {
-                let (a, b) = (before / whole, self.time / whole);
-                for &(at, sfx) in &state.events {
-                    let times = if state.looping {
-                        // Each lap past it, a few at most in one frame.
-                        ((b - at).floor() - (a - at).floor()).clamp(0.0, 4.0) as u32
-                    } else {
-                        u32::from(a < at && at <= b)
-                    };
-                    for _ in 0..times {
-                        cue(sfx);
-                    }
+            let (a, b) = (before, self.phase);
+            for &(at, sfx) in &state.events {
+                let times = if state.looping {
+                    // Each lap past it, a few at most in one frame.
+                    ((b - at).floor() - (a - at).floor()).clamp(0.0, 4.0) as u32
+                } else {
+                    u32::from(a < at && at <= b)
+                };
+                for _ in 0..times {
+                    cue(sfx);
                 }
             }
         }
-        if let Some((s, t)) = &mut self.from {
-            *t += dt * rate(*s);
+        if let Some((s, p)) = &mut self.from {
+            let whole = Self::length(graph, *s, params, length);
+            if whole > 0.0 {
+                *p += dt * rate(*s) / whole;
+            }
             self.faded += dt;
             if self.faded >= self.fade {
                 self.from = None;
@@ -611,18 +651,16 @@ impl Animator {
                 && match t.when {
                     When::Above(p, v) => param(p) > v,
                     When::Below(p, v) => param(p) < v,
-                    When::Ended => {
-                        !state.looping
-                            && self.time >= Self::length(graph, self.state, params, length)
-                    }
+                    When::Ended => !state.looping && (whole <= 0.0 || self.phase >= 1.0),
                 }
         });
         if let Some(t) = fired {
-            self.from = (t.fade > 0.0).then_some((self.state, self.time));
+            self.from = (t.fade > 0.0).then_some((self.state, self.phase));
             self.fade = t.fade;
             self.faded = 0.0;
             self.state = t.to;
             self.time = 0.0;
+            self.phase = 0.0;
         }
     }
 
@@ -640,18 +678,18 @@ impl Animator {
         } else {
             1.0
         };
-        if let Some((s, t)) = self.from {
-            Self::each_clip(graph, s, t, 1.0 - into, params, length, &mut each);
+        if let Some((s, p)) = self.from {
+            Self::each_clip(graph, s, p, 1.0 - into, params, length, &mut each);
         }
         Self::each_clip(
-            graph, self.state, self.time, into, params, length, &mut each,
+            graph, self.state, self.phase, into, params, length, &mut each,
         );
     }
 
     fn each_clip<'g>(
         graph: &'g Graph,
         s: u16,
-        time: f32,
+        phase: f32,
         weight: f32,
         params: &[f32],
         length: &dyn Fn(&str) -> f32,
@@ -663,13 +701,10 @@ impl Animator {
         if weight <= 0.0 {
             return;
         }
-        let whole = Self::length(graph, s, params, length);
-        let phase = if whole <= 0.0 {
-            0.0
-        } else if state.looping {
-            (time % whole + whole) % whole / whole
+        let phase = if state.looping {
+            phase - phase.floor()
         } else {
-            (time / whole).clamp(0.0, 1.0)
+            phase.clamp(0.0, 1.0)
         };
         state.motion.mix_each(params, |clip, w| {
             each(ClipSample {
@@ -748,6 +783,24 @@ mod tests {
         a.samples(&g, &[9.0, 0.0], &length, |c| out.push(c));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].clip, "Run");
+    }
+
+    #[test]
+    fn a_blend_whose_mix_changes_keeps_its_clips_step() {
+        let g = hero();
+        let mut a = Animator::default();
+        // A quarter of the way through the walk's lap...
+        a.advance(&g, &[2.0, 0.0], 0.25, &length);
+        // ...then at a run: a quarter of the way through the run's.
+        let mut out = Vec::new();
+        a.samples(&g, &[6.0, 0.0], &length, |c| out.push(c));
+        assert_eq!(out[0].clip, "Run");
+        assert!((out[0].time - 0.125).abs() < 1e-6, "{}", out[0].time);
+        // And on at the run's pace.
+        a.advance(&g, &[6.0, 0.0], 0.125, &length);
+        out.clear();
+        a.samples(&g, &[6.0, 0.0], &length, |c| out.push(c));
+        assert!((out[0].time - 0.25).abs() < 1e-6, "{}", out[0].time);
     }
 
     #[test]
@@ -854,6 +907,7 @@ mod tests {
                     name: "arms".into(),
                     mask: Some("Spine".into()),
                     weight: Some(2),
+                    additive: false,
                 });
                 Ok(())
             })

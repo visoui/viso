@@ -259,6 +259,85 @@ impl ModelRig {
         }
     }
 
+    /// Adds animation `index` at `time` seconds (clamped to its keys) to
+    /// `pose` as a layer over it: each channel's change from its first key,
+    /// `weight` of it (`1.0` all of it), on top of whatever the pose holds;
+    /// so a breath, a flinch or a lean made over any pose plays over the
+    /// walk the pose holds. Translations and weights add, rotations turn
+    /// after the pose's own, scales multiply. Solve it before reading world
+    /// transforms.
+    pub fn animate_additive(&self, pose: &mut Pose, index: usize, time: f32, weight: f32) {
+        if pose.locals.len() != self.nodes.len() {
+            self.rest(pose);
+        }
+        let Some(animation) = self.animations.get(index) else {
+            return;
+        };
+        let weight = weight.max(0.0);
+        if weight == 0.0 {
+            return;
+        }
+        for channel in &animation.channels {
+            if channel.path == ChannelPath::Weights {
+                let Some(w) = self
+                    .morph_of(channel.node)
+                    .and_then(|m| pose.weights.get_mut(m))
+                else {
+                    continue;
+                };
+                // Its change: the sample over zeros, less the first key.
+                let lanes = w.len().min(32);
+                let (mut now, mut first) = ([0.0f32; 32], [0.0f32; 32]);
+                sample_weights(channel, time, 1.0, &mut now[..lanes]);
+                sample_weights(channel, f32::MIN, 1.0, &mut first[..lanes]);
+                for (i, v) in w.iter_mut().take(lanes).enumerate() {
+                    *v += (now[i] - first[i]) * weight;
+                }
+                continue;
+            }
+            let Some(local) = pose.locals.get_mut(channel.node as usize) else {
+                continue;
+            };
+            let lanes = if channel.path == ChannelPath::Rotation {
+                4
+            } else {
+                3
+            };
+            let (v, v0) = (
+                sample(channel, lanes, time),
+                sample(channel, lanes, f32::MIN),
+            );
+            match channel.path {
+                ChannelPath::Translation => {
+                    let d = vec3(v[0] - v0[0], v[1] - v0[1], v[2] - v0[2]);
+                    local.translation += d * weight;
+                }
+                ChannelPath::Scale => {
+                    let ratio = |a: f32, b: f32| if b.abs() > 1e-6 { a / b } else { 1.0 };
+                    let r = vec3(ratio(v[0], v0[0]), ratio(v[1], v0[1]), ratio(v[2], v0[2]));
+                    let k = vec3(1.0, 1.0, 1.0) + (r - vec3(1.0, 1.0, 1.0)) * weight;
+                    local.scale = vec3(
+                        local.scale.x * k.x,
+                        local.scale.y * k.y,
+                        local.scale.z * k.z,
+                    );
+                }
+                ChannelPath::Rotation => {
+                    let q = Quat::new(v[0], v[1], v[2], v[3]).normalize();
+                    let q0 = Quat::new(v0[0], v0[1], v0[2], v0[3]).normalize();
+                    let delta = q0.conjugate().mul(q).normalize();
+                    let delta = if weight >= 1.0 {
+                        delta
+                    } else {
+                        Quat::IDENTITY.slerp_portable(delta, weight)
+                    };
+                    local.rotation = local.rotation.mul(delta).normalize();
+                }
+                ChannelPath::Weights => {}
+            }
+        }
+    }
+
     /// Node `node`'s translation in animation `index` at `time` seconds
     /// (clamped to its keys), relative to its parent; `None` when the
     /// animation does not move it. What root motion reads, without

@@ -605,7 +605,9 @@ const HERO_MOVES: AnimGraph = AnimGraph::new()
     .above("move", "wave", "greet", 0.5f32, 0.2f32)
     .ended("wave", "move", 0.3f32)
     .layer("arms", "Spine", "aiming")
-    .blend2("hold", "aim_x", "aim_y").point2(0.0f32, 0.0f32, "Hold").point2(1.0f32, 0.0f32, "AimRight");
+    .blend2("hold", "aim_x", "aim_y").point2(0.0f32, 0.0f32, "Hold").point2(1.0f32, 0.0f32, "AimRight")
+    .additive("breath", "", "")
+    .clip("breathe", "Breathe");
 
 export system Animated implements QuickGame {
     state hero: Option<EntityId> = Option::None;
@@ -618,6 +620,9 @@ export system Animated implements QuickGame {
         cx.kit.anim_param(h, "greet", 1.0f32);
         cx.kit.look_at(h, "Head", Vec3F32::new(0.0f32, 2.0f32, 5.0f32));
         cx.kit.reach(h, "Hand_L", Vec3F32::new(1.0f32, 1.0f32, 1.0f32));
+        cx.kit.reach_toward(h, "Foot_L", Vec3F32::new(0.2f32, 0.0f32, 0.3f32), Vec3F32::new(0.0f32, 0.5f32, 2.0f32));
+        cx.kit.look_along(h, "Eye_L", 2, Vec3F32::new(0.0f32, 2.0f32, 5.0f32));
+        cx.kit.aim_weight(h, "Hand_L", 0.25f32);
         let m = cx.spawn(Bundle::prefab(Prefab::monster).at(Vec3F32::new(-3.0f32, 0.8f32, 0.0f32)));
         cx.kit.attach(m, h, "Hand_R");
     }
@@ -643,11 +648,14 @@ fn an_animated_entity_holds_its_graph_params_aims_and_sockets_and_goes_with_them
     assert_eq!(animators.len(), 1);
     let a = &animators[0];
     let graph = a.graph.graph();
-    assert_eq!(graph.states.len(), 3);
+    assert_eq!(graph.states.len(), 4);
     assert_eq!(graph.states[1].rate, 1.5);
     assert_eq!(graph.states[0].events, [(0.5, viso_game::kit::Sfx::Step)]);
     assert_eq!(graph.states[2].layer, 1);
     assert_eq!(graph.layers[1].mask.as_deref(), Some("Spine"));
+    assert!(!graph.layers[1].additive);
+    assert!(graph.layers[2].additive && graph.layers[2].mask.is_none());
+    assert_eq!(graph.states[3].layer, 2);
     assert_eq!(
         &*graph.params,
         &[
@@ -660,7 +668,12 @@ fn an_animated_entity_holds_its_graph_params_aims_and_sockets_and_goes_with_them
         ]
     );
     assert_eq!(a.params[2], 1.0, "set by name");
-    assert_eq!(a.aims.len(), 2);
+    assert_eq!(a.aims.len(), 4);
+    let aim = |n: &str| a.aims.iter().find(|x| &*x.node == n).unwrap();
+    assert_eq!(aim("Hand_L").weight, 0.25);
+    assert_eq!(aim("Head").above, 0);
+    assert_eq!(aim("Eye_L").above, 2);
+    assert!(aim("Foot_L").pole.is_some() && aim("Hand_L").pole.is_none());
     assert_eq!(stage.sockets().len(), 1);
     assert_eq!(&*stage.sockets()[0].socket, "Hand_R");
     assert_eq!(stage.sockets()[0].to, a.on);

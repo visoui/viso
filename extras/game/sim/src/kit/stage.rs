@@ -326,12 +326,32 @@ pub enum AimKind {
 }
 
 /// An aim of an animated entity: its model's node `node`, bent toward
-/// `target` after the graph posed it.
+/// `target` after the graph posed it, `weight` of the way (`0` to `1`). A
+/// look turns the `above` nodes above it too, sharing the turn; a reach
+/// bends its middle joint toward `pole`, when given.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageAim {
     pub node: Arc<str>,
     pub target: Vec3,
     pub kind: AimKind,
+    pub pole: Option<Vec3>,
+    pub above: u8,
+    pub weight: f32,
+}
+
+impl StageAim {
+    /// An aim of `node` toward `target` of `kind`, all the way, alone,
+    /// with no pole.
+    pub fn new(node: &str, target: Vec3, kind: AimKind) -> StageAim {
+        StageAim {
+            node: node.into(),
+            target,
+            kind,
+            pole: None,
+            above: 0,
+            weight: 1.0,
+        }
+    }
 }
 
 /// An entity its graph animates: the graph, its parameters (the first two
@@ -879,6 +899,7 @@ impl Stage {
         node: &str,
         target: Vec3,
         kind: AimKind,
+        set: impl FnOnce(&mut StageAim),
     ) -> Result<(), &'static str> {
         let a = self
             .animators
@@ -888,15 +909,39 @@ impl Stage {
         if let Some(held) = a.aims.iter_mut().find(|h| &*h.node == node) {
             held.target = target;
             held.kind = kind;
+            set(held);
         } else if a.aims.len() < MAX_AIMS {
-            a.aims.push(StageAim {
-                node: node.into(),
-                target,
-                kind,
-            });
+            let mut aim = StageAim::new(node, target, kind);
+            set(&mut aim);
+            a.aims.push(aim);
         } else {
             return Err("an entity holds at most 8 aims");
         }
+        Ok(())
+    }
+
+    /// How far an entity's aim of `node` bends it, `0` to `1`.
+    pub(super) fn aim_weight(
+        &mut self,
+        on: EntityId,
+        node: &str,
+        weight: f32,
+    ) -> Result<(), &'static str> {
+        let a = self
+            .animators
+            .iter_mut()
+            .find(|a| a.on == on)
+            .ok_or("the entity is not animated: `animate` it first")?;
+        let aim = a
+            .aims
+            .iter_mut()
+            .find(|h| &*h.node == node)
+            .ok_or("the entity has no aim of that node: `look_at` or `reach` it first")?;
+        aim.weight = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         Ok(())
     }
 

@@ -16,8 +16,8 @@
 //!   lights `light`, `cone`, `light_at`, `unlight`, `clear_lights` and a flat
 //!   view's `ambient`, the
 //!   bars `bar` and `unbar`, the labels `label` and `unlabel`, the animation `animate`, `anim_param`,
-//!   `unanimate`, the aims `look_at`, `reach` and `unaim`, the sockets
-//!   `attach` and `detach`,
+//!   `unanimate`, the aims `look_at`, `look_along`, `reach`, `reach_toward`,
+//!   `aim_weight` and `unaim`, the sockets `attach` and `detach`,
 //!   `sound`, `sound_at`, `beep`, `rumble`, and the debug draws
 //!   `debug_line` and `debug_box`.
 //!   Called from the Simulation they are deferred commands delivered after
@@ -277,7 +277,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 76] = [
+static KIT_METHODS: [NativeFunction; 79] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -536,14 +536,37 @@ static KIT_METHODS: [NativeFunction; 76] = [
     .presentation(),
     viso_behavior::native!(action "look_at" |_cx, this: Obj<Kit>, id: EntityId, node: alloc::string::String, at: Vec3| -> () {
         this.stage()
-            .aim(id, &node, at, AimKind::Look)
+            .aim(id, &node, at, AimKind::Look, |a| a.above = 0)
             .map_err(|e| NativeError::new(format!("`look_at(\"{node}\")`: {e}")))
+    })
+    .presentation(),
+    viso_behavior::native!(action "look_along" |_cx, this: Obj<Kit>, id: EntityId, node: alloc::string::String, above: i64, at: Vec3| -> () {
+        if !(0..=8).contains(&above) {
+            return Err(NativeError::new(format!(
+                "`look_along(\"{node}\")`: from 0 to 8 nodes above it share a look, not {above}"
+            )));
+        }
+        this.stage()
+            .aim(id, &node, at, AimKind::Look, |a| a.above = above as u8)
+            .map_err(|e| NativeError::new(format!("`look_along(\"{node}\")`: {e}")))
     })
     .presentation(),
     viso_behavior::native!(action "reach" |_cx, this: Obj<Kit>, id: EntityId, node: alloc::string::String, at: Vec3| -> () {
         this.stage()
-            .aim(id, &node, at, AimKind::Reach)
+            .aim(id, &node, at, AimKind::Reach, |a| a.pole = None)
             .map_err(|e| NativeError::new(format!("`reach(\"{node}\")`: {e}")))
+    })
+    .presentation(),
+    viso_behavior::native!(action "reach_toward" |_cx, this: Obj<Kit>, id: EntityId, node: alloc::string::String, at: Vec3, pole: Vec3| -> () {
+        this.stage()
+            .aim(id, &node, at, AimKind::Reach, |a| a.pole = Some(pole))
+            .map_err(|e| NativeError::new(format!("`reach_toward(\"{node}\")`: {e}")))
+    })
+    .presentation(),
+    viso_behavior::native!(action "aim_weight" |_cx, this: Obj<Kit>, id: EntityId, node: alloc::string::String, weight: f32| -> () {
+        this.stage()
+            .aim_weight(id, &node, weight)
+            .map_err(|e| NativeError::new(format!("`aim_weight(\"{node}\")`: {e}")))
     })
     .presentation(),
     viso_behavior::native!(action "unaim" |_cx, this: Obj<Kit>, id: EntityId| -> () {

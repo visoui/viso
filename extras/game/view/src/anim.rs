@@ -141,6 +141,24 @@ fn sample(
     });
 }
 
+/// The clips of `animator`'s states added to `pose`, each its change from
+/// its first frame by its weight, times `weight`.
+fn add(
+    rig: &ModelRig,
+    graph: &Graph,
+    animator: &Animator,
+    params: &[f32],
+    pose: &mut Pose,
+    clips: &Clips,
+    weight: f32,
+) {
+    animator.samples(graph, params, &|c| clips.length(c), |c| {
+        if let Some((i, _)) = clips.get(c.clip) {
+            rig.animate_additive(pose, i, c.time, c.weight * weight);
+        }
+    });
+}
+
 /// The clip `play` the Simulation plays laid over `pose` whole: its root
 /// kept in place when the root moves the entity, which the world does.
 fn lay_play(rig: &ModelRig, pose: &mut Pose, play: &Play) {
@@ -283,6 +301,23 @@ impl AnimServer {
             }
             let scratch = &mut self.scratch;
             scratch.locals.clone_from(&pose.locals);
+            if layer.additive {
+                add(
+                    rig,
+                    graph,
+                    &animators[k + 1],
+                    &a.params,
+                    scratch,
+                    clips,
+                    weight,
+                );
+                for (n, local) in pose.locals.iter_mut().enumerate() {
+                    if mask[n] {
+                        *local = scratch.locals[n];
+                    }
+                }
+                continue;
+            }
             sample(rig, graph, &animators[k + 1], &a.params, scratch, clips);
             for (n, local) in pose.locals.iter_mut().enumerate() {
                 if mask[n] {
@@ -309,9 +344,16 @@ impl AnimServer {
                     continue;
                 };
                 let target = into_model.transform_point(aim.target);
+                let w = aim.weight;
                 match aim.kind {
-                    AimKind::Look => ik::look_at(rig, pose, node, target, LOOK_LIMIT),
-                    AimKind::Reach => ik::two_bone(rig, pose, node, target),
+                    AimKind::Look => {
+                        let above = aim.above as usize;
+                        ik::look_along(rig, pose, node, above, target, LOOK_LIMIT, w)
+                    }
+                    AimKind::Reach => {
+                        let pole = aim.pole.map(|p| into_model.transform_point(p));
+                        ik::two_bone_toward(rig, pose, node, target, pole, w)
+                    }
                 };
             }
         }
@@ -441,6 +483,58 @@ mod tests {
     /// A layer over the head alone turns the head as its clip does, by its
     /// weight, the root walking under it; the walk's cue sounds where the
     /// entity is drawn.
+    /// An additive layer adds its clip's change from its first frame over
+    /// the walk: the head bobs up from where the walk holds it, the root's
+    /// held channel adds nothing.
+    #[test]
+    fn an_additive_layer_adds_its_change_over_the_layers_before_it() {
+        use viso_game::kit::Layer;
+        let mut rig = (*rig()).clone();
+        let still = |node, v: [f32; 3]| Channel {
+            node,
+            path: ChannelPath::Translation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: [v, v].concat(),
+        };
+        rig.animations.push(ModelAnimation {
+            name: "Bob".into(),
+            channels: vec![
+                Channel {
+                    values: vec![0.0, 0.0, 0.0, 0.0, 0.4, 0.0],
+                    ..still(1, [0.0; 3])
+                },
+                still(0, [9.0, 0.0, 0.0]),
+            ],
+            duration: 1.0,
+        });
+        let rig = Arc::new(rig);
+        let mut graph = Graph::default();
+        graph
+            .states
+            .push(AnimState::new("walk", Motion::Clip("Walk".into()), true));
+        graph.layers.push(Layer {
+            name: "breath".into(),
+            mask: None,
+            weight: None,
+            additive: true,
+        });
+        let mut bob = AnimState::new("bob", Motion::Clip("Bob".into()), true);
+        bob.layer = 1;
+        graph.states.push(bob);
+        let a = StageAnimator::new(EntityId::default(), AnimGraph::new(graph));
+        let mut server = AnimServer::default();
+        server.begin();
+        let pose = server.pose(&a, &rig, &Mat4::IDENTITY, 0.5, None);
+        assert!(
+            (pose.locals[1].translation.y - 1.7).abs() < 1e-5,
+            "{:?}",
+            pose.locals[1]
+        );
+        assert!(pose.locals[0].translation.x.abs() < 1e-5);
+        assert!((pose.locals[0].translation.z - 1.0).abs() < 1e-5);
+    }
+
     #[test]
     fn a_layer_lays_its_pose_over_its_mask_by_its_weight() {
         use viso_game::kit::Layer;
@@ -477,6 +571,7 @@ mod tests {
             name: "head".into(),
             mask: Some("Head".into()),
             weight: Some(2),
+            additive: false,
         });
         let mut nod = AnimState::new("nod", Motion::Clip("Nod".into()), true);
         nod.layer = 1;
@@ -509,11 +604,8 @@ mod tests {
     fn an_aim_turns_its_node_toward_a_target_in_the_world() {
         let rig = rig();
         let mut a = walker();
-        a.aims.push(StageAim {
-            node: "Head".into(),
-            target: vec3(10.0, 1.5, 0.0),
-            kind: AimKind::Look,
-        });
+        a.aims
+            .push(StageAim::new("Head", vec3(10.0, 1.5, 0.0), AimKind::Look));
         let mut server = AnimServer::default();
         server.begin();
         let pose = server.pose(&a, &rig, &Mat4::IDENTITY, 0.0, None);
@@ -599,16 +691,10 @@ mod tests {
                 let mut a = StageAnimator::new(EntityId::new(k, 0), graph.clone());
                 a.params[2] = 1.0;
                 a.params[3] = 1.5;
-                a.aims.push(StageAim {
-                    node: "n59".into(),
-                    target: vec3(1.0, 5.0, 1.0),
-                    kind: AimKind::Look,
-                });
-                a.aims.push(StageAim {
-                    node: "n30".into(),
-                    target: vec3(1.0, 2.0, 0.0),
-                    kind: AimKind::Reach,
-                });
+                a.aims
+                    .push(StageAim::new("n59", vec3(1.0, 5.0, 1.0), AimKind::Look));
+                a.aims
+                    .push(StageAim::new("n30", vec3(1.0, 2.0, 0.0), AimKind::Reach));
                 a
             })
             .collect();

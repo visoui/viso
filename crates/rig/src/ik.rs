@@ -1,7 +1,10 @@
 //! Inverse kinematics over a solved [`Pose`]: a node turned to look at a
-//! point, and a two-bone chain (an arm, a leg) bent so that its end reaches
-//! one. Targets are in the model's space; each solver turns the nodes'
-//! local rotations and solves again the nodes under them.
+//! point, alone or with the chain above it sharing the turn (a spine, a
+//! neck and a head), and a two-bone chain (an arm, a leg) bent so that its
+//! end reaches one, its middle joint toward a pole. Targets are in the
+//! model's space; each solver turns the nodes' local rotations, as far as
+//! its weight takes them from the pose, and solves again the nodes under
+//! them.
 
 use viso_math::{Quat, Vec3, vec3};
 
@@ -49,30 +52,87 @@ fn turn(pose: &mut Pose, n: usize, global: Quat, by: Quat) {
         .normalize();
 }
 
-/// Turns node `node` of the solved `pose` by at most `limit` radians so
-/// that what faced the model's forward (`+z`) at rest faces `target`;
-/// whether it turned.
-pub fn look_at(rig: &ModelRig, pose: &mut Pose, node: usize, target: Vec3, limit: f32) -> bool {
-    let (Some(at), Some(_)) = (position(pose, node), rig.nodes.get(node)) else {
-        return false;
-    };
+/// The model-space turn that would make node `node` (whose forward is the
+/// model's `+z` at rest) face `target` from where it is, at most `limit`
+/// radians of it; `None` where it cannot face anything.
+fn aim_of(rig: &ModelRig, pose: &Pose, node: usize, target: Vec3, limit: f32) -> Option<Quat> {
+    let at = position(pose, node)?;
+    rig.nodes.get(node)?;
     let to = target - at;
     if to.length() < 1e-6 {
-        return false;
+        return None;
     }
     let now = rotation(rig, node, |n| pose.locals[n].rotation);
     let rest = rotation(rig, node, |n| rig.nodes[n].rest.rotation);
     let facing = now.mul(rest.conjugate()).rotate(vec3(0.0, 0.0, 1.0));
     let full = arc(facing.normalize(), to.normalize());
     let angle = 2.0 * full.w.clamp(-1.0, 1.0).acos();
-    let by = if angle > limit && angle > 0.0 {
+    Some(if angle > limit && angle > 0.0 {
         Quat::IDENTITY.slerp(full, limit / angle)
     } else {
         full
-    };
-    turn(pose, node, now, by);
-    pose.solve_under(rig, node);
-    true
+    })
+}
+
+/// Turns node `node` of the solved `pose` by at most `limit` radians so
+/// that what faced the model's forward (`+z`) at rest faces `target`;
+/// whether it turned.
+pub fn look_at(rig: &ModelRig, pose: &mut Pose, node: usize, target: Vec3, limit: f32) -> bool {
+    look_along(rig, pose, node, 0, target, limit, 1.0)
+}
+
+/// [`look_at`] for node `node` and the `above` nodes above it, `weight`
+/// of the way from the pose (`0` to `1`): each from the topmost down
+/// turns its share of what is left of the turn, the node itself all that
+/// remains, each by at most `limit` radians; so a spine, a neck and a head
+/// bend together, the head facing the target. Whether it turned.
+pub fn look_along(
+    rig: &ModelRig,
+    pose: &mut Pose,
+    node: usize,
+    above: usize,
+    target: Vec3,
+    limit: f32,
+    weight: f32,
+) -> bool {
+    let weight = weight.clamp(0.0, 1.0);
+    if rig.nodes.get(node).is_none() || weight <= 0.0 {
+        return false;
+    }
+    // The chain from its topmost node down to `node`, as far up as it goes.
+    let mut chain = [0usize; 16];
+    let mut n = 1;
+    chain[0] = node;
+    while n <= above.min(chain.len() - 1) {
+        match rig.nodes[chain[n - 1]].parent {
+            Some(p) => {
+                chain[n] = p as usize;
+                n += 1;
+            }
+            None => break,
+        }
+    }
+    let chain = &mut chain[..n];
+    chain.reverse();
+    let mut turned = false;
+    for (k, &joint) in chain.iter().enumerate() {
+        // Where the node would face, turned from this joint: its share of
+        // the node's own aim, the last one all of it.
+        let Some(aim) = aim_of(rig, pose, node, target, f32::MAX) else {
+            break;
+        };
+        let share = weight / (chain.len() - k) as f32;
+        let mut by = Quat::IDENTITY.slerp(aim, share);
+        let angle = 2.0 * by.w.clamp(-1.0, 1.0).acos();
+        if angle > limit && angle > 0.0 {
+            by = Quat::IDENTITY.slerp(by, limit / angle);
+        }
+        let now = rotation(rig, joint, |n| pose.locals[n].rotation);
+        turn(pose, joint, now, by);
+        pose.solve_under(rig, joint);
+        turned = true;
+    }
+    turned
 }
 
 /// Bends the two parents of node `end` in the solved `pose` so that `end`
@@ -80,6 +140,24 @@ pub fn look_at(rig: &ModelRig, pose: &mut Pose, node: usize, target: Vec3, limit
 /// keeping the plane the chain bends in; whether it could. The upper
 /// joint swings, the middle one folds.
 pub fn two_bone(rig: &ModelRig, pose: &mut Pose, end: usize, target: Vec3) -> bool {
+    two_bone_toward(rig, pose, end, target, None, 1.0)
+}
+
+/// [`two_bone`], the middle joint turned about the line from the upper one
+/// to the target toward `pole` (a knee's or an elbow's way) when given,
+/// `weight` of the way from the pose (`0` to `1`).
+pub fn two_bone_toward(
+    rig: &ModelRig,
+    pose: &mut Pose,
+    end: usize,
+    target: Vec3,
+    pole: Option<Vec3>,
+    weight: f32,
+) -> bool {
+    let weight = weight.clamp(0.0, 1.0);
+    if weight <= 0.0 {
+        return false;
+    }
     let Some(mid) = rig.nodes.get(end).and_then(|n| n.parent) else {
         return false;
     };
@@ -131,9 +209,32 @@ pub fn two_bone(rig: &ModelRig, pose: &mut Pose, end: usize, target: Vec3) -> bo
     } else {
         Quat::from_axis_angle(swing.normalize(), ac_at_0)
     };
+    let before = (pose.locals[upper].rotation, pose.locals[mid].rotation);
     turn(pose, upper, a_global, aim.mul(open));
     turn(pose, mid, b_global, fold);
     pose.solve_under(rig, upper);
+    // The middle joint swung about the line to the target toward the pole.
+    if let (Some(pole), Some(b), Some(c)) = (pole, position(pose, mid), position(pose, end)) {
+        let axis = c - a;
+        if axis.length() > 1e-6 {
+            let axis = axis.normalize();
+            let across = |v: Vec3| v - axis * v.dot(axis);
+            let (from, to) = (across(b - a), across(pole - a));
+            if from.length() > 1e-6 && to.length() > 1e-6 {
+                let (from, to) = (from.normalize(), to.normalize());
+                let angle = from.cross(to).dot(axis).atan2(from.dot(to));
+                let a_global = rotation(rig, upper, |n| pose.locals[n].rotation);
+                turn(pose, upper, a_global, Quat::from_axis_angle(axis, angle));
+                pose.solve_under(rig, upper);
+            }
+        }
+    }
+    if weight < 1.0 {
+        let (u, m) = before;
+        pose.locals[upper].rotation = u.slerp(pose.locals[upper].rotation, weight);
+        pose.locals[mid].rotation = m.slerp(pose.locals[mid].rotation, weight);
+        pose.solve_under(rig, upper);
+    }
     true
 }
 
@@ -203,6 +304,62 @@ mod tests {
             !two_bone(&rig, &mut pose, 1, far),
             "the elbow has one parent"
         );
+    }
+
+    #[test]
+    fn a_pole_turns_the_middle_joint_its_way_and_a_weight_holds_it_short() {
+        let rig = arm();
+        let target = vec3(0.0, 1.2, 0.0);
+        for pole in [vec3(0.0, 1.0, 3.0), vec3(-3.0, 1.0, 0.0)] {
+            let mut pose = rig.rest_pose();
+            assert!(two_bone_toward(&rig, &mut pose, 2, target, Some(pole), 1.0));
+            assert!(close(position(&pose, 2).unwrap(), target));
+            // The elbow lies on the pole's side of the line to the target.
+            let b = position(&pose, 1).unwrap();
+            let axis = target.normalize();
+            let off = b - axis * b.dot(axis);
+            let toward = pole - axis * pole.dot(axis);
+            assert!(off.normalize().dot(toward.normalize()) > 0.999, "{b:?}");
+        }
+        // Half its weight: the hand half way there, about.
+        let mut pose = rig.rest_pose();
+        let far = vec3(1.0, 1.0, 0.0);
+        two_bone_toward(&rig, &mut pose, 2, far, None, 0.5);
+        let half = position(&pose, 2).unwrap();
+        let rest = vec3(0.0, 2.0, 0.0);
+        assert!(
+            (half - rest).length() > 0.2 && (half - far).length() > 0.2,
+            "{half:?}"
+        );
+        assert!(!two_bone_toward(&rig, &mut pose, 2, far, None, 0.0));
+    }
+
+    #[test]
+    fn a_chain_shares_a_look_and_its_end_faces_the_target() {
+        let rig = arm();
+        let mut pose = rig.rest_pose();
+        let target = vec3(4.0, 2.0, 0.5);
+        assert!(look_along(
+            &rig,
+            &mut pose,
+            2,
+            2,
+            target,
+            core::f32::consts::PI,
+            1.0
+        ));
+        // The hand faces it, and each joint above turned some of the way.
+        let q = rotation(&rig, 2, |n| pose.locals[n].rotation);
+        let to = (target - position(&pose, 2).unwrap()).normalize();
+        assert!(q.rotate(vec3(0.0, 0.0, 1.0)).dot(to) > 0.999);
+        for n in [0, 1] {
+            let local = pose.locals[n].rotation;
+            assert!(local.w.abs() < 0.9999, "node {n} did not turn: {local:?}");
+        }
+        // Each turned less than the whole turn alone would.
+        let mut alone = rig.rest_pose();
+        look_at(&rig, &mut alone, 2, target, core::f32::consts::PI);
+        assert!(pose.locals[2].rotation.w.abs() > alone.locals[2].rotation.w.abs());
     }
 
     #[test]
