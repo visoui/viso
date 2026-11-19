@@ -338,6 +338,9 @@ struct GpuMesh {
     paints: Option<(MaterialId, f32)>,
 }
 
+/// A box: its least corner and its greatest.
+type Aabb = ([f32; 3], [f32; 3]);
+
 /// A mesh without simpler levels.
 const NO_LODS: u32 = u32::MAX;
 
@@ -1867,7 +1870,7 @@ impl SceneLane {
                 // Its instances in runs of neighbours, along a Morton curve
                 // through their boxes: each run culled, hidden and drawn at
                 // a level of its own.
-                let mut placed: Vec<(u32, SceneInstance, ([f32; 3], [f32; 3]))> = batch
+                let mut placed: Vec<(u32, SceneInstance, Aabb)> = batch
                     .iter()
                     .filter(|i| Winding::of(i) == winding)
                     .map(|i| {
@@ -2559,7 +2562,7 @@ impl SceneLane {
         let Some(&(next, error)) = levels.get(at.map_or(0, |k| k + 1)) else {
             return (level, None);
         };
-        if !(allowed > 0.0) || error >= allowed * (1.0 + LEVEL_BAND) {
+        if allowed.is_nan() || allowed <= 0.0 || error >= allowed * (1.0 + LEVEL_BAND) {
             return (level, None);
         }
         let share = 1.0 - (error / allowed - 1.0) / LEVEL_BAND;
@@ -5679,10 +5682,9 @@ impl SceneLane {
         let mut bytes = [0u8; FrameUniforms::SIZE];
         if let Some(fit) = &fitted_shadow {
             slot.shadow_frames.resize(SHADOW_FRAMES, None);
-            for c in 0..SHADOW_FRAMES {
-                let made = slot.shadow_frames[c].is_none();
-                let buffer = *slot.shadow_frames[c]
-                    .get_or_insert_with(|| new_frame(backend, "scene-shadow-frame"));
+            for (c, frame) in slot.shadow_frames.iter_mut().enumerate() {
+                let made = frame.is_none();
+                let buffer = *frame.get_or_insert_with(|| new_frame(backend, "scene-shadow-frame"));
                 // Each tile drawn into anew gets its frame, a tile nothing
                 // is drawn into one that places nothing; a caster lags as
                 // the frame does, and fades by its distance from the

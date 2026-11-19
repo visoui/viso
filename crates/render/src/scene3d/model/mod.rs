@@ -13,7 +13,11 @@
 //!   its animations. The rig is small and shared; a model resident in a
 //!   renderer keeps it after the geometry and images are uploaded and let go
 //!   of;
-//! - its `KHR_lights_punctual` [`ModelLight`]s, each at a node.
+//! - its `KHR_lights_punctual` [`ModelLight`]s, each at a node;
+//! - its primitives' `MSFT_lod` levels, merged into each primitive as
+//!   [`ModelLod`]s over its vertices, their nodes and meshes let go of.
+//!
+//! [`ModelAsset::to_glb`] writes one back out, as the decoder reads it.
 //!
 //! The rig, its [`Pose`]s and their sampling are `viso-rig`'s, re-exported
 //! here.
@@ -28,6 +32,7 @@
 
 pub(crate) mod geometry;
 mod gltf;
+mod write;
 
 use std::sync::{Arc, OnceLock};
 
@@ -206,6 +211,18 @@ pub struct ModelPrimitive {
     /// Its morph targets: what each moves its vertices by at weight one,
     /// the node's weights mixing them ([`Pose::weights_of`]).
     pub targets: Vec<MorphTarget>,
+    /// Its simpler levels, finest first (`MSFT_lod`'s): triangles over its
+    /// own vertices, drawn where an instance is small enough on screen.
+    pub lods: Vec<ModelLod>,
+}
+
+/// A simpler level of a primitive: its triangles, indices into the
+/// primitive's vertices, and how far the primitive's points lie from them
+/// at most, in its mesh's units.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ModelLod {
+    pub indices: Vec<u32>,
+    pub error: f32,
 }
 
 /// A morph target: each vertex's offset, as long as the primitive's
@@ -232,6 +249,7 @@ impl ModelPrimitive {
             + self.joints.len() * 8
             + self.weights.len() * 16
             + self.indices.len() * 4
+            + self.lods.iter().map(|l| l.indices.len() * 4).sum::<usize>()
             + self
                 .targets
                 .iter()

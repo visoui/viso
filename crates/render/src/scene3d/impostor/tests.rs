@@ -76,7 +76,9 @@ fn a_spheres_pictures_are_discs_facing_their_eye() {
     let covered = imp
         .albedo
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|t| t[3] > 127)
         .count() as f32;
     let disc = 16.0 * core::f32::consts::PI * 16.0 * 16.0;
@@ -129,7 +131,9 @@ fn a_masked_look_cuts_where_its_map_is_clear() {
     assert!(
         imp.albedo
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|t| t[3] == 0 || t[3] >= 127)
     );
 }

@@ -140,3 +140,82 @@ pub(crate) fn tangents(
         })
         .collect()
 }
+
+/// How far the farthest of `points` lies from the surface of triangles
+/// `indices` over `positions`: a level's error against the mesh it stands
+/// in for. Through a grid of the triangles, each point's search widening
+/// ring by ring until no nearer triangle can lie past the ring.
+pub(crate) fn farthest(points: &[[f32; 3]], positions: &[[f32; 3]], indices: &[u32]) -> f32 {
+    use crate::scene3d::simplify::to_triangle;
+    let tris: Vec<[usize; 3]> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| t.map(|i| i as usize))
+        .filter(|t| t.iter().all(|&i| i < positions.len()))
+        .collect();
+    if tris.is_empty() || points.is_empty() {
+        return 0.0;
+    }
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in points
+        .iter()
+        .chain(tris.iter().flatten().map(|&i| &positions[i]))
+    {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    // About a triangle a cell, the cells cubes.
+    let extent: [f32; 3] = core::array::from_fn(|k| (hi[k] - lo[k]).max(1e-6));
+    let volume = extent[0] * extent[1] * extent[2];
+    let cell = (volume / tris.len() as f32)
+        .cbrt()
+        .max(extent.iter().fold(0.0f32, |a, &b| a.max(b)) / 64.0);
+    let n: [usize; 3] = core::array::from_fn(|k| ((extent[k] / cell).ceil() as usize).clamp(1, 64));
+    let at = |p: [f32; 3], k: usize| (((p[k] - lo[k]) / cell) as usize).min(n[k] - 1);
+    let mut cells: Vec<Vec<u32>> = vec![Vec::new(); n[0] * n[1] * n[2]];
+    for (t, tri) in tris.iter().enumerate() {
+        let v = tri.map(|i| positions[i]);
+        let a: [usize; 3] = core::array::from_fn(|k| at([v[0][k].min(v[1][k]).min(v[2][k]); 3], k));
+        let b: [usize; 3] = core::array::from_fn(|k| at([v[0][k].max(v[1][k]).max(v[2][k]); 3], k));
+        for z in a[2]..=b[2] {
+            for y in a[1]..=b[1] {
+                for x in a[0]..=b[0] {
+                    cells[(z * n[1] + y) * n[0] + x].push(t as u32);
+                }
+            }
+        }
+    }
+    let mut worst = 0.0f64;
+    for &p in points {
+        let c: [usize; 3] = core::array::from_fn(|k| at(p, k));
+        let mut best = f64::MAX;
+        let most = n[0].max(n[1]).max(n[2]);
+        for r in 0..=most {
+            // A triangle in a cell past ring `r` lies at least `r` cells off.
+            if best <= f64::from(r as f32 * cell) - f64::from(cell) {
+                break;
+            }
+            let span = |k: usize| (c[k].saturating_sub(r), (c[k] + r).min(n[k] - 1));
+            let ((x0, x1), (y0, y1), (z0, z1)) = (span(0), span(1), span(2));
+            for z in z0..=z1 {
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        let ring = x.abs_diff(c[0]).max(y.abs_diff(c[1])).max(z.abs_diff(c[2]));
+                        if ring != r {
+                            continue;
+                        }
+                        for &t in &cells[(z * n[1] + y) * n[0] + x] {
+                            let v = tris[t as usize].map(|i| positions[i]);
+                            best = best.min(to_triangle(p, v[0], v[1], v[2]));
+                        }
+                    }
+                }
+            }
+        }
+        worst = worst.max(best);
+    }
+    worst as f32
+}

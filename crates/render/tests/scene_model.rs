@@ -7,9 +7,9 @@ mod devices;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
-use viso_render::scene3d::model::{ModelAsset, Pose};
+use viso_render::scene3d::model::{ModelAsset, ModelLod, Pose};
 use viso_render::scene3d::{
-    AmbientOcclusion, Camera, Lighting, SceneFrame, SceneModel, Shape, Sky, instance,
+    AmbientOcclusion, Camera, Lighting, SceneFrame, SceneModel, Shape, Sky, instance, lods,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -786,4 +786,78 @@ fn a_morph_target_moves_the_vertices_by_its_weight() {
     let converted = ModelAsset::decode_embedded(&converted).unwrap();
     let again = front_views_morphed(&converted, S, Some(2.2), Some(1.0), "morph-converted");
     assert!(differing(&grown, &again, 2) == 0);
+}
+
+/// A unit sphere of `rings` rings and twice as many columns: its points
+/// (its normals too) and triangles.
+fn ball(rings: u32) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let cols = rings * 2;
+    let mut points = Vec::new();
+    for i in 0..=rings {
+        let phi = core::f32::consts::PI * i as f32 / rings as f32;
+        for j in 0..=cols {
+            let theta = core::f32::consts::TAU * j as f32 / cols as f32;
+            points.push([phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()]);
+        }
+    }
+    let mut indices = Vec::new();
+    for i in 0..rings {
+        for j in 0..cols {
+            let a = i * (cols + 1) + j;
+            let b = a + cols + 1;
+            indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+    (points, indices)
+}
+
+#[test]
+fn a_models_simpler_levels_draw_it_far_away() {
+    let (points, indices) = ball(16);
+    let mut asset = ModelAsset::decode_embedded(&triangle()).unwrap();
+    let p = &mut asset.meshes[0].primitives[0];
+    p.positions = points.clone();
+    p.normals = points.clone();
+    p.indices = indices.clone();
+    p.bounds = ([-1.0; 3], [1.0; 3]);
+    p.lods = lods(&points, &indices, 3)
+        .into_iter()
+        .map(|s| ModelLod {
+            indices: s.indices,
+            error: s.error,
+        })
+        .collect();
+    assert!(p.lods.len() >= 2);
+    // Through a file: the levels written as `MSFT_lod` and read back.
+    let levelled = ModelAsset::decode_embedded(&asset.to_glb()).unwrap();
+    assert_eq!(
+        levelled.meshes[0].primitives[0].lods,
+        asset.meshes[0].primitives[0].lods
+    );
+    let mut whole = levelled.clone();
+    whole.meshes[0].primitives[0].lods.clear();
+    let simpler = |asset: &ModelAsset| {
+        let mut kit = Kit::new(64, 64);
+        let model = kit.r.create_scene_model(&mut kit.gpu, asset);
+        let pose = model.rig().rest_pose();
+        let mut frame = SceneFrame::new();
+        frame.camera = Camera {
+            eye: vec3(0.0, 2.0, 60.0),
+            target: vec3(0.0, 2.0, 0.0),
+            ..Camera::default()
+        };
+        frame.lod_pixels = 1.0;
+        frame.push_model(
+            &model,
+            &pose,
+            &Mat4::IDENTITY,
+            LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+        );
+        let px = kit.present(&mut frame, 1);
+        (px, kit.r.take_scene_stats().simpler)
+    };
+    let (far, levels) = simpler(&levelled);
+    let (far_whole, none) = simpler(&whole);
+    assert!(levels > 0 && none == 0, "{levels} {none}");
+    assert!(differing(&far, &far_whole, 24) < 16);
 }

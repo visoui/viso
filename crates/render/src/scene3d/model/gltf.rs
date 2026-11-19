@@ -16,8 +16,8 @@ use viso_math::{Mat4, Quat, Vec3, vec3};
 use super::geometry;
 use super::{
     AlphaMode, Channel, ChannelPath, Interpolation, ModelAnimation, ModelAsset, ModelImage,
-    ModelLight, ModelLightKind, ModelMaterial, ModelMesh, ModelNode, ModelPrimitive, ModelRig,
-    ModelSkin, ModelTexture, MorphTarget, NodeMorph, TextureRef, Trs, Wrap,
+    ModelLight, ModelLightKind, ModelLod, ModelMaterial, ModelMesh, ModelNode, ModelPrimitive,
+    ModelRig, ModelSkin, ModelTexture, MorphTarget, NodeMorph, TextureRef, Trs, Wrap,
 };
 use viso_image::mips::{self, ImageKind};
 
@@ -49,6 +49,7 @@ const SUPPORTED: &[&str] = &[
     "KHR_materials_ior",
     "KHR_materials_volume",
     "KHR_mesh_quantization",
+    "MSFT_lod",
 ];
 
 /// The most elements one accessor may hold: past it the file is refused
@@ -116,7 +117,7 @@ pub(super) fn decode(
             image.mips = mips::chain(&image.rgba, image.width, image.height, image.kind);
         }
     }
-    let mut meshes = doc.meshes(materials.len())?;
+    let (mut meshes, sources) = doc.meshes(materials.len())?;
     // A normal map needs tangents: build them where the file has none,
     // along the texture coordinates the map reads.
     for mesh in &mut meshes {
@@ -139,6 +140,7 @@ pub(super) fn decode(
         }
     }
     let (nodes, roots, order) = doc.nodes(meshes.len())?;
+    let levels = doc.lods(&mut meshes, &sources, &nodes);
     let mut skins = doc.skins(nodes.len())?;
     for (s, skin) in skins.iter_mut().enumerate() {
         skin.reach = reach(skin, s as u32, &nodes, &meshes);
@@ -146,7 +148,18 @@ pub(super) fn decode(
     let animations = doc.animations(nodes.len())?;
     let lights = doc.lights()?;
     let morphs = doc.morphs(&nodes, &meshes);
-    let mesh_bounds = meshes
+    let mut rig = ModelRig {
+        nodes,
+        roots,
+        order,
+        skins,
+        animations,
+        mesh_bounds: Vec::new(),
+        morphs,
+    };
+    let mut lights = lights;
+    let_go_of_levels(&levels, &mut rig, &mut meshes, &mut lights);
+    rig.mesh_bounds = meshes
         .iter()
         .map(|m| {
             m.primitives
@@ -160,15 +173,7 @@ pub(super) fn decode(
         })
         .collect();
     Ok(ModelAsset {
-        rig: Arc::new(ModelRig {
-            nodes,
-            roots,
-            order,
-            skins,
-            animations,
-            mesh_bounds,
-            morphs,
-        }),
+        rig: Arc::new(rig),
         meshes,
         materials,
         textures,
@@ -840,26 +845,126 @@ impl<'a> Doc<'a> {
             .collect()
     }
 
-    fn meshes(&self, materials: usize) -> Result<Vec<ModelMesh>, ModelError> {
-        array(self.root, "meshes")
+    /// The meshes, and for each the file's primitive each of its own is.
+    #[allow(clippy::type_complexity)]
+    fn meshes(&self, materials: usize) -> Result<(Vec<ModelMesh>, Vec<Vec<usize>>), ModelError> {
+        let mut sources = Vec::new();
+        let meshes = array(self.root, "meshes")
             .iter()
             .enumerate()
             .map(|(m, mesh)| {
                 let mut primitives = Vec::new();
-                for p in array(mesh, "primitives") {
+                let mut from = Vec::new();
+                for (k, p) in array(mesh, "primitives").iter().enumerate() {
                     if let Some(p) = self
                         .primitive(p, materials)
                         .map_err(|e| ModelError(format!("mesh {m}: {e}")))?
                     {
                         primitives.push(p);
+                        from.push(k);
                     }
                 }
+                sources.push(from);
                 Ok(ModelMesh {
                     name: name(mesh),
                     primitives,
                 })
             })
-            .collect()
+            .collect::<Result<_, ModelError>>()?;
+        Ok((meshes, sources))
+    }
+
+    /// Each primitive of a node naming `MSFT_lod` levels given theirs, the
+    /// primitive of each level's mesh the file holds at its place: indices
+    /// into its own vertices where the level reads them, else its vertices
+    /// appended. A level's error is the one it carries (`extras.error`),
+    /// else measured; a level no simpler than the one before is passed
+    /// over. A skinned or morphing primitive, or one already given levels
+    /// through another node, takes none. The nodes standing as levels.
+    fn lods(
+        &self,
+        meshes: &mut [ModelMesh],
+        sources: &[Vec<usize>],
+        nodes: &[ModelNode],
+    ) -> Vec<u32> {
+        let json_nodes = array(self.root, "nodes");
+        let json_meshes = array(self.root, "meshes");
+        let prim_json = |mesh: usize, k: usize| {
+            json_meshes
+                .get(mesh)
+                .and_then(|m| array(m, "primitives").get(k))
+        };
+        let attribute = |p: Option<&JsonValue>, name: &str| {
+            p.and_then(|p| p.get("attributes"))
+                .and_then(|a| a.get(name))
+                .and_then(as_index)
+        };
+        let mut levels_of = Vec::new();
+        for (b, node) in json_nodes.iter().enumerate() {
+            let ids: Vec<usize> = node
+                .get("extensions")
+                .and_then(|e| e.get("MSFT_lod"))
+                .map(|e| array(e, "ids").iter().filter_map(as_index).collect())
+                .unwrap_or_default();
+            let Some(base) = nodes.get(b).and_then(|n| n.mesh).map(|m| m as usize) else {
+                continue;
+            };
+            let levels: Vec<usize> = ids
+                .into_iter()
+                .filter_map(|l| nodes.get(l).and_then(|n| n.mesh).map(|m| (l, m as usize)))
+                .filter(|&(_, m)| m != base && m < meshes.len())
+                .map(|(l, m)| {
+                    levels_of.push(l as u32);
+                    m
+                })
+                .collect();
+            for k in 0..meshes[base].primitives.len() {
+                let p = &meshes[base].primitives[k];
+                if p.skinned() || !p.targets.is_empty() || !p.lods.is_empty() {
+                    continue;
+                }
+                let source = sources[base][k];
+                let base_json = prim_json(base, source);
+                let original = p.positions.clone();
+                let mut lods: Vec<ModelLod> = Vec::new();
+                for &m in &levels {
+                    let Some(q) = sources[m].iter().position(|&s| s == source) else {
+                        break;
+                    };
+                    let level = meshes[m].primitives[q].clone();
+                    let level_json = prim_json(m, source);
+                    let p = &mut meshes[base].primitives[k];
+                    let shared = attribute(base_json, "POSITION").is_some()
+                        && attribute(base_json, "POSITION") == attribute(level_json, "POSITION")
+                        && attribute(base_json, "NORMAL").is_some()
+                        && attribute(base_json, "NORMAL") == attribute(level_json, "NORMAL");
+                    let indices = if shared {
+                        level.indices.clone()
+                    } else {
+                        let at = p.positions.len() as u32;
+                        append(p, &level);
+                        level.indices.iter().map(|i| i + at).collect()
+                    };
+                    let carried = level_json
+                        .and_then(|j| j.get("extras"))
+                        .and_then(|e| e.get("error"))
+                        .and_then(JsonValue::as_f64)
+                        .map(|e| e as f32);
+                    let error = carried
+                        .unwrap_or_else(|| geometry::farthest(&original, &p.positions, &indices));
+                    let last = lods.last().map_or(&p.indices, |l| &l.indices);
+                    if indices.len() >= last.len() && carried.is_none() || indices == *last {
+                        continue;
+                    }
+                    lods.push(ModelLod {
+                        indices,
+                        error: error.max(lods.last().map_or(0.0, |l| l.error)),
+                    });
+                }
+                meshes[base].primitives[k].lods = lods;
+            }
+        }
+        levels_of
     }
 
     /// One primitive, or `None` for one that draws no triangles.
@@ -1073,6 +1178,7 @@ impl<'a> Doc<'a> {
             material,
             bounds,
             targets,
+            lods: Vec::new(),
         }))
     }
 
@@ -1374,6 +1480,124 @@ impl<'a> Doc<'a> {
             })
             .collect()
     }
+}
+
+/// `level`'s vertices appended to `p`'s: each attribute `p` has, from
+/// `level`'s or its default where it has none; `p`'s bounds grown by them.
+fn append(p: &mut ModelPrimitive, level: &ModelPrimitive) {
+    let n = level.positions.len();
+    fn extend<T: Copy>(to: &mut Vec<T>, from: &[T], n: usize, default: T) {
+        if !to.is_empty() {
+            if from.len() == n {
+                to.extend_from_slice(from);
+            } else {
+                to.extend(core::iter::repeat_n(default, n));
+            }
+        }
+    }
+    p.positions.extend_from_slice(&level.positions);
+    extend(&mut p.normals, &level.normals, n, [0.0, 1.0, 0.0]);
+    extend(&mut p.uvs, &level.uvs, n, [0.0; 2]);
+    extend(&mut p.uvs1, &level.uvs1, n, [0.0; 2]);
+    extend(&mut p.tangents, &level.tangents, n, [1.0, 0.0, 0.0, 1.0]);
+    extend(&mut p.colors, &level.colors, n, [1.0; 4]);
+    for k in 0..3 {
+        p.bounds.0[k] = p.bounds.0[k].min(level.bounds.0[k]);
+        p.bounds.1[k] = p.bounds.1[k].max(level.bounds.1[k]);
+    }
+}
+
+/// The nodes `levels` names (each standing as a level of another) let go
+/// of, where nothing else needs them (in no scene, no joint, not animated,
+/// holding no light, no children), and the meshes only they drew; every
+/// index past them moved down.
+fn let_go_of_levels(
+    levels: &[u32],
+    rig: &mut ModelRig,
+    meshes: &mut Vec<ModelMesh>,
+    lights: &mut [ModelLight],
+) {
+    let count = rig.nodes.len();
+    let mut drop = vec![false; count];
+    let mut reached = vec![false; count];
+    for &n in &rig.order {
+        reached[n as usize] = true;
+    }
+    for &l in levels {
+        let n = &rig.nodes[l as usize];
+        drop[l as usize] = !reached[l as usize] && n.parent.is_none() && n.children.is_empty();
+    }
+    for skin in &rig.skins {
+        for &j in &skin.joints {
+            drop[j as usize] = false;
+        }
+    }
+    for anim in &rig.animations {
+        for c in &anim.channels {
+            drop[c.node as usize] = false;
+        }
+    }
+    for l in lights.iter() {
+        drop[l.node as usize] = false;
+    }
+    if !drop.contains(&true) {
+        return;
+    }
+    let mut drawn = vec![false; meshes.len()];
+    for (i, n) in rig.nodes.iter().enumerate() {
+        if let (false, Some(m)) = (drop[i], n.mesh) {
+            drawn[m as usize] = true;
+        }
+    }
+    let renumber = |keep: &[bool]| -> Vec<u32> {
+        let mut next = 0;
+        keep.iter()
+            .map(|&k| {
+                let at = next;
+                next += u32::from(k);
+                at
+            })
+            .collect()
+    };
+    let node_at = renumber(&drop.iter().map(|d| !d).collect::<Vec<_>>());
+    let mesh_at = renumber(&drawn);
+    let mut i = 0;
+    rig.nodes.retain(|_| {
+        i += 1;
+        !drop[i - 1]
+    });
+    for n in &mut rig.nodes {
+        n.parent = n.parent.map(|p| node_at[p as usize]);
+        for c in &mut n.children {
+            *c = node_at[*c as usize];
+        }
+        n.mesh = n.mesh.map(|m| mesh_at[m as usize]);
+    }
+    for r in rig.roots.iter_mut().chain(rig.order.iter_mut()) {
+        *r = node_at[*r as usize];
+    }
+    for skin in &mut rig.skins {
+        for j in &mut skin.joints {
+            *j = node_at[*j as usize];
+        }
+    }
+    for anim in &mut rig.animations {
+        for c in &mut anim.channels {
+            c.node = node_at[c.node as usize];
+        }
+    }
+    rig.morphs.retain(|m| !drop[m.node as usize]);
+    for m in &mut rig.morphs {
+        m.node = node_at[m.node as usize];
+    }
+    for l in lights.iter_mut() {
+        l.node = node_at[l.node as usize];
+    }
+    let mut i = 0;
+    meshes.retain(|_| {
+        i += 1;
+        drawn[i - 1]
+    });
 }
 
 /// `m`, an affine without shear, as translation, rotation and scale.

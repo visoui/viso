@@ -72,8 +72,10 @@ pub fn bake_impostor(
     let views = views.clamp(2, MAX_VIEWS);
     let tile = tile.clamp(4, MAX_TILE).next_power_of_two();
     let tris: Vec<[usize; 3]> = indices
-        .chunks_exact(3)
-        .map(|t| [t[0] as usize, t[1] as usize, t[2] as usize])
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| t.map(|i| i as usize))
         .filter(|t| t.iter().all(|&i| i < vertices.len()))
         .collect();
     if tris.is_empty() {

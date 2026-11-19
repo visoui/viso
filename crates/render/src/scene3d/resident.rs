@@ -423,11 +423,23 @@ impl SceneModel {
                     bytes += (vertices.len() * SceneVertex::SIZE
                         + extra_bytes
                         + p.indices.len() * 4) as u64;
-                    if extras.is_empty() {
+                    let mesh = if extras.is_empty() {
                         lane.create_mesh(backend, &vertices, &p.indices)
                     } else {
                         lane.create_mesh_extra(backend, &vertices, &extras, &p.indices)
+                    };
+                    // Its simpler levels, drawn where an instance is small.
+                    if !p.lods.is_empty() && p.targets.is_empty() {
+                        let levels: Vec<(&[u32], f32)> =
+                            p.lods.iter().map(|l| (&l.indices[..], l.error)).collect();
+                        bytes += p
+                            .lods
+                            .iter()
+                            .map(|l| l.indices.len() as u64 * 4)
+                            .sum::<u64>();
+                        lane.set_mesh_lods(backend, mesh, &levels);
                     }
+                    mesh
                 };
                 let morph = (!p.targets.is_empty()).then(|| {
                     morphs.push(Morph {

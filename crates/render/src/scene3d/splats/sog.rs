@@ -240,9 +240,11 @@ fn smallest_three(r: u8, g: u8, b: u8, tag: u8) -> [f32; 4] {
     q
 }
 
-/// A ZIP archive's entries: each one's name, method, data and size
-/// unpacked, from its central directory.
-fn zip_entries(bytes: &[u8]) -> Result<Vec<(String, u16, &[u8], usize)>, SogError> {
+/// A ZIP entry: its name, method, data and size unpacked.
+type ZipEntry<'a> = (String, u16, &'a [u8], usize);
+
+/// A ZIP archive's entries, from its central directory.
+fn zip_entries(bytes: &[u8]) -> Result<Vec<ZipEntry<'_>>, SogError> {
     let u16_at = |at: usize| {
         bytes
             .get(at..at + 2)

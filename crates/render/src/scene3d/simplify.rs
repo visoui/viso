@@ -631,7 +631,7 @@ impl Around {
 }
 
 /// The distance from `p` to triangle `a b c`.
-fn to_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f64 {
+pub(crate) fn to_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f64 {
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let at = |s: f64, t: f64| -> f64 {
         let q: [f64; 3] = core::array::from_fn(|k| ap[k] - s * ab[k] - t * ac[k]);

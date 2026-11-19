@@ -259,7 +259,7 @@ fn hostile_files_fail_without_reading_out_of_bounds() {
 }
 
 /// Every `.glb` and `.gltf` in the directory `VISO_GLTF_SAMPLES` names
-/// decodes; skipped without it.
+/// decodes, and written out reads back as it was; skipped without it.
 #[test]
 fn sample_models_decode() {
     let Some(dir) = std::env::var_os("VISO_GLTF_SAMPLES") else {
@@ -287,6 +287,11 @@ fn sample_models_decode() {
             model.rig.nodes.len(),
             model.rig.skins.len(),
             model.rig.animations.len(),
+        );
+        assert!(
+            written(&model) == model,
+            "{}: written, it reads back otherwise",
+            path.display()
         );
         let mut pose = model.rig.rest_pose();
         for a in 0..model.rig.animations.len() {
@@ -393,4 +398,230 @@ fn a_clear_coat_and_glass_come_with_their_materials() {
         (1.0, 1.33, 0.5)
     );
     assert_eq!(model.materials[0].ior, 1.5);
+}
+
+/// `model` written as a `.glb` and read back.
+fn written(model: &ModelAsset) -> ModelAsset {
+    ModelAsset::decode_embedded(&model.to_glb()).expect("a written model reads back")
+}
+
+#[test]
+fn a_written_model_reads_back_as_it_was() {
+    let spinner = ModelAsset::decode_embedded(&spinner()).unwrap();
+    assert_eq!(written(&spinner), spinner);
+    let bytes = include_bytes!("../../../../../extras/game/view/assets/models/crate.glb");
+    let crate_ = ModelAsset::decode_embedded(bytes).unwrap();
+    assert_eq!(written(&crate_), crate_);
+}
+
+#[test]
+fn what_a_model_holds_beyond_its_geometry_is_written_too() {
+    let mut model = ModelAsset::decode_embedded(&spinner()).unwrap();
+    // A picture, sampled two ways, by a material of every extension.
+    let rgba: Vec<u8> = (0..4 * 4 * 4).map(|i| (i * 37 % 251) as u8).collect();
+    // And one a build converted, in blocks.
+    let blocks = ModelImage {
+        width: 4,
+        height: 4,
+        rgba: Vec::new(),
+        kind: ImageKind::default(),
+        mips: Vec::new(),
+        encoded: Some(EncodedImage {
+            format: viso_gpu::TextureFormat::Bc1RgbaUnorm,
+            levels: vec![(0..8).collect()],
+        }),
+    };
+    model.images = vec![ModelImage::mipped(4, 4, rgba, ImageKind::Color), blocks];
+    model.textures = vec![
+        ModelTexture {
+            image: Some(0),
+            wrap: Wrap::Mirror,
+            nearest: true,
+        },
+        ModelTexture {
+            image: Some(0),
+            wrap: Wrap::Clamp,
+            nearest: false,
+        },
+    ];
+    model.materials = vec![ModelMaterial {
+        name: "glass \"one\"".into(),
+        base_color: [0.5, 0.25, 1.0, 0.75],
+        base_color_texture: Some(TextureRef {
+            texture: 0,
+            uv_set: 0,
+        }),
+        metallic: 0.25,
+        roughness: 0.5,
+        emissive: [4.0, 2.0, 0.0],
+        emissive_texture: Some(TextureRef {
+            texture: 1,
+            uv_set: 0,
+        }),
+        alpha: AlphaMode::Mask(0.25),
+        double_sided: true,
+        specular: 0.5,
+        clearcoat: 0.75,
+        clearcoat_roughness: 0.125,
+        sheen: [0.5, 0.25, 0.0],
+        sheen_roughness: 0.5,
+        transmission: 0.5,
+        ior: 1.25,
+        thickness: 2.0,
+        ..ModelMaterial::default()
+    }];
+    let p = &mut model.meshes[0].primitives[0];
+    p.material = Some(0);
+    p.uvs = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    p.colors = vec![[1.0, 0.5, 0.25, 1.0]; 3];
+    p.targets = vec![MorphTarget {
+        positions: vec![[0.0, 0.5, 0.0]; 3],
+        normals: Vec::new(),
+    }];
+    let rig = Arc::make_mut(&mut model.rig);
+    rig.morphs = vec![NodeMorph {
+        node: 1,
+        weights: vec![0.5],
+    }];
+    model.lights = vec![ModelLight {
+        node: 0,
+        kind: ModelLightKind::Spot {
+            inner: 0.25,
+            outer: 0.5,
+        },
+        color: [1.0, 0.5, 0.25],
+        intensity: 8.0,
+        range: Some(12.0),
+    }];
+    let back = written(&model);
+    assert_eq!(back.images, model.images);
+    assert_eq!(back.textures, model.textures);
+    assert_eq!(back.lights, model.lights);
+    assert_eq!(back.rig.morphs, model.rig.morphs);
+    assert_eq!(back.meshes, model.meshes);
+    // A strength past one comes back folded into the factor.
+    let (a, b) = (&back.materials[0], &model.materials[0]);
+    assert!(close(a.emissive, b.emissive), "{:?}", a.emissive);
+    assert_eq!(
+        ModelMaterial {
+            emissive: b.emissive,
+            ..a.clone()
+        },
+        *b
+    );
+}
+
+/// A square of two triangles (node 0) with two `MSFT_lod` levels: node 1
+/// drawing one of its triangles through its own accessors, node 2 a
+/// triangle of vertices of its own, with the error it stands for; and node
+/// 3, drawing that triangle in the scene as a model of its own.
+fn levelled() -> Vec<u8> {
+    let mut bin = Bin::default();
+    let pos = bin.f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+    let nrm = bin.f32s(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    let whole = bin.u16s(&[0, 1, 2, 0, 2, 3]);
+    let half = bin.u16s(&[0, 1, 2]);
+    let pos2 = bin.f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1.0, 0.0]);
+    let nrm2 = bin.f32s(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    let tri = bin.u16s(&[0, 1, 2]);
+    let view =
+        |(o, l): (usize, usize)| format!(r#"{{"buffer":0,"byteOffset":{o},"byteLength":{l}}}"#);
+    let json = format!(
+        r#"{{
+  "asset": {{"version": "2.0"}},
+  "extensionsUsed": ["MSFT_lod"],
+  "scenes": [{{"nodes": [0, 3]}}],
+  "nodes": [
+    {{"name": "square", "mesh": 0, "extensions": {{"MSFT_lod": {{"ids": [1, 2]}}}}}},
+    {{"name": "half", "mesh": 1}},
+    {{"name": "coarse", "mesh": 2}},
+    {{"name": "other", "mesh": 3, "translation": [3, 0, 0]}}
+  ],
+  "meshes": [
+    {{"primitives": [{{"attributes": {{"POSITION": 0, "NORMAL": 1}}, "indices": 2}}]}},
+    {{"primitives": [{{"attributes": {{"POSITION": 0, "NORMAL": 1}}, "indices": 3}}]}},
+    {{"primitives": [{{"attributes": {{"POSITION": 4, "NORMAL": 5}}, "indices": 6, "extras": {{"error": 0.75}}}}]}},
+    {{"primitives": [{{"attributes": {{"POSITION": 4, "NORMAL": 5}}, "indices": 6}}]}}
+  ],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}},
+    {{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"}},
+    {{"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}},
+    {{"bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR"}},
+    {{"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}},
+    {{"bufferView": 5, "componentType": 5126, "count": 3, "type": "VEC3"}},
+    {{"bufferView": 6, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+  ],
+  "bufferViews": [{}, {}, {}, {}, {}, {}, {}],
+  "buffers": [{{"byteLength": {}}}]
+}}"#,
+        view(pos),
+        view(nrm),
+        view(whole),
+        view(half),
+        view(pos2),
+        view(nrm2),
+        view(tri),
+        bin.0.len()
+    );
+    glb(&json, &bin.0)
+}
+
+#[test]
+fn msft_lod_levels_become_the_primitives_own() {
+    let model = ModelAsset::decode_embedded(&levelled()).unwrap();
+    // The levels' nodes and meshes are gone, what came after moved down.
+    assert_eq!(model.rig.nodes.len(), 2);
+    assert_eq!(model.meshes.len(), 2);
+    assert_eq!(model.rig.nodes[1].name, "other");
+    assert_eq!(model.rig.nodes[1].mesh, Some(1));
+    assert_eq!(model.rig.roots, vec![0, 1]);
+    assert_eq!(model.meshes[1].primitives[0].positions.len(), 3);
+    assert!(model.meshes[1].primitives[0].lods.is_empty());
+    let p = &model.meshes[0].primitives[0];
+    assert_eq!(p.lods.len(), 2);
+    // Sharing the square's vertices: its indices as they are, the error
+    // measured (the corner it leaves, from the diagonal).
+    assert_eq!(p.lods[0].indices, vec![0, 1, 2]);
+    assert!(
+        (p.lods[0].error - core::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+        "{}",
+        p.lods[0].error
+    );
+    // Vertices of its own: appended to the square's, the error carried.
+    assert_eq!(p.positions.len(), 7);
+    assert_eq!(p.normals.len(), 7);
+    assert_eq!(p.positions[6], [0.5, 1.0, 0.0]);
+    assert_eq!(p.lods[1].indices, vec![4, 5, 6]);
+    assert_eq!(p.lods[1].error, 0.75);
+    assert_eq!(p.indices, vec![0, 1, 2, 0, 2, 3]);
+    assert_eq!(model.rig.mesh_bounds.len(), 2);
+    // And written, read back as they were.
+    assert_eq!(written(&model), model);
+}
+
+#[test]
+fn levels_written_for_some_primitives_of_a_mesh_leave_the_others_whole() {
+    let mut model = ModelAsset::decode_embedded(&levelled()).unwrap();
+    let mesh = &mut model.meshes[0];
+    mesh.primitives[0].lods.truncate(1);
+    let mut whole = mesh.primitives[0].clone();
+    whole.lods.clear();
+    mesh.primitives.push(whole);
+    let mut model2 = model.clone();
+    model2.meshes[0].primitives[1].lods = vec![
+        ModelLod {
+            indices: vec![0, 1, 2],
+            error: 0.1,
+        },
+        ModelLod {
+            indices: vec![0, 2, 3],
+            error: 0.2,
+        },
+    ];
+    for m in [&model, &model2] {
+        let back = written(m);
+        assert_eq!(&back, m);
+        assert_eq!(back.meshes.len(), 2);
+    }
 }
