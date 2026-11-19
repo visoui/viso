@@ -130,6 +130,8 @@ struct Pipeline {
     program: Option<CpuRasterProgram>,
     depth: Option<DepthState>,
     cull: CullMode,
+    /// A hooked scene pipeline's material hooks.
+    hooks: Option<&'static dyn crate::scene::SurfaceHooks>,
 }
 
 impl Pipeline {
@@ -822,6 +824,10 @@ impl GpuBackend for CpuRaster {
                 program: None,
                 depth: desc.depth,
                 cull: desc.cull,
+                hooks: match desc.code {
+                    crate::resource::ShaderCode::Hooks(h) => Some(h.0),
+                    _ => None,
+                },
             })
             .into())
     }
@@ -845,6 +851,7 @@ impl GpuBackend for CpuRaster {
                 program: Some(program),
                 depth: None,
                 cull: CullMode::None,
+                hooks: None,
             })
             .into()
     }

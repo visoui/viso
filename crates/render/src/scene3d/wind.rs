@@ -10,6 +10,10 @@ const FLUTTER_HZ: f64 = 1.7;
 /// restart, in seconds.
 pub(crate) const FLOW_PERIOD: f64 = 1.6;
 
+/// How long the clock a material's hooks read runs before it restarts, in
+/// seconds: an hour, so a float holds it to a millisecond.
+const CLOCK_PERIOD: f64 = 3600.0;
+
 /// The wind over the scene: the direction it blows in, how hard, and the
 /// gusts it travels in. It moves by [`time`](Self::time).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -23,7 +27,8 @@ pub struct Wind {
     pub gust_length: f32,
     /// How fast its gusts travel, in world units a second.
     pub gust_speed: f32,
-    /// The time it is at, in seconds.
+    /// The time it is at, in seconds: the scene's clock, which a
+    /// material's hooks read too.
     pub time: f64,
 }
 
@@ -45,13 +50,15 @@ impl Wind {
 
     /// Its rows of the frame's block: its direction, strength and gusts'
     /// wavenumber, then the gusts' phase and the flutter's now, and how far
-    /// through its cycle flowing water is.
+    /// through its cycle flowing water is, and the clock in seconds,
+    /// taken modulo an hour.
     pub(crate) fn uniforms(&self) -> [[f32; 4]; 2] {
         // Flowing water's cycle runs whether the wind blows or not.
         let flow = (self.time / FLOW_PERIOD).rem_euclid(1.0) as f32;
+        let clock = self.time.rem_euclid(CLOCK_PERIOD) as f32;
         let len = self.direction[0].hypot(self.direction[1]);
         if len <= 0.0 || self.strength <= 0.0 {
-            return [[0.0; 4], [0.0, 0.0, flow, 0.0]];
+            return [[0.0; 4], [0.0, 0.0, flow, clock]];
         }
         let k = TAU / self.gust_length.max(1e-3);
         let gusts = (f64::from(k) * f64::from(self.gust_speed) * self.time).rem_euclid(TAU64);
@@ -63,7 +70,7 @@ impl Wind {
                 self.strength,
                 k,
             ],
-            [gusts as f32, flutter as f32, flow, 0.0],
+            [gusts as f32, flutter as f32, flow, clock],
         ]
     }
 }

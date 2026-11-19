@@ -193,6 +193,58 @@ pub fn scene_program_code(program: SceneProgram, lang: ShaderLang) -> ShaderCode
     )
 }
 
+/// Scene lane program `program` calling a material's `hooks` (see
+/// [`crate::program::hooks`]), in `lang`: on the headless raster the hooks
+/// themselves. `None` for a program that runs no hooks: one that is not a
+/// mesh program but the lean one, nor a depth program. Written once for
+/// each program, hooks and language, the text kept for good: a cold cost,
+/// as a material's first draw.
+pub fn hooked_scene_program_code(
+    program: SceneProgram,
+    hooks: &crate::program::SurfaceHooks,
+    lang: ShaderLang,
+) -> Option<ShaderCode> {
+    use std::sync::Mutex;
+    type Made = (u64, SceneProgram, ShaderLang, ShaderCode);
+    static MADE: OnceLock<Mutex<Vec<Made>>> = OnceLock::new();
+
+    let base = match (program as usize).checked_sub(1) {
+        None => scene_ir(),
+        Some(i) => (SCENE_PROGRAMS.get(i)?.ir)(),
+    };
+    let ir = crate::ir::hooked::hooked_scene_ir(base, hooks)?;
+    if lang == ShaderLang::None {
+        return Some(ShaderCode::Hooks(viso_gpu_abi::scene::CpuHooks(
+            hooks.cpu(),
+        )));
+    }
+    let mut made = MADE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = (hooks.key(), program, lang);
+    if let Some(&(.., code)) = made.iter().find(|m| (m.0, m.1, m.2) == key) {
+        return Some(code);
+    }
+    let text = |s: Result<String, crate::ir::body::BodyError>| -> Option<&'static str> {
+        Some(Box::leak(s.ok()?.into_boxed_str()))
+    };
+    let code = match lang {
+        ShaderLang::None => unreachable!("answered above"),
+        // Checked as the other dialects are: MSL is printed as written.
+        ShaderLang::Msl => {
+            emit_wgsl(&ir).ok()?;
+            ShaderCode::Msl(Box::leak(emit_msl(&ir).into_boxed_str()))
+        }
+        ShaderLang::Wgsl => ShaderCode::Wgsl(text(emit_wgsl(&ir))?),
+        ShaderLang::Hlsl => ShaderCode::Hlsl(text(emit_hlsl(&ir))?),
+        ShaderLang::Glsl => ShaderCode::Glsl(text(emit_glsl(&ir))?),
+        ShaderLang::SpirV => ShaderCode::SpirV(Box::leak(emit_spirv(&ir).ok()?.into_boxed_slice())),
+    };
+    made.push((key.0, key.1, key.2, code));
+    Some(code)
+}
+
 /// `program` in `lang`, written into its cell of `text` (WGSL, HLSL and
 /// GLSL), `spirv` or `msl` on first request.
 fn code(

@@ -36,6 +36,7 @@ mod environment;
 mod fog;
 mod grass;
 mod group;
+mod hooks;
 mod interior;
 mod lane;
 mod lines;
@@ -71,6 +72,7 @@ pub use fog::FogVolume;
 pub use grass::{Grass, GrassField};
 use group::GroupRef;
 pub use group::{Lightmap, SceneGroup, SceneMesh};
+pub use hooks::{Hook, HookParam, MaterialHooks, SurfaceHooks};
 pub use interior::Interior;
 pub(crate) use interior::create as create_interior;
 

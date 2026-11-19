@@ -192,6 +192,36 @@ impl Renderer {
         crate::scene3d::create_interior(&mut self.scene3d, backend, interior)
     }
 
+    /// Have `material` call `hooks` where its fragments are shaded: its
+    /// base color, its cut, its normal, its roughness and metalness, its
+    /// emission each given to the hook that changes it, the rest of its
+    /// shading and all of its lighting as they were, its shadow cut where
+    /// its fragments are. Programs are made for each set of hooks on its
+    /// first draw, and kept; materials with the same hooks share them.
+    /// `false`, and nothing changed, for a material drawn by a program of
+    /// its own (particles, a decal, lines or glass) or none.
+    pub fn hook_scene_material<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        material: MaterialId,
+        hooks: &crate::scene3d::MaterialHooks,
+    ) -> bool {
+        self.scene3d
+            .hook_material(backend, material, hooks.hooks(), hooks.params())
+    }
+
+    /// Set the parameters of `material`'s hooks to `hooks`' (whose hooks
+    /// must be those it calls); `false` for a material without hooks.
+    pub fn set_scene_material_params<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        material: MaterialId,
+        hooks: &crate::scene3d::MaterialHooks,
+    ) -> bool {
+        self.scene3d
+            .set_hook_params(backend, material, hooks.params())
+    }
+
     /// Destroy a material [`create_scene_material`](Self::create_scene_material)
     /// made. Its id may be handed out again; a frame that still names it
     /// draws in whatever material holds the id then. A built-in material

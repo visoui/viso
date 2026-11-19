@@ -803,6 +803,9 @@ pub enum ShaderCode {
     SpirV(&'static [u8]),
     /// GLSL ES 3.00 source.
     Glsl(&'static str),
+    /// A hooked scene pipeline on the headless raster: the built-in it
+    /// dispatches on, with its material's hooks (see [`crate::scene::SurfaceHooks`]).
+    Hooks(crate::scene::CpuHooks),
 }
 
 impl ShaderCode {
@@ -815,6 +818,7 @@ impl ShaderCode {
             ShaderCode::Hlsl(_) => ShaderLang::Hlsl,
             ShaderCode::SpirV(_) => ShaderLang::SpirV,
             ShaderCode::Glsl(_) => ShaderLang::Glsl,
+            ShaderCode::Hooks(_) => ShaderLang::None,
         }
     }
 }

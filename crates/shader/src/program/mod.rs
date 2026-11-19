@@ -16,6 +16,7 @@
 pub mod brush;
 pub mod codegen;
 mod dump;
+pub mod hooks;
 pub mod interp;
 pub mod layout;
 pub mod ops;
@@ -26,7 +27,8 @@ pub mod value;
 
 pub use brush::{BrushLayout, BrushParam, BrushTexture, ParamKind, ParamValue};
 pub use codegen::{Target, code, emit};
-pub use interp::{Bindings, CpuShader, Raster};
+pub use hooks::{Hook, HookParam, SurfaceHooks};
+pub use interp::{Bindings, CpuFunctions, CpuShader, Raster};
 pub use layout::{
     BindingDescriptor, BlockLayout, EntryDescriptor, FRAGMENT_ENTRY, FieldDescriptor,
     Interpolation, LAYOUT_VERSION, ShaderInterface, VERTEX_ENTRY,

@@ -12,14 +12,14 @@ use viso_gpu::backend::{
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
-    LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
-    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP,
-    MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN, MATERIAL_SWAY, MATERIAL_TERRAIN,
-    MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms,
-    MotionUniforms, OutlineUniforms, PARTICLE_CHUNK, ParticleUniforms, PostUniforms,
-    SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex,
-    SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms,
-    particle_chunk,
+    HOOK_PARAMS, HOOKED_MATERIAL_SIZE, LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH,
+    LOCAL_SHADOWS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR,
+    MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN, MATERIAL_SWAY,
+    MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
+    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PARTICLE_CHUNK, ParticleUniforms,
+    PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
+    SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
+    WaterUniforms, particle_chunk,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -30,7 +30,8 @@ use viso_gpu::{
 use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel, MORPH_THREADS};
 
 use super::pass::{PassDraw, PassPipelines, PassStage};
-use viso_shader::scene_program_code;
+use viso_shader::program::SurfaceHooks;
+use viso_shader::{hooked_scene_program_code, scene_program_code};
 
 use super::ColorLut;
 use super::Kinds;
@@ -81,6 +82,73 @@ const LIT_FIRST: usize = 24;
 /// and its kin), in the order of those before [`LIT_FIRST`]: a material's
 /// with a sheen or parallax.
 const DETAIL_FIRST: usize = 27;
+
+/// A material's hooks and the pipelines of the programs that call them,
+/// each made on first use: shared by every material with hooks alike.
+#[derive(Debug)]
+struct HookedPrograms {
+    hooks: Arc<SurfaceHooks>,
+    pipelines: MeshPipelines,
+    /// The depth programs', as [`SceneLane::depth_pipelines`].
+    depth: [Option<PipelineId>; 4],
+}
+
+/// Mesh pipeline `index` into a picture past white or not, if made, of
+/// the built-in `pipelines` and the `hooked` programs'.
+fn made_in(
+    pipelines: &MeshPipelines,
+    hooked: &[HookedPrograms],
+    hdr: bool,
+    index: usize,
+) -> Option<PipelineId> {
+    let (set, within) = (index / HOOKED_SET, index % HOOKED_SET);
+    let pipelines = match set.checked_sub(1) {
+        Some(k) => &hooked.get(k)?.pipelines,
+        None => pipelines,
+    };
+    pipelines[usize::from(hdr)][within % MESH_PIPELINES]
+}
+
+/// The depth pipeline, if made, that draws `mesh` in `material`, of
+/// `materials`, their `hooked` programs and the built-in `depth` ones (see
+/// [`SceneLane::depth_key`]).
+fn depth_in(
+    materials: &[Option<GpuMaterial>],
+    hooked: &[HookedPrograms],
+    depth: &[Option<PipelineId>; 4],
+    mesh: &GpuMesh,
+    material: MaterialId,
+) -> Option<PipelineId> {
+    let k = depth_index(mesh);
+    match materials.get(material.index()).copied().flatten() {
+        Some(GpuMaterial { hooks: Some(h), .. })
+            if hooked[usize::from(h)]
+                .hooks
+                .has(viso_shader::program::Hook::Clip) =>
+        {
+            hooked[usize::from(h)].depth[k]
+        }
+        _ => depth[k],
+    }
+}
+
+/// A hooked material's block: `uniforms`, then `params`.
+fn hooked_block(
+    uniforms: &MaterialUniforms,
+    params: &[[f32; 4]; HOOK_PARAMS],
+) -> [u8; HOOKED_MATERIAL_SIZE] {
+    let mut bytes = [0u8; HOOKED_MATERIAL_SIZE];
+    uniforms.write_to(&mut bytes[..MaterialUniforms::SIZE]);
+    for (k, v) in params.iter().flatten().enumerate() {
+        let at = MaterialUniforms::SIZE + k * 4;
+        bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
+
+/// How far apart the pipeline indices of each hooked material's programs
+/// are: past the built-ins', a set of [`MeshPipelines`] for each.
+const HOOKED_SET: usize = 2 * MESH_PIPELINES;
 
 /// The mesh pipelines into the target's format and into a picture past
 /// white, each made on first use.
@@ -327,6 +395,11 @@ struct GpuMaterial {
     /// The lane's own of a frame's lines: drawn by the line program, over
     /// everything where `Some(true)`.
     lines: Option<bool>,
+    /// Its hooks, by their index in [`SceneLane::hooked`].
+    hooks: Option<u16>,
+    /// Its hooks cut fragments away: it casts as itself, not as the lit
+    /// material every opaque one casts as.
+    cuts: bool,
     /// Distinguishes it from a material that held its id before.
     generation: u32,
 }
@@ -351,7 +424,8 @@ impl GpuMaterial {
             Winding::Mixed => 1,
             Winding::Mirrored => 2,
         };
-        usize::from(self.detail) * DETAIL_FIRST
+        self.hooks.map_or(0, |h| usize::from(h) + 1) * HOOKED_SET
+            + usize::from(self.detail) * DETAIL_FIRST
             + usize::from(mesh.extra) * 12
             + usize::from(mesh.skinned) * 6
             + usize::from(self.alpha == Alpha::Blend) * 3
@@ -1265,6 +1339,9 @@ pub(crate) struct SceneLane {
     /// The depth program's pipelines, drawing shadow casters: over meshes
     /// and over skinned meshes, without and then with vertex extras.
     depth_pipelines: [Option<PipelineId>; 4],
+    /// The hooked materials' hooks and programs, by [`GpuMaterial::hooks`];
+    /// kept while the lane is, as its built-in pipelines are.
+    hooked: Vec<HookedPrograms>,
     /// The sky program's pipeline.
     sky_pipeline: [Option<PipelineId>; 2],
     /// The occlusion program's, the occlusion blur's and the bounced
@@ -2330,6 +2407,8 @@ impl SceneLane {
             particles: Some(look),
             decal: false,
             lines: None,
+            hooks: None,
+            cuts: false,
             generation: self.generation,
         });
         MaterialId(id)
@@ -2479,6 +2558,8 @@ impl SceneLane {
             particles: None,
             decal: false,
             lines: None,
+            hooks: None,
+            cuts: false,
             generation: self.generation,
         }
     }
@@ -2527,6 +2608,12 @@ impl SceneLane {
                 backend.destroy_texture(t);
             }
         }
+        self.forget_groups(backend, id);
+        self.free_materials.push(id.0);
+    }
+
+    /// Destroy every bind group of material `id`.
+    fn forget_groups<B: GpuBackend>(&mut self, backend: &mut B, id: MaterialId) {
         for slot in self.slots.iter_mut().flatten() {
             if let Some(entry) = slot.groups.get_mut(id.index())
                 && let Some((_, group)) = entry.take()
@@ -2564,7 +2651,75 @@ impl SceneLane {
                 }
             }
         }
-        self.free_materials.push(id.0);
+    }
+
+    /// Have material `id` call `hooks` where its fragments are shaded,
+    /// over its parameters `params`; `false` for one drawn by a program of
+    /// its own (particles, a decal, lines or glass), which runs none, or
+    /// none at all.
+    pub(crate) fn hook_material<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: MaterialId,
+        hooks: &Arc<SurfaceHooks>,
+        params: &[[f32; 4]; HOOK_PARAMS],
+    ) -> bool {
+        let Some(Some(m)) = self.materials.get(id.index()).copied() else {
+            return false;
+        };
+        if m.own_program() || m.glass {
+            return false;
+        }
+        let set = match self
+            .hooked
+            .iter()
+            .position(|h| h.hooks.key() == hooks.key())
+        {
+            Some(k) => k,
+            None => {
+                self.hooked.push(HookedPrograms {
+                    hooks: Arc::clone(hooks),
+                    pipelines: MeshPipelines::default(),
+                    depth: [None; 4],
+                });
+                self.hooked.len() - 1
+            }
+        };
+        let buffer = backend.create_buffer(&BufferDesc {
+            size: HOOKED_MATERIAL_SIZE,
+            usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+            label: "scene-material-hooked",
+        });
+        backend.write_buffer(buffer, 0, &hooked_block(&m.uniforms, params));
+        backend.destroy_buffer(m.buffer);
+        self.forget_groups(backend, id);
+        self.generation = self.generation.wrapping_add(1);
+        self.materials[id.index()] = Some(GpuMaterial {
+            buffer,
+            plain: false,
+            hooks: Some(set as u16),
+            cuts: hooks.has(viso_shader::program::Hook::Clip),
+            generation: self.generation,
+            ..m
+        });
+        true
+    }
+
+    /// Set hooked material `id`'s parameters; `false` for one without hooks.
+    pub(crate) fn set_hook_params<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: MaterialId,
+        params: &[[f32; 4]; HOOK_PARAMS],
+    ) -> bool {
+        match self.materials.get(id.index()).copied().flatten() {
+            Some(m) if m.hooks.is_some() => {
+                let at = MaterialUniforms::SIZE;
+                backend.write_buffer(m.buffer, at, &hooked_block(&m.uniforms, params)[at..]);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The texture of `lut`, a strip of its blue slices side by side, and
@@ -2664,9 +2819,14 @@ impl SceneLane {
     /// Mesh pipeline `index`: past [`MESH_PIPELINES`], into a picture
     /// past white.
     fn pipeline<B: GpuBackend>(&mut self, backend: &mut B, index: usize) -> PipelineId {
-        let hdr = index >= MESH_PIPELINES;
-        let index = index % MESH_PIPELINES;
-        *self.pipelines[usize::from(hdr)][index].get_or_insert_with(|| {
+        let (set, within) = (index / HOOKED_SET, index % HOOKED_SET);
+        let hdr = within >= MESH_PIPELINES;
+        let index = within % MESH_PIPELINES;
+        let (pipelines, hooks) = match set.checked_sub(1).and_then(|k| self.hooked.get_mut(k)) {
+            Some(h) => (&mut h.pipelines, Some(&h.hooks)),
+            None => (&mut self.pipelines, None),
+        };
+        *pipelines[usize::from(hdr)][index].get_or_insert_with(|| {
             let cull = [CullMode::Back, CullMode::None, CullMode::Front][index % 3];
             let (detail, base) = if index >= DETAIL_FIRST {
                 (true, index - DETAIL_FIRST)
@@ -2686,8 +2846,38 @@ impl SceneLane {
             if detail {
                 program = program.with_detail();
             }
-            mesh_pipeline(backend, program, base % 6 >= 3, cull, hdr)
+            mesh_pipeline(backend, program, base % 6 >= 3, cull, hdr, hooks)
         })
+    }
+
+    /// Which depth pipeline draws `mesh` in `material`: past the built-ins',
+    /// four for each hooked material's programs whose hooks cut it.
+    fn depth_key(&self, mesh: &GpuMesh, material: MaterialId) -> usize {
+        let set = match self.materials.get(material.index()).copied().flatten() {
+            Some(GpuMaterial { hooks: Some(h), .. })
+                if self.hooked[usize::from(h)]
+                    .hooks
+                    .has(viso_shader::program::Hook::Clip) =>
+            {
+                usize::from(h) + 1
+            }
+            _ => 0,
+        };
+        set * 4 + depth_index(mesh)
+    }
+
+    /// The depth pipeline `key` names ([`depth_key`](Self::depth_key)),
+    /// made on first use.
+    fn depth_made<B: GpuBackend>(&mut self, backend: &mut B, key: usize) -> PipelineId {
+        let (set, k) = (key / 4, key % 4);
+        match set.checked_sub(1).and_then(|h| self.hooked.get_mut(h)) {
+            Some(h) => {
+                *h.depth[k].get_or_insert_with(|| depth_pipeline(backend, k, Some(&h.hooks)))
+            }
+            None => {
+                *self.depth_pipelines[k].get_or_insert_with(|| depth_pipeline(backend, k, None))
+            }
+        }
     }
 
     /// The environment of `frame`'s sky, or else of its lighting's sky and
@@ -3128,7 +3318,7 @@ impl SceneLane {
             let (centre, half) = bounds.placed(instance);
             has_glass |= gpu.glass;
             if casting && gpu.alpha != Alpha::Blend && instance.color[3] > 0.0 {
-                let cast_as = if gpu.alpha == Alpha::Mask {
+                let cast_as = if gpu.alpha == Alpha::Mask || gpu.cuts {
                     material
                 } else {
                     MaterialId::LIT
@@ -3567,7 +3757,7 @@ impl SceneLane {
                     continue;
                 }
                 if casting {
-                    let cast_as = if gpu.alpha == Alpha::Mask {
+                    let cast_as = if gpu.alpha == Alpha::Mask || gpu.cuts {
                         material
                     } else {
                         MaterialId::LIT
@@ -3647,7 +3837,7 @@ impl SceneLane {
                     Winding::Kept
                 };
                 let pipeline = gpu_material.pipeline(&mesh, winding);
-                let cast_as = if gpu_material.alpha == Alpha::Mask {
+                let cast_as = if gpu_material.alpha == Alpha::Mask || gpu_material.cuts {
                     material
                 } else {
                     MaterialId::LIT
@@ -4524,8 +4714,8 @@ impl SceneLane {
             }
             for d in &draws[..opaque] {
                 if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
-                    let k = depth_index(mesh);
-                    self.depth_pipelines[k].get_or_insert_with(|| depth_pipeline(backend, k));
+                    let key = self.depth_key(mesh, d.material);
+                    self.depth_made(backend, key);
                 }
             }
         }
@@ -5421,8 +5611,8 @@ impl SceneLane {
             if chain.view_depth.is_some() {
                 for d in &draws[..opaque] {
                     if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
-                        let k = depth_index(mesh);
-                        self.depth_pipelines[k].get_or_insert_with(|| depth_pipeline(backend, k));
+                        let key = self.depth_key(mesh, d.material);
+                        self.depth_made(backend, key);
                     }
                 }
             }
@@ -5566,7 +5756,7 @@ impl SceneLane {
                 let cull = d.pipeline % 3;
                 self.glass_pipelines[h][cull].get_or_insert_with(|| {
                     let mode = [CullMode::Back, CullMode::None, CullMode::Front][cull];
-                    mesh_pipeline(backend, SceneProgram::Glass, false, mode, hdr)
+                    mesh_pipeline(backend, SceneProgram::Glass, false, mode, hdr, None)
                 });
                 let (material, gpu) = self.material(d.material);
                 let index = material.index();
@@ -5743,8 +5933,8 @@ impl SceneLane {
         };
         for d in &shadow_draws {
             if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
-                let k = depth_index(mesh);
-                self.depth_pipelines[k].get_or_insert_with(|| depth_pipeline(backend, k));
+                let key = self.depth_key(mesh, d.material);
+                self.depth_made(backend, key);
             }
             let (material, gpu) = self.material(d.material);
             match d.skin {
@@ -5980,9 +6170,16 @@ impl SceneLane {
                             .flatten()
                             .map(|(_, g)| g),
                     };
-                    let (Some(groups), Some(pipeline)) =
-                        (groups, self.depth_pipelines[depth_index(mesh)])
-                    else {
+                    let (Some(groups), Some(pipeline)) = (
+                        groups,
+                        depth_in(
+                            &self.materials,
+                            &self.hooked,
+                            &self.depth_pipelines,
+                            mesh,
+                            draw.material,
+                        ),
+                    ) else {
                         continue;
                     };
                     let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
@@ -6056,9 +6253,16 @@ impl SceneLane {
                             .flatten()
                             .map(|(_, g)| g),
                     };
-                    let (Some(group), Some(pipeline)) =
-                        (group, self.depth_pipelines[depth_index(mesh)])
-                    else {
+                    let (Some(group), Some(pipeline)) = (
+                        group,
+                        depth_in(
+                            &self.materials,
+                            &self.hooked,
+                            &self.depth_pipelines,
+                            mesh,
+                            draw.material,
+                        ),
+                    ) else {
                         continue;
                     };
                     let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
@@ -6175,9 +6379,16 @@ impl SceneLane {
                             .flatten()
                             .map(|(_, g)| g),
                     };
-                    let (Some(group), Some(pipeline)) =
-                        (group, self.depth_pipelines[depth_index(mesh)])
-                    else {
+                    let (Some(group), Some(pipeline)) = (
+                        group,
+                        depth_in(
+                            &self.materials,
+                            &self.hooked,
+                            &self.depth_pipelines,
+                            mesh,
+                            draw.material,
+                        ),
+                    ) else {
                         continue;
                     };
                     let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
@@ -6269,9 +6480,16 @@ impl SceneLane {
                         .copied()
                         .flatten()
                         .map(|(_, g)| g);
-                    let (Some(group), Some(pipeline)) =
-                        (group, self.depth_pipelines[depth_index(mesh)])
-                    else {
+                    let (Some(group), Some(pipeline)) = (
+                        group,
+                        depth_in(
+                            &self.materials,
+                            &self.hooked,
+                            &self.depth_pipelines,
+                            mesh,
+                            draw.material,
+                        ),
+                    ) else {
                         continue;
                     };
                     let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
@@ -6428,9 +6646,10 @@ impl SceneLane {
                         .flatten()
                         .map(|(_, g)| g),
                 };
-                let (Some(group), Some(pipeline)) =
-                    (group, self.pipelines[usize::from(hdr)][draw.pipeline])
-                else {
+                let (Some(group), Some(pipeline)) = (
+                    group,
+                    made_in(&self.pipelines, &self.hooked, hdr, draw.pipeline),
+                ) else {
                     continue;
                 };
                 let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
@@ -6658,6 +6877,17 @@ impl SceneLane {
     }
 }
 
+/// `program` in `lang`, calling `hooks` where it has them.
+fn program_code(
+    program: SceneProgram,
+    hooks: Option<&Arc<SurfaceHooks>>,
+    lang: viso_gpu::ShaderLang,
+) -> viso_gpu::ShaderCode {
+    hooks
+        .and_then(|h| hooked_scene_program_code(program, h, lang))
+        .unwrap_or_else(|| scene_program_code(program, lang))
+}
+
 /// The pipeline of mesh program `program`: opaque, or `blended`
 /// (premultiplied over, depth-tested but never written); culling faces by
 /// `cull`.
@@ -6667,6 +6897,7 @@ fn mesh_pipeline<B: GpuBackend>(
     blended: bool,
     cull: CullMode,
     hdr: bool,
+    hooks: Option<&Arc<SurfaceHooks>>,
 ) -> PipelineId {
     let (depth, blend) = if blended {
         (DepthState::REVERSED_TEST_ONLY, BlendMode::PremultipliedOver)
@@ -6682,7 +6913,7 @@ fn mesh_pipeline<B: GpuBackend>(
                 | u32::from(blended) << 8
                 | (cull as u32) << 9
                 | u32::from(hdr) << 12,
-            code: scene_program_code(program, backend.shader_lang()),
+            code: program_code(program, hooks, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
             color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
@@ -7443,7 +7674,11 @@ fn sky_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
 /// The depth program's pipeline at `index` of
 /// [`SceneLane::depth_pipelines`]: shadow casters into an atlas, drawing
 /// both faces so open meshes cast too.
-fn depth_pipeline<B: GpuBackend>(backend: &mut B, index: usize) -> PipelineId {
+fn depth_pipeline<B: GpuBackend>(
+    backend: &mut B,
+    index: usize,
+    hooks: Option<&Arc<SurfaceHooks>>,
+) -> PipelineId {
     let mut program = if index % 2 == 1 {
         SceneProgram::SkinnedDepth
     } else {
@@ -7458,7 +7693,7 @@ fn depth_pipeline<B: GpuBackend>(backend: &mut B, index: usize) -> PipelineId {
             label: "scene-shadow",
             builtin: BuiltinShader::Scene,
             variant: program as u32,
-            code: scene_program_code(program, backend.shader_lang()),
+            code: program_code(program, hooks, backend.shader_lang()),
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
             color_format: SHADOW_FORMAT,

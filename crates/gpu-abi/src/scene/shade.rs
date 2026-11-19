@@ -4,7 +4,7 @@
 use core::f32::consts::PI;
 
 use super::{
-    Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
+    Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, Hooked, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
     LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
     MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN,
@@ -1132,6 +1132,18 @@ pub fn shade_depth(
     f: &MeshFragment,
     tex: &dyn SceneTextures,
 ) -> Option<[f32; 4]> {
+    shade_depth_hooked(frame, material, f, tex, None)
+}
+
+/// [`shade_depth`] in a material with `hooks`: also discarded where its
+/// `clip` hook cuts it away.
+pub fn shade_depth_hooked(
+    frame: &FrameUniforms,
+    material: &MaterialUniforms,
+    f: &MeshFragment,
+    tex: &dyn SceneTextures,
+    hooks: Option<&Hooked<'_>>,
+) -> Option<[f32; 4]> {
     if !dither_keeps(fade_of(frame, material, f), f.pixel) {
         return None;
     }
@@ -1148,6 +1160,12 @@ pub fn shade_depth(
         if a < material.mode[2] {
             return None;
         }
+    }
+    if let Some(h) = hooks
+        && h.hooks
+            .clip(&h.at(f.world, [0.0; 3], f.uv, frame.wind[1][3]))
+    {
+        return None;
     }
     let clip = frame.clip(f.world);
     Some(pack_depth(1.0 - clip[2] / clip[3]))
@@ -1380,6 +1398,18 @@ pub fn shade_mesh(
     f: &MeshFragment,
     tex: &dyn SceneTextures,
 ) -> Option<[f32; 4]> {
+    shade_mesh_hooked(frame, material, f, tex, None)
+}
+
+/// [`shade_mesh`] in a material with `hooks`, each run where the mesh
+/// programs run it.
+pub fn shade_mesh_hooked(
+    frame: &FrameUniforms,
+    material: &MaterialUniforms,
+    f: &MeshFragment,
+    tex: &dyn SceneTextures,
+    hooks: Option<&Hooked<'_>>,
+) -> Option<[f32; 4]> {
     if !dither_keeps(fade_of(frame, material, f), f.pixel) {
         return None;
     }
@@ -1422,11 +1452,20 @@ pub fn shade_mesh(
         *b *= c / tint_a;
     }
     base[3] *= tint_a;
+    let time = frame.wind[1][3];
+    if let Some(h) = hooks {
+        base = h.hooks.albedo(&h.at(f.world, n_geom, f.uv, time), base);
+    }
     let mut a = tint_a;
     match material.alpha() {
         Alpha::Blend => a = base[3],
         Alpha::Mask if base[3] < material.mode[2] => return None,
         _ => {}
+    }
+    if let Some(h) = hooks
+        && h.hooks.clip(&h.at(f.world, [0.0; 3], f.uv, time))
+    {
+        return None;
     }
     let to_eye = sub(camera, f.world);
     let distance = length(to_eye);
@@ -1466,6 +1505,9 @@ pub fn shade_mesh(
                     n = normalize(add(add(scale(t, tn[0]), scale(b, tn[1])), scale(n, tn[2])));
                 }
             }
+            if let Some(h) = hooks {
+                n = normalize(h.hooks.normal(&h.at(f.world, n, f.uv, time)));
+            }
             // The clear coat lies over the base, smooth over its flakes.
             let coated = bits & MATERIAL_COAT != 0;
             let coat = material.coat;
@@ -1496,6 +1538,13 @@ pub fn shade_mesh(
                 metallic *= wall;
                 roughness += (0.05 - roughness) * (1.0 - wall);
             }
+            if let Some(h) = hooks {
+                let rm = h
+                    .hooks
+                    .surface(&h.at(f.world, n, f.uv, time), [roughness, metallic]);
+                roughness = rm[0].clamp(0.045, 1.0);
+                metallic = rm[1].clamp(0.0, 1.0);
+            }
             // The occlusion map's, and the view's ambient occlusion where
             // this pixel is.
             // Read only while the view's occlusion or bounce light is on:
@@ -1522,6 +1571,9 @@ pub fn shade_mesh(
             let mut emissive: [f32; 3] = core::array::from_fn(|i| glow[i] * material.emissive[i]);
             if rooms_on {
                 emissive = core::array::from_fn(|i| room[i] * emissive[i]);
+            }
+            if let Some(h) = hooks {
+                emissive = h.hooks.emission(&h.at(f.world, n, f.uv, time), emissive);
             }
 
             // A turned-down specular dims a dielectric's reflection, at

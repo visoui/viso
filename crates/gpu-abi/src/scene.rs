@@ -1200,7 +1200,8 @@ pub struct FrameUniforms {
     /// its gusts' wavenumber along it; then the gusts' phase now and a
     /// blade's flutter's, in radians, how far through its cycle flowing
     /// water's ripples are (`0.0` to `1.0`, whether the wind blows or not),
-    /// and unused.
+    /// and the scene's clock in seconds, modulo an hour (what a material's
+    /// hooks read as their time).
     pub wind: [[f32; 4]; 2],
 }
 
@@ -2121,6 +2122,7 @@ impl MaterialUniforms {
 mod decal;
 mod glass;
 mod grass;
+mod hooks;
 mod lines;
 mod particles;
 mod post;
@@ -2132,6 +2134,7 @@ mod water;
 pub use decal::{affine_inverse, shade_decal};
 pub use glass::{shade_behind, shade_glass};
 pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
+pub use hooks::{CpuHooks, HOOK_PARAMS, HOOKED_MATERIAL_SIZE, HookPoint, Hooked, SurfaceHooks};
 pub use lines::{
     LINE_QUAD, LINE_SCREEN, LINE_WORLD, LineVertex, line_segment, line_vertex, screen_quad,
     screen_segment, shade_line,
@@ -2156,9 +2159,10 @@ pub use shade::{
     KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,
     cluster_entry, cluster_span, cube_face, disc, env_atlas_uv, env_brdf, env_direction_uv,
     faces_away, kernel_tap, kernel_turn, light_texel, light_visibility, motion_texel, pack_depth,
-    pack_motion, read_motion, rect_lit, reveal_keep, sh_irradiance, shade_depth, shade_mesh,
-    shade_motion, shadow_cascade, shadow_view_texel, shadow_visibility, tone_curve, tonemap,
-    unpack_depth, unpack_motion, untonemap,
+    pack_motion, read_motion, rect_lit, reveal_keep, sh_irradiance, shade_depth,
+    shade_depth_hooked, shade_mesh, shade_mesh_hooked, shade_motion, shadow_cascade,
+    shadow_view_texel, shadow_visibility, tone_curve, tonemap, unpack_depth, unpack_motion,
+    untonemap,
 };
 
 #[inline]

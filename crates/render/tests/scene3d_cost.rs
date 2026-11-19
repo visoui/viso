@@ -19,10 +19,10 @@ use viso_render::scene3d::model::{
 };
 use viso_render::scene3d::{
     BakeScene, Camera, Decal, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField,
-    Highlight, Interior, Light, LightShafts, Material, MaterialId, MaterialMaps, MotionBlur,
-    Outline, ParticleEmitter, Particles, Post, ProbeGrid, ProbeLight, Probes, River, SceneFrame,
-    SceneMesh, ScreenReflections, Shadows, Shape, Sky, Sway, Terrain, TerrainLayer, Water,
-    instance,
+    Highlight, Interior, Light, LightShafts, Material, MaterialHooks, MaterialId, MaterialMaps,
+    MotionBlur, Outline, ParticleEmitter, Particles, Post, ProbeGrid, ProbeLight, Probes, River,
+    SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky, SurfaceHooks, Sway, Terrain,
+    TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -174,6 +174,63 @@ enum Floor {
     Lines(u32),
     Sky(Sky),
     Dome(Dome),
+    /// The floor in a material whose hooks tint it in rusted patches,
+    /// roughen them and punch a grid of holes through it, or the same
+    /// material without them.
+    Hooked(bool),
+}
+
+/// Rust in patches, rougher where it lies, and holes a grid apart.
+const RUSTED: &str = r#"
+shader Rusted {
+    uniform tint: Vec3F32;
+    uniform holes: F32;
+
+    fn patch(p: Vec3F32) -> F32 {
+        let a = sin(p.x * 0.7 + sin(p.z * 0.45) * 2.0) * sin(p.z * 0.6 + sin(p.x * 0.3) * 1.5);
+        return smoothstep(0.1, 0.6, a);
+    }
+
+    fn albedo(world: Vec3F32, normal: Vec3F32, uv: Vec2F32, base: Vec4F32, tint: Vec3F32, time: F32) -> Vec4F32 {
+        let k = patch(world) * (0.8 + 0.2 * sin(time));
+        return Vec4F32(mix(base.rgb, base.rgb * tint, k), base.a);
+    }
+
+    fn surface(world: Vec3F32, normal: Vec3F32, uv: Vec2F32, rm: Vec2F32) -> Vec2F32 {
+        let k = patch(world);
+        return Vec2F32(mix(rm.x, 0.95, k), rm.y * (1.0 - k));
+    }
+
+    fn clip(world: Vec3F32, uv: Vec2F32, holes: F32) -> Bool {
+        let c = fract(Vec2F32(world.x, world.z) / holes) - Vec2F32(0.5, 0.5);
+        return length(c) < 0.12;
+    }
+
+    fragment() -> Vec4F32 {
+        return Vec4F32(0.0, 0.0, 0.0, 0.0);
+    }
+}
+"#;
+
+fn rusted() -> MaterialHooks {
+    let origin = viso_dsl::frontend::Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = viso_dsl::frontend::compile_file(RUSTED, &origin);
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let program = compiled
+        .shaders
+        .into_iter()
+        .find_map(|s| s.program)
+        .expect("a program");
+    let hooks = SurfaceHooks::new(&program).unwrap_or_else(|e| panic!("{e:?}"));
+    MaterialHooks::new(Arc::new(hooks))
+        .with("tint", &[0.55, 0.25, 0.1])
+        .with("holes", &[3.0])
 }
 
 /// A terrain of four 256 × 256 layers of noise, each its own color and
@@ -345,6 +402,19 @@ fn run_through_with(
                     ..Material::default()
                 },
             )),
+            Floor::Hooked(hooked) => {
+                let floor = r.create_scene_material(
+                    &mut gpu,
+                    &Material {
+                        roughness: 0.4,
+                        ..Material::default()
+                    },
+                );
+                if hooked {
+                    assert!(r.hook_scene_material(&mut gpu, floor, &rusted()));
+                }
+                Some(floor)
+            }
             Floor::Sky(_)
             | Floor::Dome(_)
             | Floor::Particles(_)
@@ -1150,6 +1220,33 @@ fn what_lines_cost() {
                 None,
                 &[],
                 floor,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_material_hooks_cost() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("plain floor", Floor::Hooked(false)),
+            ("hooked floor", Floor::Hooked(true)),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                Some(floor),
             );
         }
     }

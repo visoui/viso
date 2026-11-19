@@ -128,6 +128,41 @@ impl CpuProgram for CpuShader {
     }
 }
 
+/// A program's functions run one call at a time on the CPU, outside any
+/// draw: what a material's hooks are on the headless raster.
+#[derive(Debug, Clone)]
+pub struct CpuFunctions {
+    code: Code,
+}
+
+thread_local! {
+    /// The registers of the last call on this thread, kept for the next.
+    static REGS: std::cell::Cell<Vec<Cell>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+impl CpuFunctions {
+    /// `program`, a validated program, compiled.
+    pub fn new(program: &Program) -> CpuFunctions {
+        CpuFunctions {
+            code: code::compile(program),
+        }
+    }
+
+    /// Function `index` (into [`Program::functions`]) on `args`, its
+    /// uniforms `uniforms` (one per member, every one bound): its value's
+    /// lanes' bits, zero past its last.
+    pub fn call(&self, index: usize, uniforms: &[Value], args: &[Value]) -> [u32; 4] {
+        let regs = REGS.with(|r| r.take());
+        let mut machine = Machine::with_regs(&self.code, regs);
+        machine.bind_values(&self.code.uniforms, uniforms);
+        let cell = machine.call(&self.code.functions[index], args);
+        let bits = core::array::from_fn(|c| cell[c][0]);
+        let regs = machine.into_regs();
+        REGS.with(|r| r.set(regs));
+        bits
+    }
+}
+
 /// A float color target, premultiplied RGBA, row-major from the top.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Raster {

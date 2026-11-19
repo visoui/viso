@@ -37,6 +37,36 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// [`new`](Self::new) over `regs`, cleared and sized to the code's.
+    pub(super) fn with_regs(code: &'a Code, mut regs: Vec<Cell>) -> Machine<'a> {
+        regs.clear();
+        regs.resize(code.regs as usize, ZERO);
+        Machine {
+            code,
+            env: Env {
+                textures: &[],
+                samplers: &[],
+            },
+            regs,
+            native: None,
+        }
+    }
+
+    /// Its registers, for the next machine.
+    pub(super) fn into_regs(self) -> Vec<Cell> {
+        self.regs
+    }
+
+    /// Function `f` on `args`, in its first lane: its value's first
+    /// register.
+    pub(super) fn call(&mut self, f: &'a CFunction, args: &[Value]) -> &Cell {
+        for (value, &(reg, _)) in args.iter().zip(&f.params) {
+            self.load(reg, value);
+        }
+        let (ret, _) = self.enter(f, [true, false, false, false]);
+        &self.regs[ret as usize]
+    }
+
     /// Binds `values`, one per member placed at `regs`.
     pub(super) fn bind_values(&mut self, regs: &[Reg], values: &[Value]) {
         for (value, reg) in values.iter().zip(regs) {

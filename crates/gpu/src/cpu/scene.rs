@@ -17,18 +17,18 @@ use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
 };
 use crate::scene::{
-    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, MATERIAL_SWAY, MaterialUniforms,
+    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, Hooked, MATERIAL_SWAY, MaterialUniforms,
     MeshFragment, MotionBlurUniforms, MotionUniforms, OutlineUniforms, ParticleUniforms,
     PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram, SceneTextures, SceneVertex,
     ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
     TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse, grass_vertex,
     line_vertex, normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind,
-    shade_bloom_down, shade_bloom_up, shade_decal, shade_depth, shade_dof, shade_dof_down,
-    shade_dof_gather, shade_gi, shade_glass, shade_grass, shade_line, shade_mesh, shade_meter,
-    shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile,
-    shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky,
-    shade_ssr, shade_taa, shade_water, shade_water_filter, shade_water_trace, skin_vertex, sway,
-    water_vertex,
+    shade_bloom_down, shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down,
+    shade_dof_gather, shade_gi, shade_glass, shade_grass, shade_line, shade_mesh_hooked,
+    shade_meter, shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak,
+    shade_motion_tile, shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts,
+    shade_sky, shade_ssr, shade_taa, shade_water, shade_water_filter, shade_water_trace,
+    skin_vertex, sway, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -466,6 +466,10 @@ pub(super) fn run<P: Px>(
             bound: &bound,
             program,
             scissor: scissor(cmd, target.width, target.height),
+            hooks: pipe
+                .hooks
+                .zip(bound.uniforms[1])
+                .map(|(h, block)| Hooked::of(h, block)),
         };
         let vertices = &res.buffer(vertex_buffer)[..];
         let palette = if program.skinned() {
@@ -672,6 +676,8 @@ struct Draw<'a> {
     bound: &'a Bound<'a>,
     program: SceneProgram,
     scissor: [u32; 4],
+    /// A hooked material's hooks.
+    hooks: Option<Hooked<'a>>,
 }
 
 fn scissor(cmd: &DrawCommand, w: u32, h: u32) -> [u32; 4] {
@@ -951,7 +957,19 @@ fn shade(
         SceneProgram::MotionNear => Some(shade_motion_near(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionBlur => Some(shade_motion_blur(draw.blur, ndc, draw.bound)),
         p if p.moves() => shade_motion(draw.frame, draw.motion, &fragment, flat.moved, draw.bound),
-        p if p.casts() => shade_depth(draw.frame, draw.material, &fragment, draw.bound),
-        _ => shade_mesh(draw.frame, draw.material, &fragment, draw.bound),
+        p if p.casts() => shade_depth_hooked(
+            draw.frame,
+            draw.material,
+            &fragment,
+            draw.bound,
+            draw.hooks.as_ref(),
+        ),
+        _ => shade_mesh_hooked(
+            draw.frame,
+            draw.material,
+            &fragment,
+            draw.bound,
+            draw.hooks.as_ref(),
+        ),
     }
 }

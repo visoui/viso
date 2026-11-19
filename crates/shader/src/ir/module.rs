@@ -1389,7 +1389,7 @@ static SCENE_INSTANCE: &[IrField] = &[
 
 /// A material's uniform block, `material`:
 /// `viso_gpu_abi::scene::MaterialUniforms`.
-const SCENE_MATERIAL: IrBlock = IrBlock {
+pub(crate) const SCENE_MATERIAL: IrBlock = IrBlock {
     name: "material",
     struct_name: "MaterialBlock",
     fields: &[
@@ -1406,6 +1406,29 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("sway", IrType::F32X4),
         IrField::new("sheen", IrType::F32X4),
         IrField::new("parallax", IrType::F32X4),
+    ],
+};
+
+/// A hooked material's block: the material's, then its hooks' parameters,
+/// `viso_gpu_abi::scene::HOOK_PARAMS` vectors.
+pub(crate) const SCENE_HOOKED_MATERIAL: IrBlock = IrBlock {
+    name: "material",
+    struct_name: "MaterialBlock",
+    fields: &[
+        IrField::new("base_color", IrType::F32X4),
+        IrField::new("emissive", IrType::F32X4),
+        IrField::new("params", IrType::F32X4),
+        IrField::new("mode", IrType::F32X4),
+        IrField::new("coat", IrType::F32X4),
+        IrField::new("glass", IrType::F32X4),
+        IrField::new("layers", IrType::F32X4),
+        IrField::new("terrain", IrType::F32X4),
+        IrField::array("interior", IrType::F32X4, 2),
+        IrField::array("flow", IrType::F32X4, 2),
+        IrField::new("sway", IrType::F32X4),
+        IrField::new("sheen", IrType::F32X4),
+        IrField::new("parallax", IrType::F32X4),
+        IrField::array("hook", IrType::F32X4, 4),
     ],
 };
 
