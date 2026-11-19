@@ -18,6 +18,12 @@
 //!   memcpy while no unfinished submission draws from that buffer. While one
 //!   does, the bytes are staged and copied in by the next submission's upload
 //!   buffer, after what the GPU still reads, as on Metal.
+//!   A `CPU_WRITE` buffer goes in device-local, host-cached memory where the
+//!   device has some (integrated and mobile GPUs) and is lent to the caller to
+//!   write in place (`mapped_buffer`); write-combined memory is never lent,
+//!   since a ring of lent buffers reads back what it wrote. What a buffer
+//!   waits for is the submission that last read it, not the frame epoch,
+//!   which offscreen work shares.
 //! - **Textures are device-local optimal images** that rest in
 //!   `SHADER_READ_ONLY_OPTIMAL` between commands. Every operation that needs
 //!   another layout (upload, render, read-back) transitions away and back inside
@@ -48,6 +54,7 @@
 
 use core::cell::Cell;
 use core::ffi::{CStr, c_char, c_void};
+use core::ptr::NonNull;
 use std::ffi::CString;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -63,7 +70,7 @@ use crate::backend::{
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{PROGRAM_TEXTURES, ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
-    AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BuiltinShader, Caps,
+    AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
     CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode, PipelineDesc,
     SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
@@ -103,10 +110,14 @@ struct VulkanBuffer {
     /// The persistent mapping of `memory`, `len` bytes.
     ptr: *mut u8,
     len: usize,
-    /// The epoch of the latest recording that draws from it: a write while
-    /// a submission of that epoch or later may still read it is staged,
+    /// The latest submission that draws from it ([`VulkanBackend::submission`]):
+    /// a write while that one is unfinished, or still recording, is staged,
     /// any other lands in the mapping at once.
-    read_at: core::cell::Cell<u64>,
+    read_in: core::cell::Cell<u64>,
+    /// Lent to the caller to write in place ([`GpuBackend::mapped_buffer`]):
+    /// a `CPU_WRITE` buffer whose memory is device-local and host-cached, so
+    /// the caller may read back what it wrote at memory speed.
+    lent: bool,
 }
 
 /// A texture: an optimal-tiling image, its view, and (for render targets) the
@@ -236,6 +247,8 @@ struct FrameSlot {
     submitted: bool,
     /// The oldest epoch the last submission's commands were recorded in.
     epoch: Epoch,
+    /// The last submission's number ([`VulkanBackend::submission`]).
+    submission: u64,
     staging: Staging,
     /// The pools the slot's program draws allocate their descriptor sets
     /// from, rewound when the slot is reopened; `program_pool` is the one in
@@ -335,6 +348,10 @@ pub struct VulkanBackend {
     caps: Caps,
     retire_queue: RetireQueue,
     current_epoch: Epoch,
+    /// The number of the open recording's submission, or of the next: one
+    /// more each submission. Offscreen work shares a frame's epoch, so what
+    /// a buffer waits for is told by submission instead.
+    submission: u64,
     reclaim_scratch: Vec<Retired>,
     /// The device's `minStorageBufferOffsetAlignment`: a program's instance
     /// offset is a multiple of it.
@@ -796,6 +813,7 @@ impl VulkanBackend {
             // Work recorded before the first frame belongs to epoch 1, so
             // "done through epoch 0" never covers work still in flight.
             current_epoch: Epoch::START.next(),
+            submission: 1,
             reclaim_scratch: Vec::new(),
             storage_align: limits.min_storage_buffer_offset_alignment.max(1),
             uniform_align: limits.min_uniform_buffer_offset_alignment.max(16),
@@ -1757,8 +1775,7 @@ impl VulkanBackend {
     /// [`buffer`](Self::buffer) for a draw the open recording records.
     fn bound(&self, id: BufferId) -> &VulkanBuffer {
         let buffer = self.buffer(id);
-        let epoch = self.recording.unwrap_or(self.current_epoch);
-        buffer.read_at.set(buffer.read_at.get().max(epoch.0));
+        buffer.read_in.set(self.submission);
         buffer
     }
 
@@ -1804,18 +1821,20 @@ impl VulkanBackend {
         required: vk::MemoryPropertyFlags,
         preferred: vk::MemoryPropertyFlags,
     ) -> u32 {
-        let props = &self.memory_props;
-        let find = |flags: vk::MemoryPropertyFlags| {
-            (0..props.memory_type_count).find(|&i| {
-                bits & (1 << i) != 0
-                    && props.memory_types[i as usize]
-                        .property_flags
-                        .contains(flags)
-            })
-        };
-        find(required | preferred)
-            .or_else(|| find(required))
+        self.find_memory_type(bits, required | preferred)
+            .or_else(|| self.find_memory_type(bits, required))
             .expect("no Vulkan memory type satisfies the request")
+    }
+
+    /// The first memory type allowed by `bits` with every one of `flags`.
+    fn find_memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
+        let props = &self.memory_props;
+        (0..props.memory_type_count).find(|&i| {
+            bits & (1 << i) != 0
+                && props.memory_types[i as usize]
+                    .property_flags
+                    .contains(flags)
+        })
     }
 
     /// A host-visible, host-coherent buffer of `size` bytes, persistently mapped.
@@ -1824,6 +1843,19 @@ impl VulkanBackend {
         size: u64,
         usage: vk::BufferUsageFlags,
     ) -> (vk::Buffer, vk::DeviceMemory, *mut u8) {
+        let (buffer, memory, ptr, _) = self.create_host_buffer_in(size, usage, false);
+        (buffer, memory, ptr)
+    }
+
+    /// [`create_host_buffer`](Self::create_host_buffer), in device-local,
+    /// host-cached memory where `cached` asks for it and the device has
+    /// some; the last of the four says whether it does.
+    fn create_host_buffer_in(
+        &self,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+        cached: bool,
+    ) -> (vk::Buffer, vk::DeviceMemory, *mut u8, bool) {
         let info = vk::BufferCreateInfo::default()
             .size(size)
             .usage(usage)
@@ -1837,13 +1869,26 @@ impl VulkanBackend {
                 .create_buffer(&info, None)
                 .expect("failed to create a Vulkan buffer");
             let req = self.device.get_buffer_memory_requirements(buffer);
+            let host =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let in_cache = cached
+                .then(|| {
+                    self.find_memory_type(
+                        req.memory_type_bits,
+                        host | vk::MemoryPropertyFlags::HOST_CACHED
+                            | vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                    )
+                })
+                .flatten();
             let alloc = vk::MemoryAllocateInfo::default()
                 .allocation_size(req.size)
-                .memory_type_index(self.memory_type(
-                    req.memory_type_bits,
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                    vk::MemoryPropertyFlags::DEVICE_LOCAL,
-                ));
+                .memory_type_index(in_cache.unwrap_or_else(|| {
+                    self.memory_type(
+                        req.memory_type_bits,
+                        host,
+                        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                    )
+                }));
             let memory = self
                 .device
                 .allocate_memory(&alloc, None)
@@ -1855,7 +1900,7 @@ impl VulkanBackend {
                 .device
                 .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
                 .expect("failed to map Vulkan buffer memory") as *mut u8;
-            (buffer, memory, ptr)
+            (buffer, memory, ptr, in_cache.is_some())
         }
     }
 
@@ -2026,7 +2071,30 @@ impl VulkanBackend {
         }
         slot.submitted = true;
         slot.epoch = epoch;
+        slot.submission = self.submission;
+        self.submission += 1;
         self.slot = (self.slot + 1) % FRAMES_IN_FLIGHT;
+    }
+
+    /// Whether a submission not finished, or the open recording, reads
+    /// buffer `b`.
+    fn read_unfinished(&self, b: &VulkanBuffer) -> bool {
+        let read_in = b.read_in.get();
+        if read_in == 0 {
+            return false;
+        }
+        if read_in >= self.submission {
+            // Bound by the open recording.
+            return self.recording.is_some();
+        }
+        // A slot is reopened only once its last submission finished, so one
+        // no slot holds any more finished too.
+        self.slots.iter().any(|slot| {
+            slot.submitted
+                && slot.submission == read_in
+                // SAFETY: `slot.fence` is a live fence of this device.
+                && !unsafe { self.device.get_fence_status(slot.fence) }.unwrap_or(false)
+        })
     }
 
     /// The newest epoch no unfinished GPU work — nor the open recording — can
@@ -3192,7 +3260,7 @@ impl GpuBackend for VulkanBackend {
 
     fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId {
         let len = desc.size.max(1);
-        let (buffer, memory, ptr) = self.create_host_buffer(
+        let (buffer, memory, ptr, lent) = self.create_host_buffer_in(
             len as u64,
             vk::BufferUsageFlags::VERTEX_BUFFER
                 | vk::BufferUsageFlags::INDEX_BUFFER
@@ -3201,6 +3269,7 @@ impl GpuBackend for VulkanBackend {
                 | vk::BufferUsageFlags::INDIRECT_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_SRC
                 | vk::BufferUsageFlags::TRANSFER_DST,
+            desc.usage.contains(BufferUsage::CPU_WRITE),
         );
         self.buffers
             .insert(VulkanBuffer {
@@ -3208,7 +3277,8 @@ impl GpuBackend for VulkanBackend {
                 memory,
                 ptr,
                 len,
-                read_at: core::cell::Cell::new(0),
+                read_in: core::cell::Cell::new(0),
+                lent,
             })
             .into()
     }
@@ -3590,6 +3660,24 @@ impl GpuBackend for VulkanBackend {
         }
     }
 
+    fn buffer_busy(&self, id: BufferId) -> bool {
+        self.buffers
+            .get(id.into())
+            .is_some_and(|b| self.read_unfinished(b))
+            || self.staged.contains(&id)
+    }
+
+    fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>> {
+        let buf = self.buffers.get(id.into())?;
+        // A buffer in write-combined memory stays the backend's to copy into:
+        // what the caller reads back of it would crawl.
+        if buf.lent {
+            NonNull::new(buf.ptr)
+        } else {
+            None
+        }
+    }
+
     fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8]) {
         let buf = self.buffer(id);
         assert!(
@@ -3603,7 +3691,7 @@ impl GpuBackend for VulkanBackend {
         if bytes.is_empty() {
             return;
         }
-        if self.staged.contains(&id) || buf.read_at.get() > self.completed_epoch().0 {
+        if self.staged.contains(&id) || self.read_unfinished(buf) {
             return self.stage_write(id, offset, bytes);
         }
         // SAFETY: the mapping covers `len` bytes and the range was checked; the
@@ -4270,6 +4358,7 @@ fn create_frame_slot(device: &ash::Device, queue_family: u32) -> FrameSlot {
                 .expect("failed to create a Vulkan semaphore"),
             submitted: false,
             epoch: Epoch::START,
+            submission: 0,
             staging: Staging::default(),
             program_pools: Vec::new(),
             program_pool: 0,

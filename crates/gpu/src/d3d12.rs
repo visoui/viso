@@ -36,6 +36,11 @@
 //!   never reads a half-written range and earlier draws keep the bytes they
 //!   were recorded with. A buffer keeps that copy, and its spares, only once
 //!   it has been so written.
+//!   On a cache-coherent UMA device a `CPU_WRITE` buffer lies in write-back
+//!   memory instead and is lent to the caller to write in place
+//!   (`mapped_buffer`), waiting only for the fence of the last submission
+//!   that read it (`buffer_busy`); write-combined memory is never lent, since
+//!   a ring of lent buffers reads back what it wrote.
 //! - **Textures are default-heap committed resources** that rest in
 //!   `ALL_SHADER_RESOURCE` between commands; every operation needing another
 //!   state (upload, render, read-back) transitions away and back inside the
@@ -57,6 +62,7 @@
 
 use core::ffi::{CStr, c_void};
 use core::mem::ManuallyDrop;
+use core::ptr::NonNull;
 use std::cell::Cell;
 use std::ffi::CString;
 
@@ -179,6 +185,10 @@ struct D3D12Buffer {
     /// mapped: the submission it was last moved in and the state it was left
     /// in. A buffer decays to the common state when a submission ends.
     device: Option<Cell<(u64, D3D12_RESOURCE_STATES)>>,
+    /// Lent to the caller to write in place ([`GpuBackend::mapped_buffer`]):
+    /// a `CPU_WRITE` buffer in write-back memory on a cache-coherent UMA
+    /// device, so the caller may read back what it wrote at memory speed.
+    lent: bool,
 }
 
 /// A mapping a buffer was moved off.
@@ -627,6 +637,9 @@ pub struct D3D12Backend {
     /// Buffers live in the GPU-upload heap (resizable BAR) rather than the
     /// upload heap.
     gpu_upload_heap: bool,
+    /// The device shares cache-coherent memory with the CPU: `CPU_WRITE`
+    /// buffers lie in write-back memory, lent to be written in place.
+    lends_buffers: bool,
     shader_cache: Vec<CompiledStage>,
     fence: ID3D12Fence,
     fence_event: HANDLE,
@@ -780,6 +793,7 @@ impl D3D12Backend {
             }
         }
         let gpu_upload_heap = supports_gpu_upload_heap(&device);
+        let lends_buffers = is_cache_coherent_uma(&device);
         // SAFETY: querying a descriptor size has no preconditions.
         let (rtv_increment, dsv_increment) = unsafe {
             (
@@ -816,6 +830,7 @@ impl D3D12Backend {
             dsv_free: Vec::new(),
             dsv_increment,
             gpu_upload_heap,
+            lends_buffers,
             shader_cache: Vec::new(),
             fence,
             fence_event,
@@ -1090,6 +1105,17 @@ impl D3D12Backend {
             Type: heap,
             ..Default::default()
         };
+        self.committed_buffer(&props, state, size, flags)
+    }
+
+    /// A committed buffer of `size` bytes in a heap of `props`.
+    fn committed_buffer(
+        &self,
+        props: &D3D12_HEAP_PROPERTIES,
+        state: D3D12_RESOURCE_STATES,
+        size: u64,
+        flags: D3D12_RESOURCE_FLAGS,
+    ) -> ID3D12Resource {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: size.max(1),
@@ -1110,7 +1136,7 @@ impl D3D12Backend {
         unsafe {
             self.device
                 .CreateCommittedResource(
-                    &props,
+                    props,
                     D3D12_HEAP_FLAG_NONE,
                     &desc,
                     state,
@@ -1120,6 +1146,33 @@ impl D3D12Backend {
                 .expect("failed to create a Direct3D 12 buffer");
         }
         resource.expect("CreateCommittedResource returned no resource")
+    }
+
+    /// A buffer of `size` bytes in write-back memory of the device's own
+    /// pool, persistently mapped: on a cache-coherent UMA device, memory the
+    /// CPU caches and the GPU reads as its own.
+    fn create_lent(&self, size: u64) -> (ID3D12Resource, *mut u8) {
+        let props = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            ..Default::default()
+        };
+        let resource = self.committed_buffer(
+            &props,
+            D3D12_RESOURCE_STATE_COMMON,
+            size,
+            D3D12_RESOURCE_FLAG_NONE,
+        );
+        let mut ptr: *mut c_void = core::ptr::null_mut();
+        // SAFETY: the resource is a CPU-visible buffer, mapped whole until it
+        // is released; the caller reads back only what it wrote.
+        unsafe {
+            resource
+                .Map(0, None, Some(&mut ptr))
+                .expect("failed to map a Direct3D 12 buffer");
+        }
+        (resource, ptr.cast())
     }
 
     /// An upload-heap buffer of `size` bytes, persistently mapped.
@@ -2370,11 +2423,16 @@ impl GpuBackend for D3D12Backend {
                     spares: Vec::new(),
                     shadow: Vec::new(),
                     device: Some(Cell::new((0, D3D12_RESOURCE_STATE_COMMON))),
+                    lent: false,
                 })
                 .into();
         }
-        let heap = self.buffer_heap();
-        let (resource, ptr) = self.create_mapped(heap, len as u64);
+        let lent = self.lends_buffers && desc.usage.contains(BufferUsage::CPU_WRITE);
+        let (resource, ptr) = if lent {
+            self.create_lent(len as u64)
+        } else {
+            self.create_mapped(self.buffer_heap(), len as u64)
+        };
         // SAFETY: `resource` is a live buffer.
         let gpu_va = unsafe { resource.GetGPUVirtualAddress() };
         self.buffers
@@ -2387,6 +2445,7 @@ impl GpuBackend for D3D12Backend {
                 spares: Vec::new(),
                 shadow: Vec::new(),
                 device: None,
+                lent,
             })
             .into()
     }
@@ -2878,6 +2937,25 @@ impl GpuBackend for D3D12Backend {
         if self.bind_groups.get(id.into()).is_some() {
             self.retire_queue
                 .retire(ResourceKind::BindGroup, id.into(), self.current_epoch);
+        }
+    }
+
+    fn buffer_busy(&self, id: BufferId) -> bool {
+        let Some(buf) = self.buffers.get(id.into()) else {
+            return false;
+        };
+        // SAFETY: reading a live fence's value has no preconditions.
+        buf.read_at.get() > unsafe { self.fence.GetCompletedValue() }
+    }
+
+    fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>> {
+        let buf = self.buffers.get(id.into())?;
+        // A buffer in write-combined memory stays the backend's to copy into:
+        // what the caller reads back of it would crawl.
+        if buf.lent {
+            NonNull::new(buf.ptr)
+        } else {
+            None
         }
     }
 
@@ -3381,6 +3459,25 @@ fn create_device(factory: &IDXGIFactory6) -> Option<ID3D12Device> {
 }
 
 /// Whether buffers can live in the GPU-upload heap (resizable BAR).
+/// Whether the device shares cache-coherent memory with the CPU (most
+/// integrated GPUs).
+fn is_cache_coherent_uma(device: &ID3D12Device) -> bool {
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE::default();
+    // SAFETY: the pointer and size describe `arch`, the structure the
+    // feature expects, its node index 0, the device's one adapter.
+    unsafe {
+        device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_ARCHITECTURE,
+                (&mut arch as *mut D3D12_FEATURE_DATA_ARCHITECTURE).cast(),
+                size_of::<D3D12_FEATURE_DATA_ARCHITECTURE>() as u32,
+            )
+            .is_ok()
+            && arch.UMA.as_bool()
+            && arch.CacheCoherentUMA.as_bool()
+    }
+}
+
 fn supports_gpu_upload_heap(device: &ID3D12Device) -> bool {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
     // SAFETY: the pointer and size describe `options`, the structure the

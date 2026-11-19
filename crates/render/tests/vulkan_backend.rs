@@ -20,7 +20,10 @@ use viso_gpu::{
     GpuBackend, InstanceLayout, PipelineDesc, PipelineId, SamplerDesc, ShaderLang, TextureDesc,
     TextureFormat, TextureId, VulkanBackend,
 };
-use viso_render::{Border, GlyphInstance, ImageInstance, Primitive, Quad, Rect, Renderer, Rgba};
+use viso_render::{
+    Border, GlyphInstance, ImageInstance, Path, PathCmd, Point, Primitive, Quad, Rect, Renderer,
+    Rgba, Stroke,
+};
 use viso_shader::{PipelineFamily, standard_manifest};
 
 /// A validated Vulkan device, or `None` (the test is skipped) without one.
@@ -454,5 +457,70 @@ fn golden_scenes_match_on_vulkan() {
         let pixels = gpu.read_texture(target);
         golden_scenes::assert_device_matches(scene, &pixels);
     }
+    assert_no_validation_errors(&gpu);
+}
+
+/// Frame `f` of stars of which a few move or turn color each frame, the rest
+/// held still: what a renderer carries frame to frame lowers only some.
+fn stars(f: u32) -> Vec<Primitive> {
+    (0..12u32)
+        .map(|i| {
+            let shift = ((f + i) / 3) as f32 * 2.0;
+            let (cx, cy) = (
+                20.0 + (i % 4) as f32 * 40.0 + shift,
+                20.0 + (i / 4) as f32 * 36.0,
+            );
+            let p = |k: u32| {
+                let a = k as f32 * core::f32::consts::PI / 5.0;
+                let r = if k.is_multiple_of(2) { 14.0 } else { 6.0 };
+                PathCmd::LineTo(Point::new(cx + r * a.cos(), cy + r * a.sin()))
+            };
+            let mut cmds: Vec<_> = (0..10).map(p).collect();
+            let PathCmd::LineTo(first) = cmds[0] else {
+                unreachable!()
+            };
+            cmds[0] = PathCmd::MoveTo(first);
+            cmds.push(PathCmd::Close);
+            let tint = if i % 4 == 0 {
+                ((f / 2) % 3) as f32 * 0.3
+            } else {
+                0.5
+            };
+            Primitive::Path(Box::new(Path {
+                cmds,
+                fill: Some(Rgba::new(tint, 0.6, 0.9, 1.0)),
+                stroke: Some(Stroke::new(1.5, Rgba::new(1.0, 1.0, 1.0, 1.0))),
+                shadow: None,
+                paint: Default::default(),
+            }))
+        })
+        .collect()
+}
+
+/// A renderer that carried paths over frames, each lowered in place into
+/// whichever buffer no frame in flight read, draws what a fresh one draws.
+#[test]
+fn paths_carried_over_frames_draw_as_a_fresh_renderer_draws_them() {
+    let Some(mut gpu) = device() else { return };
+    let (w, h) = (200u32, 120u32);
+    let clear = [0.0, 0.0, 0.0, 1.0];
+    let mut carried = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    let out = target(&mut gpu, w, h);
+    for f in 0..9 {
+        carried.upload(&mut gpu, &stars(f));
+        carried.render_to_texture(&mut gpu, out, clear, [w as f32, h as f32]);
+    }
+    let after = gpu.read_texture(out);
+    let mut fresh = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    fresh.upload(&mut gpu, &stars(8));
+    let again = target(&mut gpu, w, h);
+    fresh.render_to_texture(&mut gpu, again, clear, [w as f32, h as f32]);
+    let expected = gpu.read_texture(again);
+    assert!(
+        expected.iter().any(|&b| b != 0 && b != 255),
+        "the stars drew"
+    );
+    let differ = after.iter().zip(&expected).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "{differ} bytes differ from a fresh renderer's");
     assert_no_validation_errors(&gpu);
 }
