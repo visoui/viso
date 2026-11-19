@@ -24,6 +24,7 @@ mod plugins;
 mod scene;
 mod session;
 mod sheet;
+mod skyline;
 mod threaded;
 mod viewport;
 
