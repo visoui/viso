@@ -1572,6 +1572,8 @@ const SCENE_SKY: IrBlock = IrBlock {
         IrField::new("sun", IrType::F32X4),
         IrField::new("sun_radiance", IrType::F32X4),
         IrField::new("blend", IrType::F32X4),
+        IrField::new("stars", IrType::F32X4),
+        IrField::new("dome", IrType::F32X4),
     ],
 };
 
@@ -1584,8 +1586,21 @@ static SCENE_SCREEN_VARYINGS: &[Varying] = &[
 /// The sky program's resources past the frame's: its block.
 static SCENE_SKY_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_SKY],
-    textures: &[],
-    samplers: &[],
+    textures: &[
+        IrTexture {
+            name: "dome_tex",
+            sampler: 0,
+        },
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        IrTexture {
+            name: "env_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["dome_samp", "env_samp"],
 };
 
 /// The ambient occlusion passes' uniform block, `ao`:
@@ -4382,7 +4397,24 @@ float4 i3 = float4(sky.inv_view_proj3);
 float4 pn = i0 * ndc.x + i1 * ndc.y + i2 * 1.0 + i3;
 float4 pf = i0 * ndc.x + i1 * ndc.y + i2 * 0.5 + i3;
 float3 d = normalize(pf.xyz / pf.w - pn.xyz / pn.w);
-
+// How far apart a pixel's view rays are, taken before any branch.
+float foot = max(length(dfdx(d)), length(dfdy(d)));
+float4 dome = float4(sky.dome);
+float3 c = float3(0.0);
+if (dome.x > 0.0) {
+    // The environment as the dome: its full map, or its prefiltered atlas.
+    float2 du = env_direction(d);
+    if (dome.y < 0.5) {
+        c = dome_tex.sample(dome_samp, du, gradient2d(float2(0.0), float2(0.0))).xyz;
+    } else {
+        float k0 = floor(dome.z);
+        float k1 = min(k0 + 1.0, 5.0);
+        float3 e0 = env_tex.sample(env_samp, env_atlas(du, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
+        float3 e1 = env_tex.sample(env_samp, env_atlas(du, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
+        c = e0 + (e1 - e0) * (dome.z - k0);
+    }
+    c = c * dome.x;
+} else {
 // The Perez functions of the luminance and the two chromaticities.
 float altitude = d.y;
 float cos_theta = max(altitude, 0.01);
@@ -4421,13 +4453,79 @@ float3 night = float3(0.0035, 0.0055, 0.011)
     + (float3(0.001, 0.0018, 0.0045) - float3(0.0035, 0.0055, 0.011)) * height;
 float3 dusk = (float3(0.01, 0.018, 0.045) * (0.35 + 0.65 * height)
     + float3(0.1, 0.032, 0.006) * glow) * blend.y;
-float3 c = day + night * night_weight + dusk;
+c = day + night * night_weight + dusk;
 
 // The sun's disc, its rim smoothed, by the angle from its centre.
 if (sun.w > 0.0 && facing > 0.0) {
     float angle = length(cross(d, sun.xyz));
     float t = clamp((angle - sun.w * 0.85) / (sun.w * 1.15 - sun.w * 0.85), 0.0, 1.0);
     c = c + float4(sky.sun_radiance).xyz * (1.0 - t * t * (3.0 - 2.0 * t));
+}
+
+// The stars: a cell of a cube's face about the eye each, holding one by
+// its hash, round and no smaller than the pixel, as bright however large.
+float4 st = float4(sky.stars);
+float star_night = (1.0 - blend.x) * clamp((altitude + 0.02) * 20.0, 0.0, 1.0);
+if (st.x > 0.0 && star_night > 0.0) {
+    float sc = cos(st.w);
+    float ss = sin(st.w);
+    float3 r = float3(d.x * sc - d.z * ss, d.y, d.x * ss + d.z * sc);
+    float3 ar = abs(r);
+    int face = 0;
+    float2 fuv = float2(0.0);
+    float major = 1.0;
+    if (ar.x >= ar.y && ar.x >= ar.z) {
+        face = 1;
+        if (r.x > 0.0) {
+            face = 0;
+        }
+        fuv = float2(r.z, r.y) / ar.x;
+        major = ar.x;
+    } else if (ar.y >= ar.z) {
+        face = 3;
+        if (r.y > 0.0) {
+            face = 2;
+        }
+        fuv = float2(r.x, r.z) / ar.y;
+        major = ar.y;
+    } else {
+        face = 5;
+        if (r.z > 0.0) {
+            face = 4;
+        }
+        fuv = float2(r.x, r.y) / ar.z;
+        major = ar.z;
+    }
+    float fine = max(foot * st.y * 0.5 / (major * major), 0.0001);
+    float lod = max(ceil(log2(fine / 0.25)), 0.0);
+    float cells = st.y * exp2(-lod);
+    float per_pixel = fine * exp2(-lod);
+    float2 g = (fuv * 0.5 + 0.5) * cells;
+    float2 cell = floor(g);
+    uint hx = uint(int(cell.x) + 1048576);
+    uint hy = uint(int(cell.y) + face * 8192 + 1048576);
+    uint h = (hx * 2376512323u) ^ (hy * 3625334849u);
+    h = h ^ (h >> 16u);
+    h = h * 2146121005u;
+    h = h ^ (h >> 15u);
+    h = h * 2221713035u;
+    h = h ^ (h >> 16u);
+    if (float(h & 1023u) / 1024.0 < st.z) {
+        uint h2 = h * 747796405u + 2891336453u;
+        h2 = h2 ^ (h2 >> 16u);
+        h2 = h2 * 2246822519u;
+        h2 = h2 ^ (h2 >> 13u);
+        float2 at = cell + float2(0.25) + float2(float(h2 & 1023u), float((h2 >> 10u) & 1023u)) / 1024.0 * 0.5;
+        float sm = float((h2 >> 20u) & 1023u) / 1024.0;
+        float bright = sm * sm * sm * sm * sm * sm;
+        float rad = clamp(per_pixel * 0.8, 0.03, 0.2);
+        float2 off = g - at;
+        float e = exp(-dot(off, off) / (rad * rad));
+        float warm = float(h2 >> 30u) / 3.0;
+        float k = st.x * bright * e * star_night * 0.1 / (rad * rad);
+        c = c + float3(0.75 + 0.25 * warm, 0.85, 1.0 - 0.35 * warm) * k;
+    }
+}
 }
 float3 m = c * float4(u.camera).w;
 if (float4(u.ambient).w > 0.5) {

@@ -2,6 +2,7 @@
 //! for every roughness, and its diffuse irradiance as spherical harmonics.
 
 use core::f32::consts::PI;
+use std::sync::Arc;
 
 use viso_gpu::f32_to_f16;
 use viso_gpu::scene::{ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, env_direction_uv};
@@ -31,6 +32,62 @@ pub struct Environment {
     pub(crate) sun: Option<EnvironmentSun>,
     /// The mean radiance about the horizon.
     pub(crate) horizon: [f32; 3],
+    /// The map it was made from, as a [`Dome`](super::Dome) draws it.
+    pub(crate) dome: Option<Arc<DomeMap>>,
+}
+
+/// The map an environment was made from, at most [`DOME_WIDTH`] texels
+/// wide: RGBA half floats, row by row from the top.
+#[derive(Clone, PartialEq)]
+pub(crate) struct DomeMap {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) texels: Vec<u16>,
+}
+
+/// The widest a dome's map is kept.
+const DOME_WIDTH: usize = 4096;
+
+impl core::fmt::Debug for DomeMap {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DomeMap")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish()
+    }
+}
+
+impl DomeMap {
+    /// `map` halved until it is at most [`DOME_WIDTH`] wide.
+    fn of(map: &Equirect) -> Arc<DomeMap> {
+        let mut halved: Option<Equirect> = None;
+        loop {
+            let m = halved.as_ref().unwrap_or(map);
+            if m.width <= DOME_WIDTH {
+                break;
+            }
+            let next = m.half();
+            halved = Some(next);
+        }
+        let m = halved.as_ref().unwrap_or(map);
+        let texels = m
+            .texels
+            .iter()
+            .flat_map(|t| {
+                [
+                    f32_to_f16(t[0]),
+                    f32_to_f16(t[1]),
+                    f32_to_f16(t[2]),
+                    f32_to_f16(1.0),
+                ]
+            })
+            .collect();
+        Arc::new(DomeMap {
+            width: m.width as u32,
+            height: m.height as u32,
+            texels,
+        })
+    }
 }
 
 /// The sun a photographed sky holds, found and taken out of its light by
@@ -161,11 +218,15 @@ impl Environment {
             radiance.len() >= w * h,
             "an equirect map {w}×{h} texels large"
         );
-        prefilter(Equirect {
+        let map = Equirect {
             width: w,
             height: h,
             texels: radiance[..w * h].to_vec(),
-        })
+        };
+        let dome = DomeMap::of(&map);
+        let mut env = prefilter(map);
+        env.dome = Some(dome);
+        env
     }
 
     /// The environment of the equirectangular radiance map an OpenEXR or
@@ -206,9 +267,11 @@ impl Environment {
             height: h,
             texels: radiance[..w * h].to_vec(),
         };
+        let dome = DomeMap::of(&map);
         let sun = take_sun(&mut map);
         let mut env = prefilter(map);
         env.sun = sun;
+        env.dome = Some(dome);
         env
     }
 
@@ -251,7 +314,9 @@ impl Environment {
                 };
                 let texels = image
                     .rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|p| [linear(p[0]), linear(p[1]), linear(p[2])])
                     .collect();
                 (image.width, image.height, texels)
@@ -421,6 +486,7 @@ fn prefilter(source: Equirect) -> Environment {
         texels,
         sun: None,
         horizon,
+        dome: None,
         sh: irradiance_sh(
             chain
                 .iter()

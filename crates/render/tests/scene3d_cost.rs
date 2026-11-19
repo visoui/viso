@@ -15,10 +15,10 @@ use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
-    BakeScene, Camera, DepthOfField, FogVolume, Grass, GrassField, Highlight, Interior, Light,
-    LightShafts, Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes,
-    SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Terrain, TerrainLayer, Water,
-    instance,
+    BakeScene, Camera, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField, Highlight,
+    Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid,
+    ProbeLight, Probes, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky, Terrain,
+    TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -149,11 +149,15 @@ fn run_through(
 
 /// [`run_through`] with a grass over the ground too.
 #[allow(clippy::too_many_arguments)]
-/// What the floor over the ground is drawn in.
+/// What else a frame holds: a floor over the ground drawn in a material, a
+/// terrain or a facade; or a sky or a dome of a photographed sky behind it.
+#[derive(Clone)]
 enum Floor {
     Of(Material),
     Terrain,
     Interior,
+    Sky(Sky),
+    Dome(Dome),
 }
 
 /// A terrain of four 256 × 256 layers of noise, each its own color and
@@ -241,6 +245,24 @@ fn interior() -> Interior {
     }
 }
 
+/// A 4096 × 2048 photographed sky of noise over a gradient, its sun taken
+/// out.
+fn photographed_sky() -> Arc<Environment> {
+    let (w, h) = (4096usize, 2048usize);
+    let mut texels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let up = ((y as f32 + 0.5) / h as f32 * core::f32::consts::PI).cos();
+        for x in 0..w {
+            let n = ((x * 7 + y * 13) % 31) as f32 / 31.0;
+            let k = 0.6 + 0.4 * up.max(0.0) + 0.05 * n;
+            texels.push([0.3 * k, 0.45 * k, 0.8 * k]);
+        }
+    }
+    Arc::new(Environment::from_equirect_sunlit(
+        w as u32, h as u32, &texels,
+    ))
+}
+
 fn run_through_with(
     name: &str,
     lights: usize,
@@ -277,6 +299,7 @@ fn run_through_with(
     // With the screen's reflections set, on or not, a glossy floor over the
     // ground to show them on.
     // Or `floor` over it.
+    let backdrop = floor.clone();
     let glossy = floor
         .or((mirrors != ScreenReflections::NONE).then(|| {
             Floor::Of(Material {
@@ -284,15 +307,13 @@ fn run_through_with(
                 ..Material::default()
             })
         }))
-        .map(|floor| match floor {
-            Floor::Of(m) => r.create_scene_material(&mut gpu, &m),
-            Floor::Terrain => r
-                .create_scene_terrain(&mut gpu, &terrain())
-                .expect("the terrain uploads"),
-            Floor::Interior => r
-                .create_scene_interior(&mut gpu, &interior())
-                .expect("the facade uploads"),
+        .and_then(|floor| match floor {
+            Floor::Of(m) => Some(r.create_scene_material(&mut gpu, &m)),
+            Floor::Terrain => r.create_scene_terrain(&mut gpu, &terrain()),
+            Floor::Interior => r.create_scene_interior(&mut gpu, &interior()),
+            Floor::Sky(_) | Floor::Dome(_) => None,
         });
+    let photographed = matches!(backdrop, Some(Floor::Dome(_))).then(photographed_sky);
     let mut fill = 0.0;
     let mut start = Instant::now();
     for f in 0..FRAMES + 10 {
@@ -315,6 +336,14 @@ fn run_through_with(
         next.grass = grass.clone();
         next.fog_volumes.extend_from_slice(volumes);
         next.wind.time = f64::from(f) / 60.0;
+        match &backdrop {
+            Some(Floor::Sky(sky)) => next.sky = Some(*sky),
+            Some(Floor::Dome(dome)) => {
+                next.environment = photographed.clone();
+                next.dome = Some(*dome);
+            }
+            _ => {}
+        }
         if let Some(glossy) = glossy {
             next.push_with(
                 Shape::Plane,
@@ -736,6 +765,52 @@ fn what_terrain_and_interiors_cost() {
             ("plain floor", Floor::Of(Material::default())),
             ("terrain floor", Floor::Terrain),
             ("interior floor", Floor::Interior),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                Some(floor),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_skies_cost() {
+    let on = Shadows::default();
+    let night = Sky {
+        sun: vec3(0.3, -0.3, -1.0),
+        ..Sky::default()
+    };
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("day sky", Floor::Sky(Sky::default())),
+            ("night sky", Floor::Sky(night)),
+            (
+                "starry night",
+                Floor::Sky(Sky {
+                    stars: 1.0,
+                    ..night
+                }),
+            ),
+            ("photographed dome", Floor::Dome(Dome::default())),
+            (
+                "blurred dome",
+                Floor::Dome(Dome {
+                    blur: 0.4,
+                    ..Dome::default()
+                }),
+            ),
         ] {
             run_through_with(
                 name,

@@ -1182,7 +1182,7 @@ pub struct MaterialUniforms {
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
 /// draw: the Preetham daylight model for one sun, as [`sky_radiance`]
-/// evaluates it. 208 bytes.
+/// evaluates it, with its stars; or a dome of the environment. 240 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct SkyUniforms {
@@ -1212,6 +1212,16 @@ pub struct SkyUniforms {
     /// How much of the day sky shows (`0.0` at night), and how much of the
     /// twilight's glow.
     pub blend: [f32; 4],
+    /// How bright the stars of the night are (`0.0` none), how many cells
+    /// of them lie along an edge of each face of a cube about the eye, the
+    /// share of the cells that hold one, and how far they have turned about
+    /// `y`, in radians.
+    pub stars: [f32; 4],
+    /// A dome of the environment drawn instead of the model where its first
+    /// is above `0.0`: what its light is scaled by; whether it is read from
+    /// the full map in texture slot 0 (`0.0`) or the prefiltered atlas in
+    /// slot 5 (`1.0`), and at which of the atlas's levels.
+    pub dome: [f32; 4],
 }
 
 /// The ambient occlusion passes' uniform block, uniform slot 1 of an
@@ -1795,7 +1805,7 @@ impl Default for FrameUniforms {
     }
 }
 as_bytes!(MaterialUniforms, 160);
-as_bytes!(SkyUniforms, 208);
+as_bytes!(SkyUniforms, 240);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);
 as_bytes!(TaaUniforms, 160);

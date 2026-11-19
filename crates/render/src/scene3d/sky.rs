@@ -46,6 +46,64 @@ pub struct Sky {
     pub strength: f32,
     /// Whether the sun's disc shows.
     pub sun_disc: bool,
+    /// How bright the stars are as night falls, `0.0` for none.
+    pub stars: f32,
+    /// How far the stars have turned about `y`, in radians: the night's
+    /// hours.
+    pub star_turn: f32,
+}
+
+/// How many cells of stars lie along each edge of a face of the cube about
+/// the eye: a cell a little under two pixels of a common view across.
+const STAR_CELLS: f32 = 400.0;
+
+/// The share of the cells that hold a star.
+const STAR_SHARE: f32 = 0.06;
+
+/// The frame's [`Environment`] drawn behind its meshes where no [`Sky`]
+/// is: the photographed or painted sky it lights the scene by, as its
+/// background.
+///
+/// An environment made from a map ([`Environment::from_equirect`],
+/// [`from_hdr`](Environment::from_hdr), [`from_image`](Environment::from_image)
+/// and their sunlit kin) is drawn from the map itself, its sun as it was;
+/// a [`gradient`](Environment::gradient) or a sky's from its prefiltered
+/// levels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dome {
+    /// What its light is scaled by.
+    pub strength: f32,
+    /// How blurred: `0.0` sharp, `1.0` as blurred as the roughest
+    /// reflection.
+    pub blur: f32,
+}
+
+impl Default for Dome {
+    fn default() -> Dome {
+        Dome {
+            strength: 1.0,
+            blur: 0.0,
+        }
+    }
+}
+
+impl Dome {
+    /// Its block over the view `inv_view_proj` unprojects, `mapped` where
+    /// its environment holds its full map.
+    pub(crate) fn uniforms(&self, inv_view_proj: &[f32; 16], mapped: bool) -> SkyUniforms {
+        let blur = self.blur.clamp(0.0, 1.0);
+        let atlas = !mapped || blur > 0.0;
+        SkyUniforms {
+            inv_view_proj: *inv_view_proj,
+            dome: [
+                self.strength.max(1e-6),
+                if atlas { 1.0 } else { 0.0 },
+                blur * (viso_gpu::scene::ENV_LEVELS - 1) as f32,
+                0.0,
+            ],
+            ..SkyUniforms::default()
+        }
+    }
 }
 
 impl Default for Sky {
@@ -55,6 +113,8 @@ impl Default for Sky {
             turbidity: 2.5,
             strength: 1.0,
             sun_disc: true,
+            stars: 0.0,
+            star_turn: 0.0,
         }
     }
 }
@@ -215,6 +275,8 @@ impl Sky {
                 0.0,
             ],
             blend: [day, twilight, 0.0, 0.0],
+            stars: [self.stars.max(0.0), STAR_CELLS, STAR_SHARE, self.star_turn],
+            dome: [0.0; 4],
         }
     }
 

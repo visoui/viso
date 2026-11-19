@@ -829,7 +829,7 @@ fn shade(
     };
     let ndc = [v.world[0], v.world[1]];
     match draw.program {
-        SceneProgram::Sky => Some(shade_sky(draw.frame, draw.sky, ndc)),
+        SceneProgram::Sky => Some(shade_sky(draw.frame, draw.sky, ndc, draw.bound)),
         SceneProgram::Ao => Some(shade_ao(draw.frame, draw.ao, ndc, draw.bound)),
         SceneProgram::AoBlur => Some(shade_ao_blur(draw.ao, ndc, draw.bound)),
         SceneProgram::Gi => Some(shade_gi(draw.frame, draw.ao, ndc, draw.bound)),

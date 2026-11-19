@@ -34,6 +34,7 @@ use super::ColorLut;
 use super::Kinds;
 use super::clusters::LightMap;
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
+use super::environment::DomeMap;
 use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::post::{
@@ -1075,8 +1076,12 @@ struct Slot {
     /// Each glass material's group, by its id: its generation and the
     /// textures it binds past its maps.
     glass_groups: Vec<Option<(u32, [TextureId; 5], BindGroupId)>>,
-    /// The sky's uniform block and bind group, while the frame has a sky.
+    /// The sky's uniform block and bind group, while the frame has a sky
+    /// or a dome; and the textures it binds in slots 0 and 5.
     sky: Option<(BufferId, BindGroupId)>,
+    sky_bound: [Option<TextureId>; 2],
+    /// The dome's map on the device, and the environment's map it holds.
+    dome: Option<(TextureId, Arc<DomeMap>)>,
     /// The ambient occlusion's targets, while the frame has it.
     occlusion: Option<OcclusionTargets>,
     /// The occlusion passes' uniform blocks: the occlusion and the blur
@@ -1427,6 +1432,9 @@ impl SceneLane {
         if let Some((buffer, group)) = state.sky {
             backend.destroy_bind_group(group);
             backend.destroy_buffer(buffer);
+        }
+        if let Some((texture, _)) = state.dome {
+            backend.destroy_texture(texture);
         }
         if let Some(targets) = state.occlusion {
             release_occlusion(backend, targets);
@@ -4607,18 +4615,74 @@ impl SceneLane {
                 }
             }
         }
-        // The sky's block, and its group over it and the frame's.
-        if let Some(sky) = &slot.frame.sky {
-            self.sky_pipeline[usize::from(hdr)].get_or_insert_with(|| sky_pipeline(backend, hdr));
-            let mut block = sky.uniforms(&fitted.invert().v);
-            // The sun's disc at least a pixel and a half across, so a small
-            // view still shows it.
-            if block.sun[3] > 0.0 {
-                let pixel = slot.frame.camera.pixel_at(1.0, used[1]);
-                block.sun[3] = block.sun[3].max(pixel * 0.75);
+        // The sky's block, and its group over it, the frame's, and for a
+        // dome the environment's map and atlas.
+        let dome = slot.frame.dome.filter(|_| slot.frame.sky.is_none());
+        // The environment's map on the device while a dome draws from it.
+        let dome_map = match (dome, &env.dome) {
+            (Some(d), Some(map))
+                if d.blur <= 0.0 && map.width <= backend.caps().max_texture_size =>
+            {
+                Some(map)
             }
+            _ => None,
+        };
+        let dome_texture = match (dome_map, &slot.dome) {
+            (Some(map), Some((texture, held))) if Arc::ptr_eq(map, held) => Some(*texture),
+            (Some(map), held) => {
+                if let Some((old, _)) = held {
+                    backend.destroy_texture(*old);
+                }
+                let texture = backend.create_texture(&TextureDesc {
+                    width: map.width,
+                    height: map.height,
+                    format: TextureFormat::Rgba16Float,
+                    render_target: false,
+                    label: "scene-dome",
+                });
+                let bytes: Vec<u8> = map.texels.iter().flat_map(|t| t.to_le_bytes()).collect();
+                backend.write_texture(texture, 0, 0, map.width, map.height, &bytes);
+                slot.dome = Some((texture, Arc::clone(map)));
+                Some(texture)
+            }
+            (None, held) => {
+                if let Some((old, _)) = held {
+                    backend.destroy_texture(*old);
+                }
+                slot.dome = None;
+                None
+            }
+        };
+        let block = match (&slot.frame.sky, dome) {
+            (Some(sky), _) => {
+                let mut block = sky.uniforms(&fitted.invert().v);
+                // The sun's disc at least a pixel and a half across, so a
+                // small view still shows it.
+                if block.sun[3] > 0.0 {
+                    let pixel = slot.frame.camera.pixel_at(1.0, used[1]);
+                    block.sun[3] = block.sun[3].max(pixel * 0.75);
+                }
+                Some(block)
+            }
+            (None, Some(dome)) => Some(dome.uniforms(&fitted.invert().v, dome_texture.is_some())),
+            (None, None) => None,
+        };
+        if let Some(block) = block {
+            self.sky_pipeline[usize::from(hdr)].get_or_insert_with(|| sky_pipeline(backend, hdr));
             let mut sky_bytes = [0u8; SkyUniforms::SIZE];
             block.write_to(&mut sky_bytes);
+            let bound = if dome.is_some() {
+                [dome_texture, Some(env_texture)]
+            } else {
+                [None; 2]
+            };
+            if slot.sky_bound != bound
+                && let Some((buffer, group)) = slot.sky.take()
+            {
+                backend.destroy_bind_group(group);
+                backend.destroy_buffer(buffer);
+            }
+            slot.sky_bound = bound;
             let (buffer, _) = *slot.sky.get_or_insert_with(|| {
                 let buffer = backend.create_buffer(&BufferDesc {
                     size: SkyUniforms::SIZE,
@@ -4630,7 +4694,10 @@ impl SceneLane {
                     Binding::Uniform(buffer),
                     Binding::Uniform(shared.spare),
                 ];
-                bindings.extend([Binding::Texture(shared.white); TEXTURE_SLOTS]);
+                let mut textures = [shared.white; TEXTURE_SLOTS];
+                textures[0] = bound[0].unwrap_or(shared.white);
+                textures[5] = bound[1].unwrap_or(shared.white);
+                bindings.extend(textures.map(Binding::Texture));
                 bindings.extend([
                     Binding::Sampler(shared.linear),
                     Binding::Sampler(shared.linear),
@@ -4644,7 +4711,7 @@ impl SceneLane {
             });
             backend.write_buffer(buffer, 0, &sky_bytes);
         }
-        slot.sky_drawn = slot.frame.sky.is_some();
+        slot.sky_drawn = block.is_some();
         // The grass's block, its group over it, the frame's and the shadow
         // atlas, its pipeline and its tile's template.
         if let Some(grass) = &slot.frame.grass {

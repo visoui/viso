@@ -85,12 +85,126 @@ pub fn sky_radiance(sky: &SkyUniforms, d: [f32; 3], disc: bool) -> [f32; 3] {
     c
 }
 
+/// A star's light over the area of the cell it lies in, by the cell.
+const STAR_LIGHT: f32 = 0.1;
+
+/// The stars of `sky` toward unit direction `d`, a pixel's view rays `foot`
+/// radians apart: each cell of a cube's face about the eye, by its hash,
+/// holds one star or none, somewhere within it, its brightness a high
+/// power of the hash, from bluish to orange; drawn as a round spot no
+/// smaller than the pixel, its light the same however large. Where a pixel
+/// spans more than a quarter of a cell, cells twice as large each way, as
+/// often holding a star four times as bright, until it does not.
+pub fn stars(sky: &SkyUniforms, d: [f32; 3], foot: f32) -> [f32; 3] {
+    let st = sky.stars;
+    let night = (1.0 - sky.blend[0]) * ((d[1] + 0.02) * 20.0).clamp(0.0, 1.0);
+    if st[0] <= 0.0 || night <= 0.0 {
+        return [0.0; 3];
+    }
+    let (ct, sn) = (st[3].cos(), st[3].sin());
+    let r = [d[0] * ct - d[2] * sn, d[1], d[0] * sn + d[2] * ct];
+    let a = r.map(f32::abs);
+    let (face, uv, major) = if a[0] >= a[1] && a[0] >= a[2] {
+        (
+            if r[0] > 0.0 { 0 } else { 1 },
+            [r[2] / a[0], r[1] / a[0]],
+            a[0],
+        )
+    } else if a[1] >= a[2] {
+        (
+            if r[1] > 0.0 { 2 } else { 3 },
+            [r[0] / a[1], r[2] / a[1]],
+            a[1],
+        )
+    } else {
+        (
+            if r[2] > 0.0 { 4 } else { 5 },
+            [r[0] / a[2], r[1] / a[2]],
+            a[2],
+        )
+    };
+    // Where a pixel holds more than a quarter of a cell, coarser cells,
+    // each holding the light of the four below it.
+    let fine = (foot * st[1] * 0.5 / (major * major)).max(0.0001);
+    let lod = (fine / 0.25).log2().ceil().max(0.0);
+    let cells = st[1] * (-lod).exp2();
+    let per_pixel = fine * (-lod).exp2();
+    let g = uv.map(|u| (u * 0.5 + 0.5) * cells);
+    let cell = g.map(f32::floor);
+    let h = star_hash(cell[0] as i32, cell[1] as i32 + face * 8192);
+    if (h & 1023) as f32 / 1024.0 >= st[2] {
+        return [0.0; 3];
+    }
+    let h2 = star_rehash(h);
+    let at = [
+        cell[0] + 0.25 + (h2 & 1023) as f32 / 1024.0 * 0.5,
+        cell[1] + 0.25 + ((h2 >> 10) & 1023) as f32 / 1024.0 * 0.5,
+    ];
+    let m = ((h2 >> 20) & 1023) as f32 / 1024.0;
+    let bright = m.powi(6);
+    let rad = (per_pixel * 0.8).clamp(0.03, 0.2);
+    let off = [g[0] - at[0], g[1] - at[1]];
+    let e = (-(off[0] * off[0] + off[1] * off[1]) / (rad * rad)).exp();
+    let warm = (h2 >> 30) as f32 / 3.0;
+    let k = st[0] * bright * e * night * STAR_LIGHT / (rad * rad);
+    [(0.75 + 0.25 * warm) * k, 0.85 * k, (1.0 - 0.35 * warm) * k]
+}
+
+#[inline]
+fn star_hash(x: i32, y: i32) -> u32 {
+    let mut h = (x.wrapping_add(1_048_576) as u32).wrapping_mul(2_376_512_323)
+        ^ (y.wrapping_add(1_048_576) as u32).wrapping_mul(3_625_334_849);
+    h ^= h >> 16;
+    h = h.wrapping_mul(2_146_121_005);
+    h ^= h >> 15;
+    h = h.wrapping_mul(2_221_713_035);
+    h ^= h >> 16;
+    h
+}
+
+#[inline]
+fn star_rehash(h: u32) -> u32 {
+    let mut h = h.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    h ^= h >> 16;
+    h = h.wrapping_mul(2_246_822_519);
+    h ^= h >> 13;
+    h
+}
+
 /// The color of the sky fragment at clip-space `ndc`: the sky along its
-/// view ray, sun included, exposed by the frame's exposure and tone mapped,
-/// opaque.
-pub fn shade_sky(frame: &FrameUniforms, sky: &SkyUniforms, ndc: [f32; 2]) -> [f32; 4] {
+/// view ray, sun and stars included — or the dome of the environment, its
+/// full map (slot 0) or its prefiltered atlas (slot 5) — exposed by the
+/// frame's exposure and tone mapped, opaque.
+pub fn shade_sky(
+    frame: &FrameUniforms,
+    sky: &SkyUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
     let d = view_ray(&sky.inv_view_proj, ndc);
-    let r = sky_radiance(sky, d, true);
+    let dome = sky.dome;
+    let r = if dome[0] > 0.0 {
+        let uv = super::shade::env_direction_uv(d);
+        let c = if dome[1] < 0.5 {
+            tex.sample(0, uv, [0.0; 2], [0.0; 2])
+        } else {
+            let k0 = dome[2].floor();
+            let k1 = (k0 + 1.0).min((super::ENV_LEVELS - 1) as f32);
+            let e0 = tex.sample(5, super::shade::env_atlas_uv(uv, k0), [0.0; 2], [0.0; 2]);
+            let e1 = tex.sample(5, super::shade::env_atlas_uv(uv, k1), [0.0; 2], [0.0; 2]);
+            core::array::from_fn(|i| e0[i] + (e1[i] - e0[i]) * (dome[2] - k0))
+        };
+        [c[0] * dome[0], c[1] * dome[0], c[2] * dome[0]]
+    } else {
+        let mut r = sky_radiance(sky, d, true);
+        if sky.stars[0] > 0.0 {
+            let ray = |o: [f32; 2]| view_ray(&sky.inv_view_proj, [ndc[0] + o[0], ndc[1] + o[1]]);
+            let dx = length(sub(ray([2.0 * frame.occlusion[1], 0.0]), d));
+            let dy = length(sub(ray([0.0, 2.0 * frame.occlusion[2]]), d));
+            r = add(r, stars(sky, d, dx.max(dy)));
+        }
+        r
+    };
     let m = r.map(|v| v * frame.camera[3]);
     if frame.past_white() {
         let m = m.map(|v| v.clamp(0.0, super::shade::PAST_WHITE));

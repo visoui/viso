@@ -80,7 +80,7 @@ pub use probes::{ProbeGrid, ProbeLight, Probes};
 pub use resident::SceneModel;
 pub use shadow::Shadows;
 pub use shapes::Shape;
-pub use sky::Sky;
+pub use sky::{Dome, Sky};
 pub(crate) use terrain::create as create_terrain;
 pub use terrain::{Terrain, TerrainLayer};
 pub use viso_gpu::scene::{
@@ -494,6 +494,9 @@ pub struct SceneFrame {
     /// the sprites, exposed and tone mapped as the meshes are; `None` shows
     /// the background.
     pub sky: Option<Sky>,
+    /// The frame's environment drawn where no opaque mesh is and there is
+    /// no `sky`, as the sky is.
+    pub dome: Option<Dome>,
     /// What shows where nothing is drawn and there is no sky, straight
     /// linear RGBA. A transparent background lets the 2D content behind the
     /// scene show through.
