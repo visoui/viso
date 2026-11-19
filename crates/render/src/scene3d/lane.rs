@@ -1414,7 +1414,15 @@ impl SceneLane {
                     render_target: false,
                     label: "scene-lightmap",
                 });
-                let texels: Vec<u8> = l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect();
+                let texels: Vec<u8> = match &l.sky {
+                    Some(sky) => l
+                        .sun
+                        .iter()
+                        .zip(sky)
+                        .flat_map(|(&s, &k)| [k, s, 0, 255])
+                        .collect(),
+                    None => l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect(),
+                };
                 backend.write_texture(texture, 0, 0, l.width, l.height, &texels);
                 let mut uniforms = self.material(o.material).1.uniforms;
                 let flags = uniforms.flags() | MATERIAL_BAKED_SUN | (MATERIAL_UV1 << 3);

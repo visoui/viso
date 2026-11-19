@@ -499,3 +499,126 @@ fn a_group_past_the_upload_budget_draws_its_stand_in_until_a_later_frame() {
     k.present(1);
     assert_eq!(k.r.take_scene_stats().passes, 0);
 }
+
+/// Ground baked under a box standing on it ([`BakeScene`]): its lightmap's
+/// sun shadows the ground away from the light, its sky darkens it about the
+/// box's foot, and the box's own vertices take their baked occlusion.
+#[test]
+fn a_baked_lightmap_shadows_and_occludes_the_ground_it_was_baked_over() {
+    use viso_math::Mat4;
+    use viso_render::scene3d::{
+        BakeScene, Lightmap, MaterialId, OcclusionBake, SceneMesh, SceneVertex, SunBake,
+    };
+    let corner = |x: f32, z: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0; 2],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let ground = SceneMesh::new(
+        vec![
+            corner(-3.0, -3.0),
+            corner(3.0, -3.0),
+            corner(-3.0, 3.0),
+            corner(3.0, 3.0),
+        ],
+        &[[0.8, 0.8, 0.8, 1.0]; 4],
+        &[0, 2, 1, 1, 2, 3],
+    );
+    let (vertices, indices) = Shape::Cube.geometry();
+    let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+    let block = SceneMesh::new(vertices, &[[0.8, 0.8, 0.8, 1.0]], &indices);
+    let block_at =
+        Mat4::from_translation(vec3(0.0, 0.5, 0.0)).mul(&Mat4::from_scale(Vec3::splat(0.5)));
+    let world = BakeScene::new([(&ground, Mat4::IDENTITY), (&block, block_at)]);
+    let toward = frame(Shadows::NONE).lighting.direction;
+    let unwrapped = ground.unwrap(0.05, 256);
+    let sky = OcclusionBake {
+        rays: 64,
+        reach: 1.5,
+    };
+    let bake = |sun: bool, sky: Option<OcclusionBake>| {
+        let sun = sun.then(|| SunBake::new([toward.x, toward.y, toward.z]));
+        world
+            .lightmap(&unwrapped.mesh, Mat4::IDENTITY, unwrapped.size, sun, sky)
+            .expect("a lightmap")
+    };
+    let draw = |map: Lightmap, block: &SceneMesh| {
+        let mut group = SceneGroup::new();
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        let ground = Arc::new(unwrapped.mesh.clone().with_lightmap(map));
+        group.push_mesh(
+            &ground,
+            MaterialId::LIT,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+        );
+        group.push_mesh(
+            &Arc::new(block.clone()),
+            MaterialId::BAKED,
+            instance(vec3(0.0, 0.5, 0.0), Quat::IDENTITY, Vec3::splat(0.5), white),
+        );
+        let group = Arc::new(group);
+        let mut k = Kit::new();
+        let mut f = frame(Shadows::NONE);
+        f.push_group(&group);
+        k.r.swap_scene(SLOT, &mut f);
+        k.present(1)
+    };
+    let luma = |p: [u8; 3]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    // Where `b` is darker than `a` by more than a step, and their mean x.
+    let darker = |a: &[u8], b: &[u8]| {
+        let (mut n, mut x_sum, mut brighter) = (0u32, 0u32, 0u32);
+        for y in 0..H {
+            for x in 0..W {
+                let (pa, pb) = (luma(at(a, x, y)), luma(at(b, x, y)));
+                if pb + 12 < pa {
+                    n += 1;
+                    x_sum += x;
+                }
+                if pb > pa + 3 {
+                    brighter += 1;
+                }
+            }
+        }
+        (n, x_sum.checked_div(n).unwrap_or(0), brighter)
+    };
+    let open = Lightmap::new(
+        unwrapped.size[0],
+        unwrapped.size[1],
+        vec![255; (unwrapped.size[0] * unwrapped.size[1]) as usize],
+    )
+    .unwrap();
+    let plain = draw(open, &block);
+    let sunlit = draw(bake(true, None), &block);
+    let (n, x, brighter) = darker(&plain, &sunlit);
+    // The light is toward -x: the shadow falls toward +x.
+    assert!(n > 60, "a shadow of {n} pixels");
+    assert!(x > W / 2 + 6, "toward +x: {x}");
+    assert_eq!(brighter, 0);
+    // The sky's occlusion darkens about the box's foot, on both sides.
+    let both = draw(bake(true, Some(sky)), &block);
+    let (n, _, brighter) = darker(&sunlit, &both);
+    assert!(n > 20, "{n} pixels occluded");
+    assert_eq!(brighter, 0);
+    // The box's own baked occlusion: its lowest vertices see the least sky.
+    let occlusion = world.vertex_occlusion(&block, block_at, sky);
+    let low = block
+        .vertices()
+        .iter()
+        .zip(&occlusion)
+        .filter(|(v, _)| v.position[1] < 0.0 && v.normal[1] == 0.0)
+        .map(|(_, o)| *o)
+        .fold(1.0f32, f32::min);
+    let high = block
+        .vertices()
+        .iter()
+        .zip(&occlusion)
+        .filter(|(v, _)| v.normal[1] > 0.5)
+        .map(|(_, o)| *o)
+        .fold(0.0f32, f32::max);
+    assert!(low < 0.75 && high == 1.0, "{low} {high}");
+    let occluded = draw(bake(true, Some(sky)), &block.clone().occluded(&occlusion));
+    let (n, _, brighter) = darker(&both, &occluded);
+    assert!(n > 4, "{n} box pixels occluded");
+    assert_eq!(brighter, 0);
+}

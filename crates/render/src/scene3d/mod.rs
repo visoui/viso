@@ -27,6 +27,7 @@
 //! [`Renderer::create_scene_material`]: crate::Renderer::create_scene_material
 //! [`Primitive::Scene`]: crate::Primitive::Scene
 
+mod bake;
 mod bodies;
 mod clusters;
 mod cull;
@@ -48,6 +49,7 @@ mod sky;
 use core::ptr::NonNull;
 use std::sync::Arc;
 
+pub use bake::{BakeScene, OcclusionBake, SunBake, Unwrapped};
 use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;

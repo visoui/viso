@@ -70,12 +70,14 @@ pub struct SceneMesh {
 /// row by row, each 0 (in shadow) to 255 (in the sun), read at the mesh's
 /// second texture coordinates (`(0, 0)` the first texel's centre side,
 /// `(1, 1)` the last's). A mesh lit by one takes the directional light as
-/// the lesser of its shadow map's share and the lightmap's.
+/// the lesser of its shadow map's share and the lightmap's; where it holds
+/// the sky's occlusion too, the ambient light takes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lightmap {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) sun: Vec<u8>,
+    pub(crate) sky: Option<Vec<u8>>,
 }
 
 impl Lightmap {
@@ -86,7 +88,22 @@ impl Lightmap {
             width,
             height,
             sun,
+            sky: None,
         })
+    }
+
+    /// The lightmap holding `sky`, the sky's occlusion at each texel (0
+    /// none of it, 255 all), too; unchanged where it does not fill it.
+    pub fn with_sky(mut self, sky: Vec<u8>) -> Lightmap {
+        if sky.len() == self.sun.len() {
+            self.sky = Some(sky);
+        }
+        self
+    }
+
+    /// The sky's occlusion at each texel, where it holds it.
+    pub fn sky(&self) -> Option<&[u8]> {
+        self.sky.as_deref()
     }
 
     /// Its texels a row and its rows.
