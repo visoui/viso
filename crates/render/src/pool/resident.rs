@@ -31,6 +31,8 @@ struct Resident<T: Copy + 'static> {
     label: &'static str,
     /// The next frame that writes lays the array out from empty.
     restart: bool,
+    /// The opened array was cut shorter this frame.
+    cut: bool,
 }
 
 enum Held<T: Copy + 'static> {
@@ -55,6 +57,7 @@ impl<T: Copy + 'static> Resident<T> {
             usage,
             label,
             restart: false,
+            cut: false,
         }
     }
 
@@ -120,6 +123,16 @@ impl<T: Copy + 'static> Resident<T> {
         }
     }
 
+    /// Cut the opened array to `len` slots.
+    fn truncate(&mut self, len: usize) {
+        match &mut self.held {
+            Held::Mapped { array, .. } => array.truncate(len),
+            Held::Uploaded(pool) => pool.resident_mut().truncate(len),
+            Held::Unknown => {}
+        }
+        self.cut = true;
+    }
+
     /// The opened array's `range`, to write.
     fn slots(&mut self, range: Range<usize>) -> &mut [T] {
         match &mut self.held {
@@ -138,8 +151,15 @@ impl<T: Copy + 'static> Resident<T> {
         }
     }
 
-    /// Close the frame's writes, `dirty` the `(start, len)` ranges written.
-    fn finish<B: GpuBackend>(&mut self, backend: &mut B, dirty: &mut [(usize, usize)]) -> usize {
+    /// Close the frame's writes, `dirty` the `(start, len)` ranges written
+    /// and `unread` ranges nothing draws from: a ring buffer needs not catch
+    /// up on those, so they go with the written.
+    fn finish<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        dirty: &mut Vec<(usize, usize)>,
+        unread: &[(usize, usize)],
+    ) -> usize {
         match &mut self.held {
             Held::Mapped {
                 pool,
@@ -147,20 +167,25 @@ impl<T: Copy + 'static> Resident<T> {
                 open,
                 whole,
             } => {
+                let cut = std::mem::take(&mut self.cut);
                 if !std::mem::take(open) {
                     return 0;
                 }
                 if *whole {
                     pool.sync(backend, array)
-                } else if dirty.is_empty() {
+                } else if dirty.is_empty() && !cut {
                     pool.finish_unchanged(array);
                     0
                 } else {
+                    dirty.extend_from_slice(unread);
                     dirty.sort_unstable_by_key(|&(start, _)| start);
                     pool.write_slots(backend, array, dirty.iter().copied())
                 }
             }
-            Held::Uploaded(pool) => pool.flush(backend, dirty),
+            Held::Uploaded(pool) => {
+                self.cut = false;
+                pool.flush(backend, dirty)
+            }
             Held::Unknown => 0,
         }
     }
@@ -229,14 +254,26 @@ struct Placed {
     lowered: Lowered,
     vertices: u32,
     vertex_count: u32,
+    /// Where its indices lie, [`NO_INDICES`] once a whole lowering that
+    /// passed it by laid others over them.
     indices: u32,
     index_count: u32,
     /// The frame that last drew from it.
     frame: u64,
 }
 
+/// [`Placed::indices`] of a slot whose indices no longer lie anywhere.
+const NO_INDICES: u32 = u32::MAX;
+
 /// The resident vertex and index buffers of the frame's paths and meshes, and
 /// where each slot lies in them.
+///
+/// Vertices stay where they lie across frames. Indices are laid out in the
+/// order a whole lowering places the slots, so consecutive draws index
+/// consecutive ranges and join into one draw: a slot whose indices already
+/// lie where its turn comes, made from the same tessellation over the same
+/// vertices, writes none; from the first that does not, each is written where
+/// its turn comes. A splice lowering a run in place lays indices as vertices.
 pub(crate) struct ResidentMeshes {
     vertices: Resident<MeshVertex>,
     indices: Resident<u32>,
@@ -246,8 +283,12 @@ pub(crate) struct ResidentMeshes {
     /// The ranges a backdrop capture lowers a slot to, by slot and capture.
     captured: HashMap<(Owner, u32), Placed>,
     frame: u64,
+    /// In a whole lowering, where the next slot's indices go.
+    cursor: Option<usize>,
     /// Vertex and index slots no range holds any longer.
     dead_vertices: usize,
+    /// The vertex ranges no slot holds, `(start, len)`.
+    dead_spans: Vec<(usize, usize)>,
     dead_indices: usize,
     /// The slots written since the last flush, as `(start, len)`.
     dirty_vertices: Vec<(usize, usize)>,
@@ -263,7 +304,9 @@ impl ResidentMeshes {
             meshes: Vec::new(),
             captured: HashMap::new(),
             frame: 0,
+            cursor: None,
             dead_vertices: 0,
+            dead_spans: Vec::new(),
             dead_indices: 0,
             dirty_vertices: Vec::new(),
             dirty_indices: Vec::new(),
@@ -274,6 +317,7 @@ impl ResidentMeshes {
     /// live ones, every slot is laid out again from the start as it lowers.
     pub(crate) fn begin(&mut self) {
         self.frame += 1;
+        self.cursor = Some(0);
         let held = self.vertices.len();
         if held >= COMPACT_FLOOR && self.dead_vertices * 2 > held {
             self.vertices.restart = true;
@@ -282,6 +326,7 @@ impl ResidentMeshes {
             self.meshes.clear();
             self.captured.clear();
             self.dead_vertices = 0;
+            self.dead_spans.clear();
             self.dead_indices = 0;
             self.dirty_vertices.clear();
             self.dirty_indices.clear();
@@ -320,44 +365,69 @@ impl ResidentMeshes {
             Some(c) => self.captured.get(&(owner, c)).copied(),
         };
         let (vc, ic) = (vertex_count as u32, index_count as u32);
-        if let Some(p) = held
-            && p.lowered == lowered
-            && p.vertex_count == vc
-            && p.index_count == ic
-        {
-            self.store(owner, capture, Placed { frame, ..p });
-            return (p.indices, ic);
-        }
-        self.vertices.open(backend);
-        let (v0, i0, same_indices) = match held {
-            Some(p) if p.vertex_count == vc && p.index_count == ic && p.frame != frame => (
-                p.vertices as usize,
-                p.indices as usize,
-                p.lowered.revision == lowered.revision,
-            ),
+        let held = held.filter(|p| p.vertex_count == vc && p.index_count == ic);
+        // The vertices: where they lie when lowered alike, over themselves
+        // when lowered again to as many, else past the last.
+        let (v0, write_vertices) = match held {
+            Some(p) if p.lowered == lowered => (p.vertices as usize, false),
+            Some(p) if p.frame != frame => (p.vertices as usize, true),
             _ => {
-                if let Some(p) = held {
+                if let Some(p) = self.held(owner, capture) {
                     self.dead_vertices += p.vertex_count as usize;
-                    self.dead_indices += p.index_count as usize;
+                    self.dead_spans
+                        .push((p.vertices as usize, p.vertex_count as usize));
                 }
-                self.indices.open(backend);
-                let (v0, i0) = (self.vertices.len(), self.indices.len());
+                self.vertices.open(backend);
+                let v0 = self.vertices.len();
                 self.vertices
                     .grow_to(v0 + vertex_count, MeshVertex::new([0.0; 2], [0.0; 4], 0.0));
-                self.indices.grow_to(i0 + index_count, 0);
-                (v0, i0, false)
+                (v0, true)
             }
         };
-        vertices(self.vertices.slots(v0..v0 + vertex_count));
-        if vertex_count > 0 {
-            self.dirty_vertices.push((v0, vertex_count));
+        if write_vertices {
+            self.vertices.open(backend);
+            vertices(self.vertices.slots(v0..v0 + vertex_count));
+            if vertex_count > 0 {
+                self.dirty_vertices.push((v0, vertex_count));
+            }
         }
-        if !same_indices {
+        // The indices: kept where they lie when made from the same
+        // tessellation over the same vertices, and where a whole lowering
+        // wants them.
+        let kept = held.filter(|p| {
+            p.indices != NO_INDICES
+                && p.vertices as usize == v0
+                && p.lowered.revision == lowered.revision
+        });
+        let (i0, write_indices) = match (self.cursor, kept, held) {
+            (Some(at), Some(p), _) if p.indices as usize == at => (at, false),
+            (Some(at), _, _) => (at, true),
+            (None, Some(p), _) => (p.indices as usize, false),
+            // A splice: over themselves when as many, else past the last.
+            (None, None, Some(p)) if p.indices != NO_INDICES && p.frame != frame => {
+                (p.indices as usize, true)
+            }
+            (None, None, _) => {
+                if let Some(p) = self.held(owner, capture)
+                    && p.indices != NO_INDICES
+                {
+                    self.dead_indices += p.index_count as usize;
+                }
+                (self.indices.len(), true)
+            }
+        };
+        if write_indices {
             self.indices.open(backend);
+            if self.indices.len() < i0 + index_count {
+                self.indices.grow_to(i0 + index_count, 0);
+            }
             indices(self.indices.slots(i0..i0 + index_count), v0 as u32);
             if index_count > 0 {
                 self.dirty_indices.push((i0, index_count));
             }
+        }
+        if let Some(at) = &mut self.cursor {
+            *at = i0 + index_count;
         }
         let placed = Placed {
             lowered,
@@ -369,6 +439,15 @@ impl ResidentMeshes {
         };
         self.store(owner, capture, placed);
         (i0 as u32, ic)
+    }
+
+    /// Where `owner` lay in pass `capture` before this placement.
+    fn held(&self, owner: Owner, capture: Option<u32>) -> Option<Placed> {
+        match (capture, owner) {
+            (None, Owner::Path(i)) => self.paths.get(i as usize).copied().flatten(),
+            (None, Owner::Mesh(i)) => self.meshes.get(i as usize).copied().flatten(),
+            (Some(c), _) => self.captured.get(&(owner, c)).copied(),
+        }
     }
 
     fn store(&mut self, owner: Owner, capture: Option<u32>, placed: Placed) {
@@ -390,6 +469,7 @@ impl ResidentMeshes {
         placed
             .copied()
             .flatten()
+            .filter(|p| p.indices != NO_INDICES)
             .map(|p| (p.indices, p.index_count))
     }
 
@@ -404,9 +484,11 @@ impl ResidentMeshes {
     ) -> usize {
         let frame = self.frame;
         let (mut dv, mut di) = (0, 0);
+        let spans = &mut self.dead_spans;
         let mut forget = |p: &Placed| {
             dv += p.vertex_count as usize;
             di += p.index_count as usize;
+            spans.push((p.vertices as usize, p.vertex_count as usize));
         };
         for list_len in [(&mut self.paths, paths), (&mut self.meshes, meshes)] {
             let (list, len) = list_len;
@@ -423,8 +505,29 @@ impl ResidentMeshes {
         });
         self.dead_vertices += dv;
         self.dead_indices += di;
-        let writes = self.vertices.finish(backend, &mut self.dirty_vertices)
-            + self.indices.finish(backend, &mut self.dirty_indices);
+        if let Some(end) = self.cursor.take() {
+            // A whole lowering laid every index it drew up to `end`: what
+            // lies past is no one's, and a slot it passed by lies nowhere.
+            if self.indices.len() > end {
+                self.indices.open(backend);
+                self.indices.truncate(end);
+            }
+            for p in self
+                .paths
+                .iter_mut()
+                .chain(self.meshes.iter_mut())
+                .flatten()
+            {
+                if p.frame != frame {
+                    p.indices = NO_INDICES;
+                }
+            }
+            self.dead_indices = 0;
+        }
+        let writes = self
+            .vertices
+            .finish(backend, &mut self.dirty_vertices, &self.dead_spans)
+            + self.indices.finish(backend, &mut self.dirty_indices, &[]);
         self.dirty_vertices.clear();
         self.dirty_indices.clear();
         writes
@@ -587,7 +690,8 @@ mod tests {
             place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), n);
             place(&mut m, &mut gpu, Owner::Mesh(0), None, lowered(1, 0.5), n);
             m.finish(&mut gpu, 1, 1);
-            // The path grows: it lies past the mesh, and its old range is dead.
+            // The path grows: its vertices lie past the mesh's, its old ones
+            // are dead, and its indices still come first, the mesh's after.
             m.begin();
             assert_eq!(
                 place(
@@ -598,11 +702,16 @@ mod tests {
                     lowered(2, 0.5),
                     n + 1
                 ),
-                (2 * n as u32, n as u32 + 1)
+                (0, n as u32 + 1)
             );
-            place(&mut m, &mut gpu, Owner::Mesh(0), None, lowered(1, 0.5), n);
+            assert_eq!(m.paths[0].map(|p| p.vertices), Some(2 * n as u32));
+            assert_eq!(
+                place(&mut m, &mut gpu, Owner::Mesh(0), None, lowered(1, 0.5), n),
+                (n as u32 + 1, n as u32)
+            );
             m.finish(&mut gpu, 1, 1);
             assert_eq!(m.dead_vertices, n);
+            assert_eq!(m.indices.len(), 2 * n + 1);
             // Both grown, the dead outnumber the live: the next frame starts over.
             m.begin();
             place(
@@ -687,34 +796,24 @@ mod tests {
         both(|| {
             let mut gpu = gpu();
             let mut m = ResidentMeshes::new();
-            m.begin();
-            let main = place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
-            let under = place(
-                &mut m,
-                &mut gpu,
-                Owner::Path(0),
-                Some(0),
-                lowered(1, 0.25),
-                3,
+            let frame = |m: &mut ResidentMeshes, gpu: &mut CpuRaster, captured: bool| {
+                m.begin();
+                let main = place(m, gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+                let under =
+                    captured.then(|| place(m, gpu, Owner::Path(0), Some(0), lowered(1, 0.25), 3));
+                m.finish(gpu, 1, 0);
+                (main, under)
+            };
+            let (main, under) = frame(&mut m, &mut gpu, true);
+            assert_ne!(
+                Some(main),
+                under,
+                "the capture's origin is not the main walk's"
             );
-            assert_ne!(main, under, "the capture's origin is not the main walk's");
-            m.finish(&mut gpu, 1, 0);
-            m.begin();
-            assert_eq!(
-                place(
-                    &mut m,
-                    &mut gpu,
-                    Owner::Path(0),
-                    Some(0),
-                    lowered(1, 0.25),
-                    3
-                ),
-                under
-            );
-            m.finish(&mut gpu, 1, 0);
+            assert_eq!(frame(&mut m, &mut gpu, true), (main, under));
+            assert_eq!(dirty(&m), (0, 0));
             assert_eq!(m.dead_vertices, 0);
-            m.begin();
-            m.finish(&mut gpu, 1, 0);
+            frame(&mut m, &mut gpu, false);
             assert_eq!(
                 m.dead_vertices, 3,
                 "the capture no frame lowers is left behind"
@@ -724,6 +823,79 @@ mod tests {
             m.begin();
             m.finish(&mut gpu, 0, 0);
             assert_eq!(m.indices_of(Owner::Path(0)), None);
+        });
+    }
+
+    #[test]
+    fn slots_resized_every_frame_still_index_one_run_in_their_order() {
+        both(|| {
+            let mut gpu = gpu();
+            let mut m = ResidentMeshes::new();
+            for f in 0..6u64 {
+                m.begin();
+                let mut next = 0;
+                for i in 0..8u32 {
+                    // Every other slot changes size each frame.
+                    let n = 3 + (i as usize % 2) * (f as usize % 3);
+                    let tint = (f * 8 + i as u64) as f32;
+                    let (start, count) =
+                        place(&mut m, &mut gpu, Owner::Path(i), None, lowered(f, tint), n);
+                    assert_eq!(start, next, "frame {f}: slot {i} follows the last");
+                    next = start + count;
+                }
+                m.finish(&mut gpu, 8, 0);
+                assert_eq!(m.indices.len(), next as usize);
+                for i in 0..8u32 {
+                    let p = m.paths[i as usize].expect("placed");
+                    assert_eq!(
+                        m.indices.get(p.indices as usize),
+                        p.vertices,
+                        "frame {f}: slot {i}'s indices name its vertices"
+                    );
+                    let tint = (f * 8 + i as u64) as f32;
+                    for v in p.vertices..p.vertices + p.vertex_count {
+                        assert_eq!(
+                            m.vertices.get(v as usize).color,
+                            [tint; 4],
+                            "frame {f}: slot {i}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_slot_a_whole_lowering_passes_by_writes_its_indices_again() {
+        both(|| {
+            let mut gpu = gpu();
+            let mut m = ResidentMeshes::new();
+            m.begin();
+            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(1, 0.5), 3);
+            m.finish(&mut gpu, 2, 0);
+            // Path 0 is passed by (culled): path 1's indices go over its own.
+            m.begin();
+            assert_eq!(
+                place(&mut m, &mut gpu, Owner::Path(1), None, lowered(1, 0.5), 3),
+                (0, 3)
+            );
+            m.finish(&mut gpu, 2, 0);
+            assert_eq!(m.indices_of(Owner::Path(0)), None);
+            m.begin();
+            assert_eq!(
+                place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3),
+                (0, 3)
+            );
+            assert_eq!(
+                dirty(&m),
+                (0, 3),
+                "its vertices stayed, its indices did not"
+            );
+            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(1, 0.5), 3);
+            m.finish(&mut gpu, 2, 0);
+            assert_eq!(m.indices.get(0), 0);
+            assert_eq!(m.indices.get(3), 3);
         });
     }
 }
