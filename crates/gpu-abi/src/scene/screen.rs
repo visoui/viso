@@ -4,7 +4,7 @@
 
 use super::{
     AoUniforms, FrameUniforms, SceneTextures, SkyUniforms, SsrUniforms, add, cross, dot, length,
-    normalize, scale, sub, tonemap, unpack_depth,
+    normalize, pack_depth, scale, sub, tonemap, unpack_depth,
 };
 
 /// The night sky's color at the horizon and overhead, linear RGB.
@@ -265,8 +265,98 @@ fn occlusion_distance(t: [f32; 4]) -> f32 {
 }
 
 /// The most texels a horizon search reaches across the occlusion's target:
-/// past it a near surface's radius is held, so its taps stay in the cache.
-pub const AO_REACH: f32 = 64.0;
+/// past it a near surface's radius is held. Its far taps read the view's
+/// depth's coarser levels, so they stay in the cache.
+pub const AO_REACH: f32 = 256.0;
+
+/// The coarser levels of the view's depth the occlusion's far taps read,
+/// each half the one before.
+pub const AO_LEVELS: usize = 3;
+
+/// The texture slots of an [`Ao`](super::SceneProgram::Ao) draw holding
+/// the view's depth's coarser levels, finest first; slot 6 holds the view's
+/// depth itself. They read through sampler slot 0, the nearest sampler.
+pub const AO_LEVEL_SLOTS: [usize; AO_LEVELS] = [1, 2, 3];
+
+/// The level of the view's depth a horizon tap `r` texels out reads: one a
+/// texel of which spans about a tenth of `r`, so a tap's place errs as far
+/// at every reach, and the taps of a texel's far search fall into a few
+/// texels of a small level rather than across a large one.
+#[inline]
+fn ao_level(r: f32) -> usize {
+    (r.log2() - 3.3).floor().clamp(0.0, AO_LEVELS as f32) as usize
+}
+
+/// Where a tap at `uv` reads level `level` of a view's depth `size` texels
+/// large (`0` the depth itself): the centre of the level's texel there,
+/// where the depth it holds lies (on a coarser level its texel's average,
+/// exactly so for a plane), so a tap placed off it does not lift a surface
+/// beside a point into a horizon.
+#[inline]
+fn level_point(level: usize, uv: [f32; 2], size: [f32; 2]) -> [f32; 2] {
+    let scale = (level as f32).exp2();
+    core::array::from_fn(|k| {
+        let n = (size[k] / scale).ceil();
+        ((uv[k] * n).floor().clamp(0.0, n - 1.0) + 0.5) / n
+    })
+}
+
+/// The view's clip depth at `uv` in its level `level` (`0` the view's
+/// depth itself).
+#[inline]
+fn level_depth(tex: &dyn SceneTextures, level: usize, uv: [f32; 2]) -> f32 {
+    match level {
+        0 => view_depth(tex, uv),
+        k => 1.0 - unpack_depth(tex.sample(AO_LEVEL_SLOTS[k - 1], uv, [0.0; 2], [0.0; 2])),
+    }
+}
+
+/// A texel of a coarser level of the view's depth at clip-space `ndc`, its
+/// `1 - z` packed: of the four points of the finer level (texture slot 6)
+/// at its quarters, the farthest surface's depth averaged with those
+/// within the occlusion's falloff of it in front, as far again weighing
+/// less, so a near surface a texel wide does not grow at coarser levels
+/// into an occluder of what stands behind it. Nothing where no surface
+/// was drawn. `ao.texel` is the level's own.
+pub fn shade_ao_depth_down(
+    frame: &FrameUniforms,
+    ao: &AoUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let inv = &ao.inv_view_proj;
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let uv = uv_of(ndc);
+    let (hx, hy) = (ao.texel[0] * 0.25, ao.texel[1] * 0.25);
+    let mut z = [0.0f32; 4];
+    let mut d = [0.0f32; 4];
+    for k in 0..4 {
+        let at = [
+            uv[0] + if k & 1 == 0 { -hx } else { hx },
+            uv[1] + if k & 2 == 0 { -hy } else { hy },
+        ];
+        z[k] = view_depth(tex, at);
+        if z[k] > 0.0 {
+            d[k] = length(sub(unproject(inv, ndc_of(at), z[k]), eye));
+        }
+    }
+    let far = d.iter().copied().fold(0.0f32, f32::max);
+    if far <= 0.0 {
+        return pack_depth(1.0);
+    }
+    let reach = ao.params[0] * 0.75;
+    let from = reach * 0.4;
+    let mut sum = 0.0f32;
+    let mut weight = 0.0f32;
+    for k in 0..4 {
+        if d[k] > 0.0 {
+            let w = (1.0 - (far - d[k] - from) / (reach - from)).clamp(0.0, 1.0);
+            sum += w * z[k];
+            weight += w;
+        }
+    }
+    pack_depth(1.0 - sum / weight)
+}
 
 /// The ambient occlusion of the view's texel at clip-space `ndc`, packed
 /// with its distance from the camera (red the share of the cosine-weighted
@@ -278,7 +368,8 @@ pub const AO_REACH: f32 = 64.0;
 /// into slices through the view direction (`params[3]` of them, turned per
 /// texel by a fixed noise); along each slice the view's depth is searched
 /// both ways (`gi[3]` steps a side, denser near the point, out to the
-/// radius on screen) for the highest horizon, which falls back to the
+/// radius on screen, the farther taps in the depth's coarser levels in
+/// slots 1 to 3) for the highest horizon, which falls back to the
 /// tangent plane over the last part of the radius so a far surface does
 /// not occlude; the light between the two horizons is integrated about the
 /// normal projected into the slice, exactly. Horizons are measured from the
@@ -356,12 +447,14 @@ pub fn shade_ao(
         for j in 0..steps {
             let s = (j as f32 + shift) / steps as f32;
             let r = (s * s * reach).max(1.0);
+            let level = ao_level(r);
             for (side, sgn) in [(0usize, 1.0f32), (1, -1.0)] {
                 let at = [uv[0] + sgn * dir[0] * r, uv[1] + sgn * dir[1] * r];
                 if at[0] < 0.0 || at[1] < 0.0 || at[0] > 1.0 || at[1] > 1.0 {
                     continue;
                 }
-                let sz = view_depth(tex, at);
+                let at = level_point(level, at, [ao.texel[2], ao.texel[3]]);
+                let sz = level_depth(tex, level, at);
                 if sz <= 0.0 {
                     continue;
                 }
@@ -779,27 +872,175 @@ mod tests {
             gi: [0.0, 0.0, 0.0, steps],
             ..AoUniforms::default()
         };
+        // At the centre of the texel there, as a fragment is.
         let at = |ao: &AoUniforms, p: [f32; 3]| {
             let c = [p[0] / -p[2] * FOCAL, p[1] / -p[2] * FOCAL];
+            let c = ndc_of(level_point(0, uv_of(c), [size, size]));
             shade_ao(&frame, ao, c, &Resting)[0]
         };
         // In front of the sphere and beside it, within the radius: about
-        // as open as rays find it, nearer the finer the search; a horizon
-        // takes the sphere beside a point as deep as its silhouette, so a
-        // little darker there.
+        // as open as rays find it, nearer the finer the search, within the
+        // texels its taps read; a horizon takes the sphere beside a point
+        // as deep as its silhouette, so a little darker there.
         let fine = search(16.0, 32.0);
         for (p, within) in [
-            ([0.0, -1.0, -3.9], 0.02),
-            ([0.0, -1.0, -3.0], 0.06),
-            ([1.1, -1.0, -5.0], 0.08),
+            ([0.0, -1.0, -3.9], 0.05),
+            ([0.0, -1.0, -3.0], 0.04),
+            ([1.1, -1.0, -5.0], 0.09),
         ] {
             let (got, rays) = (at(&fine, p), open_over(p));
             assert!((got - rays).abs() <= within, "{p:?}: {got} against {rays}");
         }
         let medium = search(2.0, 4.0);
         let p = [0.0, -1.0, -3.9];
-        assert!((at(&medium, p) - open_over(p)).abs() <= 0.1);
+        let (got, rays) = (at(&medium, p), open_over(p));
+        assert!((got - rays).abs() <= 0.11, "{got} against {rays}");
         // Beyond the radius, open.
         assert_eq!(at(&medium, [3.5, -1.0, -4.0]), 1.0);
+    }
+
+    /// Texels sampled nearest, clamped to the edge.
+    struct Grid {
+        size: [usize; 2],
+        texels: Vec<[f32; 4]>,
+    }
+
+    impl Grid {
+        /// `size` texels of `f` at each one's centre.
+        fn of(size: [usize; 2], f: impl Fn([f32; 2]) -> [f32; 4]) -> Grid {
+            let mut texels = Vec::with_capacity(size[0] * size[1]);
+            for y in 0..size[1] {
+                for x in 0..size[0] {
+                    let uv = [
+                        (x as f32 + 0.5) / size[0] as f32,
+                        (y as f32 + 0.5) / size[1] as f32,
+                    ];
+                    texels.push(f(uv));
+                }
+            }
+            Grid { size, texels }
+        }
+
+        fn at(&self, uv: [f32; 2]) -> [f32; 4] {
+            let texel = |t: f32, n: usize| ((t * n as f32).floor().max(0.0) as usize).min(n - 1);
+            self.texels[texel(uv[1], self.size[1]) * self.size[0] + texel(uv[0], self.size[0])]
+        }
+    }
+
+    /// The view's depth in slot 6 and its coarser levels in their slots.
+    struct Pyramid(Vec<Grid>);
+
+    impl SceneTextures for Pyramid {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            let level = match slot {
+                6 => 0,
+                s => {
+                    1 + AO_LEVEL_SLOTS
+                        .iter()
+                        .position(|&l| l == s)
+                        .expect("a level")
+                }
+            };
+            self.0[level].at(uv)
+        }
+    }
+
+    /// `ao`'s view of [`Resting`], `size` texels square, with each coarser
+    /// level made from the one before by [`shade_ao_depth_down`].
+    fn pyramid(frame: &FrameUniforms, ao: &AoUniforms, size: usize) -> Pyramid {
+        let mut levels = vec![Grid::of([size; 2], |uv| {
+            Resting.sample(6, uv, [0.0; 2], [0.0; 2])
+        })];
+        let mut n = size;
+        for _ in 0..AO_LEVELS {
+            n = n.div_ceil(2);
+            let finer = Pyramid(vec![levels.pop().expect("a level")]);
+            let block = AoUniforms {
+                texel: [1.0 / n as f32, 1.0 / n as f32, n as f32, n as f32],
+                ..*ao
+            };
+            let level = Grid::of([n; 2], |uv| {
+                shade_ao_depth_down(frame, &block, ndc_of(uv), &finer)
+            });
+            levels.extend(finer.0);
+            levels.push(level);
+        }
+        Pyramid(levels)
+    }
+
+    #[test]
+    fn far_taps_on_the_coarser_levels_occlude_as_rays_do() {
+        let frame = FrameUniforms::default();
+        let size = 512;
+        let n = size as f32;
+        let ao = AoUniforms {
+            inv_view_proj: Resting::inv(),
+            params: [4.0, 0.0, 0.0, 16.0],
+            texel: [1.0 / n, 1.0 / n, n, n],
+            gi: [0.0, 0.0, 0.0, 32.0],
+            ..AoUniforms::default()
+        };
+        let levels = pyramid(&frame, &ao, size);
+        // The radius spans more texels than the finest level is read for.
+        let p = [0.0f32, -1.0, -3.0];
+        let c = [p[0] / -p[2] * FOCAL, p[1] / -p[2] * FOCAL];
+        let across = unproject(&ao.inv_view_proj, [c[0] + 2.0 / n, c[1]], NEAR / 3.0);
+        let reach = 4.0 / length(sub(across, p));
+        assert!(ao_level(reach.min(AO_REACH)) == AO_LEVELS, "{reach}");
+        // Each level read where its texels' depths lie.
+        let ideal = Pyramid(
+            [512usize, 256, 128, 64]
+                .map(|n| Grid::of([n; 2], |uv| Resting.sample(6, uv, [0.0; 2], [0.0; 2])))
+                .into_iter()
+                .collect(),
+        );
+        // About as open as rays find it, and as levels holding the depth at
+        // their texels' centres find it.
+        for (p, within) in [
+            ([0.0, -1.0, -3.9], 0.05),
+            ([0.0, -1.0, -3.0], 0.04),
+            ([1.1, -1.0, -5.0], 0.09),
+        ] {
+            // The centre of the texel there, as a fragment is.
+            let c = [p[0] / -p[2] * FOCAL, p[1] / -p[2] * FOCAL];
+            let c = ndc_of(level_point(0, uv_of(c), [n, n]));
+            let got = shade_ao(&frame, &ao, c, &levels)[0];
+            let rays = open_over(p);
+            assert!((got - rays).abs() <= within, "{p:?}: {got} against {rays}");
+            let exact = shade_ao(&frame, &ao, c, &ideal)[0];
+            assert!((got - exact).abs() <= 0.005, "{p:?}: {got} against {exact}");
+        }
+    }
+
+    #[test]
+    fn a_coarser_level_keeps_the_far_surface_over_a_near_speck() {
+        let frame = FrameUniforms::default();
+        let ao = AoUniforms {
+            inv_view_proj: Resting::inv(),
+            params: [0.5, 0.0, 0.0, 2.0],
+            texel: [1.0, 1.0, 1.0, 1.0],
+            ..AoUniforms::default()
+        };
+        // Clip depth of a surface `t` ahead.
+        let z = |t: f32| NEAR / t;
+        let depth_of = |t: Option<f32>| pack_depth(1.0 - t.map_or(0.0, z));
+        let level = |near: [Option<f32>; 4]| {
+            let finer = Pyramid(vec![Grid {
+                size: [2, 2],
+                texels: near.map(depth_of).to_vec(),
+            }]);
+            // A level of one texel over the finer one's four.
+            1.0 - unpack_depth(shade_ao_depth_down(&frame, &ao, ndc_of([0.5, 0.5]), &finer))
+        };
+        let wall = Some(10.0);
+        // A speck far in front of a wall: the wall.
+        let got = level([Some(2.0), wall, wall, wall]);
+        assert!((got - z(10.0)).abs() < 1e-5, "{got}");
+        // Surfaces within the falloff of each other: about their mean.
+        let got = level([Some(9.9), wall, wall, wall]);
+        assert!(got > z(10.0) && got < z(9.9), "{got}");
+        // The sky through some: the surfaces; through all: none.
+        assert!((level([None, wall, None, wall]) - z(10.0)).abs() < 1e-5);
+        assert_eq!(level([None; 4]), 0.0);
     }
 }

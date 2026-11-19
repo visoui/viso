@@ -88,8 +88,9 @@ pub enum SceneProgram {
     /// The ambient occlusion of every pixel of a view, a triangle over the
     /// target ([`shade_ao`]): taps of a hemisphere about the surface the
     /// view's depth (texture slot 6, [`pack_depth`]ed `1 - z`) holds there,
-    /// each occluded by what stands in front of it. Uniform slot 1 holds
-    /// the [`AoUniforms`].
+    /// each occluded by what stands in front of it; its far taps read the
+    /// coarser levels [`AoDepthDown`](Self::AoDepthDown) makes, in slots 1
+    /// to 3 ([`AO_LEVEL_SLOTS`]). Uniform slot 1 holds the [`AoUniforms`].
     Ao = 5,
     /// One axis of the depth-aware blur of [`Ao`](Self::Ao)'s output
     /// (texture slot 6), [`shade_ao_blur`].
@@ -325,11 +326,16 @@ pub enum SceneProgram {
     /// A device lightmap's lamps' light, in slot 6, as the RGBM texels a
     /// baked lamp map holds ([`shade_lightmap_pack`]).
     LightmapPack = 55,
+    /// One level of the view's depth, half the finer level's size in
+    /// slot 6, the occlusion's far horizon taps read
+    /// ([`shade_ao_depth_down`]). Uniform slot 1 holds the [`AoUniforms`],
+    /// its texel the level's.
+    AoDepthDown = 56,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 56] = [
+    pub const ALL: [SceneProgram; 57] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -386,6 +392,7 @@ impl SceneProgram {
         SceneProgram::LightmapDilate,
         SceneProgram::LightmapLamp,
         SceneProgram::LightmapPack,
+        SceneProgram::AoDepthDown,
     ];
 
     /// The vertex layout it reads.
@@ -499,6 +506,7 @@ impl SceneProgram {
                 | SceneProgram::LightmapDilate
                 | SceneProgram::LightmapLamp
                 | SceneProgram::LightmapPack
+                | SceneProgram::AoDepthDown
         )
     }
 
@@ -2311,7 +2319,10 @@ pub use post::{
     shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_shaft_march,
     shade_shafts, shade_taa,
 };
-pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, shade_ssr, sky_radiance};
+pub use screen::{
+    AO_LEVEL_SLOTS, AO_LEVELS, AO_REACH, shade_ao, shade_ao_blur, shade_ao_depth_down, shade_gi,
+    shade_sky, shade_ssr, sky_radiance,
+};
 pub use splats::{
     SPLAT_DILATION, SPLAT_LEAST_ALPHA, SPLAT_LEAST_CAST, SPLAT_MAX_RADIUS, SPLAT_REACH,
     SplatUniforms, SplatVertex, shade_splat, shade_splat_depth, splat_instance, splat_seed,

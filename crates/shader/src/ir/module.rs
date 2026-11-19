@@ -2027,7 +2027,9 @@ const fn unread(name: &'static str) -> IrTexture {
 }
 
 /// The occlusion passes' resources past the frame's: their block, and
-/// what they read in texture slot 6 through the nearest sampler.
+/// what they read in texture slot 6 through the nearest sampler; the
+/// occlusion's coarser levels of the view's depth in slots 1 to 3, through
+/// sampler 0, which its pass binds the nearest sampler to.
 static SCENE_AO_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_AO],
     textures: &[
@@ -2035,9 +2037,18 @@ static SCENE_AO_BINDINGS: SceneBindings = SceneBindings {
             name: "light_tex",
             sampler: 0,
         },
-        unread("unread1"),
-        unread("unread2"),
-        unread("unread3"),
+        IrTexture {
+            name: "depth1_tex",
+            sampler: 0,
+        },
+        IrTexture {
+            name: "depth2_tex",
+            sampler: 0,
+        },
+        IrTexture {
+            name: "depth3_tex",
+            sampler: 0,
+        },
         unread("unread4"),
         unread("unread5"),
         IrTexture {
@@ -2658,6 +2669,20 @@ pub fn scene_lightmap_pack_ir() -> ShaderIr {
     )
 }
 
+/// One level of the view's depth the ambient occlusion's far taps read
+/// (`viso_gpu_abi::scene::SceneProgram::AoDepthDown`), as
+/// `viso_gpu_abi::scene::shade_ao_depth_down` computes it.
+pub fn scene_ao_depth_down_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_AO_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_AO_DEPTH_DOWN_HELPERS,
+        SCENE_AO_DEPTH_DOWN_FRAGMENT_BODY,
+    )
+}
+
 /// One axis of the depth-aware blur of the ambient occlusion
 /// (`viso_gpu_abi::scene::SceneProgram::AoBlur`), as
 /// `viso_gpu_abi::scene::shade_ao_blur` computes it.
@@ -3227,7 +3252,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 51] {
+pub fn scene_program_irs() -> [ShaderIr; 52] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3280,6 +3305,7 @@ pub fn scene_program_irs() -> [ShaderIr; 51] {
         scene_lightmap_dilate_ir(),
         scene_lightmap_lamp_ir(),
         scene_lightmap_pack_ir(),
+        scene_ao_depth_down_ir(),
     ]
 }
 
@@ -5383,7 +5409,7 @@ int steps = max(int(float4(ao.gi).w), 1);
 
 // The radius on screen, in texels, by the world one texel spans here.
 float3 across = unproject(i0, i1, i2, i3, float2(ndc.x + 2.0 * texel.x, ndc.y), z);
-float reach = min(radius / max(length(across - p), 0.000000001), 64.0);
+float reach = min(radius / max(length(across - p), 0.000000001), 256.0);
 float a = 1.0;
 if (reach >= 1.0) {
     // Interleaved gradient noise of the texel turns the slices and moves
@@ -5418,21 +5444,46 @@ if (reach >= 1.0) {
                 float sj = (float(j) + shift) / float(steps);
                 float r = max(sj * sj * reach, 1.0);
                 float2 u0 = uv + dir * r;
+                float2 u1 = uv - dir * r;
+                // The farther the tap, the coarser the level it reads, at
+                // the centre of the level's texel there.
+                float lv = clamp(floor(log2(r) - 3.3), 0.0, 3.0);
+                float2 cells = ceil(texel.zw / exp2(lv));
+                float2 s0 = (clamp(floor(u0 * cells), float2(0.0), cells - float2(1.0)) + float2(0.5)) / cells;
+                float2 s1 = (clamp(floor(u1 * cells), float2(0.0), cells - float2(1.0)) + float2(0.5)) / cells;
+                float4 t0 = float4(0.0);
+                float4 t1 = float4(0.0);
+                if (lv < 0.5) {
+                    t0 = depth_tex.sample(point_samp, s0, gradient2d(float2(0.0), float2(0.0)));
+                    t1 = depth_tex.sample(point_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                } else {
+                    if (lv < 1.5) {
+                        t0 = depth1_tex.sample(light_samp, s0, gradient2d(float2(0.0), float2(0.0)));
+                        t1 = depth1_tex.sample(light_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                    } else {
+                        if (lv < 2.5) {
+                            t0 = depth2_tex.sample(light_samp, s0, gradient2d(float2(0.0), float2(0.0)));
+                            t1 = depth2_tex.sample(light_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                        } else {
+                            t0 = depth3_tex.sample(light_samp, s0, gradient2d(float2(0.0), float2(0.0)));
+                            t1 = depth3_tex.sample(light_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                        }
+                    }
+                }
                 if (u0.x >= 0.0 && u0.y >= 0.0 && u0.x <= 1.0 && u0.y <= 1.0) {
-                    float z0 = 1.0 - unpack_depth(depth_tex.sample(point_samp, u0, gradient2d(float2(0.0), float2(0.0))));
+                    float z0 = 1.0 - unpack_depth(t0);
                     if (z0 > 0.0) {
-                        float3 q0 = unproject(i0, i1, i2, i3, float2(u0.x * 2.0 - 1.0, 1.0 - u0.y * 2.0), z0);
+                        float3 q0 = unproject(i0, i1, i2, i3, float2(s0.x * 2.0 - 1.0, 1.0 - s0.y * 2.0), z0);
                         float3 e0 = q0 - lifted;
                         float l0 = max(length(e0), 0.000000001);
                         float f0 = clamp(1.0 - (l0 - fall_from) / (radius - fall_from), 0.0, 1.0);
                         high0 = max(high0, low0 + (dot(e0, view) / l0 - low0) * f0);
                     }
                 }
-                float2 u1 = uv - dir * r;
                 if (u1.x >= 0.0 && u1.y >= 0.0 && u1.x <= 1.0 && u1.y <= 1.0) {
-                    float z1 = 1.0 - unpack_depth(depth_tex.sample(point_samp, u1, gradient2d(float2(0.0), float2(0.0))));
+                    float z1 = 1.0 - unpack_depth(t1);
                     if (z1 > 0.0) {
-                        float3 q1 = unproject(i0, i1, i2, i3, float2(u1.x * 2.0 - 1.0, 1.0 - u1.y * 2.0), z1);
+                        float3 q1 = unproject(i0, i1, i2, i3, float2(s1.x * 2.0 - 1.0, 1.0 - s1.y * 2.0), z1);
                         float3 e1 = q1 - lifted;
                         float l1 = max(length(e1), 0.000000001);
                         float f1 = clamp(1.0 - (l1 - fall_from) / (radius - fall_from), 0.0, 1.0);
@@ -5458,6 +5509,85 @@ float v = floor(e * 65535.0);
 float hi = floor(v / 256.0);
 float lo = v - hi * 256.0;
 return float4(a, hi / 255.0, lo / 255.0, 1.0);";
+
+const SCENE_AO_DEPTH_DOWN_HELPERS: &str = concat!(
+    scene_depth_helpers!(),
+    "
+
+// A depth packed into 24 bits, the most significant byte in red.
+static inline float4 pack_depth(float z) {
+    float v = floor(clamp(z, 0.0, 1.0) * 16777215.0);
+    float hi = floor(v * (1.0 / 65536.0));
+    float rest = v - hi * 65536.0;
+    float mid = floor(rest * (1.0 / 256.0));
+    float lo = rest - mid * 256.0;
+    return float4(hi, mid, lo, 255.0) / 255.0;
+}"
+);
+
+const SCENE_AO_DEPTH_DOWN_FRAGMENT_BODY: &str = "\
+float4 i0 = float4(ao.inv_view_proj0);
+float4 i1 = float4(ao.inv_view_proj1);
+float4 i2 = float4(ao.inv_view_proj2);
+float4 i3 = float4(ao.inv_view_proj3);
+float3 eye = float4(u.camera).xyz;
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float4 texel = float4(ao.texel);
+float2 h = texel.xy * 0.25;
+float2 ua = uv + float2(-h.x, -h.y);
+float2 ub = uv + float2(h.x, -h.y);
+float2 uc = uv + float2(-h.x, h.y);
+float2 ud = uv + float2(h.x, h.y);
+float za = 1.0 - unpack_depth(depth_tex.sample(point_samp, ua, gradient2d(float2(0.0), float2(0.0))));
+float zb = 1.0 - unpack_depth(depth_tex.sample(point_samp, ub, gradient2d(float2(0.0), float2(0.0))));
+float zc = 1.0 - unpack_depth(depth_tex.sample(point_samp, uc, gradient2d(float2(0.0), float2(0.0))));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, gradient2d(float2(0.0), float2(0.0))));
+float da = 0.0;
+float db = 0.0;
+float dc = 0.0;
+float dd = 0.0;
+if (za > 0.0) {
+    da = length(unproject(i0, i1, i2, i3, float2(ua.x * 2.0 - 1.0, 1.0 - ua.y * 2.0), za) - eye);
+}
+if (zb > 0.0) {
+    db = length(unproject(i0, i1, i2, i3, float2(ub.x * 2.0 - 1.0, 1.0 - ub.y * 2.0), zb) - eye);
+}
+if (zc > 0.0) {
+    dc = length(unproject(i0, i1, i2, i3, float2(uc.x * 2.0 - 1.0, 1.0 - uc.y * 2.0), zc) - eye);
+}
+if (zd > 0.0) {
+    dd = length(unproject(i0, i1, i2, i3, float2(ud.x * 2.0 - 1.0, 1.0 - ud.y * 2.0), zd) - eye);
+}
+float farthest = max(max(da, db), max(dc, dd));
+if (farthest <= 0.0) {
+    return pack_depth(1.0);
+}
+float reach = float4(ao.params).x * 0.75;
+float fall_from = reach * 0.4;
+float sum = 0.0;
+float weight = 0.0;
+if (da > 0.0) {
+    float wa = clamp(1.0 - (farthest - da - fall_from) / (reach - fall_from), 0.0, 1.0);
+    sum = sum + wa * za;
+    weight = weight + wa;
+}
+if (db > 0.0) {
+    float wb = clamp(1.0 - (farthest - db - fall_from) / (reach - fall_from), 0.0, 1.0);
+    sum = sum + wb * zb;
+    weight = weight + wb;
+}
+if (dc > 0.0) {
+    float wc = clamp(1.0 - (farthest - dc - fall_from) / (reach - fall_from), 0.0, 1.0);
+    sum = sum + wc * zc;
+    weight = weight + wc;
+}
+if (dd > 0.0) {
+    float wd = clamp(1.0 - (farthest - dd - fall_from) / (reach - fall_from), 0.0, 1.0);
+    sum = sum + wd * zd;
+    weight = weight + wd;
+}
+return pack_depth(1.0 - sum / weight);";
 
 const SCENE_AO_BLUR_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;

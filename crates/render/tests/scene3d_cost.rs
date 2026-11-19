@@ -18,11 +18,11 @@ use viso_render::scene3d::model::{
     NodeMorph, Trs,
 };
 use viso_render::scene3d::{
-    BakeScene, Camera, Decal, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField,
-    Highlight, Interior, Light, LightShafts, Material, MaterialHooks, MaterialId, MaterialMaps,
-    MotionBlur, Outline, ParticleEmitter, Particles, Post, ProbeGrid, ProbeLight, Probes, River,
-    SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky, SurfaceHooks, Sway, Terrain,
-    TerrainLayer, Water, instance,
+    AmbientOcclusion, AoQuality, BakeScene, Camera, Decal, DepthOfField, Dome, Environment,
+    FogVolume, Grass, GrassField, Highlight, Interior, Light, LightShafts, Material, MaterialHooks,
+    MaterialId, MaterialMaps, MotionBlur, Outline, ParticleEmitter, Particles, Post, ProbeGrid,
+    ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky,
+    SurfaceHooks, Sway, Terrain, TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -2190,5 +2190,79 @@ fn what_projected_shadows_cost() {
             fill * 1e3 / f64::from(FRAMES),
             total * 1e3 / f64::from(FRAMES),
         );
+    }
+}
+
+/// The scene seen from close by, its occlusion `ao`: prints the mean frame.
+fn run_occlusion(name: &str, ao: AmbientOcclusion) {
+    const W: u32 = 2560;
+    const H: u32 = 1440;
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "cost",
+    });
+    let slot = SceneSlot(0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    let mut start = Instant::now();
+    for f in 0..FRAMES + 10 {
+        if f == 10 {
+            let _ = gpu.read_texture(target);
+            start = Instant::now();
+        }
+        let mut next = frame(f as f32, 0, 0, false, Shadows::default(), Post::NONE);
+        let a = 0.6 + f as f32 * 0.01;
+        next.camera.eye = vec3(6.0 * a.cos(), 3.0, 6.0 * a.sin());
+        next.lighting.occlusion = ao;
+        r.swap_scene(slot, &mut next);
+        r.upload(
+            &mut gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot,
+                revision: u64::from(f) + 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    let _ = gpu.read_texture(target);
+    let total = start.elapsed().as_secs_f64();
+    println!(
+        "{name:>30}: frame {:6.3} ms",
+        total * 1e3 / f64::from(FRAMES)
+    );
+}
+
+#[test]
+#[ignore]
+fn what_occlusion_costs() {
+    for _ in 0..3 {
+        run_occlusion("no occlusion", AmbientOcclusion::NONE);
+        run_occlusion("occlusion, radius 0.5", AmbientOcclusion::default());
+        for radius in [2.0, 8.0] {
+            for quality in [AoQuality::Medium, AoQuality::High] {
+                run_occlusion(
+                    &format!("occlusion, radius {radius} {quality:?}"),
+                    AmbientOcclusion {
+                        radius,
+                        quality,
+                        ..AmbientOcclusion::default()
+                    },
+                );
+            }
+        }
     }
 }

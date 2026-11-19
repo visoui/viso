@@ -1,6 +1,6 @@
 //! The scene lane pictures each device draws as the CPU raster does: lit
 //! shapes, a mirrored cone, an unlit bar and blended sprites, without and
-//! with ambient occlusion, under a low sun's sky, by night under a casting
+//! with ambient occlusion (and with it wide), under a low sun's sky, by night under a casting
 //! point, a casting spot and a rectangle light over two fills (the second
 //! keeping the
 //! lights' shadow views), through the bloom and FXAA, resolved over
@@ -15,7 +15,7 @@ use viso_gpu::{GpuBackend, TextureDesc, TextureFormat, TextureId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 
 use viso_render::scene3d::{
-    AmbientOcclusion, Camera, Gi, Light, Material, MaterialId, Post, Reveal, SceneFrame,
+    AmbientOcclusion, AoQuality, Camera, Gi, Light, Material, MaterialId, Post, Reveal, SceneFrame,
     SceneGroup, SceneMesh, SceneSprite, SceneVertex, Shadows, Shape, Sky, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
@@ -58,7 +58,7 @@ pub struct LanePicture {
 }
 
 /// Every picture.
-pub fn lane_pictures() -> [LanePicture; 13] {
+pub fn lane_pictures() -> [LanePicture; 14] {
     // The last under a low sun's sky, its disc in view behind the scene.
     let low_sun = Sky {
         sun: vec3(-0.6, 0.12, -1.0),
@@ -89,6 +89,17 @@ pub fn lane_pictures() -> [LanePicture; 13] {
         },
         picture("lane-shapes", None, AmbientOcclusion::NONE, 3),
         picture("lane-shapes-ao", None, ao, 16),
+        // So wide its far taps read the view's depth's coarser levels.
+        picture(
+            "lane-shapes-ao-wide",
+            None,
+            AmbientOcclusion {
+                radius: 3.0,
+                quality: AoQuality::High,
+                ..ao
+            },
+            16,
+        ),
         picture("lane-sky", Some(low_sun), ao, 16),
         LanePicture {
             lights: true,

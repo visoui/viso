@@ -11,7 +11,7 @@ use viso_gpu::backend::{
 };
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
-    Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
+    AO_LEVELS, Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     HOOK_PARAMS, HOOKED_MATERIAL_SIZE, LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH,
     LOCAL_SHADOWS, MATERIAL_BAKED_LAMPS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
     MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN,
@@ -1148,6 +1148,19 @@ struct OcclusionTargets {
     size: [u32; 2],
     /// The occlusion pass's group, then the two blur passes'.
     groups: [BindGroupId; 3],
+    /// The view's depth's coarser levels the occlusion's far taps read,
+    /// finest first: each one's texture, the depth it is drawn against,
+    /// its size and its pass's group.
+    levels: [AoLevel; AO_LEVELS],
+}
+
+/// A coarser level of the view's depth: half the one before.
+#[derive(Debug, Clone, Copy)]
+struct AoLevel {
+    texture: TextureId,
+    depth: TextureId,
+    size: [u32; 2],
+    group: BindGroupId,
 }
 
 /// A slot's post chain at its targets' size: the picture the scene is drawn
@@ -1409,8 +1422,9 @@ struct Slot {
     /// The ambient occlusion's targets, while the frame has it.
     occlusion: Option<OcclusionTargets>,
     /// The occlusion passes' uniform blocks: the occlusion and the blur
-    /// across, then the blur down.
-    occlusion_blocks: Option<[BufferId; 2]>,
+    /// across, the blur down, then each coarser level's of the view's
+    /// depth.
+    occlusion_blocks: Option<[BufferId; 2 + AO_LEVELS]>,
     /// The post chain, while the frame has one.
     post: Option<PostTargets>,
     /// The frame has a sky.
@@ -1540,9 +1554,10 @@ pub(crate) struct SceneLane {
     hooked: Vec<HookedPrograms>,
     /// The sky program's pipeline.
     sky_pipeline: [Option<PipelineId>; 2],
-    /// The occlusion program's, the occlusion blur's and the bounced
-    /// light's pipelines.
-    ao_pipelines: [Option<PipelineId>; 4],
+    /// The occlusion program's, the occlusion blur's, the bounced
+    /// light's, the screen's reflections' and the view's depth's coarser
+    /// levels' pipelines.
+    ao_pipelines: [Option<PipelineId>; 5],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 15]; 2],
@@ -5942,7 +5957,7 @@ impl SceneLane {
         }
         if occluding {
             let blocks = *slot.occlusion_blocks.get_or_insert_with(|| {
-                [0, 1].map(|_| {
+                [(); 2 + AO_LEVELS].map(|_| {
                     backend.create_buffer(&BufferDesc {
                         size: AoUniforms::SIZE,
                         usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
@@ -5975,33 +5990,81 @@ impl SceneLane {
                     .then(|| texture(backend, reflect_format, "scene-reflections"));
                 let water_reflect =
                     traces.then(|| texture(backend, reflect_format, "scene-water-reflections"));
-                let group =
-                    |backend: &mut B, block: BufferId, read: TextureId, first: TextureId| {
-                        let mut bindings = vec![
-                            Binding::Uniform(frame_buffer),
-                            Binding::Uniform(block),
-                            Binding::Uniform(shared.spare),
-                            Binding::Texture(first),
-                        ];
-                        bindings.extend([Binding::Texture(shared.white); 5]);
-                        bindings.extend([
-                            Binding::Texture(read),
-                            Binding::Texture(shared.white),
-                            Binding::Texture(shared.white),
-                            Binding::Texture(shared.white),
-                            Binding::Sampler(shared.linear),
-                            Binding::Sampler(shared.linear),
-                            Binding::Sampler(shared.point),
-                        ]);
-                        backend.create_bind_group(&BindGroupDesc {
-                            label: "scene-occlusion",
-                            bindings,
+                // A group of `block` reading `read`, `first` in slot 0 and
+                // the coarser levels in slots 1 to 3 through the nearest
+                // sampler where given.
+                let group = |backend: &mut B,
+                             block: BufferId,
+                             read: TextureId,
+                             first: TextureId,
+                             levels: Option<[TextureId; AO_LEVELS]>| {
+                    let mut bindings = vec![
+                        Binding::Uniform(frame_buffer),
+                        Binding::Uniform(block),
+                        Binding::Uniform(shared.spare),
+                        Binding::Texture(first),
+                    ];
+                    let coarser = levels.unwrap_or([shared.white; AO_LEVELS]);
+                    bindings.extend(coarser.map(Binding::Texture));
+                    bindings.extend([Binding::Texture(shared.white); 5 - AO_LEVELS]);
+                    bindings.extend([
+                        Binding::Texture(read),
+                        Binding::Texture(shared.white),
+                        Binding::Texture(shared.white),
+                        Binding::Texture(shared.white),
+                        Binding::Sampler(if levels.is_some() {
+                            shared.point
+                        } else {
+                            shared.linear
+                        }),
+                        Binding::Sampler(shared.linear),
+                        Binding::Sampler(shared.point),
+                    ]);
+                    backend.create_bind_group(&BindGroupDesc {
+                        label: "scene-occlusion",
+                        bindings,
+                    })
+                };
+                // Each coarser level half the one before, drawn from it.
+                let mut level_size = ao_size;
+                let mut finer = view_depth;
+                let levels: [AoLevel; AO_LEVELS] = core::array::from_fn(|k| {
+                    level_size = level_size.map(|n| n.div_ceil(2));
+                    let [width, height] = level_size;
+                    let made = |backend: &mut B, format, label| {
+                        backend.create_texture(&TextureDesc {
+                            width,
+                            height,
+                            format,
+                            render_target: true,
+                            label,
                         })
                     };
+                    let texture = made(backend, SHADOW_FORMAT, "scene-view-depth-level");
+                    let depth = made(
+                        backend,
+                        TextureFormat::Depth32Float,
+                        "scene-view-depth-level-depth",
+                    );
+                    let level = AoLevel {
+                        texture,
+                        depth,
+                        size: level_size,
+                        group: group(backend, blocks[2 + k], finer, shared.white, None),
+                    };
+                    finer = texture;
+                    level
+                });
                 let groups = [
-                    group(backend, blocks[0], view_depth, shared.white),
-                    group(backend, blocks[0], occlusion, shared.white),
-                    group(backend, blocks[1], across, light),
+                    group(
+                        backend,
+                        blocks[0],
+                        view_depth,
+                        shared.white,
+                        Some(levels.map(|l| l.texture)),
+                    ),
+                    group(backend, blocks[0], occlusion, shared.white, None),
+                    group(backend, blocks[1], across, light, None),
                 ];
                 slot.occlusion = Some(OcclusionTargets {
                     view_depth,
@@ -6013,6 +6076,7 @@ impl SceneLane {
                     water: water_reflect,
                     size: ao_size,
                     groups,
+                    levels,
                 });
             }
             let programs = [
@@ -6020,6 +6084,7 @@ impl SceneLane {
                 SceneProgram::AoBlur,
                 SceneProgram::Gi,
                 SceneProgram::Ssr,
+                SceneProgram::AoDepthDown,
             ];
             for (k, program) in programs.into_iter().enumerate() {
                 let wanted = match program {
@@ -6497,6 +6562,13 @@ impl SceneLane {
             block.step = [0.0, 1.0 / h, f32::from(u8::from(slot.gi_on)), 0.0];
             block.write_to(&mut ao_bytes);
             backend.write_buffer(blocks[1], 0, &ao_bytes);
+            // Each coarser level's: its own texel.
+            for (level, &buffer) in targets.levels.iter().zip(&blocks[2..]) {
+                let [w, h] = level.size.map(|n| n as f32);
+                block.texel = [1.0 / w, 1.0 / h, w, h];
+                block.write_to(&mut ao_bytes);
+                backend.write_buffer(buffer, 0, &ao_bytes);
+            }
         }
         uniforms.write_to(&mut bytes);
         backend.write_buffer(frame_buffer, 0, &bytes);
@@ -7581,7 +7653,7 @@ impl SceneLane {
             }
             // The ambient occlusion: the view's depth of the opaque draws,
             // its occlusion, then the blur across and down.
-            if let (Some(ao), [Some(raw), Some(blur), gi, ssr], Some(shared)) =
+            if let (Some(ao), [Some(raw), Some(blur), gi, ssr, down], Some(shared)) =
                 (slot.occlusion, self.ao_pipelines, self.shared)
             {
                 let scissor = Some((
@@ -7701,6 +7773,33 @@ impl SceneLane {
                         uniforms: InlineUniforms::EMPTY,
                         scissor,
                     });
+                }
+                // The view's depth's coarser levels, each from the one
+                // before, which the occlusion's far taps read.
+                if let (true, Some(down)) = (slot.ao_on, down) {
+                    let (mut w, mut h) = scissor.map_or((0, 0), |(_, _, w, h)| (w, h));
+                    for level in &ao.levels {
+                        (w, h) = (w.div_ceil(2), h.div_ceil(2));
+                        passes.push(RenderPass {
+                            target: RenderTarget::Texture(level.texture),
+                            load: LoadOp::Clear([1.0; 4]),
+                            depth: Some(DepthAttachment {
+                                texture: level.depth,
+                                clear: 0.0,
+                            }),
+                            first_command: commands.len() as u32,
+                            command_count: 1,
+                        });
+                        commands.push(DrawCommand {
+                            pipeline: down,
+                            bind_group: Some(level.group),
+                            geometry,
+                            instance_buffer: instances,
+                            instance_offset,
+                            uniforms: InlineUniforms::EMPTY,
+                            scissor: Some((0, 0, w.min(level.size[0]), h.min(level.size[1]))),
+                        });
+                    }
                 }
                 for (k, (pipeline, target)) in
                     [(raw, ao.occlusion), (blur, ao.across), (blur, ao.occlusion)]
@@ -8776,6 +8875,11 @@ fn release_occlusion<B: GpuBackend>(backend: &mut B, targets: OcclusionTargets) 
     for group in targets.groups {
         backend.destroy_bind_group(group);
     }
+    for level in targets.levels {
+        backend.destroy_bind_group(level.group);
+        backend.destroy_texture(level.texture);
+        backend.destroy_texture(level.depth);
+    }
     for texture in [
         targets.view_depth,
         targets.depth,
@@ -8799,6 +8903,7 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
         &PipelineDesc {
             label: match program {
                 SceneProgram::AoBlur => "scene-occlusion-blur",
+                SceneProgram::AoDepthDown => "scene-view-depth-level",
                 SceneProgram::Gi => "scene-bounced-light",
                 SceneProgram::Ssr => "scene-reflections",
                 _ => "scene-occlusion",
