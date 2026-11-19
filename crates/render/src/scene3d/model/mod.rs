@@ -294,6 +294,10 @@ pub struct ModelMaterial {
     /// it, and the coat's roughness.
     pub clearcoat: f32,
     pub clearcoat_roughness: f32,
+    /// `KHR_materials_sheen`'s factors: the sheen's color, linear RGB
+    /// (`[0.0; 3]` none), and its roughness.
+    pub sheen: [f32; 3],
+    pub sheen_roughness: f32,
     /// `KHR_materials_transmission`'s factor, `KHR_materials_ior`'s index
     /// and `KHR_materials_volume`'s thickness: glass where it transmits.
     pub transmission: f32,
@@ -323,6 +327,8 @@ impl Default for ModelMaterial {
             specular: 1.0,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
+            sheen: [0.0; 3],
+            sheen_roughness: 0.0,
             transmission: 0.0,
             ior: 1.5,
             thickness: 0.0,

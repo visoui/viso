@@ -153,13 +153,20 @@ pub fn shade_decal(
     if bits & MATERIAL_NORMAL_MAP != 0 {
         let m = sample(2);
         let k = material.params[2];
-        let tn = [(m[0] * 2.0 - 1.0) * k, (m[1] * 2.0 - 1.0) * k, m[2] * 2.0 - 1.0];
+        let tn = [
+            (m[0] * 2.0 - 1.0) * k,
+            (m[1] * 2.0 - 1.0) * k,
+            m[2] * 2.0 - 1.0,
+        ];
         let across = r(0);
         let t = sub(across, scale(n_s, dot(n_s, across)));
         if length(t) > 1e-6 {
             let t = normalize(t);
             let b = cross(n_s, t);
-            n = normalize(add(add(scale(t, tn[0]), scale(b, tn[1])), scale(n_s, tn[2])));
+            n = normalize(add(
+                add(scale(t, tn[0]), scale(b, tn[1])),
+                scale(n_s, tn[2]),
+            ));
         }
     }
     // Lit as the surface is.

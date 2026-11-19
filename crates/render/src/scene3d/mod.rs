@@ -72,6 +72,34 @@ use group::GroupRef;
 pub use group::{Lightmap, SceneGroup, SceneMesh};
 pub use interior::Interior;
 pub(crate) use interior::create as create_interior;
+
+/// The material drawing `material` with `maps` in `lane`, owning its
+/// images; `None` where an image is empty or does not decode on the
+/// device.
+pub(crate) fn create_mapped<B: viso_gpu::GpuBackend>(
+    lane: &mut SceneLane,
+    backend: &mut B,
+    material: &Material,
+    maps: &MaterialMaps,
+) -> Option<MaterialId> {
+    let images = [
+        maps.color.as_ref().map(|i| (i, true)),
+        maps.metallic_roughness.as_ref().map(|i| (i, false)),
+        maps.normal.as_ref().map(|i| (i, false)),
+        maps.occlusion.as_ref().map(|i| (i, false)),
+        maps.emission.as_ref().map(|i| (i, true)),
+    ];
+    let on_device = terrain::maps_on_device(backend, images, "scene-material")?;
+    let mut uniforms = SceneLane::uniforms_of(material);
+    if maps.normal.is_some() {
+        uniforms.mode[3] = (uniforms.flags() | viso_gpu::scene::MATERIAL_NORMAL_MAP) as f32;
+    }
+    let sampler = viso_gpu::SamplerDesc {
+        filter: viso_gpu::FilterMode::MipmapLinear,
+        address: viso_gpu::AddressMode::Repeat,
+    };
+    Some(lane.create_material_owning(backend, &uniforms, on_device, sampler))
+}
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use lut::{ColorLut, CubeError};
@@ -203,6 +231,34 @@ pub struct Material {
     /// normals and bounds stay, so it bends no farther than a little of
     /// its height.
     pub sway: Option<Sway>,
+    /// The color of a sheen over it, linear RGB, `[0.0; 3]` none: the
+    /// soft glow of fibres catching light that grazes them, as on velvet,
+    /// felt or dust, brightest at the silhouette; the rest dimmed by as
+    /// much as it reflects.
+    pub sheen: [f32; 3],
+    /// The sheen's roughness, `0.0` a tight rim to `1.0` a broad haze.
+    pub sheen_roughness: f32,
+    /// How deep its height reaches, in units of its texture coordinates,
+    /// `0.0` none: a normal map's alpha (see
+    /// [`Renderer::create_scene_material_mapped`](crate::Renderer::create_scene_material_mapped)),
+    /// `1` its top and `0` this deep. Each pixel's texture coordinates move
+    /// to where the view ray meets it, so bricks stand out of their mortar
+    /// as the eye moves; the outline and the shadow stay flat.
+    pub parallax: f32,
+}
+
+/// The pictures over a [`Material`]'s first texture coordinates, each
+/// multiplying its factor: color (sRGB, alpha its coverage), metalness in
+/// blue and roughness in green, a tangent-space normal map (its alpha the
+/// height [`Material::parallax`] reads), ambient occlusion in red, and
+/// emission (sRGB).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MaterialMaps {
+    pub color: Option<model::ModelImage>,
+    pub metallic_roughness: Option<model::ModelImage>,
+    pub normal: Option<model::ModelImage>,
+    pub occlusion: Option<model::ModelImage>,
+    pub emission: Option<model::ModelImage>,
 }
 
 /// How the frame's [`Wind`] sways a [`Material`]'s vertices.
@@ -290,6 +346,9 @@ impl Default for Material {
             ior: 1.5,
             thickness: 0.0,
             sway: None,
+            sheen: [0.0; 3],
+            sheen_roughness: 0.5,
+            parallax: 0.0,
         }
     }
 }
@@ -315,6 +374,9 @@ impl Material {
         ior: 1.5,
         thickness: 0.0,
         sway: None,
+        sheen: [0.0; 3],
+        sheen_roughness: 0.5,
+        parallax: 0.0,
     };
 
     /// A clear, smooth pane of glass tinted `tint` (linear), thin.

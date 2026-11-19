@@ -284,6 +284,8 @@ fn material() -> MaterialUniforms {
         interior: [[0.0; 4]; 2],
         flow: [[0.0; 4]; 2],
         sway: [0.0; 4],
+        sheen: [0.0; 4],
+        parallax: [0.0; 4],
     }
 }
 

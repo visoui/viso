@@ -16,9 +16,10 @@ use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
     BakeScene, Camera, Decal, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField,
-    Highlight, Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline,
-    ParticleEmitter, Particles, Post, ProbeGrid, ProbeLight, Probes, River, SceneFrame, SceneMesh,
-    ScreenReflections, Shadows, Shape, Sky, Sway, Terrain, TerrainLayer, Water, instance,
+    Highlight, Interior, Light, LightShafts, Material, MaterialId, MaterialMaps, MotionBlur,
+    Outline, ParticleEmitter, Particles, Post, ProbeGrid, ProbeLight, Probes, River, SceneFrame,
+    SceneMesh, ScreenReflections, Shadows, Shape, Sky, Sway, Terrain, TerrainLayer, Water,
+    instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -152,6 +153,8 @@ fn run_through(
 #[derive(Clone)]
 enum Floor {
     Of(Material),
+    /// A floor in a material with pictures.
+    Mapped(Material, Box<MaterialMaps>),
     Terrain,
     Interior,
     River,
@@ -318,6 +321,7 @@ fn run_through_with(
         }))
         .and_then(|floor| match floor {
             Floor::Of(m) => Some(r.create_scene_material(&mut gpu, &m)),
+            Floor::Mapped(m, maps) => r.create_scene_material_mapped(&mut gpu, &m, &maps),
             Floor::Terrain => r.create_scene_terrain(&mut gpu, &terrain()),
             Floor::Interior => r.create_scene_interior(&mut gpu, &interior()),
             Floor::River => r.create_scene_river(
@@ -865,6 +869,76 @@ fn what_car_paint_costs() {
                 None,
                 &[],
                 Some(Floor::Of(floor)),
+            );
+        }
+    }
+}
+
+/// Bricks 256 texels across: their color, and a normal map whose alpha
+/// sinks the mortar.
+fn bricks() -> MaterialMaps {
+    let n = 256u32;
+    let (mut color, mut normal) = (Vec::new(), Vec::new());
+    for y in 0..n {
+        for x in 0..n {
+            let row = y / 32;
+            let bx = (x + (row % 2) * 32) % 64;
+            let mortar = y % 32 < 3 || bx < 3;
+            color.extend(if mortar {
+                [150, 150, 140, 255]
+            } else {
+                [140, 60, 45, 255]
+            });
+            normal.extend([128, 128, 255, if mortar { 0 } else { 255 }]);
+        }
+    }
+    MaterialMaps {
+        color: Some(ModelImage::mipped(n, n, color, ImageKind::Color)),
+        normal: Some(ModelImage::mipped(n, n, normal, ImageKind::Normal)),
+        ..MaterialMaps::default()
+    }
+}
+
+#[test]
+#[ignore]
+fn what_sheen_and_parallax_cost() {
+    let on = Shadows::default();
+    let velvet = Material {
+        base_color: LinearStraight::new(0.2, 0.02, 0.05, 1.0),
+        sheen: [0.8, 0.3, 0.4],
+        sheen_roughness: 0.4,
+        ..Material::default()
+    };
+    let deep = Material {
+        parallax: 0.05,
+        ..Material::default()
+    };
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("plain floor", Floor::Of(Material::default())),
+            ("velvet floor", Floor::Of(velvet)),
+            (
+                "brick floor",
+                Floor::Mapped(Material::default(), Box::new(bricks())),
+            ),
+            (
+                "parallax brick floor",
+                Floor::Mapped(deep, Box::new(bricks())),
+            ),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                Some(floor),
             );
         }
     }

@@ -7,10 +7,11 @@ use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
     LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_TERRAIN, MATERIAL_UNMAPPED,
-    MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, PROBE_CASCADES,
-    REFLECT_SLOT, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross,
-    dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance, scale, sub,
+    MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN,
+    MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MaterialUniforms,
+    MotionUniforms, PROBE_CASCADES, REFLECT_SLOT, SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading,
+    add, cluster_of, cross, dither_keeps, dot, length, light_map_uv, normalize, probe_irradiance,
+    scale, sub,
 };
 
 /// The textures a fragment samples, by texture slot: each at a texture
@@ -465,6 +466,77 @@ fn coat_by(nc: [f32; 3], v: [f32; 3], l: [f32; 3], coat: f32, a2: f32) -> (f32, 
         1.0 - fc,
         fc * ggx(dot(nc, h).max(0.0), a2) * smith(nv, nl, a2) * PI * nl,
     )
+}
+
+/// The sheen's lobe toward a light along `l`, its color aside: Charlie's
+/// distribution of roughness `sa` (the sheen's roughness squared) times
+/// Neubelt's visibility, times `π` as the other lobes are.
+fn sheen_lobe(nh: f32, nl: f32, nv: f32, sa: f32) -> f32 {
+    let inv = 1.0 / sa;
+    let sin2 = (1.0 - nh * nh).max(0.0);
+    let d = (2.0 + inv) * sin2.powf(inv * 0.5) / (2.0 * PI);
+    let vis = 1.0 / (4.0 * (nl + nv - nl * nv)).max(1e-4);
+    d * vis * PI * nl
+}
+
+/// How much of an even sky a sheen of roughness `r` reflects seen at
+/// `nv`: a fit of its lobe's integral over the hemisphere.
+fn sheen_albedo(nv: f32, r: f32) -> f32 {
+    (0.59 * r.powf(-0.57) * (-1.42 * r.powf(-1.1) * nv).exp()).min(1.0)
+}
+
+/// `f`'s first texture coordinates where the ray from `camera` through it
+/// meets the material's height ([`MATERIAL_PARALLAX`]): marched down in
+/// layers, more of them the more it grazes, and met between the last above
+/// it and the first below by their heights' line.
+fn parallax_uv(
+    material: &MaterialUniforms,
+    f: &MeshFragment,
+    n_geom: [f32; 3],
+    camera: [f32; 3],
+    tex: &dyn SceneTextures,
+) -> [f32; 2] {
+    let v = normalize(sub(camera, f.world));
+    let side = if material.flags() & MATERIAL_DOUBLE_SIDED != 0 && dot(n_geom, v) < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let n = scale(n_geom, side);
+    let t = scale([f.tangent[0], f.tangent[1], f.tangent[2]], side);
+    let t = sub(t, scale(n, dot(n, t)));
+    let vz = dot(v, n);
+    if length(t) <= 1e-6 || vz <= 0.0 {
+        return f.uv;
+    }
+    let t = normalize(t);
+    let b = scale(cross(n, t), f.tangent[3] * side);
+    // Along the tangent `u` grows; along the bitangent `v` falls.
+    let k = material.parallax[0] / vz.max(0.05);
+    let shift = [-dot(v, t) * k, dot(v, b) * k];
+    let steps = (32.0 + (8.0 - 32.0) * vz.clamp(0.0, 1.0)).floor();
+    let layer = 1.0 / steps;
+    let at = |d: f32| [f.uv[0] + shift[0] * d, f.uv[1] + shift[1] * d];
+    let depth = |uv: [f32; 2]| 1.0 - tex.sample(2, uv, f.uv_dx, f.uv_dy)[3];
+    let mut d = 0.0;
+    let mut below = depth(f.uv);
+    let (mut prev_d, mut prev_below) = (d, below);
+    for i in 0..32 {
+        if (i as f32) < steps && d < below {
+            prev_d = d;
+            prev_below = below;
+            d += layer;
+            below = depth(at(d));
+        }
+    }
+    let before = prev_below - prev_d;
+    let after = below - d;
+    let w = if before - after > 1e-6 {
+        before / (before - after)
+    } else {
+        0.0
+    };
+    at(prev_d + (d - prev_d) * w)
 }
 
 /// The hash of flake cell `x`, `y`.
@@ -1316,6 +1388,19 @@ pub fn shade_mesh(
         return None;
     }
     let n_geom = normalize(f.normal);
+    // Its texture coordinates moved over its height.
+    let moved;
+    let f = if material.flags() & MATERIAL_PARALLAX != 0
+        && material.flags() & ((MATERIAL_UNMAPPED | MATERIAL_UV1) << 2) == 0
+    {
+        moved = MeshFragment {
+            uv: parallax_uv(material, f, n_geom, camera, tex),
+            ..*f
+        };
+        &moved
+    } else {
+        f
+    };
     // A map the material does not bind is white, read or not.
     let sample = |slot: usize| {
         if material.flags() & (MATERIAL_UNMAPPED << slot) != 0 {
@@ -1451,6 +1536,17 @@ pub fn shade_mesh(
             let coat_rough = coat[1].clamp(0.045, 1.0);
             let coat_a2 = (coat_rough.powi(4) + (2.0 * variance).min(0.2)).clamp(0.0, 1.0);
             let nv = dot(n, v).max(0.0001);
+            // A sheen over the rest dims it by as much as it reflects.
+            let sheen = material.sheen;
+            let sheened = bits & MATERIAL_SHEEN != 0;
+            let sheen_rough = sheen[3].clamp(0.07, 1.0);
+            let sheen_a = sheen_rough * sheen_rough;
+            let sheen_e = if sheened {
+                sheen_albedo(nv, sheen_rough)
+            } else {
+                0.0
+            };
+            let under = 1.0 - sheen[0].max(sheen[1]).max(sheen[2]) * sheen_e;
 
             let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
             let nl = dot(n, l).max(0.0);
@@ -1473,7 +1569,13 @@ pub fn shade_mesh(
                 for i in 0..3 {
                     let fresnel = f0[i] + (f90 - f0[i]) * k;
                     let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
-                    color[i] = brdf * (frame.light_color[i] * e) * sun_through[i];
+                    color[i] = brdf * under * (frame.light_color[i] * e) * sun_through[i];
+                }
+                if sheened {
+                    let lobe = sheen_lobe(nh, nl, nv, sheen_a) * frame.light_dir[3] * shadow;
+                    for i in 0..3 {
+                        color[i] += sheen[i] * lobe * frame.light_color[i] * sun_through[i];
+                    }
                 }
                 if coated {
                     let (through, lit) = coat_by(n_coat, v, l, coat[0], coat_a2);
@@ -1517,7 +1619,7 @@ pub fn shade_mesh(
                         (f0, f90, albedo, a2, nv),
                     );
                     for i in 0..3 {
-                        color[i] += lit[i] * lc[i];
+                        color[i] += lit[i] * under * lc[i];
                     }
                     continue;
                 }
@@ -1555,11 +1657,16 @@ pub fn shade_mesh(
                     } else {
                         (1.0, 0.0)
                     };
+                    let lobe = if sheened {
+                        sheen_lobe(nh, nl, nv, sheen_a)
+                    } else {
+                        0.0
+                    };
                     for i in 0..3 {
                         let fresnel = f0[i] + (f90 - f0[i]) * k;
                         let brdf = (1.0 - fresnel) * albedo[i] + fresnel * (spec * PI);
-                        color[i] +=
-                            (brdf * nl * through + coat_lit) * (lc[i] * (falloff * cone * shadow));
+                        color[i] += ((brdf * nl * under + sheen[i] * lobe) * through + coat_lit)
+                            * (lc[i] * (falloff * cone * shadow));
                     }
                 }
             }
@@ -1641,9 +1748,11 @@ pub fn shade_mesh(
                 if trust > 0.0 {
                     reflected += (mirrored[i] * weight - reflected) * trust;
                 }
-                color[i] += (albedo[i] * diffuse[i] * occlusion
+                color[i] += ((albedo[i] * diffuse[i] * occlusion
                     + albedo[i] * screen[i + 1] * frame.occlusion[3]
                     + reflected)
+                    * under
+                    + sheen[i] * sheen_e * diffuse[i] * occlusion)
                     * sky_through[i]
                     * coat_through
                     + coat_reflected[i] * sky_through[i]

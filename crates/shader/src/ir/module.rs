@@ -1404,6 +1404,8 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::array("interior", IrType::F32X4, 2),
         IrField::array("flow", IrType::F32X4, 2),
         IrField::new("sway", IrType::F32X4),
+        IrField::new("sheen", IrType::F32X4),
+        IrField::new("parallax", IrType::F32X4),
     ],
 };
 
@@ -2782,6 +2784,60 @@ pub fn scene_extra_skinned_ir() -> ShaderIr {
     )
 }
 
+/// The mesh program for materials with a sheen or parallax
+/// (`viso_gpu_abi::scene::SceneProgram::DetailMesh`): the mesh program's
+/// layouts and bindings, its fragment with the paths of `shade_mesh` the
+/// mesh program leaves out.
+pub fn scene_detail_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_DETAIL_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_detail_ir`] over a skinned mesh
+/// (`viso_gpu_abi::scene::SceneProgram::DetailSkinnedMesh`).
+pub fn scene_detail_skinned_ir() -> ShaderIr {
+    scene_program(
+        SCENE_SKINNED_ATTRS,
+        SCENE_MESH_VARYINGS,
+        &SCENE_SKINNED_MESH_BINDINGS,
+        SCENE_SKINNED_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_DETAIL_SKINNED_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_detail_ir`] over vertices with extras
+/// (`viso_gpu_abi::scene::SceneProgram::DetailExtraMesh`).
+pub fn scene_detail_extra_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_ATTRS,
+        SCENE_EXTRA_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_EXTRA_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_DETAIL_EXTRA_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_detail_ir`] over a skinned mesh with extras
+/// (`viso_gpu_abi::scene::SceneProgram::DetailExtraSkinnedMesh`).
+pub fn scene_detail_extra_skinned_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_SKINNED_ATTRS,
+        SCENE_EXTRA_MESH_VARYINGS,
+        &SCENE_SKINNED_MESH_BINDINGS,
+        SCENE_EXTRA_SKINNED_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_DETAIL_EXTRA_SKINNED_FRAGMENT_BODY,
+    )
+}
+
 /// The skinned depth program over vertices with extras
 /// (`viso_gpu_abi::scene::SceneProgram::ExtraSkinnedDepth`).
 pub fn scene_extra_skinned_depth_ir() -> ShaderIr {
@@ -2851,7 +2907,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 39] {
+pub fn scene_program_irs() -> [ShaderIr; 43] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2892,6 +2948,10 @@ pub fn scene_program_irs() -> [ShaderIr; 39] {
         scene_behind_ir(),
         scene_particles_ir(),
         scene_decal_ir(),
+        scene_detail_ir(),
+        scene_detail_skinned_ir(),
+        scene_detail_extra_ir(),
+        scene_detail_extra_skinned_ir(),
     ]
 }
 
@@ -6494,6 +6554,25 @@ static inline float2 coat_by(float3 nc, float3 v, float3 l, float coat, float a2
     return float2(1.0 - fc, fc * ggx(max(dot(nc, h), 0.0), a2) * smith(nv, nl, a2) * M_PI_F * nl);
 }
 
+// The sheen's lobe toward a light, its color aside: Charlie's distribution
+// of the sheen's roughness `r` squared times Neubelt's visibility, times pi
+// as the others are.
+static inline float sheen_lobe(float nh, float nl, float nv, float r) {
+    float rc = clamp(r, 0.07, 1.0);
+    float inv = 1.0 / (rc * rc);
+    float sin2 = max(1.0 - nh * nh, 0.0);
+    float d = (2.0 + inv) * pow(sin2, inv * 0.5) / (2.0 * M_PI_F);
+    float vis = 1.0 / max(4.0 * (nl + nv - nl * nv), 0.0001);
+    return d * vis * M_PI_F * nl;
+}
+
+// How much of an even sky a sheen of roughness `r` reflects seen at `nv`:
+// a fit of its lobe's integral over the hemisphere.
+static inline float sheen_albedo(float nv, float r) {
+    float rc = clamp(r, 0.07, 1.0);
+    return min(0.59 * pow(rc, -0.57) * exp(-1.42 * pow(rc, -1.1) * nv), 1.0);
+}
+
 static inline float3 lit_by(float3 n, float3 v, float3 l, float3 f0, float f90, float3 albedo, float a2, float nv) {
     float nl = max(dot(n, l), 0.0);
     float3 h = normalize(l + v);
@@ -8035,6 +8114,59 @@ float4 vertex_color = in.vertex_color;
 /// fragment of the quad leaves, and the material's mode.
 macro_rules! scene_fragment_head {
     () => {
+        concat!(scene_fragment_head!(@), "float2 uv0 = in.uv;\n")
+    };
+    (parallax) => {
+        concat!(
+            scene_fragment_head!(@),
+            "\
+// Parallax: the first texture coordinates moved to where the view ray
+// meets the height in the normal map's alpha, marched down in layers, more
+// of them the more it grazes, met between the last above it and the first
+// below by their heights' line.
+float2 uv0 = in.uv;
+if ((bits & 2097152u) != 0u && (bits & 2048u) == 0u && (bits & 16u) == 0u) {
+    float3 pv = normalize(float4(u.camera).xyz - in.world);
+    float pside = 1.0;
+    if ((bits & 2u) != 0u && dot(n_geom, pv) < 0.0) {
+        pside = -1.0;
+    }
+    float3 pn = n_geom * pside;
+    float3 pt = in.tangent.xyz * pside;
+    pt = pt - pn * dot(pn, pt);
+    float pz = dot(pv, pn);
+    if (length(pt) > 0.000001 && pz > 0.0) {
+        pt = normalize(pt);
+        float3 pb = cross(pn, pt) * (in.tangent.w * pside);
+        float pk = float4(material.parallax).x / max(pz, 0.05);
+        float2 shift = float2(-dot(pv, pt) * pk, dot(pv, pb) * pk);
+        float steps = floor(32.0 + (8.0 - 32.0) * clamp(pz, 0.0, 1.0));
+        float layer = 1.0 / steps;
+        float pd = 0.0;
+        float below = 1.0 - normal_tex.sample(material_samp, in.uv, gradient2d(uv_dx, uv_dy)).w;
+        float prev_d = pd;
+        float prev_below = below;
+        for (int pi = 0; pi < 32; ++pi) {
+            if (float(pi) < steps && pd < below) {
+                prev_d = pd;
+                prev_below = below;
+                pd = pd + layer;
+                below = 1.0 - normal_tex.sample(material_samp, in.uv + shift * pd, gradient2d(uv_dx, uv_dy)).w;
+            }
+        }
+        float before = prev_below - prev_d;
+        float after = below - pd;
+        float pw = 0.0;
+        if (before - after > 0.000001) {
+            pw = before / (before - after);
+        }
+        uv0 = in.uv + shift * (prev_d + (pd - prev_d) * pw);
+    }
+}
+"
+        )
+    };
+    (@) => {
         "\
 // The derivatives every sample selects its detail by, taken before any
 // fragment of the quad leaves.
@@ -8081,7 +8213,46 @@ if ((bits & 2u) == 0u) {
 /// The rest of the mesh program's fragment.
 macro_rules! scene_fragment_rest {
     () => {
-        "\
+        scene_fragment_rest!(@ "    float under = 1.0;\n", "", "", "")
+    };
+    (sheen) => {
+        scene_fragment_rest!(@
+            "\
+    // A sheen over the rest dims it by as much as it reflects of an even
+    // sky; its block is read again where it is used.
+    bool sheened = (bits & 1048576u) != 0u;
+    float under = 1.0;
+    if (sheened) {
+        float4 sheen = float4(material.sheen);
+        under = 1.0 - max(max(sheen.x, sheen.y), sheen.z) * sheen_albedo(nv, sheen.w);
+    }
+",
+            "\
+        if (sheened) {
+            float4 sheen = float4(material.sheen);
+            float lobe = sheen_lobe(nh, nl, nv, sheen.w) * light_dir.w * shadow;
+            color = color + sheen.xyz * lobe * float4(u.light_color).xyz * sun_through;
+        }
+",
+            "\
+                    if (sheened) {
+                        float4 sheen = float4(material.sheen);
+                        float snl = max(dot(n, ll), 0.0);
+                        float snh = max(dot(n, normalize(ll + v)), 0.0);
+                        lb = lb + sheen.xyz * sheen_lobe(snh, snl, nv, sheen.w);
+                    }
+",
+            "\
+    if (sheened) {
+        float4 sheen = float4(material.sheen);
+        under_coat = under_coat + sheen.xyz * (sheen_albedo(nv, sheen.w) * occlusion) * diffuse;
+    }
+"
+        )
+    };
+    (@ $a:expr, $b:expr, $c:expr, $d:expr) => {
+        concat!(
+            "\
 // A fading instance's fragments, and a revealing material's between the
 // eye and the frame's target, dropped by a 4 x 4 ordered threshold.
 float fade_k = in.fade;
@@ -8109,7 +8280,7 @@ if ((bits & 128u) != 0u) {
 // taken without the read.
 float4 base = float4(material.base_color) * vertex_color;
 if ((bits & 512u) == 0u) {
-    base = base_tex.sample(material_samp, uv_set(bits, 4u, in.uv, uv1),
+    base = base_tex.sample(material_samp, uv_set(bits, 4u, uv0, uv1),
         gradient2d(uv_set(bits, 4u, uv_dx, uv1_dx), uv_set(bits, 4u, uv_dy, uv1_dy))) * base;
 }
 float tint_a = in.color.a;
@@ -8134,7 +8305,7 @@ float distance = length(to_eye);
 float3 c = base.xyz;
 if (mode.x > 1.5) {
     // A sprite: a disc across the quad, fading smoothly to its rim.
-    float2 d = in.uv * 2.0 - 1.0;
+    float2 d = uv0 * 2.0 - 1.0;
     float t = clamp(1.0 - length(d), 0.0, 1.0);
     a = a * (t * t * (3.0 - 2.0 * t));
     if (a <= 0.0) {
@@ -8150,7 +8321,7 @@ if (mode.x > 1.5) {
     float3 n = n_geom * side;
     float4 params = float4(material.params);
     if ((bits & 1u) != 0u) {
-        float4 m = normal_tex.sample(material_samp, uv_set(bits, 16u, in.uv, uv1),
+        float4 m = normal_tex.sample(material_samp, uv_set(bits, 16u, uv0, uv1),
             gradient2d(uv_set(bits, 16u, uv_dx, uv1_dx), uv_set(bits, 16u, uv_dy, uv1_dy)));
         float3 tn = float3((m.x * 2.0 - 1.0) * params.z, (m.y * 2.0 - 1.0) * params.z, m.z * 2.0 - 1.0);
         float3 t = in.tangent.xyz * side;
@@ -8172,8 +8343,8 @@ if (mode.x > 1.5) {
     if (coated && coat.z > 0.0) {
         float fwide = max(length(uv_dx), length(uv_dy)) * coat.w;
         float held = clamp(1.5 - fwide, 0.0, 1.0);
-        uint fx = uint(int(floor(in.uv.x * coat.w)) + 1048576);
-        uint fy = uint(int(floor(in.uv.y * coat.w)) + 1048576);
+        uint fx = uint(int(floor(uv0.x * coat.w)) + 1048576);
+        uint fy = uint(int(floor(uv0.y * coat.w)) + 1048576);
         uint fh = (fx * 2376512323u) ^ (fy * 3625334849u);
         fh = fh ^ (fh >> 16u);
         fh = fh * 2146121005u;
@@ -8194,7 +8365,7 @@ if (mode.x > 1.5) {
     float layer_rough = 1.0;
     if ((bits & 65536u) != 0u) {
         float4 tr = float4(material.terrain);
-        float4 w = emissive_tex.sample(material_samp, in.uv, gradient2d(uv_dx, uv_dy));
+        float4 w = emissive_tex.sample(material_samp, uv0, gradient2d(uv_dx, uv_dy));
         float ws = w.x + w.y + w.z + w.w;
         if (ws > 0.0001) {
             w = w / ws;
@@ -8242,7 +8413,7 @@ if (mode.x > 1.5) {
                 dir.y = 0.000001;
             }
             dir.z = max(dir.z, 0.000001);
-            float2 cells = in.uv * float2(ia.x, ia.y);
+            float2 cells = uv0 * float2(ia.x, ia.y);
             float2 cell = floor(cells);
             float3 pos = float3((cells - cell) * 2.0 - 1.0, -1.0);
             float3 id = 1.0 / dir;
@@ -8275,7 +8446,7 @@ if (mode.x > 1.5) {
     }
     float4 mr = float4(1.0);
     if ((bits & 1024u) == 0u) {
-        mr = mr_tex.sample(material_samp, uv_set(bits, 8u, in.uv, uv1),
+        mr = mr_tex.sample(material_samp, uv_set(bits, 8u, uv0, uv1),
             gradient2d(uv_set(bits, 8u, uv_dx, uv1_dx), uv_set(bits, 8u, uv_dy, uv1_dy)));
     }
     float metallic = clamp(params.x * mr.z, 0.0, 1.0);
@@ -8299,14 +8470,14 @@ if (mode.x > 1.5) {
     float screen_ao = screen.x;
     float4 occ_map = float4(1.0);
     if ((bits & 4096u) == 0u) {
-        occ_map = occlusion_tex.sample(material_samp, uv_set(bits, 32u, in.uv, uv1),
+        occ_map = occlusion_tex.sample(material_samp, uv_set(bits, 32u, uv0, uv1),
             gradient2d(uv_set(bits, 32u, uv_dx, uv1_dx), uv_set(bits, 32u, uv_dy, uv1_dy)));
     }
     float occlusion = (1.0 + params.w * (occ_map.x - 1.0))
         * (1.0 - occ_params.x * (1.0 - screen_ao)) * vertex_occlusion;
     float3 emissive = float4(material.emissive).xyz;
     if ((bits & 8192u) == 0u) {
-        emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, in.uv, uv1),
+        emissive = emissive_tex.sample(material_samp, uv_set(bits, 64u, uv0, uv1),
             gradient2d(uv_set(bits, 64u, uv_dx, uv1_dx), uv_set(bits, 64u, uv_dy, uv1_dy))).xyz * emissive;
     }
     if (rooms_on) {
@@ -8327,7 +8498,9 @@ if (mode.x > 1.5) {
     float coat_rough = clamp(coat.y, 0.045, 1.0);
     float coat_a2 = clamp(coat_rough * coat_rough * coat_rough * coat_rough + min(2.0 * variance, 0.2), 0.0, 1.0);
     float nv = max(dot(n, v), 0.0001);
-
+",
+            $a,
+            "
     // The light: diffuse and specular, scaled so a white diffuse surface
     // facing a light of intensity 1 reflects its color.
     float4 light_dir = float4(u.light_dir);
@@ -8471,7 +8644,10 @@ if (mode.x > 1.5) {
         float3 fresnel = f0 + (float3(f90) - f0) * k;
         float spec = ggx(nh, a2) * smith(nv, nl, a2);
         float3 brdf = (float3(1.0) - fresnel) * albedo + fresnel * (spec * M_PI_F);
-        color = brdf * (float4(u.light_color).xyz * (light_dir.w * nl * shadow)) * sun_through;
+        color = brdf * under * (float4(u.light_color).xyz * (light_dir.w * nl * shadow)) * sun_through;
+",
+            $b,
+            "\
         if (coated) {
             float2 cb = coat_by(n_coat, v, l, coat.x, coat_a2);
             color = color * cb.x + float4(u.light_color).xyz * (light_dir.w * shadow * cb.y) * sun_through;
@@ -8526,7 +8702,7 @@ if (mode.x > 1.5) {
                 float4 rb = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
                     gradient2d(float2(0.0), float2(0.0)));
                 color = color + rect_lit(in.world, n, v, lp.xyz, lp.w, ra.xyz, rb.xyz, f0, f90, albedo, a2, nv)
-                    * lc.xyz;
+                    * under * lc.xyz;
             } else {
                 float4 ld = float4(0.0);
                 if (lc.w > -1.5) {
@@ -8613,7 +8789,10 @@ if (mode.x > 1.5) {
                             }
                         }
                     }
-                    float3 lb = lit_by(n, v, ll, f0, f90, albedo, a2, nv);
+                    float3 lb = lit_by(n, v, ll, f0, f90, albedo, a2, nv) * under;
+",
+            $c,
+            "\
                     if (coated) {
                         float2 cl = coat_by(n_coat, v, ll, coat.x, coat_a2);
                         lb = lb * cl.x + float3(cl.y);
@@ -8721,7 +8900,11 @@ if (mode.x > 1.5) {
     }
     float3 under_coat = (albedo * diffuse * occlusion
         + albedo * screen.yzw * occ_params.w
-        + reflected) * sky_through;
+        + reflected) * under;
+",
+            $d,
+            "\
+    under_coat = under_coat * sky_through;
     // The coat's own reflection, of the environment along its normal's
     // mirror and of the screen, over what it lets through.
     if (coated) {
@@ -8806,6 +8989,7 @@ if (float4(u.ambient).w > 0.5) {
     c = clamp(c, 0.0, 1.0);
 }
 return float4(c * a, a);"
+        )
     };
 }
 
@@ -9184,6 +9368,28 @@ const SCENE_EXTRA_SKINNED_FRAGMENT_BODY: &str = concat!(
     scene_fragment_head!(),
     scene_fragment_face_test!(),
     scene_fragment_rest!()
+);
+const SCENE_DETAIL_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_plain!(),
+    scene_fragment_head!(parallax),
+    scene_fragment_rest!(sheen)
+);
+const SCENE_DETAIL_SKINNED_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_plain!(),
+    scene_fragment_head!(parallax),
+    scene_fragment_face_test!(),
+    scene_fragment_rest!(sheen)
+);
+const SCENE_DETAIL_EXTRA_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_extra!(),
+    scene_fragment_head!(parallax),
+    scene_fragment_rest!(sheen)
+);
+const SCENE_DETAIL_EXTRA_SKINNED_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_extra!(),
+    scene_fragment_head!(parallax),
+    scene_fragment_face_test!(),
+    scene_fragment_rest!(sheen)
 );
 
 /// The depth program's fragment, from the base color map's texture

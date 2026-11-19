@@ -13,12 +13,13 @@ use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
-    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL,
-    MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
-    MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms, PARTICLE_CHUNK,
-    ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram,
-    Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms,
-    VertexExtra, WaterUniforms, particle_chunk,
+    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP,
+    MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN, MATERIAL_SWAY, MATERIAL_TERRAIN,
+    MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms,
+    MotionUniforms, OutlineUniforms, PARTICLE_CHUNK, ParticleUniforms, PostUniforms,
+    SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex,
+    SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms,
+    particle_chunk,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -69,12 +70,41 @@ const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// How many mesh pipelines draw into one format; the pipelines into a
 /// picture past white follow those into the target.
-const MESH_PIPELINES: usize = 27;
+const MESH_PIPELINES: usize = 51;
 
 /// The first of the [`SceneProgram::LitMesh`] pipelines, one per culling
 /// past it: a plain mesh's instances that are whole and opaque in a plain
 /// lit material.
 const LIT_FIRST: usize = 24;
+
+/// The first of the detail mesh pipelines ([`SceneProgram::DetailMesh`]
+/// and its kin), in the order of those before [`LIT_FIRST`]: a material's
+/// with a sheen or parallax.
+const DETAIL_FIRST: usize = 27;
+
+/// The mesh pipelines into the target's format and into a picture past
+/// white, each made on first use.
+#[derive(Debug)]
+struct MeshPipelines([[Option<PipelineId>; MESH_PIPELINES]; 2]);
+
+impl Default for MeshPipelines {
+    fn default() -> MeshPipelines {
+        MeshPipelines([[None; MESH_PIPELINES]; 2])
+    }
+}
+
+impl core::ops::Deref for MeshPipelines {
+    type Target = [[Option<PipelineId>; MESH_PIPELINES]; 2];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl core::ops::DerefMut for MeshPipelines {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
 
 /// How many sky environments the lane keeps built for frames that name none.
 const KEPT_SKIES: usize = 4;
@@ -282,6 +312,8 @@ struct GpuMaterial {
     lit: bool,
     /// Glass: drawn by the glass program, over the picture under it.
     glass: bool,
+    /// With a sheen or parallax: drawn by the detail mesh programs.
+    detail: bool,
     /// Lit, opaque and without maps: drawn by the lean program where the
     /// frame and its instances allow.
     plain: bool,
@@ -310,7 +342,8 @@ impl GpuMaterial {
             Winding::Mixed => 1,
             Winding::Mirrored => 2,
         };
-        usize::from(mesh.extra) * 12
+        usize::from(self.detail) * DETAIL_FIRST
+            + usize::from(mesh.extra) * 12
             + usize::from(mesh.skinned) * 6
             + usize::from(self.alpha == Alpha::Blend) * 3
             + cull
@@ -1214,7 +1247,7 @@ pub(crate) struct SceneLane {
     /// without and then with vertex extras: opaque or blended, each culling
     /// back faces, drawing both or culling front faces.
     /// Into the target's format, then into a picture past white.
-    pipelines: [[Option<PipelineId>; MESH_PIPELINES]; 2],
+    pipelines: MeshPipelines,
     /// The depth program's pipelines, drawing shadow casters: over meshes
     /// and over skinned meshes, without and then with vertex extras.
     depth_pipelines: [Option<PipelineId>; 4],
@@ -2262,6 +2295,7 @@ impl SceneLane {
             sampler,
             alpha: Alpha::Blend,
             glass: false,
+            detail: false,
             double_sided: true,
             lit: false,
             plain: false,
@@ -2302,6 +2336,16 @@ impl SceneLane {
                 MATERIAL_SWAY
             } else {
                 0
+            }
+            | if material.sheen.iter().any(|&c| c > 0.0) && !material.unlit {
+                MATERIAL_SHEEN
+            } else {
+                0
+            }
+            | if material.parallax > 0.0 {
+                MATERIAL_PARALLAX
+            } else {
+                0
             };
         MaterialUniforms {
             base_color: [c.r, c.g, c.b, c.a],
@@ -2335,6 +2379,13 @@ impl SceneLane {
             interior: [[0.0; 4]; 2],
             flow: [[0.0; 4]; 2],
             sway: material.sway.map_or([0.0; 4], |s| s.uniforms()),
+            sheen: [
+                material.sheen[0].max(0.0),
+                material.sheen[1].max(0.0),
+                material.sheen[2].max(0.0),
+                material.sheen_roughness.clamp(0.0, 1.0),
+            ],
+            parallax: [material.parallax.max(0.0), 0.0, 0.0, 0.0],
         }
     }
 
@@ -2389,11 +2440,12 @@ impl SceneLane {
                 uniforms.alpha()
             },
             glass,
+            detail: uniforms.flags() & (MATERIAL_SHEEN | MATERIAL_PARALLAX) != 0,
             double_sided: sprite || uniforms.flags() & MATERIAL_DOUBLE_SIDED != 0,
             lit: uniforms.shading() == Shading::Lit || glass,
             plain: uniforms.shading() == Shading::Lit
                 && uniforms.alpha() == Alpha::Opaque
-                && uniforms.flags() & (MATERIAL_COAT | MATERIAL_SWAY) == 0
+                && uniforms.flags() & (MATERIAL_COAT | MATERIAL_SWAY | MATERIAL_SHEEN) == 0
                 && maps.iter().all(Option::is_none),
             owns_maps: false,
             particles: None,
@@ -2587,17 +2639,25 @@ impl SceneLane {
         let index = index % MESH_PIPELINES;
         *self.pipelines[usize::from(hdr)][index].get_or_insert_with(|| {
             let cull = [CullMode::Back, CullMode::None, CullMode::Front][index % 3];
-            let mut program = if index >= LIT_FIRST {
+            let (detail, base) = if index >= DETAIL_FIRST {
+                (true, index - DETAIL_FIRST)
+            } else {
+                (false, index)
+            };
+            let mut program = if base >= LIT_FIRST {
                 SceneProgram::LitMesh
-            } else if index % 12 >= 6 {
+            } else if base % 12 >= 6 {
                 SceneProgram::SkinnedMesh
             } else {
                 SceneProgram::Mesh
             };
-            if (12..LIT_FIRST).contains(&index) {
+            if (12..LIT_FIRST).contains(&base) {
                 program = program.with_extra();
             }
-            mesh_pipeline(backend, program, index % 6 >= 3, cull, hdr)
+            if detail {
+                program = program.with_detail();
+            }
+            mesh_pipeline(backend, program, base % 6 >= 3, cull, hdr)
         })
     }
 
@@ -4774,7 +4834,7 @@ impl SceneLane {
         backend.write_buffer(frame_buffer, 0, &bytes);
         if !only_sun_and_sky(&uniforms) {
             for d in &mut draws {
-                if d.pipeline >= LIT_FIRST {
+                if (LIT_FIRST..DETAIL_FIRST).contains(&d.pipeline) {
                     d.pipeline -= LIT_FIRST;
                 }
             }

@@ -264,11 +264,21 @@ pub enum SceneProgram {
     /// surfaces in it the view's depth (slot 9) holds; the shadow atlas is
     /// slot 6. Its bind group is the mesh program's but for slot 9.
     Decal = 40,
+    /// The mesh programs for materials with a sheen ([`MATERIAL_SHEEN`])
+    /// or parallax ([`MATERIAL_PARALLAX`]), their vertices and bindings
+    /// those of [`Mesh`](Self::Mesh), [`SkinnedMesh`](Self::SkinnedMesh),
+    /// [`ExtraMesh`](Self::ExtraMesh) and
+    /// [`ExtraSkinnedMesh`](Self::ExtraSkinnedMesh): a program without
+    /// them carries none of their work.
+    DetailMesh = 41,
+    DetailSkinnedMesh = 42,
+    DetailExtraMesh = 43,
+    DetailExtraSkinnedMesh = 44,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 41] = [
+    pub const ALL: [SceneProgram; 45] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -310,6 +320,10 @@ impl SceneProgram {
         SceneProgram::Behind,
         SceneProgram::Particles,
         SceneProgram::Decal,
+        SceneProgram::DetailMesh,
+        SceneProgram::DetailSkinnedMesh,
+        SceneProgram::DetailExtraMesh,
+        SceneProgram::DetailExtraSkinnedMesh,
     ];
 
     /// The vertex layout it reads.
@@ -317,13 +331,16 @@ impl SceneProgram {
         match self {
             SceneProgram::SkinnedMesh
             | SceneProgram::SkinnedDepth
-            | SceneProgram::SkinnedMotion => SKINNED_VERTEX_SCHEMA,
-            SceneProgram::ExtraMesh | SceneProgram::ExtraDepth | SceneProgram::ExtraMotion => {
-                EXTRA_VERTEX_SCHEMA
-            }
+            | SceneProgram::SkinnedMotion
+            | SceneProgram::DetailSkinnedMesh => SKINNED_VERTEX_SCHEMA,
+            SceneProgram::ExtraMesh
+            | SceneProgram::ExtraDepth
+            | SceneProgram::ExtraMotion
+            | SceneProgram::DetailExtraMesh => EXTRA_VERTEX_SCHEMA,
             SceneProgram::ExtraSkinnedMesh
             | SceneProgram::ExtraSkinnedDepth
-            | SceneProgram::ExtraSkinnedMotion => EXTRA_SKINNED_VERTEX_SCHEMA,
+            | SceneProgram::ExtraSkinnedMotion
+            | SceneProgram::DetailExtraSkinnedMesh => EXTRA_SKINNED_VERTEX_SCHEMA,
             _ => VERTEX_SCHEMA,
         }
     }
@@ -352,6 +369,8 @@ impl SceneProgram {
                 | SceneProgram::ExtraSkinnedDepth
                 | SceneProgram::ExtraMotion
                 | SceneProgram::ExtraSkinnedMotion
+                | SceneProgram::DetailExtraMesh
+                | SceneProgram::DetailExtraSkinnedMesh
         )
     }
 
@@ -365,6 +384,20 @@ impl SceneProgram {
             SceneProgram::SkinnedDepth => SceneProgram::ExtraSkinnedDepth,
             SceneProgram::Motion => SceneProgram::ExtraMotion,
             SceneProgram::SkinnedMotion => SceneProgram::ExtraSkinnedMotion,
+            SceneProgram::DetailMesh => SceneProgram::DetailExtraMesh,
+            SceneProgram::DetailSkinnedMesh => SceneProgram::DetailExtraSkinnedMesh,
+            other => other,
+        }
+    }
+
+    /// The mesh program that draws what it draws in a material with a
+    /// sheen or parallax; any other program is its own.
+    pub const fn with_detail(self) -> SceneProgram {
+        match self {
+            SceneProgram::Mesh => SceneProgram::DetailMesh,
+            SceneProgram::SkinnedMesh => SceneProgram::DetailSkinnedMesh,
+            SceneProgram::ExtraMesh => SceneProgram::DetailExtraMesh,
+            SceneProgram::ExtraSkinnedMesh => SceneProgram::DetailExtraSkinnedMesh,
             other => other,
         }
     }
@@ -409,6 +442,8 @@ impl SceneProgram {
                 | SceneProgram::ExtraSkinnedDepth
                 | SceneProgram::SkinnedMotion
                 | SceneProgram::ExtraSkinnedMotion
+                | SceneProgram::DetailSkinnedMesh
+                | SceneProgram::DetailExtraSkinnedMesh
         )
     }
 
@@ -1157,7 +1192,7 @@ pub struct FrameUniforms {
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 208 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 240 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1211,6 +1246,13 @@ pub struct MaterialUniforms {
     /// and `1.0` for cloth, which sways by its texture coordinates' `v`
     /// rather than its height, else `0.0`.
     pub sway: [f32; 4],
+    /// Under [`MATERIAL_SHEEN`]: the color of the sheen over it, linear
+    /// RGB, and its roughness.
+    pub sheen: [f32; 4],
+    /// Under [`MATERIAL_PARALLAX`]: how deep its height (the normal map's
+    /// alpha) reaches, in units of its first texture coordinates; then
+    /// unused.
+    pub parallax: [f32; 4],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1770,6 +1812,21 @@ pub const MATERIAL_FLOW: u32 = 262144;
 /// rippling from where it hangs.
 pub const MATERIAL_SWAY: u32 = 524288;
 
+/// [`MaterialUniforms::mode`]`[3]` flag, drawn by the detail mesh programs
+/// ([`SceneProgram::DetailMesh`]): a sheen lies over it, as over
+/// cloth and velvet, by [`MaterialUniforms::sheen`]: a lobe of the light
+/// grazing it (Charlie's distribution, Neubelt's visibility), and of the
+/// sky by its albedo, the layers under it dimmed by as much.
+pub const MATERIAL_SHEEN: u32 = 1_048_576;
+
+/// [`MaterialUniforms::mode`]`[3]` flag, drawn by the detail mesh programs
+/// ([`SceneProgram::DetailMesh`]): its first texture coordinates are moved
+/// to where the view ray meets its height, the normal map's
+/// alpha (slot 2, over the first texture coordinates: `1` its top, `0`
+/// [`MaterialUniforms::parallax`]`[0]` deep), marched from 8 steps
+/// straight on to 32 grazing and met between the last two.
+pub const MATERIAL_PARALLAX: u32 = 2_097_152;
+
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
 /// roughness level, the level `k` map `ENV_WIDTH >> k` by
@@ -1894,7 +1951,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 208);
+as_bytes!(MaterialUniforms, 240);
 as_bytes!(SkyUniforms, 240);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);

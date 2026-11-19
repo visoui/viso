@@ -44,6 +44,7 @@ const SUPPORTED: &[&str] = &[
     "KHR_materials_unlit",
     "KHR_materials_emissive_strength",
     "KHR_materials_clearcoat",
+    "KHR_materials_sheen",
     "KHR_materials_transmission",
     "KHR_materials_ior",
     "KHR_materials_volume",
@@ -791,6 +792,7 @@ impl<'a> Doc<'a> {
                 let normal = m.get("normalTexture");
                 let occlusion = m.get("occlusionTexture");
                 let coat = ext.and_then(|e| e.get("KHR_materials_clearcoat"));
+                let sheen = ext.and_then(|e| e.get("KHR_materials_sheen"));
                 let named = |name: &str, key: &str, default: f32| {
                     ext.and_then(|e| e.get(name))
                         .map_or(default, |e| number(e, key, default))
@@ -822,6 +824,12 @@ impl<'a> Doc<'a> {
                         .clamp(0.0, 1.0),
                     clearcoat_roughness: coat
                         .map_or(0.0, |c| number(c, "clearcoatRoughnessFactor", 0.0))
+                        .clamp(0.0, 1.0),
+                    sheen: sheen
+                        .map_or([0.0; 3], |s| floats(s, "sheenColorFactor", [0.0; 3]))
+                        .map(|c| c.clamp(0.0, 1.0)),
+                    sheen_roughness: sheen
+                        .map_or(0.0, |s| number(s, "sheenRoughnessFactor", 0.0))
                         .clamp(0.0, 1.0),
                     transmission: named("KHR_materials_transmission", "transmissionFactor", 0.0)
                         .clamp(0.0, 1.0),
