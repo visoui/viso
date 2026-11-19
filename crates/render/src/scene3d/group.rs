@@ -113,6 +113,11 @@ pub struct SceneMesh {
     pub(crate) extras: Vec<VertexExtra>,
     pub(crate) indices: Vec<u32>,
     pub(crate) lightmap: Option<Lightmap>,
+    /// Its vertices' sky occlusion left to the device
+    /// ([`TracedWorld::occluded`](super::TracedWorld::occluded)): a texel a
+    /// vertex, [`VERTEX_OCCLUSION_WIDTH`](viso_gpu::scene::VERTEX_OCCLUSION_WIDTH)
+    /// to a row.
+    pub(crate) occlusion: Option<Lightmap>,
 }
 
 /// The sun's baked visibility over a still mesh, `width × height` texels
@@ -258,6 +263,7 @@ impl SceneMesh {
             extras,
             indices,
             lightmap: None,
+            occlusion: None,
         }
     }
 
@@ -270,6 +276,7 @@ impl SceneMesh {
             extras: Vec::new(),
             indices: Vec::new(),
             lightmap: None,
+            occlusion: None,
         };
         for (mesh, at) in parts {
             let first = out.vertices.len() as u32;

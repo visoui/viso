@@ -229,11 +229,43 @@ fn emit_vertex_entry(out: &mut String, ir: &ShaderIr) {
                     3 + i
                 );
             }
+            // The textures and samplers the vertex stage reads, at their
+            // slots.
+            if let Some(b) = ir.bindings {
+                for (i, t) in b.textures.iter().enumerate() {
+                    if mentions(ir.vertex_body, t.name) {
+                        let _ = write!(
+                            out,
+                            ",\n                        texture2d<float> {} [[texture({i})]]",
+                            t.name
+                        );
+                    }
+                }
+                for (i, name) in b.samplers.iter().enumerate() {
+                    if mentions(ir.vertex_body, name) {
+                        let _ = write!(
+                            out,
+                            ",\n                        sampler {name} [[sampler({i})]]"
+                        );
+                    }
+                }
+            }
             out.push_str(") {\n");
         }
     }
     push_body(out, ir.vertex_body);
     out.push_str("}\n");
+}
+
+/// Whether `body` names `name`: an identifier of it, not part of a longer
+/// one.
+fn mentions(body: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    body.match_indices(name).any(|(at, _)| {
+        let before = body[..at].chars().next_back();
+        let after = body[at + name.len()..].chars().next();
+        !before.is_some_and(word) && !after.is_some_and(word)
+    })
 }
 
 /// The `fragment float4 fragment_main(...)` entry point. Textured primitives

@@ -14,12 +14,12 @@ use viso_gpu::scene::{
     AO_LEVELS, Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     HOOK_PARAMS, HOOKED_MATERIAL_SIZE, LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH,
     LOCAL_SHADOWS, MATERIAL_BAKED_LAMPS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN,
-    MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
-    MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms, PARTICLE_CHUNK,
-    ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram,
-    Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SLOTS,
-    TaaUniforms, VertexExtra, WaterUniforms, particle_chunk,
+    MATERIAL_IMPOSTOR, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL,
+    MATERIAL_SHEEN, MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
+    PARTICLE_CHUNK, ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS,
+    SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms,
+    TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, particle_chunk,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -1902,6 +1902,42 @@ impl SceneLane {
         Some(targets.color)
     }
 
+    /// `material` over a mesh whose vertices' occlusion `map` the device
+    /// bakes: a copy reading each vertex's texel of the map, baked into
+    /// the occlusion map's slot, as the vertex's ambient occlusion, held in
+    /// `held` with the map; `material` itself for one reading that slot
+    /// its own way.
+    fn occlusion_material<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        material: MaterialId,
+        map: &super::Lightmap,
+        held: &mut Vec<(MaterialId, TextureId, Option<TextureId>)>,
+    ) -> MaterialId {
+        let original = self.material(material).1;
+        let mut uniforms = original.uniforms;
+        let flags = uniforms.flags();
+        let Some(device) = &map.device else {
+            return material;
+        };
+        if flags & (MATERIAL_TERRAIN | MATERIAL_INTERIOR | MATERIAL_IMPOSTOR) != 0 {
+            return material;
+        }
+        let (texture, _) = self.bake_lightmap(backend, [map.width, map.height], device);
+        uniforms.mode[3] = (flags | MATERIAL_VERTEX_OCCLUSION) as f32;
+        uniforms.parallax[1] = map.width as f32;
+        let mut maps = original.maps;
+        maps[3] = Some(texture);
+        let sampler = self
+            .samplers
+            .iter()
+            .find(|(_, id)| *id == original.sampler)
+            .map_or(SamplerDesc::LINEAR_CLAMP, |(d, _)| *d);
+        let id = self.create_material(backend, &uniforms, maps, sampler);
+        held.push((id, texture, None));
+        id
+    }
+
     /// Upload `group`'s instances into a buffer of their own, by mesh,
     /// material and winding.
     fn upload_group<B: GpuBackend>(&mut self, backend: &mut B, group: &SceneGroup) -> GpuGroup {
@@ -1926,7 +1962,12 @@ impl SceneLane {
             .iter()
             .map(|o| {
                 let Some(l) = &o.mesh.lightmap else {
-                    return o.material;
+                    return match &o.mesh.occlusion {
+                        Some(map) => {
+                            self.occlusion_material(backend, o.material, map, &mut lightmaps)
+                        }
+                        None => o.material,
+                    };
                 };
                 let (texture, device_lamps) = match &l.device {
                     Some(d) => self.bake_lightmap(backend, [l.width, l.height], d),
@@ -3277,6 +3318,11 @@ impl SceneLane {
         // A facade's fifth slot holds its rooms' pictures, read its own way.
         if flags & MATERIAL_INTERIOR != 0 {
             flags |= MATERIAL_UNMAPPED << 4;
+        }
+        // A vertex occlusion map in the occlusion map's slot is read by the
+        // vertices.
+        if uniforms.parallax[1] > 0.0 {
+            flags |= MATERIAL_UNMAPPED << 3;
         }
         uniforms.mode[3] = flags as f32;
         let mut bytes = [0u8; MaterialUniforms::SIZE];

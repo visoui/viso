@@ -72,7 +72,7 @@ fn half_area(lo: V3, hi: V3) -> f32 {
 }
 
 /// `p` placed by `at`.
-fn point(at: &Mat4, p: V3) -> V3 {
+pub(crate) fn point(at: &Mat4, p: V3) -> V3 {
     let m = &at.v;
     [
         m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
@@ -82,7 +82,7 @@ fn point(at: &Mat4, p: V3) -> V3 {
 }
 
 /// Normal `n` turned by `normals`, the inverse transpose of a placement.
-fn normal(normals: &Mat4, n: V3) -> V3 {
+pub(crate) fn normal(normals: &Mat4, n: V3) -> V3 {
     let m = &normals.v;
     unit([
         m[0] * n[0] + m[4] * n[1] + m[8] * n[2],
@@ -861,7 +861,8 @@ impl BakeScene {
             for (k, o) in chunk.iter_mut().enumerate() {
                 let v = &mesh.vertices[start + k];
                 let (p, n) = (point(&at, v.position), normal(&normals, v.normal));
-                *o = self.sky(p, n, &bake, (start + k) as u32);
+                // Seeded as the device seeds its texel of the vertex.
+                *o = self.sky(p, n, &bake, (start + k) as u32 ^ 0x5bd1_e995);
             }
         });
         out

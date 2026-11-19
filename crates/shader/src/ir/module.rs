@@ -5120,11 +5120,28 @@ const SCENE_DEPTH_VERTEX_BODY: &str =
     concat!(scene_vertex_head!(), scene_depth_tail!(), "return out;");
 const SCENE_SKINNED_DEPTH_VERTEX_BODY: &str =
     concat!(scene_skinned_head!(), scene_depth_tail!(), "return out;");
+/// The mesh program's vertex occlusion baked on the device: where the
+/// material's `parallax.y` gives its map's width, the vertex's texel of the
+/// map in the occlusion map's slot in place of its color's alpha.
+macro_rules! scene_vertex_occlusion {
+    () => {
+        "\
+uint vo_width = uint(float4(material.parallax).y);
+if (vo_width > 0u) {
+    float2 vo_size = float2(float(vo_width), float(occlusion_tex.get_height()));
+    float2 vo_at = float2(float(vid % vo_width), float(vid / vo_width)) + 0.5;
+    out.vertex_color.w = occlusion_tex.sample(material_samp, vo_at / vo_size).x;
+}
+"
+    };
+}
+
 const SCENE_EXTRA_VERTEX_BODY: &str = concat!(
     scene_vertex_head!(),
     scene_impostor_head!(),
     scene_mesh_tail!(),
     scene_mesh_extra!(),
+    scene_vertex_occlusion!(),
     scene_impostor_mesh_out!(),
     "return out;"
 );

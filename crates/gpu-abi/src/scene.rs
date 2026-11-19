@@ -1354,9 +1354,13 @@ pub struct MaterialUniforms {
     /// RGB, and its roughness.
     pub sheen: [f32; 4],
     /// Under [`MATERIAL_PARALLAX`]: how deep its height (the normal map's
-    /// alpha) reaches, in units of its first texture coordinates; then
-    /// unused; then, under [`MATERIAL_BAKED_SUN`], the lightmap's width and
-    /// height in texels, which its sun field's edge is filtered by.
+    /// alpha) reaches, in units of its first texture coordinates; then,
+    /// above `0`, the width of a vertex occlusion map in the occlusion
+    /// map's slot, baked on the device ([`VERTEX_OCCLUSION_WIDTH`]), which
+    /// the vertex stage reads each vertex's occlusion from in place of its
+    /// color's alpha; then, under [`MATERIAL_BAKED_SUN`], the lightmap's
+    /// width and height in texels, which its sun field's edge is filtered
+    /// by.
     pub parallax: [f32; 4],
     /// The band of each 4 × 4 block's dither thresholds a draw in it keeps
     /// ([`dither_band`]; `0.0` all of them), over what its instances keep:
@@ -2353,11 +2357,11 @@ pub use trace::{
     LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, TRACE_ALBEDO_SLOT, TRACE_DIMS,
     TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_PASSES,
     TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_NORMAL_SLOT, TRACE_STEPS, TRACE_TRIANGLE_TEXELS,
-    TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, bake_sample, shade_lightmap_bake,
-    shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask,
-    shade_lightmap_pack, shade_trace, shade_trace_filter, shade_trace_guide, shade_trace_show,
-    trace_enter, trace_frame, trace_held, trace_luminance, trace_meet, trace_path, trace_pcg,
-    trace_random, trace_ray,
+    TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, VERTEX_OCCLUSION_WIDTH, bake_sample,
+    shade_lightmap_bake, shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp,
+    shade_lightmap_mask, shade_lightmap_pack, shade_trace, shade_trace_filter, shade_trace_guide,
+    shade_trace_show, trace_enter, trace_frame, trace_held, trace_luminance, trace_meet,
+    trace_path, trace_pcg, trace_random, trace_ray, vertex_occlusion_uv,
 };
 pub use water::{
     shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,

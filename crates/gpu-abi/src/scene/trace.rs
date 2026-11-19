@@ -75,6 +75,21 @@ pub const LIGHTMAP_BAKED_SLOT: usize = 6;
 /// The most rays a device lightmap's texel casts toward the sun or the
 /// sky.
 pub const LIGHTMAP_RAYS: u32 = 1024;
+/// The texels a row of a mesh's vertex occlusion baked on the device
+/// holds: vertex `i` at texel `(i % VERTEX_OCCLUSION_WIDTH, i /
+/// VERTEX_OCCLUSION_WIDTH)`, the sky it sees in red.
+pub const VERTEX_OCCLUSION_WIDTH: u32 = 1024;
+
+/// The texture coordinates of vertex `i`'s texel in a vertex occlusion map
+/// `width × height` texels large.
+#[inline]
+pub fn vertex_occlusion_uv(i: u32, width: u32, height: u32) -> [f32; 2] {
+    let (x, y) = (i % width.max(1), i / width.max(1));
+    [
+        (x as f32 + 0.5) / width.max(1) as f32,
+        (y as f32 + 0.5) / height.max(1) as f32,
+    ]
+}
 
 /// The traced view's uniform block, uniform slot 1 of each of its programs'
 /// draws. 304 bytes. A [`TraceFilter`](super::SceneProgram::TraceFilter)

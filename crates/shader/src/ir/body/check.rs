@@ -518,7 +518,7 @@ impl Cx<'_> {
             (Stage::Fragment, "tex") if tc >= 1 => Some((Global::Tex, Ty::Texture)),
             (Stage::Fragment, "dst_tex") if tc >= 2 => Some((Global::DstTex, Ty::Texture)),
             (Stage::Fragment, "samp") if tc >= 1 => Some((Global::Samp, Ty::Sampler)),
-            (stage, name) => {
+            (_, name) => {
                 let b = self.ir.bindings?;
                 if let Some(i) = b.blocks.iter().position(|k| k.name == name) {
                     let block = &b.blocks[i];
@@ -526,9 +526,6 @@ impl Cx<'_> {
                         Global::Block(i as u8, block.name),
                         Ty::Struct(StructName::Block(i as u8)),
                     ));
-                }
-                if stage != Stage::Fragment {
-                    return None;
                 }
                 if let Some(i) = b.textures.iter().position(|t| t.name == name) {
                     return Some((Global::Texture(i as u8, b.textures[i].name), Ty::Texture));

@@ -14,11 +14,13 @@
 
 use std::sync::Arc;
 
-use viso_gpu::scene::{TRACE_MAX_BOUNCES, TraceUniforms, sh_irradiance, trace_random as random};
+use viso_gpu::scene::{
+    TRACE_MAX_BOUNCES, TraceUniforms, VERTEX_OCCLUSION_WIDTH, sh_irradiance, trace_random as random,
+};
 use viso_gpu::{f16_to_f32, f32_to_f16};
 use viso_math::{Mat4, Vec4};
 
-use super::bake::{BakeScene, OcclusionBake, SunBake, frame, parallel, texels};
+use super::bake::{BakeScene, OcclusionBake, SunBake, frame, normal, parallel, point, texels};
 use super::group::{DeviceLightmap, Lightmap, SceneMesh};
 use super::probes::ProbeLight;
 use super::{Camera, Projection};
@@ -184,22 +186,10 @@ impl TracedWorld {
             });
             steps[0].push(across);
             steps[1].push(down);
-            let (hi, lo, n) = match t.map(|t| (t.p, t.n)) {
-                Some((p, n)) => {
-                    let hi = p.map(half);
-                    let lo: [u16; 3] = core::array::from_fn(|k| half(p[k] - f16_to_f32(hi[k])));
-                    let n = n.map(half);
-                    (
-                        [hi[0], hi[1], hi[2], half(1.0)],
-                        [lo[0], lo[1], lo[2], 0],
-                        [n[0], n[1], n[2], 0],
-                    )
-                }
-                None => ([0; 4], [0; 4], [0; 4]),
-            };
-            points[0].push(hi);
-            points[1].push(lo);
-            points[2].push(n);
+            let point = t.map_or([[0; 4]; 3], |t| packed_point(t.p, t.n));
+            for (k, part) in point.into_iter().enumerate() {
+                points[k].push(part);
+            }
         }
         Some(Lightmap {
             width: w,
@@ -219,6 +209,69 @@ impl TracedWorld {
             })),
         })
     }
+}
+
+impl TracedWorld {
+    /// `mesh`, placed by `at`, its vertices' sky occlusion by the world left
+    /// to the device: baked by the render after its group uploads, as
+    /// [`BakeScene::vertex_occlusion`] bakes it (each vertex's rays alike),
+    /// and read by its vertices, which draw in their material occluded by
+    /// it as [`MaterialId::BAKED`](super::MaterialId::BAKED) is by a
+    /// vertex's colour's alpha ([`SceneMesh::occluded`]); open sky where
+    /// the device cannot trace the world. A lightmap of its own holds its
+    /// sky's occlusion in its place, and a terrain, facade or impostor
+    /// material, which reads the occlusion map's slot its own way, takes
+    /// none.
+    pub fn occluded(
+        self: &Arc<Self>,
+        mut mesh: SceneMesh,
+        at: Mat4,
+        bake: OcclusionBake,
+    ) -> SceneMesh {
+        let count = mesh.vertices.len() as u32;
+        let width = VERTEX_OCCLUSION_WIDTH;
+        let height = count.div_ceil(width).max(1);
+        let normals = at.invert().transpose();
+        let mut points = [0, 1, 2].map(|_| vec![[0u16; 4]; (width * height) as usize]);
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            let (p, n) = (point(&at, v.position), normal(&normals, v.normal));
+            for (k, part) in packed_point(p, n).into_iter().enumerate() {
+                points[k][i] = part;
+            }
+        }
+        mesh.occlusion = Some(Lightmap {
+            width,
+            height,
+            sun: Vec::new(),
+            sky: None,
+            field: None,
+            lamps: None,
+            device: Some(Arc::new(DeviceLightmap {
+                world: Arc::clone(self),
+                points,
+                steps: [Vec::new(), Vec::new()],
+                sun: None,
+                sky: Some(bake),
+                lamps: Vec::new(),
+                lamp_bake: super::LampBake::DEFAULT,
+            })),
+        });
+        mesh
+    }
+}
+
+/// A point `p` facing unit `n` as a device bake reads it: `p` rounded to
+/// half floats (alpha `1`, covered), what that rounding left, and `n`.
+fn packed_point(p: [f32; 3], n: [f32; 3]) -> [[u16; 4]; 3] {
+    let half = |v: f32| f32_to_f16(v);
+    let hi = p.map(half);
+    let lo: [u16; 3] = core::array::from_fn(|k| half(p[k] - f16_to_f32(hi[k])));
+    let n = n.map(half);
+    [
+        [hi[0], hi[1], hi[2], half(1.0)],
+        [lo[0], lo[1], lo[2], 0],
+        [n[0], n[1], n[2], 0],
+    ]
 }
 
 impl PartialEq for TracedWorld {

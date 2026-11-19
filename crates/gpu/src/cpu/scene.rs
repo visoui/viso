@@ -32,7 +32,8 @@ use crate::scene::{
     shade_motion_tile, shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts,
     shade_sky, shade_splat, shade_splat_depth, shade_ssr, shade_taa, shade_trace,
     shade_trace_filter, shade_trace_guide, shade_trace_show, shade_water, shade_water_filter,
-    shade_water_trace, skin_vertex, splat_seed, splat_vertex_above, sway, water_vertex,
+    shade_water_trace, skin_vertex, splat_seed, splat_vertex_above, sway, vertex_occlusion_uv,
+    water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -589,6 +590,14 @@ pub(super) fn run<P: Px>(
                 let corner = |k: u32| {
                     let i = read_index(indices, index_format, index_offset + t * 3 + k) as usize;
                     let (mut v, mut uv1, mut color) = fetch(i);
+                    // A vertex occlusion baked on the device: the vertex's
+                    // texel of the map in the occlusion map's slot.
+                    let vo_width = material.parallax[1];
+                    if program.extra() && vo_width > 0.0 {
+                        let height = bound.textures[3].map_or(1, |t| t.height);
+                        let uv = vertex_occlusion_uv(i as u32, vo_width as u32, height);
+                        color[3] = bound.sample(3, uv, [0.0; 2], [0.0; 2])[0];
+                    }
                     if program.extra() && material.flags() & MATERIAL_IMPOSTOR != 0 {
                         // An impostor's corner: facing the eye, its three
                         // views' tiles in its texture coordinates and the

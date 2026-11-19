@@ -153,6 +153,7 @@ impl SceneMesh {
                 extras,
                 indices,
                 lightmap: None,
+                occlusion: None,
             },
             size,
             charts: charts.len(),

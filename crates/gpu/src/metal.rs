@@ -201,8 +201,9 @@ struct MetalPipeline {
     state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     #[allow(dead_code)]
     builtin: BuiltinShader,
-    /// Whether the vertex stage samples the bind group's textures too.
-    vertex_textures: bool,
+    /// The bind group's texture slots (bits `0..16`) and sampler slots
+    /// (bits `16..32`) the vertex stage reads too.
+    vertex_slots: u32,
     /// Its depth test, for a pipeline drawn against a depth attachment.
     depth: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,
     cull: CullMode,
@@ -265,6 +266,30 @@ impl ProgramCompiler for MetalCompiler {
             vertex_textures: desc.abi.vertex_textures,
         })
     }
+}
+
+/// The texture slots (bits `0..16`) and sampler slots (bits `16..32`) the
+/// MSL vertex function `entry` takes: those its signature, up to the body,
+/// binds.
+fn vertex_slots(msl: &str, entry: &str) -> u32 {
+    let Some(at) = msl.find(&format!("vertex VOut {entry}(")) else {
+        return 0;
+    };
+    let signature = &msl[at..];
+    let signature = &signature[..signature.find('{').unwrap_or(signature.len())];
+    let mut slots = 0;
+    for (kind, shift) in [("[[texture(", 0), ("[[sampler(", 16)] {
+        for (at, _) in signature.match_indices(kind) {
+            let rest = &signature[at + kind.len()..];
+            let digits = rest.find(')').map_or("", |end| &rest[..end]);
+            if let Ok(k) = digits.parse::<u32>()
+                && k < 16
+            {
+                slots |= 1 << (k + shift);
+            }
+        }
+    }
+    slots
 }
 
 /// MSL `msl` compiled into a library, or why it did not compile.
@@ -1341,7 +1366,7 @@ impl GpuBackend for MetalBackend {
             .insert(MetalPipeline {
                 state: program.state,
                 builtin: BuiltinShader::Quad,
-                vertex_textures: program.vertex_textures,
+                vertex_slots: if program.vertex_textures { u32::MAX } else { 0 },
                 depth: None,
                 cull: CullMode::None,
                 stride: None,
@@ -1575,7 +1600,7 @@ impl GpuBackend for MetalBackend {
             .insert(MetalPipeline {
                 state,
                 builtin: desc.builtin,
-                vertex_textures: false,
+                vertex_slots: vertex_slots(msl, desc.vertex_entry),
                 depth,
                 cull: desc.cull,
                 stride: Some(layout.stride),
@@ -2325,7 +2350,7 @@ impl MetalBackend {
                         // one of the slots the program declares.
                         unsafe {
                             encoder.setFragmentTexture_atIndex(Some(&t.texture), texture_index);
-                            if pipeline.vertex_textures {
+                            if pipeline.vertex_slots >> texture_index.min(15) & 1 == 1 {
                                 encoder.setVertexTexture_atIndex(Some(&t.texture), texture_index);
                             }
                         }
@@ -2337,7 +2362,7 @@ impl MetalBackend {
                         // program declares.
                         unsafe {
                             encoder.setFragmentSamplerState_atIndex(Some(&s.state), sampler_index);
-                            if pipeline.vertex_textures {
+                            if pipeline.vertex_slots >> (16 + sampler_index.min(15)) & 1 == 1 {
                                 encoder
                                     .setVertexSamplerState_atIndex(Some(&s.state), sampler_index);
                             }

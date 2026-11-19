@@ -263,6 +263,132 @@ fn a_coarse_maps_sun_field_draws_its_shadow_as_a_fine_maps() {
     }
 }
 
+/// A ground of 41 × 41 vertices six units wide under the box, and the
+/// world of both.
+fn grid() -> (SceneMesh, BakeScene) {
+    let n = 40u32;
+    let mut vertices = Vec::new();
+    for y in 0..=n {
+        for x in 0..=n {
+            let at = |k: u32| k as f32 / n as f32 * 6.0 - 3.0;
+            vertices.push(SceneVertex {
+                position: [at(x), 0.0, at(y)],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0; 2],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            });
+        }
+    }
+    let mut indices = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let i = y * (n + 1) + x;
+            indices.extend([i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2]);
+        }
+    }
+    let ground = SceneMesh::new(vertices, &[[0.8, 0.8, 0.8, 1.0]], &indices);
+    let (vertices, indices) = Shape::Cube.geometry();
+    let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+    let block = SceneMesh::new(vertices, &[[0.8, 0.8, 0.8, 1.0]], &indices);
+    let block_at =
+        Mat4::from_translation(vec3(0.0, 0.5, 0.0)).mul(&Mat4::from_scale(Vec3::splat(0.5)));
+    let world = BakeScene::new([(&ground, Mat4::IDENTITY), (&block, block_at)]);
+    (ground, world)
+}
+
+/// `ground` in the baked material, under the box, drawn on `gpu`.
+fn drawn_occluded<B: Device>(gpu: &mut B, ground: &SceneMesh) -> Vec<u8> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8UnormSrgb,
+        render_target: true,
+        label: "occluded",
+    });
+    let mut group = SceneGroup::new();
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    group.push_mesh(
+        &Arc::new(ground.clone()),
+        MaterialId::BAKED,
+        instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+    );
+    let (vertices, indices) = Shape::Cube.geometry();
+    let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+    group.push_mesh(
+        &Arc::new(SceneMesh::new(vertices, &[[0.8, 0.8, 0.8, 1.0]], &indices)),
+        MaterialId::LIT,
+        instance(vec3(0.0, 0.5, 0.0), Quat::IDENTITY, Vec3::splat(0.5), white),
+    );
+    let group = Arc::new(group);
+    let mut f = frame();
+    // Lit by the sky alone, so its occlusion shows.
+    f.lighting.intensity = 0.0;
+    f.push_group(&group);
+    r.swap_scene(SLOT, &mut f);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    for _ in 0..3 {
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    gpu.read(target)
+}
+
+const NEAR: OcclusionBake = OcclusionBake {
+    rays: 64,
+    reach: 1.5,
+};
+
+#[test]
+fn a_meshs_vertex_occlusion_baked_on_the_device_draws_as_the_cpus() {
+    let (ground, world) = grid();
+    let traced = Arc::new(TracedWorld::new(&world).expect("a world"));
+    let sky = world.vertex_occlusion(&ground, Mat4::IDENTITY, NEAR);
+    assert!(sky.iter().any(|&s| s < 0.75), "occluded by the box");
+    let cpu = drawn_occluded(&mut CpuRaster::new(), &ground.clone().occluded(&sky));
+    let on_device = traced.occluded(ground.clone(), Mat4::IDENTITY, NEAR);
+    let device = drawn_occluded(&mut CpuRaster::new(), &on_device);
+    // Darker about the box than the ground left open.
+    let open = drawn_occluded(&mut CpuRaster::new(), &ground);
+    assert!(
+        differing(&open, &device, 6) > 200,
+        "{}",
+        differing(&open, &device, 6)
+    );
+    let off = differing(&cpu, &device, 2);
+    assert!(off * 200 < (W * H) as usize, "{off} pixels apart");
+    for (name, px) in on_devices(&Occluded(on_device)) {
+        let off = differing(&cpu, &px, 3);
+        assert!(
+            off * 200 < (W * H) as usize,
+            "{off} pixels differ between the CPU's occlusion and {name}'s"
+        );
+    }
+}
+
+/// The ground occluded on the device.
+struct Occluded(SceneMesh);
+
+impl Draw for Occluded {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        drawn_occluded(gpu, &self.0)
+    }
+}
+
 /// A lightmap of the ground at two texels a unit.
 struct Coarse(Lightmap);
 
@@ -425,5 +551,112 @@ fn how_long_a_lightmap_takes_on_metal_and_the_cpu() {
         world.triangles(),
         with.saturating_sub(without),
         with_lamps.saturating_sub(with)
+    );
+}
+
+#[test]
+#[ignore]
+#[cfg(target_vendor = "apple")]
+fn how_long_a_vertex_occlusion_takes_on_metal_and_the_cpu() {
+    use viso_gpu::GpuBackend;
+    let Some(mut gpu) = viso_gpu::MetalBackend::try_new() else {
+        return;
+    };
+    // A ground of 401 × 401 vertices under 200 balls.
+    let n = 400u32;
+    let mut vertices = Vec::new();
+    for y in 0..=n {
+        for x in 0..=n {
+            let at = |k: u32| k as f32 * 0.1 - 20.0;
+            vertices.push(SceneVertex {
+                position: [at(x), 0.0, at(y)],
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0; 2],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            });
+        }
+    }
+    let mut indices = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let i = y * (n + 1) + x;
+            indices.extend([i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2]);
+        }
+    }
+    let ground = SceneMesh::new(vertices, &[], &indices);
+    let (vertices, indices) = Shape::Sphere.geometry();
+    let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+    let ball = SceneMesh::new(vertices, &[], &indices);
+    let mut meshes = vec![(&ground, Mat4::IDENTITY)];
+    for k in 0..200 {
+        let (x, z) = ((k % 20) as f32 * 1.8 - 18.0, (k / 20) as f32 * 3.6 - 18.0);
+        meshes.push((
+            &ball,
+            Mat4::from_translation(vec3(x, 0.5, z)).mul(&Mat4::from_scale(Vec3::splat(0.5))),
+        ));
+    }
+    let world = BakeScene::new(meshes);
+    let traced = Arc::new(TracedWorld::new(&world).unwrap());
+    let bake = OcclusionBake::DEFAULT;
+    let t = std::time::Instant::now();
+    let _ = world.vertex_occlusion(&ground, Mat4::IDENTITY, bake);
+    let cpu = t.elapsed();
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
+    r.set_surface_size([64.0, 64.0], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: 64,
+        height: 64,
+        format: TextureFormat::Bgra8UnormSrgb,
+        render_target: true,
+        label: "timed",
+    });
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 64.0,
+    };
+    let mut frame_of = |gpu: &mut viso_gpu::MetalBackend, mesh: &Arc<SceneMesh>| {
+        let mut group = SceneGroup::new();
+        group.push_mesh(
+            mesh,
+            MaterialId::BAKED,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::ONE,
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            ),
+        );
+        let mut f = frame();
+        f.push_group(&Arc::new(group));
+        r.swap_scene(SLOT, &mut f);
+        let t = std::time::Instant::now();
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0; 4], [64.0, 64.0]);
+        let _ = gpu.read(target);
+        t.elapsed()
+    };
+    let plain = Arc::new(ground.clone());
+    frame_of(&mut gpu, &plain);
+    let without = frame_of(&mut gpu, &plain);
+    // The first bake makes the bake pipelines; the second is timed.
+    let warm = Arc::new(traced.occluded(ground.clone(), Mat4::IDENTITY, bake));
+    frame_of(&mut gpu, &warm);
+    let occluded = Arc::new(traced.occluded(ground.clone(), Mat4::IDENTITY, bake));
+    let with = frame_of(&mut gpu, &occluded);
+    eprintln!(
+        "{} vertices, {} triangles, 64 sky rays: CPU {cpu:?}, Metal {:?} more",
+        ground.vertices().len(),
+        world.triangles(),
+        with.saturating_sub(without)
     );
 }
