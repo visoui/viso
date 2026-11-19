@@ -8,10 +8,10 @@ use viso_gpu::scene::{PARTICLE_CHUNK, PARTICLE_WIND_SPEED, ParticleUniforms, Sce
 use viso_gpu::{AddressMode, FilterMode, GpuBackend, SamplerDesc};
 use viso_math::{LinearStraight, Vec3};
 
-use super::MaterialId;
 use super::lane::SceneLane;
 use super::model::ModelImage;
 use super::terrain::maps_on_device;
+use super::{MaterialId, SceneFrame};
 
 /// The most particles one emitter keeps alive.
 pub const MAX_EMITTER_PARTICLES: u32 = 65536;
@@ -326,6 +326,177 @@ impl ParticleEmitter {
             stop: None,
             seed: 0,
             tint: LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+        }
+    }
+}
+
+impl Particles {
+    /// A firework's trail: sparks sprayed behind its shell as it rises.
+    pub fn firework_trail() -> Particles {
+        Particles {
+            rate: 90.0,
+            life: 0.5,
+            life_spread: 0.5,
+            speed: 1.5,
+            spread: 0.3,
+            gravity: 3.0,
+            drag: 2.0,
+            size: [0.04, 0.01],
+            stretch: 0.02,
+            birth: LinearStraight::new(1.0, 0.8, 0.5, 1.0),
+            death: LinearStraight::new(1.0, 0.4, 0.1, 0.0),
+            emission: 8.0,
+            ..Particles::sparks()
+        }
+    }
+
+    /// A firework's burst: stars thrown out every way, slowing in the air,
+    /// falling and fading, white-hot to their color.
+    pub fn firework_burst() -> Particles {
+        Particles {
+            burst: 320,
+            life: 2.2,
+            life_spread: 0.35,
+            fade_in: 0.0,
+            fade_out: 0.5,
+            speed: 11.0,
+            speed_spread: 0.15,
+            spread: PI,
+            gravity: 2.5,
+            drag: 1.6,
+            wind: 0.2,
+            size: [0.07, 0.03],
+            size_spread: 0.3,
+            stretch: 0.025,
+            birth: LinearStraight::new(1.0, 0.95, 0.85, 1.0),
+            death: LinearStraight::new(1.0, 0.75, 0.6, 0.0),
+            emission: 14.0,
+            ..Particles::sparks()
+        }
+    }
+
+    /// A firework's flash: one glow where it bursts, gone in a blink.
+    pub fn firework_flash() -> Particles {
+        Particles {
+            burst: 1,
+            life: 0.18,
+            life_spread: 0.0,
+            fade_in: 0.0,
+            fade_out: 1.0,
+            speed: 0.0,
+            spread: 0.0,
+            gravity: 0.0,
+            drag: 0.0,
+            wind: 0.0,
+            size: [2.5, 4.0],
+            size_spread: 0.0,
+            stretch: 0.0,
+            birth: LinearStraight::new(1.0, 0.9, 0.75, 0.8),
+            death: LinearStraight::new(1.0, 0.9, 0.75, 0.0),
+            emission: 6.0,
+            ..Particles::sparks()
+        }
+    }
+}
+
+/// The materials a [`Firework`] draws in: [`Particles::firework_trail`],
+/// [`Particles::firework_burst`] and [`Particles::firework_flash`], or
+/// looks of one's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FireworkLooks {
+    pub trail: MaterialId,
+    pub burst: MaterialId,
+    pub flash: MaterialId,
+}
+
+/// A firework: a shell launched from `from` at `velocity` at time
+/// `launched`, rising under gravity with its trail, bursting `fuse`
+/// seconds later in stars of `color`. Where everything of it is lies in a
+/// closed form of the time, so any moment of a show is drawn on its own:
+/// seek, scrub or replay one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Firework {
+    pub from: Vec3,
+    /// In world units a second.
+    pub velocity: Vec3,
+    /// Seconds from its launch to its burst.
+    pub fuse: f32,
+    /// When it was launched, in the show's time.
+    pub launched: f64,
+    /// Which stars it bursts in: fireworks of seeds apart differ.
+    pub seed: u32,
+    /// Its stars' color, linear, straight.
+    pub color: LinearStraight,
+}
+
+impl Firework {
+    /// The pull on its shell, in world units a second squared.
+    pub const GRAVITY: f32 = 9.8;
+
+    /// A firework launched straight up from `from` at time `launched` to
+    /// burst at its height's top, `height` up.
+    pub fn up(from: Vec3, height: f32, launched: f64, color: LinearStraight) -> Firework {
+        let speed = (2.0 * Firework::GRAVITY * height.max(0.0)).sqrt();
+        Firework {
+            from,
+            velocity: Vec3::new(0.0, speed, 0.0),
+            fuse: speed / Firework::GRAVITY,
+            launched,
+            seed: 0,
+            color,
+        }
+    }
+
+    /// Where its shell is and how fast it moves `t` seconds after its
+    /// launch.
+    pub fn shell(&self, t: f32) -> (Vec3, Vec3) {
+        let g = Vec3::new(0.0, -Firework::GRAVITY, 0.0);
+        (
+            self.from + self.velocity * t + g * (0.5 * t * t),
+            self.velocity + g * t,
+        )
+    }
+
+    /// Push what of it shows at time `now` (the show's) into `frame`,
+    /// drawn in `looks`: its trail while its sparks live, then its burst
+    /// and its flash where it burst.
+    pub fn push(&self, frame: &mut SceneFrame, looks: &FireworkLooks, now: f64) {
+        let t = now - self.launched;
+        if t < 0.0 {
+            return;
+        }
+        let fuse = f64::from(self.fuse.max(0.0));
+        let (burst_at, burst_v) = self.shell(fuse as f32);
+        // Its trail: past the burst, the emitter runs on where the shell
+        // would have gone, so the sparks it left stay where they were.
+        let (origin, velocity) = if t < fuse {
+            self.shell(t as f32)
+        } else {
+            (burst_at + burst_v * (t - fuse) as f32, burst_v)
+        };
+        let direction = if velocity.length() > 1e-4 {
+            velocity * -1.0
+        } else {
+            Vec3::new(0.0, -1.0, 0.0)
+        };
+        frame.push_particles(ParticleEmitter {
+            particles: looks.trail,
+            origin,
+            direction,
+            velocity,
+            time: t,
+            stop: Some(fuse),
+            seed: self.seed,
+            tint: LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+        });
+        if t >= fuse {
+            for (particles, seed) in [(looks.burst, self.seed), (looks.flash, 0)] {
+                frame.push_particles(ParticleEmitter {
+                    seed,
+                    tint: self.color,
+                    ..ParticleEmitter::new(particles, burst_at, t - fuse)
+                });
+            }
         }
     }
 }

@@ -12,7 +12,8 @@ use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, vec3};
 use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
-    Camera, Flipbook, ParticleEmitter, Particles, SceneFrame, Shadows, Shape, instance,
+    Camera, Firework, FireworkLooks, Flipbook, ParticleEmitter, Particles, Post, SceneFrame,
+    Shadows, Shape, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -298,6 +299,102 @@ fn lit_particles_are_shaded_as_balls() {
     assert!(green(&unlit, right_x).abs_diff(green(&unlit, left_x)) <= 1);
 }
 
+/// A firework launched from the ground to burst 20 up, `now` seconds into
+/// the show, against the night; drawn on `gpu`.
+fn show<B: Device>(gpu: &mut B, now: f64) -> Vec<u8> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "fireworks",
+    });
+    let mut look = |p: Particles| r.create_scene_particles(gpu, &p).expect("they upload");
+    let looks = FireworkLooks {
+        trail: look(Particles::firework_trail()),
+        burst: look(Particles::firework_burst()),
+        flash: look(Particles::firework_flash()),
+    };
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 12.0, 22.0),
+        target: vec3(0.0, 12.0, 0.0),
+        ..Camera::default()
+    };
+    f.background = LinearStraight::new(0.0, 0.0, 0.02, 1.0);
+    f.lighting.shadows = Shadows::NONE;
+    f.post = Post::NONE;
+    Firework::up(
+        vec3(0.0, 0.0, 0.0),
+        20.0,
+        0.0,
+        LinearStraight::new(0.3, 1.0, 0.4, 1.0),
+    )
+    .push(&mut f, &looks, now);
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    gpu.read(target)
+}
+
+/// How far the pixels of `px` brighter than `by` in green reach across,
+/// from the leftmost to the rightmost, and their mean row.
+fn spread(px: &[u8], by: u8) -> (u32, f32) {
+    let (mut lo, mut hi, mut rows, mut n) = (W, 0, 0.0, 0.0);
+    for (i, p) in px.chunks(4).enumerate() {
+        if p[1] > by {
+            let (x, y) = (i as u32 % W, i as u32 / W);
+            lo = lo.min(x);
+            hi = hi.max(x);
+            rows += y as f32;
+            n += 1.0;
+        }
+    }
+    (hi.saturating_sub(lo), rows / f32::max(n, 1.0))
+}
+
+#[test]
+fn a_firework_rises_bursts_and_is_gone_at_any_moment_of_the_show() {
+    let fuse = Firework::up(
+        vec3(0.0, 0.0, 0.0),
+        20.0,
+        0.0,
+        LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+    )
+    .fuse;
+    let at = |t: f32| show(&mut CpuRaster::new(), f64::from(t));
+    let (rising_wide, rising_row) = spread(&at(0.6), 8);
+    let (burst_wide, burst_row) = spread(&at(fuse + 0.6), 30);
+    // Rising, a narrow trail low in the sky; burst, stars wide about where
+    // it topped out, higher.
+    assert!(
+        rising_row > 0.0 && rising_wide < 10 && burst_wide > 20,
+        "{rising_wide} pixels across rising, {burst_wide} burst"
+    );
+    assert!(
+        burst_row < rising_row,
+        "rows: {rising_row} rising, {burst_row} burst"
+    );
+    // Gone when its stars die, and any moment drawn alike on its own.
+    assert_eq!(spread(&at(fuse + 4.0), 8), (0, 0.0));
+    assert_eq!(differing(&at(fuse + 0.6), &at(fuse + 0.6), 0), 0);
+}
+
 struct Emitted;
 
 impl Draw for Emitted {
@@ -314,6 +411,7 @@ impl Draw for Emitted {
             0.4,
         ));
         px.extend(drawn(gpu, Some(&puff(1.0)), 1.0, None, 0.05));
+        px.extend(show(gpu, 2.6));
         px
     }
 }
@@ -324,7 +422,7 @@ fn particles_draw_alike_on_every_device_here() {
     for (device, px) in on_devices(&Emitted) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (3 * W * H) as usize,
+            off * 50 < (4 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

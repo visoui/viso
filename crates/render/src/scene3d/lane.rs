@@ -4450,6 +4450,9 @@ impl SceneLane {
         slot.gi_on = false;
         slot.ssr_on = false;
         slot.ao_on = false;
+        // A texel of the targets, which glass and particles read by too.
+        uniforms.occlusion[1] = 1.0 / size[0] as f32;
+        uniforms.occlusion[2] = 1.0 / size[1] as f32;
         if let (Some(targets), Some(blocks)) = (slot.occlusion, slot.occlusion_blocks) {
             // The light of the fill before, while its picture is still the
             // one this fill draws into, at its size.

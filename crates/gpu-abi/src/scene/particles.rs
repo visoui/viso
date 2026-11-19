@@ -303,7 +303,8 @@ pub(super) fn depth_along(
 /// within `soft` (the view's depth, slot 9). A lit share is lit as a ball
 /// facing the eye by the sun (one tap of the shadow atlas, slot 6, wrapped)
 /// and the sky, the rest glows; all of it times `emission`, exposed,
-/// tone mapped and fogged as a mesh is. An additive share adds its light
+/// tone mapped and fogged as a mesh is; tone mapped, what it glows past
+/// white raises its coverage instead. An additive share adds its light
 /// without covering what lies behind.
 pub fn shade_particle(
     frame: &FrameUniforms,
@@ -381,9 +382,17 @@ pub fn shade_particle(
         }
     }
     let hdr = frame.past_white();
-    let mut c = rgb.map(|v| v * frame.camera[3]);
+    let exposed = rgb.map(|v| v * frame.camera[3]);
+    let mut c = exposed;
     if !hdr {
+        // A picture that cannot hold past white spends a glow's excess on
+        // its coverage, so a small bright spark keeps its light.
         c = tonemap(c);
+        let peak = exposed[0].max(exposed[1]).max(exposed[2]);
+        let held = c[0].max(c[1]).max(c[2]);
+        if peak > held && held > 1e-4 {
+            alpha = (alpha * peak / held).min(1.0);
+        }
     }
     let fog = fog_amount(frame, dist, eye[1], f.world[1]);
     for (i, v) in c.iter_mut().enumerate() {

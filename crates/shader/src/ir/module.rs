@@ -7744,9 +7744,17 @@ if (look.y > 0.0) {
     rgb = rgb * (float3(1.0 - look.y) + light * look.y);
 }
 float4 ambient = float4(u.ambient);
-float3 col = rgb * camera.w;
+float3 exposed = rgb * camera.w;
+float3 col = exposed;
 if (ambient.w < 0.5) {
+    // A picture that cannot hold past white spends a glow's excess on its
+    // coverage, so a small bright spark keeps its light.
     col = tonemap(col);
+    float peak = max(max(exposed.x, exposed.y), exposed.z);
+    float held_peak = max(max(col.x, col.y), col.z);
+    if (peak > held_peak && held_peak > 1e-4) {
+        alpha = min(alpha * peak / held_peak, 1.0);
+    }
 }
 float4 light_color = float4(u.light_color);
 float4 fog_color = float4(u.fog);

@@ -75,7 +75,9 @@ pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, AoQuality, Gi, ScreenReflections};
 pub(crate) use particles::create as create_particles;
-pub use particles::{Flipbook, MAX_EMITTER_PARTICLES, ParticleEmitter, Particles};
+pub use particles::{
+    Firework, FireworkLooks, Flipbook, MAX_EMITTER_PARTICLES, ParticleEmitter, Particles,
+};
 pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, LightShafts, MotionBlur, Outline, Post, ToneCurve,
