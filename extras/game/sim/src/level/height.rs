@@ -244,38 +244,40 @@ impl HeightTile {
             (a.max(0) as u32, b.min(i64::from(n) - 1))
         };
         for bx in &near {
+            // The ground any of its rays can meet the box from: the run
+            // back along each, from ground at or above the tile's lowest,
+            // to where it climbs past the box's top.
+            let (mut x0, mut x1, mut z0, mut z1) = (bx.min[0], bx.max[0], bx.min[2], bx.max[2]);
+            let mut bits = 0u8;
             for (r, d) in rays.iter().enumerate() {
-                let bit = 1u8 << r;
-                if rising & bit == 0 {
-                    continue;
-                }
-                // A ray from ground at or above the tile's lowest meets the
-                // box no farther than where it climbs past the box's top:
-                // only ground within the box's run back along the ray can.
                 let reach = ((bx.max[1] - low) / d[1]).min(SUN_REACH);
-                if reach < 0.0 {
+                if rising & 1 << r == 0 || reach < 0.0 {
                     continue;
                 }
-                let (x0, x1) = (
-                    bx.min[0].min(bx.min[0] - reach * d[0]),
-                    bx.max[0].max(bx.max[0] - reach * d[0]),
-                );
-                let (z0, z1) = (
-                    bx.min[2].min(bx.min[2] - reach * d[2]),
-                    bx.max[2].max(bx.max[2] - reach * d[2]),
-                );
-                let (a0, a1) = span(x0, x1, self.origin[0], w);
-                let (b0, b1) = span(z0, z1, self.origin[1], h);
-                for b in i64::from(b0)..=b1 {
-                    for a in i64::from(a0)..=a1 {
-                        let (a, b) = (a as u32, b as u32);
-                        let k = (b * w + a) as usize;
-                        if out[k] == 0 || open[k] & bit == 0 {
-                            continue;
-                        }
-                        let p = *ground[k].get_or_insert_with(|| self.texel_point(a, b));
-                        if hits([p[0], p[1] + SUN_LIFT, p[2]], *d, bx) {
-                            open[k] &= !bit;
+                bits |= 1 << r;
+                x0 = x0.min(bx.min[0] - reach * d[0]);
+                x1 = x1.max(bx.max[0] - reach * d[0]);
+                z0 = z0.min(bx.min[2] - reach * d[2]);
+                z1 = z1.max(bx.max[2] - reach * d[2]);
+            }
+            if bits == 0 {
+                continue;
+            }
+            let (a0, a1) = span(x0, x1, self.origin[0], w);
+            let (b0, b1) = span(z0, z1, self.origin[1], h);
+            for b in i64::from(b0)..=b1 {
+                for a in i64::from(a0)..=a1 {
+                    let (a, b) = (a as u32, b as u32);
+                    let k = (b * w + a) as usize;
+                    let left = open[k] & bits;
+                    if out[k] == 0 || left == 0 {
+                        continue;
+                    }
+                    let p = *ground[k].get_or_insert_with(|| self.texel_point(a, b));
+                    let from = [p[0], p[1] + SUN_LIFT, p[2]];
+                    for (r, d) in rays.iter().enumerate() {
+                        if left & 1 << r != 0 && hits(from, *d, bx) {
+                            open[k] &= !(1 << r);
                         }
                     }
                 }
@@ -494,13 +496,30 @@ impl HeightTile {
         if near.is_empty() {
             return out;
         }
-        for j in 0..self.rows {
-            for i in 0..self.columns {
-                let p = self.point(i, j);
-                let open = near.iter().fold(1.0, |v, b| v * contact_visibility(p, b));
-                let k = (j * self.columns + i) as usize;
-                out[k] = (f32::from(out[k]) * open + 0.5) as u8;
+        // Each box over only the samples within its reach, in turn, so each
+        // sample takes the same product as from all of them.
+        let mut open = vec![1.0f32; out.len()];
+        let span = |lo: f32, hi: f32, origin: f32, n: u32| {
+            let a = ((lo - CONTACT_REACH - origin) / self.spacing)
+                .floor()
+                .max(0.0) as u32;
+            let b = (((hi + CONTACT_REACH - origin) / self.spacing).ceil() as i64)
+                .min(i64::from(n) - 1);
+            (a, b)
+        };
+        for b in &near {
+            let (i0, i1) = span(b.min[0], b.max[0], self.origin[0], self.columns);
+            let (j0, j1) = span(b.min[2], b.max[2], self.origin[1], self.rows);
+            for j in i64::from(j0)..=j1 {
+                for i in i64::from(i0)..=i1 {
+                    let (i, j) = (i as u32, j as u32);
+                    open[(j * self.columns + i) as usize] *=
+                        contact_visibility(self.point(i, j), b);
+                }
             }
+        }
+        for (o, v) in out.iter_mut().zip(open) {
+            *o = (f32::from(*o) * v + 0.5) as u8;
         }
         out
     }
