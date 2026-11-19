@@ -9230,6 +9230,166 @@ mod tests {
     use super::*;
     use crate::scene3d::{Shape, instance};
 
+    /// What each scene program's pipeline takes to build on Metal, its
+    /// source never seen before (so no cache of the system's holds it),
+    /// then again as built before.
+    #[test]
+    #[ignore]
+    #[cfg(target_vendor = "apple")]
+    fn how_long_each_scene_program_takes_to_build_on_metal() {
+        use viso_gpu::ShaderCode;
+        let Some(mut gpu) = viso_gpu::MetalBackend::try_new() else {
+            return;
+        };
+        let salt = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mut rows = Vec::new();
+        for program in SceneProgram::ALL {
+            let ShaderCode::Msl(source) = scene_program_code(program, gpu.shader_lang()) else {
+                continue;
+            };
+            let salted: &'static str =
+                Box::leak(format!("// {salt} {}\n{source}", program as u32).into_boxed_str());
+            let mut times = [std::time::Duration::ZERO; 2];
+            for (k, code) in [salted, source].into_iter().enumerate() {
+                let desc = PipelineDesc {
+                    label: "timed",
+                    builtin: BuiltinShader::Scene,
+                    variant: program as u32,
+                    code: ShaderCode::Msl(code),
+                    vertex_entry: "vertex_main",
+                    fragment_entry: "fragment_main",
+                    color_format: HDR_FORMAT,
+                    depth: Some(DepthState {
+                        format: TextureFormat::Depth32Float,
+                        compare: CompareFunction::GreaterEqual,
+                        write: true,
+                    }),
+                    cull: CullMode::Back,
+                    blend: BlendMode::Replace,
+                    instance_schema: program.vertex_schema(),
+                };
+                let t = std::time::Instant::now();
+                let _ = scene_pipeline(&mut gpu, &desc);
+                times[k] = t.elapsed();
+            }
+            rows.push((program, source.len(), times));
+        }
+        rows.sort_by_key(|r| core::cmp::Reverse(r.2[0]));
+        let cold: std::time::Duration = rows.iter().map(|r| r.2[0]).sum();
+        let warm: std::time::Duration = rows.iter().map(|r| r.2[1]).sum();
+        for (program, bytes, [c, w]) in &rows {
+            eprintln!("{program:?}: {bytes} bytes, {c:?} new, {w:?} again");
+        }
+        eprintln!("{} programs: {cold:?} new, {warm:?} again", rows.len());
+    }
+
+    /// A program's pipelines for other targets share its library on Metal:
+    /// its source compiles once.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn pipelines_of_one_program_compile_its_source_once_on_metal() {
+        let Some(mut gpu) = viso_gpu::MetalBackend::try_new() else {
+            return;
+        };
+        let program = SceneProgram::LightmapDilate;
+        let desc = |gpu: &viso_gpu::MetalBackend, color_format| PipelineDesc {
+            label: "shared",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32,
+            code: scene_program_code(program, gpu.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format,
+            depth: Some(DepthState {
+                format: TextureFormat::Depth32Float,
+                compare: CompareFunction::Always,
+                write: false,
+            }),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
+            instance_schema: program.vertex_schema(),
+        };
+        let before = gpu.library_compiles();
+        let a = desc(&gpu, TextureFormat::Rgba8Unorm);
+        let first = scene_pipeline(&mut gpu, &a);
+        let b = desc(&gpu, HDR_FORMAT);
+        let second = scene_pipeline(&mut gpu, &b);
+        assert_ne!(first, second);
+        assert_eq!(gpu.library_compiles() - before, 1);
+    }
+
+    /// What a lit scene's first frame takes on Metal, its pipelines built
+    /// then, and how many libraries it compiles.
+    #[test]
+    #[ignore]
+    #[cfg(target_vendor = "apple")]
+    fn how_long_a_first_frame_takes_on_metal() {
+        use crate::{Primitive, Rect, Renderer, SceneDraw};
+        let Some(mut gpu) = viso_gpu::MetalBackend::try_new() else {
+            return;
+        };
+        let (w, h) = (640u32, 360u32);
+        let before = gpu.library_compiles();
+        let made = std::time::Instant::now();
+        let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
+        let made = made.elapsed();
+        r.set_surface_size([w as f32, h as f32], 1.0);
+        let target = gpu.create_texture(&TextureDesc {
+            width: w,
+            height: h,
+            format: TextureFormat::Bgra8UnormSrgb,
+            render_target: true,
+            label: "timed",
+        });
+        let mut frame = SceneFrame::new();
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        let glassy = LinearStraight::new(0.4, 0.6, 1.0, 0.5);
+        for k in 0..20 {
+            let at = Vec3::new(k as f32 - 10.0, 0.5, 0.0);
+            let tint = if k % 3 == 0 { glassy } else { white };
+            frame.push(Shape::Sphere, instance(at, Quat::IDENTITY, Vec3::ONE, tint));
+        }
+        frame.push(
+            Shape::Cube,
+            instance(
+                Vec3::new(0.0, -0.5, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(20.0, 0.5, 20.0),
+                white,
+            ),
+        );
+        r.swap_scene(SceneSlot(0), &mut frame);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: w as f32,
+            h: h as f32,
+        };
+        let draw = |gpu: &mut viso_gpu::MetalBackend, r: &mut Renderer| {
+            let t = std::time::Instant::now();
+            r.upload(
+                gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SceneSlot(0),
+                    revision: 1,
+                    mask: None,
+                })],
+            );
+            r.render_to_texture(gpu, target, [0.0; 4], [w as f32, h as f32]);
+            let _ = gpu.read_texture(target);
+            t.elapsed()
+        };
+        let first = draw(&mut gpu, &mut r);
+        let second = draw(&mut gpu, &mut r);
+        eprintln!(
+            "renderer {made:?}, first frame {first:?} ({} libraries compiled in all), the next {second:?}",
+            gpu.library_compiles() - before
+        );
+    }
+
     #[test]
     fn a_dithered_instance_crossfading_between_levels_splits_its_band() {
         use viso_gpu::scene::dither_band;

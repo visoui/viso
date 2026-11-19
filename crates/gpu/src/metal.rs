@@ -267,20 +267,42 @@ impl ProgramCompiler for MetalCompiler {
     }
 }
 
+/// MSL `msl` compiled into a library, or why it did not compile.
+fn compile_library(
+    device: &ProtocolObject<dyn MTLDevice>,
+    msl: &str,
+    options: &MTLCompileOptions,
+) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, String> {
+    let source = NSString::from_str(msl);
+    device
+        .newLibraryWithSource_options_error(&source, Some(options))
+        .map_err(|e| e.localizedDescription().to_string())
+}
+
 /// A render pipeline state from MSL `msl`, or why it did not build.
 fn build_state(
     device: &ProtocolObject<dyn MTLDevice>,
     msl: &str,
-    (vertex_entry, fragment_entry): (&str, &str),
+    entries: (&str, &str),
     color_format: TextureFormat,
     depth_format: Option<TextureFormat>,
     blend: BlendMode,
     options: &MTLCompileOptions,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
-    let source = NSString::from_str(msl);
-    let library = device
-        .newLibraryWithSource_options_error(&source, Some(options))
-        .map_err(|e| e.localizedDescription().to_string())?;
+    let library = compile_library(device, msl, options)?;
+    state_of(device, &library, entries, color_format, depth_format, blend)
+}
+
+/// A render pipeline state from `library`'s entries, or why it did not
+/// build.
+fn state_of(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    (vertex_entry, fragment_entry): (&str, &str),
+    color_format: TextureFormat,
+    depth_format: Option<TextureFormat>,
+    blend: BlendMode,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
     let vertex_fn = library
         .newFunctionWithName(&NSString::from_str(vertex_entry))
         .ok_or_else(|| format!("no vertex entry `{vertex_entry}`"))?;
@@ -369,6 +391,9 @@ pub struct MetalBackend {
     samplers: SlotMap<MetalSampler>,
     bind_groups: SlotMap<MetalBindGroup>,
     pipelines: SlotMap<MetalPipeline>,
+    /// The library compiled from each standard pipeline's MSL, by its text:
+    /// a program's pipelines for other targets and blends reuse it.
+    libraries: std::collections::HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
     computes: SlotMap<MetalCompute>,
     surfaces: SlotMap<MetalSurface>,
     caps: Caps,
@@ -493,6 +518,7 @@ impl MetalBackend {
             samplers: SlotMap::new(),
             bind_groups: SlotMap::new(),
             pipelines: SlotMap::new(),
+            libraries: std::collections::HashMap::new(),
             computes: SlotMap::new(),
             surfaces: SlotMap::new(),
             caps: Caps {
@@ -1512,18 +1538,29 @@ impl GpuBackend for MetalBackend {
         let ShaderCode::Msl(msl) = desc.code else {
             panic!("the Metal backend compiles MSL, got {:?}", desc.code.lang());
         };
-        let options = MTLCompileOptions::new();
-        let state = build_state(
+        // A program's pipelines (its targets' formats, blends, depths)
+        // share its library: compiled once, the first time.
+        let library = match self.libraries.get(msl) {
+            Some(library) => library.clone(),
+            None => {
+                let library = compile_library(&self.device, msl, &MTLCompileOptions::new())
+                    .unwrap_or_else(|e| {
+                        panic!("the standard pipeline `{}` does not build: {e}", desc.label)
+                    });
+                self.library_compiles.fetch_add(1, Ordering::Relaxed);
+                self.libraries.insert(msl, library.clone());
+                library
+            }
+        };
+        let state = state_of(
             &self.device,
-            msl,
+            &library,
             (desc.vertex_entry, desc.fragment_entry),
             desc.color_format,
             desc.depth.map(|depth| depth.format),
             desc.blend,
-            &options,
         )
         .unwrap_or_else(|e| panic!("the standard pipeline `{}` does not build: {e}", desc.label));
-        self.library_compiles.fetch_add(1, Ordering::Relaxed);
         let depth = desc.depth.map(|depth| {
             let dd = MTLDepthStencilDescriptor::new();
             dd.setDepthCompareFunction(compare_function(depth.compare));
