@@ -62,6 +62,15 @@ pub const TRACE_NORMAL_SLOT: usize = 1;
 pub const TRACE_FILTER_SLOT: usize = 2;
 /// The most wavelet passes the denoising takes.
 pub const TRACE_MAX_PASSES: u32 = 8;
+/// The texture slots of a device lightmap's points, a texel each: where
+/// it lies, rounded to half floats and `1` where a triangle covers it;
+/// what that rounding left; its unit normal.
+pub const LIGHTMAP_POINT_SLOTS: [usize; 3] = [0, 1, 2];
+/// The texture slot the lightmap a dilation pass fills is read from.
+pub const LIGHTMAP_BAKED_SLOT: usize = 6;
+/// The most rays a device lightmap's texel casts toward the sun or the
+/// sky.
+pub const LIGHTMAP_RAYS: u32 = 1024;
 
 /// The traced view's uniform block, uniform slot 1 of each of its programs'
 /// draws. 304 bytes. A [`TraceFilter`](super::SceneProgram::TraceFilter)
@@ -679,6 +688,132 @@ pub fn shade_trace_show(
         c[2].clamp(0.0, 1.0),
         1.0,
     ]
+}
+
+/// Sample `k` of a point's sequence turned by `seed`: two numbers in
+/// `[0, 1)`, the R2 sequence shifted per point by a hash.
+#[inline]
+pub fn bake_sample(k: u32, seed: u32) -> (f32, f32) {
+    const A1: f32 = 0.754_877_7;
+    const A2: f32 = 0.569_840_3;
+    let h = seed.wrapping_mul(0x9E37_79B9) ^ seed >> 15;
+    let h2 = h.wrapping_mul(0x85EB_CA6B) ^ h >> 13;
+    let (r1, r2) = (
+        (h >> 8) as f32 / (1u32 << 24) as f32,
+        (h2 >> 8) as f32 / (1u32 << 24) as f32,
+    );
+    let k = k as f32;
+    ((0.5 + A1 * k + r1).fract(), (0.5 + A2 * k + r2).fract())
+}
+
+/// A [`SceneProgram::LightmapBake`](super::SceneProgram::LightmapBake)
+/// fragment at clip-space point `ndc` of a `t.view[0] × t.view[1]`
+/// lightmap: where a triangle covers its texel, the sky's occlusion in
+/// red and the sun's visibility in green (`1` where not baked) and `1` in
+/// alpha, as the CPU baker takes them (the sun's `t.spare[0]` rays over
+/// its disc toward `t.sun`, the sky's `t.spare[1]` cosine-weighted rays
+/// looking `t.spare[2]`, each a texel's own turn of the sequence); zero
+/// elsewhere.
+pub fn shade_lightmap_bake(t: &TraceUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let (w, h) = (t.view[0], t.view[1]);
+    let (x, y) = pixel_of(ndc, w, h);
+    let uv = [(x + 0.5) / w, (y + 0.5) / h];
+    let read = |slot: usize| tex.sample(slot, uv, [0.0; 2], [0.0; 2]);
+    let [hi, lo, n] = LIGHTMAP_POINT_SLOTS.map(read);
+    if hi[3] < 0.5 {
+        return [0.0; 4];
+    }
+    let p = add(xyz(hi), xyz(lo));
+    let n = unit(xyz(n));
+    let lift = t.world[2];
+    let from = add(p, scale(n, lift));
+    let seed = (y * w + x) as u32;
+    let sun_rays = (t.spare[0] as u32).min(LIGHTMAP_RAYS);
+    let sun = if sun_rays == 0 {
+        1.0
+    } else {
+        let toward = xyz(t.sun);
+        let (tn, bn) = trace_frame(toward);
+        let mut open = 0;
+        for k in 0..sun_rays {
+            let (u, v) = bake_sample(k, seed);
+            let z = 1.0 - u * (1.0 - t.sun[3]);
+            let r = (1.0 - z * z).max(0.0).sqrt();
+            let (s, c) = (v * core::f32::consts::TAU).sin_cos();
+            let dir = add(add(scale(tn, r * c), scale(bn, r * s)), scale(toward, z));
+            if dot(dir, n) > 0.0 && cast(t, tex, from, dir, -0.5 * lift, f32::MAX, true).is_none() {
+                open += 1;
+            }
+        }
+        open as f32 / sun_rays as f32
+    };
+    let sky_rays = (t.spare[1] as u32).min(LIGHTMAP_RAYS);
+    let sky = if sky_rays == 0 {
+        1.0
+    } else {
+        let (tn, bn) = trace_frame(n);
+        let reach = t.spare[2];
+        let mut open = 0;
+        for k in 0..sky_rays {
+            let (u, v) = bake_sample(k, seed ^ 0x5bd1_e995);
+            let (r, phi) = (u.sqrt(), v * core::f32::consts::TAU);
+            let (s, c) = phi.sin_cos();
+            let up = (1.0 - u).max(0.0).sqrt();
+            let dir = add(add(scale(tn, r * c), scale(bn, r * s)), scale(n, up));
+            if cast(t, tex, from, dir, -0.5 * lift, reach, true).is_none() {
+                open += 1;
+            }
+        }
+        open as f32 / sky_rays as f32
+    };
+    [sky, sun, 0.0, 1.0]
+}
+
+/// A [`SceneProgram::LightmapDilate`](super::SceneProgram::LightmapDilate)
+/// fragment at clip-space point `ndc`: a texel of the lightmap read in
+/// slot [`LIGHTMAP_BAKED_SLOT`] as it is where covered (alpha `1`), else
+/// the mean of its covered neighbours', covered now; on the last pass
+/// (`t.spare[3]` 1) one still uncovered all lit.
+pub fn shade_lightmap_dilate(
+    t: &TraceUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let (w, h) = (t.view[0], t.view[1]);
+    let (x, y) = pixel_of(ndc, w, h);
+    let at = |qx: f32, qy: f32| {
+        tex.sample(
+            LIGHTMAP_BAKED_SLOT,
+            [(qx + 0.5) / w, (qy + 0.5) / h],
+            [0.0; 2],
+            [0.0; 2],
+        )
+    };
+    let c = at(x, y);
+    if c[3] > 0.5 {
+        return c;
+    }
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (qx, qy) = (x + dx as f32, y + dy as f32);
+            if (dx == 0 && dy == 0) || qx < 0.0 || qy < 0.0 || qx >= w || qy >= h {
+                continue;
+            }
+            let q = at(qx, qy);
+            if q[3] > 0.5 {
+                sum = add(sum, xyz(q));
+                n += 1.0;
+            }
+        }
+    }
+    if n > 0.0 {
+        [sum[0] / n, sum[1] / n, sum[2] / n, 1.0]
+    } else if t.spare[3] > 0.5 {
+        [1.0, 1.0, 0.0, 1.0]
+    } else {
+        [0.0; 4]
+    }
 }
 
 #[cfg(test)]

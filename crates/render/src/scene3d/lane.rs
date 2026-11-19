@@ -33,6 +33,7 @@ use super::pass::{PassDraw, PassPipelines, PassStage};
 use viso_shader::program::SurfaceHooks;
 use viso_shader::{hooked_scene_program_code, scene_program_code};
 
+mod baking;
 mod traced;
 
 use super::ColorLut;
@@ -311,6 +312,8 @@ pub struct SceneStats {
     pub direct: u32,
     /// Paths a pixel traced into traced views.
     pub traced: u32,
+    /// Lightmaps queued to bake on the device.
+    pub lightmaps_baked: u32,
 }
 
 /// A mesh on the device.
@@ -1631,6 +1634,11 @@ pub(crate) struct SceneLane {
     /// The traced view's pipelines: a path into a history, one shown, a
     /// guide and a filter pass.
     trace_pipelines: Option<[PipelineId; 4]>,
+    /// The lightmaps the device bakes, the worlds it bakes them against,
+    /// and the bake's and a ring's pipelines.
+    bakes: Vec<baking::Bake>,
+    bake_worlds: Vec<baking::BakeWorld>,
+    bake_pipelines: Option<[PipelineId; 2]>,
     /// A fill's shadow casters.
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
@@ -1899,23 +1907,29 @@ impl SceneLane {
                 let Some(l) = &o.mesh.lightmap else {
                     return o.material;
                 };
-                let texture = backend.create_texture(&TextureDesc {
-                    width: l.width,
-                    height: l.height,
-                    format: TextureFormat::Rgba8Unorm,
-                    render_target: false,
-                    label: "scene-lightmap",
-                });
-                let texels: Vec<u8> = match &l.sky {
-                    Some(sky) => l
-                        .sun
-                        .iter()
-                        .zip(sky)
-                        .flat_map(|(&s, &k)| [k, s, 0, 255])
-                        .collect(),
-                    None => l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect(),
+                let texture = match &l.device {
+                    Some(d) => self.bake_lightmap(backend, [l.width, l.height], d),
+                    None => {
+                        let texture = backend.create_texture(&TextureDesc {
+                            width: l.width,
+                            height: l.height,
+                            format: TextureFormat::Rgba8Unorm,
+                            render_target: false,
+                            label: "scene-lightmap",
+                        });
+                        let texels: Vec<u8> = match &l.sky {
+                            Some(sky) => l
+                                .sun
+                                .iter()
+                                .zip(sky)
+                                .flat_map(|(&s, &k)| [k, s, 0, 255])
+                                .collect(),
+                            None => l.sun.iter().flat_map(|&s| [255, s, 0, 255]).collect(),
+                        };
+                        backend.write_texture(texture, 0, 0, l.width, l.height, &texels);
+                        texture
+                    }
                 };
-                backend.write_texture(texture, 0, 0, l.width, l.height, &texels);
                 let original = self.material(o.material).1;
                 let mut uniforms = original.uniforms;
                 let mut flags = uniforms.flags() | MATERIAL_BAKED_SUN | (MATERIAL_UV1 << 3);
@@ -4019,6 +4033,7 @@ impl SceneLane {
 
     fn fill<B: GpuBackend>(&mut self, backend: &mut B, i: usize, size: [u32; 2], max_size: u32) {
         self.fills += 1;
+        self.retire_bakes(backend);
         self.forget_imports(backend);
         if let Some(slot) = self.slots[i].as_mut() {
             for r in &mut slot.retired {
@@ -7348,6 +7363,8 @@ impl SceneLane {
     ) {
         // A new frame's uploads start the budget over.
         self.spent = 0;
+        // Lightmaps baked on the device ahead of every scene reading them.
+        self.encode_bakes(commands, passes);
         for (i, slot) in self.slots.iter_mut().enumerate() {
             let Some(slot) = slot else {
                 continue;

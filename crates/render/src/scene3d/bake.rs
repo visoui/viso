@@ -908,7 +908,7 @@ impl BakeScene {
 
 /// The world position and normal at each texel centre of `size` a triangle
 /// of `mesh` covers at its second texture coordinates.
-fn texels(mesh: &SceneMesh, at: &Mat4, size: [u32; 2]) -> Vec<Option<(V3, V3)>> {
+pub(super) fn texels(mesh: &SceneMesh, at: &Mat4, size: [u32; 2]) -> Vec<Option<(V3, V3)>> {
     let [w, h] = size;
     let normals = at.invert().transpose();
     let mut out = vec![None; (w * h) as usize];

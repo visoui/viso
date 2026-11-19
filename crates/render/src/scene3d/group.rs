@@ -125,6 +125,27 @@ pub struct Lightmap {
     pub(crate) sun: Vec<u8>,
     pub(crate) sky: Option<Vec<u8>>,
     pub(crate) lamps: Option<Vec<[u8; 4]>>,
+    /// What the device bakes it from, for one baked there: its texels'
+    /// points, its sun and sky left to the device.
+    pub(crate) device: Option<Arc<DeviceLightmap>>,
+}
+
+/// A lightmap's texels as the device bakes them
+/// ([`TracedWorld::lightmap`](super::TracedWorld::lightmap)): each texel's
+/// point, rounded to half floats and what that rounding left, and its
+/// normal, against the world; how it takes the sun and the sky.
+#[derive(Debug)]
+pub(crate) struct DeviceLightmap {
+    pub(crate) world: Arc<super::TracedWorld>,
+    pub(crate) points: [Vec<[u16; 4]>; 3],
+    pub(crate) sun: Option<super::SunBake>,
+    pub(crate) sky: Option<super::OcclusionBake>,
+}
+
+impl PartialEq for DeviceLightmap {
+    fn eq(&self, other: &DeviceLightmap) -> bool {
+        core::ptr::eq(self, other)
+    }
 }
 
 impl Lightmap {
@@ -137,13 +158,14 @@ impl Lightmap {
             sun,
             sky: None,
             lamps: None,
+            device: None,
         })
     }
 
     /// The lightmap holding `sky`, the sky's occlusion at each texel (0
     /// none of it, 255 all), too; unchanged where it does not fill it.
     pub fn with_sky(mut self, sky: Vec<u8>) -> Lightmap {
-        if sky.len() == self.sun.len() {
+        if sky.len() == self.sun.len() && self.device.is_none() {
             self.sky = Some(sky);
         }
         self
@@ -155,7 +177,7 @@ impl Lightmap {
     /// mesh's material then takes it over its emission's map. Unchanged
     /// where it does not fill it.
     pub fn with_lamps(mut self, lamps: Vec<[u8; 4]>) -> Lightmap {
-        if lamps.len() == self.sun.len() {
+        if lamps.len() == (self.width * self.height) as usize {
             self.lamps = Some(lamps);
         }
         self
@@ -176,7 +198,7 @@ impl Lightmap {
         [self.width, self.height]
     }
 
-    /// Its texels, row by row.
+    /// Its texels, row by row; none for one baked on the device.
     pub fn sun(&self) -> &[u8] {
         &self.sun
     }

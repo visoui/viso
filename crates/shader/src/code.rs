@@ -27,13 +27,13 @@ use crate::ir::module::{
     scene_detail_ir, scene_detail_skinned_ir, scene_dof_down_ir, scene_dof_gather_ir, scene_dof_ir,
     scene_extra_depth_ir, scene_extra_ir, scene_extra_motion_ir, scene_extra_skinned_depth_ir,
     scene_extra_skinned_ir, scene_extra_skinned_motion_ir, scene_gi_ir, scene_glass_ir,
-    scene_grass_ir, scene_ir, scene_lines_ir, scene_lit_ir, scene_meter_ir, scene_motion_blur_ir,
-    scene_motion_ir, scene_motion_near_ir, scene_motion_streak_ir, scene_motion_tile_ir,
-    scene_outline_ir, scene_particles_ir, scene_post_ir, scene_shaft_march_ir, scene_shafts_ir,
-    scene_skinned_depth_ir, scene_skinned_ir, scene_skinned_motion_ir, scene_sky_ir,
-    scene_splat_depth_ir, scene_splats_ir, scene_ssr_ir, scene_taa_ir, scene_trace_filter_ir,
-    scene_trace_guide_ir, scene_trace_ir, scene_trace_show_ir, scene_water_filter_ir,
-    scene_water_ir, scene_water_trace_ir,
+    scene_grass_ir, scene_ir, scene_lightmap_bake_ir, scene_lightmap_dilate_ir, scene_lines_ir,
+    scene_lit_ir, scene_meter_ir, scene_motion_blur_ir, scene_motion_ir, scene_motion_near_ir,
+    scene_motion_streak_ir, scene_motion_tile_ir, scene_outline_ir, scene_particles_ir,
+    scene_post_ir, scene_shaft_march_ir, scene_shafts_ir, scene_skinned_depth_ir, scene_skinned_ir,
+    scene_skinned_motion_ir, scene_sky_ir, scene_splat_depth_ir, scene_splats_ir, scene_ssr_ir,
+    scene_taa_ir, scene_trace_filter_ir, scene_trace_guide_ir, scene_trace_ir, scene_trace_show_ir,
+    scene_water_filter_ir, scene_water_ir, scene_water_trace_ir,
 };
 use crate::msl::{PrimitiveKind, shader_source};
 
@@ -131,6 +131,8 @@ programs! {
     "scene_trace_show" => scene_trace_show_ir,
     "scene_trace_guide" => scene_trace_guide_ir,
     "scene_trace_filter" => scene_trace_filter_ir,
+    "scene_lightmap_bake" => scene_lightmap_bake_ir,
+    "scene_lightmap_dilate" => scene_lightmap_dilate_ir,
 }
 
 /// The index into [`PROGRAMS`] of `kind`'s program, if it is shaded.

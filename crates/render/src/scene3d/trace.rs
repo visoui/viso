@@ -15,9 +15,11 @@
 use std::sync::Arc;
 
 use viso_gpu::scene::{TRACE_MAX_BOUNCES, TraceUniforms, sh_irradiance, trace_random as random};
+use viso_gpu::{f16_to_f32, f32_to_f16};
 use viso_math::{Mat4, Vec4};
 
-use super::bake::{BakeScene, frame, parallel};
+use super::bake::{BakeScene, OcclusionBake, SunBake, frame, parallel, texels};
+use super::group::{DeviceLightmap, Lightmap, SceneMesh};
 use super::probes::ProbeLight;
 use super::{Camera, Projection};
 
@@ -150,6 +152,61 @@ impl TracedWorld {
     /// The bytes it takes on the device.
     pub fn bytes(&self) -> usize {
         self.texels.len() * 16
+    }
+
+    /// [`BakeScene::lightmap`] of `mesh` in this world, baked on the device
+    /// when a group holding the mesh is uploaded: the texels' points found
+    /// here, the sun's and the sky's rays traced there (each texel turning
+    /// the sequence as the CPU's does, so the two bake alike), the texels
+    /// no triangle covers filled from their neighbours four rings out.
+    /// Where the device cannot trace the world it bakes all lit. `None`
+    /// for a size of no texels.
+    pub fn lightmap(
+        self: &Arc<Self>,
+        mesh: &SceneMesh,
+        at: Mat4,
+        size: [u32; 2],
+        sun: Option<SunBake>,
+        sky: Option<OcclusionBake>,
+    ) -> Option<Lightmap> {
+        let [w, h] = size;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let texels = texels(mesh, &at, size);
+        let half = |v: f32| f32_to_f16(v);
+        let mut points = [0, 1, 2].map(|_| Vec::with_capacity(texels.len()));
+        for t in &texels {
+            let (hi, lo, n) = match t {
+                Some((p, n)) => {
+                    let hi = p.map(half);
+                    let lo: [u16; 3] = core::array::from_fn(|k| half(p[k] - f16_to_f32(hi[k])));
+                    let n = n.map(half);
+                    (
+                        [hi[0], hi[1], hi[2], half(1.0)],
+                        [lo[0], lo[1], lo[2], 0],
+                        [n[0], n[1], n[2], 0],
+                    )
+                }
+                None => ([0; 4], [0; 4], [0; 4]),
+            };
+            points[0].push(hi);
+            points[1].push(lo);
+            points[2].push(n);
+        }
+        Some(Lightmap {
+            width: w,
+            height: h,
+            sun: Vec::new(),
+            sky: None,
+            lamps: None,
+            device: Some(Arc::new(DeviceLightmap {
+                world: Arc::clone(self),
+                points,
+                sun,
+                sky,
+            })),
+        })
     }
 }
 

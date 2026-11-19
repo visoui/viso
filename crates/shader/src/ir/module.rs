@@ -1674,6 +1674,41 @@ const SCENE_TRACE: IrBlock = IrBlock {
     ],
 };
 
+/// A device lightmap's resources past the frame's: the traced view's
+/// block, its texels' points in texture slots 0 to 2, the lightmap a
+/// dilation pass fills in 6 and the world in 8, all through the nearest
+/// sampler.
+static SCENE_LIGHTMAP_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_TRACE],
+    textures: &[
+        IrTexture {
+            name: "point_hi",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "point_lo",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "point_normal",
+            sampler: 2,
+        },
+        unread("unread3"),
+        unread("unread4"),
+        unread("unread5"),
+        IrTexture {
+            name: "baked_tex",
+            sampler: 2,
+        },
+        unread("unread7"),
+        IrTexture {
+            name: "world_tex",
+            sampler: 2,
+        },
+    ],
+    samplers: &["unread_samp0", "unread_samp1", "point_samp"],
+};
+
 /// The traced view's resources past the frame's: its block, the first
 /// surfaces in texture slots 0 and 1, the light a filter pass reads in 2,
 /// the mean so far in 6 and the world in 8, all through the nearest
@@ -2567,6 +2602,34 @@ pub fn scene_trace_filter_ir() -> ShaderIr {
     )
 }
 
+/// A lightmap baked on the device
+/// (`viso_gpu_abi::scene::SceneProgram::LightmapBake`), as
+/// `viso_gpu_abi::scene::shade_lightmap_bake` computes it.
+pub fn scene_lightmap_bake_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_LIGHTMAP_HELPERS,
+        SCENE_LIGHTMAP_BAKE_FRAGMENT_BODY,
+    )
+}
+
+/// One ring of a device lightmap's uncovered texels filled
+/// (`viso_gpu_abi::scene::SceneProgram::LightmapDilate`), as
+/// `viso_gpu_abi::scene::shade_lightmap_dilate` computes it.
+pub fn scene_lightmap_dilate_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        "",
+        SCENE_LIGHTMAP_DILATE_FRAGMENT_BODY,
+    )
+}
+
 /// One axis of the depth-aware blur of the ambient occlusion
 /// (`viso_gpu_abi::scene::SceneProgram::AoBlur`), as
 /// `viso_gpu_abi::scene::shade_ao_blur` computes it.
@@ -3136,7 +3199,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 47] {
+pub fn scene_program_irs() -> [ShaderIr; 49] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3185,6 +3248,8 @@ pub fn scene_program_irs() -> [ShaderIr; 47] {
         scene_trace_show_ir(),
         scene_trace_guide_ir(),
         scene_trace_filter_ir(),
+        scene_lightmap_bake_ir(),
+        scene_lightmap_dilate_ir(),
     ]
 }
 
@@ -10877,3 +10942,162 @@ if (float4(u.ambient).w > 0.5) {
     return float4(min(max(m, float3(0.0)), float3(60000.0)), 1.0);
 }
 return float4(clamp(tonemap(m), 0.0, 1.0), 1.0);";
+
+/// Whether a ray from `off` along `l` meets a triangle of the world
+/// texture within (`tmin`, `far`): `blocked` 1 where it does.
+macro_rules! scene_trace_blocked {
+    () => {
+        "\
+float3 linv = float3(1.0) / l;
+float blocked = 0.0;
+float snode = 0.0;
+for (int walk = 0; walk < 4096 && snode >= 0.0 && blocked < 0.5; ++walk) {
+    float4 na = world_tex.sample(point_samp, world_uv(snode * 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+    float4 nb = world_tex.sample(point_samp, world_uv(snode * 2.0 + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+    if (enter_box(na.xyz, nb.xyz, off, linv, far) >= far) {
+        snode = na.w;
+    } else if (nb.w < 0.0) {
+        snode = snode + 1.0;
+    } else {
+        float first = floor(nb.w / 32.0);
+        float count = nb.w - first * 32.0;
+        for (int j = 0; j < 16 && float(j) < count && blocked < 0.5; ++j) {
+            float sbase = world.x + (first + float(j)) * 6.0;
+            float4 p0 = world_tex.sample(point_samp, world_uv(sbase, rows), gradient2d(float2(0.0), float2(0.0)));
+            float4 e1 = world_tex.sample(point_samp, world_uv(sbase + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            float4 e2 = world_tex.sample(point_samp, world_uv(sbase + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            if (meet(p0.xyz, e1.xyz, e2.xyz, off, l, tmin, far).w > 0.5) {
+                blocked = 1.0;
+            }
+        }
+        snode = na.w;
+    }
+}
+"
+    };
+}
+
+const SCENE_LIGHTMAP_HELPERS: &str = concat!(
+    scene_trace_helpers!(),
+    "
+// Sample `k` of a point's sequence turned by `seed`: the R2 sequence
+// shifted per point by a hash.
+static inline float2 bake_r2(uint k, uint seed) {
+    uint h = (seed * 2654435769u) ^ (seed >> 15u);
+    uint h2 = (h * 2246822507u) ^ (h >> 13u);
+    float r1 = float(h >> 8u) * 0.000000059604645;
+    float r2 = float(h2 >> 8u) * 0.000000059604645;
+    float kk = float(k);
+    return float2(fract(0.5 + 0.7548777 * kk + r1), fract(0.5 + 0.5698403 * kk + r2));
+}
+"
+);
+
+const SCENE_LIGHTMAP_BAKE_FRAGMENT_BODY: &str = concat!(
+    "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float4 world = float4(trace.world);
+float4 spare = float4(trace.spare);
+float4 sunv = float4(trace.sun);
+float rows = world.w;
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
+float4 hi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+if (hi.w < 0.5) {
+    return float4(0.0);
+}
+float3 p = hi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+float3 n = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
+float lift = world.z;
+float3 from = p + n * lift;
+float tmin = -0.5 * lift;
+uint seed = uint(y * w + x);
+int sun_rays = int(min(spare.x, 1024.0));
+float sun = 1.0;
+if (sun_rays > 0) {
+    float3 toward = sunv.xyz;
+    float3 tn = across_t(toward);
+    float3 bn = across_b(toward);
+    float open = 0.0;
+    for (int k = 0; k < 1024 && k < sun_rays; ++k) {
+        float2 r = bake_r2(uint(k), seed);
+        float z = 1.0 - r.x * (1.0 - sunv.w);
+        float sr = sqrt(max(1.0 - z * z, 0.0));
+        float ang = r.y * 6.2831855;
+        float3 l = tn * (sr * cos(ang)) + bn * (sr * sin(ang)) + toward * z;
+        if (dot(l, n) > 0.0) {
+            float3 off = from;
+            float far = 3.0e38;
+",
+    scene_trace_blocked!(),
+    "\
+            if (blocked < 0.5) {
+                open = open + 1.0;
+            }
+        }
+    }
+    sun = open / float(sun_rays);
+}
+int sky_rays = int(min(spare.y, 1024.0));
+float sky = 1.0;
+if (sky_rays > 0) {
+    float3 tn = across_t(n);
+    float3 bn = across_b(n);
+    float open = 0.0;
+    for (int k = 0; k < 1024 && k < sky_rays; ++k) {
+        float2 r = bake_r2(uint(k), seed ^ 1540483477u);
+        float rr = sqrt(r.x);
+        float ang = r.y * 6.2831855;
+        float up = sqrt(max(1.0 - r.x, 0.0));
+        float3 l = tn * (rr * cos(ang)) + bn * (rr * sin(ang)) + n * up;
+        float3 off = from;
+        float far = spare.z;
+",
+    scene_trace_blocked!(),
+    "\
+        if (blocked < 0.5) {
+            open = open + 1.0;
+        }
+    }
+    sky = open / float(sky_rays);
+}
+return float4(sky, sun, 0.0, 1.0);"
+);
+
+const SCENE_LIGHTMAP_DILATE_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+float4 c = baked_tex.sample(point_samp, float2((x + 0.5) / w, (y + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
+if (c.w > 0.5) {
+    return c;
+}
+float3 sum = float3(0.0);
+float k = 0.0;
+for (int dy = -1; dy <= 1; ++dy) {
+    for (int dx = -1; dx <= 1; ++dx) {
+        float qx = x + float(dx);
+        float qy = y + float(dy);
+        if (!(dx == 0 && dy == 0) && qx >= 0.0 && qy >= 0.0 && qx < w && qy < h) {
+            float4 q = baked_tex.sample(point_samp, float2((qx + 0.5) / w, (qy + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
+            if (q.w > 0.5) {
+                sum = sum + q.xyz;
+                k = k + 1.0;
+            }
+        }
+    }
+}
+if (k > 0.0) {
+    return float4(sum / k, 1.0);
+}
+if (float4(trace.spare).w > 0.5) {
+    return float4(1.0, 1.0, 0.0, 1.0);
+}
+return float4(0.0);";

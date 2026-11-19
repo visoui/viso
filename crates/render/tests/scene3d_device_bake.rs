@@ -1,0 +1,296 @@
+//! A lightmap baked on the device ([`TracedWorld::lightmap`]): a ground
+//! under a box, its sun's shadow and its sky's occlusion, draws as the same
+//! lightmap baked on the CPU does, on the CPU raster and each GPU device
+//! here.
+
+mod devices;
+
+use std::sync::Arc;
+
+use devices::{Device, Draw, differing, on_devices};
+use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
+use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
+use viso_render::scene3d::{
+    BakeScene, Camera, Lightmap, MaterialId, OcclusionBake, SceneFrame, SceneGroup, SceneMesh,
+    SceneVertex, Shadows, Shape, SunBake, TracedWorld, Unwrapped, instance,
+};
+use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
+
+const W: u32 = 128;
+const H: u32 = 96;
+const SLOT: SceneSlot = SceneSlot(0);
+
+struct Scene {
+    world: BakeScene,
+    traced: Arc<TracedWorld>,
+    ground: Unwrapped,
+    block: SceneMesh,
+    sun: SunBake,
+    sky: OcclusionBake,
+}
+
+fn scene() -> Scene {
+    let corner = |x: f32, z: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0; 2],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let ground = SceneMesh::new(
+        vec![
+            corner(-3.0, -3.0),
+            corner(3.0, -3.0),
+            corner(-3.0, 3.0),
+            corner(3.0, 3.0),
+        ],
+        &[[0.8, 0.8, 0.8, 1.0]; 4],
+        &[0, 2, 1, 1, 2, 3],
+    );
+    let (vertices, indices) = Shape::Cube.geometry();
+    let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+    let block = SceneMesh::new(vertices, &[[0.8, 0.8, 0.8, 1.0]], &indices);
+    let block_at =
+        Mat4::from_translation(vec3(0.0, 0.5, 0.0)).mul(&Mat4::from_scale(Vec3::splat(0.5)));
+    let world = BakeScene::new([(&ground, Mat4::IDENTITY), (&block, block_at)]);
+    let traced = Arc::new(TracedWorld::new(&world).expect("a world"));
+    let toward = frame().lighting.direction;
+    Scene {
+        world,
+        traced,
+        ground: ground.unwrap(0.05, 256),
+        block,
+        sun: SunBake::new([toward.x, toward.y, toward.z]),
+        sky: OcclusionBake {
+            rays: 64,
+            reach: 1.5,
+        },
+    }
+}
+
+fn frame() -> SceneFrame {
+    let mut frame = SceneFrame::new();
+    frame.camera = Camera {
+        eye: vec3(0.0, 4.0, 6.0),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    frame.background = LinearStraight::new(0.0, 0.0, 1.0, 1.0);
+    frame.lighting.direction = vec3(-1.0, 1.2, 0.0);
+    frame.lighting.shadows = Shadows::NONE;
+    frame
+}
+
+/// The ground lit by `map` and the box on it, drawn on `gpu`.
+fn drawn<B: Device>(gpu: &mut B, s: &Scene, map: &Lightmap) -> Vec<u8> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8UnormSrgb,
+        render_target: true,
+        label: "baked",
+    });
+    let mut group = SceneGroup::new();
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    let ground = Arc::new(s.ground.mesh.clone().with_lightmap(map.clone()));
+    group.push_mesh(
+        &ground,
+        MaterialId::LIT,
+        instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
+    );
+    group.push_mesh(
+        &Arc::new(s.block.clone()),
+        MaterialId::LIT,
+        instance(vec3(0.0, 0.5, 0.0), Quat::IDENTITY, Vec3::splat(0.5), white),
+    );
+    let group = Arc::new(group);
+    let mut f = frame();
+    f.push_group(&group);
+    r.swap_scene(SLOT, &mut f);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    // A few frames: the first bakes, the rest draw over what it baked.
+    for _ in 0..3 {
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    gpu.read(target)
+}
+
+fn baked_on_cpu(s: &Scene) -> Lightmap {
+    let size = s.ground.size;
+    s.world
+        .lightmap(
+            &s.ground.mesh,
+            Mat4::IDENTITY,
+            size,
+            Some(s.sun),
+            Some(s.sky),
+        )
+        .expect("a lightmap")
+}
+
+fn baked_on_device(s: &Scene) -> Lightmap {
+    s.traced
+        .lightmap(
+            &s.ground.mesh,
+            Mat4::IDENTITY,
+            s.ground.size,
+            Some(s.sun),
+            Some(s.sky),
+        )
+        .expect("a lightmap")
+}
+
+#[test]
+fn a_lightmap_baked_on_the_device_draws_as_one_baked_on_the_cpu() {
+    let s = scene();
+    let cpu = drawn(&mut CpuRaster::new(), &s, &baked_on_cpu(&s));
+    let device = drawn(&mut CpuRaster::new(), &s, &baked_on_device(&s));
+    // Shadowed and occluded at all: unlike the ground all lit.
+    let size = s.ground.size;
+    let open = Lightmap::new(size[0], size[1], vec![255; (size[0] * size[1]) as usize]).unwrap();
+    let plain = drawn(&mut CpuRaster::new(), &s, &open);
+    assert!(differing(&plain, &device, 6) > 200);
+    let off = differing(&cpu, &device, 2);
+    assert!(off * 200 < (W * H) as usize, "{off} pixels apart");
+}
+
+struct Baked(Lightmap);
+
+impl Draw for Baked {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        drawn(gpu, &scene(), &self.0)
+    }
+}
+
+#[test]
+fn a_lightmap_baked_on_the_device_draws_alike_on_every_device_here() {
+    let s = scene();
+    let cpu = drawn(&mut CpuRaster::new(), &s, &baked_on_cpu(&s));
+    for (device, px) in on_devices(&Baked(baked_on_device(&s))) {
+        let off = differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU's bake and {device}'s"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+#[cfg(target_vendor = "apple")]
+fn how_long_a_lightmap_takes_on_metal_and_the_cpu() {
+    use viso_gpu::GpuBackend;
+    let Some(mut gpu) = viso_gpu::MetalBackend::try_new() else {
+        return;
+    };
+    let corner = |x: f32, z: f32| SceneVertex {
+        position: [x, 0.0, z],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0; 2],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let ground = SceneMesh::new(
+        vec![
+            corner(-20.0, -20.0),
+            corner(20.0, -20.0),
+            corner(-20.0, 20.0),
+            corner(20.0, 20.0),
+        ],
+        &[[0.8, 0.8, 0.8, 1.0]; 4],
+        &[0, 2, 1, 1, 2, 3],
+    );
+    let (vertices, indices) = Shape::Sphere.geometry();
+    let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+    let ball = SceneMesh::new(vertices, &[], &indices);
+    let mut meshes = vec![(&ground, Mat4::IDENTITY)];
+    for k in 0..200 {
+        let (x, z) = ((k % 20) as f32 * 1.8 - 18.0, (k / 20) as f32 * 3.6 - 18.0);
+        meshes.push((
+            &ball,
+            Mat4::from_translation(vec3(x, 0.5, z)).mul(&Mat4::from_scale(Vec3::splat(0.5))),
+        ));
+    }
+    let world = BakeScene::new(meshes);
+    let traced = Arc::new(TracedWorld::new(&world).unwrap());
+    let unwrapped = ground.unwrap(0.045, 1024);
+    let size = unwrapped.size;
+    let sun = SunBake::new([-1.0, 1.2, 0.0]);
+    let sky = OcclusionBake::DEFAULT;
+    let t = std::time::Instant::now();
+    let _ = world.lightmap(&unwrapped.mesh, Mat4::IDENTITY, size, Some(sun), Some(sky));
+    let cpu = t.elapsed();
+    let map = traced
+        .lightmap(&unwrapped.mesh, Mat4::IDENTITY, size, Some(sun), Some(sky))
+        .unwrap();
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
+    r.set_surface_size([64.0, 64.0], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: 64,
+        height: 64,
+        format: TextureFormat::Bgra8UnormSrgb,
+        render_target: true,
+        label: "timed",
+    });
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 64.0,
+        h: 64.0,
+    };
+    let frame_of = |gpu: &mut viso_gpu::MetalBackend, r: &mut Renderer, mesh: &Arc<SceneMesh>| {
+        let mut group = SceneGroup::new();
+        group.push_mesh(
+            mesh,
+            MaterialId::LIT,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::ONE,
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            ),
+        );
+        let mut f = frame();
+        f.push_group(&Arc::new(group));
+        r.swap_scene(SLOT, &mut f);
+        let t = std::time::Instant::now();
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0; 4], [64.0, 64.0]);
+        let _ = gpu.read(target);
+        t.elapsed()
+    };
+    let lit = Arc::new(unwrapped.mesh.clone().with_lightmap(map));
+    let plain = Arc::new(unwrapped.mesh.clone());
+    frame_of(&mut gpu, &mut r, &plain);
+    let without = frame_of(&mut gpu, &mut r, &plain);
+    let with = frame_of(&mut gpu, &mut r, &lit);
+    eprintln!(
+        "{}×{} texels, {} triangles, 16 sun + 64 sky rays: CPU {cpu:?}, Metal {:?}",
+        size[0],
+        size[1],
+        world.triangles(),
+        with.saturating_sub(without)
+    );
+}

@@ -310,11 +310,20 @@ pub enum SceneProgram {
     /// the light arriving at each first surface parted from the mean, or
     /// an edge-stopping wavelet step over it.
     TraceFilter = 51,
+    /// A lightmap baked on the device ([`shade_lightmap_bake`]): each
+    /// texel's point (slots 0 to 2, [`LIGHTMAP_POINT_SLOTS`]) traced
+    /// against the world (slot 8) for the sun's visibility and the sky's
+    /// occlusion. Uniform slot 1 holds the [`TraceUniforms`].
+    LightmapBake = 52,
+    /// One ring of a device lightmap's texels no triangle covers filled
+    /// from those it does ([`shade_lightmap_dilate`]), the last pass's
+    /// read in slot 6.
+    LightmapDilate = 53,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 52] = [
+    pub const ALL: [SceneProgram; 54] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -367,6 +376,8 @@ impl SceneProgram {
         SceneProgram::TraceShow,
         SceneProgram::TraceGuide,
         SceneProgram::TraceFilter,
+        SceneProgram::LightmapBake,
+        SceneProgram::LightmapDilate,
     ];
 
     /// The vertex layout it reads.
@@ -476,6 +487,8 @@ impl SceneProgram {
                 | SceneProgram::TraceShow
                 | SceneProgram::TraceGuide
                 | SceneProgram::TraceFilter
+                | SceneProgram::LightmapBake
+                | SceneProgram::LightmapDilate
         )
     }
 
@@ -2296,11 +2309,13 @@ pub use splats::{
 };
 pub use sway::sway;
 pub use trace::{
-    TRACE_ALBEDO_SLOT, TRACE_DIMS, TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF,
-    TRACE_MAX_BOUNCES, TRACE_MAX_PASSES, TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_NORMAL_SLOT,
-    TRACE_STEPS, TRACE_TRIANGLE_TEXELS, TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, shade_trace,
-    shade_trace_filter, shade_trace_guide, shade_trace_show, trace_enter, trace_frame, trace_held,
-    trace_luminance, trace_meet, trace_path, trace_pcg, trace_random, trace_ray,
+    LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, TRACE_ALBEDO_SLOT, TRACE_DIMS,
+    TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_PASSES,
+    TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_NORMAL_SLOT, TRACE_STEPS, TRACE_TRIANGLE_TEXELS,
+    TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, bake_sample, shade_lightmap_bake,
+    shade_lightmap_dilate, shade_trace, shade_trace_filter, shade_trace_guide, shade_trace_show,
+    trace_enter, trace_frame, trace_held, trace_luminance, trace_meet, trace_path, trace_pcg,
+    trace_random, trace_ray,
 };
 pub use water::{
     shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,
