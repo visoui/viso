@@ -1955,13 +1955,15 @@ const SCENE_SHAFTS: IrBlock = IrBlock {
         IrField::new("march", IrType::F32X4),
         IrField::new("params", IrType::F32X4),
         IrField::new("reach", IrType::F32X4),
+        IrField::new("lights", IrType::F32X4),
+        IrField::array("volumes", IrType::F32X4, 32),
     ],
 };
 
 /// The light shafts' resources past the frame's: their block, the shadow
-/// atlas in slot 0 and the view's depth in slot 6 through the nearest
-/// sampler, and the march in slot 5 and the picture in slot 7 through the
-/// linear one.
+/// atlas in slot 0, the view's depth in slot 6 and the light map in slot 8
+/// through the nearest sampler, and the march in slot 5 and the picture in
+/// slot 7 through the linear one.
 static SCENE_SHAFTS_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_SHAFTS],
     textures: &[
@@ -1984,6 +1986,10 @@ static SCENE_SHAFTS_BINDINGS: SceneBindings = SceneBindings {
         IrTexture {
             name: "source_tex",
             sampler: 1,
+        },
+        IrTexture {
+            name: "light_tex",
+            sampler: 2,
         },
     ],
     samplers: &["shadow_samp", "linear_samp", "point_samp"],
@@ -5838,6 +5844,70 @@ static inline float3 cascade_point(float4 rx, float4 ry, float4 rz, float3 p) {
 // Whether cascade point `q` lies inside its cascade.
 static inline bool in_cascade(float3 q) {
     return max(abs(q.x), abs(q.y)) < 1.0 && q.z >= 0.0 && q.z <= 1.0;
+}
+
+// Where the light map's texel `i` is.
+static inline float2 light_map_uv(int i, float inv_height) {
+    return float2((float(i & 1023) + 0.5) * (1.0 / 1024.0), (float(i / 1024) + 0.5) * inv_height);
+}
+
+// The Henyey-Greenstein phase of `g` at the cosine `c` between the ray and
+// the way toward the light.
+static inline float hg_phase(float g, float c) {
+    return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * c, 0.0001), 1.5);
+}
+
+// One round of the smoke's integer hash.
+static inline uint smoke_mix(uint h0) {
+    uint h = h0 ^ (h0 >> 16u);
+    h = h * 2146121005u;
+    h = h ^ (h >> 15u);
+    h = h * 2221713035u;
+    h = h ^ (h >> 16u);
+    return h;
+}
+
+// The smoke lattice's value at `x`, `y`, `z`, each modulo 256, in [0, 1).
+static inline float smoke_lattice(int x, int y, int z) {
+    uint ux = uint(x + 1048576) & 255u;
+    uint uy = uint(y + 1048576) & 255u;
+    uint uz = uint(z + 1048576) & 255u;
+    uint h = smoke_mix(((ux * 2376512323u) ^ (uy * 3625334849u)) ^ (uz * 3407524639u));
+    return float(h & 65535u) / 65536.0;
+}
+
+// Value noise at `q`, in lattice units, repeating every 256 of them.
+static inline float smoke_noise(float3 q) {
+    float3 i = floor(q);
+    float3 f = q - i;
+    float3 w = f * f * (float3(3.0) - 2.0 * f);
+    int x = int(i.x);
+    int y = int(i.y);
+    int z = int(i.z);
+    float r00 = mix(smoke_lattice(x, y, z), smoke_lattice(x + 1, y, z), w.x);
+    float r10 = mix(smoke_lattice(x, y + 1, z), smoke_lattice(x + 1, y + 1, z), w.x);
+    float r01 = mix(smoke_lattice(x, y, z + 1), smoke_lattice(x + 1, y, z + 1), w.x);
+    float r11 = mix(smoke_lattice(x, y + 1, z + 1), smoke_lattice(x + 1, y + 1, z + 1), w.x);
+    return mix(mix(r00, r10, w.y), mix(r01, r11, w.y), w.z);
+}
+
+// How thick a fog volume is at `p`, by its four rows: its density softened
+// toward its box's faces, broken up by its drifting noise.
+static inline float volume_thickness(float4 va, float4 vb, float4 vc, float4 vd, float3 p) {
+    float3 d = abs(p - va.xyz);
+    if (d.x >= vb.x || d.y >= vb.y || d.z >= vb.z) {
+        return 0.0;
+    }
+    float3 band = max(vb.xyz * vb.w, float3(0.0001));
+    float3 st = clamp((vb.xyz - d) / band, float3(0.0), float3(1.0));
+    float3 soft = st * st * (float3(3.0) - 2.0 * st);
+    float thick = va.w * soft.x * soft.y * soft.z;
+    if (vc.w > 0.0 && thick > 0.0) {
+        float3 q = p * vd.x + vd.yzw;
+        float n = 0.65 * smoke_noise(q) + 0.35 * smoke_noise(q * 2.0 + float3(17.3));
+        thick = thick * max(1.0 - vc.w + vc.w * 2.0 * n, 0.0);
+    }
+    return thick;
 }"
 );
 
@@ -5846,6 +5916,7 @@ float4 texel = float4(shafts.texel);
 float4 half_texel = float4(shafts.march);
 float4 params = float4(shafts.params);
 float4 reach = float4(shafts.reach);
+float4 lights = float4(shafts.lights);
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 // The first full-size pixel the texel covers: where it marches to.
@@ -5854,13 +5925,18 @@ float2 at = (2.0 * h + float2(0.5)) * texel.xy;
 float4 fog = float4(u.fog);
 float4 light_dir = float4(u.light_dir);
 float4 light_color = float4(u.light_color);
+float4 lparams = float4(u.light_params);
 int steps = int(params.z);
+int volumes = min(int(lights.y), 8);
+float sun_on = light_dir.w > 0.0 ? 1.0 : 0.0;
+float locals = lights.x > 0.5 && lparams.x > 0.0 ? 1.0 : 0.0;
 float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
-// Past white the march keeps the depth it marched to, which the upsample
-// weighs it by.
-float kept = reach.y > 0.5 ? z : 1.0;
-if (fog.w <= 0.0 || params.x <= 0.0 || steps < 1 || light_dir.w <= 0.0) {
-    return float4(0.0, 0.0, 0.0, kept);
+// Without volumes nothing is hidden, and past white the march keeps the
+// depth it marched to instead, which the upsample weighs it by.
+float kept_depth = volumes == 0 && reach.y > 0.5 ? z : 1.0;
+if ((fog.w <= 0.0 && volumes == 0) || params.x <= 0.0 || steps < 1
+    || (sun_on < 0.5 && locals < 0.5 && volumes == 0)) {
+    return float4(0.0, 0.0, 0.0, kept_depth);
 }
 float4 cam = float4(u.camera);
 float3 eye = cam.xyz;
@@ -5879,6 +5955,8 @@ float4 sp = float4(u.shadow_params);
 float4 sa = float4(u.shadow_atlas);
 float4 fm = float4(u.motion);
 float4 amb = float4(u.ambient);
+float g = clamp(params.y, -0.99, 0.99);
+float sun_phase = hg_phase(g, dot(dir, light_dir.xyz));
 // Each cascade's point along the ray, affine in the distance: where it
 // starts and how it moves.
 float3 qa = cascade_point(float4(u.shadow[0]), float4(u.shadow[1]), float4(u.shadow[2]), eye);
@@ -5889,50 +5967,166 @@ float3 da = cascade_point(float4(u.shadow[0]), float4(u.shadow[1]), float4(u.sha
 float3 db = cascade_point(float4(u.shadow[4]), float4(u.shadow[5]), float4(u.shadow[6]), eye + dir) - qb;
 float3 dc = cascade_point(float4(u.shadow[8]), float4(u.shadow[9]), float4(u.shadow[10]), eye + dir) - qc;
 float3 dd = cascade_point(float4(u.shadow[12]), float4(u.shadow[13]), float4(u.shadow[14]), eye + dir) - qd;
-float left = 1.0;
-float gathered = 0.0;
-for (int i = 0; i < steps; ++i) {
-    float t = (float(i) + jitter) * dt;
-    if (t >= amb.z) {
-        float py = eye.y + dir.y * t;
-        float thick = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (py - fm.y), 80.0)) : fog.w;
-        float through = exp(-thick * dt);
-        // The sun at the step: one tap of the nearest cascade holding it.
-        float lit = 1.0;
-        if (sp.x > 0.0) {
-            int k = 0;
-            float3 q = qa + da * t;
-            if (!in_cascade(q)) {
-                k = 1;
-                q = qb + db * t;
+// The sun alone through the frame's fog: its light gathered as one
+// share, colored and turned toward the eye once.
+if (volumes == 0 && locals < 0.5) {
+    float sun_left = 1.0;
+    float sun_gathered = 0.0;
+    for (int i = 0; i < steps; ++i) {
+        float t = (float(i) + jitter) * dt;
+        if (t >= amb.z) {
+            float py = eye.y + dir.y * t;
+            float thick = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (py - fm.y), 80.0)) : fog.w;
+            float kept = exp(-thick * dt);
+            float lit = 1.0;
+            if (sp.x > 0.0) {
+                int k = 0;
+                float3 q = qa + da * t;
                 if (!in_cascade(q)) {
-                    k = 2;
-                    q = qc + dc * t;
+                    k = 1;
+                    q = qb + db * t;
                     if (!in_cascade(q)) {
-                        k = 3;
-                        q = qd + dd * t;
+                        k = 2;
+                        q = qc + dc * t;
+                        if (!in_cascade(q)) {
+                            k = 3;
+                            q = qd + dd * t;
+                        }
                     }
                 }
+                if (in_cascade(q)) {
+                    float e = sp.y;
+                    float tu = clamp((floor((q.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                    float tv = clamp((floor((0.5 - q.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                    float2 st = float2((float(k & 1) + tu) * sa.x, (float(k / 2) + tv) * sa.y);
+                    float reference = q.z - float4(u.shadow[k * 4 + 3]).x;
+                    float held = unpack_depth(shadow_tex.sample(shadow_samp, st, gradient2d(float2(0.0), float2(0.0))));
+                    lit = reference <= held ? 1.0 : 1.0 - sp.x;
+                }
             }
-            if (in_cascade(q)) {
-                float e = sp.y;
-                float tu = clamp((floor((q.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
-                float tv = clamp((floor((0.5 - q.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
-                float2 st = float2((float(k & 1) + tu) * sa.x, (float(k / 2) + tv) * sa.y);
-                float reference = q.z - float4(u.shadow[k * 4 + 3]).x;
-                float held = unpack_depth(shadow_tex.sample(shadow_samp, st, gradient2d(float2(0.0), float2(0.0))));
-                lit = reference <= held ? 1.0 : 1.0 - sp.x;
+            sun_gathered = sun_gathered + sun_left * (1.0 - kept) * lit;
+            sun_left = sun_left * kept;
+        }
+    }
+    float3 sun_light = light_color.xyz * (sun_gathered * sun_phase * params.x * light_dir.w * cam.w);
+    return float4(reach.y > 0.5 ? sun_light : tonemap(sun_light), kept_depth);
+}
+// The sky's irradiance from above, which the volumes take.
+float3 sky = max(float4(u.sh[0]).xyz + float4(u.sh[1]).xyz - float4(u.sh[6]).xyz - float4(u.sh[8]).xyz,
+    float3(0.0)) * amb.x;
+float left = 1.0;
+float through = 1.0;
+float3 gathered = float3(0.0);
+for (int i = 0; i < steps; ++i) {
+    float t = (float(i) + jitter) * dt;
+    float3 p = eye + dir * t;
+    float air = 0.0;
+    if (t >= amb.z && fog.w > 0.0) {
+        air = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (p.y - fm.y), 80.0)) : fog.w;
+    }
+    // The volumes here, and the color they scatter in, by thickness.
+    float thick = 0.0;
+    float3 tint = float3(0.0);
+    for (int vi = 0; vi < volumes; ++vi) {
+        float4 vc = float4(shafts.volumes[vi * 4 + 2]);
+        float tv = volume_thickness(float4(shafts.volumes[vi * 4]), float4(shafts.volumes[vi * 4 + 1]),
+            vc, float4(shafts.volumes[vi * 4 + 3]), p);
+        if (tv > 0.0) {
+            thick = thick + tv;
+            tint = tint + vc.xyz * tv;
+        }
+    }
+    float all_thick = air + thick;
+    if (all_thick > 0.0) {
+        float kept = exp(-all_thick * dt);
+        float scattered = left * (1.0 - kept) / all_thick;
+        float3 reaching = float3(0.0);
+        // The sun at the step: one tap of the nearest cascade holding it.
+        if (sun_on > 0.5) {
+            float lit = 1.0;
+            if (sp.x > 0.0) {
+                int k = 0;
+                float3 q = qa + da * t;
+                if (!in_cascade(q)) {
+                    k = 1;
+                    q = qb + db * t;
+                    if (!in_cascade(q)) {
+                        k = 2;
+                        q = qc + dc * t;
+                        if (!in_cascade(q)) {
+                            k = 3;
+                            q = qd + dd * t;
+                        }
+                    }
+                }
+                if (in_cascade(q)) {
+                    float e = sp.y;
+                    float tu = clamp((floor((q.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                    float tv2 = clamp((floor((0.5 - q.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                    float2 st = float2((float(k & 1) + tu) * sa.x, (float(k / 2) + tv2) * sa.y);
+                    float reference = q.z - float4(u.shadow[k * 4 + 3]).x;
+                    float held = unpack_depth(shadow_tex.sample(shadow_samp, st, gradient2d(float2(0.0), float2(0.0))));
+                    lit = reference <= held ? 1.0 : 1.0 - sp.x;
+                }
+            }
+            reaching = light_color.xyz * (lit * sun_phase * light_dir.w);
+        }
+        // The point and spot lights the step's cluster lists, each by its
+        // falloff, its cone and the phase toward it.
+        if (locals > 0.5) {
+            float4 seen = float4(u.view_proj0) * p.x + float4(u.view_proj1) * p.y
+                + float4(u.view_proj2) * p.z + float4(u.view_proj3);
+            float2 cat = clamp(seen.xy / max(seen.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
+            float4 axis = float4(u.cluster);
+            float depth = dot(axis.xyz, p) + axis.w;
+            float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
+            int cluster = (int(slice) * 9 + int(cat.y * 9.0)) * 16 + int(cat.x * 16.0);
+            float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
+                gradient2d(float2(0.0), float2(0.0)));
+            int hc = cluster & 3;
+            float hh = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
+            float hf = floor(hh * (1.0 / 256.0));
+            int listed_first = int(hf);
+            int listed_n = int(hh - hf * 256.0);
+            float4 et = float4(0.0);
+            for (int le = 0; le < listed_n; ++le) {
+                int entry = listed_first + le;
+                if (le == 0 || (entry & 7) == 0) {
+                    et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
+                        gradient2d(float2(0.0), float2(0.0)));
+                }
+                int ec = (entry / 2) & 3;
+                float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
+                float even = floor(pair * (1.0 / 1024.0));
+                int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
+                float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
+                    gradient2d(float2(0.0), float2(0.0)));
+                float3 to = lp.xyz - p;
+                float d2 = max(dot(to, to), 0.0001);
+                if (d2 < lp.w * lp.w) {
+                    float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
+                        gradient2d(float2(0.0), float2(0.0)));
+                    float3 ll = to * (1.0 / sqrt(d2));
+                    float lq = d2 / (lp.w * lp.w);
+                    float window = clamp(1.0 - lq * lq, 0.0, 1.0);
+                    float llit = window * window / max(d2, 0.01) * hg_phase(g, dot(dir, ll));
+                    if (lc.w > -1.5) {
+                        float4 ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
+                            gradient2d(float2(0.0), float2(0.0)));
+                        float cone = clamp((0.0 - dot(ll, ld.xyz) - lc.w) / max(ld.w - lc.w, 0.0001), 0.0, 1.0);
+                        llit = llit * (cone * cone);
+                    }
+                    reaching = reaching + lc.xyz * llit;
+                }
             }
         }
-        gathered = gathered + left * (1.0 - through) * lit;
-        left = left * through;
+        gathered = gathered + (float3(air) + tint) * scattered * reaching + tint * scattered * sky;
+        left = left * kept;
+        through = through * exp(-thick * dt);
     }
 }
-float g = clamp(params.y, -0.99, 0.99);
-float cosv = dot(dir, light_dir.xyz);
-float phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosv, 0.0001), 1.5);
-float3 light = light_color.xyz * (gathered * phase * params.x * light_dir.w * cam.w);
-return float4(reach.y > 0.5 ? light : tonemap(light), kept);";
+float3 light = gathered * (params.x * cam.w);
+return float4(reach.y > 0.5 ? light : tonemap(light), volumes == 0 ? kept_depth : through);";
 
 const SCENE_SHAFTS_FRAGMENT_BODY: &str = "\
 float4 texel = float4(shafts.texel);
@@ -5943,24 +6137,35 @@ float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
 float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
 
-// The march's four nearest texels, each weighed bilinearly and, past white,
-// by how near the depth it marched to is the pixel's.
+// The march's four nearest texels, each weighed bilinearly and by how near
+// the depth it marched to is the pixel's.
+bool volumes = float4(shafts.lights).y > 0.5;
 float2 f = uv / half_texel.xy - float2(0.5);
 float2 base = floor(f);
 float2 fr = f - base;
-float3 sum = float3(0.0);
+float4 sum = float4(0.0);
 float weight = 0.0;
 for (int k = 0; k < 4; ++k) {
     float2 o = float2(float(k & 1), float(k / 2));
     float2 h = clamp(base + o, float2(0.0), half_texel.zw - float2(1.0));
     float2 bw = mix(float2(1.0) - fr, fr, o);
     float4 l = march_tex.sample(linear_samp, (h + float2(0.5)) * half_texel.xy, gradient2d(float2(0.0), float2(0.0)));
-    float w = reach.y > 0.5 ? bw.x * bw.y / (0.02 + abs(l.w - z) / max(z, 0.000001)) + 0.000001 : bw.x * bw.y + 0.000001;
-    sum = sum + l.xyz * w;
+    // With volumes the march holds what they let through, and the depth it
+    // marched to is read again; without, past white, it holds that depth.
+    float w = bw.x * bw.y + 0.000001;
+    if (volumes) {
+        float2 mat = (2.0 * h + float2(0.5)) * texel.xy;
+        float mz = 1.0 - unpack_depth(depth_tex.sample(point_samp, mat, gradient2d(float2(0.0), float2(0.0))));
+        w = bw.x * bw.y / (0.02 + abs(mz - z) / max(z, 0.000001)) + 0.000001;
+    } else if (reach.y > 0.5) {
+        w = bw.x * bw.y / (0.02 + abs(l.w - z) / max(z, 0.000001)) + 0.000001;
+    }
+    sum = sum + l * w;
     weight = weight + w;
 }
-float3 light = sum / weight;
-float3 rgb = reach.y > 0.5 ? c.xyz + light : c.xyz + light * (float3(1.0) - c.xyz);
+float4 lw = sum / weight;
+float3 kept = c.xyz * (volumes ? lw.w : 1.0);
+float3 rgb = reach.y > 0.5 ? kept + lw.xyz : kept + lw.xyz * (float3(1.0) - kept);
 float alpha = max(c.w, min(max(rgb.x, max(rgb.y, rgb.z)), 1.0));
 return float4(rgb, alpha);";
 

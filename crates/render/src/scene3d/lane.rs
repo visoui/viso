@@ -856,7 +856,7 @@ struct PostTargets {
     /// With light shafts, the picture with them, their march, and the
     /// shadow atlas they read.
     shafted: Option<[TextureId; 2]>,
-    shaft_atlas: Option<TextureId>,
+    shaft_atlas: Option<[TextureId; 2]>,
     /// How many light and display passes it runs, and with them the
     /// pictures through them, in turn.
     passes: (usize, usize),
@@ -4577,11 +4577,14 @@ impl SceneLane {
             .lut
             .clone()
             .map(|table| self.lut(backend, &table));
-        // The light shafts read the shadow atlas, or in full light none.
-        let shaft_atlas = post
-            .shafts
-            .on()
-            .then(|| shadow_texture.unwrap_or(shared.white));
+        // The light shafts read the shadow atlas and the light map, or in
+        // full light none.
+        let shaft_atlas = post.shafts.on().then(|| {
+            [
+                shadow_texture.unwrap_or(shared.white),
+                slot.light_map.unwrap_or(shared.white),
+            ]
+        });
         if slot.post.as_ref().is_some_and(|c| {
             !chained
                 || c.size != size
@@ -4762,8 +4765,17 @@ impl SceneLane {
                     } else {
                         0.0
                     };
-                    let block_of =
-                        post::shaft_uniforms(&post.shafts, size, used, hdr, drawn.invert().v, turn);
+                    let volumes =
+                        super::fog::volume_rows(&slot.frame.fog_volumes, &slot.frame.wind);
+                    let block_of = post::shaft_uniforms(
+                        &post.shafts,
+                        size,
+                        used,
+                        hdr,
+                        drawn.invert().v,
+                        turn,
+                        volumes,
+                    );
                     let mut shaft_bytes = [0u8; ShaftUniforms::SIZE];
                     block_of.write_to(&mut shaft_bytes);
                     backend.write_buffer(block, 0, &shaft_bytes);
@@ -5809,7 +5821,7 @@ fn make_post<B: GpuBackend>(
     highlight: bool,
     motion_blur: bool,
     lut: Option<TextureId>,
-    shaft_atlas: Option<TextureId>,
+    shaft_atlas: Option<[TextureId; 2]>,
     (light, display): (&[u8], &[u8]),
 ) -> PostTargets {
     let shafts = shaft_atlas.is_some();
@@ -5973,10 +5985,11 @@ fn make_post<B: GpuBackend>(
             Binding::Uniform(block),
             Binding::Uniform(shared.spare),
         ];
-        // The light shafts read the shadow atlas in slot 0.
-        let atlas = match step.kind {
-            StepKind::ShaftMarch => shaft_atlas.unwrap_or(shared.white),
-            _ => shared.white,
+        // The light shafts' march reads the shadow atlas in slot 0 and the
+        // light map in slot 8.
+        let [atlas, light_map] = match (step.kind, shaft_atlas) {
+            (StepKind::ShaftMarch, Some(read)) => read,
+            _ => [shared.white; 2],
         };
         bindings.push(Binding::Texture(atlas));
         bindings.extend([Binding::Texture(shared.white); 3]);
@@ -5993,7 +6006,7 @@ fn make_post<B: GpuBackend>(
             Binding::Texture(second),
             Binding::Texture(depth),
             Binding::Texture(resolve(step.source, h)),
-            Binding::Texture(shared.white),
+            Binding::Texture(light_map),
             Binding::Texture(shared.white),
             Binding::Sampler(first),
             Binding::Sampler(shared.linear),

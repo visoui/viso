@@ -14,9 +14,9 @@ use std::time::Instant;
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    BakeScene, Camera, DepthOfField, Grass, GrassField, Highlight, Light, LightShafts, Material,
-    MaterialId, MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh,
-    ScreenReflections, Shadows, Shape, Water, instance,
+    BakeScene, Camera, DepthOfField, FogVolume, Grass, GrassField, Highlight, Light, LightShafts,
+    Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame,
+    SceneMesh, ScreenReflections, Shadows, Shape, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -130,7 +130,17 @@ fn run_through(
     water: Option<Water>,
 ) {
     run_through_with(
-        name, lights, casting, moving, shadows, post, probes, mirrors, water, None,
+        name,
+        lights,
+        casting,
+        moving,
+        shadows,
+        post,
+        probes,
+        mirrors,
+        water,
+        None,
+        &[],
     );
 }
 
@@ -147,6 +157,7 @@ fn run_through_with(
     mirrors: ScreenReflections,
     water: Option<Water>,
     grass: Option<Grass>,
+    volumes: &[FogVolume],
 ) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
@@ -198,6 +209,7 @@ fn run_through_with(
             ..w
         });
         next.grass = grass.clone();
+        next.fog_volumes.extend_from_slice(volumes);
         next.wind.time = f64::from(f) / 60.0;
         if let Some(glossy) = glossy {
             next.push_with(
@@ -301,6 +313,16 @@ fn what_the_post_chain_costs() {
                 "temporal + shafts",
                 Post {
                     shafts: LightShafts::HAZE,
+                    ..Post::TEMPORAL
+                },
+            ),
+            (
+                "temporal + shafts, sun alone",
+                Post {
+                    shafts: LightShafts {
+                        local_lights: false,
+                        ..LightShafts::HAZE
+                    },
                     ..Post::TEMPORAL
                 },
             ),
@@ -529,6 +551,38 @@ fn what_grass_costs() {
                 ScreenReflections::NONE,
                 None,
                 grass,
+                &[],
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_smoke_costs() {
+    let on = Shadows::default();
+    let post = Post {
+        shafts: LightShafts::HAZE,
+        ..Post::TEMPORAL
+    };
+    let smoke = [
+        FogVolume::smoke(vec3(-6.0, 3.0, 0.0), vec3(5.0, 3.0, 5.0)),
+        FogVolume::mist(vec3(6.0, 1.0, 4.0), vec3(8.0, 1.0, 8.0)),
+    ];
+    for _ in 0..6 {
+        for (name, volumes) in [("shafts", &[][..]), ("shafts + smoke + mist", &smoke[..])] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                post,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                volumes,
             );
         }
     }

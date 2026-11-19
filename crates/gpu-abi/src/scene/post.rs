@@ -6,11 +6,11 @@
 //! order.
 
 use super::screen::{unproject, view_depth};
-use super::shade::{cascade_point, in_cascade};
+use super::shade::{cascade_point, cluster_entry, cluster_span, in_cascade, light_texel};
 use super::{
-    DofUniforms, FrameUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
-    SceneTextures, ShadowTile, ShaftUniforms, TaaUniforms, ToneCurve, dot, length, motion_texel,
-    read_motion, scale, sub, tone_curve, tonemap, unpack_depth,
+    DofUniforms, FOG_VOLUMES, FrameUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms,
+    SHADOW_CASCADES, SceneTextures, ShadowTile, ShaftUniforms, TaaUniforms, ToneCurve, cluster_of,
+    dot, length, motion_texel, read_motion, scale, sub, tone_curve, tonemap, unpack_depth,
 };
 
 /// The target coordinate of clip-space `ndc`, `y` down.
@@ -691,20 +691,105 @@ fn marched_at(s: &ShaftUniforms, h: [f32; 2]) -> [f32; 2] {
     ]
 }
 
+/// One round of the smoke's integer hash.
+#[inline]
+fn smoke_mix(mut h: u32) -> u32 {
+    h ^= h >> 16;
+    h = h.wrapping_mul(2_146_121_005);
+    h ^= h >> 15;
+    h = h.wrapping_mul(2_221_713_035);
+    h ^= h >> 16;
+    h
+}
+
+/// The value at lattice point `x`, `y`, `z` (each taken modulo 256), in
+/// `[0, 1)`.
+#[inline]
+fn smoke_lattice(x: i32, y: i32, z: i32) -> f32 {
+    let at = |v: i32| ((v + 1_048_576) as u32) & 255;
+    let h = smoke_mix(
+        at(x).wrapping_mul(2_376_512_323)
+            ^ at(y).wrapping_mul(3_625_334_849)
+            ^ at(z).wrapping_mul(3_407_524_639),
+    );
+    (h & 65535) as f32 / 65536.0
+}
+
+/// Value noise at `q`, in lattice units, repeating every 256 of them:
+/// the lattice's values interpolated with a smooth step.
+fn smoke_noise(q: [f32; 3]) -> f32 {
+    let i = q.map(f32::floor);
+    let f: [f32; 3] = core::array::from_fn(|k| q[k] - i[k]);
+    let w = f.map(|t| t * t * (3.0 - 2.0 * t));
+    let (x, y, z) = (i[0] as i32, i[1] as i32, i[2] as i32);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let row = |dy: i32, dz: i32| {
+        lerp(
+            smoke_lattice(x, y + dy, z + dz),
+            smoke_lattice(x + 1, y + dy, z + dz),
+            w[0],
+        )
+    };
+    lerp(
+        lerp(row(0, 0), row(1, 0), w[1]),
+        lerp(row(0, 1), row(1, 1), w[1]),
+        w[2],
+    )
+}
+
+/// How thick fog volume `k` of `s` is at `p`, per world unit: its density,
+/// softened toward its box's faces over its edge, broken up by its noise
+/// drifting with the wind.
+fn volume_thickness(s: &ShaftUniforms, k: usize, p: [f32; 3]) -> f32 {
+    let [cx, cy, cz, density] = s.volumes[k * 4];
+    let [hx, hy, hz, edge] = s.volumes[k * 4 + 1];
+    let d = [(p[0] - cx).abs(), (p[1] - cy).abs(), (p[2] - cz).abs()];
+    if d[0] >= hx || d[1] >= hy || d[2] >= hz {
+        return 0.0;
+    }
+    let soft = |d: f32, h: f32| {
+        let band = (edge * h).max(1e-4);
+        let t = ((h - d) / band).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mut thick = density * soft(d[0], hx) * soft(d[1], hy) * soft(d[2], hz);
+    let noise = s.volumes[k * 4 + 2][3];
+    if noise > 0.0 && thick > 0.0 {
+        let [inv, ox, oy, oz] = s.volumes[k * 4 + 3];
+        let q = [p[0] * inv + ox, p[1] * inv + oy, p[2] * inv + oz];
+        let n = 0.65 * smoke_noise(q)
+            + 0.35 * smoke_noise([q[0] * 2.0 + 17.3, q[1] * 2.0 + 17.3, q[2] * 2.0 + 17.3]);
+        thick *= (1.0 - noise + noise * 2.0 * n).max(0.0);
+    }
+    thick
+}
+
+/// The Henyey-Greenstein phase of `g` at the cosine `cos` between the
+/// view's ray and the way toward the light, `1` alike every way.
+#[inline]
+fn phase(g: f32, cos: f32) -> f32 {
+    (1.0 - g * g) / (1.0 + g * g - 2.0 * g * cos).max(1e-4).powf(1.5)
+}
+
 /// The light shafts' march at clip-space `ndc` of a target half the
-/// picture's size: the sun's light the frame's fog scatters toward the eye
-/// along the ray to the surface the view's depth (slot 6) holds at the
-/// first full-size pixel the texel covers, or `reach` through none.
+/// picture's size: the light the frame's air scatters toward the eye along
+/// the ray to the surface the view's depth (slot 6) holds at the first
+/// full-size pixel the texel covers, or `reach` through none; and in
+/// alpha how much of what lies past it the fog volumes let through, or
+/// without volumes, past white, the depth it marched to.
 ///
 /// The ray is marched in `steps` even steps, each started a share of a
 /// step in by the texel's interleaved gradient noise, turned by the
-/// march's own share: at each the fog is as thick as the frame's fog is
-/// there (thinning with height as it does, none before its start), the
-/// light it scatters is the light the air before it left times the share
-/// the step takes, and the sun reaches it as the shadow atlas holds
-/// ([`sun_reach`]). What is gathered goes toward the eye by the
-/// Henyey-Greenstein phase of the angle between the ray and the sun, in
-/// the sun's color and intensity, exposed as the frame is; tone mapped
+/// march's own share: at each the air is as thick as the frame's fog is
+/// there (thinning with height as it does, none before its start) and its
+/// fog volumes ([`volume_thickness`]) are; the light it scatters is the
+/// light the air before it left times the share the step takes, in the
+/// fog's white and the volumes' colors by how much of it each holds. The
+/// sun reaches it as the shadow atlas holds ([`sun_reach`]), toward the
+/// eye by the Henyey-Greenstein phase of the angle between the ray and
+/// the sun; the point and spot lights its cluster lists (the light map,
+/// slot 8) by their falloff and cone, each by the phase toward it; and the
+/// volumes take the sky from above. Exposed as the frame is; tone mapped
 /// where the picture is.
 pub fn shade_shaft_march(
     frame: &FrameUniforms,
@@ -717,12 +802,19 @@ pub fn shade_shaft_march(
     let at = marched_at(s, h);
     let density = frame.fog[3];
     let steps = s.params[2] as i32;
-    let z = view_depth(tex, at);
-    // Past white the march keeps the depth it marched to, which the
-    // upsample weighs it by.
+    let volumes = (s.lights[1] as usize).min(FOG_VOLUMES);
+    let sun = frame.light_dir[3] > 0.0;
+    let locals = s.lights[0] > 0.5 && frame.light_params[0] > 0.0;
     let hdr = s.reach[1] > 0.5;
-    let kept = if hdr { z } else { 1.0 };
-    if density <= 0.0 || s.params[0] <= 0.0 || steps < 1 || frame.light_dir[3] <= 0.0 {
+    let z = view_depth(tex, at);
+    // Without volumes nothing is hidden, and past white the march keeps
+    // the depth it marched to instead, which the upsample weighs it by.
+    let kept = if volumes == 0 && hdr { z } else { 1.0 };
+    if (density <= 0.0 && volumes == 0)
+        || s.params[0] <= 0.0
+        || steps < 1
+        || !(sun || locals || volumes > 0)
+    {
         return [0.0, 0.0, 0.0, kept];
     }
     let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
@@ -745,47 +837,131 @@ pub fn shade_shaft_march(
     let noise = 52.982_918 * (0.067_110_56 * h[0] + 0.005_837_15 * h[1]).fract();
     let jitter = (noise.fract() + s.params[3]).fract();
     let (k, height, start) = (frame.light_color[3], frame.motion[1], frame.ambient[2]);
-    let (mut left, mut gathered) = (1.0f32, 0.0f32);
+    let g = s.params[1].clamp(-0.99, 0.99);
+    let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
+    let sun_phase = phase(g, dot(dir, l));
+    // The sun alone through the frame's fog: its light gathered as one
+    // share, colored and turned toward the eye once.
+    if volumes == 0 && !locals {
+        let (mut left, mut gathered) = (1.0f32, 0.0f32);
+        for i in 0..steps {
+            let t = (i as f32 + jitter) * dt;
+            if t < start {
+                continue;
+            }
+            let p = [
+                eye[0] + dir[0] * t,
+                eye[1] + dir[1] * t,
+                eye[2] + dir[2] * t,
+            ];
+            let thick = if k > 0.0 {
+                density * (-k * (p[1] - height)).min(80.0).exp()
+            } else {
+                density
+            };
+            let kept = (-thick * dt).exp();
+            gathered += left * (1.0 - kept) * sun_reach(frame, p, tex, 0);
+            left *= kept;
+        }
+        let a = gathered * sun_phase * s.params[0] * frame.light_dir[3] * frame.camera[3];
+        let light = [
+            frame.light_color[0] * a,
+            frame.light_color[1] * a,
+            frame.light_color[2] * a,
+        ];
+        let m = if hdr { light } else { tonemap(light) };
+        return [m[0], m[1], m[2], kept];
+    }
+    let sh = &frame.sh;
+    let sky: [f32; 3] = core::array::from_fn(|c| {
+        (sh[0][c] + sh[1][c] - sh[6][c] - sh[8][c]).max(0.0) * frame.ambient[0]
+    });
+    let (mut left, mut through) = (1.0f32, 1.0f32);
+    let mut light = [0.0f32; 3];
     for i in 0..steps {
         let t = (i as f32 + jitter) * dt;
-        if t < start {
-            continue;
-        }
         let p = [
             eye[0] + dir[0] * t,
             eye[1] + dir[1] * t,
             eye[2] + dir[2] * t,
         ];
-        let thick = if k > 0.0 {
+        let fog = if t < start || density <= 0.0 {
+            0.0
+        } else if k > 0.0 {
             density * (-k * (p[1] - height)).min(80.0).exp()
         } else {
             density
         };
-        let kept = (-thick * dt).exp();
-        gathered += left * (1.0 - kept) * sun_reach(frame, p, tex, 0);
+        // The volumes here, and the color they scatter in, by thickness.
+        let (mut thick, mut tint) = (0.0f32, [0.0f32; 3]);
+        for v in 0..volumes {
+            let tv = volume_thickness(s, v, p);
+            if tv > 0.0 {
+                thick += tv;
+                for (c, out) in tint.iter_mut().enumerate() {
+                    *out += tv * s.volumes[v * 4 + 2][c];
+                }
+            }
+        }
+        let all = fog + thick;
+        if all <= 0.0 {
+            continue;
+        }
+        let kept = (-all * dt).exp();
+        let scattered = left * (1.0 - kept) / all;
+        let mut reach = [0.0f32; 3];
+        if sun {
+            let shadow = sun_reach(frame, p, tex, 0) * sun_phase * frame.light_dir[3];
+            for (c, r) in reach.iter_mut().enumerate() {
+                *r += frame.light_color[c] * shadow;
+            }
+        }
+        if locals {
+            let (first, listed) = cluster_span(frame, cluster_of(frame, p), tex);
+            for e in first..first + listed {
+                let li = cluster_entry(frame, e, tex);
+                let lp = light_texel(frame, li, 0, tex);
+                let to = sub([lp[0], lp[1], lp[2]], p);
+                let d2 = dot(to, to).max(0.0001);
+                if d2 >= lp[3] * lp[3] {
+                    continue;
+                }
+                let lc = light_texel(frame, li, 1, tex);
+                let ll = scale(to, 1.0 / d2.sqrt());
+                let q = d2 / (lp[3] * lp[3]);
+                let window = (1.0 - q * q).clamp(0.0, 1.0);
+                let mut lit = window * window / d2.max(0.01) * phase(g, dot(dir, ll));
+                if lc[3] > -1.5 {
+                    let ld = light_texel(frame, li, 2, tex);
+                    let cone = ((0.0 - dot(ll, [ld[0], ld[1], ld[2]]) - lc[3])
+                        / (ld[3] - lc[3]).max(0.0001))
+                    .clamp(0.0, 1.0);
+                    lit *= cone * cone;
+                }
+                for (c, r) in reach.iter_mut().enumerate() {
+                    *r += lc[c] * lit;
+                }
+            }
+        }
+        for c in 0..3 {
+            light[c] += (fog + tint[c]) * scattered * reach[c] + tint[c] * scattered * sky[c];
+        }
         left *= kept;
+        through *= (-thick * dt).exp();
     }
-    let g = s.params[1].clamp(-0.99, 0.99);
-    let cos = dot(
-        dir,
-        [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]],
-    );
-    let phase = (1.0 - g * g) / (1.0 + g * g - 2.0 * g * cos).max(1e-4).powf(1.5);
-    let a = gathered * phase * s.params[0] * frame.light_dir[3] * frame.camera[3];
-    let light = [
-        frame.light_color[0] * a,
-        frame.light_color[1] * a,
-        frame.light_color[2] * a,
-    ];
+    let a = s.params[0] * frame.camera[3];
+    let light = light.map(|v| v * a);
     let m = if hdr { light } else { tonemap(light) };
-    [m[0], m[1], m[2], kept]
+    [m[0], m[1], m[2], if volumes == 0 { kept } else { through }]
 }
 
 /// The light shafts over the picture at clip-space `ndc`: the picture
 /// (slot 7) and the march (slot 5) about the pixel, its four nearest
-/// texels weighed bilinearly and, past white, each by how near the depth
-/// it marched to (its alpha) is the pixel's, relative to it; added to a
-/// picture past white, screened over a tone mapped one.
+/// texels weighed bilinearly and each by how near the depth it marched to
+/// (with volumes read again from the view's depth, slot 6, else past white
+/// its alpha) is the pixel's, relative to it; the picture times what the
+/// fog volumes let through, then the light added past white, screened over
+/// a tone mapped picture.
 pub fn shade_shafts(s: &ShaftUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = uv_of(ndc);
     let c = tap(tex, 7, uv, [s.texel[2], s.texel[3]]);
@@ -793,7 +969,8 @@ pub fn shade_shafts(s: &ShaftUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     let f = [uv[0] / s.march[0] - 0.5, uv[1] / s.march[1] - 0.5];
     let base = [f[0].floor(), f[1].floor()];
     let fr = [f[0] - base[0], f[1] - base[1]];
-    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+    let volumes = s.lights[1] > 0.5;
+    let (mut sum, mut weight) = ([0.0f32; 4], 0.0f32);
     for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
         let h = [
             (base[0] + x).clamp(0.0, s.march[2] - 1.0),
@@ -807,21 +984,29 @@ pub fn shade_shafts(s: &ShaftUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
             [0.0; 2],
             [0.0; 2],
         );
-        let w = if s.reach[1] > 0.5 {
+        // With volumes the march holds what they let through, and the
+        // depth it marched to is read again; without, past white, it holds
+        // that depth.
+        let w = if volumes {
+            let marched = view_depth(tex, marched_at(s, h));
+            bilinear / (0.02 + (marched - z).abs() / z.max(1e-6)) + 1e-6
+        } else if s.reach[1] > 0.5 {
             bilinear / (0.02 + (l[3] - z).abs() / z.max(1e-6)) + 1e-6
         } else {
             bilinear + 1e-6
         };
-        for i in 0..3 {
+        for i in 0..4 {
             sum[i] += l[i] * w;
         }
         weight += w;
     }
-    let light = sum.map(|v| v / weight);
+    let l = sum.map(|v| v / weight);
+    let through = if volumes { l[3] } else { 1.0 };
+    let kept: [f32; 3] = core::array::from_fn(|i| c[i] * through);
     let rgb: [f32; 3] = if s.reach[1] > 0.5 {
-        core::array::from_fn(|i| c[i] + light[i])
+        core::array::from_fn(|i| kept[i] + l[i])
     } else {
-        core::array::from_fn(|i| c[i] + light[i] * (1.0 - c[i]))
+        core::array::from_fn(|i| kept[i] + l[i] * (1.0 - kept[i]))
     };
     let alpha = c[3].max(rgb[0].max(rgb[1]).max(rgb[2]).min(1.0));
     [rgb[0], rgb[1], rgb[2], alpha]

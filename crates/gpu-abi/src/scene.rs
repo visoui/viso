@@ -1351,7 +1351,7 @@ pub struct OutlineUniforms {
 }
 
 /// The light shafts' uniform block, uniform slot 1 of a
-/// [`SceneProgram::ShaftMarch`] or [`SceneProgram::Shafts`] draw. 128
+/// [`SceneProgram::ShaftMarch`] or [`SceneProgram::Shafts`] draw. 656
 /// bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
@@ -1373,7 +1373,21 @@ pub struct ShaftUniforms {
     /// How far a march reaches, in world units; `1.0` where the picture
     /// is past white, else tone mapped; then unused.
     pub reach: [f32; 4],
+    /// `1.0` where the march gathers the point and spot lights, else
+    /// `0.0`; how many of [`volumes`](Self::volumes) it passes through;
+    /// then unused.
+    pub lights: [f32; 4],
+    /// The fog volumes, four rows each: the centre of its box and its
+    /// density per world unit; its half size and the share of it over
+    /// which it thins out toward its faces; the linear color it scatters
+    /// and how much its noise breaks it up (`0.0` none); one over its
+    /// noise's feature size and the noise's drift, in its lattice's units,
+    /// modulo the 256 it repeats over.
+    pub volumes: [[f32; 4]; 4 * FOG_VOLUMES],
 }
+
+/// The most fog volumes a frame's light shafts pass through.
+pub const FOG_VOLUMES: usize = 8;
 
 /// The screen's reflections' uniform block, uniform slot 1 of a
 /// [`SceneProgram::Ssr`] draw. 176 bytes.
@@ -1729,7 +1743,7 @@ as_bytes!(TaaUniforms, 160);
 as_bytes!(MotionUniforms, 96);
 as_bytes!(DofUniforms, 112);
 as_bytes!(OutlineUniforms, 96);
-as_bytes!(ShaftUniforms, 128);
+as_bytes!(ShaftUniforms, 656);
 as_bytes!(SsrUniforms, 176);
 as_bytes!(WaterUniforms, 480);
 as_bytes!(GrassUniforms, 224);

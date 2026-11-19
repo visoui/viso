@@ -32,6 +32,7 @@ mod bodies;
 mod clusters;
 mod cull;
 mod environment;
+mod fog;
 mod grass;
 mod group;
 mod lane;
@@ -58,6 +59,7 @@ use bodies::BodiesRef;
 pub use bodies::{BODY_PAGE, BodySet, SceneBodies};
 pub use cull::GPU_CULL_ROWS;
 pub use environment::Environment;
+pub use fog::FogVolume;
 pub use grass::{Grass, GrassField};
 use group::GroupRef;
 pub use group::{Lightmap, SceneGroup, SceneMesh};
@@ -401,8 +403,11 @@ pub struct SceneFrame {
     pub water: Option<Water>,
     /// A grass, drawn with the opaque meshes.
     pub grass: Option<Grass>,
-    /// The wind swaying its grass.
+    /// The wind swaying its grass and drifting its smoke.
     pub wind: Wind,
+    /// Boxes of mist and smoke the light shafts pass through, the first
+    /// [`FOG_VOLUMES`](viso_gpu::scene::FOG_VOLUMES) of them.
+    pub fog_volumes: Vec<FogVolume>,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     skinned: Vec<SkinnedDraw>,

@@ -26,7 +26,8 @@
 
 pub use viso_gpu::scene::ToneCurve;
 use viso_gpu::scene::{
-    DofUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms, SHAFT_STEPS, ShaftUniforms,
+    DofUniforms, FOG_VOLUMES, MotionBlurUniforms, OutlineUniforms, PostUniforms, SHAFT_STEPS,
+    ShaftUniforms,
 };
 use viso_math::LinearStraight;
 
@@ -116,6 +117,9 @@ pub struct LightShafts {
     pub steps: u32,
     /// How far a ray is marched, in world units: the sky's no farther.
     pub reach: f32,
+    /// Whether the point and spot lights scatter in the fog too, each by
+    /// the lights its cluster lists at every step.
+    pub local_lights: bool,
 }
 
 impl LightShafts {
@@ -124,6 +128,7 @@ impl LightShafts {
         forward: 0.6,
         steps: 16,
         reach: 64.0,
+        local_lights: true,
     };
 
     /// A haze the sun shines through.
@@ -1128,6 +1133,7 @@ pub(crate) fn shaft_uniforms(
     hdr: bool,
     inv_view_proj: [f32; 16],
     turn: f32,
+    volumes: (usize, [[f32; 4]; 4 * FOG_VOLUMES]),
 ) -> ShaftUniforms {
     let u = level_used(used, size, 0);
     let (hs, hu) = (level_size(size, 1), level_used(used, size, 1));
@@ -1152,6 +1158,13 @@ pub(crate) fn shaft_uniforms(
             turn,
         ],
         reach: [shafts.reach.max(0.0), f32::from(u8::from(hdr)), 0.0, 0.0],
+        lights: [
+            f32::from(u8::from(shafts.local_lights)),
+            volumes.0 as f32,
+            0.0,
+            0.0,
+        ],
+        volumes: volumes.1,
     }
 }
 
@@ -1455,6 +1468,7 @@ mod tests {
             true,
             [0.0; 16],
             0.25,
+            (0, [[0.0; 4]; 4 * FOG_VOLUMES]),
         );
         assert_eq!(u.march, [1.0 / 32.0, 1.0 / 16.0, 25.0, 16.0]);
         assert_eq!(u.params, [1.0, 0.6, 16.0, 0.25]);
