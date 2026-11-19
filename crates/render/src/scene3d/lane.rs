@@ -4189,10 +4189,7 @@ impl SceneLane {
             0
         };
         self.retire_luts(backend);
-        let look = match slot.frame.lut.clone() {
-            Some(table) => Some(self.lut(backend, &table)),
-            None => None,
-        };
+        let look = slot.frame.lut.clone().map(|table| self.lut(backend, &table));
         if slot.post.as_ref().is_some_and(|c| {
             !chained
                 || c.size != size
