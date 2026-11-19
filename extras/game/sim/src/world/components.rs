@@ -5,7 +5,7 @@
 //! `.vs` reads them through the world's natives, and snapshots, rollback and
 //! the world hash carry them with every other component.
 
-use viso_math::{Quat, Vec2, Vec3};
+use viso_math::{Quat, Vec2, Vec3, Vec4};
 
 use crate::EntityId;
 use crate::storage::ComponentId;
@@ -192,6 +192,91 @@ impl Default for Character {
             step_height: super::STEP_UP,
             on_floor: false,
             ground: NOBODY,
+        }
+    }
+}
+
+crate::component! {
+    "viso::game::physics::Vehicle",
+    /// A dynamic body carried on four wheels, each a ray down its local
+    /// `-y` from a spring: front left, front right, rear left and rear
+    /// right, `track` either side of its centre and its `axles` (front,
+    /// rear) metres ahead (`-z`) and behind it, hung at `mount` on its `y`.
+    /// A wheel's spring gives `travel` metres below its rest, at `hertz`
+    /// for a quarter of the body's mass, damped by `damping` (1 is
+    /// critical); its tyre of `radius` grips by `grip` times its load. Its
+    /// engine pushes it at up to `power` metres a second per second on its
+    /// driven wheels ([`Vehicle::REAR`], [`FRONT`](Vehicle::FRONT) or
+    /// [`ALL`](Vehicle::ALL)), its brakes at up to `brake`, and its front
+    /// wheels turn up to `steer` degrees.
+    ///
+    /// `throttle` and `turn` are this tick's, in `-1..=1` (a turn right
+    /// above 0), added up by the systems and consumed by the Physics phase:
+    /// a throttle against its motion brakes. What the last step found: each
+    /// wheel's spring `compression` in metres (0 off the ground) and its
+    /// `speed` ahead in metres a second.
+    pub struct Vehicle {
+        pub track: f32,
+        pub axles: Vec2,
+        pub mount: f32,
+        pub radius: f32,
+        pub travel: f32,
+        pub hertz: f32,
+        pub damping: f32,
+        pub grip: f32,
+        pub power: f32,
+        pub brake: f32,
+        pub steer: f32,
+        pub driven: u16,
+        pub throttle: f32,
+        pub turn: f32,
+        pub compression: Vec4,
+        pub speed: f32
+    }
+}
+
+impl Vehicle {
+    /// Its driven wheels: the rear, the front or all four.
+    pub const REAR: u16 = 0;
+    pub const FRONT: u16 = 1;
+    pub const ALL: u16 = 2;
+
+    /// A car of `half` extents: wheels at its corners a fifth in, hung at
+    /// its floor.
+    pub fn car(half: Vec3) -> Vehicle {
+        Vehicle {
+            track: half.x * 0.85,
+            axles: Vec2::new(half.z * 0.7, half.z * 0.7),
+            mount: -half.y * 0.5,
+            radius: (half.y * 0.6).clamp(0.05, 0.6),
+            travel: (half.y * 0.5).clamp(0.05, 0.5),
+            hertz: 1.6,
+            damping: 0.45,
+            grip: 1.0,
+            power: 8.0,
+            brake: 12.0,
+            steer: 32.0,
+            driven: Vehicle::REAR,
+            throttle: 0.0,
+            turn: 0.0,
+            compression: Vec4::ZERO,
+            speed: 0.0,
+        }
+    }
+
+    /// Where wheel `k` hangs in its body's frame.
+    pub fn mount_of(&self, k: usize) -> Vec3 {
+        let x = if k.is_multiple_of(2) { -self.track } else { self.track };
+        let z = if k < 2 { -self.axles.x } else { self.axles.y };
+        Vec3::new(x, self.mount, z)
+    }
+
+    /// Whether wheel `k` is driven.
+    pub fn drives(&self, k: usize) -> bool {
+        match self.driven {
+            Vehicle::FRONT => k < 2,
+            Vehicle::ALL => true,
+            _ => k >= 2,
         }
     }
 }

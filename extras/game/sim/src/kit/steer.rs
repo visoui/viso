@@ -479,6 +479,10 @@ impl GameWorld {
         }
         let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
         let (throttle, turn) = (finite(throttle), finite(steer));
+        // A body on wheels is driven through them.
+        if self.drive_wheels(writer, id, throttle, turn)? {
+            return Ok(());
+        }
         let s = match self.part_of::<Steer>(writer, id) {
             Some(s) if s.mode == VEHICLE => Steer {
                 throttle: s.throttle + throttle,

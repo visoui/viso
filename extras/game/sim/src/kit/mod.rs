@@ -7,9 +7,10 @@
 //! one layer:
 //!
 //! - Simulation: `terrain`, `sprite`, `sprite_frame`, `wander`, `chase`,
-//!   `patrol`, `idle`, `drive` are `action`s that buffer ordinary world
-//!   commands under the calling system (spawns, a sprite's cell, and the
-//!   steering the step lowers to `walk`), committed and
+//!   `patrol`, `idle`, `drive`, `vehicle` are `action`s that buffer
+//!   ordinary world commands under the calling system (spawns, a sprite's
+//!   cell, the steering the step lowers to `walk`, and the wheels a rigid
+//!   body is driven on), committed and
 //!   discarded like hand-written ones; `facing` reads the committed world.
 //!   All reproduce on every target.
 //! - Presentation: `camera`, `shake`, `burst`, `emit`, `stop_emit`, the
@@ -45,6 +46,7 @@ pub(crate) mod steer;
 mod synth;
 mod terrain;
 pub mod vehicle_sound;
+pub mod wheels;
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -85,6 +87,7 @@ pub use synth::{
 };
 pub use terrain::{Sculpt, Terrain};
 pub use vehicle_sound::{EnginePreset, EngineSpec, Surface, VehicleInput, VehicleSound};
+pub use wheels::Wheels;
 
 use steer::{Chase, Control, Patrol, Wander};
 
@@ -282,7 +285,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 87] = [
+static KIT_METHODS: [NativeFunction; 88] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -371,6 +374,11 @@ static KIT_METHODS: [NativeFunction; 87] = [
     simulation(
         viso_behavior::native!(action "drive" |_cx, this: Obj<Kit>, id: EntityId, throttle: f64, steer: f64| -> () {
             this.world.drive(id, throttle as f32, steer as f32)
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "vehicle" |_cx, this: Obj<Kit>, id: EntityId, wheels: Wheels| -> () {
+            this.world.vehicle(id, wheels)
         }),
     ),
     simulation(viso_behavior::native!(fn "facing" |_cx, this: Obj<Kit>, id: EntityId| -> Vec3 {
@@ -977,6 +985,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::value("CameraRig", &CAMERA_RIG_METHODS),
         NativeType::value("Terrain", &TERRAIN_METHODS),
         NativeType::value("Sprite", &sprite::SPRITE_METHODS),
+        NativeType::value("Wheels", &wheels::WHEELS_METHODS),
         <Atmosphere as NativeData>::TYPE,
         <Precipitation as NativeData>::TYPE,
         NativeType::new("AnimGraph", &anim::ANIM_GRAPH_METHODS),
@@ -1025,6 +1034,7 @@ pub const SIMULATION_METHODS: &[&str] = &[
     "patrol",
     "idle",
     "drive",
+    "vehicle",
     "facing",
     "go_to",
     "arrived",

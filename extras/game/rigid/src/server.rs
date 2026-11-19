@@ -43,6 +43,7 @@ use crate::save::Held;
 
 pub(crate) mod joints;
 mod shapes;
+mod vehicles;
 
 pub(crate) use joints::JointEntry;
 use shapes::{Geometry, Part, add_shape, collider_bits, parts_hash};
@@ -306,6 +307,8 @@ pub struct Rigid {
     one_ways: Arc<RwLock<OneWays>>,
     /// The threads it steps on.
     workers: u32,
+    /// The vehicles, read each sync in query order.
+    vehicles: Vec<vehicles::Wheeled>,
 }
 
 impl fmt::Debug for Rigid {
@@ -370,6 +373,7 @@ impl Rigid {
             planar: false,
             workers: 1,
             one_ways,
+            vehicles: Vec::new(),
         }
     }
 
@@ -495,6 +499,7 @@ impl Rigid {
         self.parts.clear();
         self.part_rows = 0;
         self.targets.clear();
+        self.vehicles.clear();
         self.geometry.forget();
     }
 
@@ -1439,6 +1444,7 @@ impl Physics for Rigid {
         let since = self.since;
         self.read(world);
         self.read_joints(world.store(), since);
+        self.read_vehicles(world.store());
     }
 
     fn step(&mut self, step: &mut PhysicsStep<'_>) {
@@ -1451,6 +1457,7 @@ impl Physics for Rigid {
         }
         self.walk(dt);
         self.move_one_ways();
+        self.drive_vehicles(dt);
         world_step(&mut self.world, dt, SUBSTEPS);
         // The pairs that began: a sensor and a moving body, a character and
         // a rigid body, and two characters.
@@ -1601,6 +1608,7 @@ impl Physics for Rigid {
                 speed[0], speed[1], speed[2], angular[0], angular[1], angular[2],
             ]);
         }
+        self.write_vehicles(store);
         self.since = Some(store.stamp());
     }
 
