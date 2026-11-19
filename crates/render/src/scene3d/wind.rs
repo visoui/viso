@@ -6,6 +6,10 @@ use core::f64::consts::TAU as TAU64;
 /// How often a blade flutters in the wind, in cycles a second.
 const FLUTTER_HZ: f64 = 1.7;
 
+/// How long flowing water's ripples take to slide along before they
+/// restart, in seconds.
+pub(crate) const FLOW_PERIOD: f64 = 1.6;
+
 /// The wind over the scene: the direction it blows in, how hard, and the
 /// gusts it travels in. It moves by [`time`](Self::time).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,11 +44,14 @@ impl Wind {
     };
 
     /// Its rows of the frame's block: its direction, strength and gusts'
-    /// wavenumber, then the gusts' phase and the flutter's now.
+    /// wavenumber, then the gusts' phase and the flutter's now, and how far
+    /// through its cycle flowing water is.
     pub(crate) fn uniforms(&self) -> [[f32; 4]; 2] {
+        // Flowing water's cycle runs whether the wind blows or not.
+        let flow = (self.time / FLOW_PERIOD).rem_euclid(1.0) as f32;
         let len = self.direction[0].hypot(self.direction[1]);
         if len <= 0.0 || self.strength <= 0.0 {
-            return [[0.0; 4]; 2];
+            return [[0.0; 4], [0.0, 0.0, flow, 0.0]];
         }
         let k = TAU / self.gust_length.max(1e-3);
         let gusts = (f64::from(k) * f64::from(self.gust_speed) * self.time).rem_euclid(TAU64);
@@ -56,7 +63,7 @@ impl Wind {
                 self.strength,
                 k,
             ],
-            [gusts as f32, flutter as f32, 0.0, 0.0],
+            [gusts as f32, flutter as f32, flow, 0.0],
         ]
     }
 }

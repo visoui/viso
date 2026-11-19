@@ -1132,11 +1132,13 @@ pub struct FrameUniforms {
     /// The frame's wind: its direction's `x` and `z` (a unit vector), its
     /// strength (`0.0` still, `1.0` bending grass most of its height) and
     /// its gusts' wavenumber along it; then the gusts' phase now and a
-    /// blade's flutter's, in radians, and unused.
+    /// blade's flutter's, in radians, how far through its cycle flowing
+    /// water's ripples are (`0.0` to `1.0`, whether the wind blows or not),
+    /// and unused.
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 160 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 192 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1178,6 +1180,12 @@ pub struct MaterialUniforms {
     /// the strip in slot 4 holds; then the share of rooms lit (`0.0` to
     /// `1.0`) and how bright an unlit one is beside a lit one, then unused.
     pub interior: [[f32; 4]; 2],
+    /// Under [`MATERIAL_FLOW`]: the color deep water scatters back, how
+    /// far its ripples slide along the flow in one cycle (in units of the
+    /// first texture coordinates); then how many times its ripples' map
+    /// repeats across one unit of them and how much foam it whips up where
+    /// it is shallow, then unused.
+    pub flow: [[f32; 4]; 2],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1680,6 +1688,16 @@ pub const MATERIAL_TERRAIN: u32 = 65536;
 /// the window's glass reflects.
 pub const MATERIAL_INTERIOR: u32 = 131072;
 
+/// [`MaterialUniforms::mode`]`[3]` flag: water flowing over what lies
+/// under it, drawn as [`Shading::Glass`] is. Its normal is its ripples'
+/// map (slot 2) read twice along the flow (the map in slot 4 over the first
+/// texture coordinates, its red and green the direction; along `u` without
+/// one), half a cycle apart, each faded out as it restarts; what lies under
+/// it is tinted by its base color once per world unit of water the view
+/// passes through to it and veiled by the color deep water scatters, and
+/// foams where it is shallow.
+pub const MATERIAL_FLOW: u32 = 262144;
+
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
 /// roughness level, the level `k` map `ENV_WIDTH >> k` by
@@ -1804,7 +1822,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 160);
+as_bytes!(MaterialUniforms, 192);
 as_bytes!(SkyUniforms, 240);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);

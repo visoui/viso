@@ -46,6 +46,7 @@ mod pass;
 mod post;
 mod probes;
 mod resident;
+mod river;
 mod shadow;
 mod shapes;
 mod sky;
@@ -78,6 +79,8 @@ pub use post::{
 };
 pub use probes::{ProbeGrid, ProbeLight, Probes};
 pub use resident::SceneModel;
+pub use river::River;
+pub(crate) use river::create as create_river;
 pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::{Dome, Sky};

@@ -1402,6 +1402,7 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("layers", IrType::F32X4),
         IrField::new("terrain", IrType::F32X4),
         IrField::array("interior", IrType::F32X4, 2),
+        IrField::array("flow", IrType::F32X4, 2),
     ],
 };
 
@@ -8191,10 +8192,57 @@ if ((bits & 512u) == 0u) {
 }
 float3 base = base4.xyz * (in.color.xyz / tint_a);
 float4 params = float4(material.params);
-if ((bits & 1u) != 0u) {
+bool flowing = (bits & 262144u) != 0u;
+// Flowing water: how far the view goes through it to what lies under it,
+// from the view's depth there along the ray from the eye.
+float under = 0.0;
+if (flowing) {
+    float4 ce = float4(u.view_proj0) * camera.x + float4(u.view_proj1) * camera.y
+        + float4(u.view_proj2) * camera.z + float4(u.view_proj3);
+    float3 past = camera.xyz - v;
+    float4 ahead = float4(u.view_proj0) * past.x + float4(u.view_proj1) * past.y
+        + float4(u.view_proj2) * past.z + float4(u.view_proj3);
+    float4 vd = ahead - ce;
+    float den = vd.z - held * vd.w;
+    float tb = 1000.0;
+    // Nothing there (the far plane, reversed): as far as water reaches.
+    if (held > 0.0000001 && abs(den) > 1e-12) {
+        tb = (held * ce.w - ce.z) / den;
+    }
+    under = clamp(tb - dist, 0.0, 1000.0);
+}
+// Its normal: the material's map, or flowing water's ripples, each read
+// where the flow has slid it, half a cycle apart, the one about to restart
+// faded out; their height the foam's grain.
+float mapped = 0.0;
+float3 tn = float3(0.0, 0.0, 1.0);
+float grain = 0.0;
+if (flowing) {
+    float4 fw = float4(material.flow[0]);
+    float4 fx = float4(material.flow[1]);
+    float2 flow = float2(1.0, 0.0);
+    if ((bits & 8192u) == 0u) {
+        flow = emissive_tex.sample(material_samp, in.uv, gradient2d(uv_dx, uv_dy)).xy * 2.0 - float2(1.0);
+    }
+    float t0 = float4(u.wind[1]).z;
+    float t1 = fract(t0 + 0.5);
+    float w0 = 1.0 - abs(2.0 * t0 - 1.0);
+    float2 ru = in.uv * fx.x;
+    float o0 = (t0 - 0.5) * fw.w * fx.x;
+    float o1 = (t1 - 0.5) * fw.w * fx.x;
+    float4 m0 = normal_tex.sample(material_samp, ru - flow * o0, gradient2d(uv_dx * fx.x, uv_dy * fx.x));
+    float4 m1 = normal_tex.sample(material_samp, ru - flow * o1, gradient2d(uv_dx * fx.x, uv_dy * fx.x));
+    float4 m = m0 * w0 + m1 * (1.0 - w0);
+    tn = float3((m.x * 2.0 - 1.0) * params.z, (m.y * 2.0 - 1.0) * params.z, m.z * 2.0 - 1.0);
+    grain = m.w;
+    mapped = 1.0;
+} else if ((bits & 1u) != 0u) {
     float4 m = normal_tex.sample(material_samp, uv_set(bits, 16u, in.uv, uv1),
         gradient2d(uv_set(bits, 16u, uv_dx, uv1_dx), uv_set(bits, 16u, uv_dy, uv1_dy)));
-    float3 tn = float3((m.x * 2.0 - 1.0) * params.z, (m.y * 2.0 - 1.0) * params.z, m.z * 2.0 - 1.0);
+    tn = float3((m.x * 2.0 - 1.0) * params.z, (m.y * 2.0 - 1.0) * params.z, m.z * 2.0 - 1.0);
+    mapped = 1.0;
+}
+if (mapped > 0.5) {
     float3 t = in.tangent.xyz * side;
     t = t - n * dot(n, t);
     float tl = length(t);
@@ -8224,8 +8272,13 @@ float kr = max(1.0 - eta * eta * (1.0 - nv * nv), 0.0);
 float3 bent = v * (-eta) + n * (eta * nv - sqrt(kr));
 float through_cos = max(-dot(bent, n), 0.2);
 float2 uv = here;
-if (gl.z > 0.0) {
-    float3 ex = in.world + bent * gl.z;
+// Water bends what lies under it no farther than it is deep.
+float thickness = gl.z;
+if (flowing) {
+    thickness = min(thickness, under);
+}
+if (thickness > 0.0) {
+    float3 ex = in.world + bent * thickness;
     float4 q = float4(u.view_proj0) * ex.x + float4(u.view_proj1) * ex.y
         + float4(u.view_proj2) * ex.z + float4(u.view_proj3);
     if (q.w > 0.000001) {
@@ -8256,9 +8309,19 @@ if (!hdr) {
     seen = untonemap(seen);
 }
 float fresnel_v = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+// A pane's tint along its slant; water's per unit of it the view passes
+// through.
 float path = 1.0 / through_cos;
+if (flowing) {
+    path = under;
+}
 float3 tint = float3(pow(max(base.x, 0.0001), path), pow(max(base.y, 0.0001), path), pow(max(base.z, 0.0001), path));
-float3 passed = seen * tint * (transmission * (1.0 - fresnel_v));
+float foam = 0.0;
+if (flowing) {
+    float shallow = clamp(1.0 - under / 0.35, 0.0, 1.0);
+    foam = clamp((shallow + grain - 1.0) * 2.0 * float4(material.flow[1]).y, 0.0, 1.0);
+}
+float3 passed = seen * tint * (transmission * (1.0 - fresnel_v) * (1.0 - foam));
 
 // Its own light: the sun's highlight and what the rest diffuses, the
 // environment's reflection and diffuse light.
@@ -8269,8 +8332,9 @@ float4 light_dir = float4(u.light_dir);
 float3 l = light_dir.xyz;
 float3 own = float3(0.0);
 float nl = max(dot(n, l), 0.0);
-if (light_dir.w > 0.0 && nl > 0.0) {
-    float shadow = 1.0;
+float shadow = 0.0;
+if (light_dir.w > 0.0 && (nl > 0.0 || flowing)) {
+    shadow = 1.0;
     float4 sp = float4(u.shadow_params);
     if (sp.x > 0.0) {
         int kc = 4;
@@ -8295,6 +8359,8 @@ if (light_dir.w > 0.0 && nl > 0.0) {
             shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
         }
     }
+}
+if (light_dir.w > 0.0 && nl > 0.0) {
     float3 h = normalize(l + v);
     float nh = max(dot(n, h), 0.0);
     float vh = max(dot(v, h), 0.0);
@@ -8320,6 +8386,14 @@ float3 irradiance = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n.y + float4(u.s
     + float4(u.sh[7]).xyz * (n.x * n.z) + float4(u.sh[8]).xyz * (n.x * n.x - n.y * n.y);
 irradiance = max(irradiance, float3(0.0));
 own = own + albedo * irradiance * (ambient.x * (1.0 - fresnel_v));
+// What deep water scatters back of the light falling into it, where it
+// does not let what lies under it through; and its foam, lit.
+if (flowing) {
+    float4 deep = float4(material.flow[0]);
+    float up = light_dir.w * max(l.y, 0.0) * shadow;
+    float3 lit = irradiance * ambient.x + float4(u.light_color).xyz * up;
+    own = own + (deep.xyz * (float3(1.0) - tint) * ((1.0 - fresnel_v) * (1.0 - foam)) + float3(0.8 * foam)) * lit;
+}
 // Its own light fogged as far as it is; what lies behind is already.
 float4 fog_color = float4(u.fog);
 float fog_start = ambient.z;

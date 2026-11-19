@@ -12,8 +12,9 @@ use super::shade::{
     unpack_depth, untonemap,
 };
 use super::{
-    ENV_LEVELS, FrameUniforms, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED,
-    MaterialUniforms, MeshFragment, SceneTextures, add, cross, dot, length, normalize, scale, sub,
+    ENV_LEVELS, FrameUniforms, MATERIAL_DOUBLE_SIDED, MATERIAL_FLOW, MATERIAL_NORMAL_MAP,
+    MATERIAL_UNMAPPED, MaterialUniforms, MeshFragment, SceneTextures, add, cross, dot, length,
+    normalize, scale, sub,
 };
 use crate::scene::shade::PAST_WHITE;
 
@@ -29,10 +30,22 @@ const BLUR_TAPS: usize = 16;
 /// How wide the blur of a fully rough pane is, in pixels.
 const BLUR_PIXELS: f32 = 24.0;
 
+/// How shallow flowing water foams, in world units.
+const FOAM_DEPTH: f32 = 0.35;
+
+/// How far a view through water is taken at most, in world units: where
+/// nothing lies under it.
+const WATER_REACH: f32 = 1000.0;
+
 /// The picture under the glass at clip-space `ndc`, as it is (slot 7).
 pub fn shade_behind(ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = [ndc[0] * 0.5 + 0.5, 0.5 - ndc[1] * 0.5];
     tex.sample(BEHIND_SLOT, uv, [0.0; 2], [0.0; 2])
+}
+
+#[inline]
+fn scale2(a: [f32; 2], k: f32) -> [f32; 2] {
+    [a[0] * k, a[1] * k]
 }
 
 /// The view's depth (`z`, reversed) at the texel holding `uv`, its texel
@@ -60,6 +73,13 @@ fn depth_at(tex: &dyn SceneTextures, uv: [f32; 2], texel: [f32; 2]) -> f32 {
 /// shadow atlas, slot 6), the environment's reflection prefiltered for the
 /// roughness, and the light the untransmitted share diffuses; exposed and
 /// fogged, while what lies behind is fogged already.
+///
+/// Flowing water ([`MATERIAL_FLOW`]) takes its normal from its ripples'
+/// map slid along the flow, is tinted once per world unit of water the
+/// view passes through to what lies under it (from the view's depth there)
+/// rather than along a pane's slant, bends no farther than it is deep,
+/// scatters its deep color where it does not let the light through, and
+/// foams where it is shallow.
 pub fn shade_glass(
     frame: &FrameUniforms,
     material: &MaterialUniforms,
@@ -101,13 +121,63 @@ pub fn shade_glass(
         texel0[i] * material.base_color[i] * f.vertex_color[i] * (f.color[i] / tint_a)
     });
     let params = material.params;
-    if bits & MATERIAL_NORMAL_MAP != 0 {
-        let m = sample(2);
-        let tn = [
+    let flowing = bits & MATERIAL_FLOW != 0;
+    // Flowing water: how far the view goes through it to what lies under
+    // it, from the view's depth there along the ray from the eye.
+    let mut under = 0.0f32;
+    if flowing {
+        let held = depth_at(tex, here, texel);
+        let ce = frame.clip(eye);
+        let ahead = frame.clip(sub(eye, v));
+        let vd: [f32; 4] = core::array::from_fn(|i| ahead[i] - ce[i]);
+        let den = vd[2] - held * vd[3];
+        // Nothing there (the far plane, reversed): as far as water reaches.
+        let t = if held > 1e-7 && den.abs() > 1e-12 {
+            (held * ce[3] - ce[2]) / den
+        } else {
+            WATER_REACH
+        };
+        under = (t - dist).clamp(0.0, WATER_REACH);
+    }
+    // Its normal: the material's map, or flowing water's ripples, each
+    // read where the flow has slid it, half a cycle apart, the one about
+    // to restart faded out; their height the foam's grain.
+    let mut tn = None;
+    let mut grain = 0.0;
+    if flowing {
+        let [fw, fx] = material.flow;
+        let flow = if bits & (MATERIAL_UNMAPPED << 4) != 0 {
+            [1.0, 0.0]
+        } else {
+            let m = tex.sample(4, f.uv, f.uv_dx, f.uv_dy);
+            [m[0] * 2.0 - 1.0, m[1] * 2.0 - 1.0]
+        };
+        let t0 = frame.wind[1][2];
+        let t1 = (t0 + 0.5).fract();
+        let w0 = 1.0 - (2.0 * t0 - 1.0).abs();
+        let ru = [f.uv[0] * fx[0], f.uv[1] * fx[0]];
+        let (dx, dy) = (scale2(f.uv_dx, fx[0]), scale2(f.uv_dy, fx[0]));
+        let read = |t: f32| {
+            let o = (t - 0.5) * fw[3] * fx[0];
+            tex.sample(2, [ru[0] - flow[0] * o, ru[1] - flow[1] * o], dx, dy)
+        };
+        let (m0, m1) = (read(t0), read(t1));
+        let m: [f32; 4] = core::array::from_fn(|i| m0[i] * w0 + m1[i] * (1.0 - w0));
+        tn = Some([
             (m[0] * 2.0 - 1.0) * params[2],
             (m[1] * 2.0 - 1.0) * params[2],
             m[2] * 2.0 - 1.0,
-        ];
+        ]);
+        grain = m[3];
+    } else if bits & MATERIAL_NORMAL_MAP != 0 {
+        let m = sample(2);
+        tn = Some([
+            (m[0] * 2.0 - 1.0) * params[2],
+            (m[1] * 2.0 - 1.0) * params[2],
+            m[2] * 2.0 - 1.0,
+        ]);
+    }
+    if let Some(tn) = tn {
         let t = scale([f.tangent[0], f.tangent[1], f.tangent[2]], side);
         let t = sub(t, scale(n, dot(n, t)));
         let tl = length(t);
@@ -132,6 +202,12 @@ pub fn shade_glass(
     let bent = add(scale(v, -eta), scale(n, eta * nv - k.sqrt()));
     let through_cos = (-dot(bent, n)).max(0.2);
     let mut uv = here;
+    // Water bends what lies under it no farther than it is deep.
+    let thickness = if flowing {
+        thickness.min(under)
+    } else {
+        thickness
+    };
     if thickness > 0.0 {
         let q = frame.clip(add(f.world, scale(bent, thickness)));
         if q[3] > 1e-6 {
@@ -167,9 +243,18 @@ pub fn shade_glass(
         seen = untonemap(seen);
     }
     let fresnel_v = f0 + (1.0 - f0) * (1.0 - nv).powf(5.0);
-    let path = 1.0 / through_cos;
+    // A pane's tint along its slant; water's per unit of it the view
+    // passes through.
+    let path = if flowing { under } else { 1.0 / through_cos };
+    let through: [f32; 3] = core::array::from_fn(|i| base[i].max(1e-4).powf(path));
+    let foam = if flowing {
+        let shallow = (1.0 - under / FOAM_DEPTH).clamp(0.0, 1.0);
+        ((shallow + grain - 1.0) * 2.0 * material.flow[1][1]).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let passed: [f32; 3] = core::array::from_fn(|i| {
-        seen[i] * base[i].max(1e-4).powf(path) * (transmission * (1.0 - fresnel_v))
+        seen[i] * through[i] * (transmission * (1.0 - fresnel_v) * (1.0 - foam))
     });
 
     // Its own light: the sun's highlight and what the rest diffuses, the
@@ -180,8 +265,12 @@ pub fn shade_glass(
     let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
     let mut own = [0.0f32; 3];
     let nl = dot(n, l).max(0.0);
+    let shadow = if frame.light_dir[3] > 0.0 && (nl > 0.0 || flowing) {
+        sun_reach(frame, f.world, tex, 6)
+    } else {
+        0.0
+    };
     if frame.light_dir[3] > 0.0 && nl > 0.0 {
-        let shadow = sun_reach(frame, f.world, tex, 6);
         let h = normalize(add(l, v));
         let nh = dot(n, h).max(0.0);
         let vh = dot(v, h).max(0.0);
@@ -210,6 +299,18 @@ pub fn shade_glass(
     let irradiance = sh_irradiance(&frame.sh, n);
     for i in 0..3 {
         own[i] += albedo[i] * irradiance[i] * ambient[0] * (1.0 - fresnel_v);
+    }
+    // What deep water scatters back of the light falling into it, where
+    // it does not let what lies under it through; and its foam, lit.
+    if flowing {
+        let deep = material.flow[0];
+        let up = frame.light_dir[3] * l[1].max(0.0) * shadow;
+        for i in 0..3 {
+            let light = irradiance[i] * ambient[0] + frame.light_color[i] * up;
+            own[i] += (deep[i] * (1.0 - through[i]) * (1.0 - fresnel_v) * (1.0 - foam)
+                + 0.8 * foam)
+                * light;
+        }
     }
     // Its own light fogged as far as it is; what lies behind is already.
     let exposure = frame.camera[3];

@@ -17,8 +17,8 @@ use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
     BakeScene, Camera, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField, Highlight,
     Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid,
-    ProbeLight, Probes, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky, Terrain,
-    TerrainLayer, Water, instance,
+    ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky,
+    Terrain, TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -156,6 +156,7 @@ enum Floor {
     Of(Material),
     Terrain,
     Interior,
+    River,
     Sky(Sky),
     Dome(Dome),
 }
@@ -311,6 +312,13 @@ fn run_through_with(
             Floor::Of(m) => Some(r.create_scene_material(&mut gpu, &m)),
             Floor::Terrain => r.create_scene_terrain(&mut gpu, &terrain()),
             Floor::Interior => r.create_scene_interior(&mut gpu, &interior()),
+            Floor::River => r.create_scene_river(
+                &mut gpu,
+                &River {
+                    foam: 0.0,
+                    ..River::default()
+                },
+            ),
             Floor::Sky(_) | Floor::Dome(_) => None,
         });
     let photographed = matches!(backdrop, Some(Floor::Dome(_))).then(photographed_sky);
@@ -838,6 +846,7 @@ fn what_glass_costs() {
         for (name, floor) in [
             ("plain floor", Floor::Of(Material::default())),
             ("glass floor", Floor::Of(Material::glass([0.8, 0.9, 1.0]))),
+            ("river floor", Floor::River),
             (
                 "thick rough glass floor",
                 Floor::Of(Material {

@@ -2248,6 +2248,7 @@ impl SceneLane {
             layers: [1.0; 4],
             terrain: [0.0; 4],
             interior: [[0.0; 4]; 2],
+            flow: [[0.0; 4]; 2],
         }
     }
 

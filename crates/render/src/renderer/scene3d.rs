@@ -127,6 +127,19 @@ impl Renderer {
         crate::scene3d::create_terrain(&mut self.scene3d, backend, terrain)
     }
 
+    /// Make a material drawing `river`'s flowing water, for scenes to draw
+    /// a river's or a stream's mesh in with [`SceneFrame::push_with`]; it
+    /// owns the images it uploads, destroyed with it by
+    /// [`release_scene_material`](Self::release_scene_material). `None`
+    /// where an image is empty or does not decode on the device.
+    pub fn create_scene_river<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        river: &crate::scene3d::River,
+    ) -> Option<MaterialId> {
+        crate::scene3d::create_river(&mut self.scene3d, backend, river)
+    }
+
     /// Make a material drawing `interior`'s facade with rooms behind its
     /// windows, for scenes to draw building meshes in with
     /// [`SceneFrame::push_with`]; it owns the images it uploads, destroyed
