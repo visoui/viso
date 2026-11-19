@@ -3623,6 +3623,8 @@ version = "0.0.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "criterion",
+ "image-webp",
+ "miniz_oxide",
  "naga",
  "naga-types",
  "viso-dsl",

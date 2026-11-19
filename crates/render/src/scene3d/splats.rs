@@ -519,5 +519,9 @@ impl Sorter {
     }
 }
 
+mod sog;
+
+pub use sog::{SogError, read_sog, read_sog_with};
+
 #[cfg(test)]
 mod tests;
