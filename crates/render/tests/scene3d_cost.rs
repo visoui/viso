@@ -16,9 +16,9 @@ use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
     BakeScene, Camera, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField, Highlight,
-    Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid,
-    ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky, Sway,
-    Terrain, TerrainLayer, Water, instance,
+    Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline, ParticleEmitter,
+    Particles, Post, ProbeGrid, ProbeLight, Probes, River, SceneFrame, SceneMesh,
+    ScreenReflections, Shadows, Shape, Sky, Sway, Terrain, TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -157,6 +157,9 @@ enum Floor {
     River,
     /// Four hundred trees among the shapes, swayed by the wind or not.
     Forest(bool),
+    /// Emitters among the shapes: sixteen each of smoke, fire and sparks,
+    /// and a cloud of dust `n` strong.
+    Particles(u32),
     Sky(Sky),
     Dome(Dome),
 }
@@ -329,8 +332,25 @@ fn run_through_with(
                     ..Material::default()
                 },
             )),
-            Floor::Sky(_) | Floor::Dome(_) => None,
+            Floor::Sky(_) | Floor::Dome(_) | Floor::Particles(_) => None,
         });
+    // The particles' looks: smoke, fire, sparks and the dust.
+    let looks: Vec<MaterialId> = match &backdrop {
+        Some(Floor::Particles(n)) => [
+            Particles::smoke(),
+            Particles::fire(),
+            Particles::sparks(),
+            Particles {
+                rate: *n as f32 / 5.0,
+                life: 5.0,
+                ..Particles::dust()
+            },
+        ]
+        .iter()
+        .filter_map(|p| r.create_scene_particles(&mut gpu, p))
+        .collect(),
+        _ => Vec::new(),
+    };
     let photographed = matches!(backdrop, Some(Floor::Dome(_))).then(photographed_sky);
     let mut fill = 0.0;
     let mut start = Instant::now();
@@ -361,6 +381,18 @@ fn run_through_with(
                 next.dome = Some(*dome);
             }
             _ => {}
+        }
+        if let [smoke, fire, sparks, dust] = looks[..] {
+            let t = f64::from(f) / 60.0 + 10.0;
+            for k in 0..48u32 {
+                let (x, z) = ((k % 8) as f32 * 4.0 - 14.0, (k / 8) as f32 * 5.0 - 12.5);
+                let look = [smoke, fire, sparks][(k % 3) as usize];
+                next.push_particles(ParticleEmitter {
+                    seed: k,
+                    ..ParticleEmitter::new(look, vec3(x, 0.5, z), t)
+                });
+            }
+            next.push_particles(ParticleEmitter::new(dust, vec3(0.0, 3.0, 0.0), t));
         }
         if let (Some(trees), Some(Floor::Forest(_))) = (glossy, &backdrop) {
             for i in 0..400 {
@@ -917,6 +949,34 @@ fn what_swaying_costs() {
                 None,
                 &[],
                 Some(Floor::Forest(swaying)),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_particles_cost() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("no particles", None),
+            ("48 emitters", Some(Floor::Particles(0))),
+            ("48 emitters, 20k dust", Some(Floor::Particles(20_000))),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                floor,
             );
         }
     }

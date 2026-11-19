@@ -140,6 +140,19 @@ impl Renderer {
         crate::scene3d::create_river(&mut self.scene3d, backend, river)
     }
 
+    /// Make a material drawing `particles` wherever a frame pushes a
+    /// [`ParticleEmitter`](crate::scene3d::ParticleEmitter) of it; it owns
+    /// its flipbook, destroyed with it by
+    /// [`release_scene_material`](Self::release_scene_material). `None`
+    /// where the flipbook does not decode on the device.
+    pub fn create_scene_particles<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        particles: &crate::scene3d::Particles,
+    ) -> Option<MaterialId> {
+        crate::scene3d::create_particles(&mut self.scene3d, backend, particles)
+    }
+
     /// Make a material drawing `interior`'s facade with rooms behind its
     /// windows, for scenes to draw building meshes in with
     /// [`SceneFrame::push_with`]; it owns the images it uploads, destroyed

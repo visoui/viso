@@ -42,6 +42,7 @@ mod lut;
 pub mod model;
 mod occlusion;
 mod pages;
+mod particles;
 mod pass;
 mod post;
 mod probes;
@@ -73,6 +74,8 @@ pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, AoQuality, Gi, ScreenReflections};
+pub(crate) use particles::create as create_particles;
+pub use particles::{Flipbook, MAX_EMITTER_PARTICLES, ParticleEmitter, Particles};
 pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, LightShafts, MotionBlur, Outline, Post, ToneCurve,
@@ -607,6 +610,7 @@ pub struct SceneFrame {
     pub fog_volumes: Vec<FogVolume>,
     batches: Batches,
     sprites: Vec<SceneSprite>,
+    particles: Vec<ParticleEmitter>,
     skinned: Vec<SkinnedDraw>,
     /// The skinned draws' palettes: three rows of each joint's affine.
     joints: Vec<[f32; 4]>,
@@ -1018,6 +1022,7 @@ impl SceneFrame {
     pub fn clear_instances(&mut self) {
         self.batches.clear();
         self.sprites.clear();
+        self.particles.clear();
         self.skinned.clear();
         self.joints.clear();
         self.morphed.clear();
@@ -1302,6 +1307,17 @@ impl SceneFrame {
     /// The sprites, in the order they were pushed.
     pub fn sprites(&self) -> &[SceneSprite] {
         &self.sprites
+    }
+
+    /// Add `emitter`'s particles, drawn over the meshes with the sprites
+    /// and the blended, back to front by its origin.
+    pub fn push_particles(&mut self, emitter: ParticleEmitter) {
+        self.particles.push(emitter);
+    }
+
+    /// The particle emitters, in the order they were pushed.
+    pub fn particles(&self) -> &[ParticleEmitter] {
+        &self.particles
     }
 
     /// How many instances and sprites the frame holds, its body sets'

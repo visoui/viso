@@ -15,9 +15,10 @@ use viso_gpu::scene::{
     LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
     MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL,
     MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
-    MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
-    SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms,
-    SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms,
+    MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms, PARTICLE_CHUNK,
+    ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram,
+    Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms,
+    VertexExtra, WaterUniforms, particle_chunk,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -37,13 +38,16 @@ use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_
 use super::environment::DomeMap;
 use super::local::{self, LocalAtlas, Want};
 use super::occlusion::BIAS_PER_DISTANCE;
+use super::particles::ParticleLook;
 use super::post::{
     self, DEFOCUSED, FOCUSED, METERED, METERED_BEFORE, NEARED, OUTLINED, OUTPUT, PASSED,
     PASSED_AGAIN, PREVIOUS, RESOLVED, SHAFT_LIGHT, SHAFTED, SHOWN, SHOWN_AGAIN, STREAKED, STREAKS,
     Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
-use super::{AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms};
+use super::{
+    AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms, premultiplied,
+};
 use super::{
     BODY_PAGE, BodySet, MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape,
 };
@@ -283,6 +287,9 @@ struct GpuMaterial {
     plain: bool,
     /// Its maps are its own, destroyed with it.
     owns_maps: bool,
+    /// Particles: its buffer holds their block, drawn by the particle
+    /// program where a frame's emitters place them.
+    particles: Option<ParticleLook>,
     /// Distinguishes it from a material that held its id before.
     generation: u32,
 }
@@ -1229,6 +1236,11 @@ pub(crate) struct SceneLane {
     grass_mesh: Option<GpuMesh>,
     /// A fill's grass tiles.
     grass_scratch: Vec<SceneInstance>,
+    /// The particle program's pipelines, into the target's format and into
+    /// a picture past white.
+    particle_pipelines: [Option<PipelineId>; 2],
+    /// A particle chunk's template, once a frame draws particles.
+    particle_mesh: Option<GpuMesh>,
     /// The frames' passes' pipelines.
     pass_pipelines: PassPipelines,
     /// The motion program's pipelines by [`depth_index`], into a packed
@@ -2193,6 +2205,61 @@ impl SceneLane {
         id
     }
 
+    /// Make a material of particles `uniforms`, placed by `look`, its
+    /// flipbook `flipbook` its own, sampled by `sampler`.
+    pub(crate) fn create_particles<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        uniforms: &ParticleUniforms,
+        look: ParticleLook,
+        flipbook: Option<TextureId>,
+        sampler: SamplerDesc,
+    ) -> MaterialId {
+        self.built_in(backend);
+        let id = match self.free_materials.pop() {
+            Some(id) => id,
+            None => {
+                let id = self.materials.len().max(MaterialId::BUILT_IN as usize) as u32;
+                self.materials.resize(id as usize + 1, None);
+                id
+            }
+        };
+        let buffer = backend.create_buffer(&BufferDesc {
+            size: ParticleUniforms::SIZE,
+            usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+            label: "scene-particles",
+        });
+        let mut bytes = [0u8; ParticleUniforms::SIZE];
+        uniforms.write_to(&mut bytes);
+        backend.write_buffer(buffer, 0, &bytes);
+        self.generation = self.generation.wrapping_add(1);
+        let sampler = self.sampler(backend, sampler);
+        let held = MaterialUniforms {
+            mode: [
+                Shading::Sprite as u8 as f32,
+                Alpha::Blend as u8 as f32,
+                0.5,
+                0.0,
+            ],
+            ..MaterialUniforms::default()
+        };
+        self.materials[id as usize] = Some(GpuMaterial {
+            buffer,
+            uniforms: held,
+            maps: [flipbook, None, None, None, None],
+            sampler,
+            alpha: Alpha::Blend,
+            glass: false,
+            double_sided: true,
+            lit: false,
+            plain: false,
+            owns_maps: true,
+            particles: Some(look),
+            generation: self.generation,
+        });
+        MaterialId(id)
+    }
+
     /// `material`'s uniform block, as the programs read it.
     pub(crate) fn uniforms_of(material: &Material) -> MaterialUniforms {
         let c = material.base_color;
@@ -2316,6 +2383,7 @@ impl SceneLane {
                 && uniforms.flags() & (MATERIAL_COAT | MATERIAL_SWAY) == 0
                 && maps.iter().all(Option::is_none),
             owns_maps: false,
+            particles: None,
             generation: self.generation,
         }
     }
@@ -2771,6 +2839,8 @@ impl SceneLane {
         glassy.clear();
         // Whether the frame holds glass, seen or not: its chain stays.
         let mut has_glass = false;
+        // Particles fading by the view's depth.
+        let mut has_soft_particles = false;
         let mut casters = core::mem::take(&mut self.casters);
         casters.clear();
         let mut slot = self.slots[i].take().expect("the caller checked the slot");
@@ -3634,6 +3704,46 @@ impl SceneLane {
                 instance: sprite.facing((right, up, forward), least),
                 pipeline: sprite_pipeline,
             });
+        }
+        // The emitters' particles, a chunk an instance, each emitter's
+        // drawn at its origin's depth.
+        for emitter in slot.frame.particles() {
+            let Some(Some(gpu)) = self.materials.get(emitter.particles.index()) else {
+                continue;
+            };
+            let Some(look) = gpu.particles else {
+                continue;
+            };
+            let Some((time, stop)) = look.times(emitter) else {
+                continue;
+            };
+            let reach = look.reach + emitter.velocity.length() * look.life;
+            if !frustum.sees(emitter.origin.to_array(), [reach; 3]) {
+                self.stats.culled += 1;
+                continue;
+            }
+            has_soft_particles |= look.soft;
+            let depth = (emitter.origin - eye).dot(forward);
+            let tint = premultiplied(emitter.tint);
+            for first in (0..look.count).step_by(PARTICLE_CHUNK as usize) {
+                blended.push(Blended {
+                    depth,
+                    material: emitter.particles,
+                    mesh: Shape::Plane.into(),
+                    skin: None,
+                    instance: particle_chunk(
+                        emitter.origin.to_array(),
+                        emitter.direction.to_array(),
+                        emitter.velocity.to_array(),
+                        time,
+                        emitter.seed,
+                        first,
+                        stop,
+                        tint,
+                    ),
+                    pipeline: 0,
+                });
+            }
         }
         if !blended.is_empty() {
             self.mesh(backend, Shape::Plane.into());
@@ -4799,8 +4909,11 @@ impl SceneLane {
                 slot.light_map.unwrap_or(shared.white),
             ]
         });
+        // Glass and soft particles read the view's depth, so draw through a
+        // chain that holds it.
+        let reads_depth = has_glass || has_soft_particles;
         if slot.post.as_ref().is_some_and(|c| {
-            !(chained || has_glass)
+            !(chained || reads_depth)
                 || c.size != size
                 || c.passes != (light.len(), display.len())
                 || c.blooms != blooms
@@ -4814,10 +4927,11 @@ impl SceneLane {
                 || c.shaft_atlas != shaft_atlas
                 || c.meter.is_some() != (hdr && post.exposure.meters())
                 || c.behind.is_some() != has_glass
+                || (reads_depth && c.view_depth.is_none())
         }) {
             release_post(backend, slot.post.take().expect("checked"));
         }
-        if chained || has_glass {
+        if chained || reads_depth {
             if slot.post.is_none() {
                 // New histories hold nothing yet.
                 slot.taa_prev = None;
@@ -4840,6 +4954,7 @@ impl SceneLane {
                     look.map(|(t, _)| t),
                     shaft_atlas,
                     has_glass,
+                    reads_depth,
                     (&light, &display),
                 )
             });
@@ -5134,6 +5249,10 @@ impl SceneLane {
         // The highlights' groups as well, which draw no mesh program.
         let meshes = draws[..glass_first].iter().map(|d| (d, true));
         for (d, meshed) in meshes.chain(highlights.iter().map(|d| (d, false))) {
+            // Particles take groups of their own.
+            if meshed && self.material(d.material).1.particles.is_some() {
+                continue;
+            }
             if meshed {
                 self.pipeline(backend, d.pipeline + if hdr { MESH_PIPELINES } else { 0 });
             }
@@ -5220,6 +5339,74 @@ impl SceneLane {
                     bindings,
                 });
                 slot.glass_groups[index] = Some((gpu.generation, key, group));
+            }
+        }
+        // The particles' groups: their block and flipbook, the shadow atlas
+        // and the view's depth; their pipeline and their chunk's template.
+        let view_depth = slot
+            .post
+            .as_ref()
+            .and_then(|c| c.view_depth)
+            .unwrap_or(shared.white);
+        let mut particles_drawn = false;
+        for d in &draws[..glass_first] {
+            let (material, gpu) = self.material(d.material);
+            if gpu.particles.is_none() {
+                continue;
+            }
+            particles_drawn = true;
+            let key = [bound[0], bound[1], shared.white, bound[3], view_depth];
+            let index = material.index();
+            if slot.glass_groups.len() <= index {
+                slot.glass_groups.resize(index + 1, None);
+            }
+            match slot.glass_groups[index] {
+                Some((generation, held, _)) if generation == gpu.generation && held == key => {
+                    continue;
+                }
+                Some((_, _, stale)) => backend.destroy_bind_group(stale),
+                None => {}
+            }
+            let mut bindings = vec![
+                Binding::Uniform(frame_buffer),
+                Binding::Uniform(gpu.buffer),
+                Binding::Uniform(shared.spare),
+            ];
+            bindings.extend(
+                gpu.maps
+                    .map(|m| Binding::Texture(m.unwrap_or(shared.white))),
+            );
+            bindings.extend(key.map(Binding::Texture));
+            bindings.extend([
+                Binding::Sampler(gpu.sampler),
+                Binding::Sampler(shared.linear),
+                Binding::Sampler(shared.point),
+            ]);
+            let group = backend.create_bind_group(&BindGroupDesc {
+                label: "scene-particles",
+                bindings,
+            });
+            slot.glass_groups[index] = Some((gpu.generation, key, group));
+        }
+        if particles_drawn {
+            self.particle_pipelines[usize::from(hdr)]
+                .get_or_insert_with(|| particle_pipeline(backend, hdr));
+            if self.particle_mesh.is_none() {
+                let (vertices, indices) = super::particles::particle_mesh();
+                let mut vertex_bytes = Vec::with_capacity(vertices.len() * SceneVertex::SIZE);
+                SceneVertex::append_all(&vertices, &mut vertex_bytes);
+                let mut index_bytes: Vec<u8> = indices
+                    .iter()
+                    .flat_map(|&i| (i as u16).to_le_bytes())
+                    .collect();
+                index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
+                self.particle_mesh = Some(upload(
+                    backend,
+                    &vertex_bytes,
+                    &index_bytes,
+                    IndexFormat::U16,
+                    indices.len(),
+                ));
             }
         }
         // Every casting material's groups, one per shadow tile.
@@ -5852,6 +6039,35 @@ impl SceneLane {
                     commands.extend(sky);
                     commands.extend(water.into_iter().flatten());
                 }
+                // A run of particle chunks, over their template.
+                if let Some(Some(gpu)) = self.materials.get(draw.material.index())
+                    && gpu.particles.is_some()
+                {
+                    let group = slot
+                        .glass_groups
+                        .get(draw.material.index())
+                        .copied()
+                        .flatten();
+                    if let (Some((_, _, group)), Some(mesh), Some(pipeline)) = (
+                        group,
+                        self.particle_mesh,
+                        self.particle_pipelines[usize::from(hdr)],
+                    ) {
+                        let (geometry, instance_offset) = instanced(&mesh, draw.first, draw.count);
+                        commands.push(DrawCommand {
+                            pipeline,
+                            bind_group: Some(group),
+                            geometry,
+                            instance_buffer: instances,
+                            instance_offset,
+                            uniforms: InlineUniforms::EMPTY,
+                            scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                        });
+                        self.stats.draws += 1;
+                        self.stats.instances += draw.count;
+                    }
+                    continue;
+                }
                 let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
                     continue;
                 };
@@ -6155,6 +6371,7 @@ fn make_post<B: GpuBackend>(
     lut: Option<TextureId>,
     shaft_atlas: Option<[TextureId; 2]>,
     glass: bool,
+    reads_depth: bool,
     (light, display): (&[u8], &[u8]),
 ) -> PostTargets {
     let shafts = shaft_atlas.is_some();
@@ -6190,7 +6407,7 @@ fn make_post<B: GpuBackend>(
     let depths = (1..=levels)
         .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
         .collect();
-    let view_depth = (taa || focus || outline || motion_blur || shafts || glass)
+    let view_depth = (taa || focus || outline || motion_blur || shafts || reads_depth)
         .then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
     // Half floats where the picture is past white, else packed.
     let motion_format = if hdr { HDR_FORMAT } else { SHADOW_FORMAT };
@@ -6732,6 +6949,29 @@ fn grass_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             depth: Some(DepthState::REVERSED),
             cull: CullMode::None,
             blend: BlendMode::Replace,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The particles' pipeline: blended over what lies behind, the depth
+/// tested and not written, both faces, into the target's format or a
+/// picture past white.
+fn particle_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+    let program = SceneProgram::Particles;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-particles",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(hdr) << 12,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            depth: Some(DepthState::REVERSED_TEST_ONLY),
+            cull: CullMode::None,
+            blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),
         },
     )

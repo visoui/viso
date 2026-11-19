@@ -253,11 +253,17 @@ pub enum SceneProgram {
     /// The picture under the glass copied into the glass's target
     /// ([`shade_behind`]): slot 7 as it is, over the whole target.
     Behind = 38,
+    /// Particles ([`shade_particle`]): billboards of a template of
+    /// [`PARTICLE_CHUNK`] quads placed by [`particle_vertex`] from their
+    /// instance, a [`particle_chunk`]; the flipbook is slot 0, the shadow
+    /// atlas slot 6, the view's depth slot 9. Uniform slot 1 holds the
+    /// [`ParticleUniforms`].
+    Particles = 39,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 39] = [
+    pub const ALL: [SceneProgram; 40] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -297,6 +303,7 @@ impl SceneProgram {
         SceneProgram::Grass,
         SceneProgram::Glass,
         SceneProgram::Behind,
+        SceneProgram::Particles,
     ];
 
     /// The vertex layout it reads.
@@ -423,6 +430,12 @@ impl SceneProgram {
     /// [`grass_vertex`] from its instance, a [`grass_tile`].
     pub const fn grass(self) -> bool {
         matches!(self, SceneProgram::Grass)
+    }
+
+    /// Whether it draws particles: its vertices a chunk's template, placed
+    /// by [`particle_vertex`] from its instance, a [`particle_chunk`].
+    pub const fn particles(self) -> bool {
+        matches!(self, SceneProgram::Particles)
     }
 
     /// Whether it draws a view's motion vectors.
@@ -1566,6 +1579,47 @@ pub struct GrassUniforms {
     pub trample: [[f32; 4]; GRASS_TRAMPLERS],
 }
 
+/// Particles' uniform block, uniform slot 1 of a
+/// [`SceneProgram::Particles`] draw: how they are born, move and look. 160
+/// bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct ParticleUniforms {
+    /// The color at birth, linear and straight.
+    pub birth: [f32; 4],
+    /// The color at death.
+    pub death: [f32; 4],
+    /// How long one lives, in seconds; how much shorter at most, a share;
+    /// the shares of its life it fades in over and out over.
+    pub life: [f32; 4],
+    /// Its launch speed, in world units a second; how much slower at most,
+    /// a share; the half-angle of the cone it is launched in about the
+    /// axis, in radians; how fast it turns, in radians a second.
+    pub launch: [f32; 4],
+    /// Gravity's pull, in world units a second squared (negative rises);
+    /// its drag, per second; how much of the wind's speed it drifts toward;
+    /// then unused.
+    pub forces: [f32; 4],
+    /// Its size at birth and at death, half across, in world units; how
+    /// much smaller at most, a share; how far it stretches along its
+    /// motion across the view per unit of speed (`0.0` turns instead).
+    pub size: [f32; 4],
+    /// How bright it glows, a factor of its color; the share of it lit by
+    /// the sun and the sky; how far from what lies behind it it fades,
+    /// in world units (`0.0` not at all); the share of its light it adds
+    /// rather than covers.
+    pub look: [f32; 4],
+    /// Its flipbook's columns and rows (`0.0`: none, a soft disc), its
+    /// frames, and their rate a second (`0.0`: once over its life).
+    pub flipbook: [f32; 4],
+    /// How many are born a second; how many there are (a burst's, or as
+    /// many as are reborn in turn); `1.0` for a burst, all born at once;
+    /// then unused.
+    pub emit: [f32; 4],
+    /// Unused.
+    pub spare: [f32; 4],
+}
+
 /// The most steps a light shafts march takes.
 pub const SHAFT_STEPS: u32 = 64;
 
@@ -1846,6 +1900,7 @@ as_bytes!(ShaftUniforms, 656);
 as_bytes!(SsrUniforms, 176);
 as_bytes!(WaterUniforms, 480);
 as_bytes!(GrassUniforms, 224);
+as_bytes!(ParticleUniforms, 160);
 as_bytes!(MotionBlurUniforms, 176);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
@@ -1990,6 +2045,7 @@ impl MaterialUniforms {
 
 mod glass;
 mod grass;
+mod particles;
 mod post;
 mod screen;
 mod shade;
@@ -1998,6 +2054,10 @@ mod water;
 
 pub use glass::{shade_behind, shade_glass};
 pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
+pub use particles::{
+    MIN_PARTICLE_PIXELS, PARTICLE_CHUNK, PARTICLE_WIND_SPEED, PARTICLES_NEVER_STOP, ParticleVertex,
+    particle_chunk, particle_vertex, shade_particle,
+};
 pub use post::{
     DOF_TAPS, MOTION_BLUR_TAPS, MOTION_TILE_TAPS, shade_bloom_down, shade_bloom_up, shade_dof,
     shade_dof_down, shade_dof_gather, shade_meter, shade_motion_blur, shade_motion_near,

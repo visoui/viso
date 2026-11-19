@@ -1779,6 +1779,74 @@ static SCENE_GRASS_BINDINGS: SceneBindings = SceneBindings {
     samplers: &["unread_samp", "linear_samp", "point_samp"],
 };
 
+/// Particles' uniform block, `particles`:
+/// `viso_gpu_abi::scene::ParticleUniforms`.
+const SCENE_PARTICLES: IrBlock = IrBlock {
+    name: "particles",
+    struct_name: "ParticleBlock",
+    fields: &[
+        IrField::new("birth", IrType::F32X4),
+        IrField::new("death", IrType::F32X4),
+        IrField::new("life", IrType::F32X4),
+        IrField::new("launch", IrType::F32X4),
+        IrField::new("forces", IrType::F32X4),
+        IrField::new("size", IrType::F32X4),
+        IrField::new("look", IrType::F32X4),
+        IrField::new("flipbook", IrType::F32X4),
+        IrField::new("emit", IrType::F32X4),
+        IrField::new("spare", IrType::F32X4),
+    ],
+};
+
+/// The particle program's varyings: the quad's point in the world, its
+/// corner, its right axis, its particle's life and its emitter's tint.
+static SCENE_PARTICLE_VARYINGS: &[Varying] = &[
+    Varying::new("position", IrType::F32X4, " [[position]]", ""),
+    Varying::new("world", IrType::F32X3, "", ""),
+    Varying::new("corner", IrType::F32X2, "", ""),
+    Varying::new("right", IrType::F32X3, " [[flat]]", ""),
+    Varying::new("life", IrType::F32X4, " [[flat]]", ""),
+    Varying::new("tint", IrType::F32X4, " [[flat]]", ""),
+];
+
+/// The particle program's resources past the frame's: its block, its
+/// flipbook in slot 0, the shadow atlas in slot 6 and the view's depth in
+/// slot 9.
+static SCENE_PARTICLE_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_PARTICLES],
+    textures: &[
+        IrTexture {
+            name: "flip_tex",
+            sampler: 0,
+        },
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        IrTexture {
+            name: "unread5",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "shadow_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "unread7",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "unread8",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "depth_tex",
+            sampler: 1,
+        },
+    ],
+    samplers: &["flip_samp", "linear_samp", "point_samp"],
+};
+
 /// A texture slot an occlusion pass binds but does not read.
 const fn unread(name: &'static str) -> IrTexture {
     IrTexture { name, sampler: 0 }
@@ -2400,6 +2468,20 @@ pub fn scene_grass_ir() -> ShaderIr {
     )
 }
 
+/// Particles (`viso_gpu_abi::scene::SceneProgram::Particles`): a chunk's
+/// template placed as `viso_gpu_abi::scene::particle_vertex` places it,
+/// shaded as `viso_gpu_abi::scene::shade_particle` shades it.
+pub fn scene_particles_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_PARTICLE_VARYINGS,
+        &SCENE_PARTICLE_BINDINGS,
+        SCENE_PARTICLE_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_PARTICLE_FRAGMENT_BODY,
+    )
+}
+
 /// Glass (`viso_gpu_abi::scene::SceneProgram::Glass`), as
 /// `viso_gpu_abi::scene::shade_glass` computes it: the mesh program's
 /// layouts and bindings, the picture under it in slot 7 and the view's
@@ -2744,7 +2826,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 37] {
+pub fn scene_program_irs() -> [ShaderIr; 38] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2783,6 +2865,7 @@ pub fn scene_program_irs() -> [ShaderIr; 37] {
         scene_grass_ir(),
         scene_glass_ir(),
         scene_behind_ir(),
+        scene_particles_ir(),
     ]
 }
 
@@ -7311,6 +7394,386 @@ if (ambient.w > 0.5) {
     col = clamp(col, 0.0, 1.0);
 }
 return float4(col, 1.0);";
+
+/// One round of the particles' integer hash, on `$h`.
+macro_rules! particle_mix {
+    ($h:literal) => {
+        concat!(
+            $h,
+            " = ",
+            $h,
+            " ^ (",
+            $h,
+            " >> 16u);\n",
+            $h,
+            " = ",
+            $h,
+            " * 2146121005u;\n",
+            $h,
+            " = ",
+            $h,
+            " ^ (",
+            $h,
+            " >> 15u);\n",
+            $h,
+            " = ",
+            $h,
+            " * 2221713035u;\n",
+            $h,
+            " = ",
+            $h,
+            " ^ (",
+            $h,
+            " >> 16u);\n",
+        )
+    };
+}
+
+/// The particle's random number `$k` into `$name`, from its hash `h`.
+macro_rules! particle_random {
+    ($name:literal, $k:literal) => {
+        concat!(
+            "uint ",
+            $name,
+            "_h = h + ",
+            $k,
+            "u * 2654435769u;\n",
+            $name,
+            "_h = ",
+            $name,
+            "_h ^ (",
+            $name,
+            "_h >> 16u);\n",
+            $name,
+            "_h = ",
+            $name,
+            "_h * 2146121005u;\n",
+            $name,
+            "_h = ",
+            $name,
+            "_h ^ (",
+            $name,
+            "_h >> 15u);\n",
+            $name,
+            "_h = ",
+            $name,
+            "_h * 2221713035u;\n",
+            $name,
+            "_h = ",
+            $name,
+            "_h ^ (",
+            $name,
+            "_h >> 16u);\n",
+            "float ",
+            $name,
+            " = float(",
+            $name,
+            "_h >> 8u) / 16777216.0;\n",
+        )
+    };
+}
+
+const SCENE_PARTICLE_VERTEX_BODY: &str = concat!(
+    "\
+VertexIn v = verts[vid];
+InstanceIn inst = instances[iid];
+float3 lp = float3(v.position);
+float4 r0 = float4(inst.row0);
+float4 r1 = float4(inst.row1);
+float4 r2 = float4(inst.row2);
+float4 em = float4(particles.emit);
+float4 pl = float4(particles.life);
+float time = r2.x;
+uint i = uint(r2.y) + uint(lp.z);
+uint count = uint(em.y);
+VOut out;
+out.position = float4(2.0, 2.0, 0.5, 1.0);
+out.world = float3(0.0);
+out.corner = float2(0.0);
+out.right = float3(1.0, 0.0, 0.0);
+out.life = float4(0.0);
+out.tint = float4(inst.color);
+if (i >= count) {
+    return out;
+}
+float age = time;
+uint cycle = 0u;
+if (em.z <= 0.5) {
+    float since = time - float(i) / em.x;
+    float period = float(count) / em.x;
+    float m = floor(since / period);
+    age = since - m * period;
+    if (since < 0.0 || time - age > float4(inst.motion).w) {
+        return out;
+    }
+    cycle = uint(m);
+}
+uint h = ((i * 2654435761u) ^ (cycle * 2246822519u)) ^ (uint(r2.z) * 3266489917u);
+",
+    particle_mix!("h"),
+    particle_random!("rnd0", "0"),
+    particle_random!("rnd1", "1"),
+    particle_random!("rnd2", "2"),
+    particle_random!("rnd3", "3"),
+    particle_random!("rnd4", "4"),
+    particle_random!("rnd5", "5"),
+    particle_random!("rnd6", "6"),
+    particle_random!("rnd7", "7"),
+    "\
+float life = pl.x * (1.0 - pl.y * rnd0);
+if (age < 0.0 || age >= life) {
+    return out;
+}
+float t = age / life;
+// Its launch, in the cone about the axis.
+float3 axis = r0.xyz;
+float3 a = float3(0.0, 1.0, 0.0);
+if (length(axis) > 0.000001) {
+    a = normalize(axis);
+}
+float3 side = float3(1.0, 0.0, 0.0);
+if (abs(a.y) < 0.99) {
+    side = float3(0.0, 1.0, 0.0);
+}
+float3 b = normalize(cross(a, side));
+float3 c = cross(a, b);
+float4 launch = float4(particles.launch);
+float cos_t = 1.0 - (1.0 - cos(launch.z)) * rnd1;
+float sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
+float phi = 6.2831855 * rnd2;
+float3 dir = a * cos_t + (b * cos(phi) + c * sin(phi)) * sin_t;
+float3 v0 = dir * (launch.x * (1.0 - launch.y * rnd3));
+// Where it is: gravity, and a drag toward the wind's speed.
+float4 forces = float4(particles.forces);
+float3 g = float3(0.0, -forces.x, 0.0);
+float4 wind = float4(u.wind[0]);
+float3 w = float3(wind.x, 0.0, wind.y) * (wind.z * forces.z * 6.0);
+float3 origin = float3(r0.w, r1.w, r2.w);
+float3 from = origin - r1.xyz * age;
+float drag = forces.y;
+float3 pos = from + v0 * age + g * (0.5 * age * age);
+float3 vel = v0 + g * age;
+if (drag > 0.0001) {
+    float e = exp(-drag * age);
+    float3 term = g * (1.0 / drag) + w;
+    pos = from + term * age + (v0 - term) * ((1.0 - e) / drag);
+    vel = term + (v0 - term) * e;
+}
+float4 sz = float4(particles.size);
+float size = (sz.x + (sz.y - sz.x) * t) * (1.0 - sz.z * rnd4);
+// It faces the eye.
+float3 eye = float4(u.camera).xyz;
+float3 to = eye - pos;
+float3 to_eye = float3(0.0, 0.0, 1.0);
+if (length(to) > 0.000001) {
+    to_eye = normalize(to);
+}
+float3 across = cross(float3(0.0, 1.0, 0.0), to_eye);
+float3 right0 = float3(1.0, 0.0, 0.0);
+if (length(across) > 0.0001) {
+    right0 = normalize(across);
+}
+float3 up0 = cross(to_eye, right0);
+// At least so many pixels across, fainter.
+float4 c0 = float4(u.view_proj0) * pos.x + float4(u.view_proj1) * pos.y
+    + float4(u.view_proj2) * pos.z + float4(u.view_proj3);
+if (c0.w <= 0.000001) {
+    return out;
+}
+float3 top = pos + up0 * size;
+float4 c1 = float4(u.view_proj0) * top.x + float4(u.view_proj1) * top.y
+    + float4(u.view_proj2) * top.z + float4(u.view_proj3);
+float shown = 1.0;
+if (c1.w > 0.000001) {
+    float pixels = abs(c1.y / c1.w - c0.y / c0.w) * 0.5 / float4(u.occlusion).z;
+    if (pixels < 1.5 && pixels > 0.0) {
+        float k = 1.5 / pixels;
+        size = size * k;
+        shown = 1.0 / (k * k);
+    }
+}
+// Stretched along its motion across the view, or turning.
+float3 across_view = vel - to_eye * dot(vel, to_eye);
+float moving = length(across_view);
+float3 right = right0;
+float3 up = up0;
+float tall = size;
+if (sz.w > 0.0 && moving > 0.0001) {
+    up = across_view / moving;
+    right = cross(up, to_eye);
+    tall = size + sz.w * moving;
+} else {
+    float turn = rnd6 < 0.5 ? -1.0 : 1.0;
+    float angle = 6.2831855 * rnd5 + launch.w * age * turn;
+    float sa = sin(angle);
+    float ka = cos(angle);
+    right = right0 * ka + up0 * sa;
+    up = up0 * ka - right0 * sa;
+}
+float3 world = pos + right * (lp.x * size) + up * (lp.y * tall);
+// Its flipbook frame: over its life, or looped at a rate from a random one.
+float4 fb = float4(particles.flipbook);
+float frame_at = t * max(fb.z - 1.0, 0.0);
+if (fb.w > 0.0) {
+    float fx = age * fb.w + floor(rnd7 * fb.z);
+    float fy = max(fb.z, 1.0);
+    frame_at = fx - floor(fx / fy) * fy;
+}
+// Faded in and out.
+float rise = 1.0;
+if (pl.z > 0.0) {
+    rise = min(t / pl.z, 1.0);
+}
+float fall = 1.0;
+if (pl.w > 0.0) {
+    fall = min((1.0 - t) / pl.w, 1.0);
+}
+out.position = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
+    + float4(u.view_proj2) * world.z + float4(u.view_proj3);
+out.world = world;
+out.corner = float2((lp.x + 1.0) * 0.5, (1.0 - lp.y) * 0.5);
+out.right = right;
+out.life = float4(t, frame_at, shown * min(rise, fall), 0.0);
+return out;"
+);
+
+const SCENE_PARTICLE_FRAGMENT_BODY: &str = "\
+float4 life = in.life;
+float2 q = float2(in.corner.x * 2.0 - 1.0, 1.0 - in.corner.y * 2.0);
+float r2 = q.x * q.x + q.y * q.y;
+float4 fb = float4(particles.flipbook);
+float s0 = clamp(1.0 - r2, 0.0, 1.0);
+float4 texel = float4(1.0, 1.0, 1.0, s0 * s0);
+if (fb.x > 0.0) {
+    float f0 = floor(life.y);
+    float blend = life.y - f0;
+    float f1 = min(f0 + 1.0, max(fb.z - 1.0, 0.0));
+    if (fb.w > 0.0) {
+        float fn = f0 + 1.0;
+        float fm = max(fb.z, 1.0);
+        f1 = fn - floor(fn / fm) * fm;
+    }
+    float col0 = f0 - floor(f0 / fb.x) * fb.x;
+    float col1 = f1 - floor(f1 / fb.x) * fb.x;
+    float2 uv0 = float2((col0 + in.corner.x) / fb.x, (floor(f0 / fb.x) + in.corner.y) / fb.y);
+    float2 uv1 = float2((col1 + in.corner.x) / fb.x, (floor(f1 / fb.x) + in.corner.y) / fb.y);
+    float4 ta = flip_tex.sample(flip_samp, uv0, gradient2d(float2(0.0), float2(0.0)));
+    float4 tb = flip_tex.sample(flip_samp, uv1, gradient2d(float2(0.0), float2(0.0)));
+    texel = ta + (tb - ta) * blend;
+}
+float4 tint = in.tint;
+float tint_a = tint.w;
+if (tint_a <= 0.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float4 birth = float4(particles.birth);
+float4 color = birth + (float4(particles.death) - birth) * life.x;
+float alpha = color.w * texel.w * life.z * tint_a;
+float4 camera = float4(u.camera);
+float3 eye = camera.xyz;
+float3 to = eye - in.world;
+float dist = max(length(to), 0.000001);
+float3 to_eye = to / dist;
+float4 look = float4(particles.look);
+if (look.z > 0.0) {
+    float2 texel_size = float4(u.occlusion).yz;
+    float2 here = in.position.xy * texel_size;
+    float held = 1.0 - unpack_depth(depth_tex.sample(linear_samp,
+        (floor(here / texel_size) + float2(0.5)) * texel_size, gradient2d(float2(0.0), float2(0.0))));
+    float4 ce = float4(u.view_proj0) * eye.x + float4(u.view_proj1) * eye.y
+        + float4(u.view_proj2) * eye.z + float4(u.view_proj3);
+    float3 ahead = eye - to_eye;
+    float4 vd = float4(u.view_proj0) * ahead.x + float4(u.view_proj1) * ahead.y
+        + float4(u.view_proj2) * ahead.z + float4(u.view_proj3) - ce;
+    float den = vd.z - held * vd.w;
+    if (held > 0.0000001 && abs(den) > 1e-12) {
+        float behind = (held * ce.w - ce.z) / den;
+        alpha = alpha * clamp((behind - dist) / look.z, 0.0, 1.0);
+    }
+}
+if (alpha <= 0.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float3 rgb = color.xyz * texel.xyz * (tint.xyz / tint_a) * look.x;
+if (look.y > 0.0) {
+    float3 right = normalize(in.right);
+    float3 up = cross(to_eye, right);
+    float z = sqrt(max(1.0 - r2, 0.0));
+    float3 n = normalize(right * q.x + up * q.y + to_eye * z);
+    float4 light_dir = float4(u.light_dir);
+    float3 l = light_dir.xyz;
+    float sun = light_dir.w;
+    float shadow = 0.0;
+    if (sun > 0.0) {
+        shadow = 1.0;
+        float4 sp = float4(u.shadow_params);
+        if (sp.x > 0.0) {
+            int kc = 4;
+            float3 sq = float3(0.0);
+            for (int ca = 0; ca < 4; ++ca) {
+                int kt = 3 - ca;
+                float3 qt = cascade_point(float4(u.shadow[kt * 4]), float4(u.shadow[kt * 4 + 1]),
+                    float4(u.shadow[kt * 4 + 2]), in.world);
+                if (in_cascade(qt)) {
+                    kc = kt;
+                    sq = qt;
+                }
+            }
+            if (kc < 4) {
+                float4 sa = float4(u.shadow_atlas);
+                float e = sp.y;
+                float tu = clamp((floor((sq.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+                float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
+                float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
+                float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+                shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
+            }
+        }
+    }
+    float wrap = max((dot(n, l) + 0.5) / 1.5, 0.0);
+    float3 sky = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n.y + float4(u.sh[2]).xyz * n.z
+        + float4(u.sh[3]).xyz * n.x + float4(u.sh[4]).xyz * (n.x * n.y)
+        + float4(u.sh[5]).xyz * (n.y * n.z) + float4(u.sh[6]).xyz * (3.0 * n.z * n.z - 1.0)
+        + float4(u.sh[7]).xyz * (n.x * n.z) + float4(u.sh[8]).xyz * (n.x * n.x - n.y * n.y);
+    sky = max(sky, float3(0.0));
+    float4 ambient = float4(u.ambient);
+    float3 light = float4(u.light_color).xyz * (sun * shadow * wrap) + sky * ambient.x;
+    rgb = rgb * (float3(1.0 - look.y) + light * look.y);
+}
+float4 ambient = float4(u.ambient);
+float3 col = rgb * camera.w;
+if (ambient.w < 0.5) {
+    col = tonemap(col);
+}
+float4 light_color = float4(u.light_color);
+float4 fog_color = float4(u.fog);
+float fog_start = ambient.z;
+float fog_k = light_color.w;
+float fog_through = max(dist - fog_start, 0.0);
+float fog_depth = fog_color.w * fog_through;
+if (fog_k > 0.0 && fog_through > 0.0) {
+    float fog_y0 = eye.y + (in.world.y - eye.y) * (min(fog_start, dist) / max(dist, 1e-6));
+    float fog_a = fog_k * (in.world.y - fog_y0);
+    float fog_shape = 1.0 - 0.5 * fog_a;
+    if (abs(fog_a) >= 1e-4) {
+        fog_shape = (1.0 - exp(-fog_a)) / fog_a;
+    }
+    fog_depth = fog_depth * exp(min(-fog_k * (fog_y0 - float4(u.motion).y), 80.0)) * fog_shape;
+}
+float fog = 1.0 - exp(-fog_depth);
+if (fog_color.w <= 0.0 || fog_through <= 0.0) {
+    fog = 0.0;
+}
+col = col + (fog_color.xyz - col) * fog;
+if (ambient.w > 0.5) {
+    col = min(max(col, float3(0.0)), float3(60000.0));
+} else {
+    col = clamp(col, 0.0, 1.0);
+}
+return float4(col * alpha, alpha * (1.0 - look.w));";
 
 /// The mesh program's fragment over vertices without extras: the first
 /// texture coordinate set in the second's place, a white vertex color.

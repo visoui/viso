@@ -51,7 +51,7 @@ fn scale2(a: [f32; 2], k: f32) -> [f32; 2] {
 /// The view's depth (`z`, reversed) at the texel holding `uv`, its texel
 /// `texel` across and down.
 #[inline]
-fn depth_at(tex: &dyn SceneTextures, uv: [f32; 2], texel: [f32; 2]) -> f32 {
+pub(super) fn depth_at(tex: &dyn SceneTextures, uv: [f32; 2], texel: [f32; 2]) -> f32 {
     let at = [
         ((uv[0] / texel[0]).floor() + 0.5) * texel[0],
         ((uv[1] / texel[1]).floor() + 0.5) * texel[1],
