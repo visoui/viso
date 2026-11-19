@@ -17,7 +17,7 @@ use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
     BakeScene, Camera, DepthOfField, Dome, Environment, FogVolume, Grass, GrassField, Highlight,
     Interior, Light, LightShafts, Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid,
-    ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky,
+    ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky, Sway,
     Terrain, TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
@@ -147,8 +147,6 @@ fn run_through(
     );
 }
 
-/// [`run_through`] with a grass over the ground too.
-#[allow(clippy::too_many_arguments)]
 /// What else a frame holds: a floor over the ground drawn in a material, a
 /// terrain or a facade; or a sky or a dome of a photographed sky behind it.
 #[derive(Clone)]
@@ -157,6 +155,8 @@ enum Floor {
     Terrain,
     Interior,
     River,
+    /// Four hundred trees among the shapes, swayed by the wind or not.
+    Forest(bool),
     Sky(Sky),
     Dome(Dome),
 }
@@ -264,6 +264,8 @@ fn photographed_sky() -> Arc<Environment> {
     ))
 }
 
+/// [`run_through`] with a grass over the ground too, fog volumes and a floor.
+#[allow(clippy::too_many_arguments)]
 fn run_through_with(
     name: &str,
     lights: usize,
@@ -319,6 +321,14 @@ fn run_through_with(
                     ..River::default()
                 },
             ),
+            Floor::Forest(swaying) => Some(r.create_scene_material(
+                &mut gpu,
+                &Material {
+                    roughness: 0.8,
+                    sway: swaying.then(|| Sway::tree(2.0)),
+                    ..Material::default()
+                },
+            )),
             Floor::Sky(_) | Floor::Dome(_) => None,
         });
     let photographed = matches!(backdrop, Some(Floor::Dome(_))).then(photographed_sky);
@@ -352,7 +362,21 @@ fn run_through_with(
             }
             _ => {}
         }
-        if let Some(glossy) = glossy {
+        if let (Some(trees), Some(Floor::Forest(_))) = (glossy, &backdrop) {
+            for i in 0..400 {
+                let (x, z) = ((i % 20) as f32 * 2.0 - 18.0, (i / 20) as f32 * 2.0 - 18.0);
+                next.push_with(
+                    Shape::Cone,
+                    trees,
+                    instance(
+                        vec3(x, 1.0, z),
+                        Quat::IDENTITY,
+                        vec3(0.6, 1.0, 0.6),
+                        LinearStraight::new(0.2, 0.45, 0.15, 1.0),
+                    ),
+                );
+            }
+        } else if let Some(glossy) = glossy {
             next.push_with(
                 Shape::Plane,
                 glossy,
@@ -869,6 +893,30 @@ fn what_glass_costs() {
                 None,
                 &[],
                 Some(floor),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_swaying_costs() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, swaying) in [("still forest", false), ("swaying forest", true)] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                Some(Floor::Forest(swaying)),
             );
         }
     }

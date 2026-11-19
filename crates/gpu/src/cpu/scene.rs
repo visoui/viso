@@ -17,8 +17,8 @@ use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
 };
 use crate::scene::{
-    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, MaterialUniforms, MeshFragment,
-    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SAMPLER_SLOTS,
+    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, MATERIAL_SWAY, MaterialUniforms,
+    MeshFragment, MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SAMPLER_SLOTS,
     SceneInstance, SceneProgram, SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex,
     SkyUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS,
     VertexExtra, WaterUniforms, grass_vertex, normalize, shade_ao, shade_ao_blur, shade_behind,
@@ -26,7 +26,7 @@ use crate::scene::{
     shade_gi, shade_glass, shade_grass, shade_mesh, shade_meter, shade_motion, shade_motion_blur,
     shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline, shade_post,
     shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water,
-    shade_water_filter, shade_water_trace, skin_vertex, water_vertex,
+    shade_water_filter, shade_water_trace, skin_vertex, sway, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -542,7 +542,11 @@ pub(super) fn run<P: Px>(
                             },
                         };
                     }
-                    let world = instance.place_lagging(v.position, frame.motion[0]);
+                    let mut world = instance.place_lagging(v.position, frame.motion[0]);
+                    if material.flags() & MATERIAL_SWAY != 0 {
+                        let r = &instance.rows;
+                        world = sway(&frame, &material, [r[0][3], r[1][3], r[2][3]], world, v.uv);
+                    }
                     Clip {
                         pos: frame.clip(world),
                         vary: Varyings {

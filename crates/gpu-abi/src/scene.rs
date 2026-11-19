@@ -1138,7 +1138,7 @@ pub struct FrameUniforms {
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 192 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 208 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1186,6 +1186,12 @@ pub struct MaterialUniforms {
     /// repeats across one unit of them and how much foam it whips up where
     /// it is shallow, then unused.
     pub flow: [[f32; 4]; 2],
+    /// Under [`MATERIAL_SWAY`]: how far the strongest wind moves its top,
+    /// a share of its height; its height above its instance's origin, in
+    /// world units (cloth: how far it hangs); how much its leaves shiver;
+    /// and `1.0` for cloth, which sways by its texture coordinates' `v`
+    /// rather than its height, else `0.0`.
+    pub sway: [f32; 4],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1698,6 +1704,12 @@ pub const MATERIAL_INTERIOR: u32 = 131072;
 /// foams where it is shallow.
 pub const MATERIAL_FLOW: u32 = 262144;
 
+/// [`MaterialUniforms::mode`]`[3]` flag: the frame's wind sways it, by
+/// [`MaterialUniforms::sway`], as [`sway`] moves each vertex: a plant or a
+/// tree bending more the higher it reaches, its leaves shivering, or cloth
+/// rippling from where it hangs.
+pub const MATERIAL_SWAY: u32 = 524288;
+
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
 /// roughness level, the level `k` map `ENV_WIDTH >> k` by
@@ -1822,7 +1834,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 192);
+as_bytes!(MaterialUniforms, 208);
 as_bytes!(SkyUniforms, 240);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);
@@ -1981,6 +1993,7 @@ mod grass;
 mod post;
 mod screen;
 mod shade;
+mod sway;
 mod water;
 
 pub use glass::{shade_behind, shade_glass};
@@ -1992,6 +2005,7 @@ pub use post::{
     shade_shafts, shade_taa,
 };
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, shade_ssr, sky_radiance};
+pub use sway::sway;
 pub use water::{
     shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,
 };

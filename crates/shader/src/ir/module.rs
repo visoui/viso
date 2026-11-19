@@ -1403,6 +1403,7 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("terrain", IrType::F32X4),
         IrField::array("interior", IrType::F32X4, 2),
         IrField::array("flow", IrType::F32X4, 2),
+        IrField::new("sway", IrType::F32X4),
     ],
 };
 
@@ -4220,11 +4221,40 @@ t = float4(a0 * t.x + a1 * t.y + a2 * t.z, t.w * sk);
     };
 }
 
+/// The vertex in the world swayed by the frame's wind, where its material
+/// asks (`MATERIAL_SWAY`), as `viso_gpu_abi::scene::sway` moves it.
+macro_rules! scene_sway {
+    () => {
+        "\
+if ((uint(float4(material.mode).w) & 524288u) != 0u) {
+    float4 sw = float4(material.sway);
+    float4 wa = float4(u.wind[0]);
+    float4 wb = float4(u.wind[1]);
+    if (wa.z > 0.0) {
+        float sh = max(sw.y, 0.001);
+        float reach = clamp((world.y - r1.w) / sh, 0.0, 1.5);
+        float3 at = float3(r0.w, r1.w, r2.w);
+        if (sw.w > 0.5) {
+            reach = clamp(float2(v.uv).y, 0.0, 1.0);
+            at = world;
+        }
+        float gust = sin(wa.w * (wa.x * at.x + wa.y * at.z) - wb.x) * 0.5 + 0.5;
+        float push = wa.z * sw.x * sh * (0.4 + 0.6 * gust) * reach * reach;
+        float shiver = sin(wb.y + (world.x * 1.7 + world.y * 2.3 + world.z * 1.3) * 2.0)
+            * sw.z * wa.z * sh * 0.03 * reach;
+        world = world + float3(wa.x * (push + shiver), shiver * 0.5, wa.y * (push + shiver));
+    }
+}
+"
+    };
+}
+
 /// The rest of the mesh program's vertex body, from the vertex's `p`, `n`
 /// and `t`.
 macro_rules! scene_mesh_tail {
     () => {
-        "\
+        concat!(
+            "\
 // The vertex in the world: the instance's affine, as three rows.
 float4 r0 = float4(inst.row0);
 float4 r1 = float4(inst.row1);
@@ -4232,7 +4262,9 @@ float4 r2 = float4(inst.row2);
 // Drawn back along the latest step's motion by the frame's lag.
 float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w)
     - float4(inst.motion).xyz * float4(u.motion).x;
-
+",
+            scene_sway!(),
+            "\
 // The normal through the cofactor of the linear part, so a non-uniform scale
 // keeps it perpendicular to the surface, and turned back out by a mirroring
 // instance, whose bitangents flip; the tangent through the linear part.
@@ -4256,18 +4288,26 @@ out.fade = fade_at > 0.0
     ? clamp((fade_at - length(float3(r0.w, r1.w, r2.w) - float4(u.camera).xyz)) / (0.2 * fade_at), 0.0, 1.0)
     : 1.0;
 "
+        )
     };
 }
 
 /// The rest of the depth program's vertex body, from the vertex's `p`.
 macro_rules! scene_depth_tail {
     () => {
-        "\
+        scene_depth_tail!(scene_sway!())
+    };
+    ($sway:expr) => {
+        concat!(
+            "\
 float4 r0 = float4(inst.row0);
 float4 r1 = float4(inst.row1);
 float4 r2 = float4(inst.row2);
 float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w)
     - float4(inst.motion).xyz * float4(u.motion).x;
+",
+            $sway,
+            "\
 float4 clip = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
     + float4(u.view_proj2) * world.z + float4(u.view_proj3);
 
@@ -4286,6 +4326,7 @@ out.fade = fade_at > 0.0
     ? clamp((fade_at - length(float3(r0.w, r1.w, r2.w) - float4(u.camera).xyz)) / (0.2 * fade_at), 0.0, 1.0)
     : 1.0;
 "
+        )
     };
 }
 
@@ -4348,7 +4389,8 @@ const SCENE_EXTRA_SKINNED_DEPTH_VERTEX_BODY: &str = concat!(
 /// The rest of the motion program's vertex body, after the depth
 /// program's: where the vertex was a fill ago, drawn back along its
 /// instance's motion by how much of it it moved since; an instance that did
-/// not move draws nothing.
+/// not move draws nothing. Its vertices are not swayed by the wind: it
+/// reads no material, and only an instance that moved draws.
 macro_rules! scene_motion_tail {
     () => {
         "\
@@ -4366,13 +4408,13 @@ if (moved.x == 0.0 && moved.y == 0.0 && moved.z == 0.0) {
 
 const SCENE_MOTION_VERTEX_BODY: &str = concat!(
     scene_vertex_head!(),
-    scene_depth_tail!(),
+    scene_depth_tail!(""),
     scene_motion_tail!(),
     "return out;"
 );
 const SCENE_SKINNED_MOTION_VERTEX_BODY: &str = concat!(
     scene_skinned_head!(),
-    scene_depth_tail!(),
+    scene_depth_tail!(""),
     scene_motion_tail!(),
     "return out;"
 );

@@ -14,8 +14,8 @@ use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
     MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL,
-    MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS,
-    MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
+    MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION,
+    MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES,
     SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms,
     SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms,
 };
@@ -2217,6 +2217,11 @@ impl SceneLane {
                 MATERIAL_COAT
             } else {
                 0
+            }
+            | if material.sway.is_some() {
+                MATERIAL_SWAY
+            } else {
+                0
             };
         MaterialUniforms {
             base_color: [c.r, c.g, c.b, c.a],
@@ -2249,6 +2254,7 @@ impl SceneLane {
             terrain: [0.0; 4],
             interior: [[0.0; 4]; 2],
             flow: [[0.0; 4]; 2],
+            sway: material.sway.map_or([0.0; 4], |s| s.uniforms()),
         }
     }
 
@@ -2307,7 +2313,7 @@ impl SceneLane {
             lit: uniforms.shading() == Shading::Lit || glass,
             plain: uniforms.shading() == Shading::Lit
                 && uniforms.alpha() == Alpha::Opaque
-                && uniforms.flags() & MATERIAL_COAT == 0
+                && uniforms.flags() & (MATERIAL_COAT | MATERIAL_SWAY) == 0
                 && maps.iter().all(Option::is_none),
             owns_maps: false,
             generation: self.generation,

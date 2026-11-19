@@ -190,6 +190,75 @@ pub struct Material {
     /// units: what lies behind a thick block shifts on screen by where
     /// the ray comes out. `0.0` is a thin pane, which shifts nothing.
     pub thickness: f32,
+    /// How the frame's [`Wind`] sways it, if at all: a plant, a tree or
+    /// cloth. Its vertices move in every pass, its shadow with it; its
+    /// normals and bounds stay, so it bends no farther than a little of
+    /// its height.
+    pub sway: Option<Sway>,
+}
+
+/// How the frame's [`Wind`] sways a [`Material`]'s vertices.
+///
+/// A plant or a tree bends along the wind by the square of how high a
+/// vertex stands over its instance's origin as a share of
+/// [`height`](Self::height): its foot stays, its top moves most, swinging
+/// with the gusts that pass over where it stands, and its leaves shiver.
+/// Cloth bends by the square of its texture coordinates' `v` instead,
+/// `0.0` where it hangs from, the gusts running across it as waves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sway {
+    /// How far the strongest wind moves its top, a share of its height.
+    pub bend: f32,
+    /// Its height above its instance's origin, in world units; cloth: how
+    /// far it hangs.
+    pub height: f32,
+    /// How much its leaves shiver, `0.0` (not at all) to `1.0`.
+    pub shiver: f32,
+    /// It is cloth, swaying by its texture coordinates' `v`.
+    pub cloth: bool,
+}
+
+impl Sway {
+    /// A tree `height` tall: its crown sways a little, its leaves shiver.
+    pub const fn tree(height: f32) -> Sway {
+        Sway {
+            bend: 0.06,
+            height,
+            shiver: 1.0,
+            cloth: false,
+        }
+    }
+
+    /// A bush or a tall plant `height` tall: it bends more than a tree.
+    pub const fn plant(height: f32) -> Sway {
+        Sway {
+            bend: 0.2,
+            height,
+            shiver: 0.6,
+            cloth: false,
+        }
+    }
+
+    /// Cloth hanging `length` from where it is held: a flag, a banner, a
+    /// curtain.
+    pub const fn cloth(length: f32) -> Sway {
+        Sway {
+            bend: 0.35,
+            height: length,
+            shiver: 0.5,
+            cloth: true,
+        }
+    }
+
+    /// Its row of a material's block.
+    pub(crate) fn uniforms(&self) -> [f32; 4] {
+        [
+            self.bend.max(0.0),
+            self.height.max(0.001),
+            self.shiver.clamp(0.0, 1.0),
+            if self.cloth { 1.0 } else { 0.0 },
+        ]
+    }
 }
 
 impl Default for Material {
@@ -212,6 +281,7 @@ impl Default for Material {
             transmission: 0.0,
             ior: 1.5,
             thickness: 0.0,
+            sway: None,
         }
     }
 }
@@ -236,6 +306,7 @@ impl Material {
         transmission: 0.0,
         ior: 1.5,
         thickness: 0.0,
+        sway: None,
     };
 
     /// A clear, smooth pane of glass tinted `tint` (linear), thin.

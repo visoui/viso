@@ -283,6 +283,7 @@ fn material() -> MaterialUniforms {
         terrain: [0.0; 4],
         interior: [[0.0; 4]; 2],
         flow: [[0.0; 4]; 2],
+        sway: [0.0; 4],
     }
 }
 
