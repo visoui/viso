@@ -23,12 +23,12 @@ fn a_direction_and_its_place_on_the_grid_go_both_ways() {
 #[test]
 fn a_views_basis_is_square_and_sees_along_it() {
     for d in [
-        [0.0, 0.0, 1.0],
+        [0.0f32, 0.0, 1.0],
         [0.6, 0.0, 0.8],
         [0.0, 1.0, 0.0],
         [0.3, 0.9, -0.3],
     ] {
-        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] as f32).sqrt();
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let d = [d[0] / l, d[1] / l, d[2] / l];
         let (r, u) = impostor_basis(d);
         let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -99,7 +99,7 @@ fn the_eye_is_found_from_its_projection() {
     let mut o = [0.0; 16];
     o[0] = 1.0;
     o[5] = 1.0;
-    o[2 + 4 * 1] = 0.5;
+    o[6] = 0.5;
     o[15] = 1.0;
     let (d, point) = eye_of(&o);
     assert!(!point && close(&d, &[0.0, 0.5, 0.0], 1e-6));
@@ -108,15 +108,18 @@ fn the_eye_is_found_from_its_projection() {
 #[test]
 fn a_corner_seen_along_a_view_falls_on_its_tiles_corner() {
     let mut frame = FrameUniforms::default();
-    let mut material = MaterialUniforms::default();
-    material.interior[0] = [0.0, 1.0, 0.0, 2.0];
-    material.interior[1][0] = 5.0;
-    let mut instance = SceneInstance::default();
-    instance.rows = [
-        [1.0, 0.0, 0.0, 10.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-    ];
+    let material = MaterialUniforms {
+        interior: [[0.0, 1.0, 0.0, 2.0], [5.0, 0.0, 0.0, 0.0]],
+        ..MaterialUniforms::default()
+    };
+    let instance = SceneInstance {
+        rows: [
+            [1.0, 0.0, 0.0, 10.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+        ..SceneInstance::default()
+    };
     // From straight in front of its centre: the direction `+z`, the grid's
     // `(1, 0)`, view `(4, 0)`.
     frame.view_proj = perspective([10.0, 1.0, 50.0]);

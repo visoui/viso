@@ -1406,6 +1406,7 @@ pub(crate) const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("sway", IrType::F32X4),
         IrField::new("sheen", IrType::F32X4),
         IrField::new("parallax", IrType::F32X4),
+        IrField::new("fade", IrType::F32X4),
     ],
 };
 
@@ -1428,6 +1429,7 @@ pub(crate) const SCENE_HOOKED_MATERIAL: IrBlock = IrBlock {
         IrField::new("sway", IrType::F32X4),
         IrField::new("sheen", IrType::F32X4),
         IrField::new("parallax", IrType::F32X4),
+        IrField::new("fade", IrType::F32X4),
         IrField::array("hook", IrType::F32X4, 4),
     ],
 };
@@ -8698,6 +8700,15 @@ if (fade_k < 0.0) {
     fade_hi = fade_n - fade_lo * 17u;
     fade_k = 1.0;
 }
+// One side of a crossfade between two draws: the material's band too.
+float draw_band = float4(material.fade).x;
+if (draw_band < 0.0) {
+    uint draw_n = uint(floor(-draw_band - 0.5));
+    uint draw_lo = draw_n / 17u;
+    uint draw_hi = draw_n - draw_lo * 17u;
+    fade_lo = draw_lo > fade_lo ? draw_lo : fade_lo;
+    fade_hi = draw_hi < fade_hi ? draw_hi : fade_hi;
+}
 if ((uint(mode.w) & 16384u) != 0u && float4(u.reveal).w != 0.0) {
     fade_k = min(fade_k, reveal_keep(in.world, float4(u.camera).xyz, float4(u.reveal)));
 }
@@ -9861,6 +9872,15 @@ if (fade_k < 0.0) {
     fade_lo = fade_n / 17u;
     fade_hi = fade_n - fade_lo * 17u;
     fade_k = 1.0;
+}
+// One side of a crossfade between two draws: the material's band too.
+float draw_band = float4(material.fade).x;
+if (draw_band < 0.0) {
+    uint draw_n = uint(floor(-draw_band - 0.5));
+    uint draw_lo = draw_n / 17u;
+    uint draw_hi = draw_n - draw_lo * 17u;
+    fade_lo = draw_lo > fade_lo ? draw_lo : fade_lo;
+    fade_hi = draw_hi < fade_hi ? draw_hi : fade_hi;
 }
 if ((uint(mode.w) & 16384u) != 0u && float4(u.reveal).w != 0.0) {
     fade_k = min(fade_k, reveal_keep(in.world, float4(u.camera).xyz, float4(u.reveal)));

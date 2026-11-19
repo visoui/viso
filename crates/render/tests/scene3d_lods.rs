@@ -15,7 +15,7 @@ use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Material, MeshId, Post, SceneFrame, SceneStats, SceneVertex, Shadows, Shape,
+    Camera, Dither, Material, MeshId, Post, SceneFrame, SceneStats, SceneVertex, Shadows, Shape,
     Simplified, instance, lods,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
@@ -368,5 +368,140 @@ fn simpler_runs_and_pages_draw_alike_on_every_device_here() {
                 "{held:?}: {off} pixels differ between the CPU raster and {device}"
             );
         }
+    }
+}
+
+/// A row of spheres (or, for `true`, cubes in their places) on the ground
+/// for each of `parts`, held in a retained group drawn in that part of the
+/// pixels, the sun casting.
+fn crossfaded<B: Device>(gpu: &mut B, parts: &[(bool, Dither)]) -> Vec<u8> {
+    use std::sync::Arc;
+    use viso_render::scene3d::SceneGroup;
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "crossfade",
+    });
+    let (vertices, indices) = sphere(12);
+    let ball: MeshId = r.create_scene_mesh(gpu, &vertices, &indices);
+    let clay = r.create_scene_material(
+        gpu,
+        &Material {
+            base_color: LinearStraight::new(0.8, 0.5, 0.3, 1.0),
+            roughness: 0.6,
+            ..Material::default()
+        },
+    );
+    let slate = r.create_scene_material(
+        gpu,
+        &Material {
+            base_color: LinearStraight::new(0.2, 0.3, 0.8, 1.0),
+            roughness: 0.8,
+            ..Material::default()
+        },
+    );
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 2.0, 6.0),
+        target: vec3(0.0, 0.5, -4.0),
+        ..Camera::default()
+    };
+    f.post = Post::NONE;
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    for &(cubes, dither) in parts {
+        let mut group = SceneGroup::new();
+        for k in 0..12 {
+            let z = 2.0 - (k / 2) as f32 * 1.5;
+            let x = if k % 2 == 0 { -1.2 } else { 1.2 };
+            let i = instance(vec3(x, 0.6, z), Quat::IDENTITY, Vec3::splat(0.5), white);
+            if cubes {
+                group.push_with(Shape::Cube, slate, i);
+            } else {
+                group.push_with(ball, clay, i);
+            }
+        }
+        f.push_group_dithered(&Arc::new(group), dither);
+    }
+    f.push_with(
+        Shape::Plane,
+        clay,
+        instance(Vec3::ZERO, Quat::IDENTITY, vec3(40.0, 1.0, 40.0), white),
+    );
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    gpu.read(target)
+}
+
+#[test]
+fn a_groups_crossfade_with_its_stand_in_leaves_no_hole_and_one_shadow() {
+    let whole = crossfaded(&mut CpuRaster::new(), &[(false, Dither::ALL)]);
+    for share in [0.1, 0.5, 0.8] {
+        let (from, to) = Dither::crossfade(share);
+        // Crossfading into the same spheres draws them whole, shadow and
+        // all: each pixel from one side, the shadow cast by one.
+        let same = crossfaded(&mut CpuRaster::new(), &[(false, from), (false, to)]);
+        assert_eq!(same, whole, "{share}");
+    }
+    // Into cubes: the spheres' share of the pixels shows each.
+    let slate = |px: &[u8]| {
+        px.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > p[2] + 30)
+            .count()
+    };
+    let cubes = slate(&crossfaded(&mut CpuRaster::new(), &[(true, Dither::ALL)]));
+    assert!(cubes > 300, "{cubes}");
+    for share in [0.25, 0.5, 0.75] {
+        let (from, to) = Dither::crossfade(share);
+        let px = crossfaded(&mut CpuRaster::new(), &[(false, from), (true, to)]);
+        let got = slate(&px) as f32 / cubes as f32;
+        assert!((got - share).abs() < 0.15, "{share}: {got}");
+    }
+    // A part of none draws nothing; all of it draws as `push_group`.
+    let (all, none) = Dither::crossfade(0.0);
+    assert!(none.is_empty() && all == Dither::ALL);
+    assert_eq!(
+        crossfaded(&mut CpuRaster::new(), &[(false, all), (true, none)]),
+        whole
+    );
+}
+
+struct Crossfade;
+
+impl Draw for Crossfade {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let (from, to) = Dither::crossfade(0.5);
+        crossfaded(gpu, &[(false, from), (true, to)])
+    }
+}
+
+#[test]
+fn a_groups_crossfade_draws_alike_on_every_device_here() {
+    let cpu = Crossfade.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Crossfade) {
+        let off = differing(&cpu, &px, 6);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
     }
 }

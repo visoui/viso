@@ -34,6 +34,7 @@ use viso_shader::program::SurfaceHooks;
 use viso_shader::{hooked_scene_program_code, scene_program_code};
 
 use super::ColorLut;
+use super::Dither;
 use super::Kinds;
 use super::clusters::LightMap;
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS, morton};
@@ -516,9 +517,26 @@ struct GpuMaterial {
     /// Its hooks cut fragments away: it casts as itself, not as the lit
     /// material every opaque one casts as.
     cuts: bool,
+    /// Its hooks' parameters as last set.
+    params: [[f32; 4]; HOOK_PARAMS],
     /// Distinguishes it from a material that held its id before.
     generation: u32,
 }
+
+/// A copy of material `from` (as it was at `generation`) drawn in `dither`'s
+/// part of the pixels, `id` in the lane's materials; `used` the fill that
+/// last drew by it.
+#[derive(Debug, Clone, Copy)]
+struct DitheredMaterial {
+    from: MaterialId,
+    generation: u32,
+    dither: Dither,
+    id: MaterialId,
+    used: u64,
+}
+
+/// How many fills a dithered material's copy is kept undrawn.
+const IDLE_DITHERED_FILLS: u64 = 8;
 
 impl GpuMaterial {
     /// It is drawn by a program of its own over a template or a box, not a
@@ -536,6 +554,7 @@ impl GpuMaterial {
             && !self.cuts
             && !self.own_program()
             && self.uniforms.flags() & (MATERIAL_SWAY | MATERIAL_REVEAL) == 0
+            && self.uniforms.fade[0] >= 0.0
     }
 
     /// The index in [`SceneLane::pipelines`] of its pipeline over `mesh`,
@@ -1583,7 +1602,10 @@ pub(crate) struct SceneLane {
     retained_at: HashMap<u64, u32>,
     /// A fill's casting group runs, and the places of the groups it holds.
     group_casters: Vec<GroupCaster>,
-    held: Vec<u32>,
+    held: Vec<(u32, Dither)>,
+    /// Materials' copies drawn in a part of the pixels, for groups a frame
+    /// draws dithered, and the fill each was last drawn by.
+    dithered: Vec<DitheredMaterial>,
     /// The body sets the slots' frames hold, each one's place there by its
     /// key, and the places of those a fill draws.
     bodies: Vec<HeldBodies>,
@@ -1975,14 +1997,14 @@ impl SceneLane {
         backend: &mut B,
         i: u32,
         frame: &SceneFrame,
-        held: &mut Vec<u32>,
+        held: &mut Vec<(u32, Dither)>,
     ) -> bool {
         for h in &mut self.retained {
             h.slots.retain(|&s| s != i);
         }
         held.clear();
         let mut waiting = false;
-        for group in frame.groups() {
+        for (group, dither) in frame.dithered_groups() {
             let group = if self.retained_at.contains_key(&group.key)
                 || self.spent == 0
                 || self.spent + group.bytes() <= self.upload_budget.0
@@ -2015,8 +2037,8 @@ impl SceneLane {
             if !h.slots.contains(&i) {
                 h.slots.push(i);
             }
-            if !held.contains(&at) {
-                held.push(at);
+            if !held.contains(&(at, dither)) {
+                held.push((at, dither));
             }
         }
         waiting
@@ -2947,6 +2969,7 @@ impl SceneLane {
             splats: false,
             hooks: None,
             cuts: false,
+            params: [[0.0; 4]; HOOK_PARAMS],
             generation: self.generation,
         });
         MaterialId(id)
@@ -3003,6 +3026,7 @@ impl SceneLane {
             splats: true,
             hooks: None,
             cuts: false,
+            params: [[0.0; 4]; HOOK_PARAMS],
             generation: self.generation,
         });
         if self.splat_clouds.len() <= id as usize {
@@ -3091,6 +3115,7 @@ impl SceneLane {
                 material.sheen_roughness.clamp(0.0, 1.0),
             ],
             parallax: [material.parallax.max(0.0), 0.0, 0.0, 0.0],
+            fade: [0.0; 4],
         }
     }
 
@@ -3159,6 +3184,7 @@ impl SceneLane {
             splats: false,
             hooks: None,
             cuts: false,
+            params: [[0.0; 4]; HOOK_PARAMS],
             generation: self.generation,
         }
     }
@@ -3301,6 +3327,7 @@ impl SceneLane {
             plain: false,
             hooks: Some(set as u16),
             cuts: hooks.has(viso_shader::program::Hook::Clip),
+            params: *params,
             generation: self.generation,
             ..m
         });
@@ -3314,10 +3341,17 @@ impl SceneLane {
         id: MaterialId,
         params: &[[f32; 4]; HOOK_PARAMS],
     ) -> bool {
-        match self.materials.get(id.index()).copied().flatten() {
-            Some(m) if m.hooks.is_some() => {
+        match self.materials.get_mut(id.index()) {
+            Some(Some(m)) if m.hooks.is_some() => {
+                m.params = *params;
                 let at = MaterialUniforms::SIZE;
                 backend.write_buffer(m.buffer, at, &hooked_block(&m.uniforms, params)[at..]);
+                // Its dithered copies' too.
+                for d in self.dithered.iter().filter(|d| d.from == id) {
+                    if let Some(Some(c)) = self.materials.get(d.id.index()) {
+                        backend.write_buffer(c.buffer, at, &hooked_block(&c.uniforms, params)[at..]);
+                    }
+                }
                 true
             }
             _ => false,
@@ -3348,6 +3382,106 @@ impl SceneLane {
             used: fill,
         });
         (texture, n)
+    }
+
+    /// `material`'s copy drawn in `dither`'s part of the pixels, made the
+    /// first fill that draws by it (again where the material changed since):
+    /// `material` itself for every pixel.
+    fn dithered<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        material: MaterialId,
+        dither: Dither,
+        fill: u64,
+    ) -> MaterialId {
+        if dither == Dither::ALL {
+            return material;
+        }
+        let Some(Some(from)) = self.materials.get(material.index()).copied() else {
+            return material;
+        };
+        if let Some(k) = self
+            .dithered
+            .iter()
+            .position(|d| d.from == material && d.dither == dither)
+        {
+            if self.dithered[k].generation == from.generation {
+                self.dithered[k].used = fill;
+                return self.dithered[k].id;
+            }
+            let stale = self.dithered.swap_remove(k);
+            self.release_material(backend, stale.id);
+        }
+        let mut uniforms = from.uniforms;
+        uniforms.fade[0] = dither.band();
+        let buffer = match from.hooks {
+            Some(_) => {
+                let buffer = backend.create_buffer(&BufferDesc {
+                    size: HOOKED_MATERIAL_SIZE,
+                    usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                    label: "scene-material-dithered",
+                });
+                backend.write_buffer(buffer, 0, &hooked_block(&uniforms, &from.params));
+                buffer
+            }
+            None => {
+                let buffer = backend.create_buffer(&BufferDesc {
+                    size: MaterialUniforms::SIZE,
+                    usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                    label: "scene-material-dithered",
+                });
+                let mut bytes = [0u8; MaterialUniforms::SIZE];
+                uniforms.write_to(&mut bytes);
+                backend.write_buffer(buffer, 0, &bytes);
+                buffer
+            }
+        };
+        let id = match self.free_materials.pop() {
+            Some(id) => id,
+            None => {
+                let id = self.materials.len().max(MaterialId::BUILT_IN as usize) as u32;
+                self.materials.resize(id as usize + 1, None);
+                id
+            }
+        };
+        self.generation = self.generation.wrapping_add(1);
+        // Never the lean program (it fades nothing), never an occluder.
+        self.materials[id as usize] = Some(GpuMaterial {
+            buffer,
+            uniforms,
+            plain: false,
+            owns_maps: false,
+            generation: self.generation,
+            ..from
+        });
+        let id = MaterialId(id);
+        self.dithered.push(DitheredMaterial {
+            from: material,
+            generation: from.generation,
+            dither,
+            id,
+            used: fill,
+        });
+        id
+    }
+
+    /// Lets go of the dithered copies no fill has drawn by for a while, and
+    /// those of materials gone.
+    fn retire_dithered<B: GpuBackend>(&mut self, backend: &mut B, fill: u64) {
+        let mut k = 0;
+        while k < self.dithered.len() {
+            let d = self.dithered[k];
+            let alive = matches!(
+                self.materials.get(d.from.index()),
+                Some(Some(m)) if m.generation == d.generation
+            );
+            if alive && fill - d.used <= IDLE_DITHERED_FILLS {
+                k += 1;
+                continue;
+            }
+            self.dithered.swap_remove(k);
+            self.release_material(backend, d.id);
+        }
     }
 
     /// Lets go of the tables no fill has named for a while, and the post
@@ -4481,7 +4615,8 @@ impl SceneLane {
                 core::array::from_fn(|k| ((centre[k] - e[k]).abs() - half[k]).max(0.0));
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
         };
-        for &at in &held {
+        let fill = self.lut_fill;
+        for &(at, dither) in &held {
             let reach = self.retained[at as usize].group.reach;
             let group = &self.retained[at as usize].gpu;
             let Some(buffer) = group.buffer else {
@@ -4506,7 +4641,7 @@ impl SceneLane {
                 if gpu.alpha == Alpha::Blend || away(run.centre, run.half) > reach {
                     continue;
                 }
-                if casting {
+                if casting && dither.casts() {
                     let cast_as = if gpu.alpha == Alpha::Mask || gpu.cuts {
                         material
                     } else {
@@ -4565,6 +4700,7 @@ impl SceneLane {
                     Some((m, g, quad)) => (m, g.pipeline(&quad, run.winding)),
                     None => (material, gpu.pipeline(&mesh, run.winding)),
                 };
+                let material = self.dithered(backend, material, dither, fill);
                 draws.push(Draw {
                     material,
                     mesh: level,
@@ -4580,6 +4716,7 @@ impl SceneLane {
         }
         self.held = held;
         self.evict_groups(backend);
+        self.retire_dithered(backend, fill);
         // The body sets: each bucket's pages culled by their boxes, a run of
         // neighbouring pages seen a draw from the set's buffer, and runs of
         // up to `CAST_PAGES` pages cast into the cascades their boxes reach.

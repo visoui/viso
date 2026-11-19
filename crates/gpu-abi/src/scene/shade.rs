@@ -1034,10 +1034,12 @@ pub fn reveal_keep(frame: &FrameUniforms, p: [f32; 3]) -> f32 {
 }
 
 /// Whether fragment `f` of `material` is drawn: by its instance's fade,
-/// and a revealing material's [`reveal_keep`], through [`dither_keeps`].
+/// the material's band, and a revealing material's [`reveal_keep`],
+/// through [`dither_keeps`].
 #[inline]
 fn fade_keeps(frame: &FrameUniforms, material: &MaterialUniforms, f: &MeshFragment) -> bool {
     dither_keeps(f.fade, f.pixel)
+        && (material.fade[0] >= 0.0 || dither_keeps(material.fade[0], f.pixel))
         && (material.flags() & MATERIAL_REVEAL == 0
             || frame.reveal[3] == 0.0
             || dither_keeps(reveal_keep(frame, f.world), f.pixel))

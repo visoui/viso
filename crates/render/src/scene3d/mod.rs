@@ -76,7 +76,7 @@ pub use environment::{Environment, EnvironmentSun};
 pub use fog::FogVolume;
 pub use grass::{Grass, GrassField};
 use group::GroupRef;
-pub use group::{Lightmap, SceneGroup, SceneMesh};
+pub use group::{Dither, Lightmap, SceneGroup, SceneMesh};
 pub use hooks::{Hook, HookParam, MaterialHooks, SurfaceHooks};
 pub use interior::Interior;
 pub(crate) use interior::create as create_interior;
@@ -1252,7 +1252,18 @@ impl SceneFrame {
     /// holding the same `Arc`, culled whole by its world box. A group
     /// changed is a new `Arc`.
     pub fn push_group(&mut self, group: &Arc<SceneGroup>) {
-        self.groups.push(GroupRef(group.clone()));
+        self.groups.push(GroupRef(group.clone(), Dither::ALL));
+    }
+
+    /// Draw retained `group` as [`push_group`](Self::push_group) does, in
+    /// only `dither`'s part of the pixels: a side of a crossfade with what
+    /// stands in for it, the other side pushed with the other part. Of the
+    /// two, the side keeping more pixels casts the shadow. Nothing for a
+    /// part of none.
+    pub fn push_group_dithered(&mut self, group: &Arc<SceneGroup>, dither: Dither) {
+        if !dither.is_empty() {
+            self.groups.push(GroupRef(group.clone(), dither));
+        }
     }
 
     /// Draw `bodies` in this frame from the rows the lane keeps of them:
@@ -1270,6 +1281,11 @@ impl SceneFrame {
     /// The groups it draws, in the order they were pushed.
     pub fn groups(&self) -> impl Iterator<Item = &Arc<SceneGroup>> {
         self.groups.iter().map(|g| &g.0)
+    }
+
+    /// The groups it draws and the part of the pixels each keeps.
+    pub fn dithered_groups(&self) -> impl Iterator<Item = (&Arc<SceneGroup>, Dither)> {
+        self.groups.iter().map(|g| (&g.0, g.1))
     }
 
     /// Add `instance` of `mesh` in [`MaterialId::LIT`], lit by the scene's

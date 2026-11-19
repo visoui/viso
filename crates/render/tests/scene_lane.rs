@@ -286,6 +286,7 @@ fn material() -> MaterialUniforms {
         sway: [0.0; 4],
         sheen: [0.0; 4],
         parallax: [0.0; 4],
+        fade: [0.0; 4],
     }
 }
 

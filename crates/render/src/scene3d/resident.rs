@@ -643,6 +643,7 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
         sway: [0.0; 4],
         sheen: [m.sheen[0], m.sheen[1], m.sheen[2], m.sheen_roughness],
         parallax: [0.0; 4],
+        fade: [0.0; 4],
     }
 }
 

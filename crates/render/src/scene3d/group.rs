@@ -13,13 +13,58 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{Batches, MaterialId, MeshId, SceneInstance, SceneVertex, VertexExtra};
 
-/// A frame's hold on a group: groups compare by identity, not content.
+/// A frame's hold on a group, and the part of its pixels it keeps: groups
+/// compare by identity, not content.
 #[derive(Debug, Clone)]
-pub(crate) struct GroupRef(pub(crate) Arc<SceneGroup>);
+pub(crate) struct GroupRef(pub(crate) Arc<SceneGroup>, pub(crate) Dither);
 
 impl PartialEq for GroupRef {
     fn eq(&self, other: &GroupRef) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1
+    }
+}
+
+/// The part of each 4 × 4 block of pixels a draw keeps, by the block's
+/// ordered thresholds. The two sides of a crossfade
+/// ([`Dither::crossfade`]) keep the two parts, so where both are drawn
+/// each pixel shows one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dither {
+    lo: u8,
+    hi: u8,
+}
+
+impl Dither {
+    /// Every pixel.
+    pub const ALL: Dither = Dither { lo: 0, hi: 16 };
+
+    /// A crossfade `share` (`0.0` to `1.0`) of the way from one draw to
+    /// another: the part the first keeps, and the second.
+    pub fn crossfade(share: f32) -> (Dither, Dither) {
+        let cut = 16 - viso_gpu::scene::dither_kept(share.clamp(0.0, 1.0)) as u8;
+        (Dither { lo: 0, hi: cut }, Dither { lo: cut, hi: 16 })
+    }
+
+    /// Whether it keeps no pixel.
+    pub fn is_empty(self) -> bool {
+        self.lo >= self.hi
+    }
+
+    /// Its band in a material's block ([`viso_gpu::scene::dither_band`]),
+    /// `0.0` for every pixel.
+    pub(crate) fn band(self) -> f32 {
+        if self == Dither::ALL {
+            0.0
+        } else {
+            viso_gpu::scene::dither_band(u32::from(self.lo), u32::from(self.hi))
+        }
+    }
+
+    /// Whether a draw keeping it casts its shadow: of a crossfade's two
+    /// sides, the one keeping the middle threshold, so the shadow switches
+    /// whole half way.
+    pub(crate) fn casts(self) -> bool {
+        self.lo <= 8 && 8 < self.hi
     }
 }
 

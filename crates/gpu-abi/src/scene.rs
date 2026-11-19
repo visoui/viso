@@ -1217,7 +1217,7 @@ pub struct FrameUniforms {
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 240 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 256 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1278,6 +1278,10 @@ pub struct MaterialUniforms {
     /// alpha) reaches, in units of its first texture coordinates; then
     /// unused.
     pub parallax: [f32; 4],
+    /// The band of each 4 × 4 block's dither thresholds a draw in it keeps
+    /// ([`dither_band`]; `0.0` all of them), over what its instances keep:
+    /// one side of a crossfade between two draws; then unused.
+    pub fade: [f32; 4],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1986,7 +1990,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 240);
+as_bytes!(MaterialUniforms, 256);
 as_bytes!(SkyUniforms, 240);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);

@@ -1909,7 +1909,26 @@ fn what_a_large_group_costs() {
         }
     }
     let group = Arc::new(group);
-    for _ in 0..3 {
+    // Its stand-in: a box a block of 10 × 10 cubes.
+    let mut stand_in = viso_render::scene3d::SceneGroup::new();
+    for x in 0..25 {
+        for z in 0..40 {
+            stand_in.push_with(
+                Shape::Cube,
+                clay,
+                instance(
+                    vec3(x as f32 * 20.0 - 241.0, 0.4, z as f32 * -20.0 + 11.0),
+                    Quat::IDENTITY,
+                    vec3(19.0, 0.8, 19.0),
+                    LinearStraight::new(0.8, 0.5, 0.3, 1.0),
+                ),
+            );
+        }
+    }
+    let stand_in = Arc::new(stand_in);
+    for run in 0..4 {
+        // Every other run crossfades half way into the stand-in.
+        let crossfading = run % 2 == 1;
         let (mut fill, mut start) = (0.0, Instant::now());
         for f in 0..FRAMES + 10 {
             if f == 10 {
@@ -1924,7 +1943,13 @@ fn what_a_large_group_costs() {
                 ..Camera::default()
             };
             next.post = Post::TEMPORAL;
-            next.push_group(&group);
+            if crossfading {
+                let (near, far) = viso_render::scene3d::Dither::crossfade(0.5);
+                next.push_group_dithered(&group, near);
+                next.push_group_dithered(&stand_in, far);
+            } else {
+                next.push_group(&group);
+            }
             r.swap_scene(slot, &mut next);
             let t = Instant::now();
             r.upload(
@@ -1943,7 +1968,12 @@ fn what_a_large_group_costs() {
         let total = start.elapsed().as_secs_f64();
         let stats = r.take_scene_stats();
         println!(
-            "100k cubes in a group: fill {:6.3} ms, frame {:6.3} ms ({} draws, {} shadow draws)",
+            "100k cubes in a group{}: fill {:6.3} ms, frame {:6.3} ms ({} draws, {} shadow draws)",
+            if crossfading {
+                ", crossfading into its stand-in"
+            } else {
+                ""
+            },
             fill * 1e3 / f64::from(FRAMES),
             total * 1e3 / f64::from(FRAMES),
             stats.draws / (FRAMES + 10),

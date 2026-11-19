@@ -25,9 +25,9 @@ use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
-    Camera, DepthOfField, Grade, Light, Lighting, LinearStraight, MaterialId, MotionBlur, Outline,
-    Post, Projection, Quality, QualityGovernor, SceneBodies, SceneFrame, SceneGroup, SceneInstance,
-    SceneMesh, SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
+    Camera, DepthOfField, Dither, Grade, Light, Lighting, LinearStraight, MaterialId, MotionBlur,
+    Outline, Post, Projection, Quality, QualityGovernor, SceneBodies, SceneFrame, SceneGroup,
+    SceneInstance, SceneMesh, SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
@@ -646,7 +646,12 @@ impl Default for CellBudget {
     }
 }
 
-/// How much farther than the proxy distance a cell keeps its group.
+/// How much farther than the proxy distance a cell's group crossfades
+/// into its stand-in over: dithered between them, each drawing the pixels
+/// the other leaves.
+const CROSSFADE: f32 = 1.1;
+
+/// How much farther than the crossfade's end a cell keeps its group.
 const PROXY_HOLD: f32 = 1.1;
 
 /// Instances by the shape they draw.
@@ -1300,17 +1305,20 @@ impl WorldScene {
             if cell.is_empty() {
                 continue;
             }
-            // A cell holding its group keeps it a tenth farther, so an eye
-            // about the distance neither flickers between the two nor
-            // uploads the group again each time it comes back.
-            let beyond = self.budget.proxy_beyond as f32
+            // Past the proxy distance its group crossfades into its
+            // stand-in. A cell holding its group keeps it a tenth past the
+            // crossfade's end, so an eye about there does not upload the
+            // group again each time it comes back.
+            let d = (cell.centre - eye).length();
+            let start = self.budget.proxy_beyond as f32;
+            let end = start * CROSSFADE;
+            let hold = end
                 * if cell.group.is_some() {
                     PROXY_HOLD
                 } else {
                     1.0
                 };
-            let far = (cell.centre - eye).length() > beyond;
-            if far || held + cell.bytes > self.budget.gpu_bytes {
+            if d > hold || held + cell.bytes > self.budget.gpu_bytes {
                 cell.group = None;
                 if let Some(g) = cell.stand_in(want) {
                     held += cell.far_bytes;
@@ -1329,8 +1337,16 @@ impl WorldScene {
             match groups {
                 Some(groups) => {
                     held += cell.bytes;
+                    let share = ((d - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
+                    let (near, far) = Dither::crossfade(share);
                     for g in &groups {
-                        frame.push_group(g);
+                        frame.push_group_dithered(g, near);
+                    }
+                    if !far.is_empty()
+                        && let Some(g) = cell.stand_in(want)
+                    {
+                        held += cell.far_bytes;
+                        frame.push_group_dithered(&g, far);
                     }
                 }
                 None => {
@@ -2399,26 +2415,52 @@ system Idle implements FixedUpdate {
         assert_eq!(made(&frame), 0);
         assert_eq!(drawn(&frame), proxies);
         // About the distance, a cell holding its group keeps it, and one
-        // drawing its stand-in keeps that, until a tenth past it.
+        // drawing its stand-in keeps that, until a tenth past the
+        // crossfade; within the crossfade, both are drawn, dithered.
         let eye = game.stage().view().eye;
         let d = scene
             .cells
             .iter()
             .map(|c| (c.centre - eye).length())
             .fold(f32::MAX, f32::min);
-        let mut at = |scene: &mut WorldScene, beyond: f32| {
+        let at = |scene: &mut WorldScene, frame: &mut SceneFrame, beyond: f32| {
             scene.set_budget(CellBudget {
                 proxy_beyond: beyond as u32,
                 ..CellBudget::default()
             });
             scene.invalidate();
-            scene.fill(&game, None, &mut frame);
+            scene.fill(&game, None, frame);
             scene.cells.iter().filter(|c| c.group.is_some()).count()
         };
-        assert_eq!(at(&mut scene, d * 0.97), 0, "came within it from afar");
-        assert!(at(&mut scene, d + 1.0) >= 1);
-        assert!(at(&mut scene, d * 0.95) >= 1, "held a tenth past");
-        assert_eq!(at(&mut scene, d * 0.85), 0);
+        // Whole metres: a distance where a cell holds its group only if it
+        // held it already, one within the crossfade, one past the hold.
+        let held_at = (d / (CROSSFADE * PROXY_HOLD)).ceil();
+        let fading_at = (d / CROSSFADE).ceil();
+        let gone_at = (d / (CROSSFADE * PROXY_HOLD)).floor();
+        assert!(held_at * CROSSFADE < d && fading_at <= d);
+        assert_eq!(
+            at(&mut scene, &mut frame, held_at),
+            0,
+            "came within it from afar"
+        );
+        assert!(at(&mut scene, &mut frame, d + 1.0) >= 1);
+        assert!(frame.dithered_groups().all(|(_, k)| k == Dither::ALL));
+        assert!(at(&mut scene, &mut frame, fading_at) >= 1, "crossfading");
+        let share = (d - fading_at) / (fading_at * CROSSFADE - fading_at).max(1e-3);
+        let (near, far) = Dither::crossfade(share);
+        assert!(!near.is_empty() && !far.is_empty(), "{share}");
+        let parts: Vec<Dither> = frame.dithered_groups().map(|(_, k)| k).collect();
+        assert!(parts.contains(&near) && parts.contains(&far), "{parts:?}");
+        assert!(
+            at(&mut scene, &mut frame, held_at) >= 1,
+            "held a tenth past"
+        );
+        assert!(
+            frame
+                .dithered_groups()
+                .all(|(g, k)| k == Dither::ALL && g.stand_in().is_none())
+        );
+        assert_eq!(at(&mut scene, &mut frame, gone_at), 0);
     }
 
     /// A cell's scatter draws as a group of its own within the scatter's
