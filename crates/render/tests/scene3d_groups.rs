@@ -688,3 +688,61 @@ fn a_lightmapped_mesh_keeps_its_materials_maps() {
         assert!(plain[c].abs_diff(lit[c]) < 8, "{plain:?} {lit:?}");
     }
 }
+
+/// A mesh drawn deformed: the frame's vertices in place of its own, the
+/// mesh uploaded once while frames draw it; vertices not matching it draw
+/// nothing.
+#[test]
+fn a_deformed_mesh_draws_its_frames_vertices_uploading_the_mesh_once() {
+    use viso_render::scene3d::{MaterialId, SceneMesh, SceneVertex};
+    let corner = |x: f32, y: f32| SceneVertex {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        uv: [0.0; 2],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    let rest = vec![
+        corner(-0.5, -0.5),
+        corner(0.5, -0.5),
+        corner(-0.5, 0.5),
+        corner(0.5, 0.5),
+    ];
+    let mesh = Arc::new(SceneMesh::new(
+        rest.clone(),
+        &[[1.0, 0.2, 0.2, 1.0]; 4],
+        &[0, 1, 2, 2, 1, 3],
+    ));
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    let place = instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white);
+    let mut k = Kit::new();
+    let draw = |k: &mut Kit, vertices: &[SceneVertex], revision: u64| {
+        let mut f = frame(Shadows::NONE);
+        f.camera.eye = vec3(0.0, 0.0, 4.0);
+        f.push_deformed(&mesh, MaterialId::LIT, place, vertices);
+        k.r.swap_scene(SLOT, &mut f);
+        let px = k.present(revision);
+        (px, k.r.take_scene_stats().uploaded)
+    };
+    let red = |px: &[u8], x: u32, y: u32| {
+        let p = at(px, x, y);
+        p[0] > 100 && p[1] < 80
+    };
+    let (still, first) = draw(&mut k, &rest, 1);
+    assert!(red(&still, W / 2, H / 2), "drawn where it rests");
+    assert!(!red(&still, W * 7 / 8, H / 2));
+    // Its right side pulled out a unit.
+    let mut pulled = rest.clone();
+    pulled[1].position[0] += 1.0;
+    pulled[3].position[0] += 1.0;
+    let (moved, again) = draw(&mut k, &pulled, 2);
+    assert!(red(&moved, W * 7 / 8 - 6, H / 2), "stretched to the right");
+    // The mesh's bytes the first fill alone.
+    let mesh_bytes = mesh.bytes() as u64;
+    assert_eq!(
+        first - again,
+        mesh_bytes,
+        "the mesh once: {first} then {again}"
+    );
+    let (none, _) = draw(&mut k, &rest[..3], 3);
+    assert!(!red(&none, W / 2, H / 2), "short of the mesh's vertices");
+}

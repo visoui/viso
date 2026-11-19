@@ -40,6 +40,7 @@ mod dynamics;
 pub mod music;
 mod particles;
 pub mod sequence;
+pub mod softs;
 pub mod spatial;
 pub mod sprite;
 mod stage;
@@ -287,7 +288,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 89] = [
+static KIT_METHODS: [NativeFunction; 92] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -691,6 +692,27 @@ static KIT_METHODS: [NativeFunction; 89] = [
     viso_behavior::native!(action "debris" |_cx, this: Obj<Kit>, at: Vec3, count: i64, size: f64, speed: f64, color: Vec3| -> () {
         let spec = debris::spec(at, count, size, speed, color)?;
         this.stage().burst_debris(spec, 0.0);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "jelly" |_cx, this: Obj<Kit>, id: EntityId, radius: f64, color: Vec3| -> () {
+        let radius = softs::size("jelly's radius", radius, 4.0)?;
+        let color = softs::color(color)?;
+        let Some((at, rot)) = softs::place_of(&this.world, id, 1.0) else { return Ok(()) };
+        this.stage().jelly(id, at, rot, radius, color);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "cloth" |_cx, this: Obj<Kit>, id: EntityId, width: f64, height: f64, color: Vec3| -> () {
+        let size = [softs::size("cloth's width", width, 4.0)?, softs::size("cloth's height", height, 6.0)?];
+        let color = softs::color(color)?;
+        let Some((at, rot)) = softs::place_of(&this.world, id, 1.0) else { return Ok(()) };
+        this.stage().cloth(id, at, rot, size, color);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "drop_soft" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().drop_soft(id);
         Ok(())
     })
     .presentation(),

@@ -972,6 +972,9 @@ pub(crate) struct MorphedDraw {
     pub bounds: Bounds,
     /// Morphed on the device, from no vertices of the frame's.
     pub job: Option<MorphJob>,
+    /// The mesh it deforms, uploaded by the lane while frames draw it, in
+    /// place of `mesh`.
+    pub deforms: Option<Arc<SceneMesh>>,
 }
 
 /// A morph the device does: the vertices and offsets it reads, and its
@@ -1443,6 +1446,55 @@ impl SceneFrame {
                 half: core::array::from_fn(|i| ((hi[i] - lo[i]) * 0.5).max(0.0) + pad),
             },
             job,
+            deforms: None,
+        });
+    }
+
+    /// Draws `instance` of `mesh` in `material` from `vertices`, this
+    /// frame's in place of the mesh's own (a cloth's, a soft body's), over
+    /// its triangles, each vertex with the mesh's second texture coordinate
+    /// and color. The mesh is uploaded once while frames draw it, the
+    /// vertices each frame. Vertices more or fewer than the mesh's draw
+    /// nothing.
+    pub fn push_deformed(
+        &mut self,
+        mesh: &Arc<SceneMesh>,
+        material: MaterialId,
+        instance: SceneInstance,
+        vertices: &[SceneVertex],
+    ) {
+        if vertices.len() != mesh.vertices.len() || vertices.is_empty() {
+            return;
+        }
+        const SIZE: usize = SceneVertex::SIZE + VertexExtra::SIZE;
+        let start = self.morph_bytes.len();
+        self.morph_bytes.resize(start + vertices.len() * SIZE, 0);
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let out = self.morph_bytes[start..].as_chunks_mut::<SIZE>().0;
+        for ((v, e), chunk) in vertices.iter().zip(&mesh.extras).zip(out) {
+            v.write_to(chunk);
+            e.write_to(&mut chunk[SceneVertex::SIZE..]);
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.position[k]);
+                hi[k] = hi[k].max(v.position[k]);
+            }
+        }
+        if !lo.iter().chain(&hi).all(|c| c.is_finite()) {
+            self.morph_bytes.truncate(start);
+            return;
+        }
+        self.morphed.push(MorphedDraw {
+            mesh: MeshId::new(0),
+            material,
+            instance,
+            vertices: start as u32..self.morph_bytes.len() as u32,
+            joints: None,
+            bounds: Bounds {
+                centre: core::array::from_fn(|i| (lo[i] + hi[i]) * 0.5),
+                half: core::array::from_fn(|i| ((hi[i] - lo[i]) * 0.5).max(0.0)),
+            },
+            job: None,
+            deforms: Some(Arc::clone(mesh)),
         });
     }
 

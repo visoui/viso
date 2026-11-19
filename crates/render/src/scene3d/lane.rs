@@ -54,7 +54,8 @@ use super::{
     AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms, premultiplied,
 };
 use super::{
-    BODY_PAGE, BodySet, MeshId, SceneFrame, SceneGroup, SceneInstance, SceneVertex, Shape,
+    BODY_PAGE, BodySet, MeshId, SceneFrame, SceneGroup, SceneInstance, SceneMesh, SceneVertex,
+    Shape,
 };
 use super::{fit_view, jitter_view};
 use crate::primitive::{ImageDraw, Rect, SceneDraw, SceneSlot};
@@ -1627,6 +1628,9 @@ pub(crate) struct SceneLane {
     palette_bytes: Vec<u8>,
     /// The records of a fill's morph jobs being written.
     morph_bytes: Vec<u8>,
+    /// The meshes frames draw deformed, uploaded while they are drawn, and
+    /// the fill that last drew each.
+    deformed: Vec<(Arc<SceneMesh>, MeshId, u64)>,
     /// The retained groups the slots' frames hold, and each one's place
     /// there by its key.
     retained: Vec<Held>,
@@ -3973,6 +3977,34 @@ impl SceneLane {
             r.check(backend);
         }
         self.graveyard.retain(|r| !r.done);
+        let mut k = 0;
+        while k < self.deformed.len() {
+            let (_, mesh, used) = self.deformed[k];
+            let held = self.meshes.get(mesh.index()).copied().flatten();
+            if fills - used > IMPORT_FILLS
+                && held.is_none_or(|m| {
+                    !backend.buffer_busy(m.vertices) && !backend.buffer_busy(m.indices)
+                })
+            {
+                self.release_mesh(backend, mesh);
+                self.deformed.swap_remove(k);
+            } else {
+                k += 1;
+            }
+        }
+    }
+
+    /// The mesh a frame draws `mesh` deformed over, uploaded the first time.
+    fn deformed_mesh<B: GpuBackend>(&mut self, backend: &mut B, mesh: &Arc<SceneMesh>) -> MeshId {
+        let fills = self.fills;
+        if let Some(d) = self.deformed.iter_mut().find(|d| Arc::ptr_eq(&d.0, mesh)) {
+            d.2 = fills;
+            return d.1;
+        }
+        let id = self.create_mesh_extra(backend, &mesh.vertices, &mesh.extras, &mesh.indices);
+        self.stats.uploaded += mesh.bytes() as u64;
+        self.deformed.push((Arc::clone(mesh), id, fills));
+        id
     }
 
     fn fill<B: GpuBackend>(&mut self, backend: &mut B, i: usize, size: [u32; 2], max_size: u32) {
@@ -4540,10 +4572,23 @@ impl SceneLane {
         let mut records = core::mem::take(&mut self.morph_bytes);
         records.clear();
         for (k, (d, bytes, rows)) in slot.frame.morphed().enumerate() {
-            let Some(base) = self.mesh(backend, d.mesh) else {
+            let at = match &d.deforms {
+                Some(mesh) => self.deformed_mesh(backend, mesh),
+                None => d.mesh,
+            };
+            let Some(base) = self.mesh(backend, at) else {
                 continue;
             };
             if base.skinned != rows.is_some() {
+                continue;
+            }
+            // Vertices from the frame, laid out as the mesh's, one each.
+            let stride = if base.skinned {
+                SkinnedVertex::SIZE
+            } else {
+                SceneVertex::SIZE
+            } + if base.extra { VertexExtra::SIZE } else { 0 };
+            if d.job.is_none() && bytes.len() != base.vertex_count as usize * stride {
                 continue;
             }
             let on_device = d.job.is_some();

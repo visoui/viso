@@ -25,6 +25,7 @@ use super::dynamics::Dynamics;
 use super::music::MusicCue;
 use super::particles::{ParticleSprite, Particles};
 use super::sequence::{Action, Player, Sequence};
+use super::softs::{Softs, StageSoft};
 use super::spatial::{self, Falloff, Placement};
 use super::synth::{Cue, MixCue, Sound, sfx_seconds};
 use super::vehicle_sound::{EnginePreset, VehicleInput};
@@ -33,6 +34,7 @@ use crate::world::{EntityId, GameWorld};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
 use viso_behavior::native::Vec3;
+use viso_math::Quat;
 
 /// The most cues waiting; more are dropped until the host drains them.
 pub const MAX_CUES: usize = 64;
@@ -603,6 +605,8 @@ pub struct Stage {
     cast: Vec<(Box<str>, EntityId)>,
     /// The bursts of debris.
     debris: Debris,
+    /// The soft props on entities.
+    softs: Softs,
 }
 
 impl Stage {
@@ -738,6 +742,42 @@ impl Stage {
     /// The particles alive.
     pub fn particles(&self) -> usize {
         self.particles.len()
+    }
+
+    /// Hangs a jelly ball of `radius` on `owner`, now at `at` turned `rot`,
+    /// in place of a soft prop it had.
+    pub fn jelly(
+        &mut self,
+        owner: EntityId,
+        at: [f32; 3],
+        rot: Quat,
+        radius: f32,
+        color: [f32; 3],
+    ) {
+        self.softs.jelly(owner, at, rot, radius, color);
+    }
+
+    /// Hangs a cloth `size` metres across and down from `owner`, now at
+    /// `at` turned `rot`, in place of a soft prop it had.
+    pub fn cloth(
+        &mut self,
+        owner: EntityId,
+        at: [f32; 3],
+        rot: Quat,
+        size: [f32; 2],
+        color: [f32; 3],
+    ) {
+        self.softs.cloth(owner, at, rot, size, color);
+    }
+
+    /// Takes `owner`'s soft prop away.
+    pub fn drop_soft(&mut self, owner: EntityId) {
+        self.softs.drop(owner);
+    }
+
+    /// The soft props as the frame draws them.
+    pub fn softs(&self) -> impl Iterator<Item = &StageSoft> + '_ {
+        self.softs.iter()
     }
 
     /// The chunks of debris as the frame draws them.
@@ -1499,6 +1539,7 @@ impl Stage {
             p.shift(by.to_array());
         }
         self.debris.shift(by.to_array());
+        self.softs.shift(by.to_array());
         self.particles.shift(by.to_array());
         for (_, at) in &mut self.points {
             *at += by;
@@ -1551,6 +1592,27 @@ impl Stage {
                 .reduce(f32::max)
         });
         self.debris.advance(dt);
+        let wind = self.wind;
+        self.softs.step(
+            dt,
+            wind,
+            |e| super::softs::place_of(world, e, alpha),
+            |owner, at| {
+                let ray = crate::physics::QueryShape::Ray {
+                    from: at,
+                    dir: [0.0, -1.0, 0.0],
+                    max: GROUND_REACH,
+                };
+                let hits = world.physics_query(ray).ok()?;
+                hits.iter()
+                    .filter(|h| {
+                        h.entity
+                            .is_none_or(|e| e != owner && !world.is_character(e))
+                    })
+                    .map(|h| at[1] - h.distance)
+                    .reduce(f32::max)
+            },
+        );
         let eye = self.view().eye;
         self.particles
             .precipitate(dt, eye, self.precipitation, self.wind);
@@ -1704,6 +1766,7 @@ impl Stage {
         self.sequence = None;
         self.cast.clear();
         self.debris.clear();
+        self.softs.clear();
     }
 
     fn cue(&mut self, cue: Cue) {

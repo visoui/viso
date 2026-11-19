@@ -10,7 +10,11 @@
 //! - a closed surface keeps its volume times its `pressure`: a jelly, a
 //!   ball;
 //! - planes, spheres and boxes push particles out of them, with friction;
-//! - a particle of no mass is pinned where it is put.
+//! - a particle of no mass is pinned where it is put;
+//! - goals draw each particle back toward a place as a spring of some
+//!   hertz, whatever its mass: a body that follows a shape and wobbles;
+//! - the air pushes on its triangles by the area facing it and the speed
+//!   through them: a cloth in the wind.
 //!
 //! Every operation is IEEE arithmetic on single floats in a fixed order, so
 //! a body stepped alike lands alike on every target.
@@ -122,7 +126,7 @@ pub struct SoftMaterial {
 impl SoftMaterial {
     /// A firm jelly.
     pub const JELLY: SoftMaterial = SoftMaterial {
-        stretch: 1e-4,
+        stretch: 1e-3,
         volume: 0.0,
         pressure: 1.0,
         damping: 0.2,
@@ -147,12 +151,21 @@ pub struct SoftBody {
     inverse_mass: Vec<f32>,
     /// Each edge's ends and rest length.
     edges: Vec<(u32, u32, f32)>,
-    /// The surface its volume is kept within, outward; empty for none.
+    /// Its surface, outward: what keeps its volume where its material has
+    /// pressure, and what the air pushes on.
     triangles: Vec<[u32; 3]>,
     rest_volume: f32,
     pub material: SoftMaterial,
     /// Scratch: the volume's gradient at each particle.
     gradient: Vec<V>,
+    /// Where each particle is drawn back toward; empty for nowhere.
+    goals: Vec<V>,
+    /// The square of the goals' springs' angular frequency.
+    goal_omega2: f32,
+    /// The air it moves through, in m/s, and how hard it pushes on its
+    /// surface (`0` not at all).
+    wind: V,
+    drag: f32,
 }
 
 impl SoftBody {
@@ -186,23 +199,27 @@ impl SoftBody {
         } else {
             1.0
         };
+        let triangles = triangles
+            .iter()
+            .copied()
+            .filter(|t| t.iter().all(|&i| (i as usize) < n))
+            .collect();
         let mut body = SoftBody {
             positions: positions.to_vec(),
             velocities: alloc::vec![[0.0; 3]; n],
             previous: positions.to_vec(),
             inverse_mass: alloc::vec![1.0 / each; n],
             edges,
-            triangles: Vec::new(),
+            triangles,
             rest_volume: 0.0,
             material,
             gradient: Vec::new(),
+            goals: Vec::new(),
+            goal_omega2: 0.0,
+            wind: [0.0; 3],
+            drag: 0.0,
         };
         if material.pressure > 0.0 {
-            body.triangles = triangles
-                .iter()
-                .copied()
-                .filter(|t| t.iter().all(|&i| (i as usize) < n))
-                .collect();
             body.rest_volume = body.volume();
         }
         body
@@ -222,6 +239,51 @@ impl SoftBody {
     pub fn move_pinned(&mut self, i: usize, to: V) {
         if self.inverse_mass.get(i) == Some(&0.0) {
             self.positions[i] = to;
+        }
+    }
+
+    /// Draws each particle back toward its place in `goals` (one each, or
+    /// none to stop) as a spring of `hertz` would, whatever its mass: a
+    /// body that follows a shape and wobbles about it.
+    pub fn follow(&mut self, goals: &[V], hertz: f32) {
+        self.goals.clear();
+        if goals.len() == self.positions.len() && hertz.is_finite() && hertz > 0.0 {
+            self.goals.extend_from_slice(goals);
+        }
+        let omega = core::f32::consts::TAU * hertz.max(0.0);
+        self.goal_omega2 = omega * omega;
+    }
+
+    /// Adds `dv` to every free particle's velocity.
+    pub fn push(&mut self, dv: V) {
+        for (v, &w) in self.velocities.iter_mut().zip(&self.inverse_mass) {
+            if w != 0.0 {
+                *v = add(*v, dv);
+            }
+        }
+    }
+
+    /// Moves it through air blowing at `wind`, which pushes on its
+    /// triangles by `drag` times the area facing it and the speed through.
+    pub fn blow(&mut self, wind: V, drag: f32) {
+        self.wind = wind;
+        self.drag = if drag.is_finite() { drag.max(0.0) } else { 0.0 };
+    }
+
+    /// Its triangles.
+    pub fn triangles(&self) -> &[[u32; 3]] {
+        &self.triangles
+    }
+
+    /// Moves it by `by`, as a world shifts its origin.
+    pub fn shift(&mut self, by: V) {
+        for p in self
+            .positions
+            .iter_mut()
+            .chain(&mut self.previous)
+            .chain(&mut self.goals)
+        {
+            *p = add(*p, by);
         }
     }
 
@@ -276,13 +338,17 @@ impl SoftBody {
         }
         let h = dt / substeps as f32;
         let keep = libm::powf(self.material.damping.clamp(0.0, 1.0), h);
+        self.air(dt);
         for _ in 0..substeps {
             for i in 0..self.positions.len() {
                 self.previous[i] = self.positions[i];
                 if self.inverse_mass[i] == 0.0 {
                     continue;
                 }
-                let v = add(self.velocities[i], scale(gravity, h));
+                let mut v = add(self.velocities[i], scale(gravity, h));
+                if let Some(&g) = self.goals.get(i) {
+                    v = add(v, scale(sub(g, self.positions[i]), self.goal_omega2 * h));
+                }
                 self.velocities[i] = v;
                 self.positions[i] = add(self.positions[i], scale(v, h));
             }
@@ -292,6 +358,40 @@ impl SoftBody {
             for i in 0..self.positions.len() {
                 if self.inverse_mass[i] != 0.0 {
                     self.velocities[i] = scale(sub(self.positions[i], self.previous[i]), keep / h);
+                }
+            }
+        }
+    }
+
+    /// The air's push over a step of `dt`: on each triangle, along its
+    /// normal, by its area and the speed of the air through it.
+    fn air(&mut self, dt: f32) {
+        if self.drag == 0.0 {
+            return;
+        }
+        let k = self.drag * dt / 3.0;
+        for t in 0..self.triangles.len() {
+            let [a, b, c] = self.triangles[t].map(|i| i as usize);
+            let (pa, pb, pc) = (self.positions[a], self.positions[b], self.positions[c]);
+            // Half the cross product: the normal, as long as the area.
+            let n = scale(cross(sub(pb, pa), sub(pc, pa)), 0.5);
+            let area = sqrt(dot(n, n));
+            if area < 1e-12 {
+                continue;
+            }
+            let mean = scale(
+                add(
+                    add(self.velocities[a], self.velocities[b]),
+                    self.velocities[c],
+                ),
+                1.0 / 3.0,
+            );
+            let through = dot(sub(self.wind, mean), n) / area;
+            let dv = scale(n, k * through);
+            for i in [a, b, c] {
+                let w = self.inverse_mass[i];
+                if w != 0.0 {
+                    self.velocities[i] = add(self.velocities[i], scale(dv, w));
                 }
             }
         }
@@ -322,7 +422,7 @@ impl SoftBody {
     /// constraint, its gradient at each particle a sixth of the cross
     /// products of its triangles' other corners.
     fn solve_volume(&mut self, h: f32) {
-        if self.triangles.is_empty() {
+        if self.triangles.is_empty() || self.material.pressure <= 0.0 {
             return;
         }
         let target = self.rest_volume * self.material.pressure;
@@ -375,6 +475,98 @@ impl SoftBody {
             }
         }
     }
+}
+
+/// A sphere of `radius` at `at`, wound outward: an icosahedron's faces
+/// halved along each edge `levels` times (`2` 162 particles, `3` 642).
+pub fn ball(levels: u32, radius: f32, at: V) -> (Vec<V>, Vec<[u32; 3]>) {
+    let t = (1.0 + sqrt(5.0)) / 2.0;
+    let mut p: Vec<V> = alloc::vec![
+        [-1.0, t, 0.0],
+        [1.0, t, 0.0],
+        [-1.0, -t, 0.0],
+        [1.0, -t, 0.0],
+        [0.0, -1.0, t],
+        [0.0, 1.0, t],
+        [0.0, -1.0, -t],
+        [0.0, 1.0, -t],
+        [t, 0.0, -1.0],
+        [t, 0.0, 1.0],
+        [-t, 0.0, -1.0],
+        [-t, 0.0, 1.0],
+    ];
+    let mut f: Vec<[u32; 3]> = alloc::vec![
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
+    ];
+    let norm = |v: V| scale(v, 1.0 / sqrt(dot(v, v)));
+    for v in &mut p {
+        *v = norm(*v);
+    }
+    for _ in 0..levels {
+        let mut mid = alloc::collections::BTreeMap::new();
+        let mut next = Vec::new();
+        for t in &f {
+            let mut m = |a: u32, b: u32| {
+                *mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let (x, y) = (p[a as usize], p[b as usize]);
+                    p.push(norm(scale(add(x, y), 0.5)));
+                    p.len() as u32 - 1
+                })
+            };
+            let (ab, bc, ca) = (m(t[0], t[1]), m(t[1], t[2]), m(t[2], t[0]));
+            next.extend([[t[0], ab, ca], [t[1], bc, ab], [t[2], ca, bc], [ab, bc, ca]]);
+        }
+        f = next;
+    }
+    (p.iter().map(|&v| add(scale(v, radius), at)).collect(), f)
+}
+
+/// A sheet of `columns` × `rows` particles, `width` across `x` and
+/// `height` down `y` from its top left corner `at`, row by row from the
+/// top, its triangles facing `+z`.
+pub fn sheet(
+    columns: usize,
+    rows: usize,
+    width: f32,
+    height: f32,
+    at: V,
+) -> (Vec<V>, Vec<[u32; 3]>) {
+    let (columns, rows) = (columns.max(2), rows.max(2));
+    let (dx, dy) = (width / (columns - 1) as f32, height / (rows - 1) as f32);
+    let p = (0..columns * rows)
+        .map(|k| {
+            let (i, j) = ((k % columns) as f32, (k / columns) as f32);
+            [at[0] + i * dx, at[1] - j * dy, at[2]]
+        })
+        .collect();
+    let mut f = Vec::new();
+    for j in 0..rows - 1 {
+        for i in 0..columns - 1 {
+            let a = (j * columns + i) as u32;
+            let (b, c, d) = (a + 1, a + columns as u32, a + columns as u32 + 1);
+            f.extend([[a, c, b], [b, c, d]]);
+        }
+    }
+    (p, f)
 }
 
 #[cfg(test)]

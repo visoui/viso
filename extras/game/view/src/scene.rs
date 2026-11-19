@@ -16,6 +16,7 @@
 use std::sync::Arc;
 
 use crate::skyline::{Footprint, skyline};
+use viso_game::kit::softs::{SoftKind, StageSoft};
 use viso_game::kit::{
     Atmosphere, Camera as RigCamera, CameraRig, CameraView, DebrisChunk, DebugShape, Model,
     ParticleSprite, PostLevel, Stage, StageAnimator, StageBar, StageCurve, StageLabel, StageLight,
@@ -502,6 +503,101 @@ fn push_chunk(frame: &mut SceneFrame, c: &DebrisChunk, flat: bool) {
     );
 }
 
+/// A soft prop as last drawn: its mesh, a cloth's both sides, uploaded
+/// once while it is drawn; its particles then and the vertices drawn of
+/// them.
+#[derive(Debug, Clone)]
+struct DrawnSoft {
+    owner: viso_game::EntityId,
+    kind: SoftKind,
+    color: [f32; 3],
+    positions: Vec<[f32; 3]>,
+    mesh: Arc<SceneMesh>,
+    vertices: Vec<SceneVertex>,
+}
+
+impl DrawnSoft {
+    fn is(&self, s: &StageSoft) -> bool {
+        self.owner == s.owner
+            && self.kind == s.kind
+            && self.color == s.color
+            && self.positions == s.positions()
+    }
+}
+
+/// `soft`'s vertices: each particle with the mean of its triangles'
+/// normals, weighted by their areas; a cloth's again behind it, facing
+/// the other way.
+fn soft_vertices(soft: &StageSoft, out: &mut Vec<SceneVertex>) {
+    let p = soft.positions();
+    let mut normals = vec![[0.0f32; 3]; p.len()];
+    for t in soft.triangles() {
+        let [a, b, c] = t.map(|i| p[i as usize]);
+        let (u, v) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        for &i in t {
+            for k in 0..3 {
+                normals[i as usize][k] += n[k];
+            }
+        }
+    }
+    out.clear();
+    let sides: &[f32] = match soft.kind {
+        SoftKind::Jelly => &[1.0],
+        SoftKind::Cloth => &[1.0, -1.0],
+    };
+    for &side in sides {
+        out.extend(p.iter().zip(&normals).map(|(&position, n)| {
+            let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            let normal = if l > 1e-12 {
+                n.map(|c| c * side / l)
+            } else {
+                [0.0, side, 0.0]
+            };
+            SceneVertex {
+                position,
+                normal,
+                uv: [0.0; 2],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            }
+        }));
+    }
+}
+
+/// The mesh `soft` is drawn by, over `vertices` (as [`soft_vertices`]
+/// writes them): its triangles, and a cloth's wound the other way over
+/// its back.
+fn soft_mesh(soft: &StageSoft, vertices: Vec<SceneVertex>) -> Arc<SceneMesh> {
+    let n = soft.positions().len() as u32;
+    let mut indices: Vec<u32> = soft.triangles().iter().flatten().copied().collect();
+    if soft.kind == SoftKind::Cloth {
+        indices.extend(
+            soft.triangles()
+                .iter()
+                .flat_map(|t| [t[0] + n, t[2] + n, t[1] + n]),
+        );
+    }
+    Arc::new(SceneMesh::new(vertices, &[], &indices))
+}
+
+/// Draws `d`, lit or, when `flat`, unlit.
+fn push_soft(frame: &mut SceneFrame, d: &DrawnSoft, flat: bool) {
+    const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    frame.push_deformed(
+        &d.mesh,
+        material(flat),
+        instance(&IDENTITY, [0.0; 3], d.color),
+        &d.vertices,
+    );
+}
+
 /// The renderer's camera for a stage's view.
 pub fn camera_of(view: &CameraView) -> Camera {
     Camera {
@@ -557,6 +653,7 @@ pub struct WorldScene {
     bodies: Vec<Option<Extracted>>,
     sprites: Vec<ParticleSprite>,
     debris: Vec<DebrisChunk>,
+    softs: Vec<DrawnSoft>,
     shapes: Vec<DebugShape>,
     lights: Vec<StageLight>,
     bars: Vec<StageBar>,
@@ -1134,6 +1231,8 @@ impl WorldScene {
         let lag = 1.0 - alpha;
         let same_sprites = self.sprites.iter().copied().eq(stage.sprites());
         let same_debris = self.debris.iter().copied().eq(stage.debris());
+        let same_softs = self.softs.len() == stage.softs().count()
+            && self.softs.iter().zip(stage.softs()).all(|(d, s)| d.is(s));
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
         let same_lights = self.lights.iter().eq(stage.lights());
         let same_bars = self.bars.iter().eq(stage.bars());
@@ -1156,6 +1255,7 @@ impl WorldScene {
             && !freed
             && same_sprites
             && same_debris
+            && same_softs
             && same_shapes
             && same_lights
             && same_bars
@@ -1179,6 +1279,31 @@ impl WorldScene {
         if !same_debris {
             self.debris.clear();
             self.debris.extend(stage.debris());
+        }
+        if !same_softs {
+            // A prop drawn before keeps its mesh while its shape does.
+            let mut was = core::mem::take(&mut self.softs);
+            for s in stage.softs() {
+                let held = was.iter().position(|d| {
+                    d.owner == s.owner
+                        && d.kind == s.kind
+                        && d.positions.len() == s.positions().len()
+                });
+                let mut vertices = Vec::new();
+                soft_vertices(s, &mut vertices);
+                let mesh = match held {
+                    Some(k) => was.swap_remove(k).mesh,
+                    None => soft_mesh(s, vertices.clone()),
+                };
+                self.softs.push(DrawnSoft {
+                    owner: s.owner,
+                    kind: s.kind,
+                    color: s.color,
+                    positions: s.positions().to_vec(),
+                    mesh,
+                    vertices,
+                });
+            }
         }
         if !same_shapes {
             self.shapes.clear();
@@ -1380,6 +1505,9 @@ impl WorldScene {
         }
         for chunk in &self.debris {
             push_chunk(frame, chunk, view.flat);
+        }
+        for soft in &self.softs {
+            push_soft(frame, soft, view.flat);
         }
         for shape in &self.shapes {
             push_debug(frame, shape);
@@ -2086,6 +2214,42 @@ mod tests {
         assert!(near(column(0), [0.0, 0.0, -0.5]), "{rows:?}");
         assert!(near(column(1), [0.0, 0.25, 0.0]), "{rows:?}");
         assert!(near(column(3), [1.0, 2.0, 3.0]), "{rows:?}");
+    }
+
+    #[test]
+    fn a_cloth_draws_both_its_sides_and_a_jelly_its_outside() {
+        let mut stage = Stage::default();
+        let (cloth, jelly) = (
+            viso_game::EntityId::new(1, 0),
+            viso_game::EntityId::new(2, 0),
+        );
+        let still = viso_ui::scene3d::Quat::IDENTITY;
+        stage.cloth(cloth, [0.0, 2.0, 0.0], still, [1.0, 1.0], [1.0, 0.0, 0.0]);
+        stage.jelly(jelly, [3.0, 1.0, 0.0], still, 0.5, [0.0, 1.0, 0.0]);
+        let mut vertices = Vec::new();
+        for s in stage.softs() {
+            soft_vertices(s, &mut vertices);
+            let n = s.positions().len();
+            let mesh = soft_mesh(s, vertices.clone());
+            match s.kind {
+                SoftKind::Cloth => {
+                    assert_eq!(vertices.len(), 2 * n);
+                    // Flat in x-y facing +z, its back facing -z.
+                    assert!((vertices[0].normal[2] - 1.0).abs() < 1e-6);
+                    assert!((vertices[n].normal[2] + 1.0).abs() < 1e-6);
+                    assert_eq!(mesh.indices().len(), 2 * 3 * s.triangles().len());
+                }
+                SoftKind::Jelly => {
+                    assert_eq!(vertices.len(), n);
+                    // Outward: along the way from the centre.
+                    for v in &vertices {
+                        let r = [v.position[0] - 3.0, v.position[1] - 1.0, v.position[2]];
+                        let d: f32 = (0..3).map(|k| r[k] * v.normal[k]).sum();
+                        assert!(d > 0.45, "{v:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

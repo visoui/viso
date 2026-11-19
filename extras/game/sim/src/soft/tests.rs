@@ -1,84 +1,9 @@
 use super::*;
 
-/// A sphere of `radius` at `at`: an icosahedron's faces halved along each
-/// edge `levels` times.
-fn ball(levels: u32, radius: f32, at: V) -> (Vec<V>, Vec<[u32; 3]>) {
-    let t = (1.0 + sqrt(5.0)) / 2.0;
-    let mut p: Vec<V> = alloc::vec![
-        [-1.0, t, 0.0],
-        [1.0, t, 0.0],
-        [-1.0, -t, 0.0],
-        [1.0, -t, 0.0],
-        [0.0, -1.0, t],
-        [0.0, 1.0, t],
-        [0.0, -1.0, -t],
-        [0.0, 1.0, -t],
-        [t, 0.0, -1.0],
-        [t, 0.0, 1.0],
-        [-t, 0.0, -1.0],
-        [-t, 0.0, 1.0],
-    ];
-    let mut f: Vec<[u32; 3]> = alloc::vec![
-        [0, 11, 5],
-        [0, 5, 1],
-        [0, 1, 7],
-        [0, 7, 10],
-        [0, 10, 11],
-        [1, 5, 9],
-        [5, 11, 4],
-        [11, 10, 2],
-        [10, 7, 6],
-        [7, 1, 8],
-        [3, 9, 4],
-        [3, 4, 2],
-        [3, 2, 6],
-        [3, 6, 8],
-        [3, 8, 9],
-        [4, 9, 5],
-        [2, 4, 11],
-        [6, 2, 10],
-        [8, 6, 7],
-        [9, 8, 1],
-    ];
-    let norm = |v: V| scale(v, 1.0 / sqrt(dot(v, v)));
-    for v in &mut p {
-        *v = norm(*v);
-    }
-    for _ in 0..levels {
-        let mut mid = alloc::collections::BTreeMap::new();
-        let mut next = Vec::new();
-        for t in &f {
-            let mut m = |a: u32, b: u32| {
-                *mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
-                    let (x, y) = (p[a as usize], p[b as usize]);
-                    p.push(norm(scale(add(x, y), 0.5)));
-                    p.len() as u32 - 1
-                })
-            };
-            let (ab, bc, ca) = (m(t[0], t[1]), m(t[1], t[2]), m(t[2], t[0]));
-            next.extend([[t[0], ab, ca], [t[1], bc, ab], [t[2], ca, bc], [ab, bc, ca]]);
-        }
-        f = next;
-    }
-    (p.iter().map(|&v| add(scale(v, radius), at)).collect(), f)
-}
-
 /// A cloth of `n` × `n` particles `side` metres across, flat in `x`–`y`
 /// hanging from `y = top`.
 fn cloth(n: usize, side: f32, top: f32) -> (Vec<V>, Vec<[u32; 3]>) {
-    let step = side / (n - 1) as f32;
-    let p = (0..n * n)
-        .map(|k| [(k % n) as f32 * step, top - (k / n) as f32 * step, 0.0])
-        .collect();
-    let mut f = Vec::new();
-    for j in 0..n - 1 {
-        for i in 0..n - 1 {
-            let a = (j * n + i) as u32;
-            let (b, c, d) = (a + 1, a + n as u32, a + n as u32 + 1);
-            f.extend([[a, c, b], [b, c, d]]);
-        }
-    }
-    (p, f)
+    sheet(n, n, side, side, [0.0, top, 0.0])
 }
 
 const GROUND: SoftCollider = SoftCollider::Plane {
@@ -178,6 +103,61 @@ fn bodies_stepped_alike_land_alike() {
     let bits =
         |s: &SoftBody| -> Vec<u32> { s.positions.iter().flatten().map(|v| v.to_bits()).collect() };
     assert_eq!(bits(&a), bits(&b));
+}
+
+#[test]
+fn a_body_following_its_goals_lags_them_then_settles_on_them() {
+    let (p, f) = ball(2, 0.5, [0.0, 1.0, 0.0]);
+    let mut body = SoftBody::of_mesh(&p, &f, 1.0, SoftMaterial::JELLY);
+    let goals: Vec<V> = p.iter().map(|&q| add(q, [2.0, 0.0, 0.0])).collect();
+    body.follow(&goals, 3.0);
+    let mut lagged = false;
+    // A jelly's: it wobbles a while.
+    for k in 0..720 {
+        body.step(1.0 / 60.0, 8, [0.0; 3], &[]);
+        if k == 2 {
+            let x = body.centre()[0];
+            lagged = x > 0.0 && x < 2.0;
+        }
+    }
+    assert!(lagged, "on its way at first");
+    let c = body.centre();
+    assert!(
+        (c[0] - 2.0).abs() < 0.01 && (c[1] - 1.0).abs() < 0.01,
+        "{c:?}"
+    );
+    assert!(body.motion() < 1e-4, "{}", body.motion());
+}
+
+#[test]
+fn a_cloth_hung_in_the_wind_blows_along_it() {
+    let n = 10;
+    let (p, f) = cloth(n, 1.0, 2.0);
+    let mut body = SoftBody::of_mesh(&p, &f, 0.5, SoftMaterial::CLOTH);
+    for i in 0..n {
+        body.pin(i, true, 0.0);
+    }
+    let still = body.clone();
+    body.blow([0.0, 0.0, 6.0], 1.2);
+    let mut calm = still.clone();
+    for _ in 0..240 {
+        body.step(1.0 / 60.0, 8, G, &[]);
+        calm.step(1.0 / 60.0, 8, G, &[]);
+    }
+    let bottom = |b: &SoftBody| b.positions[n * n - n / 2][2];
+    assert!(bottom(&calm).abs() < 0.01, "{}", bottom(&calm));
+    assert!(bottom(&body) > 0.2, "blown out: {}", bottom(&body));
+    // Not along the wind: no push.
+    let mut along = still.clone();
+    along.blow([3.0, 0.0, 0.0], 1.2);
+    for _ in 0..60 {
+        along.step(1.0 / 60.0, 8, G, &[]);
+    }
+    assert!(bottom(&along).abs() < 0.01);
+    let mut pushed = still;
+    pushed.push([0.0, 0.0, 1.0]);
+    pushed.step(1.0 / 60.0, 8, [0.0; 3], &[]);
+    assert!(pushed.positions[0][2] == 0.0 && pushed.positions[n * n - 1][2] > 0.0);
 }
 
 #[test]

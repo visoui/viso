@@ -810,6 +810,62 @@ fn debris_flies_lands_on_the_ground_and_a_seek_shows_it_as_old_as_it_is() {
     );
 }
 
+const SOFT_PROPS: &str = r#"
+export system Props implements QuickGame {
+    action start(cx: QuickStart) {
+        cx.spawn(Bundle::block(Vec3F32::new(40.0f32, 1.0f32, 40.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));
+        let h = cx.spawn(Bundle::prefab(Prefab::hero).at(Vec3F32::new(2.0f32, 0.9f32, 0.0f32)));
+        let pole = cx.spawn(Bundle::block(Vec3F32::new(0.1f32, 0.1f32, 0.1f32)).at(Vec3F32::new(-3.0f32, 2.5f32, 0.0f32)));
+        cx.kit.jelly(h, 0.5, Vec3F32::new(0.2f32, 0.9f32, 0.3f32));
+        cx.kit.cloth(pole, 1.0, 1.5, Vec3F32::new(0.8f32, 0.1f32, 0.1f32));
+        cx.kit.wind(Vec3F32::new(0.0f32, 0.0f32, 4.0f32));
+    }
+
+    action fixed(frame: QuickFrame) {}
+}
+"#;
+
+#[test]
+fn a_jelly_follows_its_entity_and_a_cloth_hangs_in_the_wind() {
+    let mut game = game_for(&format!("{IMPORTS}{SOFT_PROPS}"), 3);
+    for _ in 0..180 {
+        game.frame(1.0 / 60.0);
+    }
+    let stage = game.stage();
+    let softs: Vec<_> = stage.softs().collect();
+    assert_eq!(softs.len(), 2);
+    let hero = by_model(&game, Model::Hero).id;
+    let at = game
+        .world()
+        .interpolated(hero, game.frame_alpha())
+        .expect("the hero");
+    let jelly = softs.iter().find(|s| s.owner == hero).expect("the jelly");
+    let n = jelly.positions().len() as f32;
+    let c = jelly
+        .positions()
+        .iter()
+        .fold(Vec3::ZERO, |a, &p| a + Vec3::from_array(p))
+        / n;
+    assert!((c - at).length() < 0.1, "about the hero: {c:?} {at:?}");
+    let cloth = softs.iter().find(|s| s.owner != hero).expect("the cloth");
+    let low = cloth
+        .positions()
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::MAX, f32::min);
+    let out = cloth
+        .positions()
+        .iter()
+        .map(|p| p[2])
+        .fold(f32::MIN, f32::max);
+    // Lifted by the wind, never longer than it is.
+    assert!(low > 0.95 && low < 2.4, "below the pole: {low}");
+    assert!(out > 0.2, "blown along the wind: {out}");
+    drop(stage);
+    game.stage_mut().drop_soft(hero);
+    assert_eq!(game.stage().softs().count(), 1);
+}
+
 #[test]
 fn a_skipped_sequence_ends_as_it_would_with_nothing_cued() {
     let mut game = game_for(&format!("{IMPORTS}{CUTSCENE}"), 3);
