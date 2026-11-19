@@ -326,8 +326,8 @@ impl TracedView {
 /// traced view's filter reads it.
 pub(crate) fn footprint(camera: &Camera, height: u32) -> f32 {
     match camera.projection {
-        Projection::Perspective { fov_y } => 2.0 * (fov_y * 0.5).tan() / height.max(1) as f32,
         Projection::Orthographic { height: h } => -(h / height.max(1) as f32).max(1e-12),
+        p => p.span().unwrap_or(0.0) / height.max(1) as f32,
     }
 }
 
@@ -431,10 +431,8 @@ impl Rays {
     fn of(camera: &Camera, size: [u32; 2]) -> Rays {
         let aspect = size[0] as f32 / size[1].max(1) as f32;
         let (footprint, perspective) = match camera.projection {
-            Projection::Perspective { fov_y } => {
-                (2.0 * (fov_y * 0.5).tan() / size[1].max(1) as f32, true)
-            }
             Projection::Orthographic { height } => (height / size[1].max(1) as f32, false),
+            p => (p.span().unwrap_or(0.0) / size[1].max(1) as f32, true),
         };
         Rays {
             inverse: camera.view_proj(aspect).invert(),

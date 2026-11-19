@@ -501,6 +501,43 @@ pub enum Projection {
     /// Orthographic, viewing this many world units from the bottom of the
     /// view to its top.
     Orthographic { height: f32 },
+    /// Perspective over an off-centre frustum, as a headset's eye sees: the
+    /// angles in radians of its left, right, lower and upper sides from
+    /// the view axis, `left` and `down` negative where they lie left of and
+    /// below it. The view's own shape is its frustum's, whatever the target's.
+    Fov {
+        left: f32,
+        right: f32,
+        down: f32,
+        up: f32,
+    },
+}
+
+impl Projection {
+    /// The tangents of a perspective view's left, right, lower and upper
+    /// sides for a view `aspect` wide per unit of height; `None` for an
+    /// orthographic one.
+    pub(crate) fn tangents(&self, aspect: f32) -> Option<[f32; 4]> {
+        match *self {
+            Projection::Perspective { fov_y } => {
+                let t = (fov_y * 0.5).tan();
+                Some([-t * aspect, t * aspect, -t, t])
+            }
+            Projection::Fov {
+                left,
+                right,
+                down,
+                up,
+            } => Some([left.tan(), right.tan(), down.tan(), up.tan()]),
+            Projection::Orthographic { .. } => None,
+        }
+    }
+
+    /// How tall a perspective view is a unit along it, its upper side's
+    /// tangent less its lower's; `None` for an orthographic one.
+    pub(crate) fn span(&self) -> Option<f32> {
+        self.tangents(1.0).map(|[_, _, d, u]| u - d)
+    }
 }
 
 /// Where a scene is seen from.
@@ -543,6 +580,13 @@ impl Camera {
         let proj = match self.projection {
             Projection::Perspective { fov_y } => {
                 Mat4::perspective_reversed(fov_y, aspect, near, self.far)
+            }
+            Projection::Fov { .. } => {
+                let [l, r, d, u] = self
+                    .projection
+                    .tangents(aspect)
+                    .unwrap_or([-1.0, 1.0, -1.0, 1.0]);
+                Mat4::frustum_reversed(l, r, d, u, near, self.far)
             }
             Projection::Orthographic { height } => {
                 let far = if self.far.is_finite() {
@@ -1730,7 +1774,7 @@ impl SceneFrame {
             reveal: match self.reveal {
                 Some(r) if r.radius > 0.0 => {
                     let radius = match self.camera.projection {
-                        Projection::Perspective { .. } => r.radius,
+                        Projection::Perspective { .. } | Projection::Fov { .. } => r.radius,
                         Projection::Orthographic { .. } => -r.radius,
                     };
                     [r.target.x, r.target.y, r.target.z, radius]
@@ -1762,8 +1806,8 @@ impl Camera {
     /// view, in world units.
     pub(crate) fn pixel_at(&self, depth: f32, pixels: u32) -> f32 {
         let span = match self.projection {
-            Projection::Perspective { fov_y } => 2.0 * depth.max(0.0) * (fov_y * 0.5).tan(),
             Projection::Orthographic { height } => height,
+            p => depth.max(0.0) * p.span().unwrap_or(0.0),
         };
         span / pixels.max(1) as f32
     }

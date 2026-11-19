@@ -382,8 +382,8 @@ impl LodView {
         let (_, _, forward) = camera.basis();
         let h = height.max(1) as f32;
         let (flat, per_depth) = match camera.projection {
-            super::Projection::Perspective { fov_y } => (0.0, 2.0 * (fov_y * 0.5).tan() / h),
             super::Projection::Orthographic { height } => (height / h, 0.0),
+            p => (0.0, p.span().unwrap_or(0.0) / h),
         };
         LodView {
             eye: camera.eye.to_array(),

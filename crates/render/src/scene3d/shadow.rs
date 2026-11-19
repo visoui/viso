@@ -257,22 +257,24 @@ fn ladder(d: f32, up: bool) -> f32 {
 /// centre and radius of a sphere around its eight corners.
 fn slice_sphere(camera: &Camera, aspect: f32, d0: f32, d1: f32) -> (Vec3, f32) {
     let (right, up, forward) = camera.basis();
-    let half = |d: f32| match camera.projection {
-        Projection::Perspective { fov_y } => {
-            let h = d * (fov_y * 0.5).tan();
-            (h * aspect, h)
+    // The slice's sides at depth `d`: left, right, lower, upper.
+    let sides = |d: f32| match camera.projection.tangents(aspect) {
+        Some(t) => t.map(|t| t * d),
+        None => {
+            let height = match camera.projection {
+                Projection::Orthographic { height } => height,
+                _ => 0.0,
+            };
+            let (w, h) = (height * 0.5 * aspect, height * 0.5);
+            [-w, w, -h, h]
         }
-        Projection::Orthographic { height } => (height * 0.5 * aspect, height * 0.5),
     };
     let mut corners = [Vec3::ZERO; 8];
     for (k, d) in [d0, d1].into_iter().enumerate() {
-        let (w, h) = half(d);
+        let [l, r, b, t] = sides(d);
         let mid = camera.eye + forward * d;
-        for (j, (sx, sy)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
-            .into_iter()
-            .enumerate()
-        {
-            corners[k * 4 + j] = mid + right * (w * sx) + up * (h * sy);
+        for (j, (x, y)) in [(l, b), (r, b), (l, t), (r, t)].into_iter().enumerate() {
+            corners[k * 4 + j] = mid + right * x + up * y;
         }
     }
     let centre = corners.iter().fold(Vec3::ZERO, |a, &c| a + c) * 0.125;

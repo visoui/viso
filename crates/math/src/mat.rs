@@ -436,6 +436,29 @@ impl Mat4 {
         }
     }
 
+    /// A right-handed perspective projection with reversed depth over an
+    /// off-centre frustum: its sides at the tangents `left` and `right` of
+    /// the view axis across (`left` below `right`, negative to the left)
+    /// and `down` and `up` along it, the near plane mapping to depth 1 and
+    /// `far` (or infinity) to 0. Symmetric tangents give
+    /// [`perspective_reversed`](Self::perspective_reversed)'s matrix.
+    pub fn frustum_reversed(
+        left: f32,
+        right: f32,
+        down: f32,
+        up: f32,
+        near: f32,
+        far: f32,
+    ) -> Mat4 {
+        let mut m = Mat4::perspective_reversed(core::f32::consts::FRAC_PI_2, 1.0, near, far);
+        let (w, h) = ((right - left).max(1e-6), (up - down).max(1e-6));
+        m.v[0] = 2.0 / w;
+        m.v[5] = 2.0 / h;
+        m.v[8] = (right + left) / w;
+        m.v[9] = (up + down) / h;
+        m
+    }
+
     /// A right-handed orthographic projection with reversed depth, viewing
     /// `width × height` units around the view axis: the near plane maps to
     /// clip depth 1 and the far plane to 0.
@@ -510,6 +533,34 @@ mod tests {
 
     fn approx_mat4(a: &Mat4, b: &Mat4, eps: f32) -> bool {
         a.v.iter().zip(b.v.iter()).all(|(x, y)| (x - y).abs() < eps)
+    }
+
+    #[test]
+    fn an_off_centre_frustum_puts_its_sides_at_the_edges() {
+        // Symmetric, as the plain projection.
+        let t = (0.4f32).tan();
+        let sym = Mat4::frustum_reversed(-t * 1.5, t * 1.5, -t, t, 0.1, f32::INFINITY);
+        let plain = Mat4::perspective_reversed(0.8, 1.5, 0.1, f32::INFINITY);
+        assert!(approx_mat4(&sym, &plain, 1e-6));
+        // Off centre: a point on each side lands on that edge of the view.
+        let (l, r, d, u) = (-0.9f32, 0.6, -0.7, 0.8);
+        let m = Mat4::frustum_reversed(l, r, d, u, 0.1, 50.0);
+        let ndc = |x: f32, y: f32| {
+            let c = m.transform_vec4(vec4(x * 3.0, y * 3.0, -3.0, 1.0));
+            (c.x / c.w, c.y / c.w)
+        };
+        for (x, y, want) in [
+            (l, 0.0, (-1.0, None)),
+            (r, 0.0, (1.0, None)),
+            (0.0, d, (f32::NAN, Some(-1.0))),
+            (0.0, u, (f32::NAN, Some(1.0))),
+        ] {
+            let (nx, ny) = ndc(x, y);
+            match want {
+                (wx, None) => assert!((nx - wx).abs() < 1e-5, "{nx}"),
+                (_, Some(wy)) => assert!((ny - wy).abs() < 1e-5, "{ny}"),
+            }
+        }
     }
 
     #[test]
