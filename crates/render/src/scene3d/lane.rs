@@ -36,7 +36,7 @@ use viso_shader::{hooked_scene_program_code, scene_program_code};
 use super::ColorLut;
 use super::Kinds;
 use super::clusters::LightMap;
-use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
+use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS, morton};
 use super::environment::DomeMap;
 use super::local::{self, LocalAtlas, Want};
 use super::occluders::{Faces, OCCLUDER_SHARE, OCCLUDER_TRIANGLES, Occluder, OcclusionMap, Offer};
@@ -372,6 +372,19 @@ impl LodView {
             pixels,
         }
     }
+}
+
+/// How many instances of a retained group one of its runs holds at most:
+/// fewer for a mesh with simpler levels, each run drawn at a level of its
+/// own, so the near few hold no far ones to their level.
+const GROUP_RUN: usize = 256;
+const LEVELED_RUN: usize = 16;
+
+/// The most an affine's rows `rows` stretch any length by.
+fn largest_scale(rows: &[[f32; 4]; 3]) -> f32 {
+    let col =
+        |j: usize| rows[0][j] * rows[0][j] + rows[1][j] * rows[1][j] + rows[2][j] * rows[2][j];
+    col(0).max(col(1)).max(col(2)).sqrt()
 }
 
 /// How a draw's placement turns the winding of its mesh's triangles.
@@ -727,6 +740,8 @@ struct GroupRun {
     count: u32,
     centre: [f32; 3],
     half: [f32; 3],
+    /// The most any of its instances stretches its mesh by.
+    scale: f32,
     /// Some of its instances moved in the latest step.
     moves: bool,
 }
@@ -760,6 +775,8 @@ struct GpuPage {
     uploaded: u64,
     centre: [f32; 3],
     half: [f32; 3],
+    /// The most any of its rows stretches its mesh by, as of `boxed`.
+    scale: f32,
     /// Some of its rows moved in the latest step, as of `boxed`.
     moves: bool,
 }
@@ -1805,40 +1822,80 @@ impl SceneLane {
                 continue;
             };
             for winding in [Winding::Kept, Winding::Mirrored] {
-                let mut run: Option<GroupRun> = None;
-                for instance in batch.iter().filter(|i| Winding::of(i) == winding) {
-                    let at = bytes.len();
-                    bytes.resize(at + SceneInstance::SIZE, 0);
-                    // A group with a reach fades out up to it, but for an
-                    // instance that fades nearer of its own.
-                    let mut instance = *instance;
-                    if group.reach.is_finite() && instance.motion[3] <= 0.0 {
-                        instance.motion[3] = group.reach;
-                    }
-                    let instance = &instance;
-                    instance.write_to(&mut bytes[at..]);
-                    let placed = mesh.bounds.placed(instance);
-                    let r = run.get_or_insert(GroupRun {
-                        material,
-                        mesh: mesh_id,
-                        winding,
-                        first,
-                        count: 0,
-                        centre: placed.0,
-                        half: placed.1,
-                        moves: false,
-                    });
-                    (r.centre, r.half) = union((r.centre, r.half), placed);
-                    r.count += 1;
-                    r.moves |= moved(instance);
-                    first += 1;
+                // Its instances in runs of neighbours, along a Morton curve
+                // through their boxes: each run culled, hidden and drawn at
+                // a level of its own.
+                let mut placed: Vec<(u32, SceneInstance, ([f32; 3], [f32; 3]))> = batch
+                    .iter()
+                    .filter(|i| Winding::of(i) == winding)
+                    .map(|i| {
+                        // A group with a reach fades out up to it, but for
+                        // an instance that fades nearer of its own.
+                        let mut instance = *i;
+                        if group.reach.is_finite() && instance.motion[3] <= 0.0 {
+                            instance.motion[3] = group.reach;
+                        }
+                        (0, instance, mesh.bounds.placed(&instance))
+                    })
+                    .collect();
+                if placed.is_empty() {
+                    continue;
                 }
-                if let Some(r) = run {
-                    boxed = Some(match boxed {
-                        Some(b) => union(b, (r.centre, r.half)),
-                        None => (r.centre, r.half),
-                    });
-                    runs.push(r);
+                let (lo, hi) = placed.iter().fold(
+                    ([f32::MAX; 3], [f32::MIN; 3]),
+                    |(lo, hi), (_, _, (c, _))| {
+                        (
+                            core::array::from_fn(|k| lo[k].min(c[k])),
+                            core::array::from_fn(|k| hi[k].max(c[k])),
+                        )
+                    },
+                );
+                for (key, _, (c, _)) in &mut placed {
+                    *key = morton(core::array::from_fn(|k| {
+                        let span = hi[k] - lo[k];
+                        if span > 0.0 {
+                            ((c[k] - lo[k]) / span * 1023.0) as u32
+                        } else {
+                            0
+                        }
+                    }));
+                }
+                placed.sort_by_key(|p| p.0);
+                let run_of = if mesh.lods == NO_LODS {
+                    GROUP_RUN
+                } else {
+                    LEVELED_RUN
+                };
+                for chunk in placed.chunks(run_of) {
+                    let mut run: Option<GroupRun> = None;
+                    for (_, instance, placed) in chunk {
+                        let at = bytes.len();
+                        bytes.resize(at + SceneInstance::SIZE, 0);
+                        instance.write_to(&mut bytes[at..]);
+                        let r = run.get_or_insert(GroupRun {
+                            material,
+                            mesh: mesh_id,
+                            winding,
+                            first,
+                            count: 0,
+                            centre: placed.0,
+                            half: placed.1,
+                            scale: 0.0,
+                            moves: false,
+                        });
+                        (r.centre, r.half) = union((r.centre, r.half), *placed);
+                        r.count += 1;
+                        r.scale = r.scale.max(largest_scale(&instance.rows));
+                        r.moves |= moved(instance);
+                        first += 1;
+                    }
+                    if let Some(r) = run {
+                        boxed = Some(match boxed {
+                            Some(b) => union(b, (r.centre, r.half)),
+                            None => (r.centre, r.half),
+                        });
+                        runs.push(r);
+                    }
                 }
             }
         }
@@ -2038,7 +2095,9 @@ impl SceneLane {
                 let rows = &bucket.pages[p].rows[..(len - p * BODY_PAGE).min(BODY_PAGE)];
                 let mut boxed: Option<([f32; 3], [f32; 3])> = None;
                 page.moves = false;
+                page.scale = 0.0;
                 for instance in rows {
+                    page.scale = page.scale.max(largest_scale(&instance.rows));
                     let (centre, half) = mesh.bounds.placed(instance);
                     let back = core::array::from_fn(|k| centre[k] - instance.motion[k]);
                     let both = union((centre, half), (back, half));
@@ -2355,6 +2414,21 @@ impl SceneLane {
         mesh_id: MeshId,
         mesh: &GpuMesh,
         rows: &[[f32; 4]; 3],
+        placed: ([f32; 3], [f32; 3]),
+        view: &LodView,
+    ) -> MeshId {
+        self.level_at(mesh_id, mesh, largest_scale(rows), placed, view)
+    }
+
+    /// The level of `mesh` (`mesh_id`) to draw instances of it scaled by
+    /// `scale` at most within the world box `(centre, half)` by: the
+    /// coarsest whose error is within the view's pixels at the box's
+    /// nearest, the mesh itself where it has none or the view takes none.
+    fn level_at(
+        &self,
+        mesh_id: MeshId,
+        mesh: &GpuMesh,
+        scale: f32,
         (centre, half): ([f32; 3], [f32; 3]),
         view: &LodView,
     ) -> MeshId {
@@ -2362,9 +2436,6 @@ impl SceneLane {
             return mesh_id;
         }
         let levels = &self.lods[mesh.lods as usize].levels;
-        let col =
-            |j: usize| rows[0][j] * rows[0][j] + rows[1][j] * rows[1][j] + rows[2][j] * rows[2][j];
-        let scale = col(0).max(col(1)).max(col(2)).sqrt();
         let reach = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
         let along = (0..3)
             .map(|k| (centre[k] - view.eye[k]) * view.forward[k])
@@ -4222,7 +4293,13 @@ impl SceneLane {
                     group_casters.push(GroupCaster {
                         buffer,
                         material: cast_as,
-                        mesh: run.mesh,
+                        mesh: self.level_at(
+                            run.mesh,
+                            &mesh,
+                            run.scale,
+                            (run.centre, run.half),
+                            &lod_view,
+                        ),
                         first: run.first,
                         count: run.count,
                         centre: run.centre,
@@ -4251,9 +4328,19 @@ impl SceneLane {
                         receivers.1.max(depth + reach),
                     );
                 }
+                let level = self.level_at(
+                    run.mesh,
+                    &mesh,
+                    run.scale,
+                    (run.centre, run.half),
+                    &lod_view,
+                );
+                if level != run.mesh {
+                    self.stats.simpler += run.count;
+                }
                 draws.push(Draw {
                     material,
-                    mesh: run.mesh,
+                    mesh: level,
                     first: run.first,
                     count: run.count,
                     pipeline: gpu.pipeline(&mesh, run.winding),
@@ -4371,10 +4458,13 @@ impl SceneLane {
                         self.stats.bodies_culled += len as u32;
                     }
                 }
-                // The pages seen, a draw a run of them.
-                let mut run: Option<(usize, [f32; 3], [f32; 3])> = None;
+                // The pages seen, a draw a run of them at one level.
+                let mut run: Option<(usize, [f32; 3], [f32; 3], MeshId)> = None;
                 for p in (0..=pages).filter(|_| !on_gpu) {
                     let page = (p < pages).then(|| self.bodies[at as usize].buckets[b].pages[p]);
+                    let level = page.map(|g| {
+                        self.level_at(bucket.mesh, &mesh, g.scale, (g.centre, g.half), &lod_view)
+                    });
                     let seen = match page.filter(|g| frustum.sees(g.centre, g.half)) {
                         Some(g)
                             if (lag == 0.0 || !g.moves)
@@ -4392,16 +4482,29 @@ impl SceneLane {
                             self.stats.bodies_culled += rows_of(p);
                         }
                     }
+                    let level = level.unwrap_or(bucket.mesh);
                     if let Some(g) = seen {
                         match &mut run {
-                            Some(r) => (r.1, r.2) = union((r.1, r.2), (g.centre, g.half)),
-                            None => run = Some((p, g.centre, g.half)),
+                            Some(r) if r.3 == level => {
+                                (r.1, r.2) = union((r.1, r.2), (g.centre, g.half));
+                                continue;
+                            }
+                            Some(_) => {}
+                            None => {
+                                run = Some((p, g.centre, g.half, level));
+                                continue;
+                            }
                         }
-                        continue;
                     }
-                    let Some((p0, centre, half)) = run.take() else {
+                    // A run ends at a page unseen or at another level; one
+                    // seen at another level starts the next.
+                    let next = seen.map(|g| (p, g.centre, g.half, level));
+                    let Some((p0, centre, half, drawn)) = core::mem::replace(&mut run, next) else {
                         continue;
                     };
+                    if drawn != bucket.mesh {
+                        self.stats.simpler += (p0..p).map(rows_of).sum::<u32>();
+                    }
                     if gpu_material.lit {
                         let c = super::vec3(centre[0], centre[1], centre[2]);
                         let depth = (c - eye).dot(forward);
@@ -4414,7 +4517,7 @@ impl SceneLane {
                     let pages_of = &self.bodies[at as usize].buckets[b].pages[p0..p];
                     draws.push(Draw {
                         material,
-                        mesh: bucket.mesh,
+                        mesh: drawn,
                         first: (p0 * BODY_PAGE) as u32,
                         count: (p0..p).map(rows_of).sum(),
                         pipeline,
@@ -4436,10 +4539,12 @@ impl SceneLane {
                         .fold((gpu.pages[p0].centre, gpu.pages[p0].half), |a, g| {
                             union(a, (g.centre, g.half))
                         });
+                    let scale = gpu.pages[p0..p1].iter().fold(0.0f32, |s, g| s.max(g.scale));
+                    let level = self.level_at(bucket.mesh, &mesh, scale, (centre, half), &lod_view);
                     group_casters.push(GroupCaster {
                         buffer,
                         material: cast_as,
-                        mesh: bucket.mesh,
+                        mesh: level,
                         first: (p0 * BODY_PAGE) as u32,
                         count: (p0..p1).map(rows_of).sum(),
                         centre,

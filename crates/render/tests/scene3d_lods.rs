@@ -208,3 +208,139 @@ fn simpler_levels_draw_alike_on_every_device_here() {
         );
     }
 }
+
+/// How a test's spheres reach the frame.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    Group,
+    Bodies,
+}
+
+/// Two long rows of small spheres running far away, held in a retained
+/// group or a body set: the picture, and what the frame counted.
+fn far_rows<B: Device>(
+    gpu: &mut B,
+    lod_pixels: f32,
+    levels: bool,
+    held: Held,
+) -> (Vec<u8>, SceneStats) {
+    use std::sync::Arc;
+    use viso_render::scene3d::{SceneBodies, SceneGroup};
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "lods",
+    });
+    let (vertices, indices) = sphere(12);
+    let ball: MeshId = r.create_scene_mesh(gpu, &vertices, &indices);
+    if levels {
+        let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+        assert!(r.set_scene_mesh_lods(gpu, ball, &lods(&positions, &indices, 4)));
+    }
+    let clay = r.create_scene_material(
+        gpu,
+        &Material {
+            base_color: LinearStraight::new(0.8, 0.5, 0.3, 1.0),
+            roughness: 0.6,
+            ..Material::default()
+        },
+    );
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 1.5, 6.0),
+        target: vec3(0.0, 0.5, -10.0),
+        ..Camera::default()
+    };
+    f.post = Post::NONE;
+    f.lod_pixels = lod_pixels;
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    let placed = (0..600).map(|k| {
+        let z = 2.0 - (k / 2) as f32 * 2.0;
+        let x = if k % 2 == 0 { -1.5 } else { 1.5 };
+        instance(vec3(x, 1.0, z), Quat::IDENTITY, Vec3::splat(0.5), white)
+    });
+    let mut bodies = SceneBodies::new();
+    match held {
+        Held::Group => {
+            let mut group = SceneGroup::new();
+            for i in placed {
+                group.push_with(ball, clay, i);
+            }
+            f.push_group(&Arc::new(group));
+        }
+        Held::Bodies => {
+            for (key, i) in placed.enumerate() {
+                bodies.put(key as u32, ball, clay, 0, i);
+            }
+            f.push_bodies(&mut bodies);
+        }
+    }
+    f.push_with(
+        Shape::Plane,
+        clay,
+        instance(Vec3::ZERO, Quat::IDENTITY, vec3(40.0, 1.0, 1400.0), white),
+    );
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    let stats = r.take_scene_stats();
+    (gpu.read(target), stats)
+}
+
+#[test]
+fn a_groups_runs_and_a_sets_pages_draw_by_simpler_levels_far_away() {
+    for held in [Held::Group, Held::Bodies] {
+        let (whole, plain) = far_rows(&mut CpuRaster::new(), 1.0, false, held);
+        assert_eq!(plain.simpler, 0, "{held:?}");
+        let (off, none) = far_rows(&mut CpuRaster::new(), 0.0, true, held);
+        assert_eq!(none.simpler, 0, "{held:?}");
+        assert_eq!(off, whole, "{held:?}");
+        let (on, stats) = far_rows(&mut CpuRaster::new(), 0.2, true, held);
+        // The far runs or pages simpler, the near whole.
+        assert!(
+            stats.simpler >= 200 && stats.simpler < 600,
+            "{held:?} {stats:?}"
+        );
+        let off_by = differing(&on, &whole, 12);
+        assert!(off_by * 100 < (W * H) as usize, "{held:?}: {off_by}");
+    }
+}
+
+struct Rows(Held);
+
+impl Draw for Rows {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        far_rows(gpu, 0.2, true, self.0).0
+    }
+}
+
+#[test]
+fn simpler_runs_and_pages_draw_alike_on_every_device_here() {
+    for held in [Held::Group, Held::Bodies] {
+        let cpu = Rows(held).draw(&mut CpuRaster::new());
+        for (device, px) in on_devices(&Rows(held)) {
+            let off = differing(&cpu, &px, 8);
+            assert!(
+                off * 100 < (W * H) as usize,
+                "{held:?}: {off} pixels differ between the CPU raster and {device}"
+            );
+        }
+    }
+}

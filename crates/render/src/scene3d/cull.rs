@@ -233,7 +233,7 @@ pub(super) fn clusters(positions: &[[f32; 3]], indices: &[u32]) -> Clusters {
 }
 
 /// The Morton code of a point quantized to ten bits an axis.
-fn morton(q: [u32; 3]) -> u32 {
+pub(super) fn morton(q: [u32; 3]) -> u32 {
     let spread = |mut v: u32| {
         v &= 0x3ff;
         v = (v | (v << 16)) & 0x0300_00ff;

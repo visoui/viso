@@ -1543,8 +1543,9 @@ fn what_occlusion_culling_saves() {
 }
 
 /// A field of fine spheres (8k triangles each) out to the horizon, the
-/// camera walking through it; drawn whole or by levels within a pixel.
-fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplified]) {
+/// camera walking through it; drawn whole or by levels within a pixel,
+/// pushed each frame (`held` 0), a retained group (1) or a body set (2).
+fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplified], held: u8) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
@@ -1574,6 +1575,26 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
             ..Material::default()
         },
     );
+    let placed: Vec<_> = (0..40)
+        .flat_map(|x| (0..50).map(move |z| (x, z)))
+        .map(|(x, z)| {
+            instance(
+                vec3(x as f32 * 4.0 - 78.0, 1.0, 40.0 - z as f32 * 4.0),
+                Quat::IDENTITY,
+                Vec3::ONE,
+                LinearStraight::new(0.8, 0.5, 0.3, 1.0),
+            )
+        })
+        .collect();
+    let mut group = viso_render::scene3d::SceneGroup::new();
+    let mut bodies = viso_render::scene3d::SceneBodies::new();
+    for (key, &i) in placed.iter().enumerate() {
+        group.push_with(ball, clay, i);
+        // Clustered by cells of 8 by 8 metres, as a world's cells.
+        let cell = (i.rows[0][3] / 8.0 + 20.0) as u32 * 64 + (i.rows[2][3] / 8.0 + 20.0) as u32;
+        bodies.put(key as u32, ball, clay, cell, i);
+    }
+    let group = Arc::new(group);
     let (mut fill, mut start) = (0.0, Instant::now());
     for f in 0..FRAMES + 10 {
         if f == 10 {
@@ -1596,19 +1617,14 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
             clay,
             instance(Vec3::ZERO, Quat::IDENTITY, vec3(200.0, 1.0, 200.0), white),
         );
-        for x in 0..40 {
-            for z in 0..50 {
-                next.push_with(
-                    ball,
-                    clay,
-                    instance(
-                        vec3(x as f32 * 4.0 - 78.0, 1.0, 40.0 - z as f32 * 4.0),
-                        Quat::IDENTITY,
-                        Vec3::ONE,
-                        LinearStraight::new(0.8, 0.5, 0.3, 1.0),
-                    ),
-                );
+        match held {
+            0 => {
+                for &i in &placed {
+                    next.push_with(ball, clay, i);
+                }
             }
+            1 => next.push_group(&group),
+            _ => next.push_bodies(&mut bodies),
         }
         r.swap_scene(slot, &mut next);
         let t = Instant::now();
@@ -1682,8 +1698,15 @@ fn what_mesh_levels_save() {
             .collect::<Vec<_>>()
     );
     for _ in 0..4 {
-        run_levels("2000 fine spheres, whole", 0.0, &made);
-        run_levels("2000 fine spheres, levels", 1.0, &made);
+        for (held, how) in [(0, "pushed"), (1, "a group"), (2, "bodies")] {
+            run_levels(&format!("2000 fine spheres {how}, whole"), 0.0, &made, held);
+            run_levels(
+                &format!("2000 fine spheres {how}, levels"),
+                1.0,
+                &made,
+                held,
+            );
+        }
     }
 }
 
@@ -1797,5 +1820,89 @@ fn what_splats_cost() {
             run_splats(&format!("{}k splats, still", n / 1000), n, false);
             run_splats(&format!("{}k splats, orbited", n / 1000), n, true);
         }
+    }
+}
+
+/// A retained group of 100k cubes over a wide field, the camera turning
+/// above it: what its runs cost to cull and draw.
+#[test]
+#[ignore]
+fn what_a_large_group_costs() {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "group",
+    });
+    let slot = SceneSlot(0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    let clay = r.create_scene_material(&mut gpu, &Material::default());
+    let mut group = viso_render::scene3d::SceneGroup::new();
+    for x in 0..250 {
+        for z in 0..400 {
+            group.push_with(
+                Shape::Cube,
+                clay,
+                instance(
+                    vec3(x as f32 * 2.0 - 250.0, 0.5, z as f32 * -2.0 + 20.0),
+                    Quat::IDENTITY,
+                    Vec3::splat(0.8),
+                    LinearStraight::new(0.8, 0.5, 0.3, 1.0),
+                ),
+            );
+        }
+    }
+    let group = Arc::new(group);
+    for _ in 0..3 {
+        let (mut fill, mut start) = (0.0, Instant::now());
+        for f in 0..FRAMES + 10 {
+            if f == 10 {
+                let _ = gpu.read_texture(target);
+                (fill, start) = (0.0, Instant::now());
+            }
+            let mut next = SceneFrame::new();
+            let t = f as f32 / FRAMES as f32 * core::f32::consts::TAU;
+            next.camera = Camera {
+                eye: vec3(0.0, 12.0, 30.0),
+                target: vec3(t.sin() * 40.0, 0.0, 30.0 - t.cos() * 40.0),
+                ..Camera::default()
+            };
+            next.post = Post::TEMPORAL;
+            next.push_group(&group);
+            r.swap_scene(slot, &mut next);
+            let t = Instant::now();
+            r.upload(
+                &mut gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot,
+                    revision: u64::from(f) + 1,
+                    mask: None,
+                })],
+            );
+            fill += t.elapsed().as_secs_f64();
+            r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        }
+        let _ = gpu.read_texture(target);
+        let total = start.elapsed().as_secs_f64();
+        let stats = r.take_scene_stats();
+        println!(
+            "100k cubes in a group: fill {:6.3} ms, frame {:6.3} ms ({} draws, {} shadow draws)",
+            fill * 1e3 / f64::from(FRAMES),
+            total * 1e3 / f64::from(FRAMES),
+            stats.draws / (FRAMES + 10),
+            stats.shadow_draws / (FRAMES + 10),
+        );
     }
 }
