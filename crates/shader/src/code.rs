@@ -29,7 +29,7 @@ use crate::ir::module::{
     scene_motion_blur_ir, scene_motion_ir, scene_motion_near_ir, scene_motion_streak_ir,
     scene_motion_tile_ir, scene_outline_ir, scene_post_ir, scene_shaft_march_ir, scene_shafts_ir,
     scene_skinned_depth_ir, scene_skinned_ir, scene_skinned_motion_ir, scene_sky_ir, scene_ssr_ir,
-    scene_taa_ir,
+    scene_taa_ir, scene_water_filter_ir, scene_water_ir, scene_water_trace_ir,
 };
 use crate::msl::{PrimitiveKind, shader_source};
 
@@ -108,6 +108,9 @@ programs! {
     "scene_shaft_march" => scene_shaft_march_ir,
     "scene_shafts" => scene_shafts_ir,
     "scene_ssr" => scene_ssr_ir,
+    "scene_water_trace" => scene_water_trace_ir,
+    "scene_water_filter" => scene_water_filter_ir,
+    "scene_water" => scene_water_ir,
 }
 
 /// The index into [`PROGRAMS`] of `kind`'s program, if it is shaded.

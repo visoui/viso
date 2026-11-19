@@ -646,9 +646,15 @@ pub fn shade_outline(o: &OutlineUniforms, ndc: [f32; 2], tex: &dyn SceneTextures
 }
 
 /// How much of the sun reaches world point `p` in the air: one point tap
-/// of the shadow atlas (texture slot 0) in the nearest cascade that holds
-/// it, a texel's bias nearer the light; in full light past the cascades.
-fn sun_reach(frame: &FrameUniforms, p: [f32; 3], tex: &dyn SceneTextures) -> f32 {
+/// of the shadow atlas (texture slot `slot`) in the nearest cascade that
+/// holds it, a texel's bias nearer the light; in full light past the
+/// cascades.
+pub(super) fn sun_reach(
+    frame: &FrameUniforms,
+    p: [f32; 3],
+    tex: &dyn SceneTextures,
+    slot: usize,
+) -> f32 {
     let strength = frame.shadow_params[0];
     if strength <= 0.0 {
         return 1.0;
@@ -667,7 +673,7 @@ fn sun_reach(frame: &FrameUniforms, p: [f32; 3], tex: &dyn SceneTextures) -> f32
         tile.origin[1] + snap(0.5 - q[1] * 0.5) * tile.size[1],
     ];
     let reference = q[2] - frame.shadow[c * 4 + 3][0];
-    if reference <= unpack_depth(tex.sample(0, at, [0.0; 2], [0.0; 2])) {
+    if reference <= unpack_depth(tex.sample(slot, at, [0.0; 2], [0.0; 2])) {
         1.0
     } else {
         1.0 - strength
@@ -756,7 +762,7 @@ pub fn shade_shaft_march(
             density
         };
         let kept = (-thick * dt).exp();
-        gathered += left * (1.0 - kept) * sun_reach(frame, p, tex);
+        gathered += left * (1.0 - kept) * sun_reach(frame, p, tex, 0);
         left *= kept;
     }
     let g = s.params[1].clamp(-0.99, 0.99);

@@ -1631,6 +1631,75 @@ static SCENE_SSR_BINDINGS: SceneBindings = SceneBindings {
     samplers: SCENE_AO_BINDINGS.samplers,
 };
 
+/// The water's uniform block, `water`: `viso_gpu_abi::scene::WaterUniforms`,
+/// its matrices as four columns each.
+const SCENE_WATER: IrBlock = IrBlock {
+    name: "water",
+    struct_name: "WaterBlock",
+    fields: &[
+        IrField::array("waves", IrType::F32X4, 8),
+        IrField::array("motion", IrType::F32X4, 8),
+        IrField::new("place", IrType::F32X4),
+        IrField::new("mesh", IrType::F32X4),
+        IrField::new("scatter", IrType::F32X4),
+        IrField::new("absorb", IrType::F32X4),
+        IrField::new("inv_view_proj0", IrType::F32X4),
+        IrField::new("inv_view_proj1", IrType::F32X4),
+        IrField::new("inv_view_proj2", IrType::F32X4),
+        IrField::new("inv_view_proj3", IrType::F32X4),
+        IrField::new("prev_view_proj0", IrType::F32X4),
+        IrField::new("prev_view_proj1", IrType::F32X4),
+        IrField::new("prev_view_proj2", IrType::F32X4),
+        IrField::new("prev_view_proj3", IrType::F32X4),
+        IrField::new("texel", IrType::F32X4),
+        IrField::new("bound", IrType::F32X4),
+    ],
+};
+
+/// The water programs' varyings: the surface in the world and the
+/// undisplaced point it moved from.
+static SCENE_WATER_VARYINGS: &[Varying] = &[
+    Varying::new("position", IrType::F32X4, " [[position]]", ""),
+    Varying::new("world", IrType::F32X3, "", ""),
+    Varying::new("base", IrType::F32X2, "", ""),
+];
+
+/// The water programs' resources past the frame's: their block; the fill
+/// before's picture (the march's) or the march's reflections (the
+/// light's) in slot 0 and the environment in slot 5 through the linear
+/// samplers; the view's depth in slot 6 and the shadow atlas in
+/// slot 8 through the nearest.
+static SCENE_WATER_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_WATER],
+    textures: &[
+        IrTexture {
+            name: "picture_tex",
+            sampler: 0,
+        },
+        unread("unread1"),
+        unread("unread2"),
+        unread("unread3"),
+        unread("unread4"),
+        IrTexture {
+            name: "env_tex",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "depth_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "unread7",
+            sampler: 1,
+        },
+        IrTexture {
+            name: "shadow_tex",
+            sampler: 2,
+        },
+    ],
+    samplers: &["picture_samp", "linear_samp", "point_samp"],
+};
+
 /// A texture slot an occlusion pass binds but does not read.
 const fn unread(name: &'static str) -> IrTexture {
     IrTexture { name, sampler: 0 }
@@ -2189,6 +2258,49 @@ pub fn scene_ssr_ir() -> ShaderIr {
     )
 }
 
+/// The water's reflections at the ambient occlusion's size
+/// (`viso_gpu_abi::scene::SceneProgram::WaterTrace`), as
+/// `viso_gpu_abi::scene::shade_water_trace` computes them, its ring mesh
+/// moved as `viso_gpu_abi::scene::water_vertex` moves it.
+pub fn scene_water_trace_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_WATER_VARYINGS,
+        &SCENE_WATER_BINDINGS,
+        SCENE_WATER_VERTEX_BODY,
+        SCENE_WATER_HELPERS,
+        SCENE_WATER_TRACE_FRAGMENT_BODY,
+    )
+}
+
+/// What the water lets through of what lies under it
+/// (`viso_gpu_abi::scene::SceneProgram::WaterFilter`), as
+/// `viso_gpu_abi::scene::shade_water_filter` computes it, its ring mesh
+/// moved as `viso_gpu_abi::scene::water_vertex` moves it.
+pub fn scene_water_filter_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_WATER_VARYINGS,
+        &SCENE_WATER_BINDINGS,
+        SCENE_WATER_VERTEX_BODY,
+        SCENE_WATER_HELPERS,
+        SCENE_WATER_FILTER_FRAGMENT_BODY,
+    )
+}
+
+/// The water's own light (`viso_gpu_abi::scene::SceneProgram::Water`), as
+/// `viso_gpu_abi::scene::shade_water` computes it.
+pub fn scene_water_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_WATER_VARYINGS,
+        &SCENE_WATER_BINDINGS,
+        SCENE_WATER_VERTEX_BODY,
+        SCENE_WATER_HELPERS,
+        SCENE_WATER_FRAGMENT_BODY,
+    )
+}
+
 /// A bloom downsample (`viso_gpu_abi::scene::SceneProgram::BloomDown`),
 /// as `viso_gpu_abi::scene::shade_bloom_down` computes it.
 pub fn scene_bloom_down_ir() -> ShaderIr {
@@ -2504,7 +2616,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 31] {
+pub fn scene_program_irs() -> [ShaderIr; 34] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2537,6 +2649,9 @@ pub fn scene_program_irs() -> [ShaderIr; 31] {
         scene_shaft_march_ir(),
         scene_shafts_ir(),
         scene_ssr_ir(),
+        scene_water_trace_ir(),
+        scene_water_filter_ir(),
+        scene_water_ir(),
     ]
 }
 
@@ -5777,7 +5892,10 @@ float3 rgb = reach.y > 0.5 ? c.xyz + light : c.xyz + light * (float3(1.0) - c.xy
 float alpha = max(c.w, min(max(rgb.x, max(rgb.y, rgb.z)), 1.0));
 return float4(rgb, alpha);";
 
-const SCENE_HELPERS: &str = concat!(
+/// The helpers of the mesh program, which the water's share.
+macro_rules! scene_helpers {
+    () => {
+        concat!(
     reveal_helper!(),
     "\
 // The first texture coordinate set, or the second where the material's
@@ -5981,6 +6099,393 @@ static inline float3 untonemap(float3 m) {
     }
     return d + offset;
 }"
+        )
+    };
+}
+
+const SCENE_HELPERS: &str = scene_helpers!();
+
+const SCENE_WATER_VERTEX_BODY: &str = "\
+VertexIn v = verts[vid];
+InstanceIn inst = instances[iid];
+float3 lp = float3(v.position);
+float4 place = float4(water.place);
+float4 mesh = float4(water.mesh);
+// The undisplaced point, and how far apart the mesh's vertices are there.
+float2 base = float2(place.x + lp.x * place.w, place.y + lp.z * place.w);
+float spacing = max(length(float2(lp.x, lp.z)) * place.w * mesh.x, mesh.y);
+float2 across = float2(0.0);
+float up = 0.0;
+for (int i = 0; i < 4; ++i) {
+    float4 wave = float4(water.waves[i]);
+    float4 m = float4(water.motion[i]);
+    if (wave.z > 0.0) {
+        // The vertex stage sees no helper: the fade written out.
+        float fade = clamp(6.2831855 / (wave.z * max(spacing * 4.0, 0.000001)) - 1.0, 0.0, 1.0);
+        float phase = wave.z * (wave.x * base.x + wave.y * base.y) - m.y;
+        float c = m.x * fade * cos(phase);
+        across = across + float2(wave.x * c, wave.y * c);
+        up = up + wave.w * fade * sin(phase);
+    }
+}
+float3 world = float3(base.x + across.x, place.z + up, base.y + across.y);
+VOut out;
+out.position = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
+    + float4(u.view_proj2) * world.z + float4(u.view_proj3);
+out.world = world;
+out.base = base;
+return out;";
+
+const SCENE_WATER_HELPERS: &str = concat!(
+    scene_helpers!(),
+    "
+
+// The world point at clip-space `ndc` and depth `z`, by the four columns of
+// the inverse view-projection.
+static inline float3 unproject(float4 i0, float4 i1, float4 i2, float4 i3, float2 ndc, float z) {
+    float4 p = i0 * ndc.x + i1 * ndc.y + i2 * z + i3;
+    return p.xyz / p.w;
+}
+
+static inline float water_step(float e0, float e1, float x) {
+    float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// How much of a wave of wavenumber `k` stands where a cycle must span
+// `cell` world units to be held: all of it at twice that, none at it.
+static inline float water_fade(float k, float cell) {
+    return clamp(6.2831855 / (k * max(cell, 0.000001)) - 1.0, 0.0, 1.0);
+}
+
+// The foam's pattern at undisplaced point `b` at time `t`, in [0, 1].
+static inline float foam_pattern(float2 b, float t) {
+    float a = sin(b.x * 1.7 + sin(b.y * 1.3 + t * 0.6) * 1.5);
+    float c = sin(b.y * 2.1 - sin(b.x * 1.1 - t * 0.5) * 1.5);
+    float d = sin((b.x + b.y) * 3.3 + t * 0.9);
+    return water_step(0.35, 0.75, 0.5 + 0.3 * a + 0.3 * c + 0.15 * d);
+}"
+);
+
+/// The surface a water fragment shows: its normal, each wave faded where the
+/// pixel cannot hold it, turned to face the eye; the swell's folding and the
+/// slopes the faded waves leave unseen.
+macro_rules! scene_water_facing {
+    () => {
+        "\
+float4 camera = float4(u.camera);
+float3 eye = camera.xyz;
+float3 p = in.world;
+float3 to_eye = eye - p;
+float dist = max(length(to_eye), 0.000001);
+float3 v = to_eye / dist;
+float2 b_dx = dfdx(in.base);
+float2 b_dy = dfdy(in.base);
+float foot = max(length(b_dx), length(b_dy));
+// The waves' normal, each faded where the pixel cannot hold it, the
+// swell's folding and the slopes the faded waves leave unseen.
+float nx = 0.0;
+float ny = 1.0;
+float nz = 0.0;
+float fold = 0.0;
+float lost = 0.0;
+for (int i = 0; i < 8; ++i) {
+    float4 wave = float4(water.waves[i]);
+    float4 m = float4(water.motion[i]);
+    if (wave.z > 0.0) {
+        float fade = water_fade(wave.z, foot * 2.0);
+        float slope = wave.z * wave.w;
+        lost = lost + (1.0 - fade) * slope * slope * 0.5;
+        float phase = wave.z * (wave.x * in.base.x + wave.y * in.base.y) - m.y;
+        float ka = slope * fade * cos(phase);
+        nx = nx - wave.x * ka;
+        nz = nz - wave.y * ka;
+        float q = m.z * fade * sin(phase);
+        ny = ny - q;
+        fold = fold + q;
+    }
+}
+float3 n = normalize(float3(nx, ny, nz));
+// A wave's back seen past its crest turned to face the eye.
+float nv0 = dot(n, v);
+if (nv0 < 0.05) {
+    n = normalize(n + v * (0.05 - nv0));
+}
+float nv = max(dot(n, v), 0.0001);
+"
+    };
+}
+
+/// What the filter and the light see of a water fragment past its facing:
+/// Fresnel, the share of each color the water lets through to what lies
+/// under it, its foam and the fog.
+macro_rules! scene_water_seen {
+    () => {
+        concat!(
+            scene_water_facing!(),
+            "\
+float4 mesh = float4(water.mesh);
+float4 scatter = float4(water.scatter);
+float4 absorb = float4(water.absorb);
+float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+// The opaque surface under the water at the pixel: how far the view goes
+// through the water to it, and how deep the water stands over it.
+float4 occ = float4(u.occlusion);
+float2 duv = float2(in.position.x * occ.y, in.position.y * occ.z);
+// The four nearest of its texels' depths interpolated, as a plane's depth
+// is across the screen; the nearest texel's where they hold no plane or
+// nothing.
+float4 dtexel = float4(water.texel);
+float2 df = duv * dtexel.zw - float2(0.5);
+float2 dbase = floor(df);
+float2 dfr = df - dbase;
+float z00 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(0.5, 0.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
+float z10 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(1.5, 0.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
+float z01 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(0.5, 1.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
+float z11 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(1.5, 1.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
+// A plane's depths at a square's corners sum alike across both diagonals.
+float zlo = min(min(z00, z10), min(z01, z11));
+float zhi = max(max(z00, z10), max(z01, z11));
+float z = 0.0;
+if (zlo <= 0.0 || abs(z00 + z11 - z10 - z01) > 0.02 * zhi) {
+    z = 1.0 - unpack_depth(depth_tex.sample(point_samp, duv, gradient2d(float2(0.0), float2(0.0))));
+} else {
+    float ztop = z00 + (z10 - z00) * dfr.x;
+    float zbottom = z01 + (z11 - z01) * dfr.x;
+    z = ztop + (zbottom - ztop) * dfr.y;
+}
+float path = 1.0e30;
+float below = 1.0e30;
+if (z > 0.0) {
+    float3 bottom = unproject(float4(water.inv_view_proj0), float4(water.inv_view_proj1),
+        float4(water.inv_view_proj2), float4(water.inv_view_proj3),
+        float2(duv.x * 2.0 - 1.0, 1.0 - duv.y * 2.0), z);
+    path = max(length(bottom - eye) - dist, 0.0);
+    below = max(p.y - bottom.y, 0.0);
+}
+float3 through = float3(exp(-absorb.x * path), exp(-absorb.y * path), exp(-absorb.z * path));
+float shore = 1.0 - water_step(0.0, 0.6, below);
+float crest = water_step(0.25, 0.6, fold);
+// The pattern read only where the water foams at all.
+float whipped = scatter.w * max(shore, crest);
+float foam = 0.0;
+if (whipped > 0.0) {
+    foam = clamp(whipped * foam_pattern(in.base, mesh.z), 0.0, 1.0);
+}
+float4 fog_color = float4(u.fog);
+float fog_start = float4(u.ambient).z;
+float fog_k = float4(u.light_color).w;
+float fog_through = max(dist - fog_start, 0.0);
+float fog_depth = fog_color.w * fog_through;
+if (fog_k > 0.0 && fog_through > 0.0) {
+    float fog_y0 = eye.y + (p.y - eye.y) * (min(fog_start, dist) / max(dist, 1e-6));
+    float fog_a = fog_k * (p.y - fog_y0);
+    float fog_shape = 1.0 - 0.5 * fog_a;
+    if (abs(fog_a) >= 1e-4) {
+        fog_shape = (1.0 - exp(-fog_a)) / fog_a;
+    }
+    fog_depth = fog_depth * exp(min(-fog_k * (fog_y0 - float4(u.motion).y), 80.0)) * fog_shape;
+}
+float fog = 1.0 - exp(-fog_depth);
+"
+        )
+    };
+}
+
+const SCENE_WATER_TRACE_FRAGMENT_BODY: &str = concat!(
+    scene_water_facing!(),
+    "\
+float4 mesh = float4(water.mesh);
+float4 absorb = float4(water.absorb);
+float4 bound = float4(water.bound);
+float3 r0 = n * (2.0 * nv) - v;
+if (r0.y <= 0.0 || absorb.w < 1.0) {
+    return float4(0.0);
+}
+float2 duv = in.position.xy * float4(water.texel).xy;
+float4 found = float4(0.0);
+float4 i0 = float4(water.inv_view_proj0);
+float4 i1 = float4(water.inv_view_proj1);
+float4 i2 = float4(water.inv_view_proj2);
+float4 i3 = float4(water.inv_view_proj3);
+float4 texel = float4(water.texel);
+int steps = int(absorb.w);
+float reach = mesh.w;
+float2 px = floor(duv * texel.zw);
+float jitter = fract(fract(52.982918 * fract(0.06711056 * px.x + 0.00583715 * px.y)) + bound.z);
+float4 v0 = float4(u.view_proj0);
+float4 v1 = float4(u.view_proj1);
+float4 v2 = float4(u.view_proj2);
+float4 v3 = float4(u.view_proj3);
+int going = 1;
+int met = 0;
+float lo = 0.0;
+float hi = 0.0;
+float before = 0.0;
+for (int i = 0; i < steps; ++i) {
+    if (going == 1) {
+        float fs = (float(i) + jitter) / float(steps);
+        float t = reach * fs * fs;
+        float3 q = p + r0 * t;
+        float4 c = v0 * q.x + v1 * q.y + v2 * q.z + v3;
+        if (c.w <= 0.000001) {
+            going = 0;
+        } else {
+            float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+            if (!(su.x >= 0.0 && su.x <= 1.0 && su.y >= 0.0 && su.y <= 1.0)) {
+                going = 0;
+            } else {
+                float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+                float2 moved = (su - duv) * texel.zw;
+                if (dot(moved, moved) >= 2.25 && sz > 0.0 && c.z / c.w < sz) {
+                    float3 sq = unproject(i0, i1, i2, i3, float2(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0), sz);
+                    float behind = length(q - eye) - length(sq - eye);
+                    if (behind <= 0.25 + (t - before)) {
+                        met = 1;
+                        going = 0;
+                        lo = before;
+                        hi = t;
+                    }
+                }
+                before = t;
+            }
+        }
+    }
+}
+if (met == 1) {
+    for (int k = 0; k < 4; ++k) {
+        float mid = 0.5 * (lo + hi);
+        float3 q = p + r0 * mid;
+        float4 c = v0 * q.x + v1 * q.y + v2 * q.z + v3;
+        int inside = 0;
+        if (c.w > 0.000001) {
+            float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+            float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+            if (sz > 0.0 && c.z / c.w < sz) {
+                inside = 1;
+            }
+        }
+        if (inside == 1) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    float3 hq = p + r0 * hi;
+    float4 hc = v0 * hq.x + v1 * hq.y + v2 * hq.z + v3;
+    if (hc.w > 0.000001) {
+        float2 hu = float2(hc.x / hc.w * 0.5 + 0.5, 0.5 - hc.y / hc.w * 0.5);
+        float hz = 1.0 - unpack_depth(depth_tex.sample(point_samp, hu, gradient2d(float2(0.0), float2(0.0))));
+        if (hz > 0.0) {
+            float3 met_at = unproject(i0, i1, i2, i3, float2(hu.x * 2.0 - 1.0, 1.0 - hu.y * 2.0), hz);
+            float4 pc = float4(water.prev_view_proj0) * met_at.x + float4(water.prev_view_proj1) * met_at.y
+                + float4(water.prev_view_proj2) * met_at.z + float4(water.prev_view_proj3);
+            if (pc.w > 0.000001) {
+                float2 pu = float2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
+                if (pu.x > 0.0 && pu.x < bound.x && pu.y > 0.0 && pu.y < bound.y) {
+                    float edge = min(min(hu.x, 1.0 - hu.x), min(hu.y, 1.0 - hu.y));
+                    float trust = water_step(0.0, 0.1, edge) * (1.0 - water_step(0.8, 1.0, hi / max(reach, 0.000001)));
+                    float3 held = picture_tex.sample(picture_samp, pu, gradient2d(float2(0.0), float2(0.0))).xyz;
+                    found = float4(held, trust);
+                }
+            }
+        }
+    }
+}
+return found;"
+);
+
+const SCENE_WATER_FILTER_FRAGMENT_BODY: &str = concat!(
+    scene_water_seen!(),
+    "\
+float keep = (1.0 - fresnel) * (1.0 - foam) * (1.0 - fog);
+return float4(through * keep, 1.0);"
+);
+
+const SCENE_WATER_FRAGMENT_BODY: &str = concat!(
+    scene_water_seen!(),
+    "\
+float4 ambient = float4(u.ambient);
+float exposure = camera.w;
+// The mirrored ray, kept above the horizon: below it, it meets the water
+// again.
+float3 r0 = n * (2.0 * nv) - v;
+float3 r = normalize(float3(r0.x, abs(r0.y), r0.z));
+float3 mirrored = float3(0.0);
+if (ambient.y > 0.0) {
+    float2 ed = env_direction(r);
+    float3 e0 = env_tex.sample(linear_samp, env_atlas(ed, 0.0), gradient2d(float2(0.0), float2(0.0))).xyz;
+    float3 e1 = env_tex.sample(linear_samp, env_atlas(ed, 1.0), gradient2d(float2(0.0), float2(0.0))).xyz;
+    mirrored = (e0 + (e1 - e0) * 0.25) * ambient.y;
+}
+// The reflections the half-size march found, as far as they are trusted:
+// the light the fill before drew, its exposure and curve undone.
+float4 bound = float4(water.bound);
+if (bound.w > 0.5) {
+    float4 ms = picture_tex.sample(picture_samp, duv, gradient2d(float2(0.0), float2(0.0)));
+    float3 lit = (ambient.w > 0.5 ? ms.xyz : untonemap(ms.xyz)) / max(exposure, 0.000001);
+    mirrored = mirrored + (lit - mirrored) * ms.w;
+}
+// The sun: one tap of the nearest cascade holding the point, its glint,
+// and what of it reaches the water.
+float4 light_dir = float4(u.light_dir);
+float3 l = light_dir.xyz;
+float sun = light_dir.w;
+float3 light = float4(u.light_color).xyz;
+float shadow = 0.0;
+if (sun > 0.0) {
+    shadow = 1.0;
+    float4 sp = float4(u.shadow_params);
+    if (sp.x > 0.0) {
+        int kc = 4;
+        float3 sq = float3(0.0);
+        for (int ca = 0; ca < 4; ++ca) {
+            int kt = 3 - ca;
+            float3 qt = cascade_point(float4(u.shadow[kt * 4]), float4(u.shadow[kt * 4 + 1]),
+                float4(u.shadow[kt * 4 + 2]), p);
+            if (in_cascade(qt)) {
+                kc = kt;
+                sq = qt;
+            }
+        }
+        if (kc < 4) {
+            float4 sa = float4(u.shadow_atlas);
+            float e = sp.y;
+            float tu = clamp((floor((sq.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
+            float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
+        }
+    }
+}
+float nl = dot(n, l);
+float glint = 0.0;
+if (nl > 0.0 && sun > 0.0) {
+    float a2 = min(0.0004 + 2.0 * lost, 1.0);
+    float3 h = normalize(l + v);
+    float nh = max(dot(n, h), 0.0);
+    float vh = max(dot(v, h), 0.0);
+    float fr = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+    glint = ggx(nh, a2) * smith(nv, nl, a2) * M_PI_F * nl * fr * sun * shadow;
+}
+// The sky's irradiance on a level surface.
+float3 sky = max(float4(u.sh[0]).xyz + float4(u.sh[1]).xyz - float4(u.sh[6]).xyz - float4(u.sh[8]).xyz,
+    float3(0.0));
+float3 reaching = light * (sun * max(l.y, 0.0) * shadow) + sky * ambient.x;
+float3 scattered = (float3(1.0) - through) * scatter.xyz * reaching * (1.0 - foam);
+float3 col = (mirrored * fresnel + light * glint + scattered * (1.0 - fresnel) + reaching * foam) * exposure;
+if (ambient.w < 0.5) {
+    col = tonemap(col);
+}
+col = col + (fog_color.xyz - col) * fog;
+if (ambient.w > 0.5) {
+    col = min(max(col, float3(0.0)), float3(60000.0));
+} else {
+    col = clamp(col, 0.0, 1.0);
+}
+return float4(col, 0.0);"
 );
 
 /// The mesh program's fragment over vertices without extras: the first

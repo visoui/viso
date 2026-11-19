@@ -320,13 +320,13 @@ pub fn disc(uv: [f32; 2]) -> f32 {
 }
 
 #[inline]
-fn ggx(nh: f32, a2: f32) -> f32 {
+pub(super) fn ggx(nh: f32, a2: f32) -> f32 {
     let d = nh * nh * (a2 - 1.0) + 1.0;
     a2 / (PI * d * d)
 }
 
 #[inline]
-fn smith(nv: f32, nl: f32, a2: f32) -> f32 {
+pub(super) fn smith(nv: f32, nl: f32, a2: f32) -> f32 {
     let gv = nl * (nv * nv * (1.0 - a2) + a2).sqrt();
     let gl = nv * (nl * nl * (1.0 - a2) + a2).sqrt();
     0.5 / (gv + gl)

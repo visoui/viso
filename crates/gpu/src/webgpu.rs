@@ -1427,23 +1427,33 @@ impl WebGpuBackend {
             cull,
         } = fixed;
         let target = obj(&[("format", gpu_format(color_format).into())]);
-        let source = match blend {
+        // The source's and the destination's factors, of the color and of
+        // the alpha.
+        let factors = match blend {
             BlendMode::Replace => None,
-            BlendMode::PremultipliedOver => Some("one"),
-            BlendMode::DestinationOut => Some("zero"),
+            BlendMode::PremultipliedOver => {
+                Some(("one", "one-minus-src-alpha", "one-minus-src-alpha"))
+            }
+            BlendMode::DestinationOut => {
+                Some(("zero", "one-minus-src-alpha", "one-minus-src-alpha"))
+            }
+            BlendMode::Multiply => Some(("zero", "src", "src-alpha")),
         };
-        if let Some(source) = source {
-            let over = || {
+        if let Some((source, dest, dest_alpha)) = factors {
+            let over = |dest: &str| {
                 obj(&[
                     ("operation", "add".into()),
                     ("srcFactor", source.into()),
-                    ("dstFactor", "one-minus-src-alpha".into()),
+                    ("dstFactor", dest.into()),
                 ])
             };
             set(
                 &target,
                 "blend",
-                obj(&[("color", over().into()), ("alpha", over().into())]),
+                obj(&[
+                    ("color", over(dest).into()),
+                    ("alpha", over(dest_alpha).into()),
+                ]),
             );
         }
         let desc = obj(&[

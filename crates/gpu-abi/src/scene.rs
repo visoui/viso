@@ -218,11 +218,31 @@ pub enum SceneProgram {
     /// looked up where the fill before drew it (slot 0). Uniform slot 1
     /// holds the [`SsrUniforms`].
     Ssr = 32,
+    /// The water's reflections at the ambient occlusion's size
+    /// ([`shade_water_trace`]): the water's ring mesh about the camera, its
+    /// vertices moved by the swell ([`water_vertex`]), each fragment's
+    /// mirrored ray marched through the view's depth of the opaque draws
+    /// (texture slot 6, [`pack_depth`]ed `1 - z`), what it meets looked up
+    /// where the fill before drew it (slot 0). Uniform slot 1 holds the
+    /// [`WaterUniforms`].
+    WaterTrace = 33,
+    /// What lies under the water lets through it ([`shade_water_filter`]):
+    /// the ring mesh again, each fragment the share of each color the water
+    /// and its foam let through to the view, by the view's depth (slot 6),
+    /// multiplied into the picture.
+    WaterFilter = 34,
+    /// The water's own light over what [`WaterFilter`](Self::WaterFilter)
+    /// let through ([`shade_water`]): the sky (the environment, slot 5)
+    /// and the sun it mirrors, the reflections
+    /// [`WaterTrace`](Self::WaterTrace) found (slot 0), the light it
+    /// scatters and its foam, added to the picture; the shadow atlas is
+    /// slot 8.
+    Water = 35,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 33] = [
+    pub const ALL: [SceneProgram; 36] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -256,6 +276,9 @@ impl SceneProgram {
         SceneProgram::ShaftMarch,
         SceneProgram::Shafts,
         SceneProgram::Ssr,
+        SceneProgram::WaterTrace,
+        SceneProgram::WaterFilter,
+        SceneProgram::Water,
     ];
 
     /// The vertex layout it reads.
@@ -365,6 +388,15 @@ impl SceneProgram {
                 | SceneProgram::SkinnedDepth
                 | SceneProgram::ExtraDepth
                 | SceneProgram::ExtraSkinnedDepth
+        )
+    }
+
+    /// Whether it draws the water: its vertices the ring mesh's, placed by
+    /// [`water_vertex`], its instance unread.
+    pub const fn water(self) -> bool {
+        matches!(
+            self,
+            SceneProgram::WaterTrace | SceneProgram::WaterFilter | SceneProgram::Water
         )
     }
 
@@ -1342,6 +1374,61 @@ pub struct SsrUniforms {
 /// The most steps a screen reflection's ray takes.
 pub const SSR_STEPS: u32 = 64;
 
+/// The waves of a water's block: the swell's, which move its surface, then
+/// the ripples', which only turn its normal.
+pub const WATER_WAVES: usize = 8;
+
+/// The swell's waves of a water's block, its first.
+pub const WATER_SWELLS: usize = 4;
+
+/// The most steps a water's reflection march takes.
+pub const WATER_TRACE_STEPS: u32 = 32;
+
+/// A water's uniform block, uniform slot 1 of a [`SceneProgram::Water`]
+/// or [`SceneProgram::WaterFilter`] draw. 480 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[repr(C)]
+pub struct WaterUniforms {
+    /// Each wave: its direction's `x` and `z` (a unit vector), its
+    /// wavenumber (`2π` over its length, `0.0` for none) and its height,
+    /// the swell's first ([`WATER_SWELLS`]).
+    pub waves: [[f32; 4]; WATER_WAVES],
+    /// Each wave: how far across it moves the surface (its sharpness over
+    /// its wavenumber and [`WATER_SWELLS`]); its phase now, in radians;
+    /// its slope's share of the surface's folding (its sharpness over
+    /// [`WATER_SWELLS`]); then unused. A ripple moves nothing across and
+    /// folds nothing.
+    pub motion: [[f32; 4]; WATER_WAVES],
+    /// The world `x` and `z` the mesh is centred on, the water's level,
+    /// and the world units of one of the mesh's.
+    pub place: [f32; 4],
+    /// How far apart the mesh's vertices are per unit of distance from
+    /// its centre and at least, in world units; the foam's time; and how
+    /// far a reflection march reaches, in world units.
+    pub mesh: [f32; 4],
+    /// The linear color the water scatters back of the light reaching it,
+    /// then how much foam it whips up.
+    pub scatter: [f32; 4],
+    /// How much of each of red, green and blue it takes per world unit
+    /// of water the view passes through; then the reflection march's
+    /// steps (`0.0`: none).
+    pub absorb: [f32; 4],
+    /// Clip to world space, column-major: the inverse of the frame's
+    /// `view_proj`, which the view's depth is unprojected by.
+    pub inv_view_proj: [f32; 16],
+    /// The view of the fill before, column-major: where what a march
+    /// meets is looked up.
+    pub prev_view_proj: [f32; 16],
+    /// One texel of the view's depth in its coordinates, then its width
+    /// and height in texels.
+    pub texel: [f32; 4],
+    /// The largest coordinates the fill before's picture holds; the share
+    /// of a step the march starts at, past its texel's own; and `1.0`
+    /// where [`SceneProgram::Water`] reads the march's reflections, else
+    /// `0.0`.
+    pub bound: [f32; 4],
+}
+
 /// The most steps a light shafts march takes.
 pub const SHAFT_STEPS: u32 = 64;
 
@@ -1581,6 +1668,7 @@ as_bytes!(DofUniforms, 112);
 as_bytes!(OutlineUniforms, 96);
 as_bytes!(ShaftUniforms, 128);
 as_bytes!(SsrUniforms, 176);
+as_bytes!(WaterUniforms, 480);
 as_bytes!(MotionBlurUniforms, 176);
 
 /// The part of an instance's fade distance (`motion.w`) over which it
@@ -1724,6 +1812,7 @@ impl MaterialUniforms {
 mod post;
 mod screen;
 mod shade;
+mod water;
 
 pub use post::{
     DOF_TAPS, MOTION_BLUR_TAPS, MOTION_TILE_TAPS, shade_bloom_down, shade_bloom_up, shade_dof,
@@ -1732,6 +1821,9 @@ pub use post::{
     shade_shafts, shade_taa,
 };
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, shade_ssr, sky_radiance};
+pub use water::{
+    shade_water, shade_water_filter, shade_water_trace, water_normal, water_swell, water_vertex,
+};
 
 pub use shade::{
     KERNEL_RING, KERNEL_TAPS, MOTION_RANGE, MeshFragment, SceneTextures, ShadowTile, cascade_tint,

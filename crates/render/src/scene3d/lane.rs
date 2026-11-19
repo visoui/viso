@@ -17,6 +17,7 @@ use viso_gpu::scene::{
     MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
     PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
     SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra,
+    WaterUniforms,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -819,6 +820,8 @@ struct OcclusionTargets {
     light: TextureId,
     /// With the screen's reflections, what each texel's ray met.
     reflect: Option<TextureId>,
+    /// With water, what each of its texels' rays met.
+    water: Option<TextureId>,
     size: [u32; 2],
     /// The occlusion pass's group, then the two blur passes'.
     groups: [BindGroupId; 3],
@@ -1098,6 +1101,16 @@ struct Slot {
     ssr_block: Option<BufferId>,
     /// The fill marches the screen's reflections.
     ssr_on: bool,
+    /// The water's block; its march's group over the fill before's picture
+    /// and the view's depth, and its group over the march's reflections,
+    /// the environment, the view's depth and the shadow atlas, each with
+    /// what it binds.
+    water_block: Option<BufferId>,
+    water_trace_group: Option<([TextureId; 2], BindGroupId)>,
+    water_group: Option<([TextureId; 4], BindGroupId)>,
+    /// The fill draws the water, and marches its reflections first.
+    water_on: bool,
+    water_traced: bool,
     /// The fill draws the ambient occlusion's passes: for the occlusion
     /// or the bounced light.
     ao_on: bool,
@@ -1178,6 +1191,11 @@ pub(crate) struct SceneLane {
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 15]; 2],
+    /// The water's pipelines: its march; then what it lets through and its
+    /// light, into the target's format and then into a picture past white.
+    water_pipelines: [Option<PipelineId>; 5],
+    /// The water's ring mesh, once a frame draws water.
+    water_mesh: Option<GpuMesh>,
     /// The frames' passes' pipelines.
     pass_pipelines: PassPipelines,
     /// The motion program's pipelines by [`depth_index`], into a packed
@@ -1379,7 +1397,15 @@ impl SceneLane {
         for (_, group) in [state.gi_group, state.ssr_group].into_iter().flatten() {
             backend.destroy_bind_group(group);
         }
-        if let Some(buffer) = state.ssr_block {
+        for group in state
+            .water_trace_group
+            .map(|(_, g)| g)
+            .into_iter()
+            .chain(state.water_group.map(|(_, g)| g))
+        {
+            backend.destroy_bind_group(group);
+        }
+        for buffer in state.ssr_block.into_iter().chain(state.water_block) {
             backend.destroy_buffer(buffer);
         }
         for buffer in state.occlusion_blocks.into_iter().flatten() {
@@ -3815,20 +3841,35 @@ impl SceneLane {
         let occlusion = lighting.occlusion;
         let gi = lighting.gi;
         let mirrors = lighting.screen_reflections;
-        let occluding = (occlusion.strength > 0.0 || gi.strength > 0.0 || mirrors.on())
-            && draws[..opaque]
-                .iter()
-                .any(|d| self.material(d.material).1.lit);
+        // Water reads the view's depth, which the occlusion's targets hold.
+        let water = slot.frame.water;
+        let traces = water.is_some_and(|w| w.reflection_steps > 0);
+        let occluding = water.is_some()
+            || (occlusion.strength > 0.0 || gi.strength > 0.0 || mirrors.on())
+                && draws[..opaque]
+                    .iter()
+                    .any(|d| self.material(d.material).1.lit);
         let ao_size = size.map(|n| (n / 2).max(1));
-        if slot
-            .occlusion
-            .is_some_and(|t| !occluding || t.size != ao_size || t.reflect.is_some() != mirrors.on())
-        {
+        if slot.occlusion.is_some_and(|t| {
+            !occluding
+                || t.size != ao_size
+                || t.reflect.is_some() != mirrors.on()
+                || t.water.is_some() != traces
+        }) {
             let old = slot.occlusion.take().expect("checked");
             release_occlusion(backend, old);
             for (_, group) in [slot.gi_group.take(), slot.ssr_group.take()]
                 .into_iter()
                 .flatten()
+            {
+                backend.destroy_bind_group(group);
+            }
+            for group in slot
+                .water_trace_group
+                .take()
+                .map(|(_, g)| g)
+                .into_iter()
+                .chain(slot.water_group.take().map(|(_, g)| g))
             {
                 backend.destroy_bind_group(group);
             }
@@ -3866,6 +3907,8 @@ impl SceneLane {
                 let reflect = mirrors
                     .on()
                     .then(|| texture(backend, reflect_format, "scene-reflections"));
+                let water_reflect =
+                    traces.then(|| texture(backend, reflect_format, "scene-water-reflections"));
                 let group =
                     |backend: &mut B, block: BufferId, read: TextureId, first: TextureId| {
                         let mut bindings = vec![
@@ -3901,6 +3944,7 @@ impl SceneLane {
                     across,
                     light,
                     reflect,
+                    water: water_reflect,
                     size: ao_size,
                     groups,
                 });
@@ -4216,6 +4260,130 @@ impl SceneLane {
                 ];
             }
             slot.ssr_on = mirror_from.is_some();
+            // The water: its block; its march over the fill before's
+            // picture, and its draws over what the march found.
+            slot.water_on = false;
+            slot.water_traced = false;
+            if let Some(water) = &water {
+                let eye = slot.frame.camera.eye;
+                let mut block = water.uniforms_for([eye.x, eye.y, eye.z]);
+                let water_block = *slot.water_block.get_or_insert_with(|| {
+                    backend.create_buffer(&BufferDesc {
+                        size: WaterUniforms::SIZE,
+                        usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                        label: "scene-water",
+                    })
+                });
+                let water_group = |backend: &mut B, label, textures: [TextureId; 4]| {
+                    let mut bindings = vec![
+                        Binding::Uniform(frame_buffer),
+                        Binding::Uniform(water_block),
+                        Binding::Uniform(shared.spare),
+                        Binding::Texture(textures[0]),
+                    ];
+                    bindings.extend([Binding::Texture(shared.white); 4]);
+                    bindings.extend([
+                        Binding::Texture(textures[1]),
+                        Binding::Texture(textures[2]),
+                        Binding::Texture(shared.white),
+                        Binding::Texture(textures[3]),
+                        Binding::Texture(shared.white),
+                        Binding::Sampler(shared.linear),
+                        Binding::Sampler(shared.linear),
+                        Binding::Sampler(shared.point),
+                    ]);
+                    backend.create_bind_group(&BindGroupDesc { label, bindings })
+                };
+                let traced = before.filter(|_| targets.water.is_some());
+                if let Some((_, from, _)) = traced {
+                    let key = [from, targets.view_depth];
+                    if slot.water_trace_group.is_none_or(|(had, _)| had != key) {
+                        if let Some((_, group)) = slot.water_trace_group.take() {
+                            backend.destroy_bind_group(group);
+                        }
+                        let group = water_group(
+                            backend,
+                            "scene-water-reflections",
+                            [from, shared.white, targets.view_depth, shared.white],
+                        );
+                        slot.water_trace_group = Some((key, group));
+                    }
+                }
+                let key = [
+                    targets
+                        .water
+                        .filter(|_| traced.is_some())
+                        .unwrap_or(shared.white),
+                    env_texture,
+                    targets.view_depth,
+                    shadow_texture.unwrap_or(shared.white),
+                ];
+                if slot.water_group.is_none_or(|(had, _)| had != key) {
+                    if let Some((_, group)) = slot.water_group.take() {
+                        backend.destroy_bind_group(group);
+                    }
+                    let group = water_group(backend, "scene-water", key);
+                    slot.water_group = Some((key, group));
+                }
+                let [w, h] = targets.size.map(|n| n as f32);
+                // With a resolve the march turns every fill.
+                let turn = if post.resolves() {
+                    (slot.taa_fills as f32 * 0.618_034).fract()
+                } else {
+                    0.0
+                };
+                block.inv_view_proj = drawn.invert().v;
+                block.prev_view_proj = traced.map_or([0.0; 16], |(view, _, _)| view);
+                block.texel = [1.0 / w, 1.0 / h, w, h];
+                block.bound = [
+                    used[0] as f32 / size[0] as f32,
+                    used[1] as f32 / size[1] as f32,
+                    turn,
+                    f32::from(u8::from(traced.is_some())),
+                ];
+                let mut water_bytes = [0u8; WaterUniforms::SIZE];
+                block.write_to(&mut water_bytes);
+                backend.write_buffer(water_block, 0, &water_bytes);
+                let color_formats = [
+                    reflect_format(backend),
+                    COLOR_FORMAT,
+                    COLOR_FORMAT,
+                    HDR_FORMAT,
+                    HDR_FORMAT,
+                ];
+                let programs = [
+                    SceneProgram::WaterTrace,
+                    SceneProgram::WaterFilter,
+                    SceneProgram::Water,
+                    SceneProgram::WaterFilter,
+                    SceneProgram::Water,
+                ];
+                for k in [0, 1 + 2 * usize::from(hdr), 2 + 2 * usize::from(hdr)] {
+                    self.water_pipelines[k].get_or_insert_with(|| {
+                        water_pipeline(backend, programs[k], color_formats[k], k >= 3)
+                    });
+                }
+                if self.water_mesh.is_none() {
+                    let (vertices, indices) = super::water::water_mesh();
+                    let mut vertex_bytes = Vec::with_capacity(vertices.len() * SceneVertex::SIZE);
+                    SceneVertex::append_all(&vertices, &mut vertex_bytes);
+                    let mut index_bytes: Vec<u8> = indices
+                        .iter()
+                        .flat_map(|&i| (i as u16).to_le_bytes())
+                        .collect();
+                    // Padded to whole words, as every device writes buffers.
+                    index_bytes.resize(index_bytes.len().next_multiple_of(4), 0);
+                    self.water_mesh = Some(upload(
+                        backend,
+                        &vertex_bytes,
+                        &index_bytes,
+                        IndexFormat::U16,
+                        indices.len(),
+                    ));
+                }
+                slot.water_on = true;
+                slot.water_traced = traced.is_some();
+            }
             slot.ao_on = occlusion.strength > 0.0 || slot.gi_on;
             uniforms.occlusion = [
                 occlusion.strength.min(1.0),
@@ -4761,7 +4929,7 @@ impl SceneLane {
             .map(|c| c.textures[0])
             .or(slot.targets.map(|t| t.color));
         slot.gi_prev = picture
-            .filter(|_| gi.strength > 0.0 || mirrors.on())
+            .filter(|_| gi.strength > 0.0 || mirrors.on() || traces)
             .map(|p| (drawn.v, p, size));
         if gi.strength <= 0.0
             && let Some((_, group)) = slot.gi_group.take()
@@ -4770,6 +4938,14 @@ impl SceneLane {
         }
         if !mirrors.on()
             && let Some((_, group)) = slot.ssr_group.take()
+        {
+            backend.destroy_bind_group(group);
+        }
+        if !traces && let Some((_, group)) = slot.water_trace_group.take() {
+            backend.destroy_bind_group(group);
+        }
+        if water.is_none()
+            && let Some((_, group)) = slot.water_group.take()
         {
             backend.destroy_bind_group(group);
         }
@@ -5010,6 +5186,26 @@ impl SceneLane {
                     first_command,
                     commands.len() as u32 - first_command,
                 ));
+                // The water's reflections, from the fill before's picture.
+                if let (true, Some(pipeline), Some((_, group)), Some(mesh), Some(target)) = (
+                    slot.water_traced,
+                    self.water_pipelines[0],
+                    slot.water_trace_group,
+                    self.water_mesh,
+                    ao.water,
+                ) {
+                    let (geometry, instance_offset) = instanced(&mesh, 0, 1);
+                    passes.push(pass(target, [0.0; 4], commands.len() as u32, 1));
+                    commands.push(DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor,
+                    });
+                }
                 let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
                 // The light bounced from the fill before, which the last
                 // blur keeps beside the occlusion.
@@ -5230,11 +5426,31 @@ impl SceneLane {
                 }
                 _ => None,
             };
+            // The water over the opaque draws and the sky, before the
+            // blended: what it lets through, then its light.
+            let water = match (slot.water_on, slot.water_group, self.water_mesh) {
+                (true, Some((_, group)), Some(mesh)) => {
+                    let h = 2 * usize::from(hdr);
+                    let (geometry, instance_offset) = instanced(&mesh, 0, 1);
+                    let draw = |pipeline| DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                    };
+                    self.water_pipelines[1 + h]
+                        .zip(self.water_pipelines[2 + h])
+                        .map(|(filter, light)| [draw(filter), draw(light)])
+                }
+                _ => None,
+            };
             for (k, draw) in slot.draws.iter().enumerate() {
-                if k == slot.opaque
-                    && let Some(sky) = sky
-                {
-                    commands.push(sky);
+                if k == slot.opaque {
+                    commands.extend(sky);
+                    commands.extend(water.into_iter().flatten());
                 }
                 let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
                     continue;
@@ -5271,10 +5487,9 @@ impl SceneLane {
                 self.stats.draws += 1;
                 self.stats.instances += draw.count;
             }
-            if slot.opaque >= slot.draws.len()
-                && let Some(sky) = sky
-            {
-                commands.push(sky);
+            if slot.opaque >= slot.draws.len() {
+                commands.extend(sky);
+                commands.extend(water.into_iter().flatten());
             }
             let picture = slot.post.as_ref().map_or(targets.color, |c| c.textures[0]);
             if into.is_some() {
@@ -5915,6 +6130,7 @@ fn release_occlusion<B: GpuBackend>(backend: &mut B, targets: OcclusionTargets) 
     ]
     .into_iter()
     .chain(targets.reflect)
+    .chain(targets.water)
     {
         backend.destroy_texture(texture);
     }
@@ -5949,6 +6165,54 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
             }),
             cull: CullMode::None,
             blend: BlendMode::Replace,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// A water program's pipeline into `color_format`: its march writing the
+/// nearest of the water's depth; what it lets through multiplied in where
+/// it lies in front of the opaque depth; its light added there, writing
+/// its depth for the blended draws over it.
+fn water_pipeline<B: GpuBackend>(
+    backend: &mut B,
+    program: SceneProgram,
+    color_format: TextureFormat,
+    hdr: bool,
+) -> PipelineId {
+    let (label, depth, blend) = match program {
+        SceneProgram::WaterTrace => (
+            "scene-water-reflections",
+            DepthState::REVERSED,
+            BlendMode::Replace,
+        ),
+        SceneProgram::WaterFilter => (
+            "scene-water-filter",
+            DepthState::REVERSED_TEST_ONLY,
+            BlendMode::Multiply,
+        ),
+        _ => (
+            "scene-water",
+            DepthState {
+                write: true,
+                ..DepthState::REVERSED_TEST_ONLY
+            },
+            BlendMode::PremultipliedOver,
+        ),
+    };
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label,
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(hdr) << 12,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format,
+            depth: Some(depth),
+            cull: CullMode::None,
+            blend,
             instance_schema: program.vertex_schema(),
         },
     )

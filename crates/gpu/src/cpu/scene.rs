@@ -20,11 +20,12 @@ use crate::scene::{
     AoUniforms, DofUniforms, FrameUniforms, MaterialUniforms, MeshFragment, MotionBlurUniforms,
     MotionUniforms, OutlineUniforms, PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram,
     SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms,
-    TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, normalize, shade_ao,
-    shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_dof, shade_dof_down,
-    shade_dof_gather, shade_gi, shade_mesh, shade_meter, shade_motion, shade_motion_blur,
-    shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline, shade_post,
-    shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, skin_vertex,
+    TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms,
+    normalize, shade_ao, shade_ao_blur, shade_bloom_down, shade_bloom_up, shade_depth, shade_dof,
+    shade_dof_down, shade_dof_gather, shade_gi, shade_mesh, shade_meter, shade_motion,
+    shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
+    shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water,
+    shade_water_filter, shade_water_trace, skin_vertex, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -200,6 +201,12 @@ impl<'a> Bound<'a> {
         (bytes.len() >= SsrUniforms::SIZE).then(|| SsrUniforms::read_from(bytes))
     }
 
+    /// The water's block, uniform slot 1 of its draws.
+    fn water(&self) -> Option<WaterUniforms> {
+        let bytes = self.uniforms[1]?;
+        (bytes.len() >= WaterUniforms::SIZE).then(|| WaterUniforms::read_from(bytes))
+    }
+
     /// The light shafts' block, uniform slot 1 of their draw.
     fn shafts(&self) -> Option<ShaftUniforms> {
         let bytes = self.uniforms[1]?;
@@ -300,10 +307,10 @@ pub(super) fn run<P: Px>(
         let Some(frame) = bound.frame() else {
             continue;
         };
-        // A screen or motion program's slot 1 holds its own block, not a
-        // material.
+        // A screen, motion or water program's slot 1 holds its own block,
+        // not a material.
         let material = match bound.material() {
-            _ if program.moves() => MaterialUniforms::default(),
+            _ if program.moves() || program.water() => MaterialUniforms::default(),
             Some(m) => m,
             None if program.screen() => MaterialUniforms::default(),
             None => continue,
@@ -374,6 +381,14 @@ pub(super) fn run<P: Px>(
         } else {
             ShaftUniforms::default()
         };
+        let water = if program.water() {
+            let Some(water) = bound.water() else {
+                continue;
+            };
+            water
+        } else {
+            WaterUniforms::default()
+        };
         let ssr = if program == SceneProgram::Ssr {
             let Some(ssr) = bound.ssr() else {
                 continue;
@@ -408,6 +423,7 @@ pub(super) fn run<P: Px>(
             outline: &outline,
             shafts: &shafts,
             ssr: &ssr,
+            water: &water,
             blur: &blur,
             motion: &motion,
             bound: &bound,
@@ -455,7 +471,9 @@ pub(super) fn run<P: Px>(
                 fade: instance.fade([frame.camera[0], frame.camera[1], frame.camera[2]]),
                 moved: [instance.motion[0], instance.motion[1], instance.motion[2]],
             };
-            if flat.fade <= 0.0 {
+            // A screen or water program reads no instance, so draws whatever
+            // fade the one it is given has.
+            if flat.fade <= 0.0 && !program.screen() && !program.water() {
                 continue;
             }
             // A motion program draws nothing of an instance that did not
@@ -475,6 +493,19 @@ pub(super) fn run<P: Px>(
                             pos: [p[0], p[1], 0.0, 1.0],
                             vary: Varyings {
                                 world: [p[0], p[1], 0.0],
+                                ..Varyings::default()
+                            },
+                        };
+                    }
+                    if program.water() {
+                        // The ring mesh moved by the swell; its undisplaced
+                        // point as the first texture coordinate.
+                        let (world, base) = water_vertex(&water, v.position);
+                        return Clip {
+                            pos: frame.clip(world),
+                            vary: Varyings {
+                                world,
+                                uv: base,
                                 ..Varyings::default()
                             },
                         };
@@ -520,6 +551,8 @@ struct Draw<'a> {
     shafts: &'a ShaftUniforms,
     /// The screen's reflections' block, for theirs.
     ssr: &'a SsrUniforms,
+    /// The water's block, for its.
+    water: &'a WaterUniforms,
     /// The motion blur's block, for its.
     blur: &'a MotionBlurUniforms,
     /// The motion pass's block, for its.
@@ -711,6 +744,16 @@ fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, flat: Flat, v
                     P::load(px, &mut dst, target.fmt);
                     P::replace(px, &[dst[0].map(|d| d * (1.0 - shaded[3]))], target.fmt);
                 }
+                BlendMode::Multiply => {
+                    let mut dst = [[0.0; 4]];
+                    P::load(px, &mut dst, target.fmt);
+                    let d = dst[0];
+                    P::replace(
+                        px,
+                        &[core::array::from_fn(|i| d[i] * shaded[i])],
+                        target.fmt,
+                    );
+                }
             }
         }
     }
@@ -770,6 +813,13 @@ fn shade(
         }
         SceneProgram::Shafts => Some(shade_shafts(draw.shafts, ndc, draw.bound)),
         SceneProgram::Ssr => Some(shade_ssr(draw.frame, draw.ssr, ndc, draw.bound)),
+        SceneProgram::WaterTrace => Some(shade_water_trace(
+            draw.frame, draw.water, &fragment, draw.bound,
+        )),
+        SceneProgram::WaterFilter => Some(shade_water_filter(
+            draw.frame, draw.water, &fragment, draw.bound,
+        )),
+        SceneProgram::Water => Some(shade_water(draw.frame, draw.water, &fragment, draw.bound)),
         SceneProgram::MotionStreak => Some(shade_motion_streak(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionTile => Some(shade_motion_tile(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionNear => Some(shade_motion_near(draw.blur, ndc, draw.bound)),

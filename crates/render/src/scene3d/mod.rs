@@ -46,6 +46,7 @@ mod resident;
 mod shadow;
 mod shapes;
 mod sky;
+mod water;
 
 use core::ptr::NonNull;
 use std::sync::Arc;
@@ -75,6 +76,7 @@ pub use viso_gpu::scene::{
     CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, LOCAL_SHADOWS, MAX_JOINTS, MAX_LIGHTS,
     MaterialUniforms, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,
 };
+pub use water::{Water, Wave};
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 
@@ -390,6 +392,9 @@ pub struct SceneFrame {
     pub gpu_cull: bool,
     /// What [`Material::reveal`] materials are dithered out in front of.
     pub reveal: Option<Reveal>,
+    /// A water, drawn over the opaque meshes and the sky, under the
+    /// blended ones.
+    pub water: Option<Water>,
     batches: Batches,
     sprites: Vec<SceneSprite>,
     skinned: Vec<SkinnedDraw>,

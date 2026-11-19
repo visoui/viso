@@ -768,6 +768,10 @@ impl Gles3Backend {
                         (gl.glEnable)(GL_BLEND);
                         (gl.glBlendFunc)(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
                     }
+                    BlendMode::Multiply => {
+                        (gl.glEnable)(GL_BLEND);
+                        (gl.glBlendFunc)(GL_ZERO, GL_SRC_COLOR);
+                    }
                 }
                 if p.target >= 0 {
                     (gl.glUniform4f)(p.target, flip, fh as f32, f32::from(turns), fw as f32);

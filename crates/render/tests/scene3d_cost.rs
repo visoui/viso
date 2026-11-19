@@ -16,7 +16,7 @@ use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
     BakeScene, Camera, DepthOfField, Highlight, Light, LightShafts, Material, MaterialId,
     MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame, SceneMesh,
-    ScreenReflections, Shadows, Shape, instance,
+    ScreenReflections, Shadows, Shape, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -112,10 +112,11 @@ fn run(name: &str, lights: usize, casting: usize, moving: bool, shadows: Shadows
         Post::NONE,
         None,
         ScreenReflections::NONE,
+        None,
     );
 }
 
-/// [`run`] through `post`, reading `probes`, with `mirrors`.
+/// [`run`] through `post`, reading `probes`, with `mirrors`, over `water`.
 #[allow(clippy::too_many_arguments)]
 fn run_through(
     name: &str,
@@ -126,6 +127,7 @@ fn run_through(
     post: Post,
     probes: Option<Arc<ProbeGrid>>,
     mirrors: ScreenReflections,
+    water: Option<Water>,
 ) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
@@ -172,6 +174,10 @@ fn run_through(
             next.lighting.fog_density = 0.02;
         }
         next.lighting.screen_reflections = mirrors;
+        next.water = water.map(|w| Water {
+            time: f64::from(f) / 60.0,
+            ..w
+        });
         if let Some(glossy) = glossy {
             next.push_with(
                 Shape::Plane,
@@ -288,7 +294,17 @@ fn what_the_post_chain_costs() {
                 },
             ),
         ] {
-            run_through(name, 8, 0, false, on, post, None, ScreenReflections::NONE);
+            run_through(
+                name,
+                8,
+                0,
+                false,
+                on,
+                post,
+                None,
+                ScreenReflections::NONE,
+                None,
+            );
         }
     }
 }
@@ -378,6 +394,7 @@ fn what_probes_cost() {
             Post::NONE,
             None,
             ScreenReflections::NONE,
+            None,
         );
         run_through(
             "probes, 3 cascades",
@@ -388,6 +405,7 @@ fn what_probes_cost() {
             Post::NONE,
             Some(Arc::clone(&grid)),
             ScreenReflections::NONE,
+            None,
         );
     }
 }
@@ -417,7 +435,40 @@ fn what_reflections_cost() {
                     ..ScreenReflections::NONE
                 }
             };
-            run_through(name, 8, 0, false, on, Post::TEMPORAL, None, mirrors);
+            run_through(name, 8, 0, false, on, Post::TEMPORAL, None, mirrors, None);
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_water_costs() {
+    let on = Shadows::default();
+    let low = |w: Water| Water { level: 0.6, ..w };
+    for _ in 0..6 {
+        for (name, water) in [
+            ("no water", None),
+            (
+                "calm water, sky only",
+                Some(low(Water {
+                    reflection_steps: 0,
+                    ..Water::CALM
+                })),
+            ),
+            ("calm water", Some(low(Water::CALM))),
+            ("ocean", Some(low(Water::OCEAN))),
+        ] {
+            run_through(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                water,
+            );
         }
     }
 }

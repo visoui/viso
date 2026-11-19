@@ -3624,10 +3624,26 @@ fn compile_profile(source: &str, entry: &str, profile: &CStr) -> Result<ID3DBlob
 
 /// A render-target blend description for `blend`.
 fn blend_desc(blend: BlendMode) -> D3D12_RENDER_TARGET_BLEND_DESC {
-    let (enable, source, dest) = match blend {
-        BlendMode::Replace => (false, D3D12_BLEND_ONE, D3D12_BLEND_ZERO),
-        BlendMode::PremultipliedOver => (true, D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA),
-        BlendMode::DestinationOut => (true, D3D12_BLEND_ZERO, D3D12_BLEND_INV_SRC_ALPHA),
+    let (enable, source, dest, dest_alpha) = match blend {
+        BlendMode::Replace => (false, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_ZERO),
+        BlendMode::PremultipliedOver => (
+            true,
+            D3D12_BLEND_ONE,
+            D3D12_BLEND_INV_SRC_ALPHA,
+            D3D12_BLEND_INV_SRC_ALPHA,
+        ),
+        BlendMode::DestinationOut => (
+            true,
+            D3D12_BLEND_ZERO,
+            D3D12_BLEND_INV_SRC_ALPHA,
+            D3D12_BLEND_INV_SRC_ALPHA,
+        ),
+        BlendMode::Multiply => (
+            true,
+            D3D12_BLEND_ZERO,
+            D3D12_BLEND_SRC_COLOR,
+            D3D12_BLEND_SRC_ALPHA,
+        ),
     };
     D3D12_RENDER_TARGET_BLEND_DESC {
         BlendEnable: enable.into(),
@@ -3636,7 +3652,7 @@ fn blend_desc(blend: BlendMode) -> D3D12_RENDER_TARGET_BLEND_DESC {
         DestBlend: dest,
         BlendOp: D3D12_BLEND_OP_ADD,
         SrcBlendAlpha: source,
-        DestBlendAlpha: dest,
+        DestBlendAlpha: dest_alpha,
         BlendOpAlpha: D3D12_BLEND_OP_ADD,
         LogicOp: D3D12_LOGIC_OP_NOOP,
         RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,

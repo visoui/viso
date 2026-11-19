@@ -320,6 +320,15 @@ fn build_state(
             attach.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
             attach.setAlphaBlendOperation(MTLBlendOperation::Add);
         }
+        BlendMode::Multiply => {
+            attach.setBlendingEnabled(true);
+            attach.setSourceRGBBlendFactor(MTLBlendFactor::Zero);
+            attach.setDestinationRGBBlendFactor(MTLBlendFactor::SourceColor);
+            attach.setRgbBlendOperation(MTLBlendOperation::Add);
+            attach.setSourceAlphaBlendFactor(MTLBlendFactor::Zero);
+            attach.setDestinationAlphaBlendFactor(MTLBlendFactor::SourceAlpha);
+            attach.setAlphaBlendOperation(MTLBlendOperation::Add);
+        }
     }
     device
         .newRenderPipelineStateWithDescriptor_error(&pd)
