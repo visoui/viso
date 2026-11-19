@@ -1865,6 +1865,14 @@ static SCENE_SPLAT_BINDINGS: SceneBindings = SceneBindings {
     samplers: SCENE_PARTICLE_BINDINGS.samplers,
 };
 
+/// The splat depth program's resources past the frame's: its cloud's
+/// block, and the depth program's texture and sampler, unread.
+static SCENE_SPLAT_DEPTH_BINDINGS: SceneBindings = SceneBindings {
+    blocks: &[SCENE_SPLATS],
+    textures: SCENE_DEPTH_BINDINGS.textures,
+    samplers: SCENE_DEPTH_BINDINGS.samplers,
+};
+
 /// The particle program's resources past the frame's: its block, its
 /// flipbook in slot 0, the shadow atlas in slot 6 and the view's depth in
 /// slot 9.
@@ -2598,6 +2606,22 @@ pub fn scene_splats_ir() -> ShaderIr {
         SCENE_SPLAT_VERTEX_BODY,
         SCENE_HELPERS,
         SCENE_SPLAT_FRAGMENT_BODY,
+    )
+}
+
+/// Gaussian splats as shadow casters
+/// (`viso_gpu_abi::scene::SceneProgram::SplatDepth`): placed as the splat
+/// program places them under a shadow tile's frame, each fragment's depth
+/// as `viso_gpu_abi::scene::shade_splat_depth` computes it, over the depth
+/// program's bindings.
+pub fn scene_splat_depth_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SPLAT_VARYINGS,
+        &SCENE_SPLAT_DEPTH_BINDINGS,
+        SCENE_SPLAT_DEPTH_VERTEX_BODY,
+        "",
+        SCENE_SPLAT_DEPTH_FRAGMENT_BODY,
     )
 }
 
@@ -4598,16 +4622,74 @@ out.fade = fade_at > 0.0
 macro_rules! scene_impostor_tile {
     ($g:literal, $out:literal, $k:literal) => {
         concat!(
-            "float2 io", $k, " = ", $g, " / (im_views - 1.0) * 2.0 - 1.0;
-float3 iv", $k, " = float3((io", $k, ".x + io", $k, ".y) * 0.5, 0.0, (io", $k, ".x - io", $k, ".y) * 0.5);
-iv", $k, ".y = 1.0 - abs(iv", $k, ".x) - abs(iv", $k, ".z);
-iv", $k, " = iv", $k, " / max(length(iv", $k, "), 0.000000000001);
-float3 ih", $k, " = iv", $k, ".y > 0.999 ? float3(0.0, 0.0, -1.0) : float3(0.0, 1.0, 0.0);
-float3 ir", $k, " = cross(-iv", $k, ", ih", $k, ");
-ir", $k, " = ir", $k, " / max(length(ir", $k, "), 0.000000000001);
-float3 iu", $k, " = cross(iv", $k, ", ir", $k, ");
-", $out, " = float2((", $g, ".x + 0.5 + dot(im_q, ir", $k, ") * im_k) / im_views,
-    (", $g, ".y + 0.5 - dot(im_q, iu", $k, ") * im_k) / im_views);
+            "float2 io",
+            $k,
+            " = ",
+            $g,
+            " / (im_views - 1.0) * 2.0 - 1.0;
+float3 iv",
+            $k,
+            " = float3((io",
+            $k,
+            ".x + io",
+            $k,
+            ".y) * 0.5, 0.0, (io",
+            $k,
+            ".x - io",
+            $k,
+            ".y) * 0.5);
+iv",
+            $k,
+            ".y = 1.0 - abs(iv",
+            $k,
+            ".x) - abs(iv",
+            $k,
+            ".z);
+iv",
+            $k,
+            " = iv",
+            $k,
+            " / max(length(iv",
+            $k,
+            "), 0.000000000001);
+float3 ih",
+            $k,
+            " = iv",
+            $k,
+            ".y > 0.999 ? float3(0.0, 0.0, -1.0) : float3(0.0, 1.0, 0.0);
+float3 ir",
+            $k,
+            " = cross(-iv",
+            $k,
+            ", ih",
+            $k,
+            ");
+ir",
+            $k,
+            " = ir",
+            $k,
+            " / max(length(ir",
+            $k,
+            "), 0.000000000001);
+float3 iu",
+            $k,
+            " = cross(iv",
+            $k,
+            ", ir",
+            $k,
+            ");
+",
+            $out,
+            " = float2((",
+            $g,
+            ".x + 0.5 + dot(im_q, ir",
+            $k,
+            ") * im_k) / im_views,
+    (",
+            $g,
+            ".y + 0.5 - dot(im_q, iu",
+            $k,
+            ") * im_k) / im_views);
 "
         )
     };
@@ -8216,7 +8298,13 @@ if (float4(u.ambient).w > 0.5) {
 }
 return float4(c * a, a);";
 
-const SCENE_SPLAT_VERTEX_BODY: &str = "\
+/// The splat program's vertex body up to its varyings past the position
+/// and the point in its deviations: as
+/// `viso_gpu_abi::scene::splat_vertex_above` places it, drawn where its
+/// alpha is at least `$least`.
+macro_rules! scene_splat_vertex_head {
+    ($least:literal) => {
+        concat!("\
 VertexIn v = verts[vid];
 InstanceIn inst = instances[iid];
 float2 corner = float3(v.position).xy;
@@ -8229,7 +8317,7 @@ out.position = float4(2.0, 2.0, 0.5, 1.0);
 out.local = float2(0.0);
 out.tint = float4(0.0);
 float opacity = i0.w * tint.w;
-if (opacity < 0.003921569) {
+if (opacity < ", $least, ") {
     return out;
 }
 float4 r0 = float4(splats.row0);
@@ -8272,7 +8360,7 @@ float2 dir = fa >= fd ? float2(1.0, 0.0) : float2(0.0, 1.0);
 if (abs(fb) > 0.000000001) {
     dir = normalize(float2(fb, l1 - fa));
 }
-float reach = min(3.0, sqrt(2.0 * log2(opacity / 0.003921569) * 0.6931472));
+float reach = min(3.0, sqrt(2.0 * log2(opacity / ", $least, ") * 0.6931472));
 float s1 = sqrt(l1);
 float s2 = sqrt(l2);
 float e1 = min(s1 * reach, 1024.0);
@@ -8285,9 +8373,53 @@ float cy = corner.y;
 float2 off = float2(dir.x * cx * e1 - dir.y * cy * e2, dir.y * cx * e1 + dir.x * cy * e2);
 out.position = float4(ndc.x + off.x * 2.0 / size.x, ndc.y + off.y * 2.0 / size.y, c.z / c.w, 1.0);
 out.local = float2(cx * e1 / s1, cy * e2 / s2);
+")
+    };
+}
+
+const SCENE_SPLAT_VERTEX_BODY: &str = concat!(
+    scene_splat_vertex_head!("0.003921569"),
+    "\
 float4 color = float4(inst.color);
 out.tint = float4(color.x * tint.x, color.y * tint.y, color.z * tint.z, opacity);
-return out;";
+return out;"
+);
+
+/// The splat depth program's vertex body: the splat program's, its tint
+/// its centre's clip depth, its `viso_gpu_abi::scene::splat_seed` and its
+/// opacity.
+const SCENE_SPLAT_DEPTH_VERTEX_BODY: &str = concat!(
+    scene_splat_vertex_head!("0.03125"),
+    "\
+float seed_h = dot(p, float3(12.9898, 78.233, 37.719));
+out.tint = float4(c.z / c.w, floor((seed_h - floor(seed_h)) * 16.0), 0.0, opacity);
+return out;"
+);
+
+/// The splat depth program's fragment, as
+/// `viso_gpu_abi::scene::shade_splat_depth` computes it: kept where the
+/// splat's alpha passes the 4 x 4 ordered threshold at its pixel, offset
+/// by its seed; 24 bits of its centre's depth.
+const SCENE_SPLAT_DEPTH_FRAGMENT_BODY: &str = "\
+float2 q = in.local;
+float4 tint = in.tint;
+float a = min(tint.w * exp(-0.5 * dot(q, q)), 1.0);
+uint dx = uint(in.position.x) & 3u;
+uint dy = uint(in.position.y) & 3u;
+uint dk = dx ^ dy;
+uint order = ((dk & 1u) << 3u) | ((dy & 1u) << 2u) | (((dk >> 1u) & 1u) << 1u) | ((dy >> 1u) & 1u);
+uint seed = uint(floor(tint.y + 0.5));
+float threshold = float((order + seed) & 15u);
+if (a <= (threshold + 0.5) / 16.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float d = floor(clamp(1.0 - tint.x, 0.0, 1.0) * 16777215.0);
+float hi = floor(d * (1.0 / 65536.0));
+float rest = d - hi * 65536.0;
+float mid = floor(rest * (1.0 / 256.0));
+float lo = rest - mid * 256.0;
+return float4(hi, mid, lo, 255.0) / 255.0;";
 
 const SCENE_SPLAT_FRAGMENT_BODY: &str = "\
 float2 q = in.local;

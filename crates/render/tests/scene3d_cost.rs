@@ -1752,8 +1752,9 @@ fn what_rendering_scale_saves() {
 
 /// `n` splats in a ball, as a capture's, orbited when `turning` (each
 /// frame's view turned, its order sorted again), else seen from one place;
-/// colored by the eye through harmonics of the third degree where `shaded`.
-fn run_splats(name: &str, n: u32, turning: bool, shaded: bool) {
+/// colored by the eye through harmonics of the third degree where `shaded`;
+/// in the sun over a ground they cast onto where `cast`.
+fn run_splats(name: &str, n: u32, turning: bool, shaded: bool, cast: bool) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
@@ -1822,12 +1823,26 @@ fn run_splats(name: &str, n: u32, turning: bool, shaded: bool) {
             ..Camera::default()
         };
         frame.post = Post::TEMPORAL;
-        frame.lighting.shadows = Shadows::NONE;
+        if cast {
+            frame.push(
+                Shape::Plane,
+                instance(
+                    vec3(0.0, -4.0, 0.0),
+                    Quat::IDENTITY,
+                    vec3(20.0, 1.0, 20.0),
+                    LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+                ),
+            );
+        } else {
+            frame.lighting.shadows = Shadows::NONE;
+        }
         let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
-        frame.push_splats(
-            cloud,
-            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white),
-        );
+        let place = instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white);
+        if cast {
+            frame.push_splats_casting(cloud, place);
+        } else {
+            frame.push_splats(cloud, place);
+        }
         r.swap_scene(slot, &mut frame);
         let t = Instant::now();
         r.upload(
@@ -1861,9 +1876,34 @@ fn run_splats(name: &str, n: u32, turning: bool, shaded: bool) {
 fn what_splats_cost() {
     for _ in 0..3 {
         for n in [100_000, 1_000_000] {
-            run_splats(&format!("{}k splats, still", n / 1000), n, false, false);
-            run_splats(&format!("{}k splats, orbited", n / 1000), n, true, false);
-            run_splats(&format!("{}k shaded, orbited", n / 1000), n, true, true);
+            run_splats(
+                &format!("{}k splats, still", n / 1000),
+                n,
+                false,
+                false,
+                false,
+            );
+            run_splats(
+                &format!("{}k splats, orbited", n / 1000),
+                n,
+                true,
+                false,
+                false,
+            );
+            run_splats(
+                &format!("{}k shaded, orbited", n / 1000),
+                n,
+                true,
+                true,
+                false,
+            );
+            run_splats(
+                &format!("{}k casting, orbited", n / 1000),
+                n,
+                true,
+                false,
+                true,
+            );
         }
     }
 }

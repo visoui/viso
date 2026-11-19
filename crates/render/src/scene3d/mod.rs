@@ -761,6 +761,8 @@ pub struct SceneFrame {
     particles: Vec<ParticleEmitter>,
     decals: Vec<(MaterialId, SceneInstance)>,
     splats: Vec<(MaterialId, SceneInstance)>,
+    /// The splat clouds that cast shadows.
+    pub(crate) casting_splats: Vec<MaterialId>,
     /// Lines and points hidden behind the opaque surfaces, and those drawn
     /// over everything.
     lines: Vec<SceneInstance>,
@@ -1193,6 +1195,7 @@ impl SceneFrame {
         self.particles.clear();
         self.decals.clear();
         self.splats.clear();
+        self.casting_splats.clear();
         self.lines.clear();
         self.lines_over.clear();
         self.skinned.clear();
@@ -1585,6 +1588,17 @@ impl SceneFrame {
         self.splats.push((splats, place));
     }
 
+    /// [`push_splats`](Self::push_splats), the cloud casting shadows too:
+    /// into each of the frame's shadow tiles it reaches, each splat keeping
+    /// as much of a texel as its alpha covers there, and from the coarsest
+    /// of the cloud's merged levels whose cells are no wider than the
+    /// tile's texels. A shadow tile its splats are wider than draws every
+    /// one, at about the cost of drawing them in the view.
+    pub fn push_splats_casting(&mut self, splats: MaterialId, place: SceneInstance) {
+        self.splats.push((splats, place));
+        self.casting_splats.push(splats);
+    }
+
     /// The splat clouds, in the order they were pushed.
     pub fn splats(&self) -> &[(MaterialId, SceneInstance)] {
         &self.splats
@@ -1707,8 +1721,16 @@ fn projected(instance: &SceneInstance, toward: Vec3, ground: f32) -> Option<[[f3
     };
     let (sx, sz) = (l.x * k, l.z * k);
     // p' = (p.x - sx (p.y - g), g + lift + t (p.y - g), p.z - sz (p.y - g)).
-    let shear = [[1.0, -sx, 0.0], [0.0, SHADOW_THICKNESS, 0.0], [0.0, -sz, 1.0]];
-    let shift = [sx * ground, ground * (1.0 - SHADOW_THICKNESS) + BLOB_LIFT, sz * ground];
+    let shear = [
+        [1.0, -sx, 0.0],
+        [0.0, SHADOW_THICKNESS, 0.0],
+        [0.0, -sz, 1.0],
+    ];
+    let shift = [
+        sx * ground,
+        ground * (1.0 - SHADOW_THICKNESS) + BLOB_LIFT,
+        sz * ground,
+    ];
     let r = &instance.rows;
     Some(core::array::from_fn(|i| {
         let mut row = [0.0; 4];

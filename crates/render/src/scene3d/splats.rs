@@ -12,6 +12,8 @@ use viso_gpu::scene::{SceneInstance, SplatUniforms, splat_instance};
 use viso_gpu::{BufferDesc, BufferId, BufferUsage, GpuBackend};
 use viso_math::{LinearStraight, Quat, Vec3};
 
+use casters::Level;
+
 /// One Gaussian splat: its centre, its standard deviations along its axes
 /// turned by `rotation`, and its color, linear, its alpha its opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -531,7 +533,52 @@ pub(crate) struct SplatCloud {
     pub(crate) uniforms: Option<SplatUniforms>,
     /// The last fill that drew it: a cloud draws once a fill.
     pub(crate) drawn: u64,
+    /// The last fill it cast in: once a fill too.
+    pub(crate) cast: u64,
+    /// Its shadow casters, where any of its splats casts.
+    casters: CastersMade,
     sorter: Sorter,
+}
+
+/// A cloud's shadow casters as they are made.
+#[derive(Debug)]
+enum CastersMade {
+    #[cfg(not(target_arch = "wasm32"))]
+    Making(std::thread::JoinHandle<Option<(Vec<SceneInstance>, Vec<Level>)>>),
+    Done(Option<Casters>),
+}
+
+/// A cloud's shadow casters: every level's splats in one buffer, and the
+/// levels, finest first.
+#[derive(Debug)]
+pub(crate) struct Casters {
+    pub(crate) buffer: BufferId,
+    pub(crate) levels: Vec<Level>,
+}
+
+impl Casters {
+    fn new<B: GpuBackend>(
+        backend: &mut B,
+        (all, levels): (Vec<SceneInstance>, Vec<Level>),
+    ) -> Casters {
+        let buffer = backend.create_buffer(&BufferDesc {
+            size: all.len() * SceneInstance::SIZE,
+            usage: BufferUsage::VERTEX | BufferUsage::CPU_WRITE,
+            label: "scene-splat-casters",
+        });
+        backend.write_buffer(buffer, 0, SceneInstance::as_bytes(&all));
+        Casters { buffer, levels }
+    }
+
+    /// The coarsest level whose cells are no wider than `cell`, or the
+    /// finest.
+    pub(crate) fn level(&self, cell: f32) -> &Level {
+        self.levels
+            .iter()
+            .rev()
+            .find(|l| l.cell <= cell)
+            .unwrap_or(&self.levels[0])
+    }
 }
 
 impl SplatCloud {
@@ -564,6 +611,17 @@ impl SplatCloud {
             usage: BufferUsage::VERTEX | BufferUsage::CPU_WRITE,
             label: "scene-splats",
         });
+        // A large cloud's casters made off the frame's thread, cast once
+        // they are done.
+        let mut casters = CastersMade::Done(None);
+        #[cfg(not(target_arch = "wasm32"))]
+        if splats.len() > SORTED_IN_FRAME {
+            let of = splats.clone();
+            casters = CastersMade::Making(std::thread::spawn(move || casters::casters(&of)));
+        }
+        if let CastersMade::Done(made) = &mut casters {
+            *made = casters::casters(&splats).map(|c| Casters::new(backend, c));
+        }
         Some(SplatCloud {
             sorter: Sorter::new(splats.clone(), shading.clone()),
             splats,
@@ -576,7 +634,36 @@ impl SplatCloud {
             ),
             uniforms: None,
             drawn: 0,
+            cast: 0,
+            casters,
         })
+    }
+
+    /// Its shadow casters, once they are made; `None` while they are
+    /// made, or where none of its splats casts.
+    pub(crate) fn casters<B: GpuBackend>(&mut self, backend: &mut B) -> Option<&Casters> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let CastersMade::Making(job) = &self.casters
+            && job.is_finished()
+        {
+            let CastersMade::Making(job) =
+                core::mem::replace(&mut self.casters, CastersMade::Done(None))
+            else {
+                unreachable!()
+            };
+            let made = job.join().ok().flatten();
+            self.casters = CastersMade::Done(made.map(|c| Casters::new(backend, c)));
+        }
+        self.made_casters()
+    }
+
+    /// Its shadow casters, where they are made.
+    pub(crate) fn made_casters(&self) -> Option<&Casters> {
+        match &self.casters {
+            CastersMade::Done(c) => c.as_ref(),
+            #[cfg(not(target_arch = "wasm32"))]
+            CastersMade::Making(_) => None,
+        }
     }
 
     /// How many splats it has.
@@ -670,6 +757,9 @@ impl SplatCloud {
 
     pub(crate) fn destroy<B: GpuBackend>(self, backend: &mut B) {
         backend.destroy_buffer(self.buffer);
+        if let CastersMade::Done(Some(c)) = self.casters {
+            backend.destroy_buffer(c.buffer);
+        }
     }
 }
 
@@ -887,6 +977,7 @@ impl Sorter {
     }
 }
 
+mod casters;
 mod sog;
 
 pub use sog::{SogError, read_sog, read_sog_with};

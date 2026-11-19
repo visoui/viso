@@ -311,3 +311,161 @@ fn shaded_splats_draw_alike_on_every_device_here() {
         );
     }
 }
+
+/// Side of the sunlit pictures.
+const SUN: u32 = 96;
+
+/// What stands over the sunlit ground.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    Nothing,
+    /// A ball of opaque splats, casting where it says.
+    Splats {
+        casting: bool,
+    },
+    /// An opaque sphere as wide as the splats show.
+    Sphere,
+}
+
+/// The ground seen from above in the sun under `over`: the picture.
+fn sunlit<B: Device>(gpu: &mut B, over: Over) -> Vec<u8> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([SUN as f32, SUN as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: SUN,
+        height: SUN,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "sunlit",
+    });
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 12.0, 0.01),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    f.post = Post::NONE;
+    f.lighting.direction = vec3(-0.8, 1.0, 0.3);
+    f.lighting.ambient = 0.2;
+    f.lighting.reflections = 0.0;
+    f.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+    f.push(
+        Shape::Plane,
+        instance(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            vec3(20.0, 1.0, 20.0),
+            LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+        ),
+    );
+    let (centre, radius) = (vec3(-1.0, 2.0, 0.0), 0.6);
+    let blue = LinearStraight::new(0.1, 0.1, 0.9, 1.0);
+    match over {
+        Over::Splats { casting } => {
+            // Its surface, a splat to each of a spiral's points.
+            let n = 400;
+            let splats: Vec<Splat> = (0..n)
+                .map(|i| {
+                    let y = 1.0 - 2.0 * (i as f32 + 0.5) / n as f32;
+                    let t = i as f32 * 2.399_963;
+                    let ring = (1.0 - y * y).sqrt();
+                    splat(
+                        centre + vec3(ring * t.cos(), y, ring * t.sin()) * radius,
+                        0.08,
+                        blue,
+                    )
+                })
+                .collect();
+            let cloud = r
+                .create_scene_splats(gpu, &Splats::from(splats))
+                .expect("a cloud");
+            let place = instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, WHITE);
+            if casting {
+                f.push_splats_casting(cloud, place);
+            } else {
+                f.push_splats(cloud, place);
+            }
+        }
+        Over::Sphere => f.push(
+            Shape::Sphere,
+            instance(centre, Quat::IDENTITY, Vec3::splat(radius + 0.09), blue),
+        ),
+        Over::Nothing => {}
+    }
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: SUN as f32,
+                h: SUN as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [SUN as f32, SUN as f32]);
+    gpu.read(target)
+}
+
+/// Each pixel where the ground of `px` shows (grey, not the blue caster)
+/// darker than in `lit`.
+fn shadowed(lit: &[u8], px: &[u8]) -> Vec<bool> {
+    lit.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(px.as_chunks::<4>().0)
+        .map(|(l, p)| {
+            u16::from(p[0]) <= u16::from(p[2]) + 12 && u16::from(p[2]) + 25 < u16::from(l[2])
+        })
+        .collect()
+}
+
+#[test]
+fn a_ball_of_splats_casts_the_shadow_a_sphere_there_would() {
+    let mut gpu = CpuRaster::new();
+    let lit = sunlit(&mut gpu, Over::Nothing);
+    let splats = shadowed(&lit, &sunlit(&mut gpu, Over::Splats { casting: true }));
+    let sphere = shadowed(&lit, &sunlit(&mut gpu, Over::Sphere));
+    let (a, b) = (
+        splats.iter().filter(|&&s| s).count(),
+        sphere.iter().filter(|&&s| s).count(),
+    );
+    let both = splats
+        .iter()
+        .zip(&sphere)
+        .filter(|(x, y)| **x && **y)
+        .count();
+    assert!(b > 100, "the sphere's shadow, {b} pixels");
+    assert!(
+        a * 100 > b * 75 && a * 100 < b * 130,
+        "{a} pixels against {b}"
+    );
+    assert!(both * 100 > b * 70, "{both} of {b} alike");
+    // Pushed to be drawn alone, it casts none.
+    let unshadowed = shadowed(&lit, &sunlit(&mut gpu, Over::Splats { casting: false }));
+    assert_eq!(unshadowed.iter().filter(|&&s| s).count(), 0);
+}
+
+struct Sunlit;
+
+impl Draw for Sunlit {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        sunlit(gpu, Over::Splats { casting: true })
+    }
+}
+
+#[test]
+fn splat_shadows_draw_alike_on_every_device_here() {
+    let cpu = Sunlit.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Sunlit) {
+        let off = differing(&cpu, &px, 8);
+        assert!(
+            off * 100 < (SUN * SUN) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}

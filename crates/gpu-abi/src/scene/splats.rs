@@ -27,6 +27,11 @@ pub const SPLAT_MAX_RADIUS: f32 = 1024.0;
 /// falls below this, it covers nothing.
 pub const SPLAT_LEAST_ALPHA: f32 = 1.0 / 255.0;
 
+/// The least alpha a casting splat's fragment is kept with: the lowest
+/// of the 4 × 4 thresholds [`shade_splat_depth`] keeps it by. A caster's
+/// quad reaches no farther than where its alpha falls below this.
+pub const SPLAT_LEAST_CAST: f32 = 1.0 / 32.0;
+
 /// The nearest a splat's centre is drawn to the eye, in clip space's `w`.
 const SPLAT_NEAR: f32 = 1e-4;
 
@@ -121,9 +126,22 @@ pub fn splat_vertex(
     inst: &SceneInstance,
     corner: [f32; 2],
 ) -> Option<SplatVertex> {
+    splat_vertex_above(frame, s, inst, corner, SPLAT_LEAST_ALPHA)
+}
+
+/// [`splat_vertex`] for a splat drawn where its alpha is at least
+/// `least`: none fainter, its quad no wider than where it falls below.
+/// A caster's is [`SPLAT_LEAST_CAST`].
+pub fn splat_vertex_above(
+    frame: &FrameUniforms,
+    s: &SplatUniforms,
+    inst: &SceneInstance,
+    corner: [f32; 2],
+    least: f32,
+) -> Option<SplatVertex> {
     let [i0, i1, i2] = inst.rows;
     let opacity = i0[3] * s.tint[3];
-    if opacity < SPLAT_LEAST_ALPHA {
+    if opacity < least {
         return None;
     }
     let [r0, r1, r2] = s.rows;
@@ -182,8 +200,7 @@ pub fn splat_vertex(
         let len = (e[0] * e[0] + e[1] * e[1]).sqrt();
         dir = [e[0] / len, e[1] / len];
     }
-    let reach = SPLAT_REACH
-        .min((2.0 * (opacity / SPLAT_LEAST_ALPHA).log2() * core::f32::consts::LN_2).sqrt());
+    let reach = SPLAT_REACH.min((2.0 * (opacity / least).log2() * core::f32::consts::LN_2).sqrt());
     let (s1, s2) = (l1.sqrt(), l2.sqrt());
     let e1 = (s1 * reach).min(SPLAT_MAX_RADIUS);
     let e2 = (s2 * reach).min(SPLAT_MAX_RADIUS);
@@ -229,6 +246,36 @@ pub fn shade_splat(frame: &FrameUniforms, f: &MeshFragment) -> Option<[f32; 4]> 
         c = untonemap(c);
     }
     Some([c[0] * a, c[1] * a, c[2] * a, a])
+}
+
+/// What a splat's threshold is offset by when it casts: one of 16, from
+/// its centre in its cloud (`inst.rows[0]`), so splats that overlap keep
+/// different texels and together cover as their opacities compound, the
+/// same for the splat whichever order its cloud is sorted in.
+pub fn splat_seed(inst: &SceneInstance) -> f32 {
+    let [x, y, z, _] = inst.rows[0];
+    let h = x * 12.9898 + y * 78.233 + z * 37.719;
+    ((h - h.floor()) * 16.0).floor()
+}
+
+/// The shadow atlas texel of splat fragment `f` drawn as a caster
+/// ([`SceneProgram::SplatDepth`](super::SceneProgram::SplatDepth)): `f.uv`
+/// its point in the splat's deviations, `f.tangent` its centre's clip
+/// depth, its [`splat_seed`] and, in `w`, its opacity. Kept where its
+/// alpha passes the 4 × 4 ordered threshold at its pixel, offset by the
+/// seed; the [`pack_depth`](super::pack_depth)ed depth of its centre.
+pub fn shade_splat_depth(f: &MeshFragment) -> Option<[f32; 4]> {
+    let [u, v] = f.uv;
+    let a = (f.tangent[3] * (-0.5 * (u * u + v * v)).exp()).min(1.0);
+    let (x, y) = (f.pixel[0] as u32 & 3, f.pixel[1] as u32 & 3);
+    let k = x ^ y;
+    let order = ((k & 1) << 3) | ((y & 1) << 2) | ((k >> 1) & 1) << 1 | ((y >> 1) & 1);
+    let seed = (f.tangent[1] + 0.5).floor() as u32;
+    let threshold = ((order + seed) & 15) as f32;
+    if a <= (threshold + 0.5) / 16.0 {
+        return None;
+    }
+    Some(super::pack_depth(1.0 - f.tangent[0]))
 }
 
 #[cfg(test)]

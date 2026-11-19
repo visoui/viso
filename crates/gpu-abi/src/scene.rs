@@ -285,11 +285,18 @@ pub enum SceneProgram {
     /// slot 1 holds the [`SplatUniforms`]; its bind group is the particle
     /// program's.
     Splats = 46,
+    /// Gaussian splats as shadow casters ([`shade_splat_depth`]): placed
+    /// as [`Splats`](Self::Splats) places them under a shadow tile's
+    /// frame, each fragment kept by a 4 × 4 ordered threshold of its
+    /// alpha, offset by the splat's [`splat_seed`], writing the
+    /// [`pack_depth`]ed depth of its centre. Uniform slot 1 holds the
+    /// [`SplatUniforms`]; its bind group is the depth program's.
+    SplatDepth = 47,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 47] = [
+    pub const ALL: [SceneProgram; 48] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -337,6 +344,7 @@ impl SceneProgram {
         SceneProgram::DetailExtraSkinnedMesh,
         SceneProgram::Lines,
         SceneProgram::Splats,
+        SceneProgram::SplatDepth,
     ];
 
     /// The vertex layout it reads.
@@ -497,10 +505,11 @@ impl SceneProgram {
         matches!(self, SceneProgram::Lines)
     }
 
-    /// Whether it draws Gaussian splats: its vertices a quad's template,
-    /// placed by [`splat_vertex`] over its instance, no mesh's.
+    /// Whether it draws Gaussian splats, or their depth from a light: its
+    /// vertices a quad's template, placed by [`splat_vertex`] over its
+    /// instance, no mesh's.
     pub const fn splats(self) -> bool {
-        matches!(self, SceneProgram::Splats)
+        matches!(self, SceneProgram::Splats | SceneProgram::SplatDepth)
     }
 
     /// Whether it draws a view's motion vectors.
@@ -2211,8 +2220,9 @@ pub use post::{
 };
 pub use screen::{shade_ao, shade_ao_blur, shade_gi, shade_sky, shade_ssr, sky_radiance};
 pub use splats::{
-    SPLAT_DILATION, SPLAT_LEAST_ALPHA, SPLAT_MAX_RADIUS, SPLAT_REACH, SplatUniforms, SplatVertex,
-    shade_splat, splat_instance, splat_vertex,
+    SPLAT_DILATION, SPLAT_LEAST_ALPHA, SPLAT_LEAST_CAST, SPLAT_MAX_RADIUS, SPLAT_REACH,
+    SplatUniforms, SplatVertex, shade_splat, shade_splat_depth, splat_instance, splat_seed,
+    splat_vertex, splat_vertex_above,
 };
 pub use sway::sway;
 pub use water::{

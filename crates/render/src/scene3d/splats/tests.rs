@@ -324,3 +324,38 @@ fn harmonics_color_a_splat_by_the_way_it_is_seen() {
     assert!((below - srgb_to_linear(0.5 - c1)).abs() < 2e-3, "{below}");
     assert!((decode(0.5) - srgb_to_linear(0.5)).abs() < 1e-4);
 }
+
+#[test]
+fn a_large_clouds_casters_are_made_off_the_frame_and_a_small_ones_at_once() {
+    let mut gpu = viso_gpu::CpuRaster::new();
+    let line = |n: usize| -> Vec<Splat> {
+        (0..n)
+            .map(|i| Splat {
+                position: Vec3::new(i as f32 * 0.01, 0.0, 0.0),
+                scale: Vec3::splat(0.01),
+                rotation: Quat::IDENTITY,
+                color: LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            })
+            .collect()
+    };
+    let mut small = SplatCloud::new(&mut gpu, &line(100), None).unwrap();
+    assert!(small.made_casters().is_some());
+    assert!(small.casters(&mut gpu).is_some());
+    small.destroy(&mut gpu);
+    let mut large = SplatCloud::new(&mut gpu, &line(SORTED_IN_FRAME + 1), None).unwrap();
+    let start = std::time::Instant::now();
+    while large.casters(&mut gpu).is_none() {
+        assert!(
+            start.elapsed().as_secs() < 30,
+            "its casters were never made"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let c = large.made_casters().unwrap();
+    assert_eq!(
+        c.levels[0].chunks.iter().map(|k| k.count).sum::<u32>(),
+        large.len()
+    );
+    assert!(c.levels.len() > 1);
+    large.destroy(&mut gpu);
+}

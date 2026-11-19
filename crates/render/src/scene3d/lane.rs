@@ -875,6 +875,22 @@ struct GroupCaster {
     pages: Option<BodyPages>,
 }
 
+/// A splat cloud that casts, for a fill's shadow tiles: its material, its
+/// placement's rows and how far they stretch it at most, and its world
+/// box.
+#[derive(Debug, Clone, Copy)]
+struct SplatCaster {
+    cloud: MaterialId,
+    rows: [[f32; 4]; 3],
+    scale: f32,
+    centre: [f32; 3],
+    half: [f32; 3],
+}
+
+/// How many texels of a shadow tile a splat cloud's caster level's cells
+/// may span: the coarsest level within it casts there.
+const SPLAT_CELL_TEXELS: f32 = 1.0;
+
 /// The box around two boxes, each its centre and half extents.
 /// `held`, or buffers made anew where it holds fewer than `rows` kept rows,
 /// `indices` kept indices or `jobs` jobs.
@@ -1038,6 +1054,15 @@ impl ShadowFit {
         }
     }
 
+    /// The world size of a texel of shadow tile `tile`, a cascade's; `None`
+    /// for a light's view, whose texels widen away from it.
+    fn texel(&self, tile: usize) -> Option<f32> {
+        match tile.checked_sub(SHADOW_CASCADES) {
+            None => self.cascades.map(|c| c[tile].texel),
+            Some(_) => None,
+        }
+    }
+
     /// Shadow tile `tile`'s rectangle in its atlas's coordinates.
     fn rect(&self, tile: usize) -> [f32; 4] {
         let r = self.texels(tile);
@@ -1085,6 +1110,8 @@ struct ShadowDraw {
     skin: Option<u32>,
     /// A retained group's buffer the instances are in; the slot's without.
     buffer: Option<BufferId>,
+    /// A splat cloud's, drawn by the splat depth program.
+    splats: bool,
 }
 
 /// A slot's ambient occlusion targets, half its targets' size: the view's
@@ -1529,6 +1556,9 @@ pub(crate) struct SceneLane {
     /// The splat program's pipelines, into the target's format and into a
     /// picture past white.
     splat_pipelines: [Option<PipelineId>; 2],
+    /// The splat depth program's pipeline, casting splats into the
+    /// shadow atlas.
+    splat_depth_pipeline: Option<PipelineId>,
     /// The splat clouds, by their materials' index.
     splat_clouds: Vec<Option<Box<SplatCloud>>>,
     line_mesh: Option<GpuMesh>,
@@ -1602,6 +1632,8 @@ pub(crate) struct SceneLane {
     retained_at: HashMap<u64, u32>,
     /// A fill's casting group runs, and the places of the groups it holds.
     group_casters: Vec<GroupCaster>,
+    /// A fill's casting splat clouds.
+    splat_casters: Vec<SplatCaster>,
     held: Vec<(u32, Dither)>,
     /// Materials' copies drawn in a part of the pixels, for groups a frame
     /// draws dithered, and the fill each was last drawn by.
@@ -4623,6 +4655,8 @@ impl SceneLane {
         // they reach, seen or not.
         let mut group_casters = core::mem::take(&mut self.group_casters);
         group_casters.clear();
+        let mut splat_casters = core::mem::take(&mut self.splat_casters);
+        splat_casters.clear();
         let mut held = core::mem::take(&mut self.held);
         slot.waiting = self.hold_groups(backend, i as u32, &slot.frame, &mut held);
         // How far a box's nearest point is from the eye.
@@ -5106,9 +5140,6 @@ impl SceneLane {
             let Some(Some(c)) = self.splat_clouds.get_mut(cloud.index()) else {
                 continue;
             };
-            if c.drawn == self.fills {
-                continue;
-            }
             let r = place.rows;
             let (centre, half) = c.bounds;
             let at = |i: usize| {
@@ -5118,7 +5149,54 @@ impl SceneLane {
             let reach = core::array::from_fn(|i| {
                 r[i][0].abs() * half[0] + r[i][1].abs() * half[1] + r[i][2].abs() * half[2]
             });
-            if !frustum.sees(world, reach) {
+            // Drawn once a fill, and cast once, each where it is first
+            // pushed that does.
+            let visible = c.drawn != self.fills && frustum.sees(world, reach);
+            let casts = casting
+                && c.cast != self.fills
+                && place.color[3] > 0.0
+                && slot.frame.casting_splats.contains(&cloud);
+            if !visible && !casts {
+                self.stats.culled += 1;
+                continue;
+            }
+            let a = place.color[3];
+            let tint = if a > 0.0 {
+                [
+                    place.color[0] / a,
+                    place.color[1] / a,
+                    place.color[2] / a,
+                    a,
+                ]
+            } else {
+                [0.0; 4]
+            };
+            let uniforms = SplatUniforms { rows: r, tint };
+            if c.uniforms != Some(uniforms) {
+                let mut bytes = [0u8; SplatUniforms::SIZE];
+                uniforms.write_to(&mut bytes);
+                if let Some(Some(gpu)) = self.materials.get(cloud.index()) {
+                    backend.write_buffer(gpu.buffer, 0, &bytes);
+                }
+                c.uniforms = Some(uniforms);
+            }
+            if casts && c.casters(backend).is_some() {
+                c.cast = self.fills;
+                let stretch =
+                    |j: usize| (r[0][j].powi(2) + r[1][j].powi(2) + r[2][j].powi(2)).sqrt();
+                splat_casters.push(SplatCaster {
+                    cloud,
+                    rows: r,
+                    scale: stretch(0).max(stretch(1)).max(stretch(2)).max(1e-12),
+                    centre: world,
+                    half: reach,
+                });
+                for k in 0..3 {
+                    caster_box.0[k] = caster_box.0[k].min(world[k] - reach[k]);
+                    caster_box.1[k] = caster_box.1[k].max(world[k] + reach[k]);
+                }
+            }
+            if !visible {
                 self.stats.culled += 1;
                 continue;
             }
@@ -5148,26 +5226,6 @@ impl SceneLane {
             };
             if c.order(backend, along, seen_from) {
                 self.stats.uploaded += u64::from(c.len()) * SceneInstance::SIZE as u64;
-            }
-            let a = place.color[3];
-            let tint = if a > 0.0 {
-                [
-                    place.color[0] / a,
-                    place.color[1] / a,
-                    place.color[2] / a,
-                    a,
-                ]
-            } else {
-                [0.0; 4]
-            };
-            let uniforms = SplatUniforms { rows: r, tint };
-            if c.uniforms != Some(uniforms) {
-                let mut bytes = [0u8; SplatUniforms::SIZE];
-                uniforms.write_to(&mut bytes);
-                if let Some(Some(gpu)) = self.materials.get(cloud.index()) {
-                    backend.write_buffer(gpu.buffer, 0, &bytes);
-                }
-                c.uniforms = Some(uniforms);
             }
             self.stats.splats += c.len();
             let depth = (viso_math::Vec3::new(world[0], world[1], world[2]) - eye).dot(forward);
@@ -5365,7 +5423,7 @@ impl SceneLane {
         let far = receivers.1.min(shadows.distance);
         let mut fitted_shadow: Option<ShadowFit> = None;
         slot.shadow_keeps = false;
-        if !casters.is_empty() || !group_casters.is_empty() {
+        if !casters.is_empty() || !group_casters.is_empty() || !splat_casters.is_empty() {
             let d = lighting.direction;
             let light = if d.length() > 1e-6 {
                 d.normalize()
@@ -5445,6 +5503,7 @@ impl SceneLane {
                             count: 1,
                             skin: c.skin,
                             buffer: None,
+                            splats: false,
                         }),
                     }
                     total += 1;
@@ -5469,8 +5528,74 @@ impl SceneLane {
                             count: c.count,
                             skin: None,
                             buffer: Some(c.buffer),
+                            splats: false,
                         });
                     }
+                }
+                // Each casting cloud's chunks that reach the tile, of the
+                // coarsest level its texels cannot tell from its splats.
+                for c in &splat_casters {
+                    if !fit.reaches(cascade, c.centre, c.half) {
+                        continue;
+                    }
+                    let Some(Some(cloud)) = self.splat_clouds.get(c.cloud.index()) else {
+                        continue;
+                    };
+                    let Some(levels) = cloud.made_casters() else {
+                        continue;
+                    };
+                    if view.is_some() {
+                        seen = c
+                            .rows
+                            .iter()
+                            .flatten()
+                            .map(|v| v.to_bits())
+                            .chain([c.cloud.index() as u32])
+                            .fold(seen, local::mix);
+                    }
+                    let cell = fit
+                        .texel(cascade)
+                        .map_or(0.0, |t| SPLAT_CELL_TEXELS * t / c.scale);
+                    let r = c.rows;
+                    let mut run: Option<(u32, u32)> = None;
+                    let mut flush = |run: &mut Option<(u32, u32)>| {
+                        if let Some((first, count)) = run.take() {
+                            shadow_draws.push(ShadowDraw {
+                                cascade,
+                                scissor,
+                                material: c.cloud,
+                                mesh: Shape::Plane.into(),
+                                first,
+                                count,
+                                skin: None,
+                                buffer: Some(levels.buffer),
+                                splats: true,
+                            });
+                        }
+                    };
+                    for chunk in &levels.level(cell).chunks {
+                        let (m, h) = (chunk.centre, chunk.half);
+                        let centre = core::array::from_fn(|i| {
+                            r[i][0] * m[0] + r[i][1] * m[1] + r[i][2] * m[2] + r[i][3]
+                        });
+                        let half = core::array::from_fn(|i| {
+                            r[i][0].abs() * h[0] + r[i][1].abs() * h[1] + r[i][2].abs() * h[2]
+                        });
+                        if !fit.reaches(cascade, centre, half) {
+                            flush(&mut run);
+                            continue;
+                        }
+                        match &mut run {
+                            Some((first, count)) if *first + *count == chunk.first => {
+                                *count += chunk.count;
+                            }
+                            _ => {
+                                flush(&mut run);
+                                run = Some((chunk.first, chunk.count));
+                            }
+                        }
+                    }
+                    flush(&mut run);
                 }
                 if let Some(v) = view.and_then(|v| fit.local[v].as_mut()) {
                     v.seen = seen;
@@ -5506,6 +5631,7 @@ impl SceneLane {
                         count: 1,
                         skin: None,
                         buffer: None,
+                        splats: false,
                     });
                 }
                 shadow_draws.splice(0..0, clears.iter().copied());
@@ -5854,10 +5980,18 @@ impl SceneLane {
                         }
                     }
                     Some(v) if !made && fit.local[v].is_none_or(|v| v.kept) => continue,
+                    // The atlas's texel, which a splat's footprint is
+                    // measured in.
                     _ => FrameUniforms {
                         view_proj: fit.clip(c).map_or([0.0; 16], |m| m.v),
                         camera: uniforms.camera,
                         motion: uniforms.motion,
+                        occlusion: [
+                            0.0,
+                            1.0 / (2 * fit.tile) as f32,
+                            2.0 / (fit.tile * fit.rows()) as f32,
+                            0.0,
+                        ],
                         ..FrameUniforms::default()
                     },
                 };
@@ -6931,6 +7065,11 @@ impl SceneLane {
             self.splat_pipelines[usize::from(hdr)]
                 .get_or_insert_with(|| splat_pipeline(backend, hdr));
         }
+        if shadow_draws.iter().any(|d| d.splats) {
+            splats_drawn = true;
+            self.splat_depth_pipeline
+                .get_or_insert_with(|| splat_depth_pipeline(backend));
+        }
         if (lines_drawn.contains(&true) || splats_drawn) && self.line_mesh.is_none() {
             let corner = |x: f32, y: f32| SceneVertex {
                 position: [x, y, 0.0],
@@ -7002,7 +7141,9 @@ impl SceneLane {
             })
         };
         for d in &shadow_draws {
-            if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
+            if !d.splats
+                && let Some(Some(mesh)) = self.meshes.get(d.mesh.index())
+            {
                 let key = self.depth_key(mesh, d.material);
                 self.depth_made(backend, key);
             }
@@ -7089,6 +7230,7 @@ impl SceneLane {
         self.glassy = glassy;
         self.casters = casters;
         self.group_casters = group_casters;
+        self.splat_casters = splat_casters;
     }
 
     /// Append the passes of every slot filled since it last rendered: its
@@ -7223,9 +7365,15 @@ impl SceneLane {
             {
                 let first_command = commands.len() as u32;
                 for draw in &slot.shadow_draws {
-                    let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
+                    let mesh = if draw.splats {
+                        self.line_mesh
+                    } else {
+                        self.meshes.get(draw.mesh.index()).copied().flatten()
+                    };
+                    let Some(mesh) = mesh else {
                         continue;
                     };
+                    let mesh = &mesh;
                     let groups = match draw.skin {
                         Some(k) => slot
                             .skin_shadow_groups
@@ -7240,16 +7388,18 @@ impl SceneLane {
                             .flatten()
                             .map(|(_, g)| g),
                     };
-                    let (Some(groups), Some(pipeline)) = (
-                        groups,
+                    let pipeline = if draw.splats {
+                        self.splat_depth_pipeline
+                    } else {
                         depth_in(
                             &self.materials,
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
                             draw.material,
-                        ),
-                    ) else {
+                        )
+                    };
+                    let (Some(groups), Some(pipeline)) = (groups, pipeline) else {
                         continue;
                     };
                     let (geometry, instance_offset) = instanced(mesh, draw.first, draw.count);
@@ -8672,6 +8822,28 @@ fn splat_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             depth: Some(DepthState::REVERSED_TEST_ONLY),
             cull: CullMode::None,
             blend: BlendMode::PremultipliedOver,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The splat depth program's pipeline: splats cast into the shadow
+/// atlas, both faces, the depth tested and written.
+fn splat_depth_pipeline<B: GpuBackend>(backend: &mut B) -> PipelineId {
+    let program = SceneProgram::SplatDepth;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-splat-shadow",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: SHADOW_FORMAT,
+            depth: Some(DepthState::REVERSED),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
             instance_schema: program.vertex_schema(),
         },
     )

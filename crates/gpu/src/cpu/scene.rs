@@ -19,17 +19,18 @@ use crate::resource::{
 use crate::scene::{
     AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, Hooked, MATERIAL_IMPOSTOR,
     MATERIAL_SWAY, MaterialUniforms, MeshFragment, MotionBlurUniforms, MotionUniforms,
-    OutlineUniforms, ParticleUniforms, PostUniforms, SAMPLER_SLOTS, SceneInstance, SceneProgram,
-    SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms,
-    SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS, VertexExtra,
-    WaterUniforms, affine_inverse, grass_vertex, impostor_corner, impostor_dominant, line_vertex,
-    normalize, particle_vertex, shade_ao, shade_ao_blur, shade_behind, shade_bloom_down,
-    shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather,
-    shade_gi, shade_glass, shade_grass, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
-    shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
-    shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_ssr,
-    shade_taa, shade_water, shade_water_filter, shade_water_trace, skin_vertex, splat_vertex, sway,
-    water_vertex,
+    OutlineUniforms, ParticleUniforms, PostUniforms, SAMPLER_SLOTS, SPLAT_LEAST_ALPHA,
+    SPLAT_LEAST_CAST, SceneInstance, SceneProgram, SceneTextures, SceneVertex, ShaftUniforms,
+    SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
+    TaaUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse, grass_vertex,
+    impostor_corner, impostor_dominant, line_vertex, normalize, particle_vertex, shade_ao,
+    shade_ao_blur, shade_behind, shade_bloom_down, shade_bloom_up, shade_decal, shade_depth_hooked,
+    shade_dof, shade_dof_down, shade_dof_gather, shade_gi, shade_glass, shade_grass, shade_line,
+    shade_mesh_hooked, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
+    shade_motion_streak, shade_motion_tile, shade_outline, shade_particle, shade_post,
+    shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_splat_depth, shade_ssr,
+    shade_taa, shade_water, shade_water_filter, shade_water_trace, skin_vertex, splat_seed,
+    splat_vertex_above, sway, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -642,17 +643,29 @@ pub(super) fn run<P: Px>(
                     if program.splats() {
                         // A splat's corner, its point in its deviations as
                         // its texture coordinates, its color as its tangent.
-                        return match splat_vertex(
+                        let least = if program == SceneProgram::SplatDepth {
+                            SPLAT_LEAST_CAST
+                        } else {
+                            SPLAT_LEAST_ALPHA
+                        };
+                        return match splat_vertex_above(
                             &frame,
                             &splats,
                             &instance,
                             [v.position[0], v.position[1]],
+                            least,
                         ) {
                             Some(s) => Clip {
                                 pos: s.clip,
                                 vary: Varyings {
                                     uv: s.local,
-                                    tangent: s.color,
+                                    // A caster's: its centre's depth, its
+                                    // seed and its opacity.
+                                    tangent: if program == SceneProgram::SplatDepth {
+                                        [s.clip[2], splat_seed(&instance), 0.0, s.color[3]]
+                                    } else {
+                                        s.color
+                                    },
                                     ..Varyings::default()
                                 },
                             },
@@ -1004,6 +1017,7 @@ fn shade(
         }
         SceneProgram::Lines => shade_line(draw.frame, &fragment),
         SceneProgram::Splats => shade_splat(draw.frame, &fragment),
+        SceneProgram::SplatDepth => shade_splat_depth(&fragment),
         SceneProgram::Decal => shade_decal(
             draw.frame,
             draw.material,
