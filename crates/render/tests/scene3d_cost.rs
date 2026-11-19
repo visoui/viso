@@ -1419,3 +1419,124 @@ fn what_morphs_cost() {
         }
     }
 }
+
+/// A city at street level: a grid of tall blocks along streets, a crowd of
+/// spheres in every block's yard, the camera walking down a street and
+/// turning; culled behind the blocks or not.
+fn run_city(name: &str, culling: bool) {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "city",
+    });
+    let slot = SceneSlot(0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    let stone = r.create_scene_material(
+        &mut gpu,
+        &Material {
+            roughness: 0.7,
+            ..Material::default()
+        },
+    );
+    let (mut fill, mut start) = (0.0, Instant::now());
+    for f in 0..FRAMES + 10 {
+        if f == 10 {
+            let _ = gpu.read_texture(target);
+            (fill, start) = (0.0, Instant::now());
+        }
+        let mut next = SceneFrame::new();
+        let t = f as f32 / FRAMES as f32;
+        let eye = vec3(0.0, 1.7, 60.0 - 50.0 * t);
+        let turn = (t * 6.0).sin() * 0.6;
+        next.camera = Camera {
+            eye,
+            target: eye + vec3(turn.sin(), 0.0, -turn.cos()),
+            ..Camera::default()
+        };
+        next.post = Post::TEMPORAL;
+        next.occlusion_culling = culling;
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        next.push_with(
+            Shape::Plane,
+            stone,
+            instance(Vec3::ZERO, Quat::IDENTITY, vec3(80.0, 1.0, 80.0), white),
+        );
+        for bx in 0..16 {
+            for bz in 0..16 {
+                let (x, z) = (bx as f32 * 8.0 - 60.0, bz as f32 * 8.0 - 60.0);
+                let h = 4.0 + ((bx * 7 + bz * 13) % 5) as f32 * 1.5;
+                next.push_with(
+                    Shape::Cube,
+                    stone,
+                    instance(
+                        vec3(x, h, z),
+                        Quat::IDENTITY,
+                        vec3(2.5, h, 2.5),
+                        LinearStraight::new(0.7, 0.65, 0.6, 1.0),
+                    ),
+                );
+                // A crowd in the block's yard behind it.
+                for k in 0..40 {
+                    let (dx, dz) = ((k % 8) as f32 * 0.6 - 2.1, (k / 8) as f32 * 0.6 - 1.2);
+                    next.push_with(
+                        Shape::Sphere,
+                        stone,
+                        instance(
+                            vec3(x + dx, 0.3, z + dz - 0.5),
+                            Quat::IDENTITY,
+                            vec3(0.25, 0.25, 0.25),
+                            LinearStraight::new(0.8, 0.3, 0.2, 1.0),
+                        ),
+                    );
+                }
+            }
+        }
+        r.swap_scene(slot, &mut next);
+        let t = Instant::now();
+        r.upload(
+            &mut gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot,
+                revision: u64::from(f) + 1,
+                mask: None,
+            })],
+        );
+        fill += t.elapsed().as_secs_f64();
+        r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    let _ = gpu.read_texture(target);
+    let total = start.elapsed().as_secs_f64();
+    let stats = r.take_scene_stats();
+    let per = |n: u32| n / (FRAMES + 10);
+    println!(
+        "{name:>30}: fill {:6.3} ms, frame {:6.3} ms ({} instances, {} culled, {} occluded by {})",
+        fill * 1e3 / f64::from(FRAMES),
+        total * 1e3 / f64::from(FRAMES),
+        per(stats.instances),
+        per(stats.culled),
+        per(stats.occluded),
+        per(stats.occluders),
+    );
+}
+
+#[test]
+#[ignore]
+fn what_occlusion_culling_saves() {
+    for _ in 0..4 {
+        run_city("city", false);
+        run_city("city, occlusion culled", true);
+    }
+}

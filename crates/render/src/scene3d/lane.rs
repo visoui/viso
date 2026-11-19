@@ -39,6 +39,7 @@ use super::clusters::LightMap;
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS};
 use super::environment::DomeMap;
 use super::local::{self, LocalAtlas, Want};
+use super::occluders::{Faces, OCCLUDER_SHARE, OCCLUDER_TRIANGLES, Occluder, OcclusionMap, Offer};
 use super::occlusion::BIAS_PER_DISTANCE;
 use super::particles::ParticleLook;
 use super::post::{
@@ -276,6 +277,10 @@ pub struct SceneStats {
     /// Rows of body sets drawn, and those culled by their page's box.
     pub bodies: u32,
     pub bodies_culled: u32,
+    /// Occluders drawn into the views' coarse depth, and the instances,
+    /// groups' runs and body pages culled wholly behind them.
+    pub occluders: u32,
+    pub occluded: u32,
     /// Instance bytes written to the device: fills' and groups'.
     pub uploaded: u64,
     /// Point and spot lights the fills lit with.
@@ -409,6 +414,17 @@ impl GpuMaterial {
     /// mesh program: particles, a decal or lines.
     fn own_program(&self) -> bool {
         self.particles.is_some() || self.decal || self.lines.is_some()
+    }
+
+    /// It hides what is behind it wherever its triangles are: opaque, no
+    /// fragment cut or dithered away, its vertices where its mesh puts
+    /// them.
+    fn occludes(&self) -> bool {
+        self.alpha == Alpha::Opaque
+            && !self.glass
+            && !self.cuts
+            && !self.own_program()
+            && self.uniforms.flags() & (MATERIAL_SWAY | MATERIAL_REVEAL) == 0
     }
 
     /// The index in [`SceneLane::pipelines`] of its pipeline over `mesh`,
@@ -1382,6 +1398,12 @@ pub(crate) struct SceneLane {
     /// motion target and then into one of half floats.
     motion_pipelines: [[Option<PipelineId>; 4]; 2],
     meshes: Vec<Option<GpuMesh>>,
+    /// Each mesh's occluder, by its index: its own triangles where it has
+    /// few, or those given for it.
+    occluders: Vec<Option<Box<Occluder>>>,
+    /// The coarse depth of a frame's occluders, which the encoding culls
+    /// by.
+    occlusion: OcclusionMap,
     /// Uploaded mesh ids free for reuse.
     free: Vec<u32>,
     materials: Vec<Option<GpuMaterial>>,
@@ -2057,7 +2079,117 @@ impl SceneLane {
         let bounds = Bounds::around(vertices.iter().map(|v| v.position));
         let id = self.add_mesh(backend, &bytes, vertices.len(), bounds, indices, None);
         self.cluster(backend, id, vertices, indices);
+        self.own_occluder(id, vertices, indices);
         id
+    }
+
+    /// Still mesh `id`'s occluder, its own triangles where it has few.
+    fn own_occluder(&mut self, id: MeshId, vertices: &[SceneVertex], indices: &[u32]) {
+        let occluder = (indices.len() / 3 <= OCCLUDER_TRIANGLES)
+            .then(|| {
+                let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+                Occluder::new(&positions, indices, false)
+            })
+            .flatten();
+        self.set_occluder(id, occluder);
+    }
+
+    /// Sets mesh `id`'s occluder.
+    fn set_occluder(&mut self, id: MeshId, occluder: Option<Occluder>) {
+        let i = id.index();
+        if self.occluders.len() <= i {
+            self.occluders.resize_with(i + 1, || None);
+        }
+        self.occluders[i] = occluder.map(Box::new);
+    }
+
+    /// Has still mesh `mesh` occlude by triangle `indices` over `positions`
+    /// in its place, which must lie inside it: a few triangles standing in
+    /// for a large mesh's many; `None` to occlude by nothing. `false`, and
+    /// nothing changed, for a mesh not uploaded or skinned, or
+    /// triangles without one or with an index past the positions.
+    pub(crate) fn set_mesh_occluder(
+        &mut self,
+        mesh: MeshId,
+        occluder: Option<(&[[f32; 3]], &[u32])>,
+    ) -> bool {
+        if !matches!(self.meshes.get(mesh.index()), Some(Some(m)) if !m.skinned) {
+            return false;
+        }
+        match occluder {
+            Some((positions, indices)) => match Occluder::new(positions, indices, true) {
+                Some(o) => self.set_occluder(mesh, Some(o)),
+                None => return false,
+            },
+            None => self.set_occluder(mesh, None),
+        }
+        true
+    }
+
+    /// Draws `frame`'s largest opaque instances that occlude into `map`,
+    /// the view's through `view_proj` over `used` pixels; whether any.
+    fn occlude<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        frame: &SceneFrame,
+        frustum: &Frustum,
+        view_proj: &super::Mat4,
+        used: [u32; 2],
+        map: &mut OcclusionMap,
+    ) -> bool {
+        map.begin(view_proj, used);
+        let camera = &frame.camera;
+        let (_, _, forward) = camera.basis();
+        let least = used[1] as f32 * OCCLUDER_SHARE;
+        for (material, mesh_id, batch) in frame.batches() {
+            let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
+                continue;
+            };
+            let (_, gpu) = self.material(material);
+            if !gpu.occludes() || !matches!(self.occluders.get(mesh_id.index()), Some(Some(_))) {
+                continue;
+            }
+            for instance in batch {
+                if instance.motion[3] > 0.0 || instance.color[3] < 1.0 {
+                    continue;
+                }
+                let (centre, half) = mesh.bounds.placed(instance);
+                if !frustum.sees(centre, half) {
+                    continue;
+                }
+                let r = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
+                let c = super::vec3(centre[0], centre[1], centre[2]);
+                let depth = ((c - camera.eye).dot(forward) - r).max(camera.near);
+                let size = 2.0 * r / camera.pixel_at(depth, used[1]).max(1e-9);
+                if size < least {
+                    continue;
+                }
+                let faces = if gpu.double_sided {
+                    Faces::Both
+                } else if instance.mirrors() {
+                    Faces::Back
+                } else {
+                    Faces::Front
+                };
+                // Where the frame draws it, back along its motion.
+                let mut rows = instance.rows;
+                for (k, row) in rows.iter_mut().enumerate() {
+                    row[3] -= instance.motion[k] * frame.lag;
+                }
+                map.offer(Offer {
+                    size,
+                    centre,
+                    half,
+                    mesh: mesh_id.index() as u32,
+                    rows,
+                    faces,
+                });
+            }
+        }
+        let occluders = &self.occluders;
+        map.draw_offers(|mesh| occluders.get(mesh as usize).and_then(Option::as_deref));
+        map.finish();
+        map.occluders() > 0
     }
 
     /// Cut still mesh `id` into clusters on the device, when it is large
@@ -2114,6 +2246,7 @@ impl SceneLane {
         let id = self.add_mesh(backend, &bytes, vertices.len(), bounds, indices, None);
         self.mark_extra(id);
         self.cluster(backend, id, vertices, indices);
+        self.own_occluder(id, vertices, indices);
         id
     }
 
@@ -2236,6 +2369,9 @@ impl SceneLane {
             backend.destroy_buffer(m.indices);
             if let Some((clusters, _)) = m.clusters {
                 backend.destroy_buffer(clusters);
+            }
+            if let Some(o) = self.occluders.get_mut(mesh.index()) {
+                *o = None;
             }
             self.free.push(mesh.0);
         }
@@ -2797,6 +2933,9 @@ impl SceneLane {
             indices.len(),
         );
         mesh.bounds = Bounds::UNIT;
+        let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
+        let indices: Vec<u32> = indices.iter().map(|&i| u32::from(i)).collect();
+        self.set_occluder(id, Occluder::new(&positions, &indices, false));
         if self.meshes.len() <= id.index() {
             self.meshes.resize(id.index() + 1, None);
         }
@@ -3296,6 +3435,28 @@ impl SceneLane {
         self.wants = wants;
         let sun_casts = shadows.strength > 0.0 && lighting.intensity > 0.0;
         let casting = sun_casts || local[0].is_some();
+        // The frame's largest opaque instances drawn coarsely into the
+        // view's depth, and what lies wholly behind them left undrawn.
+        let mut occlusion = core::mem::take(&mut self.occlusion);
+        let occluding = slot.frame.occlusion_culling
+            && self.occlude(
+                backend,
+                &slot.frame,
+                &frustum,
+                &view_proj,
+                used,
+                &mut occlusion,
+            );
+        let lag = slot.frame.lag;
+        // Whether an instance's box lies behind them, wherever between its
+        // places at the step and before it the frame draws it.
+        let hidden = |occlusion: &OcclusionMap, centre: [f32; 3], half: [f32; 3], m: &[f32; 4]| {
+            occluding
+                && occlusion.hides(
+                    core::array::from_fn(|k| centre[k] - 0.5 * m[k] * lag),
+                    core::array::from_fn(|k| half[k] + 0.5 * (m[k] * lag).abs()),
+                )
+        };
         // The casters' world box and the receivers' depths along the view.
         let mut caster_box = ([f32::MAX; 3], [f32::MIN; 3]);
         let mut receivers = (f32::MAX, f32::MIN);
@@ -3338,6 +3499,10 @@ impl SceneLane {
             }
             if !frustum.sees(centre, half) {
                 stats.culled += 1;
+                return;
+            }
+            if hidden(&occlusion, centre, half, &instance.motion) {
+                stats.occluded += 1;
                 return;
             }
             let depth = (super::vec3(centre[0], centre[1], centre[2]) - eye).dot(forward);
@@ -3486,16 +3651,19 @@ impl SceneLane {
                 let (mut start, mut run, mut moves) = (0, CULLED, false);
                 for (k, instance) in batch.iter().enumerate() {
                     let (centre, half) = mesh.bounds.placed(instance);
-                    let pipeline = if frustum.sees(centre, half) {
+                    let pipeline = if !frustum.sees(centre, half) {
+                        self.stats.culled += 1;
+                        CULLED
+                    } else if hidden(&occlusion, centre, half, &instance.motion) {
+                        self.stats.occluded += 1;
+                        CULLED
+                    } else {
                         let pipeline = programs.of(instance);
                         debug_assert_eq!(
                             pipeline,
                             gpu.pipeline_of(&mesh, Winding::of(instance), instance)
                         );
                         pipeline
-                    } else {
-                        self.stats.culled += 1;
-                        CULLED
                     };
                     if pipeline != run {
                         if run != CULLED {
@@ -3780,6 +3948,11 @@ impl SceneLane {
                 if !visible || !frustum.sees(run.centre, run.half) {
                     continue;
                 }
+                if (lag == 0.0 || !run.moves) && hidden(&occlusion, run.centre, run.half, &[0.0; 4])
+                {
+                    self.stats.occluded += 1;
+                    continue;
+                }
                 if gpu.lit {
                     let c = super::vec3(run.centre[0], run.centre[1], run.centre[2]);
                     let depth = (c - eye).dot(forward);
@@ -3913,7 +4086,16 @@ impl SceneLane {
                 let mut run: Option<(usize, [f32; 3], [f32; 3])> = None;
                 for p in (0..=pages).filter(|_| !on_gpu) {
                     let page = (p < pages).then(|| self.bodies[at as usize].buckets[b].pages[p]);
-                    let seen = page.filter(|g| frustum.sees(g.centre, g.half));
+                    let seen = match page.filter(|g| frustum.sees(g.centre, g.half)) {
+                        Some(g)
+                            if (lag == 0.0 || !g.moves)
+                                && hidden(&occlusion, g.centre, g.half, &[0.0; 4]) =>
+                        {
+                            self.stats.occluded += 1;
+                            None
+                        }
+                        seen => seen,
+                    };
                     if page.is_some() {
                         if seen.is_some() {
                             self.stats.bodies += rows_of(p);
@@ -4463,6 +4645,8 @@ impl SceneLane {
         self.write_bodies(backend, &slot.frame, &held_bodies, &body_pages);
         self.held_bodies = held_bodies;
         self.body_pages = body_pages;
+        self.stats.occluders += occlusion.occluders();
+        self.occlusion = occlusion;
         let written = scratch.len()
             + whole
                 .iter()

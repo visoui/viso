@@ -94,6 +94,21 @@ impl Renderer {
             .create_skinned_mesh_extra(backend, vertices, extras, indices)
     }
 
+    /// Have still mesh `mesh` occlude, under
+    /// [`SceneFrame::occlusion_culling`], by triangle `indices` over
+    /// `positions` (in its own space), which must lie inside it: a few
+    /// triangles standing in for a large mesh's many. A mesh of up to a
+    /// thousand triangles occludes by its own until given others; `None`
+    /// has it occlude by nothing. `false`, and nothing changed, for a mesh
+    /// not uploaded or skinned, or triangles none or past the positions.
+    pub fn set_scene_mesh_occluder(
+        &mut self,
+        mesh: MeshId,
+        occluder: Option<(&[[f32; 3]], &[u32])>,
+    ) -> bool {
+        self.scene3d.set_mesh_occluder(mesh, occluder)
+    }
+
     /// Destroy a mesh [`create_scene_mesh`](Self::create_scene_mesh)
     /// uploaded. Its id may be handed out again; a frame that still names it
     /// draws whatever mesh holds the id then.

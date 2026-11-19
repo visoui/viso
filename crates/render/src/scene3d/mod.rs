@@ -43,6 +43,7 @@ mod lines;
 mod local;
 mod lut;
 pub mod model;
+mod occluders;
 mod occlusion;
 mod pages;
 mod particles;
@@ -667,6 +668,15 @@ pub struct SceneFrame {
     /// CPU; and each opaque batch as large whose instances one program
     /// draws, in a frame that casts no shadow, rather than one by one.
     pub gpu_cull: bool,
+    /// Culls what lies wholly behind the frame's largest opaque instances
+    /// on screen: the nearest dozens of meshes of few triangles (or with an
+    /// occluder given, [`Renderer::set_scene_mesh_occluder`]) drawn into a
+    /// coarse depth on the CPU, conservatively, so nothing that would show
+    /// is culled. Worth its cost where walls, hills or buildings hide much
+    /// of a scene.
+    ///
+    /// [`Renderer::set_scene_mesh_occluder`]: crate::Renderer::set_scene_mesh_occluder
+    pub occlusion_culling: bool,
     /// What [`Material::reveal`] materials are dithered out in front of.
     pub reveal: Option<Reveal>,
     /// A water, drawn over the opaque meshes and the sky, under the
