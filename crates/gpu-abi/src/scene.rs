@@ -243,11 +243,21 @@ pub enum SceneProgram {
     /// ([`grass_tile`]), lit as thin two-sided blades; the shadow atlas is
     /// slot 8. Uniform slot 1 holds the [`GrassUniforms`].
     Grass = 36,
+    /// Glass ([`shade_glass`]): a mesh in a [`Shading::Glass`] material,
+    /// drawn over a copy of the picture under it (texture slot 7) that it
+    /// refracts, absorbs, blurs by its roughness and reflects the sun and
+    /// the environment over; hidden where the view's depth (slot 9,
+    /// [`pack_depth`]ed `1 - z`) holds something nearer. Its bind group is
+    /// the mesh program's but for those two slots.
+    Glass = 37,
+    /// The picture under the glass copied into the glass's target
+    /// ([`shade_behind`]): slot 7 as it is, over the whole target.
+    Behind = 38,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 37] = [
+    pub const ALL: [SceneProgram; 39] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -285,6 +295,8 @@ impl SceneProgram {
         SceneProgram::WaterFilter,
         SceneProgram::Water,
         SceneProgram::Grass,
+        SceneProgram::Glass,
+        SceneProgram::Behind,
     ];
 
     /// The vertex layout it reads.
@@ -370,6 +382,7 @@ impl SceneProgram {
                 | SceneProgram::ShaftMarch
                 | SceneProgram::Shafts
                 | SceneProgram::Ssr
+                | SceneProgram::Behind
         )
     }
 
@@ -1123,7 +1136,7 @@ pub struct FrameUniforms {
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 80 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 96 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1147,6 +1160,11 @@ pub struct MaterialUniforms {
     /// normal (`0.0` none) and how many flakes lie along one unit of its
     /// first texture coordinates.
     pub coat: [f32; 4],
+    /// Under [`Shading::Glass`]: how much of the light it lets through
+    /// (`0.0` to `1.0`, the rest diffused by its base color), its index of
+    /// refraction, its thickness in world units (`0.0` a thin pane), then
+    /// unused.
+    pub glass: [f32; 4],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1571,6 +1589,10 @@ pub enum Shading {
     /// A soft disc across the mesh's texture coordinates, unlit and fogged:
     /// a particle on a camera-facing quad.
     Sprite = 2,
+    /// Glass: drawn after the rest by [`SceneProgram::Glass`] over what
+    /// lies behind it, which it refracts and tints, as
+    /// [`MaterialUniforms::glass`] holds.
+    Glass = 3,
 }
 
 /// How a material's alpha covers what is behind it:
@@ -1743,7 +1765,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 80);
+as_bytes!(MaterialUniforms, 96);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);
@@ -1866,7 +1888,9 @@ impl MaterialUniforms {
     #[inline]
     pub fn shading(&self) -> Shading {
         let code = self.mode[0];
-        if code > 1.5 {
+        if code > 2.5 {
+            Shading::Glass
+        } else if code > 1.5 {
             Shading::Sprite
         } else if code > 0.5 {
             Shading::Unlit
@@ -1895,12 +1919,14 @@ impl MaterialUniforms {
     }
 }
 
+mod glass;
 mod grass;
 mod post;
 mod screen;
 mod shade;
 mod water;
 
+pub use glass::{shade_behind, shade_glass};
 pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
 pub use post::{
     DOF_TAPS, MOTION_BLUR_TAPS, MOTION_TILE_TAPS, shade_bloom_down, shade_bloom_up, shade_dof,

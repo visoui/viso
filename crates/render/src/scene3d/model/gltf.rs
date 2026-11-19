@@ -44,6 +44,9 @@ const SUPPORTED: &[&str] = &[
     "KHR_materials_unlit",
     "KHR_materials_emissive_strength",
     "KHR_materials_clearcoat",
+    "KHR_materials_transmission",
+    "KHR_materials_ior",
+    "KHR_materials_volume",
     "KHR_mesh_quantization",
 ];
 
@@ -788,6 +791,10 @@ impl<'a> Doc<'a> {
                 let normal = m.get("normalTexture");
                 let occlusion = m.get("occlusionTexture");
                 let coat = ext.and_then(|e| e.get("KHR_materials_clearcoat"));
+                let named = |name: &str, key: &str, default: f32| {
+                    ext.and_then(|e| e.get(name))
+                        .map_or(default, |e| number(e, key, default))
+                };
                 Ok(ModelMaterial {
                     name: name(m),
                     base_color: floats(p, "baseColorFactor", [1.0; 4]),
@@ -816,6 +823,10 @@ impl<'a> Doc<'a> {
                     clearcoat_roughness: coat
                         .map_or(0.0, |c| number(c, "clearcoatRoughnessFactor", 0.0))
                         .clamp(0.0, 1.0),
+                    transmission: named("KHR_materials_transmission", "transmissionFactor", 0.0)
+                        .clamp(0.0, 1.0),
+                    ior: named("KHR_materials_ior", "ior", 1.5).max(1.0),
+                    thickness: named("KHR_materials_volume", "thicknessFactor", 0.0).max(0.0),
                 })
             })
             .collect()

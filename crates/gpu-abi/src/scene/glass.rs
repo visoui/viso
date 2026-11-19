@@ -1,0 +1,226 @@
+//! Glass as the CPU raster draws it: over a copy of the picture under it,
+//! which it refracts by its index and thickness, blurs by its roughness and
+//! tints by its base color along the path through it; with the sun's
+//! highlight and the environment's reflection over it by Fresnel. Every
+//! backend's programs compute these expressions, in the same order.
+
+use core::f32::consts::PI;
+
+use super::post::sun_reach;
+use super::shade::{
+    env_atlas_uv, env_brdf, env_direction_uv, fog_amount, ggx, sh_irradiance, smith, tonemap,
+    unpack_depth, untonemap,
+};
+use super::{
+    ENV_LEVELS, FrameUniforms, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_UNMAPPED,
+    MaterialUniforms, MeshFragment, SceneTextures, add, cross, dot, length, normalize, scale, sub,
+};
+use crate::scene::shade::PAST_WHITE;
+
+/// The texture slot of the picture under the glass.
+const BEHIND_SLOT: usize = 7;
+
+/// The texture slot of the view's depth the glass reads.
+const DEPTH_SLOT: usize = 9;
+
+/// How many taps a rough pane's blur takes, on a golden-angle spiral.
+const BLUR_TAPS: usize = 16;
+
+/// How wide the blur of a fully rough pane is, in pixels.
+const BLUR_PIXELS: f32 = 24.0;
+
+/// The picture under the glass at clip-space `ndc`, as it is (slot 7).
+pub fn shade_behind(ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let uv = [ndc[0] * 0.5 + 0.5, 0.5 - ndc[1] * 0.5];
+    tex.sample(BEHIND_SLOT, uv, [0.0; 2], [0.0; 2])
+}
+
+/// The view's depth (`z`, reversed) at the texel holding `uv`, its texel
+/// `texel` across and down.
+#[inline]
+fn depth_at(tex: &dyn SceneTextures, uv: [f32; 2], texel: [f32; 2]) -> f32 {
+    let at = [
+        ((uv[0] / texel[0]).floor() + 0.5) * texel[0],
+        ((uv[1] / texel[1]).floor() + 0.5) * texel[1],
+    ];
+    1.0 - unpack_depth(tex.sample(DEPTH_SLOT, at, [0.0; 2], [0.0; 2]))
+}
+
+/// The color of glass fragment `f` in `material`, opaque over the copy of
+/// the picture under it; `None` where the view's depth holds something
+/// nearer.
+///
+/// The ray from the eye bends into the glass by its index of refraction and
+/// leaves it `thickness` along the bent way; the picture is read where that
+/// point lies on screen, or straight behind where something nearer than the
+/// glass lies there, in taps on a disc as wide as the roughness squared
+/// asks. It is tinted by the base color once per unit of the path through
+/// a pane of the glass's normal and passes as much as the glass transmits
+/// less what Fresnel reflects. Over it: the sun's highlight (one tap of the
+/// shadow atlas, slot 6), the environment's reflection prefiltered for the
+/// roughness, and the light the untransmitted share diffuses; exposed and
+/// fogged, while what lies behind is fogged already.
+pub fn shade_glass(
+    frame: &FrameUniforms,
+    material: &MaterialUniforms,
+    f: &MeshFragment,
+    tex: &dyn SceneTextures,
+) -> Option<[f32; 4]> {
+    let texel = [frame.occlusion[1], frame.occlusion[2]];
+    let here = [f.pixel[0] * texel[0], f.pixel[1] * texel[1]];
+    let clip = frame.clip(f.world);
+    let z = clip[2] / clip[3].max(1e-9);
+    if depth_at(tex, here, texel) > z + 1e-7 {
+        return None;
+    }
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let to_eye = sub(eye, f.world);
+    let dist = length(to_eye).max(1e-6);
+    let v = scale(to_eye, 1.0 / dist);
+    let bits = material.flags();
+    let n_geom = normalize(f.normal);
+    let side = if bits & MATERIAL_DOUBLE_SIDED != 0 && dot(n_geom, v) < 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let mut n = scale(n_geom, side);
+    let sample = |slot: usize| {
+        if bits & (MATERIAL_UNMAPPED << slot) != 0 {
+            return [1.0; 4];
+        }
+        let (uv, dx, dy) = f.uv_of(material, slot);
+        tex.sample(slot, uv, dx, dy)
+    };
+    let tint_a = f.color[3];
+    if tint_a <= 0.0 {
+        return None;
+    }
+    let texel0 = sample(0);
+    let base: [f32; 3] = core::array::from_fn(|i| {
+        texel0[i] * material.base_color[i] * f.vertex_color[i] * (f.color[i] / tint_a)
+    });
+    let params = material.params;
+    if bits & MATERIAL_NORMAL_MAP != 0 {
+        let m = sample(2);
+        let tn = [
+            (m[0] * 2.0 - 1.0) * params[2],
+            (m[1] * 2.0 - 1.0) * params[2],
+            m[2] * 2.0 - 1.0,
+        ];
+        let t = scale([f.tangent[0], f.tangent[1], f.tangent[2]], side);
+        let t = sub(t, scale(n, dot(n, t)));
+        let tl = length(t);
+        if tl > 1e-6 {
+            let t = scale(t, 1.0 / tl);
+            let b = scale(cross(n, t), f.tangent[3] * side);
+            n = normalize(add(add(scale(t, tn[0]), scale(b, tn[1])), scale(n, tn[2])));
+        }
+    }
+    let mr = sample(1);
+    let roughness = (params[1] * mr[1]).clamp(0.045, 1.0);
+    let [transmission, ior, thickness, _] = material.glass;
+    let transmission = transmission.clamp(0.0, 1.0);
+    let ior = ior.max(1.0);
+    let r0 = (ior - 1.0) / (ior + 1.0);
+    let f0 = r0 * r0;
+    let nv = dot(n, v).max(1e-4);
+
+    // The way the ray bends into the glass, and where it leaves it.
+    let eta = 1.0 / ior;
+    let k = (1.0 - eta * eta * (1.0 - nv * nv)).max(0.0);
+    let bent = add(scale(v, -eta), scale(n, eta * nv - k.sqrt()));
+    let through_cos = (-dot(bent, n)).max(0.2);
+    let mut uv = here;
+    if thickness > 0.0 {
+        let q = frame.clip(add(f.world, scale(bent, thickness)));
+        if q[3] > 1e-6 {
+            let bent_uv = [q[0] / q[3] * 0.5 + 0.5, 0.5 - q[1] / q[3] * 0.5];
+            // Only what lies behind the glass shows through it.
+            if depth_at(tex, bent_uv, texel) <= z {
+                uv = bent_uv;
+            }
+        }
+    }
+    // What lies there, blurred on a disc by the roughness.
+    let radius = roughness * roughness * BLUR_PIXELS;
+    let mut seen = [0.0f32; 3];
+    if radius < 0.75 {
+        let c = tex.sample(BEHIND_SLOT, uv, [0.0; 2], [0.0; 2]);
+        seen = [c[0], c[1], c[2]];
+    } else {
+        for i in 0..BLUR_TAPS {
+            let r = ((i as f32 + 0.5) / BLUR_TAPS as f32).sqrt() * radius;
+            let a = i as f32 * 2.399_963;
+            let at = [
+                uv[0] + a.cos() * r * texel[0],
+                uv[1] + a.sin() * r * texel[1],
+            ];
+            let c = tex.sample(BEHIND_SLOT, at, [0.0; 2], [0.0; 2]);
+            for (s, c) in seen.iter_mut().zip(c) {
+                *s += c / BLUR_TAPS as f32;
+            }
+        }
+    }
+    let hdr = frame.past_white();
+    if !hdr {
+        seen = untonemap(seen);
+    }
+    let fresnel_v = f0 + (1.0 - f0) * (1.0 - nv).powf(5.0);
+    let path = 1.0 / through_cos;
+    let passed: [f32; 3] = core::array::from_fn(|i| {
+        seen[i] * base[i].max(1e-4).powf(path) * (transmission * (1.0 - fresnel_v))
+    });
+
+    // Its own light: the sun's highlight and what the rest diffuses, the
+    // environment's reflection and diffuse light.
+    let albedo = scale(base, 1.0 - transmission);
+    let alpha = roughness * roughness;
+    let a2 = alpha * alpha;
+    let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
+    let mut own = [0.0f32; 3];
+    let nl = dot(n, l).max(0.0);
+    if frame.light_dir[3] > 0.0 && nl > 0.0 {
+        let shadow = sun_reach(frame, f.world, tex, 6);
+        let h = normalize(add(l, v));
+        let nh = dot(n, h).max(0.0);
+        let vh = dot(v, h).max(0.0);
+        let fresnel = f0 + (1.0 - f0) * (1.0 - vh).powf(5.0);
+        let spec = ggx(nh, a2) * smith(nv, nl, a2) * PI;
+        let e = frame.light_dir[3] * nl * shadow;
+        for i in 0..3 {
+            own[i] = (fresnel * spec + (1.0 - fresnel) * albedo[i]) * frame.light_color[i] * e;
+        }
+    }
+    let ambient = frame.ambient;
+    if ambient[1] > 0.0 {
+        let r = sub(scale(n, 2.0 * dot(n, v)), v);
+        let lod = roughness * (ENV_LEVELS - 1) as f32;
+        let dir = env_direction_uv(r);
+        let k0 = lod.floor();
+        let k1 = (k0 + 1.0).min((ENV_LEVELS - 1) as f32);
+        let e0 = tex.sample(5, env_atlas_uv(dir, k0), [0.0; 2], [0.0; 2]);
+        let e1 = tex.sample(5, env_atlas_uv(dir, k1), [0.0; 2], [0.0; 2]);
+        let ab = env_brdf(roughness, nv);
+        let weight = (f0 * ab[0] + ab[1]) * ambient[1];
+        for i in 0..3 {
+            own[i] += (e0[i] + (e1[i] - e0[i]) * (lod - k0)) * weight;
+        }
+    }
+    let irradiance = sh_irradiance(&frame.sh, n);
+    for i in 0..3 {
+        own[i] += albedo[i] * irradiance[i] * ambient[0] * (1.0 - fresnel_v);
+    }
+    // Its own light fogged as far as it is; what lies behind is already.
+    let exposure = frame.camera[3];
+    let fog = fog_amount(frame, dist, eye[1], f.world[1]);
+    let veil = 1.0 - transmission * (1.0 - fresnel_v);
+    let mut c: [f32; 3] = core::array::from_fn(|i| {
+        passed[i] + own[i] * exposure * (1.0 - fog) + frame.fog[i] * (fog * veil)
+    });
+    if !hdr {
+        c = tonemap(c);
+    }
+    let c = c.map(|v| v.clamp(0.0, if hdr { PAST_WHITE } else { 1.0 }));
+    Some([c[0], c[1], c[2], 1.0])
+}

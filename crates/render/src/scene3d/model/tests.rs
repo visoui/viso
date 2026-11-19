@@ -366,7 +366,7 @@ fn punctual_lights_come_at_their_nodes_and_light_the_scene_from_there() {
 }
 
 #[test]
-fn a_clear_coat_comes_with_its_material() {
+fn a_clear_coat_and_glass_come_with_their_materials() {
     let json = r#"{
         "asset": {"version": "2.0"},
         "extensionsUsed": ["KHR_materials_clearcoat"],
@@ -374,7 +374,10 @@ fn a_clear_coat_comes_with_its_material() {
         "materials": [
             {"extensions": {"KHR_materials_clearcoat":
                 {"clearcoatFactor": 0.8, "clearcoatRoughnessFactor": 0.1}}},
-            {}
+            {"extensions": {
+                "KHR_materials_transmission": {"transmissionFactor": 1.0},
+                "KHR_materials_ior": {"ior": 1.33},
+                "KHR_materials_volume": {"thicknessFactor": 0.5}}}
         ]
     }"#;
     let model = ModelAsset::decode_embedded(json.as_bytes()).unwrap();
@@ -384,4 +387,10 @@ fn a_clear_coat_comes_with_its_material() {
         .map(|m| (m.clearcoat, m.clearcoat_roughness))
         .collect();
     assert_eq!(coats, [(0.8, 0.1), (0.0, 0.0)]);
+    let glass = &model.materials[1];
+    assert_eq!(
+        (glass.transmission, glass.ior, glass.thickness),
+        (1.0, 1.33, 0.5)
+    );
+    assert_eq!(model.materials[0].ior, 1.5);
 }

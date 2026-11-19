@@ -114,7 +114,11 @@ impl MeshFragment {
     /// The texture coordinate map `k` of `material` reads (in texture slot
     /// order), with its two derivatives.
     #[inline]
-    fn uv_of(&self, material: &MaterialUniforms, k: usize) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    pub(super) fn uv_of(
+        &self,
+        material: &MaterialUniforms,
+        k: usize,
+    ) -> ([f32; 2], [f32; 2], [f32; 2]) {
         if material.flags() & (MATERIAL_UV1 << k) != 0 {
             (self.uv1, self.uv1_dx, self.uv1_dy)
         } else {
@@ -1234,7 +1238,8 @@ pub fn shade_mesh(
                 return None;
             }
         }
-        Shading::Unlit => {}
+        // Glass is drawn by its own program; here as it is.
+        Shading::Unlit | Shading::Glass => {}
         Shading::Lit => {
             let v = scale(to_eye, 1.0 / distance.max(1e-6));
             let bits = material.flags();

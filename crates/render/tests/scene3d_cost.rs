@@ -622,3 +622,38 @@ fn what_car_paint_costs() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn what_glass_costs() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("plain floor", Some(Material::default())),
+            ("glass floor", Some(Material::glass([0.8, 0.9, 1.0]))),
+            (
+                "thick rough glass floor",
+                Some(Material {
+                    thickness: 0.5,
+                    roughness: 0.4,
+                    ..Material::glass([0.8, 0.9, 1.0])
+                }),
+            ),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                floor,
+            );
+        }
+    }
+}

@@ -164,6 +164,23 @@ pub struct Material {
     /// How many flakes lie along one unit of the first texture
     /// coordinates.
     pub flake_density: f32,
+    /// How much of the light passing into it goes through, `0.0` (none:
+    /// not glass) to `1.0`: glass, drawn after everything else over what
+    /// lies behind it, which it refracts by [`ior`](Self::ior) and
+    /// [`thickness`](Self::thickness), blurs by its roughness and tints by
+    /// its base color, with the sun's highlight and the environment's
+    /// reflection over it. The rest of the light its base color diffuses.
+    /// It casts no shadow; it hides what lies behind it from the view's
+    /// depth no more than its own picture shows. Glass needs a mesh
+    /// without joints or vertex extras, and is not drawn in a
+    /// [`SceneGroup`](super::SceneGroup).
+    pub transmission: f32,
+    /// Its index of refraction: `1.5` for glass, `1.33` for water.
+    pub ior: f32,
+    /// How far a ray bent into it travels before it leaves, in world
+    /// units: what lies behind a thick block shifts on screen by where
+    /// the ray comes out. `0.0` is a thin pane, which shifts nothing.
+    pub thickness: f32,
 }
 
 impl Default for Material {
@@ -183,6 +200,9 @@ impl Default for Material {
             clearcoat_roughness: 0.03,
             flakes: 0.0,
             flake_density: 256.0,
+            transmission: 0.0,
+            ior: 1.5,
+            thickness: 0.0,
         }
     }
 }
@@ -204,7 +224,20 @@ impl Material {
         clearcoat_roughness: 0.03,
         flakes: 0.0,
         flake_density: 256.0,
+        transmission: 0.0,
+        ior: 1.5,
+        thickness: 0.0,
     };
+
+    /// A clear, smooth pane of glass tinted `tint` (linear), thin.
+    pub fn glass(tint: [f32; 3]) -> Material {
+        Material {
+            base_color: LinearStraight::new(tint[0], tint[1], tint[2], 1.0),
+            roughness: 0.02,
+            transmission: 1.0,
+            ..Material::default()
+        }
+    }
 
     /// Metallic car paint of `color` (linear): a metallic base half rough,
     /// flaked, under a full, smooth clear coat.

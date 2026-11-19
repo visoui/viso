@@ -275,6 +275,8 @@ struct GpuMaterial {
     double_sided: bool,
     /// Lit by the light, so shadowed by it.
     lit: bool,
+    /// Glass: drawn by the glass program, over the picture under it.
+    glass: bool,
     /// Lit, opaque and without maps: drawn by the lean program where the
     /// frame and its instances allow.
     plain: bool,
@@ -888,6 +890,10 @@ struct PostTargets {
     /// The motion target holds what a fill wrote, or nothing yet: the next
     /// fill clears it even when nothing moves.
     motion_stale: bool,
+    /// With glass, the picture under it, which the opaque and the blended
+    /// are drawn into, and the group its copy into the picture reads it
+    /// through.
+    behind: Option<(TextureId, BindGroupId)>,
 }
 
 /// A pass's draw this fill: its program's pipeline, its instance, its group
@@ -1061,6 +1067,12 @@ struct Slot {
     /// How many of `draws` are opaque: the sky is drawn after them, before
     /// the blended ones.
     opaque: usize,
+    /// Where in `draws` the glass's begin, after the blended: drawn in a
+    /// pass of their own over the picture under them.
+    glass_first: usize,
+    /// Each glass material's group, by its id: its generation and the
+    /// textures it binds past its maps.
+    glass_groups: Vec<Option<(u32, [TextureId; 5], BindGroupId)>>,
     /// The sky's uniform block and bind group, while the frame has a sky.
     sky: Option<(BufferId, BindGroupId)>,
     /// The ambient occlusion's targets, while the frame has it.
@@ -1247,6 +1259,12 @@ pub(crate) struct SceneLane {
     whole: Vec<(usize, usize)>,
     /// A fill's visible blended instances, by their distance along the view.
     blended: Vec<Blended>,
+    /// A fill's visible glass instances, likewise.
+    glassy: Vec<Blended>,
+    /// The glass program's pipelines, by culling, then into a picture past
+    /// white; and the copy of the picture under the glass's.
+    glass_pipelines: [[Option<PipelineId>; 3]; 2],
+    behind_pipelines: [Option<PipelineId>; 2],
     /// A fill's shadow casters.
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
@@ -1372,6 +1390,9 @@ impl SceneLane {
             backend.destroy_buffer(buffer);
         }
         for (_, group) in state.groups.into_iter().flatten() {
+            backend.destroy_bind_group(group);
+        }
+        for (_, _, group) in state.glass_groups.into_iter().flatten() {
             backend.destroy_bind_group(group);
         }
         for (_, groups) in state.shadow_groups.into_iter().flatten() {
@@ -2156,6 +2177,8 @@ impl SceneLane {
         };
         let shading = if material.unlit {
             Shading::Unlit
+        } else if material.transmission > 0.0 {
+            Shading::Glass
         } else {
             Shading::Lit
         };
@@ -2190,6 +2213,12 @@ impl SceneLane {
                 material.flakes.clamp(0.0, 1.0),
                 material.flake_density.max(0.0),
             ],
+            glass: [
+                material.transmission.clamp(0.0, 1.0),
+                material.ior.max(1.0),
+                material.thickness.max(0.0),
+                0.0,
+            ],
         }
     }
 
@@ -2222,14 +2251,21 @@ impl SceneLane {
         self.generation = self.generation.wrapping_add(1);
         let sampler = self.sampler(backend, sampler);
         let sprite = uniforms.shading() == Shading::Sprite;
+        let glass = uniforms.shading() == Shading::Glass;
         GpuMaterial {
             buffer,
             uniforms,
             maps,
             sampler,
-            alpha: uniforms.alpha(),
+            // Glass takes the blended ones' ways: no shadow, drawn apart.
+            alpha: if glass {
+                Alpha::Blend
+            } else {
+                uniforms.alpha()
+            },
+            glass,
             double_sided: sprite || uniforms.flags() & MATERIAL_DOUBLE_SIDED != 0,
-            lit: uniforms.shading() == Shading::Lit,
+            lit: uniforms.shading() == Shading::Lit || glass,
             plain: uniforms.shading() == Shading::Lit
                 && uniforms.alpha() == Alpha::Opaque
                 && uniforms.flags() & MATERIAL_COAT == 0
@@ -2280,6 +2316,11 @@ impl SceneLane {
         for slot in self.slots.iter_mut().flatten() {
             if let Some(entry) = slot.groups.get_mut(id.index())
                 && let Some((_, group)) = entry.take()
+            {
+                backend.destroy_bind_group(group);
+            }
+            if let Some(entry) = slot.glass_groups.get_mut(id.index())
+                && let Some((_, _, group)) = entry.take()
             {
                 backend.destroy_bind_group(group);
             }
@@ -2675,6 +2716,10 @@ impl SceneLane {
         scratch.clear();
         let mut blended = core::mem::take(&mut self.blended);
         blended.clear();
+        let mut glassy = core::mem::take(&mut self.glassy);
+        glassy.clear();
+        // Whether the frame holds glass, seen or not: its chain stays.
+        let mut has_glass = false;
         let mut casters = core::mem::take(&mut self.casters);
         casters.clear();
         let mut slot = self.slots[i].take().expect("the caller checked the slot");
@@ -2815,6 +2860,7 @@ impl SceneLane {
                          instance: &SceneInstance,
                          winding: Winding| {
             let (centre, half) = bounds.placed(instance);
+            has_glass |= gpu.glass;
             if casting && gpu.alpha != Alpha::Blend && instance.color[3] > 0.0 {
                 let cast_as = if gpu.alpha == Alpha::Mask {
                     material
@@ -2847,6 +2893,20 @@ impl SceneLane {
                 );
             }
             let pipeline = gpu.pipeline_of(mesh, winding, instance);
+            if gpu.glass {
+                if !mesh.skinned && !mesh.extra {
+                    glassy.push(Blended {
+                        depth,
+                        material,
+                        mesh: mesh_id,
+                        skin,
+                        instance: *instance,
+                        // Its culling alone.
+                        pipeline: pipeline % 3,
+                    });
+                }
+                return;
+            }
             if gpu.alpha == Alpha::Blend {
                 blended.push(Blended {
                     depth,
@@ -3493,7 +3553,7 @@ impl SceneLane {
         // A sky and the screen passes draw over an instance buffer too, when
         // nothing else fills it, and a frame that draws nothing still clears
         // its targets to its background.
-        if scratch.is_empty() && whole.is_empty() && blended.is_empty() {
+        if scratch.is_empty() && whole.is_empty() && blended.is_empty() && glassy.is_empty() {
             push(&mut scratch, &SceneInstance::default());
             total += 1;
         }
@@ -3559,6 +3619,38 @@ impl SceneLane {
                 }
                 total += 1;
             }
+        }
+        // The glass, after the rest, front to back: each hides the glass
+        // behind it.
+        let glass_first = draws.len();
+        glassy.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+        for b in &glassy {
+            push(&mut scratch, &b.instance);
+            let after = draws.len() > glass_first;
+            match draws.last_mut() {
+                Some(d)
+                    if after
+                        && d.pipeline == b.pipeline
+                        && d.material == b.material
+                        && d.mesh == b.mesh
+                        && d.first + d.count == total =>
+                {
+                    d.count += 1;
+                    d.moves |= moved(&b.instance);
+                }
+                _ => draws.push(Draw {
+                    material: b.material,
+                    mesh: b.mesh,
+                    first: total,
+                    count: 1,
+                    pipeline: b.pipeline,
+                    skin: None,
+                    buffer: None,
+                    moves: moved(&b.instance),
+                    indirect: None,
+                }),
+            }
+            total += 1;
         }
         // What the frame highlights, after the rest, drawn into the
         // highlight's mask alone.
@@ -4598,7 +4690,7 @@ impl SceneLane {
             ]
         });
         if slot.post.as_ref().is_some_and(|c| {
-            !chained
+            !(chained || has_glass)
                 || c.size != size
                 || c.passes != (light.len(), display.len())
                 || c.blooms != blooms
@@ -4611,10 +4703,11 @@ impl SceneLane {
                 || c.lut != look.map(|(t, _)| t)
                 || c.shaft_atlas != shaft_atlas
                 || c.meter.is_some() != (hdr && post.exposure.meters())
+                || c.behind.is_some() != has_glass
         }) {
             release_post(backend, slot.post.take().expect("checked"));
         }
-        if chained {
+        if chained || has_glass {
             if slot.post.is_none() {
                 // New histories hold nothing yet.
                 slot.taa_prev = None;
@@ -4636,6 +4729,7 @@ impl SceneLane {
                     post.motion_blur.on(),
                     look.map(|(t, _)| t),
                     shaft_atlas,
+                    has_glass,
                     (&light, &display),
                 )
             });
@@ -4928,7 +5022,7 @@ impl SceneLane {
             })
         };
         // The highlights' groups as well, which draw no mesh program.
-        let meshes = draws.iter().map(|d| (d, true));
+        let meshes = draws[..glass_first].iter().map(|d| (d, true));
         for (d, meshed) in meshes.chain(highlights.iter().map(|d| (d, false))) {
             if meshed {
                 self.pipeline(backend, d.pipeline + if hdr { MESH_PIPELINES } else { 0 });
@@ -4965,6 +5059,57 @@ impl SceneLane {
                     let group = group_of(backend, &gpu, shared.spare);
                     slot.groups[index] = Some((gpu.generation, group));
                 }
+            }
+        }
+        // The glass's groups: the mesh program's, but for the picture under
+        // the glass in slot 7 and the view's depth in slot 9; and the
+        // pipelines they and the picture's copy are drawn with.
+        let under = slot
+            .post
+            .as_ref()
+            .and_then(|c| c.behind.map(|(t, _)| t).zip(c.view_depth));
+        if let Some((under, view_depth)) = under.filter(|_| glass_first < draws.len()) {
+            let h = usize::from(hdr);
+            self.behind_pipelines[h].get_or_insert_with(|| behind_pipeline(backend, hdr));
+            let key = [bound[0], bound[1], under, bound[3], view_depth];
+            for d in &draws[glass_first..] {
+                let cull = d.pipeline % 3;
+                self.glass_pipelines[h][cull].get_or_insert_with(|| {
+                    let mode = [CullMode::Back, CullMode::None, CullMode::Front][cull];
+                    mesh_pipeline(backend, SceneProgram::Glass, false, mode, hdr)
+                });
+                let (material, gpu) = self.material(d.material);
+                let index = material.index();
+                if slot.glass_groups.len() <= index {
+                    slot.glass_groups.resize(index + 1, None);
+                }
+                match slot.glass_groups[index] {
+                    Some((generation, held, _)) if generation == gpu.generation && held == key => {
+                        continue;
+                    }
+                    Some((_, _, stale)) => backend.destroy_bind_group(stale),
+                    None => {}
+                }
+                let mut bindings = vec![
+                    Binding::Uniform(frame_buffer),
+                    Binding::Uniform(gpu.buffer),
+                    Binding::Uniform(shared.spare),
+                ];
+                bindings.extend(
+                    gpu.maps
+                        .map(|m| Binding::Texture(m.unwrap_or(shared.white))),
+                );
+                bindings.extend(key.map(Binding::Texture));
+                bindings.extend([
+                    Binding::Sampler(gpu.sampler),
+                    Binding::Sampler(shared.linear),
+                    Binding::Sampler(shared.point),
+                ]);
+                let group = backend.create_bind_group(&BindGroupDesc {
+                    label: "scene-glass",
+                    bindings,
+                });
+                slot.glass_groups[index] = Some((gpu.generation, key, group));
             }
         }
         // Every casting material's groups, one per shadow tile.
@@ -5039,6 +5184,7 @@ impl SceneLane {
         slot.draws = draws;
         slot.highlights = highlights;
         slot.opaque = opaque;
+        slot.glass_first = glass_first;
         slot.shadow_draws = shadow_draws;
         slot.clear = slot.frame.clear_color();
         // The picture this fill draws, and the view it draws it through:
@@ -5073,6 +5219,7 @@ impl SceneLane {
         self.scratch = scratch;
         self.whole = whole;
         self.blended = blended;
+        self.glassy = glassy;
         self.casters = casters;
         self.group_casters = group_casters;
     }
@@ -5588,7 +5735,8 @@ impl SceneLane {
             if grass.is_some() {
                 self.stats.draws += 1;
             }
-            for (k, draw) in slot.draws.iter().enumerate() {
+            let glass_first = slot.glass_first.min(slot.draws.len());
+            for (k, draw) in slot.draws[..glass_first].iter().enumerate() {
                 if k == slot.opaque {
                     commands.extend(grass);
                     commands.extend(sky);
@@ -5629,7 +5777,7 @@ impl SceneLane {
                 self.stats.draws += 1;
                 self.stats.instances += draw.count;
             }
-            if slot.opaque >= slot.draws.len() {
+            if slot.opaque >= glass_first {
                 commands.extend(grass);
                 commands.extend(sky);
                 commands.extend(water.into_iter().flatten());
@@ -5638,8 +5786,15 @@ impl SceneLane {
             if into.is_some() {
                 self.stats.direct += 1;
             }
+            // With glass in view, the rest is drawn into the picture under
+            // it, which the glass's pass copies into the picture first.
+            let under = slot
+                .post
+                .as_ref()
+                .and_then(|c| c.behind)
+                .filter(|_| glass_first < slot.draws.len());
             passes.push(RenderPass {
-                target: into.unwrap_or(RenderTarget::Texture(picture)),
+                target: into.unwrap_or(RenderTarget::Texture(under.map_or(picture, |(t, _)| t))),
                 load: LoadOp::Clear(slot.clear),
                 depth: Some(DepthAttachment {
                     texture: targets.depth,
@@ -5649,6 +5804,61 @@ impl SceneLane {
                 command_count: commands.len() as u32 - first_command,
             });
             self.stats.passes += 1;
+            let h = usize::from(hdr);
+            if let (Some((_, copy_group)), Some(shared), Some(copy)) =
+                (under, self.shared, self.behind_pipelines[h])
+            {
+                let first_command = commands.len() as u32;
+                let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
+                commands.push(DrawCommand {
+                    pipeline: copy,
+                    bind_group: Some(copy_group),
+                    geometry,
+                    instance_buffer: instances,
+                    instance_offset,
+                    uniforms: InlineUniforms::EMPTY,
+                    scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                });
+                for draw in &slot.draws[glass_first..] {
+                    let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
+                        continue;
+                    };
+                    let group = slot
+                        .glass_groups
+                        .get(draw.material.index())
+                        .copied()
+                        .flatten()
+                        .map(|(_, _, g)| g);
+                    let (Some(group), Some(pipeline)) =
+                        (group, self.glass_pipelines[h][draw.pipeline % 3])
+                    else {
+                        continue;
+                    };
+                    let (geometry, instance_buffer, instance_offset) = drawn(mesh, draw);
+                    commands.push(DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                    });
+                    self.stats.draws += 1;
+                    self.stats.instances += draw.count;
+                }
+                passes.push(RenderPass {
+                    target: RenderTarget::Texture(picture),
+                    load: LoadOp::Clear(slot.clear),
+                    depth: Some(DepthAttachment {
+                        texture: targets.depth,
+                        clear: 0.0,
+                    }),
+                    first_command,
+                    command_count: commands.len() as u32 - first_command,
+                });
+                self.stats.passes += 1;
+            }
             // The post chain over the picture, its last pass into the
             // targets.
             // An odd fill resolves into the other history.
@@ -5834,6 +6044,7 @@ fn make_post<B: GpuBackend>(
     motion_blur: bool,
     lut: Option<TextureId>,
     shaft_atlas: Option<[TextureId; 2]>,
+    glass: bool,
     (light, display): (&[u8], &[u8]),
 ) -> PostTargets {
     let shafts = shaft_atlas.is_some();
@@ -5869,7 +6080,7 @@ fn make_post<B: GpuBackend>(
     let depths = (1..=levels)
         .map(|l| texture(backend, l, TextureFormat::Depth32Float, "scene-bloom-depth"))
         .collect();
-    let view_depth = (taa || focus || outline || motion_blur || shafts)
+    let view_depth = (taa || focus || outline || motion_blur || shafts || glass)
         .then(|| texture(backend, 0, SHADOW_FORMAT, "scene-view-depth"));
     // Half floats where the picture is past white, else packed.
     let motion_format = if hdr { HDR_FORMAT } else { SHADOW_FORMAT };
@@ -6054,6 +6265,34 @@ fn make_post<B: GpuBackend>(
         }
         blocks.push(block);
     }
+    // The picture under the glass, read in slot 7 by its copy, whose block
+    // is the last pass's, which it reads nothing of.
+    let behind = glass.then(|| {
+        let under = texture(backend, 0, format, "scene-behind");
+        let block = steps
+            .iter()
+            .position(|s| s.kind == StepKind::Last)
+            .map_or(shared.spare, |k| blocks[k]);
+        let mut bindings = vec![
+            Binding::Uniform(frame),
+            Binding::Uniform(block),
+            Binding::Uniform(shared.spare),
+        ];
+        bindings.extend([Binding::Texture(shared.white); 7]);
+        bindings.extend([
+            Binding::Texture(under),
+            Binding::Texture(shared.white),
+            Binding::Texture(shared.white),
+            Binding::Sampler(shared.linear),
+            Binding::Sampler(shared.linear),
+            Binding::Sampler(shared.point),
+        ]);
+        let group = backend.create_bind_group(&BindGroupDesc {
+            label: "scene-behind",
+            bindings,
+        });
+        (under, group)
+    });
     PostTargets {
         size,
         blooms,
@@ -6082,6 +6321,7 @@ fn make_post<B: GpuBackend>(
         meter,
         motion_skins: Vec::new(),
         motion_stale: true,
+        behind,
     }
 }
 
@@ -6139,10 +6379,12 @@ fn motion_group<B: GpuBackend>(
 /// Destroy a slot's post chain.
 fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
     let motion_groups = chain.motion.map(|t| t.motion_group);
+    let behind_group = chain.behind.map(|(_, g)| g);
     for group in chain
         .groups
         .into_iter()
         .chain(chain.odd)
+        .chain(behind_group)
         .chain(chain.motion_skins.into_iter().flatten())
         .chain(motion_groups)
     {
@@ -6175,6 +6417,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(chain.passed.into_iter().flatten())
         .chain(chain.shown.into_iter().flatten())
         .chain(chain.streak.into_iter().flatten())
+        .chain(chain.behind.map(|(t, _)| t))
     {
         backend.destroy_texture(texture);
     }
@@ -6377,6 +6620,32 @@ fn grass_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             fragment_entry: "fragment_main",
             color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
             depth: Some(DepthState::REVERSED),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The pipeline of the picture under the glass copied into the glass's
+/// target: over the whole of it, the depth neither tested nor written.
+fn behind_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+    let program = SceneProgram::Behind;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-behind",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32 | u32::from(hdr) << 12,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            depth: Some(DepthState {
+                format: TextureFormat::Depth32Float,
+                compare: CompareFunction::Always,
+                write: false,
+            }),
             cull: CullMode::None,
             blend: BlendMode::Replace,
             instance_schema: program.vertex_schema(),

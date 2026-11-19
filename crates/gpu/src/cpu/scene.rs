@@ -21,12 +21,12 @@ use crate::scene::{
     MotionBlurUniforms, MotionUniforms, OutlineUniforms, PostUniforms, SAMPLER_SLOTS,
     SceneInstance, SceneProgram, SceneTextures, SceneVertex, ShaftUniforms, SkinnedVertex,
     SkyUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS, TaaUniforms, UNIFORM_SLOTS,
-    VertexExtra, WaterUniforms, grass_vertex, normalize, shade_ao, shade_ao_blur, shade_bloom_down,
-    shade_bloom_up, shade_depth, shade_dof, shade_dof_down, shade_dof_gather, shade_gi,
-    shade_grass, shade_mesh, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
-    shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_shaft_march,
-    shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water, shade_water_filter,
-    shade_water_trace, skin_vertex, water_vertex,
+    VertexExtra, WaterUniforms, grass_vertex, normalize, shade_ao, shade_ao_blur, shade_behind,
+    shade_bloom_down, shade_bloom_up, shade_depth, shade_dof, shade_dof_down, shade_dof_gather,
+    shade_gi, shade_glass, shade_grass, shade_mesh, shade_meter, shade_motion, shade_motion_blur,
+    shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline, shade_post,
+    shade_shaft_march, shade_shafts, shade_sky, shade_ssr, shade_taa, shade_water,
+    shade_water_filter, shade_water_trace, skin_vertex, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -855,6 +855,8 @@ fn shade(
         )),
         SceneProgram::Water => Some(shade_water(draw.frame, draw.water, &fragment, draw.bound)),
         SceneProgram::Grass => Some(shade_grass(draw.frame, draw.grass, &fragment, draw.bound)),
+        SceneProgram::Glass => shade_glass(draw.frame, draw.material, &fragment, draw.bound),
+        SceneProgram::Behind => Some(shade_behind(ndc, draw.bound)),
         SceneProgram::MotionStreak => Some(shade_motion_streak(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionTile => Some(shade_motion_tile(draw.blur, ndc, draw.bound)),
         SceneProgram::MotionNear => Some(shade_motion_near(draw.blur, ndc, draw.bound)),

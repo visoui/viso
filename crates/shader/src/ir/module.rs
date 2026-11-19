@@ -1398,6 +1398,7 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("params", IrType::F32X4),
         IrField::new("mode", IrType::F32X4),
         IrField::new("coat", IrType::F32X4),
+        IrField::new("glass", IrType::F32X4),
     ],
 };
 
@@ -2379,6 +2380,35 @@ pub fn scene_grass_ir() -> ShaderIr {
     )
 }
 
+/// Glass (`viso_gpu_abi::scene::SceneProgram::Glass`), as
+/// `viso_gpu_abi::scene::shade_glass` computes it: the mesh program's
+/// layouts and bindings, the picture under it in slot 7 and the view's
+/// depth in slot 9.
+pub fn scene_glass_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_GLASS_FRAGMENT_BODY,
+    )
+}
+
+/// The picture under the glass copied into the glass's target
+/// (`viso_gpu_abi::scene::SceneProgram::Behind`), as
+/// `viso_gpu_abi::scene::shade_behind` reads it.
+pub fn scene_behind_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_POST_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        "",
+        SCENE_BEHIND_FRAGMENT_BODY,
+    )
+}
+
 /// A bloom downsample (`viso_gpu_abi::scene::SceneProgram::BloomDown`),
 /// as `viso_gpu_abi::scene::shade_bloom_down` computes it.
 pub fn scene_bloom_down_ir() -> ShaderIr {
@@ -2694,7 +2724,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 35] {
+pub fn scene_program_irs() -> [ShaderIr; 37] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -2731,6 +2761,8 @@ pub fn scene_program_irs() -> [ShaderIr; 35] {
         scene_water_filter_ir(),
         scene_water_ir(),
         scene_grass_ir(),
+        scene_glass_ir(),
+        scene_behind_ir(),
     ]
 }
 
@@ -7918,6 +7950,207 @@ if (ambient.w > 0.5) {
     c = clamp(c, 0.0, 1.0);
 }
 return float4(c * a, a);";
+
+const SCENE_BEHIND_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+return source_tex.sample(linear_samp, uv, gradient2d(float2(0.0), float2(0.0)));";
+
+const SCENE_GLASS_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_plain!(),
+    scene_fragment_head!(),
+    "\
+float4 camera = float4(u.camera);
+float4 occ_params = float4(u.occlusion);
+float2 texel = occ_params.yz;
+float2 here = in.position.xy * texel;
+// Hidden where the view's depth holds something nearer.
+float4 cw = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
+    + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
+float z = cw.z / max(cw.w, 1e-9);
+float held = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(here / texel) + float2(0.5)) * texel,
+    gradient2d(float2(0.0), float2(0.0))));
+if (held > z + 0.0000001) {
+    discard_fragment();
+    return float4(0.0);
+}
+float3 to_eye = camera.xyz - in.world;
+float dist = max(length(to_eye), 0.000001);
+float3 v = to_eye / dist;
+float side = 1.0;
+if ((bits & 2u) != 0u && dot(n_geom, v) < 0.0) {
+    side = -1.0;
+}
+float3 n = n_geom * side;
+float tint_a = in.color.a;
+if (tint_a <= 0.0) {
+    discard_fragment();
+    return float4(0.0);
+}
+float4 base4 = float4(material.base_color) * vertex_color;
+if ((bits & 512u) == 0u) {
+    base4 = base_tex.sample(material_samp, uv_set(bits, 4u, in.uv, uv1),
+        gradient2d(uv_set(bits, 4u, uv_dx, uv1_dx), uv_set(bits, 4u, uv_dy, uv1_dy))) * base4;
+}
+float3 base = base4.xyz * (in.color.xyz / tint_a);
+float4 params = float4(material.params);
+if ((bits & 1u) != 0u) {
+    float4 m = normal_tex.sample(material_samp, uv_set(bits, 16u, in.uv, uv1),
+        gradient2d(uv_set(bits, 16u, uv_dx, uv1_dx), uv_set(bits, 16u, uv_dy, uv1_dy)));
+    float3 tn = float3((m.x * 2.0 - 1.0) * params.z, (m.y * 2.0 - 1.0) * params.z, m.z * 2.0 - 1.0);
+    float3 t = in.tangent.xyz * side;
+    t = t - n * dot(n, t);
+    float tl = length(t);
+    if (tl > 0.000001) {
+        t = t / tl;
+        float3 b = cross(n, t) * (in.tangent.w * side);
+        n = normalize(t * tn.x + b * tn.y + n * tn.z);
+    }
+}
+float4 mr = float4(1.0);
+if ((bits & 1024u) == 0u) {
+    mr = mr_tex.sample(material_samp, uv_set(bits, 8u, in.uv, uv1),
+        gradient2d(uv_set(bits, 8u, uv_dx, uv1_dx), uv_set(bits, 8u, uv_dy, uv1_dy)));
+}
+float roughness = clamp(params.y * mr.y, 0.045, 1.0);
+float4 gl = float4(material.glass);
+float transmission = clamp(gl.x, 0.0, 1.0);
+float ior = max(gl.y, 1.0);
+float r0 = (ior - 1.0) / (ior + 1.0);
+float f0 = r0 * r0;
+float nv = max(dot(n, v), 0.0001);
+
+// The way the ray bends into the glass, and where it leaves it: only what
+// lies behind the glass shows through it.
+float eta = 1.0 / ior;
+float kr = max(1.0 - eta * eta * (1.0 - nv * nv), 0.0);
+float3 bent = v * (-eta) + n * (eta * nv - sqrt(kr));
+float through_cos = max(-dot(bent, n), 0.2);
+float2 uv = here;
+if (gl.z > 0.0) {
+    float3 ex = in.world + bent * gl.z;
+    float4 q = float4(u.view_proj0) * ex.x + float4(u.view_proj1) * ex.y
+        + float4(u.view_proj2) * ex.z + float4(u.view_proj3);
+    if (q.w > 0.000001) {
+        float2 bent_uv = float2(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5);
+        float there = 1.0 - unpack_depth(reflect_tex.sample(linear_samp,
+            (floor(bent_uv / texel) + float2(0.5)) * texel, gradient2d(float2(0.0), float2(0.0))));
+        if (there <= z) {
+            uv = bent_uv;
+        }
+    }
+}
+// What lies there, blurred on a disc by the roughness.
+float radius = roughness * roughness * 24.0;
+float3 seen = float3(0.0);
+if (radius < 0.75) {
+    seen = ao_tex.sample(linear_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+} else {
+    for (int i = 0; i < 16; ++i) {
+        float r = sqrt((float(i) + 0.5) / 16.0) * radius;
+        float ang = float(i) * 2.399963;
+        float2 at = uv + float2(cos(ang) * r * texel.x, sin(ang) * r * texel.y);
+        seen = seen + ao_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))).xyz * 0.0625;
+    }
+}
+float4 ambient = float4(u.ambient);
+bool hdr = ambient.w > 0.5;
+if (!hdr) {
+    seen = untonemap(seen);
+}
+float fresnel_v = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+float path = 1.0 / through_cos;
+float3 tint = float3(pow(max(base.x, 0.0001), path), pow(max(base.y, 0.0001), path), pow(max(base.z, 0.0001), path));
+float3 passed = seen * tint * (transmission * (1.0 - fresnel_v));
+
+// Its own light: the sun's highlight and what the rest diffuses, the
+// environment's reflection and diffuse light.
+float3 albedo = base * (1.0 - transmission);
+float alpha = roughness * roughness;
+float a2 = alpha * alpha;
+float4 light_dir = float4(u.light_dir);
+float3 l = light_dir.xyz;
+float3 own = float3(0.0);
+float nl = max(dot(n, l), 0.0);
+if (light_dir.w > 0.0 && nl > 0.0) {
+    float shadow = 1.0;
+    float4 sp = float4(u.shadow_params);
+    if (sp.x > 0.0) {
+        int kc = 4;
+        float3 sq = float3(0.0);
+        for (int ca = 0; ca < 4; ++ca) {
+            int kt = 3 - ca;
+            float3 qt = cascade_point(float4(u.shadow[kt * 4]), float4(u.shadow[kt * 4 + 1]),
+                float4(u.shadow[kt * 4 + 2]), in.world);
+            if (in_cascade(qt)) {
+                kc = kt;
+                sq = qt;
+            }
+        }
+        if (kc < 4) {
+            float4 sa = float4(u.shadow_atlas);
+            float e = sp.y;
+            float tu = clamp((floor((sq.x * 0.5 + 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
+            float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
+            float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
+        }
+    }
+    float3 h = normalize(l + v);
+    float nh = max(dot(n, h), 0.0);
+    float vh = max(dot(v, h), 0.0);
+    float fresnel = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+    float spec = ggx(nh, a2) * smith(nv, nl, a2) * M_PI_F;
+    float e = light_dir.w * nl * shadow;
+    own = (float3(fresnel * spec) + albedo * (1.0 - fresnel)) * float4(u.light_color).xyz * e;
+}
+if (ambient.y > 0.0) {
+    float3 r = n * (2.0 * dot(n, v)) - v;
+    float lod = roughness * 5.0;
+    float2 dir = env_direction(r);
+    float k0 = floor(lod);
+    float k1 = min(k0 + 1.0, 5.0);
+    float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
+    float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
+    float2 ab = env_brdf(roughness, nv);
+    own = own + (e0 + (e1 - e0) * (lod - k0)) * ((f0 * ab.x + ab.y) * ambient.y);
+}
+float3 irradiance = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n.y + float4(u.sh[2]).xyz * n.z
+    + float4(u.sh[3]).xyz * n.x + float4(u.sh[4]).xyz * (n.x * n.y)
+    + float4(u.sh[5]).xyz * (n.y * n.z) + float4(u.sh[6]).xyz * (3.0 * n.z * n.z - 1.0)
+    + float4(u.sh[7]).xyz * (n.x * n.z) + float4(u.sh[8]).xyz * (n.x * n.x - n.y * n.y);
+irradiance = max(irradiance, float3(0.0));
+own = own + albedo * irradiance * (ambient.x * (1.0 - fresnel_v));
+// Its own light fogged as far as it is; what lies behind is already.
+float4 fog_color = float4(u.fog);
+float fog_start = ambient.z;
+float fog_k = float4(u.light_color).w;
+float fog_through = max(dist - fog_start, 0.0);
+float fog_depth = fog_color.w * fog_through;
+if (fog_k > 0.0 && fog_through > 0.0) {
+    float fog_y0 = camera.y + (in.world.y - camera.y) * (min(fog_start, dist) / max(dist, 1e-6));
+    float fog_a = fog_k * (in.world.y - fog_y0);
+    float fog_shape = 1.0 - 0.5 * fog_a;
+    if (abs(fog_a) >= 1e-4) {
+        fog_shape = (1.0 - exp(-fog_a)) / fog_a;
+    }
+    fog_depth = fog_depth * exp(min(-fog_k * (fog_y0 - float4(u.motion).y), 80.0)) * fog_shape;
+}
+float fog = 1.0 - exp(-fog_depth);
+float veil = 1.0 - transmission * (1.0 - fresnel_v);
+float3 c = passed + own * (camera.w * (1.0 - fog)) + fog_color.xyz * (fog * veil);
+if (!hdr) {
+    c = tonemap(c);
+}
+if (hdr) {
+    c = min(max(c, float3(0.0)), float3(60000.0));
+} else {
+    c = clamp(c, 0.0, 1.0);
+}
+return float4(c, 1.0);"
+);
 
 const SCENE_FRAGMENT_BODY: &str = concat!(
     scene_fragment_plain!(),

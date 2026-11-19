@@ -1,0 +1,243 @@
+//! Glass tints what lies behind it and bends it where it is thick, blurs it
+//! where it is rough, glints in the sun, and hides nothing in front of it;
+//! and each GPU device here draws it as the CPU raster does.
+
+mod devices;
+
+use devices::{Device, Draw, differing, on_devices};
+use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
+use viso_math::{LinearStraight, Quat, Vec3, vec3};
+use viso_render::scene3d::{Camera, Material, Post, SceneFrame, Shadows, Shape, instance};
+use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
+
+const W: u32 = 96;
+const H: u32 = 64;
+const SLOT: SceneSlot = SceneSlot(0);
+
+/// Upright stripes of white and black boxes behind where the glass stands,
+/// a pane of `glass` before them (none: no pane), and `wall`, a gray box in
+/// front of the pane's left half, where asked; drawn on `gpu`.
+fn drawn<B: Device>(gpu: &mut B, glass: Option<Material>, wall: bool, post: Post) -> Vec<u8> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "glazed",
+    });
+    let pane = glass.map(|m| r.create_scene_material(gpu, &m));
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 0.0, 6.0),
+        target: vec3(0.0, 0.0, 0.0),
+        ..Camera::default()
+    };
+    f.background = LinearStraight::new(0.1, 0.1, 0.1, 1.0);
+    f.lighting.sky = [0.2, 0.22, 0.25];
+    f.lighting.ground = [0.05; 3];
+    f.lighting.direction = vec3(0.12, 0.1, 1.0);
+    f.lighting.shadows = Shadows::NONE;
+    f.post = post;
+    for k in -6..6 {
+        let shade = if k % 2 == 0 { 0.9 } else { 0.05 };
+        f.push(
+            Shape::Cube,
+            instance(
+                Vec3::new(k as f32 * 0.5 + 0.25, 0.0, -2.0),
+                Quat::IDENTITY,
+                Vec3::new(0.25, 2.0, 0.25),
+                LinearStraight::new(shade, shade, shade, 1.0),
+            ),
+        );
+    }
+    if let Some(pane) = pane {
+        f.push_with(
+            Shape::Plane,
+            pane,
+            instance(
+                Vec3::ZERO,
+                Quat::from_axis_angle(vec3(1.0, 0.0, 0.0), core::f32::consts::FRAC_PI_2),
+                Vec3::new(1.5, 1.0, 1.0),
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            ),
+        );
+    }
+    if wall {
+        f.push(
+            Shape::Cube,
+            instance(
+                Vec3::new(-0.8, 0.0, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.6, 0.6, 0.1),
+                LinearStraight::new(0.4, 0.4, 0.4, 1.0),
+            ),
+        );
+    }
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    gpu.read(target)
+}
+
+/// The mean red, green and blue of BGRA bytes `px` over columns `xs` and
+/// rows `ys`.
+fn mean(px: &[u8], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> [f32; 3] {
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0);
+    for y in ys {
+        for x in xs.clone() {
+            let i = ((y * W + x) * 4) as usize;
+            sum[0] += f32::from(px[i + 2]);
+            sum[1] += f32::from(px[i + 1]);
+            sum[2] += f32::from(px[i]);
+            n += 1.0;
+        }
+    }
+    sum.map(|s| s / n)
+}
+
+/// How far each pixel's green over the middle strays from its neighbour's
+/// to the right: the stripes' edges.
+fn grain(px: &[u8]) -> f32 {
+    let at = |x: u32, y: u32| f32::from(px[((y * W + x) * 4 + 1) as usize]);
+    let (xs, ys) = (W / 2 - 12..W / 2 + 12, H / 2 - 6..H / 2 + 6);
+    let n = (xs.len() * ys.len()) as f32;
+    ys.flat_map(|y| xs.clone().map(move |x| (at(x, y) - at(x + 1, y)).abs()))
+        .sum::<f32>()
+        / n
+}
+
+fn green_pane() -> Material {
+    Material::glass([0.3, 0.9, 0.35])
+}
+
+#[test]
+fn a_pane_tints_what_lies_behind_it_and_leaves_the_rest() {
+    let clear = drawn(&mut CpuRaster::new(), None, false, Post::NONE);
+    let glazed = drawn(&mut CpuRaster::new(), Some(green_pane()), false, Post::NONE);
+    let (xs, ys) = (W / 2 - 12..W / 2 + 12, H / 2 - 6..H / 2 + 6);
+    let (a, b) = (mean(&clear, xs.clone(), ys.clone()), mean(&glazed, xs, ys));
+    // Through the pane the stripes turn green: red and blue drop, green
+    // stays.
+    assert!(
+        b[0] < a[0] * 0.7 && b[2] < a[2] * 0.7 && b[1] > a[1] * 0.75,
+        "{a:?} clear, {b:?} through the pane"
+    );
+    // The stripes stay sharp through a smooth thin pane.
+    assert!(grain(&glazed) > grain(&clear) * 0.5);
+    // Above and below it, nothing changes.
+    let edge = |px: &[u8]| mean(px, 0..W, 0..6);
+    let (c, d) = (edge(&clear), edge(&glazed));
+    assert!((0..3).all(|i| (c[i] - d[i]).abs() < 1.5), "{c:?} {d:?}");
+}
+
+#[test]
+fn a_thick_block_bends_what_lies_behind_it_and_a_rough_one_blurs_it() {
+    let thin = drawn(
+        &mut CpuRaster::new(),
+        Some(Material::glass([1.0; 3])),
+        false,
+        Post::NONE,
+    );
+    let thick = drawn(
+        &mut CpuRaster::new(),
+        Some(Material {
+            thickness: 1.5,
+            ..Material::glass([1.0; 3])
+        }),
+        false,
+        Post::NONE,
+    );
+    let moved = differing(&thin, &thick, 24);
+    assert!(moved > 80, "{moved} pixels moved through the thick block");
+    let rough = drawn(
+        &mut CpuRaster::new(),
+        Some(Material {
+            roughness: 0.6,
+            ..Material::glass([1.0; 3])
+        }),
+        false,
+        Post::NONE,
+    );
+    let (sharp, blurred) = (grain(&thin), grain(&rough));
+    assert!(
+        blurred < sharp * 0.6,
+        "grain: {sharp} smooth, {blurred} rough"
+    );
+}
+
+#[test]
+fn glass_hides_nothing_in_front_of_it() {
+    let bare = drawn(&mut CpuRaster::new(), None, true, Post::NONE);
+    let glazed = drawn(&mut CpuRaster::new(), Some(green_pane()), true, Post::NONE);
+    // The wall before the pane's left half is the same with it or not.
+    let wall = |px: &[u8]| mean(px, 26..34, H / 2 - 3..H / 2 + 3);
+    let (a, b) = (wall(&bare), wall(&glazed));
+    assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1.5), "{a:?} {b:?}");
+    // And the pane's right half still tints.
+    let right = |px: &[u8]| mean(px, W / 2 + 4..W / 2 + 16, H / 2 - 6..H / 2 + 6);
+    assert!(right(&glazed)[0] < right(&bare)[0] * 0.7);
+}
+
+#[test]
+fn the_sun_glints_on_glass() {
+    let glazed = drawn(&mut CpuRaster::new(), Some(green_pane()), false, Post::NONE);
+    let dull = drawn(
+        &mut CpuRaster::new(),
+        Some(Material {
+            ior: 1.0,
+            ..green_pane()
+        }),
+        false,
+        Post::NONE,
+    );
+    // A pane of no index reflects nothing; glass mirrors the sun where its
+    // way meets the eye's.
+    let glint = differing(&dull, &glazed, 40);
+    assert!((1..80).contains(&glint), "{glint} pixels the sun glints on");
+}
+
+struct Glazed;
+
+impl Draw for Glazed {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let mut px = drawn(gpu, Some(green_pane()), true, Post::NONE);
+        px.extend(drawn(
+            gpu,
+            Some(Material {
+                thickness: 1.5,
+                roughness: 0.3,
+                ..Material::glass([0.9, 0.95, 1.0])
+            }),
+            false,
+            Post::TEMPORAL,
+        ));
+        px
+    }
+}
+
+#[test]
+fn glass_draws_alike_on_every_device_here() {
+    let cpu = Glazed.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Glazed) {
+        let off = differing(&cpu, &px, 4);
+        assert!(
+            off * 50 < (2 * W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}

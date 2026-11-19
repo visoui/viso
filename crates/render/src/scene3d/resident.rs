@@ -464,6 +464,8 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
     };
     let shading = if m.unlit {
         Shading::Unlit
+    } else if m.transmission > 0.0 {
+        Shading::Glass
     } else {
         Shading::Lit
     };
@@ -503,6 +505,7 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
             flags as f32,
         ],
         coat: [m.clearcoat, m.clearcoat_roughness, 0.0, 256.0],
+        glass: [m.transmission, m.ior, m.thickness, 0.0],
     }
 }
 

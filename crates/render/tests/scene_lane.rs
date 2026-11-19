@@ -278,6 +278,7 @@ fn material() -> MaterialUniforms {
         params: [0.3, 0.45, 1.0, 1.0],
         mode: [0.0, 0.0, 0.5, MATERIAL_NORMAL_MAP as f32],
         coat: [0.0; 4],
+        glass: [0.0; 4],
     }
 }
 
