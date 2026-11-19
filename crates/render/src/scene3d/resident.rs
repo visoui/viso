@@ -13,8 +13,8 @@ use viso_gpu::{AddressMode, FilterMode, GpuBackend, SamplerDesc, TextureDesc, Te
 use viso_math::Mat4;
 
 use super::model::{
-    AlphaMode, ModelAsset, ModelLight, ModelMaterial, ModelRig, ModelSkin, ModelTexture,
-    MorphTarget, Pose, TextureRef, Wrap,
+    AlphaMode, ModelAsset, ModelImage, ModelLight, ModelMaterial, ModelRig, ModelSkin,
+    ModelTexture, MorphTarget, Pose, TextureRef, Wrap,
 };
 use super::{LinearStraight, MaterialId, MeshId, SceneFrame, SceneInstance, SceneLane};
 use super::{MAX_JOINTS, SceneVertex, SkinnedVertex, VertexExtra, premultiplied};
@@ -149,6 +149,70 @@ fn maps(m: &ModelMaterial) -> [(Option<TextureRef>, bool); 5] {
     ]
 }
 
+/// `img` on the device, sampled as color (sRGB) or as data; with how many
+/// bytes it took. `None` for an empty image or one the device cannot
+/// sample and that does not decode.
+pub(super) fn image_on_device<B: GpuBackend>(
+    backend: &mut B,
+    img: &ModelImage,
+    color: bool,
+    label: &'static str,
+) -> Option<(TextureId, u64)> {
+    if img.width == 0 || img.height == 0 {
+        return None;
+    }
+    // A converted image as encoded where the device samples its
+    // format, decoded level by level where it does not.
+    let mut decoded = Vec::new();
+    let (format, levels): (TextureFormat, Vec<&[u8]>) = match &img.encoded {
+        Some(e) => {
+            let format = if color {
+                e.format.srgb().unwrap_or(e.format)
+            } else {
+                e.format.linear()
+            };
+            if backend.caps().samples(format) {
+                (format, e.levels.iter().map(Vec::as_slice).collect())
+            } else {
+                for (k, level) in e.levels.iter().enumerate() {
+                    let (w, h) = viso_image::texture::level_size(img.width, img.height, k as u32);
+                    let texels = viso_image::codec::decode(e.format, w, h, level)?;
+                    decoded.push(texels.into_iter().flatten().collect::<Vec<u8>>());
+                }
+                let format = if color {
+                    TextureFormat::Rgba8UnormSrgb
+                } else {
+                    TextureFormat::Rgba8Data
+                };
+                (format, decoded.iter().map(Vec::as_slice).collect())
+            }
+        }
+        None if img.rgba.is_empty() => return None,
+        None => {
+            let format = if color {
+                TextureFormat::Rgba8UnormSrgb
+            } else {
+                TextureFormat::Rgba8Data
+            };
+            let mut levels: Vec<&[u8]> = vec![&img.rgba];
+            levels.extend(img.mips.iter().map(Vec::as_slice));
+            (format, levels)
+        }
+    };
+    let t = backend.create_texture_mipped(
+        &TextureDesc {
+            width: img.width,
+            height: img.height,
+            format,
+            render_target: false,
+            label,
+        },
+        &levels,
+    );
+    let bytes = levels.iter().map(|l| l.len() as u64).sum::<u64>();
+    Some((t, bytes))
+}
+
 /// The sampler of a texture.
 fn sampler(texture: &ModelTexture) -> SamplerDesc {
     SamplerDesc {
@@ -181,60 +245,13 @@ impl SceneModel {
             if let Some(t) = held[usize::from(color)] {
                 return Some(t);
             }
-            let img = &asset.images[image as usize];
-            if img.width == 0 || img.height == 0 {
-                return None;
-            }
-            // A converted image as encoded where the device samples its
-            // format, decoded level by level where it does not.
-            let mut decoded = Vec::new();
-            let (format, levels): (TextureFormat, Vec<&[u8]>) = match &img.encoded {
-                Some(e) => {
-                    let format = if color {
-                        e.format.srgb().unwrap_or(e.format)
-                    } else {
-                        e.format.linear()
-                    };
-                    if backend.caps().samples(format) {
-                        (format, e.levels.iter().map(Vec::as_slice).collect())
-                    } else {
-                        for (k, level) in e.levels.iter().enumerate() {
-                            let (w, h) =
-                                viso_image::texture::level_size(img.width, img.height, k as u32);
-                            let texels = viso_image::codec::decode(e.format, w, h, level)?;
-                            decoded.push(texels.into_iter().flatten().collect::<Vec<u8>>());
-                        }
-                        let format = if color {
-                            TextureFormat::Rgba8UnormSrgb
-                        } else {
-                            TextureFormat::Rgba8Data
-                        };
-                        (format, decoded.iter().map(Vec::as_slice).collect())
-                    }
-                }
-                None if img.rgba.is_empty() => return None,
-                None => {
-                    let format = if color {
-                        TextureFormat::Rgba8UnormSrgb
-                    } else {
-                        TextureFormat::Rgba8Data
-                    };
-                    let mut levels: Vec<&[u8]> = vec![&img.rgba];
-                    levels.extend(img.mips.iter().map(Vec::as_slice));
-                    (format, levels)
-                }
-            };
-            let t = backend.create_texture_mipped(
-                &TextureDesc {
-                    width: img.width,
-                    height: img.height,
-                    format,
-                    render_target: false,
-                    label: "scene-model-image",
-                },
-                &levels,
-            );
-            bytes += levels.iter().map(|l| l.len() as u64).sum::<u64>();
+            let (t, size) = image_on_device(
+                backend,
+                &asset.images[image as usize],
+                color,
+                "scene-model-image",
+            )?;
+            bytes += size;
             held[usize::from(color)] = Some(t);
             textures.push(t);
             Some(t)
@@ -506,6 +523,8 @@ fn uniforms(m: &ModelMaterial, normal_map: bool) -> MaterialUniforms {
         ],
         coat: [m.clearcoat, m.clearcoat_roughness, 0.0, 256.0],
         glass: [m.transmission, m.ior, m.thickness, 0.0],
+        layers: [1.0; 4],
+        terrain: [0.0; 4],
     }
 }
 

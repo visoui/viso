@@ -13,10 +13,11 @@ use std::time::Instant;
 
 use viso_gpu::{GpuBackend, MetalBackend, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
+use viso_render::scene3d::model::{ImageKind, ModelImage};
 use viso_render::scene3d::{
     BakeScene, Camera, DepthOfField, FogVolume, Grass, GrassField, Highlight, Light, LightShafts,
     Material, MaterialId, MotionBlur, Outline, Post, ProbeGrid, ProbeLight, Probes, SceneFrame,
-    SceneMesh, ScreenReflections, Shadows, Shape, Water, instance,
+    SceneMesh, ScreenReflections, Shadows, Shape, Terrain, TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -147,6 +148,62 @@ fn run_through(
 
 /// [`run_through`] with a grass over the ground too.
 #[allow(clippy::too_many_arguments)]
+/// What the floor over the ground is drawn in.
+enum Floor {
+    Of(Material),
+    Terrain,
+}
+
+/// A terrain of four 256 × 256 layers of noise, each its own color and
+/// height, mixed by a 128 × 128 splat map of overlapping blobs.
+fn terrain() -> Terrain {
+    let hash = |x: u32, y: u32, k: u32| {
+        let mut h = x.wrapping_mul(374_761_393)
+            ^ y.wrapping_mul(668_265_263)
+            ^ k.wrapping_mul(2_246_822_519);
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        (h ^ (h >> 16)) as u8
+    };
+    let layer = |k: u32, rgb: [u8; 3]| {
+        let mut px = Vec::with_capacity(256 * 256 * 4);
+        for y in 0..256 {
+            for x in 0..256 {
+                let n = hash(x / 4, y / 4, k);
+                px.extend(rgb.map(|c| (u32::from(c) * (192 + u32::from(n) / 4) / 255) as u8));
+                px.push(n);
+            }
+        }
+        TerrainLayer {
+            image: ModelImage::mipped(256, 256, px, ImageKind::Color),
+            roughness: 0.6 + 0.1 * k as f32,
+        }
+    };
+    let mut splat = Vec::with_capacity(128 * 128 * 4);
+    for y in 0..128 {
+        for x in 0..128 {
+            let (u, v) = (x as f32 / 128.0, y as f32 / 128.0);
+            let w = [
+                (u * 6.0).sin() * 0.5 + 0.5,
+                (v * 5.0).cos() * 0.5 + 0.5,
+                ((u + v) * 4.0).sin() * 0.5 + 0.5,
+                0.2,
+            ];
+            splat.extend(w.map(|w| (w * 255.0) as u8));
+        }
+    }
+    Terrain {
+        layers: [
+            layer(0, [120, 100, 70]),
+            layer(1, [70, 110, 50]),
+            layer(2, [130, 130, 125]),
+            layer(3, [200, 190, 150]),
+        ],
+        splat: ModelImage::mipped(128, 128, splat, ImageKind::Data),
+        tile: 4.0,
+        blend: 0.1,
+    }
+}
+
 fn run_through_with(
     name: &str,
     lights: usize,
@@ -159,7 +216,7 @@ fn run_through_with(
     water: Option<Water>,
     grass: Option<Grass>,
     volumes: &[FogVolume],
-    floor: Option<Material>,
+    floor: Option<Floor>,
 ) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
@@ -184,11 +241,18 @@ fn run_through_with(
     // ground to show them on.
     // Or `floor` over it.
     let glossy = floor
-        .or((mirrors != ScreenReflections::NONE).then(|| Material {
-            roughness: 0.1,
-            ..Material::default()
+        .or((mirrors != ScreenReflections::NONE).then(|| {
+            Floor::Of(Material {
+                roughness: 0.1,
+                ..Material::default()
+            })
         }))
-        .map(|m| r.create_scene_material(&mut gpu, &m));
+        .map(|floor| match floor {
+            Floor::Of(m) => r.create_scene_material(&mut gpu, &m),
+            Floor::Terrain => r
+                .create_scene_terrain(&mut gpu, &terrain())
+                .expect("the terrain uploads"),
+        });
     let mut fill = 0.0;
     let mut start = Instant::now();
     for f in 0..FRAMES + 10 {
@@ -617,6 +681,33 @@ fn what_car_paint_costs() {
                 None,
                 None,
                 &[],
+                Some(Floor::Of(floor)),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn what_terrain_costs() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, floor) in [
+            ("plain floor", Floor::Of(Material::default())),
+            ("terrain floor", Floor::Terrain),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
                 Some(floor),
             );
         }
@@ -629,11 +720,11 @@ fn what_glass_costs() {
     let on = Shadows::default();
     for _ in 0..6 {
         for (name, floor) in [
-            ("plain floor", Some(Material::default())),
-            ("glass floor", Some(Material::glass([0.8, 0.9, 1.0]))),
+            ("plain floor", Floor::Of(Material::default())),
+            ("glass floor", Floor::Of(Material::glass([0.8, 0.9, 1.0]))),
             (
                 "thick rough glass floor",
-                Some(Material {
+                Floor::Of(Material {
                     thickness: 0.5,
                     roughness: 0.4,
                     ..Material::glass([0.8, 0.9, 1.0])
@@ -652,7 +743,7 @@ fn what_glass_costs() {
                 None,
                 None,
                 &[],
-                floor,
+                Some(floor),
             );
         }
     }

@@ -7,7 +7,7 @@ use super::{
     Alpha, ENV_HEIGHT, ENV_LEVELS, ENV_WIDTH, FrameUniforms, LIGHT_MAP_CLUSTER_ROW,
     LIGHT_MAP_ENTRY_ROW, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_SHADOW_ROW, LIGHT_MAP_SLOT,
     LIGHT_MAP_WIDTH, LIGHT_TEXELS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED, MATERIAL_UV1,
+    MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1,
     MATERIAL_VERTEX_OCCLUSION, MaterialUniforms, MotionUniforms, PROBE_CASCADES, REFLECT_SLOT,
     SHADOW_CASCADES, SHADOW_VIEW_TEXELS, Shading, add, cluster_of, cross, dither_keeps, dot,
     length, light_map_uv, normalize, probe_irradiance, scale, sub,
@@ -139,6 +139,40 @@ pub fn faces_away(f: &MeshFragment, camera: [f32; 3]) -> bool {
         face = scale(face, -1.0);
     }
     dot(f.normal, face) < 0.0
+}
+
+/// What terrain `material` shows at fragment `f`: the color its four
+/// layers (slots 0 to 3), tiled across the world's `x` and `z`, mix to and
+/// their roughness. The splat map's weights (slot 4) times one plus each
+/// layer's height (its alpha) pick the layers standing within the band
+/// below the highest, each by how far into it.
+fn terrain(
+    material: &MaterialUniforms,
+    f: &MeshFragment,
+    tex: &dyn SceneTextures,
+) -> ([f32; 3], f32) {
+    let tr = material.terrain;
+    let mut w = tex.sample(4, f.uv, f.uv_dx, f.uv_dy);
+    let ws = w[0] + w[1] + w[2] + w[3];
+    if ws > 0.0001 {
+        w = w.map(|w| w / ws);
+    } else {
+        w = [1.0, 0.0, 0.0, 0.0];
+    }
+    let g = [f.world[0] * tr[0], f.world[2] * tr[0]];
+    let g_dx = [f.world_dx[0] * tr[0], f.world_dx[2] * tr[0]];
+    let g_dy = [f.world_dy[0] * tr[0], f.world_dy[2] * tr[0]];
+    let l: [[f32; 4]; 4] = core::array::from_fn(|k| tex.sample(k, g, g_dx, g_dy));
+    let h: [f32; 4] = core::array::from_fn(|k| w[k] * (1.0 + l[k][3]));
+    let top = h[0].max(h[1]).max(h[2].max(h[3])) - tr[1].max(0.001);
+    let b = h.map(|h| (h - top).max(0.0));
+    let sum = b[0] + b[1] + b[2] + b[3];
+    let b = b.map(|b| b / sum);
+    let color =
+        core::array::from_fn(|i| l[0][i] * b[0] + l[1][i] * b[1] + l[2][i] * b[2] + l[3][i] * b[3]);
+    let layers = material.layers;
+    let rough = layers[0] * b[0] + layers[1] * b[1] + layers[2] * b[2] + layers[3] * b[3];
+    (color, rough)
 }
 
 /// The irradiance over π at unit normal `n` of an environment whose nine
@@ -1274,9 +1308,15 @@ pub fn shade_mesh(
             if coated && coat[2] > 0.0 {
                 (n, flake_wide) = flaked(n, f, coat);
             }
+            let mut layer_rough = 1.0;
+            if bits & MATERIAL_TERRAIN != 0 {
+                let (blend, rough) = terrain(material, f, tex);
+                c = core::array::from_fn(|i| c[i] * blend[i]);
+                layer_rough = rough;
+            }
             let mr = sample(1);
             let metallic = (params[0] * mr[2]).clamp(0.0, 1.0);
-            let roughness = (params[1] * mr[1]).clamp(0.045, 1.0);
+            let roughness = (params[1] * mr[1] * layer_rough).clamp(0.045, 1.0);
             // The occlusion map's, and the view's ambient occlusion where
             // this pixel is.
             // Read only while the view's occlusion or bounce light is on:

@@ -114,6 +114,19 @@ impl Renderer {
             .create_material(backend, &uniforms, [None; 5], sampler)
     }
 
+    /// Make a material drawing `terrain`'s layers mixed by its splat map,
+    /// for scenes to draw ground meshes in with [`SceneFrame::push_with`];
+    /// it owns the images it uploads, destroyed with it by
+    /// [`release_scene_material`](Self::release_scene_material). `None`
+    /// where an image is empty or does not decode on the device.
+    pub fn create_scene_terrain<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        terrain: &crate::scene3d::Terrain,
+    ) -> Option<MaterialId> {
+        crate::scene3d::create_terrain(&mut self.scene3d, backend, terrain)
+    }
+
     /// Destroy a material [`create_scene_material`](Self::create_scene_material)
     /// made. Its id may be handed out again; a frame that still names it
     /// draws in whatever material holds the id then. A built-in material

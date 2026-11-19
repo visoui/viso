@@ -1399,6 +1399,8 @@ const SCENE_MATERIAL: IrBlock = IrBlock {
         IrField::new("mode", IrType::F32X4),
         IrField::new("coat", IrType::F32X4),
         IrField::new("glass", IrType::F32X4),
+        IrField::new("layers", IrType::F32X4),
+        IrField::new("terrain", IrType::F32X4),
     ],
 };
 
@@ -7203,7 +7205,9 @@ float2 uv1_dy = dfdy(uv1);
 float3 n_geom = normalize(in.normal);
 float3 n_dx = dfdx(n_geom);
 float3 n_dy = dfdy(n_geom);
-float under_foot = max(length(dfdx(in.world)), length(dfdy(in.world)));
+float3 world_ddx = dfdx(in.world);
+float3 world_ddy = dfdy(in.world);
+float under_foot = max(length(world_ddx), length(world_ddy));
 
 float4 mode = float4(material.mode);
 uint bits = uint(mode.w);
@@ -7344,13 +7348,40 @@ if (mode.x > 1.5) {
         n = normalize(n + (nf - n) * held);
         flake_wide = coat.z * 0.12 * (1.0 - held);
     }
+    // A terrain's four layers, tiled across the ground by where it lies,
+    // weighed by its splat map: each point shows those whose weighted
+    // height stands highest, mixed over a band below the top.
+    float layer_rough = 1.0;
+    if ((bits & 65536u) != 0u) {
+        float4 tr = float4(material.terrain);
+        float4 w = emissive_tex.sample(material_samp, in.uv, gradient2d(uv_dx, uv_dy));
+        float ws = w.x + w.y + w.z + w.w;
+        if (ws > 0.0001) {
+            w = w / ws;
+        } else {
+            w = float4(1.0, 0.0, 0.0, 0.0);
+        }
+        float2 g = float2(in.world.x, in.world.z) * tr.x;
+        float2 g_dx = float2(world_ddx.x, world_ddx.z) * tr.x;
+        float2 g_dy = float2(world_ddy.x, world_ddy.z) * tr.x;
+        float4 l0 = base_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+        float4 l1 = mr_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+        float4 l2 = normal_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+        float4 l3 = occlusion_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+        float4 h = w * (float4(1.0) + float4(l0.w, l1.w, l2.w, l3.w));
+        float top = max(max(h.x, h.y), max(h.z, h.w)) - max(tr.y, 0.001);
+        float4 b = max(h - float4(top), float4(0.0));
+        b = b / (b.x + b.y + b.z + b.w);
+        c = c * (l0.xyz * b.x + l1.xyz * b.y + l2.xyz * b.z + l3.xyz * b.w);
+        layer_rough = dot(float4(material.layers), b);
+    }
     float4 mr = float4(1.0);
     if ((bits & 1024u) == 0u) {
         mr = mr_tex.sample(material_samp, uv_set(bits, 8u, in.uv, uv1),
             gradient2d(uv_set(bits, 8u, uv_dx, uv1_dx), uv_set(bits, 8u, uv_dy, uv1_dy)));
     }
     float metallic = clamp(params.x * mr.z, 0.0, 1.0);
-    float roughness = clamp(params.y * mr.y, 0.045, 1.0);
+    float roughness = clamp(params.y * mr.y * layer_rough, 0.045, 1.0);
     // The occlusion map's, and the view's ambient occlusion where this
     // pixel is.
     float4 occ_params = float4(u.occlusion);

@@ -1136,7 +1136,7 @@ pub struct FrameUniforms {
     pub wind: [[f32; 4]; 2],
 }
 
-/// A material's uniform block, uniform slot 1 of a scene draw. 96 bytes.
+/// A material's uniform block, uniform slot 1 of a scene draw. 128 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MaterialUniforms {
@@ -1165,6 +1165,13 @@ pub struct MaterialUniforms {
     /// refraction, its thickness in world units (`0.0` a thin pane), then
     /// unused.
     pub glass: [f32; 4],
+    /// Under [`MATERIAL_TERRAIN`]: the roughness of each of its four
+    /// layers.
+    pub layers: [f32; 4],
+    /// Under [`MATERIAL_TERRAIN`]: its layers' repeats per world unit, how
+    /// wide the band of height over which neighbouring layers mix (`0.0`
+    /// a hard edge), then unused.
+    pub terrain: [f32; 4],
 }
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
@@ -1641,6 +1648,13 @@ pub const MATERIAL_REVEAL: u32 = 16384;
 /// flakes may turn its base, as [`MaterialUniforms::coat`] holds: car paint.
 pub const MATERIAL_COAT: u32 = 32768;
 
+/// [`MaterialUniforms::mode`]`[3]` flag: a terrain, its first four texture
+/// slots holding layers (color, and height in alpha) tiled across the
+/// world's `x` and `z`, the fifth the splat map that weighs them by its
+/// four channels across the first texture coordinates; each point shows the layers whose weighted height stands
+/// highest, mixed over [`MaterialUniforms::terrain`]'s band.
+pub const MATERIAL_TERRAIN: u32 = 65536;
+
 /// The width of the environment atlas, uniform texture slot 5: the
 /// prefiltered radiance of every direction, an equirectangular map per
 /// roughness level, the level `k` map `ENV_WIDTH >> k` by
@@ -1765,7 +1779,7 @@ impl Default for FrameUniforms {
         FrameUniforms::read_from(&[0; FrameUniforms::SIZE])
     }
 }
-as_bytes!(MaterialUniforms, 96);
+as_bytes!(MaterialUniforms, 128);
 as_bytes!(SkyUniforms, 208);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 144);

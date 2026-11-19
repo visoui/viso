@@ -13,11 +13,11 @@ use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
     Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
     LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_SUN,
-    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_UNMAPPED,
-    MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms,
-    OutlineUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS, SceneProgram, Shading,
-    ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms,
-    VertexExtra, WaterUniforms,
+    MATERIAL_COAT, MATERIAL_DOUBLE_SIDED, MATERIAL_NORMAL_MAP, MATERIAL_REVEAL, MATERIAL_TERRAIN,
+    MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms,
+    MotionUniforms, OutlineUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS,
+    SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SsrUniforms, TEXTURE_SLOTS,
+    TaaUniforms, VertexExtra, WaterUniforms,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -280,6 +280,8 @@ struct GpuMaterial {
     /// Lit, opaque and without maps: drawn by the lean program where the
     /// frame and its instances allow.
     plain: bool,
+    /// Its maps are its own, destroyed with it.
+    owns_maps: bool,
     /// Distinguishes it from a material that held its id before.
     generation: u32,
 }
@@ -2167,6 +2169,22 @@ impl SceneLane {
         MaterialId(id)
     }
 
+    /// Make a material as [`create_material`](Self::create_material) does
+    /// that owns `maps`: they are destroyed with it.
+    pub(crate) fn create_material_owning<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        uniforms: &MaterialUniforms,
+        maps: [Option<TextureId>; 5],
+        sampler: SamplerDesc,
+    ) -> MaterialId {
+        let id = self.create_material(backend, uniforms, maps, sampler);
+        if let Some(Some(m)) = self.materials.get_mut(id.index()) {
+            m.owns_maps = true;
+        }
+        id
+    }
+
     /// `material`'s uniform block, as the programs read it.
     pub(crate) fn uniforms_of(material: &Material) -> MaterialUniforms {
         let c = material.base_color;
@@ -2219,6 +2237,8 @@ impl SceneLane {
                 material.thickness.max(0.0),
                 0.0,
             ],
+            layers: [1.0; 4],
+            terrain: [0.0; 4],
         }
     }
 
@@ -2243,6 +2263,11 @@ impl SceneLane {
             if map.is_none() {
                 flags |= MATERIAL_UNMAPPED << k;
             }
+        }
+        // A terrain's slots hold its layers and splat map, which it reads
+        // its own way: none is read as the map it stands in for.
+        if flags & MATERIAL_TERRAIN != 0 {
+            flags = (flags | (0x1f * MATERIAL_UNMAPPED)) & !MATERIAL_NORMAL_MAP;
         }
         uniforms.mode[3] = flags as f32;
         let mut bytes = [0u8; MaterialUniforms::SIZE];
@@ -2270,6 +2295,7 @@ impl SceneLane {
                 && uniforms.alpha() == Alpha::Opaque
                 && uniforms.flags() & MATERIAL_COAT == 0
                 && maps.iter().all(Option::is_none),
+            owns_maps: false,
             generation: self.generation,
         }
     }
@@ -2313,6 +2339,11 @@ impl SceneLane {
             return;
         };
         backend.destroy_buffer(material.buffer);
+        if material.owns_maps {
+            for t in material.maps.into_iter().flatten() {
+                backend.destroy_texture(t);
+            }
+        }
         for slot in self.slots.iter_mut().flatten() {
             if let Some(entry) = slot.groups.get_mut(id.index())
                 && let Some((_, group)) = entry.take()

@@ -48,6 +48,7 @@ mod resident;
 mod shadow;
 mod shapes;
 mod sky;
+mod terrain;
 mod water;
 mod wind;
 
@@ -77,6 +78,8 @@ pub use resident::SceneModel;
 pub use shadow::Shadows;
 pub use shapes::Shape;
 pub use sky::Sky;
+pub(crate) use terrain::create as create_terrain;
+pub use terrain::{Terrain, TerrainLayer};
 pub use viso_gpu::scene::{
     CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, LOCAL_SHADOWS, MAX_JOINTS, MAX_LIGHTS,
     MaterialUniforms, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,

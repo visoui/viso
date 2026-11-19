@@ -279,6 +279,8 @@ fn material() -> MaterialUniforms {
         mode: [0.0, 0.0, 0.5, MATERIAL_NORMAL_MAP as f32],
         coat: [0.0; 4],
         glass: [0.0; 4],
+        layers: [1.0; 4],
+        terrain: [0.0; 4],
     }
 }
 
