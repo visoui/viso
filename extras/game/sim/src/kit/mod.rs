@@ -39,6 +39,7 @@ pub mod debris;
 mod dynamics;
 pub mod music;
 mod particles;
+pub mod ragdoll;
 pub mod rope;
 pub mod sequence;
 pub mod softs;
@@ -289,7 +290,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 93] = [
+static KIT_METHODS: [NativeFunction; 95] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -383,6 +384,16 @@ static KIT_METHODS: [NativeFunction; 93] = [
     simulation(
         viso_behavior::native!(action "rope" |_cx, this: Obj<Kit>, a: EntityId, b: EntityId, links: i64, radius: f64, color: Vec3| -> Vec<EntityId> {
             this.world.rope(a, b, links, radius as f32, color)
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "ragdoll" |_cx, this: Obj<Kit>, id: EntityId, push: Vec3| -> Vec<EntityId> {
+            this.world.ragdoll(id, push)
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "unragdoll" |_cx, this: Obj<Kit>, id: EntityId, seconds: f64| -> () {
+            this.world.unragdoll(id, seconds as f32)
         }),
     ),
     simulation(
@@ -1072,6 +1083,8 @@ pub const SIMULATION_METHODS: &[&str] = &[
     "drive",
     "vehicle",
     "rope",
+    "ragdoll",
+    "unragdoll",
     "facing",
     "go_to",
     "arrived",

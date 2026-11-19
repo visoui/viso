@@ -129,6 +129,22 @@ fn turned(facing: [f32; 2], x: f32, z: f32) -> (f32, f32) {
     (x * -fz + z * -fx, x * fx + z * -fz)
 }
 
+/// The turn about up that takes a model's `x` and `z` where [`turned`]
+/// does.
+fn facing_turn(facing: [f32; 2]) -> viso_math::Quat {
+    let [fx, fz] = facing;
+    let l = libm::sqrtf(fx * fx + fz * fz);
+    if l == 0.0 {
+        return viso_math::Quat::IDENTITY;
+    }
+    // cos θ = -fz, sin θ = -fx, by the half angle.
+    let (c, s) = (-fz / l, -fx / l);
+    let half_cos = libm::sqrtf(((1.0 + c) * 0.5).max(0.0));
+    let half_sin = libm::sqrtf(((1.0 - c) * 0.5).max(0.0));
+    let half_sin = if s < 0.0 { -half_sin } else { half_sin };
+    viso_math::Quat::new(0.0, half_sin, 0.0, half_cos)
+}
+
 impl GameWorld {
     /// Registers `rig` as the rig of model `asset`, the one its view draws:
     /// what a clip played on an entity drawn as it samples.
@@ -262,6 +278,47 @@ impl GameWorld {
         let lift = store.get::<Collider>(id).map_or(0.0, |c| c.half.y);
         let (x, z) = turned(facing, local.x, local.z);
         Ok(Vec3::new(at.x + x, at.y - lift + local.y, at.z + z))
+    }
+
+    /// `id`'s model's rig and the pose what it plays has now (at rest when
+    /// it plays nothing), solved in the model's space, and where the model
+    /// stands: its origin at the bottom of `id`'s collider, turned to its
+    /// facing about up, as the view draws it.
+    pub(crate) fn model_posed(
+        &self,
+        id: EntityId,
+    ) -> Result<(Arc<ModelRig>, Pose, Vec3, viso_math::Quat), NativeError> {
+        let store = self.store.borrow();
+        if !store.contains(id) {
+            return Err(dead(id));
+        }
+        let Some(asset) = store.get::<AssetModel>(id).map(|a| a.resource) else {
+            return Err(NativeError::new(format!("{id:?} is drawn as no model")));
+        };
+        let Some(rig) = self.rig(ModelRef(asset)) else {
+            return Err(NativeError::new(format!(
+                "the model of {id:?} has no rig registered"
+            )));
+        };
+        let mut pose = rig.rest_pose();
+        if let Some(p) = store.resource::<Playing>().and_then(|p| p.of(id)) {
+            rig.animate(&mut pose, p.clip as usize, p.time, 1.0);
+            if p.root {
+                keep_in_place(&rig, &mut pose);
+            }
+        }
+        pose.solve(&rig);
+        let facing = store
+            .get::<Facing>(id)
+            .map_or(FORWARD, |f| [f.dir.x, f.dir.y]);
+        let at = store.get::<Transform>(id).map_or(Vec3::ZERO, |t| t.at);
+        let lift = store.get::<Collider>(id).map_or(0.0, |c| c.half.y);
+        Ok((
+            rig,
+            pose,
+            Vec3::new(at.x, at.y - lift, at.z),
+            facing_turn(facing),
+        ))
     }
 
     /// Advances every clip played by `dt` and moves each entity whose root

@@ -689,6 +689,10 @@ impl Rigid {
         shape.enable_sensor_events = kind != BodyKind::Block;
         shape.enable_contact_events = matches!(kind, BodyKind::Character | BodyKind::Dynamic);
         shape.user_data = data(id);
+        // A ragdoll's bodies never collide with one another.
+        if let Some(bone) = sync.store().get::<viso_game::Bone>(id) {
+            shape.filter.group_index = -1 - (bone.owner.index() & 0x3fff_ffff) as i32;
+        }
         let stops = !matches!(kind, BodyKind::Character | BodyKind::Sensor);
         let mut one_way = false;
         let mut surface = |shape: &mut viso_box3d::types::ShapeDef, c: &Collider| {

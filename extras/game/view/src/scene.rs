@@ -656,6 +656,8 @@ pub struct WorldScene {
     softs: Vec<DrawnSoft>,
     /// The ropes' tubes as last drawn: each path, its mesh and vertices.
     tubes: Vec<(crate::tube::TubePath, Arc<SceneMesh>, Vec<SceneVertex>)>,
+    /// The entities their ragdolls' bodies pose.
+    ragdolls: crate::ragdoll::Ragdolls,
     shapes: Vec<DebugShape>,
     lights: Vec<StageLight>,
     bars: Vec<StageBar>,
@@ -1255,7 +1257,9 @@ impl WorldScene {
         if !same_statics {
             redraw_cells(&self.static_set, &mut self.cells, world);
         }
+        self.ragdolls.begin(world, alpha, dt);
         if !redraw
+            && !self.ragdolls.blending()
             && !rewrite
             && !freed
             && same_sprites
@@ -1384,6 +1388,7 @@ impl WorldScene {
         let bodies = live.filter_map(|(body, _)| body.as_ref());
         let socketed = &self.by_id;
         let (anim, anim_index) = (&mut self.anim, &self.anim_index);
+        let ragdolls = &mut self.ragdolls;
         let mut draw = |frame: &mut SceneFrame, body: &Extracted| {
             let drawn = match (&mut models, body.asset) {
                 (Some(m), resource) if resource != 0 => {
@@ -1405,6 +1410,7 @@ impl WorldScene {
                             None => rest,
                         },
                     };
+                    let pose = ragdolls.pose(body.id, model.rig(), pose, &transform);
                     push_asset(frame, model, pose, &transform);
                 }
                 None => push(frame, body, view.flat),

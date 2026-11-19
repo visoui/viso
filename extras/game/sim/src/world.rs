@@ -84,8 +84,8 @@ pub use stream::{
 
 pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
-    Appearance, AssetModel, Body, Character, Collider, Facing, GlobalTransform, Joint, Keyed,
-    NOBODY, Parent, Tags, Transform, Tube, Vehicle, Velocity,
+    Appearance, AssetModel, Body, Bone, Character, Collider, Facing, GlobalTransform, Joint, Keyed,
+    NOBODY, Parent, Ragdoll, Tags, Transform, Tube, Vehicle, Velocity,
 };
 pub(crate) use cursor::CURSOR_METHODS;
 pub use geometry::CollisionShape;
@@ -559,6 +559,12 @@ impl Bundle {
             rot: self.rotation(),
             scale: self.scale,
         }
+    }
+
+    /// Turned to `rot` in place of the turns it had.
+    pub(crate) fn turned_to(mut self, rot: Quat) -> Bundle {
+        self.turn = [rot.x, rot.y, rot.z, rot.w];
+        self
     }
 
     /// Its rotation.
@@ -1091,6 +1097,8 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     // After the others, so their ids stay as they were.
     c(s.register::<Vehicle>());
     c(s.register::<Tube>());
+    c(s.register::<Bone>());
+    c(s.register::<Ragdoll>());
     (s, ids)
 }
 
@@ -2451,7 +2459,15 @@ impl GameWorld {
         self.with_commands(writer, |commands| {
             commands.despawn(id);
             Ok(())
-        })
+        })?;
+        // A ragdoll's bodies go with it.
+        if self
+            .part_of::<Ragdoll>(writer, id)
+            .is_some_and(|r| r.root != NOBODY)
+        {
+            self.remove_bones(id)?;
+        }
+        Ok(())
     }
 
     // Physics writes.
@@ -2631,6 +2647,7 @@ impl GameWorld {
             store: &mut store,
             ids: self.ids,
         });
+        crate::kit::ragdoll::follow_roots(&mut store);
         physics.contacts(began);
     }
 

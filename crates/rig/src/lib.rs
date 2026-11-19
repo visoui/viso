@@ -7,7 +7,9 @@
 //! same bits on every platform), and [`Pose::solve`] composes each node's
 //! transform down the hierarchy; [`Pose::solve_under`] only a subtree's. A
 //! skin's joint matrices come from the solved pose; [`ik`] bends a solved
-//! pose toward a target.
+//! pose toward a target; [`Pose::solve_toward`] carries nodes part of the
+//! way to transforms given in the model's space (a ragdoll's bodies), the
+//! nodes under them following.
 //!
 //! It needs no renderer: a game's server samples the same poses its view
 //! draws.
@@ -42,6 +44,36 @@ impl Default for Trs {
 }
 
 impl Trs {
+    /// The translation, rotation and scale of `m`, taken as `T · R · S`:
+    /// the scale its columns' lengths (negative along x when it mirrors),
+    /// the rotation of the columns made unit.
+    pub fn of_matrix(m: &Mat4) -> Trs {
+        let v = &m.v;
+        let column = |c: usize| vec3(v[c * 4], v[c * 4 + 1], v[c * 4 + 2]);
+        let (x, y, z) = (column(0), column(1), column(2));
+        let mut scale = vec3(x.length(), y.length(), z.length());
+        if x.cross(y).dot(z) < 0.0 {
+            scale.x = -scale.x;
+        }
+        let unit = |c: Vec3, l: f32| if l.abs() > 1e-12 { c * (1.0 / l) } else { c };
+        let (x, y, z) = (unit(x, scale.x), unit(y, scale.y), unit(z, scale.z));
+        Trs {
+            translation: vec3(v[12], v[13], v[14]),
+            rotation: rotation_of([x, y, z]),
+            scale,
+        }
+    }
+
+    /// It `t` of the way to `other`: translation and scale straight, the
+    /// rotation along the sphere.
+    pub fn lerp(&self, other: &Trs, t: f32) -> Trs {
+        Trs {
+            translation: self.translation + (other.translation - self.translation) * t,
+            rotation: self.rotation.slerp_portable(other.rotation, t),
+            scale: self.scale + (other.scale - self.scale) * t,
+        }
+    }
+
     /// It as a matrix: `T · R · S`.
     pub fn matrix(&self) -> Mat4 {
         let r = self.rotation.to_mat4().v;
@@ -68,6 +100,25 @@ impl Trs {
             ],
         }
     }
+}
+
+/// The rotation whose matrix has the unit `columns`.
+fn rotation_of([x, y, z]: [Vec3; 3]) -> Quat {
+    let trace = x.x + y.y + z.z;
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        Quat::new((y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25 * s)
+    } else if x.x > y.y && x.x > z.z {
+        let s = (1.0 + x.x - y.y - z.z).sqrt() * 2.0;
+        Quat::new(0.25 * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s)
+    } else if y.y > z.z {
+        let s = (1.0 + y.y - x.x - z.z).sqrt() * 2.0;
+        Quat::new((y.x + x.y) / s, 0.25 * s, (z.y + y.z) / s, (z.x - x.z) / s)
+    } else {
+        let s = (1.0 + z.z - x.x - y.y).sqrt() * 2.0;
+        Quat::new((z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s)
+    };
+    q.normalize()
 }
 
 /// One node of a model's hierarchy.
@@ -426,6 +477,44 @@ impl Pose {
         self.world[node] = world;
         for &c in &rig.nodes[node].children {
             self.solve_child(rig, c as usize, world);
+        }
+    }
+
+    /// [`solve`](Self::solve)s it with each node of `targets` carried
+    /// `weight` of the way from where its local transform puts it to the
+    /// model-space transform given for it, the nodes under them following:
+    /// each target's local transform becomes the one that places it so
+    /// under its parent as solved, blended with its own. `weight` 1 puts
+    /// each target where it is given; 0 is the pose as it is. `targets` in
+    /// any order, one a node.
+    pub fn solve_toward(&mut self, rig: &ModelRig, targets: &[(usize, Mat4)], weight: f32) {
+        if self.locals.len() != rig.nodes.len() {
+            rig.rest(self);
+        }
+        let weight = if weight.is_finite() {
+            weight.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.world.clear();
+        self.world.resize(rig.nodes.len(), Mat4::IDENTITY);
+        for &n in &rig.order {
+            let n = n as usize;
+            let parent = rig.nodes[n].parent.map(|p| self.world[p as usize]);
+            if weight > 0.0
+                && let Some((_, to)) = targets.iter().find(|(t, _)| *t == n)
+            {
+                let local = match parent {
+                    Some(p) => p.invert().mul(to),
+                    None => *to,
+                };
+                self.locals[n] = self.locals[n].lerp(&Trs::of_matrix(&local), weight);
+            }
+            let local = self.locals[n].matrix();
+            self.world[n] = match parent {
+                Some(p) => p.mul(&local),
+                None => local,
+            };
         }
     }
 

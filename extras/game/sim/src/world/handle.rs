@@ -72,6 +72,42 @@ impl GameWorld {
         Ok(())
     }
 
+    /// The height of the first thing under `at` within `reach` metres that
+    /// `skip` does not pass over: a ray down, cast again from past each hit
+    /// it skips (a ray answers the nearest hit alone). `None` for nothing.
+    pub(crate) fn ground_under(
+        &self,
+        at: [f32; 3],
+        reach: f32,
+        skip: impl Fn(EntityId) -> bool,
+    ) -> Option<f32> {
+        let mut from = at;
+        let mut left = reach;
+        for _ in 0..8 {
+            let ray = QueryShape::Ray {
+                from,
+                dir: [0.0, -1.0, 0.0],
+                max: left,
+            };
+            let hits = self.physics_query(ray).ok()?;
+            let hit = hits
+                .iter()
+                .min_by(|a, b| a.distance.total_cmp(&b.distance))?;
+            match hit.entity {
+                Some(e) if skip(e) => {
+                    let past = hit.distance + 1e-3;
+                    from[1] -= past;
+                    left -= past;
+                    if left <= 0.0 {
+                        return None;
+                    }
+                }
+                _ => return Some(from[1] - hit.distance),
+            }
+        }
+        None
+    }
+
     /// What the engine answers `shape` ([`Physics::query`]): the bodies and
     /// static cells as the last step left them, less those despawned since.
     /// A direction is a unit vector.

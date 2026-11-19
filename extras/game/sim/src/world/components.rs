@@ -351,6 +351,25 @@ crate::component! {
     pub struct Tube { pub next: EntityId, pub radius: f32, pub color: Vec3 }
 }
 
+crate::component! {
+    "viso::game::physics::Bone",
+    /// A body of a ragdoll (`kit.ragdoll`): node `node` of `owner`'s model
+    /// rides it, placed in the body's space at `at`, turned `rot` and
+    /// scaled `scale`. A joint of the ragdoll carries one of node
+    /// `u32::MAX`, so the ragdoll goes whole.
+    pub struct Bone { pub owner: EntityId, pub node: u32, pub at: Vec3, pub rot: Quat, pub scale: Vec3 }
+}
+
+crate::component! {
+    "viso::game::physics::Ragdoll",
+    /// An entity its ragdoll's bodies hold (`kit.ragdoll`): it follows
+    /// `root`, `offset` from it, its own body a sensor of no push while
+    /// they do (`was` the kind it had); `NOBODY` once it stands again
+    /// (`kit.unragdoll`). The frame blends its model between its
+    /// animation and its bodies over `ease` seconds.
+    pub struct Ragdoll { pub root: EntityId, pub offset: Vec3, pub was: u16, pub ease: f32 }
+}
+
 /// No entity: the `ground` of a character in the air. The id a commit
 /// stores for one, so a field set to it in place and one set through a
 /// commit compare alike.

@@ -21,6 +21,7 @@ mod capture;
 mod editor;
 mod flat;
 mod plugins;
+mod ragdoll;
 mod scene;
 mod session;
 mod sheet;

@@ -1582,16 +1582,7 @@ impl Stage {
         self.particles.advance(dt, world, alpha);
         // A burst lands on what stands under its point as it starts.
         self.debris.start(dt, |at| {
-            let ray = crate::physics::QueryShape::Ray {
-                from: at,
-                dir: [0.0, -1.0, 0.0],
-                max: GROUND_REACH,
-            };
-            let hits = world.physics_query(ray).ok()?;
-            hits.iter()
-                .filter(|h| h.entity.is_none_or(|e| !world.is_character(e)))
-                .map(|h| at[1] - h.distance)
-                .reduce(f32::max)
+            world.ground_under(at, GROUND_REACH, |e| world.is_character(e))
         });
         self.debris.advance(dt);
         let wind = self.wind;
@@ -1604,23 +1595,10 @@ impl Stage {
             wind,
             |e| super::softs::place_of(world, e, alpha),
             |owner, at| {
-                let ray = crate::physics::QueryShape::Ray {
-                    from: at,
-                    dir: [0.0, -1.0, 0.0],
-                    max: GROUND_REACH,
-                };
-                let hits = world.physics_query(ray).ok()?;
                 // Not a field's surface: the soft props meet the field.
-                hits.iter()
-                    .filter(|h| {
-                        h.entity.is_none_or(|e| {
-                            e != owner
-                                && !world.is_character(e)
-                                && !fields.iter().any(|f| f.owner == e)
-                        })
-                    })
-                    .map(|h| at[1] - h.distance)
-                    .reduce(f32::max)
+                world.ground_under(at, GROUND_REACH, |e| {
+                    e == owner || world.is_character(e) || fields.iter().any(|f| f.owner == e)
+                })
             },
             &fields,
         );

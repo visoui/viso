@@ -638,7 +638,7 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
             Allowed {
                 dir: "extras/game/rigid",
                 deps: &["viso-behavior", "viso-box3d", "viso-game", "viso-math"],
-                dev: &["viso-dsl", "viso-game"],
+                dev: &["viso-dsl", "viso-game", "viso-rig"],
             },
         ),
         // A race kit: gameplay rules as a plugin.

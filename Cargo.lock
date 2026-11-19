@@ -3373,6 +3373,7 @@ dependencies = [
  "viso-dsl",
  "viso-game",
  "viso-math",
+ "viso-rig",
 ]
 
 [[package]]
