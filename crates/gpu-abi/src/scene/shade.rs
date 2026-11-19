@@ -1033,15 +1033,14 @@ pub fn reveal_keep(frame: &FrameUniforms, p: [f32; 3]) -> f32 {
     if t > 0.0 { 1.0 - inside * before } else { 1.0 }
 }
 
-/// How much of fragment `f` of `material` is drawn: its instance's fade,
-/// and a revealing material's [`reveal_keep`].
+/// Whether fragment `f` of `material` is drawn: by its instance's fade,
+/// and a revealing material's [`reveal_keep`], through [`dither_keeps`].
 #[inline]
-fn fade_of(frame: &FrameUniforms, material: &MaterialUniforms, f: &MeshFragment) -> f32 {
-    if material.flags() & MATERIAL_REVEAL != 0 && frame.reveal[3] != 0.0 {
-        f.fade.min(reveal_keep(frame, f.world))
-    } else {
-        f.fade
-    }
+fn fade_keeps(frame: &FrameUniforms, material: &MaterialUniforms, f: &MeshFragment) -> bool {
+    dither_keeps(f.fade, f.pixel)
+        && (material.flags() & MATERIAL_REVEAL == 0
+            || frame.reveal[3] == 0.0
+            || dither_keeps(reveal_keep(frame, f.world), f.pixel))
 }
 
 /// Texel `k` of shadow view `v` in the light map's shadow row
@@ -1144,7 +1143,7 @@ pub fn shade_depth_hooked(
     tex: &dyn SceneTextures,
     hooks: Option<&Hooked<'_>>,
 ) -> Option<[f32; 4]> {
-    if !dither_keeps(fade_of(frame, material, f), f.pixel) {
+    if !fade_keeps(frame, material, f) {
         return None;
     }
     let tint_a = f.color[3];
@@ -1410,7 +1409,7 @@ pub fn shade_mesh_hooked(
     tex: &dyn SceneTextures,
     hooks: Option<&Hooked<'_>>,
 ) -> Option<[f32; 4]> {
-    if !dither_keeps(fade_of(frame, material, f), f.pixel) {
+    if !fade_keeps(frame, material, f) {
         return None;
     }
     let camera = [frame.camera[0], frame.camera[1], frame.camera[2]];

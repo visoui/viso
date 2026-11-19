@@ -539,7 +539,7 @@ pub(super) fn run<P: Px>(
             // A screen or water program reads no instance, so draws whatever
             // fade the one it is given has; a grass tile or a particle chunk
             // is no mesh's.
-            if flat.fade <= 0.0
+            if flat.fade == 0.0
                 && !program.screen()
                 && !program.water()
                 && !program.grass()

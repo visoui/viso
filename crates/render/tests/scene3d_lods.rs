@@ -1,7 +1,9 @@
 //! A mesh's simpler levels: drawn where an instance is small enough on
-//! screen for their error, the picture all but the same; the whole mesh
-//! near, or with levels off; levels refused where they do not fit the
-//! mesh, and gone with it; and each GPU device here draws alike.
+//! screen for their error, the picture all but the same, crossfading in a
+//! dither near a switch; the whole mesh near, or with levels off; levels
+//! refused where they do not fit the mesh, and gone with it; retained
+//! groups and body sets by their runs and pages; and each GPU device here
+//! draws alike.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -187,12 +189,36 @@ fn levels_that_do_not_fit_the_mesh_are_refused() {
     assert!(r.set_scene_mesh_lods(&mut gpu, again, &good));
 }
 
+#[test]
+fn instances_near_a_levels_switch_crossfade_without_holes() {
+    for shadows in [true, false] {
+        let (whole, _) = drawn(&mut CpuRaster::new(), 1.0, false, shadows);
+        let (on, stats) = drawn(&mut CpuRaster::new(), 0.1, true, shadows);
+        assert!(stats.crossfading > 0, "{stats:?}");
+        let off_by = differing(&on, &whole, 12);
+        assert!(off_by * 100 < (W * H) as usize, "{shadows}: {off_by}");
+        // Each copy draws the pixels the other drops: no background shows
+        // through where a sphere was.
+        let bare = |px: &[u8]| {
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[..3] == [0; 3])
+                .count()
+        };
+        assert!(
+            bare(&on).abs_diff(bare(&whole)) * 500 < (W * H) as usize,
+            "{shadows}"
+        );
+    }
+}
+
 struct Levels;
 
 impl Draw for Levels {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
-        let (px, stats) = drawn(gpu, 2.0, true, true);
-        assert!(stats.simpler > 0, "{stats:?}");
+        let (px, stats) = drawn(gpu, 0.1, true, true);
+        assert!(stats.simpler > 0 && stats.crossfading > 0, "{stats:?}");
         px
     }
 }

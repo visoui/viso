@@ -1999,7 +1999,8 @@ pub const FADE_BAND: f32 = 0.2;
 /// Whether a fragment of an instance at `fade` ([`SceneInstance::fade`])
 /// at `pixel` (from the target's top left, a pixel's centre at `+ 0.5`)
 /// is kept: by a 4 × 4 ordered threshold, so a fading instance drops an
-/// even share of its pixels rather than its whole self at once.
+/// even share of its pixels rather than its whole self at once; a fade of
+/// [`dither_band`] keeps the thresholds of its band.
 #[inline]
 pub fn dither_keeps(fade: f32, pixel: [f32; 2]) -> bool {
     if fade >= 1.0 {
@@ -2008,17 +2009,42 @@ pub fn dither_keeps(fade: f32, pixel: [f32; 2]) -> bool {
     let (x, y) = (pixel[0] as u32 & 3, pixel[1] as u32 & 3);
     let a = x ^ y;
     let v = ((a & 1) << 3) | ((y & 1) << 2) | ((a >> 1) & 1) << 1 | ((y >> 1) & 1);
+    if fade < 0.0 {
+        let n = (-fade - 1.0).round() as u32;
+        let (lo, hi) = (n / 17, n % 17);
+        return lo <= v && v < hi;
+    }
     fade > (v as f32 + 0.5) / 16.0
+}
+
+/// An instance's fade distance (`motion.w`) that keeps, instead, the 4 × 4
+/// thresholds `lo ≤ v < hi` (each `0..=16`) at whatever distance: a
+/// crossfade between two levels of a mesh, one drawn with the thresholds
+/// the other drops.
+#[inline]
+pub fn dither_band(lo: u32, hi: u32) -> f32 {
+    -(1.0 + (lo.min(16) * 17 + hi.min(16)) as f32)
+}
+
+/// How many of the 16 thresholds a fade of `fade` (`0..=1`) keeps: its
+/// band's top, `0..hi` kept as [`dither_keeps`] keeps them.
+#[inline]
+pub fn dither_kept(fade: f32) -> u32 {
+    (fade * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32
 }
 
 impl SceneInstance {
     /// How much of it is drawn seen from `eye`: `1.0` nearer than its fade
     /// band (or without a fade distance), down to `0.0` at the distance,
-    /// by how far its origin is.
+    /// by how far its origin is; or its [`dither_band`].
     #[inline]
     pub fn fade(&self, eye: [f32; 3]) -> f32 {
         let at = self.motion[3];
-        if at <= 0.0 {
+        if at < 0.0 {
+            // A band of thresholds, at any distance.
+            return at;
+        }
+        if at == 0.0 {
             return 1.0;
         }
         let r = &self.rows;
@@ -2227,6 +2253,31 @@ pub fn normalize(a: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_bands_split_a_fades_pixels_between_them() {
+        let pixels: Vec<[f32; 2]> = (0..16)
+            .map(|k| [(k % 4) as f32 + 0.5, (k / 4) as f32 + 0.5])
+            .collect();
+        for fade in [0.0, 0.3, 0.5, 0.97, 1.0] {
+            let hi = dither_kept(fade);
+            // A band of the thresholds a fade keeps keeps what it does.
+            for p in &pixels {
+                assert_eq!(dither_keeps(dither_band(0, hi), *p), dither_keeps(fade, *p));
+            }
+            for cut in 0..=16 {
+                let (finer, coarser) = (dither_band(0, cut.min(hi)), dither_band(cut, hi));
+                for p in &pixels {
+                    let (a, b) = (dither_keeps(finer, *p), dither_keeps(coarser, *p));
+                    assert!(!(a && b), "{fade} {cut}");
+                    assert_eq!(a || b, dither_keeps(fade, *p), "{fade} {cut}");
+                }
+            }
+        }
+        let mut i = SceneInstance::default();
+        i.motion[3] = dither_band(3, 9);
+        assert_eq!(i.fade([100.0, 0.0, 0.0]), dither_band(3, 9));
+    }
 
     #[test]
     fn a_skinned_vertex_packs_and_blends_its_joints() {

@@ -284,6 +284,9 @@ pub struct SceneStats {
     pub occluded: u32,
     /// Instances drawn by a simpler level of their mesh.
     pub simpler: u32,
+    /// Instances drawn by two levels of their mesh at once, crossfading
+    /// in a dither from one to the next coarser.
+    pub crossfading: u32,
     /// Gaussian splats drawn.
     pub splats: u32,
     /// Instance bytes written to the device: fills' and groups'.
@@ -379,6 +382,32 @@ impl LodView {
 /// own, so the near few hold no far ones to their level.
 const GROUP_RUN: usize = 256;
 const LEVELED_RUN: usize = 16;
+
+/// How far past the view's pixels, as a part of them, the next coarser
+/// level of a mesh starts to crossfade in over the one drawn.
+const LEVEL_BAND: f32 = 0.25;
+
+/// An instance's two copies crossfading between a level and the next
+/// coarser, which takes `share` of the 16 dither thresholds: each with the
+/// band of thresholds it keeps, either `None` where it keeps none.
+fn crossfade(
+    instance: &SceneInstance,
+    eye: [f32; 3],
+    share: u32,
+) -> (Option<SceneInstance>, Option<SceneInstance>) {
+    use viso_gpu::scene::{dither_band, dither_kept};
+    // Its own fade, the band both copies split.
+    let hi = dither_kept(instance.fade(eye));
+    let cut = 16 - share.min(16);
+    let copy = |lo: u32, hi: u32| {
+        (lo < hi).then(|| {
+            let mut c = *instance;
+            c.motion[3] = dither_band(lo, hi);
+            c
+        })
+    };
+    (copy(0, cut.min(hi)), copy(cut, hi))
+}
 
 /// The most an affine's rows `rows` stretch any length by.
 fn largest_scale(rows: &[[f32; 4]; 3]) -> f32 {
@@ -1518,6 +1547,11 @@ pub(crate) struct SceneLane {
     /// The batches a fill writes whole: where each goes in the scratch,
     /// and its index in the frame's batches.
     whole: Vec<(usize, usize)>,
+    /// A batch's coarser copies of the instances crossfading between two
+    /// levels, placed one by one: each with its level.
+    crossfading: Vec<(MeshId, SceneInstance)>,
+    /// A batch's copies crossfading, drawn in runs: their program and level.
+    fading: Vec<(usize, MeshId, SceneInstance)>,
     /// A fill's visible blended instances, by their distance along the view.
     blended: Vec<Blended>,
     /// A fill's visible glass instances, likewise.
@@ -2405,21 +2439,6 @@ impl SceneLane {
         true
     }
 
-    /// The mesh to draw for an instance of `mesh_id` (`mesh`) whose box is
-    /// `centre`, `half`, placed by `rows`: its coarsest level that strays
-    /// no more than `view` allows on screen, or itself.
-    #[inline]
-    fn level(
-        &self,
-        mesh_id: MeshId,
-        mesh: &GpuMesh,
-        rows: &[[f32; 4]; 3],
-        placed: ([f32; 3], [f32; 3]),
-        view: &LodView,
-    ) -> MeshId {
-        self.level_at(mesh_id, mesh, largest_scale(rows), placed, view)
-    }
-
     /// The level of `mesh` (`mesh_id`) to draw instances of it scaled by
     /// `scale` at most within the world box `(centre, half)` by: the
     /// coarsest whose error is within the view's pixels at the box's
@@ -2429,11 +2448,27 @@ impl SceneLane {
         mesh_id: MeshId,
         mesh: &GpuMesh,
         scale: f32,
-        (centre, half): ([f32; 3], [f32; 3]),
+        placed: ([f32; 3], [f32; 3]),
         view: &LodView,
     ) -> MeshId {
+        self.level_blend(mesh_id, mesh, scale, placed, view).0
+    }
+
+    /// As [`SceneLane::level_at`], and where the next coarser level is within
+    /// [`LEVEL_BAND`] of the view's pixels, it and how many of the 16
+    /// dither thresholds it takes (`1..16`), more the nearer it is to
+    /// them: the two drawn crossfading, each with the thresholds the other
+    /// drops.
+    fn level_blend(
+        &self,
+        mesh_id: MeshId,
+        mesh: &GpuMesh,
+        scale: f32,
+        (centre, half): ([f32; 3], [f32; 3]),
+        view: &LodView,
+    ) -> (MeshId, Option<(MeshId, u32)>) {
         if mesh.lods == NO_LODS || view.pixels <= 0.0 {
-            return mesh_id;
+            return (mesh_id, None);
         }
         let levels = &self.lods[mesh.lods as usize].levels;
         let reach = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
@@ -2443,11 +2478,20 @@ impl SceneLane {
         let pixel = view.flat + view.per_depth * (along - reach).max(view.near);
         // The most error in its own units its picture allows.
         let allowed = view.pixels * pixel / scale.max(1e-12);
-        levels
-            .iter()
-            .rev()
-            .find(|&&(_, error)| error <= allowed)
-            .map_or(mesh_id, |&(level, _)| level)
+        let at = levels.iter().rposition(|&(_, error)| error <= allowed);
+        let level = at.map_or(mesh_id, |k| levels[k].0);
+        let Some(&(next, error)) = levels.get(at.map_or(0, |k| k + 1)) else {
+            return (level, None);
+        };
+        if !(allowed > 0.0) || error >= allowed * (1.0 + LEVEL_BAND) {
+            return (level, None);
+        }
+        let share = 1.0 - (error / allowed - 1.0) / LEVEL_BAND;
+        match (share * 16.0).round() as u32 {
+            0 => (level, None),
+            16.. => (next, None),
+            q => (level, Some((next, q))),
+        }
     }
 
     /// Cut still mesh `id` into clusters on the device, when it is large
@@ -3919,6 +3963,7 @@ impl SceneLane {
         // instances are copied from the frame straight into the buffer.
         let mut whole = core::mem::take(&mut self.whole);
         whole.clear();
+        let mut crossfading = core::mem::take(&mut self.crossfading);
         for (b, (material, mesh_id, batch)) in slot.frame.batches().enumerate() {
             let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
                 continue;
@@ -3988,9 +4033,12 @@ impl SceneLane {
                 self.stats.gpu_culled_batches += 1;
                 &[]
             } else {
-                // A run is drawn by one program from one level of the mesh.
+                // A run is drawn by one program from one level of the mesh;
+                // the instances crossfading between two levels, after.
                 const CULLED: (usize, MeshId) = (usize::MAX, MeshId(u32::MAX));
                 let (mut start, mut run, mut moves) = (0, CULLED, false);
+                let mut fading = core::mem::take(&mut self.fading);
+                fading.clear();
                 for (k, instance) in batch.iter().enumerate() {
                     let (centre, half) = mesh.bounds.placed(instance);
                     let drawn = if !frustum.sees(centre, half) {
@@ -4005,10 +4053,24 @@ impl SceneLane {
                             pipeline,
                             gpu.pipeline_of(&mesh, Winding::of(instance), instance)
                         );
-                        let level =
-                            self.level(mesh_id, &mesh, &instance.rows, (centre, half), &lod_view);
+                        let (level, blend) = self.level_blend(
+                            mesh_id,
+                            &mesh,
+                            largest_scale(&instance.rows),
+                            (centre, half),
+                            &lod_view,
+                        );
                         self.stats.simpler += u32::from(level != mesh_id);
-                        (pipeline, level)
+                        match blend.filter(|_| instance.motion[3] >= 0.0) {
+                            Some((next, share)) => {
+                                let (finer, coarser) = crossfade(instance, lod_view.eye, share);
+                                fading.extend(finer.map(|f| (pipeline, level, f)));
+                                fading.extend(coarser.map(|c| (pipeline, next, c)));
+                                self.stats.crossfading += 1;
+                                CULLED
+                            }
+                            None => (pipeline, level),
+                        }
                     };
                     if drawn != run {
                         if run != CULLED {
@@ -4027,18 +4089,48 @@ impl SceneLane {
                     let place = (material, run.1, run.0, moves);
                     extend_draws(&mut draws, &mut total, place, instances.len() as u32);
                 }
+                fading.sort_by_key(|&(pipeline, level, _)| (pipeline, level.0));
+                for (pipeline, level, instance) in &fading {
+                    instance.append_to(&mut scratch);
+                    let place = (material, *level, *pipeline, moved(instance));
+                    extend_draws(&mut draws, &mut total, place, 1);
+                }
+                self.fading = fading;
                 &[]
             };
+            // The coarser copies of the instances crossfading, drawn after
+            // the batch's others, by their level.
+            crossfading.clear();
             for instance in rest {
-                // Drawn, and cast, by its level.
-                let level = if mesh.lods == NO_LODS {
-                    mesh_id
+                // Drawn, and cast, by its level, or two crossfading.
+                let (level, blend) = if mesh.lods == NO_LODS {
+                    (mesh_id, None)
                 } else {
                     let placed = mesh.bounds.placed(instance);
-                    let level = self.level(mesh_id, &mesh, &instance.rows, placed, &lod_view);
-                    self.stats.simpler +=
-                        u32::from(level != mesh_id && frustum.sees(placed.0, placed.1));
-                    level
+                    let (level, blend) = self.level_blend(
+                        mesh_id,
+                        &mesh,
+                        largest_scale(&instance.rows),
+                        placed,
+                        &lod_view,
+                    );
+                    let seen = frustum.sees(placed.0, placed.1);
+                    self.stats.simpler += u32::from(level != mesh_id && seen);
+                    (level, blend.filter(|_| instance.motion[3] >= 0.0))
+                };
+                let instance = match blend {
+                    Some((next, share)) => {
+                        let (finer, coarser) = crossfade(instance, lod_view.eye, share);
+                        if let Some(c) = coarser {
+                            crossfading.push((next, c));
+                        }
+                        self.stats.crossfading += 1;
+                        match finer {
+                            Some(f) => f,
+                            None => continue,
+                        }
+                    }
+                    None => *instance,
                 };
                 let drawn = match level == mesh_id {
                     true => mesh,
@@ -4053,11 +4145,28 @@ impl SceneLane {
                     (level, &drawn),
                     &mesh.bounds,
                     None,
+                    &instance,
+                    Winding::of(&instance),
+                );
+            }
+            crossfading.sort_by_key(|(level, _)| level.0);
+            for (level, instance) in &crossfading {
+                let drawn = self.meshes[level.index()].unwrap_or(mesh);
+                place(
+                    &mut scratch,
+                    &mut draws,
+                    &mut total,
+                    &mut self.stats,
+                    (material, &gpu),
+                    (*level, &drawn),
+                    &mesh.bounds,
+                    None,
                     instance,
                     Winding::of(instance),
                 );
             }
         }
+        self.crossfading = crossfading;
         // Each skinned draw with its palette, written to the slot's buffer
         // of its place.
         let mut skins = 0u32;

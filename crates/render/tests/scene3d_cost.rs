@@ -1645,11 +1645,12 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
     let stats = r.take_scene_stats();
     let per = |n: u32| n / (FRAMES + 10);
     println!(
-        "{name:>30}: fill {:6.3} ms, frame {:6.3} ms ({} instances, {} simpler)",
+        "{name:>30}: fill {:6.3} ms, frame {:6.3} ms ({} instances, {} simpler, {} crossfading)",
         fill * 1e3 / f64::from(FRAMES),
         total * 1e3 / f64::from(FRAMES),
         per(stats.instances),
         per(stats.simpler),
+        per(stats.crossfading),
     );
 }
 

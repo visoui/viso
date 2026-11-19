@@ -4541,11 +4541,11 @@ out.tangent = float4(c0 * t.x + c1 * t.y + c2 * t.z, t.w * side);
 out.uv = float2(v.uv);
 out.color = float4(inst.color);
 // How much of the instance is drawn: all of it nearer than its fade band,
-// none at its fade distance.
+// none at its fade distance; a band of thresholds kept, below zero.
 float fade_at = float4(inst.motion).w;
 out.fade = fade_at > 0.0
     ? clamp((fade_at - length(float3(r0.w, r1.w, r2.w) - float4(u.camera).xyz)) / (0.2 * fade_at), 0.0, 1.0)
-    : 1.0;
+    : (fade_at < 0.0 ? fade_at : 1.0);
 "
         )
     };
@@ -4579,11 +4579,11 @@ out.light_zw = float2(clip.z, clip.w);
 out.world = world;
 out.tint_alpha = float4(inst.color).w;
 // How much of the instance is drawn: all of it nearer than its fade band,
-// none at its fade distance.
+// none at its fade distance; a band of thresholds kept, below zero.
 float fade_at = float4(inst.motion).w;
 out.fade = fade_at > 0.0
     ? clamp((fade_at - length(float3(r0.w, r1.w, r2.w) - float4(u.camera).xyz)) / (0.2 * fade_at), 0.0, 1.0)
-    : 1.0;
+    : (fade_at < 0.0 ? fade_at : 1.0);
 "
         )
     };
@@ -8525,17 +8525,27 @@ macro_rules! scene_fragment_rest {
             "\
 // A fading instance's fragments, and a revealing material's between the
 // eye and the frame's target, dropped by a 4 x 4 ordered threshold.
+// A crossfade between a mesh's levels keeps a band of the thresholds,
+// `fade_lo <= v < fade_hi`.
 float fade_k = in.fade;
+uint fade_lo = 0u;
+uint fade_hi = 16u;
+if (fade_k < 0.0) {
+    uint fade_n = uint(floor(-fade_k - 0.5));
+    fade_lo = fade_n / 17u;
+    fade_hi = fade_n - fade_lo * 17u;
+    fade_k = 1.0;
+}
 if ((uint(mode.w) & 16384u) != 0u && float4(u.reveal).w != 0.0) {
     fade_k = min(fade_k, reveal_keep(in.world, float4(u.camera).xyz, float4(u.reveal)));
 }
-if (fade_k < 1.0) {
+if (fade_k < 1.0 || fade_lo > 0u || fade_hi < 16u) {
     uint fade_x = uint(in.position.x) & 3u;
     uint fade_y = uint(in.position.y) & 3u;
     uint fade_a = fade_x ^ fade_y;
     uint fade_v = ((fade_a & 1u) << 3u) | ((fade_y & 1u) << 2u) | (((fade_a >> 1u) & 1u) << 1u)
         | ((fade_y >> 1u) & 1u);
-    if (fade_k <= (float(fade_v) + 0.5) / 16.0) {
+    if (fade_k <= (float(fade_v) + 0.5) / 16.0 || fade_v < fade_lo || fade_v >= fade_hi) {
         discard_fragment();
         return float4(0.0);
     }
@@ -9671,17 +9681,27 @@ float2 uv_dx = dfdx(uv_b);
 float2 uv_dy = dfdy(uv_b);
 // A fading instance's fragments, and a revealing material's between the
 // eye and the frame's target, dropped by a 4 x 4 ordered threshold.
+// A crossfade between a mesh's levels keeps a band of the thresholds,
+// `fade_lo <= v < fade_hi`.
 float fade_k = in.fade;
+uint fade_lo = 0u;
+uint fade_hi = 16u;
+if (fade_k < 0.0) {
+    uint fade_n = uint(floor(-fade_k - 0.5));
+    fade_lo = fade_n / 17u;
+    fade_hi = fade_n - fade_lo * 17u;
+    fade_k = 1.0;
+}
 if ((uint(mode.w) & 16384u) != 0u && float4(u.reveal).w != 0.0) {
     fade_k = min(fade_k, reveal_keep(in.world, float4(u.camera).xyz, float4(u.reveal)));
 }
-if (fade_k < 1.0) {
+if (fade_k < 1.0 || fade_lo > 0u || fade_hi < 16u) {
     uint fade_x = uint(in.position.x) & 3u;
     uint fade_y = uint(in.position.y) & 3u;
     uint fade_a = fade_x ^ fade_y;
     uint fade_v = ((fade_a & 1u) << 3u) | ((fade_y & 1u) << 2u) | (((fade_a >> 1u) & 1u) << 1u)
         | ((fade_y >> 1u) & 1u);
-    if (fade_k <= (float(fade_v) + 0.5) / 16.0) {
+    if (fade_k <= (float(fade_v) + 0.5) / 16.0 || fade_v < fade_lo || fade_v >= fade_hi) {
         discard_fragment();
         return float4(0.0);
     }
