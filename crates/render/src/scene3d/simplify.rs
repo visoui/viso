@@ -126,6 +126,9 @@ pub fn simplify(
     // Each way an edge may collapse, by how far it would leave the points
     // and then by its quadric; the least taken first, an entry made before
     // either end changed passed over.
+    // A collapse is offered at its quadric's distance, cheap to tell and
+    // about the measured one; measured when taken, and put back by that
+    // where it is more.
     let offer = |heap: &mut BinaryHeap<Reverse<Candidate>>,
                  s: &Surface,
                  scratch: &mut Scratch,
@@ -133,17 +136,15 @@ pub fn simplify(
                  a: u32,
                  b: u32| {
         for (from, to) in [(a, b), (b, a)] {
-            let Some(cost) = s
-                .collapse(scratch, from, to, false)
-                .filter(|&m| m <= max_error)
-            else {
+            if !s.may_collapse(scratch, from, to) {
                 continue;
-            };
+            }
             let mut q = s.quadrics[from as usize];
             q.add(&s.quadrics[to as usize]);
+            let e = q.error(s.places[to as usize]);
             heap.push(Reverse(Candidate {
-                cost,
-                tie: q.error(s.places[to as usize]) * q.weight,
+                cost: e.sqrt(),
+                tie: e * q.weight,
                 from,
                 to,
                 versions: [version[from as usize], version[to as usize]],
@@ -370,15 +371,19 @@ impl Surface {
     /// points ([`Surface::deviation`]; those of `from`'s neighbours too
     /// where `all`), and where its vertices go in `scratch.map`.
     fn collapse(&self, scratch: &mut Scratch, from: u32, to: u32, all: bool) -> Option<f64> {
+        self.may_collapse(scratch, from, to)
+            .then(|| self.deviation(scratch, from, to, all))
+    }
+
+    /// Whether `from` may collapse into `to` at all: it slides there,
+    /// keeps the surface one and folds nothing over, its vertices going
+    /// where `scratch.map` says.
+    fn may_collapse(&self, scratch: &mut Scratch, from: u32, to: u32) -> bool {
         self.neighbours(from, &mut scratch.from);
-        if !self.slides(&scratch.from, from, to)
-            || !self.keeps_link(scratch, from, to)
-            || self.folds(from, to)
-            || !self.wedges_go(&mut scratch.map, from, to)
-        {
-            return None;
-        }
-        Some(self.deviation(scratch, from, to, all))
+        self.slides(&scratch.from, from, to)
+            && self.keeps_link(scratch, from, to)
+            && !self.folds(from, to)
+            && self.wedges_go(&mut scratch.map, from, to)
     }
 
     /// Whether `from`, with neighbours `around`, may slide along its edge
@@ -516,8 +521,12 @@ impl Surface {
     }
 
     /// The farthest of `points` from its nearest of `after`, past `far`: a
-    /// point nearer a triangle than `far` is is passed at once.
+    /// point nearer a triangle than `far` is is passed at once. With no
+    /// triangle left, the surface is gone from about them: infinitely far.
     fn farthest(&self, points: &[u32], after: &[Around], mut far: f64) -> f64 {
+        if after.is_empty() && !points.is_empty() {
+            return f64::INFINITY;
+        }
         for &q in points {
             let at = self.places[q as usize];
             let mut near = f64::MAX;
@@ -532,9 +541,7 @@ impl Surface {
                     break;
                 }
             }
-            if near != f64::MAX {
-                far = far.max(near);
-            }
+            far = far.max(near);
         }
         far
     }

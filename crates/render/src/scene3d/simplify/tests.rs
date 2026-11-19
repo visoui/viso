@@ -183,3 +183,11 @@ fn how_long_simplifying_takes() {
         );
     }
 }
+
+#[test]
+fn a_lone_triangle_is_kept() {
+    let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let s = simplify(&positions, &[0, 1, 2], 0, 10.0);
+    assert_eq!(s.indices, [0, 1, 2]);
+    assert_eq!(s.error, 0.0);
+}

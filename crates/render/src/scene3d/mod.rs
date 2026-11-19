@@ -793,6 +793,9 @@ pub struct SceneFrame {
     static_lights: Vec<StaticLightsRef>,
     /// What the post's [`Highlight`] outlines.
     highlights: Vec<(MeshId, MaterialId, SceneInstance)>,
+    /// The dither band ([`Dither::band`]) the draws pushed now carry, inside
+    /// [`push_dithered`](SceneFrame::push_dithered); `0.0` for none.
+    band: f32,
 }
 
 /// A point light, a spot light with a cone, or a rectangle: its color
@@ -1330,16 +1333,39 @@ impl SceneFrame {
         self.groups.iter().map(|g| (&g.0, g.1))
     }
 
+    /// Pushes what `push` pushes in only `dither`'s part of the pixels, as
+    /// [`push_group_dithered`](Self::push_group_dithered) draws a group: a
+    /// side of a crossfade with what stands in for it. Its instances and
+    /// its skinned and morphed draws carry the band in place of a fade of
+    /// their own; one with a fade keeps it. Nothing for a part of none.
+    pub fn push_dithered(&mut self, dither: Dither, push: impl FnOnce(&mut SceneFrame)) {
+        if dither.is_empty() {
+            return;
+        }
+        let outer = core::mem::replace(&mut self.band, dither.band());
+        push(self);
+        self.band = outer;
+    }
+
+    /// `instance` in the band draws carry now, unless it fades itself.
+    #[inline]
+    fn banded(&self, mut instance: SceneInstance) -> SceneInstance {
+        if self.band != 0.0 && instance.motion[3] == 0.0 {
+            instance.motion[3] = self.band;
+        }
+        instance
+    }
+
     /// Add `instance` of `mesh` in [`MaterialId::LIT`], lit by the scene's
     /// light.
     pub fn push(&mut self, mesh: impl Into<MeshId>, instance: SceneInstance) {
-        self.batches.push(mesh.into(), MaterialId::LIT, instance);
+        self.push_with(mesh, MaterialId::LIT, instance);
     }
 
     /// Add `instance` of `mesh` in [`MaterialId::UNLIT`], its color as is:
     /// debug geometry, or a surface that glows.
     pub fn push_unlit(&mut self, mesh: impl Into<MeshId>, instance: SceneInstance) {
-        self.batches.push(mesh.into(), MaterialId::UNLIT, instance);
+        self.push_with(mesh, MaterialId::UNLIT, instance);
     }
 
     /// Add `instance` of `mesh` in `material`.
@@ -1349,6 +1375,7 @@ impl SceneFrame {
         material: MaterialId,
         instance: SceneInstance,
     ) {
+        let instance = self.banded(instance);
         self.batches.push(mesh.into(), material, instance);
     }
 
@@ -1361,7 +1388,14 @@ impl SceneFrame {
         material: MaterialId,
         instances: &[SceneInstance],
     ) {
-        self.batches.extend(mesh.into(), material, instances);
+        let mesh = mesh.into();
+        if self.band != 0.0 {
+            for &i in instances {
+                self.push_with(mesh, material, i);
+            }
+            return;
+        }
+        self.batches.extend(mesh, material, instances);
     }
 
     /// Add `instance` of skinned mesh `mesh` (one
@@ -1400,6 +1434,7 @@ impl SceneFrame {
                 .extend((0..3).map(|r| [v[r], v[4 + r], v[8 + r], v[12 + r]]));
         }
         let (lo, hi) = bounds;
+        let instance = self.banded(instance);
         self.skinned.push(SkinnedDraw {
             mesh,
             material,
@@ -1441,6 +1476,7 @@ impl SceneFrame {
             first..self.joints.len() as u32
         });
         let (lo, hi) = posed.unwrap_or(spanned);
+        let instance = self.banded(instance);
         self.morphed.push(MorphedDraw {
             mesh,
             material,

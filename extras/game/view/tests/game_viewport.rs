@@ -146,7 +146,10 @@ fn a_body_drawn_as_a_model_has_its_viewport_hold_the_model() {
         .find(|(id, ..)| *id == crate_glb)
         .map(|(_, revision, bytes)| (revision, bytes.to_vec()))
         .expect("offered");
-    let asset = std::sync::Arc::new(ModelAsset::decode_embedded(&bytes).expect("a glTF model"));
+    let mut asset = ModelAsset::decode_embedded(&bytes).expect("a glTF model");
+    asset.far = asset.stand_in(1.0 / 64.0).map(std::sync::Arc::new);
+    assert!(asset.far.is_some(), "the crate's stand-in");
+    let asset = std::sync::Arc::new(asset);
     store.provide_asset(crate_glb, revision, AssetPayload::Model(asset.clone()));
     let mut backend = CpuRaster::new();
     let surface = backend.create_surface(RawWindowHandle::Headless, 64, 64);
@@ -154,6 +157,11 @@ fn a_body_drawn_as_a_model_has_its_viewport_hold_the_model() {
     let mut renderer = Renderer::new(&mut backend, format);
     let model = renderer.create_scene_model(&mut backend, &asset);
     assert!(store.attach_model(crate_glb, revision, model).is_ok());
+    assert_eq!(
+        store.assets().model_far(crate_glb),
+        asset.far.as_ref(),
+        "kept once the rest is let go of"
+    );
     store.run_frame_clients(TICK);
     let (frames, _) = sync(&mut store);
     assert_eq!(frames, [3], "the ground, and the model's two triangles");

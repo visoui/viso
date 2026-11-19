@@ -823,6 +823,18 @@ struct CellDraw {
     centre: Vec3,
     /// The way toward the fixed sun its terrain was baked under.
     sun: Option<[f32; 3]>,
+    /// Its glTF boxes' stand-ins merged into one mesh in the world, once
+    /// each of its models is resident with one, and the bytes it takes;
+    /// whether they are still looked for.
+    assets_far: Option<Arc<SceneMesh>>,
+    assets_bytes: usize,
+    assets_waiting: bool,
+    /// That mesh as a group, in the material it was made for: crossfaded
+    /// with the models by the cell's distance alone, whatever the budget
+    /// does with its group.
+    assets_group: Option<(Arc<SceneGroup>, MaterialId)>,
+    /// The part of the pixels its glTF boxes draw in this fill.
+    assets_dither: Dither,
 }
 
 impl CellDraw {
@@ -844,6 +856,11 @@ impl CellDraw {
                 .terrain
                 .iter()
                 .find_map(|t| t.sun.as_ref().map(|m| m.toward)),
+            assets_far: None,
+            assets_bytes: 0,
+            assets_waiting: false,
+            assets_group: None,
+            assets_dither: Dither::ALL,
         };
         // An instance among those of its shape.
         let by_shape =
@@ -948,7 +965,7 @@ impl CellDraw {
             if let Some(mesh) = &draw.proxy {
                 draw.far_bytes += mesh.bytes() + SceneInstance::SIZE;
             }
-        } else if !data.scatter.is_empty() || !data.terrain.is_empty() {
+        } else if !data.scatter.is_empty() || !data.terrain.is_empty() || !draw.assets.is_empty() {
             let b = data.bounds();
             draw.centre = vec3(
                 (b.min[0] + b.max[0]) * 0.5,
@@ -956,7 +973,59 @@ impl CellDraw {
                 (b.min[2] + b.max[2]) * 0.5,
             );
         }
+        draw.assets_waiting = !draw.assets.is_empty();
         draw
+    }
+
+    /// Looks for its glTF boxes' stand-ins in `m` while they are still
+    /// looked for, merging them into one mesh once each model is resident:
+    /// none where a model has none or the view ships no asset of it.
+    fn find_assets_far(&mut self, m: &mut Models<'_, '_>) {
+        if !self.assets_waiting {
+            return;
+        }
+        let mut found: Vec<(u64, Arc<SceneMesh>)> = Vec::new();
+        for body in &self.assets {
+            if found.iter().any(|(r, _)| *r == body.asset) {
+                continue;
+            }
+            let Some(asset) = (m.asset)(ResourceId(body.asset)) else {
+                self.assets_waiting = false;
+                return;
+            };
+            if m.models.model(&asset).is_none() {
+                return;
+            }
+            let Some(mesh) = m.models.stand_in(&asset) else {
+                self.assets_waiting = false;
+                return;
+            };
+            found.push((body.asset, mesh));
+        }
+        self.assets_waiting = false;
+        let parts = self.assets.iter().filter_map(|body| {
+            let (_, mesh) = found.iter().find(|(r, _)| *r == body.asset)?;
+            Some((&**mesh, model_transform(body)))
+        });
+        let mesh = SceneMesh::merged(parts);
+        self.assets_bytes = mesh.bytes() + SceneInstance::SIZE;
+        self.assets_far = Some(Arc::new(mesh));
+    }
+
+    /// Its glTF boxes' stand-in as a group, in `material`; `None` until
+    /// it is found.
+    fn assets_stand_in(&mut self, material: MaterialId) -> Option<Arc<SceneGroup>> {
+        let mesh = self.assets_far.as_ref()?;
+        match &self.assets_group {
+            Some((g, m)) if *m == material => Some(g.clone()),
+            _ => {
+                let mut group = SceneGroup::new();
+                group.push_mesh(mesh, material, PLACED);
+                let group = Arc::new(group);
+                self.assets_group = Some((group.clone(), material));
+                Some(group)
+            }
+        }
     }
 
     /// Whether it draws nothing of its own as a group.
@@ -1389,6 +1458,11 @@ impl WorldScene {
         let socketed = &self.by_id;
         let (anim, anim_index) = (&mut self.anim, &self.anim_index);
         let ragdolls = &mut self.ragdolls;
+        if let Some(m) = models.as_mut() {
+            for cell in &mut self.cells {
+                cell.find_assets_far(m);
+            }
+        }
         let mut draw = |frame: &mut SceneFrame, body: &Extracted| {
             let drawn = match (&mut models, body.asset) {
                 (Some(m), resource) if resource != 0 => {
@@ -1436,6 +1510,21 @@ impl WorldScene {
         let want = material(view.flat);
         for &c in &order {
             let cell = &mut self.cells[c];
+            let d = (cell.centre - eye).length();
+            let start = self.budget.proxy_beyond as f32;
+            let end = start * CROSSFADE;
+            let share = ((d - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
+            // Its glTF boxes crossfade into their stand-in over the same
+            // distances, drawn whole without one.
+            cell.assets_dither = Dither::ALL;
+            if let Some(g) = cell.assets_stand_in(want) {
+                let (near, far) = Dither::crossfade(share);
+                cell.assets_dither = near;
+                if !far.is_empty() {
+                    held += cell.assets_bytes;
+                    frame.push_group_dithered(&g, far);
+                }
+            }
             if cell.is_empty() {
                 continue;
             }
@@ -1443,9 +1532,6 @@ impl WorldScene {
             // stand-in. A cell holding its group keeps it a tenth past the
             // crossfade's end, so an eye about there does not upload the
             // group again each time it comes back.
-            let d = (cell.centre - eye).length();
-            let start = self.budget.proxy_beyond as f32;
-            let end = start * CROSSFADE;
             let hold = end
                 * if cell.group.is_some() {
                     PROXY_HOLD
@@ -1471,7 +1557,6 @@ impl WorldScene {
             match groups {
                 Some(groups) => {
                     held += cell.bytes;
-                    let share = ((d - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
                     let (near, far) = Dither::crossfade(share);
                     for g in &groups {
                         frame.push_group_dithered(g, near);
@@ -1495,8 +1580,9 @@ impl WorldScene {
         self.group_bytes = (made, held);
         scheduler.note_scene_bytes(made as u64, held as u64);
         for cell in &self.cells {
+            let dither = cell.assets_dither;
             for body in &cell.assets {
-                draw(frame, body);
+                frame.push_dithered(dither, |frame| draw(frame, body));
             }
         }
         if !stage.sockets().is_empty() {
@@ -2689,6 +2775,196 @@ system Idle implements FixedUpdate {
                 .all(|(g, k)| k == Dither::ALL && g.stand_in().is_none())
         );
         assert_eq!(at(&mut scene, &mut frame, gone_at), 0);
+    }
+
+    /// A cell's glTF boxes crossfade into their merged stand-in over the
+    /// distances its group does, whatever the budget holds: whole near,
+    /// both dithered between, the stand-in alone past; drawn whole at any
+    /// distance until the stand-in is made.
+    #[test]
+    fn a_cells_gltf_boxes_crossfade_into_their_stand_in() {
+        use std::sync::Arc;
+        use viso_behavior::native::ModelRef;
+        use viso_game::level::{StaticBatch, StaticMesh};
+        use viso_game::{StaticBox, StaticCell};
+
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let game = Scheduler::new(vm).expect("a game");
+        let boxes: Vec<StaticBox> = (0..4)
+            .map(|i| StaticBox {
+                one_way: false,
+                decor: false,
+                at: [i as f32 * 3.0, 1.0, 0.0],
+                half: [1.0; 3],
+            })
+            .collect();
+        game.world().load_static(
+            Some((0, 0)),
+            Arc::new(StaticCell {
+                boxes,
+                batches: vec![StaticBatch {
+                    mesh: StaticMesh::Asset(ModelRef(7)),
+                    boxes: (0..4).collect(),
+                }],
+                scatter: Vec::new(),
+                terrain: Vec::new(),
+                tiles: Vec::new(),
+            }),
+        );
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        let at = |scene: &mut WorldScene, frame: &mut SceneFrame, beyond: f32| {
+            scene.set_budget(CellBudget {
+                proxy_beyond: beyond as u32,
+                ..CellBudget::default()
+            });
+            scene.invalidate();
+            scene.fill(&game, None, frame);
+        };
+        // Each instance pushed (the models drawn as their Kit stand-ins,
+        // with no models here) and its fade.
+        let fades = |frame: &SceneFrame| -> Vec<f32> {
+            frame
+                .batches()
+                .flat_map(|(_, _, all)| all.iter().map(|i| i.motion[3]))
+                .collect()
+        };
+        at(&mut scene, &mut frame, 0.0);
+        assert_eq!(scene.cells.len(), 1);
+        let eye = game.stage().view().eye;
+        let d = (scene.cells[0].centre - eye).length();
+        let drawn = fades(&frame).len();
+        assert!(drawn >= 4, "drawn whole without a stand-in: {drawn}");
+        assert!(fades(&frame).iter().all(|&f| f == 0.0));
+        assert_eq!(frame.groups().count(), 0);
+
+        // Given its stand-in, as a resident model would give it.
+        let (vertices, indices) = Shape::Cube.geometry();
+        let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+        let cube = SceneMesh::new(vertices, &[], &indices);
+        let cell = &mut scene.cells[0];
+        let mesh = SceneMesh::merged(cell.assets.iter().map(|b| (&cube, model_transform(b))));
+        assert_eq!(mesh.indices().len(), 4 * indices.len());
+        cell.assets_far = Some(Arc::new(mesh));
+        let stand_in = |frame: &SceneFrame| -> Vec<Dither> {
+            frame.dithered_groups().map(|(_, k)| k).collect()
+        };
+        // Near: the models alone.
+        at(&mut scene, &mut frame, d + 1.0);
+        assert_eq!(fades(&frame).len(), drawn);
+        assert!(fades(&frame).iter().all(|&f| f == 0.0));
+        assert!(stand_in(&frame).is_empty());
+        // Past: the stand-in alone, even held to no bytes.
+        at(&mut scene, &mut frame, 0.0);
+        assert!(fades(&frame).is_empty());
+        assert_eq!(stand_in(&frame), [Dither::ALL]);
+        // Between: both, in the two parts of the crossfade.
+        let fading_at = (d / CROSSFADE).ceil();
+        at(&mut scene, &mut frame, fading_at);
+        let share = (d - fading_at) / (fading_at * CROSSFADE - fading_at).max(1e-3);
+        let (near, far) = Dither::crossfade(share);
+        assert!(!near.is_empty() && !far.is_empty(), "{share}");
+        assert_eq!(stand_in(&frame), [far]);
+        assert_eq!(fades(&frame).len(), drawn);
+        // The models in a band of the thresholds, every one alike.
+        let banded = fades(&frame);
+        assert!(
+            banded.iter().all(|&f| f < 0.0 && f == banded[0]),
+            "{banded:?}"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn how_long_far_gltf_boxes_take_to_fill() {
+        use std::sync::Arc;
+        use viso_behavior::native::ModelRef;
+        use viso_game::level::{StaticBatch, StaticMesh};
+        use viso_game::{StaticBox, StaticCell};
+
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let game = Scheduler::new(vm).expect("a game");
+        let n = 2000;
+        let boxes: Vec<StaticBox> = (0..n)
+            .map(|i| StaticBox {
+                one_way: false,
+                decor: false,
+                at: [(i % 50) as f32 * 3.0, 1.0, (i / 50) as f32 * 3.0],
+                half: [1.0; 3],
+            })
+            .collect();
+        game.world().load_static(
+            Some((0, 0)),
+            Arc::new(StaticCell {
+                boxes,
+                batches: vec![StaticBatch {
+                    mesh: StaticMesh::Asset(ModelRef(7)),
+                    boxes: (0..n as u32).collect(),
+                }],
+                scatter: Vec::new(),
+                terrain: Vec::new(),
+                tiles: Vec::new(),
+            }),
+        );
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        scene.set_budget(CellBudget {
+            proxy_beyond: 0,
+            ..CellBudget::default()
+        });
+        let mut time = |scene: &mut WorldScene| {
+            let t = std::time::Instant::now();
+            for _ in 0..100 {
+                scene.invalidate();
+                scene.fill(&game, None, &mut frame);
+            }
+            t.elapsed() / 100
+        };
+        let whole = time(&mut scene);
+        let (vertices, indices) = Shape::Cube.geometry();
+        let indices: Vec<u32> = indices.into_iter().map(u32::from).collect();
+        let cube = SceneMesh::new(vertices, &[], &indices);
+        let cell = &mut scene.cells[0];
+        let t = std::time::Instant::now();
+        let mesh = SceneMesh::merged(cell.assets.iter().map(|b| (&cube, model_transform(b))));
+        let merged = t.elapsed();
+        cell.assets_far = Some(Arc::new(mesh));
+        let far = time(&mut scene);
+        eprintln!(
+            "{n} glTF boxes past the proxy distance: a fill {whole:?} drawn, {far:?} as their stand-in (merged in {merged:?})"
+        );
     }
 
     /// A cell's scatter draws as a group of its own within the scatter's

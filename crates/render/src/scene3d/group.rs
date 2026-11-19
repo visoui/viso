@@ -11,6 +11,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use viso_math::Mat4;
+
 use super::{Batches, MaterialId, MeshId, SceneInstance, SceneVertex, VertexExtra};
 
 /// A frame's hold on a group, and the part of its pixels it keeps: groups
@@ -229,6 +231,49 @@ impl SceneMesh {
             indices,
             lightmap: None,
         }
+    }
+
+    /// One mesh of `parts`, each placed by its affine: their vertices in
+    /// the world, normals and tangents turned with them, colours kept; no
+    /// lightmap. Many still meshes drawn from afar as one: a stand-in.
+    pub fn merged<'a>(parts: impl IntoIterator<Item = (&'a SceneMesh, Mat4)>) -> SceneMesh {
+        let mut out = SceneMesh {
+            vertices: Vec::new(),
+            extras: Vec::new(),
+            indices: Vec::new(),
+            lightmap: None,
+        };
+        for (mesh, at) in parts {
+            let first = out.vertices.len() as u32;
+            let v = &at.v;
+            let turn = |d: [f32; 3]| -> [f32; 3] {
+                core::array::from_fn(|r| v[r] * d[0] + v[4 + r] * d[1] + v[8 + r] * d[2])
+            };
+            // Normals turn by the inverse transpose.
+            let inv = at.invert();
+            let w = &inv.v;
+            let normal = |n: [f32; 3]| -> [f32; 3] {
+                let m: [f32; 3] = core::array::from_fn(|r| {
+                    w[r * 4] * n[0] + w[r * 4 + 1] * n[1] + w[r * 4 + 2] * n[2]
+                });
+                let l = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt().max(1e-12);
+                m.map(|c| c / l)
+            };
+            out.vertices.extend(mesh.vertices.iter().map(|q| {
+                let p = turn(q.position);
+                let t = turn([q.tangent[0], q.tangent[1], q.tangent[2]]);
+                let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt().max(1e-12);
+                SceneVertex {
+                    position: [p[0] + v[12], p[1] + v[13], p[2] + v[14]],
+                    normal: normal(q.normal),
+                    uv: q.uv,
+                    tangent: [t[0] / l, t[1] / l, t[2] / l, q.tangent[3]],
+                }
+            }));
+            out.extras.extend_from_slice(&mesh.extras);
+            out.indices.extend(mesh.indices.iter().map(|&i| first + i));
+        }
+        out
     }
 
     /// The mesh lit by `lightmap`, each vertex reading it at `uv1` (its

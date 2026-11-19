@@ -46,6 +46,7 @@ use crate::NodeId;
 use crate::asset::{Asset, AssetTable};
 use crate::node::NodeArena;
 use viso_render::asset::ResourceId;
+use viso_render::scene3d::SceneMesh;
 use viso_render::{Primitive, Rect, Rgba, TextureId};
 
 struct Entry {
@@ -232,6 +233,20 @@ impl SceneModels<'_> {
         viso_render::scene3d::model::ModelAsset::link();
         self.ask(asset);
         self.assets.model(asset.id).cloned()
+    }
+
+    /// The stand-in of glTF model `asset` ([`ModelAsset::stand_in`]): one
+    /// coarse mesh of it in its rest pose, coloured by vertex, to merge with
+    /// others drawn from afar; held, offered and reset for as
+    /// [`model`](Self::model) is, and `None` until it is resident or for a
+    /// model decoded without one.
+    ///
+    /// [`ModelAsset::stand_in`]: viso_render::scene3d::model::ModelAsset::stand_in
+    pub fn stand_in(&mut self, asset: &Asset) -> Option<Arc<SceneMesh>> {
+        viso_render::scene3d::model::ModelAsset::link();
+        self.ask(asset);
+        self.assets.model(asset.id)?;
+        self.assets.model_far(asset.id).cloned()
     }
 
     /// The texture of raster image `asset` in the window, to draw an

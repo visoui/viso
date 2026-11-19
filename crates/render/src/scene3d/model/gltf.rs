@@ -179,6 +179,7 @@ pub(super) fn decode(
         textures,
         images,
         lights,
+        far: None,
     })
 }
 

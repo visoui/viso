@@ -32,6 +32,7 @@
 
 pub(crate) mod geometry;
 mod gltf;
+mod stand_in;
 mod write;
 
 use std::sync::{Arc, OnceLock};
@@ -60,6 +61,10 @@ pub struct ModelAsset {
     pub textures: Vec<ModelTexture>,
     pub images: Vec<ModelImage>,
     pub lights: Vec<ModelLight>,
+    /// Its [`stand_in`](ModelAsset::stand_in), where whoever decoded it
+    /// made one: the facade's decoder does, off the frame's thread, and a
+    /// window keeps it once the rest is uploaded and let go of.
+    pub far: Option<Arc<crate::scene3d::SceneMesh>>,
 }
 
 /// A `KHR_lights_punctual` light at a node of the model: at the node's

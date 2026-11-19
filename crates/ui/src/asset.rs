@@ -44,8 +44,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::node::NodeId;
 use viso_render::TextureId;
 use viso_render::asset::{AssetKind, RasterImage, ResourceId, ResourceRevision, VectorScene};
-use viso_render::scene3d::SceneModel;
 use viso_render::scene3d::model::ModelAsset;
+use viso_render::scene3d::{SceneMesh, SceneModel};
 
 pub use viso_schema::resource::AssetBytes;
 use viso_schema::resource::AssetFormat;
@@ -235,6 +235,9 @@ pub(crate) struct AssetEntry {
     /// A model uploaded into this store's window, and the revision it was
     /// uploaded from.
     pub(crate) model: Option<(ResourceRevision, Arc<SceneModel>)>,
+    /// The stand-in its newest model was decoded with
+    /// ([`ModelAsset::far`]), kept once the rest is let go of.
+    pub(crate) far: Option<Arc<SceneMesh>>,
     /// The nodes showing it, a node once for each time it shows it.
     pub(crate) users: Vec<NodeId>,
     /// When it was last shown, on the table's clock.
@@ -268,6 +271,7 @@ impl AssetEntry {
             payload: None,
             texture: None,
             model: None,
+            far: None,
             users: Vec::new(),
             shown: 0,
             hosted: None,
@@ -436,6 +440,12 @@ impl AssetTable {
     /// one is.
     pub fn model(&self, id: ResourceId) -> Option<&Arc<SceneModel>> {
         Some(&self.entries.get(&id)?.model.as_ref()?.1)
+    }
+
+    /// The stand-in model `id`'s newest model was decoded with
+    /// ([`ModelAsset::far`]): what draws it from afar.
+    pub fn model_far(&self, id: ResourceId) -> Option<&Arc<SceneMesh>> {
+        self.entries.get(&id)?.far.as_ref()
     }
 
     /// The models let go of since the last call — replaced, swept, or the
@@ -766,9 +776,11 @@ impl AssetTable {
         let Some(entry) = self.entries.get_mut(&id) else {
             return Err(model);
         };
-        if !matches!(&entry.payload, Some((r, AssetPayload::Model(_))) if *r == revision) {
-            return Err(model);
-        }
+        let far = match &entry.payload {
+            Some((r, AssetPayload::Model(asset))) if *r == revision => asset.far.clone(),
+            _ => return Err(model),
+        };
+        entry.far = far;
         if let Some((_, old)) = entry.model.replace((revision, Arc::new(model))) {
             self.retired.push(old);
         }

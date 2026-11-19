@@ -1342,6 +1342,7 @@ fn morphing_grid(n: u32, targets: usize) -> ModelAsset {
         textures: Vec::new(),
         images: Vec::new(),
         lights: Vec::new(),
+        far: None,
     }
 }
 

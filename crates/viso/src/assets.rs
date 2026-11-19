@@ -377,8 +377,13 @@ pub(crate) fn decode(
     }
 }
 
+/// How far a model's stand-in strays from it at most, as a share of its
+/// size.
+const STAND_IN_DETAIL: f32 = 1.0 / 64.0;
+
 /// The glTF model in `bytes`, the buffers and images it names by relative
-/// URI read from `dir` (each at most [`MAX_FILE`] bytes).
+/// URI read from `dir` (each at most [`MAX_FILE`] bytes), and its stand-in
+/// made with it off the web.
 fn decode_model(bytes: &[u8], dir: Option<&Path>) -> Result<Arc<ModelAsset>, AssetError> {
     let mut resolve = |uri: &str| -> Option<Vec<u8>> {
         let bytes = read(&dir?.join(uri)).ok()?;
@@ -386,7 +391,13 @@ fn decode_model(bytes: &[u8], dir: Option<&Path>) -> Result<Arc<ModelAsset>, Ass
     };
     match ModelAsset::decode_linked(bytes, &mut resolve) {
         Some(model) => model
-            .map(Arc::new)
+            .map(|mut model| {
+                // The web decodes on the frame's thread: it makes none.
+                if cfg!(not(target_family = "wasm")) {
+                    model.far = model.stand_in(STAND_IN_DETAIL).map(Arc::new);
+                }
+                Arc::new(model)
+            })
             .map_err(|error| AssetError::Decode(error.to_string())),
         None => Err(AssetError::Decode(
             "nothing in this app draws a model, so none decodes".to_owned(),

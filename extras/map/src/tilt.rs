@@ -882,6 +882,7 @@ fn assemble(
         }],
         images: vec![palette.image()],
         lights: Vec::new(),
+        far: None,
     })
 }
 
@@ -1138,6 +1139,7 @@ pub fn raise_image(r: &Imagery<'_>) -> Option<ModelAsset> {
             ImageKind::Color,
         )],
         lights: Vec::new(),
+        far: None,
     })
 }
 

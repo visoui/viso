@@ -415,8 +415,14 @@ fn crossfade(
     share: u32,
 ) -> (Option<SceneInstance>, Option<SceneInstance>) {
     use viso_gpu::scene::{dither_band, dither_kept};
-    // Its own fade, the band both copies split.
-    let hi = dither_kept(instance.fade(eye));
+    // Its own fade, or the band it is dithered in: what both copies split.
+    let fade = instance.fade(eye);
+    let (lo, hi) = if fade < 0.0 {
+        let n = (-fade - 1.0).round() as u32;
+        (n / 17, n % 17)
+    } else {
+        (0, dither_kept(fade))
+    };
     let cut = 16 - share.min(16);
     let copy = |lo: u32, hi: u32| {
         (lo < hi).then(|| {
@@ -425,7 +431,7 @@ fn crossfade(
             c
         })
     };
-    (copy(0, cut.min(hi)), copy(cut, hi))
+    (copy(lo, cut.min(hi)), copy(cut.max(lo), hi))
 }
 
 /// The most an affine's rows `rows` stretch any length by.
@@ -9213,6 +9219,67 @@ mod tests {
 
     use super::*;
     use crate::scene3d::{Shape, instance};
+
+    #[test]
+    fn a_dithered_instance_crossfading_between_levels_splits_its_band() {
+        use viso_gpu::scene::dither_band;
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        let mut i = instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white);
+        // Whole, half to the coarser level: the two halves of every pixel.
+        let (finer, coarser) = crossfade(&i, [0.0, 0.0, 10.0], 8);
+        assert_eq!(finer.map(|f| f.motion[3]), Some(dither_band(0, 8)));
+        assert_eq!(coarser.map(|c| c.motion[3]), Some(dither_band(8, 16)));
+        // In a band of its own, each keeps its part of that band.
+        i.motion[3] = dither_band(4, 12);
+        let (finer, coarser) = crossfade(&i, [0.0, 0.0, 10.0], 8);
+        assert_eq!(finer.map(|f| f.motion[3]), Some(dither_band(4, 8)));
+        assert_eq!(coarser.map(|c| c.motion[3]), Some(dither_band(8, 12)));
+        let (finer, coarser) = crossfade(&i, [0.0, 0.0, 10.0], 2);
+        assert_eq!(finer.map(|f| f.motion[3]), Some(dither_band(4, 12)));
+        assert!(coarser.is_none());
+    }
+
+    #[test]
+    fn what_a_frame_pushes_dithered_carries_the_band() {
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        let i = instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, white);
+        let mut faded = i;
+        faded.motion[3] = 30.0;
+        let (_, far) = Dither::crossfade(0.25);
+        let mut frame = SceneFrame::new();
+        frame.push(Shape::Cube, i);
+        frame.push_dithered(far, |frame| {
+            frame.push(Shape::Sphere, i);
+            frame.push_all(Shape::Cone, MaterialId::LIT, &[i, faded]);
+            frame.push_skinned(
+                Shape::Cube.into(),
+                MaterialId::LIT,
+                i,
+                &[],
+                ([0.0; 3], [1.0; 3]),
+            );
+        });
+        frame.push_dithered(Dither::crossfade(1.0).0, |frame| {
+            frame.push(Shape::Capsule, i)
+        });
+        frame.push(Shape::Cylinder, i);
+        let fades: Vec<(MeshId, Vec<f32>)> = frame
+            .batches()
+            .map(|(_, m, all)| (m, all.iter().map(|i| i.motion[3]).collect()))
+            .collect();
+        let band = far.band();
+        assert!(band < 0.0);
+        assert_eq!(
+            fades,
+            [
+                (Shape::Cube.into(), vec![0.0]),
+                (Shape::Sphere.into(), vec![band]),
+                (Shape::Cone.into(), vec![band, 30.0]),
+                (Shape::Cylinder.into(), vec![0.0]),
+            ]
+        );
+        assert_eq!(frame.skinned[0].instance.motion[3], band);
+    }
 
     #[test]
     fn a_frame_read_where_it_lies_goes_back_only_once_the_device_is_done() {
