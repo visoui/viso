@@ -166,7 +166,8 @@ pub use particles::{
 };
 pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
-    AutoExposure, DepthOfField, Grade, Highlight, LightShafts, MotionBlur, Outline, Post, ToneCurve,
+    AutoExposure, DepthOfField, FROXEL_CELL, FROXEL_SLICES, Grade, Highlight, LightShafts,
+    MotionBlur, Outline, Post, ToneCurve,
 };
 pub use probes::{ProbeGrid, ProbeHit, ProbeLight, ProbeWorld, Probes};
 pub use quality::{Quality, QualityGovernor};

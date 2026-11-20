@@ -205,13 +205,16 @@ pub enum SceneProgram {
     /// picture's size ([`shade_shaft_march`]): along each texel's ray to the
     /// view's depth (slot 6, [`pack_depth`]ed `1 - z`), each step lit where
     /// the shadow atlas (slot 0, its cascades as the frame's block places
-    /// them) holds it in the light. Uniform slot 1 holds the
+    /// them) holds it in the light. Through froxels, each texel of their
+    /// atlas instead the light one slice of its cell's ray scatters toward
+    /// the eye and what its volumes let through. Uniform slot 1 holds the
     /// [`ShaftUniforms`].
     ShaftMarch = 30,
     /// The light shafts over the picture ([`shade_shafts`]): the picture
     /// (slot 7) and the march (slot 5) brought up to its size, each of the
     /// four nearest texels weighed by how near the depth it marched to is
-    /// the pixel's.
+    /// the pixel's; or the froxels' sum where the view's depth ends the
+    /// pixel's ray.
     Shafts = 31,
     /// The screen's reflections ([`shade_ssr`]), at the ambient
     /// occlusion's size: each texel's mirror ray marched through the view's
@@ -357,11 +360,15 @@ pub enum SceneProgram {
     /// reprojects and the depth of field blurs by the surface, not what
     /// lies under it. Its bind group is the water program's.
     WaterDepth = 61,
+    /// The froxels' sum along each cell's ray ([`shade_froxel_sum`]): the
+    /// light each slice of the march (slot 5) scatters, dimmed by the
+    /// slices before it. Uniform slot 1 holds the [`ShaftUniforms`].
+    FroxelSum = 62,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 62] = [
+    pub const ALL: [SceneProgram; 63] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -424,6 +431,7 @@ impl SceneProgram {
         SceneProgram::GrassDepth,
         SceneProgram::SsrDepthDown,
         SceneProgram::WaterDepth,
+        SceneProgram::FroxelSum,
     ];
 
     /// The vertex layout it reads.
@@ -527,6 +535,7 @@ impl SceneProgram {
                 | SceneProgram::MotionBlur
                 | SceneProgram::ShaftMarch
                 | SceneProgram::Shafts
+                | SceneProgram::FroxelSum
                 | SceneProgram::Ssr
                 | SceneProgram::Behind
                 | SceneProgram::Trace
@@ -1616,7 +1625,7 @@ pub struct OutlineUniforms {
 }
 
 /// The light shafts' uniform block, uniform slot 1 of a
-/// [`SceneProgram::ShaftMarch`] or [`SceneProgram::Shafts`] draw. 656
+/// [`SceneProgram::ShaftMarch`], [`SceneProgram::FroxelSum`] or [`SceneProgram::Shafts`] draw. 656
 /// bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
@@ -1627,8 +1636,8 @@ pub struct ShaftUniforms {
     /// One texel of the picture in its coordinates, then the largest
     /// coordinates it holds the picture at.
     pub texel: [f32; 4],
-    /// One texel of the march in its coordinates, then how many of its
-    /// texels across and down hold it.
+    /// One texel of the march (or the froxels' atlas) in its
+    /// coordinates, then how many of its texels across and down hold it.
     pub march: [f32; 4],
     /// How much of the light the fog scatters (`0` none); how much of it
     /// goes forward, the Henyey-Greenstein `g` in `(-1, 1)`; the steps
@@ -1636,11 +1645,12 @@ pub struct ShaftUniforms {
     /// its pixel's own.
     pub params: [f32; 4],
     /// How far a march reaches, in world units; `1.0` where the picture
-    /// is past white, else tone mapped; then unused.
+    /// is past white, else tone mapped; through froxels their slices along
+    /// a ray (else `0.0`) and the picture's pixels across a cell.
     pub reach: [f32; 4],
     /// `1.0` where the march gathers the point and spot lights, else
     /// `0.0`; how many of [`volumes`](Self::volumes) it passes through;
-    /// then unused.
+    /// through froxels the cells across and down the picture.
     pub lights: [f32; 4],
     /// The fog volumes, four rows each: the centre of its box and its
     /// density per world unit; its half size and the share of it over
@@ -2368,9 +2378,9 @@ pub use particles::{
 };
 pub use post::{
     DOF_TAPS, MOTION_BLUR_TAPS, MOTION_TILE_TAPS, shade_bloom_down, shade_bloom_up, shade_dof,
-    shade_dof_down, shade_dof_gather, shade_meter, shade_motion_blur, shade_motion_near,
-    shade_motion_streak, shade_motion_tile, shade_outline, shade_post, shade_shaft_march,
-    shade_shafts, shade_taa,
+    shade_dof_down, shade_dof_gather, shade_froxel_sum, shade_meter, shade_motion_blur,
+    shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline, shade_post,
+    shade_shaft_march, shade_shafts, shade_taa,
 };
 pub use screen::{
     AO_LEVEL_SLOTS, AO_LEVELS, AO_REACH, SSR_LEVEL_SLOTS, SSR_LEVELS, shade_ao, shade_ao_blur,

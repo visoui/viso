@@ -26,14 +26,15 @@ use crate::scene::{
     bend_normal, grass_vertex, impostor_corner, impostor_dominant, line_vertex, normalize,
     particle_vertex, shade_ao, shade_ao_blur, shade_ao_depth_down, shade_behind, shade_bloom_down,
     shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather,
-    shade_gi, shade_glass, shade_grass, shade_lightmap_bake, shade_lightmap_dilate,
-    shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask, shade_lightmap_pack,
-    shade_line, shade_mesh_hooked, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
-    shade_motion_streak, shade_motion_tile, shade_outline, shade_particle, shade_post,
-    shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_splat_depth, shade_ssr,
-    shade_ssr_depth_down, shade_taa, shade_trace, shade_trace_filter, shade_trace_guide,
-    shade_trace_show, shade_water, shade_water_filter, shade_water_trace, shade_world_depth,
-    skin_vertex, splat_seed, splat_vertex_above, sway, sway_in, vertex_occlusion_uv, water_vertex,
+    shade_froxel_sum, shade_gi, shade_glass, shade_grass, shade_lightmap_bake,
+    shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask,
+    shade_lightmap_pack, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
+    shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
+    shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat,
+    shade_splat_depth, shade_ssr, shade_ssr_depth_down, shade_taa, shade_trace, shade_trace_filter,
+    shade_trace_guide, shade_trace_show, shade_water, shade_water_filter, shade_water_trace,
+    shade_world_depth, skin_vertex, splat_seed, splat_vertex_above, sway, sway_in,
+    vertex_occlusion_uv, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -418,7 +419,10 @@ pub(super) fn run<P: Px>(
         } else {
             OutlineUniforms::default()
         };
-        let shafts = if matches!(program, SceneProgram::ShaftMarch | SceneProgram::Shafts) {
+        let shafts = if matches!(
+            program,
+            SceneProgram::ShaftMarch | SceneProgram::Shafts | SceneProgram::FroxelSum
+        ) {
             let Some(shafts) = bound.shafts() else {
                 continue;
             };
@@ -1074,7 +1078,8 @@ fn shade(
         SceneProgram::ShaftMarch => {
             Some(shade_shaft_march(draw.frame, draw.shafts, ndc, draw.bound))
         }
-        SceneProgram::Shafts => Some(shade_shafts(draw.shafts, ndc, draw.bound)),
+        SceneProgram::Shafts => Some(shade_shafts(draw.frame, draw.shafts, ndc, draw.bound)),
+        SceneProgram::FroxelSum => Some(shade_froxel_sum(draw.frame, draw.shafts, ndc, draw.bound)),
         SceneProgram::Ssr => Some(shade_ssr(draw.frame, draw.ssr, ndc, draw.bound)),
         SceneProgram::WaterTrace => Some(shade_water_trace(
             draw.frame, draw.water, &fragment, draw.bound,

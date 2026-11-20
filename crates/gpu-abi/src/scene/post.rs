@@ -699,6 +699,107 @@ fn marched_at(s: &ShaftUniforms, h: [f32; 2]) -> [f32; 2] {
     ]
 }
 
+/// The cell across and down and the slice of the froxel texel `h` of the
+/// froxels' atlas holds: its slices stacked down, each a grid of cells.
+fn froxel_of(s: &ShaftUniforms, h: [f32; 2]) -> ([f32; 2], f32) {
+    let rows = s.lights[3].max(1.0);
+    let slice = (h[1] / rows).floor();
+    ([h[0], h[1] - slice * rows], slice)
+}
+
+/// Where in the picture the ray of froxel cell `cell` passes: its centre,
+/// within what the picture holds.
+fn froxel_at(s: &ShaftUniforms, cell: [f32; 2]) -> [f32; 2] {
+    [
+        ((cell[0] + 0.5) * s.reach[3] * s.texel[0]).min(s.texel[2]),
+        ((cell[1] + 0.5) * s.reach[3] * s.texel[1]).min(s.texel[3]),
+    ]
+}
+
+/// Where along its ray froxel slice `k` starts and how deep it is: the
+/// slices' bounds spread with the square of their count over the reach.
+fn slice_span(s: &ShaftUniforms, k: f32) -> (f32, f32) {
+    let (a, b) = (k / s.reach[2], (k + 1.0) / s.reach[2]);
+    (s.reach[0] * a * a, s.reach[0] * (b * b - a * a))
+}
+
+/// The share of a step (or a slice) the march at texel `h` starts in: its
+/// interleaved gradient noise, turned by the march's own share.
+fn froxel_jitter(s: &ShaftUniforms, h: [f32; 2]) -> f32 {
+    let noise = 52.982_918 * (0.067_110_56 * h[0] + 0.005_837_15 * h[1]).fract();
+    (noise.fract() + s.params[3]).fract()
+}
+
+/// How thick the frame's fog is `t` along a ray, at height `y`: thinning
+/// with height as it does, none before its start.
+fn air_at(frame: &FrameUniforms, t: f32, y: f32) -> f32 {
+    let (density, k) = (frame.fog[3], frame.light_color[3]);
+    if t < frame.ambient[2] || density <= 0.0 {
+        0.0
+    } else if k > 0.0 {
+        density * (-k * (y - frame.motion[1])).min(80.0).exp()
+    } else {
+        density
+    }
+}
+
+/// The froxels' sum at clip-space `ndc` of their atlas: the light the air
+/// scatters toward the eye from the eye to the far end of the texel's
+/// froxel, each slice's (slot 5) dimmed by what the slices before it let
+/// through, the frame's fog (as thick as at the point its slice was lit)
+/// and the fog volumes; in alpha how much of what lies past it the volumes
+/// let through.
+pub fn shade_froxel_sum(
+    frame: &FrameUniforms,
+    s: &ShaftUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let h = [(uv[0] / s.march[0]).floor(), (uv[1] / s.march[1]).floor()];
+    let (cell, slice) = froxel_of(s, h);
+    let dir = froxel_ray(frame, s, cell);
+    let eye_y = frame.camera[1];
+    let (mut light, mut left, mut through) = ([0.0f32; 3], 1.0f32, 1.0f32);
+    for i in 0..s.reach[2] as i32 {
+        let k = i as f32;
+        if k > slice {
+            continue;
+        }
+        let at = [cell[0], cell[1] + k * s.lights[3]];
+        let l = tex.sample(
+            5,
+            [(at[0] + 0.5) * s.march[0], (at[1] + 0.5) * s.march[1]],
+            [0.0; 2],
+            [0.0; 2],
+        );
+        let (from, dt) = slice_span(s, k);
+        let t = from + froxel_jitter(s, at) * dt;
+        let air = air_at(frame, t, eye_y + dir[1] * t);
+        for c in 0..3 {
+            light[c] += left * l[c];
+        }
+        left *= (-air * dt).exp() * l[3];
+        through *= l[3];
+    }
+    [light[0], light[1], light[2], through]
+}
+
+/// The way from the eye froxel cell `cell`'s ray goes.
+fn froxel_ray(frame: &FrameUniforms, s: &ShaftUniforms, cell: [f32; 2]) -> [f32; 3] {
+    let at = froxel_at(s, cell);
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let toward = sub(
+        unproject(
+            &s.inv_view_proj,
+            [at[0] * 2.0 - 1.0, 1.0 - at[1] * 2.0],
+            0.5,
+        ),
+        eye,
+    );
+    scale(toward, 1.0 / length(toward).max(1e-6))
+}
+
 /// One round of the smoke's integer hash.
 #[inline]
 fn smoke_mix(mut h: u32) -> u32 {
@@ -808,17 +909,30 @@ pub fn shade_shaft_march(
 ) -> [f32; 4] {
     let uv = uv_of(ndc);
     let h = [(uv[0] / s.march[0]).floor(), (uv[1] / s.march[1]).floor()];
-    let at = marched_at(s, h);
+    // A froxel: its slice of its cell's ray, marched in one step.
+    let froxel = s.reach[2] > 0.0;
+    let (cell, slice) = froxel_of(s, h);
+    let at = if froxel {
+        froxel_at(s, cell)
+    } else {
+        marched_at(s, h)
+    };
     let density = frame.fog[3];
-    let steps = s.params[2] as i32;
+    let mut steps = s.params[2] as i32;
     let volumes = (s.lights[1] as usize).min(FOG_VOLUMES);
     let sun = frame.light_dir[3] > 0.0;
     let locals = s.lights[0] > 0.5 && frame.light_params[0] > 0.0;
-    let hdr = s.reach[1] > 0.5;
-    let z = view_depth(tex, at);
+    // A froxel's light is summed past white, then tone mapped where it
+    // is drawn.
+    let hdr = s.reach[1] > 0.5 || froxel;
+    let z = if froxel { 0.0 } else { view_depth(tex, at) };
     // Without volumes nothing is hidden, and past white the march keeps
     // the depth it marched to instead, which the upsample weighs it by.
-    let kept = if volumes == 0 && hdr { z } else { 1.0 };
+    let kept = if volumes == 0 && hdr && !froxel {
+        z
+    } else {
+        1.0
+    };
     if (density <= 0.0 && volumes == 0)
         || s.params[0] <= 0.0
         || steps < 1
@@ -842,9 +956,13 @@ pub fn shade_shaft_march(
     } else {
         s.reach[0]
     };
-    let dt = dist / steps as f32;
-    let noise = 52.982_918 * (0.067_110_56 * h[0] + 0.005_837_15 * h[1]).fract();
-    let jitter = (noise.fract() + s.params[3]).fract();
+    let mut dt = dist / steps as f32;
+    let jitter = froxel_jitter(s, h);
+    let mut from = 0.0f32;
+    if froxel {
+        (from, dt) = slice_span(s, slice);
+        steps = 1;
+    }
     let (k, height, start) = (frame.light_color[3], frame.motion[1], frame.ambient[2]);
     let g = s.params[1].clamp(-0.99, 0.99);
     let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
@@ -854,7 +972,7 @@ pub fn shade_shaft_march(
     if volumes == 0 && !locals {
         let (mut left, mut gathered) = (1.0f32, 0.0f32);
         for i in 0..steps {
-            let t = (i as f32 + jitter) * dt;
+            let t = from + (i as f32 + jitter) * dt;
             if t < start {
                 continue;
             }
@@ -888,19 +1006,13 @@ pub fn shade_shaft_march(
     let (mut left, mut through) = (1.0f32, 1.0f32);
     let mut light = [0.0f32; 3];
     for i in 0..steps {
-        let t = (i as f32 + jitter) * dt;
+        let t = from + (i as f32 + jitter) * dt;
         let p = [
             eye[0] + dir[0] * t,
             eye[1] + dir[1] * t,
             eye[2] + dir[2] * t,
         ];
-        let fog = if t < start || density <= 0.0 {
-            0.0
-        } else if k > 0.0 {
-            density * (-k * (p[1] - height)).min(80.0).exp()
-        } else {
-            density
-        };
+        let fog = air_at(frame, t, p[1]);
         // The volumes here, and the color they scatter in, by thickness.
         let (mut thick, mut tint) = (0.0f32, [0.0f32; 3]);
         for v in 0..volumes {
@@ -1025,11 +1137,22 @@ pub(crate) fn light_reach(
 /// (with volumes read again from the view's depth, slot 6, else past white
 /// its alpha) is the pixel's, relative to it; the picture times what the
 /// fog volumes let through, then the light added past white, screened over
-/// a tone mapped picture.
-pub fn shade_shafts(s: &ShaftUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+/// a tone mapped picture. Through froxels, the sum (slot 5) where the
+/// view's depth ends the pixel's ray instead: the four cells about it
+/// weighed bilinearly, between the two slices' ends about that depth.
+pub fn shade_shafts(
+    frame: &FrameUniforms,
+    s: &ShaftUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
     let uv = uv_of(ndc);
     let c = tap(tex, 7, uv, [s.texel[2], s.texel[3]]);
     let z = view_depth(tex, uv);
+    if s.reach[2] > 0.0 {
+        let l = froxels_at(frame, s, uv, z, tex);
+        return shafted(s, c, l, true);
+    }
     let f = [uv[0] / s.march[0] - 0.5, uv[1] / s.march[1] - 0.5];
     let base = [f[0].floor(), f[1].floor()];
     let fr = [f[0] - base[0], f[1] - base[1]];
@@ -1065,6 +1188,12 @@ pub fn shade_shafts(s: &ShaftUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
         weight += w;
     }
     let l = sum.map(|v| v / weight);
+    shafted(s, c, l, volumes)
+}
+
+/// Picture texel `c` under light `l` (tone mapped where the picture is),
+/// times what the volumes let through (`l`'s alpha) where `volumes`.
+fn shafted(s: &ShaftUniforms, c: [f32; 4], l: [f32; 4], volumes: bool) -> [f32; 4] {
     let through = if volumes { l[3] } else { 1.0 };
     let kept: [f32; 3] = core::array::from_fn(|i| c[i] * through);
     let rgb: [f32; 3] = if s.reach[1] > 0.5 {
@@ -1074,6 +1203,70 @@ pub fn shade_shafts(s: &ShaftUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
     };
     let alpha = c[3].max(rgb[0].max(rgb[1]).max(rgb[2]).min(1.0));
     [rgb[0], rgb[1], rgb[2], alpha]
+}
+
+/// The froxels' sum (slot 5) at picture coordinates `uv`, whose view's
+/// depth is `z`: the light gathered to there and what the volumes let
+/// through, tone mapped where the picture is.
+fn froxels_at(
+    frame: &FrameUniforms,
+    s: &ShaftUniforms,
+    uv: [f32; 2],
+    z: f32,
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let ndc = [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0];
+    let dist = if z > 0.0 {
+        length(sub(unproject(&s.inv_view_proj, ndc, z), eye)).min(s.reach[0])
+    } else {
+        s.reach[0]
+    };
+    // The slices' ends about it: the end of slice `k - 1` and of `k`.
+    let slices = s.reach[2];
+    let u = (dist / s.reach[0].max(1e-6)).max(0.0).sqrt() * slices;
+    let k = u.floor().min(slices);
+    let fr = u - k;
+    let cells = [s.lights[2], s.lights[3]];
+    let f = [
+        uv[0] / (s.texel[0] * s.reach[3]) - 0.5,
+        uv[1] / (s.texel[1] * s.reach[3]) - 0.5,
+    ];
+    let base = [f[0].floor(), f[1].floor()];
+    let fc = [f[0] - base[0], f[1] - base[1]];
+    let read = |cell: [f32; 2], k: f32| {
+        if k < 0.0 {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        let k = k.min(slices - 1.0);
+        tex.sample(
+            5,
+            [
+                (cell[0] + 0.5) * s.march[0],
+                (cell[1] + k * cells[1] + 0.5) * s.march[1],
+            ],
+            [0.0; 2],
+            [0.0; 2],
+        )
+    };
+    let mut l = [0.0f32; 4];
+    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let cell = [
+            (base[0] + x).clamp(0.0, cells[0] - 1.0),
+            (base[1] + y).clamp(0.0, cells[1] - 1.0),
+        ];
+        let w = (if x > 0.5 { fc[0] } else { 1.0 - fc[0] })
+            * (if y > 0.5 { fc[1] } else { 1.0 - fc[1] });
+        let (a, b) = (read(cell, k - 1.0), read(cell, k));
+        for i in 0..4 {
+            l[i] += (a[i] + (b[i] - a[i]) * fr) * w;
+        }
+    }
+    if s.reach[1] < 0.5 {
+        let m = tonemap([l[0], l[1], l[2]]);
+        l = [m[0], m[1], m[2], l[3]];
+    }
+    l
 }
 
 /// How many directions the highlight's line looks out along, each at two

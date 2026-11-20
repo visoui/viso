@@ -272,6 +272,96 @@ fn smoke_is_broken_up_and_drifts_with_the_wind() {
     assert!(moved > 60, "{moved} pixels changed as the smoke drifted");
 }
 
+/// `f` lit froxel by froxel.
+fn through_froxels(mut f: SceneFrame) -> SceneFrame {
+    f.post.shafts.froxels = true;
+    f
+}
+
+/// The mean difference of each channel between BGRA bytes `a` and `b`.
+fn apart(a: &[u8], b: &[u8]) -> f32 {
+    let sum: u32 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| u32::from(x.abs_diff(*y)))
+        .sum();
+    sum as f32 / a.len() as f32
+}
+
+#[test]
+fn froxels_light_the_air_as_the_march_does() {
+    let lit = |local_lights, froxels: bool| {
+        let mut f = frame(0.0, 0.08);
+        f.push_light(lamp());
+        f.post.shafts.local_lights = local_lights;
+        f.post.shafts.froxels = froxels;
+        drawn(&mut CpuRaster::new(), f)
+    };
+    // The air about the lamp glows through them as through the march.
+    let near = |px: &[u8]| mean(px, 14..34, 14..30)[0];
+    let (dark, glowing, marched) = (lit(false, true), lit(true, true), lit(true, false));
+    let (d, g) = (near(&dark), near(&glowing));
+    assert!(
+        g > d + 12.0,
+        "the air about the lamp: {d} without, {g} with"
+    );
+    let off = apart(&glowing, &marched);
+    assert!(off < 2.0, "froxels and the march differ by {off} a channel");
+    // A volume veils what lies past it.
+    let mist = FogVolume {
+        density: 0.8,
+        ..FogVolume::mist(vec3(0.0, 1.0, -1.5), vec3(2.5, 1.5, 1.5))
+    };
+    let seen = |volume: Option<FogVolume>, froxels: bool| {
+        let mut f = frame(2.0, 0.0);
+        f.fog_volumes.extend(volume);
+        f.post.shafts.froxels = froxels;
+        drawn(&mut CpuRaster::new(), f)
+    };
+    let (clear, misty) = (seen(None, true), seen(Some(mist), true));
+    let box_red = |px: &[u8]| {
+        let m = mean(px, W / 2 - 6..W / 2 + 6, H / 2 - 6..H / 2 + 2);
+        m[0] - m[1]
+    };
+    let (stands, veiled) = (box_red(&clear), box_red(&misty));
+    assert!(
+        veiled < stands * 0.5,
+        "the box's red: {stands} clear, {veiled} misty"
+    );
+    let off = apart(&misty, &seen(Some(mist), false));
+    assert!(
+        off < 2.0,
+        "froxels and the march differ by {off} a channel in the mist"
+    );
+}
+
+/// A casting lamp's shadow falls through the froxels' air too.
+#[test]
+fn a_casting_lamp_s_shadow_falls_through_the_froxels() {
+    let lit = |casting: bool| {
+        let mut f = through_froxels(frame(0.0, 0.08));
+        f.lighting.shadows = Shadows::default();
+        f.push_light(if casting { lamp().casting() } else { lamp() });
+        f.push(
+            Shape::Cube,
+            instance(
+                Vec3::new(-1.2, 1.5, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.05, 1.5, 3.0),
+                LinearStraight::new(0.1, 0.1, 0.1, 1.0),
+            ),
+        );
+        drawn(&mut CpuRaster::new(), f)
+    };
+    let (open, shaded) = (lit(false), lit(true));
+    let beyond = |px: &[u8]| mean(px, 50..70, 12..30)[0];
+    let (o, s) = (beyond(&open), beyond(&shaded));
+    assert!(
+        s + 4.0 < o,
+        "the air past the wall: {o} lit through, {s} shaded"
+    );
+}
+
 struct Fogged;
 
 impl Draw for Fogged {
@@ -297,6 +387,14 @@ impl Draw for Fogged {
             ),
         );
         px.extend(drawn(gpu, f));
+        // Both through froxels.
+        let mut f = through_froxels(frame(2.0, 0.04));
+        f.push_light(lamp());
+        f.fog_volumes.push(FogVolume {
+            color: [0.9; 3],
+            ..FogVolume::smoke(vec3(0.0, 2.0, 0.0), vec3(3.0, 1.2, 1.5))
+        });
+        px.extend(drawn(gpu, f));
         px
     }
 }
@@ -307,7 +405,7 @@ fn fog_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Fogged) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (2 * W * H) as usize,
+            off * 50 < (3 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

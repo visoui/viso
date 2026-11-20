@@ -2834,6 +2834,19 @@ pub fn scene_water_filter_ir() -> ShaderIr {
     )
 }
 
+/// The froxels' sum (`viso_gpu_abi::scene::SceneProgram::FroxelSum`), as
+/// `viso_gpu_abi::scene::shade_froxel_sum` sums them.
+pub fn scene_froxel_sum_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_SHAFTS_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_SHAFTS_HELPERS,
+        SCENE_FROXEL_SUM_FRAGMENT_BODY,
+    )
+}
+
 /// The water's surface into the view's depth
 /// (`viso_gpu_abi::scene::SceneProgram::WaterDepth`): its ring mesh moved
 /// as the water's light moves it, each fragment's depth as
@@ -3362,7 +3375,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 57] {
+pub fn scene_program_irs() -> [ShaderIr; 58] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3421,6 +3434,7 @@ pub fn scene_program_irs() -> [ShaderIr; 57] {
         scene_grass_depth_ir(),
         scene_ssr_depth_down_ir(),
         scene_water_depth_ir(),
+        scene_froxel_sum_ir(),
     ]
 }
 
@@ -7199,9 +7213,15 @@ float4 reach = float4(shafts.reach);
 float4 lights = float4(shafts.lights);
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-// The first full-size pixel the texel covers: where it marches to.
+// The first full-size pixel the texel covers: where it marches to. A
+// froxel: its slice of its cell's ray, marched in one step.
 float2 h = floor(uv / half_texel.xy);
-float2 at = (2.0 * h + float2(0.5)) * texel.xy;
+bool froxel = reach.z > 0.0;
+float rows = max(lights.w, 1.0);
+float slice_k = floor(h.y / rows);
+float2 cell = float2(h.x, h.y - slice_k * rows);
+float2 at = froxel ? min((cell + float2(0.5)) * reach.w * texel.xy, texel.zw)
+    : (2.0 * h + float2(0.5)) * texel.xy;
 float4 fog = float4(u.fog);
 float4 light_dir = float4(u.light_dir);
 float4 light_color = float4(u.light_color);
@@ -7210,10 +7230,13 @@ int steps = int(params.z);
 int volumes = min(int(lights.y), 8);
 float sun_on = light_dir.w > 0.0 ? 1.0 : 0.0;
 float locals = lights.x > 0.5 && lparams.x > 0.0 ? 1.0 : 0.0;
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+float z = froxel ? 0.0
+    : 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
 // Without volumes nothing is hidden, and past white the march keeps the
-// depth it marched to instead, which the upsample weighs it by.
-float kept_depth = volumes == 0 && reach.y > 0.5 ? z : 1.0;
+// depth it marched to instead, which the upsample weighs it by. A
+// froxel's light is summed past white, then tone mapped where it is drawn.
+float kept_depth = volumes == 0 && reach.y > 0.5 && !froxel ? z : 1.0;
+bool linear_out = reach.y > 0.5 || froxel;
 if ((fog.w <= 0.0 && volumes == 0) || params.x <= 0.0 || steps < 1
     || (sun_on < 0.5 && locals < 0.5 && volumes == 0)) {
     return float4(0.0, 0.0, 0.0, kept_depth);
@@ -7231,6 +7254,16 @@ float dt = dist / float(steps);
 // The march's start in its first step: the texel's interleaved gradient
 // noise, turned by the march's own share.
 float jitter = fract(fract(52.982918 * fract(0.06711056 * h.x + 0.00583715 * h.y)) + params.w);
+// A froxel's slice: the slices' bounds spread with the square of their
+// count over the reach.
+float t_from = 0.0;
+if (froxel) {
+    float ra0 = slice_k / reach.z;
+    float ra1 = (slice_k + 1.0) / reach.z;
+    t_from = reach.x * ra0 * ra0;
+    dt = reach.x * (ra1 * ra1 - ra0 * ra0);
+    steps = 1;
+}
 float4 sp = float4(u.shadow_params);
 float4 sa = float4(u.shadow_atlas);
 float4 fm = float4(u.motion);
@@ -7253,7 +7286,7 @@ if (volumes == 0 && locals < 0.5) {
     float sun_left = 1.0;
     float sun_gathered = 0.0;
     for (int i = 0; i < steps; ++i) {
-        float t = (float(i) + jitter) * dt;
+        float t = t_from + (float(i) + jitter) * dt;
         if (t >= amb.z) {
             float py = eye.y + dir.y * t;
             float thick = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (py - fm.y), 80.0)) : fog.w;
@@ -7289,7 +7322,7 @@ if (volumes == 0 && locals < 0.5) {
         }
     }
     float3 sun_light = light_color.xyz * (sun_gathered * sun_phase * params.x * light_dir.w * cam.w);
-    return float4(reach.y > 0.5 ? sun_light : tonemap(sun_light), kept_depth);
+    return float4(linear_out ? sun_light : tonemap(sun_light), kept_depth);
 }
 // The sky's irradiance from above, which the volumes take.
 float3 sky = max(float4(u.sh[0]).xyz + float4(u.sh[1]).xyz - float4(u.sh[6]).xyz - float4(u.sh[8]).xyz,
@@ -7298,7 +7331,7 @@ float left = 1.0;
 float through = 1.0;
 float3 gathered = float3(0.0);
 for (int i = 0; i < steps; ++i) {
-    float t = (float(i) + jitter) * dt;
+    float t = t_from + (float(i) + jitter) * dt;
     float3 p = eye + dir * t;
     float air = 0.0;
     if (t >= amb.z && fog.w > 0.0) {
@@ -7453,7 +7486,58 @@ for (int i = 0; i < steps; ++i) {
     }
 }
 float3 light = gathered * (params.x * cam.w);
-return float4(reach.y > 0.5 ? light : tonemap(light), volumes == 0 ? kept_depth : through);";
+return float4(linear_out ? light : tonemap(light), volumes == 0 ? kept_depth : through);";
+
+/// The froxels' sum: down the texel's cell's ray to the far end of its
+/// slice, each slice's light dimmed by what those before it let through,
+/// the frame's fog as thick as where that slice was lit.
+const SCENE_FROXEL_SUM_FRAGMENT_BODY: &str = "\
+float4 texel = float4(shafts.texel);
+float4 atlas = float4(shafts.march);
+float4 params = float4(shafts.params);
+float4 reach = float4(shafts.reach);
+float4 lights = float4(shafts.lights);
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 h = floor(uv / atlas.xy);
+float rows = max(lights.w, 1.0);
+float slice_k = floor(h.y / rows);
+float2 cell = float2(h.x, h.y - slice_k * rows);
+float2 at = min((cell + float2(0.5)) * reach.w * texel.xy, texel.zw);
+float4 cam = float4(u.camera);
+float3 toward = unproject(float4(shafts.inv_view_proj0), float4(shafts.inv_view_proj1),
+    float4(shafts.inv_view_proj2), float4(shafts.inv_view_proj3),
+    float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), 0.5) - cam.xyz;
+float3 dir = toward / max(length(toward), 0.000001);
+float4 fog = float4(u.fog);
+float4 light_color = float4(u.light_color);
+float4 fm = float4(u.motion);
+float4 amb = float4(u.ambient);
+float3 gathered = float3(0.0);
+float left = 1.0;
+float through = 1.0;
+int slices = int(reach.z);
+for (int i = 0; i < slices; ++i) {
+    float k = float(i);
+    if (k <= slice_k) {
+        float2 st = float2(cell.x, cell.y + k * rows);
+        float4 l = march_tex.sample(linear_samp, (st + float2(0.5)) * atlas.xy, gradient2d(float2(0.0), float2(0.0)));
+        float ra0 = k / reach.z;
+        float ra1 = (k + 1.0) / reach.z;
+        float span_dt = reach.x * (ra1 * ra1 - ra0 * ra0);
+        float jitter = fract(fract(52.982918 * fract(0.06711056 * st.x + 0.00583715 * st.y)) + params.w);
+        float t = reach.x * ra0 * ra0 + jitter * span_dt;
+        float air = 0.0;
+        if (t >= amb.z && fog.w > 0.0) {
+            float py = cam.y + dir.y * t;
+            air = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (py - fm.y), 80.0)) : fog.w;
+        }
+        gathered = gathered + l.xyz * left;
+        left = left * exp(-air * span_dt) * l.w;
+        through = through * l.w;
+    }
+}
+return float4(gathered, through);";
 
 const SCENE_SHAFTS_FRAGMENT_BODY: &str = "\
 float4 texel = float4(shafts.texel);
@@ -7463,6 +7547,46 @@ float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
 float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+// Through froxels, their sum where the view's depth ends the pixel's ray:
+// the four cells about it weighed bilinearly, between the two slices' ends
+// about that depth.
+if (reach.z > 0.0) {
+    float4 fcam = float4(u.camera);
+    float4 flights = float4(shafts.lights);
+    float2 fndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float fdist = reach.x;
+    if (z > 0.0) {
+        float3 fp = unproject(float4(shafts.inv_view_proj0), float4(shafts.inv_view_proj1),
+            float4(shafts.inv_view_proj2), float4(shafts.inv_view_proj3), fndc, z);
+        fdist = min(length(fp - fcam.xyz), reach.x);
+    }
+    float fslices = reach.z;
+    float fu = sqrt(max(fdist / max(reach.x, 0.000001), 0.0)) * fslices;
+    float fk = min(floor(fu), fslices);
+    float ffr = fu - fk;
+    float2 fc = uv / (texel.xy * reach.w) - float2(0.5);
+    float2 fbase = floor(fc);
+    float2 ff = fc - fbase;
+    float4 fl = float4(0.0);
+    for (int q = 0; q < 4; ++q) {
+        float2 qo = float2(float(q & 1), float(q / 2));
+        float2 qc = clamp(fbase + qo, float2(0.0), flights.zw - float2(1.0));
+        float2 qw = mix(float2(1.0) - ff, ff, qo);
+        float4 fa = float4(0.0, 0.0, 0.0, 1.0);
+        if (fk >= 1.0) {
+            float2 sa = float2(qc.x, qc.y + min(fk - 1.0, fslices - 1.0) * flights.w);
+            fa = march_tex.sample(linear_samp, (sa + float2(0.5)) * half_texel.xy, gradient2d(float2(0.0), float2(0.0)));
+        }
+        float2 sb = float2(qc.x, qc.y + min(fk, fslices - 1.0) * flights.w);
+        float4 fbv = march_tex.sample(linear_samp, (sb + float2(0.5)) * half_texel.xy, gradient2d(float2(0.0), float2(0.0)));
+        fl = fl + mix(fa, fbv, ffr) * (qw.x * qw.y);
+    }
+    float3 flit = reach.y > 0.5 ? fl.xyz : tonemap(fl.xyz);
+    float3 fkept = c.xyz * fl.w;
+    float3 frgb = reach.y > 0.5 ? fkept + flit : fkept + flit * (float3(1.0) - fkept);
+    float falpha = max(c.w, min(max(frgb.x, max(frgb.y, frgb.z)), 1.0));
+    return float4(frgb, falpha);
+}
 
 // The march's four nearest texels, each weighed bilinearly and by how near
 // the depth it marched to is the pixel's.

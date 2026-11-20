@@ -990,6 +990,50 @@ fn what_grass_costs() {
     }
 }
 
+/// What lighting the air froxel by froxel costs against the march, with
+/// more lights and volumes. Run by hand, in release.
+#[test]
+#[ignore]
+fn what_froxels_cost() {
+    let on = Shadows::default();
+    let smoke = [
+        FogVolume::smoke(vec3(-6.0, 3.0, 0.0), vec3(5.0, 3.0, 5.0)),
+        FogVolume::mist(vec3(6.0, 1.0, 4.0), vec3(8.0, 1.0, 8.0)),
+    ];
+    for _ in 0..6 {
+        for (name, lights, froxels, volumes) in [
+            ("march, 8 lights", 8, false, &[][..]),
+            ("froxels, 8 lights", 8, true, &[][..]),
+            ("march, 8 lights + smoke", 8, false, &smoke[..]),
+            ("froxels, 8 lights + smoke", 8, true, &smoke[..]),
+            ("march, 32 lights + smoke", 32, false, &smoke[..]),
+            ("froxels, 32 lights + smoke", 32, true, &smoke[..]),
+        ] {
+            let post = Post {
+                shafts: LightShafts {
+                    froxels,
+                    ..LightShafts::HAZE
+                },
+                ..Post::TEMPORAL
+            };
+            run_through_with(
+                name,
+                lights,
+                0,
+                false,
+                on,
+                post,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                volumes,
+                None,
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn what_smoke_costs() {

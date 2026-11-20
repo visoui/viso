@@ -105,6 +105,18 @@ pub struct Post {
 /// nothing. Each pixel's march starts a step's share in by its noise, and
 /// with TAA that share turns every fill, so the resolve smooths the steps
 /// out.
+///
+/// Through [`froxels`](Self::froxels) the air is lit once per froxel
+/// instead: a cell of the picture a 45th of its height across, at least 4
+/// pixels and at most [`FROXEL_CELL`], sliced
+/// [`FROXEL_SLICES`] times along its ray over the reach, the slices growing
+/// with the square of their count. Each slice is lit at one point (started
+/// in by its noise as a step is), the slices summed down each cell's ray,
+/// and each pixel reads the sum where its depth ends its ray, between the
+/// four cells about it. Its cost follows the cells, not the pixels times
+/// the steps, so many lights and volumes cost little more than a few; the
+/// shafts are as fine as a cell. Without half floats to draw into, the
+/// march draws instead.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightShafts {
     /// How much of the light the fog takes it scatters toward the eye: `1`
@@ -120,6 +132,28 @@ pub struct LightShafts {
     /// Whether the point and spot lights scatter in the fog too, each by
     /// the lights its cluster lists at every step.
     pub local_lights: bool,
+    /// Whether the air is lit froxel by froxel rather than marched pixel
+    /// by pixel; [`steps`](Self::steps) is then unread.
+    pub froxels: bool,
+}
+
+/// The most pixels of the picture across a froxel's cell.
+pub const FROXEL_CELL: u32 = 16;
+
+/// The slices along a froxel cell's ray.
+pub const FROXEL_SLICES: u32 = 64;
+
+/// The pixels across a froxel's cell of a picture of `size`: a 45th of
+/// its height, from 4 to [`FROXEL_CELL`].
+pub(crate) fn froxel_cell(size: [u32; 2]) -> u32 {
+    (size[1] / 45).clamp(4, FROXEL_CELL)
+}
+
+/// The froxels' cells across and down a picture of `size`; their atlas
+/// stacks the slices down.
+pub(crate) fn froxel_grid(size: [u32; 2]) -> [u32; 2] {
+    let cell = froxel_cell(size);
+    size.map(|n| n.div_ceil(cell).max(1))
 }
 
 impl LightShafts {
@@ -129,6 +163,7 @@ impl LightShafts {
         steps: 16,
         reach: 64.0,
         local_lights: true,
+        froxels: false,
     };
 
     /// A haze the sun shines through.
@@ -625,8 +660,11 @@ pub(crate) const SHOWN: usize = usize::MAX - 15;
 pub(crate) const SHOWN_AGAIN: usize = usize::MAX - 16;
 /// The picture with the light shafts, which the chain past them reads.
 pub(crate) const SHAFTED: usize = usize::MAX - 17;
-/// The light shafts' march, half the picture's size.
+/// The light shafts' march, half the picture's size; through froxels each
+/// froxel's light, in their atlas.
 pub(crate) const SHAFT_LIGHT: usize = usize::MAX - 18;
+/// The froxels' sum down each cell's ray, in their atlas.
+pub(crate) const FROXELS: usize = usize::MAX - 19;
 
 /// How much of each fill's picture the resolve keeps.
 pub(crate) const TAA_KEEP: f32 = 0.1;
@@ -680,6 +718,10 @@ pub(crate) enum StepKind {
     /// picture with them.
     ShaftMarch,
     Shafts,
+    /// Through froxels: each froxel's light, and their sum down each
+    /// cell's ray.
+    FroxelLight,
+    FroxelSum,
     /// The frame's pass of this index.
     Pass(u8),
 }
@@ -847,6 +889,27 @@ pub(crate) fn steps(
     (extra, steps)
 }
 
+/// `steps` lighting the air froxel by froxel: the march lighting each
+/// froxel, then their sum, which the shafts over the picture read.
+pub(crate) fn with_froxels(steps: &mut Vec<Step>) {
+    let Some(at) = steps.iter().position(|s| s.kind == StepKind::ShaftMarch) else {
+        return;
+    };
+    steps[at].kind = StepKind::FroxelLight;
+    steps.insert(
+        at + 1,
+        Step {
+            kind: StepKind::FroxelSum,
+            source: 0,
+            second: Some(SHAFT_LIGHT),
+            target: FROXELS,
+        },
+    );
+    for s in steps.iter_mut().filter(|s| s.kind == StepKind::Shafts) {
+        s.second = Some(FROXELS);
+    }
+}
+
 /// `steps` through a frame's passes: those of `light` (the frame's pass
 /// indices, in order) just before the glow, the meter and the last pass,
 /// reading what they read and handing them what they leave; those of
@@ -948,7 +1011,7 @@ fn bloom_steps(blooms: usize) -> (usize, Vec<Step>) {
 /// the picture, `k + 1` the downsample `k` and the upsample the size of
 /// it.
 pub(crate) fn level(t: usize, blooms: usize) -> u32 {
-    if t == UNFOCUSED || t == DEFOCUSED || t == SHAFT_LIGHT {
+    if t == UNFOCUSED || t == DEFOCUSED || t == SHAFT_LIGHT || t == FROXELS {
         1
     } else if t == 0 || t >= SHAFTED {
         0
@@ -1008,6 +1071,8 @@ pub(crate) fn uniforms(
         | StepKind::MotionBlur
         | StepKind::ShaftMarch
         | StepKind::Shafts
+        | StepKind::FroxelLight
+        | StepKind::FroxelSum
         | StepKind::Pass(_) => false,
         StepKind::Last => post.fxaa,
     };
@@ -1139,9 +1204,24 @@ pub(crate) fn shaft_uniforms(
     inv_view_proj: [f32; 16],
     turn: f32,
     volumes: (usize, [[f32; 4]; 4 * FOG_VOLUMES]),
+    froxels: bool,
 ) -> ShaftUniforms {
     let u = level_used(used, size, 0);
-    let (hs, hu) = (level_size(size, 1), level_used(used, size, 1));
+    let (mut hs, mut hu) = (level_size(size, 1), level_used(used, size, 1));
+    let cells = froxel_grid(size);
+    if froxels {
+        hs = [cells[0], cells[1] * FROXEL_SLICES];
+        hu = hs;
+    }
+    let (slices, cell, across) = if froxels {
+        (
+            FROXEL_SLICES as f32,
+            froxel_cell(size) as f32,
+            cells.map(|n| n as f32),
+        )
+    } else {
+        (0.0, 0.0, [0.0; 2])
+    };
     ShaftUniforms {
         inv_view_proj,
         texel: [
@@ -1162,12 +1242,17 @@ pub(crate) fn shaft_uniforms(
             shafts.steps.min(SHAFT_STEPS) as f32,
             turn,
         ],
-        reach: [shafts.reach.max(0.0), f32::from(u8::from(hdr)), 0.0, 0.0],
+        reach: [
+            shafts.reach.max(0.0),
+            f32::from(u8::from(hdr)),
+            slices,
+            cell,
+        ],
         lights: [
             f32::from(u8::from(shafts.local_lights)),
             volumes.0 as f32,
-            0.0,
-            0.0,
+            across[0],
+            across[1],
         ],
         volumes: volumes.1,
     }
@@ -1474,9 +1559,41 @@ mod tests {
             [0.0; 16],
             0.25,
             (0, [[0.0; 4]; 4 * FOG_VOLUMES]),
+            false,
         );
         assert_eq!(u.march, [1.0 / 32.0, 1.0 / 16.0, 25.0, 16.0]);
         assert_eq!(u.params, [1.0, 0.6, 16.0, 0.25]);
+        assert_eq!((u.reach[2], u.lights[2]), (0.0, 0.0));
+        // Through froxels: the cells over the picture, the slices stacked
+        // down their atlas, the sum between the march and the shafts.
+        let f = shaft_uniforms(
+            &LightShafts::HAZE,
+            [64, 40],
+            [49, 31],
+            true,
+            [0.0; 16],
+            0.25,
+            (0, [[0.0; 4]; 4 * FOG_VOLUMES]),
+            true,
+        );
+        assert_eq!(f.reach[2..], [FROXEL_SLICES as f32, 4.0]);
+        assert_eq!(f.lights[2..], [16.0, 10.0]);
+        let rows = 10.0 * FROXEL_SLICES as f32;
+        assert_eq!(f.march, [1.0 / 16.0, 1.0 / rows, 16.0, rows]);
+        assert_eq!(froxel_grid([1280, 720]), [80, 45]);
+        assert_eq!(froxel_grid([3840, 2160]), [240, 135]);
+        let mut froxels = chain.clone();
+        with_froxels(&mut froxels);
+        let kinds: Vec<_> = froxels.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds[..3],
+            [StepKind::FroxelLight, StepKind::FroxelSum, StepKind::Shafts]
+        );
+        assert_eq!(
+            (froxels[1].second, froxels[1].target),
+            (Some(SHAFT_LIGHT), FROXELS)
+        );
+        assert_eq!(froxels[2].second, Some(FROXELS));
         assert!(LightShafts::HAZE.on() && !LightShafts::OFF.on());
         assert!(
             Post {
