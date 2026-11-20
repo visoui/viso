@@ -881,3 +881,63 @@ fn a_skipped_sequence_ends_as_it_would_with_nothing_cued() {
     assert_eq!(stage.look().bars, 0.12);
     assert!(stage.cues().is_empty(), "the coin passed by");
 }
+
+#[test]
+fn a_carve_hides_its_target_s_model_and_holds_the_cut_in_its_own_space() {
+    let source = format!(
+        "{IMPORTS}import viso::game::kit::{{CarveOp, Model}};\n{}",
+        r#"
+export system Carving implements QuickGame {
+    state ticks = 0;
+
+    action start(cx: QuickStart) {
+        let wall = cx.spawn(Bundle::prefab(Prefab::wall).at(Vec3F32::new(2.0f32, 1.5f32, 0.0f32)));
+        cx.kit.carve(wall, CarveOp::subtract, Model::cube, Vec3F32::new(3.0f32, 1.0f32, 0.0f32), Vec3F32::new(1.0f32, 1.0f32, 2.0f32));
+        cx.kit.carve(wall, CarveOp::union, Model::sphere, Vec3F32::new(2.0f32, 3.0f32, 0.0f32), Vec3F32::new(1.0f32, 1.0f32, 1.0f32));
+    }
+
+    action fixed(frame: QuickFrame) {
+        ticks += 1;
+    }
+}
+"#
+    );
+    let run = || {
+        let mut game = game_for(&source, 3);
+        game.step(5);
+        game
+    };
+    let game = run();
+    let wall = entities(&game)
+        .into_iter()
+        .find(|e| e.half_extents.x == 2.0)
+        .expect("the wall");
+    assert_eq!(wall.model, Model::Hidden, "drawn by its carved solid");
+    let world = game.world();
+    let store = world.store();
+    assert_eq!(
+        store.get::<viso_game::Carved>(wall.id).map(|c| c.model),
+        Some(Model::Cube as u16)
+    );
+    let c = store.component::<viso_game::Carve>().expect("carves");
+    let mut carves: Vec<(viso_game::EntityId, viso_game::Carve)> = Vec::new();
+    for t in store.matching(&[c], &[]) {
+        let table = store.table(t);
+        for p in 0..table.pages() {
+            let rows = table.column::<viso_game::Carve>(p).expect("a column");
+            carves.extend(table.entities(p).iter().copied().zip(rows.iter().copied()));
+        }
+    }
+    carves.sort_by_key(|(e, _)| *e);
+    assert_eq!(carves.len(), 2);
+    let [(_, cut), (_, added)] = [carves[0], carves[1]];
+    assert_eq!(cut.target, wall.id);
+    // About the wall's centre, and half the size asked.
+    assert_eq!(cut.at.to_array(), [1.0, -0.5, 0.0]);
+    assert_eq!(cut.half.to_array(), [0.5, 0.5, 1.0]);
+    assert_eq!(cut.shape, Model::Cube as u16);
+    assert_eq!(added.op, viso_game::kit::CarveOp::Union as u16);
+    assert_eq!(added.at.to_array(), [0.0, 1.5, 0.0]);
+    drop(store);
+    assert_eq!(game.snapshot().hash(), run().snapshot().hash());
+}

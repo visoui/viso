@@ -265,7 +265,7 @@ fn composite(model: Model) -> Option<([f32; 3], &'static [Part])> {
 }
 
 /// The shape and color of a model drawn as one shape stretched to the body.
-fn single(model: Model) -> (Shape, [f32; 3]) {
+pub(crate) fn single(model: Model) -> (Shape, [f32; 3]) {
     match model {
         Model::Capsule => (Shape::Capsule, [0.9, 0.58, 0.3]),
         Model::Sphere => (Shape::Sphere, [0.85, 0.35, 0.3]),
@@ -285,7 +285,7 @@ fn single(model: Model) -> (Shape, [f32; 3]) {
 }
 
 /// The linear part of a body's turn: the model's `-z` along its facing.
-fn turn(facing: [f32; 2]) -> [[f32; 3]; 3] {
+pub(crate) fn turn(facing: [f32; 2]) -> [[f32; 3]; 3] {
     let [fx, fz] = facing;
     if fx == 0.0 && fz == 0.0 {
         return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -656,6 +656,10 @@ pub struct WorldScene {
     softs: Vec<DrawnSoft>,
     /// The ropes' tubes as last drawn: each path, its mesh and vertices.
     tubes: Vec<(crate::tube::TubePath, Arc<SceneMesh>, Vec<SceneVertex>)>,
+    /// The carved bodies as last drawn: each body, its solid and the group
+    /// placing it, and whether they were drawn flat.
+    carved: Vec<(crate::carve::CarvedBody, Arc<SceneMesh>, Arc<SceneGroup>)>,
+    carved_flat: bool,
     /// The entities their ragdolls' bodies pose.
     ragdolls: crate::ragdoll::Ragdolls,
     shapes: Vec<DebugShape>,
@@ -1307,6 +1311,10 @@ impl WorldScene {
         let tubes = crate::tube::tubes(scheduler.world(), alpha);
         let same_tubes = self.tubes.len() == tubes.len()
             && self.tubes.iter().zip(&tubes).all(|(d, t)| d.0 == *t);
+        let carved = crate::carve::carved(scheduler.world(), alpha);
+        let same_carved = self.carved_flat == view.flat
+            && self.carved.len() == carved.len()
+            && self.carved.iter().zip(&carved).all(|(d, c)| d.0 == *c);
         let same_softs = self.softs.len() == stage.softs().count()
             && self.softs.iter().zip(stage.softs()).all(|(d, s)| d.is(s));
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
@@ -1335,6 +1343,7 @@ impl WorldScene {
             && same_debris
             && same_softs
             && same_tubes
+            && same_carved
             && same_shapes
             && same_lights
             && same_bars
@@ -1374,6 +1383,30 @@ impl WorldScene {
                 };
                 self.tubes.push((path, mesh, vertices));
             }
+        }
+        if !same_carved {
+            // A body drawn before keeps its solid while its carves do, and
+            // its group while it also stays where it was.
+            let mut was = core::mem::take(&mut self.carved);
+            let flat = self.carved_flat == view.flat;
+            for body in carved {
+                let held = was
+                    .iter()
+                    .position(|d| d.0.target == body.target && d.0.same_solid(&body));
+                let (mesh, group) = match held.map(|k| was.swap_remove(k)) {
+                    Some((d, mesh, group)) if flat && d == body => (mesh, Some(group)),
+                    Some((_, mesh, _)) => (mesh, None),
+                    None => (crate::carve::solid(&body), None),
+                };
+                let group = group.unwrap_or_else(|| {
+                    let mut g = SceneGroup::new();
+                    let place = instance(&body.linear(), body.at, [1.0; 3]);
+                    g.push_mesh(&mesh, material(view.flat), place);
+                    Arc::new(g)
+                });
+                self.carved.push((body, mesh, group));
+            }
+            self.carved_flat = view.flat;
         }
         if !same_softs {
             // A prop drawn before keeps its mesh while its shape does.
@@ -1627,6 +1660,9 @@ impl WorldScene {
             const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
             let place = instance(&IDENTITY, [0.0; 3], path.color);
             frame.push_deformed(mesh, material(view.flat), place, vertices);
+        }
+        for (_, _, group) in &self.carved {
+            frame.push_group(group);
         }
         for shape in &self.shapes {
             push_debug(frame, shape);

@@ -352,6 +352,23 @@ crate::component! {
 }
 
 crate::component! {
+    "viso::game::kit::Carve",
+    /// A carve of `target`'s solid (`kit.carve`): a `shape` (a
+    /// [`Model`](crate::kit::Model) index) of half extents `half` centred
+    /// `at` in the target's own space, applied by `op` (a
+    /// [`CarveOp`](crate::kit::CarveOp) index). A target's carves apply in
+    /// the order of their entities.
+    pub struct Carve { pub target: EntityId, pub shape: u16, pub op: u16, pub at: Vec3, pub half: Vec3 }
+}
+
+crate::component! {
+    "viso::game::kit::Carved",
+    /// The model a carved body is drawn as the solid of, carves and all,
+    /// in place of its [`Appearance`] (`kit.carve`).
+    pub struct Carved { pub model: u16 }
+}
+
+crate::component! {
     "viso::game::physics::Bone",
     /// A body of a ragdoll (`kit.ragdoll`): node `node` of `owner`'s model
     /// rides it, placed in the body's space at `at`, turned `rot` and

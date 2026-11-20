@@ -84,8 +84,9 @@ pub use stream::{
 
 pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
-    Appearance, AssetModel, Body, Bone, Character, Collider, Facing, GlobalTransform, Joint, Keyed,
-    NOBODY, Parent, Ragdoll, Tags, Transform, Tube, Vehicle, Velocity,
+    Appearance, AssetModel, Body, Bone, Carve, Carved, Character, Collider, Facing,
+    GlobalTransform, Joint, Keyed, NOBODY, Parent, Ragdoll, Tags, Transform, Tube, Vehicle,
+    Velocity,
 };
 pub(crate) use cursor::CURSOR_METHODS;
 pub use geometry::CollisionShape;
@@ -1099,6 +1100,8 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     c(s.register::<Tube>());
     c(s.register::<Bone>());
     c(s.register::<Ragdoll>());
+    c(s.register::<Carve>());
+    c(s.register::<Carved>());
     (s, ids)
 }
 

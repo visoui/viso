@@ -177,6 +177,10 @@ impl Plane {
 /// and the box of all of them.
 struct Solid {
     tris: Vec<[Vert; 3]>,
+    /// Each triangle's corners' indices into its mesh's vertices.
+    corners: Vec<[u32; 3]>,
+    /// Its mesh's vertices, placed and snapped.
+    verts: Vec<Vert>,
     planes: Vec<Plane>,
     boxes: Vec<(V3, V3)>,
     lo: V3,
@@ -234,16 +238,19 @@ impl Solid {
             .collect();
         let mut solid = Solid {
             tris: Vec::new(),
+            corners: Vec::new(),
+            verts: Vec::new(),
             planes: Vec::new(),
             boxes: Vec::new(),
             lo: [f64::MAX; 3],
             hi: [f64::MIN; 3],
         };
         for t in mesh.indices.as_chunks::<3>().0 {
-            let mut t = t.map(|i| verts[i as usize]);
+            let mut corners = *t;
             if mirrored {
-                t.swap(1, 2);
+                corners.swap(1, 2);
             }
+            let t = corners.map(|i| verts[i as usize]);
             // A triangle of no area bounds nothing.
             let Some(plane) = Plane::of(&t) else {
                 continue;
@@ -255,9 +262,11 @@ impl Solid {
                 solid.hi[k] = solid.hi[k].max(hi[k]);
             }
             solid.tris.push(t);
+            solid.corners.push(corners);
             solid.planes.push(plane);
             solid.boxes.push((lo, hi));
         }
+        solid.verts = verts;
         solid
     }
 
@@ -712,7 +721,7 @@ impl SceneMesh {
             for (i, t) in solid.tris.iter().enumerate() {
                 if let Some(side) = whole[i] {
                     if keep(first, side) {
-                        out.push_whole(t, flip);
+                        out.push_whole(t, flip, first.then_some(solid.corners[i]));
                     }
                     continue;
                 }
@@ -792,7 +801,7 @@ impl SceneMesh {
         }
         // Points nearer than half the grid apart are one: a crossing the
         // two sides worked out a hair apart, or a sliver between them.
-        out.mesh(eps, step * 0.5)
+        out.mesh(eps, step * 0.5, &a.verts)
     }
 }
 
@@ -811,10 +820,16 @@ fn whole_sides(
     let key = |v: &Vert| v.p.map(f64::to_bits);
     // The uncut near triangles' edges, each to its triangle.
     let mut edges: HashMap<([u64; 3], [u64; 3]), u32> = HashMap::default();
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     for i in (0..n).filter(|&i| uncut(i)) {
         let t = &solid.tris[i];
         for k in 0..3 {
             edges.insert((key(&t[k]), key(&t[(k + 1) % 3])), i as u32);
+        }
+        let (l, h) = solid.boxes[i];
+        for k in 0..3 {
+            lo[k] = lo[k].min(l[k]);
+            hi[k] = hi[k].max(h[k]);
         }
     }
     let mut parent: Vec<u32> = (0..n as u32 + 1).collect();
@@ -841,6 +856,11 @@ fn whole_sides(
             }
             i as u32
         } else {
+            // A far one meets an uncut one edge to edge only within their
+            // box.
+            if !overlap(solid.boxes[i], (lo, hi), 0.0) {
+                continue;
+            }
             outside
         };
         let t = &solid.tris[i];
@@ -1178,6 +1198,10 @@ fn ray_meets(from: V3, dir: V3, t: &[Vert; 3]) -> Option<f64> {
 struct Pieces {
     polys: Vec<Vec<Vert>>,
     whole: Vec<[Vert; 3]>,
+    /// The first solid's whole triangles as they were, with their corners.
+    first: Vec<([Vert; 3], [u32; 3])>,
+    /// The corners of those far from the pieces.
+    far: Vec<[u32; 3]>,
 }
 
 /// `poly` turned inside out.
@@ -1221,63 +1245,56 @@ impl Pieces {
             .collect()
     }
 
-    fn push_whole(&mut self, t: &[Vert; 3], flip: bool) {
+    /// A whole triangle, with its corners' indices into the first
+    /// solid's vertices where it is one of that solid's as it was.
+    fn push_whole(&mut self, t: &[Vert; 3], flip: bool, corners: Option<[u32; 3]>) {
         let mut t = *t;
         if flip {
             flipped(&mut t);
         }
-        self.whole.push(t);
+        match corners {
+            Some(c) if !flip => self.first.push((t, c)),
+            _ => self.whole.push(t),
+        }
+    }
+
+    /// Of the first solid's whole triangles, those with a corner within
+    /// `margin` of the pieces' box go with the other whole ones, which the
+    /// welds, the clusters and the closing look at; the rest, which nothing
+    /// they do can reach, are left as they are.
+    fn part_far(&mut self, margin: f64) {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for v in self.polys.iter().flatten() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.p[k] - margin);
+                hi[k] = hi[k].max(v.p[k] + margin);
+            }
+        }
+        let inside = |p: V3| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]);
+        let mut far = Vec::with_capacity(self.first.len());
+        for (t, c) in self.first.drain(..) {
+            if t.iter().any(|v| inside(v.p)) {
+                self.whole.push(t);
+            } else {
+                far.push(c);
+            }
+        }
+        self.far = far;
     }
 
     /// Its pieces as one mesh: each edge a cut left a vertex on its far
     /// side given that vertex, then each piece in triangles.
-    fn mesh(mut self, eps: f64, near: f64) -> SceneMesh {
+    fn mesh(mut self, eps: f64, near: f64, verts: &[Vert]) -> SceneMesh {
+        self.part_far(2.0 * (eps + near));
         self.weld(eps);
         self.close(eps);
         self.cluster(near);
-        let mut ids: HashMap<[u32; 18], u32> = HashMap::default();
-        let mut vertices = Vec::new();
-        let mut colors = Vec::new();
-        let mut extras_uv1 = Vec::new();
-        let mut indices = Vec::new();
-        let mut id = |v: &Vert| -> u32 {
-            let p = narrow(v.p);
-            let key: [u32; 18] = [
-                p[0],
-                p[1],
-                p[2],
-                v.n[0],
-                v.n[1],
-                v.n[2],
-                v.uv[0],
-                v.uv[1],
-                v.tangent[0],
-                v.tangent[1],
-                v.tangent[2],
-                v.tangent[3],
-                v.uv1[0],
-                v.uv1[1],
-                v.color[0],
-                v.color[1],
-                v.color[2],
-                v.color[3],
-            ]
-            .map(f32::to_bits);
-            *ids.entry(key).or_insert_with(|| {
-                let t = unit32([v.tangent[0], v.tangent[1], v.tangent[2]]);
-                vertices.push(SceneVertex {
-                    position: p,
-                    normal: unit32(v.n),
-                    uv: v.uv,
-                    tangent: [t[0], t[1], t[2], v.tangent[3].signum()],
-                });
-                colors.push(v.color);
-                extras_uv1.push(v.uv1);
-                vertices.len() as u32 - 1
-            })
-        };
+        let mut out = Assembly::default();
         for t in &self.whole {
-            indices.extend(t.iter().map(&mut id));
+            for v in t {
+                let i = out.id(v);
+                out.indices.push(i);
+            }
         }
         for poly in &self.polys {
             for [a, b, c] in triangulate(poly) {
@@ -1286,11 +1303,37 @@ impl Pieces {
                 if pa == pb || pb == pc || pc == pa {
                     continue;
                 }
-                indices.extend([id(&a), id(&b), id(&c)]);
+                let t = [out.id(&a), out.id(&b), out.id(&c)];
+                out.indices.extend(t);
             }
         }
-        let mut mesh = SceneMesh::new(vertices, &colors, &indices);
-        for (e, uv1) in mesh.extras.iter_mut().zip(extras_uv1) {
+        // The far triangles by their corners: one vertex each corner made,
+        // keyed as the rest only where one of theirs may be the same.
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for v in self
+            .polys
+            .iter()
+            .flatten()
+            .chain(self.whole.iter().flatten())
+        {
+            for k in 0..3 {
+                lo[k] = lo[k].min(v.p[k]);
+                hi[k] = hi[k].max(v.p[k]);
+            }
+        }
+        let among = |p: V3| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]);
+        let mut made = vec![u32::MAX; verts.len()];
+        for c in &self.far {
+            for &i in c {
+                let v = &verts[i as usize];
+                if made[i as usize] == u32::MAX {
+                    made[i as usize] = if among(v.p) { out.id(v) } else { out.push(v) };
+                }
+                out.indices.push(made[i as usize]);
+            }
+        }
+        let mut mesh = SceneMesh::new(out.vertices, &out.colors, &out.indices);
+        for (e, uv1) in mesh.extras.iter_mut().zip(out.uv1) {
             e.uv1 = uv1;
         }
         mesh
@@ -1522,6 +1565,65 @@ impl Pieces {
                 *poly = grown;
             }
         }
+    }
+}
+
+/// The result's vertices as they are made, one for each different
+/// vertex, and its triangles' corners.
+#[derive(Default)]
+struct Assembly {
+    ids: HashMap<[u32; 18], u32>,
+    vertices: Vec<SceneVertex>,
+    colors: Vec<[f32; 4]>,
+    uv1: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+impl Assembly {
+    /// A vertex of `v`'s.
+    fn push(&mut self, v: &Vert) -> u32 {
+        let t = unit32([v.tangent[0], v.tangent[1], v.tangent[2]]);
+        self.vertices.push(SceneVertex {
+            position: narrow(v.p),
+            normal: unit32(v.n),
+            uv: v.uv,
+            tangent: [t[0], t[1], t[2], v.tangent[3].signum()],
+        });
+        self.colors.push(v.color);
+        self.uv1.push(v.uv1);
+        self.vertices.len() as u32 - 1
+    }
+
+    /// The vertex of `v`'s, made once for all alike.
+    fn id(&mut self, v: &Vert) -> u32 {
+        let p = narrow(v.p);
+        let key: [u32; 18] = [
+            p[0],
+            p[1],
+            p[2],
+            v.n[0],
+            v.n[1],
+            v.n[2],
+            v.uv[0],
+            v.uv[1],
+            v.tangent[0],
+            v.tangent[1],
+            v.tangent[2],
+            v.tangent[3],
+            v.uv1[0],
+            v.uv1[1],
+            v.color[0],
+            v.color[1],
+            v.color[2],
+            v.color[3],
+        ]
+        .map(f32::to_bits);
+        if let Some(&i) = self.ids.get(&key) {
+            return i;
+        }
+        let i = self.push(v);
+        self.ids.insert(key, i);
+        i
     }
 }
 

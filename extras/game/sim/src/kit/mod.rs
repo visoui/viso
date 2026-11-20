@@ -33,6 +33,7 @@
 mod air;
 pub mod anim;
 pub mod camera;
+pub mod carve;
 pub mod clip;
 pub mod codec;
 pub mod debris;
@@ -70,6 +71,7 @@ pub use anim::{
     When,
 };
 pub use camera::{Camera, CameraRig, CameraView, RigKind};
+pub use carve::{CarveOp, carvable};
 pub use clip::{
     BankSlot, Clip, ClipBank, SoundError, WavError, decode_sound, decode_wav, stream_sound,
 };
@@ -308,7 +310,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 100] = [
+static KIT_METHODS: [NativeFunction; 101] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -402,6 +404,11 @@ static KIT_METHODS: [NativeFunction; 100] = [
     simulation(
         viso_behavior::native!(action "rope" |_cx, this: Obj<Kit>, a: EntityId, b: EntityId, links: i64, radius: f64, color: Vec3| -> Vec<EntityId> {
             this.world.rope(a, b, links, radius as f32, color)
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "carve" |_cx, this: Obj<Kit>, target: EntityId, op: CarveOp, shape: Model, at: Vec3, size: Vec3| -> EntityId {
+            this.world.carve(target, op, shape, at, size)
         }),
     ),
     simulation(
@@ -1101,6 +1108,7 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::enumeration("Sfx", Sfx::VARIANTS),
         NativeType::enumeration("Wave", Wave::VARIANTS),
         NativeType::enumeration("HapticSpot", HapticSpot::VARIANTS),
+        NativeType::enumeration("CarveOp", CarveOp::VARIANTS),
     ],
     traits: &[],
     derives: &[],
@@ -1142,6 +1150,7 @@ pub const SIMULATION_METHODS: &[&str] = &[
     "drive",
     "vehicle",
     "rope",
+    "carve",
     "ragdoll",
     "unragdoll",
     "facing",

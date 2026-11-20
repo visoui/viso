@@ -278,18 +278,20 @@ fn how_long_two_balls_take() {
         (ball(4, RED), ball(2, BLUE), placed([0.0, 1.0, 0.0], 0.2)),
         (ball(5, RED), ball(3, BLUE), placed([0.0, 1.0, 0.0], 0.1)),
     ] {
-        let t = std::time::Instant::now();
-        let runs = 10;
+        // The fastest of thirty: the least the machine's other work added.
         let mut m = a.clone();
-        for _ in 0..runs {
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..30 {
+            let t = std::time::Instant::now();
             m = a.boolean(Boolean::Subtract, &b, place);
+            best = best.min(t.elapsed());
         }
         eprintln!(
             "{} less {} triangles to {} in {:?}",
             a.indices().len() / 3,
             b.indices().len() / 3,
             m.indices().len() / 3,
-            t.elapsed() / runs
+            best
         );
         assert!(closed(&m));
     }

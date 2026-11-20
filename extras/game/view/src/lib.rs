@@ -18,6 +18,7 @@ mod anim;
 mod audio;
 #[cfg(not(target_family = "wasm"))]
 mod capture;
+mod carve;
 mod editor;
 mod flat;
 mod plugins;

@@ -190,8 +190,8 @@ pub use timer::{Cooldown, TickTimer};
 pub use viso_behavior::CollisionDelivery;
 pub use world::motion::keep_in_place;
 pub use world::{
-    ActivityConfig, Appearance, AssetModel, Body, BodyKind, Bone, Bundle, COMPONENT_DERIVE,
-    Character, Collider, CollisionShape, EVENT_DERIVE, EntityId, Extracted, Facing,
+    ActivityConfig, Appearance, AssetModel, Body, BodyKind, Bone, Bundle, COMPONENT_DERIVE, Carve,
+    Carved, Character, Collider, CollisionShape, EVENT_DERIVE, EntityId, Extracted, Facing,
     GAME_TAG_DERIVE, GRAVITY, GameTag, GameWorld, GlobalTransform, Joint, JointKind, Keyed,
     LevelReload, NOBODY, Parent, Ragdoll, Removed, RenderSlot, RenderSlots, ResidentCell,
     ResidentStatic, STEP_UP, Shape, ShapeKind, StaticCellKey, StaticCells, StreamCell, StreamCells,
