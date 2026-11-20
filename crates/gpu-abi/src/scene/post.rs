@@ -948,7 +948,7 @@ pub fn shade_shaft_march(
                     lit *= cone * cone;
                 }
                 if lp[3] < 0.0 && lit > 0.0 {
-                    lit *= light_reach(frame, li, [lp[0], lp[1], lp[2]], p, tex);
+                    lit *= light_reach(frame, li, [lp[0], lp[1], lp[2]], p, tex, 0);
                 }
                 for (c, r) in reach.iter_mut().enumerate() {
                     *r += lc[c] * lit;
@@ -967,16 +967,18 @@ pub fn shade_shaft_march(
     [m[0], m[1], m[2], if volumes == 0 { kept } else { through }]
 }
 
-/// How much of casting light `light`, at `at`, reaches point `p` of the
-/// air, as its shadow view holds it (the shadow atlas, slot 0): one texel's
+/// How much of casting light `light`, at `at`, reaches point `p` (of the
+/// air, of a pane), as its shadow view holds it (the shadow atlas, texture
+/// slot `slot`): one texel's
 /// comparison, the depth biased as a surface facing the light is, `1 -
 /// strength` in full shadow; all of it outside its view.
-fn light_reach(
+pub(crate) fn light_reach(
     frame: &FrameUniforms,
     light: usize,
     at: [f32; 3],
     p: [f32; 3],
     tex: &dyn SceneTextures,
+    slot: usize,
 ) -> f32 {
     let record = light_texel(frame, light, 3, tex);
     if record[0] < 0.5 {
@@ -1005,7 +1007,7 @@ fn light_reach(
     let texel = |c: f32| (((c / e).floor() + 0.5) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
     let uv = [texel(q[0] * 0.5 + 0.5), texel(0.5 - q[1] * 0.5)];
     let held = unpack_depth(tex.sample(
-        0,
+        slot,
         [rect[0] + uv[0] * rect[2], rect[1] + uv[1] * rect[3]],
         [0.0; 2],
         [0.0; 2],

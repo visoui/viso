@@ -10436,8 +10436,8 @@ if (light_dir.w > 0.0 && nl > 0.0) {
 }
 // The point, spot and rectangle lights the cluster it is in lists, as the
 // sun is: each falling off to nothing at its range, a spot's across its
-// cone's edge, a rectangle's as a mesh takes it; the lights' shadows are not
-// read.
+// cone's edge, a rectangle's as a mesh takes it; a casting light's shadow
+// one texel of its view.
 float4 lparams = float4(u.light_params);
 int listed_first = 0;
 int listed_n = 0;
@@ -10498,6 +10498,53 @@ for (int k = 0; k < listed_n; ++k) {
                 cone = t * t;
             }
             float lnl = max(dot(n, ll), 0.0);
+            // A casting light through its shadow view: one texel's
+            // comparison, biased as a surface facing it is.
+            if (lp.w < 0.0 && falloff * cone > 0.0 && lnl > 0.0) {
+                float4 rec = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
+                    gradient2d(float2(0.0), float2(0.0)));
+                if (rec.x > 0.5) {
+                    float3 fd = in.world - lp.xyz;
+                    float3 fa = abs(fd);
+                    int face = 0;
+                    if (rec.y > 1.5) {
+                        face = fa.x >= fa.y && fa.x >= fa.z ? (fd.x < 0.0 ? 1 : 0)
+                            : (fa.y >= fa.z ? (fd.y < 0.0 ? 3 : 2) : (fd.z < 0.0 ? 5 : 4));
+                    }
+                    int vi = 5120 + (int(rec.x) - 1 + face) * 6;
+                    float4 vparams = light_tex.sample(point_samp, light_map_uv(vi + 5, lparams.w),
+                        gradient2d(float2(0.0), float2(0.0)));
+                    float4 sr3 = light_tex.sample(point_samp, light_map_uv(vi + 3, lparams.w),
+                        gradient2d(float2(0.0), float2(0.0)));
+                    float sw = dot(sr3.xyz, in.world) + sr3.w;
+                    if (sw > 0.0001) {
+                        float4 sr0 = light_tex.sample(point_samp, light_map_uv(vi, lparams.w),
+                            gradient2d(float2(0.0), float2(0.0)));
+                        float4 sr1 = light_tex.sample(point_samp, light_map_uv(vi + 1, lparams.w),
+                            gradient2d(float2(0.0), float2(0.0)));
+                        float4 sr2 = light_tex.sample(point_samp, light_map_uv(vi + 2, lparams.w),
+                            gradient2d(float2(0.0), float2(0.0)));
+                        float sx = (dot(sr0.xyz, in.world) + sr0.w) / sw;
+                        float sy = (dot(sr1.xyz, in.world) + sr1.w) / sw;
+                        float sz = (dot(sr2.xyz, in.world) + sr2.w) / sw;
+                        if (max(abs(sx), abs(sy)) < 1.0 && sz >= 0.0 && sz <= 1.0) {
+                            float4 srect = light_tex.sample(point_samp, light_map_uv(vi + 4, lparams.w),
+                                gradient2d(float2(0.0), float2(0.0)));
+                            float se = vparams.z;
+                            float dl = max(length(fd), 0.0001);
+                            float sref = 1.0 - sz - vparams.y / dl;
+                            float su = clamp((floor((sx * 0.5 + 0.5) / se) + 0.5) * se, 0.5 * se, 1.0 - 0.5 * se);
+                            float sv = clamp((floor((0.5 - sy * 0.5) / se) + 0.5) * se, 0.5 * se, 1.0 - 0.5 * se);
+                            float sheld = unpack_depth(shadow_tex.sample(point_samp,
+                                float2(srect.x + su * srect.z, srect.y + sv * srect.w),
+                                gradient2d(float2(0.0), float2(0.0))));
+                            if (sref > sheld) {
+                                falloff = falloff * (1.0 - vparams.w);
+                            }
+                        }
+                    }
+                }
+            }
             if (falloff * cone > 0.0 && lnl > 0.0) {
                 float3 lh = normalize(ll + v);
                 float lnh = max(dot(n, lh), 0.0);

@@ -19,7 +19,7 @@ const SLOT: SceneSlot = SceneSlot(0);
 /// a pane of `glass` before them (none: no pane), and `wall`, a gray box in
 /// front of the pane's left half, where asked; drawn on `gpu`.
 fn drawn<B: Device>(gpu: &mut B, glass: Option<Material>, wall: bool, post: Post) -> Vec<u8> {
-    drawn_under(gpu, glass, wall, post, None)
+    drawn_under(gpu, glass, wall, post, None, Shadows::NONE)
 }
 
 /// [`drawn`], under a white lamp at `lamp` where asked, reaching two
@@ -30,6 +30,7 @@ fn drawn_under<B: Device>(
     wall: bool,
     post: Post,
     lamp: Option<Light>,
+    shadows: Shadows,
 ) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
@@ -51,7 +52,7 @@ fn drawn_under<B: Device>(
     f.lighting.sky = [0.2, 0.22, 0.25];
     f.lighting.ground = [0.05; 3];
     f.lighting.direction = vec3(0.12, 0.1, 1.0);
-    f.lighting.shadows = Shadows::NONE;
+    f.lighting.shadows = shadows;
     f.post = post;
     if let Some(lamp) = lamp {
         f.push_light(lamp);
@@ -235,13 +236,21 @@ fn a_lamp_glints_on_glass() {
         roughness: 0.3,
         ..green_pane()
     };
-    let dark = drawn_under(&mut CpuRaster::new(), Some(rough), false, Post::NONE, None);
+    let dark = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        false,
+        Post::NONE,
+        None,
+        Shadows::NONE,
+    );
     let lit = drawn_under(
         &mut CpuRaster::new(),
         Some(rough),
         false,
         Post::NONE,
         Some(lamp(vec3(0.6, 0.4, 1.5))),
+        Shadows::NONE,
     );
     let glint = differing(&dark, &lit, 20);
     assert!(glint >= 10, "{glint} pixels the lamp glints on");
@@ -251,6 +260,7 @@ fn a_lamp_glints_on_glass() {
         false,
         Post::NONE,
         Some(lamp(vec3(0.6, 0.4, 9.0))),
+        Shadows::NONE,
     );
     assert_eq!(differing(&dark, &far, 1), 0, "out of its reach");
 }
@@ -271,13 +281,21 @@ fn a_window_of_light_glints_on_glass() {
         roughness: 0.3,
         ..green_pane()
     };
-    let dark = drawn_under(&mut CpuRaster::new(), Some(rough), false, Post::NONE, None);
+    let dark = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        false,
+        Post::NONE,
+        None,
+        Shadows::NONE,
+    );
     let lit = drawn_under(
         &mut CpuRaster::new(),
         Some(rough),
         false,
         Post::NONE,
         Some(window(vec3(0.6, 0.4, 1.5))),
+        Shadows::NONE,
     );
     let glint = differing(&dark, &lit, 20);
     assert!(glint >= 10, "{glint} pixels the window glints on");
@@ -291,8 +309,67 @@ fn a_window_of_light_glints_on_glass() {
             Light::point(vec3(0.6, 0.4, 1.5), [1.0; 3], 12.0, 2.0)
                 .rect(vec3(0.3, 0.0, 0.0), vec3(0.0, 0.3, 0.0)),
         ),
+        Shadows::NONE,
     );
     assert_eq!(differing(&dark, &away, 1), 0, "facing away");
+}
+
+#[test]
+fn a_casting_lamp_s_shadow_falls_on_glass() {
+    let rough = Material {
+        roughness: 0.3,
+        ..green_pane()
+    };
+    // Behind the wall in front of the pane, from the pane.
+    let lamp = |casting: bool| {
+        let l = Light::point(vec3(-0.8, 0.0, 2.0), [1.0; 3], 8.0, 3.0);
+        if casting { l.casting() } else { l }
+    };
+    let on = Shadows::default();
+    let open = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        true,
+        Post::NONE,
+        Some(lamp(false)),
+        on,
+    );
+    let shaded = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        true,
+        Post::NONE,
+        Some(lamp(true)),
+        on,
+    );
+    let darker = open
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(shaded.as_chunks::<4>().0)
+        .filter(|(a, b)| {
+            (0..3)
+                .map(|k| i32::from(a[k]) - i32::from(b[k]))
+                .sum::<i32>()
+                > 12
+        })
+        .count();
+    let brighter = open
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(shaded.as_chunks::<4>().0)
+        .filter(|(a, b)| {
+            (0..3)
+                .map(|k| i32::from(b[k]) - i32::from(a[k]))
+                .sum::<i32>()
+                > 12
+        })
+        .count();
+    assert!(
+        darker >= 10 && brighter == 0,
+        "{darker} pixels darker, {brighter} brighter"
+    );
 }
 
 struct Glazed;
@@ -319,6 +396,7 @@ impl Draw for Glazed {
             false,
             Post::NONE,
             Some(lamp(vec3(0.6, 0.4, 1.5))),
+            Shadows::NONE,
         ));
         px.extend(drawn_under(
             gpu,
@@ -329,6 +407,18 @@ impl Draw for Glazed {
             false,
             Post::NONE,
             Some(window(vec3(0.6, 0.4, 1.5))),
+            Shadows::NONE,
+        ));
+        px.extend(drawn_under(
+            gpu,
+            Some(Material {
+                roughness: 0.3,
+                ..green_pane()
+            }),
+            true,
+            Post::NONE,
+            Some(Light::point(vec3(-0.8, 0.0, 2.0), [1.0; 3], 8.0, 3.0).casting()),
+            Shadows::default(),
         ));
         px
     }
@@ -340,7 +430,7 @@ fn glass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Glazed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (4 * W * H) as usize,
+            off * 50 < (5 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

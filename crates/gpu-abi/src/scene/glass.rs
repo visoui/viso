@@ -7,7 +7,7 @@
 
 use core::f32::consts::PI;
 
-use super::post::sun_reach;
+use super::post::{light_reach, sun_reach};
 use super::shade::{
     cluster_entry, cluster_span, env_atlas_uv, env_brdf, env_direction_uv, fog_amount, ggx,
     light_texel, rect_lit, sh_irradiance, smith, tonemap, unpack_depth, untonemap,
@@ -284,8 +284,8 @@ pub fn shade_glass(
     }
     // The point, spot and rectangle lights the cluster it is in lists, as
     // the sun is: each falling off to nothing at its range, a spot's across
-    // its cone's edge, a rectangle's as a mesh takes it; the lights'
-    // shadows are not read.
+    // its cone's edge, a rectangle's as a mesh takes it; a casting light's
+    // shadow one texel of its view.
     let (first, listed) = if frame.light_params[0] > 0.0 {
         cluster_span(frame, cluster_of(frame, f.world), tex)
     } else {
@@ -334,6 +334,12 @@ pub fn shade_glass(
             cone = t * t;
         }
         let lnl = dot(n, ll).max(0.0);
+        // A casting light through its shadow view: one texel's comparison.
+        let falloff = if lp[3] < 0.0 && falloff * cone > 0.0 && lnl > 0.0 {
+            falloff * light_reach(frame, light, [lp[0], lp[1], lp[2]], f.world, tex, 6)
+        } else {
+            falloff
+        };
         if falloff * cone > 0.0 && lnl > 0.0 {
             let h = normalize(add(ll, v));
             let nh = dot(n, h).max(0.0);

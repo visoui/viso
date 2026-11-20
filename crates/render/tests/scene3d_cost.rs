@@ -1222,6 +1222,26 @@ fn what_glass_costs() {
                 Some(floor),
             );
         }
+        // Under casting lights, each one texel of its view on the glass.
+        for (name, floor) in [
+            ("plain floor, 3 casting", Material::default()),
+            ("glass floor, 3 casting", Material::glass([0.8, 0.9, 1.0])),
+        ] {
+            run_through_with(
+                name,
+                8,
+                3,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::NONE,
+                None,
+                None,
+                &[],
+                Some(Floor::Of(floor)),
+            );
+        }
     }
 }
 
