@@ -2573,3 +2573,134 @@ fn what_occlusion_costs() {
         }
     }
 }
+
+/// A headset's eyes about the frame's camera, 64 mm apart, each frustum
+/// wider outward.
+fn eyes(centre: Camera) -> [Camera; 2] {
+    let forward = (centre.target - centre.eye).normalize();
+    let across = forward.cross(centre.up).normalize() * 0.032;
+    let (outer, inner, half) = (0.9, 0.75, 0.8);
+    [(-1.0, -outer, inner), (1.0, -inner, outer)].map(|(side, left, right)| Camera {
+        eye: centre.eye + across * side,
+        target: centre.target + across * side,
+        projection: viso_render::scene3d::Projection::Fov {
+            left,
+            right,
+            down: -half,
+            up: half,
+        },
+        ..centre
+    })
+}
+
+/// Both eyes of `lights` lights, `casting` of them casting, drawn into the
+/// layers of an array: an eye at a time, then both in one pass. Prints the
+/// mean fill and the mean frame of the two eyes.
+fn run_eyes(name: &str, lights: usize, casting: usize) {
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let format = TextureFormat::Bgra8UnormSrgb;
+    let array = gpu.create_texture_array(
+        &TextureDesc {
+            width: W,
+            height: H,
+            format,
+            render_target: true,
+            label: "eyes",
+        },
+        2,
+    );
+    let layers = [0, 1].map(|k| gpu.texture_layer(array, k));
+    let slot = SceneSlot(0);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    for at_once in [false, true] {
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let mut revision = 0;
+        let mut fill = 0.0;
+        let mut start = Instant::now();
+        for f in 0..FRAMES + 10 {
+            if f == 10 {
+                let _ = gpu.read_texture(layers[0]);
+                fill = 0.0;
+                start = Instant::now();
+            }
+            let mut next = frame(
+                f as f32,
+                lights,
+                casting,
+                false,
+                Shadows::default(),
+                Post::NONE,
+            );
+            // Opaque, without the occlusion: drawn straight into the eyes.
+            next.lighting.occlusion.strength = 0.0;
+            next.background = LinearStraight::new(0.1, 0.2, 0.4, 1.0);
+            let [left, right] = eyes(next.camera);
+            let mut draw = |r: &mut Renderer, gpu: &mut MetalBackend, mut next: SceneFrame| {
+                r.swap_scene(slot, &mut next);
+                revision += 1;
+                let t = Instant::now();
+                r.upload(
+                    gpu,
+                    &[Primitive::Scene(SceneDraw {
+                        rect,
+                        slot,
+                        revision,
+                        mask: None,
+                    })],
+                );
+                fill += t.elapsed().as_secs_f64();
+            };
+            if at_once {
+                next.camera = left;
+                next.stereo = Some(right);
+                draw(&mut r, &mut gpu, next);
+                assert!(r.render_views_to_texture(
+                    &mut gpu,
+                    array,
+                    [0.0, 0.0, 0.0, 1.0],
+                    [W as f32, H as f32]
+                ));
+            } else {
+                for (eye, layer) in [left, right].into_iter().zip(layers) {
+                    let mut one = next.clone();
+                    one.camera = eye;
+                    draw(&mut r, &mut gpu, one);
+                    r.render_to_texture(
+                        &mut gpu,
+                        layer,
+                        [0.0, 0.0, 0.0, 1.0],
+                        [W as f32, H as f32],
+                    );
+                }
+            }
+        }
+        let _ = gpu.read_texture(layers[0]);
+        let total = start.elapsed().as_secs_f64();
+        println!(
+            "{name:>24} {}: fill {:6.3} ms, frame {:6.3} ms",
+            if at_once {
+                "at once     "
+            } else {
+                "eye at a time"
+            },
+            fill * 1e3 / f64::from(FRAMES),
+            total * 1e3 / f64::from(FRAMES),
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn what_two_eyes_cost() {
+    run_eyes("sun shadows", 0, 0);
+    run_eyes("sun + 64 lights, 3 cast", 64, 3);
+    run_eyes("sun + 256 lights, 16 cast", 256, 16);
+}
