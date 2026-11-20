@@ -33,6 +33,14 @@ pub struct Terrain {
     /// How wide the band of weighted height in which layers mix: `0.0` a
     /// hard edge, `0.1` a narrow seam, `1.0` all but a plain cross-fade.
     pub blend: f32,
+    /// The world units the layers' heights span, from `0` to `255`, which
+    /// turn the normal as the blended height slopes: `0.0` flat.
+    pub relief: f32,
+    /// Whether steep ground is tiled from the side as well: each layer is
+    /// projected along `x`, `y` and `z` and blended by the normal, so a
+    /// cliff keeps its texture unstretched (up to three times the reads
+    /// where it turns).
+    pub cliffs: bool,
 }
 
 /// The material drawing `terrain` in `lane`, owning its images; `None`
@@ -66,8 +74,8 @@ pub(crate) fn create<B: GpuBackend>(
     uniforms.terrain = [
         1.0 / terrain.tile.max(1e-6),
         terrain.blend.max(0.0),
-        0.0,
-        0.0,
+        terrain.relief.max(0.0),
+        f32::from(u8::from(terrain.cliffs)),
     ];
     let sampler = SamplerDesc {
         filter: FilterMode::MipmapLinear,

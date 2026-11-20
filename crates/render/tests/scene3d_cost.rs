@@ -159,7 +159,8 @@ enum Floor {
     Of(Material),
     /// A floor in a material with pictures.
     Mapped(Material, Box<MaterialMaps>),
-    Terrain,
+    /// A terrain of its relief, with cliffs or not.
+    Terrain(f32, bool),
     Interior,
     River,
     /// Four hundred trees among the shapes, swayed by the wind or not.
@@ -281,6 +282,8 @@ fn terrain() -> Terrain {
         splat: ModelImage::mipped(128, 128, splat, ImageKind::Data),
         tile: 4.0,
         blend: 0.1,
+        relief: 0.0,
+        cliffs: false,
     }
 }
 
@@ -386,7 +389,14 @@ fn run_through_with(
         .and_then(|floor| match floor {
             Floor::Of(m) => Some(r.create_scene_material(&mut gpu, &m)),
             Floor::Mapped(m, maps) => r.create_scene_material_mapped(&mut gpu, &m, &maps),
-            Floor::Terrain => r.create_scene_terrain(&mut gpu, &terrain()),
+            Floor::Terrain(relief, cliffs) => r.create_scene_terrain(
+                &mut gpu,
+                &Terrain {
+                    relief,
+                    cliffs,
+                    ..terrain()
+                },
+            ),
             Floor::Interior => r.create_scene_interior(&mut gpu, &interior()),
             Floor::River => r.create_scene_river(
                 &mut gpu,
@@ -1122,7 +1132,9 @@ fn what_terrain_and_interiors_cost() {
     for _ in 0..6 {
         for (name, floor) in [
             ("plain floor", Floor::Of(Material::default())),
-            ("terrain floor", Floor::Terrain),
+            ("terrain floor", Floor::Terrain(0.0, false)),
+            ("raised terrain floor", Floor::Terrain(0.1, false)),
+            ("raised terrain with cliffs", Floor::Terrain(0.1, true)),
             ("interior floor", Floor::Interior),
         ] {
             run_through_with(

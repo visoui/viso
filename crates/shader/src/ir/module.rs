@@ -9468,9 +9468,13 @@ if (mode.x > 1.5) {
         n = normalize(n + (nf - n) * held);
         flake_wide = coat.z * 0.12 * (1.0 - held);
     }
-    // A terrain's four layers, tiled across the ground by where it lies,
-    // weighed by its splat map: each point shows those whose weighted
-    // height stands highest, mixed over a band below the top.
+    // A terrain's four layers, tiled across the ground by where it lies
+    // (with cliffs across the sides too, each projection weighed by the
+    // fourth power of the normal's share along its axis), weighed by its
+    // splat map: each point shows those whose weighted height stands
+    // highest, mixed over a band below the top. Their relief turns the
+    // normal by the blended height's slope along the projection weighed
+    // most, a difference over the pixel's footprint.
     float layer_rough = 1.0;
     if ((bits & 65536u) != 0u) {
         float4 tr = float4(material.terrain);
@@ -9481,19 +9485,136 @@ if (mode.x > 1.5) {
         } else {
             w = float4(1.0, 0.0, 0.0, 0.0);
         }
-        float2 g = float2(in.world.x, in.world.z) * tr.x;
-        float2 g_dx = float2(world_ddx.x, world_ddx.z) * tr.x;
-        float2 g_dy = float2(world_ddy.x, world_ddy.z) * tr.x;
-        float4 l0 = base_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
-        float4 l1 = mr_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
-        float4 l2 = normal_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
-        float4 l3 = occlusion_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+        float4 l0 = float4(0.0);
+        float4 l1 = float4(0.0);
+        float4 l2 = float4(0.0);
+        float4 l3 = float4(0.0);
+        float4 hd = float4(0.0);
+        uint dom = 1u;
+        if (tr.w > 0.0) {
+            float3 pq = n_geom * n_geom;
+            pq = pq * pq;
+            pq = pq / max(pq.x + pq.y + pq.z, 0.0001);
+            pq.x = pq.x < 0.01 ? 0.0 : pq.x;
+            pq.y = pq.y < 0.01 ? 0.0 : pq.y;
+            pq.z = pq.z < 0.01 ? 0.0 : pq.z;
+            float3 pw = pq / max(pq.x + pq.y + pq.z, 0.0001);
+            if (pw.x > pw.y && pw.x >= pw.z) {
+                dom = 0u;
+            } else if (pw.z > pw.y) {
+                dom = 2u;
+            }
+            if (pw.y > 0.0) {
+                float2 gy = float2(in.world.x, in.world.z) * tr.x;
+                float2 gy_dx = float2(world_ddx.x, world_ddx.z) * tr.x;
+                float2 gy_dy = float2(world_ddy.x, world_ddy.z) * tr.x;
+                float4 sy0 = base_tex.sample(material_samp, gy, gradient2d(gy_dx, gy_dy));
+                float4 sy1 = mr_tex.sample(material_samp, gy, gradient2d(gy_dx, gy_dy));
+                float4 sy2 = normal_tex.sample(material_samp, gy, gradient2d(gy_dx, gy_dy));
+                float4 sy3 = occlusion_tex.sample(material_samp, gy, gradient2d(gy_dx, gy_dy));
+                l0 = l0 + sy0 * pw.y;
+                l1 = l1 + sy1 * pw.y;
+                l2 = l2 + sy2 * pw.y;
+                l3 = l3 + sy3 * pw.y;
+                if (dom == 1u) {
+                    hd = float4(sy0.w, sy1.w, sy2.w, sy3.w);
+                }
+            }
+            if (pw.x > 0.0) {
+                float2 gx = float2(in.world.z, 0.0 - in.world.y) * tr.x;
+                float2 gx_dx = float2(world_ddx.z, 0.0 - world_ddx.y) * tr.x;
+                float2 gx_dy = float2(world_ddy.z, 0.0 - world_ddy.y) * tr.x;
+                float4 sx0 = base_tex.sample(material_samp, gx, gradient2d(gx_dx, gx_dy));
+                float4 sx1 = mr_tex.sample(material_samp, gx, gradient2d(gx_dx, gx_dy));
+                float4 sx2 = normal_tex.sample(material_samp, gx, gradient2d(gx_dx, gx_dy));
+                float4 sx3 = occlusion_tex.sample(material_samp, gx, gradient2d(gx_dx, gx_dy));
+                l0 = l0 + sx0 * pw.x;
+                l1 = l1 + sx1 * pw.x;
+                l2 = l2 + sx2 * pw.x;
+                l3 = l3 + sx3 * pw.x;
+                if (dom == 0u) {
+                    hd = float4(sx0.w, sx1.w, sx2.w, sx3.w);
+                }
+            }
+            if (pw.z > 0.0) {
+                float2 gz = float2(in.world.x, 0.0 - in.world.y) * tr.x;
+                float2 gz_dx = float2(world_ddx.x, 0.0 - world_ddx.y) * tr.x;
+                float2 gz_dy = float2(world_ddy.x, 0.0 - world_ddy.y) * tr.x;
+                float4 sz0 = base_tex.sample(material_samp, gz, gradient2d(gz_dx, gz_dy));
+                float4 sz1 = mr_tex.sample(material_samp, gz, gradient2d(gz_dx, gz_dy));
+                float4 sz2 = normal_tex.sample(material_samp, gz, gradient2d(gz_dx, gz_dy));
+                float4 sz3 = occlusion_tex.sample(material_samp, gz, gradient2d(gz_dx, gz_dy));
+                l0 = l0 + sz0 * pw.z;
+                l1 = l1 + sz1 * pw.z;
+                l2 = l2 + sz2 * pw.z;
+                l3 = l3 + sz3 * pw.z;
+                if (dom == 2u) {
+                    hd = float4(sz0.w, sz1.w, sz2.w, sz3.w);
+                }
+            }
+        } else {
+            float2 g = float2(in.world.x, in.world.z) * tr.x;
+            float2 g_dx = float2(world_ddx.x, world_ddx.z) * tr.x;
+            float2 g_dy = float2(world_ddy.x, world_ddy.z) * tr.x;
+            l0 = base_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+            l1 = mr_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+            l2 = normal_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+            l3 = occlusion_tex.sample(material_samp, g, gradient2d(g_dx, g_dy));
+            hd = float4(l0.w, l1.w, l2.w, l3.w);
+        }
         float4 h = w * (float4(1.0) + float4(l0.w, l1.w, l2.w, l3.w));
         float top = max(max(h.x, h.y), max(h.z, h.w)) - max(tr.y, 0.001);
         float4 b = max(h - float4(top), float4(0.0));
         b = b / (b.x + b.y + b.z + b.w);
         c = c * (l0.xyz * b.x + l1.xyz * b.y + l2.xyz * b.z + l3.xyz * b.w);
         layer_rough = dot(float4(material.layers), b);
+        if (tr.z > 0.0) {
+            float2 rg = float2(in.world.x, in.world.z);
+            float2 rg_dx = float2(world_ddx.x, world_ddx.z);
+            float2 rg_dy = float2(world_ddy.x, world_ddy.z);
+            if (dom == 0u) {
+                rg = float2(in.world.z, 0.0 - in.world.y);
+                rg_dx = float2(world_ddx.z, 0.0 - world_ddx.y);
+                rg_dy = float2(world_ddy.z, 0.0 - world_ddy.y);
+            } else if (dom == 2u) {
+                rg = float2(in.world.x, 0.0 - in.world.y);
+                rg_dx = float2(world_ddx.x, 0.0 - world_ddx.y);
+                rg_dy = float2(world_ddy.x, 0.0 - world_ddy.y);
+            }
+            rg = rg * tr.x;
+            rg_dx = rg_dx * tr.x;
+            rg_dy = rg_dy * tr.x;
+            float re = max(max(length(rg_dx), length(rg_dy)), 1.0 / 1024.0);
+            float2 ru = rg + float2(re, 0.0);
+            float2 rv = rg + float2(0.0, re);
+            float du = 0.0;
+            float dv = 0.0;
+            if (b.x > 0.001) {
+                du = du + b.x * (base_tex.sample(material_samp, ru, gradient2d(rg_dx, rg_dy)).w - hd.x);
+                dv = dv + b.x * (base_tex.sample(material_samp, rv, gradient2d(rg_dx, rg_dy)).w - hd.x);
+            }
+            if (b.y > 0.001) {
+                du = du + b.y * (mr_tex.sample(material_samp, ru, gradient2d(rg_dx, rg_dy)).w - hd.y);
+                dv = dv + b.y * (mr_tex.sample(material_samp, rv, gradient2d(rg_dx, rg_dy)).w - hd.y);
+            }
+            if (b.z > 0.001) {
+                du = du + b.z * (normal_tex.sample(material_samp, ru, gradient2d(rg_dx, rg_dy)).w - hd.z);
+                dv = dv + b.z * (normal_tex.sample(material_samp, rv, gradient2d(rg_dx, rg_dy)).w - hd.z);
+            }
+            if (b.w > 0.001) {
+                du = du + b.w * (occlusion_tex.sample(material_samp, ru, gradient2d(rg_dx, rg_dy)).w - hd.w);
+                dv = dv + b.w * (occlusion_tex.sample(material_samp, rv, gradient2d(rg_dx, rg_dy)).w - hd.w);
+            }
+            float rk = tr.z * tr.x / re;
+            float3 rgrad = float3(du * rk, 0.0, dv * rk);
+            if (dom == 0u) {
+                rgrad = float3(0.0, 0.0 - dv * rk, du * rk);
+            } else if (dom == 2u) {
+                rgrad = float3(du * rk, 0.0 - dv * rk, 0.0);
+            }
+            rgrad = rgrad - n * dot(n, rgrad);
+            n = normalize(n - rgrad);
+        }
     }
     // Behind a facade's windows, rooms: the ray from the eye, in cells of
     // the first texture coordinates, met with its room's box and read from
@@ -10583,29 +10704,33 @@ if (rf.x > 0.0 && rf.w > 0.0 && roughness < rf.z) {
     float rprev = z;
     float rtrust = 0.0;
     float3 rfound = float3(0.0);
+    float rgo = 1.0;
     for (int k = 0; k < 16; ++k) {
         float ralong = (float(k) + rjit) / 16.0;
         float3 rpos = in.world + rr * (rreach * ralong * ralong);
         float4 rclip = float4(u.view_proj0) * rpos.x + float4(u.view_proj1) * rpos.y
             + float4(u.view_proj2) * rpos.z + float4(u.view_proj3);
         if (rclip.w <= 0.000001) {
-            break;
+            rgo = 0.0;
         }
-        float2 ruv = float2(rclip.x / rclip.w * 0.5 + 0.5, 0.5 - rclip.y / rclip.w * 0.5);
+        float2 ruv = float2(rclip.x / max(rclip.w, 0.000001) * 0.5 + 0.5,
+            0.5 - rclip.y / max(rclip.w, 0.000001) * 0.5);
         if (ruv.x < 0.0 || ruv.y < 0.0 || ruv.x > 1.0 || ruv.y > 1.0) {
-            break;
+            rgo = 0.0;
         }
-        float rz = rclip.z / rclip.w;
-        float rheld = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(ruv / texel) + float2(0.5)) * texel,
-            gradient2d(float2(0.0), float2(0.0))));
-        if (rz < rheld && rheld - rz <= 2.0 * (rprev - rz) + 0.0000001) {
-            float redge = min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y));
-            rtrust = clamp(redge * 10.0, 0.0, 1.0) * (1.0 - ralong * ralong);
-            float3 rlight = ao_tex.sample(linear_samp, ruv, gradient2d(float2(0.0), float2(0.0))).xyz;
-            rfound = (ambient.w > 0.5 ? rlight : untonemap(rlight)) / max(camera.w, 0.000001);
-            break;
+        if (rgo > 0.5) {
+            float rz = rclip.z / rclip.w;
+            float rheld = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(ruv / texel) + float2(0.5)) * texel,
+                gradient2d(float2(0.0), float2(0.0))));
+            if (rz < rheld && rheld - rz <= 2.0 * (rprev - rz) + 0.0000001) {
+                float redge = min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y));
+                rtrust = clamp(redge * 10.0, 0.0, 1.0) * (1.0 - ralong * ralong);
+                float3 rlight = ao_tex.sample(linear_samp, ruv, gradient2d(float2(0.0), float2(0.0))).xyz;
+                rfound = (ambient.w > 0.5 ? rlight : untonemap(rlight)) / max(camera.w, 0.000001);
+                rgo = 0.0;
+            }
+            rprev = rz;
         }
-        rprev = rz;
     }
     float rfade = 1.0 - clamp((roughness - rf.y) / max(rf.z - rf.y, 0.0001), 0.0, 1.0);
     float rk = clamp(rtrust * rf.x * rfade, 0.0, 1.0);

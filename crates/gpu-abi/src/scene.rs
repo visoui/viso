@@ -1331,7 +1331,9 @@ pub struct MaterialUniforms {
     pub layers: [f32; 4],
     /// Under [`MATERIAL_TERRAIN`]: its layers' repeats per world unit, how
     /// wide the band of height over which neighbouring layers mix (`0.0`
-    /// a hard edge), then unused.
+    /// a hard edge), the world units its layers' heights span for their
+    /// relief (`0.0` flat), and `1.0` for cliffs: the sides projected
+    /// along `x` and `z` beside the ground's.
     pub terrain: [f32; 4],
     /// Under [`MATERIAL_INTERIOR`]: how many rooms lie across one unit of
     /// the first texture coordinates along `u` and along `v`, how large a

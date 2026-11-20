@@ -1,7 +1,8 @@
 //! A terrain shows each layer where its splat map weighs it, tiled across
 //! the ground; where layers meet, the higher one shows rather than both
-//! fading through each other; and each GPU device here draws it as the
-//! CPU raster does.
+//! fading through each other; its relief shades the layers' heights; with
+//! cliffs a wall is tiled from the side, not streaked; and each GPU device
+//! here draws it as the CPU raster does.
 
 mod devices;
 
@@ -57,11 +58,42 @@ fn ground(blend: f32) -> Terrain {
         splat: ModelImage::mipped(TEXELS, TEXELS, splat, ImageKind::Data),
         tile: 0.5,
         blend,
+        relief: 0.0,
+        cliffs: false,
+    }
+}
+
+/// Every layer a black and white checker of four-texel squares.
+fn checkered(cliffs: bool) -> Terrain {
+    let mut px = Vec::new();
+    for y in 0..TEXELS {
+        for x in 0..TEXELS {
+            let v = if (x / 4 + y / 4) % 2 == 0 { 230 } else { 20 };
+            px.extend([v, v, v, 128]);
+        }
+    }
+    let layer = TerrainLayer {
+        image: ModelImage::mipped(TEXELS, TEXELS, px, ImageKind::Color),
+        roughness: 0.9,
+    };
+    Terrain {
+        layers: [layer.clone(), layer.clone(), layer.clone(), layer],
+        splat: ModelImage::mipped(1, 1, vec![255, 0, 0, 0], ImageKind::Data),
+        tile: 0.5,
+        blend: 0.1,
+        relief: 0.0,
+        cliffs,
     }
 }
 
 /// A ground plane in `terrain` seen from above and ahead, drawn on `gpu`.
 fn drawn<B: Device>(gpu: &mut B, terrain: &Terrain) -> Vec<u8> {
+    drawn_with(gpu, terrain, true, false)
+}
+
+/// The ground plane where `ground`, and a wall facing the eye behind it
+/// where `wall`, in `terrain`, drawn on `gpu`.
+fn drawn_with<B: Device>(gpu: &mut B, terrain: &Terrain, ground: bool, wall: bool) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -85,16 +117,27 @@ fn drawn<B: Device>(gpu: &mut B, terrain: &Terrain) -> Vec<u8> {
     f.lighting.ground = [0.1; 3];
     f.lighting.direction = vec3(0.2, 1.0, 0.3);
     f.lighting.shadows = Shadows::NONE;
-    f.push_with(
-        Shape::Plane,
-        material,
-        instance(
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            Vec3::new(2.0, 1.0, 1.2),
-            LinearStraight::new(1.0, 1.0, 1.0, 1.0),
-        ),
-    );
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    if ground {
+        f.push_with(
+            Shape::Plane,
+            material,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::new(2.0, 1.0, 1.2), white),
+        );
+    }
+    if wall {
+        let upright = Quat::from_axis_angle(vec3(1.0, 0.0, 0.0), core::f32::consts::FRAC_PI_2);
+        f.push_with(
+            Shape::Plane,
+            material,
+            instance(
+                vec3(0.0, 0.4, -0.4),
+                upright,
+                Vec3::new(1.6, 1.0, 0.8),
+                white,
+            ),
+        );
+    }
     r.swap_scene(SLOT, &mut f);
     r.upload(
         gpu,
@@ -167,6 +210,86 @@ fn where_layers_meet_the_higher_one_shows() {
     );
 }
 
+/// How many pixels differ from the one beside them, across (`down`
+/// false) or below, by more than `step` in any channel.
+fn edges(px: &[u8], down: bool, step: u8) -> usize {
+    let (dx, dy) = if down { (0, 1) } else { (1, 0) };
+    let mut n = 0;
+    for y in 0..H - dy {
+        for x in 0..W - dx {
+            let i = ((y * W + x) * 4) as usize;
+            let j = (((y + dy) * W + x + dx) * 4) as usize;
+            if (0..3).any(|c| px[i + c].abs_diff(px[j + c]) > step) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn the_relief_shades_the_layers_heights() {
+    let flat = drawn(&mut CpuRaster::new(), &ground(0.1));
+    let raised = drawn(
+        &mut CpuRaster::new(),
+        &Terrain {
+            relief: 0.05,
+            ..ground(0.1)
+        },
+    );
+    // Only the stones far off are bumpy; the sand near the eye is level.
+    let (flat_far, raised_far) = (
+        mean(&flat, 16..W - 16, 18..24),
+        mean(&raised, 16..W - 16, 18..24),
+    );
+    let shaded = |px: &[u8]| {
+        let mut n = 0;
+        for y in 16..26 {
+            for x in 16..W - 16 {
+                let i = ((y * W + x) * 4) as usize;
+                if px[i + 2].abs_diff(px[i + 6]) > 6 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    assert!(
+        shaded(&raised) > shaded(&flat) * 3 + 20,
+        "{} shaded edges raised, {} flat; far {flat_far:?} {raised_far:?}",
+        shaded(&raised),
+        shaded(&flat)
+    );
+    let near = |px: &[u8]| mean(px, W / 2 - 16..W / 2 + 16, 46..52);
+    let (a, b) = (near(&flat), near(&raised));
+    assert!(
+        (a[1] - b[1]).abs() < 2.0,
+        "the level sand as it was: {a:?} {b:?}"
+    );
+}
+
+#[test]
+fn with_cliffs_a_wall_is_tiled_from_the_side() {
+    let streaked = edges(
+        &drawn_with(&mut CpuRaster::new(), &checkered(false), false, true),
+        true,
+        40,
+    );
+    let tiled = edges(
+        &drawn_with(&mut CpuRaster::new(), &checkered(true), false, true),
+        true,
+        40,
+    );
+    assert!(
+        tiled > streaked * 2 + 40,
+        "{tiled} edges down the wall with cliffs, {streaked} without"
+    );
+    // The ground alone reads alike either way.
+    let a = drawn_with(&mut CpuRaster::new(), &checkered(false), true, false);
+    let b = drawn_with(&mut CpuRaster::new(), &checkered(true), true, false);
+    assert!(differing(&a, &b, 2) < 10, "the ground with cliffs");
+}
+
 struct Ground;
 
 impl Draw for Ground {
@@ -175,10 +298,36 @@ impl Draw for Ground {
     }
 }
 
+/// The ground and a wall, raised and with cliffs.
+struct Cliffs;
+
+impl Draw for Cliffs {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let terrain = Terrain {
+            relief: 0.05,
+            cliffs: true,
+            ..ground(0.1)
+        };
+        drawn_with(gpu, &terrain, true, true)
+    }
+}
+
 #[test]
 fn terrain_draws_alike_on_every_device_here() {
     let cpu = Ground.draw(&mut CpuRaster::new());
     for (device, px) in on_devices(&Ground) {
+        let off = differing(&cpu, &px, 4);
+        assert!(
+            off * 50 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}
+
+#[test]
+fn relief_and_cliffs_draw_alike_on_every_device_here() {
+    let cpu = Cliffs.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Cliffs) {
         let off = differing(&cpu, &px, 4);
         assert!(
             off * 50 < (W * H) as usize,

@@ -224,16 +224,23 @@ fn interior(
     (wall, [seen[0] * k, seen[1] * k, seen[2] * k])
 }
 
-/// What terrain `material` shows at fragment `f`: the color its four
-/// layers (slots 0 to 3), tiled across the world's `x` and `z`, mix to and
-/// their roughness. The splat map's weights (slot 4) times one plus each
-/// layer's height (its alpha) pick the layers standing within the band
-/// below the highest, each by how far into it.
+/// A terrain's four layers (slots 0 to 3) at fragment `f`: the color they
+/// mix to, their roughness, and normal `n` turned by their relief. The
+/// splat map's weights (slot 4) times one plus each layer's height (its
+/// alpha) pick the layers standing within the band below the highest, each
+/// by how far into it. The ground's
+/// projection tiles them across the world's `x` and `z`; with cliffs the
+/// sides' too, across `z` and `x` against `y`, each weighed by the fourth
+/// power of the geometric normal `n_geom`'s share along its axis. The
+/// relief turns the normal by the slope of the blended height along the
+/// projection weighed most, a difference over the pixel's footprint.
 fn terrain(
     material: &MaterialUniforms,
     f: &MeshFragment,
+    n_geom: [f32; 3],
+    n: [f32; 3],
     tex: &dyn SceneTextures,
-) -> ([f32; 3], f32) {
+) -> ([f32; 3], f32, [f32; 3]) {
     let tr = material.terrain;
     let mut w = tex.sample(4, f.uv, f.uv_dx, f.uv_dy);
     let ws = w[0] + w[1] + w[2] + w[3];
@@ -242,10 +249,33 @@ fn terrain(
     } else {
         w = [1.0, 0.0, 0.0, 0.0];
     }
-    let g = [f.world[0] * tr[0], f.world[2] * tr[0]];
-    let g_dx = [f.world_dx[0] * tr[0], f.world_dx[2] * tr[0]];
-    let g_dy = [f.world_dy[0] * tr[0], f.world_dy[2] * tr[0]];
-    let l: [[f32; 4]; 4] = core::array::from_fn(|k| tex.sample(k, g, g_dx, g_dy));
+    let pw = projections(n_geom, tr[3] > 0.0);
+    let dom = if pw[0] > pw[1] && pw[0] >= pw[2] {
+        0
+    } else if pw[2] > pw[1] {
+        2
+    } else {
+        1
+    };
+    let at = |k: usize, p: [f32; 3]| -> [f32; 2] {
+        let g = project(k, p);
+        [g[0] * tr[0], g[1] * tr[0]]
+    };
+    let mut l = [[0.0f32; 4]; 4];
+    let mut hd = [0.0f32; 4];
+    for (k, &pk) in pw.iter().enumerate() {
+        if pk <= 0.0 {
+            continue;
+        }
+        let (g, g_dx, g_dy) = (at(k, f.world), at(k, f.world_dx), at(k, f.world_dy));
+        for (i, li) in l.iter_mut().enumerate() {
+            let s = tex.sample(i, g, g_dx, g_dy);
+            *li = core::array::from_fn(|c| li[c] + s[c] * pk);
+            if k == dom {
+                hd[i] = s[3];
+            }
+        }
+    }
     let h: [f32; 4] = core::array::from_fn(|k| w[k] * (1.0 + l[k][3]));
     let top = h[0].max(h[1]).max(h[2].max(h[3])) - tr[1].max(0.001);
     let b = h.map(|h| (h - top).max(0.0));
@@ -255,7 +285,66 @@ fn terrain(
         core::array::from_fn(|i| l[0][i] * b[0] + l[1][i] * b[1] + l[2][i] * b[2] + l[3][i] * b[3]);
     let layers = material.layers;
     let rough = layers[0] * b[0] + layers[1] * b[1] + layers[2] * b[2] + layers[3] * b[3];
-    (color, rough)
+    let mut n = n;
+    if tr[2] > 0.0 {
+        let (g, g_dx, g_dy) = (at(dom, f.world), at(dom, f.world_dx), at(dom, f.world_dy));
+        let e = length([g_dx[0], g_dx[1], 0.0])
+            .max(length([g_dy[0], g_dy[1], 0.0]))
+            .max(1.0 / 1024.0);
+        let (mut du, mut dv) = (0.0, 0.0);
+        for i in 0..4 {
+            if b[i] > 0.001 {
+                let su = tex.sample(i, [g[0] + e, g[1]], g_dx, g_dy)[3];
+                let sv = tex.sample(i, [g[0], g[1] + e], g_dx, g_dy)[3];
+                du += b[i] * (su - hd[i]);
+                dv += b[i] * (sv - hd[i]);
+            }
+        }
+        let k = tr[2] * tr[0] / e;
+        let grad = unproject(dom, [du * k, dv * k]);
+        let grad = sub(grad, scale(n, dot(n, grad)));
+        n = normalize(sub(n, grad));
+    }
+    (color, rough, n)
+}
+
+/// The weights of a terrain's projections, the `x` side's, the ground's and
+/// the `z` side's: the ground's alone without cliffs; with them each the
+/// fourth power of `n`'s share along its axis, under a hundredth dropped.
+#[inline]
+fn projections(n: [f32; 3], cliffs: bool) -> [f32; 3] {
+    if !cliffs {
+        return [0.0, 1.0, 0.0];
+    }
+    let q = n.map(|v| {
+        let q = v * v;
+        q * q
+    });
+    let s = (q[0] + q[1] + q[2]).max(0.0001);
+    let q = q.map(|q| q / s);
+    let q = q.map(|q| if q < 0.01 { 0.0 } else { q });
+    let s = (q[0] + q[1] + q[2]).max(0.0001);
+    q.map(|q| q / s)
+}
+
+/// Point or offset `p` in projection `k`'s plane.
+#[inline]
+fn project(k: usize, p: [f32; 3]) -> [f32; 2] {
+    match k {
+        0 => [p[2], -p[1]],
+        1 => [p[0], p[2]],
+        _ => [p[0], -p[1]],
+    }
+}
+
+/// A slope along projection `k`'s plane as a world vector.
+#[inline]
+fn unproject(k: usize, s: [f32; 2]) -> [f32; 3] {
+    match k {
+        0 => [0.0, -s[1], s[0]],
+        1 => [s[0], 0.0, s[1]],
+        _ => [s[0], -s[1], 0.0],
+    }
 }
 
 /// The irradiance over π at unit normal `n` of an environment whose nine
@@ -1594,9 +1683,10 @@ pub fn shade_mesh_hooked(
             };
             let mut layer_rough = 1.0;
             if bits & MATERIAL_TERRAIN != 0 {
-                let (blend, rough) = terrain(material, f, tex);
+                let (blend, rough, turned) = terrain(material, f, n_geom, n, tex);
                 c = core::array::from_fn(|i| c[i] * blend[i]);
                 layer_rough = rough;
+                n = turned;
             }
             let mr = sample(1);
             let mut metallic = (params[0] * mr[2]).clamp(0.0, 1.0);
