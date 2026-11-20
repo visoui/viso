@@ -17,7 +17,7 @@ use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
 };
 use crate::scene::{
-    AoUniforms, DofUniforms, FrameUniforms, GrassUniforms, Hooked, MATERIAL_IMPOSTOR,
+    AoUniforms, Bend, DofUniforms, FrameUniforms, GrassUniforms, Hooked, MATERIAL_IMPOSTOR,
     MATERIAL_SWAY, MaterialUniforms, MeshFragment, MotionBlurUniforms, MotionUniforms,
     OutlineUniforms, ParticleUniforms, PostUniforms, SAMPLER_SLOTS, SPLAT_LEAST_ALPHA,
     SPLAT_LEAST_CAST, SceneInstance, SceneProgram, SceneTextures, SceneVertex, ShaftUniforms,
@@ -728,7 +728,7 @@ pub(super) fn run<P: Px>(
                         };
                     }
                     let mut world = instance.place_lagging(v.position, frame.motion[0]);
-                    let mut bend = [0.0; 3];
+                    let mut bend = Bend::default();
                     let r = &instance.rows;
                     let origin = [r[0][3], r[1][3], r[2][3]];
                     if material.flags() & MATERIAL_SWAY != 0 {
@@ -757,12 +757,13 @@ pub(super) fn run<P: Px>(
                             },
                         };
                     }
+                    let tangent = instance.turn_tangent(v.tangent);
                     Clip {
                         pos: frame.clip(world),
                         vary: Varyings {
                             world,
-                            normal: bend_normal(instance.turn_normal(v.normal), bend),
-                            tangent: instance.turn_tangent(v.tangent),
+                            normal: bend_normal(instance.turn_normal(v.normal), tangent, bend),
+                            tangent,
                             uv: v.uv,
                             uv1,
                             color,

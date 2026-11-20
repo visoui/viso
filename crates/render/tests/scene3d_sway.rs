@@ -270,6 +270,44 @@ fn cloth_sways_from_where_it_hangs() {
     );
 }
 
+/// A wind blowing away from the eye, into a plane that faces it.
+const AWAY: Wind = Wind {
+    direction: [0.0, -1.0],
+    ..GALE
+};
+
+/// A white cloth hanging from its right edge before black, blown by `wind`
+/// under a sun at `sun`: the mean green of its pixels.
+fn cloth_lit(wind: Wind, sun: Vec3) -> f32 {
+    let cloth = swaying(Sway::cloth(2.0));
+    let (px, _) = filled(&mut CpuRaster::new(), &cloth, 1, |m, _| {
+        let mut f = frame_of(m, Shape::Plane, wind, true, Vec3::ZERO);
+        f.lighting.direction = sun;
+        f
+    });
+    let lit: Vec<f32> = px
+        .chunks(4)
+        .map(|p| f32::from(p[1]))
+        .filter(|&g| g > 8.0)
+        .collect();
+    lit.iter().sum::<f32>() / lit.len().max(1) as f32
+}
+
+#[test]
+fn cloth_blown_back_faces_where_it_streams() {
+    // Blown away from the eye, it streams back from its right edge, so its
+    // face turns left: a sun from the left lights more of it, one from the
+    // right less.
+    let left = vec3(-1.0, 0.0, 0.6);
+    let right = vec3(1.0, 0.0, 0.6);
+    let (l0, l1) = (cloth_lit(Wind::STILL, left), cloth_lit(AWAY, left));
+    let (r0, r1) = (cloth_lit(Wind::STILL, right), cloth_lit(AWAY, right));
+    assert!(
+        l1 > l0 + 4.0 && r1 < r0 - 4.0,
+        "sun on the left {l0} → {l1}, on the right {r0} → {r1}"
+    );
+}
+
 struct Swayed;
 
 impl Draw for Swayed {
@@ -289,6 +327,15 @@ impl Draw for Swayed {
             true,
             Vec3::ZERO,
         ));
+        let cloth = swaying(Sway::cloth(2.0));
+        px.extend(
+            filled(gpu, &cloth, 1, |m, _| {
+                let mut f = frame_of(m, Shape::Plane, AWAY, true, Vec3::ZERO);
+                f.lighting.direction = vec3(-1.0, 0.0, 0.6);
+                f
+            })
+            .0,
+        );
         px
     }
 }
@@ -299,7 +346,7 @@ fn swaying_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Swayed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (3 * W * H) as usize,
+            off * 50 < (4 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

@@ -2361,7 +2361,7 @@ pub use sun_field::{
     SUN_FIELD_STEP_SLOTS, SUN_FIELD_WIDEST, SunEdge, pack_sun_field, sun_field_edge,
     sun_field_offset, sun_field_width, sun_from_field,
 };
-pub use sway::{bend_normal, sway, sway_in, sway_reach};
+pub use sway::{Bend, bend_normal, sway, sway_in, sway_reach};
 pub use trace::{
     LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, TRACE_ALBEDO_SLOT, TRACE_DIMS,
     TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_PASSES,
