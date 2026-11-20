@@ -9,10 +9,10 @@
 use core::f32::consts::TAU;
 
 use super::post::sun_reach;
-use super::shade::fog_amount;
+use super::shade::{cluster_entry, cluster_span, fog_amount, light_texel, rect_lit};
 use super::{
-    FrameUniforms, GRASS_BLADES, GrassUniforms, MeshFragment, SceneInstance, SceneTextures, cross,
-    dot, length, normalize, scale, sub, tonemap,
+    FrameUniforms, GRASS_BLADES, GrassUniforms, MeshFragment, SceneInstance, SceneTextures,
+    cluster_of, cross, dot, length, normalize, scale, sub, tonemap,
 };
 
 /// What the finest level's blade cells' integer coordinates are offset by,
@@ -330,8 +330,10 @@ pub fn grass_vertex(
 /// The color of grass fragment `f` (its blade's `t`, flower and tint in
 /// `tangent`), opaque: its color from root to tip, the dry color by its
 /// tint, a flower's head in the flower color; darkened toward the ground
-/// among the stems; the sun through one tap of the shadow atlas (slot 8)
-/// on its face, wrapped, and through it from behind; the sky from above.
+/// among the stems; the sun through one tap of the shadow atlas (slot 6)
+/// on its face, wrapped, and through it from behind; the point, spot and
+/// rectangle lights its cluster lists in the light map (slot 8) as the sun
+/// is, unshadowed; the sky from above.
 /// Exposed, tone mapped as a mesh is, and fogged.
 pub fn shade_grass(
     frame: &FrameUniforms,
@@ -362,12 +364,62 @@ pub fn shade_grass(
     let l = [frame.light_dir[0], frame.light_dir[1], frame.light_dir[2]];
     let sun = frame.light_dir[3];
     let shadow = if sun > 0.0 {
-        sun_reach(frame, p, tex, 8)
+        sun_reach(frame, p, tex, 6)
     } else {
         0.0
     };
     let nl = dot(n, l);
     let lit = ((nl + 0.3) / 1.3).max(0.0) + (-nl).max(0.0) * g.tip[3];
+    let mut local = [0.0f32; 3];
+    let (first, listed) = if frame.light_params[0] > 0.0 {
+        cluster_span(frame, cluster_of(frame, p), tex)
+    } else {
+        (0, 0)
+    };
+    for e in first..first + listed {
+        let light = cluster_entry(frame, e, tex);
+        let lp = light_texel(frame, light, 0, tex);
+        let to = sub([lp[0], lp[1], lp[2]], p);
+        let d2 = dot(to, to).max(0.0001);
+        if d2 >= lp[3] * lp[3] {
+            continue;
+        }
+        let lc = light_texel(frame, light, 1, tex);
+        if lc[3] < -2.5 {
+            let ea = light_texel(frame, light, 2, tex);
+            let eb = light_texel(frame, light, 3, tex);
+            let r = rect_lit(
+                (p, n, v),
+                (
+                    [lp[0], lp[1], lp[2]],
+                    lp[3],
+                    [ea[0], ea[1], ea[2]],
+                    [eb[0], eb[1], eb[2]],
+                ),
+                ([0.0; 3], 0.0, [1.0; 3], 1.0, dot(n, v).max(0.0)),
+            );
+            for k in 0..3 {
+                local[k] += r[k] * lc[k];
+            }
+            continue;
+        }
+        let ll = scale(to, 1.0 / d2.sqrt());
+        let q = d2 / (lp[3] * lp[3]);
+        let window = (1.0 - q * q).clamp(0.0, 1.0);
+        let falloff = window * window / d2.max(0.01);
+        let mut cone = 1.0;
+        if lc[3] > -1.5 {
+            let ld = light_texel(frame, light, 2, tex);
+            let t = ((0.0 - dot(ll, [ld[0], ld[1], ld[2]]) - lc[3]) / (ld[3] - lc[3]).max(0.0001))
+                .clamp(0.0, 1.0);
+            cone = t * t;
+        }
+        let ln = dot(n, ll);
+        let wrap = ((ln + 0.3) / 1.3).max(0.0) + (-ln).max(0.0) * g.tip[3];
+        for k in 0..3 {
+            local[k] += lc[k] * (falloff * cone * wrap);
+        }
+    }
     let ambient = frame.ambient;
     let sh = &frame.sh;
     let sky: [f32; 3] =
@@ -375,7 +427,7 @@ pub fn shade_grass(
     let exposure = frame.camera[3];
     let mut c: [f32; 3] = core::array::from_fn(|k| {
         albedo[k]
-            * (frame.light_color[k] * (sun * shadow * lit) + sky[k] * ambient[0] * among)
+            * (frame.light_color[k] * (sun * shadow * lit) + sky[k] * ambient[0] * among + local[k])
             * exposure
     });
     let hdr = ambient[3] > 0.5;

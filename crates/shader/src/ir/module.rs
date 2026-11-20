@@ -1875,8 +1875,8 @@ static SCENE_GRASS_VARYINGS: &[Varying] = &[
     Varying::new("blade", IrType::F32X4, "", ""),
 ];
 
-/// The grass program's resources past the frame's: its block, and the
-/// shadow atlas in slot 8 through the nearest sampler.
+/// The grass program's resources past the frame's: its block, the shadow
+/// atlas in slot 6 and the light map in slot 8 through the nearest sampler.
 static SCENE_GRASS_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_GRASS],
     textures: &[
@@ -1890,7 +1890,7 @@ static SCENE_GRASS_BINDINGS: SceneBindings = SceneBindings {
             sampler: 1,
         },
         IrTexture {
-            name: "unread6",
+            name: "shadow_tex",
             sampler: 2,
         },
         IrTexture {
@@ -1898,7 +1898,7 @@ static SCENE_GRASS_BINDINGS: SceneBindings = SceneBindings {
             sampler: 1,
         },
         IrTexture {
-            name: "shadow_tex",
+            name: "light_tex",
             sampler: 2,
         },
     ],
@@ -8372,12 +8372,77 @@ if (sun > 0.0) {
 }
 float nl = dot(n, l);
 float lit = max((nl + 0.3) / 1.3, 0.0) + max(-nl, 0.0) * float4(grass.tip).w;
+// The point, spot and rectangle lights the cluster it is in lists, on the
+// blade wrapped and through it as the sun is, unshadowed.
+float3 local = float3(0.0);
+float4 lparams = float4(u.light_params);
+int listed_first = 0;
+int listed_n = 0;
+if (lparams.x > 0.0) {
+    float4 seen_at = float4(u.view_proj0) * p.x + float4(u.view_proj1) * p.y
+        + float4(u.view_proj2) * p.z + float4(u.view_proj3);
+    float2 at = clamp(seen_at.xy / max(seen_at.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
+    float4 axis = float4(u.cluster);
+    float depth = dot(axis.xyz, p) + axis.w;
+    float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
+    int cluster = (int(slice) * 9 + int(at.y * 9.0)) * 16 + int(at.x * 16.0);
+    float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
+        gradient2d(float2(0.0), float2(0.0)));
+    int hc = cluster & 3;
+    float hd = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
+    float hf = floor(hd * (1.0 / 256.0));
+    listed_first = int(hf);
+    listed_n = int(hd - hf * 256.0);
+}
+float4 et = float4(0.0);
+for (int k = 0; k < listed_n; ++k) {
+    int entry = listed_first + k;
+    if (k == 0 || (entry & 7) == 0) {
+        et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
+            gradient2d(float2(0.0), float2(0.0)));
+    }
+    int ec = (entry / 2) & 3;
+    float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
+    float even = floor(pair * (1.0 / 1024.0));
+    int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
+    float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
+        gradient2d(float2(0.0), float2(0.0)));
+    float3 to = lp.xyz - p;
+    float d2 = max(dot(to, to), 0.0001);
+    if (d2 < lp.w * lp.w) {
+        float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
+            gradient2d(float2(0.0), float2(0.0)));
+        if (lc.w < -2.5) {
+            float4 ra = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
+                gradient2d(float2(0.0), float2(0.0)));
+            float4 rb = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
+                gradient2d(float2(0.0), float2(0.0)));
+            local = local + rect_lit(p, n, v, lp.xyz, lp.w, ra.xyz, rb.xyz, float3(0.0), 0.0, float3(1.0), 1.0,
+                max(dot(n, v), 0.0)) * lc.xyz;
+        } else {
+            float3 ll = to * (1.0 / sqrt(d2));
+            float q = d2 / (lp.w * lp.w);
+            float window = clamp(1.0 - q * q, 0.0, 1.0);
+            float falloff = window * window / max(d2, 0.01);
+            float cone = 1.0;
+            if (lc.w > -1.5) {
+                float4 ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
+                    gradient2d(float2(0.0), float2(0.0)));
+                float ct = clamp((0.0 - dot(ll, ld.xyz) - lc.w) / max(ld.w - lc.w, 0.0001), 0.0, 1.0);
+                cone = ct * ct;
+            }
+            float ln = dot(n, ll);
+            float wl = max((ln + 0.3) / 1.3, 0.0) + max(-ln, 0.0) * float4(grass.tip).w;
+            local = local + lc.xyz * (falloff * cone * wl);
+        }
+    }
+}
 float4 ambient = float4(u.ambient);
 // The sky's irradiance from above.
 float3 sky = max(float4(u.sh[0]).xyz + float4(u.sh[1]).xyz - float4(u.sh[6]).xyz - float4(u.sh[8]).xyz,
     float3(0.0));
 float exposure = camera.w;
-float3 col = albedo * (light_color.xyz * (sun * shadow * lit) + sky * ambient.x * among) * exposure;
+float3 col = albedo * (light_color.xyz * (sun * shadow * lit) + sky * ambient.x * among + local) * exposure;
 if (ambient.w < 0.5) {
     col = tonemap(col);
 }

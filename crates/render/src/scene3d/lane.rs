@@ -1503,10 +1503,10 @@ struct Slot {
     /// The fill draws the water, and marches its reflections first.
     water_on: bool,
     water_traced: bool,
-    /// The grass's block, and its group over it and the shadow atlas it
-    /// was made for.
+    /// The grass's block, and its group over it and the shadow atlas and
+    /// light map it was made for.
     grass_block: Option<BufferId>,
-    grass_group: Option<(TextureId, BindGroupId)>,
+    grass_group: Option<([TextureId; 2], BindGroupId)>,
     /// The fill's grass tiles: the first's instance and how many.
     grass_tiles: (u32, u32),
     /// The fill draws the ambient occlusion's passes: for the occlusion
@@ -6854,8 +6854,11 @@ impl SceneLane {
             let mut grass_bytes = [0u8; GrassUniforms::SIZE];
             grass.uniforms().write_to(&mut grass_bytes);
             backend.write_buffer(block, 0, &grass_bytes);
-            let atlas = shadow_texture.unwrap_or(shared.white);
-            if slot.grass_group.is_none_or(|(had, _)| had != atlas) {
+            let maps = [
+                shadow_texture.unwrap_or(shared.white),
+                slot.light_map.unwrap_or(shared.white),
+            ];
+            if slot.grass_group.is_none_or(|(had, _)| had != maps) {
                 if let Some((_, group)) = slot.grass_group.take() {
                     backend.destroy_bind_group(group);
                 }
@@ -6864,9 +6867,11 @@ impl SceneLane {
                     Binding::Uniform(block),
                     Binding::Uniform(shared.spare),
                 ];
-                bindings.extend([Binding::Texture(shared.white); 8]);
+                bindings.extend([Binding::Texture(shared.white); 6]);
                 bindings.extend([
-                    Binding::Texture(atlas),
+                    Binding::Texture(maps[0]),
+                    Binding::Texture(shared.white),
+                    Binding::Texture(maps[1]),
                     Binding::Texture(shared.white),
                     Binding::Sampler(shared.linear),
                     Binding::Sampler(shared.linear),
@@ -6876,7 +6881,7 @@ impl SceneLane {
                     label: "scene-grass",
                     bindings,
                 });
-                slot.grass_group = Some((atlas, group));
+                slot.grass_group = Some((maps, group));
             }
             if self.grass_mesh.is_none() {
                 let (vertices, indices) = super::grass::grass_mesh();

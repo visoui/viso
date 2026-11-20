@@ -10,7 +10,9 @@ use std::sync::Arc;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Grass, GrassField, SceneFrame, Shadows, Shape, Wind, instance};
+use viso_render::scene3d::{
+    Camera, Grass, GrassField, Light, SceneFrame, Shadows, Shape, Wind, instance,
+};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -205,11 +207,54 @@ fn the_wind_sways_the_grass_and_something_standing_in_it_pushes_it_aside() {
     assert!(about > 60, "{about} pixels pushed");
 }
 
+/// [`frame`] at night, its sun and sky out, a lamp over the grass at `x`
+/// if any.
+fn night(lamp: Option<f32>) -> SceneFrame {
+    let mut f = frame(Some(grass(0)), above(), Wind::STILL);
+    f.lighting.intensity = 0.0;
+    f.lighting.ambient = 0.0;
+    if let Some(x) = lamp {
+        f.push_light(Light::point(vec3(x, 0.8, 0.0), [1.0, 1.0, 1.0], 3.0, 2.5));
+    }
+    f
+}
+
+/// The mean green of the pixels of columns `xs` and rows `ys`.
+fn greenness(px: &[u8], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> f32 {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for y in ys {
+        for x in xs.clone() {
+            sum += f32::from(px[((y * W + x) * 4 + 1) as usize]);
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+#[test]
+fn a_lamp_lights_the_grass_about_it() {
+    let dark = drawn(&mut CpuRaster::new(), &night(None));
+    let lamp = drawn(&mut CpuRaster::new(), &night(Some(-2.0)));
+    // Under the lamp, on the grass's side, the grass shows lit; across,
+    // beyond the lamp's reach, all stays dark.
+    let (under, across) = (8..48, 70..90);
+    let (g0, g1) = (
+        greenness(&dark, under.clone(), 28..44),
+        greenness(&lamp, under.clone(), 28..44),
+    );
+    // Its floor alone, the blades unlit, comes to about 21.
+    assert!(g1 > g0 + 32.0, "under the lamp: {g0} dark, {g1} lit");
+    assert!(green(&lamp, under, 28..44) > 40, "the lit grass is green");
+    assert!(greenness(&lamp, across, 30..60) < 4.0, "beyond its reach");
+}
+
 struct Grassed;
 
 impl Draw for Grassed {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
-        drawn(gpu, &frame(Some(grass(60)), above(), Wind::BREEZE))
+        let mut px = drawn(gpu, &frame(Some(grass(60)), above(), Wind::BREEZE));
+        px.extend(drawn(gpu, &night(Some(-2.0))));
+        px
     }
 }
 
@@ -219,7 +264,7 @@ fn grass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Grassed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (W * H) as usize,
+            off * 50 < (2 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }
