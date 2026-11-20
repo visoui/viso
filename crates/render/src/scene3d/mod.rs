@@ -196,7 +196,7 @@ pub use wind::Wind;
 
 pub use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 
-use viso_gpu::scene::normalize;
+use viso_gpu::scene::{normalize, sh_irradiance};
 
 /// A material a scene draws instances in: one of the built-ins, one made
 /// with [`Renderer::create_scene_material`](crate::Renderer::create_scene_material),
@@ -1820,13 +1820,40 @@ impl SceneFrame {
         let l = &self.lighting;
         let d = normalize([l.direction.x, l.direction.y, l.direction.z]);
         let c = &self.camera.eye;
+        // Under the water, the water is the fog: as thick as it takes the
+        // light, in the color it scatters of the sun and the sky that reach
+        // the eye's depth.
+        let under = self
+            .water
+            .map(|w| (w, w.surface_at(c.x, c.z).0 - c.y))
+            .filter(|(_, deep)| *deep > 0.0);
+        let (fog, fog_falloff, fog_start) = match under {
+            Some((w, deep)) => {
+                let a = w.absorption.map(|a| a.max(0.0));
+                let sky = sh_irradiance(sh, [0.0, 1.0, 0.0]);
+                let color = core::array::from_fn::<f32, 3, _>(|k| {
+                    let reaching = l.color[k] * l.intensity * d[1].max(0.0) + sky[k] * l.ambient;
+                    w.scatter[k].max(0.0) * reaching * (-a[k] * deep).exp() * l.exposure
+                });
+                (
+                    [color[0], color[1], color[2], (a[0] + a[1] + a[2]) / 3.0],
+                    0.0,
+                    0.0,
+                )
+            }
+            None => (
+                [l.fog[0], l.fog[1], l.fog[2], l.fog_density],
+                l.fog_falloff.max(0.0),
+                l.fog_start,
+            ),
+        };
         FrameUniforms {
             view_proj: view_proj.v,
             camera: [c.x, c.y, c.z, l.exposure],
             light_dir: [d[0], d[1], d[2], l.intensity],
-            light_color: [l.color[0], l.color[1], l.color[2], l.fog_falloff.max(0.0)],
-            fog: [l.fog[0], l.fog[1], l.fog[2], l.fog_density],
-            ambient: [l.ambient, l.reflections, l.fog_start, 0.0],
+            light_color: [l.color[0], l.color[1], l.color[2], fog_falloff],
+            fog,
+            ambient: [l.ambient, l.reflections, fog_start, 0.0],
             sh: *sh,
             motion: [self.lag.clamp(0.0, 1.0), l.fog_height, 0.0, 0.0],
             reveal: match self.reveal {
@@ -1845,7 +1872,12 @@ impl SceneFrame {
                 let a = w.absorption.map(|a| a.max(0.0));
                 [
                     [a[0], a[1], a[2], w.level],
-                    [w.caustics.max(0.0), 1.0, 0.0, 0.0],
+                    [
+                        w.caustics.max(0.0),
+                        1.0,
+                        f32::from(u8::from(under.is_some())),
+                        0.0,
+                    ],
                 ]
             }),
             wind: self.wind.uniforms(),

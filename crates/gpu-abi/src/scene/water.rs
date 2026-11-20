@@ -174,6 +174,12 @@ fn facing(frame: &FrameUniforms, w: &WaterUniforms, f: &MeshFragment) -> Facing 
     let len2 = |d: [f32; 2]| (d[0] * d[0] + d[1] * d[1]).sqrt();
     let foot = len2(f.uv_dx).max(len2(f.uv_dy));
     let (n0, fold, lost) = water_normal(w, f.uv, foot);
+    // Seen from under the water, its underside.
+    let n0 = if frame.water[1][2] > 0.5 {
+        scale(n0, -1.0)
+    } else {
+        n0
+    };
     // A wave's back seen past its crest turned to face the eye.
     let nv0 = dot(n0, v);
     let n = if nv0 < 0.05 {
@@ -207,7 +213,18 @@ fn seen(
         lost,
         dist,
     } = facing(frame, w, f);
-    let fresnel = 0.02 + 0.98 * (1.0 - nv).powi(5);
+    let under = frame.water[1][2] > 0.5;
+    let mut fresnel = 0.02 + 0.98 * (1.0 - nv).powi(5);
+    if under {
+        // From under it, the light from above bends into Snell's window:
+        // past its edge the surface mirrors all of it back.
+        let sin_t = 1.333 * (1.0 - nv * nv).max(0.0).sqrt();
+        fresnel = if sin_t < 1.0 {
+            0.02 + 0.98 * (1.0 - (1.0 - sin_t * sin_t).sqrt()).powi(5)
+        } else {
+            1.0
+        };
+    }
     // The opaque surface under the water at the pixel: how far the view
     // goes through the water to it, and how deep the water stands over it.
     let uv = [
@@ -220,6 +237,10 @@ fn seen(
         let q = unproject(&w.inv_view_proj, [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0], z);
         path = (length(sub(q, eye)) - dist).max(0.0);
         below = (p[1] - q[1]).max(0.0);
+    }
+    // From under it, past it is the air.
+    if under {
+        (path, below) = (0.0, 1.0e30);
     }
     let through = core::array::from_fn(|c| (-w.absorb[c] * path).exp());
     let shore = 1.0 - smoothstep(0.0, SHORE_FOAM, below);
@@ -285,6 +306,33 @@ pub fn shade_water(
     let ambient = frame.ambient;
     let hdr = ambient[3] > 0.5;
     let exposure = frame.camera[3];
+    let fog = [frame.fog[0], frame.fog[1], frame.fog[2]];
+    let finish = |c: [f32; 3]| {
+        let c = core::array::from_fn::<f32, 3, _>(|k| {
+            let fogged = c[k] + (fog[k] - c[k]) * s.fog;
+            if hdr {
+                fogged.clamp(0.0, 60000.0)
+            } else {
+                fogged.clamp(0.0, 1.0)
+            }
+        });
+        [c[0], c[1], c[2], 0.0]
+    };
+    if frame.water[1][2] > 0.5 {
+        // From under it: the water's depths it mirrors, which the fog
+        // holds, and its foam, lit through.
+        let l = frame.light_dir;
+        let sky = sh_irradiance(&frame.sh, [0.0, 1.0, 0.0]);
+        let mut lit: [f32; 3] = core::array::from_fn(|k| {
+            (frame.light_color[k] * l[3] * l[1].max(0.0) + sky[k] * ambient[0]) * 0.5 * exposure
+        });
+        if !hdr {
+            lit = tonemap(lit);
+        }
+        return finish(core::array::from_fn(|k| {
+            fog[k] * s.fresnel * (1.0 - s.foam) + lit[k] * s.foam
+        }));
+    }
     // The mirrored ray, kept above the horizon: below it, it meets the
     // water again.
     let r0 = sub(scale(n, 2.0 * nv), v);
@@ -346,16 +394,7 @@ pub fn shade_water(
     if !hdr {
         c = tonemap(c);
     }
-    let fog = [frame.fog[0], frame.fog[1], frame.fog[2]];
-    let c = core::array::from_fn::<f32, 3, _>(|k| {
-        let fogged = c[k] + (fog[k] - c[k]) * s.fog;
-        if hdr {
-            fogged.clamp(0.0, 60000.0)
-        } else {
-            fogged.clamp(0.0, 1.0)
-        }
-    });
-    [c[0], c[1], c[2], 0.0]
+    finish(c)
 }
 
 /// What water fragment `f` of a target the view's depth's size mirrors of

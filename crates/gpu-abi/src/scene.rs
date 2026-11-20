@@ -1283,8 +1283,9 @@ pub struct FrameUniforms {
     /// The frame's water over its surfaces: how much of each of red, green
     /// and blue it takes per world unit and its level; then the gain on its
     /// surface's focusing of the sun into caustics (`1.0` as refraction
-    /// does, `0.0` none), and `1.0` while there is one, else `0.0`; then
-    /// unused.
+    /// does, `0.0` none), `1.0` while there is one, else `0.0`, and `1.0`
+    /// while the eye is under it (the fog the water then, the sky below the
+    /// horizon its depths), else `0.0`; then unused.
     pub water: [[f32; 4]; 2],
     /// The frame's wind: its direction's `x` and `z` (a unit vector), its
     /// strength (`0.0` still, `1.0` bending grass most of its height) and

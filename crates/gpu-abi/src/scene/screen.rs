@@ -205,6 +205,10 @@ pub fn shade_sky(
         }
         r
     };
+    // Under the water, below its surface the view meets only its depths.
+    if frame.water[1][2] > 0.5 && d[1] <= 0.0 {
+        return [frame.fog[0], frame.fog[1], frame.fog[2], 1.0];
+    }
     let m = r.map(|v| v * frame.camera[3]);
     if frame.past_white() {
         let m = m.map(|v| v.clamp(0.0, super::shade::PAST_WHITE));

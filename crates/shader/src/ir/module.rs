@@ -5350,6 +5350,10 @@ if (st.x > 0.0 && star_night > 0.0) {
     }
 }
 }
+// Under the water, below its surface the view meets only its depths.
+if (float4(u.water[1]).z > 0.5 && d.y <= 0.0) {
+    return float4(float4(u.fog).xyz, 1.0);
+}
 float3 m = c * float4(u.camera).w;
 if (float4(u.ambient).w > 0.5) {
     return float4(min(max(m, float3(0.0)), float3(60000.0)), 1.0);
@@ -7643,6 +7647,11 @@ for (int i = 0; i < 8; ++i) {
     }
 }
 float3 n = normalize(float3(nx, ny, nz));
+// Seen from under the water, its underside.
+float under = float4(u.water[1]).z;
+if (under > 0.5) {
+    n = -n;
+}
 // A wave's back seen past its crest turned to face the eye.
 float nv0 = dot(n, v);
 if (nv0 < 0.05) {
@@ -7665,6 +7674,15 @@ float4 mesh = float4(water.mesh);
 float4 scatter = float4(water.scatter);
 float4 absorb = float4(water.absorb);
 float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+if (under > 0.5) {
+    // From under it, the light from above bends into Snell's window: past
+    // its edge the surface mirrors all of it back.
+    float sin_t = 1.333 * sqrt(max(1.0 - nv * nv, 0.0));
+    fresnel = 1.0;
+    if (sin_t < 1.0) {
+        fresnel = 0.02 + 0.98 * pow(1.0 - sqrt(1.0 - sin_t * sin_t), 5.0);
+    }
+}
 // The opaque surface under the water at the pixel: how far the view goes
 // through the water to it, and how deep the water stands over it.
 float4 occ = float4(u.occlusion);
@@ -7699,6 +7717,11 @@ if (z > 0.0) {
         float2(duv.x * 2.0 - 1.0, 1.0 - duv.y * 2.0), z);
     path = max(length(bottom - eye) - dist, 0.0);
     below = max(p.y - bottom.y, 0.0);
+}
+// From under it, past it is the air.
+if (under > 0.5) {
+    path = 0.0;
+    below = 1.0e30;
 }
 float3 through = float3(exp(-absorb.x * path), exp(-absorb.y * path), exp(-absorb.z * path));
 float shore = 1.0 - water_step(0.0, 0.6, below);
@@ -7844,6 +7867,25 @@ const SCENE_WATER_FRAGMENT_BODY: &str = concat!(
     "\
 float4 ambient = float4(u.ambient);
 float exposure = camera.w;
+if (under > 0.5) {
+    // From under it: the water's depths it mirrors, which the fog holds,
+    // and its foam, lit through.
+    float4 ul = float4(u.light_dir);
+    float3 usky = max(float4(u.sh[0]).xyz + float4(u.sh[1]).xyz - float4(u.sh[6]).xyz - float4(u.sh[8]).xyz,
+        float3(0.0));
+    float3 ufoam = (float4(u.light_color).xyz * (ul.w * max(ul.y, 0.0)) + usky * ambient.x) * (0.5 * exposure);
+    if (ambient.w < 0.5) {
+        ufoam = tonemap(ufoam);
+    }
+    float3 ucol = fog_color.xyz * (fresnel * (1.0 - foam)) + ufoam * foam;
+    ucol = ucol + (fog_color.xyz - ucol) * fog;
+    if (ambient.w > 0.5) {
+        ucol = min(max(ucol, float3(0.0)), float3(60000.0));
+    } else {
+        ucol = clamp(ucol, 0.0, 1.0);
+    }
+    return float4(ucol, 0.0);
+}
 // The mirrored ray, kept above the horizon: below it, it meets the water
 // again.
 float3 r0 = n * (2.0 * nv) - v;

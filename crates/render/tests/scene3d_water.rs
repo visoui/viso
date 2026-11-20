@@ -1,14 +1,16 @@
 //! Water lets through what lies under it by how deep the view looks into
 //! it, tinted by what it takes of each color, and shows its own deep color
 //! past that; it mirrors a box standing over it where the fill before drew
-//! the box; and each GPU device here draws it as the CPU raster does.
+//! the box; seen from under it, the view fades into the water and looks
+//! up through Snell's window; and each GPU device here draws it as the CPU
+//! raster does.
 
 mod devices;
 
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, SceneFrame, Shadows, Shape, Water, Wave, instance};
+use viso_render::scene3d::{Camera, SceneFrame, Shadows, Shape, Sky, Water, Wave, instance};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -197,6 +199,76 @@ fn the_waves_focus_the_sun_into_caustics_on_the_floor_under_them() {
     );
 }
 
+/// The eye a metre under still water over the floor, under a daylight
+/// sky, looking toward `target`.
+fn under(target: Vec3) -> SceneFrame {
+    let mut f = frame(
+        Some(Water {
+            level: 1.5,
+            ..STILL
+        }),
+        false,
+    );
+    f.camera.eye = vec3(0.0, 0.5, 7.0);
+    f.camera.target = target;
+    f.sky = Some(Sky {
+        sun: vec3(0.3, 1.0, 0.4),
+        turbidity: 3.0,
+        strength: 1.0,
+        sun_disc: false,
+        stars: 0.0,
+        star_turn: 0.0,
+    });
+    f
+}
+
+#[test]
+fn under_the_water_the_view_fades_into_it() {
+    let level = |water: bool| {
+        let mut f = under(vec3(0.0, 0.5, 0.0));
+        if !water {
+            f.water = None;
+        }
+        drawn(&mut CpuRaster::new(), &f, 1)
+    };
+    let (dry, wet) = (level(false), level(true));
+    // The floor at the eye's feet still shows; past it, and below the
+    // horizon where the sky was, the water's own color, its red taken.
+    let near = (
+        mean(&dry, 8..W - 8, H - 6..H - 2),
+        mean(&wet, 8..W - 8, H - 6..H - 2),
+    );
+    let far = mean(&wet, 8..W - 8, H / 2 + 1..H / 2 + 4);
+    assert!(
+        near.1[1] > far[1] + 10.0 && near.1[0] < near.0[0] - 20.0,
+        "{near:?} near, dry and wet, {far:?} far"
+    );
+    assert!(
+        far[0] + 5.0 < far[1] && far[0] + 5.0 < far[2],
+        "{far:?} far"
+    );
+    let horizon_dry = mean(&dry, 8..W - 8, H / 2 + 1..H / 2 + 4);
+    assert!(
+        (0..3).any(|k| (far[k] - horizon_dry[k]).abs() > 20.0),
+        "{far:?} under water, {horizon_dry:?} dry"
+    );
+}
+
+#[test]
+fn from_under_the_water_the_sky_shows_through_snells_window() {
+    // Looking up at the window's edge: the steep rays at the top pass out
+    // to the sky, the flat ones at the bottom are mirrored back.
+    let mut f = under(vec3(0.0, 0.5 + 0.88, 6.0));
+    f.camera.near = 0.05;
+    let px = drawn(&mut CpuRaster::new(), &f, 1);
+    let top = mean(&px, 8..W - 8, 2..8);
+    let bottom = mean(&px, 8..W - 8, H - 8..H - 2);
+    assert!(
+        top[2] > bottom[2] + 30.0 && top[1] > bottom[1] + 15.0,
+        "{top:?} in the window, {bottom:?} past it"
+    );
+}
+
 struct Watered;
 
 impl Draw for Watered {
@@ -209,6 +281,20 @@ impl Draw for Watered {
     }
 }
 
+struct Under;
+
+impl Draw for Under {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let mut f = under(vec3(0.0, 1.0, 6.0));
+        if let Some(w) = &mut f.water {
+            w.swell = Water::CALM.swell;
+            w.ripples = Water::CALM.ripples;
+            w.foam = 0.6;
+        }
+        drawn(gpu, &f, 2)
+    }
+}
+
 #[test]
 fn water_draws_alike_on_every_device_here() {
     let cpu = Watered.draw(&mut CpuRaster::new());
@@ -217,6 +303,14 @@ fn water_draws_alike_on_every_device_here() {
         assert!(
             off * 50 < (W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+    let cpu = Under.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Under) {
+        let off = differing(&cpu, &px, 4);
+        assert!(
+            off * 50 < (W * H) as usize,
+            "{off} pixels differ under the water between the CPU raster and {device}"
         );
     }
 }
