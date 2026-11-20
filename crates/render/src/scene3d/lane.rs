@@ -1220,6 +1220,9 @@ struct PostTargets {
     /// With TAA, the motion pass's group of each skinned draw, by its
     /// palette.
     motion_skins: Vec<Option<BindGroupId>>,
+    /// With TAA, the motion pass's block and group of each swaying
+    /// material's draws, the block holding its sway row.
+    motion_sways: Vec<MotionSway>,
     /// The motion target holds what a fill wrote, or nothing yet: the next
     /// fill clears it even when nothing moves.
     motion_stale: bool,
@@ -1284,6 +1287,22 @@ struct MotionTargets {
     motion: TextureId,
     motion_block: BufferId,
     motion_group: BindGroupId,
+}
+
+/// The motion pass's block and group of a swaying material's draws, and
+/// whether this fill's draws in it sway.
+#[derive(Debug, Clone, Copy)]
+struct MotionSway {
+    material: MaterialId,
+    block: BufferId,
+    group: BindGroupId,
+    live: bool,
+}
+
+/// The sway row of material `id` among `materials` when it sways.
+fn sway_row(materials: &[Option<GpuMaterial>], id: MaterialId) -> Option<[f32; 4]> {
+    let gpu = materials.get(id.index()).copied().flatten()?;
+    (gpu.uniforms.flags() & MATERIAL_SWAY != 0).then_some(gpu.uniforms.sway)
 }
 
 /// A caster of a fill.
@@ -1449,6 +1468,8 @@ struct Slot {
     /// histories hold, if they hold one.
     taa_view: [f32; 16],
     taa_prev: Option<[f32; 16]>,
+    /// The frame's wind rows of the fill the histories hold.
+    taa_prev_wind: Option<[[f32; 4]; 2]>,
     /// The lag of the last fill, and of the fill the histories hold.
     taa_lag: f32,
     taa_prev_lag: f32,
@@ -6924,6 +6945,7 @@ impl SceneLane {
             if slot.post.is_none() {
                 // New histories hold nothing yet.
                 slot.taa_prev = None;
+                slot.taa_prev_wind = None;
                 slot.meter_prev = false;
             }
             let chain = slot.post.get_or_insert_with(|| {
@@ -7211,6 +7233,7 @@ impl SceneLane {
                 };
                 // The view is jittered with TAA alone.
                 let shift = if post.resolves() { jitter } else { [0.0; 2] };
+                let wind_now = slot.frame.wind.uniforms();
                 let block = MotionUniforms {
                     prev_view_proj: slot.taa_prev.unwrap_or(fitted.v),
                     params: [
@@ -7220,18 +7243,67 @@ impl SceneLane {
                         f32::from(u8::from(half)),
                     ],
                     texel: [1.0 / size[0] as f32, 1.0 / size[1] as f32, 0.0, 0.0],
+                    sway: [0.0; 4],
+                    prev_wind: slot.taa_prev_wind.unwrap_or(wind_now),
                 };
                 let mut motion_bytes = [0u8; MotionUniforms::SIZE];
                 block.write_to(&mut motion_bytes);
                 backend.write_buffer(taa.motion_block, 0, &motion_bytes);
+                // A swaying material's draws, not skinned, move with the
+                // wind: each material's block holds its sway row.
+                let windy = wind_now[0][2] > 0.0 || block.prev_wind[0][2] > 0.0;
+                for m in &mut chain.motion_sways {
+                    m.live = false;
+                }
                 // The pipelines and the skinned draws' groups of what moved.
-                for d in draws[..opaque].iter().filter(|d| d.moves) {
+                for d in &draws[..opaque] {
+                    let row =
+                        sway_row(&self.materials, d.material).filter(|_| windy && d.skin.is_none());
+                    if !d.moves && row.is_none() {
+                        continue;
+                    }
                     let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) else {
                         continue;
                     };
                     let k = depth_index(mesh);
                     self.motion_pipelines[usize::from(half)][k]
                         .get_or_insert_with(|| motion_pipeline(backend, k, half));
+                    if let Some(row) = row {
+                        let at = match chain
+                            .motion_sways
+                            .iter()
+                            .position(|m| m.material == d.material)
+                        {
+                            Some(at) => at,
+                            None => {
+                                let block = backend.create_buffer(&BufferDesc {
+                                    size: MotionUniforms::SIZE,
+                                    usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                                    label: "scene-motion-sway",
+                                });
+                                let group = motion_group(
+                                    backend,
+                                    &shared,
+                                    [frame_buffer, block, shared.spare],
+                                    view_depth,
+                                );
+                                chain.motion_sways.push(MotionSway {
+                                    material: d.material,
+                                    block,
+                                    group,
+                                    live: false,
+                                });
+                                chain.motion_sways.len() - 1
+                            }
+                        };
+                        let entry = &mut chain.motion_sways[at];
+                        if !entry.live {
+                            entry.live = true;
+                            let mut bytes = [0u8; MotionUniforms::SIZE];
+                            MotionUniforms { sway: row, ..block }.write_to(&mut bytes);
+                            backend.write_buffer(entry.block, 0, &bytes);
+                        }
+                    }
                     if let Some(p) = d.skin {
                         let p = p as usize;
                         if chain.motion_skins.len() <= p {
@@ -8098,13 +8170,23 @@ impl SceneLane {
                 let half = usize::from(chain.hdr);
                 let first_command = commands.len() as u32;
                 let opaque = &slot.draws[..slot.opaque.min(slot.draws.len())];
-                for draw in opaque.iter().filter(|d| d.moves) {
+                for draw in opaque {
+                    let swaying = draw.skin.is_none().then(|| {
+                        chain
+                            .motion_sways
+                            .iter()
+                            .find(|m| m.live && m.material == draw.material)
+                    });
+                    let swaying = swaying.flatten().map(|m| m.group);
+                    if !draw.moves && swaying.is_none() {
+                        continue;
+                    }
                     let Some(Some(mesh)) = self.meshes.get(draw.mesh.index()) else {
                         continue;
                     };
                     let group = match draw.skin {
                         Some(k) => chain.motion_skins.get(k as usize).copied().flatten(),
-                        None => Some(taa.motion_group),
+                        None => swaying.or(Some(taa.motion_group)),
                     };
                     let (Some(group), Some(pipeline)) =
                         (group, self.motion_pipelines[half][depth_index(mesh)])
@@ -8582,6 +8664,7 @@ impl SceneLane {
             if slot.post.as_ref().is_some_and(|c| c.motion.is_some()) {
                 slot.taa_prev = Some(slot.taa_view);
                 slot.taa_prev_lag = slot.taa_lag;
+                slot.taa_prev_wind = Some(slot.frame.wind.uniforms());
             }
             if slot
                 .post
@@ -8946,6 +9029,7 @@ fn make_post<B: GpuBackend>(
         odd,
         meter,
         motion_skins: Vec::new(),
+        motion_sways: Vec::new(),
         motion_stale: true,
         behind,
     }
@@ -9042,6 +9126,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(behind_group)
         .chain(chain.motion_skins.into_iter().flatten())
         .chain(motion_groups)
+        .chain(chain.motion_sways.iter().map(|m| m.group))
     {
         backend.destroy_bind_group(group);
     }
@@ -9049,6 +9134,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .blocks
         .into_iter()
         .chain(chain.motion.map(|t| t.motion_block))
+        .chain(chain.motion_sways.iter().map(|m| m.block))
     {
         backend.destroy_buffer(buffer);
     }

@@ -33,7 +33,7 @@ use crate::scene::{
     shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_splat_depth, shade_ssr,
     shade_taa, shade_trace, shade_trace_filter, shade_trace_guide, shade_trace_show, shade_water,
     shade_water_filter, shade_water_trace, skin_vertex, splat_seed, splat_vertex_above, sway,
-    vertex_occlusion_uv, water_vertex,
+    sway_in, vertex_occlusion_uv, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -581,9 +581,9 @@ pub(super) fn run<P: Px>(
             {
                 continue;
             }
-            // A motion program draws nothing of an instance that did not
-            // move.
-            if program.moves() && flat.moved == [0.0; 3] {
+            // A motion program draws nothing of an instance that neither
+            // moved nor sways.
+            if program.moves() && flat.moved == [0.0; 3] && motion.sway[1] <= 0.0 {
                 continue;
             }
             for t in 0..index_count / 3 {
@@ -729,10 +729,33 @@ pub(super) fn run<P: Px>(
                     }
                     let mut world = instance.place_lagging(v.position, frame.motion[0]);
                     let mut bend = [0.0; 3];
+                    let r = &instance.rows;
+                    let origin = [r[0][3], r[1][3], r[2][3]];
                     if material.flags() & MATERIAL_SWAY != 0 {
-                        let r = &instance.rows;
-                        (world, bend) =
-                            sway(&frame, &material, [r[0][3], r[1][3], r[2][3]], world, v.uv);
+                        (world, bend) = sway(&frame, &material, origin, world, v.uv);
+                    }
+                    if program.moves() {
+                        // Where it is, and where it was a fill ago, carried
+                        // in the normal's place for the fragment.
+                        let k = motion.params[0];
+                        let back = |p: [f32; 3]| core::array::from_fn(|i| p[i] - flat.moved[i] * k);
+                        let mut was = back(world);
+                        if motion.sway[1] > 0.0 {
+                            let by = motion.sway;
+                            was = sway_in(&motion.prev_wind, by, back(origin), was, v.uv).0;
+                            world = sway_in(&frame.wind, by, origin, world, v.uv).0;
+                        }
+                        return Clip {
+                            pos: frame.clip(world),
+                            vary: Varyings {
+                                world,
+                                normal: was,
+                                tangent: instance.turn_tangent(v.tangent),
+                                uv: v.uv,
+                                uv1,
+                                color,
+                            },
+                        };
                     }
                     Clip {
                         pos: frame.clip(world),
@@ -1084,7 +1107,13 @@ fn shade(
         SceneProgram::LightmapPack => Some(shade_lightmap_pack(draw.trace, ndc, draw.bound)),
         SceneProgram::LightmapMask => Some(shade_lightmap_mask(draw.trace, ndc, draw.bound)),
         SceneProgram::LightmapField => Some(shade_lightmap_field(draw.trace, ndc, draw.bound)),
-        p if p.moves() => shade_motion(draw.frame, draw.motion, &fragment, flat.moved, draw.bound),
+        p if p.moves() => shade_motion(
+            draw.frame,
+            draw.motion,
+            &fragment,
+            fragment.normal,
+            draw.bound,
+        ),
         p if p.casts() => shade_depth_hooked(
             draw.frame,
             draw.material,

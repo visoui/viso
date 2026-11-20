@@ -27,9 +27,22 @@ pub fn sway(
     world: [f32; 3],
     uv: [f32; 2],
 ) -> ([f32; 3], [f32; 3]) {
-    let [dx, dz, strength, k] = frame.wind[0];
-    let [gusts, flutter, _, _] = frame.wind[1];
-    let [amount, height, leaves, cloth] = material.sway;
+    sway_in(&frame.wind, material.sway, origin, world, uv)
+}
+
+/// [`sway`] in the wind whose rows of the frame's block are `wind`, by
+/// a material's `sway` row: where the motion program finds the vertex now
+/// and a fill ago.
+pub fn sway_in(
+    wind: &[[f32; 4]; 2],
+    sway: [f32; 4],
+    origin: [f32; 3],
+    world: [f32; 3],
+    uv: [f32; 2],
+) -> ([f32; 3], [f32; 3]) {
+    let [dx, dz, strength, k] = wind[0];
+    let [gusts, flutter, _, _] = wind[1];
+    let [amount, height, leaves, cloth] = sway;
     if strength <= 0.0 {
         return (world, [0.0; 3]);
     }

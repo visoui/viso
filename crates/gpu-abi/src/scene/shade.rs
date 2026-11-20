@@ -1324,21 +1324,25 @@ pub fn read_motion(t: [f32; 4], half: bool) -> Option<[f32; 2]> {
     }
 }
 
-/// The motion target's texel of fragment `f` of an instance that moved
-/// `moved` in the latest step ([`SceneInstance::motion`]), under `frame`
-/// and `motion`: `None` but where it is the surface the view's depth
-/// (texture slot 6) holds at its pixel, else ([`motion_texel`]) how far it
-/// moved on the target since the fill before, from where it was (`moved`
-/// times `motion.params[0]` back, through `prev_view_proj`) to where it is,
-/// both without their jitter. Where it was behind the camera the
-/// displacement is a whole target, so the resolve keeps no history.
+/// The motion target's texel of fragment `f`, which was at `was` in the
+/// world the fill before, under `frame` and `motion`: `None` but where it
+/// is the surface the view's depth (texture slot 6) holds at its pixel,
+/// else ([`motion_texel`]) how far it moved on the target since, from
+/// where it was (through `prev_view_proj`) to where it is, both without
+/// their jitter. Where it was behind the camera the displacement is a whole
+/// target, so the resolve keeps no history.
+///
+/// The vertex stage finds `was`: its instance's motion in the latest step
+/// ([`SceneInstance::motion`]) times `motion.params[0]` back, and a swaying
+/// material's vertex swayed by the wind of the fill before
+/// ([`MotionUniforms::prev_wind`]) where it is swayed by this one's.
 ///
 /// [`SceneInstance::motion`]: super::SceneInstance::motion
 pub fn shade_motion(
     frame: &FrameUniforms,
     motion: &MotionUniforms,
     f: &MeshFragment,
-    moved: [f32; 3],
+    was: [f32; 3],
     tex: &dyn SceneTextures,
 ) -> Option<[f32; 4]> {
     let clip = frame.clip(f.world);
@@ -1348,8 +1352,6 @@ pub fn shade_motion(
     if (own - held).abs() > MOTION_DEPTH_SLACK {
         return None;
     }
-    let k = motion.params[0];
-    let was = sub(f.world, scale(moved, k));
     let m = &motion.prev_view_proj;
     let q: [f32; 4] =
         core::array::from_fn(|i| m[i] * was[0] + m[4 + i] * was[1] + m[8 + i] * was[2] + m[12 + i]);
@@ -2525,26 +2527,28 @@ mod tests {
             prev_view_proj: identity,
             params: [0.5, 0.01, 0.0, 0.0],
             texel: [1.0 / 64.0; 4],
+            ..MotionUniforms::default()
         };
         let mut f = fragment([0.0, 0.0, 1.0], [0.5; 2]);
         f.world = [0.2, 0.1, 0.0];
         // Half its step of 0.4 right and 0.2 up: 0.1 and 0.05 of the target
         // across and down.
-        let t = shade_motion(&fr, &motion, &f, [0.4, 0.2, 0.0], &Held(0.25)).unwrap();
+        let was = [0.0, 0.0, 0.0];
+        let t = shade_motion(&fr, &motion, &f, was, &Held(0.25)).unwrap();
         let d = unpack_motion(t).unwrap();
         assert!(
             (d[0] - 0.1).abs() < 1e-4 && (d[1] + 0.05).abs() < 1e-4,
             "{d:?}"
         );
         // Behind the surface the view holds, nothing.
-        assert!(shade_motion(&fr, &motion, &f, [0.4, 0.2, 0.0], &Held(0.2)).is_none());
-        assert!(shade_motion(&fr, &motion, &f, [0.4, 0.2, 0.0], &Held(0.3)).is_none());
+        assert!(shade_motion(&fr, &motion, &f, was, &Held(0.2)).is_none());
+        assert!(shade_motion(&fr, &motion, &f, was, &Held(0.3)).is_none());
         // In half floats, as is.
         let half = MotionUniforms {
             params: [0.5, 0.01, 0.0, 1.0],
             ..motion
         };
-        let t = shade_motion(&fr, &half, &f, [0.4, 0.2, 0.0], &Held(0.25)).unwrap();
+        let t = shade_motion(&fr, &half, &f, was, &Held(0.25)).unwrap();
         assert!((t[0] - 0.1).abs() < 1e-6 && (t[1] + 0.05).abs() < 1e-6 && t[3] == 1.0);
     }
 

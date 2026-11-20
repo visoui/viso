@@ -1819,7 +1819,7 @@ pub struct MotionBlurUniforms {
 
 /// The motion pass's uniform block, uniform slot 1 of a
 /// [`SceneProgram::Motion`] draw (and of its skinned and extra kin), whose
-/// frame block is the one the view's depth was drawn with. 96 bytes.
+/// frame block is the one the view's depth was drawn with. 144 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct MotionUniforms {
@@ -1835,6 +1835,12 @@ pub struct MotionUniforms {
     /// One over the target's width and height in pixels, which take a
     /// fragment's pixel to the view depth's coordinate; then unused.
     pub texel: [f32; 4],
+    /// The [`MaterialUniforms::sway`] of the swaying material its draws
+    /// are in, whose vertices the wind moved since the fill before; zero
+    /// (no height) for draws that do not sway.
+    pub sway: [f32; 4],
+    /// The [`FrameUniforms::wind`] of the fill before.
+    pub prev_wind: [[f32; 4]; 2],
 }
 
 /// How a material colors its fragments: [`MaterialUniforms::mode`]`[0]`.
@@ -2124,7 +2130,7 @@ as_bytes!(SkyUniforms, 240);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 160);
 as_bytes!(TaaUniforms, 160);
-as_bytes!(MotionUniforms, 96);
+as_bytes!(MotionUniforms, 144);
 as_bytes!(DofUniforms, 112);
 as_bytes!(OutlineUniforms, 96);
 as_bytes!(ShaftUniforms, 656);
@@ -2355,7 +2361,7 @@ pub use sun_field::{
     SUN_FIELD_STEP_SLOTS, SUN_FIELD_WIDEST, SunEdge, pack_sun_field, sun_field_edge,
     sun_field_offset, sun_field_width, sun_from_field,
 };
-pub use sway::{bend_normal, sway, sway_reach};
+pub use sway::{bend_normal, sway, sway_in, sway_reach};
 pub use trace::{
     LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, TRACE_ALBEDO_SLOT, TRACE_DIMS,
     TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_PASSES,

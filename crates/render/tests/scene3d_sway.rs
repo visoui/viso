@@ -8,7 +8,10 @@ mod devices;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Material, SceneFrame, Shadows, Shape, Sway, Wind, instance};
+use viso_render::scene3d::{
+    Camera, Material, MaterialId, MotionBlur, Post, SceneFrame, Shadows, Shape, Sway, Wind,
+    instance,
+};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -31,16 +34,14 @@ fn drawn_lit<B: Device>(
     overhead: bool,
     at: Vec3,
 ) -> Vec<u8> {
-    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
-    r.set_surface_size([W as f32, H as f32], 1.0);
-    let target = gpu.create_texture(&TextureDesc {
-        width: W,
-        height: H,
-        format: TextureFormat::Bgra8Unorm,
-        render_target: true,
-        label: "swayed",
-    });
-    let m = r.create_scene_material(gpu, material);
+    filled(gpu, material, 1, |m, _| {
+        frame_of(m, shape, wind, overhead, at)
+    })
+    .0
+}
+
+/// The scene [`drawn_lit`] draws, its shape in material `m`.
+fn frame_of(m: MaterialId, shape: Shape, wind: Wind, overhead: bool, at: Vec3) -> SceneFrame {
     let mut f = SceneFrame::new();
     f.camera = Camera {
         eye: vec3(0.0, 0.0, 5.0),
@@ -79,23 +80,50 @@ fn drawn_lit<B: Device>(
             },
         ),
     );
-    r.swap_scene(SLOT, &mut f);
-    r.upload(
-        gpu,
-        &[Primitive::Scene(SceneDraw {
-            rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: W as f32,
-                h: H as f32,
-            },
-            slot: SLOT,
-            revision: 1,
-            mask: None,
-        })],
-    );
-    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
-    gpu.read(target)
+    f
+}
+
+/// `n` frames drawn one after another on `gpu`, `frame` making the `k`th
+/// with `material`: the last picture and the motion pass's draws over them
+/// all.
+fn filled<B: Device>(
+    gpu: &mut B,
+    material: &Material,
+    n: usize,
+    frame: impl Fn(MaterialId, usize) -> SceneFrame,
+) -> (Vec<u8>, u32) {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "swayed",
+    });
+    let m = r.create_scene_material(gpu, material);
+    let mut motion_draws = 0;
+    for k in 0..n {
+        let mut f = frame(m, k);
+        r.swap_scene(SLOT, &mut f);
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                slot: SLOT,
+                revision: k as u64 + 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        motion_draws += r.take_scene_stats().motion_draws;
+    }
+    (gpu.read(target), motion_draws)
 }
 
 /// The mean column of the dark pixels of BGRA bytes `px` in rows `ys`.
@@ -313,4 +341,79 @@ fn a_crown_blown_into_view_is_not_culled() {
         leaning > 10,
         "{leaning} pixels of the crown blown into view at {x}"
     );
+}
+
+/// The motion blur at its longest shutter.
+const STREAKING: Post = Post {
+    motion_blur: MotionBlur {
+        shutter: 1.0,
+        most: MotionBlur::MOST,
+    },
+    ..Post::NONE
+};
+
+/// A sapling's crown swinging in the gusts, seen still through `post` over
+/// three fills a third of a second apart, the last as it swings back; and
+/// the motion pass's draws.
+fn swinging<B: Device>(gpu: &mut B, post: Post, wind: Wind) -> (Vec<u8>, u32) {
+    let sapling = swaying(Sway {
+        bend: 3.0,
+        ..Sway::tree(0.5)
+    });
+    filled(gpu, &sapling, 3, |m, k| {
+        let mut f = frame_of(
+            m,
+            Shape::Cone,
+            Wind {
+                time: wind.time + k as f64 / 3.0,
+                ..wind
+            },
+            false,
+            Vec3::ZERO,
+        );
+        f.post = post;
+        f
+    })
+}
+
+#[test]
+fn a_swinging_crown_has_motion_vectors_and_a_still_one_none() {
+    let (sharp, _) = swinging(&mut CpuRaster::new(), Post::NONE, GALE);
+    let (streaked, draws) = swinging(&mut CpuRaster::new(), STREAKING, GALE);
+    assert!(draws > 0, "the swaying crown is in the motion pass");
+    // Where the crown swings, the blur streaks it; its foot holds.
+    let off = |a: &[u8], b: &[u8], ys: std::ops::Range<u32>| {
+        ys.flat_map(|y| (0..W).map(move |x| ((y * W + x) * 4) as usize))
+            .filter(|&i| (0..3).any(|c| a[i + c].abs_diff(b[i + c]) > 6))
+            .count()
+    };
+    let crown = off(&sharp, &streaked, 4..H / 2 - 4);
+    assert!(crown > 20, "{crown} pixels of the crown streaked");
+    // In a still wind nothing sways: no motion, drawn as it is.
+    let (calm, draws) = swinging(&mut CpuRaster::new(), STREAKING, Wind::STILL);
+    let (calm_sharp, _) = swinging(&mut CpuRaster::new(), Post::NONE, Wind::STILL);
+    assert_eq!(draws, 0);
+    assert!(off(&calm, &calm_sharp, 0..H) <= 2);
+}
+
+struct Swinging;
+
+impl Draw for Swinging {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let mut px = swinging(gpu, STREAKING, GALE).0;
+        px.extend(swinging(gpu, Post::TEMPORAL, GALE).0);
+        px
+    }
+}
+
+#[test]
+fn swinging_draws_alike_on_every_device_here() {
+    let cpu = Swinging.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Swinging) {
+        let off = differing(&cpu, &px, 4);
+        assert!(
+            off * 50 < (2 * W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
 }

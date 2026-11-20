@@ -2345,6 +2345,8 @@ const SCENE_MOTION: IrBlock = IrBlock {
         IrField::new("prev_view_proj3", IrType::F32X4),
         IrField::new("params", IrType::F32X4),
         IrField::new("texel", IrType::F32X4),
+        IrField::new("sway", IrType::F32X4),
+        IrField::array("prev_wind", IrType::F32X4, 2),
     ],
 };
 
@@ -5175,20 +5177,70 @@ const SCENE_EXTRA_SKINNED_DEPTH_VERTEX_BODY: &str = concat!(
     "return out;"
 );
 
+/// The motion program's sway, in the depth program's place: a swaying
+/// material's vertex where the wind moves it now, by the material's row in
+/// the motion block; `still` where it stands.
+macro_rules! scene_motion_sway {
+    () => {
+        "\
+float3 still = world;
+float4 msw = float4(mvec.sway);
+if (msw.y > 0.0) {
+    float4 nwa = float4(u.wind[0]);
+    float4 nwb = float4(u.wind[1]);
+    if (nwa.z > 0.0) {
+        float nsh = max(msw.y, 0.001);
+        float nreach = clamp((world.y - r1.w) / nsh, 0.0, 1.5);
+        float3 nat = float3(r0.w, r1.w, r2.w);
+        if (msw.w > 0.5) {
+            nreach = clamp(float2(v.uv).y, 0.0, 1.0);
+            nat = world;
+        }
+        float ngust = sin(nwa.w * (nwa.x * nat.x + nwa.y * nat.z) - nwb.x) * 0.5 + 0.5;
+        float npush = nwa.z * msw.x * nsh * (0.4 + 0.6 * ngust) * nreach * nreach;
+        float nshiver = sin(nwb.y + (world.x * 1.7 + world.y * 2.3 + world.z * 1.3) * 2.0)
+            * msw.z * nwa.z * nsh * 0.03 * nreach;
+        world = world + float3(nwa.x * (npush + nshiver), nshiver * 0.5, nwa.y * (npush + nshiver));
+    }
+}
+"
+    };
+}
+
 /// The rest of the motion program's vertex body, after the depth
 /// program's: where the vertex was a fill ago, drawn back along its
-/// instance's motion by how much of it it moved since; an instance that did
-/// not move draws nothing. Its vertices are not swayed by the wind: it
-/// reads no material, and only an instance that moved draws.
+/// instance's motion by how much of it it moved since, and swayed by the
+/// wind of the fill before where its material sways; an instance that
+/// neither moved nor sways draws nothing.
 macro_rules! scene_motion_tail {
     () => {
         "\
 float3 moved = float4(inst.motion).xyz;
-float3 was = world - moved * float4(mvec.params).x;
+float mk = float4(mvec.params).x;
+float3 was = still - moved * mk;
+if (msw.y > 0.0) {
+    float4 pwa = float4(mvec.prev_wind[0]);
+    float4 pwb = float4(mvec.prev_wind[1]);
+    if (pwa.z > 0.0) {
+        float3 porigin = float3(r0.w, r1.w, r2.w) - moved * mk;
+        float psh = max(msw.y, 0.001);
+        float preach = clamp((was.y - porigin.y) / psh, 0.0, 1.5);
+        float3 pat = porigin;
+        if (msw.w > 0.5) {
+            preach = clamp(float2(v.uv).y, 0.0, 1.0);
+            pat = was;
+        }
+        float pgust = sin(pwa.w * (pwa.x * pat.x + pwa.y * pat.z) - pwb.x) * 0.5 + 0.5;
+        float ppush = pwa.z * msw.x * psh * (0.4 + 0.6 * pgust) * preach * preach;
+        float pshiver = sin(pwb.y + (was.x * 1.7 + was.y * 2.3 + was.z * 1.3) * 2.0)
+            * msw.z * pwa.z * psh * 0.03 * preach;
+        was = was + float3(pwa.x * (ppush + pshiver), pshiver * 0.5, pwa.y * (ppush + pshiver));
+    }
+}
 out.clip_xy = float2(clip.x, clip.y);
 out.prev_clip = float4(mvec.prev_view_proj0) * was.x + float4(mvec.prev_view_proj1) * was.y
     + float4(mvec.prev_view_proj2) * was.z + float4(mvec.prev_view_proj3);
-if (moved.x == 0.0 && moved.y == 0.0 && moved.z == 0.0) {
+if (moved.x == 0.0 && moved.y == 0.0 && moved.z == 0.0 && msw.y <= 0.0) {
     out.position = float4(2.0, 2.0, 0.5, 1.0);
 }
 "
@@ -5197,13 +5249,13 @@ if (moved.x == 0.0 && moved.y == 0.0 && moved.z == 0.0) {
 
 const SCENE_MOTION_VERTEX_BODY: &str = concat!(
     scene_vertex_head!(),
-    scene_depth_tail!(""),
+    scene_depth_tail!(scene_motion_sway!()),
     scene_motion_tail!(),
     "return out;"
 );
 const SCENE_SKINNED_MOTION_VERTEX_BODY: &str = concat!(
     scene_skinned_head!(),
-    scene_depth_tail!(""),
+    scene_depth_tail!(scene_motion_sway!()),
     scene_motion_tail!(),
     "return out;"
 );
