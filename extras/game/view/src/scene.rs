@@ -661,6 +661,8 @@ pub struct WorldScene {
     /// placing it, and whether they were drawn flat.
     carved: Vec<(crate::carve::CarvedBody, Arc<SceneMesh>, Arc<SceneGroup>)>,
     carved_flat: bool,
+    /// The voxel terrain as last drawn.
+    voxels: crate::voxel::VoxelDrawn,
     /// The colour table the look names, by its resource, once read: `None`
     /// for one that does not parse.
     lut: Option<(u64, Option<Arc<ColorLut>>)>,
@@ -1412,6 +1414,12 @@ impl WorldScene {
         let same_tubes = self.tubes.len() == tubes.len()
             && self.tubes.iter().zip(&tubes).all(|(d, t)| d.0 == *t);
         let carved = crate::carve::carved(scheduler.world(), alpha);
+        let voxels_moved = self.voxels.update(
+            crate::voxel::voxel_state(scheduler.world()),
+            view.eye.to_array(),
+            view.flat,
+            material(view.flat),
+        );
         let same_carved = self.carved_flat == view.flat
             && self.carved.len() == carved.len()
             && self.carved.iter().zip(&carved).all(|(d, c)| d.0 == *c);
@@ -1451,6 +1459,7 @@ impl WorldScene {
             && same_softs
             && same_tubes
             && same_carved
+            && !voxels_moved
             && !lut_read
             && !passing
             && !self.passes_moved
@@ -1792,6 +1801,7 @@ impl WorldScene {
         for (_, _, group) in &self.carved {
             frame.push_group(group);
         }
+        self.voxels.push(frame);
         for shape in &self.shapes {
             push_debug(frame, shape);
         }

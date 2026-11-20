@@ -362,6 +362,24 @@ crate::component! {
 }
 
 crate::component! {
+    "viso::game::kit::VoxelTerrain",
+    /// The World's voxel terrain (`kit.voxels`): a field of cells `cell`
+    /// metres wide, solid below `ground` metres up where no edit reached.
+    /// The last of them by entity is the one drawn.
+    pub struct VoxelTerrain { pub cell: f32, pub ground: f32 }
+}
+
+crate::component! {
+    "viso::game::kit::VoxelEdit",
+    /// An edit of the voxel terrain (`kit.voxel`): `op` (a
+    /// [`VoxelOp`](crate::kit::VoxelOp) index) over a `shape` (a
+    /// [`VoxelShape`](crate::kit::VoxelShape) index) of extents `size`
+    /// centred `at`, of `material`. Edits apply in the order of their
+    /// entities.
+    pub struct VoxelEdit { pub op: u16, pub shape: u16, pub material: u16, pub at: Vec3, pub size: Vec3 }
+}
+
+crate::component! {
     "viso::game::kit::Carved",
     /// The model a carved body is drawn as the solid of, carves and all,
     /// in place of its [`Appearance`] (`kit.carve`).

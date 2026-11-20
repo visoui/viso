@@ -86,7 +86,7 @@ pub(crate) use bodies::{BlockBox, Bodies};
 pub use components::{
     Appearance, AssetModel, Body, Bone, Carve, Carved, Character, Collider, Facing,
     GlobalTransform, Joint, Keyed, NOBODY, Parent, Ragdoll, Tags, Transform, Tube, Vehicle,
-    Velocity,
+    Velocity, VoxelEdit, VoxelTerrain,
 };
 pub(crate) use cursor::CURSOR_METHODS;
 pub use geometry::CollisionShape;
@@ -1102,6 +1102,8 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     c(s.register::<Ragdoll>());
     c(s.register::<Carve>());
     c(s.register::<Carved>());
+    c(s.register::<VoxelTerrain>());
+    c(s.register::<VoxelEdit>());
     (s, ids)
 }
 

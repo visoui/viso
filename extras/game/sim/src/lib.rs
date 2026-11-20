@@ -196,7 +196,7 @@ pub use world::{
     LevelReload, NOBODY, Parent, Ragdoll, Removed, RenderSlot, RenderSlots, ResidentCell,
     ResidentStatic, STEP_UP, Shape, ShapeKind, StaticCellKey, StaticCells, StreamCell, StreamCells,
     StreamConfig, StreamError, StreamStats, Streamed, Tag, Tags, Transform, Tube, Vehicle,
-    Velocity, WorldPhysics,
+    Velocity, VoxelEdit, VoxelTerrain, WorldPhysics,
 };
 pub use world::{
     NavAgent, NavAgentShape, NavLink, NavLinkKind, NavState, NavStats, Paths, Play, Playing,

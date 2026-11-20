@@ -37,6 +37,7 @@ pub mod carve;
 pub mod clip;
 pub mod codec;
 pub mod debris;
+pub mod dig;
 mod dynamics;
 pub mod music;
 mod particles;
@@ -76,6 +77,7 @@ pub use clip::{
     BankSlot, Clip, ClipBank, SoundError, WavError, decode_sound, decode_wav, stream_sound,
 };
 pub use debris::{BurstSpec, DebrisChunk, MAX_BURST, MAX_DEBRIS};
+pub use dig::{VoxelOp, VoxelShape};
 pub use dynamics::Dynamics;
 pub use music::{MusicCue, MusicEvent, MusicPlayer, Quantize, Score, Section, Stem};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
@@ -310,7 +312,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 102] = [
+static KIT_METHODS: [NativeFunction; 104] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -409,6 +411,16 @@ static KIT_METHODS: [NativeFunction; 102] = [
     simulation(
         viso_behavior::native!(action "carve" |_cx, this: Obj<Kit>, target: EntityId, op: CarveOp, shape: Model, at: Vec3, size: Vec3| -> EntityId {
             this.world.carve(target, op, shape, at, size)
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "voxels" |_cx, this: Obj<Kit>, cell: f64, ground: f64| -> EntityId {
+            this.world.voxels(cell as f32, ground as f32)
+        }),
+    ),
+    simulation(
+        viso_behavior::native!(action "voxel" |_cx, this: Obj<Kit>, op: VoxelOp, shape: VoxelShape, at: Vec3, size: Vec3, material: i64| -> EntityId {
+            this.world.voxel(op, shape, at, size, material)
         }),
     ),
     simulation(
@@ -1117,6 +1129,8 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::enumeration("Wave", Wave::VARIANTS),
         NativeType::enumeration("HapticSpot", HapticSpot::VARIANTS),
         NativeType::enumeration("CarveOp", CarveOp::VARIANTS),
+        NativeType::enumeration("VoxelOp", VoxelOp::VARIANTS),
+        NativeType::enumeration("VoxelShape", VoxelShape::VARIANTS),
     ],
     traits: &[],
     derives: &[],
@@ -1159,6 +1173,8 @@ pub const SIMULATION_METHODS: &[&str] = &[
     "vehicle",
     "rope",
     "carve",
+    "voxels",
+    "voxel",
     "ragdoll",
     "unragdoll",
     "facing",
