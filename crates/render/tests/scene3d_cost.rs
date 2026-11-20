@@ -694,6 +694,32 @@ fn what_the_post_chain_costs() {
     }
 }
 
+/// What the light shafts cost with three of the eight lights casting, so
+/// the march reads their shadows. Run by hand, in release.
+#[test]
+#[ignore]
+fn what_shafts_through_casting_lights_cost() {
+    let on = Shadows::default();
+    for _ in 0..6 {
+        for (name, casting) in [("shafts, none casting", 0), ("shafts, 3 casting", 3)] {
+            run_through(
+                name,
+                8,
+                casting,
+                false,
+                on,
+                Post {
+                    shafts: LightShafts::HAZE,
+                    ..Post::TEMPORAL
+                },
+                None,
+                ScreenReflections::NONE,
+                None,
+            );
+        }
+    }
+}
+
 /// The scene's shapes, each its shape, place, turn, half extents and color.
 fn shapes() -> Vec<(Shape, Vec3, Quat, Vec3, [f32; 3])> {
     let mut out = vec![(

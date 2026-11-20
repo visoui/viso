@@ -1,5 +1,5 @@
 //! The light shafts' march lights the fog about a point light, not only
-//! where the sun shines; a fog volume hides what lies past it and glows in
+//! where the sun shines, and not past what a casting one is shadowed by; a fog volume hides what lies past it and glows in
 //! the light; smoke is broken up and drifts with the wind; and each GPU
 //! device here draws them as the CPU raster does.
 
@@ -129,6 +129,42 @@ fn a_point_light_lights_the_fog_about_it() {
     assert!(far(&glowing) < far(&dark) + 6.0 + (g - d) * 0.3);
 }
 
+/// A casting lamp lights the fog only where it reaches: the air past a
+/// wall it stands behind stays darker than under the same lamp casting
+/// nothing.
+#[test]
+fn a_casting_lamp_s_shadow_falls_through_the_fog() {
+    let lit = |casting: bool| {
+        let mut f = frame(0.0, 0.08);
+        f.lighting.shadows = Shadows::default();
+        f.push_light(if casting { lamp().casting() } else { lamp() });
+        // A wall on the lamp's right, from the floor to over it, along z.
+        f.push(
+            Shape::Cube,
+            instance(
+                Vec3::new(-1.2, 1.5, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.05, 1.5, 3.0),
+                LinearStraight::new(0.1, 0.1, 0.1, 1.0),
+            ),
+        );
+        drawn(&mut CpuRaster::new(), f)
+    };
+    let (open, shaded) = (lit(false), lit(true));
+    let beyond = |px: &[u8]| mean(px, 50..70, 12..30)[0];
+    let before = |px: &[u8]| mean(px, 8..24, 12..30)[0];
+    let (o, s) = (beyond(&open), beyond(&shaded));
+    assert!(
+        s + 4.0 < o,
+        "the air past the wall: {o} lit through, {s} shaded"
+    );
+    let (bo, bs) = (before(&open), before(&shaded));
+    assert!(
+        (bo - bs).abs() < (o - s) * 0.5,
+        "the lamp's side: {bo}, {bs}"
+    );
+}
+
 #[test]
 fn a_fog_volume_hides_what_lies_past_it_and_glows_in_the_sun() {
     let seen = |volume: Option<FogVolume>| {
@@ -246,7 +282,22 @@ impl Draw for Fogged {
             color: [0.9; 3],
             ..FogVolume::smoke(vec3(0.0, 2.0, 0.0), vec3(3.0, 1.2, 1.5))
         });
-        drawn(gpu, f)
+        let mut px = drawn(gpu, f);
+        // A casting lamp behind a wall, its shadow through the fog.
+        let mut f = frame(0.0, 0.08);
+        f.lighting.shadows = Shadows::default();
+        f.push_light(lamp().casting());
+        f.push(
+            Shape::Cube,
+            instance(
+                Vec3::new(-1.2, 1.5, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(0.05, 1.5, 3.0),
+                LinearStraight::new(0.1, 0.1, 0.1, 1.0),
+            ),
+        );
+        px.extend(drawn(gpu, f));
+        px
     }
 }
 
@@ -256,7 +307,7 @@ fn fog_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Fogged) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (W * H) as usize,
+            off * 50 < (2 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

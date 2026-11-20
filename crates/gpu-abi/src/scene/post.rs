@@ -6,7 +6,10 @@
 //! order.
 
 use super::screen::{unproject, view_depth};
-use super::shade::{cascade_point, cluster_entry, cluster_span, in_cascade, light_texel};
+use super::shade::{
+    cascade_point, cluster_entry, cluster_span, cube_face, in_cascade, light_texel,
+    shadow_view_texel,
+};
 use super::{
     DofUniforms, FOG_VOLUMES, FrameUniforms, MotionBlurUniforms, OutlineUniforms, PostUniforms,
     SHADOW_CASCADES, SceneTextures, ShadowTile, ShaftUniforms, TaaUniforms, ToneCurve, cluster_of,
@@ -793,7 +796,8 @@ fn phase(g: f32, cos: f32) -> f32 {
 /// sun reaches it as the shadow atlas holds ([`sun_reach`]), toward the
 /// eye by the Henyey-Greenstein phase of the angle between the ray and
 /// the sun; the point and spot lights its cluster lists (the light map,
-/// slot 8) by their falloff and cone, each by the phase toward it; and the
+/// slot 8) by their falloff and cone, a casting one through its shadow
+/// view ([`light_reach`]), each by the phase toward it; and the
 /// volumes take the sky from above. Exposed as the frame is; tone mapped
 /// where the picture is.
 pub fn shade_shaft_march(
@@ -943,6 +947,9 @@ pub fn shade_shaft_march(
                     .clamp(0.0, 1.0);
                     lit *= cone * cone;
                 }
+                if lp[3] < 0.0 && lit > 0.0 {
+                    lit *= light_reach(frame, li, [lp[0], lp[1], lp[2]], p, tex);
+                }
                 for (c, r) in reach.iter_mut().enumerate() {
                     *r += lc[c] * lit;
                 }
@@ -958,6 +965,56 @@ pub fn shade_shaft_march(
     let light = light.map(|v| v * a);
     let m = if hdr { light } else { tonemap(light) };
     [m[0], m[1], m[2], if volumes == 0 { kept } else { through }]
+}
+
+/// How much of casting light `light`, at `at`, reaches point `p` of the
+/// air, as its shadow view holds it (the shadow atlas, slot 0): one texel's
+/// comparison, the depth biased as a surface facing the light is, `1 -
+/// strength` in full shadow; all of it outside its view.
+fn light_reach(
+    frame: &FrameUniforms,
+    light: usize,
+    at: [f32; 3],
+    p: [f32; 3],
+    tex: &dyn SceneTextures,
+) -> f32 {
+    let record = light_texel(frame, light, 3, tex);
+    if record[0] < 0.5 {
+        return 1.0;
+    }
+    let to = sub(p, at);
+    let face = if record[1] > 1.5 { cube_face(to) } else { 0 };
+    let v = (record[0] - 1.0) as usize + face;
+    let params = shadow_view_texel(frame, v, 5, tex);
+    let row = |k: usize| {
+        let r = shadow_view_texel(frame, v, k, tex);
+        r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]
+    };
+    let w = row(3);
+    if w <= 1e-4 {
+        return 1.0;
+    }
+    let q = [row(0) / w, row(1) / w, row(2) / w];
+    if q[0].abs().max(q[1].abs()) >= 1.0 || q[2] < 0.0 || q[2] > 1.0 {
+        return 1.0;
+    }
+    let d = dot(to, to).sqrt().max(1e-4);
+    let reference = 1.0 - q[2] - params[1] / d;
+    let rect = shadow_view_texel(frame, v, 4, tex);
+    let e = params[2];
+    let texel = |c: f32| (((c / e).floor() + 0.5) * e).clamp(0.5 * e, 1.0 - 0.5 * e);
+    let uv = [texel(q[0] * 0.5 + 0.5), texel(0.5 - q[1] * 0.5)];
+    let held = unpack_depth(tex.sample(
+        0,
+        [rect[0] + uv[0] * rect[2], rect[1] + uv[1] * rect[3]],
+        [0.0; 2],
+        [0.0; 2],
+    ));
+    if reference <= held {
+        1.0
+    } else {
+        1.0 - params[3]
+    }
 }
 
 /// The light shafts over the picture at clip-space `ndc`: the picture
