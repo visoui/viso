@@ -22,7 +22,8 @@ use viso_render::scene3d::{
     FogVolume, Grass, GrassField, Highlight, Interior, Light, LightShafts, Material, MaterialHooks,
     MaterialId, MaterialMaps, MotionBlur, Outline, ParticleEmitter, Particles, Post, ProbeGrid,
     ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape,
-    Silhouette, SilhouettePlace, Sky, SurfaceHooks, Sway, Terrain, TerrainLayer, Water, instance,
+    Silhouette, SilhouettePlace, Sky, SurfaceHooks, Sway, Terrain, TerrainLayer, VoxelScene, Water,
+    instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -792,6 +793,59 @@ fn what_probes_cost() {
     println!(
         "settled: {traced} probe traces in {calls} calls of 512, {total:.0} ms, {:.2} ms a call",
         total / f64::from(calls)
+    );
+    // The same world as a voxel clipmap: built, settled through, and kept
+    // as one shape moves.
+    let mut voxels = VoxelScene::new(0.25, 64, 3);
+    let listed = |moved: f32| {
+        placed.iter().enumerate().map(move |(i, (m, p, c))| {
+            let p = if i == 210 {
+                Mat4::from_translation(vec3(moved, 0.0, 0.0)).mul(p)
+            } else {
+                *p
+            };
+            (i as u64, *m, p, *c)
+        })
+    };
+    let t = Instant::now();
+    voxels.update([0.0, 2.0, 0.0], listed(0.0));
+    println!(
+        "voxels: {} bricks in {:.1} ms",
+        voxels.bricks_voxelized(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    let mut by_voxels = Probes::new([16, 8, 16], 1.0, 3);
+    by_voxels.follow([0.0, 2.0, 0.0]);
+    let (mut calls, mut traced) = (0, 0);
+    let t = Instant::now();
+    loop {
+        let n = by_voxels.trace(&voxels, &light, 512);
+        if n == 0 {
+            break;
+        }
+        calls += 1;
+        traced += n;
+    }
+    let total = t.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "settled through voxels: {traced} probe traces in {calls} calls of 512, {total:.0} ms, \
+         {:.2} ms a call",
+        total / f64::from(calls)
+    );
+    let mut worst = 0.0f64;
+    for k in 1..=20 {
+        let t = Instant::now();
+        let changed = voxels
+            .update([0.0, 2.0, 0.0], listed(k as f32 * 0.1))
+            .to_vec();
+        for (lo, hi) in changed {
+            by_voxels.touch(lo, hi);
+        }
+        worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
+    }
+    println!(
+        "a shape moving: {} bricks, at most {worst:.2} ms an update",
+        voxels.bricks_voxelized()
     );
     let grid = probes.grid();
     let on = Shadows::default();

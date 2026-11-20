@@ -5,10 +5,13 @@
 //! times as the probes are traced), as a first-order spherical harmonic
 //! the mesh programs read in place of the environment's diffuse light.
 //!
-//! The probes are traced on the CPU against a [`BakeScene`] in batches of a
-//! budget a call, those the eye moved onto or a new light made stale
-//! first; a probe traced as often as it settles at is traced no more, so a
-//! still world under a still light costs nothing.
+//! The probes are traced on the CPU against a [`ProbeWorld`] (a
+//! [`BakeScene`]'s triangles, or a [`VoxelScene`](super::VoxelScene)'s
+//! clipmap about the eye for a world too large or too lively for one) in
+//! batches of a budget a call, those the eye moved onto, a new light or a
+//! moved object ([`touch`](Probes::touch)) made stale first; a probe traced
+//! as often as it settles at is traced no more, so a still world under a
+//! still light costs nothing.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +24,46 @@ use viso_gpu::scene::{
 use super::bake::{BakeScene, frame, sample};
 
 type V3 = [f32; 3];
+
+/// What a ray of a probe met: how far along it, the surface's unit normal
+/// there, its diffuse color (linear), and whether the ray met its back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProbeHit {
+    pub distance: f32,
+    pub normal: [f32; 3],
+    pub albedo: [f32; 3],
+    pub back: bool,
+}
+
+/// A world the probes trace their rays through.
+pub trait ProbeWorld: Sync {
+    /// The first surface along unit `dir` from `from`, a probe's place;
+    /// `None` where the ray leaves the world.
+    fn hit(&self, from: [f32; 3], dir: [f32; 3]) -> Option<ProbeHit>;
+
+    /// Whether a ray off the surface at `at` facing unit `normal` leaves
+    /// the world along unit `dir` unmet.
+    fn open(&self, at: [f32; 3], normal: [f32; 3], dir: [f32; 3]) -> bool;
+}
+
+impl ProbeWorld for BakeScene {
+    fn hit(&self, from: [f32; 3], dir: [f32; 3]) -> Option<ProbeHit> {
+        let (t, tri) = self.nearest(from, dir, -0.5 * self.offset(), f32::MAX)?;
+        let (n, albedo) = self.face(tri);
+        Some(ProbeHit {
+            distance: t,
+            normal: n,
+            albedo,
+            back: dot(n, dir) > 0.0,
+        })
+    }
+
+    fn open(&self, at: [f32; 3], normal: [f32; 3], dir: [f32; 3]) -> bool {
+        let lift = self.offset();
+        let from = add(at, scale(normal, lift));
+        self.cast(from, dir, -0.5 * lift, f32::MAX, true) == f32::MAX
+    }
+}
 
 /// The light the probes gather: the sun toward unit `toward` of color
 /// `sun` (linear, its intensity in), and the sky's irradiance over π as
@@ -193,6 +236,34 @@ impl Probes {
         }
     }
 
+    /// Makes the probes about the box `lo..hi` stale, nearest first on the
+    /// next [`trace`](Self::trace): where something moved, appeared or went
+    /// (as [`VoxelScene::update`](super::VoxelScene::update) reports). They
+    /// keep the light they hold until traced again.
+    pub fn touch(&mut self, lo: [f32; 3], hi: [f32; 3]) {
+        let mut touched = false;
+        for cascade in &mut self.cascades {
+            if cascade.lo[0] == i32::MIN / 2 {
+                continue;
+            }
+            // The light changes most within a couple of cells of it.
+            let reach = 2.0 * cascade.spacing;
+            let from: [i32; 3] =
+                core::array::from_fn(|k| ((lo[k] - reach) / cascade.spacing).floor() as i32);
+            let to: [i32; 3] =
+                core::array::from_fn(|k| ((hi[k] + reach) / cascade.spacing).ceil() as i32);
+            for p in &mut cascade.probes {
+                if (0..3).all(|k| p.cell[k] >= from[k] && p.cell[k] <= to[k]) {
+                    p.traces = p.traces.min(1);
+                    touched = true;
+                }
+            }
+        }
+        if touched {
+            self.grid = None;
+        }
+    }
+
     /// Whether every probe has settled under the light it was last traced
     /// by.
     pub fn settled(&self) -> bool {
@@ -207,7 +278,7 @@ impl Probes {
     /// `light`, the finest cascade's first; how many it traced. A light
     /// other than the last makes every probe stale, and they converge to it
     /// over a few traces.
-    pub fn trace(&mut self, world: &BakeScene, light: &ProbeLight, budget: usize) -> usize {
+    pub fn trace<W: ProbeWorld>(&mut self, world: &W, light: &ProbeLight, budget: usize) -> usize {
         if self.light.as_ref() != Some(light) {
             let again = self.settle.min(2);
             for c in &mut self.cascades {
@@ -222,17 +293,23 @@ impl Probes {
         }
         let per = self.cascades[0].probes.len();
         let total = per * self.cascades.len();
-        // The stale probes from the cursor on, round the probes once.
+        // The stale probes from the cursor on, round the probes once: those
+        // holding nothing or touched first.
         let mut picked = Vec::with_capacity(budget.min(total));
-        let mut at = self.cursor % total;
-        for _ in 0..total {
-            if picked.len() >= budget {
-                break;
+        let start = self.cursor % total;
+        let mut at = start;
+        for first in [true, false] {
+            at = start;
+            for _ in 0..total {
+                if picked.len() >= budget {
+                    break;
+                }
+                let traces = self.cascades[at / per].probes[at % per].traces;
+                if traces < self.settle && (traces <= 1) == first {
+                    picked.push(at);
+                }
+                at = (at + 1) % total;
             }
-            if self.cascades[at / per].probes[at % per].traces < self.settle {
-                picked.push(at);
-            }
-            at = (at + 1) % total;
         }
         if picked.is_empty() {
             return 0;
@@ -264,9 +341,9 @@ impl Probes {
 
     /// The radiance probe `slot` of cascade `c` gathers in one trace, and
     /// whether it stands inside geometry.
-    fn gather(
+    fn gather<W: ProbeWorld>(
         &self,
-        world: &BakeScene,
+        world: &W,
         light: &ProbeLight,
         uniforms: &[[f32; 4]; PROBE_CASCADES + 1],
         c: usize,
@@ -275,7 +352,6 @@ impl Probes {
         let cascade = &self.cascades[c];
         let probe = &cascade.probes[slot];
         let origin = probe.cell.map(|v| v as f32 * cascade.spacing);
-        let lift = world.offset();
         let seed = (slot as u32 ^ (c as u32) << 20).wrapping_mul(0x2545_F491) ^ probe.traces;
         let mut sh = [[0.0f32; 4]; 3];
         let mut back = 0;
@@ -287,20 +363,17 @@ impl Probes {
             let r = (1.0 - z * z).max(0.0).sqrt();
             let (s, co) = (v * core::f32::consts::TAU).sin_cos();
             let dir = [r * co, r * s, z];
-            let radiance = match world.nearest(origin, dir, -0.5 * lift, f32::MAX) {
+            let radiance = match world.hit(origin, dir) {
                 None => sky(dir),
-                Some((t, tri)) => {
-                    let (n, albedo) = world.face(tri);
-                    if dot(n, dir) > 0.0 {
+                Some(met) => {
+                    let (n, albedo) = (met.normal, met.albedo);
+                    if met.back {
                         back += 1;
                         continue;
                     }
-                    let hit = add(origin, scale(dir, t));
-                    let from = add(hit, scale(n, lift));
+                    let hit = add(origin, scale(dir, met.distance));
                     let nl = dot(n, toward);
-                    let sun = if nl > 0.0
-                        && world.cast(from, toward, -0.5 * lift, f32::MAX, true) == f32::MAX
-                    {
+                    let sun = if nl > 0.0 && world.open(hit, n, toward) {
                         nl
                     } else {
                         0.0
@@ -321,7 +394,7 @@ impl Probes {
                         let (s, c) = (v * core::f32::consts::TAU).sin_cos();
                         let up = (1.0 - u).max(0.0).sqrt();
                         let out = add(add(scale(t, r * c), scale(b, r * s)), scale(n, up));
-                        if world.cast(from, out, -0.5 * lift, f32::MAX, true) == f32::MAX {
+                        if world.open(hit, n, out) {
                             sky(out)
                         } else {
                             [0.0; 3]
@@ -591,5 +664,37 @@ mod tests {
         assert!(Arc::ptr_eq(&grid, &probes.grid()));
         assert_eq!(grid.texels.len(), 64 * PROBE_TEXELS);
         let _ = SceneVertex::default;
+    }
+
+    #[test]
+    fn touching_a_box_retraces_the_probes_about_it_first() {
+        let world = BakeScene::default();
+        let mut probes = Probes::new([8, 2, 8], 1.0, 1);
+        probes.follow([0.0; 3]);
+        let light = ProbeLight {
+            toward: [0.0, 1.0, 0.0],
+            sun: [0.0; 3],
+            sky: sky(1.0),
+            ambient: 1.0,
+        };
+        settle(&mut probes, &world, &light);
+        assert!(probes.settled());
+        // A box at a corner of the cells: those within two cells of it go
+        // stale, and keep their light meanwhile.
+        probes.touch([-4.0, -1.0, -4.0], [-3.5, 0.0, -3.5]);
+        assert!(!probes.settled());
+        let before = probes.irradiance([-3.5, -0.5, -3.5], [0.0, 1.0, 0.0]);
+        assert!(before.is_some());
+        let first = probes.trace(&world, &light, 4);
+        assert_eq!(first, 4);
+        let traced = (0..64)
+            .map(|_| probes.trace(&world, &light, usize::MAX))
+            .take_while(|&n| n > 0)
+            .max()
+            .unwrap_or(0);
+        // A call traces at most the cells -4..=-1 along x and z of the
+        // -4..4 held, both rows of y.
+        assert!(traced <= 4 * 4 * 2, "{traced}");
+        assert!(probes.settled());
     }
 }

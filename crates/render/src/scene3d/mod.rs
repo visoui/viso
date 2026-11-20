@@ -65,6 +65,7 @@ mod static_lights;
 mod terrain;
 mod trace;
 mod unwrap;
+mod voxels;
 mod water;
 mod wind;
 
@@ -167,7 +168,7 @@ pub use pass::{PassError, PassStage, ScenePass};
 pub use post::{
     AutoExposure, DepthOfField, Grade, Highlight, LightShafts, MotionBlur, Outline, Post, ToneCurve,
 };
-pub use probes::{ProbeGrid, ProbeLight, Probes};
+pub use probes::{ProbeGrid, ProbeHit, ProbeLight, ProbeWorld, Probes};
 pub use quality::{Quality, QualityGovernor};
 pub use resident::SceneModel;
 pub use river::River;
@@ -191,6 +192,7 @@ pub use viso_gpu::scene::{
     CLUSTER_LIGHTS, CLUSTERS, FADE_BAND, FrameUniforms, LOCAL_SHADOWS, MAX_JOINTS, MAX_LIGHTS,
     MaterialUniforms, SceneInstance, SceneVertex, SkinnedVertex, VertexExtra,
 };
+pub use voxels::VoxelScene;
 pub use water::{Water, Wave};
 pub use wind::Wind;
 
