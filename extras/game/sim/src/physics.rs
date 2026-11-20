@@ -24,7 +24,9 @@ use super::grid::{Bounds, Grid, LiveGrid, bounds, cell_at};
 use super::level::StaticCell;
 use core::cell::Cell;
 
+use super::kit::VoxelSync;
 use super::storage::Store;
+use super::voxel::VoxelField;
 use super::world::{
     BlockBox, Bodies, BodyKind, CollisionShape, ContactScratch, EntityId, GRAVITY, Ids, Removed,
     ResidentStatic, SKIN, STEP_UP,
@@ -346,9 +348,15 @@ const ONE_WAY_SLACK: f32 = 0.01;
 /// movers that did not move keep their contacts. The outcome is bit for bit that of testing
 /// every pair in allocation order. What it keeps between steps derives from
 /// the bodies, so it saves as nothing.
+///
+/// A world's voxel terrain ([`VoxelSync`]) stands the bodies on its
+/// surface, as a terrain's heights do, and keeps them out of its walls: a
+/// character walking into a rise steeper than it may climb stays where it
+/// was across.
 #[derive(Debug, Default)]
 pub struct Arcade {
     bp: Broadphase,
+    voxels: VoxelSync,
     /// Its mirror of the body components, synced page by page.
     bodies: Bodies,
     pairs: ContactScratch,
@@ -369,6 +377,10 @@ impl Physics for Arcade {
         let b = &mut self.bodies;
         b.load(world.store, world.ids);
         let bp = &mut self.bp;
+        // A field edited moves what rested on it.
+        if self.voxels.update(world.store) {
+            bp.rest.fill(None);
+        }
         if b.blocks_reset {
             bp.forget_blocks();
         } else if b.statics_changed {
@@ -401,10 +413,11 @@ impl Physics for Arcade {
             bp.prepare_statics(step.statics, step.statics_epoch);
             // A world without static cells steps as one never given any.
             let contacts = &mut self.pairs.pairs;
+            let voxels = self.voxels.field();
             if bp.static_count == 0 {
-                Arcade::sweep::<false>(bp, b, &order, &movers, dt, contacts);
+                Arcade::sweep::<false>(bp, b, &order, &movers, dt, voxels, contacts);
             } else {
-                Arcade::sweep::<true>(bp, b, &order, &movers, dt, contacts);
+                Arcade::sweep::<true>(bp, b, &order, &movers, dt, voxels, contacts);
             }
             self.pairs.began(b, &order, epoch, &mut self.began);
         }
@@ -428,6 +441,7 @@ impl Physics for Arcade {
         self.bodies.invalidate();
         self.bp.forget_blocks();
         self.began.clear();
+        self.voxels = VoxelSync::default();
     }
 
     fn save(&self) -> Option<Vec<u8>> {
@@ -461,12 +475,14 @@ impl Arcade {
     /// The step after the broadphase is prepared, `STATICS` whether any
     /// static box is resident.
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn sweep<const STATICS: bool>(
         bp: &mut Broadphase,
         b: &mut Bodies,
         order: &[u32],
         movers: &[u32],
         dt: f32,
+        voxels: Option<&VoxelField>,
         contacts: &mut Vec<(u32, u32)>,
     ) {
         // Static boxes take the first ranks, the block bodies the rest.
@@ -629,6 +645,9 @@ impl Arcade {
             }
             if !bp.ground.is_empty() {
                 stand_on_ground(&bp.ground, b, slot, from, walks);
+            }
+            if let Some(field) = voxels {
+                stand_on_voxels(field, b, slot, from, walks);
             }
             // A rigid body on the floor slides to a stop.
             if !walks && b.floor[slot] {
@@ -1463,6 +1482,100 @@ fn stand_on_ground(
         b.vel[slot][1] = 0.0;
     }
     b.floor[slot] = true;
+}
+
+/// Stands body `slot`, which moved from `from`, on voxel terrain `field`
+/// as [`stand_on_ground`] stands it on a terrain's heights (its floor the
+/// highest of the surface under its middle and its foot's corners), then
+/// pushes it out of the walls its sides sink into, across, and stops its
+/// speed into them.
+fn stand_on_voxels(field: &VoxelField, b: &mut Bodies, slot: usize, from: [f32; 3], walks: bool) {
+    let half = b.half[slot];
+    let cell = field.cell();
+    // The floor under `(x, z)` from height `y` down to `low`: the field
+    // stepped along the upright to where it reads nothing (up, out of the
+    // solid), facing up there.
+    let floor_at = |x: f32, z: f32, y: f32, low: f32| -> Option<f32> {
+        let mut h = y;
+        for _ in 0..12 {
+            let d = field.distance([x, h, z]);
+            if d.abs() < 1e-3 * cell {
+                break;
+            }
+            h -= d;
+            if h < low {
+                return None;
+            }
+        }
+        let p = [x, h, z];
+        (field.distance(p).abs() < 0.05 * cell && field.normal(p)[1] > 0.0).then_some(h)
+    };
+    let under = |p: [f32; 3], low: f32| {
+        let (ix, iz) = (half[0] * 0.9, half[2] * 0.9);
+        [(0.0, 0.0), (-ix, -iz), (ix, -iz), (-ix, iz), (ix, iz)]
+            .into_iter()
+            .filter_map(|(dx, dz)| floor_at(p[0] + dx, p[2] + dz, p[1], low))
+            .reduce(f32::max)
+    };
+    let p = b.pos[slot];
+    let run =
+        libm::sqrtf((p[0] - from[0]) * (p[0] - from[0]) + (p[2] - from[2]) * (p[2] - from[2]));
+    let reach = run * MAX_SLOPE + SKIN;
+    let low = |p: [f32; 3]| p[1] - half[1] - reach - cell;
+    if let Some(mut top) = under(p, low(p)) {
+        let mut stands = true;
+        if walks {
+            let rise = top - (from[1] - half[1]);
+            if rise > STEP_UP.min(half[1]) + run * MAX_SLOPE {
+                b.pos[slot][0] = from[0];
+                b.pos[slot][2] = from[2];
+                match under(b.pos[slot], low(b.pos[slot])) {
+                    Some(t) => top = t,
+                    None => stands = false,
+                }
+            }
+        }
+        let feet = b.pos[slot][1] - half[1];
+        // Above the surface it falls, but for a character walking down it.
+        let follows = walks && b.vel[slot][1] <= 0.0 && feet - top <= reach;
+        if stands && (feet <= top || follows) {
+            b.pos[slot][1] = top + half[1];
+            if b.vel[slot][1] < 0.0 {
+                b.vel[slot][1] = 0.0;
+            }
+            b.floor[slot] = true;
+        }
+    }
+    // Its sides, above what it may step over, out of the walls.
+    let p = b.pos[slot];
+    let above = (p[1] - half[1] + STEP_UP.min(half[1]) + SKIN).min(p[1] + half[1]);
+    for y in [above, p[1] + half[1] * 0.9] {
+        for (dx, dz) in [
+            (half[0], 0.0),
+            (-half[0], 0.0),
+            (0.0, half[2]),
+            (0.0, -half[2]),
+        ] {
+            let q = [b.pos[slot][0] + dx, y, b.pos[slot][2] + dz];
+            let d = field.distance(q);
+            if d >= 0.0 {
+                continue;
+            }
+            let n = field.normal(q);
+            let l = libm::sqrtf(n[0] * n[0] + n[2] * n[2]);
+            if l < 1e-6 {
+                continue;
+            }
+            let (nx, nz) = (n[0] / l, n[2] / l);
+            b.pos[slot][0] -= nx * d;
+            b.pos[slot][2] -= nz * d;
+            let into = b.vel[slot][0] * nx + b.vel[slot][2] * nz;
+            if into < 0.0 {
+                b.vel[slot][0] -= nx * into;
+                b.vel[slot][2] -= nz * into;
+            }
+        }
+    }
 }
 
 /// The static grids of the `statics` with bounds `extents`, gridded at

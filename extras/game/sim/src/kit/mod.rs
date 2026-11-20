@@ -77,7 +77,7 @@ pub use clip::{
     BankSlot, Clip, ClipBank, SoundError, WavError, decode_sound, decode_wav, stream_sound,
 };
 pub use debris::{BurstSpec, DebrisChunk, MAX_BURST, MAX_DEBRIS};
-pub use dig::{VoxelOp, VoxelShape};
+pub use dig::{VoxelOp, VoxelShape, VoxelSource, VoxelSync};
 pub use dynamics::Dynamics;
 pub use music::{MusicCue, MusicEvent, MusicPlayer, Quantize, Score, Section, Stem};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};

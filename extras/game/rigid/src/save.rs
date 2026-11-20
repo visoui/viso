@@ -18,7 +18,7 @@ use crate::convert::{STATIC, data};
 use crate::server::joints::JOINT_BITS;
 use crate::server::{Cell, Entry, JointEntry, new_world};
 
-const MAGIC: &[u8; 4] = b"RGD3";
+const MAGIC: &[u8; 4] = b"RGD4";
 
 /// What a server knows beside its world: the entities' bodies, the static
 /// cells, the characters touching, the joints and the static body joints to
@@ -201,6 +201,16 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
             w.u32(i);
         }
         w.body(c.body);
+        match c.voxel {
+            Some((key, content)) => {
+                w.u8(1);
+                for k in key {
+                    w.u32(k as u32);
+                }
+                w.u64(content);
+            }
+            None => w.u8(0),
+        }
     }
     w.u32(touching.len() as u32);
     for &(a, b) in touching {
@@ -376,10 +386,18 @@ pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
         }
         let body = r.body()?;
         tag(&mut world, body, STATIC);
+        let voxel = match r.u8()? {
+            0 => None,
+            _ => {
+                let key = [r.u32()? as i32, r.u32()? as i32, r.u32()? as i32];
+                Some((key, r.u64()?))
+            }
+        };
         cells.push(Cell {
             hash,
             removed,
             body,
+            voxel,
         });
     }
     let count = r.u32()? as usize;

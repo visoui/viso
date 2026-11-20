@@ -30,7 +30,9 @@ use viso_box3d::types::{
     default_query_filter, default_shape_def, default_world_def,
 };
 use viso_box3d::world_fork::{world_load_state, world_save_state};
+use viso_game::kit::VoxelSync;
 use viso_game::storage::{ComponentId, Stamp, Store, TableView};
+use viso_game::voxel::{ChunkKey, VoxelMesh};
 use viso_game::{
     Body, BodyKind, Character, Collider, EntityId, GRAVITY, GlobalTransform, HeldPhysics, NOBODY,
     Parent, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
@@ -197,19 +199,46 @@ pub(crate) struct Entry {
     pub(crate) ground: Option<(BodyId, [f32; 3])>,
 }
 
+/// How near a body that moves a voxel terrain's chunks are made bodies of,
+/// in metres beyond its place.
+const VOXEL_REACH: f32 = 4.0;
+
+/// A voxel chunk's mesh's hash: its positions' bits and its triangles,
+/// FNV-1a.
+fn mesh_hash(mesh: &VoxelMesh) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |w: u32| {
+        for b in w.to_le_bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for p in &mesh.positions {
+        for v in p {
+            eat(v.to_bits());
+        }
+    }
+    for &i in &mesh.indices {
+        eat(i);
+    }
+    h
+}
+
 /// A resident static cell's body, known by its data's content hash: the
-/// same in a save, a held state and another game.
+/// same in a save, a held state and another game. Or a chunk of the voxel
+/// terrain's, known by its key and its mesh's hash.
 #[derive(Debug, Clone)]
 pub(crate) struct Cell {
     pub(crate) hash: u64,
     /// Its boxes removed, ascending.
     pub(crate) removed: Vec<u32>,
     pub(crate) body: BodyId,
+    pub(crate) voxel: Option<(ChunkKey, u64)>,
 }
 
 impl Cell {
     fn is(&self, r: &ResidentStatic) -> bool {
-        self.hash == r.hash
+        self.voxel.is_none()
+            && self.hash == r.hash
             && self
                 .removed
                 .iter()
@@ -307,6 +336,12 @@ pub struct Rigid {
     one_ways: Arc<RwLock<OneWays>>,
     /// The threads it steps on.
     workers: u32,
+    /// The world's voxel terrain, which its chunks' cells are meshed from
+    /// about the bodies.
+    voxels: VoxelSync,
+    /// The voxel chunks near bodies whose meshes are empty: no body, and
+    /// not meshed again until an edit reaches them.
+    voxel_empty: std::collections::BTreeSet<ChunkKey>,
     /// The vehicles, read each sync in query order.
     vehicles: Vec<vehicles::Wheeled>,
 }
@@ -374,6 +409,8 @@ impl Rigid {
             workers: 1,
             one_ways,
             vehicles: Vec::new(),
+            voxels: VoxelSync::default(),
+            voxel_empty: Default::default(),
         }
     }
 
@@ -555,6 +592,8 @@ impl Rigid {
         self.part_rows = 0;
         self.targets.clear();
         self.geometry.forget();
+        self.voxels = VoxelSync::default();
+        self.voxel_empty.clear();
     }
 
     fn remove(&mut self, index: u32) {
@@ -777,10 +816,12 @@ impl Rigid {
             return;
         }
         self.cells_epoch = Some(epoch);
-        let mut kept: Vec<Option<Cell>> = core::mem::take(&mut self.cells)
+        // The voxel terrain's chunks stay: they are no resident cell's.
+        let (voxel, cells): (Vec<Cell>, Vec<Cell>) = core::mem::take(&mut self.cells)
             .into_iter()
-            .map(Some)
-            .collect();
+            .partition(|c| c.voxel.is_some());
+        self.cells = voxel;
+        let mut kept: Vec<Option<Cell>> = cells.into_iter().map(Some).collect();
         for r in statics {
             let found = kept
                 .iter_mut()
@@ -845,10 +886,114 @@ impl Rigid {
                 hash: r.hash,
                 removed: r.removed.iter().map(|i| i as u32).collect(),
                 body,
+                voxel: None,
             });
         }
         for cell in kept.into_iter().flatten() {
             destroy_body(&mut self.world, cell.body);
+        }
+    }
+
+    /// Brings the voxel terrain's chunk bodies in line with the terrain
+    /// `store` holds: a static mesh of each chunk within [`VOXEL_REACH`] of
+    /// a body that moves, made again where an edit changed its mesh, all of
+    /// them gone with the terrain. A chunk's body stays while its mesh
+    /// does, so a save, a held state and a fresh field built again agree.
+    fn sync_voxels(&mut self, store: &Store) {
+        let changed = self.voxels.update(store);
+        let rebuilt = self.voxels.rebuilt();
+        let Some(dirty) = self.voxels.field_mut().map(|f| f.take_dirty()) else {
+            let (voxel, rest): (Vec<Cell>, Vec<Cell>) = core::mem::take(&mut self.cells)
+                .into_iter()
+                .partition(|c| c.voxel.is_some());
+            for c in voxel {
+                destroy_body(&mut self.world, c.body);
+            }
+            self.cells = rest;
+            self.voxel_empty.clear();
+            return;
+        };
+        let dirty: std::collections::BTreeSet<ChunkKey> = dirty.into_iter().collect();
+        if rebuilt {
+            self.voxel_empty.clear();
+        } else if changed {
+            self.voxel_empty.retain(|k| !dirty.contains(k));
+        }
+        let field = self.voxels.field().expect("a field above");
+        let mut wanted: std::collections::BTreeSet<ChunkKey> = self
+            .cells
+            .iter()
+            .filter_map(|c| c.voxel.map(|(k, _)| k))
+            .collect();
+        for &index in &self.live {
+            let Some(e) = self.entries[index as usize].as_ref() else {
+                continue;
+            };
+            if !matches!(e.kind, BodyKind::Dynamic | BodyKind::Character) {
+                continue;
+            }
+            let at = if e.kind == BodyKind::Character {
+                e.pos
+            } else {
+                arr(body_get_transform(&self.world, e.body).p)
+            };
+            wanted.extend(field.chunks_near(at, VOXEL_REACH));
+        }
+        for key in wanted {
+            let held = self
+                .cells
+                .iter()
+                .position(|c| c.voxel.is_some_and(|(k, _)| k == key));
+            if held.is_some() && !changed {
+                continue;
+            }
+            if held.is_some() && !dirty.contains(&key) && !rebuilt {
+                continue;
+            }
+            if held.is_none() && self.voxel_empty.contains(&key) {
+                continue;
+            }
+            let mesh = field.mesh(key);
+            let content = mesh_hash(&mesh);
+            if let Some(i) = held {
+                if self.cells[i].voxel.map(|(_, h)| h) == Some(content) {
+                    continue;
+                }
+                let stale = self.cells.remove(i);
+                destroy_body(&mut self.world, stale.body);
+            }
+            if mesh.indices.is_empty() {
+                self.voxel_empty.insert(key);
+                continue;
+            }
+            let vertices: Vec<b3::Vec3> = mesh.positions.iter().map(|&p| v3(p)).collect();
+            let indices: Vec<i32> = mesh.indices.iter().map(|&i| i as i32).collect();
+            let Some(made) = create_mesh(
+                &MeshDef {
+                    vertices: &vertices,
+                    indices: &indices,
+                    material_indices: &[],
+                    weld_tolerance: 0.0,
+                    weld_vertices: false,
+                    use_median_split: false,
+                    identify_edges: true,
+                },
+                None,
+            ) else {
+                continue;
+            };
+            let mut def = default_body_def();
+            def.user_data = STATIC;
+            let body = create_body(&mut self.world, &def);
+            let mut shape = default_shape_def();
+            shape.user_data = STATIC;
+            create_mesh_shape(&mut self.world, body, &shape, &made, b3::Vec3::ONE);
+            self.cells.push(Cell {
+                hash: 0,
+                removed: Vec::new(),
+                body,
+                voxel: Some((key, content)),
+            });
         }
     }
 
@@ -1449,6 +1594,7 @@ impl Physics for Rigid {
         self.read(world);
         self.read_joints(world.store(), since);
         self.read_vehicles(world.store());
+        self.sync_voxels(world.store());
     }
 
     fn step(&mut self, step: &mut PhysicsStep<'_>) {

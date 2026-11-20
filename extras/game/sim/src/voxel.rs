@@ -371,14 +371,41 @@ impl VoxelField {
         self.edit(lo, hi, |p, _, _| f(p));
     }
 
+    /// The way out of the solid at `p`: the field's gradient there, by its
+    /// differences half a cell either side, a unit vector (up where it is
+    /// flat).
+    pub fn normal(&self, p: [f32; 3]) -> [f32; 3] {
+        let h = 0.5 * self.cell;
+        let g: [f32; 3] = core::array::from_fn(|i| {
+            let (mut a, mut b) = (p, p);
+            a[i] += h;
+            b[i] -= h;
+            self.distance(a) - self.distance(b)
+        });
+        let l = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        if l > 1e-9 {
+            g.map(|v| v / l)
+        } else {
+            [0.0, 1.0, 0.0]
+        }
+    }
+
     /// How far along `dir` (a unit vector) from `from` the ray first meets
     /// the solid, within `far` metres.
     pub fn raycast(&self, from: [f32; 3], dir: [f32; 3], far: f32) -> Option<f32> {
+        self.sphere_cast(from, dir, 0.0, far)
+    }
+
+    /// How far along `dir` (a unit vector) from `from` a ball `radius`
+    /// metres across comes within its radius of the solid, within `far`
+    /// metres.
+    pub fn sphere_cast(&self, from: [f32; 3], dir: [f32; 3], radius: f32, far: f32) -> Option<f32> {
         let mut t = 0.0f32;
         let near = 0.02 * self.cell;
         let least = 0.1 * self.cell;
         let at = |t: f32| core::array::from_fn(|i| from[i] + dir[i] * t);
-        let mut d = self.distance(at(t));
+        let field = |p: [f32; 3]| self.distance(p) - radius;
+        let mut d = field(at(t));
         if d < 0.0 {
             return Some(0.0);
         }
@@ -387,7 +414,7 @@ impl VoxelField {
                 return Some(t);
             }
             let step = d.max(least);
-            let next = self.distance(at(t + step));
+            let next = field(at(t + step));
             if next < 0.0 {
                 // Between the two: where the line through them crosses.
                 let k = d / (d - next);

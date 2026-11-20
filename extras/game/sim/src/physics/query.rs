@@ -213,7 +213,8 @@ impl Arcade {
 
     /// The nearest static box or body the box `half` meets moving from
     /// `from` along `dir`, up to `max`: the static boxes first, by rank, then
-    /// the bodies in query order, an earlier one kept on a tie.
+    /// the terrain and the voxel terrain, then the bodies in query order, an
+    /// earlier one kept on a tie.
     fn cast(
         &mut self,
         query: &PhysicsQuery<'_>,
@@ -270,6 +271,24 @@ impl Arcade {
                 best = Some(PhysicsHit {
                     entity: None,
                     point: core::array::from_fn(|k| low[k] + dir[k] * t),
+                    normal,
+                    distance: t,
+                });
+            }
+        }
+        // The voxel terrain, met by a ball as wide as the box's narrowest
+        // side about its centre.
+        if let Some(field) = self.voxels.field() {
+            let radius = half[0].min(half[1]).min(half[2]);
+            let far = limit(&best).min(max);
+            if let Some(t) = field.sphere_cast(from, dir, radius, far)
+                && t < limit(&best)
+            {
+                let centre: [f32; 3] = core::array::from_fn(|k| from[k] + dir[k] * t);
+                let normal = field.normal(centre);
+                best = Some(PhysicsHit {
+                    entity: None,
+                    point: core::array::from_fn(|k| centre[k] - normal[k] * radius),
                     normal,
                     distance: t,
                 });
