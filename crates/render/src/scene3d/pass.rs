@@ -32,6 +32,12 @@ pub enum PassStage {
 /// picture's texels), what it returns the picture past it. Each pass is one
 /// full-size draw; a frame's passes run in the order pushed within their
 /// stage.
+///
+/// One that declares `texture history` reads in it what it returned the
+/// last time its slot drew (nothing, transparent black, the first time and
+/// after the picture's size changes): trails, echoes, a feedback blur. It
+/// draws into a pair of its own the slot keeps, in turn, the picture past
+/// it a copy of what it drew, one more full-size draw.
 #[derive(Debug, Clone)]
 pub struct ScenePass {
     pub program: Arc<BrushProgram>,
@@ -43,6 +49,9 @@ pub struct ScenePass {
     pub textures: ProgramTextures,
     /// Which of its texture parameters the picture is bound to.
     pub picture: usize,
+    /// Which of its texture parameters what it drew the last time is bound
+    /// to, if any.
+    pub history: Option<usize>,
     pub stage: PassStage,
     /// The seconds a program reading `time` sees.
     pub time: f32,
@@ -80,6 +89,7 @@ impl ScenePass {
             .layout
             .texture("picture")
             .ok_or(PassError::NoPicture)?;
+        let history = program.layout.texture("history");
         let mut bytes = Vec::new();
         program
             .layout
@@ -90,6 +100,7 @@ impl ScenePass {
             params: bytes.into(),
             textures: [None; viso_gpu::program::PROGRAM_TEXTURES as usize],
             picture,
+            history,
             stage,
             time: 0.0,
         })
@@ -102,6 +113,7 @@ impl PartialEq for ScenePass {
             && self.params == other.params
             && self.textures == other.textures
             && self.picture == other.picture
+            && self.history == other.history
             && self.stage == other.stage
             && self.time == other.time
     }
@@ -193,13 +205,36 @@ impl PassPipelines {
     }
 }
 
-/// What one pass of a slot draws from: its instance, and its bind group
-/// for each history the chain writes, by what it binds.
+/// What one pass of a slot draws from: its instance, its bind groups by
+/// what they bind (one for each history the chain writes, times each of
+/// its own), and a pass reading its own history, the pair it draws into.
 #[derive(Debug, Default)]
 pub(crate) struct PassDraw {
     buffer: Option<(BufferId, usize)>,
-    groups: [Option<(PassBinding, BindGroupId)>; 2],
+    groups: Vec<(PassBinding, BindGroupId)>,
+    pub(crate) own: Option<OwnHistory>,
 }
+
+/// The pair a pass reading its own history draws into, in turn: their
+/// size and format, the part of them the scene covers, which it drew into
+/// last, whether neither holds anything yet, and the group copying each
+/// into the chain's target.
+#[derive(Debug)]
+pub(crate) struct OwnHistory {
+    pub(crate) textures: [TextureId; 2],
+    pub(crate) size: [u32; 2],
+    pub(crate) format: TextureFormat,
+    pub(crate) used: [u32; 2],
+    pub(crate) last: usize,
+    pub(crate) fresh: bool,
+    pub(crate) copies: [Option<BindGroupId>; 2],
+    /// The chain's frame and last block the copies were made through.
+    pub(crate) copy_key: Option<(BufferId, BufferId)>,
+}
+
+/// The most bind groups a pass keeps: one for each of the chain's
+/// histories and each of its own.
+const PASS_GROUPS: usize = 4;
 
 /// What a pass's group binds: each texture, then each sampler.
 type PassBinding = (ProgramTextures, Vec<SamplerId>);
@@ -236,16 +271,63 @@ impl PassDraw {
         buffer
     }
 
-    /// The group binding `pass`'s textures, the picture `picture` in its
-    /// slot, and `samplers`, for history `h`: made again when what it binds
-    /// changed.
+    /// The pair `pass` draws into when it reads its own history, made
+    /// anew for a target of `size` in `format`, and holding nothing again
+    /// when the scene covers `used` of it no longer.
+    pub(crate) fn own_history<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        size: [u32; 2],
+        format: TextureFormat,
+        used: [u32; 2],
+    ) -> &mut OwnHistory {
+        if self
+            .own
+            .as_ref()
+            .is_some_and(|o| o.size != size || o.format != format)
+        {
+            let stale = self.own.take().expect("checked");
+            stale.release(backend);
+        }
+        let own = self.own.get_or_insert_with(|| {
+            let texture = |backend: &mut B| {
+                backend.create_texture(&viso_gpu::TextureDesc {
+                    width: size[0],
+                    height: size[1],
+                    format,
+                    render_target: true,
+                    label: "scene-pass-history",
+                })
+            };
+            OwnHistory {
+                textures: [texture(backend), texture(backend)],
+                size,
+                format,
+                used,
+                last: 1,
+                fresh: true,
+                copies: [None; 2],
+                copy_key: None,
+            }
+        });
+        if own.used != used {
+            own.used = used;
+            own.fresh = true;
+        }
+        own
+    }
+
+    /// The group binding `pass`'s textures, the picture `picture` and, for
+    /// a pass reading its own history, `history` in their slots, and
+    /// `samplers`: made the first time it binds them, the oldest let go
+    /// past [`PASS_GROUPS`].
     pub(crate) fn group<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         pass: &ScenePass,
         picture: TextureId,
+        history: Option<TextureId>,
         samplers: &[SamplerId],
-        h: usize,
     ) -> Option<BindGroupId> {
         let layout = &pass.program.layout;
         let count = layout.textures.len();
@@ -254,17 +336,19 @@ impl PassDraw {
         }
         let mut textures = pass.textures;
         textures[pass.picture] = Some(picture);
+        if let (Some(at), Some(h)) = (pass.history, history) {
+            textures[at] = Some(h);
+        }
         let key = (textures, samplers.to_vec());
-        if let Some((bound, group)) = &self.groups[h]
-            && *bound == key
-        {
+        if let Some((_, group)) = self.groups.iter().find(|(bound, _)| *bound == key) {
             return Some(*group);
         }
         // A texture it names is not there yet: nothing to draw.
         if textures[..count].iter().any(Option::is_none) {
             return None;
         }
-        if let Some((_, stale)) = self.groups[h].take() {
+        if self.groups.len() >= PASS_GROUPS {
+            let (_, stale) = self.groups.remove(0);
             backend.destroy_bind_group(stale);
         }
         let bindings = textures[..count]
@@ -276,7 +360,7 @@ impl PassDraw {
             label: "scene-pass",
             bindings,
         });
-        self.groups[h] = Some((key, group));
+        self.groups.push((key, group));
         Some(group)
     }
 
@@ -284,8 +368,22 @@ impl PassDraw {
         if let Some((b, _)) = self.buffer {
             backend.destroy_buffer(b);
         }
-        for (_, group) in self.groups.into_iter().flatten() {
+        for (_, group) in self.groups {
             backend.destroy_bind_group(group);
+        }
+        if let Some(own) = self.own {
+            own.release(backend);
+        }
+    }
+}
+
+impl OwnHistory {
+    pub(crate) fn release<B: GpuBackend>(self, backend: &mut B) {
+        for group in self.copies.into_iter().flatten() {
+            backend.destroy_bind_group(group);
+        }
+        for t in self.textures {
+            backend.destroy_texture(t);
         }
     }
 }

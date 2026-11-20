@@ -1230,14 +1230,25 @@ struct PostTargets {
 }
 
 /// A pass's draw this fill: its program's pipeline, its instance, its group
-/// for each history, and its uniforms.
+/// for each of the chain's histories and each of its own, its own pair,
+/// and its uniforms.
 #[derive(Debug, Clone, Copy)]
 struct PassReady {
     pipeline: PipelineId,
     buffer: BufferId,
-    groups: [Option<BindGroupId>; 2],
+    groups: [[Option<BindGroupId>; 2]; 2],
+    own: Option<OwnReady>,
     uniforms: [u8; InlineUniforms::MAX],
     uniform_size: usize,
+}
+
+/// The pair a pass reading its own history draws into, the groups copying
+/// each into the chain, and the copy's pipeline.
+#[derive(Debug, Clone, Copy)]
+struct OwnReady {
+    textures: [TextureId; 2],
+    copies: [BindGroupId; 2],
+    pipeline: PipelineId,
 }
 
 impl PostTargets {
@@ -6941,19 +6952,55 @@ impl SceneLane {
                         let samplers = samplers.to_vec();
                         let draw = &mut slot.pass_draws[i];
                         let buffer = draw.write(backend, pass, size);
-                        let mut groups = [None; 2];
+                        // Reading what it drew last, it draws into a pair of
+                        // its own in turn, each read while the other is
+                        // drawn, and is copied on into the chain.
+                        let own = pass.history.map(|_| {
+                            let copy = self.behind_pipelines[usize::from(format == HDR_FORMAT)]
+                                .get_or_insert_with(|| {
+                                    behind_pipeline(backend, format == HDR_FORMAT)
+                                });
+                            let copy = *copy;
+                            let block = chain
+                                .steps
+                                .iter()
+                                .position(|s| s.kind == StepKind::Last)
+                                .map_or(shared.spare, |k| chain.blocks[k]);
+                            let o = draw.own_history(backend, size, format, slot.used);
+                            let key = (frame_buffer, block);
+                            if o.copy_key != Some(key) {
+                                for g in o.copies.iter_mut().filter_map(Option::take) {
+                                    backend.destroy_bind_group(g);
+                                }
+                                o.copy_key = Some(key);
+                            }
+                            let textures = o.textures;
+                            let copies: [BindGroupId; 2] = core::array::from_fn(|w| {
+                                *o.copies[w].get_or_insert_with(|| {
+                                    copy_group(backend, &shared, frame_buffer, block, textures[w])
+                                })
+                            });
+                            (textures, copies, copy)
+                        });
+                        let mut groups = [[None; 2]; 2];
                         let both = chain.history.is_some() || chain.meter.is_some();
-                        for (h, group) in groups.iter_mut().enumerate().take(1 + usize::from(both))
-                        {
+                        for h in 0..1 + usize::from(both) {
                             let Some(picture) = chain.picture(step.source, h) else {
                                 break 'ready None;
                             };
-                            *group = draw.group(backend, pass, picture, &samplers, h);
-                            let layout = &pass.program.layout;
-                            if group.is_none()
-                                && (!layout.textures.is_empty() || !samplers.is_empty())
-                            {
-                                break 'ready None;
+                            for w in 0..1 + usize::from(own.is_some()) {
+                                let history = own.map(|(t, _, _)| t[1 - w]);
+                                let group = draw.group(backend, pass, picture, history, &samplers);
+                                let layout = &pass.program.layout;
+                                if group.is_none()
+                                    && (!layout.textures.is_empty() || !samplers.is_empty())
+                                {
+                                    break 'ready None;
+                                }
+                                groups[h][w] = group;
+                            }
+                            if own.is_none() {
+                                groups[h][1] = groups[h][0];
                             }
                         }
                         if !both {
@@ -6970,6 +7017,11 @@ impl SceneLane {
                             pipeline,
                             buffer,
                             groups,
+                            own: own.map(|(textures, copies, pipeline)| OwnReady {
+                                textures,
+                                copies,
+                                pipeline,
+                            }),
                             uniforms,
                             uniform_size: layout.uniform_size as usize,
                         })
@@ -8414,8 +8466,35 @@ impl SceneLane {
                     } else {
                         post::level_used(slot.used, targets.size, level)
                     };
+                    // One reading its own history draws into its pair, into
+                    // the one it did not draw into last (its first time,
+                    // the other cleared), and is copied on into the target.
+                    let mut copied = None;
+                    let mut drawn_into = target;
+                    let mut turn = 0;
+                    if let (Some(ready), StepKind::Pass(i)) = (own, step.kind)
+                        && let Some(pair) = ready.own
+                        && let Some(o) = slot
+                            .pass_draws
+                            .get_mut(usize::from(i))
+                            .and_then(|d| d.own.as_mut())
+                    {
+                        turn = 1 - o.last;
+                        o.last = turn;
+                        if core::mem::take(&mut o.fresh) {
+                            passes.push(RenderPass {
+                                target: RenderTarget::Texture(pair.textures[1 - turn]),
+                                load: LoadOp::Clear([0.0; 4]),
+                                depth: None,
+                                first_command: commands.len() as u32,
+                                command_count: 0,
+                            });
+                        }
+                        drawn_into = pair.textures[turn];
+                        copied = Some((pair, target));
+                    }
                     passes.push(RenderPass {
-                        target: RenderTarget::Texture(target),
+                        target: RenderTarget::Texture(drawn_into),
                         load: LoadOp::Clear([0.0; 4]),
                         // A pass's program draws without a depth.
                         depth: own.is_none().then_some(DepthAttachment {
@@ -8428,7 +8507,7 @@ impl SceneLane {
                     commands.push(match own {
                         Some(ready) => DrawCommand {
                             pipeline,
-                            bind_group: ready.groups[usize::from(odd)],
+                            bind_group: ready.groups[usize::from(odd)][turn],
                             geometry: Geometry::Generated { count: 1 },
                             instance_buffer: ready.buffer,
                             instance_offset: 0,
@@ -8445,6 +8524,27 @@ impl SceneLane {
                             scissor: Some((0, 0, w, h)),
                         },
                     });
+                    if let Some((pair, target)) = copied {
+                        passes.push(RenderPass {
+                            target: RenderTarget::Texture(target),
+                            load: LoadOp::Clear([0.0; 4]),
+                            depth: Some(DepthAttachment {
+                                texture: targets.depth,
+                                clear: 0.0,
+                            }),
+                            first_command: commands.len() as u32,
+                            command_count: 1,
+                        });
+                        commands.push(DrawCommand {
+                            pipeline: pair.pipeline,
+                            bind_group: Some(pair.copies[turn]),
+                            geometry,
+                            instance_buffer: instances,
+                            instance_offset,
+                            uniforms: InlineUniforms::EMPTY,
+                            scissor: Some((0, 0, w, h)),
+                        });
+                    }
                 }
                 self.stats.post_passes += 1;
             }
@@ -8868,6 +8968,35 @@ fn motion_group<B: GpuBackend>(
     ]);
     backend.create_bind_group(&BindGroupDesc {
         label: "scene-motion",
+        bindings,
+    })
+}
+
+/// The group copying `source` over a target as the glass copies the
+/// picture under it, through the chain's `frame` and `block`.
+fn copy_group<B: GpuBackend>(
+    backend: &mut B,
+    shared: &Shared,
+    frame: BufferId,
+    block: BufferId,
+    source: TextureId,
+) -> BindGroupId {
+    let mut bindings = vec![
+        Binding::Uniform(frame),
+        Binding::Uniform(block),
+        Binding::Uniform(shared.spare),
+    ];
+    bindings.extend([Binding::Texture(shared.white); 7]);
+    bindings.extend([
+        Binding::Texture(source),
+        Binding::Texture(shared.white),
+        Binding::Texture(shared.white),
+        Binding::Sampler(shared.linear),
+        Binding::Sampler(shared.linear),
+        Binding::Sampler(shared.point),
+    ]);
+    backend.create_bind_group(&BindGroupDesc {
+        label: "scene-pass-copy",
         bindings,
     })
 }

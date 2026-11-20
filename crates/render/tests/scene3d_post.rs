@@ -1996,3 +1996,270 @@ fn a_look_draws_alike_on_every_device_here() {
         );
     }
 }
+
+/// A pass keeping `keep` of what it drew last and the rest of the picture:
+/// a `.vs` shader reading `texture picture` and `texture history`.
+fn echo(keep: f32) -> std::sync::Arc<viso_render::BrushProgram> {
+    use viso_shader::program::brush::{declare_builtins, finish_builtins};
+    use viso_shader::program::{
+        BinaryOp, Binding, Block, BrushLayout, Expr, ExprKind, Function, Intrinsic, Program, Span,
+        Stage, Stmt, Texel, Ty, code,
+    };
+    let e = Expr::new;
+    let binding = |name: &str, ty| Binding {
+        name: name.into(),
+        ty,
+        span: Span::default(),
+    };
+    let mut program = Program {
+        name: "Echo".into(),
+        ..Program::default()
+    };
+    declare_builtins(&mut program, true, Span::default());
+    for name in ["picture", "history"] {
+        program
+            .textures
+            .push(binding(name, Ty::Texture(Texel::Vec4F32)));
+    }
+    program.samplers.push(binding("pixels", Ty::Sampler));
+    let sample = |t: u32| {
+        e(
+            Ty::VEC4,
+            ExprKind::Intrinsic(
+                Intrinsic::Sample,
+                vec![
+                    e(Ty::Texture(Texel::Vec4F32), ExprKind::Texture(t)),
+                    e(Ty::Sampler, ExprKind::Sampler(0)),
+                    e(Ty::VEC2, ExprKind::Varying(0)),
+                ],
+            ),
+        )
+    };
+    let times = |x: Expr, k: f32| {
+        e(
+            Ty::VEC4,
+            ExprKind::Binary(
+                BinaryOp::Mul,
+                Box::new(x),
+                Box::new(e(
+                    Ty::VEC4,
+                    ExprKind::Construct(vec![e(Ty::F32, ExprKind::F32(k)); 4]),
+                )),
+            ),
+        )
+    };
+    let mixed = e(
+        Ty::VEC4,
+        ExprKind::Binary(
+            BinaryOp::Add,
+            Box::new(times(sample(0), 1.0 - keep)),
+            Box::new(times(sample(1), keep)),
+        ),
+    );
+    program.fragment = Some(Function {
+        name: "fragment".into(),
+        stage: Some(Stage::Fragment),
+        params: 0,
+        builtins: Vec::new(),
+        ret: Ty::VEC4,
+        locals: Vec::new(),
+        body: Block(vec![Stmt::Return(Some(mixed))]),
+        span: Span::default(),
+    });
+    finish_builtins(&mut program, true, Span::default());
+    program.validate().expect("a valid program");
+    let interface = program.interface();
+    let layout = BrushLayout::new(&program, &interface).expect("a brush");
+    let code = [viso_gpu::ShaderLang::None, viso_gpu::ShaderLang::Msl]
+        .into_iter()
+        .map(|lang| code(&program, &interface, lang).expect("its code"))
+        .collect();
+    std::sync::Arc::new(viso_render::BrushProgram {
+        name: "Echo".into(),
+        layout,
+        code,
+    })
+}
+
+/// A pass reading its own history takes what it drew the last time: half
+/// of it and half of the picture comes to the picture fill by fill (a
+/// half, three quarters, seven eighths of its light), from nothing at
+/// first and again past a change of size; in the light stage and the
+/// display stage, the last pass drawing into the targets.
+#[test]
+fn a_pass_reading_its_own_history_takes_what_it_drew_last() {
+    let half = echo(0.5);
+    let plain = Kit::new().draw(passed(Post::NONE, &[]));
+    for stage in [PassStage::Display, PassStage::Light] {
+        // What a share of the picture comes to, drawn over no history.
+        let share = |keep: f32| {
+            let px = Kit::new().draw(passed(Post::NONE, &[(&echo(keep), stage)]));
+            bgra(&px, 48, 48)[2]
+        };
+        let want = [share(0.5), share(0.25), share(0.125)];
+        let mut k = Kit::new();
+        let got: Vec<u8> = (0..3)
+            .map(|_| {
+                let px = k.draw(passed(Post::NONE, &[(&half, stage)]));
+                assert_eq!(bgra(&px, 2, 2), bgra(&plain, 2, 2), "the black stays");
+                bgra(&px, 48, 48)[2]
+            })
+            .collect();
+        assert!(want.windows(2).all(|w| w[0] < w[1]), "{stage:?}: {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(g.abs_diff(w) <= 2, "{stage:?}: {got:?} for {want:?}");
+        }
+        // Past a new size, from nothing again.
+        let smaller = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32 - 8.0,
+            h: H as f32 - 8.0,
+        };
+        let px = k.draw_in(passed(Post::NONE, &[(&half, stage)]), smaller);
+        let again = bgra(&px, 44, 44)[2];
+        assert!(again.abs_diff(want[0]) <= 2, "{stage:?} anew: {again}");
+    }
+    // Under TAA and between other passes, it keeps coming.
+    let mut k = Kit::new();
+    let dim = scaling([1.0; 4]);
+    let shares: Vec<u8> = (0..4)
+        .map(|_| {
+            let px = k.draw(passed(
+                Post::TEMPORAL,
+                &[
+                    (&dim, PassStage::Light),
+                    (&half, PassStage::Light),
+                    (&dim, PassStage::Display),
+                ],
+            ));
+            bgra(&px, 48, 48)[2]
+        })
+        .collect();
+    assert!(shares.windows(2).all(|w| w[1] > w[0]), "{shares:?}");
+}
+
+/// The gray cube through a pass reading its own history, over four fills,
+/// drawn on a device.
+struct Echoed;
+
+impl devices::Draw for Echoed {
+    fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
+        use viso_gpu::{TextureDesc, TextureFormat};
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "echoed",
+        });
+        let half = echo(0.5);
+        for revision in 1..=4 {
+            let mut frame = passed(Post::NONE, &[(&half, PassStage::Display)]);
+            r.swap_scene(SLOT, &mut frame);
+            r.upload(
+                gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SLOT,
+                    revision,
+                    mask: None,
+                })],
+            );
+            r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        }
+        gpu.read(target)
+    }
+}
+
+#[test]
+fn a_pass_reading_its_own_history_draws_alike_on_every_device_here() {
+    use devices::Draw as _;
+    let cpu = Echoed.draw(&mut CpuRaster::new());
+    for (device, px) in devices::on_devices(&Echoed) {
+        let off = devices::differing(&cpu, &px, 4);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+}
+
+/// What a pass reading its own history costs over one that does not, at
+/// 1920 × 1080 on Metal: one more full-size draw a fill, the copy on into
+/// the chain. Run by hand, in release.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn what_a_pass_reading_its_own_history_costs() {
+    use viso_gpu::{MetalBackend, TextureDesc, TextureFormat};
+    const FRAMES: u64 = 200;
+    let (w, h) = (1920.0, 1080.0);
+    let Some(mut gpu) = MetalBackend::try_new() else {
+        return;
+    };
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
+    let target = gpu.create_texture(&TextureDesc {
+        width: w as u32,
+        height: h as u32,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "cost",
+    });
+    let (dim, half) = (scaling([0.5; 4]), echo(0.5));
+    let mut best = [f64::MAX; 3];
+    for _ in 0..5 {
+        for (k, passes) in [
+            Vec::new(),
+            vec![(&dim, PassStage::Display)],
+            vec![(&half, PassStage::Display)],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+            r.set_surface_size([w, h], 1.0);
+            let run = |r: &mut Renderer, gpu: &mut MetalBackend, revision: u64| {
+                let mut frame = passed(Post::TEMPORAL, passes);
+                r.swap_scene(SLOT, &mut frame);
+                r.upload(
+                    gpu,
+                    &[Primitive::Scene(SceneDraw {
+                        rect,
+                        slot: SLOT,
+                        revision,
+                        mask: None,
+                    })],
+                );
+                r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [w, h]);
+            };
+            for f in 1..=10 {
+                run(&mut r, &mut gpu, f);
+            }
+            let _ = gpu.read_texture(target);
+            let t = std::time::Instant::now();
+            for f in 11..11 + FRAMES {
+                run(&mut r, &mut gpu, f);
+            }
+            let _ = gpu.read_texture(target);
+            best[k] = best[k].min(t.elapsed().as_secs_f64() * 1e3 / FRAMES as f64);
+        }
+    }
+    println!(
+        "temporal: {:.3} ms, + a pass {:.3} ms, + a pass reading its history {:.3} ms",
+        best[0], best[1], best[2]
+    );
+}
