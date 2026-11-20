@@ -57,6 +57,7 @@ mod resident;
 mod river;
 mod shadow;
 mod shapes;
+mod silhouette;
 mod simplify;
 mod sky;
 mod splats;
@@ -173,6 +174,7 @@ pub use river::River;
 pub(crate) use river::create as create_river;
 pub use shadow::Shadows;
 pub use shapes::Shape;
+pub use silhouette::{Silhouette, SilhouettePlace};
 pub use simplify::{Simplified, lods, simplify};
 pub use sky::{Dome, Sky};
 pub use splats::{
@@ -1660,6 +1662,62 @@ impl SceneFrame {
         );
     }
 
+    /// Add the silhouette shadow of a caster placed by `instance`: the
+    /// picture of `silhouette` (a material
+    /// [`Renderer::create_scene_silhouette`](crate::Renderer::create_scene_silhouette)
+    /// made of a [`Silhouette`] placed as `place`) laid on the ground plane
+    /// `y = ground` as the light it was baked toward casts it, turned with
+    /// the caster, `darkness` dark at its middle and soft at its edge. As
+    /// [`push_projected_shadow`](Self::push_projected_shadow) covers the
+    /// same ground, from one blended quad; a light nearer the horizon than
+    /// [`LOWEST_SUN`] casts as from that height, one from below none. It
+    /// follows the direction it was baked for, not the frame's lighting:
+    /// bake it anew, toward [`silhouette_toward`](Self::silhouette_toward),
+    /// when the light or the caster's turn has moved further than its
+    /// picture may be off.
+    pub fn push_silhouette_shadow(
+        &mut self,
+        silhouette: MaterialId,
+        place: &SilhouettePlace,
+        instance: &SceneInstance,
+        ground: f32,
+        darkness: f32,
+    ) {
+        let Some(rows) = silhouette::laid(place, instance, ground, BLOB_LIFT) else {
+            return;
+        };
+        self.push_with(
+            Shape::Plane,
+            silhouette,
+            SceneInstance {
+                rows,
+                color: [0.0, 0.0, 0.0, darkness.clamp(0.0, 1.0)],
+                motion: [0.0; 4],
+            },
+        );
+    }
+
+    /// The direction in the space of a caster placed by `instance` toward
+    /// the light of [`lighting`](Self::lighting) as it casts (from no lower
+    /// than [`LOWEST_SUN`]): what to bake its [`Silhouette`] toward. `None`
+    /// for a light from below or an instance that flattens its caster.
+    pub fn silhouette_toward(&self, instance: &SceneInstance) -> Option<Vec3> {
+        let (sx, sz) = cast(self.lighting.direction)?;
+        // The direction the instance's linear part takes to it, by Cramer's
+        // rule.
+        let r = &instance.rows;
+        let col = |j: usize| Vec3::new(r[0][j], r[1][j], r[2][j]);
+        let (a, b, c) = (col(0), col(1), col(2));
+        let det = a.dot(b.cross(c));
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let v = Vec3::new(sx, 1.0, sz);
+        let local =
+            Vec3::new(v.dot(b.cross(c)), a.dot(v.cross(c)), a.dot(b.cross(v))) * (1.0 / det);
+        (local.length() > 1e-9).then(|| local.normalize())
+    }
+
     /// Add `sprite`, drawn over the meshes; the lane sorts the sprites back
     /// to front.
     pub fn push_sprite(&mut self, sprite: SceneSprite) {
@@ -1845,7 +1903,11 @@ const SHADOW_THICKNESS: f32 = 1e-3;
 /// plane `y = ground` (lifted a touch so it draws over it); `None` for a
 /// light below the horizon. The flattening leaves a sliver of the height,
 /// so the faces toward the light face up.
-fn projected(instance: &SceneInstance, toward: Vec3, ground: f32) -> Option<[[f32; 4]; 3]> {
+/// How far a light from `toward` casts a point across for each metre it
+/// stands above the ground, along `x` and `z`: as from the lowest sun
+/// ([`LOWEST_SUN`]) for one nearer the horizon, its bearing kept; `None`
+/// for none or one from below.
+fn cast(toward: Vec3) -> Option<(f32, f32)> {
     if toward.length() < 1e-6 {
         return None;
     }
@@ -1853,7 +1915,6 @@ fn projected(instance: &SceneInstance, toward: Vec3, ground: f32) -> Option<[[f3
     if l.y <= 0.0 {
         return None;
     }
-    // As high as the lowest sun casts from, its bearing kept.
     let flat = (l.x * l.x + l.z * l.z).sqrt();
     let lowest = (1.0 - LOWEST_SUN * LOWEST_SUN).sqrt() / LOWEST_SUN;
     let k = if flat > lowest * l.y {
@@ -1861,7 +1922,11 @@ fn projected(instance: &SceneInstance, toward: Vec3, ground: f32) -> Option<[[f3
     } else {
         1.0 / l.y
     };
-    let (sx, sz) = (l.x * k, l.z * k);
+    Some((l.x * k, l.z * k))
+}
+
+fn projected(instance: &SceneInstance, toward: Vec3, ground: f32) -> Option<[[f32; 4]; 3]> {
+    let (sx, sz) = cast(toward)?;
     // p' = (p.x - sx (p.y - g), g + lift + t (p.y - g), p.z - sz (p.y - g)).
     let shear = [
         [1.0, -sx, 0.0],

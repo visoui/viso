@@ -258,6 +258,31 @@ impl Renderer {
         crate::scene3d::create_decal(&mut self.scene3d, backend, decal)
     }
 
+    /// Make the material [`SceneFrame::push_silhouette_shadow`] lays
+    /// `silhouette`'s picture on the ground in: unlit, blended, its
+    /// coverage the picture's; it owns the picture, destroyed with it by
+    /// [`release_scene_material`](Self::release_scene_material). `None`
+    /// where the picture does not upload.
+    ///
+    /// [`SceneFrame::push_silhouette_shadow`]: crate::scene3d::SceneFrame::push_silhouette_shadow
+    pub fn create_scene_silhouette<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        silhouette: &crate::scene3d::Silhouette,
+    ) -> Option<MaterialId> {
+        let material = Material {
+            base_color: viso_math::LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            alpha: crate::scene3d::AlphaMode::Blend,
+            unlit: true,
+            ..Material::default()
+        };
+        let maps = crate::scene3d::MaterialMaps {
+            color: Some(silhouette.image.clone()),
+            ..Default::default()
+        };
+        crate::scene3d::create_mapped(&mut self.scene3d, backend, &material, &maps)
+    }
+
     /// Make a material drawing `interior`'s facade with rooms behind its
     /// windows, for scenes to draw building meshes in with
     /// [`SceneFrame::push_with`]; it owns the images it uploads, destroyed

@@ -10,7 +10,7 @@
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Light, MAX_LIGHTS, SceneFrame, Shadows, Shape, StaticLights, instance,
+    Camera, Light, MAX_LIGHTS, SceneFrame, Shadows, Shape, Silhouette, StaticLights, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -549,6 +549,133 @@ fn a_projected_shadow_falls_where_the_mapped_one_does_and_darkens_once() {
         .collect();
     let (lo, hi) = (shades.iter().min().unwrap(), shades.iter().max().unwrap());
     assert!(hi - lo <= 2, "{lo}..{hi}");
+}
+
+/// The casters of [`sunlit`] shadowed by their silhouettes, baked toward
+/// the light as each stands, soft over `soft` metres.
+fn silhouetted(k: &mut Kit, toward: Vec3, soft: f32) -> Vec<u8> {
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 14.0, 0.01),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    f.lighting.direction = toward;
+    f.lighting.ambient = 0.2;
+    f.lighting.reflections = 0.0;
+    f.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+    f.lighting.shadows = Shadows::NONE;
+    f.push(
+        Shape::Plane,
+        instance(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            vec3(20.0, 1.0, 20.0),
+            LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+        ),
+    );
+    let grey = LinearStraight::new(0.3, 0.3, 0.9, 1.0);
+    let casters = [
+        (
+            Shape::Cube,
+            instance(
+                vec3(-1.5, 1.0, 0.0),
+                Quat::IDENTITY,
+                vec3(0.6, 1.0, 0.6),
+                grey,
+            ),
+        ),
+        (
+            Shape::Sphere,
+            instance(vec3(1.5, 0.7, 0.5), Quat::IDENTITY, Vec3::splat(0.7), grey),
+        ),
+    ];
+    for (shape, i) in casters {
+        f.push(shape, i);
+        let local = f.silhouette_toward(&i).expect("a light from above");
+        // Soft in the caster's own units: these are about a metre across.
+        let s = Silhouette::of_shape(shape, local, 64, soft).expect("a silhouette");
+        let m =
+            k.r.create_scene_silhouette(&mut k.gpu, &s)
+                .expect("a material");
+        f.push_silhouette_shadow(m, &s.place, &i, 0.0, 0.6);
+    }
+    k.draw_frame(f)
+}
+
+#[test]
+fn a_silhouette_shadow_covers_the_projected_one_s_ground_soft_at_its_edge() {
+    let mut k = Kit::new();
+    let toward = vec3(-0.5, 1.0, 0.3);
+    let lit = sunlit(&mut k, toward, None);
+    let projected = sunlit(&mut k, toward, Some(true));
+    let hard = silhouetted(&mut k, toward, 0.0);
+    let soft = silhouetted(&mut k, toward, 0.4);
+    // The ground darkened, where the casters do not show.
+    let ground: Vec<bool> = lit
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|l| u16::from(l[0]) <= u16::from(l[2]) + 10)
+        .collect();
+    let dark = |px: &[u8]| -> Vec<bool> {
+        lit.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(px.as_chunks::<4>().0)
+            .map(|(l, p)| u16::from(p[2]) + 25 < u16::from(l[2]))
+            .collect()
+    };
+    let (a, b) = (dark(&projected), dark(&hard));
+    let on = |x: &[bool]| x.iter().zip(&ground).filter(|(d, g)| **d && **g).count();
+    let both = a
+        .iter()
+        .zip(&b)
+        .zip(&ground)
+        .filter(|((x, y), g)| **x && **y && **g)
+        .count();
+    let either = a
+        .iter()
+        .zip(&b)
+        .zip(&ground)
+        .filter(|((x, y), g)| (**x || **y) && **g)
+        .count();
+    assert!(on(&a) > 80, "{}", on(&a));
+    assert!(both * 100 > either * 85, "{both} of {either} alike");
+    // Soft, the ground between lit and fully shadowed is a band of shades
+    // around the shadow; the projected one's rim, a pixel.
+    let partial = |px: &[u8]| -> usize {
+        lit.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(px.as_chunks::<4>().0)
+            .zip(&ground)
+            .filter(|((l, p), g)| {
+                let (l, p) = (i32::from(l[2]), i32::from(p[2]));
+                // Past the shadow's 0.4 of the light (0.66 encoded).
+                **g && p + 8 < l && p * 10 >= l * 7
+            })
+            .count()
+    };
+    let (rim, band) = (partial(&projected), partial(&soft));
+    assert!(band > rim * 4 + 60, "{band} against {rim}");
+    // Within it, as dark as the projected one: the middle shade, the
+    // picture's filtered rim aside.
+    let shade = |px: &[u8], mask: &[bool]| -> u32 {
+        let mut v: Vec<u32> = px
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(mask)
+            .filter(|(_, d)| **d)
+            .map(|(p, _)| u32::from(p[2]))
+            .collect();
+        v.sort_unstable();
+        v[v.len() / 2]
+    };
+    let core: Vec<bool> = a.iter().zip(&b).map(|(x, y)| *x && *y).collect();
+    let (p, h) = (shade(&projected, &core), shade(&hard, &core));
+    assert!(p.abs_diff(h) <= 3, "{p} against {h}");
 }
 
 #[test]

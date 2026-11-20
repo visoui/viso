@@ -21,8 +21,8 @@ use viso_render::scene3d::{
     AmbientOcclusion, AoQuality, BakeScene, Camera, Decal, DepthOfField, Dome, Environment,
     FogVolume, Grass, GrassField, Highlight, Interior, Light, LightShafts, Material, MaterialHooks,
     MaterialId, MaterialMaps, MotionBlur, Outline, ParticleEmitter, Particles, Post, ProbeGrid,
-    ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape, Sky,
-    SurfaceHooks, Sway, Terrain, TerrainLayer, Water, instance,
+    ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape,
+    Silhouette, SilhouettePlace, Sky, SurfaceHooks, Sway, Terrain, TerrainLayer, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -2127,8 +2127,8 @@ fn what_projected_shadows_cost() {
         w: W as f32,
         h: H as f32,
     };
-    for run in 0..6 {
-        let tier = run % 3;
+    for run in 0..8 {
+        let tier = run % 4;
         let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let target = gpu.create_texture(&TextureDesc {
@@ -2138,6 +2138,9 @@ fn what_projected_shadows_cost() {
             render_target: true,
             label: "projected",
         });
+        // Each caster's silhouette, baked on the first frame as it stands.
+        let mut silhouettes: Vec<(MaterialId, SilhouettePlace)> = Vec::new();
+        let mut baking = 0.0;
         let slot = SceneSlot(0);
         let (mut fill, mut start) = (0.0, Instant::now());
         for f in 0..FRAMES + 10 {
@@ -2151,7 +2154,7 @@ fn what_projected_shadows_cost() {
                 Shadows::NONE
             };
             let mut next = frame(f as f32, 0, 0, false, shadows, Post::NONE);
-            if tier == 2 {
+            if tier >= 2 {
                 let casters: Vec<(
                     viso_render::scene3d::MeshId,
                     viso_render::scene3d::SceneInstance,
@@ -2160,8 +2163,25 @@ fn what_projected_shadows_cost() {
                     .filter(|(_, mesh, _)| *mesh != Shape::Plane.into())
                     .flat_map(|(_, mesh, all)| all.iter().map(move |i| (mesh, *i)))
                     .collect();
-                for (mesh, i) in casters {
-                    next.push_projected_shadow(mesh, &i, 0.0, 0.6);
+                for (k, (mesh, i)) in casters.into_iter().enumerate() {
+                    if tier == 2 {
+                        next.push_projected_shadow(mesh, &i, 0.0, 0.6);
+                        continue;
+                    }
+                    if silhouettes.len() <= k {
+                        let shape = Shape::ALL
+                            .into_iter()
+                            .find(|s| viso_render::scene3d::MeshId::from(*s) == mesh)
+                            .expect("a built-in shape");
+                        let t = Instant::now();
+                        let toward = next.silhouette_toward(&i).expect("a sun from above");
+                        let s = Silhouette::of_shape(shape, toward, 64, 0.3).expect("a silhouette");
+                        baking += t.elapsed().as_secs_f64();
+                        let m = r.create_scene_silhouette(&mut gpu, &s).expect("a material");
+                        silhouettes.push((m, s.place));
+                    }
+                    let (m, place) = silhouettes[k];
+                    next.push_silhouette_shadow(m, &place, &i, 0.0, 0.6);
                 }
             }
             r.swap_scene(slot, &mut next);
@@ -2181,14 +2201,20 @@ fn what_projected_shadows_cost() {
         let _ = gpu.read_texture(target);
         let total = start.elapsed().as_secs_f64();
         println!(
-            "400 shapes, {}: fill {:6.3} ms, frame {:6.3} ms",
+            "400 shapes, {}: fill {:6.3} ms, frame {:6.3} ms{}",
             [
-                "no shadows       ",
-                "shadow maps      ",
-                "projected shadows"
+                "no shadows        ",
+                "shadow maps       ",
+                "projected shadows ",
+                "silhouette shadows"
             ][tier],
             fill * 1e3 / f64::from(FRAMES),
             total * 1e3 / f64::from(FRAMES),
+            if tier == 3 {
+                format!(", {} baked in {:.1} ms", silhouettes.len(), baking * 1e3)
+            } else {
+                String::new()
+            },
         );
     }
 }
