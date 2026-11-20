@@ -7,7 +7,9 @@ mod devices;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, River, SceneFrame, Shadows, Shape, Wind, instance};
+use viso_render::scene3d::{
+    Camera, River, SceneFrame, ScreenReflections, Shadows, Shape, Wind, instance,
+};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -23,6 +25,19 @@ fn drawn<B: Device>(
     depth: f32,
     shore: bool,
     time: f64,
+) -> Vec<u8> {
+    drawn_with(gpu, river, depth, shore, time, None)
+}
+
+/// As [`drawn`], with a red post standing in the water past the middle and
+/// the screen's reflections `mirrors` when given.
+fn drawn_with<B: Device>(
+    gpu: &mut B,
+    river: Option<&River>,
+    depth: f32,
+    shore: bool,
+    time: f64,
+    mirrors: Option<ScreenReflections>,
 ) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
@@ -72,6 +87,21 @@ fn drawn<B: Device>(
             ),
         );
     }
+    if let Some(mirrors) = mirrors {
+        // Low over the water, where it mirrors most.
+        f.camera.eye = vec3(0.0, 0.5, 2.5);
+        f.camera.target = vec3(0.0, 0.0, -1.0);
+        f.lighting.screen_reflections = mirrors;
+        f.push(
+            Shape::Cube,
+            instance(
+                vec3(0.0, 0.2, -1.2),
+                Quat::IDENTITY,
+                Vec3::new(0.3, 1.2, 0.1),
+                LinearStraight::new(0.9, 0.05, 0.05, 1.0),
+            ),
+        );
+    }
     if let Some(water) = water {
         f.push_with(
             Shape::Plane,
@@ -84,22 +114,27 @@ fn drawn<B: Device>(
             ),
         );
     }
-    r.swap_scene(SLOT, &mut f);
-    r.upload(
-        gpu,
-        &[Primitive::Scene(SceneDraw {
-            rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: W as f32,
-                h: H as f32,
-            },
-            slot: SLOT,
-            revision: 1,
-            mask: None,
-        })],
-    );
-    r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    // The screen's reflections take the fill before's picture: a second.
+    let fills = if mirrors.is_some() { 2 } else { 1 };
+    for fill in 1..=fills {
+        let mut frame = f.clone();
+        r.swap_scene(SLOT, &mut frame);
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                slot: SLOT,
+                revision: fill,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
     gpu.read(target)
 }
 
@@ -201,6 +236,43 @@ impl Draw for Flowing {
         px.extend(drawn(gpu, Some(&calm()), 2.0, false, 1.1));
         px
     }
+}
+
+/// The pixels of BGRA bytes `px` that are red, below the middle.
+fn reds(px: &[u8]) -> usize {
+    (H / 2..H)
+        .flat_map(|y| (0..W).map(move |x| ((y * W + x) * 4) as usize))
+        .filter(|&i| {
+            let (r, g, b) = (px[i + 2] as i32, px[i + 1] as i32, px[i] as i32);
+            r > g.max(b) + 20
+        })
+        .count()
+}
+
+#[test]
+fn a_river_mirrors_what_stands_in_it_on_the_screen() {
+    let still = River {
+        speed: 0.0,
+        ..calm()
+    };
+    let gpu = &mut CpuRaster::new();
+    let plain = reds(&drawn_with(
+        gpu,
+        Some(&still),
+        0.5,
+        false,
+        0.0,
+        Some(ScreenReflections::NONE),
+    ));
+    let mirrored = reds(&drawn_with(
+        gpu,
+        Some(&still),
+        0.5,
+        false,
+        0.0,
+        Some(ScreenReflections::ON),
+    ));
+    assert!(mirrored > plain + 20, "plain {plain}, mirrored {mirrored}");
 }
 
 #[test]

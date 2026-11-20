@@ -9,7 +9,7 @@
 use core::f32::consts::TAU;
 
 use super::post::sun_reach;
-use super::shade::{cluster_entry, cluster_span, fog_amount, light_texel, pack_depth, rect_lit};
+use super::shade::{cluster_entry, cluster_span, fog_amount, light_texel, rect_lit};
 use super::{
     FrameUniforms, GRASS_BLADES, GrassUniforms, MeshFragment, SceneInstance, SceneTextures,
     cluster_of, cross, dot, length, normalize, scale, sub, tonemap,
@@ -444,14 +444,6 @@ pub fn shade_grass(
         }
     });
     [c[0], c[1], c[2], 1.0]
-}
-
-/// The depth texel of grass fragment `f` under `frame` (a shadow tile's
-/// or the view's): the [`pack_depth`]ed `1 - z`, as a mesh's depth
-/// fragment holds it.
-pub fn shade_grass_depth(frame: &FrameUniforms, f: &MeshFragment) -> [f32; 4] {
-    let clip = frame.clip(f.world);
-    pack_depth(1.0 - clip[2] / clip[3])
 }
 
 #[cfg(test)]

@@ -1616,6 +1616,9 @@ pub(crate) struct SceneLane {
     /// The water's pipelines: its march; then what it lets through and its
     /// light, into the target's format and then into a picture past white.
     water_pipelines: [Option<PipelineId>; 5],
+    /// The water depth program's pipeline: its surface into the view's
+    /// depth.
+    water_depth_pipeline: Option<PipelineId>,
     /// The water's ring mesh, once a frame draws water.
     water_mesh: Option<GpuMesh>,
     /// The grass's pipelines, into the target's format and into a picture
@@ -6774,6 +6777,8 @@ impl SceneLane {
                         water_pipeline(backend, programs[k], color_formats[k], k >= 3)
                     });
                 }
+                self.water_depth_pipeline
+                    .get_or_insert_with(|| water_depth_pipeline(backend));
                 if self.water_mesh.is_none() {
                     let (vertices, indices) = super::water::water_mesh();
                     let mut vertex_bytes = Vec::with_capacity(vertices.len() * SceneVertex::SIZE);
@@ -8373,6 +8378,25 @@ impl SceneLane {
                     });
                 }
                 commands.extend(grass_depth(Some((0, 0, slot.used[0], slot.used[1]))));
+                // The water's surface over them, so what reads the depth
+                // finds the surface and not what lies under it.
+                if let (true, Some(pipeline), Some((_, group)), Some(mesh)) = (
+                    slot.water_on,
+                    self.water_depth_pipeline,
+                    slot.water_group,
+                    self.water_mesh,
+                ) {
+                    let (geometry, instance_offset) = instanced(&mesh, 0, 1);
+                    commands.push(DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor: Some((0, 0, slot.used[0], slot.used[1])),
+                    });
+                }
                 passes.push(RenderPass {
                     target: RenderTarget::Texture(view_depth),
                     load: LoadOp::Clear([1.0; 4]),
@@ -9611,6 +9635,28 @@ fn grass_depth_pipeline<B: GpuBackend>(backend: &mut B) -> PipelineId {
         backend,
         &PipelineDesc {
             label: "scene-grass-depth",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: SHADOW_FORMAT,
+            depth: Some(DepthState::REVERSED),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The water depth program's pipeline: into the view's depth, both sides
+/// of its surface.
+fn water_depth_pipeline<B: GpuBackend>(backend: &mut B) -> PipelineId {
+    let program = SceneProgram::WaterDepth;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-water-depth",
             builtin: BuiltinShader::Scene,
             variant: program as u32,
             code: scene_program_code(program, backend.shader_lang()),

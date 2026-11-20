@@ -2834,6 +2834,21 @@ pub fn scene_water_filter_ir() -> ShaderIr {
     )
 }
 
+/// The water's surface into the view's depth
+/// (`viso_gpu_abi::scene::SceneProgram::WaterDepth`): its ring mesh moved
+/// as the water's light moves it, each fragment's depth as
+/// `viso_gpu_abi::scene::shade_world_depth` packs it.
+pub fn scene_water_depth_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_WATER_VARYINGS,
+        &SCENE_WATER_BINDINGS,
+        SCENE_WATER_VERTEX_BODY,
+        "",
+        SCENE_WORLD_DEPTH_FRAGMENT_BODY,
+    )
+}
+
 /// The water's own light (`viso_gpu_abi::scene::SceneProgram::Water`), as
 /// `viso_gpu_abi::scene::shade_water` computes it.
 pub fn scene_water_ir() -> ShaderIr {
@@ -2864,7 +2879,7 @@ pub fn scene_grass_ir() -> ShaderIr {
 /// Grass as shadow casters and into the view's depth
 /// (`viso_gpu_abi::scene::SceneProgram::GrassDepth`): its blades grown as
 /// the grass program grows them, each fragment's depth as
-/// `viso_gpu_abi::scene::shade_grass_depth` packs it.
+/// `viso_gpu_abi::scene::shade_world_depth` packs it.
 pub fn scene_grass_depth_ir() -> ShaderIr {
     scene_program(
         SCENE_ATTRS,
@@ -2872,7 +2887,7 @@ pub fn scene_grass_depth_ir() -> ShaderIr {
         &SCENE_GRASS_BINDINGS,
         SCENE_GRASS_VERTEX_BODY,
         "",
-        SCENE_GRASS_DEPTH_FRAGMENT_BODY,
+        SCENE_WORLD_DEPTH_FRAGMENT_BODY,
     )
 }
 
@@ -3347,7 +3362,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 56] {
+pub fn scene_program_irs() -> [ShaderIr; 57] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3405,6 +3420,7 @@ pub fn scene_program_irs() -> [ShaderIr; 56] {
         scene_lightmap_field_ir(),
         scene_grass_depth_ir(),
         scene_ssr_depth_down_ir(),
+        scene_water_depth_ir(),
     ]
 }
 
@@ -8584,9 +8600,9 @@ if (ambient.w > 0.5) {
 }
 return float4(col, 1.0);";
 
-/// The grass depth program's fragment: the `1 - z` of its point under the
-/// frame's view, in 24 bits as `pack_depth` holds it.
-const SCENE_GRASS_DEPTH_FRAGMENT_BODY: &str = "\
+/// The grass and water depth programs' fragment: the `1 - z` of its point
+/// under the frame's view, in 24 bits as `pack_depth` holds it.
+const SCENE_WORLD_DEPTH_FRAGMENT_BODY: &str = "\
 float4 clip = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
     + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
 float d = floor(clamp(1.0 - clip.z / clip.w, 0.0, 1.0) * 16777215.0);

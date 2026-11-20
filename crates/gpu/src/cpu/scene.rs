@@ -26,13 +26,13 @@ use crate::scene::{
     bend_normal, grass_vertex, impostor_corner, impostor_dominant, line_vertex, normalize,
     particle_vertex, shade_ao, shade_ao_blur, shade_ao_depth_down, shade_behind, shade_bloom_down,
     shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather,
-    shade_gi, shade_glass, shade_grass, shade_grass_depth, shade_lightmap_bake,
-    shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask,
-    shade_lightmap_pack, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
-    shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
-    shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat,
-    shade_splat_depth, shade_ssr, shade_ssr_depth_down, shade_taa, shade_trace, shade_trace_filter,
-    shade_trace_guide, shade_trace_show, shade_water, shade_water_filter, shade_water_trace,
+    shade_gi, shade_glass, shade_grass, shade_lightmap_bake, shade_lightmap_dilate,
+    shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask, shade_lightmap_pack,
+    shade_line, shade_mesh_hooked, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
+    shade_motion_streak, shade_motion_tile, shade_outline, shade_particle, shade_post,
+    shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_splat_depth, shade_ssr,
+    shade_ssr_depth_down, shade_taa, shade_trace, shade_trace_filter, shade_trace_guide,
+    shade_trace_show, shade_water, shade_water_filter, shade_water_trace, shade_world_depth,
     skin_vertex, splat_seed, splat_vertex_above, sway, sway_in, vertex_occlusion_uv, water_vertex,
 };
 
@@ -1084,7 +1084,9 @@ fn shade(
         )),
         SceneProgram::Water => Some(shade_water(draw.frame, draw.water, &fragment, draw.bound)),
         SceneProgram::Grass => Some(shade_grass(draw.frame, draw.grass, &fragment, draw.bound)),
-        SceneProgram::GrassDepth => Some(shade_grass_depth(draw.frame, &fragment)),
+        SceneProgram::GrassDepth | SceneProgram::WaterDepth => {
+            Some(shade_world_depth(draw.frame, &fragment))
+        }
         SceneProgram::Glass => shade_glass(draw.frame, draw.material, &fragment, draw.bound),
         SceneProgram::Behind => Some(shade_behind(ndc, draw.bound)),
         SceneProgram::Particles => {

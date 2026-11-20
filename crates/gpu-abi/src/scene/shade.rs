@@ -770,6 +770,14 @@ pub fn pack_depth(z: f32) -> [f32; 4] {
     [hi / 255.0, mid / 255.0, lo / 255.0, 1.0]
 }
 
+/// The depth texel of a grass or water fragment `f` under `frame` (a
+/// shadow tile's or the view's): the [`pack_depth`]ed `1 - z` of its point
+/// in the world, as a mesh's depth fragment holds it.
+pub fn shade_world_depth(frame: &FrameUniforms, f: &MeshFragment) -> [f32; 4] {
+    let clip = frame.clip(f.world);
+    pack_depth(1.0 - clip[2] / clip[3])
+}
+
 /// The depth a texel [`pack_depth`] made holds.
 #[inline]
 pub fn unpack_depth(t: [f32; 4]) -> f32 {

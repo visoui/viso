@@ -341,7 +341,7 @@ pub enum SceneProgram {
     /// with its blue and alpha the field the masks in slot 7 make.
     LightmapField = 58,
     /// Grass as shadow casters and into the view's depth
-    /// ([`shade_grass_depth`]): its tiles' blades grown as
+    /// ([`shade_world_depth`]): its tiles' blades grown as
     /// [`Grass`](Self::Grass) grows them under the frame's block, writing
     /// the [`pack_depth`]ed `1 - z` of each fragment. Its bind group is the
     /// grass program's, its frame a shadow tile's or the view's.
@@ -351,11 +351,17 @@ pub enum SceneProgram {
     /// four of the level below (slot 6). Uniform slot 1 holds the
     /// [`AoUniforms`], its texel the level's.
     SsrDepthDown = 60,
+    /// The water's surface into the view's depth ([`shade_world_depth`]):
+    /// its ring mesh moved as [`Water`](Self::Water) moves it, writing the
+    /// [`pack_depth`]ed `1 - z` of each fragment, so the temporal resolve
+    /// reprojects and the depth of field blurs by the surface, not what
+    /// lies under it. Its bind group is the water program's.
+    WaterDepth = 61,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 61] = [
+    pub const ALL: [SceneProgram; 62] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -417,6 +423,7 @@ impl SceneProgram {
         SceneProgram::LightmapField,
         SceneProgram::GrassDepth,
         SceneProgram::SsrDepthDown,
+        SceneProgram::WaterDepth,
     ];
 
     /// The vertex layout it reads.
@@ -568,7 +575,10 @@ impl SceneProgram {
     pub const fn water(self) -> bool {
         matches!(
             self,
-            SceneProgram::WaterTrace | SceneProgram::WaterFilter | SceneProgram::Water
+            SceneProgram::WaterTrace
+                | SceneProgram::WaterFilter
+                | SceneProgram::Water
+                | SceneProgram::WaterDepth
         )
     }
 
@@ -2341,7 +2351,7 @@ mod water;
 
 pub use decal::{affine_inverse, shade_decal};
 pub use glass::{shade_behind, shade_glass};
-pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass, shade_grass_depth};
+pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
 pub use hooks::{CpuHooks, HOOK_PARAMS, HOOKED_MATERIAL_SIZE, HookPoint, Hooked, SurfaceHooks};
 pub use impostor::{
     IMPOSTOR_MIN_VIEWS, ImpostorCorner, eye_of, impostor_basis, impostor_corner,
@@ -2396,9 +2406,9 @@ pub use shade::{
     cluster_entry, cluster_span, cube_face, disc, env_atlas_uv, env_brdf, env_direction_uv,
     faces_away, kernel_tap, kernel_turn, light_texel, light_visibility, motion_texel, pack_depth,
     pack_motion, read_motion, rect_lit, reveal_keep, sh_irradiance, shade_depth,
-    shade_depth_hooked, shade_mesh, shade_mesh_hooked, shade_motion, shadow_cascade,
-    shadow_view_texel, shadow_visibility, tone_curve, tonemap, unpack_depth, unpack_motion,
-    untonemap,
+    shade_depth_hooked, shade_mesh, shade_mesh_hooked, shade_motion, shade_world_depth,
+    shadow_cascade, shadow_view_texel, shadow_visibility, tone_curve, tonemap, unpack_depth,
+    unpack_motion, untonemap,
 };
 
 #[inline]

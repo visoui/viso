@@ -10,7 +10,9 @@ mod devices;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, SceneFrame, Shadows, Shape, Sky, Water, Wave, instance};
+use viso_render::scene3d::{
+    Camera, DepthOfField, Post, SceneFrame, Shadows, Shape, Sky, Water, Wave, instance,
+};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -295,6 +297,62 @@ impl Draw for Under {
     }
 }
 
+/// In focus where the view meets the water's right half.
+const LENS: DepthOfField = DepthOfField {
+    distance: 4.5,
+    range: 0.8,
+    blur: DepthOfField::MOST,
+};
+
+/// The water over the floor, seen through `focus`.
+fn focused(focus: DepthOfField) -> SceneFrame {
+    let mut f = frame(Some(Water::CALM), false);
+    f.post = Post {
+        focus,
+        ..Post::NONE
+    };
+    f
+}
+
+struct Focused;
+
+impl Draw for Focused {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        drawn(gpu, &focused(LENS), 1)
+    }
+}
+
+/// How sharp BGRA bytes `px` are over the pixels of columns `xs` and rows
+/// `ys`: the mean difference of each to the next across.
+fn sharpness(px: &[u8], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> f32 {
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for y in ys {
+        for x in xs.clone() {
+            let i = ((y * W + x) * 4) as usize;
+            for c in 0..3 {
+                sum += (f32::from(px[i + c]) - f32::from(px[i + 4 + c])).abs();
+            }
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+#[test]
+fn the_depth_of_field_holds_the_waters_surface_in_focus_over_the_deep() {
+    // In focus where the view meets the water, the floor far under it
+    // out of it: the surface, its waves and their light, stays sharp.
+    let seen = |focus| drawn(&mut CpuRaster::new(), &focused(focus), 1);
+    let (xs, ys) = (W / 2 + 8..W - 8, H / 2 + 4..H - 8);
+    let sharp = sharpness(&seen(DepthOfField::OFF), xs.clone(), ys.clone());
+    let focused = sharpness(&seen(LENS), xs, ys);
+    assert!(
+        focused > sharp * 0.75,
+        "the surface blurred: {sharp} sharp, {focused} in focus"
+    );
+}
+
 #[test]
 fn water_draws_alike_on_every_device_here() {
     let cpu = Watered.draw(&mut CpuRaster::new());
@@ -311,6 +369,14 @@ fn water_draws_alike_on_every_device_here() {
         assert!(
             off * 50 < (W * H) as usize,
             "{off} pixels differ under the water between the CPU raster and {device}"
+        );
+    }
+    let cpu = Focused.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Focused) {
+        let off = differing(&cpu, &px, 4);
+        assert!(
+            off * 50 < (W * H) as usize,
+            "{off} pixels differ in focus on the water between the CPU raster and {device}"
         );
     }
 }
