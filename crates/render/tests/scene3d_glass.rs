@@ -6,10 +6,13 @@
 mod devices;
 
 use devices::{Device, Draw, differing, on_devices};
+use std::sync::Arc;
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
-use viso_math::{LinearStraight, Quat, Vec3, vec3};
+
+use viso_math::{LinearStraight, Mat4, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Light, Material, Post, SceneFrame, ScreenReflections, Shadows, Shape, instance,
+    Camera, Light, Material, Post, SceneFrame, SceneGroup, SceneMesh, ScreenReflections, Shadows,
+    Shape, SkinnedVertex, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -33,6 +36,27 @@ fn drawn_under<B: Device>(
     post: Post,
     lamp: Option<Light>,
     shadows: Shadows,
+) -> Vec<u8> {
+    drawn_held(gpu, glass, (wall, post, lamp, shadows), Held::Alone)
+}
+
+/// How the pane is pushed.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// An instance of the plane.
+    Alone,
+    /// The plane as a skinned mesh, its one joint unmoved.
+    Skinned,
+    /// The plane as a mesh of a retained group, its vertices white.
+    Grouped,
+}
+
+/// [`drawn_under`] with the pane pushed as `held` says.
+fn drawn_held<B: Device>(
+    gpu: &mut B,
+    glass: Option<Material>,
+    (wall, post, lamp, shadows): (bool, Post, Option<Light>, Shadows),
+    held: Held,
 ) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
@@ -72,16 +96,31 @@ fn drawn_under<B: Device>(
         );
     }
     if let Some(pane) = pane {
-        f.push_with(
-            Shape::Plane,
-            pane,
-            instance(
-                Vec3::ZERO,
-                Quat::from_axis_angle(vec3(1.0, 0.0, 0.0), core::f32::consts::FRAC_PI_2),
-                Vec3::new(1.5, 1.0, 1.0),
-                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
-            ),
+        let placed = instance(
+            Vec3::ZERO,
+            Quat::from_axis_angle(vec3(1.0, 0.0, 0.0), core::f32::consts::FRAC_PI_2),
+            Vec3::new(1.5, 1.0, 1.0),
+            LinearStraight::new(1.0, 1.0, 1.0, 1.0),
         );
+        let (vertices, indices) = Shape::Plane.geometry();
+        let indices: Vec<u32> = indices.iter().map(|&i| u32::from(i)).collect();
+        match held {
+            Held::Alone => f.push_with(Shape::Plane, pane, placed),
+            Held::Skinned => {
+                let skinned: Vec<SkinnedVertex> = vertices
+                    .iter()
+                    .map(|&v| SkinnedVertex::new(v, [0; 4], [1.0, 0.0, 0.0, 0.0]))
+                    .collect();
+                let mesh = r.create_scene_skinned_mesh(gpu, &skinned, &indices);
+                f.push_skinned(mesh, pane, placed, &[Mat4::IDENTITY], ([0.0; 3], [1.0; 3]));
+            }
+            Held::Grouped => {
+                let mesh = Arc::new(SceneMesh::new(vertices.to_vec(), &[], &indices));
+                let mut group = SceneGroup::new();
+                group.push_mesh(&mesh, pane, placed);
+                f.push_group(&Arc::new(group));
+            }
+        }
     }
     if wall {
         f.push(
@@ -221,6 +260,32 @@ fn a_frosted_pane_blurs_the_stripes_behind_it_evenly() {
     );
     let (g, s) = (grain(&frosted), grain(&sharp));
     assert!(g < s * 0.1, "grain: {s} clear, {g} frosted");
+}
+
+#[test]
+fn a_skinned_pane_and_a_group_s_pane_tint_as_a_pane_does() {
+    let held = |held| {
+        drawn_held(
+            &mut CpuRaster::new(),
+            Some(Material {
+                roughness: 0.3,
+                ..green_pane()
+            }),
+            (false, Post::NONE, None, Shadows::NONE),
+            held,
+        )
+    };
+    let (alone, clear) = (
+        held(Held::Alone),
+        drawn(&mut CpuRaster::new(), None, false, Post::NONE),
+    );
+    // The pane changes what lies behind it.
+    assert!(differing(&clear, &alone, 24) > 300);
+    for how in [Held::Skinned, Held::Grouped] {
+        let px = held(how);
+        let off = differing(&alone, &px, 4);
+        assert!(off < 20, "{off} pixels differ from a pane alone");
+    }
 }
 
 #[test]
@@ -514,6 +579,17 @@ struct Glazed;
 impl Draw for Glazed {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
         let mut px = drawn(gpu, Some(green_pane()), true, Post::NONE);
+        for held in [Held::Skinned, Held::Grouped] {
+            px.extend(drawn_held(
+                gpu,
+                Some(Material {
+                    roughness: 0.3,
+                    ..green_pane()
+                }),
+                (true, Post::NONE, None, Shadows::NONE),
+                held,
+            ));
+        }
         px.extend(drawn(
             gpu,
             Some(Material {
@@ -577,7 +653,7 @@ fn glass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Glazed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (7 * W * H) as usize,
+            off * 50 < (9 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

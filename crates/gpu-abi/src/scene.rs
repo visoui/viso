@@ -370,11 +370,20 @@ pub enum SceneProgram {
     /// a half at a time beforehand by [`Behind`](Self::Behind), read here
     /// from slots 7, 5, 6 and 4. The glass reads the atlas in slot 3.
     BehindBlur = 63,
+    /// [`Glass`](Self::Glass) over a skinned mesh: its vertices
+    /// [`SkinnedVertex`]es moved by their joints' palette in uniform slot 2.
+    SkinnedGlass = 64,
+    /// [`Glass`](Self::Glass) over vertices that each carry a
+    /// [`VertexExtra`].
+    ExtraGlass = 65,
+    /// [`SkinnedGlass`](Self::SkinnedGlass) over vertices that each carry a
+    /// [`VertexExtra`].
+    ExtraSkinnedGlass = 66,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 64] = [
+    pub const ALL: [SceneProgram; 67] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -439,6 +448,9 @@ impl SceneProgram {
         SceneProgram::WaterDepth,
         SceneProgram::FroxelSum,
         SceneProgram::BehindBlur,
+        SceneProgram::SkinnedGlass,
+        SceneProgram::ExtraGlass,
+        SceneProgram::ExtraSkinnedGlass,
     ];
 
     /// The vertex layout it reads.
@@ -447,15 +459,18 @@ impl SceneProgram {
             SceneProgram::SkinnedMesh
             | SceneProgram::SkinnedDepth
             | SceneProgram::SkinnedMotion
-            | SceneProgram::DetailSkinnedMesh => SKINNED_VERTEX_SCHEMA,
+            | SceneProgram::DetailSkinnedMesh
+            | SceneProgram::SkinnedGlass => SKINNED_VERTEX_SCHEMA,
             SceneProgram::ExtraMesh
             | SceneProgram::ExtraDepth
             | SceneProgram::ExtraMotion
-            | SceneProgram::DetailExtraMesh => EXTRA_VERTEX_SCHEMA,
+            | SceneProgram::DetailExtraMesh
+            | SceneProgram::ExtraGlass => EXTRA_VERTEX_SCHEMA,
             SceneProgram::ExtraSkinnedMesh
             | SceneProgram::ExtraSkinnedDepth
             | SceneProgram::ExtraSkinnedMotion
-            | SceneProgram::DetailExtraSkinnedMesh => EXTRA_SKINNED_VERTEX_SCHEMA,
+            | SceneProgram::DetailExtraSkinnedMesh
+            | SceneProgram::ExtraSkinnedGlass => EXTRA_SKINNED_VERTEX_SCHEMA,
             _ => VERTEX_SCHEMA,
         }
     }
@@ -486,6 +501,8 @@ impl SceneProgram {
                 | SceneProgram::ExtraSkinnedMotion
                 | SceneProgram::DetailExtraMesh
                 | SceneProgram::DetailExtraSkinnedMesh
+                | SceneProgram::ExtraGlass
+                | SceneProgram::ExtraSkinnedGlass
         )
     }
 
@@ -501,6 +518,8 @@ impl SceneProgram {
             SceneProgram::SkinnedMotion => SceneProgram::ExtraSkinnedMotion,
             SceneProgram::DetailMesh => SceneProgram::DetailExtraMesh,
             SceneProgram::DetailSkinnedMesh => SceneProgram::DetailExtraSkinnedMesh,
+            SceneProgram::Glass => SceneProgram::ExtraGlass,
+            SceneProgram::SkinnedGlass => SceneProgram::ExtraSkinnedGlass,
             other => other,
         }
     }
@@ -573,6 +592,19 @@ impl SceneProgram {
                 | SceneProgram::ExtraSkinnedMotion
                 | SceneProgram::DetailSkinnedMesh
                 | SceneProgram::DetailExtraSkinnedMesh
+                | SceneProgram::SkinnedGlass
+                | SceneProgram::ExtraSkinnedGlass
+        )
+    }
+
+    /// Whether it draws glass ([`shade_glass`]), over whichever vertices.
+    pub const fn glass(self) -> bool {
+        matches!(
+            self,
+            SceneProgram::Glass
+                | SceneProgram::SkinnedGlass
+                | SceneProgram::ExtraGlass
+                | SceneProgram::ExtraSkinnedGlass
         )
     }
 

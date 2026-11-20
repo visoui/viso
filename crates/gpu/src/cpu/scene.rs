@@ -1092,7 +1092,12 @@ fn shade(
         SceneProgram::GrassDepth | SceneProgram::WaterDepth => {
             Some(shade_world_depth(draw.frame, &fragment))
         }
-        SceneProgram::Glass => shade_glass(draw.frame, draw.material, &fragment, draw.bound),
+        SceneProgram::Glass
+        | SceneProgram::SkinnedGlass
+        | SceneProgram::ExtraGlass
+        | SceneProgram::ExtraSkinnedGlass => {
+            shade_glass(draw.frame, draw.material, &fragment, draw.bound)
+        }
         SceneProgram::Behind => Some(shade_behind(ndc, draw.bound)),
         SceneProgram::BehindBlur => Some(shade_behind_blur(draw.frame, ndc, draw.bound)),
         SceneProgram::Particles => {

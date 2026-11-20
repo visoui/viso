@@ -77,7 +77,8 @@ impl Dither {
 /// uploads them the first time a frame names the group, keeps them while a
 /// slot's frame does, and lets them go after the first fill of every slot
 /// that no longer names it. A blended material's are skipped: a group draws
-/// among the opaque meshes, unsorted.
+/// among the opaque meshes, unsorted; a glass material's are drawn with the
+/// rest of the glass.
 #[derive(Debug, PartialEq)]
 pub struct SceneGroup {
     pub(crate) batches: Batches,

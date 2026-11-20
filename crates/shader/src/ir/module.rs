@@ -2992,6 +2992,45 @@ pub fn scene_glass_ir() -> ShaderIr {
     )
 }
 
+/// [`scene_glass_ir`] over a skinned mesh
+/// (`viso_gpu_abi::scene::SceneProgram::SkinnedGlass`).
+pub fn scene_skinned_glass_ir() -> ShaderIr {
+    scene_program(
+        SCENE_SKINNED_ATTRS,
+        SCENE_MESH_VARYINGS,
+        &SCENE_SKINNED_MESH_BINDINGS,
+        SCENE_SKINNED_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_SKINNED_GLASS_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_glass_ir`] over vertices with extras
+/// (`viso_gpu_abi::scene::SceneProgram::ExtraGlass`).
+pub fn scene_extra_glass_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_ATTRS,
+        SCENE_EXTRA_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_EXTRA_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_EXTRA_GLASS_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_glass_ir`] over a skinned mesh with extras
+/// (`viso_gpu_abi::scene::SceneProgram::ExtraSkinnedGlass`).
+pub fn scene_extra_skinned_glass_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_SKINNED_ATTRS,
+        SCENE_EXTRA_MESH_VARYINGS,
+        &SCENE_SKINNED_MESH_BINDINGS,
+        SCENE_EXTRA_SKINNED_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_EXTRA_SKINNED_GLASS_FRAGMENT_BODY,
+    )
+}
+
 /// The picture under the glass copied into the glass's target
 /// (`viso_gpu_abi::scene::SceneProgram::Behind`), as
 /// `viso_gpu_abi::scene::shade_behind` reads it.
@@ -3389,7 +3428,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 59] {
+pub fn scene_program_irs() -> [ShaderIr; 62] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3450,6 +3489,9 @@ pub fn scene_program_irs() -> [ShaderIr; 59] {
         scene_water_depth_ir(),
         scene_froxel_sum_ir(),
         scene_behind_blur_ir(),
+        scene_skinned_glass_ir(),
+        scene_extra_glass_ir(),
+        scene_extra_skinned_glass_ir(),
     ]
 }
 
@@ -10803,9 +10845,10 @@ for (int j = 0; j < n; ++j) {
 }
 return sum / float(n * n);";
 
-const SCENE_GLASS_FRAGMENT_BODY: &str = concat!(
-    scene_fragment_plain!(),
-    scene_fragment_head!(),
+/// The glass program's fragment past the mesh program's head (and, over a
+/// skinned mesh, its face test).
+macro_rules! scene_glass_rest {
+    () => {
     "\
 float4 camera = float4(u.camera);
 float4 occ_params = float4(u.occlusion);
@@ -11284,6 +11327,30 @@ if (hdr) {
     c = clamp(c, 0.0, 1.0);
 }
 return float4(c, 1.0);"
+    };
+}
+
+const SCENE_GLASS_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_plain!(),
+    scene_fragment_head!(),
+    scene_glass_rest!()
+);
+const SCENE_SKINNED_GLASS_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_plain!(),
+    scene_fragment_head!(),
+    scene_fragment_face_test!(),
+    scene_glass_rest!()
+);
+const SCENE_EXTRA_GLASS_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_extra!(),
+    scene_fragment_head!(),
+    scene_glass_rest!()
+);
+const SCENE_EXTRA_SKINNED_GLASS_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_extra!(),
+    scene_fragment_head!(),
+    scene_fragment_face_test!(),
+    scene_glass_rest!()
 );
 
 const SCENE_FRAGMENT_BODY: &str = concat!(

@@ -9,8 +9,8 @@ use core::f32::consts::PI;
 
 use super::post::{light_reach, sun_reach};
 use super::shade::{
-    cluster_entry, cluster_span, env_atlas_uv, env_brdf, env_direction_uv, fog_amount, ggx,
-    light_texel, rect_lit, sh_irradiance, smith, tonemap, unpack_depth, untonemap,
+    cluster_entry, cluster_span, env_atlas_uv, env_brdf, env_direction_uv, faces_away, fog_amount,
+    ggx, light_texel, rect_lit, sh_irradiance, smith, tonemap, unpack_depth, untonemap,
 };
 use super::{
     ENV_LEVELS, FrameUniforms, MATERIAL_DOUBLE_SIDED, MATERIAL_FLOW, MATERIAL_NORMAL_MAP,
@@ -237,10 +237,14 @@ pub fn shade_glass(
         return None;
     }
     let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+    let bits = material.flags();
+    // A skinned mesh's fragment on the back of its triangle, one-sided.
+    if f.face_test && bits & MATERIAL_DOUBLE_SIDED == 0 && faces_away(f, eye) {
+        return None;
+    }
     let to_eye = sub(eye, f.world);
     let dist = length(to_eye).max(1e-6);
     let v = scale(to_eye, 1.0 / dist);
-    let bits = material.flags();
     let n_geom = normalize(f.normal);
     let side = if bits & MATERIAL_DOUBLE_SIDED != 0 && dot(n_geom, v) < 0.0 {
         -1.0
