@@ -11,7 +11,7 @@ click frames 20
 click full_frame_fallbacks 0
 click glyph_rasters 9
 click glyph_upload_bytes 768
-click instances 5801
+click instances 6041
 click laid_out 792
 click measured 57
 click painted 10
@@ -31,7 +31,7 @@ tint frames 10
 tint full_frame_fallbacks 0
 tint glyph_rasters 0
 tint glyph_upload_bytes 0
-tint instances 2900
+tint instances 3020
 tint laid_out 0
 tint measured 0
 tint painted 10
@@ -51,7 +51,7 @@ type frames 3
 type full_frame_fallbacks 0
 type glyph_rasters 4
 type glyph_upload_bytes 7350
-type instances 878
+type instances 914
 type laid_out 72
 type measured 7
 type painted 6
@@ -71,7 +71,7 @@ scroll frames 46
 scroll full_frame_fallbacks 0
 scroll glyph_rasters 0
 scroll glyph_upload_bytes 0
-scroll instances 14316
+scroll instances 14868
 scroll laid_out 120
 scroll measured 120
 scroll painted 151
