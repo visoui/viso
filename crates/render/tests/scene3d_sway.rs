@@ -9,8 +9,8 @@ use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Material, MaterialId, MotionBlur, Post, SceneFrame, Shadows, Shape, Sway, Wind,
-    instance,
+    Camera, Material, MaterialId, MotionBlur, Post, Projection, SceneFrame, Shadows, Shape, Sway,
+    Wind, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -306,6 +306,62 @@ fn cloth_blown_back_faces_where_it_streams() {
         l1 > l0 + 4.0 && r1 < r0 - 4.0,
         "sun on the left {l0} → {l1}, on the right {r0} → {r1}"
     );
+}
+
+/// The far end of the shadow of a swaying sapling on a floor, seen from
+/// above, under a low sun from `-x`, the sapling itself out of view, in
+/// `wind`.
+fn shadowed(wind: Wind) -> Vec<u8> {
+    let sapling = swaying(Sway {
+        bend: 1.0,
+        ..Sway::tree(0.5)
+    });
+    filled(&mut CpuRaster::new(), &sapling, 1, |m, _| {
+        let mut f = SceneFrame::new();
+        f.camera = Camera {
+            eye: vec3(4.5, 10.0, 0.0),
+            target: vec3(4.5, 0.0, 0.0),
+            up: vec3(0.0, 0.0, -1.0),
+            projection: Projection::Orthographic { height: 3.0 },
+            ..Camera::default()
+        };
+        f.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+        f.lighting.direction = vec3(-1.0, 0.45, 0.0);
+        f.lighting.shadows = Shadows::default();
+        f.wind = wind;
+        f.push(
+            Shape::Plane,
+            instance(
+                vec3(1.5, -1.0, 0.0),
+                Quat::IDENTITY,
+                Vec3::new(10.0, 1.0, 8.0),
+                LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+            ),
+        );
+        f.push_with(
+            Shape::Cone,
+            m,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::new(0.5, 1.0, 0.5),
+                LinearStraight::new(0.1, 0.3, 0.1, 1.0),
+            ),
+        );
+        f
+    })
+    .0
+}
+
+#[test]
+fn a_swaying_crown_casts_a_swaying_shadow() {
+    let (still, blown) = (shadowed(Wind::STILL), shadowed(GALE));
+    // Its shadow's far end, all the view holds, moves with it.
+    let moved = (0..H)
+        .flat_map(|y| (0..W).map(move |x| ((y * W + x) * 4) as usize))
+        .filter(|&i| (0..3).any(|c| still[i + c].abs_diff(blown[i + c]) > 12))
+        .count();
+    assert!(moved > 10, "{moved} pixels of the shadow's far end moved");
 }
 
 struct Swayed;

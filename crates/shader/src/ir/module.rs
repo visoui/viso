@@ -2820,6 +2820,21 @@ pub fn scene_grass_ir() -> ShaderIr {
     )
 }
 
+/// Grass as shadow casters and into the view's depth
+/// (`viso_gpu_abi::scene::SceneProgram::GrassDepth`): its blades grown as
+/// the grass program grows them, each fragment's depth as
+/// `viso_gpu_abi::scene::shade_grass_depth` packs it.
+pub fn scene_grass_depth_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_GRASS_VARYINGS,
+        &SCENE_GRASS_BINDINGS,
+        SCENE_GRASS_VERTEX_BODY,
+        "",
+        SCENE_GRASS_DEPTH_FRAGMENT_BODY,
+    )
+}
+
 /// Particles (`viso_gpu_abi::scene::SceneProgram::Particles`): a chunk's
 /// template placed as `viso_gpu_abi::scene::particle_vertex` places it,
 /// shaded as `viso_gpu_abi::scene::shade_particle` shades it.
@@ -3291,7 +3306,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 54] {
+pub fn scene_program_irs() -> [ShaderIr; 55] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3347,6 +3362,7 @@ pub fn scene_program_irs() -> [ShaderIr; 54] {
         scene_ao_depth_down_ir(),
         scene_lightmap_mask_ir(),
         scene_lightmap_field_ir(),
+        scene_grass_depth_ir(),
     ]
 }
 
@@ -8468,6 +8484,18 @@ if (ambient.w > 0.5) {
     col = clamp(col, 0.0, 1.0);
 }
 return float4(col, 1.0);";
+
+/// The grass depth program's fragment: the `1 - z` of its point under the
+/// frame's view, in 24 bits as `pack_depth` holds it.
+const SCENE_GRASS_DEPTH_FRAGMENT_BODY: &str = "\
+float4 clip = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
+    + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
+float d = floor(clamp(1.0 - clip.z / clip.w, 0.0, 1.0) * 16777215.0);
+float hi = floor(d * (1.0 / 65536.0));
+float rest = d - hi * 65536.0;
+float mid = floor(rest * (1.0 / 256.0));
+float lo = rest - mid * 256.0;
+return float4(hi, mid, lo, 255.0) / 255.0;";
 
 /// One round of the particles' integer hash, on `$h`.
 macro_rules! particle_mix {

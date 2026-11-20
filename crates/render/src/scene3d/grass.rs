@@ -193,13 +193,16 @@ impl Grass {
     /// half size) keeps, into `out`: a quadtree from the coarsest level, a
     /// tile split while it comes closer than its level's blades stand, and
     /// none past the reach, outside the field or where its samples grow
-    /// nothing.
+    /// nothing. Those closer than [`near`](Self::near) come first, those
+    /// beyond gathered in `rest` and then appended: how many come first is
+    /// returned.
     pub(crate) fn tiles(
         &self,
         eye: [f32; 3],
         sees: &dyn Fn([f32; 3], [f32; 3]) -> bool,
         out: &mut Vec<SceneInstance>,
-    ) {
+        rest: &mut Vec<SceneInstance>,
+    ) -> usize {
         let (near, top) = self.levels();
         let side = self.tile_side() * (1u32 << top) as f32;
         let (lo, hi) = self.field.span();
@@ -212,19 +215,24 @@ impl Grass {
             (eye[2] + self.reach).min(hi[1]),
         ];
         if from[0] >= to[0] || from[1] >= to[1] {
-            return;
+            return 0;
         }
         let first = [
             (from[0] / side).floor() as i64,
             (from[1] / side).floor() as i64,
         ];
         let last = [(to[0] / side).ceil() as i64, (to[1] / side).ceil() as i64];
+        let start = out.len();
+        rest.clear();
         for tz in first[1]..last[1] {
             for tx in first[0]..last[0] {
                 let corner = [tx as f32 * side, tz as f32 * side];
-                self.tile(eye, near, sees, corner, side, top, out);
+                self.tile(eye, near, sees, corner, side, top, [&mut *out, &mut *rest]);
             }
         }
+        let nearest = out.len() - start;
+        out.append(rest);
+        nearest
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -236,7 +244,7 @@ impl Grass {
         corner: [f32; 2],
         side: f32,
         level: u32,
-        out: &mut Vec<SceneInstance>,
+        [out, rest]: [&mut Vec<SceneInstance>; 2],
     ) {
         let dx = (corner[0] - eye[0]).max(eye[0] - corner[0] - side).max(0.0);
         let dz = (corner[1] - eye[2]).max(eye[2] - corner[1] - side).max(0.0);
@@ -248,7 +256,15 @@ impl Grass {
             let half = side * 0.5;
             for (ox, oz) in [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)] {
                 let at = [corner[0] + ox, corner[1] + oz];
-                self.tile(eye, near, sees, at, half, level - 1, out);
+                self.tile(
+                    eye,
+                    near,
+                    sees,
+                    at,
+                    half,
+                    level - 1,
+                    [&mut *out, &mut *rest],
+                );
             }
             return;
         }
@@ -279,7 +295,12 @@ impl Grass {
         if !sees(centre, half) {
             return;
         }
-        out.push(grass_tile(corner, side, level, ground, cover, flowers));
+        let tile = grass_tile(corner, side, level, ground, cover, flowers);
+        if closest < self.near {
+            out.push(tile);
+        } else {
+            rest.push(tile);
+        }
     }
 }
 
@@ -323,7 +344,7 @@ mod tests {
         assert_eq!(top, 2);
         let eye = [0.3, 1.7, -0.2];
         let mut tiles = Vec::new();
-        grass.tiles(eye, &|_, _| true, &mut tiles);
+        grass.tiles(eye, &|_, _| true, &mut tiles, &mut Vec::new());
         // No two overlap, and each coarse tile stands as far as its level's
         // blades do.
         let mut area = 0.0;

@@ -11,7 +11,7 @@ use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Grass, GrassField, Light, SceneFrame, Shadows, Shape, Wind, instance,
+    Camera, Grass, GrassField, Light, Outline, Post, SceneFrame, Shadows, Shape, Wind, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -248,12 +248,86 @@ fn a_lamp_lights_the_grass_about_it() {
     assert!(greenness(&lamp, across, 30..60) < 4.0, "beyond its reach");
 }
 
+/// The mean brightness, red, green and blue, of the pixels of columns
+/// `xs` and rows `ys`.
+fn brightness(px: &[u8], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> f32 {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for y in ys {
+        for x in xs.clone() {
+            let i = ((y * W + x) * 4) as usize;
+            sum += f32::from(px[i]) + f32::from(px[i + 1]) + f32::from(px[i + 2]);
+            n += 3.0;
+        }
+    }
+    sum / n
+}
+
+/// [`frame`] under a low sun from the bare side, its shadows on where
+/// `shadows`.
+fn low_sun(shadows: bool) -> SceneFrame {
+    let mut f = frame(Some(grass(0)), above(), Wind::STILL);
+    f.lighting.direction = vec3(1.0, 0.6, 0.3);
+    f.lighting.shadows = if shadows {
+        Shadows::default()
+    } else {
+        Shadows::NONE
+    };
+    f
+}
+
+#[test]
+fn the_grass_shades_the_ground_it_grows_on() {
+    let lit = drawn(&mut CpuRaster::new(), &low_sun(false));
+    let shaded = drawn(&mut CpuRaster::new(), &low_sun(true));
+    // Near the eye, where the nearest cascade reaches, the blades shade
+    // the ground between them and each other on the grass's side; on the
+    // bare side nothing casts.
+    let darkened = |xs: std::ops::Range<u32>| {
+        (40..H)
+            .flat_map(|y| xs.clone().map(move |x| ((y * W + x) * 4) as usize))
+            .filter(|&i| {
+                let d: i32 = (0..3)
+                    .map(|c| i32::from(lit[i + c]) - i32::from(shaded[i + c]))
+                    .sum();
+                d > 30
+            })
+            .count()
+    };
+    let (grassy, bare) = (darkened(0..44), darkened(72..W));
+    assert!(grassy > 40, "{grassy} pixels of the grass shaded");
+    assert!(bare < 3, "{bare} pixels of the bare ground shaded");
+}
+
+#[test]
+fn the_grass_is_in_the_view_depth_its_outlines_trace() {
+    let mut f = frame(Some(grass(0)), above(), Wind::STILL);
+    f.post = Post {
+        outline: Outline {
+            width: 1.0,
+            color: LinearStraight::new(1.0, 0.0, 0.0, 1.0),
+            ..Outline::OFF
+        },
+        ..Post::NONE
+    };
+    let px = drawn(&mut CpuRaster::new(), &f);
+    let red = |xs: std::ops::Range<u32>| {
+        (28..56)
+            .flat_map(|y| xs.clone().map(move |x| ((y * W + x) * 4) as usize))
+            .filter(|&i| px[i + 2] > 150 && px[i + 1] < 90 && px[i] < 90)
+            .count()
+    };
+    let (grassy, bare) = (red(8..40), red(60..88));
+    assert!(grassy > 40, "{grassy} pixels of the grass outlined");
+    assert!(bare < 8, "{bare} pixels of the bare ground outlined");
+}
+
 struct Grassed;
 
 impl Draw for Grassed {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
         let mut px = drawn(gpu, &frame(Some(grass(60)), above(), Wind::BREEZE));
         px.extend(drawn(gpu, &night(Some(-2.0))));
+        px.extend(drawn(gpu, &low_sun(true)));
         px
     }
 }
@@ -264,7 +338,7 @@ fn grass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Grassed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (2 * W * H) as usize,
+            off * 50 < (3 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

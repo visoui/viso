@@ -528,8 +528,8 @@ struct GpuMaterial {
     splats: bool,
     /// Its hooks, by their index in [`SceneLane::hooked`].
     hooks: Option<u16>,
-    /// Its hooks cut fragments away: it casts as itself, not as the lit
-    /// material every opaque one casts as.
+    /// Its hooks cut fragments away: it casts as itself
+    /// ([`GpuMaterial::casts_as_itself`]).
     cuts: bool,
     /// Its hooks' parameters as last set.
     params: [[f32; 4]; HOOK_PARAMS],
@@ -557,6 +557,12 @@ impl GpuMaterial {
     /// mesh program: particles, a decal, lines or splats.
     fn own_program(&self) -> bool {
         self.particles.is_some() || self.decal || self.lines.is_some() || self.splats
+    }
+
+    /// It casts as itself, not as the lit material every opaque one casts
+    /// as: masked, cut by its hooks, or swayed by the wind.
+    fn casts_as_itself(&self) -> bool {
+        self.alpha == Alpha::Mask || self.cuts || self.uniforms.flags() & MATERIAL_SWAY != 0
     }
 
     /// It hides what is behind it wherever its triangles are: opaque, no
@@ -1127,6 +1133,8 @@ struct ShadowDraw {
     buffer: Option<BufferId>,
     /// A splat cloud's, drawn by the splat depth program.
     splats: bool,
+    /// The grass's tiles, drawn by the grass depth program.
+    grass: bool,
 }
 
 /// A slot's ambient occlusion targets, half its targets' size: the view's
@@ -1308,8 +1316,8 @@ fn sway_row(materials: &[Option<GpuMaterial>], id: MaterialId) -> Option<[f32; 4
 /// A caster of a fill.
 #[derive(Debug, Clone, Copy)]
 struct Caster {
-    /// The material it casts as: its own when it masks, else the built-in
-    /// lit one.
+    /// The material it casts as: its own where
+    /// [`GpuMaterial::casts_as_itself`], else the built-in lit one.
     material: MaterialId,
     mesh: MeshId,
     /// The slot's palette posing it, for a skinned mesh.
@@ -1507,8 +1515,14 @@ struct Slot {
     /// light map it was made for.
     grass_block: Option<BufferId>,
     grass_group: Option<([TextureId; 2], BindGroupId)>,
+    /// The grass's group under the nearest cascade's frame, casting into
+    /// the shadow atlas, and that frame.
+    grass_shadow_group: Option<(BufferId, BindGroupId)>,
     /// The fill's grass tiles: the first's instance and how many.
     grass_tiles: (u32, u32),
+    /// How many of them, first, are nearer the eye than the grass's `near`:
+    /// those the shadow and the view's depth draw.
+    grass_near: u32,
     /// The fill draws the ambient occlusion's passes: for the occlusion
     /// or the bounced light.
     ao_on: bool,
@@ -1605,8 +1619,12 @@ pub(crate) struct SceneLane {
     grass_pipelines: [Option<PipelineId>; 2],
     /// A grass tile's template, once a frame draws grass.
     grass_mesh: Option<GpuMesh>,
-    /// A fill's grass tiles.
+    /// The grass depth program's pipeline: the grass into the shadow
+    /// atlas and the view's depth.
+    grass_depth_pipeline: Option<PipelineId>,
+    /// A fill's grass tiles, and those beyond the nearest it gathers.
     grass_scratch: Vec<SceneInstance>,
+    grass_rest: Vec<SceneInstance>,
     /// The particle program's pipelines, into the target's format and into
     /// a picture past white.
     particle_pipelines: [Option<PipelineId>; 2],
@@ -1896,6 +1914,9 @@ impl SceneLane {
             backend.destroy_bind_group(group);
         }
         if let Some((_, group)) = state.grass_group {
+            backend.destroy_bind_group(group);
+        }
+        if let Some((_, group)) = state.grass_shadow_group {
             backend.destroy_bind_group(group);
         }
         for buffer in state
@@ -4400,7 +4421,7 @@ impl SceneLane {
             let (centre, half) = grown(bounds.placed(instance), sway_margin(gpu));
             has_glass |= gpu.glass;
             if casting && gpu.alpha != Alpha::Blend && instance.color[3] > 0.0 {
-                let cast_as = if gpu.alpha == Alpha::Mask || gpu.cuts {
+                let cast_as = if gpu.casts_as_itself() {
                     material
                 } else {
                     MaterialId::LIT
@@ -4978,7 +4999,7 @@ impl SceneLane {
                     continue;
                 }
                 if casting && dither.casts() {
-                    let cast_as = if gpu.alpha == Alpha::Mask || gpu.cuts {
+                    let cast_as = if gpu.casts_as_itself() {
                         material
                     } else {
                         MaterialId::LIT
@@ -5087,7 +5108,7 @@ impl SceneLane {
                     Winding::Kept
                 };
                 let pipeline = gpu_material.pipeline(&mesh, winding);
-                let cast_as = if gpu_material.alpha == Alpha::Mask || gpu_material.cuts {
+                let cast_as = if gpu_material.casts_as_itself() {
                     material
                 } else {
                     MaterialId::LIT
@@ -5346,15 +5367,24 @@ impl SceneLane {
         let opaque = draws.len();
         // The grass's tiles the view sees, drawn with the opaque meshes.
         slot.grass_tiles = (total, 0);
+        slot.grass_near = 0;
         if let Some(grass) = &slot.frame.grass {
             let mut tiles = core::mem::take(&mut self.grass_scratch);
             tiles.clear();
             let e = slot.frame.camera.eye;
-            grass.tiles([e.x, e.y, e.z], &|c, h| frustum.sees(c, h), &mut tiles);
+            let mut rest = core::mem::take(&mut self.grass_rest);
+            let finest = grass.tiles(
+                [e.x, e.y, e.z],
+                &|c, h| frustum.sees(c, h),
+                &mut tiles,
+                &mut rest,
+            );
+            self.grass_rest = rest;
             for tile in &tiles {
                 push(&mut scratch, tile);
             }
             slot.grass_tiles = (total, tiles.len() as u32);
+            slot.grass_near = finest as u32;
             total += tiles.len() as u32;
             self.stats.instances += tiles.len() as u32;
             self.grass_scratch = tiles;
@@ -5732,7 +5762,12 @@ impl SceneLane {
         let far = receivers.1.min(shadows.distance);
         let mut fitted_shadow: Option<ShadowFit> = None;
         slot.shadow_keeps = false;
-        if !casters.is_empty() || !group_casters.is_empty() || !splat_casters.is_empty() {
+        let grass_casts = slot.grass_near > 0;
+        if !casters.is_empty()
+            || !group_casters.is_empty()
+            || !splat_casters.is_empty()
+            || grass_casts
+        {
             let d = lighting.direction;
             let light = if d.length() > 1e-6 {
                 d.normalize()
@@ -5813,6 +5848,7 @@ impl SceneLane {
                             skin: c.skin,
                             buffer: None,
                             splats: false,
+                            grass: false,
                         }),
                     }
                     total += 1;
@@ -5838,6 +5874,7 @@ impl SceneLane {
                             skin: None,
                             buffer: Some(c.buffer),
                             splats: false,
+                            grass: false,
                         });
                     }
                 }
@@ -5879,6 +5916,7 @@ impl SceneLane {
                                 skin: None,
                                 buffer: Some(levels.buffer),
                                 splats: true,
+                                grass: false,
                             });
                         }
                     };
@@ -5905,6 +5943,22 @@ impl SceneLane {
                         }
                     }
                     flush(&mut run);
+                }
+                // The grass casts into the nearest cascade alone: farther
+                // out a texel is wider than its blades.
+                if cascade == 0 && grass_casts && fit.cascades.is_some() {
+                    shadow_draws.push(ShadowDraw {
+                        cascade,
+                        scissor,
+                        material: MaterialId::LIT,
+                        mesh: Shape::Plane.into(),
+                        first: slot.grass_tiles.0,
+                        count: slot.grass_near,
+                        skin: None,
+                        buffer: None,
+                        splats: false,
+                        grass: true,
+                    });
                 }
                 if let Some(v) = view.and_then(|v| fit.local[v].as_mut()) {
                     v.seen = seen;
@@ -5941,6 +5995,7 @@ impl SceneLane {
                         skin: None,
                         buffer: None,
                         splats: false,
+                        grass: false,
                     });
                 }
                 shadow_draws.splice(0..0, clears.iter().copied());
@@ -6345,6 +6400,9 @@ impl SceneLane {
                         view_proj: fit.clip(c).map_or([0.0; 16], |m| m.v),
                         camera: uniforms.camera,
                         motion: uniforms.motion,
+                        // What sways, swaying alike; hooks at the frame's
+                        // time.
+                        wind: uniforms.wind,
                         occlusion: [
                             0.0,
                             1.0 / (2 * fit.tile) as f32,
@@ -6883,6 +6941,34 @@ impl SceneLane {
                 });
                 slot.grass_group = Some((maps, group));
             }
+            // Casting under the nearest cascade's frame, reading nothing
+            // of the atlas it draws into.
+            let caster = slot.shadow_frames.first().copied().flatten();
+            if slot.grass_shadow_group.map(|(f, _)| f) != caster {
+                if let Some((_, group)) = slot.grass_shadow_group.take() {
+                    backend.destroy_bind_group(group);
+                }
+                if let Some(frame) = caster {
+                    let mut bindings = vec![
+                        Binding::Uniform(frame),
+                        Binding::Uniform(block),
+                        Binding::Uniform(shared.spare),
+                    ];
+                    bindings.extend([Binding::Texture(shared.white); 10]);
+                    bindings.extend([
+                        Binding::Sampler(shared.linear),
+                        Binding::Sampler(shared.linear),
+                        Binding::Sampler(shared.point),
+                    ]);
+                    let group = backend.create_bind_group(&BindGroupDesc {
+                        label: "scene-grass-shadow",
+                        bindings,
+                    });
+                    slot.grass_shadow_group = Some((frame, group));
+                }
+            }
+            self.grass_depth_pipeline
+                .get_or_insert_with(|| grass_depth_pipeline(backend));
             if self.grass_mesh.is_none() {
                 let (vertices, indices) = super::grass::grass_mesh();
                 let mut vertex_bytes = Vec::with_capacity(vertices.len() * SceneVertex::SIZE);
@@ -6900,8 +6986,14 @@ impl SceneLane {
                     indices.len(),
                 ));
             }
-        } else if let Some((_, group)) = slot.grass_group.take() {
-            backend.destroy_bind_group(group);
+        } else {
+            for (_, group) in slot.grass_group.take().into_iter().chain(
+                slot.grass_shadow_group
+                    .take()
+                    .map(|(_, g)| ([shared.white; 2], g)),
+            ) {
+                backend.destroy_bind_group(group);
+            }
         }
         // The post chain: made for the targets' size while the frame has
         // one, its blocks written for the pixels drawn.
@@ -7870,6 +7962,28 @@ impl SceneLane {
             {
                 let first_command = commands.len() as u32;
                 for draw in &slot.shadow_draws {
+                    if draw.grass {
+                        if let (Some((_, group)), Some(pipeline), Some(mesh)) = (
+                            slot.grass_shadow_group,
+                            self.grass_depth_pipeline,
+                            self.grass_mesh,
+                        ) {
+                            let (geometry, instance_offset) =
+                                instanced(&mesh, draw.first, draw.count);
+                            let [x, y, w, h] = draw.scissor;
+                            commands.push(DrawCommand {
+                                pipeline,
+                                bind_group: Some(group),
+                                geometry,
+                                instance_buffer: instances,
+                                instance_offset,
+                                uniforms: InlineUniforms::EMPTY,
+                                scissor: Some((x, y, w, h)),
+                            });
+                            self.stats.shadow_draws += 1;
+                        }
+                        continue;
+                    }
                     let mesh = if draw.splats {
                         self.line_mesh
                     } else {
@@ -7939,6 +8053,32 @@ impl SceneLane {
                 });
                 self.stats.shadow_passes += 1;
             }
+            // The grass's tiles into a view's depth.
+            let grass_depth = {
+                let drawn = match (
+                    slot.grass_group,
+                    self.grass_depth_pipeline,
+                    self.grass_mesh,
+                    (slot.grass_tiles.0, slot.grass_near),
+                ) {
+                    (Some((_, group)), Some(pipeline), Some(mesh), (first, count)) if count > 0 => {
+                        let (geometry, instance_offset) = instanced(&mesh, first, count);
+                        Some((pipeline, group, geometry, instance_offset))
+                    }
+                    _ => None,
+                };
+                move |scissor| {
+                    drawn.map(|(pipeline, group, geometry, instance_offset)| DrawCommand {
+                        pipeline,
+                        bind_group: Some(group),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor,
+                    })
+                }
+            };
             // The ambient occlusion: the view's depth of the opaque draws,
             // its occlusion, then the blur across and down.
             if let (Some(ao), [Some(raw), Some(blur), gi, ssr, down], Some(shared)) =
@@ -8001,6 +8141,7 @@ impl SceneLane {
                         scissor,
                     });
                 }
+                commands.extend(grass_depth(scissor));
                 passes.push(pass(
                     ao.view_depth,
                     [1.0; 4],
@@ -8154,6 +8295,7 @@ impl SceneLane {
                         scissor: Some((0, 0, slot.used[0], slot.used[1])),
                     });
                 }
+                commands.extend(grass_depth(Some((0, 0, slot.used[0], slot.used[1]))));
                 passes.push(RenderPass {
                     target: RenderTarget::Texture(view_depth),
                     load: LoadOp::Clear([1.0; 4]),
@@ -9371,6 +9513,28 @@ fn grass_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             vertex_entry: "vertex_main",
             fragment_entry: "fragment_main",
             color_format: if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+            depth: Some(DepthState::REVERSED),
+            cull: CullMode::None,
+            blend: BlendMode::Replace,
+            instance_schema: program.vertex_schema(),
+        },
+    )
+}
+
+/// The grass depth program's pipeline: into the shadow atlas and the
+/// view's depth, both sides of its blades.
+fn grass_depth_pipeline<B: GpuBackend>(backend: &mut B) -> PipelineId {
+    let program = SceneProgram::GrassDepth;
+    scene_pipeline(
+        backend,
+        &PipelineDesc {
+            label: "scene-grass-depth",
+            builtin: BuiltinShader::Scene,
+            variant: program as u32,
+            code: scene_program_code(program, backend.shader_lang()),
+            vertex_entry: "vertex_main",
+            fragment_entry: "fragment_main",
+            color_format: SHADOW_FORMAT,
             depth: Some(DepthState::REVERSED),
             cull: CullMode::None,
             blend: BlendMode::Replace,

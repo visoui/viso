@@ -340,11 +340,17 @@ pub enum SceneProgram {
     /// ([`shade_lightmap_field`]): the baked and filled lightmap in slot 6
     /// with its blue and alpha the field the masks in slot 7 make.
     LightmapField = 58,
+    /// Grass as shadow casters and into the view's depth
+    /// ([`shade_grass_depth`]): its tiles' blades grown as
+    /// [`Grass`](Self::Grass) grows them under the frame's block, writing
+    /// the [`pack_depth`]ed `1 - z` of each fragment. Its bind group is the
+    /// grass program's, its frame a shadow tile's or the view's.
+    GrassDepth = 59,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 59] = [
+    pub const ALL: [SceneProgram; 60] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -404,6 +410,7 @@ impl SceneProgram {
         SceneProgram::AoDepthDown,
         SceneProgram::LightmapMask,
         SceneProgram::LightmapField,
+        SceneProgram::GrassDepth,
     ];
 
     /// The vertex layout it reads.
@@ -561,7 +568,7 @@ impl SceneProgram {
     /// Whether it draws grass: its vertices a tile's template, grown by
     /// [`grass_vertex`] from its instance, a [`grass_tile`].
     pub const fn grass(self) -> bool {
-        matches!(self, SceneProgram::Grass)
+        matches!(self, SceneProgram::Grass | SceneProgram::GrassDepth)
     }
 
     /// Whether it draws particles: its vertices a chunk's template, placed
@@ -2326,7 +2333,7 @@ mod water;
 
 pub use decal::{affine_inverse, shade_decal};
 pub use glass::{shade_behind, shade_glass};
-pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
+pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass, shade_grass_depth};
 pub use hooks::{CpuHooks, HOOK_PARAMS, HOOKED_MATERIAL_SIZE, HookPoint, Hooked, SurfaceHooks};
 pub use impostor::{
     IMPOSTOR_MIN_VIEWS, ImpostorCorner, eye_of, impostor_basis, impostor_corner,
