@@ -148,13 +148,22 @@ pub struct XrFrame {
     /// The time between frames, nanoseconds.
     pub period: i64,
     pub eyes: Vec<Eye>,
+    /// The eyes' targets as the two layers of one array, where the device
+    /// draws two views a pass: [`Renderer::render_views_to_texture`] draws
+    /// a stereo frame into both at once. Each eye's `target` is its layer.
+    ///
+    /// [`Renderer::render_views_to_texture`]: viso_render::Renderer::render_views_to_texture
+    pub views: Option<TextureId>,
 }
 
-/// An eye's swapchain and its images as the backend's textures.
+/// A swapchain, an eye's or both eyes' as the layers of an array, and its
+/// images as the backend's textures.
 struct Chain {
     swapchain: XrSwapchain,
     width: u32,
     height: u32,
+    /// One, or two: a layer an eye.
+    layers: u32,
     images: Vec<TextureId>,
 }
 
@@ -165,6 +174,8 @@ pub struct Xr {
     session: XrSession,
     space: XrSpace,
     chains: Vec<Chain>,
+    /// How many eyes the headset shows.
+    eyes: usize,
     format: TextureFormat,
     blend_modes: Vec<i32>,
     actions: Actions,
@@ -515,8 +526,8 @@ impl Xr {
         } else {
             return Err(XrError::Missing("an RGBA8 swapchain format"));
         };
-        let mut chains = Vec::new();
-        for v in &views {
+        // A swapchain of `width × height` images of `layers` layers.
+        let chain = |gpu: &mut Gles3Backend, width: u32, height: u32, layers: u32| {
             let info = XrSwapchainCreateInfo {
                 ty: XR_TYPE_SWAPCHAIN_CREATE_INFO,
                 next: core::ptr::null(),
@@ -525,10 +536,10 @@ impl Xr {
                     | XR_SWAPCHAIN_USAGE_SAMPLED_BIT,
                 format: gl_format,
                 sampleCount: 1,
-                width: v.recommendedImageRectWidth,
-                height: v.recommendedImageRectHeight,
+                width,
+                height,
                 faceCount: 1,
-                arraySize: 1,
+                arraySize: layers,
                 mipCount: 1,
             };
             let mut swapchain = NULL_HANDLE;
@@ -547,18 +558,43 @@ impl Xr {
                 // GLES session's swapchain enumerates.
                 unsafe { (fns.xrEnumerateSwapchainImages)(swapchain, cap, n, out) }
             })?;
-            let (width, height) = (v.recommendedImageRectWidth, v.recommendedImageRectHeight);
             let images = images
                 .iter()
-                .map(|i| gpu.adopt_gl_texture(i.image, width, height, format))
+                .map(|i| match layers {
+                    1 => gpu.adopt_gl_texture(i.image, width, height, format),
+                    _ => gpu.adopt_gl_texture_array(i.image, width, height, format, layers),
+                })
                 .collect();
-            chains.push(Chain {
+            Ok::<_, XrError>(Chain {
                 swapchain,
                 width,
                 height,
+                layers,
                 images,
-            });
-        }
+            })
+        };
+        let size = |v: &XrViewConfigurationView| {
+            (v.recommendedImageRectWidth, v.recommendedImageRectHeight)
+        };
+        // Both eyes in one array where the device draws them in one pass
+        // and the runtime makes one; else a swapchain an eye.
+        let shared = gpu.caps().multiview && views.len() == 2 && size(&views[0]) == size(&views[1]);
+        let one = if shared {
+            let (w, h) = size(&views[0]);
+            chain(gpu, w, h, 2).ok()
+        } else {
+            None
+        };
+        let chains = match one {
+            Some(chain) => vec![chain],
+            None => views
+                .iter()
+                .map(|v| {
+                    let (w, h) = size(v);
+                    chain(gpu, w, h, 1)
+                })
+                .collect::<Result<_, _>>()?,
+        };
         let actions = Actions::new(&fns, instance, session, hands)?;
         let passthrough_layer = if fb {
             let info = XrPassthroughCreateInfoFB {
@@ -605,6 +641,7 @@ impl Xr {
             session,
             space,
             chains,
+            eyes: views.len(),
             format,
             blend_modes,
             actions,
@@ -628,7 +665,20 @@ impl Xr {
 
     /// Each eye's target size.
     pub fn eye_sizes(&self) -> Vec<[u32; 2]> {
-        self.chains.iter().map(|c| [c.width, c.height]).collect()
+        (0..self.eyes)
+            .map(|k| {
+                let c = &self.chains[self.chain_of(k).0];
+                [c.width, c.height]
+            })
+            .collect()
+    }
+
+    /// The chain eye `k` is drawn into, and its layer there.
+    fn chain_of(&self, k: usize) -> (usize, u32) {
+        match self.chains.as_slice() {
+            [one] if one.layers > 1 => (0, k as u32),
+            _ => (k, 0),
+        }
     }
 
     /// The controllers and hands as of the last [`Xr::begin_frame`].
@@ -820,9 +870,9 @@ impl Xr {
             self.submit(gpu, time, &[])?;
             return Ok(None);
         };
-        let mut eyes = Vec::with_capacity(views.len());
+        let mut acquired = Vec::with_capacity(self.chains.len());
         gpu.egl_binding();
-        for (chain, v) in self.chains.iter().zip(&views) {
+        for chain in &self.chains {
             let mut index = 0;
             let acquire = XrSwapchainImageAcquireInfo {
                 ty: XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO,
@@ -849,21 +899,36 @@ impl Xr {
                     result: r,
                 });
             }
-            let pose = xr_pose(&v.pose);
-            let fov = xr_fov(&v.fov);
-            eyes.push(Eye {
-                pose,
-                fov,
-                camera: eye_camera(pose, fov, self.near),
-                target: chain.images[index as usize],
-                size: [chain.width, chain.height],
-            });
+            acquired.push(chain.images[index as usize]);
         }
         gpu.forget_current();
+        let eyes = views
+            .iter()
+            .enumerate()
+            .map(|(k, v)| {
+                let (c, layer) = self.chain_of(k);
+                let chain = &self.chains[c];
+                let pose = xr_pose(&v.pose);
+                let fov = xr_fov(&v.fov);
+                Eye {
+                    pose,
+                    fov,
+                    camera: eye_camera(pose, fov, self.near),
+                    target: if chain.layers > 1 {
+                        gpu.texture_layer(acquired[c], layer)
+                    } else {
+                        acquired[c]
+                    },
+                    size: [chain.width, chain.height],
+                }
+            })
+            .collect();
+        let views = (self.chains.len() == 1 && self.chains[0].layers > 1).then(|| acquired[0]);
         Ok(Some(XrFrame {
             time,
             period: state.predictedDisplayPeriod,
             eyes,
+            views,
         }))
     }
 
@@ -887,7 +952,7 @@ impl Xr {
             pose: XrPosef::default(),
             fov: XrFovf::default(),
         };
-        let mut views = vec![blank; self.chains.len()];
+        let mut views = vec![blank; self.eyes];
         let mut n = 0;
         // SAFETY: `views` holds one typed entry per eye.
         check("xrLocateViews", unsafe {
@@ -916,11 +981,13 @@ impl Xr {
             // SAFETY: the image was acquired in `begin_frame`.
             let _ = unsafe { (fns.xrReleaseSwapchainImage)(chain.swapchain, &release) };
         }
-        let views: Vec<XrCompositionLayerProjectionView> = self
-            .chains
+        let views: Vec<XrCompositionLayerProjectionView> = frame
+            .eyes
             .iter()
-            .zip(&frame.eyes)
-            .map(|(chain, eye)| {
+            .enumerate()
+            .map(|(k, eye)| {
+                let (c, layer) = self.chain_of(k);
+                let chain = &self.chains[c];
                 let (p, q) = (eye.pose.position, eye.pose.orientation.to_vec4());
                 XrCompositionLayerProjectionView {
                     ty: XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,
@@ -953,7 +1020,7 @@ impl Xr {
                                 height: chain.height as i32,
                             },
                         },
-                        imageArrayIndex: 0,
+                        imageArrayIndex: layer,
                     },
                 }
             })

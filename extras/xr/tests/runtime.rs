@@ -1,5 +1,6 @@
 //! A session against the device's OpenXR runtime: it starts, its frames
-//! draw each eye through its own camera into the runtime's images, the
+//! draw each eye through its own camera into the runtime's images (both in
+//! one pass into one array's layers where the device can), the
 //! controllers read and pulse, and it ends when asked. Where no runtime is
 //! (no loader, no headset) the test says so and passes, unless
 //! `VISO_XR_REQUIRE` is set; a headless Monado (`XRT_COMPOSITOR_NULL=1`,
@@ -7,7 +8,7 @@
 
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
-use viso_gpu::Gles3Backend;
+use viso_gpu::{Gles3Backend, GpuBackend};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{SceneFrame, Shape, instance};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
@@ -66,6 +67,7 @@ fn a_session_draws_its_eyes_and_reads_its_controllers() {
     let mut drawn = 0;
     let mut pulsed = false;
     let mut seen = Vec::new();
+    let mut at_once = false;
     for _ in 0..600 {
         let Some(frame) = xr.begin_frame(&mut gpu).expect("a frame") else {
             if xr.state() == SessionState::Exiting {
@@ -78,7 +80,36 @@ fn a_session_draws_its_eyes_and_reads_its_controllers() {
         // The eyes are apart, and each frustum is off-centre outward.
         let [l, r] = [frame.eyes[0], frame.eyes[1]];
         assert!((l.pose.position - r.pose.position).length() > 0.01);
-        for eye in &frame.eyes {
+        // Both eyes at once where they are one array's layers.
+        if let Some(views) = frame.views {
+            let [w, h] = l.size;
+            renderer.set_surface_size([w as f32, h as f32], 1.0);
+            let mut f = scene(l.camera);
+            f.stereo = Some(r.camera);
+            f.lighting.occlusion.strength = 0.0;
+            renderer.swap_scene(slot, &mut f);
+            revision += 1;
+            renderer.upload(
+                &mut gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: w as f32,
+                        h: h as f32,
+                    },
+                    slot,
+                    revision,
+                    mask: None,
+                })],
+            );
+            assert!(
+                renderer.render_views_to_texture(&mut gpu, views, BACKGROUND, [w as f32, h as f32]),
+                "a stereo frame draws both eyes in one pass"
+            );
+            at_once = true;
+        }
+        for eye in frame.eyes.iter().filter(|_| frame.views.is_none()) {
             let [w, h] = eye.size;
             renderer.set_surface_size([w as f32, h as f32], 1.0);
             let mut f = scene(eye.camera);
@@ -99,7 +130,9 @@ fn a_session_draws_its_eyes_and_reads_its_controllers() {
                 })],
             );
             renderer.render_to_texture(&mut gpu, eye.target, BACKGROUND, [w as f32, h as f32]);
-            if drawn == 4 {
+        }
+        if drawn == 4 {
+            for eye in &frame.eyes {
                 seen.push(gpu.read_texture(eye.target));
             }
         }
@@ -118,6 +151,8 @@ fn a_session_draws_its_eyes_and_reads_its_controllers() {
     assert!(drawn >= 30, "{drawn} frames drawn");
     assert!(pulsed, "a controller was there to pulse");
     assert_eq!(xr.state(), SessionState::Exiting);
+    // A device drawing two views a pass draws both eyes in one.
+    assert_eq!(at_once, gpu.caps().multiview);
     // Each eye drew the scene, not only the clear colour, and the two
     // differ.
     assert_eq!(seen.len(), 2);

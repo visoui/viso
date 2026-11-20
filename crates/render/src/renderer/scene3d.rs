@@ -394,7 +394,12 @@ impl Renderer {
             .any(|seg| seg.target == PassTarget::Main && seg.count > 0)
     }
 
-    pub(super) fn direct_scene(&self, viewport: [f32; 2], whole: bool) -> Option<(usize, usize)> {
+    pub(super) fn direct_scene(
+        &self,
+        viewport: [f32; 2],
+        whole: bool,
+        views: bool,
+    ) -> Option<(usize, usize)> {
         if !whole || self.output.is_some() || !self.backdrop_captures.is_empty() {
             return None;
         }
@@ -439,7 +444,7 @@ impl Renderer {
                 }
                 let slot = self
                     .scene3d
-                    .direct_slot(texture, size, self.surface_format)?;
+                    .direct_slot(texture, size, self.surface_format, views)?;
                 Some((at, slot))
             })
     }

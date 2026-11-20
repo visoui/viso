@@ -1835,6 +1835,10 @@ pub(crate) struct SceneLane {
 struct Twins {
     made: Vec<(PipelineId, PipelineDesc, Option<Arc<SurfaceHooks>>)>,
     of: HashMap<PipelineId, PipelineId>,
+    /// The format of the arrays two-view passes draw into, the surface's
+    /// ([`COLOR_FORMAT`] unless set), and the one the twins were made for.
+    into: Option<TextureFormat>,
+    made_for: Option<TextureFormat>,
 }
 
 impl Twins {
@@ -1855,6 +1859,12 @@ impl Twins {
     /// one.
     fn make<B: GpuBackend>(&mut self, backend: &mut B) -> bool {
         let lang = backend.shader_lang();
+        let format = self.into.unwrap_or(COLOR_FORMAT);
+        if self.made_for.replace(format).is_some_and(|f| f != format) {
+            for (_, twin) in self.of.drain() {
+                backend.destroy_pipeline(twin);
+            }
+        }
         let mut all = true;
         for (id, desc, hooks) in &self.made {
             if self.of.contains_key(id) {
@@ -1877,6 +1887,7 @@ impl Twins {
                 &PipelineDesc {
                     variant: desc.variant | MULTIVIEW_VARIANT,
                     code,
+                    color_format: format,
                     ..*desc
                 },
             );
@@ -1901,6 +1912,11 @@ impl Default for Budget {
 pub const UPLOAD_BUDGET: usize = 4 << 20;
 
 impl SceneLane {
+    /// The format of the arrays both eyes are drawn into at once.
+    pub(crate) fn set_views_format(&mut self, format: TextureFormat) {
+        self.twins.into = Some(format);
+    }
+
     /// Bounds the bytes of new groups a frame uploads, the first always.
     pub(crate) fn set_upload_budget(&mut self, bytes: usize) {
         self.upload_budget = Budget(bytes);
@@ -4062,8 +4078,11 @@ impl SceneLane {
         texture: TextureId,
         size: [u32; 2],
         format: TextureFormat,
+        views: bool,
     ) -> Option<usize> {
-        if format != COLOR_FORMAT {
+        // Both eyes at once draw only the twins, made for the surface's
+        // format.
+        if format != COLOR_FORMAT && !(views && self.twins.into == Some(format)) {
             return None;
         }
         self.slots.iter().position(|slot| {

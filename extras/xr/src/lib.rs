@@ -6,7 +6,8 @@
 //! off-centre frustum, the [`Camera`](viso_render::scene3d::Camera) through
 //! both, and the swapchain image to draw it into, an ordinary texture of
 //! the backend. Draw the scene into each with a renderer made for
-//! [`Xr::format`], then [`Xr::end_frame`] shows them.
+//! [`Xr::format`], or both at once into [`XrFrame::views`] where the device
+//! draws two views a pass, then [`Xr::end_frame`] shows them.
 //!
 //! [`Xr::input`] holds the controllers (poses, trigger, grip, thumbstick,
 //! buttons) of the common profiles and, where the runtime tracks them, the

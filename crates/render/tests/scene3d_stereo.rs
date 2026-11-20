@@ -212,8 +212,17 @@ fn stereo_frame() -> SceneFrame {
 
 /// `f`'s eyes drawn at once on `gpu` into the layers of an array, each
 /// layer read; `None` where the device or the renderer would not.
-fn at_once<B: Device>(gpu: &mut B, mut f: SceneFrame) -> Option<[Vec<u8>; 2]> {
-    let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
+fn at_once<B: Device>(gpu: &mut B, f: SceneFrame) -> Option<[Vec<u8>; 2]> {
+    at_once_in(gpu, f, TextureFormat::Bgra8UnormSrgb)
+}
+
+/// [`at_once`] into an array of `format`.
+fn at_once_in<B: Device>(
+    gpu: &mut B,
+    mut f: SceneFrame,
+    format: TextureFormat,
+) -> Option<[Vec<u8>; 2]> {
+    let mut r = Renderer::new(gpu, format);
     // Read once the renderer has made its resources: a GLES device knows
     // its extensions once its context opens.
     if !gpu.caps().multiview {
@@ -224,7 +233,7 @@ fn at_once<B: Device>(gpu: &mut B, mut f: SceneFrame) -> Option<[Vec<u8>; 2]> {
         &TextureDesc {
             width: W,
             height: H,
-            format: TextureFormat::Bgra8UnormSrgb,
+            format,
             render_target: true,
             label: "eyes",
         },
@@ -276,10 +285,38 @@ fn both_eyes_drawn_at_once_are_each_drawn_alone() {
         let off = differing(&both[k], &alone[k], 3);
         assert!(off * 100 < (W * H) as usize, "eye {k}: {off} pixels apart");
     }
-    for (name, px) in on_devices(&BothEyes) {
+    for (name, px) in on_devices(&BothEyes(TextureFormat::Bgra8UnormSrgb)) {
         let n = px.len() / 2;
         for k in 0..2 {
             let off = differing(&both[k], &px[k * n..(k + 1) * n], 4);
+            assert!(
+                off * 100 < (W * H) as usize,
+                "eye {k}: {off} pixels differ between the CPU and {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn both_eyes_draw_at_once_into_an_array_of_the_surfaces_format() {
+    let cpu = &mut CpuRaster::new();
+    let bgra = at_once(cpu, stereo_frame()).expect("into the scene's own format");
+    let rgba = at_once_in(cpu, stereo_frame(), TextureFormat::Rgba8UnormSrgb)
+        .expect("into an RGBA swapchain's format");
+    // The CPU raster reads back BGRA whatever the format.
+    for k in 0..2 {
+        assert_eq!(differing(&bgra[k], &rgba[k], 1), 0, "eye {k}");
+    }
+    // A device reads back the format's own order.
+    let rgba = rgba.map(|px| {
+        px.chunks(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect::<Vec<u8>>()
+    });
+    for (name, px) in on_devices(&BothEyes(TextureFormat::Rgba8UnormSrgb)) {
+        let n = px.len() / 2;
+        for k in 0..2 {
+            let off = differing(&rgba[k], &px[k * n..(k + 1) * n], 4);
             assert!(
                 off * 100 < (W * H) as usize,
                 "eye {k}: {off} pixels differ between the CPU and {name}"
@@ -295,13 +332,14 @@ fn a_frame_reading_its_view_is_drawn_an_eye_at_a_time() {
     assert!(at_once(&mut CpuRaster::new(), f).is_none());
 }
 
-/// The stereo frame's eyes on a device: at once where it draws two views a
-/// pass, else one at a time, the second's rows after the first's.
-struct BothEyes;
+/// The stereo frame's eyes on a device, into an array of the format: at
+/// once where it draws two views a pass, else one at a time, the second's
+/// rows after the first's.
+struct BothEyes(TextureFormat);
 
 impl Draw for BothEyes {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
-        let eyes = match at_once(gpu, stereo_frame()) {
+        let eyes = match at_once_in(gpu, stereo_frame(), self.0) {
             Some(eyes) => eyes,
             None => {
                 assert!(

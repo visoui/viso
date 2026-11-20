@@ -2442,7 +2442,11 @@ impl Renderer {
             passes: Vec::with_capacity(4),
             dispatches: Vec::new(),
             scene: Scene::new(),
-            scene3d: crate::scene3d::SceneLane::default(),
+            scene3d: {
+                let mut lane = crate::scene3d::SceneLane::default();
+                lane.set_views_format(surface_format);
+                lane
+            },
             gpu_upload_bytes: 0,
             uploaded_ranges: 0,
             surface_size: [Rect::INFINITE.w, Rect::INFINITE.h],
@@ -6326,7 +6330,7 @@ impl Renderer {
         if !backend.caps().multiview {
             return false;
         }
-        let Some((at, slot)) = self.direct_scene(viewport, true) else {
+        let Some((at, slot)) = self.direct_scene(viewport, true, true) else {
             return false;
         };
         if !self.scene3d.stereo(slot) || self.draws_over(at) {
@@ -6395,7 +6399,11 @@ impl Renderer {
         // The scenes filled since they last rendered, ahead of the 2D passes
         // that composite their targets; one that covers the surface renders
         // straight into it, and the surface pass draws on from after it.
-        let direct = self.direct_scene(viewport, matches!(redraw, Region::Full));
+        let direct = self.direct_scene(
+            viewport,
+            matches!(redraw, Region::Full),
+            matches!(into, RenderTarget::Views(_)),
+        );
         self.scene3d.encode(
             &mut commands,
             &mut passes,
