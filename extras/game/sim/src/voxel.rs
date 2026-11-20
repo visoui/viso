@@ -403,7 +403,39 @@ impl VoxelField {
     /// its samples along an axis that the surface crosses, a quad of the
     /// vertices of the four cells about it.
     pub fn mesh(&self, key: ChunkKey) -> VoxelMesh {
-        let block = Block::read(self, key);
+        self.samples(key).mesh()
+    }
+
+    /// The samples chunk `key`'s mesh reads, its own and its neighbours'
+    /// next to it: what meshes it away from the field, on another thread
+    /// while the field takes more edits.
+    pub fn samples(&self, key: ChunkKey) -> ChunkSamples {
+        ChunkSamples {
+            key,
+            cell: self.cell,
+            block: Block::read(self, key),
+        }
+    }
+}
+
+/// A chunk's samples and those next to it, as [`VoxelField::samples`]
+/// took them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkSamples {
+    key: ChunkKey,
+    cell: f32,
+    block: Block,
+}
+
+impl ChunkSamples {
+    /// The chunk they are of.
+    pub fn key(&self) -> ChunkKey {
+        self.key
+    }
+
+    /// The chunk's mesh, as [`VoxelField::mesh`] makes it.
+    pub fn mesh(&self) -> VoxelMesh {
+        let (key, self_cell, block) = (self.key, self.cell, &self.block);
         let mut mesh = VoxelMesh::default();
         let mut vertex = vec![u32::MAX; Block::CELLS * Block::CELLS * Block::CELLS];
         let origin = key.map(|k| k * CHUNK as i32);
@@ -444,7 +476,7 @@ impl VoxelField {
                         let v = cells.map(|cell| {
                             let k = Block::cell_index(cell);
                             if vertex[k] == u32::MAX {
-                                vertex[k] = block.vertex(cell, origin, self.cell, &mut mesh);
+                                vertex[k] = block.vertex(cell, origin, self_cell, &mut mesh);
                             }
                             vertex[k]
                         });
@@ -504,6 +536,7 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// The samples a chunk's mesh reads: from two before its first to two past
 /// its last along each axis, in metres, and their materials.
+#[derive(Debug, Clone, PartialEq)]
 struct Block {
     distance: Vec<f32>,
     material: Vec<u8>,

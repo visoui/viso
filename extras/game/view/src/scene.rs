@@ -1414,12 +1414,14 @@ impl WorldScene {
         let same_tubes = self.tubes.len() == tubes.len()
             && self.tubes.iter().zip(&tubes).all(|(d, t)| d.0 == *t);
         let carved = crate::carve::carved(scheduler.world(), alpha);
+        // Chunks meshed off the frame keep the viewport drawing until they
+        // come.
         let voxels_moved = self.voxels.update(
             crate::voxel::voxel_state(scheduler.world()),
             view.eye.to_array(),
             view.flat,
             material(view.flat),
-        );
+        ) || self.voxels.pending();
         let same_carved = self.carved_flat == view.flat
             && self.carved.len() == carved.len()
             && self.carved.iter().zip(&carved).all(|(d, c)| d.0 == *c);

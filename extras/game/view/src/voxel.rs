@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
-use viso_game::voxel::{ChunkKey, VoxelField, VoxelMesh};
+use viso_game::voxel::{ChunkKey, ChunkSamples, VoxelField, VoxelMesh};
 use viso_game::{EntityId, GameWorld, VoxelEdit, VoxelTerrain};
 use viso_ui::scene3d::{
     LinearStraight, MaterialId, Quat, SceneFrame, SceneGroup, SceneMesh, SceneVertex, Vec3,
@@ -115,21 +116,21 @@ pub(crate) fn voxel_state(world: &GameWorld) -> Option<VoxelState> {
     })
 }
 
-/// The meshes of chunks `keys` of `field`, in order: on as many threads as
-/// there are cores (up to eight) when there are more than eight of them.
-fn meshes(field: &VoxelField, keys: &[ChunkKey]) -> Vec<Option<SceneMesh>> {
-    let one = |key: &ChunkKey| voxel_mesh(&field.mesh(*key), &VOXEL_PALETTE);
-    let threads = if cfg!(target_family = "wasm") || keys.len() <= 8 {
+/// The meshes of `samples`, in order: on as many threads as there are
+/// cores (up to eight) when there are more than eight of them.
+fn meshes(samples: &[ChunkSamples]) -> Vec<Option<SceneMesh>> {
+    let one = |s: &ChunkSamples| voxel_mesh(&s.mesh(), &VOXEL_PALETTE);
+    let threads = if cfg!(target_family = "wasm") || samples.len() <= 8 {
         1
     } else {
         std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
     };
     if threads <= 1 {
-        return keys.iter().map(one).collect();
+        return samples.iter().map(one).collect();
     }
-    let part = keys.len().div_ceil(threads);
+    let part = samples.len().div_ceil(threads);
     std::thread::scope(|s| {
-        let parts: Vec<_> = keys
+        let parts: Vec<_> = samples
             .chunks(part)
             .map(|ins| s.spawn(move || ins.iter().map(one).collect::<Vec<_>>()))
             .collect();
@@ -140,6 +141,50 @@ fn meshes(field: &VoxelField, keys: &[ChunkKey]) -> Vec<Option<SceneMesh>> {
     })
 }
 
+/// A batch of chunks to mesh, each with the request it answers.
+type Batch = Vec<(u64, ChunkSamples)>;
+
+/// A batch's meshes: each chunk, its request and its mesh.
+type Meshed = Vec<(ChunkKey, u64, Option<SceneMesh>)>;
+
+/// A thread meshing chunks off the frame, a batch at a time; gone with
+/// its sender.
+#[derive(Debug)]
+struct Mesher {
+    jobs: Sender<Batch>,
+    done: Receiver<Meshed>,
+}
+
+impl Mesher {
+    /// The thread, where the target has threads.
+    fn start() -> Option<Mesher> {
+        if cfg!(target_family = "wasm") {
+            return None;
+        }
+        let (jobs, take) = channel::<Batch>();
+        let (give, done) = channel::<Meshed>();
+        std::thread::Builder::new()
+            .name("voxel-mesher".to_owned())
+            .spawn(move || {
+                while let Ok(batch) = take.recv() {
+                    let (asks, samples): (Vec<u64>, Vec<ChunkSamples>) = batch.into_iter().unzip();
+                    let made = meshes(&samples);
+                    let out = samples
+                        .iter()
+                        .zip(asks)
+                        .zip(made)
+                        .map(|((s, ask), mesh)| (s.key(), ask, mesh))
+                        .collect();
+                    if give.send(out).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Mesher { jobs, done })
+    }
+}
+
 /// A viewport's voxel terrain as last drawn: the state, its field with the
 /// edits applied, and each chunk's mesh as a group (none for no surface).
 #[derive(Debug, Default)]
@@ -148,14 +193,21 @@ pub(crate) struct VoxelDrawn {
     field: Option<VoxelField>,
     groups: BTreeMap<ChunkKey, Option<Arc<SceneGroup>>>,
     flat: bool,
+    material: Option<MaterialId>,
+    /// The chunks being meshed off the frame, each by its latest request;
+    /// an answer to an older one is dropped.
+    asked: BTreeMap<ChunkKey, u64>,
+    requests: u64,
+    mesher: Option<Mesher>,
 }
 
 impl VoxelDrawn {
     /// Brings it to `state` seen from `eye`, `flat` or lit: the edits past
     /// those it applied applied in turn (all of them again where the cells,
     /// the ground or an applied edit changed), the chunks they changed and
-    /// those of the ground come within reach meshed. Whether what it draws
-    /// changed.
+    /// those of the ground come within reach meshed: at once for a field it
+    /// draws nothing of yet, else off the frame, a chunk keeping its mesh
+    /// until its new one is made. Whether what it draws changed.
     pub(crate) fn update(
         &mut self,
         state: Option<VoxelState>,
@@ -165,10 +217,14 @@ impl VoxelDrawn {
     ) -> bool {
         let Some(state) = state else {
             let had = self.state.is_some();
-            *self = VoxelDrawn::default();
+            let mesher = self.mesher.take();
+            *self = VoxelDrawn {
+                mesher,
+                ..VoxelDrawn::default()
+            };
             return had;
         };
-        let mut changed = false;
+        let mut changed = self.collect();
         let kept = self.state.as_ref().is_some_and(|was| {
             was.cell == state.cell
                 && was.ground == state.ground
@@ -177,9 +233,11 @@ impl VoxelDrawn {
         if !kept || self.flat != flat {
             self.field = Some(VoxelField::new(state.cell, Some(state.ground)));
             self.groups.clear();
+            self.asked.clear();
             self.flat = flat;
             changed = true;
         }
+        self.material = Some(material);
         let field = self.field.as_mut().expect("made above");
         let from = if kept {
             self.state.as_ref().map_or(0, |s| s.edits.len())
@@ -191,32 +249,108 @@ impl VoxelDrawn {
                 field.apply(&brush);
             }
         }
-        for key in field.take_dirty() {
-            self.groups.remove(&key);
-        }
-        let missing: Vec<ChunkKey> = field
-            .chunks_near(eye, VOXEL_REACH)
-            .into_iter()
-            .filter(|key| !self.groups.contains_key(key))
-            .collect();
-        let made = meshes(field, &missing);
-        for (key, mesh) in missing.into_iter().zip(made) {
-            let group = mesh.map(|mesh| {
-                let mut g = SceneGroup::new();
-                let place = instance(
-                    Vec3::ZERO,
-                    Quat::IDENTITY,
-                    Vec3::splat(1.0),
-                    LinearStraight::new(1.0, 1.0, 1.0, 1.0),
-                );
-                g.push_mesh(&Arc::new(mesh), material, place);
-                Arc::new(g)
-            });
-            self.groups.insert(key, group);
-            changed = true;
-        }
+        let mut wanted = field.take_dirty();
+        wanted.retain(|key| self.groups.contains_key(key) || self.asked.contains_key(key));
+        wanted.extend(
+            field
+                .chunks_near(eye, VOXEL_REACH)
+                .into_iter()
+                .filter(|key| !self.groups.contains_key(key) && !self.asked.contains_key(key)),
+        );
         self.state = Some(state);
+        if wanted.is_empty() {
+            return changed;
+        }
+        let field = self.field.as_ref().expect("made above");
+        let samples: Vec<ChunkSamples> = wanted.iter().map(|&key| field.samples(key)).collect();
+        if self.groups.is_empty() && self.asked.is_empty() {
+            // Nothing drawn yet: the first picture whole.
+            for (s, mesh) in samples.iter().zip(meshes(&samples)) {
+                self.place(s.key(), mesh);
+            }
+            return true;
+        }
+        if self.mesher.is_none() {
+            self.mesher = Mesher::start();
+        }
+        let Some(mesher) = &self.mesher else {
+            for (s, mesh) in samples.iter().zip(meshes(&samples)) {
+                self.place(s.key(), mesh);
+            }
+            return true;
+        };
+        let mut batch = Vec::with_capacity(samples.len());
+        for s in samples {
+            self.requests += 1;
+            self.asked.insert(s.key(), self.requests);
+            batch.push((self.requests, s));
+        }
+        if mesher.jobs.send(batch).is_err() {
+            self.mesher = None;
+            self.asked.clear();
+        }
         changed
+    }
+
+    /// Whether chunks are being meshed off the frame: what it draws will
+    /// change as they come.
+    pub(crate) fn pending(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
+    /// Takes the meshes made off the frame that answer the latest request
+    /// for their chunk; whether any changed what it draws.
+    fn collect(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            let Some(batch) = self.mesher.as_ref().and_then(|m| m.done.try_recv().ok()) else {
+                return changed;
+            };
+            for (key, ask, mesh) in batch {
+                if self.asked.get(&key) == Some(&ask) {
+                    self.asked.remove(&key);
+                    self.place(key, mesh);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    /// Waits for every chunk being meshed off the frame and takes them;
+    /// whether any changed what it draws.
+    #[cfg(test)]
+    pub(crate) fn wait(&mut self) -> bool {
+        let mut changed = false;
+        while self.pending() {
+            let Some(batch) = self.mesher.as_ref().and_then(|m| m.done.recv().ok()) else {
+                break;
+            };
+            for (key, ask, mesh) in batch {
+                if self.asked.get(&key) == Some(&ask) {
+                    self.asked.remove(&key);
+                    self.place(key, mesh);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Chunk `key` drawn as `mesh`.
+    fn place(&mut self, key: ChunkKey, mesh: Option<SceneMesh>) {
+        let material = self.material.unwrap_or(MaterialId::BAKED);
+        let group = mesh.map(|mesh| {
+            let mut g = SceneGroup::new();
+            let place = instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::splat(1.0),
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            );
+            g.push_mesh(&Arc::new(mesh), material, place);
+            Arc::new(g)
+        });
+        self.groups.insert(key, group);
     }
 
     /// Pushes every chunk's group into `frame`.
@@ -295,7 +429,18 @@ system Dig implements Startup + FixedUpdate {
         assert!(game.faults().is_empty(), "{:#?}", game.faults());
         let dug = voxel_state(game.world()).expect("a terrain");
         assert_eq!(dug.edits.len(), 2);
-        assert!(drawn.update(Some(dug.clone()), eye, false, MaterialId::BAKED));
+        // The dig is meshed off the frame: the old ground drawn meanwhile.
+        let before = drawn.groups.clone();
+        drawn.update(Some(dug.clone()), eye, false, MaterialId::BAKED);
+        assert!(drawn.pending());
+        assert!(drawn.wait());
+        assert!(!drawn.pending());
+        assert!(
+            drawn.groups.iter().any(|(k, g)| before
+                .get(k)
+                .is_some_and(|b| { b.as_ref().map(Arc::as_ptr) != g.as_ref().map(Arc::as_ptr) })),
+            "the dug chunks meshed anew"
+        );
         let field = drawn.field.as_ref().expect("a field");
         assert!(field.distance([0.0, -1.5, 0.0]) > 0.0, "the bowl is air");
         assert!(field.distance([6.0, 0.8, 0.0]) < 0.0, "the block is solid");
@@ -337,7 +482,8 @@ mod cost {
             at: Vec3::new(3.0, 0.0, 3.0),
             size: Vec3::splat(2.0),
         };
-        let (mut first, mut still, mut dug) = (f64::MAX, f64::MAX, f64::MAX);
+        let (mut first, mut still, mut dug, mut on_frame) =
+            (f64::MAX, f64::MAX, f64::MAX, f64::MAX);
         for _ in 0..5 {
             let mut drawn = VoxelDrawn::default();
             let t = std::time::Instant::now();
@@ -348,15 +494,19 @@ mod cost {
             still = still.min(t.elapsed().as_secs_f64());
             let t = std::time::Instant::now();
             drawn.update(Some(state(vec![carve])), eye, false, MaterialId::BAKED);
+            on_frame = on_frame.min(t.elapsed().as_secs_f64());
+            drawn.wait();
             dug = dug.min(t.elapsed().as_secs_f64());
         }
         println!(
-            "ground {:.2} ms ({} chunks), still {:.3} ms, a carve {:.3} ms",
+            "ground {:.2} ms ({} chunks), still {:.3} ms, a carve {:.3} ms on the frame, \
+             meshed {:.3} ms after",
             first * 1e3,
             VoxelField::new(0.5, Some(0.0))
                 .chunks_near(eye, VOXEL_REACH)
                 .len(),
             still * 1e3,
+            on_frame * 1e3,
             dug * 1e3
         );
     }
