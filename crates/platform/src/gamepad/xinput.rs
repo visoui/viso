@@ -5,7 +5,10 @@
 //! second apart, because probing an empty slot is slow. The hidden
 //! `XInputGetStateEx` export, where present, adds the guide button. Rumble
 //! sets the two motors and stops them at the poll after it is due; the pump
-//! wakes for that deadline when nothing else does.
+//! wakes for that deadline when nothing else does. Racing wheels are
+//! `Windows.Gaming.Input`'s ([`super::wgi`]), which reads their pedals
+//! apart and pushes their force; where it runs, a slot XInput says holds a
+//! wheel is left to it.
 
 use super::{GamepadButton, GamepadState};
 
@@ -68,6 +71,7 @@ mod native {
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows::core::{PCSTR, PCWSTR, w};
 
+    use super::super::wgi::Wheels;
     use super::super::{GamepadEvent, GamepadId, Pads, Rumble};
     use super::{XGamepad, standard};
     use crate::{Instant, LoopWaker};
@@ -93,8 +97,23 @@ mod native {
         right: u16,
     }
 
+    /// `XINPUT_CAPABILITIES`.
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct XCapabilities {
+        kind: u8,
+        sub_type: u8,
+        flags: u16,
+        gamepad: XGamepad,
+        vibration: [u16; 2],
+    }
+
+    /// `XINPUT_DEVSUBTYPE_WHEEL`.
+    const SUBTYPE_WHEEL: u8 = 0x02;
+
     type GetState = unsafe extern "system" fn(u32, *mut XState) -> u32;
     type SetState = unsafe extern "system" fn(u32, *mut XVibration) -> u32;
+    type GetCapabilities = unsafe extern "system" fn(u32, u32, *mut XCapabilities) -> u32;
 
     #[derive(Clone, Copy, Default)]
     struct Slot {
@@ -108,6 +127,9 @@ mod native {
     pub(crate) struct Source {
         get: GetState,
         set: Option<SetState>,
+        capabilities: Option<GetCapabilities>,
+        /// The racing wheels, where the runtime reads them.
+        wheels: Option<Wheels>,
         pads: Pads,
         slots: [Slot; SLOTS],
         /// The empty slot probed next, and when.
@@ -128,7 +150,7 @@ mod native {
 
     impl Source {
         /// Loads XInput; `None` without it.
-        pub(crate) fn new(_waker: LoopWaker) -> Option<Source> {
+        pub(crate) fn new(waker: LoopWaker) -> Option<Source> {
             let libraries: [(PCWSTR, bool); 3] = [
                 (w!("xinput1_4.dll"), true),
                 (w!("xinput1_3.dll"), true),
@@ -144,14 +166,29 @@ mod native {
                 .flatten()
                 .or_else(|| export(module, windows::core::s!("XInputGetState")))?;
             let set = export(module, windows::core::s!("XInputSetState"));
+            let capabilities = export(module, windows::core::s!("XInputGetCapabilities"));
             Some(Source {
                 get,
                 set,
+                capabilities,
+                wheels: Wheels::new(waker),
                 pads: Pads::default(),
                 slots: [Slot::default(); SLOTS],
                 probe: 0,
                 probe_at: None,
             })
+        }
+
+        /// Whether `slot` holds a wheel the racing wheels read.
+        fn wheel_at(&self, slot: usize) -> bool {
+            let (Some(get), Some(_)) = (self.capabilities, &self.wheels) else {
+                return false;
+            };
+            let mut caps = XCapabilities::default();
+            // SAFETY: `slot` is below four, flag 0 asks for every device,
+            // and `caps` is a writable `XINPUT_CAPABILITIES`.
+            let status = unsafe { get(slot as u32, 0, &mut caps) };
+            status == ERROR_SUCCESS && caps.sub_type == SUBTYPE_WHEEL
         }
 
         fn read(&self, slot: usize) -> Option<XState> {
@@ -163,6 +200,9 @@ mod native {
         }
 
         pub(crate) fn poll(&mut self, events: &mut Vec<GamepadEvent>) {
+            if let Some(wheels) = &mut self.wheels {
+                wheels.poll(&mut self.pads, events);
+            }
             let mut now = None;
             let mut clock = || *now.get_or_insert_with(Instant::now);
             for slot in 0..SLOTS {
@@ -201,7 +241,7 @@ mod native {
                 if self.slots[slot].connected {
                     continue;
                 }
-                if let Some(state) = self.read(slot) {
+                if let Some(state) = self.read(slot).filter(|_| !self.wheel_at(slot)) {
                     self.slots[slot] = Slot {
                         connected: true,
                         packet: state.packet,
@@ -233,9 +273,12 @@ mod native {
             unsafe { set(slot as u32, &mut vibration) == ERROR_SUCCESS }
         }
 
-        /// XInput pushes no force.
-        pub(crate) fn force(&mut self, _id: GamepadId, _force: super::super::Force) -> bool {
-            false
+        /// XInput pushes no force; a racing wheel's motor does.
+        pub(crate) fn force(&mut self, id: GamepadId, force: super::super::Force) -> bool {
+            let (Some(key), Some(wheels)) = (self.pads.key(id), &mut self.wheels) else {
+                return false;
+            };
+            wheels.force(key, force)
         }
 
         /// A haptic as the rumble nearest it: XInput's motors alone.
@@ -244,7 +287,12 @@ mod native {
         }
 
         pub(crate) fn rumble(&mut self, id: GamepadId, rumble: Rumble) -> bool {
-            let Some(slot) = self.pads.key(id).map(|k| k as usize) else {
+            let Some(slot) = self
+                .pads
+                .key(id)
+                .filter(|&k| k < SLOTS as u64)
+                .map(|k| k as usize)
+            else {
                 return false;
             };
             let rumble = rumble.clamped();
@@ -316,5 +364,7 @@ mod tests {
     #[test]
     fn the_struct_layouts_are_xinputs() {
         assert_eq!(std::mem::size_of::<XGamepad>(), 12);
+        #[cfg(target_os = "windows")]
+        assert_eq!(std::mem::size_of::<native::XCapabilities>(), 20);
     }
 }

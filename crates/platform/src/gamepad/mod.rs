@@ -23,7 +23,8 @@
 //! meaning. A trigger past [`TRIGGER_PRESS`] holds its button bit until it
 //! falls back under [`TRIGGER_RELEASE`].
 //!
-//! macOS and iOS read `GameController.framework`, Windows XInput, Linux
+//! macOS and iOS read `GameController.framework`, Windows XInput (and its
+//! racing wheels `Windows.Gaming.Input`), Linux
 //! evdev, Android the activity's gamepad key and motion events and the web
 //! the Gamepad API; the headless backend is fed by a test through
 //! [`HeadlessGamepads`](crate::backend::headless::HeadlessGamepads).
@@ -38,6 +39,8 @@ mod apple;
 mod evdev;
 #[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test))]
 mod web;
+#[cfg(any(target_os = "windows", test))]
+mod wgi;
 #[cfg(any(target_os = "windows", test))]
 mod xinput;
 

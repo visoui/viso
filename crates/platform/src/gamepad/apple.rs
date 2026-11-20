@@ -4,6 +4,9 @@
 //! their values. The connect and disconnect notifications mark the list
 //! stale and wake the loop; the list is read again only then. Rumble plays
 //! a continuous haptic event through the controller's CoreHaptics engine.
+//! On macOS a racing wheel (`GCRacingWheel`, which the controllers' list
+//! leaves out) is acquired at connection and read the same way: its turn,
+//! pedals, named buttons and d-pad. The framework pushes no force.
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -20,6 +23,8 @@ use super::{
     Caps, Force, GamepadButton, GamepadEvent, GamepadId, GamepadState, Haptic, HapticSpot, Pads,
     Rumble,
 };
+#[cfg(target_os = "macos")]
+use super::{GamepadAxis, GamepadKind};
 use crate::LoopWaker;
 
 const RTLD_NOW: c_int = 0x2;
@@ -97,6 +102,11 @@ pub(crate) struct Source {
     class: &'static AnyClass,
     pads: Pads,
     controllers: Vec<Controller>,
+    /// The racing wheels, where the framework has them.
+    #[cfg(target_os = "macos")]
+    wheels: Vec<wheel::Wheel>,
+    #[cfg(target_os = "macos")]
+    wheel_class: Option<&'static AnyClass>,
     /// Set by the connection notifications: read the list again.
     stale: Rc<Cell<bool>>,
     observers: Vec<Retained<AnyObject>>,
@@ -119,6 +129,10 @@ impl Source {
         for name in [
             c"GCControllerDidConnectNotification",
             c"GCControllerDidDisconnectNotification",
+            #[cfg(target_os = "macos")]
+            c"GCRacingWheelDidConnectNotification",
+            #[cfg(target_os = "macos")]
+            c"GCRacingWheelDidDisconnectNotification",
         ] {
             let Some(name) = constant(name) else {
                 continue;
@@ -149,6 +163,10 @@ impl Source {
             class,
             pads: Pads::default(),
             controllers: Vec::with_capacity(4),
+            #[cfg(target_os = "macos")]
+            wheels: Vec::new(),
+            #[cfg(target_os = "macos")]
+            wheel_class: AnyClass::get(c"GCRacingWheel"),
             stale,
             observers,
         })
@@ -161,6 +179,10 @@ impl Source {
         for controller in &self.controllers {
             let key = Retained::as_ptr(&controller.object) as u64;
             self.pads.update(key, &controller.read(), events);
+        }
+        #[cfg(target_os = "macos")]
+        for wheel in &self.wheels {
+            self.pads.update(wheel.key(), &wheel.read(), events);
         }
     }
 
@@ -200,6 +222,10 @@ impl Source {
             };
             pads.connect_as(key(&controller.object), &name, caps, events);
             self.controllers.push(controller);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(class) = self.wheel_class {
+            wheel::refresh(class, &mut self.wheels, &mut self.pads, events);
         }
     }
 
@@ -246,6 +272,10 @@ impl Drop for Source {
         }
         for controller in &mut self.controllers {
             controller.stop();
+        }
+        #[cfg(target_os = "macos")]
+        for wheel in self.wheels.drain(..) {
+            wheel.relinquish();
         }
     }
 }
@@ -503,14 +533,300 @@ fn event(
     }
 }
 
+/// Racing wheels: `GCRacingWheel`, macOS alone.
+#[cfg(target_os = "macos")]
+mod wheel {
+    use super::*;
+
+    /// A wheel's named buttons in the order they are numbered, and the
+    /// standard ones they stand in for: the face buttons, the paddles as
+    /// the shoulders, options and menu as select and start, as a
+    /// joystick's first buttons do.
+    pub(super) const BUTTONS: [(&CStr, GamepadButton); 9] = [
+        (c"GCInputButtonA", GamepadButton::South),
+        (c"GCInputButtonB", GamepadButton::East),
+        (c"GCInputButtonX", GamepadButton::West),
+        (c"GCInputButtonY", GamepadButton::North),
+        (c"GCInputLeftPaddle", GamepadButton::LeftShoulder),
+        (c"GCInputRightPaddle", GamepadButton::RightShoulder),
+        (c"GCInputButtonOptions", GamepadButton::Select),
+        (c"GCInputButtonMenu", GamepadButton::Start),
+        (c"GCInputButtonHome", GamepadButton::Home),
+    ];
+
+    /// A wheel's readings, raw: its turn (`-1` full left to `1` full
+    /// right), its gas, brake and clutch (`0` up to `1` down), its
+    /// [`BUTTONS`] held (bit by place) and its d-pad (up, down, left,
+    /// right).
+    #[derive(Debug, Clone, Copy, Default, PartialEq)]
+    pub(super) struct Reading {
+        pub turn: f32,
+        pub pedals: [f32; 3],
+        pub held: u32,
+        pub dpad: [bool; 4],
+    }
+
+    /// `r` in the standard layout: the turn the left stick, the gas the
+    /// right trigger and the brake the left, the buttons numbered and
+    /// standing in for theirs.
+    pub(super) fn state(r: Reading) -> GamepadState {
+        let mut s = GamepadState::default();
+        s.axes[GamepadAxis::Steering as usize] = r.turn;
+        s.axes[GamepadAxis::Gas as usize] = r.pedals[0];
+        s.axes[GamepadAxis::Brake as usize] = r.pedals[1];
+        s.axes[GamepadAxis::Clutch as usize] = r.pedals[2];
+        s.left_stick = [r.turn, 0.0];
+        s.right_trigger = r.pedals[0];
+        s.left_trigger = r.pedals[1];
+        for (k, &(_, button)) in BUTTONS.iter().enumerate() {
+            if r.held & (1 << k) != 0 {
+                s.set(button, true);
+                s.numbered |= 1 << k;
+            }
+        }
+        for (i, &down) in r.dpad.iter().enumerate() {
+            s.set(GamepadButton::ALL[GamepadButton::DpadUp as usize + i], down);
+        }
+        s
+    }
+
+    /// An acquired wheel and the inputs of its elements.
+    pub(super) struct Wheel {
+        object: Retained<AnyObject>,
+        /// The wheel's absolute axis.
+        turn: Option<Retained<AnyObject>>,
+        /// The gas, brake and clutch pedals' pressed inputs.
+        pedals: [Option<Retained<AnyObject>>; 3],
+        /// The pressed inputs of its [`BUTTONS`].
+        buttons: [Option<Retained<AnyObject>>; 9],
+        /// The d-pad's up, down, left and right.
+        dpad: [Option<Retained<AnyObject>>; 4],
+    }
+
+    /// The element of `collection` named by the framework's constant
+    /// `name`.
+    fn element(collection: &AnyObject, name: &CStr) -> Option<Retained<AnyObject>> {
+        let name = constant(name)?;
+        // SAFETY: an element collection's `objectForKeyedSubscript:` takes
+        // a name and returns the element or nil.
+        unsafe { msg_send![collection, objectForKeyedSubscript: name] }
+    }
+
+    /// `input`'s `value`, a float; 0 where it has none.
+    fn value(input: &AnyObject) -> f32 {
+        // SAFETY: linear and axis inputs' `value` is a float.
+        unsafe { msg_send![input, value] }
+    }
+
+    /// Whether `input` is pressed.
+    fn pressed(input: &AnyObject) -> bool {
+        // SAFETY: a pressed-state input's `isPressed` is a BOOL.
+        unsafe { msg_send![input, isPressed] }
+    }
+
+    impl Wheel {
+        /// `object` acquired, its elements looked up; `None` where it
+        /// cannot be acquired (another app holds it).
+        fn new(object: Retained<AnyObject>) -> Option<Wheel> {
+            // SAFETY: `acquireDeviceWithError:` takes an error out
+            // parameter and returns whether it acquired the wheel.
+            let acquired: Result<(), Retained<NSObject>> =
+                unsafe { msg_send![&*object, acquireDeviceWithError: _] };
+            acquired.ok()?;
+            let input = property(&object, c"wheelInput")?;
+            let turn = property(&input, c"wheel").and_then(|w| property(&w, c"absoluteInput"));
+            let pedal =
+                |name: &CStr| property(&input, name).and_then(|p| property(&p, c"pressedInput"));
+            let pedals = [
+                pedal(c"acceleratorPedal"),
+                pedal(c"brakePedal"),
+                pedal(c"clutchPedal"),
+            ];
+            let mut buttons: [Option<Retained<AnyObject>>; 9] = Default::default();
+            if let Some(all) = property(&input, c"buttons") {
+                for (slot, (name, _)) in buttons.iter_mut().zip(BUTTONS) {
+                    *slot = element(&all, name).and_then(|b| property(&b, c"pressedInput"));
+                }
+            }
+            let mut dpad: [Option<Retained<AnyObject>>; 4] = Default::default();
+            if let Some(pad) =
+                property(&input, c"dpads").and_then(|all| element(&all, c"GCInputDirectionPad"))
+            {
+                for (slot, name) in dpad.iter_mut().zip([c"up", c"down", c"left", c"right"]) {
+                    *slot = property(&pad, name);
+                }
+            }
+            Some(Wheel {
+                object,
+                turn,
+                pedals,
+                buttons,
+                dpad,
+            })
+        }
+
+        pub(super) fn key(&self) -> u64 {
+            Retained::as_ptr(&self.object) as u64
+        }
+
+        fn name(&self) -> String {
+            property(&self.object, c"vendorName")
+                .or_else(|| property(&self.object, c"productCategory"))
+                .and_then(|name| name.downcast::<NSString>().ok())
+                .map(|name| name.to_string())
+                .unwrap_or_default()
+        }
+
+        /// The wheel's state.
+        pub(super) fn read(&self) -> GamepadState {
+            let mut r = Reading {
+                turn: self.turn.as_deref().map_or(0.0, value),
+                ..Reading::default()
+            };
+            for (v, p) in r.pedals.iter_mut().zip(&self.pedals) {
+                *v = p.as_deref().map_or(0.0, value);
+            }
+            for (k, b) in self.buttons.iter().enumerate() {
+                if b.as_deref().is_some_and(pressed) {
+                    r.held |= 1 << k;
+                }
+            }
+            for (d, b) in r.dpad.iter_mut().zip(&self.dpad) {
+                *d = b.as_deref().is_some_and(pressed);
+            }
+            state(r)
+        }
+
+        /// Lets the wheel go, for another app to acquire.
+        pub(super) fn relinquish(self) {
+            // SAFETY: `relinquishDevice` takes nothing.
+            let () = unsafe { msg_send![&*self.object, relinquishDevice] };
+        }
+    }
+
+    /// Reads the connected wheels of `class` again: the gone let go and
+    /// disconnected, the new acquired and connected.
+    pub(super) fn refresh(
+        class: &AnyClass,
+        wheels: &mut Vec<Wheel>,
+        pads: &mut Pads,
+        events: &mut Vec<GamepadEvent>,
+    ) {
+        // SAFETY: `+[GCRacingWheel connectedRacingWheels]` returns a set of
+        // wheels; `allObjects` an array of them.
+        let list: Vec<Retained<AnyObject>> = unsafe {
+            let set: Option<Retained<AnyObject>> = msg_send![class, connectedRacingWheels];
+            set.and_then(|set| {
+                let all: Option<Retained<NSArray<AnyObject>>> = msg_send![&*set, allObjects];
+                all
+            })
+            .map(|all| all.to_vec())
+            .unwrap_or_default()
+        };
+        let key = |o: &Retained<AnyObject>| Retained::as_ptr(o) as u64;
+        let mut kept = Vec::with_capacity(wheels.len());
+        for wheel in wheels.drain(..) {
+            if list.iter().any(|o| key(o) == wheel.key()) {
+                kept.push(wheel);
+            } else {
+                pads.disconnect(wheel.key(), events);
+                wheel.relinquish();
+            }
+        }
+        *wheels = kept;
+        for object in list {
+            if wheels.iter().any(|w| w.key() == key(&object)) {
+                continue;
+            }
+            let Some(wheel) = Wheel::new(object) else {
+                continue;
+            };
+            let caps = Caps {
+                kind: GamepadKind::Wheel,
+                ..Caps::pad(false)
+            };
+            pads.connect_as(wheel.key(), &wheel.name(), caps, events);
+            wheels.push(wheel);
+        }
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_wheels_readings_stand_in_for_the_standard_layout() {
+        let s = wheel::state(wheel::Reading {
+            turn: -0.25,
+            pedals: [0.75, 0.5, 1.0],
+            held: 1 << 0 | 1 << 5 | 1 << 7,
+            dpad: [false, false, true, false],
+        });
+        assert_eq!(s.axis(GamepadAxis::Steering), -0.25);
+        assert_eq!(s.axis(GamepadAxis::Gas), 0.75);
+        assert_eq!(s.axis(GamepadAxis::Brake), 0.5);
+        assert_eq!(s.axis(GamepadAxis::Clutch), 1.0);
+        assert_eq!(s.left_stick, [-0.25, 0.0]);
+        assert_eq!((s.right_trigger, s.left_trigger), (0.75, 0.5));
+        let held: Vec<_> = GamepadButton::ALL
+            .into_iter()
+            .filter(|b| s.held(*b))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                GamepadButton::South,
+                GamepadButton::RightShoulder,
+                GamepadButton::Start,
+                GamepadButton::DpadLeft
+            ]
+        );
+        assert_eq!(s.numbered, 1 << 0 | 1 << 5 | 1 << 7);
+        // Through the pads, as any joystick's: the pedals past rest, the
+        // triggers' buttons held by their travel.
+        let mut pads = Pads::default();
+        let mut events = Vec::new();
+        let caps = Caps {
+            kind: GamepadKind::Wheel,
+            ..Caps::pad(false)
+        };
+        pads.connect_as(1, "", caps, &mut events);
+        pads.update(1, &s, &mut events);
+        assert!(matches!(&events[0], GamepadEvent::Connected(i) if i.name == "Racing wheel"));
+        let GamepadEvent::Changed(_, got) = &events[1] else {
+            panic!("{events:?}");
+        };
+        assert!(got.held(GamepadButton::RightTrigger) && got.held(GamepadButton::LeftTrigger));
+    }
+
+    #[test]
+    fn the_wheels_class_answers_where_the_framework_has_it() {
+        let source = Source::new(LoopWaker::inert()).expect("GameController.framework");
+        // macOS 13 and later.
+        let class = source.wheel_class.expect("GCRacingWheel");
+        let (mut wheels, mut pads, mut events) = (Vec::new(), Pads::default(), Vec::new());
+        objc2::rc::autoreleasepool(|_| wheel::refresh(class, &mut wheels, &mut pads, &mut events));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, GamepadEvent::Connected(_)))
+                .count(),
+            wheels.len()
+        );
+        for w in wheels {
+            w.relinquish();
+        }
+    }
+
+    #[test]
     fn the_framework_loads_and_a_poll_reports_the_controllers_connected() {
         let mut source = Source::new(LoopWaker::inert()).expect("GameController.framework");
-        assert_eq!(source.observers.len(), 2, "both notifications watched");
+        assert_eq!(
+            source.observers.len(),
+            4,
+            "the pads' and wheels' notifications watched"
+        );
         let mut events = Vec::new();
         source.poll(&mut events);
         let connected = events

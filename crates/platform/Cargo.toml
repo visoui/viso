@@ -212,6 +212,9 @@ web-sys = { version = "0.3", features = [
 [target.'cfg(target_os = "windows")'.dependencies]
 accesskit_windows = "0.35"
 windows-core = "0.62"
+# Racing wheels' force effects: the vector and the loads' operations.
+windows-future = { version = "0.3", default-features = false }
+windows-numerics = { version = "0.3", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
@@ -245,6 +248,10 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     # Whether the app runs from an MSIX, which declares its URL schemes.
     "Win32_Storage_Packaging_Appx",
+    # Racing wheels and their force feedback.
+    "Gaming_Input",
+    "Gaming_Input_ForceFeedback",
+    "Foundation_Collections",
 ] }
 
 # Linux and the BSDs: X11 through XCB (libxcb loaded at runtime, `x11`),
