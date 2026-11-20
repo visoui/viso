@@ -19,8 +19,12 @@
 //! [`MAX_PIXELS`](crate::MAX_PIXELS), all before anything is allocated or
 //! decompressed. Errors are values; nothing here panics on input.
 //!
-//! Array layers, cube faces and 3D depth are read as their first image; a
-//! file's orientation key is not applied (rows are top first, as the format
+//! A level holds every image of the texture at its size: each array layer's
+//! cube faces (`+x`, `-x`, `+y`, `-y`, `+z`, `-z`), each face's depth slices
+//! (a 3D texture's depth halving down the levels as its sides do), in that
+//! order. [`Ktx2::image`] gives one of them, [`decode_ktx2_images`] every
+//! base image; [`Ktx2::level`] and [`decode_ktx2`] the first. A file's
+//! orientation key is not applied (rows are top first, as the format
 //! defaults to). ETC1S files (BasisLZ) are refused.
 
 #[cfg(test)]
@@ -117,8 +121,11 @@ pub struct Ktx2<'a> {
     premultiplied: bool,
     alpha: bool,
     scheme: Scheme,
-    /// The images a level holds: layers × faces × depth.
-    images: usize,
+    /// Its array layers (one where it is not an array), cube faces (one or
+    /// six) and base depth (one where it is not 3D).
+    layers: u32,
+    faces: u32,
+    depth: u32,
     levels: Vec<Level>,
 }
 
@@ -233,17 +240,22 @@ impl<'a> Ktx2<'a> {
         };
         let height = height.max(1);
         let (width, height) = check_size(width as usize, height as usize)?;
-        if depth > 1 {
-            return Err(bad("is a 3D texture"));
-        }
+        let (layers, depth) = (layers.max(1), depth.max(1));
         if faces != 1 && faces != 6 {
             return Err(bad("has a face count that is neither 1 nor 6"));
         }
-        let images = (layers.max(1) as usize)
+        if faces == 6 && (width != height || depth > 1) {
+            return Err(bad("has cube faces that are not square or are 3D"));
+        }
+        if depth > crate::MAX_DIMENSION {
+            return Err(bad("is deeper than an image is wide"));
+        }
+        (layers as usize)
             .checked_mul(faces as usize)
+            .and_then(|n| n.checked_mul(depth as usize))
             .filter(|&n| n <= 1 << 16)
             .ok_or_else(|| bad("has too many layers"))?;
-        let most = 32 - width.max(height).leading_zeros();
+        let most = 32 - width.max(height).max(depth).leading_zeros();
         if level_count > most {
             return Err(bad("has more levels than its size halves to"));
         }
@@ -282,6 +294,7 @@ impl<'a> Ktx2<'a> {
                 u64_at(bytes, at + 16),
             );
             let (w, h) = level_size(width, height, k as u32);
+            let images = images_at(layers, faces, depth, k);
             let expect = content
                 .size(w, h)
                 .and_then(|s| s.checked_mul(images))
@@ -311,9 +324,38 @@ impl<'a> Ktx2<'a> {
             premultiplied: d.premultiplied,
             alpha,
             scheme,
-            images,
+            layers,
+            faces,
+            depth,
             levels,
         })
+    }
+
+    /// Its array layers: one where it is not an array.
+    pub fn layers(&self) -> u32 {
+        self.layers
+    }
+
+    /// Its cube faces: six for a cube map, else one.
+    pub fn faces(&self) -> u32 {
+        self.faces
+    }
+
+    /// Its base level's depth in texels: one where it is not 3D.
+    pub fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    /// How many images level `k` holds: layers × faces × its depth.
+    pub fn images(&self, k: usize) -> usize {
+        images_at(self.layers, self.faces, self.depth, k)
+    }
+
+    /// Which of level `k`'s images is `layer`'s `face`'s depth slice
+    /// `slice`, the order they lie in.
+    pub fn image_index(&self, k: usize, layer: u32, face: u32, slice: u32) -> usize {
+        let slices = (self.depth >> k).max(1) as usize;
+        (layer as usize * self.faces as usize + face as usize) * slices + slice as usize
     }
 
     /// The base level's size in texels.
@@ -354,36 +396,57 @@ impl<'a> Ktx2<'a> {
     ///
     /// No level `k`, or one that does not decompress to its size.
     pub fn level(&self, k: usize) -> Result<Cow<'a, [u8]>, AssetError> {
+        self.image(k, 0)
+    }
+
+    /// Image `index` of level `k`'s bytes ([`image_index`](Self::image_index)),
+    /// decompressed: borrowed from the file when stored as is.
+    ///
+    /// # Errors
+    ///
+    /// No level `k` or image `index` in it, or a level that does not
+    /// decompress to its size.
+    pub fn image(&self, k: usize, index: usize) -> Result<Cow<'a, [u8]>, AssetError> {
         let level = self.levels.get(k).ok_or_else(|| bad("has no such level"))?;
+        let images = self.images(k);
+        if index >= images {
+            return Err(bad("has no such image"));
+        }
         let stored = &self.bytes[level.offset..level.offset + level.length];
-        let image = level.size / self.images;
+        let image = level.size / images;
+        let range = index * image..(index + 1) * image;
         Ok(match self.scheme {
-            Scheme::None => Cow::Borrowed(&stored[..image]),
+            Scheme::None => Cow::Borrowed(&stored[range]),
             Scheme::Zstd => {
-                let mut all = crate::zstd::decompress(stored, level.size).map_err(|e| {
+                let all = crate::zstd::decompress(stored, level.size).map_err(|e| {
                     AssetError::Decode(format!("a KTX2 level does not decompress: {e}"))
                 })?;
-                all.truncate(image);
-                Cow::Owned(all)
+                Cow::Owned(
+                    all.get(range)
+                        .ok_or_else(|| bad("has a short level"))?
+                        .to_vec(),
+                )
             }
             Scheme::Zlib => {
-                let mut all =
+                let all =
                     miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stored, level.size)
                         .ok()
                         .filter(|all| all.len() == level.size)
                         .ok_or_else(|| bad("has a level that does not inflate to its size"))?;
-                all.truncate(image);
-                Cow::Owned(all)
+                Cow::Owned(all[range].to_vec())
             }
         })
     }
 
-    /// The byte range of level `k`'s first image in the file, when it is
+    /// The byte range of image `index` of level `k` in the file, when it is
     /// stored as is.
-    fn stored_range(&self, k: usize) -> Option<(usize, usize)> {
+    fn stored_range(&self, k: usize, index: usize) -> Option<(usize, usize)> {
         let level = self.levels.get(k)?;
-        (self.scheme == Scheme::None)
-            .then(|| (level.offset, level.offset + level.size / self.images))
+        let image = level.size / self.images(k);
+        (self.scheme == Scheme::None && index < self.images(k)).then(|| {
+            let start = level.offset + index * image;
+            (start, start + image)
+        })
     }
 
     /// The format level `k` takes on a device that samples `sampled`: the
@@ -430,8 +493,23 @@ impl<'a> Ktx2<'a> {
     /// A level that does not decompress, or a format the level does not
     /// turn into.
     pub fn transcode(&self, k: usize, format: TextureFormat) -> Result<Vec<u8>, AssetError> {
+        self.transcode_image(k, 0, format)
+    }
+
+    /// Image `index` of level `k` as `format`, as
+    /// [`transcode`](Self::transcode) turns the first.
+    ///
+    /// # Errors
+    ///
+    /// As [`transcode`](Self::transcode), and no image `index`.
+    pub fn transcode_image(
+        &self,
+        k: usize,
+        index: usize,
+        format: TextureFormat,
+    ) -> Result<Vec<u8>, AssetError> {
         let (w, h) = level_size(self.width, self.height, k as u32);
-        let data = self.level(k)?;
+        let data = self.image(k, index)?;
         let refused = || bad("level does not turn into that format");
         match self.content {
             Ktx2Content::Texels(f) if f == format => Ok(data.into_owned()),
@@ -485,9 +563,61 @@ impl<'a> Ktx2<'a> {
     }
 }
 
+impl Ktx2<'_> {
+    /// Image `index` of level `k`'s texels, each channel as stored: half and
+    /// full floats as they are, every other format decoded to RGBA8 and
+    /// taken over 255 (still sRGB-encoded where [`srgb`](Self::srgb)), BC4
+    /// and BC5 as red and green over opaque black. Rows from the top.
+    ///
+    /// # Errors
+    ///
+    /// As [`transcode_image`](Self::transcode_image).
+    pub fn texels_f32(&self, k: usize, index: usize) -> Result<Vec<[f32; 4]>, AssetError> {
+        let data = match self.content {
+            Ktx2Content::Rgba16Float | Ktx2Content::Rgba32Float => self.image(k, index)?,
+            _ => {
+                let bytes = self.transcode_image(k, index, TextureFormat::Rgba8Unorm)?;
+                return Ok(bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|t| t.map(|c| f32::from(c) / 255.0))
+                    .collect());
+            }
+        };
+        Ok(if self.content == Ktx2Content::Rgba16Float {
+            data.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|t| {
+                    std::array::from_fn(|c| {
+                        f16_to_f32(u16::from_le_bytes([t[2 * c], t[2 * c + 1]]))
+                    })
+                })
+                .collect()
+        } else {
+            data.as_chunks::<16>()
+                .0
+                .iter()
+                .map(|t| {
+                    std::array::from_fn(|c| {
+                        f32::from_le_bytes([t[4 * c], t[4 * c + 1], t[4 * c + 2], t[4 * c + 3]])
+                    })
+                })
+                .collect()
+        })
+    }
+}
+
 /// The size of level `k` of a `width × height` texture.
 pub fn level_size(width: u32, height: u32, k: u32) -> (u32, u32) {
     ((width >> k).max(1), (height >> k).max(1))
+}
+
+/// How many images level `k` of a texture of `layers`, `faces` and base
+/// `depth` holds.
+fn images_at(layers: u32, faces: u32, depth: u32, k: usize) -> usize {
+    layers as usize * faces as usize * (depth >> k).max(1) as usize
 }
 
 /// The base level of the KTX2 file `bytes` as an image a device that
@@ -500,13 +630,41 @@ pub fn level_size(width: u32, height: u32, k: u32) -> (u32, u32) {
 /// As [`Ktx2::parse`] and [`Ktx2::transcode`].
 pub fn decode_ktx2(bytes: &AssetBytes, sampled: SampledFormats) -> Result<RasterImage, AssetError> {
     let file = Ktx2::parse(bytes)?;
+    decode_image(&file, bytes, 0, sampled)
+}
+
+/// Every base image of the KTX2 file `bytes` ([`Ktx2::image_index`]'s
+/// order: each layer's faces, each face's depth slices), each as
+/// [`decode_ktx2`] gives the first.
+///
+/// # Errors
+///
+/// As [`decode_ktx2`].
+pub fn decode_ktx2_images(
+    bytes: &AssetBytes,
+    sampled: SampledFormats,
+) -> Result<Vec<RasterImage>, AssetError> {
+    let file = Ktx2::parse(bytes)?;
+    (0..file.images(0))
+        .map(|index| decode_image(&file, bytes, index, sampled))
+        .collect()
+}
+
+/// Base image `index` of `file`, read from `bytes`, as [`decode_ktx2`]
+/// gives the first.
+fn decode_image(
+    file: &Ktx2<'_>,
+    bytes: &AssetBytes,
+    index: usize,
+    sampled: SampledFormats,
+) -> Result<RasterImage, AssetError> {
     let (width, height) = file.size();
     let format = file.format_for(0, sampled);
     let straight = file.alpha && !file.premultiplied;
     if straight && format != TextureFormat::Rgba8Unorm {
         // Straight alpha keeps the file's format only on an opaque level,
         // which its decoded texels tell.
-        let mut texels = file.transcode(0, TextureFormat::Rgba8Unorm)?;
+        let mut texels = file.transcode_image(0, index, TextureFormat::Rgba8Unorm)?;
         if texels.as_chunks::<4>().0.iter().any(|t| t[3] != 255) {
             premultiply_all(&mut texels);
             return Ok(RasterImage::rgba8(width, height, texels));
@@ -522,11 +680,11 @@ pub fn decode_ktx2(bytes: &AssetBytes, sampled: SampledFormats) -> Result<Raster
     };
     if !premultiplies
         && file.content == Ktx2Content::Texels(format)
-        && let Some((start, end)) = file.stored_range(0)
+        && let Some((start, end)) = file.stored_range(0, index)
     {
         return Ok(raster(Texels::slice(bytes.clone(), start, end)));
     }
-    let mut texels = file.transcode(0, format)?;
+    let mut texels = file.transcode_image(0, index, format)?;
     if premultiplies {
         premultiply_all(&mut texels);
     }

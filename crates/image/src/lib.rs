@@ -35,7 +35,7 @@ mod zstd;
 pub use animation::{Animation, Frame, Loops, is_animated};
 pub use encode::jpeg::{JpegError, JpegOptions, PixelLayout, Subsampling, encode_jpeg};
 pub use hdr::{HdrImage, decode_hdr};
-pub use ktx2::{Ktx2, Ktx2Content, decode_ktx2};
+pub use ktx2::{Ktx2, Ktx2Content, decode_ktx2, decode_ktx2_images};
 pub use raster::{
     AssetError, MAX_DIMENSION, MAX_PIXELS, RasterImage, Texels, decode_raster, decode_raster_asset,
     decode_raster_for,

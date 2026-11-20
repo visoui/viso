@@ -199,6 +199,44 @@ fn direction(uv: [f32; 2]) -> [f32; 3] {
     [phi.sin() * s, theta.cos(), -phi.cos() * s]
 }
 
+/// What cube map `faces`, each `size` texels a side, holds along direction
+/// `d`, filtered between its four nearest texels on the face `d` meets.
+fn cube_at(faces: &[Vec<[f32; 3]>], size: usize, d: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = d;
+    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
+    let (face, sc, tc, ma) = if ax >= ay && ax >= az {
+        if x > 0.0 {
+            (0, -z, -y, ax)
+        } else {
+            (1, z, -y, ax)
+        }
+    } else if ay >= az {
+        if y > 0.0 {
+            (2, x, z, ay)
+        } else {
+            (3, x, -z, ay)
+        }
+    } else if z > 0.0 {
+        (4, x, -y, az)
+    } else {
+        (5, -x, -y, az)
+    };
+    let n = size as f32;
+    let s = ((sc / ma + 1.0) * 0.5 * n - 0.5).clamp(0.0, n - 1.0);
+    let t = ((tc / ma + 1.0) * 0.5 * n - 0.5).clamp(0.0, n - 1.0);
+    let (s0, t0) = (s.floor() as usize, t.floor() as usize);
+    let (s1, t1) = ((s0 + 1).min(size - 1), (t0 + 1).min(size - 1));
+    let (fs, ft) = (s - s0 as f32, t - t0 as f32);
+    let texels = &faces[face];
+    let at = |s: usize, t: usize| texels.get(t * size + s).copied().unwrap_or([0.0; 3]);
+    let (a, b, c, e) = (at(s0, t0), at(s1, t0), at(s0, t1), at(s1, t1));
+    core::array::from_fn(|i| {
+        let top = a[i] + (b[i] - a[i]) * fs;
+        let bottom = c[i] + (e[i] - c[i]) * fs;
+        top + (bottom - top) * ft
+    })
+}
+
 fn radical_inverse(mut bits: u32) -> f32 {
     bits = bits.reverse_bits();
     bits as f32 * 2.328_306_4e-10
@@ -287,6 +325,65 @@ impl Environment {
             image.width,
             image.height,
             &image.rgb(),
+        ))
+    }
+
+    /// The environment of a KTX2 cube map's base level: its six faces
+    /// (`+x`, `-x`, `+y`, `-y`, `+z`, `-z`, each seen from the centre as a
+    /// cube map's faces are), half or full floats taken as linear
+    /// radiance and any other format's colors decoded from sRGB where the
+    /// file says so, resampled onto an equirectangular map four faces
+    /// across (at most 2048) and taken as
+    /// [`from_equirect`](Self::from_equirect) takes it.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are not a KTX2 file, a malformed one, or one that is not
+    /// a cube map.
+    pub fn from_ktx2(bytes: &[u8]) -> Result<Environment, viso_image::AssetError> {
+        let file = viso_image::Ktx2::parse(bytes)?;
+        if file.faces() != 6 {
+            return Err(viso_image::AssetError::Decode(
+                "the KTX2 file is not a cube map".into(),
+            ));
+        }
+        let srgb = file.srgb();
+        let faces = (0..6)
+            .map(|f| {
+                let texels = file.texels_f32(0, file.image_index(0, 0, f, 0))?;
+                Ok(texels
+                    .into_iter()
+                    .map(|t| {
+                        let rgb = [t[0], t[1], t[2]];
+                        if srgb {
+                            rgb.map(viso_math::srgb_to_linear)
+                        } else {
+                            rgb
+                        }
+                    })
+                    .collect::<Vec<_>>())
+            })
+            .collect::<Result<Vec<_>, viso_image::AssetError>>()?;
+        let size = file.size().0 as usize;
+        let width = (size * 4).min(2048);
+        let height = width / 2;
+        let mut radiance = Vec::with_capacity(width * height);
+        for y in 0..height {
+            let theta = (y as f32 + 0.5) / height as f32 * PI;
+            for x in 0..width {
+                let phi = ((x as f32 + 0.5) / width as f32 - 0.5) * 2.0 * PI;
+                let d = [
+                    theta.sin() * phi.sin(),
+                    theta.cos(),
+                    -theta.sin() * phi.cos(),
+                ];
+                radiance.push(cube_at(&faces, size, d));
+            }
+        }
+        Ok(Environment::from_equirect(
+            width as u32,
+            height as u32,
+            &radiance,
         ))
     }
 

@@ -44,6 +44,41 @@ impl ColorLut {
         ColorLut { size, points }
     }
 
+    /// The table a KTX2 3D texture holds: `size` texels along each side
+    /// ([`LEAST`](Self::LEAST)..=[`MOST`](Self::MOST)), red along its width,
+    /// green its height, blue its depth, each texel the display color the
+    /// point maps to as stored (an sRGB format's bytes not decoded, floats
+    /// held to `[0, 1]`).
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are not a KTX2 file, a malformed one, or one that is not
+    /// a cube of texels within the sizes.
+    pub fn from_ktx2(bytes: &[u8]) -> Result<ColorLut, viso_image::AssetError> {
+        let file = viso_image::Ktx2::parse(bytes)?;
+        let (w, h) = file.size();
+        let size = file.depth();
+        if w != size
+            || h != size
+            || !(Self::LEAST..=Self::MOST).contains(&size)
+            || file.faces() != 1
+        {
+            return Err(viso_image::AssetError::Decode(
+                "the KTX2 file is not a 3D table of colors".into(),
+            ));
+        }
+        let mut points = Vec::with_capacity((size * size * size) as usize);
+        for b in 0..size {
+            let slice = file.texels_f32(0, file.image_index(0, 0, 0, b))?;
+            points.extend(
+                slice
+                    .iter()
+                    .map(|t| [t[0], t[1], t[2]].map(|c| c.clamp(0.0, 1.0))),
+            );
+        }
+        Ok(ColorLut { size, points })
+    }
+
     /// The table an Adobe `.cube` file holds: a `LUT_3D_SIZE` of
     /// [`LEAST`](Self::LEAST)..=[`MOST`](Self::MOST), or a `LUT_1D_SIZE`
     /// curve per channel, made a 3D table of 33 points; a `DOMAIN_MIN` and

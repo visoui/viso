@@ -36,6 +36,18 @@ fn ktx2(
     levels: &[(Vec<u8>, usize)],
     dfd: &[u8],
 ) -> Vec<u8> {
+    ktx2_shaped(vk, [width, height, 0], [0, 1], scheme, levels, dfd)
+}
+
+/// [`ktx2`] of `[width, height, depth]` texels and `[layers, faces]`.
+fn ktx2_shaped(
+    vk: u32,
+    [width, height, depth]: [u32; 3],
+    [layers, faces]: [u32; 2],
+    scheme: u32,
+    levels: &[(Vec<u8>, usize)],
+    dfd: &[u8],
+) -> Vec<u8> {
     let index_end = HEADER + 24 * levels.len();
     let mut out = IDENTIFIER.to_vec();
     let fields = [
@@ -43,9 +55,9 @@ fn ktx2(
         1,
         width,
         height,
-        0,
-        0,
-        1,
+        depth,
+        layers,
+        faces,
         levels.len() as u32,
         scheme,
         index_end as u32,
@@ -242,7 +254,8 @@ fn block_formats_are_borrowed_where_sampled_and_decoded_elsewhere() {
     assert_eq!(image.format, TextureFormat::Rgba8Unorm);
     let expect = codec::decode(TextureFormat::Bc7RgbaUnorm, 16, 8, &bc7).expect("decodes");
     assert_eq!(*image.texels, expect.as_flattened()[..]);
-    // BC5 and BC4: data channels over opaque black.
+    // BC5 and BC4: kept as they are where the device samples BC, else
+    // their data channels over opaque black.
     let rg: Vec<[u8; 2]> = photo.iter().map(|t| [t[0], t[1]]).collect();
     let bc5 = codec::bc::encode_bc5_image(16, 8, &rg, Effort::Fast);
     let file = shared(ktx2(
@@ -254,6 +267,9 @@ fn block_formats_are_borrowed_where_sampled_and_decoded_elsewhere() {
         &dfd(134, 1, 0, &[0, 1]),
     ));
     let image = decode_ktx2(&file, SampledFormats::all()).expect("decodes");
+    assert_eq!(image.format, TextureFormat::Bc5RgUnorm);
+    assert_eq!(*image.texels, bc5[..]);
+    let image = decode_ktx2(&file, SampledFormats::ETC2).expect("decodes");
     let back = codec::bc::decode_bc5_image(16, 8, &bc5).expect("decodes");
     let expect: Vec<u8> = back.iter().flat_map(|&[r, g]| [r, g, 0, 255]).collect();
     assert_eq!(*image.texels, expect[..]);
@@ -268,6 +284,9 @@ fn block_formats_are_borrowed_where_sampled_and_decoded_elsewhere() {
         &dfd(133, 1, 0, &[0]),
     ));
     let image = decode_ktx2(&file, SampledFormats::all()).expect("decodes");
+    assert_eq!(image.format, TextureFormat::Bc4RUnorm);
+    assert_eq!(*image.texels, bc4[..]);
+    let image = decode_ktx2(&file, SampledFormats::ETC2).expect("decodes");
     let back = codec::bc::decode_bc4_image(16, 8, &bc4).expect("decodes");
     assert!(
         image
@@ -338,7 +357,8 @@ fn malformed_files_are_errors() {
         bad[at..at + 4].copy_from_slice(&v.to_le_bytes());
         Ktx2::parse(&bad).map(|_| ())
     };
-    // A width past the limit, a 3D texture, eight faces, a million layers,
+    // A width past the limit, a depth its levels do not hold, eight faces, a
+    // million layers,
     // more levels than halvings, BasisLZ, an unknown scheme and format.
     assert!(matches!(set(20, 1 << 20), Err(AssetError::TooLarge { .. })));
     assert!(set(28, 4).is_err());
@@ -481,4 +501,88 @@ fn reference_files() {
             );
         }
     }
+}
+
+/// RGBA8 images of one color each, `size` texels a side, one after another.
+fn solid(colors: &[[u8; 4]], size: u32) -> Vec<u8> {
+    colors
+        .iter()
+        .flat_map(|c| std::iter::repeat_n(*c, (size * size) as usize).flatten())
+        .collect()
+}
+
+#[test]
+fn a_cube_map_s_faces_read_each_in_its_place() {
+    let colors: Vec<[u8; 4]> = (0..6u8).map(|f| [40 * f, 255 - 40 * f, 7, 255]).collect();
+    let d = dfd(1, 1, 0, &[0, 1, 2, 15]);
+    for scheme in [0, 2] {
+        let (base, small) = (solid(&colors, 4), solid(&colors, 2));
+        let store = |l: &Vec<u8>| {
+            let stored = if scheme == 2 { zstd_raw(l) } else { l.clone() };
+            (stored, l.len())
+        };
+        let file = ktx2_shaped(
+            37,
+            [4, 4, 0],
+            [0, 6],
+            scheme,
+            &[store(&base), store(&small)],
+            &d,
+        );
+        let k = Ktx2::parse(&file).expect("parses");
+        assert_eq!((k.layers(), k.faces(), k.depth()), (1, 6, 1));
+        assert_eq!((k.images(0), k.images(1)), (6, 6));
+        for (f, c) in colors.iter().enumerate() {
+            let i = k.image_index(1, 0, f as u32, 0);
+            assert_eq!(&k.image(1, i).expect("reads")[..4], c);
+            assert_eq!(
+                k.texels_f32(0, i).expect("reads")[5][0],
+                f32::from(c[0]) / 255.0
+            );
+        }
+        assert!(k.image(0, 6).is_err());
+        let images = decode_ktx2_images(&shared(file), SampledFormats::all()).expect("decodes");
+        assert_eq!(images.len(), 6);
+        for (image, c) in images.iter().zip(&colors) {
+            assert_eq!((image.width, image.height), (4, 4));
+            assert_eq!(&image.texels[..4], c);
+        }
+    }
+    // Faces that are not square, or a cube that is also 3D.
+    let file = ktx2_shaped(37, [4, 2, 0], [0, 6], 0, &[(vec![0; 192], 192)], &d);
+    assert!(Ktx2::parse(&file).is_err());
+    let file = ktx2_shaped(37, [4, 4, 2], [0, 6], 0, &[(vec![0; 768], 768)], &d);
+    assert!(Ktx2::parse(&file).is_err());
+}
+
+#[test]
+fn an_array_s_layers_and_a_3d_texture_s_slices_read_in_order() {
+    let d = dfd(1, 1, 0, &[0, 1, 2, 15]);
+    let colors: Vec<[u8; 4]> = (0..3u8).map(|l| [80 * l, 0, 0, 255]).collect();
+    let file = ktx2_shaped(37, [2, 2, 0], [3, 1], 0, &[(solid(&colors, 2), 48)], &d);
+    let k = Ktx2::parse(&file).expect("parses");
+    assert_eq!((k.layers(), k.faces(), k.images(0)), (3, 1, 3));
+    for (l, c) in colors.iter().enumerate() {
+        let i = k.image_index(0, l as u32, 0, 0);
+        assert_eq!(&k.image(0, i).expect("reads")[..4], c);
+    }
+    // A 4³ volume and its 2³ level: the depth halves down the levels too.
+    let slices: Vec<[u8; 4]> = (0..4u8).map(|z| [0, 60 * z, 0, 255]).collect();
+    let halves: Vec<[u8; 4]> = (0..2u8).map(|z| [0, 0, 90 * z, 255]).collect();
+    let (base, small) = (solid(&slices, 4), solid(&halves, 2));
+    let (nb, ns) = (base.len(), small.len());
+    let file = ktx2_shaped(37, [4, 4, 4], [0, 1], 0, &[(base, nb), (small, ns)], &d);
+    let k = Ktx2::parse(&file).expect("parses");
+    assert_eq!((k.depth(), k.images(0), k.images(1)), (4, 4, 2));
+    for (z, c) in slices.iter().enumerate() {
+        let i = k.image_index(0, 0, 0, z as u32);
+        assert_eq!(&k.image(0, i).expect("reads")[..4], c);
+    }
+    assert_eq!(
+        &k.image(1, k.image_index(1, 0, 0, 1)).expect("reads")[..4],
+        &halves[1]
+    );
+    // A volume whose level holds one slice too few.
+    let file = ktx2_shaped(37, [4, 4, 4], [0, 1], 0, &[(vec![0; 192], 192)], &d);
+    assert!(Ktx2::parse(&file).is_err());
 }
