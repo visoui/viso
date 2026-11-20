@@ -200,6 +200,30 @@ fn a_thick_block_bends_what_lies_behind_it_and_a_rough_one_blurs_it() {
 }
 
 #[test]
+fn a_frosted_pane_blurs_the_stripes_behind_it_evenly() {
+    // Fully rough: the stripes behind it, a few pixels each, are spread
+    // over a disc as wide as a third of the picture; through the blurred
+    // levels under it they come out as an even gray, not grain.
+    let frosted = drawn(
+        &mut CpuRaster::new(),
+        Some(Material {
+            roughness: 1.0,
+            ..Material::glass([1.0; 3])
+        }),
+        false,
+        Post::NONE,
+    );
+    let sharp = drawn(
+        &mut CpuRaster::new(),
+        Some(Material::glass([1.0; 3])),
+        false,
+        Post::NONE,
+    );
+    let (g, s) = (grain(&frosted), grain(&sharp));
+    assert!(g < s * 0.1, "grain: {s} clear, {g} frosted");
+}
+
+#[test]
 fn glass_hides_nothing_in_front_of_it() {
     let bare = drawn(&mut CpuRaster::new(), None, true, Post::NONE);
     let glazed = drawn(&mut CpuRaster::new(), Some(green_pane()), true, Post::NONE);
@@ -493,6 +517,15 @@ impl Draw for Glazed {
         px.extend(drawn(
             gpu,
             Some(Material {
+                roughness: 1.0,
+                ..Material::glass([0.9, 0.95, 1.0])
+            }),
+            false,
+            Post::NONE,
+        ));
+        px.extend(drawn(
+            gpu,
+            Some(Material {
                 thickness: 1.5,
                 roughness: 0.3,
                 ..Material::glass([0.9, 0.95, 1.0])
@@ -544,7 +577,7 @@ fn glass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Glazed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (6 * W * H) as usize,
+            off * 50 < (7 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

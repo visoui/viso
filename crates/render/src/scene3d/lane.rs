@@ -19,8 +19,8 @@ use viso_gpu::scene::{
     MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
     PARTICLE_CHUNK, ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_LEVELS,
     SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms,
-    SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, particle_chunk,
-    sway_reach,
+    SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, blur_atlas_size,
+    glass_blurs, particle_chunk, sway_reach,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -1245,6 +1245,21 @@ struct PostTargets {
     /// are drawn into, and the group its copy into the picture reads it
     /// through.
     behind: Option<(TextureId, BindGroupId)>,
+    /// With glass, the blurred levels of the picture under it, which a
+    /// rough pane blurs through.
+    behind_blur: Option<BehindBlur>,
+}
+
+/// The blurred levels of the picture under the glass: the half-size one
+/// brought down from it, and the atlas all of them are packed into from
+/// it, which the glass reads; the depths the two passes draw against; and
+/// the groups reading the picture, then the half-size level.
+#[derive(Debug, Clone, Copy)]
+struct BehindBlur {
+    half: TextureId,
+    atlas: TextureId,
+    depths: [TextureId; 2],
+    groups: [BindGroupId; 2],
 }
 
 /// A pass's draw this fill: its program's pipeline, its instance, its group
@@ -1457,6 +1472,9 @@ struct Slot {
     /// Where in `draws` the glass's begin, after the blended: drawn in a
     /// pass of their own over the picture under them.
     glass_first: usize,
+    /// Whether a pane in view blurs what lies under it, so the blurred
+    /// levels of it are drawn.
+    glass_blurs: bool,
     /// Each glass material's group, by its id: its generation and the
     /// textures it binds past its maps.
     glass_groups: Vec<Option<(u32, [TextureId; 5], BindGroupId)>>,
@@ -1714,6 +1732,9 @@ pub(crate) struct SceneLane {
     /// white; and the copy of the picture under the glass's.
     glass_pipelines: [[Option<PipelineId>; 3]; 2],
     behind_pipelines: [Option<PipelineId>; 2],
+    /// The pipelines of the blurred levels of the picture under the glass,
+    /// likewise.
+    behind_blur_pipelines: [Option<PipelineId>; 2],
     /// The traced view's pipelines: a path into a history, one shown, a
     /// guide and a filter pass.
     trace_pipelines: Option<[PipelineId; 4]>,
@@ -3397,9 +3418,19 @@ impl SceneLane {
         uniforms.write_to(&mut bytes);
         backend.write_buffer(buffer, 0, &bytes);
         self.generation = self.generation.wrapping_add(1);
-        let sampler = self.sampler(backend, sampler);
         let sprite = uniforms.shading() == Shading::Sprite;
         let glass = uniforms.shading() == Shading::Glass;
+        // Glass reads the blurred levels under it through its own sampler,
+        // so filters it.
+        let sampler = if glass {
+            SamplerDesc {
+                filter: FilterMode::Linear,
+                ..sampler
+            }
+        } else {
+            sampler
+        };
+        let sampler = self.sampler(backend, sampler);
         GpuMaterial {
             buffer,
             uniforms,
@@ -7168,7 +7199,7 @@ impl SceneLane {
                         let own = pass.history.map(|_| {
                             let copy = self.behind_pipelines[usize::from(format == HDR_FORMAT)]
                                 .get_or_insert_with(|| {
-                                    behind_pipeline(backend, format == HDR_FORMAT)
+                                    behind_pipeline(backend, format == HDR_FORMAT, false)
                                 });
                             let copy = *copy;
                             let block = chain
@@ -7563,13 +7594,18 @@ impl SceneLane {
         // The glass's groups: the mesh program's, but for the picture under
         // the glass in slot 7 and the view's depth in slot 9; and the
         // pipelines they and the picture's copy are drawn with.
-        let under = slot
-            .post
-            .as_ref()
-            .and_then(|c| c.behind.map(|(t, _)| t).zip(c.view_depth));
-        if let Some((under, view_depth)) = under.filter(|_| glass_first < draws.len()) {
+        let under = slot.post.as_ref().and_then(|c| {
+            c.behind
+                .map(|(t, _)| t)
+                .zip(c.view_depth)
+                .zip(c.behind_blur.map(|b| b.atlas))
+        });
+        slot.glass_blurs = false;
+        if let Some(((under, view_depth), blur)) = under.filter(|_| glass_first < draws.len()) {
             let h = usize::from(hdr);
-            self.behind_pipelines[h].get_or_insert_with(|| behind_pipeline(backend, hdr));
+            self.behind_pipelines[h].get_or_insert_with(|| behind_pipeline(backend, hdr, false));
+            self.behind_blur_pipelines[h]
+                .get_or_insert_with(|| behind_pipeline(backend, hdr, true));
             let key = [bound[0], bound[1], under, bound[3], view_depth];
             for d in &draws[glass_first..] {
                 let cull = d.pipeline % 3;
@@ -7578,6 +7614,7 @@ impl SceneLane {
                     mesh_pipeline(backend, SceneProgram::Glass, false, mode, hdr, None)
                 });
                 let (material, gpu) = self.material(d.material);
+                slot.glass_blurs |= glass_blurs(gpu.uniforms.params[1]);
                 let index = material.index();
                 if slot.glass_groups.len() <= index {
                     slot.glass_groups.resize(index + 1, None);
@@ -7594,10 +7631,11 @@ impl SceneLane {
                     Binding::Uniform(gpu.buffer),
                     Binding::Uniform(shared.spare),
                 ];
-                bindings.extend(
-                    gpu.maps
-                        .map(|m| Binding::Texture(m.unwrap_or(shared.white))),
-                );
+                // The occlusion map's slot, which glass does not read,
+                // holds the blurred levels.
+                let mut maps = gpu.maps.map(|m| m.unwrap_or(shared.white));
+                maps[3] = blur;
+                bindings.extend(maps.map(Binding::Texture));
                 bindings.extend(key.map(Binding::Texture));
                 bindings.extend([
                     Binding::Sampler(gpu.sampler),
@@ -8714,6 +8752,46 @@ impl SceneLane {
             });
             self.stats.passes += 1;
             let h = usize::from(hdr);
+            // The blurred levels of the picture under the glass, before
+            // the glass reads them, where a pane in view blurs: the half-size
+            // one, then all of them packed into their atlas from it.
+            if let (true, Some(_), Some(shared), Some(pack), Some(copy), Some(blur)) = (
+                slot.glass_blurs,
+                under,
+                self.shared,
+                self.behind_blur_pipelines[h],
+                self.behind_pipelines[h],
+                slot.post.as_ref().and_then(|c| c.behind_blur),
+            ) {
+                let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
+                for k in 0..2 {
+                    let (target, pipeline, [w, h]) = if k == 0 {
+                        (blur.half, copy, post::level_size(targets.size, 1))
+                    } else {
+                        (blur.atlas, pack, blur_atlas_size(targets.size))
+                    };
+                    passes.push(RenderPass {
+                        target: RenderTarget::Texture(target),
+                        load: LoadOp::Clear([0.0; 4]),
+                        depth: Some(DepthAttachment {
+                            texture: blur.depths[k],
+                            clear: 0.0,
+                        }),
+                        first_command: commands.len() as u32,
+                        command_count: 1,
+                    });
+                    commands.push(DrawCommand {
+                        pipeline,
+                        bind_group: Some(blur.groups[k]),
+                        geometry,
+                        instance_buffer: instances,
+                        instance_offset,
+                        uniforms: InlineUniforms::EMPTY,
+                        scissor: Some((0, 0, w, h)),
+                    });
+                }
+                self.stats.passes += 2;
+            }
             if let (Some((_, copy_group)), Some(shared), Some(copy)) =
                 (under, self.shared, self.behind_pipelines[h])
             {
@@ -9286,31 +9364,67 @@ fn make_post<B: GpuBackend>(
     }
     // The picture under the glass, read in slot 7 by its copy, whose block
     // is the last pass's, which it reads nothing of.
-    let behind = glass.then(|| {
-        let under = texture(backend, 0, format, "scene-behind");
-        let block = steps
-            .iter()
-            .position(|s| s.kind == StepKind::Last)
-            .map_or(shared.spare, |k| blocks[k]);
+    let block = steps
+        .iter()
+        .position(|s| s.kind == StepKind::Last)
+        .map_or(shared.spare, |k| blocks[k]);
+    // A group reading `read` in slots 7, 5, 6 and 4.
+    let behind_group = |backend: &mut B, read: [TextureId; 4], label| {
         let mut bindings = vec![
             Binding::Uniform(frame),
             Binding::Uniform(block),
             Binding::Uniform(shared.spare),
         ];
-        bindings.extend([Binding::Texture(shared.white); 7]);
+        bindings.extend([Binding::Texture(shared.white); 4]);
         bindings.extend([
-            Binding::Texture(under),
+            Binding::Texture(read[3]),
+            Binding::Texture(read[1]),
+            Binding::Texture(read[2]),
+            Binding::Texture(read[0]),
             Binding::Texture(shared.white),
             Binding::Texture(shared.white),
             Binding::Sampler(shared.linear),
             Binding::Sampler(shared.linear),
             Binding::Sampler(shared.point),
         ]);
-        let group = backend.create_bind_group(&BindGroupDesc {
-            label: "scene-behind",
-            bindings,
-        });
+        backend.create_bind_group(&BindGroupDesc { label, bindings })
+    };
+    let reading = |t| [t, shared.white, shared.white, shared.white];
+    // The picture under the glass, read in slot 7 by its copy, whose block
+    // is the last pass's, which it reads nothing of.
+    let behind = glass.then(|| {
+        let under = texture(backend, 0, format, "scene-behind");
+        let group = behind_group(backend, reading(under), "scene-behind");
         (under, group)
+    });
+    let behind_blur = behind.map(|(under, _)| {
+        let sized = |backend: &mut B, [width, height]: [u32; 2], format, label| {
+            backend.create_texture(&TextureDesc {
+                width,
+                height,
+                format,
+                render_target: true,
+                label,
+            })
+        };
+        let atlas_size = blur_atlas_size(size);
+        let half_size = post::level_size(size, 1);
+        let half = sized(backend, half_size, format, "scene-behind-half");
+        let depths = [half_size, atlas_size].map(|at| {
+            sized(
+                backend,
+                at,
+                TextureFormat::Depth32Float,
+                "scene-behind-blur-depth",
+            )
+        });
+        let groups = [under, half].map(|t| behind_group(backend, reading(t), "scene-behind-blur"));
+        BehindBlur {
+            half,
+            atlas: sized(backend, atlas_size, format, "scene-behind-blur"),
+            depths,
+            groups,
+        }
     });
     PostTargets {
         size,
@@ -9343,6 +9457,7 @@ fn make_post<B: GpuBackend>(
         motion_sways: Vec::new(),
         motion_stale: true,
         behind,
+        behind_blur,
     }
 }
 
@@ -9435,6 +9550,7 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .into_iter()
         .chain(chain.odd)
         .chain(behind_group)
+        .chain(chain.behind_blur.into_iter().flat_map(|b| b.groups))
         .chain(chain.motion_skins.into_iter().flatten())
         .chain(motion_groups)
         .chain(chain.motion_sways.iter().map(|m| m.group))
@@ -9471,6 +9587,12 @@ fn release_post<B: GpuBackend>(backend: &mut B, chain: PostTargets) {
         .chain(chain.shown.into_iter().flatten())
         .chain(chain.streak.into_iter().flatten())
         .chain(chain.behind.map(|(t, _)| t))
+        .chain(
+            chain
+                .behind_blur
+                .into_iter()
+                .flat_map(|b| [b.half, b.atlas].into_iter().chain(b.depths)),
+        )
     {
         backend.destroy_texture(texture);
     }
@@ -9869,13 +9991,22 @@ fn decal_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
 }
 
 /// The pipeline of the picture under the glass copied into the glass's
-/// target: over the whole of it, the depth neither tested nor written.
-fn behind_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
-    let program = SceneProgram::Behind;
+/// target, or with `blur` of its blurred levels into their atlas: over the
+/// whole of it, the depth neither tested nor written.
+fn behind_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool, blur: bool) -> PipelineId {
+    let program = if blur {
+        SceneProgram::BehindBlur
+    } else {
+        SceneProgram::Behind
+    };
     scene_pipeline(
         backend,
         &PipelineDesc {
-            label: "scene-behind",
+            label: if blur {
+                "scene-behind-blur"
+            } else {
+                "scene-behind"
+            },
             builtin: BuiltinShader::Scene,
             variant: program as u32 | u32::from(hdr) << 12,
             code: scene_program_code(program, backend.shader_lang()),

@@ -3006,6 +3006,20 @@ pub fn scene_behind_ir() -> ShaderIr {
     )
 }
 
+/// The blurred levels of the picture under the glass
+/// (`viso_gpu_abi::scene::SceneProgram::BehindBlur`), as
+/// `viso_gpu_abi::scene::shade_behind_blur` computes them.
+pub fn scene_behind_blur_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_POST_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        "",
+        SCENE_BEHIND_BLUR_FRAGMENT_BODY,
+    )
+}
+
 /// A bloom downsample (`viso_gpu_abi::scene::SceneProgram::BloomDown`),
 /// as `viso_gpu_abi::scene::shade_bloom_down` computes it.
 pub fn scene_bloom_down_ir() -> ShaderIr {
@@ -3375,7 +3389,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 58] {
+pub fn scene_program_irs() -> [ShaderIr; 59] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3435,6 +3449,7 @@ pub fn scene_program_irs() -> [ShaderIr; 58] {
         scene_ssr_depth_down_ir(),
         scene_water_depth_ir(),
         scene_froxel_sum_ir(),
+        scene_behind_blur_ir(),
     ]
 }
 
@@ -10750,6 +10765,44 @@ float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 return source_tex.sample(linear_samp, uv, gradient2d(float2(0.0), float2(0.0)));";
 
+/// The blurred levels of the picture under the glass packed into their
+/// atlas: which level the atlas's texel holds, brought down from the
+/// half-size level (slot 7) by a box of one, four or sixteen bilinear taps.
+const SCENE_BEHIND_BLUR_FRAGMENT_BODY: &str = "\
+float4 occ = float4(u.occlusion);
+float2 texel = occ.yz;
+float2 size = float2(1.0) / texel;
+float2 atlas = ceil(size * float2(0.5, 0.75));
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 a = uv * atlas;
+int k = 4;
+if (a.y < size.y * 0.5) {
+    k = 1;
+} else if (a.x < size.x * 0.25) {
+    k = 2;
+} else if (a.x < size.x * 0.375) {
+    k = 3;
+}
+float2 corner = k == 1 ? float2(0.0)
+    : (k == 2 ? float2(0.0, 0.5) : (k == 3 ? float2(0.25, 0.5) : float2(0.375, 0.5))) * size;
+float2 extent = size * (k == 1 ? 0.5 : (k == 2 ? 0.25 : (k == 3 ? 0.125 : 0.0625)));
+float2 p = (a - corner) / extent;
+if (p.x > 1.0 || p.y > 1.0) {
+    return float4(0.0);
+}
+float2 half_texel = float2(1.0) / max(floor(size * 0.5), float2(1.0));
+int n = k == 4 ? 4 : (k == 3 ? 2 : 1);
+float4 sum = float4(0.0);
+for (int j = 0; j < n; ++j) {
+    for (int i = 0; i < n; ++i) {
+        float2 o = float2(float(2 * i - (n - 1)), float(2 * j - (n - 1)));
+        sum = sum + source_tex.sample(linear_samp, p + o * half_texel,
+            gradient2d(float2(0.0), float2(0.0)));
+    }
+}
+return sum / float(n * n);";
+
 const SCENE_GLASS_FRAGMENT_BODY: &str = concat!(
     scene_fragment_plain!(),
     scene_fragment_head!(),
@@ -10886,18 +10939,61 @@ if (thickness > 0.0) {
         }
     }
 }
-// What lies there, blurred on a disc by the roughness.
-float radius = roughness * roughness * 24.0;
+// What lies there, blurred on a disc by the roughness: through the level
+// whose texels the disc spans two of and the next, mixed between (the
+// picture itself in slot 7, its blurred levels in the atlas in slot 3).
+float radius = roughness * roughness * 32.0;
 float3 seen = float3(0.0);
 if (radius < 0.75) {
     seen = ao_tex.sample(linear_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
 } else {
-    for (int i = 0; i < 16; ++i) {
-        float r = sqrt((float(i) + 0.5) / 16.0) * radius;
+    float blevel = min(log2(max(radius * 0.5, 1.0)), 4.0);
+    float lk = floor(blevel);
+    float lw = blevel - lk;
+    float2 bsize = float2(1.0) / texel;
+    float2 batlas = ceil(bsize * float2(0.5, 0.75));
+    // The two levels' places in the atlas (the first unread at the
+    // picture's own level).
+    float2 lo_corner = lk < 1.5 ? float2(0.0)
+        : (lk < 2.5 ? float2(0.0, 0.5) : (lk < 3.5 ? float2(0.25, 0.5) : float2(0.375, 0.5))) * bsize;
+    float2 lo_extent = bsize * (lk < 1.5 ? 0.5 : (lk < 2.5 ? 0.25 : (lk < 3.5 ? 0.125 : 0.0625)));
+    float hk = lk + 1.0;
+    float2 hi_corner = hk < 1.5 ? float2(0.0)
+        : (hk < 2.5 ? float2(0.0, 0.5) : (hk < 3.5 ? float2(0.25, 0.5) : float2(0.375, 0.5))) * bsize;
+    float2 hi_extent = bsize * (hk < 1.5 ? 0.5 : (hk < 2.5 ? 0.25 : (hk < 3.5 ? 0.125 : 0.0625)));
+    bool both = lk < 4.0 && lw > 0.0;
+    // Each level's place in the atlas's coordinates, and the bounds a tap
+    // keeps within there, half a texel in from its edges.
+    float2 lo_at = lo_corner / batlas;
+    float2 lo_size = lo_extent / batlas;
+    float2 lo_min = (lo_corner + float2(0.5)) / batlas;
+    float2 lo_max = max(lo_corner + lo_extent - float2(0.5), lo_corner + float2(0.5)) / batlas;
+    float2 hi_at = hi_corner / batlas;
+    float2 hi_size = hi_extent / batlas;
+    float2 hi_min = (hi_corner + float2(0.5)) / batlas;
+    float2 hi_max = max(hi_corner + hi_extent - float2(0.5), hi_corner + float2(0.5)) / batlas;
+    float3 lo_seen = float3(0.0);
+    float3 hi_seen = float3(0.0);
+    for (int i = 0; i < 8; ++i) {
+        float r = sqrt((float(i) + 0.5) / 8.0) * radius;
         float ang = float(i) * 2.399963;
         float2 at = uv + float2(cos(ang) * r * texel.x, sin(ang) * r * texel.y);
-        seen = seen + ao_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))).xyz * 0.0625;
+        if (lk < 0.5) {
+            lo_seen = lo_seen + ao_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))).xyz * 0.125;
+        } else {
+            lo_seen = lo_seen + occlusion_tex.sample(material_samp, clamp(lo_at + at * lo_size, lo_min, lo_max),
+                gradient2d(float2(0.0), float2(0.0))).xyz * 0.125;
+        }
+        // The next level, its texels twice as wide, takes half the taps.
+        if (both && i < 4) {
+            float hr = sqrt((float(i) + 0.5) / 4.0) * radius;
+            float hang = float(i) * 2.399963 + 1.2;
+            float2 hat = uv + float2(cos(hang) * hr * texel.x, sin(hang) * hr * texel.y);
+            hi_seen = hi_seen + occlusion_tex.sample(material_samp, clamp(hi_at + hat * hi_size, hi_min, hi_max),
+                gradient2d(float2(0.0), float2(0.0))).xyz * 0.25;
+        }
     }
+    seen = lk < 4.0 && lw > 0.0 ? mix(lo_seen, hi_seen, lw) : lo_seen;
 }
 float4 ambient = float4(u.ambient);
 bool hdr = ambient.w > 0.5;

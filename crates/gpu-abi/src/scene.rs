@@ -251,8 +251,9 @@ pub enum SceneProgram {
     /// drawn over a copy of the picture under it (texture slot 7) that it
     /// refracts, absorbs, blurs by its roughness and reflects the sun and
     /// the environment over; hidden where the view's depth (slot 9,
-    /// [`pack_depth`]ed `1 - z`) holds something nearer. Its bind group is
-    /// the mesh program's but for those two slots.
+    /// [`pack_depth`]ed `1 - z`) holds something nearer; a rough one blurs
+    /// through the levels of that picture in slot 3. Its bind group is the
+    /// mesh program's but for those three slots.
     Glass = 37,
     /// The picture under the glass copied into the glass's target
     /// ([`shade_behind`]): slot 7 as it is, over the whole target.
@@ -364,11 +365,16 @@ pub enum SceneProgram {
     /// light each slice of the march (slot 5) scatters, dimmed by the
     /// slices before it. Uniform slot 1 holds the [`ShaftUniforms`].
     FroxelSum = 62,
+    /// The blurred levels of the picture under the glass packed into their
+    /// atlas ([`shade_behind_blur`], [`blur_atlas_size`]): each brought down
+    /// a half at a time beforehand by [`Behind`](Self::Behind), read here
+    /// from slots 7, 5, 6 and 4. The glass reads the atlas in slot 3.
+    BehindBlur = 63,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 63] = [
+    pub const ALL: [SceneProgram; 64] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -432,6 +438,7 @@ impl SceneProgram {
         SceneProgram::SsrDepthDown,
         SceneProgram::WaterDepth,
         SceneProgram::FroxelSum,
+        SceneProgram::BehindBlur,
     ];
 
     /// The vertex layout it reads.
@@ -538,6 +545,7 @@ impl SceneProgram {
                 | SceneProgram::FroxelSum
                 | SceneProgram::Ssr
                 | SceneProgram::Behind
+                | SceneProgram::BehindBlur
                 | SceneProgram::Trace
                 | SceneProgram::TraceShow
                 | SceneProgram::TraceGuide
@@ -2360,7 +2368,9 @@ mod trace;
 mod water;
 
 pub use decal::{affine_inverse, shade_decal};
-pub use glass::{shade_behind, shade_glass};
+pub use glass::{
+    BLUR_LEVELS, blur_atlas_size, glass_blurs, shade_behind, shade_behind_blur, shade_glass,
+};
 pub use grass::{GrassVertex, grass_tile, grass_vertex, shade_grass};
 pub use hooks::{CpuHooks, HOOK_PARAMS, HOOKED_MATERIAL_SIZE, HookPoint, Hooked, SurfaceHooks};
 pub use impostor::{

@@ -25,11 +25,20 @@ const BEHIND_SLOT: usize = 7;
 /// The texture slot of the view's depth the glass reads.
 const DEPTH_SLOT: usize = 9;
 
-/// How many taps a rough pane's blur takes, on a golden-angle spiral.
-const BLUR_TAPS: usize = 16;
+/// How many taps a rough pane's blur takes at the finer of the two levels
+/// it reads, on a golden-angle spiral (half as many at the coarser).
+const BLUR_TAPS: usize = 8;
 
 /// How wide the blur of a fully rough pane is, in pixels.
-const BLUR_PIXELS: f32 = 24.0;
+const BLUR_PIXELS: f32 = 32.0;
+
+/// The texture slot of the blurred levels of the picture under the glass
+/// ([`blur_atlas_size`]): the occlusion map's, which glass does not read.
+const BLUR_SLOT: usize = 3;
+
+/// The levels of the picture under the glass its blur reads past the
+/// picture itself: a half, a quarter, an eighth and a sixteenth of its size.
+pub const BLUR_LEVELS: usize = 4;
 
 /// How shallow flowing water foams, in world units.
 const FOAM_DEPTH: f32 = 0.35;
@@ -45,6 +54,136 @@ const WATER_REACH: f32 = 1000.0;
 pub fn shade_behind(ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
     let uv = [ndc[0] * 0.5 + 0.5, 0.5 - ndc[1] * 0.5];
     tex.sample(BEHIND_SLOT, uv, [0.0; 2], [0.0; 2])
+}
+
+/// Whether glass of `roughness` (its material's, before its map) blurs
+/// what lies under it at all, so reads the blurred levels.
+pub fn glass_blurs(roughness: f32) -> bool {
+    roughness * roughness * BLUR_PIXELS >= 0.75
+}
+
+/// The texels across and down of the atlas of the blurred levels of a
+/// picture `size` texels across and down: the half-size level, the others
+/// side by side under it.
+pub fn blur_atlas_size(size: [u32; 2]) -> [u32; 2] {
+    [size[0].div_ceil(2), (size[1] * 3).div_ceil(4)]
+}
+
+/// Where level `k` (1 to [`BLUR_LEVELS`]) of a picture `size` texels
+/// across and down (as floats) lies in the blur atlas, in its texels: its
+/// corner and its extent.
+fn blur_rect(k: usize, size: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let (w, h) = (size[0], size[1]);
+    match k {
+        1 => ([0.0, 0.0], [w * 0.5, h * 0.5]),
+        2 => ([0.0, h * 0.5], [w * 0.25, h * 0.25]),
+        3 => ([w * 0.25, h * 0.5], [w * 0.125, h * 0.125]),
+        _ => ([w * 0.375, h * 0.5], [w * 0.0625, h * 0.0625]),
+    }
+}
+
+/// The blur atlas's coordinates of picture coordinates `p` at level `k`,
+/// within its texels there, for a picture of texel `texel`.
+fn blur_uv(p: [f32; 2], k: usize, texel: [f32; 2]) -> [f32; 2] {
+    let size = [1.0 / texel[0], 1.0 / texel[1]];
+    let atlas = [(size[0] * 0.5).ceil(), (size[1] * 0.75).ceil()];
+    let (corner, extent) = blur_rect(k, size);
+    core::array::from_fn(|i| {
+        let lo = (corner[i] + 0.5) / atlas[i];
+        let hi = (corner[i] + extent[i] - 0.5).max(corner[i] + 0.5) / atlas[i];
+        (corner[i] / atlas[i] + p[i] * (extent[i] / atlas[i])).clamp(lo, hi)
+    })
+}
+
+/// The blur atlas at clip-space `ndc` of it: each level's place holding
+/// that level, brought down from the half-size level in slot 7 (drawn
+/// beforehand from the picture under the glass) by a box of its texels,
+/// one, four or sixteen bilinear taps of two by two; nothing outside the
+/// levels. The frame's texel is the picture's.
+pub fn shade_behind_blur(
+    frame: &FrameUniforms,
+    ndc: [f32; 2],
+    tex: &dyn SceneTextures,
+) -> [f32; 4] {
+    let texel = [frame.occlusion[1], frame.occlusion[2]];
+    let size = [1.0 / texel[0], 1.0 / texel[1]];
+    let atlas = [(size[0] * 0.5).ceil(), (size[1] * 0.75).ceil()];
+    let uv = [ndc[0] * 0.5 + 0.5, 0.5 - ndc[1] * 0.5];
+    let a = [uv[0] * atlas[0], uv[1] * atlas[1]];
+    let k = if a[1] < size[1] * 0.5 {
+        1
+    } else if a[0] < size[0] * 0.25 {
+        2
+    } else if a[0] < size[0] * 0.375 {
+        3
+    } else {
+        4
+    };
+    let (corner, extent) = blur_rect(k, size);
+    let p = [
+        (a[0] - corner[0]) / extent[0],
+        (a[1] - corner[1]) / extent[1],
+    ];
+    if p[0] > 1.0 || p[1] > 1.0 {
+        return [0.0; 4];
+    }
+    // The half-size level's texel, and the taps across a side.
+    let half = [
+        1.0 / (size[0] * 0.5).floor().max(1.0),
+        1.0 / (size[1] * 0.5).floor().max(1.0),
+    ];
+    let n = [1usize, 1, 2, 4][k - 1];
+    let mut sum = [0.0f32; 4];
+    for j in 0..n {
+        for i in 0..n {
+            let o = [
+                (2 * i) as f32 - (n - 1) as f32,
+                (2 * j) as f32 - (n - 1) as f32,
+            ];
+            let c = tex.sample(
+                BEHIND_SLOT,
+                [p[0] + o[0] * half[0], p[1] + o[1] * half[1]],
+                [0.0; 2],
+                [0.0; 2],
+            );
+            for (s, c) in sum.iter_mut().zip(c) {
+                *s += c;
+            }
+        }
+    }
+    let w = 1.0 / (n * n) as f32;
+    sum.map(|s| s * w)
+}
+
+/// What lies under the glass about picture coordinates `uv` blurred on a
+/// disc `radius` pixels wide, at level `k` of the blur (`0` the picture
+/// itself, slot 7; past it the blur atlas, slot 3), in `taps` taps on a
+/// golden-angle spiral turned by `turn`.
+fn blurred_at(
+    tex: &dyn SceneTextures,
+    uv: [f32; 2],
+    radius: f32,
+    (k, taps, turn): (usize, usize, f32),
+    texel: [f32; 2],
+) -> [f32; 3] {
+    let mut seen = [0.0f32; 3];
+    for i in 0..taps {
+        let r = ((i as f32 + 0.5) / taps as f32).sqrt() * radius;
+        let a = i as f32 * 2.399_963 + turn;
+        let at = [
+            uv[0] + a.cos() * r * texel[0],
+            uv[1] + a.sin() * r * texel[1],
+        ];
+        let c = if k == 0 {
+            tex.sample(BEHIND_SLOT, at, [0.0; 2], [0.0; 2])
+        } else {
+            tex.sample(BLUR_SLOT, blur_uv(at, k, texel), [0.0; 2], [0.0; 2])
+        };
+        for (s, c) in seen.iter_mut().zip(c) {
+            *s += c / taps as f32;
+        }
+    }
+    seen
 }
 
 #[inline]
@@ -224,24 +363,25 @@ pub fn shade_glass(
     }
     // What lies there, blurred on a disc by the roughness.
     let radius = roughness * roughness * BLUR_PIXELS;
-    let mut seen = [0.0f32; 3];
-    if radius < 0.75 {
+    let mut seen = if radius < 0.75 {
         let c = tex.sample(BEHIND_SLOT, uv, [0.0; 2], [0.0; 2]);
-        seen = [c[0], c[1], c[2]];
+        [c[0], c[1], c[2]]
     } else {
-        for i in 0..BLUR_TAPS {
-            let r = ((i as f32 + 0.5) / BLUR_TAPS as f32).sqrt() * radius;
-            let a = i as f32 * 2.399_963;
-            let at = [
-                uv[0] + a.cos() * r * texel[0],
-                uv[1] + a.sin() * r * texel[1],
-            ];
-            let c = tex.sample(BEHIND_SLOT, at, [0.0; 2], [0.0; 2]);
-            for (s, c) in seen.iter_mut().zip(c) {
-                *s += c / BLUR_TAPS as f32;
-            }
+        // The level whose texels the disc spans two of, and the next,
+        // mixed between.
+        let level = (radius * 0.5).max(1.0).log2().min(BLUR_LEVELS as f32);
+        let k = level.floor() as usize;
+        let lo = blurred_at(tex, uv, radius, (k, BLUR_TAPS, 0.0), texel);
+        let w = level - k as f32;
+        if k < BLUR_LEVELS && w > 0.0 {
+            // The next level, its texels twice as wide, takes half the
+            // taps.
+            let hi = blurred_at(tex, uv, radius, (k + 1, BLUR_TAPS / 2, 1.2), texel);
+            core::array::from_fn(|i| lo[i] + (hi[i] - lo[i]) * w)
+        } else {
+            lo
         }
-    }
+    };
     let hdr = frame.past_white();
     if !hdr {
         seen = untonemap(seen);

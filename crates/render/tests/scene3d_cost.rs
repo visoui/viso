@@ -1262,6 +1262,13 @@ fn what_glass_costs() {
                     ..Material::glass([0.8, 0.9, 1.0])
                 }),
             ),
+            (
+                "frosted glass floor",
+                Floor::Of(Material {
+                    roughness: 1.0,
+                    ..Material::glass([0.8, 0.9, 1.0])
+                }),
+            ),
         ] {
             run_through_with(
                 name,

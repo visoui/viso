@@ -24,9 +24,9 @@ use crate::scene::{
     SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
     TaaUniforms, TraceUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse,
     bend_normal, grass_vertex, impostor_corner, impostor_dominant, line_vertex, normalize,
-    particle_vertex, shade_ao, shade_ao_blur, shade_ao_depth_down, shade_behind, shade_bloom_down,
-    shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather,
-    shade_froxel_sum, shade_gi, shade_glass, shade_grass, shade_lightmap_bake,
+    particle_vertex, shade_ao, shade_ao_blur, shade_ao_depth_down, shade_behind, shade_behind_blur,
+    shade_bloom_down, shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down,
+    shade_dof_gather, shade_froxel_sum, shade_gi, shade_glass, shade_grass, shade_lightmap_bake,
     shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask,
     shade_lightmap_pack, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
     shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
@@ -1094,6 +1094,7 @@ fn shade(
         }
         SceneProgram::Glass => shade_glass(draw.frame, draw.material, &fragment, draw.bound),
         SceneProgram::Behind => Some(shade_behind(ndc, draw.bound)),
+        SceneProgram::BehindBlur => Some(shade_behind_blur(draw.frame, ndc, draw.bound)),
         SceneProgram::Particles => {
             shade_particle(draw.frame, draw.particles, &fragment, draw.bound)
         }
