@@ -2052,6 +2052,8 @@ fn gpu_format(format: TextureFormat) -> &'static str {
         TextureFormat::Depth32Float => "r32float",
         TextureFormat::Bc1RgbaUnorm => "bc1-rgba-unorm",
         TextureFormat::Bc3RgbaUnorm => "bc3-rgba-unorm",
+        TextureFormat::Bc4RUnorm => "bc4-r-unorm",
+        TextureFormat::Bc5RgUnorm => "bc5-rg-unorm",
         TextureFormat::Bc7RgbaUnorm => "bc7-rgba-unorm",
         TextureFormat::Etc2Rgb8Unorm => "etc2-rgb8unorm",
         TextureFormat::Etc2Rgb8A1Unorm => "etc2-rgb8a1unorm",

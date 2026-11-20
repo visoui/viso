@@ -141,6 +141,14 @@ fn encode_block(format: TextureFormat, texels: &[[u8; 4]], effort: Effort, out: 
     match format {
         TextureFormat::Bc1RgbaUnorm => out.copy_from_slice(&bc::encode_bc1(&four(texels), effort)),
         TextureFormat::Bc3RgbaUnorm => out.copy_from_slice(&bc::encode_bc3(&four(texels), effort)),
+        TextureFormat::Bc4RUnorm => {
+            let red: [u8; 16] = core::array::from_fn(|i| texels[i][0]);
+            out.copy_from_slice(&bc::encode_bc4(&red, effort));
+        }
+        TextureFormat::Bc5RgUnorm => {
+            let rg: [[u8; 2]; 16] = core::array::from_fn(|i| [texels[i][0], texels[i][1]]);
+            out.copy_from_slice(&bc::encode_bc5(&rg, effort));
+        }
         TextureFormat::Bc7RgbaUnorm => out.copy_from_slice(&bc::encode_bc7(&four(texels), effort)),
         TextureFormat::Etc2Rgb8Unorm => {
             out.copy_from_slice(&etc::encode_etc2_rgb(&four(texels), effort));
@@ -219,6 +227,16 @@ fn decode_block(format: TextureFormat, bytes: &[u8], out: &mut [[u8; 4]]) {
     match format {
         TextureFormat::Bc1RgbaUnorm => out.copy_from_slice(&bc::decode_bc1(&eight(bytes))),
         TextureFormat::Bc3RgbaUnorm => out.copy_from_slice(&bc::decode_bc3(&sixteen(bytes))),
+        TextureFormat::Bc4RUnorm => {
+            for (o, r) in out.iter_mut().zip(bc::decode_bc4(&eight(bytes))) {
+                *o = [r, 0, 0, 255];
+            }
+        }
+        TextureFormat::Bc5RgUnorm => {
+            for (o, [r, g]) in out.iter_mut().zip(bc::decode_bc5(&sixteen(bytes))) {
+                *o = [r, g, 0, 255];
+            }
+        }
         TextureFormat::Bc7RgbaUnorm => out.copy_from_slice(&bc::decode_bc7(&sixteen(bytes))),
         TextureFormat::Etc2Rgb8Unorm => out.copy_from_slice(&etc::decode_etc2_rgb(&eight(bytes))),
         TextureFormat::Etc2Rgb8A1Unorm => {

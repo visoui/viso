@@ -48,6 +48,8 @@ fn sampled(gpu: &impl GpuBackend) -> Vec<TextureFormat> {
         F::Rgba5551Unorm,
         F::Bc1RgbaUnorm,
         F::Bc3RgbaUnorm,
+        F::Bc4RUnorm,
+        F::Bc5RgUnorm,
         F::Bc7RgbaUnorm,
         F::Etc2Rgb8Unorm,
         F::Etc2Rgb8A1Unorm,
@@ -91,6 +93,17 @@ fn draw<B: GpuBackend>(gpu: &mut B, texture: TextureId) -> TextureId {
     target
 }
 
+/// The linear 8-bit value an sRGB target's `v` stores.
+fn linear_of(v: u8) -> u8 {
+    let e = f32::from(v) / 255.0;
+    let l = if e <= 0.040_45 {
+        e / 12.92
+    } else {
+        ((e + 0.055) / 1.055).powf(2.4)
+    };
+    (l * 255.0).round() as u8
+}
+
 /// The largest channel difference between BGRA8 `drawn` and RGBA8 `decoded`.
 fn worst(drawn: &[u8], decoded: &[[u8; 4]]) -> (u8, usize) {
     let mut worst = (0, 0);
@@ -119,6 +132,10 @@ fn every_format_draws_as_it_decodes<B: GpuBackend>(
         let data = codec::encode(format, SIZE, SIZE, &texels, Effort::Fast);
         assert_eq!(data.len(), format.data_size(SIZE, SIZE), "{format:?}");
         let decoded = codec::decode(format, SIZE, SIZE, &data).expect("decodes");
+        // A data format (BC4, BC5) samples its values as they are, which
+        // the sRGB target encodes: they are compared decoded back, within a
+        // level more for the round trip.
+        let data_format = format.is_compressed() && format.srgb().is_none();
         // A color image: its sRGB variant, where the format has one.
         let desc = TextureDesc {
             width: SIZE,
@@ -130,10 +147,18 @@ fn every_format_draws_as_it_decodes<B: GpuBackend>(
         // As an embedded converted image is: borrowed for the program's life.
         let texture = gpu.create_texture_static(&desc, Box::leak(data.into_boxed_slice()));
         let target = draw(gpu, texture);
-        let (diff, at) = worst(&read(gpu, target), &decoded);
+        let mut drawn = read(gpu, target);
+        if data_format {
+            for t in drawn.as_chunks_mut::<4>().0 {
+                for c in &mut t[..3] {
+                    *c = linear_of(*c);
+                }
+            }
+        }
+        let (diff, at) = worst(&drawn, &decoded);
         println!("{format:?}: the device and the decoder differ by at most {diff}");
         assert!(
-            diff <= tolerance(format),
+            diff <= tolerance(format) + u8::from(data_format),
             "{format:?}: the device and the decoder differ by {diff} at texel {at}"
         );
     }

@@ -2640,6 +2640,8 @@ fn pixel_format(f: TextureFormat) -> MTLPixelFormat {
         TextureFormat::Depth32Float => MTLPixelFormat::Depth32Float,
         TextureFormat::Bc1RgbaUnorm => MTLPixelFormat::BC1_RGBA,
         TextureFormat::Bc3RgbaUnorm => MTLPixelFormat::BC3_RGBA,
+        TextureFormat::Bc4RUnorm => MTLPixelFormat::BC4_RUnorm,
+        TextureFormat::Bc5RgUnorm => MTLPixelFormat::BC5_RGUnorm,
         TextureFormat::Bc7RgbaUnorm => MTLPixelFormat::BC7_RGBAUnorm,
         TextureFormat::Etc2Rgb8Unorm => MTLPixelFormat::ETC2_RGB8,
         TextureFormat::Etc2Rgb8A1Unorm => MTLPixelFormat::ETC2_RGB8A1,

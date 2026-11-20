@@ -4200,6 +4200,8 @@ fn dxgi_format(format: TextureFormat) -> DXGI_FORMAT {
         TextureFormat::Depth32Float => DXGI_FORMAT_R32_FLOAT,
         TextureFormat::Bc1RgbaUnorm => DXGI_FORMAT_BC1_UNORM,
         TextureFormat::Bc3RgbaUnorm => DXGI_FORMAT_BC3_UNORM,
+        TextureFormat::Bc4RUnorm => DXGI_FORMAT_BC4_UNORM,
+        TextureFormat::Bc5RgUnorm => DXGI_FORMAT_BC5_UNORM,
         TextureFormat::Bc7RgbaUnorm => DXGI_FORMAT_BC7_UNORM,
         TextureFormat::Bgra8UnormSrgb => DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
         TextureFormat::Rgba8UnormSrgb => DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
@@ -4254,6 +4256,8 @@ fn sampled_formats(device: &ID3D12Device) -> SampledFormats {
     if [
         DXGI_FORMAT_BC1_UNORM,
         DXGI_FORMAT_BC3_UNORM,
+        DXGI_FORMAT_BC4_UNORM,
+        DXGI_FORMAT_BC5_UNORM,
         DXGI_FORMAT_BC7_UNORM,
     ]
     .into_iter()

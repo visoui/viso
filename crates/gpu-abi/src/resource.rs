@@ -73,6 +73,12 @@ pub enum TextureFormat {
     Bc3RgbaUnorm,
     /// [`Bc3RgbaUnorm`](Self::Bc3RgbaUnorm), sRGB-encoded.
     Bc3RgbaUnormSrgb,
+    /// BC4: 4×4 texels of one channel in 8 bytes, two 8-bit endpoints and
+    /// 3-bit indices; sampled as red over opaque black.
+    Bc4RUnorm,
+    /// BC5: 4×4 texels of two channels in 16 bytes, a BC4 block each (a
+    /// normal map's X and Y); sampled as red and green over opaque black.
+    Bc5RgUnorm,
     /// BC7: 4×4 texels in 16 bytes, eight modes of partitioned endpoints.
     Bc7RgbaUnorm,
     /// [`Bc7RgbaUnorm`](Self::Bc7RgbaUnorm), sRGB-encoded.
@@ -189,9 +195,11 @@ impl TextureFormat {
             TextureFormat::Rgba32Float => (1, 1, 16),
             TextureFormat::Depth32Float => (1, 1, 4),
             TextureFormat::Bc1RgbaUnorm
+            | TextureFormat::Bc4RUnorm
             | TextureFormat::Etc2Rgb8Unorm
             | TextureFormat::Etc2Rgb8A1Unorm => (4, 4, 8),
             TextureFormat::Bc3RgbaUnorm
+            | TextureFormat::Bc5RgUnorm
             | TextureFormat::Bc7RgbaUnorm
             | TextureFormat::Etc2Rgba8Unorm
             | TextureFormat::Astc4x4Unorm => (4, 4, 16),
@@ -239,6 +247,8 @@ impl TextureFormat {
             TextureFormat::Rgba5551Unorm => SampledFormats::RGBA5551,
             TextureFormat::Bc1RgbaUnorm
             | TextureFormat::Bc3RgbaUnorm
+            | TextureFormat::Bc4RUnorm
+            | TextureFormat::Bc5RgUnorm
             | TextureFormat::Bc7RgbaUnorm => SampledFormats::BC,
             TextureFormat::Etc2Rgb8Unorm
             | TextureFormat::Etc2Rgb8A1Unorm

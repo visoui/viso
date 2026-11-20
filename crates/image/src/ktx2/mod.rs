@@ -387,7 +387,8 @@ impl<'a> Ktx2<'a> {
     }
 
     /// The format level `k` takes on a device that samples `sampled`: the
-    /// file's own when the device samples it, UASTC as ASTC 4×4, BC7 or
+    /// file's own when the device samples it (BC4 and BC5 included), UASTC
+    /// as ASTC 4×4, BC7 or
     /// ETC2 in that order when whole blocks cover the level, else RGBA8.
     pub fn format_for(&self, k: usize, sampled: SampledFormats) -> TextureFormat {
         let (w, h) = level_size(self.width, self.height, k as u32);
@@ -399,6 +400,8 @@ impl<'a> Ktx2<'a> {
             {
                 f
             }
+            Ktx2Content::Bc4 if sampled.contains(SampledFormats::BC) => TextureFormat::Bc4RUnorm,
+            Ktx2Content::Bc5 if sampled.contains(SampledFormats::BC) => TextureFormat::Bc5RgUnorm,
             Ktx2Content::Uastc if whole && sampled.contains(SampledFormats::ASTC) => {
                 TextureFormat::Astc4x4Unorm
             }
@@ -432,6 +435,8 @@ impl<'a> Ktx2<'a> {
         let refused = || bad("level does not turn into that format");
         match self.content {
             Ktx2Content::Texels(f) if f == format => Ok(data.into_owned()),
+            Ktx2Content::Bc4 if format == TextureFormat::Bc4RUnorm => Ok(data.into_owned()),
+            Ktx2Content::Bc5 if format == TextureFormat::Bc5RgUnorm => Ok(data.into_owned()),
             Ktx2Content::Uastc => uastc::transcode_uastc(format, w, h, &data).ok_or_else(refused),
             _ if format != TextureFormat::Rgba8Unorm => Err(refused()),
             Ktx2Content::Texels(f) => codec::decode(f, w, h, &data)

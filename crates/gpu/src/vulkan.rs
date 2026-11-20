@@ -4895,6 +4895,8 @@ fn vk_format(format: TextureFormat) -> vk::Format {
         TextureFormat::Depth32Float => vk::Format::D32_SFLOAT,
         TextureFormat::Bc1RgbaUnorm => vk::Format::BC1_RGBA_UNORM_BLOCK,
         TextureFormat::Bc3RgbaUnorm => vk::Format::BC3_UNORM_BLOCK,
+        TextureFormat::Bc4RUnorm => vk::Format::BC4_UNORM_BLOCK,
+        TextureFormat::Bc5RgUnorm => vk::Format::BC5_UNORM_BLOCK,
         TextureFormat::Bc7RgbaUnorm => vk::Format::BC7_UNORM_BLOCK,
         TextureFormat::Etc2Rgb8Unorm => vk::Format::ETC2_R8G8B8_UNORM_BLOCK,
         TextureFormat::Etc2Rgb8A1Unorm => vk::Format::ETC2_R8G8B8A1_UNORM_BLOCK,

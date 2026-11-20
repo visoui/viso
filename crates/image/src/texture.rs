@@ -49,7 +49,7 @@ pub fn is_texture(bytes: &[u8]) -> bool {
 }
 
 /// The formats a converted image may hold, by their stable code.
-const CODES: [(u8, TextureFormat); 14] = [
+const CODES: [(u8, TextureFormat); 16] = [
     (1, TextureFormat::Rgba8Unorm),
     (2, TextureFormat::Bgra8Unorm),
     (3, TextureFormat::Rgb565Unorm),
@@ -58,6 +58,8 @@ const CODES: [(u8, TextureFormat); 14] = [
     (16, TextureFormat::Bc1RgbaUnorm),
     (17, TextureFormat::Bc3RgbaUnorm),
     (18, TextureFormat::Bc7RgbaUnorm),
+    (19, TextureFormat::Bc4RUnorm),
+    (20, TextureFormat::Bc5RgUnorm),
     (32, TextureFormat::Etc2Rgb8Unorm),
     (33, TextureFormat::Etc2Rgb8A1Unorm),
     (34, TextureFormat::Etc2Rgba8Unorm),

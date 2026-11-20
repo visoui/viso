@@ -1400,6 +1400,8 @@ fn texture_format(format: TextureFormat) -> (GLenum, GLenum, GLenum) {
         TextureFormat::Depth32Float => (GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT),
         TextureFormat::Bc1RgbaUnorm => (GL_COMPRESSED_RGBA_S3TC_DXT1_EXT, 0, 0),
         TextureFormat::Bc3RgbaUnorm => (GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 0, 0),
+        TextureFormat::Bc4RUnorm => (GL_COMPRESSED_RED_RGTC1_EXT, 0, 0),
+        TextureFormat::Bc5RgUnorm => (GL_COMPRESSED_RED_GREEN_RGTC2_EXT, 0, 0),
         TextureFormat::Bc7RgbaUnorm => (GL_COMPRESSED_RGBA_BPTC_UNORM_EXT, 0, 0),
         TextureFormat::Etc2Rgb8Unorm => (GL_COMPRESSED_RGB8_ETC2, 0, 0),
         TextureFormat::Etc2Rgb8A1Unorm => (GL_COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2, 0, 0),
@@ -1424,7 +1426,7 @@ fn texture_format(format: TextureFormat) -> (GLenum, GLenum, GLenum) {
 
 /// The formats beyond the baseline the current context samples: ETC2 is core
 /// in OpenGL ES 3.0; ASTC and BC come with their extensions (BC needs S3TC
-/// and its sRGB variants for BC1/BC3 and BPTC for BC7). None of the packed
+/// and its sRGB variants for BC1/BC3, RGTC for BC4/BC5 and BPTC for BC7). None of the packed
 /// 16-bit ones: they have no sRGB variant to decode a sample.
 fn sampled_formats(has: &dyn Fn(&str) -> bool) -> SampledFormats {
     let mut sampled = SampledFormats::ETC2;
@@ -1433,6 +1435,7 @@ fn sampled_formats(has: &dyn Fn(&str) -> bool) -> SampledFormats {
     }
     if has("GL_EXT_texture_compression_s3tc")
         && has("GL_EXT_texture_compression_s3tc_srgb")
+        && has("GL_EXT_texture_compression_rgtc")
         && has("GL_EXT_texture_compression_bptc")
     {
         sampled |= SampledFormats::BC;
