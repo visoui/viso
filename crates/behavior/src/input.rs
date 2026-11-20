@@ -117,9 +117,30 @@ schema_enum! {
 }
 
 schema_enum! {
-    /// An axis of the move vector: `move_x` is right, `move_z` forward.
-    InputAxis = "viso::input::InputAxis" { MoveX = "move_x", MoveZ = "move_z" }
+    /// An input axis a tick reads: the move vector's `move_x` (right) and
+    /// `move_z` (forward), then the analog axes: the right stick as `look_x`
+    /// (right) and `look_y` (up), the triggers `0..=1`, a wheel's `steering`
+    /// (`-1..=1`, right) and pedals `0..=1`, and a flight stick's `roll`,
+    /// `pitch` and `yaw` (`-1..=1`) and `throttle` (`0..=1`).
+    InputAxis = "viso::input::InputAxis" {
+        MoveX = "move_x", MoveZ = "move_z", LookX = "look_x", LookY = "look_y",
+        LeftTrigger = "left_trigger", RightTrigger = "right_trigger",
+        Steering = "steering", Gas = "gas", Brake = "brake", Clutch = "clutch",
+        Roll = "roll", Pitch = "pitch", Yaw = "yaw", Throttle = "throttle",
+    }
 }
+
+impl InputAxis {
+    /// How many analog axes follow the move vector's two.
+    pub const ANALOG: usize = 12;
+
+    /// The analog axis' index, `None` for the move vector's.
+    pub fn analog(self) -> Option<usize> {
+        (self as usize).checked_sub(2)
+    }
+}
+
+const _: () = assert!(InputAxis::VARIANTS.len() == 2 + InputAxis::ANALOG);
 
 const _: () = assert!(Key::VARIANTS.len() <= 64);
 const _: () = assert!(PadButton::VARIANTS.len() <= 32);

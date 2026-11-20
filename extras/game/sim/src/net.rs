@@ -254,15 +254,15 @@ impl Track {
 }
 
 /// The tag a packet starts with after its protocol header.
-const MAGIC: [u8; 4] = *b"GNP2";
+const MAGIC: [u8; 4] = *b"GNP3";
 /// The most inputs one packet repeats.
 const PACKET_INPUTS: usize = 128;
 /// The confirmed hashes kept, and how many recent ones a packet carries.
 const HASHES_KEPT: usize = 64;
 const PACKET_HASHES: usize = 4;
 /// The bytes a packet's input takes: its held, pressed and released bits and
-/// two words of axes.
-const INPUT_BYTES: usize = 5 * 8;
+/// two words of move axes and three of analog axes.
+const INPUT_BYTES: usize = 8 * 8;
 /// The ticks past the current one a peer's inputs and hashes may reach:
 /// later ones are dropped, so a peer cannot grow the session without bound.
 const HORIZON: u64 = 1024;
@@ -564,6 +564,9 @@ impl RollbackSession {
             enc.write_u64(input.released);
             enc.write_u64(input.axes[0]);
             enc.write_u64(input.axes[1]);
+            for word in input.analog_words() {
+                enc.write_u64(word);
+            }
         }
         let hashes = self.hashes.iter().rev().take(PACKET_HASHES);
         enc.write_varint(hashes.len() as u64);
@@ -831,10 +834,13 @@ impl fmt::Debug for RollbackSession {
 fn tick_input(bytes: &[u8; INPUT_BYTES]) -> TickInput {
     let words = bytes.as_chunks::<8>().0;
     let word = |i: usize| u64::from_le_bytes(words[i]);
-    TickInput {
+    let mut input = TickInput {
         held: word(0),
         pressed: word(1),
         released: word(2),
         axes: [word(3), word(4)],
-    }
+        ..TickInput::default()
+    };
+    input.set_analog_words([word(5), word(6), word(7)]);
+    input
 }

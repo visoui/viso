@@ -29,7 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use viso_behavior::aot::NativeCode;
-use viso_behavior::input::{Key as GameKey, PadStick};
+use viso_behavior::input::{InputAxis, Key as GameKey, PadStick};
 use viso_behavior::native::{Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Module, Value, Vm};
@@ -1053,17 +1053,34 @@ impl GameSession {
 struct GameClient(Rc<RefCell<GameSession>>, f32, GamePads, crate::editor::Wake);
 
 /// The gamepads a game reads, merged into its one local player: a button is
-/// held while any pad holds it, and each stick reads the pad pushing it
-/// furthest.
+/// held while any pad holds it, each stick reads the pad pushing it
+/// furthest, and each trigger, wheel, pedal or flight-stick axis the pad
+/// furthest from rest.
 #[derive(Default)]
 struct GamePads {
     pads: Vec<(GamepadId, GamepadState)>,
     /// What the scheduler was last told.
     held: u32,
     sticks: [[f32; 2]; 2],
+    /// The triggers, then the axes by `GamepadAxis`.
+    axes: [f32; 10],
 }
 
 impl GamePads {
+    /// The scheduler's axis for each of `axes`.
+    const AXES: [InputAxis; 10] = [
+        InputAxis::LeftTrigger,
+        InputAxis::RightTrigger,
+        InputAxis::Steering,
+        InputAxis::Gas,
+        InputAxis::Brake,
+        InputAxis::Clutch,
+        InputAxis::Roll,
+        InputAxis::Pitch,
+        InputAxis::Yaw,
+        InputAxis::Throttle,
+    ];
+
     fn apply(&mut self, event: &GamepadEvent, scheduler: &mut Scheduler) {
         match event {
             GamepadEvent::Changed(id, state) => {
@@ -1095,6 +1112,21 @@ impl GamePads {
             }
         }
         self.sticks = sticks;
+        let mut axes = [0.0f32; 10];
+        for (_, s) in &self.pads {
+            let read = [s.left_trigger, s.right_trigger];
+            for (a, v) in axes.iter_mut().zip(read.into_iter().chain(s.axes)) {
+                if v.abs() > a.abs() {
+                    *a = v;
+                }
+            }
+        }
+        for (i, &v) in axes.iter().enumerate() {
+            if v != self.axes[i] {
+                scheduler.axis(Self::AXES[i], f64::from(v));
+            }
+        }
+        self.axes = axes;
     }
 
     /// Forgets what the pads hold, as the scheduler releases it; a pad's
@@ -1105,6 +1137,7 @@ impl GamePads {
         }
         self.held = 0;
         self.sticks = [[0.0; 2]; 2];
+        self.axes = [0.0; 10];
     }
 }
 

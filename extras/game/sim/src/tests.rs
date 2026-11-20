@@ -220,6 +220,37 @@ fn the_move_vector_has_a_dead_zone_and_is_at_most_one_long() {
 }
 
 #[test]
+fn analog_axes_reach_the_tick_and_pack_four_to_a_word() {
+    let (mut latch, snapshot) = latch();
+    latch.stick(PadStick::Right, 0.0, -0.6);
+    latch.axis(InputAxis::Brake, 0.5);
+    latch.axis(InputAxis::Roll, -3.0);
+    latch.axis(InputAxis::Yaw, f64::NAN);
+    // The move and look axes come from the keys and sticks.
+    latch.axis(InputAxis::MoveX, 1.0);
+    latch.axis(InputAxis::LookX, 1.0);
+    latch.deliver(&snapshot);
+    assert_eq!(snapshot.axis(InputAxis::MoveX), 0.0);
+    assert_eq!(snapshot.axis(InputAxis::LookX), 0.0);
+    assert!((snapshot.axis(InputAxis::LookY) + 0.5).abs() < 1e-4);
+    assert!((snapshot.axis(InputAxis::Brake) - 0.5).abs() < 1e-4);
+    assert_eq!(snapshot.axis(InputAxis::Roll), -1.0);
+    assert_eq!(snapshot.axis(InputAxis::Yaw), 0.0);
+
+    let input = snapshot.read();
+    let mut back = TickInput::default();
+    back.set_analog_words(input.analog_words());
+    assert_eq!(back.analog, input.analog);
+    let other = InputSnapshot::new(1);
+    other.set(&input);
+    assert_eq!(other.read(), input);
+
+    latch.release_all();
+    latch.deliver(&snapshot);
+    assert_eq!(snapshot.analog(), [0; InputAxis::ANALOG]);
+}
+
+#[test]
 fn an_input_schema_survives_the_wire_and_is_verified() {
     use viso_behavior::Module;
     let module = |schema: InputSchema| {

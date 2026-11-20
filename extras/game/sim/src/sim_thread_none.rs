@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::vec::Vec;
 
 use viso_behavior::Vm;
-use viso_behavior::input::{Key, PadButton, PadStick, TouchButton};
+use viso_behavior::input::{InputAxis, Key, PadButton, PadStick, TouchButton};
 
 use crate::profile::TickProfile;
 use crate::{Clock, GameCounters, Scheduler, SystemFault};
@@ -134,6 +134,10 @@ impl SimThread {
     }
 
     pub fn stick(&mut self, _stick: PadStick, _x: f64, _y: f64) {
+        match *self {}
+    }
+
+    pub fn axis(&mut self, _axis: InputAxis, _value: f64) {
         match *self {}
     }
 

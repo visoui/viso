@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use viso_behavior::input::Key;
+use viso_behavior::input::{InputAxis, Key, PadStick};
 use viso_behavior::native::Determinism;
 use viso_behavior::{Budget, Module, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
@@ -47,12 +47,16 @@ export system Pad implements FixedUpdate {
     state held = 0;
     state x = 0.0;
     state roll = 0;
+    state gas = 0.0;
+    state look = 0.0;
 
     action fixed_update(frame: FixedFrame) {
         if frame.input.pressed(InputAction::jump) { presses += 1; }
         if frame.input.released(InputAction::jump) { releases += 1; }
         if frame.input.held(InputAction::jump) { held += 1; }
         x += frame.input.axis(InputAxis::move_x);
+        gas += frame.input.axis(InputAxis::gas);
+        look += frame.input.axis(InputAxis::look_x);
         roll += frame.world.random_range(0, 10);
     }
 }
@@ -93,6 +97,22 @@ fn the_text_form_reads_ticks_ranges_and_headers() {
 }
 
 #[test]
+fn the_text_form_reads_analog_axes() {
+    let tape =
+        InputTape::parse("2..4: axis gas = 0.5\n3: axis look_y = -1", 0, 60).expect("a tape");
+    let changes: Vec<_> = tape.events.iter().map(|e| (e.tick, e.change)).collect();
+    assert_eq!(
+        changes,
+        [
+            (2, TapeChange::Analog(5, 16384)),
+            (3, TapeChange::Analog(1, -32767)),
+            (4, TapeChange::Analog(5, 0)),
+        ]
+    );
+    assert_eq!(InputTape::parse(&tape.to_text(), 0, 1), Ok(tape));
+}
+
+#[test]
 fn a_malformed_text_tape_names_its_line() {
     for (text, line, message) in [
         (
@@ -106,7 +126,17 @@ fn a_malformed_text_tape_names_its_line() {
         (
             "3: axis turn = (1, 0)",
             1,
-            "expected `axis move = (x, y)`, found `axis turn = (1, 0)`",
+            "expected `axis move = (x, y)` or `axis <analog axis> = v`, found `axis turn = (1, 0)`",
+        ),
+        (
+            "3: axis gas = 2",
+            1,
+            "expected `axis move = (x, y)` or `axis <analog axis> = v`, found `axis gas = 2`",
+        ),
+        (
+            "3: axis move_x = 0.5",
+            1,
+            "expected `axis move = (x, y)` or `axis <analog axis> = v`, found `axis move_x = 0.5`",
         ),
         ("speed 3", 1, "unknown header `speed`"),
         ("tick_rate 0", 1, "`0` is not a tick rate"),
@@ -138,6 +168,14 @@ fn the_binary_form_round_trips_and_rejects_truncations() {
             change: TapeChange::Move(0.25, -1.0),
         },
         TapeEvent {
+            tick: 4,
+            change: TapeChange::Analog(5, -32767),
+        },
+        TapeEvent {
+            tick: 4,
+            change: TapeChange::Analog(11, 12345),
+        },
+        TapeEvent {
             tick: 8,
             change: TapeChange::Set(jump, false),
         },
@@ -165,7 +203,11 @@ fn a_recorded_run_replays_into_the_same_snapshot_hash() {
     live.key(Key::Space, false);
     live.step(1);
     live.key(Key::D, false);
-    live.step(4);
+    live.axis(InputAxis::Gas, 0.75);
+    live.stick(PadStick::Right, 0.9, 0.0);
+    live.step(2);
+    live.axis(InputAxis::Gas, 0.25);
+    live.step(2);
     let tape = live.stop_recording().expect("recording");
     assert_eq!((tape.seed, tape.ticks, tape.build), (99, 10, live.build()));
     assert_eq!(state(&live, "presses"), Value::Int(2));
@@ -178,7 +220,9 @@ fn a_recorded_run_replays_into_the_same_snapshot_hash() {
     replay.key(Key::Space, true);
     replay.step(tape.ticks as u32);
     assert_eq!(replay.snapshot().hash(), live.snapshot().hash());
-    for name in ["presses", "releases", "held", "x", "roll"] {
+    assert!(matches!(state(&live, "gas"), Value::Float(g) if (g - 2.0).abs() < 1e-3));
+    assert!(matches!(state(&live, "look"), Value::Float(l) if l > 1.0));
+    for name in ["presses", "releases", "held", "x", "roll", "gas", "look"] {
         assert_eq!(state(&replay, name), state(&live, name), "{name}");
     }
 

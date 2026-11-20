@@ -33,7 +33,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 
 use viso_behavior::Vm;
-use viso_behavior::input::{Key, PadButton, PadStick, TouchButton};
+use viso_behavior::input::{InputAxis, Key, PadButton, PadStick, TouchButton};
 
 use crate::{
     Clock, GameCounters, Published, Publishing, Restored, Scheduler, SystemFault, TickInput,
@@ -531,6 +531,10 @@ impl SimThread {
 
     pub fn stick(&mut self, stick: PadStick, x: f64, y: f64) {
         self.presenter.stick(stick, x, y);
+    }
+
+    pub fn axis(&mut self, axis: InputAxis, value: f64) {
+        self.presenter.axis(axis, value);
     }
 
     pub fn touch(&mut self, button: TouchButton, down: bool) {

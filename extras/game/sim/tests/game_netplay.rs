@@ -472,7 +472,7 @@ fn with_ack(packet: &[u8], ack: u64) -> Vec<u8> {
     // acknowledgement.
     let sender = packet
         .windows(4)
-        .position(|w| w == b"GNP2")
+        .position(|w| w == b"GNP3")
         .expect("a packet")
         + 4
         + 8

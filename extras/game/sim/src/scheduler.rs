@@ -44,7 +44,7 @@ use crate::kit::RebindCue;
 use crate::schedule::SpanName;
 use viso_behavior::aot::build_hash;
 use viso_behavior::input::Action;
-use viso_behavior::input::{InputSchema, Key, PadButton, PadStick, Rebind, TouchButton};
+use viso_behavior::input::{InputAxis, InputSchema, Key, PadButton, PadStick, Rebind, TouchButton};
 use viso_behavior::native::{NativeObject, NativeValue, Obj, Services};
 use viso_behavior::persist::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence, carry};
 use viso_behavior::{Budget, Deferred, Fault, FaultKind, Instance, Module, Value, Vm};
@@ -1409,6 +1409,13 @@ impl Scheduler {
         self.input.touch(button, down);
     }
 
+    /// Reports analog axis `axis`: a trigger, a wheel's steering or pedal,
+    /// or a flight stick's axis or throttle, held to `-1..=1`. The move and
+    /// look axes come from the keys and sticks: reporting one does nothing.
+    pub fn axis(&mut self, axis: InputAxis, value: f64) {
+        self.input.axis(axis, value);
+    }
+
     /// Releases every key, button and stick, as when the game view loses
     /// input focus: each held action is released on the next tick.
     pub fn release_input(&mut self) {
@@ -2047,7 +2054,7 @@ impl Scheduler {
                 let a = Action(a);
                 (input.held(a), input.pressed(a), input.released(a))
             };
-            recorder.observe(tick, bits, input.move_axes());
+            recorder.observe(tick, bits, input.move_axes(), input.analog());
         }
         if let Some(history) = &mut self.history {
             let input = &frame.input;
@@ -2055,7 +2062,9 @@ impl Scheduler {
                 let a = Action(a);
                 (input.held(a), input.pressed(a), input.released(a))
             };
-            history.input_mut().observe(tick, bits, input.move_axes());
+            history
+                .input_mut()
+                .observe(tick, bits, input.move_axes(), input.analog());
         }
         let at = self.mark();
         // Events stay until the slowest reader has run since: a `.vs` system

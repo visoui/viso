@@ -745,7 +745,7 @@ fn a_server_packet_that_holds_no_state_leaves_the_client_as_it_was() {
     let mut client = ClientSession::new(game(&module), ClientConfig::new(2, 0)).expect("a client");
     let mut enc = Encoder::new();
     ProtocolTag::current().encode(&mut enc);
-    enc.write_raw(b"GSV1");
+    enc.write_raw(b"GSV2");
     enc.write_u64(client.game().build());
     enc.write_u64(client.game().content());
     // Tick 100, its inputs acknowledged far ahead and their lead far
@@ -754,7 +754,7 @@ fn a_server_packet_that_holds_no_state_leaves_the_client_as_it_was() {
     enc.write_varint(1_000);
     enc.write_varint_signed(-100);
     enc.write_varint(2);
-    for _ in 0..2 * 5 {
+    for _ in 0..2 * 8 {
         enc.write_u64(0);
     }
     enc.write_varint(0);

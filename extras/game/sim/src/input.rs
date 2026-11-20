@@ -5,9 +5,12 @@
 //! An action's `pressed`/`released` edge belongs to the first tick that runs
 //! after it and is seen by that tick only: a frame that runs no tick keeps it
 //! for the next, a frame that runs several delivers it once. `held` and the
-//! move axes hold one value for every tick of a frame. A snapshot keeps only
-//! action and axis values, never raw keys, so a recorded input tape does not
-//! depend on the bindings.
+//! move and analog axes hold one value for every tick of a frame. A snapshot
+//! keeps only action and axis values, never raw keys, so a recorded input tape
+//! does not depend on the bindings.
+//!
+//! An analog axis travels as an `i16`, its value times 32767: a tick reads
+//! the same value on every peer and every replay.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -57,6 +60,9 @@ pub(crate) struct InputLatch {
     pads: u32,
     touches: u8,
     sticks: [(f64, f64); 2],
+    /// The host's analog axes past the look stick's two, by
+    /// [`InputAxis::analog`] less 2.
+    axes: [f64; InputAxis::ANALOG - 2],
     held: Bits,
     scratch: Bits,
     pressed: Bits,
@@ -64,6 +70,8 @@ pub(crate) struct InputLatch {
     /// The move vector a tape set, once a tape feeds the latch: device state
     /// then moves nothing.
     fed: Option<(f64, f64)>,
+    /// The analog axes a tape set, read while `fed` is set.
+    fed_analog: [i16; InputAxis::ANALOG],
 }
 
 impl InputLatch {
@@ -76,11 +84,13 @@ impl InputLatch {
             pads: 0,
             touches: 0,
             sticks: [(0.0, 0.0); 2],
+            axes: [0.0; InputAxis::ANALOG - 2],
             held: Bits::new(len),
             scratch: Bits::new(len),
             pressed: Bits::new(len),
             released: Bits::new(len),
             fed: None,
+            fed_analog: [0; InputAxis::ANALOG],
         }
     }
 
@@ -100,6 +110,11 @@ impl InputLatch {
             }
             TapeChange::Set(a, on) => self.held.put(a, on),
             TapeChange::Move(x, y) => self.fed = Some((x, y)),
+            TapeChange::Analog(axis, value) => {
+                if let Some(v) = self.fed_analog.get_mut(usize::from(axis)) {
+                    *v = value;
+                }
+            }
         }
     }
 
@@ -142,12 +157,25 @@ impl InputLatch {
         self.sticks[stick as usize] = (finite(x), finite(y));
     }
 
+    /// Sets analog axis `axis` past the look stick, held to `-1..=1`; the
+    /// move and look axes come from the keys and sticks.
+    pub(crate) fn axis(&mut self, axis: InputAxis, value: f64) {
+        let Some(i) = axis.analog().and_then(|i| i.checked_sub(2)) else {
+            return;
+        };
+        self.axes[i] = if value.is_finite() {
+            value.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
     /// Maps the same device state through `schema` from now on: what is down
     /// is held under the new map, without an edge.
     pub(crate) fn remap(&mut self, schema: &InputSchema) {
-        let held = (self.keys, self.pads, self.touches, self.sticks);
+        let held = (self.keys, self.pads, self.touches, self.sticks, self.axes);
         *self = InputLatch::new(schema);
-        (self.keys, self.pads, self.touches, self.sticks) = held;
+        (self.keys, self.pads, self.touches, self.sticks, self.axes) = held;
         self.update();
         self.pressed.clear();
     }
@@ -158,6 +186,7 @@ impl InputLatch {
         self.pads = 0;
         self.touches = 0;
         self.sticks = [(0.0, 0.0); 2];
+        self.axes = [0.0; InputAxis::ANALOG - 2];
         self.update();
     }
 
@@ -202,7 +231,19 @@ impl InputLatch {
             key(keys.right) - key(keys.left),
             key(keys.up) - key(keys.down),
         );
-        let (sx, sy) = self.sticks[source.stick as usize];
+        let (sx, sy) = self.past_dead_zone(source.stick);
+        let (x, y) = (kx + sx, ky + sy);
+        let length = libm::hypot(x, y);
+        if length > 1.0 {
+            (x / length, y / length)
+        } else {
+            (x, y)
+        }
+    }
+
+    /// Stick `stick` past the bindings' dead zone, rescaled to reach 1.
+    fn past_dead_zone(&self, stick: PadStick) -> (f64, f64) {
+        let (sx, sy) = self.sticks[stick as usize];
         let dead = self.bindings.dead_zone;
         let length = libm::hypot(sx, sy);
         let scale = if length <= dead {
@@ -210,13 +251,23 @@ impl InputLatch {
         } else {
             ((length - dead) / (1.0 - dead)).min(1.0) / length
         };
-        let (x, y) = (kx + sx * scale, ky + sy * scale);
-        let length = libm::hypot(x, y);
-        if length > 1.0 {
-            (x / length, y / length)
-        } else {
-            (x, y)
+        (sx * scale, sy * scale)
+    }
+
+    /// The analog axes as a tick reads them: the right stick past the dead
+    /// zone, then the host's axes.
+    fn analog(&self) -> [i16; InputAxis::ANALOG] {
+        if self.fed.is_some() {
+            return self.fed_analog;
         }
+        let (lx, ly) = self.past_dead_zone(PadStick::Right);
+        let mut out = [0; InputAxis::ANALOG];
+        out[0] = quantize(lx);
+        out[1] = quantize(ly);
+        for (o, &v) in out[2..].iter_mut().zip(&self.axes) {
+            *o = quantize(v);
+        }
+        out
     }
 
     /// Freezes the state into `snapshot` for one tick, handing it the edges
@@ -235,6 +286,9 @@ impl InputLatch {
         let (x, y) = self.move_axes();
         snapshot.axes.x.set(x);
         snapshot.axes.y.set(y);
+        for (cell, v) in snapshot.analog.iter().zip(self.analog()) {
+            cell.set(v);
+        }
         self.pressed.clear();
         self.released.clear();
     }
@@ -251,6 +305,7 @@ impl InputLatch {
             pressed: word(&self.pressed),
             released: word(&self.released),
             axes: [x.to_bits(), y.to_bits()],
+            analog: self.analog(),
         };
         self.pressed.clear();
         self.released.clear();
@@ -260,7 +315,8 @@ impl InputLatch {
 
 /// One player's input in one tick, as a rollback session exchanges it: the
 /// actions held, pressed and released, one bit per action of the package's
-/// input schema (at most 64), and the move vector by its bits.
+/// input schema (at most 64), the move vector by its bits, and the analog
+/// axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TickInput {
     /// The actions held.
@@ -271,12 +327,35 @@ pub struct TickInput {
     pub released: u64,
     /// The move vector's x and y, by their bits.
     pub axes: [u64; 2],
+    /// The analog axes by [`InputAxis::analog`], each its value times 32767.
+    pub analog: [i16; InputAxis::ANALOG],
 }
 
 impl TickInput {
     /// The move vector.
     pub fn move_axes(&self) -> (f64, f64) {
         (f64::from_bits(self.axes[0]), f64::from_bits(self.axes[1]))
+    }
+
+    /// The value of `axis`.
+    pub fn axis(&self, axis: InputAxis) -> f64 {
+        axis_value(self.move_axes(), &self.analog, axis)
+    }
+
+    /// The analog axes packed four to a word, as the wire carries them.
+    pub fn analog_words(&self) -> [u64; InputAxis::ANALOG / 4] {
+        let mut words = [0; InputAxis::ANALOG / 4];
+        for (i, &v) in self.analog.iter().enumerate() {
+            words[i / 4] |= u64::from(v as u16) << (i % 4 * 16);
+        }
+        words
+    }
+
+    /// Sets the analog axes from [`TickInput::analog_words`].
+    pub fn set_analog_words(&mut self, words: [u64; InputAxis::ANALOG / 4]) {
+        for (i, v) in self.analog.iter_mut().enumerate() {
+            *v = (words[i / 4] >> (i % 4 * 16)) as u16 as i16;
+        }
     }
 
     /// Whether `action`, one of the first 64, is held.
@@ -297,7 +376,7 @@ impl TickInput {
     }
 
     /// What the next tick most likely sees: the same actions held and the
-    /// same move vector, without edges.
+    /// same axes, without edges.
     pub fn held_on(self) -> TickInput {
         TickInput {
             pressed: 0,
@@ -315,6 +394,7 @@ pub struct InputSnapshot {
     pressed: Box<[Cell<u64>]>,
     released: Box<[Cell<u64>]>,
     axes: Obj<MoveAxes>,
+    analog: [Cell<i16>; InputAxis::ANALOG],
 }
 
 impl InputSnapshot {
@@ -326,6 +406,7 @@ impl InputSnapshot {
             pressed: words(),
             released: words(),
             axes: Obj::new(MoveAxes::default()),
+            analog: Default::default(),
         }
     }
 
@@ -356,6 +437,16 @@ impl InputSnapshot {
         (self.axes.x.get(), self.axes.y.get())
     }
 
+    /// The analog axes by [`InputAxis::analog`], each its value times 32767.
+    pub fn analog(&self) -> [i16; InputAxis::ANALOG] {
+        self.analog.each_ref().map(Cell::get)
+    }
+
+    /// The value of `axis`.
+    pub fn axis(&self, axis: InputAxis) -> f64 {
+        axis_value(self.move_axes(), &self.analog(), axis)
+    }
+
     /// Sets it to what `other`, a snapshot of as many actions, holds.
     pub(crate) fn copy_from(&self, other: &InputSnapshot) {
         for (to, from) in [
@@ -369,6 +460,9 @@ impl InputSnapshot {
         }
         self.axes.x.set(other.axes.x.get());
         self.axes.y.set(other.axes.y.get());
+        for (to, from) in self.analog.iter().zip(&other.analog) {
+            to.set(from.get());
+        }
     }
 
     /// Sets it to `input`: the first 64 actions, nothing beyond.
@@ -385,6 +479,9 @@ impl InputSnapshot {
         let (x, y) = bounded(input.move_axes());
         self.axes.x.set(x);
         self.axes.y.set(y);
+        for (to, &from) in self.analog.iter().zip(&input.analog) {
+            to.set(from);
+        }
     }
 
     /// What it holds, as one player's [`TickInput`] (the first 64 actions).
@@ -396,7 +493,31 @@ impl InputSnapshot {
             pressed: word(&self.pressed),
             released: word(&self.released),
             axes: [x.to_bits(), y.to_bits()],
+            analog: self.analog(),
         }
+    }
+}
+
+/// An analog value as a tick carries it: its value times 32767, a value that
+/// is not finite 0.
+pub(crate) fn quantize(v: f64) -> i16 {
+    if v.is_finite() {
+        libm::round(v.clamp(-1.0, 1.0) * 32767.0) as i16
+    } else {
+        0
+    }
+}
+
+/// The value of an analog axis carried as `v`.
+pub(crate) fn dequantize(v: i16) -> f64 {
+    (f64::from(v) / 32767.0).max(-1.0)
+}
+
+fn axis_value(moved: (f64, f64), analog: &[i16; InputAxis::ANALOG], axis: InputAxis) -> f64 {
+    match axis.analog() {
+        Some(i) => dequantize(analog[i]),
+        None if axis == InputAxis::MoveX => moved.0,
+        None => moved.1,
     }
 }
 
@@ -446,11 +567,7 @@ pub(super) static INPUT_SNAPSHOT_METHODS: [NativeFunction; 5] = [
     .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "axis" |_cx, this: Obj<InputSnapshot>, axis: InputAxis| -> f32 {
-        let (x, z) = this.move_axes();
-        Ok(match axis {
-            InputAxis::MoveX => x,
-            InputAxis::MoveZ => z,
-        } as f32)
+        Ok(this.axis(axis) as f32)
     })
     .pure()
     .realtime_safe(),

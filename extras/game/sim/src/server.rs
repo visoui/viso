@@ -52,9 +52,9 @@ use super::{
 };
 
 /// A server's packet's tag.
-const SERVER_MAGIC: [u8; 4] = *b"GSV1";
+const SERVER_MAGIC: [u8; 4] = *b"GSV2";
 /// A client's packet's tag.
-const CLIENT_MAGIC: [u8; 4] = *b"GCL1";
+const CLIENT_MAGIC: [u8; 4] = *b"GCL2";
 /// The most inputs one client packet carries.
 const PACKET_INPUTS: usize = 128;
 /// How far past the server's tick a client's inputs may reach.
@@ -999,13 +999,19 @@ fn write_input(enc: &mut Encoder, input: &TickInput) {
     enc.write_u64(input.released);
     enc.write_u64(input.axes[0]);
     enc.write_u64(input.axes[1]);
+    for word in input.analog_words() {
+        enc.write_u64(word);
+    }
 }
 
 fn read_input(dec: &mut Decoder<'_>) -> Result<TickInput, DecodeError> {
-    Ok(TickInput {
+    let mut input = TickInput {
         held: dec.read_u64()?,
         pressed: dec.read_u64()?,
         released: dec.read_u64()?,
         axes: [dec.read_u64()?, dec.read_u64()?],
-    })
+        ..TickInput::default()
+    };
+    input.set_analog_words([dec.read_u64()?, dec.read_u64()?, dec.read_u64()?]);
+    Ok(input)
 }

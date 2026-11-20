@@ -47,7 +47,10 @@ use core::fmt::{self, Write as _};
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
 use viso_behavior::codec::{malformed, read_list, write_list};
+use viso_behavior::input::InputAxis;
 use viso_behavior::native::Determinism;
+
+use super::input::{dequantize, quantize};
 
 /// One change of a tape's input, by the index of the action in
 /// [`InputTape::actions`].
@@ -61,6 +64,9 @@ pub enum TapeChange {
     Set(u32, bool),
     /// The move vector, until set again.
     Move(f64, f64),
+    /// Analog axis [`InputAxis::analog`] `.0` at value `.1` times 32767,
+    /// until set again.
+    Analog(u8, i16),
 }
 
 /// A change and the tick it applies before.
@@ -208,6 +214,11 @@ impl InputTape {
                     enc.write_f64(x);
                     enc.write_f64(y);
                 }
+                TapeChange::Analog(axis, value) => {
+                    enc.write_u8(5);
+                    enc.write_u8(axis);
+                    enc.write_varint_signed(i64::from(value));
+                }
             }
         });
         match &self.start {
@@ -261,6 +272,15 @@ impl InputTape {
             let kind = dec.read_u8()?;
             let change = if kind == 4 {
                 TapeChange::Move(dec.read_f64()?, dec.read_f64()?)
+            } else if kind == 5 {
+                let axis = dec.read_u8()?;
+                let value = i16::try_from(dec.read_varint_signed()?).ok();
+                match value {
+                    Some(value) if usize::from(axis) < InputAxis::ANALOG => {
+                        TapeChange::Analog(axis, value)
+                    }
+                    _ => return Err(malformed(dec)),
+                }
             } else {
                 let action = u32::try_from(dec.read_varint()?)
                     .ok()
@@ -393,14 +413,22 @@ impl InputTape {
                 }
                 "axis" => {
                     let spec = rest.join(" ");
-                    let (x, y) = parse_move(&spec).ok_or_else(|| {
-                        fail(format!(
-                            "expected `axis move = (x, y)`, found `axis {spec}`"
-                        ))
-                    })?;
-                    push(start, TapeChange::Move(x, y));
-                    if let Some(end) = end {
-                        push(end, TapeChange::Move(0.0, 0.0));
+                    if let Some((x, y)) = parse_move(&spec) {
+                        push(start, TapeChange::Move(x, y));
+                        if let Some(end) = end {
+                            push(end, TapeChange::Move(0.0, 0.0));
+                        }
+                    } else {
+                        let (axis, value) = parse_analog(&spec).ok_or_else(|| {
+                            fail(format!(
+                                "expected `axis move = (x, y)` or `axis <analog axis> = v`, \
+                                 found `axis {spec}`"
+                            ))
+                        })?;
+                        push(start, TapeChange::Analog(axis, value));
+                        if let Some(end) = end {
+                            push(end, TapeChange::Analog(axis, 0));
+                        }
                     }
                 }
                 _ => return Err(fail(format!("unknown change `{verb}`"))),
@@ -467,6 +495,12 @@ impl InputTape {
                 TapeChange::Set(a, true) => writeln!(out, "{tick}: hold {}", name(a)),
                 TapeChange::Set(a, false) => writeln!(out, "{tick}: unhold {}", name(a)),
                 TapeChange::Move(x, y) => writeln!(out, "{tick}: axis move = ({x:?}, {y:?})"),
+                TapeChange::Analog(axis, value) => writeln!(
+                    out,
+                    "{tick}: axis {} = {:?}",
+                    InputAxis::VARIANTS[2 + usize::from(axis)],
+                    dequantize(value)
+                ),
             };
             i += 1;
         }
@@ -506,6 +540,17 @@ fn parse_move(text: &str) -> Option<(f64, f64)> {
     (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
+/// `<analog axis> = v`, `v` in `-1..=1`.
+fn parse_analog(text: &str) -> Option<(u8, i16)> {
+    let (name, value) = text.split_once('=')?;
+    let i = InputAxis::VARIANTS.iter().position(|v| *v == name.trim())?;
+    let axis = InputAxis::from_index(i as i64)?.analog()?;
+    let value: f64 = value.trim().parse().ok()?;
+    (-1.0..=1.0)
+        .contains(&value)
+        .then(|| (axis as u8, quantize(value)))
+}
+
 /// A tape a scheduler replays: its changes, each action mapped to the
 /// running build's schema by name, and the input it has set so far.
 #[derive(Debug)]
@@ -518,6 +563,7 @@ pub(super) struct Playback {
     next: usize,
     held: Vec<bool>,
     moved: (f64, f64),
+    analog: [i16; InputAxis::ANALOG],
 }
 
 impl Playback {
@@ -543,6 +589,7 @@ impl Playback {
             next: 0,
             next_patch: 0,
             moved: (0.0, 0.0),
+            analog: [0; InputAxis::ANALOG],
             tape,
         })
     }
@@ -556,6 +603,7 @@ impl Playback {
             next: 0,
             next_patch: 0,
             moved: (0.0, 0.0),
+            analog: [0; InputAxis::ANALOG],
             tape,
         }
     }
@@ -573,6 +621,7 @@ impl Playback {
         self.next_patch = 0;
         self.held.fill(false);
         self.moved = (0.0, 0.0);
+        self.analog = [0; InputAxis::ANALOG];
     }
 
     /// Puts it where it is when tick `tick` is about to run, as a restored or
@@ -589,7 +638,10 @@ impl Playback {
     pub(super) fn current(&self) -> impl Iterator<Item = TapeChange> + '_ {
         let held = self.held.iter().enumerate().filter(|h| *h.1);
         let held = held.filter_map(|(t, _)| Some(TapeChange::Set(self.map[t]?, true)));
+        let analog = self.analog.iter().enumerate();
+        let analog = analog.map(|(i, &v)| TapeChange::Analog(i as u8, v));
         held.chain([TapeChange::Move(self.moved.0, self.moved.1)])
+            .chain(analog)
     }
 
     /// The changes of `tick`, mapped, skipping those of earlier ticks.
@@ -616,6 +668,10 @@ impl Playback {
                 }
                 TapeChange::Move(x, y) => {
                     self.moved = (x, y);
+                    change
+                }
+                TapeChange::Analog(axis, value) => {
+                    self.analog[usize::from(axis)] = value;
                     change
                 }
             };
@@ -666,6 +722,7 @@ pub(super) struct Recorder {
     map: Vec<u32>,
     held: Vec<bool>,
     moved: (f64, f64),
+    analog: [i16; InputAxis::ANALOG],
 }
 
 impl Recorder {
@@ -675,6 +732,7 @@ impl Recorder {
             map: Vec::new(),
             held: Vec::new(),
             moved: (0.0, 0.0),
+            analog: [0; InputAxis::ANALOG],
         };
         recorder.rebind(actions);
         recorder
@@ -687,12 +745,14 @@ impl Recorder {
     }
 
     /// Records what tick `tick` read: `bits` gives each schema action's
-    /// held, pressed and released bits, `moved` the move vector.
+    /// held, pressed and released bits, `moved` the move vector and
+    /// `analog` the analog axes.
     pub(super) fn observe(
         &mut self,
         tick: u64,
         bits: impl Fn(u32) -> (bool, bool, bool),
         moved: (f64, f64),
+        analog: [i16; InputAxis::ANALOG],
     ) {
         let mut push = |change| self.tape.events.push(TapeEvent { tick, change });
         for (a, &t) in self.map.iter().enumerate() {
@@ -716,6 +776,12 @@ impl Recorder {
         if moved != self.moved {
             push(TapeChange::Move(moved.0, moved.1));
             self.moved = moved;
+        }
+        for (i, (&new, old)) in analog.iter().zip(&mut self.analog).enumerate() {
+            if new != *old {
+                push(TapeChange::Analog(i as u8, new));
+                *old = new;
+            }
         }
         self.tape.ticks = tick + 1;
     }
@@ -743,6 +809,7 @@ impl Recorder {
         self.tape.ticks = self.tape.ticks.min(tick);
         self.held.fill(false);
         self.moved = (0.0, 0.0);
+        self.analog = [0; InputAxis::ANALOG];
         for event in &self.tape.events {
             match event.change {
                 TapeChange::Press(t) | TapeChange::Set(t, true) => self.held[t as usize] = true,
@@ -750,6 +817,7 @@ impl Recorder {
                     self.held[t as usize] = false;
                 }
                 TapeChange::Move(x, y) => self.moved = (x, y),
+                TapeChange::Analog(axis, value) => self.analog[usize::from(axis)] = value,
             }
         }
     }
@@ -767,19 +835,24 @@ impl Recorder {
         }
         let mut held = vec![false; self.tape.actions.len()];
         let mut moved = None;
+        let mut analog = [None; InputAxis::ANALOG];
         for event in &self.tape.events[..cut] {
             match event.change {
                 TapeChange::Press(t) | TapeChange::Set(t, true) => held[t as usize] = true,
                 TapeChange::Release(t) | TapeChange::Set(t, false) => held[t as usize] = false,
                 TapeChange::Move(x, y) => moved = Some((x, y)),
+                TapeChange::Analog(axis, value) => analog[usize::from(axis)] = Some(value),
             }
         }
+        let analog = analog.into_iter().enumerate();
+        let analog = analog.filter_map(|(i, v)| Some(TapeChange::Analog(i as u8, v?)));
         let base = held
             .iter()
             .enumerate()
             .filter(|(_, on)| **on)
             .map(|(t, _)| TapeChange::Set(t as u32, true))
             .chain(moved.map(|(x, y)| TapeChange::Move(x, y)))
+            .chain(analog)
             .map(|change| TapeEvent { tick: last, change });
         self.tape.events.splice(..cut, base.collect::<Vec<_>>());
     }
