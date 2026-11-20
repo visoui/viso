@@ -10,7 +10,7 @@ use core::f32::consts::PI;
 use super::post::sun_reach;
 use super::shade::{
     cluster_entry, cluster_span, env_atlas_uv, env_brdf, env_direction_uv, fog_amount, ggx,
-    light_texel, sh_irradiance, smith, tonemap, unpack_depth, untonemap,
+    light_texel, rect_lit, sh_irradiance, smith, tonemap, unpack_depth, untonemap,
 };
 use super::{
     ENV_LEVELS, FrameUniforms, MATERIAL_DOUBLE_SIDED, MATERIAL_FLOW, MATERIAL_NORMAL_MAP,
@@ -282,9 +282,10 @@ pub fn shade_glass(
             own[i] = (fresnel * spec + (1.0 - fresnel) * albedo[i]) * frame.light_color[i] * e;
         }
     }
-    // The point and spot lights the cluster it is in lists, as the sun is:
-    // each falling off to nothing at its range, a spot's across its cone's
-    // edge; a rectangle's light and the lights' shadows are not read.
+    // The point, spot and rectangle lights the cluster it is in lists, as
+    // the sun is: each falling off to nothing at its range, a spot's across
+    // its cone's edge, a rectangle's as a mesh takes it; the lights'
+    // shadows are not read.
     let (first, listed) = if frame.light_params[0] > 0.0 {
         cluster_span(frame, cluster_of(frame, f.world), tex)
     } else {
@@ -300,6 +301,21 @@ pub fn shade_glass(
         }
         let lc = light_texel(frame, light, 1, tex);
         if lc[3] < -2.5 {
+            let ea = light_texel(frame, light, 2, tex);
+            let eb = light_texel(frame, light, 3, tex);
+            let lit = rect_lit(
+                (f.world, n, v),
+                (
+                    [lp[0], lp[1], lp[2]],
+                    lp[3],
+                    [ea[0], ea[1], ea[2]],
+                    [eb[0], eb[1], eb[2]],
+                ),
+                ([f0; 3], 1.0, albedo, a2, nv),
+            );
+            for i in 0..3 {
+                own[i] += lit[i] * lc[i];
+            }
             continue;
         }
         let ld = if lc[3] > -1.5 {

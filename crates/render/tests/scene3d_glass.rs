@@ -29,7 +29,7 @@ fn drawn_under<B: Device>(
     glass: Option<Material>,
     wall: bool,
     post: Post,
-    lamp: Option<Vec3>,
+    lamp: Option<Light>,
 ) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
@@ -53,9 +53,8 @@ fn drawn_under<B: Device>(
     f.lighting.direction = vec3(0.12, 0.1, 1.0);
     f.lighting.shadows = Shadows::NONE;
     f.post = post;
-    if let Some(at) = lamp {
-        // Reaching the pane alone, not what stands behind it.
-        f.push_light(Light::point(at, [1.0, 1.0, 1.0], 6.0, 2.0));
+    if let Some(lamp) = lamp {
+        f.push_light(lamp);
     }
     for k in -6..6 {
         let shade = if k % 2 == 0 { 0.9 } else { 0.05 };
@@ -242,7 +241,7 @@ fn a_lamp_glints_on_glass() {
         Some(rough),
         false,
         Post::NONE,
-        Some(vec3(0.6, 0.4, 1.5)),
+        Some(lamp(vec3(0.6, 0.4, 1.5))),
     );
     let glint = differing(&dark, &lit, 20);
     assert!(glint >= 10, "{glint} pixels the lamp glints on");
@@ -251,9 +250,49 @@ fn a_lamp_glints_on_glass() {
         Some(rough),
         false,
         Post::NONE,
-        Some(vec3(0.6, 0.4, 9.0)),
+        Some(lamp(vec3(0.6, 0.4, 9.0))),
     );
     assert_eq!(differing(&dark, &far, 1), 0, "out of its reach");
+}
+
+/// A lamp at `at` reaching the pane alone, not what stands behind it.
+fn lamp(at: Vec3) -> Light {
+    Light::point(at, [1.0, 1.0, 1.0], 6.0, 2.0)
+}
+
+/// A small window of light at `at` facing the pane, as far.
+fn window(at: Vec3) -> Light {
+    Light::point(at, [1.0, 1.0, 1.0], 12.0, 2.0).rect(vec3(0.3, 0.0, 0.0), vec3(0.0, -0.3, 0.0))
+}
+
+#[test]
+fn a_window_of_light_glints_on_glass() {
+    let rough = Material {
+        roughness: 0.3,
+        ..green_pane()
+    };
+    let dark = drawn_under(&mut CpuRaster::new(), Some(rough), false, Post::NONE, None);
+    let lit = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        false,
+        Post::NONE,
+        Some(window(vec3(0.6, 0.4, 1.5))),
+    );
+    let glint = differing(&dark, &lit, 20);
+    assert!(glint >= 10, "{glint} pixels the window glints on");
+    // Turned away from the pane, it lights none of it.
+    let away = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        false,
+        Post::NONE,
+        Some(
+            Light::point(vec3(0.6, 0.4, 1.5), [1.0; 3], 12.0, 2.0)
+                .rect(vec3(0.3, 0.0, 0.0), vec3(0.0, 0.3, 0.0)),
+        ),
+    );
+    assert_eq!(differing(&dark, &away, 1), 0, "facing away");
 }
 
 struct Glazed;
@@ -279,7 +318,17 @@ impl Draw for Glazed {
             }),
             false,
             Post::NONE,
-            Some(vec3(0.6, 0.4, 1.5)),
+            Some(lamp(vec3(0.6, 0.4, 1.5))),
+        ));
+        px.extend(drawn_under(
+            gpu,
+            Some(Material {
+                roughness: 0.3,
+                ..green_pane()
+            }),
+            false,
+            Post::NONE,
+            Some(window(vec3(0.6, 0.4, 1.5))),
         ));
         px
     }
@@ -291,7 +340,7 @@ fn glass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Glazed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (3 * W * H) as usize,
+            off * 50 < (4 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

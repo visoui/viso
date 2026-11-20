@@ -10434,9 +10434,10 @@ if (light_dir.w > 0.0 && nl > 0.0) {
     float e = light_dir.w * nl * shadow;
     own = (float3(fresnel * spec) + albedo * (1.0 - fresnel)) * float4(u.light_color).xyz * e;
 }
-// The point and spot lights the cluster it is in lists, as the sun is:
-// each falling off to nothing at its range, a spot's across its cone's
-// edge; a rectangle's light and the lights' shadows are not read.
+// The point, spot and rectangle lights the cluster it is in lists, as the
+// sun is: each falling off to nothing at its range, a spot's across its
+// cone's edge, a rectangle's as a mesh takes it; the lights' shadows are not
+// read.
 float4 lparams = float4(u.light_params);
 int listed_first = 0;
 int listed_n = 0;
@@ -10474,7 +10475,14 @@ for (int k = 0; k < listed_n; ++k) {
     if (d2 < lp.w * lp.w && dot(n, to) > 0.0) {
         float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
             gradient2d(float2(0.0), float2(0.0)));
-        if (lc.w > -2.5) {
+        if (lc.w < -2.5) {
+            float4 ra = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
+                gradient2d(float2(0.0), float2(0.0)));
+            float4 rb = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
+                gradient2d(float2(0.0), float2(0.0)));
+            own = own + rect_lit(in.world, n, v, lp.xyz, lp.w, ra.xyz, rb.xyz, float3(f0), 1.0, albedo, a2, nv)
+                * lc.xyz;
+        } else {
             float4 ld = float4(0.0);
             if (lc.w > -1.5) {
                 ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
