@@ -334,6 +334,8 @@ pub struct VulkanBackend {
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
     pipeline_cache: vk::PipelineCache,
+    /// Where the pipeline cache is kept between runs, if the app keeps one.
+    disk_cache: Option<disk_cache::DiskCache>,
     render_passes: Vec<RenderPassEntry>,
     /// Framebuffers replaced while a submitted frame may still use them, with
     /// the epoch they were replaced in.
@@ -391,6 +393,7 @@ pub struct VulkanBackend {
     hardware_buffers: Option<ash::android::external_memory_android_hardware_buffer::Device>,
 }
 
+mod disk_cache;
 mod picture_shaders;
 mod planes;
 mod ycbcr;
@@ -740,12 +743,13 @@ impl VulkanBackend {
         // SAFETY: queue 0 of `queue_family` was requested above.
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         // SAFETY: `physical` belongs to `instance`.
-        let (memory_props, limits) = unsafe {
+        let (memory_props, props) = unsafe {
             (
                 instance.get_physical_device_memory_properties(physical),
-                instance.get_physical_device_properties(physical).limits,
+                instance.get_physical_device_properties(physical),
             )
         };
+        let limits = props.limits;
 
         let sampled = sampled_formats(&features);
 
@@ -753,7 +757,9 @@ impl VulkanBackend {
         let swapchain_fn = has_swapchain.then(|| khr::swapchain::Device::new(&instance, &device));
         let present_wait = present_wait.then(|| khr::present_wait::Device::new(&instance, &device));
 
-        let (set_layout, pipeline_layout, pipeline_cache) = create_layouts(&device);
+        let (disk_cache, cached) = disk_cache::DiskCache::open(disk_cache::Identity::of(&props))
+            .map_or((None, Vec::new()), |(cache, data)| (Some(cache), data));
+        let (set_layout, pipeline_layout, pipeline_cache) = create_layouts(&device, &cached);
         let slots = std::array::from_fn(|_| create_frame_slot(&device, queue_family));
         // SAFETY: `physical` belongs to `instance`.
         let bits = unsafe { instance.get_physical_device_queue_family_properties(physical) }
@@ -804,6 +810,7 @@ impl VulkanBackend {
             set_layout,
             pipeline_layout,
             pipeline_cache,
+            disk_cache,
             render_passes: Vec::new(),
             dead_framebuffers: Vec::new(),
             descriptor_pools: Vec::new(),
@@ -3993,6 +4000,10 @@ impl GpuBackend for VulkanBackend {
             if let Some(f) = &self.surface_fn {
                 f.destroy_surface(s.surface, None);
             }
+            // A surface going may be the app going: what it compiled is kept.
+            if let Some(disk) = &mut self.disk_cache {
+                disk.save(&self.device, self.pipeline_cache);
+            }
         }
     }
 
@@ -4350,6 +4361,9 @@ impl Drop for VulkanBackend {
             for pool in self.descriptor_pools.drain(..) {
                 self.device.destroy_descriptor_pool(pool, None);
             }
+            if let Some(disk) = &mut self.disk_cache {
+                disk.save(&self.device, self.pipeline_cache);
+            }
             self.device
                 .destroy_pipeline_cache(self.pipeline_cache, None);
             self.device
@@ -4401,6 +4415,7 @@ fn pick_physical_device(instance: &ash::Instance) -> Result<(vk::PhysicalDevice,
 /// The shared descriptor-set layout, pipeline layout and pipeline cache.
 fn create_layouts(
     device: &ash::Device,
+    cached: &[u8],
 ) -> (
     vk::DescriptorSetLayout,
     vk::PipelineLayout,
@@ -4452,8 +4467,15 @@ fn create_layouts(
                 None,
             )
             .expect("failed to create the Vulkan pipeline layout");
+        // Data the driver turns down starts the cache empty.
         let cache = device
-            .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
+            .create_pipeline_cache(
+                &vk::PipelineCacheCreateInfo::default().initial_data(cached),
+                None,
+            )
+            .or_else(|_| {
+                device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
+            })
             .expect("failed to create the Vulkan pipeline cache");
         (set_layout, pipeline_layout, cache)
     }

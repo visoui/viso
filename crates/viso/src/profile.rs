@@ -229,6 +229,8 @@ mod live {
         /// The allocations and their bytes, `None` without a counting
         /// allocator.
         pub(crate) allocations: Option<(u64, u64)>,
+        /// The UI thread's instructions retired, where the OS counts them.
+        pub(crate) instructions: Option<u64>,
     }
 
     /// What a capture handed over.
@@ -390,6 +392,9 @@ mod live {
                 capture.counts[Count::AllocatedBytes as usize] =
                     Some(bytes.saturating_sub(bytes_before));
             }
+            if let (Some(now), Some(before)) = (now.instructions, before.instructions) {
+                capture.counts[Count::Instructions as usize] = Some(now.saturating_sub(before));
+            }
         }
 
         /// The frame was presented in `epoch` of the backend that times
@@ -524,6 +529,7 @@ mod live {
             let mut baseline = Baseline {
                 resource_loads: self.assets.counters().decodes,
                 allocations: crate::alloc::counts(),
+                instructions: viso_runtime::thread::instructions(),
                 ..Baseline::default()
             };
             for ws in &self.windows {

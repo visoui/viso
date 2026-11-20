@@ -447,6 +447,36 @@ fn renderer_prewarms_every_standard_pipeline_on_vulkan() {
     assert_no_validation_errors(&gpu);
 }
 
+/// The pipeline cache is written where the app's data goes as the device
+/// closes and handed back when it opens again: the second prewarm builds
+/// from it.
+#[test]
+fn the_pipeline_cache_is_kept_on_disk_and_read_back() {
+    let dir = std::env::temp_dir().join(format!("viso-vk-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    viso_gpu::set_cache_dir(Some(dir.clone()));
+    let mut prewarm = Vec::new();
+    for _ in 0..2 {
+        let Some(mut gpu) = device() else {
+            viso_gpu::set_cache_dir(None);
+            return;
+        };
+        let start = std::time::Instant::now();
+        let _renderer = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+        prewarm.push(start.elapsed());
+        assert_no_validation_errors(&gpu);
+    }
+    viso_gpu::set_cache_dir(None);
+    let file = dir.join("vulkan-pipelines.bin");
+    let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    eprintln!(
+        "prewarm cold {:?}, from the cache {:?}; cache {bytes} bytes",
+        prewarm[0], prewarm[1]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(bytes > 0, "the cache was written to {}", file.display());
+}
+
 /// Every golden scene, rendered through the renderer on the device, matches the
 /// headless reference.
 #[test]

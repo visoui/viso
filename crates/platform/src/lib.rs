@@ -18,6 +18,16 @@
 #[cfg(any(
     target_os = "ios",
     all(target_arch = "wasm32", target_os = "unknown"),
+    all(
+        any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ),
+        any(feature = "x11", feature = "wayland")
+    ),
     test
 ))]
 mod access_mirror;
@@ -29,6 +39,17 @@ pub mod browser;
 pub mod clipboard;
 pub mod control;
 pub mod cursor;
+#[cfg(all(
+    feature = "dbus",
+    any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )
+))]
+pub mod dbus;
 pub mod drop;
 pub mod event;
 pub mod gamepad;
@@ -70,9 +91,11 @@ mod placement;
 pub mod shell;
 pub mod source;
 pub mod stdio;
+pub mod termination;
 pub mod thread;
 pub mod time;
 pub mod wake;
+pub mod watchdog;
 
 pub use accessibility::{
     AccessAction, AccessActions, AccessNode, AccessRequest, SemanticsDelta, SemanticsId,

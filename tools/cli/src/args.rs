@@ -785,6 +785,45 @@ pub enum InspectCommand {
     /// Find the nodes a selector selects, with their box, semantics and the
     /// source that declares them.
     Query(QueryArgs),
+    /// Find what a user would stumble on in the app's windows: controls with
+    /// no name, text cut short, text of low contrast, controls overlapping.
+    Lint(LintArgs),
+    /// Drive the running app: play scenario steps against its first window
+    /// (click, type, key, wait for a node, hold and step its clock, expect)
+    /// and report each.
+    Drive(DriveArgs),
+}
+
+/// Which app `viso inspect lint` looks over, for what.
+#[derive(Debug, Args)]
+pub struct LintArgs {
+    /// Only these rules, by name: `unnamed-interactive`, `truncated-text`,
+    /// `low-contrast`, `overlap`; every rule when omitted.
+    #[arg(long = "rule", value_name = "RULE", value_parser = ["unnamed-interactive", "truncated-text", "low-contrast", "overlap"])]
+    pub rules: Vec<String>,
+    #[command(flatten)]
+    pub app: InspectedApp,
+}
+
+/// What `viso inspect drive` plays, and in which session.
+#[derive(Debug, Args)]
+pub struct DriveArgs {
+    /// The steps, one scenario line each, as `tests/ui/*.tape` takes them:
+    /// `click button "Save"`, `type "hello"`, `wait for "Saved"`,
+    /// `clock pause`, `clock advance 250`, `expect "Done"`.
+    #[arg(value_name = "STEP", required_unless_present = "file")]
+    pub steps: Vec<String>,
+    /// A scenario file to play instead of the steps.
+    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, conflicts_with = "steps")]
+    pub file: Option<PathBuf>,
+    /// The session's target: the `viso run` session on this machine when
+    /// omitted.
+    #[arg(long, value_enum)]
+    pub target: Option<SessionTarget>,
+    /// The simulator or emulator profile of the session (`ios` and
+    /// `android` only): the only session of the target when omitted.
+    #[arg(long, value_name = "ID", add = ArgValueCandidates::new(complete::device_ids))]
+    pub device: Option<String>,
 }
 
 /// The app `viso inspect` asks.
@@ -1494,6 +1533,8 @@ impl Command {
                 Some(InspectCommand::Frame(_)) => "inspect frame",
                 Some(InspectCommand::Events(_)) => "inspect events",
                 Some(InspectCommand::Query(_)) => "inspect query",
+                Some(InspectCommand::Lint(_)) => "inspect lint",
+                Some(InspectCommand::Drive(_)) => "inspect drive",
             },
             Command::Ios(IosCommand::List) => "ios list",
             Command::Ios(IosCommand::Use(_)) => "ios use",

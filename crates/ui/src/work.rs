@@ -19,19 +19,33 @@
 //! - [`scope`] forks jobs over borrowed data and joins them, the calling
 //!   thread running queued scope jobs while it waits.
 //!
-//! Jobs wait in lanes. A worker takes scope jobs first (someone is blocked
-//! on them), then [`Lane::Interactive`], then [`Lane::Background`], each lane
-//! in the order submitted, and runs each at its lane's urgency
+//! Jobs wait in lanes. A worker takes [`Lane::Interactive`] scope jobs first
+//! (someone is blocked on them), then interactive jobs, then
+//! [`Lane::Background`] scope jobs, then background jobs, each queue in the
+//! order submitted, and runs each at its lane's urgency
 //! ([`thread::set_urgency`]): a background job is scheduled as background
 //! work by the OS, on the efficiency cores of a hybrid processor.
+//!
+//! Urgency is inherited: a scope's jobs run in the lane of the job (or
+//! thread) that opened it, so a background job's fork never runs ahead of
+//! interactive work, and [`Work::promote`] moves a queued background job to
+//! the interactive lane, the job itself raising its thread's urgency at its
+//! next [`checkpoint`] if it is already running — the scopes it opens after
+//! that are interactive too.
+//!
+//! A job that runs long calls [`checkpoint`] between steps: it answers
+//! whether the job's result is still wanted (its [`Work`] not dropped, the
+//! run that queued it not ended), so a cancelled job stops partway instead
+//! of running to the end for nobody.
 
 use std::any::Any;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -67,11 +81,12 @@ const UNSET: usize = usize::MAX;
 static THREADS: AtomicUsize = AtomicUsize::new(UNSET);
 static POOL: OnceLock<Pool> = OnceLock::new();
 
-/// The queued jobs, a queue per lane and one for scope jobs.
+/// The queued jobs: per lane, the scope jobs and the others.
 #[derive(Default)]
 struct Queues {
     scoped: VecDeque<Job>,
     interactive: VecDeque<Job>,
+    scoped_background: VecDeque<Job>,
     background: VecDeque<Job>,
 }
 
@@ -84,14 +99,170 @@ impl Queues {
         if let Some(job) = self.interactive.pop_front() {
             return Some((job, Lane::Interactive));
         }
+        if let Some(job) = self.scoped_background.pop_front() {
+            return Some((job, Lane::Background));
+        }
         self.background
             .pop_front()
             .map(|job| (job, Lane::Background))
     }
 
-    fn is_empty(&self) -> bool {
-        self.scoped.is_empty() && self.interactive.is_empty() && self.background.is_empty()
+    /// The next scope job, for a thread joining a scope.
+    fn pop_scoped(&mut self) -> Option<Job> {
+        self.scoped
+            .pop_front()
+            .or_else(|| self.scoped_background.pop_front())
     }
+
+    fn push(&mut self, lane: Lane, scoped: bool, job: Job) {
+        match (lane, scoped) {
+            (Lane::Interactive, true) => self.scoped.push_back(job),
+            (Lane::Interactive, false) => self.interactive.push_back(job),
+            (Lane::Background, true) => self.scoped_background.push_back(job),
+            (Lane::Background, false) => self.background.push_back(job),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.scoped.is_empty()
+            && self.interactive.is_empty()
+            && self.scoped_background.is_empty()
+            && self.background.is_empty()
+    }
+}
+
+/// Bumped when a run ends: a job queued before stops at its next
+/// [`checkpoint`].
+static RUN: AtomicU64 = AtomicU64::new(0);
+
+/// What a [`Work`]'s job and the queue entries that may run it share.
+#[derive(Default)]
+struct Claim {
+    /// The job, taken by the first entry that runs: a promoted job is queued
+    /// twice.
+    job: Mutex<Option<Job>>,
+    /// Set when the [`Work`] is dropped unfinished.
+    cancelled: AtomicBool,
+    /// Set by [`Work::promote`].
+    promoted: AtomicBool,
+}
+
+impl Claim {
+    /// Run the job if no other entry has and it is still wanted.
+    fn run(&self) {
+        let job = thread::lock(&self.job).take();
+        if let Some(job) = job
+            && !self.cancelled.load(Ordering::Acquire)
+        {
+            job();
+        }
+    }
+}
+
+/// The job running on this thread, as [`checkpoint`] and the scopes it
+/// opens see it.
+#[derive(Clone)]
+struct Running {
+    /// The [`Work`]'s claim, for a job [`run_in`] queued, or the claim of
+    /// the job whose scope this job belongs to.
+    claim: Option<Arc<Claim>>,
+    /// The lane it runs in.
+    lane: Lane,
+    /// [`RUN`] when it was queued.
+    run: u64,
+}
+
+impl Running {
+    /// What a job queued from this thread now in `lane` runs as.
+    fn queued(lane: Lane, claim: Option<Arc<Claim>>) -> Running {
+        Running {
+            claim,
+            lane,
+            run: RUN.load(Ordering::Acquire),
+        }
+    }
+
+    fn wanted(&self) -> bool {
+        RUN.load(Ordering::Acquire) == self.run
+            && !self
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.cancelled.load(Ordering::Acquire))
+    }
+}
+
+thread_local! {
+    static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
+    /// The urgency this thread was last set to by the pool.
+    static URGENCY: Cell<Option<Lane>> = const { Cell::new(None) };
+}
+
+/// Run this thread at `lane`'s urgency, if it is not already.
+fn run_at(lane: Lane) {
+    if URGENCY.get() != Some(lane) {
+        thread::set_urgency(lane.urgency());
+        URGENCY.set(Some(lane));
+    }
+}
+
+/// Run `f` as `running`, restoring what ran before (a scope job run by a
+/// thread joining its scope runs inside that thread's own job).
+fn as_running(running: Running, f: impl FnOnce()) {
+    struct Restore(Option<Running>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            RUNNING.with(|r| *r.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(RUNNING.with(|r| r.borrow_mut().replace(running)));
+    f();
+}
+
+/// The lane of the job running on this thread, or of the thread itself:
+/// the loop thread, and any thread outside the pool, are interactive.
+fn current_lane() -> Lane {
+    RUNNING.with(|r| r.borrow().as_ref().map_or(Lane::Interactive, |r| r.lane))
+}
+
+/// Whether the job running on this thread should go on: `false` once its
+/// [`Work`] was dropped (or, for a scope job, the [`Work`] of the job that
+/// opened the scope) or the run that queued it ended. Outside a job, always
+/// `true`.
+///
+/// It is also where a job [`Work::promote`] raised notices: from here on
+/// the thread runs at interactive urgency, and scopes it opens are
+/// interactive.
+///
+/// ```ignore
+/// let tiles = viso::ui::work::run(move || {
+///     let mut out = Vec::new();
+///     for row in rows {
+///         if !viso::ui::work::checkpoint() {
+///             break;
+///         }
+///         out.push(decode(row));
+///     }
+///     out
+/// });
+/// ```
+pub fn checkpoint() -> bool {
+    RUNNING.with(|r| {
+        let mut r = r.borrow_mut();
+        let Some(running) = r.as_mut() else {
+            return true;
+        };
+        if running.lane == Lane::Background
+            && running
+                .claim
+                .as_ref()
+                .is_some_and(|claim| claim.promoted.load(Ordering::Acquire))
+        {
+            running.lane = Lane::Interactive;
+            run_at(Lane::Interactive);
+        }
+        running.wanted()
+    })
 }
 
 struct Pool {
@@ -144,7 +315,6 @@ fn pool() -> &'static Pool {
 /// urgency, forever. The urgency is set only when it changes.
 fn work() {
     let pool = pool();
-    let mut running = None;
     loop {
         let (job, lane) = {
             let mut queues = lock(&pool.queues);
@@ -155,10 +325,7 @@ fn work() {
                 queues = pool.ready.wait(queues).unwrap_or_else(|e| e.into_inner());
             }
         };
-        if running != Some(lane) {
-            thread::set_urgency(lane.urgency());
-            running = Some(lane);
-        }
+        run_at(lane);
         job();
     }
 }
@@ -204,23 +371,24 @@ pub fn submit(job: impl FnOnce() + Send + 'static) {
 /// Run `job` on a worker thread in `lane`, or queue it for [`run_inline`]
 /// where there is none.
 pub fn submit_in(lane: Lane, job: impl FnOnce() + Send + 'static) {
+    let running = Running::queued(lane, None);
+    enqueue(lane, false, Box::new(move || as_running(running, job)));
+}
+
+fn enqueue(lane: Lane, scoped: bool, job: Job) {
     let pool = pool();
-    {
-        let mut queues = lock(&pool.queues);
-        match lane {
-            Lane::Interactive => queues.interactive.push_back(Box::new(job)),
-            Lane::Background => queues.background.push_back(Box::new(job)),
-        }
-    }
+    lock(&pool.queues).push(lane, scoped, job);
     if pool.threads > 0 {
         pool.ready.notify_one();
     }
 }
 
 /// Drops the interactive and background jobs no worker has taken yet: a run
-/// that ended wants none of their results. A job a worker runs runs on,
-/// and scope jobs stay, their scope waiting on them.
+/// that ended wants none of their results. A job a worker runs runs on to
+/// its next [`checkpoint`], which tells it to stop, and scope jobs stay,
+/// their scope waiting on them.
 pub(crate) fn discard_queued() {
+    RUN.fetch_add(1, Ordering::AcqRel);
     let Some(pool) = POOL.get() else {
         return;
     };
@@ -278,14 +446,19 @@ pub fn run<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Work<
 pub fn run_in<T: Send + 'static>(lane: Lane, job: impl FnOnce() -> T + Send + 'static) -> Work<T> {
     let slot = Arc::new(Slot {
         state: Mutex::new(SlotState::Waiting(None)),
-        cancelled: AtomicBool::new(false),
+        claim: Arc::new(Claim::default()),
+        lane,
     });
     let held = Arc::clone(&slot);
-    submit_in(lane, move || {
-        if held.cancelled.load(Ordering::Acquire) {
+    let running = Running::queued(lane, Some(Arc::clone(&slot.claim)));
+    *thread::lock(&slot.claim.job) = Some(Box::new(move || {
+        let mut value = None;
+        as_running(running, || {
+            value = Some(catch_unwind(AssertUnwindSafe(job)))
+        });
+        let Some(value) = value else {
             return;
-        }
-        let value = catch_unwind(AssertUnwindSafe(job));
+        };
         let waker = {
             let mut state = thread::lock(&held.state);
             match std::mem::replace(&mut *state, SlotState::Done(value)) {
@@ -296,7 +469,9 @@ pub fn run_in<T: Send + 'static>(lane: Lane, job: impl FnOnce() -> T + Send + 's
         if let Some(waker) = waker {
             waker.wake();
         }
-    });
+    }));
+    let claim = Arc::clone(&slot.claim);
+    enqueue(lane, false, Box::new(move || claim.run()));
     Work { slot }
 }
 
@@ -311,18 +486,38 @@ enum SlotState<T> {
 
 struct Slot<T> {
     state: Mutex<SlotState<T>>,
-    /// Set when the [`Work`] is dropped unfinished: a job not started yet is
-    /// skipped.
-    cancelled: AtomicBool,
+    /// The job, its cancellation and its promotion.
+    claim: Arc<Claim>,
+    /// The lane it was queued in.
+    lane: Lane,
 }
 
 /// The value of a job [`run`] queued on the pool, as a future.
 ///
-/// Dropping it before the job starts cancels the job. A job that panicked
-/// raises its panic again where it is awaited.
+/// Dropping it before the job starts cancels the job; a job already running
+/// learns it at its next [`checkpoint`]. A job that panicked raises its
+/// panic again where it is awaited.
 #[must_use = "a dropped Work cancels its job"]
 pub struct Work<T> {
     slot: Arc<Slot<T>>,
+}
+
+impl<T> Work<T> {
+    /// The value is wanted for what is on screen now: a job queued in
+    /// [`Lane::Background`] is taken with the interactive jobs (and its
+    /// first entry left to find it gone), and one already running raises
+    /// its thread's urgency at its next [`checkpoint`]. Once is enough;
+    /// an interactive job is left as it is.
+    pub fn promote(&self) {
+        let claim = &self.slot.claim;
+        if self.slot.lane == Lane::Interactive || claim.promoted.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if thread::lock(&claim.job).is_some() {
+            let claim = Arc::clone(claim);
+            enqueue(Lane::Interactive, false, Box::new(move || claim.run()));
+        }
+    }
 }
 
 impl<T> Future for Work<T> {
@@ -351,14 +546,16 @@ impl<T> Future for Work<T> {
 
 impl<T> Drop for Work<T> {
     fn drop(&mut self) {
-        self.slot.cancelled.store(true, Ordering::Release);
+        self.slot.claim.cancelled.store(true, Ordering::Release);
     }
 }
 
 /// Fork jobs over data borrowed from the caller and join them all before
 /// returning `f`'s value.
 ///
-/// Jobs [`Scope::spawn`] queues are taken before any lane's, and the calling
+/// Jobs [`Scope::spawn`] queues run in the lane of the job that opens the
+/// scope (interactive outside one), taken before that lane's other jobs,
+/// and see that job's cancellation at their [`checkpoint`]s. The calling
 /// thread runs them too while it waits, so a pool with no threads runs them
 /// all here, and a scope opened inside a job (nested) cannot deadlock. A
 /// job's panic is raised again here once every job has finished.
@@ -415,8 +612,14 @@ impl<'scope> Scope<'scope, '_> {
     pub fn spawn(&'scope self, job: impl FnOnce() + Send + 'scope) {
         let joint = Arc::clone(&self.joint);
         joint.pending.fetch_add(1, Ordering::AcqRel);
+        let lane = current_lane();
+        let running = RUNNING
+            .with(|r| r.borrow().clone())
+            .map_or_else(|| Running::queued(lane, None), |r| Running { lane, ..r });
         let run = move || {
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(job)) {
+            let mut outcome = Ok(());
+            as_running(running, || outcome = catch_unwind(AssertUnwindSafe(job)));
+            if let Err(panic) = outcome {
                 thread::lock(&joint.panic).get_or_insert(panic);
             }
             if joint.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -431,11 +634,7 @@ impl<'scope> Scope<'scope, '_> {
         // while it can run. Only the lifetime changes, not the layout.
         let job: Job =
             unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'scope>, Job>(job) };
-        let pool = pool();
-        lock(&pool.queues).scoped.push_back(job);
-        if pool.threads > 0 {
-            pool.ready.notify_one();
-        }
+        enqueue(lane, true, job);
     }
 }
 
@@ -448,7 +647,7 @@ impl Drop for JoinOnDrop<'_> {
         let joint = self.0;
         let pool = pool();
         while joint.pending.load(Ordering::Acquire) > 0 {
-            let job = lock(&pool.queues).scoped.pop_front();
+            let job = lock(&pool.queues).pop_scoped();
             if let Some(job) = job {
                 job();
                 continue;
@@ -595,6 +794,99 @@ mod tests {
         }
         until(|| after.load(Ordering::SeqCst));
         assert!(!ran.load(Ordering::SeqCst), "the dropped work never ran");
+    }
+
+    #[test]
+    fn a_running_job_sees_its_work_dropped_at_its_checkpoint() {
+        let started = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (seen, out) = (Arc::clone(&started), Arc::clone(&stopped));
+        let work = run(move || {
+            seen.store(true, Ordering::SeqCst);
+            let start = std::time::Instant::now();
+            while checkpoint() {
+                assert!(start.elapsed() < Duration::from_secs(10), "never cancelled");
+                std::thread::yield_now();
+            }
+            out.store(true, Ordering::SeqCst);
+        });
+        until(|| started.load(Ordering::SeqCst));
+        drop(work);
+        until(|| stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_checkpoint_outside_a_job_goes_on() {
+        assert!(checkpoint());
+        assert_eq!(current_lane(), Lane::Interactive);
+    }
+
+    #[test]
+    fn a_scope_runs_in_the_lane_of_the_job_that_opened_it() {
+        let lanes = Mutex::new(Vec::new());
+        as_running(Running::queued(Lane::Background, None), || {
+            scope(|s| {
+                for _ in 0..4 {
+                    let lanes = &lanes;
+                    s.spawn(move || lanes.lock().unwrap().push(current_lane()));
+                }
+            });
+        });
+        assert_eq!(*lanes.lock().unwrap(), [Lane::Background; 4]);
+        let mut queues = Queues::default();
+        queues.push(Lane::Background, true, Box::new(|| {}));
+        queues.push(Lane::Interactive, false, Box::new(|| {}));
+        assert_eq!(
+            queues.pop().map(|(_, lane)| lane),
+            Some(Lane::Interactive),
+            "a background fork waits behind interactive jobs"
+        );
+        assert_eq!(queues.pop().map(|(_, lane)| lane), Some(Lane::Background));
+    }
+
+    #[test]
+    fn a_promoted_job_runs_once_and_raises_its_lane() {
+        let claim = Arc::new(Claim::default());
+        let ran = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&ran);
+        *claim.job.lock().unwrap() = Some(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        // Queued twice, as a promotion queues it: the first entry runs it.
+        claim.run();
+        claim.run();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        let running = Running::queued(Lane::Background, Some(Arc::clone(&claim)));
+        as_running(running, || {
+            assert_eq!(current_lane(), Lane::Background);
+            claim.promoted.store(true, Ordering::SeqCst);
+            assert!(checkpoint());
+            assert_eq!(
+                current_lane(),
+                Lane::Interactive,
+                "inherited at the checkpoint"
+            );
+        });
+        assert_eq!(current_lane(), Lane::Interactive);
+    }
+
+    #[test]
+    fn a_promoted_background_work_still_hands_its_value() {
+        let flag = Arc::new(Flag(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&flag));
+        let work = run_in(Lane::Background, || 7);
+        work.promote();
+        work.promote();
+        let mut work = std::pin::pin!(work);
+        let mut cx = Context::from_waker(&waker);
+        let mut value = None;
+        until(|| {
+            if let Poll::Ready(v) = work.as_mut().poll(&mut cx) {
+                value = Some(v);
+            }
+            value.is_some()
+        });
+        assert_eq!(value, Some(7));
     }
 
     #[test]

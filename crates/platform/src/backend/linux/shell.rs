@@ -11,15 +11,11 @@
 //! restarted, or started after the app). Where no desktop component hosts
 //! items or reads launcher counts, nothing shows.
 
-use std::collections::HashMap;
-use std::sync::mpsc;
-
-use zbus::blocking::{Connection, Proxy};
-use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str, Structure};
+use std::sync::{Arc, Mutex, mpsc};
 
 use super::translate::{TrayMenu, TrayNode, TrayNodeKind, launcher_uri, tray_pixmaps};
 use super::{Wake, Waker};
+use crate::dbus::{Connection, Fault, Match, Object, Value};
 use crate::shell::{AppBadge, Tray, TrayEvent};
 
 const ITEM_PATH: &str = "/StatusNotifierItem";
@@ -100,51 +96,46 @@ fn serve(rx: &mpsc::Receiver<Ask>, again: &mpsc::Sender<Ask>, waker: &Waker) {
         return;
     };
     let name = format!("{ITEM_INTERFACE}-{}-1", std::process::id());
-    let mut shown = false;
+    let mut served: Option<(Arc<Item>, Arc<DbusMenu>)> = None;
     let mut watching = false;
-    let mut launcher = false;
+    let mut launcher: Option<Arc<LauncherEntry>> = None;
     while let Ok(ask) = rx.recv() {
         match ask {
-            Ask::Tray(Some(tray)) => {
-                if shown {
-                    update(&conn, &tray);
-                } else if show(&conn, &name, &tray, waker) {
-                    shown = true;
-                    if !watching {
-                        follow_watcher(&conn, again.clone());
-                        watching = true;
+            Ask::Tray(Some(tray)) => match &served {
+                Some((item, menu)) => update(&conn, item, menu, &tray),
+                None => {
+                    if let Some(objects) = show(&conn, &name, &tray, waker) {
+                        served = Some(objects);
+                        if !watching {
+                            follow_watcher(&conn, again.clone());
+                            watching = true;
+                        }
+                        register(&conn, &name);
                     }
-                    register(&conn, &name);
                 }
-            }
+            },
             Ask::Tray(None) => {
-                if shown {
-                    let _ = conn.release_name(name.as_str());
-                    let server = conn.object_server();
-                    let _ = server.remove::<Item, _>(ITEM_PATH);
-                    let _ = server.remove::<DbusMenu, _>(MENU_PATH);
-                    shown = false;
+                if served.take().is_some() {
+                    let _ = conn.release_name(&name);
+                    conn.unserve(ITEM_PATH);
+                    conn.unserve(MENU_PATH);
                 }
             }
             Ask::Count(count) => {
-                let server = conn.object_server();
-                if !launcher {
-                    let entry = LauncherEntry {
+                let entry = launcher.get_or_insert_with(|| {
+                    let entry = Arc::new(LauncherEntry {
                         uri: app_uri(),
-                        count,
-                    };
-                    launcher = server.at(LAUNCHER_PATH, entry).is_ok();
-                }
-                if let Ok(entry) = server.interface::<_, LauncherEntry>(LAUNCHER_PATH) {
-                    let mut entry = entry.get_mut();
-                    entry.count = count;
-                    let body = (entry.uri.clone(), launcher_props(count));
-                    drop(entry);
-                    emit(&conn, LAUNCHER_PATH, LAUNCHER_INTERFACE, "Update", &body);
-                }
+                        count: Mutex::new(count),
+                    });
+                    conn.serve(LAUNCHER_PATH, entry.clone());
+                    entry
+                });
+                *crate::thread::lock(&entry.count) = count;
+                let body = vec![Value::str(entry.uri.clone()), launcher_props(count)];
+                let _ = conn.emit(LAUNCHER_PATH, LAUNCHER_INTERFACE, "Update", body);
             }
             Ask::Register => {
-                if shown {
+                if served.is_some() {
                     register(&conn, &name);
                 }
             }
@@ -152,102 +143,94 @@ fn serve(rx: &mpsc::Receiver<Ask>, again: &mpsc::Sender<Ask>, waker: &Waker) {
     }
 }
 
-/// Serves `tray` and takes the item's name; `false` when the bus refused.
-fn show(conn: &Connection, name: &str, tray: &Tray, waker: &Waker) -> bool {
-    let server = conn.object_server();
-    let item = Item {
-        look: Look::of(tray),
+/// Serves `tray` and takes the item's name; `None` when the bus refused.
+fn show(
+    conn: &Connection,
+    name: &str,
+    tray: &Tray,
+    waker: &Waker,
+) -> Option<(Arc<Item>, Arc<DbusMenu>)> {
+    let item = Arc::new(Item {
+        look: Mutex::new(Look::of(tray)),
         waker: waker.clone(),
-    };
-    let menu = DbusMenu {
-        menu: TrayMenu::build(&tray.menu),
-        revision: 1,
+    });
+    let menu = Arc::new(DbusMenu {
+        state: Mutex::new((TrayMenu::build(&tray.menu), 1)),
         waker: waker.clone(),
-    };
-    if server.at(ITEM_PATH, item).is_err() || server.at(MENU_PATH, menu).is_err() {
-        return false;
+    });
+    conn.serve(ITEM_PATH, item.clone());
+    conn.serve(MENU_PATH, menu.clone());
+    if conn.request_name(name).unwrap_or(false) {
+        Some((item, menu))
+    } else {
+        conn.unserve(ITEM_PATH);
+        conn.unserve(MENU_PATH);
+        None
     }
-    conn.request_name(name).is_ok()
 }
 
 /// Shows `tray` in place of the item's look, telling hosts what changed.
-fn update(conn: &Connection, tray: &Tray) {
-    let server = conn.object_server();
+fn update(conn: &Connection, item: &Item, menu: &DbusMenu, tray: &Tray) {
     let look = Look::of(tray);
-    if let Ok(item) = server.interface::<_, Item>(ITEM_PATH) {
-        let mut item = item.get_mut();
-        let old = std::mem::replace(&mut item.look, look.clone());
-        drop(item);
-        // A changed `ItemIsMenu` has no signal of its own; hosts read every
-        // property again on a new icon.
-        if old.pixmaps != look.pixmaps || old.item_is_menu != look.item_is_menu {
-            emit(conn, ITEM_PATH, ITEM_INTERFACE, "NewIcon", &());
-        }
-        if old.tooltip != look.tooltip {
-            emit(conn, ITEM_PATH, ITEM_INTERFACE, "NewToolTip", &());
-            emit(conn, ITEM_PATH, ITEM_INTERFACE, "NewTitle", &());
-        }
+    let old = std::mem::replace(&mut *crate::thread::lock(&item.look), look.clone());
+    // A changed `ItemIsMenu` has no signal of its own; hosts read every
+    // property again on a new icon.
+    if old.pixmaps != look.pixmaps || old.item_is_menu != look.item_is_menu {
+        let _ = conn.emit(ITEM_PATH, ITEM_INTERFACE, "NewIcon", vec![]);
+    }
+    if old.tooltip != look.tooltip {
+        let _ = conn.emit(ITEM_PATH, ITEM_INTERFACE, "NewToolTip", vec![]);
+        let _ = conn.emit(ITEM_PATH, ITEM_INTERFACE, "NewTitle", vec![]);
     }
     let laid = TrayMenu::build(&tray.menu);
-    if let Ok(menu) = server.interface::<_, DbusMenu>(MENU_PATH) {
-        let mut menu = menu.get_mut();
-        if menu.menu != laid {
-            menu.menu = laid;
-            menu.revision = menu.revision.wrapping_add(1);
-            let revision = menu.revision;
-            drop(menu);
-            emit(
-                conn,
-                MENU_PATH,
-                MENU_INTERFACE,
-                "LayoutUpdated",
-                &(revision, 0i32),
-            );
+    let revision = {
+        let mut state = crate::thread::lock(&menu.state);
+        if state.0 == laid {
+            return;
         }
-    }
-}
-
-fn emit<B>(conn: &Connection, path: &str, interface: &str, member: &str, body: &B)
-where
-    B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
-{
-    let _ = conn.emit_signal(None::<&str>, path, interface, member, body);
+        state.0 = laid;
+        state.1 = state.1.wrapping_add(1);
+        state.1
+    };
+    let _ = conn.emit(
+        MENU_PATH,
+        MENU_INTERFACE,
+        "LayoutUpdated",
+        vec![Value::U32(revision), Value::I32(0)],
+    );
 }
 
 /// Tells the watcher, if one runs, the item is on the bus.
 fn register(conn: &Connection, name: &str) {
-    let _ = conn.call_method(
+    let _ = conn.call(
         Some(WATCHER),
         WATCHER_PATH,
         Some(WATCHER),
         "RegisterStatusNotifierItem",
-        &(name,),
+        vec![Value::str(name)],
     );
 }
 
 /// Asks for a registration each time a watcher takes its name.
 fn follow_watcher(conn: &Connection, again: mpsc::Sender<Ask>) {
-    let conn = conn.clone();
+    let Ok(changes) = conn.subscribe(Match {
+        sender: Some("org.freedesktop.DBus".into()),
+        interface: Some("org.freedesktop.DBus".into()),
+        member: Some("NameOwnerChanged".into()),
+        arg0: Some(WATCHER.into()),
+        ..Match::default()
+    }) else {
+        return;
+    };
     let _ = std::thread::Builder::new()
         .name("viso-tray-watch".into())
         .spawn(move || {
-            let Ok(bus) = Proxy::new(
-                &conn,
-                "org.freedesktop.DBus",
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-            ) else {
-                return;
-            };
-            let Ok(changes) = bus.receive_signal_with_args("NameOwnerChanged", &[(0, WATCHER)])
-            else {
-                return;
-            };
             for message in changes {
-                let Ok((_, _, owner)) = message.body().deserialize::<(String, String, String)>()
-                else {
-                    continue;
-                };
+                let owner = message
+                    .body
+                    .get(2)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if !owner.is_empty() && again.send(Ask::Register).is_err() {
                     return;
                 }
@@ -258,8 +241,21 @@ fn follow_watcher(conn: &Connection, again: mpsc::Sender<Ask>) {
 /// An icon at one size: `(width, height, ARGB32 in network byte order)`.
 type Pixmap = (i32, i32, Vec<u8>);
 
-/// A tooltip: `(icon name, icon pixmaps, title, description)`.
-type ToolTip = (String, Vec<Pixmap>, String, String);
+fn pixmaps(pixmaps: &[Pixmap]) -> Value {
+    Value::Array(
+        "(iiay)".into(),
+        pixmaps
+            .iter()
+            .map(|(w, h, bytes)| {
+                Value::Struct(vec![
+                    Value::I32(*w),
+                    Value::I32(*h),
+                    Value::Array("y".into(), bytes.iter().map(|&b| Value::Byte(b)).collect()),
+                ])
+            })
+            .collect(),
+    )
+}
 
 /// What the item shows, as its properties carry it.
 #[derive(Clone, PartialEq)]
@@ -281,127 +277,122 @@ impl Look {
 
 /// The `org.kde.StatusNotifierItem` object.
 struct Item {
-    look: Look,
+    look: Mutex<Look>,
     waker: Waker,
 }
 
-#[zbus::interface(name = "org.kde.StatusNotifierItem")]
-impl Item {
-    /// A primary click on the item, which hosts send only when it is not a
-    /// menu.
-    fn activate(&self, _x: i32, _y: i32) {
-        if !self.look.item_is_menu {
-            self.waker.send(Wake::Tray(TrayEvent::Click));
+const ITEM_PROPERTIES: &[&str] = &[
+    "Category",
+    "Id",
+    "Title",
+    "Status",
+    "WindowId",
+    "IconName",
+    "IconThemePath",
+    "IconPixmap",
+    "OverlayIconName",
+    "OverlayIconPixmap",
+    "AttentionIconName",
+    "AttentionIconPixmap",
+    "AttentionMovieName",
+    "ToolTip",
+    "ItemIsMenu",
+    "Menu",
+];
+
+impl Object for Item {
+    fn introspection(&self, _path: &str) -> Option<String> {
+        Some(concat!(
+            "<interface name=\"org.kde.StatusNotifierItem\">",
+            "<method name=\"Activate\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/></method>",
+            "<method name=\"SecondaryActivate\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/></method>",
+            "<method name=\"ContextMenu\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/></method>",
+            "<method name=\"Scroll\"><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/></method>",
+            "<property name=\"Category\" type=\"s\" access=\"read\"/>",
+            "<property name=\"Id\" type=\"s\" access=\"read\"/>",
+            "<property name=\"Title\" type=\"s\" access=\"read\"/>",
+            "<property name=\"Status\" type=\"s\" access=\"read\"/>",
+            "<property name=\"WindowId\" type=\"i\" access=\"read\"/>",
+            "<property name=\"IconName\" type=\"s\" access=\"read\"/>",
+            "<property name=\"IconThemePath\" type=\"s\" access=\"read\"/>",
+            "<property name=\"IconPixmap\" type=\"a(iiay)\" access=\"read\"/>",
+            "<property name=\"OverlayIconName\" type=\"s\" access=\"read\"/>",
+            "<property name=\"OverlayIconPixmap\" type=\"a(iiay)\" access=\"read\"/>",
+            "<property name=\"AttentionIconName\" type=\"s\" access=\"read\"/>",
+            "<property name=\"AttentionIconPixmap\" type=\"a(iiay)\" access=\"read\"/>",
+            "<property name=\"AttentionMovieName\" type=\"s\" access=\"read\"/>",
+            "<property name=\"ToolTip\" type=\"(sa(iiay)ss)\" access=\"read\"/>",
+            "<property name=\"ItemIsMenu\" type=\"b\" access=\"read\"/>",
+            "<property name=\"Menu\" type=\"o\" access=\"read\"/>",
+            "<signal name=\"NewTitle\"/><signal name=\"NewIcon\"/><signal name=\"NewToolTip\"/>",
+            "<signal name=\"NewStatus\"><arg type=\"s\"/></signal>",
+            "</interface>\n"
+        ).to_owned())
+    }
+
+    fn call(
+        &self,
+        _path: &str,
+        interface: &str,
+        member: &str,
+        _args: &[Value],
+    ) -> Result<Vec<Value>, Fault> {
+        if interface != ITEM_INTERFACE && !interface.is_empty() {
+            return Err(Fault::unknown_method(format!("no interface {interface}")));
         }
-    }
-
-    fn secondary_activate(&self, _x: i32, _y: i32) {}
-
-    /// The host shows the menu itself, from the `Menu` property.
-    fn context_menu(&self, _x: i32, _y: i32) {}
-
-    fn scroll(&self, _delta: i32, _orientation: &str) {}
-
-    #[zbus(property)]
-    fn category(&self) -> String {
-        "ApplicationStatus".into()
-    }
-
-    #[zbus(property)]
-    fn id(&self) -> String {
-        app_id()
-    }
-
-    #[zbus(property)]
-    fn title(&self) -> String {
-        if self.look.tooltip.is_empty() {
-            app_id()
-        } else {
-            self.look.tooltip.clone()
+        match member {
+            // A primary click on the item, which hosts send only when it is
+            // not a menu.
+            "Activate" => {
+                if !crate::thread::lock(&self.look).item_is_menu {
+                    self.waker.send(Wake::Tray(TrayEvent::Click));
+                }
+            }
+            // The host shows the menu itself, from the `Menu` property.
+            "SecondaryActivate" | "ContextMenu" | "Scroll" => {}
+            _ => return Err(Fault::unknown_method(member.to_owned())),
         }
+        Ok(vec![])
     }
 
-    #[zbus(property)]
-    fn status(&self) -> String {
-        "Active".into()
+    fn property(&self, _path: &str, interface: &str, name: &str) -> Option<Value> {
+        if interface != ITEM_INTERFACE {
+            return None;
+        }
+        let look = crate::thread::lock(&self.look);
+        let none = || pixmaps(&[]);
+        Some(match name {
+            "Category" => Value::str("ApplicationStatus"),
+            "Id" => Value::str(app_id()),
+            "Title" => Value::str(if look.tooltip.is_empty() {
+                app_id()
+            } else {
+                look.tooltip.clone()
+            }),
+            "Status" => Value::str("Active"),
+            "WindowId" => Value::I32(0),
+            "IconName" | "IconThemePath" | "OverlayIconName" | "AttentionIconName"
+            | "AttentionMovieName" => Value::str(""),
+            "IconPixmap" => pixmaps(&look.pixmaps),
+            "OverlayIconPixmap" | "AttentionIconPixmap" => none(),
+            "ToolTip" => Value::Struct(vec![
+                Value::str(""),
+                none(),
+                Value::str(look.tooltip.clone()),
+                Value::str(""),
+            ]),
+            "ItemIsMenu" => Value::Bool(look.item_is_menu),
+            "Menu" => Value::path(MENU_PATH),
+            _ => return None,
+        })
     }
 
-    #[zbus(property)]
-    fn window_id(&self) -> i32 {
-        0
+    fn properties(&self, path: &str, interface: &str) -> Vec<(String, Value)> {
+        ITEM_PROPERTIES
+            .iter()
+            .filter_map(|&n| Some((n.to_owned(), self.property(path, interface, n)?)))
+            .collect()
     }
-
-    #[zbus(property)]
-    fn icon_name(&self) -> String {
-        String::new()
-    }
-
-    #[zbus(property)]
-    fn icon_theme_path(&self) -> String {
-        String::new()
-    }
-
-    #[zbus(property)]
-    fn icon_pixmap(&self) -> Vec<Pixmap> {
-        self.look.pixmaps.clone()
-    }
-
-    #[zbus(property)]
-    fn overlay_icon_name(&self) -> String {
-        String::new()
-    }
-
-    #[zbus(property)]
-    fn overlay_icon_pixmap(&self) -> Vec<Pixmap> {
-        Vec::new()
-    }
-
-    #[zbus(property)]
-    fn attention_icon_name(&self) -> String {
-        String::new()
-    }
-
-    #[zbus(property)]
-    fn attention_icon_pixmap(&self) -> Vec<Pixmap> {
-        Vec::new()
-    }
-
-    #[zbus(property)]
-    fn attention_movie_name(&self) -> String {
-        String::new()
-    }
-
-    #[zbus(property)]
-    fn tool_tip(&self) -> ToolTip {
-        (
-            String::new(),
-            Vec::new(),
-            self.look.tooltip.clone(),
-            String::new(),
-        )
-    }
-
-    #[zbus(property)]
-    fn item_is_menu(&self) -> bool {
-        self.look.item_is_menu
-    }
-
-    #[zbus(property)]
-    fn menu(&self) -> OwnedObjectPath {
-        OwnedObjectPath::try_from(MENU_PATH).expect("a valid object path")
-    }
-
-    #[zbus(signal)]
-    async fn new_title(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
-
-    #[zbus(signal)]
-    async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
-
-    #[zbus(signal)]
-    async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
-
-    #[zbus(signal)]
-    async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
 }
 
 /// The name hosts show for the app when the tray has no tooltip: the
@@ -420,189 +411,223 @@ fn app_id() -> String {
         .unwrap_or_else(|| "viso".into())
 }
 
-/// The `com.canonical.dbusmenu` object.
+/// The `com.canonical.dbusmenu` object: the menu and its revision.
 struct DbusMenu {
-    menu: TrayMenu,
-    revision: u32,
+    state: Mutex<(TrayMenu, u32)>,
     waker: Waker,
 }
 
-/// An entry's properties: `a{sv}`.
-type Props = HashMap<String, OwnedValue>;
-
-/// An entry laid out with its children: `(ia{sv}av)`.
-type Layout = (i32, Props, Vec<OwnedValue>);
+/// The names asked for, from an `as` argument.
+fn names(arg: Option<&Value>) -> Vec<String> {
+    arg.and_then(Value::items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
 
 impl DbusMenu {
-    fn props(node: &TrayNode, names: &[String]) -> Props {
-        let mut props = Props::new();
-        let mut put = |name: &str, value: OwnedValue| {
+    fn props(node: &TrayNode, names: &[String]) -> Vec<(String, Value)> {
+        let mut props = Vec::new();
+        let mut put = |name: &str, value: Value| {
             if names.is_empty() || names.iter().any(|n| n == name) {
-                props.insert(name.to_owned(), value);
+                props.push((name.to_owned(), value));
             }
         };
-        let text = |s: &str| OwnedValue::from(Str::from(s.to_owned()));
         match node.kind {
-            TrayNodeKind::Root => put("children-display", text("submenu")),
-            TrayNodeKind::Separator => put("type", text("separator")),
+            TrayNodeKind::Root => put("children-display", Value::str("submenu")),
+            TrayNodeKind::Separator => put("type", Value::str("separator")),
             TrayNodeKind::Item | TrayNodeKind::Submenu => {
-                put("label", text(&node.label));
+                put("label", Value::str(node.label.clone()));
                 if !node.enabled {
-                    put("enabled", OwnedValue::from(false));
+                    put("enabled", Value::Bool(false));
                 }
                 if node.kind == TrayNodeKind::Submenu {
-                    put("children-display", text("submenu"));
+                    put("children-display", Value::str("submenu"));
                 }
             }
         }
         props
     }
 
-    fn layout(&self, id: i32, depth: i32, names: &[String]) -> Option<Layout> {
-        let node = self.menu.node(id)?;
+    /// An entry laid out with its children: `(ia{sv}av)`.
+    fn layout(menu: &TrayMenu, id: i32, depth: i32, names: &[String]) -> Option<Value> {
+        let node = menu.node(id)?;
         let children = if depth == 0 {
             Vec::new()
         } else {
             node.children
                 .iter()
-                .filter_map(|&child| {
-                    let (id, props, children) = self.layout(child, depth - 1, names)?;
-                    OwnedValue::try_from(Structure::from((id, props, children))).ok()
-                })
+                .filter_map(|&child| Self::layout(menu, child, depth - 1, names))
+                .map(Value::variant)
                 .collect()
         };
-        Some((id, Self::props(node, names), children))
+        Some(Value::Struct(vec![
+            Value::I32(id),
+            Value::dict_sv(Self::props(node, names)),
+            Value::Array("v".into(), children),
+        ]))
     }
 
-    fn clicked(&self, id: i32, event: &str) {
+    fn clicked(&self, menu: &TrayMenu, id: i32, event: &str) {
         if event == "clicked"
-            && let Some(action) = self.menu.action(id)
+            && let Some(action) = menu.action(id)
         {
             self.waker.send(Wake::Menu(action));
         }
     }
 }
 
-#[zbus::interface(name = "com.canonical.dbusmenu")]
-impl DbusMenu {
-    #[zbus(out_args("revision", "layout"))]
-    fn get_layout(
-        &self,
-        parent_id: i32,
-        recursion_depth: i32,
-        property_names: Vec<String>,
-    ) -> zbus::fdo::Result<(u32, Layout)> {
-        let layout = self
-            .layout(parent_id, recursion_depth, &property_names)
-            .ok_or_else(|| zbus::fdo::Error::InvalidArgs(format!("no entry {parent_id}")))?;
-        Ok((self.revision, layout))
+impl Object for DbusMenu {
+    fn introspection(&self, _path: &str) -> Option<String> {
+        Some(concat!(
+            "<interface name=\"com.canonical.dbusmenu\">",
+            "<method name=\"GetLayout\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"as\" direction=\"in\"/><arg name=\"revision\" type=\"u\" direction=\"out\"/><arg name=\"layout\" type=\"(ia{sv}av)\" direction=\"out\"/></method>",
+            "<method name=\"GetGroupProperties\"><arg type=\"ai\" direction=\"in\"/><arg type=\"as\" direction=\"in\"/><arg type=\"a(ia{sv})\" direction=\"out\"/></method>",
+            "<method name=\"GetProperty\"><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"out\"/></method>",
+            "<method name=\"Event\"><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"in\"/><arg type=\"u\" direction=\"in\"/></method>",
+            "<method name=\"EventGroup\"><arg type=\"a(isvu)\" direction=\"in\"/><arg type=\"ai\" direction=\"out\"/></method>",
+            "<method name=\"AboutToShow\"><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>",
+            "<method name=\"AboutToShowGroup\"><arg type=\"ai\" direction=\"in\"/><arg name=\"updates_needed\" type=\"ai\" direction=\"out\"/><arg name=\"id_errors\" type=\"ai\" direction=\"out\"/></method>",
+            "<property name=\"Version\" type=\"u\" access=\"read\"/>",
+            "<property name=\"TextDirection\" type=\"s\" access=\"read\"/>",
+            "<property name=\"Status\" type=\"s\" access=\"read\"/>",
+            "<property name=\"IconThemePath\" type=\"as\" access=\"read\"/>",
+            "<signal name=\"ItemsPropertiesUpdated\"><arg type=\"a(ia{sv})\"/><arg type=\"a(ias)\"/></signal>",
+            "<signal name=\"LayoutUpdated\"><arg type=\"u\"/><arg type=\"i\"/></signal>",
+            "<signal name=\"ItemActivationRequested\"><arg type=\"i\"/><arg type=\"u\"/></signal>",
+            "</interface>\n"
+        ).to_owned())
     }
 
-    fn get_group_properties(
+    fn call(
         &self,
-        ids: Vec<i32>,
-        property_names: Vec<String>,
-    ) -> Vec<(i32, Props)> {
-        ids.into_iter()
-            .filter_map(|id| Some((id, Self::props(self.menu.node(id)?, &property_names))))
+        _path: &str,
+        interface: &str,
+        member: &str,
+        args: &[Value],
+    ) -> Result<Vec<Value>, Fault> {
+        if interface != MENU_INTERFACE && !interface.is_empty() {
+            return Err(Fault::unknown_method(format!("no interface {interface}")));
+        }
+        let state = crate::thread::lock(&self.state);
+        let (menu, revision) = (&state.0, state.1);
+        let int = |i: usize| args.get(i).and_then(Value::as_i32);
+        let ids = |i: usize| -> Vec<i32> {
+            args.get(i)
+                .and_then(Value::items)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Value::as_i32)
+                .collect()
+        };
+        match member {
+            "GetLayout" => {
+                let parent = int(0).unwrap_or(0);
+                let layout = Self::layout(menu, parent, int(1).unwrap_or(-1), &names(args.get(2)))
+                    .ok_or_else(|| Fault::invalid_args(format!("no entry {parent}")))?;
+                Ok(vec![Value::U32(revision), layout])
+            }
+            "GetGroupProperties" => {
+                let wanted = names(args.get(1));
+                let entries = ids(0)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let props = Self::props(menu.node(id)?, &wanted);
+                        Some(Value::Struct(vec![Value::I32(id), Value::dict_sv(props)]))
+                    })
+                    .collect();
+                Ok(vec![Value::Array("(ia{sv})".into(), entries)])
+            }
+            "GetProperty" => {
+                let id = int(0).unwrap_or(-1);
+                let name = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                menu.node(id)
+                    .and_then(|node| {
+                        Self::props(node, std::slice::from_ref(&name))
+                            .into_iter()
+                            .next()
+                    })
+                    .map(|(_, value)| vec![Value::variant(value)])
+                    .ok_or_else(|| Fault::invalid_args(format!("no `{name}` on {id}")))
+            }
+            "Event" => {
+                let event = args.get(1).and_then(Value::as_str).unwrap_or_default();
+                self.clicked(menu, int(0).unwrap_or(-1), event);
+                Ok(vec![])
+            }
+            "EventGroup" => {
+                let mut missing = Vec::new();
+                for event in args.first().and_then(Value::items).unwrap_or_default() {
+                    let fields = event.items().unwrap_or_default();
+                    let id = fields.first().and_then(Value::as_i32).unwrap_or(-1);
+                    let name = fields.get(1).and_then(Value::as_str).unwrap_or_default();
+                    if menu.node(id).is_some() {
+                        self.clicked(menu, id, name);
+                    } else {
+                        missing.push(Value::I32(id));
+                    }
+                }
+                Ok(vec![Value::Array("i".into(), missing)])
+            }
+            // The menu is laid out ahead; nothing changes on opening.
+            "AboutToShow" => Ok(vec![Value::Bool(false)]),
+            "AboutToShowGroup" => {
+                let missing = ids(0)
+                    .into_iter()
+                    .filter(|&id| menu.node(id).is_none())
+                    .map(Value::I32)
+                    .collect();
+                Ok(vec![
+                    Value::Array("i".into(), Vec::new()),
+                    Value::Array("i".into(), missing),
+                ])
+            }
+            _ => Err(Fault::unknown_method(member.to_owned())),
+        }
+    }
+
+    fn property(&self, _path: &str, interface: &str, name: &str) -> Option<Value> {
+        if interface != MENU_INTERFACE {
+            return None;
+        }
+        Some(match name {
+            "Version" => Value::U32(3),
+            "TextDirection" => Value::str("ltr"),
+            "Status" => Value::str("normal"),
+            "IconThemePath" => Value::Array("s".into(), Vec::new()),
+            _ => return None,
+        })
+    }
+
+    fn properties(&self, path: &str, interface: &str) -> Vec<(String, Value)> {
+        ["Version", "TextDirection", "Status", "IconThemePath"]
+            .iter()
+            .filter_map(|&n| Some((n.to_owned(), self.property(path, interface, n)?)))
             .collect()
     }
-
-    fn get_property(&self, id: i32, name: String) -> zbus::fdo::Result<OwnedValue> {
-        self.menu
-            .node(id)
-            .and_then(|node| Self::props(node, std::slice::from_ref(&name)).remove(&name))
-            .ok_or_else(|| zbus::fdo::Error::InvalidArgs(format!("no `{name}` on {id}")))
-    }
-
-    fn event(&self, id: i32, event_id: &str, _data: OwnedValue, _timestamp: u32) {
-        self.clicked(id, event_id);
-    }
-
-    fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
-        let mut missing = Vec::new();
-        for (id, event, _, _) in events {
-            if self.menu.node(id).is_some() {
-                self.clicked(id, &event);
-            } else {
-                missing.push(id);
-            }
-        }
-        missing
-    }
-
-    /// The menu is laid out ahead; nothing changes on opening.
-    fn about_to_show(&self, _id: i32) -> bool {
-        false
-    }
-
-    #[zbus(out_args("updates_needed", "id_errors"))]
-    fn about_to_show_group(&self, ids: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
-        let missing = ids
-            .into_iter()
-            .filter(|&id| self.menu.node(id).is_none())
-            .collect();
-        (Vec::new(), missing)
-    }
-
-    #[zbus(property)]
-    fn version(&self) -> u32 {
-        3
-    }
-
-    #[zbus(property)]
-    fn text_direction(&self) -> String {
-        "ltr".into()
-    }
-
-    #[zbus(property)]
-    fn status(&self) -> String {
-        "normal".into()
-    }
-
-    #[zbus(property)]
-    fn icon_theme_path(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    #[zbus(signal)]
-    async fn items_properties_updated(
-        emitter: &SignalEmitter<'_>,
-        updated: Vec<(i32, Props)>,
-        removed: Vec<(i32, Vec<String>)>,
-    ) -> zbus::Result<()>;
-
-    #[zbus(signal)]
-    async fn layout_updated(
-        emitter: &SignalEmitter<'_>,
-        revision: u32,
-        parent: i32,
-    ) -> zbus::Result<()>;
-
-    #[zbus(signal)]
-    async fn item_activation_requested(
-        emitter: &SignalEmitter<'_>,
-        id: i32,
-        timestamp: u32,
-    ) -> zbus::Result<()>;
 }
 
 /// The `com.canonical.Unity.LauncherEntry` object: the count docks show
 /// on the app's launcher.
 struct LauncherEntry {
     uri: String,
-    count: Option<u32>,
+    count: Mutex<Option<u32>>,
 }
 
 /// The launcher's properties for `count`: `a{sv}`.
-fn launcher_props(count: Option<u32>) -> Props {
-    let mut props = Props::new();
-    props.insert(
-        "count".into(),
-        OwnedValue::from(i64::from(count.unwrap_or(0))),
-    );
-    props.insert("count-visible".into(), OwnedValue::from(count.is_some()));
-    props
+fn launcher_props(count: Option<u32>) -> Value {
+    Value::dict_sv([
+        (
+            "count".to_owned(),
+            Value::I64(i64::from(count.unwrap_or(0))),
+        ),
+        ("count-visible".to_owned(), Value::Bool(count.is_some())),
+    ])
 }
 
 fn app_uri() -> String {
@@ -613,20 +638,40 @@ fn app_uri() -> String {
     launcher_uri(launched.as_deref(), flatpak.as_deref(), stem)
 }
 
-#[zbus::interface(name = "com.canonical.Unity.LauncherEntry")]
-impl LauncherEntry {
-    /// What a dock that starts after the app asks for.
-    #[zbus(out_args("app_uri", "properties"))]
-    fn query(&self) -> (String, Props) {
-        (self.uri.clone(), launcher_props(self.count))
+impl Object for LauncherEntry {
+    fn introspection(&self, _path: &str) -> Option<String> {
+        Some(concat!(
+            "<interface name=\"com.canonical.Unity.LauncherEntry\">",
+            "<method name=\"Query\"><arg name=\"app_uri\" type=\"s\" direction=\"out\"/><arg name=\"properties\" type=\"a{sv}\" direction=\"out\"/></method>",
+            "<signal name=\"Update\"><arg type=\"s\"/><arg type=\"a{sv}\"/></signal>",
+            "</interface>\n"
+        ).to_owned())
     }
 
-    #[zbus(signal)]
-    async fn update(
-        emitter: &SignalEmitter<'_>,
-        app_uri: &str,
-        properties: Props,
-    ) -> zbus::Result<()>;
+    /// `Query`: what a dock that starts after the app asks for.
+    fn call(
+        &self,
+        _path: &str,
+        _interface: &str,
+        member: &str,
+        _args: &[Value],
+    ) -> Result<Vec<Value>, Fault> {
+        match member {
+            "Query" => Ok(vec![
+                Value::str(self.uri.clone()),
+                launcher_props(*crate::thread::lock(&self.count)),
+            ]),
+            _ => Err(Fault::unknown_method(member.to_owned())),
+        }
+    }
+
+    fn property(&self, _path: &str, _interface: &str, _name: &str) -> Option<Value> {
+        None
+    }
+
+    fn properties(&self, _path: &str, _interface: &str) -> Vec<(String, Value)> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -634,24 +679,43 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use zbus::blocking::Connection;
-    use zbus::zvariant::{OwnedValue, Structure};
-
     use super::super::{Wake, wake_channel};
     use super::{
         ITEM_INTERFACE, ITEM_PATH, LAUNCHER_INTERFACE, LAUNCHER_PATH, MENU_INTERFACE, MENU_PATH,
         Shell, WATCHER,
     };
+    use crate::dbus::{Connection, Fault, Match, Object, Value};
     use crate::menu::{Menu, MenuCommandId, SystemAction};
     use crate::shell::{AppBadge, IconImage, Tray, TrayEvent};
 
     /// A stand-in panel: records each item that registers.
     struct Watcher(Arc<Mutex<Vec<String>>>);
 
-    #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
-    impl Watcher {
-        fn register_status_notifier_item(&self, service: String) {
-            self.0.lock().unwrap().push(service);
+    impl Object for Watcher {
+        fn introspection(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        fn call(
+            &self,
+            _: &str,
+            _: &str,
+            member: &str,
+            args: &[Value],
+        ) -> Result<Vec<Value>, Fault> {
+            if member == "RegisterStatusNotifierItem" {
+                let service = args[0].as_str().unwrap().to_owned();
+                self.0.lock().unwrap().push(service);
+            }
+            Ok(vec![])
+        }
+
+        fn property(&self, _: &str, _: &str, _: &str) -> Option<Value> {
+            None
+        }
+
+        fn properties(&self, _: &str, _: &str) -> Vec<(String, Value)> {
+            Vec::new()
         }
     }
 
@@ -663,17 +727,11 @@ mod tests {
         }
     }
 
-    fn property(bus: &Connection, name: &str, path: &str, iface: &str, prop: &str) -> OwnedValue {
-        let reply = bus
-            .call_method(
-                Some(name),
-                path,
-                Some("org.freedesktop.DBus.Properties"),
-                "Get",
-                &(iface, prop),
-            )
-            .unwrap_or_else(|e| panic!("{prop}: {e}"));
-        reply.body().deserialize::<OwnedValue>().unwrap()
+    fn property(bus: &Connection, name: &str, path: &str, iface: &str, prop: &str) -> Value {
+        bus.get_property(name, path, iface, prop)
+            .unwrap_or_else(|e| panic!("{prop}: {e}"))
+            .unwrapped()
+            .clone()
     }
 
     #[test]
@@ -681,11 +739,11 @@ mod tests {
     fn the_tray_is_served_on_the_session_bus() {
         let panel = Connection::session().unwrap();
         let registered = Arc::new(Mutex::new(Vec::new()));
-        panel
-            .object_server()
-            .at("/StatusNotifierWatcher", Watcher(registered.clone()))
-            .unwrap();
-        panel.request_name(WATCHER).unwrap();
+        panel.serve(
+            "/StatusNotifierWatcher",
+            Arc::new(Watcher(registered.clone())),
+        );
+        assert!(panel.request_name(WATCHER).unwrap());
 
         let (waker, wakes) = wake_channel().unwrap();
         let mut shell = Shell::new(waker);
@@ -704,59 +762,64 @@ mod tests {
             registered.lock().unwrap().contains(&name)
         });
 
-        let pixmaps: Vec<super::Pixmap> =
-            property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "IconPixmap")
-                .try_into()
-                .unwrap();
-        assert_eq!(pixmaps, [(2, 1, vec![255, 255, 0, 0, 128, 0, 0, 255])]);
-        let tip: super::ToolTip = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "ToolTip")
-            .try_into()
-            .unwrap();
-        assert_eq!(tip.2, "Hello");
-        let is_menu: bool = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "ItemIsMenu")
-            .try_into()
-            .unwrap();
-        assert!(!is_menu);
-        let menu: zbus::zvariant::OwnedObjectPath =
-            property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "Menu")
-                .try_into()
-                .unwrap();
-        assert_eq!(menu.as_str(), MENU_PATH);
+        let pixmaps = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "IconPixmap");
+        assert_eq!(
+            pixmaps,
+            super::pixmaps(&[(2, 1, vec![255, 255, 0, 0, 128, 0, 0, 255])])
+        );
+        let tip = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "ToolTip");
+        assert_eq!(tip.items().unwrap()[2].as_str(), Some("Hello"));
+        let is_menu = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "ItemIsMenu");
+        assert_eq!(is_menu.as_bool(), Some(false));
+        let menu = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "Menu");
+        assert_eq!(menu, Value::path(MENU_PATH));
 
         let reply = panel
-            .call_method(
+            .call(
                 Some(name.as_str()),
                 MENU_PATH,
                 Some(MENU_INTERFACE),
                 "GetLayout",
-                &(0i32, -1i32, Vec::<String>::new()),
+                vec![
+                    Value::I32(0),
+                    Value::I32(-1),
+                    Value::strs(Vec::<String>::new()),
+                ],
             )
             .unwrap();
         assert_eq!(
-            reply.body().signature().to_string_no_parens(),
-            "u(ia{sv}av)"
+            crate::dbus::Value::Struct(reply.clone()).signature(),
+            "(u(ia{sv}av))"
         );
-        let (revision, (root, _, children)): (u32, super::Layout) =
-            reply.body().deserialize().unwrap();
-        assert_eq!((revision, root, children.len()), (1, 0, 2));
-        let first: Structure<'_> = children[0].downcast_ref().unwrap();
-        let (id, props, _): super::Layout = first.try_into().unwrap();
-        assert_eq!(id, 1);
-        let label: String = props["label"].try_clone().unwrap().try_into().unwrap();
-        assert_eq!(label, "Say__hi");
+        assert_eq!(reply[0].as_u32(), Some(1));
+        let root = reply[1].items().unwrap();
+        assert_eq!(root[0].as_i32(), Some(0));
+        let children = root[2].items().unwrap();
+        assert_eq!(children.len(), 2);
+        let first = children[0].items().unwrap();
+        assert_eq!(first[0].as_i32(), Some(1));
+        let label = first[1]
+            .entries()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k.as_str() == Some("label"))
+            .map(|(_, v)| v.as_str().unwrap().to_owned());
+        assert_eq!(label.as_deref(), Some("Say__hi"));
 
-        let call = |member: &str, body: &(i32, &str, OwnedValue, u32)| {
-            panel
-                .call_method(
-                    Some(name.as_str()),
-                    MENU_PATH,
-                    Some(MENU_INTERFACE),
-                    member,
-                    body,
-                )
-                .unwrap();
-        };
-        call("Event", &(1, "clicked", OwnedValue::from(0i32), 0));
+        panel
+            .call(
+                Some(name.as_str()),
+                MENU_PATH,
+                Some(MENU_INTERFACE),
+                "Event",
+                vec![
+                    Value::I32(1),
+                    Value::str("clicked"),
+                    Value::variant(Value::I32(0)),
+                    Value::U32(0),
+                ],
+            )
+            .unwrap();
         let wake = wakes.rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(
             matches!(
@@ -766,12 +829,12 @@ mod tests {
             "{wake:?}"
         );
         panel
-            .call_method(
+            .call(
                 Some(name.as_str()),
                 ITEM_PATH,
                 Some(ITEM_INTERFACE),
                 "Activate",
-                &(0i32, 0i32),
+                vec![Value::I32(0), Value::I32(0)],
             )
             .unwrap();
         let wake = wakes.rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -782,17 +845,13 @@ mod tests {
             ..tray.clone()
         }));
         until("the new tooltip", || {
-            let tip: super::ToolTip = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "ToolTip")
-                .try_into()
-                .unwrap();
-            tip.2 == "Changed"
+            let tip = property(&panel, &name, ITEM_PATH, ITEM_INTERFACE, "ToolTip");
+            tip.items().unwrap()[2].as_str() == Some("Changed")
         });
 
         shell.set_tray(None);
-        let bus = zbus::blocking::fdo::DBusProxy::new(&panel).unwrap();
         until("the item to leave the bus", || {
-            !bus.name_has_owner(name.as_str().try_into().unwrap())
-                .unwrap()
+            !panel.name_has_owner(&name).unwrap()
         });
     }
 
@@ -800,28 +859,36 @@ mod tests {
     #[ignore = "needs a D-Bus session bus (run under dbus-run-session)"]
     fn the_badge_count_reaches_docks_on_the_session_bus() {
         let dock = Connection::session().unwrap();
-        let rule = format!("type='signal',interface='{LAUNCHER_INTERFACE}',member='Update'");
-        let mut messages =
-            zbus::blocking::MessageIterator::for_match_rule(rule.as_str(), &dock, None).unwrap();
+        let updates = dock
+            .subscribe(Match {
+                interface: Some(LAUNCHER_INTERFACE.into()),
+                member: Some("Update".into()),
+                ..Match::default()
+            })
+            .unwrap();
 
         let (waker, _wakes) = wake_channel().unwrap();
         let mut shell = Shell::new(waker);
         shell.set_badge(Some(&AppBadge::Count(5)));
-        let mut next_update = || loop {
-            let message = messages.next().unwrap().unwrap();
-            let header = message.header();
-            if header.member().is_some_and(|m| m.as_str() == "Update") {
-                let (uri, props): (String, super::Props) = message.body().deserialize().unwrap();
-                let count: i64 = props["count"].try_clone().unwrap().try_into().unwrap();
-                let visible: bool = props["count-visible"]
-                    .try_clone()
+        let next_update = || {
+            let message = updates.recv_timeout(Duration::from_secs(5)).unwrap();
+            let uri = message.body[0].as_str().unwrap().to_owned();
+            let props = message.body[1].entries().unwrap();
+            let get = |key: &str| {
+                props
+                    .iter()
+                    .find(|(k, _)| k.as_str() == Some(key))
+                    .map(|(_, v)| v.clone())
                     .unwrap()
-                    .try_into()
-                    .unwrap();
-                return (uri, count, visible);
-            }
+            };
+            (
+                uri,
+                get("count").as_i64().unwrap(),
+                get("count-visible").as_bool().unwrap(),
+                message.sender.unwrap(),
+            )
         };
-        let (uri, count, visible) = next_update();
+        let (uri, count, visible, sender) = next_update();
         assert!(
             uri.starts_with("application://") && uri.ends_with(".desktop"),
             "{uri}"
@@ -830,30 +897,15 @@ mod tests {
         shell.set_badge(Some(&AppBadge::Label("new".into())));
         assert!(!next_update().2, "a label that is no count shows none");
 
-        let owner = zbus::blocking::fdo::DBusProxy::new(&dock)
-            .unwrap()
-            .list_names()
-            .unwrap()
-            .into_iter()
-            .filter(|n| n.starts_with(':'))
-            .find_map(|n| {
-                let reply = dock
-                    .call_method(
-                        Some(n.as_str()),
-                        LAUNCHER_PATH,
-                        Some(LAUNCHER_INTERFACE),
-                        "Query",
-                        &(),
-                    )
-                    .ok()?;
-                Some(
-                    reply
-                        .body()
-                        .deserialize::<(String, super::Props)>()
-                        .unwrap(),
-                )
-            })
+        let reply = dock
+            .call(
+                Some(&sender),
+                LAUNCHER_PATH,
+                Some(LAUNCHER_INTERFACE),
+                "Query",
+                vec![],
+            )
             .expect("the launcher entry answers a query");
-        assert_eq!(owner.0, uri);
+        assert_eq!(reply[0].as_str(), Some(uri.as_str()));
     }
 }

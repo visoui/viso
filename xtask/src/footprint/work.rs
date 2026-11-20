@@ -13,6 +13,16 @@
 //! sums as the new baseline. The `tint` scenario changes only a label's
 //! color, which must measure, lay out and shape nothing whatever the
 //! baseline says.
+//!
+//! The UI thread's instructions retired ([`Count::Instructions`], where the
+//! OS counts a thread's) are held apart, per host (`<arch>-<os>`: another
+//! CPU or compiler retires another number) in [`INSTRUCTIONS`]: the fewer of
+//! the two runs must lie within [`TOLERANCE`] of the host's line, or within
+//! [`FLOOR`] instructions of it: a small scenario's count wanders by more
+//! than the percentage from run to run (the allocator, the OS's timer
+//! interrupts landing on the thread), a large one's by far less. A host
+//! with no line, or that counts no instructions, is reported and passes;
+//! `--bless` writes the host's line beside the others.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +37,15 @@ use super::headless::from_first_input;
 
 /// The baseline, under the workspace root.
 const BASELINE: &str = "benches/footprint/work.txt";
+
+/// The UI thread's instructions per scenario, per host, under the root.
+const INSTRUCTIONS: &str = "benches/footprint/instructions.txt";
+
+/// How far the instructions may stray from the host's line, in percent.
+const TOLERANCE: f64 = 3.0;
+
+/// How many instructions any scenario may stray however small it is.
+const FLOOR: u64 = 150_000;
 
 /// The build's environment: a release build whose work all runs inline.
 const ENV: &[(&str, &str)] = &[("VISO_PROFILE", "release"), ("VISO_WORKERS", "0")];
@@ -105,28 +124,44 @@ fn run(bless: bool) -> Result<(), String> {
     let scratch = std::env::temp_dir().join(format!("viso-check-work-{}", std::process::id()));
     std::fs::create_dir_all(&scratch)
         .map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
-    let result = measure(&root, &target, &scratch).and_then(|measured| {
+    let result = measure(&root, &target, &scratch).and_then(|(measured, instructions)| {
         let path = root.join(BASELINE);
+        let counted = root.join(INSTRUCTIONS);
+        let held = std::fs::read_to_string(&counted).unwrap_or_default();
         if bless {
             std::fs::write(&path, render(&measured))
                 .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
             println!("check-work: wrote {BASELINE}");
+            if !instructions.is_empty() {
+                std::fs::write(&counted, render_instructions(&held, &instructions))
+                    .map_err(|e| format!("cannot write {}: {e}", counted.display()))?;
+                println!("check-work: wrote the {} line of {INSTRUCTIONS}", host());
+            }
             return Ok(());
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {BASELINE} ({e}); run with --bless"))?;
-        compare(&parse(&text)?, &measured)
+        let work = compare(&parse(&text)?, &measured);
+        let instr = compare_instructions(&held, &instructions);
+        match (work, instr) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(a), Err(b)) => Err(format!("{a}\n{b}")),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        }
     });
     let _ = std::fs::remove_dir_all(&scratch);
     result
 }
+
+/// The UI thread's instructions per scenario: the fewer of its two runs.
+type Instructions = BTreeMap<&'static str, u64>;
 
 /// Builds the scene and plays every scenario twice.
 fn measure(
     root: &Path,
     target: &Path,
     scratch: &Path,
-) -> Result<BTreeMap<&'static str, Sums>, String> {
+) -> Result<(BTreeMap<&'static str, Sums>, Instructions), String> {
     let built = build::build(
         &Build::Viso {
             features: &["viso/headless"],
@@ -143,10 +178,14 @@ fn measure(
         .ok_or("the reference app has no executable")?
         .to_path_buf();
     let mut measured = BTreeMap::new();
+    let mut instructions = Instructions::new();
     for &(name, steps) in SCENARIOS {
         let tape = format!("surface {SURFACE}\n{}", steps());
-        let first = play(&binary, name, &tape, scratch)?;
-        let second = play(&binary, name, &tape, scratch)?;
+        let (first, a) = play(&binary, name, &tape, scratch)?;
+        let (second, b) = play(&binary, name, &tape, scratch)?;
+        if let (Some(a), Some(b)) = (a, b) {
+            instructions.insert(name, a.min(b));
+        }
         if first != second {
             return Err(format!(
                 "the {name} scenario counted differently on two runs:\n{}",
@@ -165,11 +204,17 @@ fn measure(
         println!("check-work: {name}: {} frames", first["frames"]);
         measured.insert(name, first);
     }
-    Ok(measured)
+    Ok((measured, instructions))
 }
 
-/// Plays `tape` on `binary` and sums its frames.
-fn play(binary: &Path, name: &str, tape: &str, scratch: &Path) -> Result<Sums, String> {
+/// Plays `tape` on `binary` and sums its frames, and the UI thread's
+/// instructions over them where they are counted.
+fn play(
+    binary: &Path,
+    name: &str,
+    tape: &str,
+    scratch: &Path,
+) -> Result<(Sums, Option<u64>), String> {
     let file = |ext: &str| -> PathBuf { scratch.join(format!("work-{name}.{ext}")) };
     let (script, report, trace) = (file("tape"), file("report"), file("trace"));
     std::fs::write(&script, tape).map_err(|e| format!("cannot write the scenario: {e}"))?;
@@ -199,7 +244,85 @@ fn play(binary: &Path, name: &str, tape: &str, scratch: &Path) -> Result<Sums, S
     }
     let bytes = std::fs::read(&trace).map_err(|e| format!("the {name} run wrote no trace: {e}"))?;
     let trace = Trace::from_bytes(&bytes).map_err(|e| format!("the trace does not decode: {e}"))?;
-    Ok(sums(&from_first_input(trace.frames)))
+    let frames = from_first_input(trace.frames);
+    let instructions = frames
+        .iter()
+        .map(|f| f.count(Count::Instructions))
+        .sum::<Option<u64>>();
+    Ok((sums(&frames), instructions))
+}
+
+/// The host a line of [`INSTRUCTIONS`] is for.
+fn host() -> String {
+    format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
+}
+
+/// `held` with the host's lines replaced by `measured`.
+fn render_instructions(held: &str, measured: &Instructions) -> String {
+    let host = host();
+    let mut text: String = held
+        .lines()
+        .filter(|line| line.split_whitespace().next() != Some(host.as_str()))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if text.is_empty() {
+        text.push_str(
+            "# The instructions the reference app's UI thread retires in each scenario of\n\
+             # `cargo xtask check-work`, per host: `host scenario instructions`. Held within a\n\
+             # few percent, or 150000 for a small one; `--bless` rewrites the host's lines.\n",
+        );
+    }
+    for (name, count) in measured {
+        text.push_str(&format!("{host} {name} {count}\n"));
+    }
+    text
+}
+
+/// Checks `measured` against the host's lines of `held`.
+fn compare_instructions(held: &str, measured: &Instructions) -> Result<(), String> {
+    let host = host();
+    if measured.is_empty() {
+        println!("check-work: {host} counts no instructions per thread; not checked");
+        return Ok(());
+    }
+    let lines: BTreeMap<&str, u64> = held
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next() == Some(host.as_str())).then_some(())?;
+            Some((fields.next()?, fields.next()?.parse().ok()?))
+        })
+        .collect();
+    if lines.is_empty() {
+        println!(
+            "check-work: {INSTRUCTIONS} has no line for {host}; measured {measured:?} (--bless records them)"
+        );
+        return Ok(());
+    }
+    let mut strayed = Vec::new();
+    for (name, &now) in measured {
+        let Some(&was) = lines.get(name) else {
+            strayed.push(format!("{name}: not in {INSTRUCTIONS} for {host}"));
+            continue;
+        };
+        let change = (now as f64 - was as f64) / was.max(1) as f64 * 100.0;
+        println!("check-work: {name}: {now} instructions on the UI thread ({change:+.2}%)");
+        if change.abs() > TOLERANCE && now.abs_diff(was) > FLOOR {
+            strayed.push(format!(
+                "{name}: {was} -> {now} instructions ({change:+.2}%)"
+            ));
+        }
+    }
+    if strayed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the UI thread's instructions strayed more than {TOLERANCE}% (and {FLOOR}) from \
+             {INSTRUCTIONS}; if \
+             the change is intended, run with --bless and commit the new counts\n{}",
+            strayed.join("\n")
+        ))
+    }
 }
 
 fn sums(frames: &[viso_dev_protocol::profile::FrameSample]) -> Sums {
@@ -325,5 +448,35 @@ mod tests {
         more.get_mut("click").unwrap().insert("measured", 7);
         let error = compare(&parsed, &more).unwrap_err();
         assert!(error.contains("click measured: 6 -> 7 (+1)"), "{error}");
+    }
+
+    #[test]
+    fn instructions_are_held_per_host_within_the_tolerance() {
+        let measured: Instructions = [("click", 1_000_000), ("tint", 500_000)].into();
+        let held = render_instructions("other-host click 7\n", &measured);
+        assert!(
+            held.starts_with("other-host click 7\n"),
+            "other hosts are kept: {held}"
+        );
+        assert!(compare_instructions(&held, &measured).is_ok());
+        let near: Instructions = [("click", 1_020_000), ("tint", 500_000)].into();
+        assert!(
+            compare_instructions(&held, &near).is_ok(),
+            "within the band"
+        );
+        let small: Instructions = [("click", 1_000_000), ("tint", 540_000)].into();
+        assert!(
+            compare_instructions(&held, &small).is_ok(),
+            "within the floor"
+        );
+        let far: Instructions = [("click", 1_200_000), ("tint", 500_000)].into();
+        let error = compare_instructions(&held, &far).unwrap_err();
+        assert!(error.contains("click: 1000000 -> 1200000"), "{error}");
+        assert!(
+            compare_instructions("", &measured).is_ok(),
+            "no line for the host"
+        );
+        let rewritten = render_instructions(&held, &near);
+        assert_eq!(rewritten.matches(&host()).count(), 2, "{rewritten}");
     }
 }

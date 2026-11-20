@@ -229,7 +229,8 @@ impl Case {
             let selector = match &step.action {
                 Action::Click(selector)
                 | Action::Hover(selector)
-                | Action::Scroll(selector, ..) => selector,
+                | Action::Scroll(selector, ..)
+                | Action::WaitFor(selector, _) => selector,
                 Action::Expect(
                     Expectation::Shown(selector)
                     | Expectation::Absent(selector)

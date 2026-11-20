@@ -529,6 +529,36 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "inspect lint",
+        &[
+            (
+                "viso inspect lint",
+                "what the running app's windows hold a user would stumble on",
+            ),
+            (
+                "viso inspect lint --rule low-contrast --target headless --scenario login",
+                "faint text after the `login` scenario, in a headless run",
+            ),
+        ],
+    ),
+    (
+        "inspect drive",
+        &[
+            (
+                "viso inspect drive 'click button \"Sign in\"' 'wait for \"Welcome\"'",
+                "press a button in the running app and wait for what it opens",
+            ),
+            (
+                "viso inspect drive 'clock pause' 'click \"Menu\"' 'clock advance 120' 'expect \"Settings\"'",
+                "hold the clock and step an animation 120 ms in",
+            ),
+            (
+                "viso inspect drive --file tests/ui/login.tape --json",
+                "play a scenario against the running app, each step as JSON",
+            ),
+        ],
+    ),
+    (
         "profile",
         &[
             (
@@ -932,6 +962,21 @@ const NOTES: &[(&str, &str)] = &[
          a widget of that type or the root node of that component (`module::Component`\n\
          by its module). No match is not an error. The selector's syntax errors exit 2; no\n\
          session exits 3.",
+    ),
+    (
+        "inspect lint",
+        "Rules: unnamed-interactive (a node that takes focus or acts, with no label of its\n\
+         own or of text inside it), truncated-text (a text its box cuts, or that drops\n\
+         lines or ends in an ellipsis), low-contrast (text below WCAG's 4.5:1 over the\n\
+         backgrounds under it, 3:1 from 24 px), overlap (two controls of one layer whose\n\
+         visible boxes cross). Findings exit 1; no session exits 3.",
+    ),
+    (
+        "inspect drive",
+        "Steps are scenario lines: click, hover, scroll, type, key, wait <frames>, wait for\n\
+         <node> [<frames>], clock pause|resume|advance <ms>, expect. They play against the\n\
+         first window of the `viso run` session's app, each after the app settles; the\n\
+         first failed step ends them and exits 1. A held clock is let go once they end.",
     ),
     (
         "profile",

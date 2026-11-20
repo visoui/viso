@@ -54,6 +54,9 @@ pub(crate) struct ScriptRunner {
     waiting: u32,
     /// Whether a `wait` counts frames down, or the frame after it is owed.
     counting: bool,
+    /// Frames a `wait for` still lets run before it fails; `None` before
+    /// it first looks.
+    polls: Option<u32>,
     /// Frames run in all.
     frames: u64,
     finished: bool,
@@ -147,6 +150,7 @@ impl ScriptRunner {
             since: 0,
             waiting: 0,
             counting: false,
+            polls: None,
             frames: 0,
             finished: false,
             report,
@@ -181,6 +185,7 @@ impl ScriptRunner {
             since: 0,
             waiting: 0,
             counting: false,
+            polls: None,
             frames: 0,
             finished: false,
             report: Report::Lines(Vec::new()),
@@ -211,8 +216,8 @@ impl ScriptRunner {
     }
 
     /// Whether it waits on frames to come, with nothing else asking for
-    /// them: a `wait` counting them down, and the frame after, which plays
-    /// the next step.
+    /// them: a `wait` counting them down, a `wait for` looking again, a
+    /// `clock` step's frame, and the frame after, which plays the next step.
     pub(crate) fn wants_frames(&self) -> bool {
         !self.finished && self.counting
     }
@@ -243,7 +248,9 @@ impl ScriptRunner {
             return;
         }
         self.counting = false;
-        let busy = ws.is_animating() || ws.text_work_pending();
+        // A held clock settles nothing: what animates stays where it is.
+        let busy =
+            !viso_runtime::clock::script::held() && (ws.is_animating() || ws.text_work_pending());
         if busy && self.since < self.script.settle {
             self.since += 1;
             return;
@@ -272,6 +279,42 @@ impl ScriptRunner {
                     }
                     Err(message) => Err(message),
                 },
+                Action::WaitFor(selector, frames) => match find(&window, selector, |_| Ok(())) {
+                    Ok(()) => {
+                        self.polls = None;
+                        Ok(())
+                    }
+                    Err(message) => {
+                        let left = self.polls.unwrap_or(*frames);
+                        if left == 0 {
+                            self.polls = None;
+                            Err(format!("after {frames} frames: {message}"))
+                        } else {
+                            // Look again after the next frame.
+                            self.polls = Some(left - 1);
+                            self.next -= 1;
+                            self.counting = true;
+                            cx.request_redraw(ws.window);
+                            return;
+                        }
+                    }
+                },
+                Action::Clock(step) => {
+                    use viso_view::headless::ClockStep;
+                    match *step {
+                        ClockStep::Pause => viso_runtime::clock::script::pause(),
+                        ClockStep::Resume => viso_runtime::clock::script::resume(),
+                        ClockStep::Advance(ms) => viso_runtime::clock::script::advance(
+                            std::time::Duration::from_millis(u64::from(ms)),
+                        ),
+                    }
+                    self.since = 0;
+                    self.counting = true;
+                    self.write(Reported::Passed { line });
+                    // The frame after samples the clock as the step left it.
+                    cx.request_redraw(ws.window);
+                    return;
+                }
                 Action::Wait(frames) => {
                     self.waiting = *frames - 1;
                     self.counting = true;
@@ -312,6 +355,8 @@ impl ScriptRunner {
 
     fn finish(&mut self, window: &Window<'_>, cx: &mut RuntimeCx<'_>) {
         self.finished = true;
+        // A scenario that held the clock leaves the app running on it.
+        viso_runtime::clock::script::resume();
         if let Some(path) = &self.census {
             let census = Census {
                 windows: vec![window.census()],
@@ -665,7 +710,11 @@ fn events(at: &Window<'_>, action: &Action) -> Result<Vec<RawEvent>, String> {
                 }));
             }
         }
-        Action::Wait(_) | Action::Expect(_) | Action::Snapshot(_) => {}
+        Action::Wait(_)
+        | Action::WaitFor(..)
+        | Action::Clock(_)
+        | Action::Expect(_)
+        | Action::Snapshot(_) => {}
     }
     Ok(events)
 }

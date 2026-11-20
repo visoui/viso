@@ -166,12 +166,33 @@ pub enum Action {
     Key(Chord),
     /// `wait <frames>`: let that many frames run.
     Wait(u32),
+    /// `wait for <selector> [<frames>]`: let frames run until the node is
+    /// shown, failing once that many have run without it
+    /// ([`WAIT_FOR_FRAMES`] when not given).
+    WaitFor(Selector, u32),
+    /// `clock pause`, `clock resume`, `clock advance <ms>`: hold the
+    /// run's clock, let it go on, or move it on by that many milliseconds.
+    Clock(ClockStep),
     /// `expect …`.
     Expect(Expectation),
     /// `expect snapshot "<name>"`: capture the window as the snapshot
     /// `name`, which the tool that launched the run holds to its golden.
     Snapshot(String),
 }
+
+/// What a `clock` step does to the run's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockStep {
+    /// Hold it: animations and timers stop where they are.
+    Pause,
+    /// Let it go on from where it was held.
+    Resume,
+    /// Move it on by that many milliseconds, held or not.
+    Advance(u32),
+}
+
+/// How many frames a `wait for` lets run when it names no bound.
+pub const WAIT_FOR_FRAMES: u32 = 600;
 
 /// Whether `name` can name a snapshot: letters, digits, `_` and `-`, as its
 /// files are named after it.
@@ -376,7 +397,38 @@ impl Script {
                 }
                 "type" => Action::Type(words.quoted("the text to type").map_err(fail)?),
                 "key" => Action::Key(words.chord().map_err(fail)?),
+                "wait" if words.keyword("for").map_err(fail)? => {
+                    let selector = words.selector().map_err(fail)?;
+                    let frames = if words.at_end() {
+                        WAIT_FOR_FRAMES
+                    } else {
+                        words.frames().map_err(fail)?
+                    };
+                    Action::WaitFor(selector, frames)
+                }
                 "wait" => Action::Wait(words.frames().map_err(fail)?),
+                "clock" => {
+                    let what = words
+                        .required("`pause`, `resume` or `advance <ms>`")
+                        .map_err(fail)?;
+                    Action::Clock(match what.as_str() {
+                        "pause" => ClockStep::Pause,
+                        "resume" => ClockStep::Resume,
+                        "advance" => {
+                            let word = words.required("a count of milliseconds").map_err(fail)?;
+                            ClockStep::Advance(
+                                word.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(|| {
+                                    fail(format!("`{word}` is not a count of milliseconds"))
+                                })?,
+                            )
+                        }
+                        other => {
+                            return Err(fail(format!(
+                                "unknown clock step `{other}`: one of `pause`, `resume`, `advance <ms>`"
+                            )));
+                        }
+                    })
+                }
                 "expect" if words.snapshot().map_err(fail)? => {
                     let name = words.quoted("the snapshot's name").map_err(fail)?;
                     if !is_snapshot_name(&name) {
@@ -398,7 +450,7 @@ impl Script {
                 "expect" => Action::Expect(words.expectation().map_err(fail)?),
                 other => {
                     return Err(fail(format!(
-                        "unknown step `{other}`: one of `click`, `hover`, `scroll`, `type`, `key`, `wait`, `expect`, or the header `surface` or `settle`"
+                        "unknown step `{other}`: one of `click`, `hover`, `scroll`, `type`, `key`, `wait`, `clock`, `expect`, or the header `surface` or `settle`"
                     )));
                 }
             };
@@ -591,15 +643,26 @@ impl<'a> Words<'a> {
 
     /// Whether the next word is `snapshot`, taking it if so.
     fn snapshot(&mut self) -> Result<bool, String> {
+        self.keyword("snapshot")
+    }
+
+    /// Whether the next word is the bare `keyword`, taking it if so.
+    fn keyword(&mut self, keyword: &str) -> Result<bool, String> {
         if self.at_quote() {
             return Ok(false);
         }
         let save = self.rest;
-        if self.word()?.as_deref() == Some("snapshot") {
+        if self.word()?.as_deref() == Some(keyword) {
             return Ok(true);
         }
         self.rest = save;
         Ok(false)
+    }
+
+    /// Whether nothing but a comment is left on the line.
+    fn at_end(&mut self) -> bool {
+        self.rest = self.rest.trim_start();
+        self.rest.is_empty() || self.rest.starts_with('#')
     }
 
     fn expectation(&mut self) -> Result<Expectation, String> {
@@ -1085,6 +1148,37 @@ mod tests {
             ]
         );
         assert_eq!(Script::parse("").unwrap().settle, SETTLE_FRAMES);
+    }
+
+    #[test]
+    fn a_scenario_waits_for_a_node_and_steps_its_clock() {
+        let script = Script::parse(
+            "wait for \"Saved\"\n\
+             wait for button \"Retry\" 30 # bounded\n\
+             clock pause\n\
+             clock advance 250\n\
+             clock resume\n",
+        )
+        .unwrap();
+        let actions: Vec<Action> = script.steps.into_iter().map(|step| step.action).collect();
+        assert_eq!(
+            actions,
+            [
+                Action::WaitFor(selector(None, "Saved"), WAIT_FOR_FRAMES),
+                Action::WaitFor(selector(Some(Role::Button), "Retry"), 30),
+                Action::Clock(ClockStep::Pause),
+                Action::Clock(ClockStep::Advance(250)),
+                Action::Clock(ClockStep::Resume),
+            ]
+        );
+        for (text, said) in [
+            ("clock stop", "unknown clock step `stop`"),
+            ("clock advance 0", "is not a count of milliseconds"),
+            ("wait for \"x\" 0", "is not a count of frames"),
+        ] {
+            let error = Script::parse(text).unwrap_err();
+            assert!(error.message.contains(said), "{text}: {}", error.message);
+        }
     }
 
     #[test]

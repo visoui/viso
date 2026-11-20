@@ -1,10 +1,12 @@
 //! The backend's copy of a published semantics tree, for the bridges Viso
-//! builds itself out of native objects (iOS, Web). They fold each
+//! builds itself (iOS, Web, Linux's AT-SPI). They fold each
 //! [`SemanticsDelta`] in directly.
+
+// Each bridge reads the part of the mirror it needs.
+#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
 
-#[cfg(any(target_os = "ios", test))]
 use crate::accessibility::{AccessAction, SemanticsTransform};
 use crate::accessibility::{AccessNode, SemanticsDelta, SemanticsId};
 
@@ -13,7 +15,6 @@ use crate::accessibility::{AccessNode, SemanticsDelta, SemanticsId};
 pub(crate) struct TreeMirror {
     nodes: HashMap<SemanticsId, AccessNode>,
     /// Each node's parent, for walking up from an element.
-    #[cfg(any(target_os = "ios", test))]
     parents: HashMap<SemanticsId, SemanticsId>,
     root: Option<SemanticsId>,
     focus: SemanticsId,
@@ -34,7 +35,6 @@ impl TreeMirror {
     pub(crate) fn new() -> Self {
         Self {
             nodes: HashMap::new(),
-            #[cfg(any(target_os = "ios", test))]
             parents: HashMap::new(),
             root: None,
             focus: SemanticsId::default(),
@@ -54,16 +54,13 @@ impl TreeMirror {
             self.nodes.insert(node.id, node);
         }
         let mut reachable = HashSet::with_capacity(self.nodes.len());
-        #[cfg(any(target_os = "ios", test))]
         let mut parents = HashMap::with_capacity(self.nodes.len());
         self.walk(|node, _parent| {
             reachable.insert(node.id);
-            #[cfg(any(target_os = "ios", test))]
             if let Some(parent) = _parent {
                 parents.insert(node.id, parent);
             }
         });
-        #[cfg(any(target_os = "ios", test))]
         {
             self.parents = parents;
         }
@@ -89,18 +86,34 @@ impl TreeMirror {
         self.nodes.get(&id)
     }
 
-    #[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test))]
+    /// The node holding `id` among its children.
+    pub(crate) fn parent(&self, id: SemanticsId) -> Option<SemanticsId> {
+        self.parents.get(&id).copied()
+    }
+
+    /// The transform mapping `id`'s bounds into the window: its own
+    /// composed with every ancestor's.
+    pub(crate) fn placed(&self, id: SemanticsId) -> SemanticsTransform {
+        let mut placed = SemanticsTransform::IDENTITY;
+        let mut at = Some(id);
+        while let Some(node) = at.and_then(|id| self.nodes.get(&id)) {
+            if let Some(own) = &node.transform {
+                placed = placed.then(own);
+            }
+            at = self.parents.get(&node.id).copied();
+        }
+        placed
+    }
+
     pub(crate) fn root(&self) -> Option<SemanticsId> {
         self.root
     }
 
-    #[cfg(any(target_os = "ios", test))]
     pub(crate) fn focus(&self) -> SemanticsId {
         self.focus
     }
 
     /// The nearest of `from` and the nodes about it that offers `action`.
-    #[cfg(any(target_os = "ios", test))]
     pub(crate) fn offering(&self, from: SemanticsId, action: AccessAction) -> Option<SemanticsId> {
         let mut at = Some(from);
         while let Some(id) = at {
@@ -143,7 +156,6 @@ impl TreeMirror {
     /// Visit every node in document order with its parent's id and its
     /// screen transform: its own composed with every ancestor's, which maps
     /// its bounds into the window.
-    #[cfg(any(target_os = "ios", test))]
     pub(crate) fn walk_placed(
         &self,
         mut visit: impl FnMut(&AccessNode, Option<SemanticsId>, SemanticsTransform),

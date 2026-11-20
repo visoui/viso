@@ -2,11 +2,9 @@
 //! the desktop's choice of app (sandboxed apps included); a desktop without
 //! the portal opens it with `xdg-open`. Each opening runs on its own thread.
 
-use std::collections::HashMap;
 use std::process::{Command, Stdio};
 
-use zbus::blocking::Connection;
-use zbus::zvariant::Value;
+use viso_platform::dbus::{Connection, Value};
 
 use crate::launcher::{Launcher, launch};
 use crate::reply::{Reply, ServiceError, ServiceResult, reply};
@@ -35,13 +33,12 @@ impl Launcher for PortalLauncher {
 
 fn open(url: &str) -> ServiceResult<()> {
     if let Ok(connection) = Connection::session() {
-        let options: HashMap<&str, Value<'_>> = HashMap::new();
-        let asked = connection.call_method(
+        let asked = connection.call(
             Some(DESKTOP),
             DESKTOP_PATH,
             Some(OPEN_URI),
             "OpenURI",
-            &("", url, options),
+            vec![Value::str(""), Value::str(url), Value::dict_sv([])],
         );
         if asked.is_ok() {
             return Ok(());

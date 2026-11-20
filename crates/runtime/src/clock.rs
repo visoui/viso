@@ -150,6 +150,140 @@ impl FrameClock for FixedStepClock {
     }
 }
 
+/// A clock a scenario can hold and move on: the clock `C` under it runs
+/// while nothing holds it; [`script::pause`] freezes it where it is,
+/// [`script::advance`] moves it on, held or not, and [`script::resume`]
+/// lets it run on from where it was. The commands are the UI thread's and
+/// take effect at the clock's next read, so a frame observes each whole.
+///
+/// It never runs backwards: a resumed clock goes on from the instant it was
+/// held at, behind the clock under it by as long as it was held.
+#[derive(Debug, Clone, Copy)]
+pub struct ScriptedClock<C> {
+    inner: C,
+    /// An instant of the clock under it and the instant it reads as, since
+    /// the last pause or resume.
+    from: Option<(Instant, Instant)>,
+    held: bool,
+}
+
+impl<C: FrameClock> ScriptedClock<C> {
+    /// Over `inner`, running.
+    pub fn new(inner: C) -> Self {
+        Self {
+            inner,
+            from: None,
+            held: false,
+        }
+    }
+
+    /// What `inner` reads as with `pending` taken: the new anchor, whether
+    /// it is held, and the instant.
+    fn map(&self, inner: Instant, pending: script::Pending) -> ((Instant, Instant), bool, Instant) {
+        let (inner_at, at) = self.from.unwrap_or((inner, inner));
+        let mut now = if self.held {
+            at
+        } else {
+            at + inner.saturating_duration_since(inner_at)
+        };
+        let mut from = (inner_at, at);
+        let mut held = self.held;
+        if let Some(hold) = pending.hold
+            && hold != held
+        {
+            from = (inner, now);
+            held = hold;
+        }
+        now += pending.advance;
+        from.1 += pending.advance;
+        (from, held, now)
+    }
+
+    fn read(&mut self, inner: Instant) -> Instant {
+        let (from, held, now) = self.map(inner, script::take());
+        self.from = Some(from);
+        self.held = held;
+        now
+    }
+}
+
+impl<C: FrameClock> FrameClock for ScriptedClock<C> {
+    fn now(&mut self) -> Instant {
+        let inner = self.inner.now();
+        self.read(inner)
+    }
+
+    fn peek(&self) -> Instant {
+        self.map(self.inner.peek(), script::pending()).2
+    }
+
+    fn at_present(&mut self, target: Instant) -> Instant {
+        // A held clock does not follow the display.
+        let inner = self.inner.at_present(target);
+        self.read(inner)
+    }
+}
+
+/// The commands of a [`ScriptedClock`] on this thread: what a scenario's
+/// `clock` steps call. Without a scripted clock under the scheduler they
+/// do nothing.
+pub mod script {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub(super) struct Pending {
+        /// Held or let go since the last read; the last command wins.
+        pub(super) hold: Option<bool>,
+        pub(super) advance: Duration,
+    }
+
+    thread_local! {
+        static PENDING: Cell<Pending> = const { Cell::new(Pending { hold: None, advance: Duration::ZERO }) };
+        static HELD: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn change(f: impl FnOnce(&mut Pending)) {
+        PENDING.with(|cell| {
+            let mut pending = cell.get();
+            f(&mut pending);
+            cell.set(pending);
+        });
+    }
+
+    /// Hold the clock where it is.
+    pub fn pause() {
+        change(|p| p.hold = Some(true));
+        HELD.with(|h| h.set(true));
+    }
+
+    /// Let a held clock run on from where it was.
+    pub fn resume() {
+        if HELD.with(Cell::get) {
+            change(|p| p.hold = Some(false));
+            HELD.with(|h| h.set(false));
+        }
+    }
+
+    /// Move the clock on by `by`.
+    pub fn advance(by: Duration) {
+        change(|p| p.advance += by);
+    }
+
+    /// Whether the clock is held.
+    pub fn held() -> bool {
+        HELD.with(Cell::get)
+    }
+
+    pub(super) fn take() -> Pending {
+        PENDING.with(|cell| cell.replace(Pending::default()))
+    }
+
+    pub(super) fn pending() -> Pending {
+        PENDING.with(Cell::get)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +351,32 @@ mod tests {
             dt * 2,
             "advances accumulate on the cursor"
         );
+    }
+
+    #[test]
+    fn a_scripted_clock_holds_steps_and_goes_on_from_where_it_was() {
+        let base = Instant::now();
+        let ms = Duration::from_millis;
+        let mut clock = ScriptedClock::new(FixedStepClock::new(base, ms(10)));
+        assert_eq!(clock.now(), base);
+        assert_eq!(clock.now(), base + ms(10));
+        script::pause();
+        assert!(script::held());
+        assert_eq!(
+            clock.now(),
+            base + ms(20),
+            "held at the read it was told at"
+        );
+        assert_eq!(clock.now(), base + ms(20), "held, it stays");
+        script::advance(ms(250));
+        assert_eq!(clock.peek(), base + ms(270), "peek sees the step");
+        assert_eq!(clock.now(), base + ms(270));
+        assert_eq!(clock.now(), base + ms(270));
+        script::resume();
+        assert!(!script::held());
+        assert_eq!(clock.now(), base + ms(270), "resumed where it was");
+        assert_eq!(clock.now(), base + ms(280), "then it runs");
+        script::advance(ms(5));
+        assert_eq!(clock.now(), base + ms(295), "a step while running adds on");
     }
 }

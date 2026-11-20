@@ -24,7 +24,7 @@ pub mod schedule;
 pub mod scheduler;
 pub mod task;
 
-pub use clock::{FixedStepClock, FrameClock, ManualClock, WallClock};
+pub use clock::{FixedStepClock, FrameClock, ManualClock, ScriptedClock, WallClock};
 pub use context::RuntimeCx;
 pub use driver::{FrameDriver, Lifecycle};
 pub use frame::run_frame;

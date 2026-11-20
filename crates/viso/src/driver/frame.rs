@@ -64,6 +64,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             // app's data; a session handed its services (a headless test)
             // persists nothing unless it installs a store itself.
             persist::install(&app);
+            // What the GPU compiles is kept beside, for the next run.
+            #[cfg(not(target_arch = "wasm32"))]
+            viso_gpu::set_cache_dir(viso_services::app_data_dir(&app).map(|d| d.join("gpu")));
             // The sessions the views run may open the app's devices, such as
             // the default audio output; a headless run's do not.
             viso_view::allow_session_devices();
@@ -899,6 +902,13 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
 
     fn on_wakeup(&mut self, cx: &mut RuntimeCx<'_>) {
         shell::apply(cx, &mut self.shell);
+        // The watchdog found the process over its memory budget: a frame
+        // checks the budget and trims.
+        if viso_platform::watchdog::over_resident_limit() {
+            for ws in &self.windows {
+                cx.request_redraw(ws.window);
+            }
+        }
         self.places.store_due(cx.frame_now());
         // A loop kick: a task woke (or was spawned), or a timer deadline
         // elapsed. Frame the windows with work, so the frame polls the tasks

@@ -12,6 +12,7 @@
 //! before anything runs.
 
 mod events;
+mod lint;
 
 pub(crate) use events::report_streamed;
 
@@ -30,12 +31,14 @@ use viso_project::Target;
 use super::check;
 use super::scenario::{self, Case, Ended, Unplanned};
 use crate::args::{
-    FrameArgs, InspectArgs, InspectCommand, InspectedApp, NodeArgs, QueryArgs, TreeArgs,
+    DriveArgs, FrameArgs, InspectArgs, InspectCommand, InspectedApp, LintArgs, NodeArgs, QueryArgs,
+    TreeArgs,
 };
 use crate::context::Context;
 use crate::error::{
-    self, CLI_USAGE, ENV_NO_DEV_SESSION, ENV_TEST_INPUT, INSPECT_ANSWER_INVALID, INSPECT_SELECTOR,
-    INSPECT_UNSUPPORTED, RUN_TEST_CRASHED, SUCCESS, TEST_EXPECTATION, TEST_INPUT_INVALID,
+    self, CLI_USAGE, ENV_NO_DEV_SESSION, ENV_TEST_INPUT, INSPECT_ANSWER_INVALID, INSPECT_LINT,
+    INSPECT_SELECTOR, INSPECT_UNSUPPORTED, RUN_TEST_CRASHED, SUCCESS, TEST_EXPECTATION,
+    TEST_INPUT_INVALID,
 };
 use crate::output::{Output, Source, human};
 use viso_tooling::inspect::{self, AskError, Censused, NoSession};
@@ -56,6 +59,8 @@ pub fn run(ctx: &Context<'_>, args: &InspectArgs, out: &mut Output) -> u8 {
         Some(InspectCommand::Frame(args)) => frame(ctx, args, out),
         Some(InspectCommand::Events(args)) => events::events(ctx, args, out),
         Some(InspectCommand::Query(args)) => query(ctx, args, out),
+        Some(InspectCommand::Lint(args)) => lint_app(ctx, args, out),
+        Some(InspectCommand::Drive(args)) => drive(ctx, args, out),
     };
     match code {
         Ok(()) => SUCCESS,
@@ -309,6 +314,245 @@ fn query(ctx: &Context<'_>, args: &QueryArgs, out: &mut Output) -> Result<(), u8
         },
     );
     Ok(())
+}
+
+fn lint_app(ctx: &Context<'_>, args: &LintArgs, out: &mut Output) -> Result<(), u8> {
+    let app = connect(ctx, &args.app, Wants::DETAIL, out)?;
+    let inspection = resolve(&app.census, &app.sources);
+    let mut details = std::collections::HashMap::new();
+    for (window, census) in app.census.windows.iter().enumerate() {
+        let window = window as u32;
+        let ids: Vec<(u32, u32)> = census
+            .nodes
+            .iter()
+            .filter(|node| node.shown)
+            .map(|node| (node.index, node.generation))
+            .collect();
+        for detail in app.nodes(window, &ids, out)? {
+            details.insert((window, detail.index, detail.generation), detail);
+        }
+    }
+    let detail = |at: usize| {
+        let node = &inspection.nodes[at];
+        details.get(&(node.window, node.node.index, node.node.generation))
+    };
+    let findings: Vec<lint::Finding> = lint::lint(&inspection, &detail)
+        .into_iter()
+        .filter(|f| args.rules.is_empty() || args.rules.iter().any(|r| r == f.rule.name()))
+        .collect();
+    out.result(
+        |w| {
+            w.begin_object();
+            w.name("findings");
+            w.begin_array();
+            for finding in &findings {
+                w.begin_object();
+                w.name("rule");
+                w.string(finding.rule.name());
+                w.name("message");
+                w.string(&finding.message);
+                write_fields(w, &inspection.nodes[finding.node]);
+                w.name("other");
+                match finding.other {
+                    Some(other) => w.string(&inspection.nodes[other].id()),
+                    None => w.null(),
+                }
+                w.end_object();
+            }
+            w.end_array();
+            w.end_object();
+        },
+        || {
+            let mut lines = String::new();
+            for finding in &findings {
+                lines.push_str(&format!(
+                    "{}  {}\n    {}\n",
+                    finding.rule.name(),
+                    describe(&inspection.nodes[finding.node]),
+                    finding.message
+                ));
+                if let Some(other) = finding.other {
+                    lines.push_str(&format!("    and {}\n", describe(&inspection.nodes[other])));
+                }
+            }
+            if findings.is_empty() {
+                lines.push_str("nothing found\n");
+            }
+            lines
+        },
+    );
+    if findings.is_empty() {
+        return Ok(());
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for finding in &findings {
+        match counts
+            .iter_mut()
+            .find(|(rule, _)| *rule == finding.rule.name())
+        {
+            Some((_, n)) => *n += 1,
+            None => counts.push((finding.rule.name(), 1)),
+        }
+    }
+    let counts: Vec<String> = counts
+        .iter()
+        .map(|(rule, n)| format!("{rule}: {n}"))
+        .collect();
+    Err(out.failure(
+        INSPECT_LINT,
+        &match findings.len() {
+            1 => "the lint found 1 issue".to_owned(),
+            n => format!("the lint found {n} issues"),
+        },
+        &counts,
+    ))
+}
+
+/// How long the session may take to play a step, and the scenario besides.
+const DRIVE_STEP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const DRIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn drive(ctx: &Context<'_>, args: &DriveArgs, out: &mut Output) -> Result<(), u8> {
+    use viso_dev_protocol::headless::{Reported, Script};
+    use viso_tooling::dev::control::{self, ControlAsk, ControlReply};
+    let text = match &args.file {
+        Some(path) => std::fs::read_to_string(path).map_err(|error| {
+            out.failure(
+                ENV_TEST_INPUT,
+                &format!("cannot read the scenario `{}`: {error}", path.display()),
+                &[],
+            )
+        })?,
+        None => {
+            let mut text = args.steps.join("\n");
+            text.push('\n');
+            text
+        }
+    };
+    let script = Script::parse(&text).map_err(|error| {
+        let line = text
+            .lines()
+            .nth(error.line as usize - 1)
+            .unwrap_or_default();
+        // Steps on the command line are its usage; a file is test input.
+        out.failure(
+            if args.file.is_some() {
+                TEST_INPUT_INVALID
+            } else {
+                CLI_USAGE
+            },
+            &format!("step {}: {}", error.line, error.message),
+            &[line.to_owned()],
+        )
+    })?;
+    let target = args.target.map_or(Target::Host, |target| target.target());
+    let endpoint = endpoint(ctx, target, args.device.as_deref(), out)?;
+    let wait = DRIVE_WAIT + DRIVE_STEP_WAIT * script.steps.len() as u32;
+    let reply = control::call(
+        &endpoint,
+        ControlAsk::Scenario {
+            script: text.clone(),
+        },
+        Some(wait),
+    )
+    .map_err(|why| out.failure(ENV_NO_DEV_SESSION, &why, &[]))?;
+    let lines = match reply {
+        ControlReply::Played { lines } => lines,
+        ControlReply::Refused {
+            code,
+            message,
+            notes,
+        } => {
+            return Err(failed(
+                AskError::Refused {
+                    code,
+                    message,
+                    notes,
+                },
+                out,
+            ));
+        }
+        _ => return Err(invalid(out, "the session answered another question")),
+    };
+    let reported: Vec<Reported> = lines
+        .iter()
+        .filter_map(|l| Reported::from_line(l))
+        .collect();
+    let step_text = |line: u32| {
+        text.lines()
+            .nth(line as usize - 1)
+            .unwrap_or_default()
+            .trim()
+    };
+    let failed_at = reported.iter().find_map(|r| match r {
+        Reported::Failed { line, message } => Some((*line, message.clone())),
+        _ => None,
+    });
+    let done = reported.iter().any(|r| matches!(r, Reported::Done { .. }));
+    out.result(
+        |w| {
+            w.begin_object();
+            w.name("steps");
+            w.begin_array();
+            for r in &reported {
+                let (line, status, message) = match r {
+                    Reported::Passed { line } => (*line, "pass", None),
+                    Reported::Failed { line, message } => (*line, "fail", Some(message.as_str())),
+                    Reported::Skipped { line, message } => (*line, "skip", Some(message.as_str())),
+                    Reported::Snapshot { line, .. } => (*line, "skip", None),
+                    _ => continue,
+                };
+                w.begin_object();
+                w.name("line");
+                w.uint(u64::from(line));
+                w.name("step");
+                w.string(step_text(line));
+                w.name("status");
+                w.string(status);
+                w.name("message");
+                match message {
+                    Some(message) => w.string(message),
+                    None => w.null(),
+                }
+                w.end_object();
+            }
+            w.end_array();
+            w.name("done");
+            w.bool(done);
+            w.end_object();
+        },
+        || {
+            let mut lines = String::new();
+            for r in &reported {
+                match r {
+                    Reported::Passed { line } => {
+                        lines.push_str(&format!("ok    {}\n", step_text(*line)));
+                    }
+                    Reported::Failed { line, message } => {
+                        lines.push_str(&format!("fail  {}\n      {message}\n", step_text(*line)));
+                    }
+                    Reported::Skipped { line, message } => {
+                        lines.push_str(&format!("skip  {}\n      {message}\n", step_text(*line)));
+                    }
+                    _ => {}
+                }
+            }
+            lines
+        },
+    );
+    match failed_at {
+        Some((line, message)) => Err(out.failure(
+            TEST_EXPECTATION,
+            &format!("step {line} failed: {message}"),
+            &[step_text(line).to_owned()],
+        )),
+        None if !done => Err(out.failure(
+            RUN_TEST_CRASHED,
+            "the app's report ended before the steps did",
+            &[],
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The last line of a report of `n` nodes `selector` selects.

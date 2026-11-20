@@ -1390,6 +1390,8 @@ Commands:
   frame   Show what a window's last frame drew and holds: its counters, draw batches, GPU resources and caches
   events  Follow what happens in a window: each input event and the nodes it reached, focus moving, and each node marked dirty with why
   query   Find the nodes a selector selects, with their box, semantics and the source that declares them
+  lint    Find what a user would stumble on in the app's windows: controls with no name, text cut short, text of low contrast, controls overlapping
+  drive   Drive the running app: play scenario steps against its first window (click, type, key, wait for a node, hold and step its clock, expect) and report each
 
 Options:
       --target <TARGET>   The session's target: the `viso run` session on this machine when omitted [possible values: ios, android, web-gpu, web-dom, web-hybrid]
@@ -1590,6 +1592,78 @@ Notes:
   a widget of that type or the root node of that component (`module::Component`
   by its module). No match is not an error. The selector's syntax errors exit 2; no
   session exits 3.
+
+$ viso inspect lint --help
+Find what a user would stumble on in the app's windows: controls with no name, text cut short, text of low contrast, controls overlapping
+
+Usage: viso inspect lint [OPTIONS]
+
+Examples:
+  viso inspect lint                                                         # what the running app's windows hold a user would stumble on
+  viso inspect lint --rule low-contrast --target headless --scenario login  # faint text after the `login` scenario, in a headless run
+
+Options:
+      --rule <RULE>      Only these rules, by name: `unnamed-interactive`, `truncated-text`, `low-contrast`, `overlap`; every rule when omitted [possible values: unnamed-interactive, truncated-text, low-contrast, overlap]
+      --target <TARGET>  The app to inspect: the `viso run` session on this machine when omitted, the session of a target, or `headless`, a headless run of the app built for it [possible values: headless, ios, android, web-gpu, web-dom, web-hybrid]
+      --device <ID>      The simulator or emulator profile of the session (`ios` and `android` only): the only session of the target when omitted
+      --scenario <NAME>  The UI scenario a headless run plays before it is inspected, by its name under `tests/ui/` (`--target headless` only)
+  -h, --help             Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+Notes:
+  Rules: unnamed-interactive (a node that takes focus or acts, with no label of its
+  own or of text inside it), truncated-text (a text its box cuts, or that drops
+  lines or ends in an ellipsis), low-contrast (text below WCAG's 4.5:1 over the
+  backgrounds under it, 3:1 from 24 px), overlap (two controls of one layer whose
+  visible boxes cross). Findings exit 1; no session exits 3.
+
+$ viso inspect drive --help
+Drive the running app: play scenario steps against its first window (click, type, key, wait for a node, hold and step its clock, expect) and report each
+
+Usage: viso inspect drive [OPTIONS] [STEP]...
+
+Examples:
+  viso inspect drive 'click button "Sign in"' 'wait for "Welcome"'                         # press a button in the running app and wait for what it opens
+  viso inspect drive 'clock pause' 'click "Menu"' 'clock advance 120' 'expect "Settings"'  # hold the clock and step an animation 120 ms in
+  viso inspect drive --file tests/ui/login.tape --json                                     # play a scenario against the running app, each step as JSON
+
+Arguments:
+  [STEP]...  The steps, one scenario line each, as `tests/ui/*.tape` takes them: `click button "Save"`, `type "hello"`, `wait for "Saved"`, `clock pause`, `clock advance 250`, `expect "Done"`
+
+Options:
+      --file <PATH>      A scenario file to play instead of the steps
+      --target <TARGET>  The session's target: the `viso run` session on this machine when omitted [possible values: ios, android, web-gpu, web-dom, web-hybrid]
+      --device <ID>      The simulator or emulator profile of the session (`ios` and `android` only): the only session of the target when omitted
+  -h, --help             Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+Notes:
+  Steps are scenario lines: click, hover, scroll, type, key, wait <frames>, wait for
+  <node> [<frames>], clock pause|resume|advance <ms>, expect. They play against the
+  first window of the `viso run` session's app, each after the app settles; the
+  first failed step ends them and exits 1. A held clock is let go once they end.
 
 $ viso profile --help
 Sample the frames the running app draws: their time, phase by phase, and the work they count

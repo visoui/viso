@@ -58,6 +58,19 @@ pub(crate) fn nodes(ws: &WindowState, nodes: &[(u32, u32)]) -> NodeDetails {
                 &draws,
                 id,
             )
+            .map(|mut detail| {
+                // Whether its text shows whole: the shaper knows, not the store.
+                let cut = ws
+                    .text
+                    .as_ref()
+                    .and_then(|text| text.is_cut(crate::text_content::ParagraphSlot::from(id)));
+                if let Some(cut) = cut
+                    && let Some(content) = detail.groups.iter_mut().find(|g| g.name == "content")
+                {
+                    content.properties.push(("cut".into(), cut.to_string()));
+                }
+                detail
+            })
         })
         .collect();
     NodeDetails { nodes }

@@ -4,27 +4,14 @@
 //! [`PlatformApp::update_accessibility`](crate::PlatformApp::update_accessibility):
 //! Viso's own vocabulary of typed node ids, roles and the facts that changed.
 //! Each adapter lowers a delta to what its OS reads. The AccessKit adapters
-//! (macOS, Windows, Linux, Android) convert it in one private module; the
-//! adapters Viso builds itself (iOS, Web) fold it into their mirror directly.
+//! (macOS, Windows, Android) convert it in one private module; the adapters
+//! Viso builds itself (iOS, Web, Linux's AT-SPI) fold it into their mirror
+//! directly.
 //! Inbound, the backend reports what an assistive technology asked for as a
 //! [`RawEvent::Accessibility`](crate::RawEvent::Accessibility) carrying an
 //! [`AccessRequest`].
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "windows",
-    target_os = "android",
-    all(
-        any(
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        ),
-        any(feature = "x11", feature = "wayland")
-    )
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "android"))]
 pub(crate) mod accesskit_bridge;
 
 /// A node's identity in the published tree, assigned by the producer and

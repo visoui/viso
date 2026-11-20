@@ -89,6 +89,7 @@ impl Footprint {
                 nodes: None,
                 heap: None,
                 gpu: None,
+                resident: None,
                 faces: 256 * MIB,
                 shaping: 16 * MIB,
                 glyph_atlas: MIB,
@@ -98,6 +99,7 @@ impl Footprint {
                 nodes: None,
                 heap: None,
                 gpu: None,
+                resident: None,
                 faces: 64 * MIB,
                 shaping: 4 * MIB,
                 glyph_atlas: MIB,
@@ -107,6 +109,7 @@ impl Footprint {
                 nodes: Some(16_384),
                 heap: Some(48 * MIB),
                 gpu: Some(64 * MIB),
+                resident: None,
                 faces: 16 * MIB,
                 shaping: 2 * MIB,
                 glyph_atlas: MIB,
@@ -116,6 +119,7 @@ impl Footprint {
                 nodes: Some(4_096),
                 heap: Some(16 * MIB),
                 gpu: Some(16 * MIB),
+                resident: None,
                 faces: 4 * MIB,
                 shaping: 512 * KIB,
                 glyph_atlas: 256 * KIB,
@@ -132,8 +136,8 @@ const _: () = assert!(
     "this build's GPU backend draws in a shader language its footprint profile does not carry"
 );
 
-/// Byte budgets for what the app keeps in memory. `heap`, `gpu` and `images`
-/// are limits a frame is checked against ([`BudgetExceeded`] past them,
+/// Byte budgets for what the app keeps in memory. `heap`, `gpu`, `resident`
+/// and `images` are limits a frame is checked against ([`BudgetExceeded`] past them,
 /// `None` for none); the others size a cache, which evicts within its budget
 /// on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +153,13 @@ pub struct MemoryBudget {
     /// Bytes held on the device: the renderer's buffers and targets, glyph
     /// atlases and images.
     pub gpu: Option<u64>,
+    /// The process's memory as the OS counts it — the physical footprint on
+    /// Apple targets, the resident set on Linux, private bytes on Windows —
+    /// sampled twice a second by a watchdog thread, which wakes an idle app
+    /// that crosses it; heap, device memory the OS charges to the process
+    /// and mapped files alike. `None`, every profile's default, samples
+    /// nothing.
+    pub resident: Option<u64>,
     /// Loaded font faces.
     pub faces: u64,
     /// Shaped text runs.
@@ -241,6 +252,8 @@ pub(crate) fn workers() -> usize {
 pub enum BudgetKind {
     Heap,
     Gpu,
+    /// The process's memory as the OS counts it ([`MemoryBudget::resident`]).
+    Resident,
     /// The textures of the images shown, within [`MemoryBudget::images`].
     Images,
 }
@@ -259,6 +272,7 @@ impl std::fmt::Display for BudgetExceeded {
         let what = match self.kind {
             BudgetKind::Heap => "heap",
             BudgetKind::Gpu => "GPU memory",
+            BudgetKind::Resident => "the process's memory",
             BudgetKind::Images => "image textures",
         };
         write!(
@@ -275,7 +289,7 @@ impl std::fmt::Display for BudgetExceeded {
 #[derive(Debug, Default)]
 pub(crate) struct BudgetWatch {
     /// The limits reported over, each once until it is back under.
-    reported: [bool; 3],
+    reported: [bool; 4],
     /// A trim already ran for the current excess.
     trimmed: bool,
 }
@@ -288,6 +302,8 @@ pub(crate) struct Usage {
     /// Everything held on the device, `images` included.
     pub gpu: u64,
     pub images: u64,
+    /// The process's memory, as the watchdog last sampled it.
+    pub resident: Option<u64>,
 }
 
 /// What the watch asks of the frame.
@@ -319,10 +335,15 @@ impl BudgetWatch {
                 used.images,
                 budget.images,
             )),
+            budget
+                .resident
+                .zip(used.resident)
+                .filter(|(b, u)| u > b)
+                .map(|(b, u)| (BudgetKind::Resident, u, b)),
         ];
         if over.iter().all(Option::is_none) {
             self.trimmed = false;
-            self.reported = [false; 3];
+            self.reported = [false; 4];
             return Verdict::Within;
         }
         if !std::mem::replace(&mut self.trimmed, true) {
@@ -401,6 +422,7 @@ mod tests {
             heap: None,
             gpu,
             images: 0,
+            resident: None,
         };
         let mut w = BudgetWatch::default();
         let unlimited_heap = Usage {

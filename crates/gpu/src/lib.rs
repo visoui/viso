@@ -274,6 +274,35 @@ pub fn ask_api(name: &str) {
     let _ = name;
 }
 
+/// The directory the app keeps what its GPU devices compiled in between
+/// runs (the Vulkan pipeline cache), set by the facade before the first
+/// device opens; `None`, the default, keeps nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_cache_dir(dir: Option<std::path::PathBuf>) {
+    if let Ok(mut slot) = CACHE_DIR.lock() {
+        *slot = dir;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static CACHE_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// The directory [`set_cache_dir`] named.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(
+    not(any(
+        feature = "vulkan",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            feature = "native-vulkan"
+        )
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn cache_dir() -> Option<std::path::PathBuf> {
+    CACHE_DIR.lock().ok().and_then(|dir| dir.clone())
+}
+
 /// Create the GPU device/backend for this target (selected statically by cfg).
 ///
 /// The facade calls this once at launch and stores the returned [`Backend`] by
@@ -297,10 +326,9 @@ pub use viso_gpu_abi::{
     ComputePipelineDesc, CpuDraw, CpuProgram, CpuTarget, CpuTexels, CpuTexture, CullMode,
     DepthState, FilterMode, FormatBlock, InstanceField, InstanceLayout, InstanceSchema,
     LayoutError, MULTIVIEW_VARIANT, PROGRAM_SAMPLERS, PROGRAM_TEXTURES, Packed16, PipelineDesc,
-    PipelineId,
-    ProgramAbi, ProgramCode, ProgramCompiler, ProgramDesc, SampledFormats, SamplerDesc, SamplerId,
-    SchemaAttr, ShaderCode, ShaderLang, SurfaceId, TextureDesc, TextureFormat, TextureId,
-    f16_to_f32, f32_to_f16, rgb565_to_8,
+    PipelineId, ProgramAbi, ProgramCode, ProgramCompiler, ProgramDesc, SampledFormats, SamplerDesc,
+    SamplerId, SchemaAttr, ShaderCode, ShaderLang, SurfaceId, TextureDesc, TextureFormat,
+    TextureId, f16_to_f32, f32_to_f16, rgb565_to_8,
 };
 pub use viso_gpu_abi::{instance, program, resource, scene, srgb};
 /// Re-exported so consumers of [`GpuBackend::create_surface`] can name the

@@ -23,9 +23,7 @@ x11 = [
     "dep:x11rb",
     "dep:xim",
     "xkbcommon-dl/x11",
-    "dep:zbus",
-    "dep:accesskit",
-    "dep:accesskit_unix",
+    "dbus",
 ]
 # Linux and the BSDs: the Wayland backend, with the desktop portal and AT-SPI.
 wayland = [
@@ -33,10 +31,11 @@ wayland = [
     "dep:wayland-backend",
     "dep:wayland-protocols",
     "dep:wayland-cursor",
-    "dep:zbus",
-    "dep:accesskit",
-    "dep:accesskit_unix",
+    "dbus",
 ]
+# Linux and the BSDs: Viso's own D-Bus client (`viso_platform::dbus`),
+# which the desktop backends speak to the portal and the panel through.
+dbus = []
 # macOS: a CPU-drawn window stands in for the embedded panel the build is
 # configured for (`VISO_KMS_MODE`, `VISO_KMS_FORMAT`, `VISO_KMS_ROTATION`,
 # `VISO_SCALE`): its size, pixel format and scale, each panel pixel a square of
@@ -228,7 +227,13 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_Pointer",
     "Win32_UI_Input_Ime",
     "Win32_UI_Accessibility",
+    "Win32_System_Console",
     "Win32_System_DataExchange",
+    # The watchdog: a stalled thread's context and unwinding, and the
+    # process's private bytes.
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_ProcessStatus",
     "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_System_Registry",
@@ -256,9 +261,10 @@ windows = { version = "0.62", features = [
 
 # Linux and the BSDs: X11 through XCB (libxcb loaded at runtime, `x11`),
 # Wayland through libwayland-client (also loaded at runtime, `wayland`),
-# xkbcommon for keymaps and compose on every backend, and with a desktop
-# backend the desktop portal over D-Bus for appearance and AT-SPI over the
-# accessibility bus. A KMS-only build links none of the desktop stack.
+# xkbcommon for keymaps and compose on every backend. With a desktop backend
+# the desktop portal (appearance), the tray, the launcher badge and AT-SPI
+# speak D-Bus through Viso's own client (`dbus`), no crate. A KMS-only build
+# links none of the desktop stack.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
 x11rb = { version = "0.13", optional = true, features = [
     "allow-unsafe-code",
@@ -276,9 +282,6 @@ wayland-client = { version = "0.31", optional = true }
 wayland-backend = { version = "0.3", optional = true, features = ["client_system", "dlopen"] }
 wayland-protocols = { version = "0.32", optional = true, features = ["client", "staging", "unstable"] }
 wayland-cursor = { version = "0.31", optional = true }
-zbus = { version = "5", optional = true, default-features = false, features = ["blocking-api", "async-io"] }
-accesskit = { version = "0.25", optional = true }
-accesskit_unix = { version = "0.23", optional = true }
 libc = "0.2"
 
 [lints]

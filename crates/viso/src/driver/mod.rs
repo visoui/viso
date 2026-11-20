@@ -709,6 +709,9 @@ impl<A: Application> AppDriver<A> {
         let budget = footprint::budget();
         let mut used = footprint::Usage {
             heap: alloc::heap().map(|h| h.live),
+            resident: budget
+                .resident
+                .and_then(|_| viso_platform::watchdog::resident()),
             ..footprint::Usage::default()
         };
         for ws in &self.windows {

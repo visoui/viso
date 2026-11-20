@@ -181,10 +181,13 @@ pub enum Count {
     MissedPresents,
     /// Jobs the frame forked onto the worker pool.
     ParallelJobs,
+    /// Instructions the UI thread retired since the frame before, where the
+    /// OS counts a thread's instructions.
+    Instructions,
 }
 
 impl Count {
-    pub const COUNT: usize = 28;
+    pub const COUNT: usize = 29;
 
     /// Every count, in the order metrics list them.
     pub const ALL: [Count; Count::COUNT] = [
@@ -216,6 +219,7 @@ impl Count {
         Count::InputToPresentMicros,
         Count::MissedPresents,
         Count::ParallelJobs,
+        Count::Instructions,
     ];
 
     /// The count as metrics and traces name it.
@@ -249,6 +253,7 @@ impl Count {
             Count::InputToPresentMicros => "input_to_present_us",
             Count::MissedPresents => "missed_presents",
             Count::ParallelJobs => "parallel_jobs",
+            Count::Instructions => "instructions",
         }
     }
 }

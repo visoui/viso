@@ -326,6 +326,72 @@ fn several_sessions_of_a_target_are_told_apart_by_device() {
     assert!(err.contains("`phone`") && err.contains("`tablet`"), "{err}");
 }
 
+/// A session's answer to a scenario: the report's `lines`.
+fn played(lines: &[&str]) -> Vec<u8> {
+    let mut reply = Encoder::new();
+    reply.write_u8(4);
+    reply.write_varint(lines.len() as u64);
+    for line in lines {
+        reply.write_bytes(line.as_bytes());
+    }
+    reply.into_bytes()
+}
+
+#[test]
+fn drive_plays_its_steps_in_the_session_and_reports_each() {
+    let s = Scratch::new("drive");
+    // A step that does not parse fails before the session is asked.
+    let out = viso(&s.0, &["inspect", "drive", "clock stop"]);
+    assert_eq!(code(&out), 2, "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("unknown clock step `stop`"),
+        "{}",
+        stderr(&out)
+    );
+
+    let (endpoint, served) = session(played(&[
+        r#"{"line":1,"status":"pass"}"#,
+        r#"{"line":2,"status":"pass"}"#,
+        r#"{"line":3,"status":"pass"}"#,
+        r#"{"done":12}"#,
+    ]));
+    s.lock("host", &endpoint);
+    let out = viso(
+        &s.0,
+        &[
+            "inspect",
+            "drive",
+            "clock pause",
+            "click \"Save\"",
+            "wait for \"Saved\"",
+        ],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("ok    clock pause"), "{text}");
+    assert!(text.contains("ok    wait for \"Saved\""), "{text}");
+    let request = String::from_utf8_lossy(&served.join().unwrap()).into_owned();
+    assert!(
+        request.contains("clock pause\nclick \"Save\"\nwait for \"Saved\"\n"),
+        "the steps go as one scenario: {request:?}"
+    );
+
+    let (endpoint, served) = session(played(&[
+        r#"{"line":1,"status":"fail","message":"no \"Saved\" is shown"}"#,
+        r#"{"done":3}"#,
+    ]));
+    s.lock("host", &endpoint);
+    let out = viso(&s.0, &["inspect", "drive", "expect \"Saved\"", "--json"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    let json = stdout(&out);
+    assert!(
+        json.contains(r#""steps":[{"line":1,"step":"expect \"Saved\"","status":"fail""#),
+        "{json}"
+    );
+    assert!(json.contains(r#""code":"TEST_EXPECTATION""#), "{json}");
+    served.join().unwrap();
+}
+
 fn events<'a>(stdout: &'a str, kind: &str) -> Vec<&'a str> {
     let tag = format!(r#""type":"{kind}""#);
     stdout.lines().filter(|l| l.contains(&tag)).collect()
@@ -641,4 +707,87 @@ fn a_headless_run_shows_its_tree_its_nodes_and_its_frame() {
     assert!(text.contains(" input  pointer_down ("), "{text}");
     assert!(text.contains("→ Button#tap "), "{text}");
     assert!(text.contains("← state taps = 2  src/app.vs:2:5"), "{text}");
+}
+
+#[test]
+#[ignore = "builds a probe app headless"]
+fn a_headless_run_is_linted_and_its_scenarios_wait_and_hold_the_clock() {
+    let app = support::project(
+        "inspect-lint",
+        &[
+            (
+                "assets/fonts/Body.ttf",
+                include_bytes!("../../../crates/viso/fixtures/DejaVuSans-subset.ttf"),
+            ),
+            (
+                "src/main.rs",
+                b"use viso::prelude::*;\nstruct App;\nimpl Application for App {\n    \
+                  fn new(cx: &mut AppCx) -> Self { cx.use_packaged_fonts(viso::packaged_fonts!()); App }\n    \
+                  fn build(&mut self, cx: &mut BuildCx<'_>) { viso::view!(\"app.vs\")(cx); }\n}\n\
+                  fn main() { viso::run::<App>(); }\n",
+            ),
+            (
+                "src/app.vs",
+                b"export component App {\n    state on = false;\n    view {\n        Column {\n            \
+                  background: #ffffff\n            \
+                  node faint: Text(\"Faint\") { width: 80dp; height: 20dp; color: #d0d0d0 }\n            \
+                  node cut: Text(\"A line far too long for its box\") { width: 30dp; height: 20dp; color: #000000 }\n            \
+                  node flip: Button(\"Flip\") { width: 120dp; height: 40dp; on click { on = !on; } }\n            \
+                  node blank: Button(\"\") { width: 40dp; height: 40dp }\n            \
+                  if on {\n                node done: Text(\"Done\") { width: 60dp; height: 20dp; color: #000000 }\n            }\n        }\n    }\n}\n",
+            ),
+            (
+                "tests/ui/waits.tape",
+                b"surface 320x240@1\nclock pause\nclick \"Flip\"\nclock advance 200\nwait for \"Done\" 30\nclock resume\nexpect \"Done\"\n",
+            ),
+        ],
+    );
+    let target = app.parent().unwrap().join("target");
+    let viso = |args: &[&str]| -> Output {
+        Command::new(env!("CARGO_BIN_EXE_viso"))
+            .args(args)
+            .current_dir(&app)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .unwrap()
+    };
+    let out = viso(&["inspect", "lint", "--target", "headless", "--json"]);
+    assert_eq!(code(&out), 1, "{}", stderr(&out));
+    let json = stdout(&out);
+    let result = events(&json, "result");
+    let [result] = &result[..] else {
+        panic!("not one result: {json}");
+    };
+    for (rule, name) in [
+        ("low-contrast", "faint"),
+        ("truncated-text", "cut"),
+        ("unnamed-interactive", "blank"),
+    ] {
+        let finding = format!(r#""rule":"{rule}""#);
+        let named = format!(r#""name":"{name}""#);
+        assert!(
+            result
+                .split(r#"{"rule""#)
+                .any(|f| f.contains(&finding[7..]) && f.contains(&named)),
+            "{rule} of #{name}: {result}"
+        );
+    }
+    assert!(!result.contains(r#""name":"flip""#), "{result}");
+    assert!(json.contains(r#""code":"INSPECT_LINT""#), "{json}");
+
+    // One rule only.
+    let out = viso(&[
+        "inspect", "lint", "--rule", "overlap", "--target", "headless",
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(stdout(&out).contains("nothing found"), "{}", stdout(&out));
+
+    // A scenario holds the clock, steps it, and waits for a node.
+    let out = viso(&["test", "ui"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    fs::write(app.join("tests/ui/waits.tape"), "wait for \"Never\" 5\n").unwrap();
+    let out = viso(&["test", "ui"]);
+    assert_eq!(code(&out), 1);
+    let said = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(said.contains("after 5 frames"), "{said}");
 }

@@ -495,6 +495,8 @@ pub struct MetalBackend {
     /// The last epoch [`finished_frame_times`](GpuBackend::finished_frame_times)
     /// reported.
     clock_reported: u64,
+    /// Whether a pass's depth lives in tile memory only, on a GPU that has it.
+    memoryless_depth: bool,
 }
 
 /// How many recent frames the clock keeps: more than are ever in flight.
@@ -609,6 +611,7 @@ impl MetalBackend {
             }),
             clock_reported: 0,
             lost: Arc::new(AtomicBool::new(false)),
+            memoryless_depth: true,
         })
     }
 
@@ -1150,8 +1153,10 @@ impl MetalBackend {
         // A pass's depth is transient, so on a tile GPU it is memoryless: it
         // exists in tile memory only, for the pass.
         let depth = desc.format == TextureFormat::Depth32Float;
-        let memoryless =
-            depth && desc.render_target && self.device.supportsFamily(MTLGPUFamily::Apple1);
+        let memoryless = depth
+            && desc.render_target
+            && self.memoryless_depth
+            && self.device.supportsFamily(MTLGPUFamily::Apple1);
         td.setStorageMode(if memoryless {
             objc2_metal::MTLStorageMode::Memoryless
         } else {
@@ -2265,6 +2270,20 @@ impl MetalBackend {
             dst.copy_from_slice(&src[..row]);
         }
         out
+    }
+
+    /// Whether depth textures made from now on live in tile memory only
+    /// (the default, on a GPU with it) or in device memory: for the test that
+    /// holds the two to the same image.
+    #[doc(hidden)]
+    pub fn set_memoryless_depth(&mut self, on: bool) {
+        self.memoryless_depth = on;
+    }
+
+    /// The bytes the device has allocated, every resource of the process's
+    /// on it included.
+    pub fn allocated_bytes(&self) -> u64 {
+        self.device.currentAllocatedSize() as u64
     }
 
     /// How many staging buffers the backend keeps for its staged writes.

@@ -1191,6 +1191,30 @@ impl TextShaper {
         Some((entry.shape_calls, &drawn.lines))
     }
 
+    /// Whether `slot`'s drawn lines show less than its text: lines past its
+    /// limit dropped, or a line cut to end in an ellipsis; `None` until it
+    /// draws a layout.
+    #[cfg(any(feature = "hot-reload", feature = "headless"))]
+    pub(crate) fn is_cut(&self, slot: ParagraphSlot) -> Option<bool> {
+        let drawn = self.slots.get(&slot)?.drawn.as_ref()?;
+        if drawn.target.limit.is_none() {
+            return Some(false);
+        }
+        // An ellipsis is a run of no text of its own.
+        let ellipsis = drawn
+            .lines
+            .iter()
+            .flat_map(|line| &line.runs)
+            .any(|run| run.logical_range.0 == run.logical_range.1 && !run.glyphs.is_empty());
+        let shown = drawn.lines.last().map_or(0, |line| line.logical_range.1.0);
+        let dropped = drawn
+            .target
+            .text
+            .get(shown..)
+            .is_some_and(|rest| !rest.trim().is_empty());
+        Some(ellipsis || dropped)
+    }
+
     /// `slot`'s text and its drawn glyphs as a document draws them, in
     /// node-local logical pixels; `None` until it draws a layout.
     pub(crate) fn print_glyphs(&self, slot: ParagraphSlot) -> Option<(Arc<str>, Vec<PrintGlyph>)> {

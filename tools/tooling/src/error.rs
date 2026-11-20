@@ -577,6 +577,12 @@ codes! {
         fix: "Rebuild and restart the app with the same Viso version as the CLI, or inspect a headless run with `--target headless`.",
         commands: ["viso inspect tree --target headless"],
     }
+    INSPECT_LINT = DIAGNOSTICS {
+        summary: "`viso inspect lint` found something a user would stumble on.",
+        explanation: "The lint reads the app's windows: a control that takes focus or acts with no name of its own or of text inside it (`unnamed-interactive`), a text its box cuts or that shows less than its text (`truncated-text`), a text whose color over the backgrounds under it is below WCAG's 4.5:1, 3:1 from 24 px (`low-contrast`), two controls of one layer whose visible boxes cross (`overlap`).",
+        fix: "Fix each finding the result lists at the source it names, or lint for the rules that apply with `--rule`.",
+        commands: ["viso inspect lint --help"],
+    }
     INSPECT_ANSWER_INVALID = INTERNAL {
         summary: "The app's inspection did not arrive whole or did not decode.",
         explanation: "The census the app sent, or the table of its views, is not one this CLI reads: the CLI and the app speak different protocol versions, the tree outgrew a dev frame, or the run failed while writing it.",

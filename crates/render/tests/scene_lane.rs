@@ -366,16 +366,40 @@ fn draw<B: GpuBackend>(
     skinned: bool,
     read: impl Fn(&mut B, viso_gpu::TextureId) -> Vec<u8>,
 ) -> Vec<u8> {
+    draw_sized(
+        gpu,
+        (W, H),
+        instances(),
+        code,
+        depth_code,
+        shadows,
+        skinned,
+        read,
+    )
+}
+
+/// As [`draw`], `instances` into a target of `size`.
+#[allow(clippy::too_many_arguments)]
+fn draw_sized<B: GpuBackend>(
+    gpu: &mut B,
+    (width, height): (u32, u32),
+    instances: Vec<SceneInstance>,
+    code: ShaderCode,
+    depth_code: ShaderCode,
+    shadows: bool,
+    skinned: bool,
+    read: impl Fn(&mut B, viso_gpu::TextureId) -> Vec<u8>,
+) -> Vec<u8> {
     let target = gpu.create_texture(&TextureDesc {
-        width: W,
-        height: H,
+        width,
+        height,
         format: TextureFormat::Bgra8Unorm,
         render_target: true,
         label: "scene",
     });
     let depth = gpu.create_texture(&TextureDesc {
-        width: W,
-        height: H,
+        width,
+        height,
         format: TextureFormat::Depth32Float,
         render_target: true,
         label: "scene-depth",
@@ -415,7 +439,6 @@ fn draw<B: GpuBackend>(
         &Vertex::LAYOUT
     };
     let index_bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-    let instances = instances();
     let instance_bytes = bytes(&instances, SceneInstance::write_to, SceneInstance::SIZE);
     let env = environment();
     let mut frame_bytes = [0u8; FrameUniforms::SIZE];
@@ -1262,6 +1285,86 @@ mod metal {
     use naga::back::msl;
     use viso_gpu::{MetalBackend, ShaderLang};
     use viso_shader::{PrimitiveKind, scene_program_code, shader_code};
+
+    /// A grid of small boxes, each row a step deeper, over the ground: depth
+    /// tested many times over at every pixel.
+    fn crowd(per_side: usize) -> Vec<SceneInstance> {
+        let mut crowd = Vec::with_capacity(per_side * per_side + 1);
+        for row in 0..per_side {
+            for column in 0..per_side {
+                let at = |i: usize| (i as f32 / (per_side - 1) as f32) * 5.0 - 2.5;
+                let tint = (row * 7 + column * 13) % 255;
+                crowd.push(placed(
+                    [
+                        at(column),
+                        -0.6 + 0.15 * ((row + column) % 5) as f32,
+                        at(row),
+                    ],
+                    [0.09, 0.09 + 0.02 * (column % 3) as f32, 0.09],
+                    (row * column) as f32 * 0.01,
+                    [tint as f32 / 255.0, 0.5, 1.0 - tint as f32 / 255.0, 1.0],
+                ));
+            }
+        }
+        crowd.push(placed(
+            [0.0, -1.0, 0.0],
+            [4.0, 0.3, 4.0],
+            0.0,
+            [0.4, 0.6, 0.35, 1.0],
+        ));
+        crowd
+    }
+
+    /// Depth in tile memory only draws a scene of thousands of overlapping
+    /// boxes into a 4K target as depth kept in device memory does, the pass
+    /// holding it for every draw; it saves the depth's bytes.
+    #[test]
+    fn memoryless_depth_draws_a_large_scene_as_stored_depth_does() {
+        let size = (3840, 2160);
+        let crowd = crowd(64);
+        let mut images = Vec::new();
+        for memoryless in [true, false] {
+            let mut gpu = MetalBackend::new();
+            gpu.set_memoryless_depth(memoryless);
+            let before = gpu.allocated_bytes();
+            let start = std::time::Instant::now();
+            let image = draw_sized(
+                &mut gpu,
+                size,
+                crowd.clone(),
+                shader_code(PrimitiveKind::Scene, ShaderLang::Msl).unwrap(),
+                scene_program_code(SceneProgram::Depth, ShaderLang::Msl),
+                true,
+                false,
+                |gpu, t| gpu.read_texture(t),
+            );
+            eprintln!(
+                "memoryless {memoryless}: {} instances at {}x{}, {:.1} MiB allocated, drawn in {:?}",
+                crowd.len(),
+                size.0,
+                size.1,
+                gpu.allocated_bytes().saturating_sub(before) as f64 / (1 << 20) as f64,
+                start.elapsed()
+            );
+            images.push(image);
+        }
+        let (off, worst) = compare(&images[0], &images[1], 0);
+        assert!(
+            off == 0.0,
+            "memoryless depth differs: {:.4}% of pixels, by {worst}",
+            off * 100.0
+        );
+        // The boxes cover the ground and one another: the depth test decided
+        // most of the frame.
+        let sky = [0.6f32, 0.7, 0.8].map(|c| (c * 255.0).round() as u8);
+        let covered = images[0]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| [px[2], px[1], px[0]] != sky)
+            .count();
+        assert!(covered * 3 > images[0].len() / 4, "{covered} pixels drawn");
+    }
 
     #[test]
     fn metal_draws_what_the_cpu_raster_draws() {

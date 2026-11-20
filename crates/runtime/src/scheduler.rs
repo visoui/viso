@@ -10,7 +10,8 @@
 //! 3. return a [`ControlFlow`] derived from the pending reasons — `Wait` when
 //!    idle so the app spends zero CPU (the zero-CPU-when-idle contract), `Poll`
 //!    when a frame is pending,
-//!    `Exit` when the last window closed.
+//!    `Exit` when the last window closed or a request to terminate came
+//!    ([`viso_platform::termination`]).
 
 use std::time::Duration;
 
@@ -299,7 +300,7 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
 
     /// After handling an event, decide how the pump should proceed.
     fn resolve_control_flow(&mut self) -> ControlFlow {
-        if self.launched && self.open_windows == 0 {
+        if self.launched && self.open_windows == 0 || viso_platform::termination::requested() {
             return ControlFlow::Exit;
         }
         // In the background only OS events wake the loop; timers and animation
@@ -338,10 +339,12 @@ impl<D: FrameDriver, C: FrameClock> AppHandler for Loop<D, C> {
             | RawEvent::WindowFocused { window, .. } => self.heard = Some(*window),
             _ => self.heard = input.or(self.heard),
         }
+        viso_platform::watchdog::enter();
         let flow = self.dispatch(app, event);
         if let Some(window) = input {
             self.after_input(app, window);
         }
+        viso_platform::watchdog::leave();
         flow
     }
 
@@ -351,7 +354,7 @@ impl<D: FrameDriver, C: FrameClock> AppHandler for Loop<D, C> {
     /// driver's earliest deadline, so a timer or a sleeping task armed before
     /// still fires.
     fn idle(&mut self, app: &mut dyn PlatformApp) -> ControlFlow {
-        if self.launched && self.open_windows == 0 {
+        if self.launched && self.open_windows == 0 || viso_platform::termination::requested() {
             return ControlFlow::Exit;
         }
         if self.suspended {

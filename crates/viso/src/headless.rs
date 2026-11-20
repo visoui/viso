@@ -127,6 +127,8 @@ pub(crate) fn run<A: Application>() {
         let baseline = driver.profile_baseline();
         driver.profiler.start(0, false, false, baseline);
     }
+    // A scenario's `clock` steps hold and step the clock it runs on.
+    let clock = viso_runtime::ScriptedClock::new(clock);
     let mut driver = Scheduler::with_clock(app, driver, clock).run_returning();
     if let Some(path) = profile {
         let batch = driver.profiler.end().unwrap_or_default();

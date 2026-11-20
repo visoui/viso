@@ -158,7 +158,17 @@ pub fn run<A: Application>() {
             Some(services::Services::unsupported()),
         ),
     };
+    // Ctrl-C and SIGTERM quit as the app's own quit does, so what its views
+    // persisted is made durable.
+    #[cfg(not(target_arch = "wasm32"))]
+    viso_platform::termination::watch(platform_app.loop_waker());
     let driver = AppDriver::<A>::new(services);
+    #[cfg(not(target_arch = "wasm32"))]
+    viso_platform::watchdog::start(
+        stall_threshold(),
+        crate::footprint::budget().resident,
+        platform_app.loop_waker(),
+    );
     // The browser's event loop cannot block, so the scheduler outlives `run`
     // there; everywhere else the pump blocks until the last window closes. In
     // a page the WebGPU device opens asynchronously, before the first window
@@ -170,8 +180,29 @@ pub fn run<A: Application>() {
     });
     #[cfg(all(target_arch = "wasm32", not(target_os = "unknown")))]
     Scheduler::new(platform_app, driver).run_detached();
-    #[cfg(not(target_arch = "wasm32"))]
+    // A dev runtime plays the scenarios it is handed on a clock their
+    // `clock` steps hold and step.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "hot-reload"))]
+    run_to_end(Scheduler::with_clock(
+        platform_app,
+        driver,
+        viso_runtime::ScriptedClock::new(viso_runtime::WallClock),
+    ));
+    #[cfg(all(not(target_arch = "wasm32"), not(feature = "hot-reload")))]
     run_to_end(Scheduler::new(platform_app, driver));
+}
+
+/// How long one event may hold the UI thread before the watchdog prints its
+/// stack: `VISO_STALL_MS` (`0` for never), else 250 ms in a debug or
+/// hot-reload build and never in release.
+#[cfg(not(target_arch = "wasm32"))]
+fn stall_threshold() -> Option<std::time::Duration> {
+    let ms = match viso_platform::launch_var("VISO_STALL_MS") {
+        Some(ms) => ms.trim().parse().ok()?,
+        None if cfg!(any(debug_assertions, feature = "hot-reload")) => 250,
+        None => return None,
+    };
+    (ms > 0).then(|| std::time::Duration::from_millis(ms))
 }
 
 /// Pumps `scheduler` until the last window closes, drops it with its

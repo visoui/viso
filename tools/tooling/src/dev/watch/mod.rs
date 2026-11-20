@@ -9,9 +9,9 @@
 //! started; a Rust file found then is only hashed, not delivered, so the
 //! build's own read is the baseline and only an edit after it rebuilds. The
 //! files Cargo reads beside the sources (the lock file, its configuration,
-//! the toolchain pin) are tracked by path whether they exist or not. It then blocks on the platform's file events — kqueue on
-//! macOS and FreeBSD, inotify on Linux, `ReadDirectoryChangesW` on Windows —
-//! over each watched directory, so an atomic save that renames a new file
+//! the toolchain pin) are tracked by path whether they exist or not. It then blocks on the platform's file events — one
+//! FSEvents stream on macOS, kqueue on FreeBSD, inotify on Linux,
+//! `ReadDirectoryChangesW` on Windows — over each watched directory, so an atomic save that renames a new file
 //! into place reports as well as an in-place write. An event on a directory
 //! rescans it, so a file or directory created later joins the scope. A file
 //! is read once its events have stopped for the backend's quiet window (none
@@ -41,7 +41,11 @@ use super::cargo::RustScope;
 
 pub use scope::{asset_dir, excluded_dir, in_scope};
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+#[cfg(target_os = "macos")]
+#[path = "fsevents.rs"]
+mod events;
+
+#[cfg(any(target_os = "ios", target_os = "freebsd"))]
 #[path = "kqueue.rs"]
 mod events;
 

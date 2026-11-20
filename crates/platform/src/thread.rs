@@ -318,11 +318,150 @@ fn web_parallelism() -> usize {
         .map_or(1, |n| n as usize)
 }
 
+/// The instructions the calling thread has retired so far, as the CPU
+/// counts them: work, not time, so a CI gate holds it within a small band
+/// on one machine. `None` where the OS gives no per-thread count (Windows,
+/// the web) or denies it (Linux under a strict `perf_event_paranoid`, a
+/// container without the PMU).
+///
+/// - macOS and iOS read the thread's fixed counters (`thread_selfcounts`).
+/// - Linux and Android open a user-space instruction counter on the thread
+///   (`perf_event_open`) the first time it asks, then read it.
+pub fn instructions() -> Option<u64> {
+    counted::instructions()
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod counted {
+    unsafe extern "C" {
+        /// libsystem_kernel: the calling thread's counters of `kind`; kind
+        /// 1 is instructions then cycles.
+        fn thread_selfcounts(kind: i32, buf: *mut u64, size: usize) -> i32;
+    }
+
+    pub(super) fn instructions() -> Option<u64> {
+        let mut counts = [0u64; 2];
+        // SAFETY: `counts` has room for the two counters kind 1 writes.
+        let failed = unsafe { thread_selfcounts(1, counts.as_mut_ptr(), size_of_val(&counts)) };
+        (failed == 0 && counts[0] != 0).then_some(counts[0])
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod counted {
+    use std::cell::Cell;
+
+    /// `perf_event_attr` as of its first version (64 bytes), which every
+    /// kernel takes.
+    #[repr(C)]
+    struct Attr {
+        kind: u32,
+        size: u32,
+        config: u64,
+        sample_period: u64,
+        sample_type: u64,
+        read_format: u64,
+        flags: u64,
+        wakeup_events: u32,
+        bp_type: u32,
+        config1: u64,
+    }
+
+    const PERF_TYPE_HARDWARE: u32 = 0;
+    const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
+    const EXCLUDE_KERNEL: u64 = 1 << 5;
+    const EXCLUDE_HV: u64 = 1 << 6;
+    const PERF_FLAG_FD_CLOEXEC: libc::c_ulong = 1 << 3;
+
+    thread_local! {
+        /// The thread's counter: -2 before it is opened, -1 when it cannot be.
+        static COUNTER: Cell<i32> = const { Cell::new(-2) };
+    }
+
+    fn open() -> i32 {
+        let attr = Attr {
+            kind: PERF_TYPE_HARDWARE,
+            size: size_of::<Attr>() as u32,
+            config: PERF_COUNT_HW_INSTRUCTIONS,
+            sample_period: 0,
+            sample_type: 0,
+            read_format: 0,
+            flags: EXCLUDE_KERNEL | EXCLUDE_HV,
+            wakeup_events: 0,
+            bp_type: 0,
+            config1: 0,
+        };
+        // SAFETY: `attr` is a valid first-version attribute block for the
+        // call; pid 0 and cpu -1 count the calling thread on any CPU.
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_perf_event_open,
+                &raw const attr,
+                0 as libc::pid_t,
+                -1 as libc::c_int,
+                -1 as libc::c_int,
+                PERF_FLAG_FD_CLOEXEC,
+            )
+        };
+        i32::try_from(fd).unwrap_or(-1).max(-1)
+    }
+
+    pub(super) fn instructions() -> Option<u64> {
+        COUNTER.with(|counter| {
+            if counter.get() == -2 {
+                counter.set(open());
+            }
+            let fd = counter.get();
+            if fd < 0 {
+                return None;
+            }
+            let mut count = 0u64;
+            // SAFETY: reads the counter's 8-byte value into `count`.
+            let n = unsafe { libc::read(fd, (&raw mut count).cast(), 8) };
+            (n == 8).then_some(count)
+        })
+    }
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "android"
+)))]
+mod counted {
+    pub(super) fn instructions() -> Option<u64> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::mpsc;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_thread_counts_the_instructions_it_retires() {
+        // Linux counts where perf events are open to the process: not in
+        // every container.
+        let Some(before) = instructions() else {
+            assert!(
+                cfg!(target_os = "linux"),
+                "macOS counts a thread's instructions"
+            );
+            return;
+        };
+        let mut x = 0u64;
+        for i in 0..1_000_000u64 {
+            x = std::hint::black_box(x.wrapping_add(i));
+        }
+        let after = instructions().unwrap();
+        assert!(after - before >= 1_000_000, "{before} → {after}");
+        let other = std::thread::spawn(instructions).join().unwrap().unwrap();
+        assert!(other < after - before, "another thread counts its own");
+    }
 
     #[test]
     fn a_thread_runs_its_job_and_a_lock_outlives_a_poisoning() {

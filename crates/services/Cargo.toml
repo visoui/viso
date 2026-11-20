@@ -34,9 +34,9 @@ windows = { version = "0.62", features = [
 ] }
 
 # Linux and the BSDs (`desktop`): the desktop portal's OpenURI, on the
-# session bus.
+# session bus, through the platform's D-Bus client.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
-zbus = { version = "5", optional = true, default-features = false, features = ["blocking-api", "async-io"] }
+viso-platform = { workspace = true, optional = true, default-features = false }
 
 # Android: JNI into the `dev.viso.services` Java class the app's APK
 # carries, reached through the activity the platform backend holds.
@@ -61,7 +61,7 @@ default = ["desktop"]
 # Linux and the BSDs: the desktop portal on the session bus opens URLs.
 # Off (an embedded build, which has no session bus), opening a URL reports
 # unsupported. No effect elsewhere.
-desktop = ["dep:zbus"]
+desktop = ["dep:viso-platform", "viso-platform/dbus"]
 
 [lints]
 workspace = true
