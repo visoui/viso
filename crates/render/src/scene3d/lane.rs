@@ -6510,7 +6510,7 @@ impl SceneLane {
                     mirrors.strength.clamp(0.0, 1.0),
                     mirrors.roughness * 0.5,
                     mirrors.roughness,
-                    0.0,
+                    mirrors.reach.max(0.0),
                 ];
             }
             slot.ssr_on = mirror_from.is_some();

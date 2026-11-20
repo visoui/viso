@@ -10557,17 +10557,61 @@ for (int k = 0; k < listed_n; ++k) {
         }
     }
 }
+float3 rr = n * (2.0 * dot(n, v)) - v;
+float2 rab = env_brdf(roughness, nv);
+float rweight = f0 * rab.x + rab.y;
+float3 reflected = float3(0.0);
 if (ambient.y > 0.0) {
-    float3 r = n * (2.0 * dot(n, v)) - v;
     float lod = roughness * 5.0;
-    float2 dir = env_direction(r);
+    float2 dir = env_direction(rr);
     float k0 = floor(lod);
     float k1 = min(k0 + 1.0, 5.0);
     float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
     float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
-    float2 ab = env_brdf(roughness, nv);
-    own = own + (e0 + (e1 - e0) * (lod - k0)) * ((f0 * ab.x + ab.y) * ambient.y);
+    reflected = (e0 + (e1 - e0) * (lod - k0)) * (rweight * ambient.y);
 }
+// The screen's reflection: a march ralong the mirrored ray through the
+// view's depth, what it crosses taken from the picture behind the glass
+// (its exposure and curve undone), in place of the environment's as far as
+// it is trusted, faded into it as the glass roughens.
+float4 rf = float4(u.reflect);
+if (rf.x > 0.0 && rf.w > 0.0 && roughness < rf.z) {
+    // Steps growing with the square of their count: fine near the glass,
+    // where what it mirrors is sharpest.
+    float rreach = rf.w;
+    float rjit = fract(52.982918 * fract(0.06711056 * in.position.x + 0.00583715 * in.position.y));
+    float rprev = z;
+    float rtrust = 0.0;
+    float3 rfound = float3(0.0);
+    for (int k = 0; k < 16; ++k) {
+        float ralong = (float(k) + rjit) / 16.0;
+        float3 rpos = in.world + rr * (rreach * ralong * ralong);
+        float4 rclip = float4(u.view_proj0) * rpos.x + float4(u.view_proj1) * rpos.y
+            + float4(u.view_proj2) * rpos.z + float4(u.view_proj3);
+        if (rclip.w <= 0.000001) {
+            break;
+        }
+        float2 ruv = float2(rclip.x / rclip.w * 0.5 + 0.5, 0.5 - rclip.y / rclip.w * 0.5);
+        if (ruv.x < 0.0 || ruv.y < 0.0 || ruv.x > 1.0 || ruv.y > 1.0) {
+            break;
+        }
+        float rz = rclip.z / rclip.w;
+        float rheld = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(ruv / texel) + float2(0.5)) * texel,
+            gradient2d(float2(0.0), float2(0.0))));
+        if (rz < rheld && rheld - rz <= 2.0 * (rprev - rz) + 0.0000001) {
+            float redge = min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y));
+            rtrust = clamp(redge * 10.0, 0.0, 1.0) * (1.0 - ralong * ralong);
+            float3 rlight = ao_tex.sample(linear_samp, ruv, gradient2d(float2(0.0), float2(0.0))).xyz;
+            rfound = (ambient.w > 0.5 ? rlight : untonemap(rlight)) / max(camera.w, 0.000001);
+            break;
+        }
+        rprev = rz;
+    }
+    float rfade = 1.0 - clamp((roughness - rf.y) / max(rf.z - rf.y, 0.0001), 0.0, 1.0);
+    float rk = clamp(rtrust * rf.x * rfade, 0.0, 1.0);
+    reflected = reflected + (rfound * rweight - reflected) * rk;
+}
+own = own + reflected;
 float3 irradiance = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n.y + float4(u.sh[2]).xyz * n.z
     + float4(u.sh[3]).xyz * n.x + float4(u.sh[4]).xyz * (n.x * n.y)
     + float4(u.sh[5]).xyz * (n.y * n.z) + float4(u.sh[6]).xyz * (3.0 * n.z * n.z - 1.0)

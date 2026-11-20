@@ -34,6 +34,9 @@ const BLUR_PIXELS: f32 = 24.0;
 /// How shallow flowing water foams, in world units.
 const FOAM_DEPTH: f32 = 0.35;
 
+/// The steps the march for the screen's reflection on glass takes.
+const REFLECT_STEPS: usize = 16;
+
 /// How far a view through water is taken at most, in world units: where
 /// nothing lies under it.
 const WATER_REACH: f32 = 1000.0;
@@ -353,19 +356,68 @@ pub fn shade_glass(
         }
     }
     let ambient = frame.ambient;
+    let r = sub(scale(n, 2.0 * dot(n, v)), v);
+    let ab = env_brdf(roughness, nv);
+    let weight = f0 * ab[0] + ab[1];
+    let mut reflected = [0.0f32; 3];
     if ambient[1] > 0.0 {
-        let r = sub(scale(n, 2.0 * dot(n, v)), v);
         let lod = roughness * (ENV_LEVELS - 1) as f32;
         let dir = env_direction_uv(r);
         let k0 = lod.floor();
         let k1 = (k0 + 1.0).min((ENV_LEVELS - 1) as f32);
         let e0 = tex.sample(5, env_atlas_uv(dir, k0), [0.0; 2], [0.0; 2]);
         let e1 = tex.sample(5, env_atlas_uv(dir, k1), [0.0; 2], [0.0; 2]);
-        let ab = env_brdf(roughness, nv);
-        let weight = (f0 * ab[0] + ab[1]) * ambient[1];
         for i in 0..3 {
-            own[i] += (e0[i] + (e1[i] - e0[i]) * (lod - k0)) * weight;
+            reflected[i] = (e0[i] + (e1[i] - e0[i]) * (lod - k0)) * weight * ambient[1];
         }
+    }
+    // The screen's reflection: a march along the mirrored ray through the
+    // view's depth, what it crosses taken from the picture behind the
+    // glass (its exposure and curve undone), in place of the environment's
+    // as far as it is trusted, faded into it as the glass roughens.
+    let rf = frame.reflect;
+    if rf[0] > 0.0 && rf[3] > 0.0 && roughness < rf[2] {
+        // Steps growing with the square of their count: fine near the
+        // glass, where what it mirrors is sharpest.
+        let reach = rf[3];
+        let jitter = {
+            let a = 0.067_110_56 * f.pixel[0] + 0.005_837_15 * f.pixel[1];
+            let b = 52.982_918 * (a - a.floor());
+            b - b.floor()
+        };
+        let (mut prev, mut trust, mut found) = (z, 0.0f32, [0.0f32; 3]);
+        for k in 0..REFLECT_STEPS {
+            let along = (k as f32 + jitter) / REFLECT_STEPS as f32;
+            let sp = add(f.world, scale(r, reach * along * along));
+            let sq = frame.clip(sp);
+            if sq[3] <= 1e-6 {
+                break;
+            }
+            let suv = [sq[0] / sq[3] * 0.5 + 0.5, 0.5 - sq[1] / sq[3] * 0.5];
+            if suv[0] < 0.0 || suv[1] < 0.0 || suv[0] > 1.0 || suv[1] > 1.0 {
+                break;
+            }
+            let sz = sq[2] / sq[3];
+            let held = depth_at(tex, suv, texel);
+            if sz < held && held - sz <= 2.0 * (prev - sz) + 1e-7 {
+                let edge = suv[0].min(1.0 - suv[0]).min(suv[1].min(1.0 - suv[1]));
+                trust = (edge * 10.0).clamp(0.0, 1.0) * (1.0 - along * along);
+                let c = tex.sample(BEHIND_SLOT, suv, [0.0; 2], [0.0; 2]);
+                let c = [c[0], c[1], c[2]];
+                let lit = if ambient[3] > 0.5 { c } else { untonemap(c) };
+                found = lit.map(|v| v / frame.camera[3].max(1e-6));
+                break;
+            }
+            prev = sz;
+        }
+        let fade = 1.0 - ((roughness - rf[1]) / (rf[2] - rf[1]).max(1e-4)).clamp(0.0, 1.0);
+        let k = (trust * rf[0] * fade).clamp(0.0, 1.0);
+        for i in 0..3 {
+            reflected[i] += (found[i] * weight - reflected[i]) * k;
+        }
+    }
+    for i in 0..3 {
+        own[i] += reflected[i];
     }
     let irradiance = sh_irradiance(&frame.sh, n);
     for i in 0..3 {

@@ -8,7 +8,9 @@ mod devices;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Light, Material, Post, SceneFrame, Shadows, Shape, instance};
+use viso_render::scene3d::{
+    Camera, Light, Material, Post, SceneFrame, ScreenReflections, Shadows, Shape, instance,
+};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -372,6 +374,117 @@ fn a_casting_lamp_s_shadow_falls_on_glass() {
     );
 }
 
+/// A glass floor over a dark ground, a red box standing on it, seen from
+/// above at a slant, the screen's reflections `mirrors`: drawn twice, the
+/// march reading the first.
+fn floor_under_a_box<B: Device>(gpu: &mut B, mirrors: ScreenReflections) -> Vec<u8> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "glass-floor",
+    });
+    let pane = r.create_scene_material(
+        gpu,
+        &Material {
+            roughness: 0.02,
+            ..Material::glass([0.9, 0.9, 0.9])
+        },
+    );
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 1.6, 5.0),
+        target: vec3(0.0, 0.2, 0.0),
+        ..Camera::default()
+    };
+    f.background = LinearStraight::new(0.1, 0.1, 0.1, 1.0);
+    f.lighting.sky = [0.2, 0.22, 0.25];
+    f.lighting.ground = [0.05; 3];
+    f.lighting.direction = vec3(0.3, 1.0, 0.6);
+    f.lighting.shadows = Shadows::NONE;
+    f.lighting.screen_reflections = mirrors;
+    f.post = Post::NONE;
+    f.push(
+        Shape::Cube,
+        instance(
+            Vec3::new(0.0, -0.6, 0.0),
+            Quat::IDENTITY,
+            Vec3::new(4.0, 0.1, 4.0),
+            LinearStraight::new(0.05, 0.05, 0.05, 1.0),
+        ),
+    );
+    f.push(
+        Shape::Cube,
+        instance(
+            Vec3::new(0.0, 0.5, -0.5),
+            Quat::IDENTITY,
+            Vec3::new(0.5, 0.5, 0.5),
+            LinearStraight::new(0.9, 0.05, 0.05, 1.0),
+        ),
+    );
+    f.push_with(
+        Shape::Plane,
+        pane,
+        instance(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::new(3.0, 1.0, 3.0),
+            LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+        ),
+    );
+    for fill in 1..=2 {
+        let mut frame = f.clone();
+        r.swap_scene(SLOT, &mut frame);
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                slot: SLOT,
+                revision: fill,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+    }
+    gpu.read(target)
+}
+
+#[test]
+fn a_glass_floor_mirrors_the_box_standing_on_it() {
+    const ROWS: std::ops::Range<u32> = 40..46;
+    let red = |px: &[u8]| {
+        // Red over green on the floor just below the box's foot.
+        let mut sum = 0.0;
+        for y in ROWS {
+            for x in W / 2 - 4..W / 2 + 4 {
+                let i = ((y * W + x) * 4) as usize;
+                sum += f32::from(px[i + 2]) - f32::from(px[i + 1]);
+            }
+        }
+        sum / (ROWS.len() * 8) as f32
+    };
+    let plain = red(&floor_under_a_box(
+        &mut CpuRaster::new(),
+        ScreenReflections::NONE,
+    ));
+    let mirrored = red(&floor_under_a_box(
+        &mut CpuRaster::new(),
+        ScreenReflections::ON,
+    ));
+    assert!(
+        mirrored > plain + 10.0,
+        "red on the floor: {plain} plain, {mirrored} mirrored"
+    );
+}
+
 struct Glazed;
 
 impl Draw for Glazed {
@@ -420,6 +533,7 @@ impl Draw for Glazed {
             Some(Light::point(vec3(-0.8, 0.0, 2.0), [1.0; 3], 8.0, 3.0).casting()),
             Shadows::default(),
         ));
+        px.extend(floor_under_a_box(gpu, ScreenReflections::ON));
         px
     }
 }
@@ -430,7 +544,7 @@ fn glass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Glazed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (5 * W * H) as usize,
+            off * 50 < (6 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

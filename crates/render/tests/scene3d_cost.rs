@@ -1222,6 +1222,26 @@ fn what_glass_costs() {
                 Some(floor),
             );
         }
+        // With the screen's reflections, glass marching its own.
+        for (name, floor) in [
+            ("plain floor, reflections", Material::default()),
+            ("glass floor, reflections", Material::glass([0.8, 0.9, 1.0])),
+        ] {
+            run_through_with(
+                name,
+                8,
+                0,
+                false,
+                on,
+                Post::TEMPORAL,
+                None,
+                ScreenReflections::ON,
+                None,
+                None,
+                &[],
+                Some(Floor::Of(floor)),
+            );
+        }
         // Under casting lights, each one texel of its view on the glass.
         for (name, floor) in [
             ("plain floor, 3 casting", Material::default()),

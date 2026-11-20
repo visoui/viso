@@ -1274,7 +1274,7 @@ pub struct FrameUniforms {
     /// pixel as the ambient occlusion is): how much of them stands in for
     /// the environment's (`0.0`: none, not read), then the roughness from
     /// which they fade into it and the one past which none is left; then
-    /// unused.
+    /// how far a ray reaches, in world units, as glass marches its own.
     pub reflect: [f32; 4],
     /// The frame's water's waves, the swell's first: each one's wavevector
     /// (`x` and `z`, its direction times its wavenumber), its phase now,
