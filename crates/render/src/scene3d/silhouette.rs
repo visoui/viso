@@ -91,7 +91,7 @@ impl Silhouette {
         let out = distance(&inside, size, texel, false);
         let within = distance(&inside, size, texel, true);
         let mut rgba = vec![255u8; size * size * 4];
-        for (k, px) in rgba.chunks_exact_mut(4).enumerate() {
+        for (k, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let sd = if inside[k] {
                 -within[k] + texel[0].min(texel[1]) * 0.5
             } else {
@@ -151,7 +151,7 @@ fn cover(
             (q[1] - lo[1]) / texel[1] - 0.5,
         ]
     };
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         let (Some(&a), Some(&b), Some(&c)) = (
             flat.get(t[0] as usize),
             flat.get(t[1] as usize),

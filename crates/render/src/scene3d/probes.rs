@@ -12,16 +12,25 @@
 //! moved object ([`touch`](Probes::touch)) made stale first; a probe traced
 //! as often as it settles at is traced no more, so a still world under a
 //! still light costs nothing.
+//!
+//! Or traced on the device against a [`TracedWorld`]
+//! ([`trace_on_device`](Probes::trace_on_device)): the same probes picked
+//! the same way, each call a batch the next frame holding the probes
+//! traces (its rays, their gathering into the probes' light and the light
+//! packed for the mesh programs, as the CPU gathers and packs it), the
+//! probes' light kept on the device.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use viso_gpu::scene::{
-    LIGHT_MAP_HEIGHT, MAX_PROBES, PROBE_CASCADES, PROBE_TEXELS, pack_probe_ratio, probe_irradiance,
-    sh_irradiance,
+    LIGHT_MAP_HEIGHT, MAX_PROBES, PROBE_CASCADES, PROBE_CLEARED, PROBE_KEPT, PROBE_MAX_BATCH,
+    PROBE_MAX_RAYS, PROBE_TEXELS, TraceUniforms, pack_probe_ratio, probe_irradiance, sh_irradiance,
 };
 
 use super::bake::{BakeScene, frame, sample};
+use super::trace::TracedWorld;
 
 type V3 = [f32; 3];
 
@@ -135,7 +144,67 @@ pub struct Probes {
     /// Where the next trace's search for a stale probe starts.
     cursor: usize,
     grid: Option<Arc<ProbeGrid>>,
+    /// Whether it is traced on the device, and what it handed the device
+    /// (none in a copy, which traces its probes anew).
+    on_device: bool,
+    device: DeviceSide,
 }
+
+/// The batches the probes traced on the device handed frames: the last
+/// [`KEPT_STEPS`], in order.
+#[derive(Debug, Default)]
+struct DeviceSide(Option<DeviceTrace>);
+
+impl Clone for DeviceSide {
+    fn clone(&self) -> DeviceSide {
+        DeviceSide(None)
+    }
+}
+
+#[derive(Debug)]
+struct DeviceTrace {
+    owner: Arc<()>,
+    id: u64,
+    serial: u64,
+    steps: VecDeque<Arc<ProbeStep>>,
+    /// Whether probes moved onto new cells since the last step.
+    moved: bool,
+    world: Option<Arc<TracedWorld>>,
+}
+
+/// The steps a [`Probes`] traced on the device keeps for the frames to
+/// come: a frame a step behind them all at most this far takes them all.
+const KEPT_STEPS: usize = 32;
+
+/// One batch of probes traced on the device: its block, its probes' rows
+/// (two texels each: where it stands and its cascade, its slot and its
+/// traces before) and what each probe does in it.
+#[derive(Debug)]
+pub(crate) struct ProbeStep {
+    pub(crate) serial: u64,
+    pub(crate) world: Option<Arc<TracedWorld>>,
+    pub(crate) block: TraceUniforms,
+    pub(crate) list: Vec<[f32; 4]>,
+    pub(crate) info: Vec<[f32; 4]>,
+}
+
+impl ProbeStep {
+    /// The probes it traces.
+    pub(crate) fn rows(&self) -> u32 {
+        (self.list.len() / 2) as u32
+    }
+}
+
+/// What a grid of probes traced on the device hands the device.
+#[derive(Debug)]
+pub(crate) struct DeviceProbes {
+    /// Alive while the probes are.
+    pub(crate) owner: std::sync::Weak<()>,
+    pub(crate) id: u64,
+    pub(crate) steps: Vec<Arc<ProbeStep>>,
+}
+
+static NEXT_DEVICE: AtomicU64 = AtomicU64::new(1);
 
 /// The probes as a frame reads them ([`SceneFrame::probes`](super::SceneFrame::probes)):
 /// their texels and where they stand. One grid stands for one state of the
@@ -145,6 +214,9 @@ pub struct ProbeGrid {
     pub(crate) texels: Vec<[f32; 4]>,
     pub(crate) uniforms: [[f32; 4]; PROBE_CASCADES + 1],
     pub(crate) key: u64,
+    /// Where the probes are traced on the device: what it traces (and
+    /// `texels` empty).
+    pub(crate) device: Option<DeviceProbes>,
 }
 
 impl PartialEq for ProbeGrid {
@@ -187,6 +259,8 @@ impl Probes {
             light: None,
             cursor: 0,
             grid: None,
+            on_device: false,
+            device: DeviceSide::default(),
         }
     }
 
@@ -233,6 +307,9 @@ impl Probes {
         }
         if moved {
             self.grid = None;
+            if let Some(d) = &mut self.device.0 {
+                d.moved = true;
+            }
         }
     }
 
@@ -279,42 +356,16 @@ impl Probes {
     /// other than the last makes every probe stale, and they converge to it
     /// over a few traces.
     pub fn trace<W: ProbeWorld>(&mut self, world: &W, light: &ProbeLight, budget: usize) -> usize {
-        if self.light.as_ref() != Some(light) {
-            let again = self.settle.min(2);
-            for c in &mut self.cascades {
-                for p in &mut c.probes {
-                    p.traces = p.traces.min(again);
-                }
-            }
-            self.light = Some(*light);
+        if self.on_device {
+            self.on_device = false;
+            self.device = DeviceSide::default();
+            self.restart();
         }
-        if self.cascades[0].lo[0] == i32::MIN / 2 {
-            return 0;
-        }
-        let per = self.cascades[0].probes.len();
-        let total = per * self.cascades.len();
-        // The stale probes from the cursor on, round the probes once: those
-        // holding nothing or touched first.
-        let mut picked = Vec::with_capacity(budget.min(total));
-        let start = self.cursor % total;
-        let mut at = start;
-        for first in [true, false] {
-            at = start;
-            for _ in 0..total {
-                if picked.len() >= budget {
-                    break;
-                }
-                let traces = self.cascades[at / per].probes[at % per].traces;
-                if traces < self.settle && (traces <= 1) == first {
-                    picked.push(at);
-                }
-                at = (at + 1) % total;
-            }
-        }
+        let picked = self.pick(light, budget);
         if picked.is_empty() {
             return 0;
         }
-        self.cursor = at;
+        let per = self.cascades[0].probes.len();
         let uniforms = self.uniforms();
         let mut gathered = vec![([[0.0f32; 4]; 3], false); picked.len()];
         let this = &*self;
@@ -337,6 +388,168 @@ impl Probes {
         }
         self.grid = None;
         picked.len()
+    }
+
+    /// Traces up to `budget` (at most [`PROBE_MAX_BATCH`]) probes not yet
+    /// settled on the device against `world` under `light`, picked as
+    /// [`trace`](Self::trace) picks them; how many. The next frame holding
+    /// its [`grid`](Self::grid) traces them, up to four such calls a frame
+    /// (the rest the frames after); a frame the device of which cannot
+    /// draw into float textures holds none of their light. Tracing on the
+    /// device after the CPU, or on the CPU after it, traces every probe
+    /// anew; [`irradiance`](Self::irradiance) answers only of the CPU's.
+    pub fn trace_on_device(
+        &mut self,
+        world: &Arc<TracedWorld>,
+        light: &ProbeLight,
+        budget: usize,
+    ) -> usize {
+        if !self.on_device || self.device.0.is_none() {
+            self.on_device = true;
+            self.restart();
+            self.device = DeviceSide(Some(DeviceTrace {
+                owner: Arc::new(()),
+                id: NEXT_DEVICE.fetch_add(1, Ordering::Relaxed),
+                serial: 0,
+                steps: VecDeque::new(),
+                moved: true,
+                world: None,
+            }));
+        }
+        let picked = self.pick(light, budget.min(PROBE_MAX_BATCH as usize));
+        if picked.is_empty() {
+            return 0;
+        }
+        let per = self.cascades[0].probes.len();
+        let mut list = Vec::with_capacity(picked.len() * 2);
+        for &i in &picked {
+            let (c, slot) = (i / per, i % per);
+            let cascade = &self.cascades[c];
+            let p = &cascade.probes[slot];
+            let origin = p.cell.map(|v| v as f32 * cascade.spacing);
+            list.push([origin[0], origin[1], origin[2], c as f32]);
+            list.push([slot as f32, p.traces as f32, 0.0, 0.0]);
+        }
+        let step = self.step(Some(world), light, list, &picked);
+        for &i in &picked {
+            self.cascades[i / per].probes[i % per].traces += 1;
+        }
+        self.push_step(step);
+        self.grid = None;
+        picked.len()
+    }
+
+    /// Every probe untraced.
+    fn restart(&mut self) {
+        for c in &mut self.cascades {
+            for p in &mut c.probes {
+                p.traces = 0;
+            }
+        }
+        self.grid = None;
+    }
+
+    /// A step of the device's: `list` the rows of the probes `picked`
+    /// traces, the others kept or, never traced, cleared.
+    fn step(
+        &mut self,
+        world: Option<&Arc<TracedWorld>>,
+        light: &ProbeLight,
+        list: Vec<[f32; 4]>,
+        picked: &[usize],
+    ) -> ProbeStep {
+        let per = self.cascades[0].probes.len();
+        let mut info = vec![PROBE_CLEARED; MAX_PROBES];
+        for (c, cascade) in self.cascades.iter().enumerate() {
+            for (slot, p) in cascade.probes.iter().enumerate() {
+                if p.traces > 0 {
+                    info[c * per + slot] = PROBE_KEPT;
+                }
+            }
+        }
+        for (row, &i) in picked.iter().enumerate() {
+            info[i] = row as f32;
+        }
+        let d = self.device.0.as_mut().expect("on the device");
+        if let Some(w) = world {
+            d.world = Some(Arc::clone(w));
+        }
+        d.serial += 1;
+        d.moved = false;
+        let (world, serial) = (d.world.clone(), d.serial);
+        let mut block = TraceUniforms::default();
+        for (c, u) in self.uniforms().iter().enumerate() {
+            block.inv_view_proj[c * 4..c * 4 + 4].copy_from_slice(u);
+        }
+        block.eye = [
+            self.rays.min(PROBE_MAX_RAYS) as f32,
+            (self.cascades.len() - 1) as f32,
+            0.0,
+            0.0,
+        ];
+        let t = light.toward;
+        block.sun = [t[0], t[1], t[2], 0.0];
+        block.light = [light.sun[0], light.sun[1], light.sun[2], light.ambient];
+        block.sky = light.sky;
+        if let Some(w) = &world {
+            block.world = [w.first as f32, 0.0, w.lift, w.rows as f32];
+        }
+        ProbeStep {
+            serial,
+            world,
+            block,
+            list,
+            info: info.as_chunks::<4>().0.to_vec(),
+        }
+    }
+
+    fn push_step(&mut self, step: ProbeStep) {
+        let d = self.device.0.as_mut().expect("on the device");
+        if d.steps.len() == KEPT_STEPS {
+            d.steps.pop_front();
+        }
+        d.steps.push_back(Arc::new(step));
+    }
+
+    /// The probes a trace under `light` takes, up to `budget`: the stale
+    /// ones from the cursor on, round the probes once, those holding
+    /// nothing or touched first. A light other than the last makes every
+    /// probe stale.
+    fn pick(&mut self, light: &ProbeLight, budget: usize) -> Vec<usize> {
+        if self.light.as_ref() != Some(light) {
+            let again = self.settle.min(2);
+            for c in &mut self.cascades {
+                for p in &mut c.probes {
+                    p.traces = p.traces.min(again);
+                }
+            }
+            self.light = Some(*light);
+        }
+        if self.cascades[0].lo[0] == i32::MIN / 2 {
+            return Vec::new();
+        }
+        let per = self.cascades[0].probes.len();
+        let total = per * self.cascades.len();
+        let mut picked = Vec::with_capacity(budget.min(total));
+        let start = self.cursor % total;
+        let mut at = start;
+        for first in [true, false] {
+            at = start;
+            for _ in 0..total {
+                if picked.len() >= budget {
+                    break;
+                }
+                let traces = self.cascades[at / per].probes[at % per].traces;
+                if traces < self.settle && (traces <= 1) == first {
+                    picked.push(at);
+                }
+                at = (at + 1) % total;
+            }
+        }
+        if !picked.is_empty() {
+            self.cursor = at;
+        }
+        picked
     }
 
     /// The radiance probe `slot` of cascade `c` gathers in one trace, and
@@ -491,10 +704,38 @@ impl Probes {
         if self.cascades[0].lo[0] == i32::MIN / 2 {
             uniforms[PROBE_CASCADES][3] = 0.0;
         }
+        // On the device, a step clearing the probes moved onto new cells
+        // where none traced them since.
+        if self.on_device && self.device.0.as_ref().is_some_and(|d| d.moved) {
+            let light = self.light.unwrap_or(ProbeLight {
+                toward: [0.0, 1.0, 0.0],
+                sun: [0.0; 3],
+                sky: [[0.0; 4]; 9],
+                ambient: 0.0,
+            });
+            let step = self.step(None, &light, Vec::new(), &[]);
+            self.push_step(step);
+        }
+        let device = self
+            .device
+            .0
+            .as_ref()
+            .filter(|_| self.on_device)
+            .map(|d| DeviceProbes {
+                owner: Arc::downgrade(&d.owner),
+                id: d.id,
+                steps: d.steps.iter().cloned().collect(),
+            });
+        let texels = if device.is_some() {
+            Vec::new()
+        } else {
+            (0..n).map(|i| self.texel(i)).collect()
+        };
         let grid = Arc::new(ProbeGrid {
-            texels: (0..n).map(|i| self.texel(i)).collect(),
+            texels,
             uniforms,
             key: NEXT_GRID.fetch_add(1, Ordering::Relaxed),
+            device,
         });
         self.grid = Some(Arc::clone(&grid));
         grid

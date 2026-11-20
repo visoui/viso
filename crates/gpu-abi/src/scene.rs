@@ -379,11 +379,21 @@ pub enum SceneProgram {
     /// [`SkinnedGlass`](Self::SkinnedGlass) over vertices that each carry a
     /// [`VertexExtra`].
     ExtraSkinnedGlass = 66,
+    /// Each ray of a batch of irradiance probes traced through the world
+    /// (slot 8) on the device ([`shade_probe_trace`]): the light it brings
+    /// and whether it met a back. Uniform slot 1 holds the [`TraceUniforms`].
+    ProbeTrace = 67,
+    /// A batch's rays gathered into its probes' states
+    /// ([`shade_probe_gather`]), the others kept or cleared.
+    ProbeGather = 68,
+    /// The probes' states as the light map's probe texels
+    /// ([`shade_probe_pack`]).
+    ProbePack = 69,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 67] = [
+    pub const ALL: [SceneProgram; 70] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -451,6 +461,9 @@ impl SceneProgram {
         SceneProgram::SkinnedGlass,
         SceneProgram::ExtraGlass,
         SceneProgram::ExtraSkinnedGlass,
+        SceneProgram::ProbeTrace,
+        SceneProgram::ProbeGather,
+        SceneProgram::ProbePack,
     ];
 
     /// The vertex layout it reads.
@@ -577,6 +590,9 @@ impl SceneProgram {
                 | SceneProgram::LightmapMask
                 | SceneProgram::LightmapField
                 | SceneProgram::SsrDepthDown
+                | SceneProgram::ProbeTrace
+                | SceneProgram::ProbeGather
+                | SceneProgram::ProbePack
         )
     }
 
@@ -2440,12 +2456,15 @@ pub use sun_field::{
 };
 pub use sway::{Bend, bend_normal, sway, sway_in, sway_reach};
 pub use trace::{
-    LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, TRACE_ALBEDO_SLOT, TRACE_DIMS,
+    LIGHTMAP_BAKED_SLOT, LIGHTMAP_POINT_SLOTS, LIGHTMAP_RAYS, PROBE_CLEARED, PROBE_INFO_ROWS,
+    PROBE_INFO_SLOT, PROBE_KEPT, PROBE_LIST_SLOT, PROBE_MAX_BATCH, PROBE_MAX_RAYS, PROBE_RAYS_SLOT,
+    PROBE_READ_SLOT, PROBE_STATE_ROWS, PROBE_STATE_TEXELS, TRACE_ALBEDO_SLOT, TRACE_DIMS,
     TRACE_FILTER_SLOT, TRACE_HISTORY_SLOT, TRACE_LEAF, TRACE_MAX_BOUNCES, TRACE_MAX_PASSES,
     TRACE_MAX_TRIANGLES, TRACE_NODE_TEXELS, TRACE_NORMAL_SLOT, TRACE_STEPS, TRACE_TRIANGLE_TEXELS,
-    TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, VERTEX_OCCLUSION_WIDTH, bake_sample,
-    shade_lightmap_bake, shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp,
-    shade_lightmap_mask, shade_lightmap_pack, shade_trace, shade_trace_filter, shade_trace_guide,
+    TRACE_WIDTH, TRACE_WORLD_SLOT, TraceUniforms, VERTEX_OCCLUSION_WIDTH, bake_sample, probe_ray,
+    probe_seed, probe_texel, shade_lightmap_bake, shade_lightmap_dilate, shade_lightmap_field,
+    shade_lightmap_lamp, shade_lightmap_mask, shade_lightmap_pack, shade_probe_gather,
+    shade_probe_pack, shade_probe_trace, shade_trace, shade_trace_filter, shade_trace_guide,
     shade_trace_show, trace_enter, trace_frame, trace_held, trace_luminance, trace_meet,
     trace_path, trace_pcg, trace_random, trace_ray, vertex_occlusion_uv,
 };

@@ -87,7 +87,7 @@ fn curtain() -> ModelImage {
     let mut px = Vec::new();
     for _ in 0..PICTURE {
         for x in 0..PICTURE {
-            let cloth = x < PICTURE / 3 || x >= PICTURE - PICTURE / 3;
+            let cloth = !(PICTURE / 3..PICTURE - PICTURE / 3).contains(&x);
             px.extend([200, 200, 200, if cloth { 255 } else { 0 }]);
         }
     }

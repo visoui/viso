@@ -32,6 +32,14 @@ use super::sun_field::{
 };
 use super::{FrameUniforms, LIGHT_MAP_SLOT, SceneTextures, sh_irradiance, tonemap};
 
+mod probes;
+
+pub use probes::{
+    PROBE_CLEARED, PROBE_INFO_ROWS, PROBE_INFO_SLOT, PROBE_KEPT, PROBE_LIST_SLOT, PROBE_MAX_BATCH,
+    PROBE_MAX_RAYS, PROBE_RAYS_SLOT, PROBE_READ_SLOT, PROBE_STATE_ROWS, PROBE_STATE_TEXELS,
+    probe_ray, probe_seed, probe_texel, shade_probe_gather, shade_probe_pack, shade_probe_trace,
+};
+
 /// The texels a row of the world texture holds.
 pub const TRACE_WIDTH: u32 = 1024;
 /// The texels of one node, and of one triangle.

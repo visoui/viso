@@ -22,8 +22,8 @@ use viso_render::scene3d::{
     FogVolume, Grass, GrassField, Highlight, Interior, Light, LightShafts, Material, MaterialHooks,
     MaterialId, MaterialMaps, MotionBlur, Outline, ParticleEmitter, Particles, Post, ProbeGrid,
     ProbeLight, Probes, River, SceneFrame, SceneMesh, ScreenReflections, Shadows, Shape,
-    Silhouette, SilhouettePlace, Sky, SurfaceHooks, Sway, Terrain, TerrainLayer, VoxelScene, Water,
-    instance,
+    Silhouette, SilhouettePlace, Sky, SurfaceHooks, Sway, Terrain, TerrainLayer, TracedWorld,
+    VoxelScene, Water, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -826,6 +826,81 @@ fn what_probes_cost() {
         "settled: {traced} probe traces in {calls} calls of 512, {total:.0} ms, {:.2} ms a call",
         total / f64::from(calls)
     );
+    // Traced on the device, a batch of 512 a frame, each frame (drawing
+    // nothing else) waited on: against the frames of the settled probes and
+    // of those traced on the CPU.
+    if let Some(mut gpu) = MetalBackend::try_new() {
+        let traced = Arc::new(TracedWorld::new(&world).expect("a world"));
+        let mut on_device = Probes::new([16, 8, 16], 1.0, 3);
+        on_device.follow([0.0, 2.0, 0.0]);
+        let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "cost",
+        });
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        let (mut cpu, mut tracing, mut still) = (Vec::new(), Vec::new(), Vec::new());
+        let on_cpu = probes.grid();
+        for k in 1..400u64 {
+            let n = if cpu.len() < 40 {
+                usize::MAX
+            } else {
+                on_device.trace_on_device(&traced, &light, 512)
+            };
+            // Nothing drawn but the probes' passes.
+            let mut f = SceneFrame::new();
+            f.probes = Some(if n == usize::MAX {
+                Arc::clone(&on_cpu)
+            } else {
+                on_device.grid()
+            });
+            let t = Instant::now();
+            r.swap_scene(SceneSlot(0), &mut f);
+            r.upload(
+                &mut gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SceneSlot(0),
+                    revision: k,
+                    mask: None,
+                })],
+            );
+            r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+            let _ = gpu.read_texture(target);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            if n == usize::MAX {
+                cpu.push(ms);
+            } else if n > 0 {
+                tracing.push(ms);
+            } else {
+                still.push(ms);
+                if still.len() == 40 {
+                    break;
+                }
+            }
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        println!(
+            "on the device: {} frames of 512 probes, {:.2} ms a frame against {:.2} settled, \
+             {:.2} traced on the CPU",
+            tracing.len(),
+            median(&mut tracing),
+            median(&mut still),
+            median(&mut cpu)
+        );
+    }
     // The same world as a voxel clipmap: built, settled through, and kept
     // as one shape moves.
     let mut voxels = VoxelScene::new(0.25, 64, 3);

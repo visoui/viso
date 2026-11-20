@@ -1248,6 +1248,10 @@ fn reproject(block: &Block, config: &Config, cl: &Ladder, ends: &Ends) -> [[f32;
 
 /// A local search over the grid weights with the endpoints fixed: each
 /// weight moved a level either way while that lowers the decoded error.
+#[allow(
+    clippy::needless_range_loop,
+    reason = "a plane indexes the ranks and the weights alike"
+)]
 fn refine_weights(
     block: &Block,
     config: &Config,

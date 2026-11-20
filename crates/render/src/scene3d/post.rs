@@ -1196,6 +1196,7 @@ pub(crate) fn dof_uniforms(
 /// The light shafts' block over targets of `size`, `used` of them, past
 /// white where `hdr`, unprojecting the view's depth by `inv_view_proj`;
 /// its march started `turn` of a step further in.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shaft_uniforms(
     shafts: &LightShafts,
     size: [u32; 2],

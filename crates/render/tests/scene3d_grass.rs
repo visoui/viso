@@ -248,20 +248,6 @@ fn a_lamp_lights_the_grass_about_it() {
     assert!(greenness(&lamp, across, 30..60) < 4.0, "beyond its reach");
 }
 
-/// The mean brightness, red, green and blue, of the pixels of columns
-/// `xs` and rows `ys`.
-fn brightness(px: &[u8], xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) -> f32 {
-    let (mut sum, mut n) = (0.0, 0.0);
-    for y in ys {
-        for x in xs.clone() {
-            let i = ((y * W + x) * 4) as usize;
-            sum += f32::from(px[i]) + f32::from(px[i + 1]) + f32::from(px[i + 2]);
-            n += 3.0;
-        }
-    }
-    sum / n
-}
-
 /// [`frame`] under a low sun from the bare side, its shadows on where
 /// `shadows`.
 fn low_sun(shadows: bool) -> SceneFrame {

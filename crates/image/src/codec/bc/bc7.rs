@@ -290,6 +290,10 @@ pub(super) fn decode(bytes: &[u8; 16]) -> [[u8; 4]; 16] {
 }
 
 /// A block's fields; `None` for a reserved mode.
+#[allow(
+    clippy::needless_range_loop,
+    reason = "the fields are read in the order the block's bits hold them"
+)]
 fn parse(bytes: &[u8; 16]) -> Option<Block> {
     let mode = bytes[0].trailing_zeros() as usize;
     let m = MODES.get(mode)?;
@@ -336,6 +340,10 @@ fn parse(bytes: &[u8; 16]) -> Option<Block> {
 
 /// A block's fields as bytes; every anchor index must have its top bit
 /// clear.
+#[allow(
+    clippy::needless_range_loop,
+    reason = "the fields are written in the order the block's bits hold them"
+)]
 pub(in crate::codec) fn pack(block: &Block) -> [u8; 16] {
     let m = &MODES[block.mode];
     let mut w = Writer::default();

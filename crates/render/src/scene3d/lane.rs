@@ -35,6 +35,7 @@ use viso_shader::program::SurfaceHooks;
 use viso_shader::{hooked_scene_program_code, scene_program_code};
 
 mod baking;
+mod probing;
 mod traced;
 
 use super::ColorLut;
@@ -685,6 +686,9 @@ fn only_sun_and_sky(uniforms: &FrameUniforms) -> bool {
 fn depth_index(mesh: &GpuMesh) -> usize {
     usize::from(mesh.extra) * 2 + usize::from(mesh.skinned)
 }
+
+/// A skinned glass draw's group: its material, palette, textures and group.
+type GlassSkinGroup = (MaterialId, u32, [TextureId; 5], BindGroupId);
 
 /// The lane's own resources every scene binds.
 #[derive(Debug, Clone, Copy)]
@@ -1480,7 +1484,7 @@ struct Slot {
     glass_groups: Vec<Option<(u32, [TextureId; 5], BindGroupId)>>,
     /// The group of each skinned glass draw, by its palette: its material,
     /// that material's generation and the textures it binds past its maps.
-    glass_skin_groups: Vec<Option<(MaterialId, u32, [TextureId; 5], BindGroupId)>>,
+    glass_skin_groups: Vec<Option<GlassSkinGroup>>,
     /// The sky's uniform block and bind group, while the frame has a sky
     /// or a dome; and the textures it binds in slots 0 and 5.
     sky: Option<(BufferId, BindGroupId)>,
@@ -1748,6 +1752,9 @@ pub(crate) struct SceneLane {
     bakes: Vec<baking::Bake>,
     bake_worlds: Vec<baking::BakeWorld>,
     bake_pipelines: Option<[PipelineId; 7]>,
+    /// The probes traced on the device, and their pipelines.
+    device_probes: Vec<probing::DeviceProbeState>,
+    probe_pipelines: Option<probing::ProbePipelines>,
     /// A fill's shadow casters.
     casters: Vec<Caster>,
     /// The bytes of a palette being written.
@@ -4269,6 +4276,7 @@ impl SceneLane {
     fn fill<B: GpuBackend>(&mut self, backend: &mut B, i: usize, size: [u32; 2], max_size: u32) {
         self.fills += 1;
         self.retire_bakes(backend);
+        self.retire_probes(backend);
         self.forget_imports(backend);
         if let Some(slot) = self.slots[i].as_mut() {
             for r in &mut slot.retired {
@@ -6456,7 +6464,8 @@ impl SceneLane {
                 width: LIGHT_MAP_WIDTH,
                 height: LIGHT_MAP_HEIGHT,
                 format: TextureFormat::Rgba32Float,
-                render_target: false,
+                // Probes traced on the device are packed into it.
+                render_target: true,
                 label: "scene-lights",
             }));
         }
@@ -6599,8 +6608,16 @@ impl SceneLane {
             uniforms.shadow_params = [sun, 1.0 / fit.tile as f32, shadows.softness, debug];
             uniforms.shadow_atlas = [0.5, 2.0 / fit.rows() as f32, 0.0, 0.0];
         }
-        // The probes' rows, written when they changed.
+        // The probes' rows, written when they changed: packed on the
+        // device where it traces them.
         if let (Some(map), Some(grid)) = (slot.light_map, &slot.frame.probes)
+            && slot.probes_written != Some(grid.key)
+            && let Some(device) = &grid.device
+        {
+            if self.probes_on_device(backend, device, map) {
+                slot.probes_written = Some(grid.key);
+            }
+        } else if let (Some(map), Some(grid)) = (slot.light_map, &slot.frame.probes)
             && slot.probes_written != Some(grid.key)
         {
             let w = LIGHT_MAP_WIDTH as usize;
@@ -7271,7 +7288,7 @@ impl SceneLane {
                         });
                         let mut groups = [[None; 2]; 2];
                         let both = chain.history.is_some() || chain.meter.is_some();
-                        for h in 0..1 + usize::from(both) {
+                        for (h, row) in groups.iter_mut().enumerate().take(1 + usize::from(both)) {
                             let Some(picture) = chain.picture(step.source, h) else {
                                 break 'ready None;
                             };
@@ -7284,10 +7301,10 @@ impl SceneLane {
                                 {
                                     break 'ready None;
                                 }
-                                groups[h][w] = group;
+                                row[w] = group;
                             }
                             if own.is_none() {
-                                groups[h][1] = groups[h][0];
+                                row[1] = row[0];
                             }
                         }
                         if !both {
@@ -7994,6 +8011,7 @@ impl SceneLane {
         self.spent = 0;
         // Lightmaps baked on the device ahead of every scene reading them.
         self.encode_bakes(commands, passes);
+        self.encode_probes(commands, passes);
         for (i, slot) in self.slots.iter_mut().enumerate() {
             let Some(slot) = slot else {
                 continue;

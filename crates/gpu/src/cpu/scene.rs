@@ -30,11 +30,11 @@ use crate::scene::{
     shade_lightmap_dilate, shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask,
     shade_lightmap_pack, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
     shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
-    shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat,
-    shade_splat_depth, shade_ssr, shade_ssr_depth_down, shade_taa, shade_trace, shade_trace_filter,
-    shade_trace_guide, shade_trace_show, shade_water, shade_water_filter, shade_water_trace,
-    shade_world_depth, skin_vertex, splat_seed, splat_vertex_above, sway, sway_in,
-    vertex_occlusion_uv, water_vertex,
+    shade_particle, shade_post, shade_probe_gather, shade_probe_pack, shade_probe_trace,
+    shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_splat_depth, shade_ssr,
+    shade_ssr_depth_down, shade_taa, shade_trace, shade_trace_filter, shade_trace_guide,
+    shade_trace_show, shade_water, shade_water_filter, shade_water_trace, shade_world_depth,
+    skin_vertex, splat_seed, splat_vertex_above, sway, sway_in, vertex_occlusion_uv, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -496,6 +496,9 @@ pub(super) fn run<P: Px>(
                 | SceneProgram::LightmapPack
                 | SceneProgram::LightmapMask
                 | SceneProgram::LightmapField
+                | SceneProgram::ProbeTrace
+                | SceneProgram::ProbeGather
+                | SceneProgram::ProbePack
         ) {
             let Some(trace) = bound.trace() else {
                 continue;
@@ -1127,6 +1130,9 @@ fn shade(
         SceneProgram::LightmapPack => Some(shade_lightmap_pack(draw.trace, ndc, draw.bound)),
         SceneProgram::LightmapMask => Some(shade_lightmap_mask(draw.trace, ndc, draw.bound)),
         SceneProgram::LightmapField => Some(shade_lightmap_field(draw.trace, ndc, draw.bound)),
+        SceneProgram::ProbeTrace => Some(shade_probe_trace(draw.trace, ndc, draw.bound)),
+        SceneProgram::ProbeGather => Some(shade_probe_gather(draw.trace, ndc, draw.bound)),
+        SceneProgram::ProbePack => Some(shade_probe_pack(draw.trace, ndc, draw.bound)),
         p if p.moves() => shade_motion(
             draw.frame,
             draw.motion,

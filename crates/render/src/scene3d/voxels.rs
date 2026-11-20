@@ -255,13 +255,10 @@ impl VoxelScene {
             // The finest level holding where the ray is, as far as it does
             // and no finer level takes the ray over.
             let p = add(from, scale(dir, t + nudge));
-            let Some(k) = self
+            let k = self
                 .levels
                 .iter()
-                .position(|l| level_holds(l, p.map(|v| (v / l.size).floor() as i32), d))
-            else {
-                return None;
-            };
+                .position(|l| level_holds(l, p.map(|v| (v / l.size).floor() as i32), d))?;
             let level = &self.levels[k];
             let s = level.size;
             let (_, mut end) = slab(from, inv, window(level, d));

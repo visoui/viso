@@ -191,41 +191,7 @@ impl SceneLane {
                 ),
             ]);
         }
-        let fill = self.fills;
-        let world = match self
-            .bake_worlds
-            .iter_mut()
-            .find(|b| Arc::ptr_eq(&b.world, &device.world))
-        {
-            Some(b) => {
-                b.used = fill;
-                b.texture
-            }
-            None => {
-                let rows = device.world.rows;
-                let texture = backend.create_texture(&TextureDesc {
-                    width: TRACE_WIDTH,
-                    height: rows,
-                    format: TextureFormat::Rgba32Float,
-                    render_target: false,
-                    label: "scene-bake-world",
-                });
-                let bytes: Vec<u8> = device
-                    .world
-                    .texels
-                    .iter()
-                    .flatten()
-                    .flat_map(|v| v.to_le_bytes())
-                    .collect();
-                backend.write_texture(texture, 0, 0, TRACE_WIDTH, rows, &bytes);
-                self.bake_worlds.push(BakeWorld {
-                    world: Arc::clone(&device.world),
-                    texture,
-                    used: fill,
-                });
-                texture
-            }
-        };
+        let world = self.bake_world(backend, &device.world);
         let scratch = backend.create_texture(&target_desc(
             "scene-lightmap-scratch",
             TextureFormat::Rgba8Unorm,
@@ -421,6 +387,49 @@ impl SceneLane {
         });
         self.stats.lightmaps_baked += 1;
         (target, lamp_map)
+    }
+
+    /// The texture of `world` on the device: uploaded by the first bake
+    /// or trace of it, let go of a few fills after the last.
+    pub(super) fn bake_world<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        world: &Arc<TracedWorld>,
+    ) -> TextureId {
+        let fill = self.fills;
+        match self
+            .bake_worlds
+            .iter_mut()
+            .find(|b| Arc::ptr_eq(&b.world, world))
+        {
+            Some(b) => {
+                b.used = fill;
+                b.texture
+            }
+            None => {
+                let rows = world.rows;
+                let texture = backend.create_texture(&TextureDesc {
+                    width: TRACE_WIDTH,
+                    height: rows,
+                    format: TextureFormat::Rgba32Float,
+                    render_target: false,
+                    label: "scene-bake-world",
+                });
+                let bytes: Vec<u8> = world
+                    .texels
+                    .iter()
+                    .flatten()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect();
+                backend.write_texture(texture, 0, 0, TRACE_WIDTH, rows, &bytes);
+                self.bake_worlds.push(BakeWorld {
+                    world: Arc::clone(world),
+                    texture,
+                    used: fill,
+                });
+                texture
+            }
+        }
     }
 
     /// Lets go of what the bakes took once the device is done with it, and

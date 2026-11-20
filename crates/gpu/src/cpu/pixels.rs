@@ -83,7 +83,9 @@ impl Pixels {
             }
             TextureFormat::R8Unorm => Pixels::R8(vec![span::pack1(color[3]); len]),
             TextureFormat::Rgb565Unorm => Pixels::Rgb565(vec![<u16 as Px>::store(color, fmt); len]),
-            TextureFormat::Rgba16Float => Pixels::Float(vec![color; len]),
+            TextureFormat::Rgba16Float | TextureFormat::Rgba32Float => {
+                Pixels::Float(vec![color; len])
+            }
             TextureFormat::Depth32Float => Pixels::Depth(vec![color[0]; len]),
             other => panic!("a {other:?} texture is not a render target"),
         }

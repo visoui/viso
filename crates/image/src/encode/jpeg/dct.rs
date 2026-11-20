@@ -133,7 +133,7 @@ impl Quantizer {
 /// The 1-D transform of eight vectors, lane by lane: `v[k]` becomes the
 /// `k`-th frequency of each lane's eight samples, scaled per [`AAN`].
 #[inline(always)]
-#[expect(
+#[allow(
     clippy::needless_range_loop,
     reason = "each step reads and writes all eight vectors in one lane"
 )]

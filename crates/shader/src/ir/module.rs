@@ -2735,6 +2735,48 @@ pub fn scene_lightmap_field_ir() -> ShaderIr {
     )
 }
 
+/// A batch of irradiance probes' rays traced on the device
+/// (`viso_gpu_abi::scene::SceneProgram::ProbeTrace`), as
+/// `viso_gpu_abi::scene::shade_probe_trace` traces them.
+pub fn scene_probe_trace_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_PROBE_HELPERS,
+        SCENE_PROBE_TRACE_FRAGMENT_BODY,
+    )
+}
+
+/// A batch's rays gathered into its probes' states
+/// (`viso_gpu_abi::scene::SceneProgram::ProbeGather`), as
+/// `viso_gpu_abi::scene::shade_probe_gather` gathers them.
+pub fn scene_probe_gather_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_PROBE_HELPERS,
+        SCENE_PROBE_GATHER_FRAGMENT_BODY,
+    )
+}
+
+/// The probes' states as the light map's probe texels
+/// (`viso_gpu_abi::scene::SceneProgram::ProbePack`), as
+/// `viso_gpu_abi::scene::shade_probe_pack` packs them.
+pub fn scene_probe_pack_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_LIGHTMAP_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_PROBE_HELPERS,
+        SCENE_PROBE_PACK_FRAGMENT_BODY,
+    )
+}
+
 /// One level of the view's depth the ambient occlusion's far taps read
 /// (`viso_gpu_abi::scene::SceneProgram::AoDepthDown`), as
 /// `viso_gpu_abi::scene::shade_ao_depth_down` computes it.
@@ -3428,7 +3470,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 62] {
+pub fn scene_program_irs() -> [ShaderIr; 65] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3492,6 +3534,9 @@ pub fn scene_program_irs() -> [ShaderIr; 62] {
         scene_skinned_glass_ir(),
         scene_extra_glass_ir(),
         scene_extra_skinned_glass_ir(),
+        scene_probe_trace_ir(),
+        scene_probe_gather_ir(),
+        scene_probe_pack_ir(),
     ]
 }
 
@@ -12212,9 +12257,10 @@ for (int walk = 0; walk < 4096 && snode >= 0.0 && blocked < 0.5; ++walk) {
     };
 }
 
-const SCENE_LIGHTMAP_HELPERS: &str = concat!(
-    scene_trace_helpers!(),
-    "
+/// `bake_r2`: sample `k` of a point's sequence turned by `seed`.
+macro_rules! scene_bake_r2 {
+    () => {
+        "
 // Sample `k` of a point's sequence turned by `seed`: the R2 sequence
 // shifted per point by a hash.
 static inline float2 bake_r2(uint k, uint seed) {
@@ -12226,7 +12272,10 @@ static inline float2 bake_r2(uint k, uint seed) {
     return float2(fract(0.5 + 0.7548777 * kk + r1), fract(0.5 + 0.5698403 * kk + r2));
 }
 "
-);
+    };
+}
+
+const SCENE_LIGHTMAP_HELPERS: &str = concat!(scene_trace_helpers!(), scene_bake_r2!());
 
 const SCENE_LIGHTMAP_BAKE_FRAGMENT_BODY: &str = concat!(
     "\
@@ -12660,6 +12709,287 @@ float m = clamp(ceil(most * 255.0), 1.0, 255.0);
 float k = 255.0 / (m / 255.0 * 16.0);
 float3 b = min(floor(c * k + 0.5), float3(255.0));
 return float4(b / 255.0, m / 255.0);";
+
+const SCENE_PROBE_HELPERS: &str = concat!(
+    scene_trace_helpers!(),
+    scene_bake_r2!(),
+    "
+// The way ray `k` of a probe of `seed` goes: over the sphere evenly.
+static inline float3 probe_dir(uint k, uint seed) {
+    float2 r = bake_r2(k, seed);
+    float z = 1.0 - 2.0 * r.x;
+    float s = sqrt(max(1.0 - z * z, 0.0));
+    float a = r.y * 6.2831855;
+    return float3(s * cos(a), s * sin(a), z);
+}
+
+// The seed of the rays of probe `slot` of cascade `c` traced `traces`
+// times before.
+static inline uint probe_seed(float slot, float c, float traces) {
+    return ((uint(slot) ^ (uint(c) << 20u)) * 625341585u) ^ uint(traces);
+}
+
+// Nine spherical harmonic terms' irradiance at unit `n`, none below zero.
+static inline float3 sh9(float4 s0, float4 s1, float4 s2, float4 s3, float4 s4, float4 s5, float4 s6, float4 s7, float4 s8, float3 n) {
+    float3 e = s0.xyz + s1.xyz * n.y + s2.xyz * n.z + s3.xyz * n.x + s4.xyz * (n.x * n.y)
+        + s5.xyz * (n.y * n.z) + s6.xyz * (3.0 * n.z * n.z - 1.0) + s7.xyz * (n.x * n.z)
+        + s8.xyz * (n.x * n.x - n.y * n.y);
+    return max(e, float3(0.0));
+}
+
+// The light map coordinate of its texel `i`, for a map one over
+// `inv_height` texels tall.
+static inline float2 light_map_uv(int i, float inv_height) {
+    return float2((float(i & 1023) + 0.5) * (1.0 / 1024.0), (float(i / 1024) + 0.5) * inv_height);
+}
+
+// A probe's three ratios of its first band to its constant, each eight
+// bits of [-2, 2], packed as one whole float.
+static inline float3 probe_ratio(float v) {
+    float x = floor(v * (1.0 / 65536.0));
+    float rest = v - x * 65536.0;
+    float y = floor(rest * (1.0 / 256.0));
+    float z = rest - y * 256.0;
+    return float3(x, y, z) * (4.0 / 255.0) - float3(2.0);
+}
+
+static inline float pack_ratio(float3 r) {
+    float3 q = floor((clamp(r, float3(-2.0), float3(2.0)) + float3(2.0)) * (255.0 / 4.0) + float3(0.5));
+    return (q.x * 256.0 + q.y) * 256.0 + q.z;
+}
+
+// The texture coordinate of texel `t` of the probes' states.
+static inline float2 state_uv(int t) {
+    return float2((float(t & 1023) + 0.5) / 1024.0, (float(t >> 10) + 0.5) / 32.0);
+}
+"
+);
+
+/// Whether the ray from `off` along `l` within `(tmin, far)` meets
+/// nothing, into `name` (`1` where so), in a scope of its own.
+macro_rules! scene_probe_open {
+    ($name:literal, $dir:literal) => {
+        concat!(
+            "float3 l = ",
+            $dir,
+            ";\nfloat3 off = hit + n * lift;\nfloat far = 3.0e38;\n",
+            scene_trace_blocked!(),
+            $name,
+            " = 1.0 - blocked;\n"
+        )
+    };
+}
+
+const SCENE_PROBE_TRACE_FRAGMENT_BODY: &str = concat!(
+    "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float4 world = float4(trace.world);
+float4 eye = float4(trace.eye);
+float4 sunv = float4(trace.sun);
+float4 lightv = float4(trace.light);
+float4 c0 = float4(trace.inv_view_proj0);
+float4 c1 = float4(trace.inv_view_proj1);
+float4 c2 = float4(trace.inv_view_proj2);
+float4 counts = float4(trace.inv_view_proj3);
+float4 s0 = float4(trace.sky[0]);
+float4 s1 = float4(trace.sky[1]);
+float4 s2 = float4(trace.sky[2]);
+float4 s3 = float4(trace.sky[3]);
+float4 s4 = float4(trace.sky[4]);
+float4 s5 = float4(trace.sky[5]);
+float4 s6 = float4(trace.sky[6]);
+float4 s7 = float4(trace.sky[7]);
+float4 s8 = float4(trace.sky[8]);
+float rows = world.w;
+float w = view.x;
+float h = view.y;
+float rk = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float row = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+float4 place = point_hi.sample(point_samp, float2(0.25, (row + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
+float4 at = point_hi.sample(point_samp, float2(0.75, (row + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
+float3 from = place.xyz;
+uint seed = probe_seed(at.x, place.w, at.y);
+float3 dir = probe_dir(uint(rk), seed);
+float lift = world.z;
+float tmin = -0.5 * lift;
+",
+    scene_trace_nearest!(),
+    "\
+if (tri < 0.0) {
+    return float4(sh9(s0, s1, s2, s3, s4, s5, s6, s7, s8, dir) * lightv.w, 0.0);
+}
+float base = world.x + tri * 6.0;
+float4 t0 = world_tex.sample(point_samp, world_uv(base, rows), gradient2d(float2(0.0), float2(0.0)));
+float4 t1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+float4 t2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+float3 n = normalize(cross(t1.xyz, t2.xyz));
+if (dot(n, dir) > 0.0) {
+    return float4(0.0, 0.0, 0.0, 1.0);
+}
+float3 albedo = float3(t0.w, t1.w, t2.w);
+float3 hit = from + dir * best;
+float3 toward = sunv.xyz;
+float nl = dot(n, toward);
+float sun = 0.0;
+if (nl > 0.0) {
+    float lit = 0.0;
+",
+    scene_probe_open!("lit", "toward"),
+    "\
+    if (lit > 0.5) {
+        sun = nl;
+    }
+}
+// What the probes hold there, as the mesh programs read them.
+int pr_per = int(counts.x * counts.y * counts.z);
+float3 probe_light = float3(0.0);
+float pr_left = 1.0;
+if (counts.w > 0.0) {
+    for (int pc = 0; pc < 3; ++pc) {
+        float4 pr_cascade = pc == 0 ? c0 : (pc == 1 ? c1 : c2);
+        float pr_spacing = max(pr_cascade.w, 0.0001);
+        float3 pr_q = (hit + n * (pr_spacing * 0.2)) / pr_spacing;
+        float3 pr_cell = floor(pr_q);
+        float3 pr_hi = pr_cascade.xyz + counts.xyz - float3(2.0);
+        bool pr_inside = pr_cell.x >= pr_cascade.x && pr_cell.y >= pr_cascade.y && pr_cell.z >= pr_cascade.z
+            && pr_cell.x <= pr_hi.x && pr_cell.y <= pr_hi.y && pr_cell.z <= pr_hi.z;
+        if (pr_left > 0.0 && pr_cascade.w > 0.0 && pr_inside) {
+            float3 pr_lo = pr_q - pr_cascade.xyz;
+            float3 pr_up = pr_cascade.xyz + counts.xyz - float3(1.0) - pr_q;
+            float pr_depth = min(min(min(pr_lo.x, pr_lo.y), min(pr_lo.z, pr_up.x)), min(pr_up.y, pr_up.z));
+            float3 pr_f = pr_q - pr_cell;
+            float3 pr_sum = float3(0.0);
+            float pr_weight = 0.0;
+            for (int corner = 0; corner < 8; ++corner) {
+                float3 o = float3(float(corner & 1), float((corner >> 1) & 1), float(corner >> 2));
+                float3 pr_at = pr_cell + o;
+                float3 pr_slot = pr_at - counts.xyz * floor(pr_at / counts.xyz);
+                int pi = pc * pr_per + int((pr_slot.z * counts.y + pr_slot.y) * counts.x + pr_slot.x);
+                float4 pt = baked_tex.sample(point_samp, light_map_uv(14336 + pi, counts.w),
+                    gradient2d(float2(0.0), float2(0.0)));
+                if (pt.x >= 0.0) {
+                    float3 tri3 = mix(float3(1.0) - pr_f, pr_f, o);
+                    float3 pr_to = pr_at * pr_spacing - hit;
+                    float front = (dot(pr_to, n) / max(length(pr_to), 0.000001) + 1.0) * 0.5;
+                    float pw = tri3.x * tri3.y * tri3.z * (front * front + 0.2);
+                    float pr_turn = max(1.0 + dot(probe_ratio(pt.w), n), 0.0);
+                    pr_sum = pr_sum + pt.xyz * (pw * pr_turn);
+                    pr_weight = pr_weight + pw;
+                }
+            }
+            if (pr_weight > 0.000001) {
+                float pr_share = pr_left * clamp(pr_depth, 0.0, 1.0);
+                probe_light = probe_light + pr_sum * (pr_share / pr_weight);
+                pr_left = pr_left - pr_share;
+            }
+        }
+    }
+}
+float share = 1.0 - pr_left;
+// Past the coarsest cascade, the sky along one ray off the surface where
+// it gets out.
+int cc = int(eye.y);
+float4 coarse = cc == 0 ? c0 : (cc == 1 ? c1 : c2);
+float3 cell = floor(hit / coarse.w);
+float3 coarse_hi = coarse.xyz + counts.xyz;
+bool within = cell.x >= coarse.x && cell.y >= coarse.y && cell.z >= coarse.z
+    && cell.x < coarse_hi.x && cell.y < coarse_hi.y && cell.z < coarse_hi.z;
+float3 rest = float3(0.0);
+if (share < 1.0 && !within) {
+    float2 r = bake_r2(uint(rk), seed ^ 1759714724u);
+    float3 tn = across_t(n);
+    float3 bn = across_b(n);
+    float rr = sqrt(r.x);
+    float ang = r.y * 6.2831855;
+    float up = sqrt(max(1.0 - r.x, 0.0));
+    float3 away = tn * (rr * cos(ang)) + bn * (rr * sin(ang)) + n * up;
+    float gets_out = 0.0;
+",
+    scene_probe_open!("gets_out", "away"),
+    "\
+    if (gets_out > 0.5) {
+        rest = sh9(s0, s1, s2, s3, s4, s5, s6, s7, s8, away) * lightv.w;
+    }
+}
+float3 bounce = probe_light + rest * (1.0 - share);
+return float4(min(albedo, float3(0.95)) * (lightv.xyz * sun + bounce), 0.0);"
+);
+
+const SCENE_PROBE_GATHER_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float4 eye = float4(trace.eye);
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+int texel = int(y * w + x);
+int i = texel >> 2;
+int j = texel & 3;
+int q = i >> 2;
+int m = i & 3;
+float4 info4 = point_normal.sample(point_samp, float2((float(q & 1023) + 0.5) / 1024.0, (float(q >> 10) + 0.5) / 2.0),
+    gradient2d(float2(0.0), float2(0.0)));
+float info = m == 0 ? info4.x : (m == 1 ? info4.y : (m == 2 ? info4.z : info4.w));
+float2 here = float2((x + 0.5) / w, (y + 0.5) / h);
+if (info < -1.5) {
+    return baked_tex.sample(point_samp, here, gradient2d(float2(0.0), float2(0.0)));
+}
+if (info < 0.0) {
+    return float4(0.0);
+}
+float rows = 2048.0;
+float4 place = point_hi.sample(point_samp, float2(0.25, (info + 0.5) / rows), gradient2d(float2(0.0), float2(0.0)));
+float4 at = point_hi.sample(point_samp, float2(0.75, (info + 0.5) / rows), gradient2d(float2(0.0), float2(0.0)));
+float traces = at.y;
+uint seed = probe_seed(at.x, place.w, traces);
+float rays = eye.x;
+float3 sum = float3(0.0);
+float back = 0.0;
+for (int k = 0; k < 1024 && float(k) < rays; ++k) {
+    float4 ray = point_lo.sample(point_samp, float2((float(k) + 0.5) / rays, (info + 0.5) / rows),
+        gradient2d(float2(0.0), float2(0.0)));
+    back = back + ray.w;
+    float3 d = probe_dir(uint(k), seed);
+    if (j == 0) {
+        sum = sum + ray.xyz * 0.282095;
+    } else {
+        sum = sum + ray.xyz * 0.488603 * (j == 1 ? d.x : (j == 2 ? d.y : d.z));
+    }
+}
+float kk = 12.566371 / rays;
+float4 old = float4(0.0);
+if (traces > 0.0) {
+    old = baked_tex.sample(point_samp, here, gradient2d(float2(0.0), float2(0.0)));
+}
+float share = 1.0 / (traces + 1.0);
+float3 nw = old.xyz + (sum * kk - old.xyz) * share;
+float counted = (j != 0 || back * 4.0 <= rays) ? 1.0 : 0.0;
+return float4(nw, counted);";
+
+const SCENE_PROBE_PACK_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float4 view = float4(trace.view);
+float w = view.x;
+float h = view.y;
+float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
+float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
+if (y < 14.0) {
+    return float4(0.0);
+}
+int i = int((y - 14.0) * w + x);
+float4 a = baked_tex.sample(point_samp, state_uv(i * 4), gradient2d(float2(0.0), float2(0.0)));
+if (a.w < 0.5) {
+    return float4(-1.0, 0.0, 0.0, 0.0);
+}
+float4 b = baked_tex.sample(point_samp, state_uv(i * 4 + 1), gradient2d(float2(0.0), float2(0.0)));
+float4 c = baked_tex.sample(point_samp, state_uv(i * 4 + 2), gradient2d(float2(0.0), float2(0.0)));
+float4 d = baked_tex.sample(point_samp, state_uv(i * 4 + 3), gradient2d(float2(0.0), float2(0.0)));
+float base = luma(a.xyz) * 0.282095;
+float k = base > 0.000001 ? 2.0 / 3.0 * 0.488603 / base : 0.0;
+float ratio = pack_ratio(float3(luma(b.xyz) * k, luma(c.xyz) * k, luma(d.xyz) * k));
+return float4(max(a.xyz * 0.282095, float3(0.0)), ratio);";
 
 const SCENE_LIGHTMAP_DILATE_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
