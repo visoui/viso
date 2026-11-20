@@ -11,9 +11,11 @@
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use viso_behavior::Value;
 use viso_behavior::native::NativeLibrary;
+use viso_ui::shader::BrushProgram;
 use viso_ui::{BuildCx, NodeId, StructureCx};
 
 use crate::host::{StateCells, ViewHost};
@@ -30,6 +32,21 @@ pub trait RustWidget: 'static {
     /// the widget's own properties as its schema declares them. It is given
     /// each value its view sets, once built, and again only as it changes.
     fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value);
+
+    /// Shows `value`, the parameters of shader `program`, for its own
+    /// property at `property` of type `Shader`, in place of
+    /// [`set`](Self::set): given once built, and again as either changes.
+    /// [`shader_params`](crate::shader_params) reads a scene pass's
+    /// parameters out of it. Nothing by default.
+    fn set_shader(
+        &mut self,
+        cx: &mut StructureCx<'_>,
+        property: usize,
+        program: &Arc<BrushProgram>,
+        value: &Value,
+    ) {
+        let _ = (cx, property, program, value);
+    }
 }
 
 /// The implementation of a Rust widget: the name its schema declares and how
@@ -120,6 +137,9 @@ pub(crate) struct Built {
     pub(crate) events: WidgetEvents,
     /// The value of each own property it was given last, by place.
     pub(crate) shows: Vec<(u16, Value)>,
+    /// The program of each own property of type `Shader` it was given
+    /// last, by place.
+    pub(crate) programs: Vec<(u16, Arc<BrushProgram>)>,
 }
 
 /// Checks that `widgets` implement exactly the Rust widgets `libraries`

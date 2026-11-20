@@ -154,15 +154,19 @@ impl ShaderValueDecl {
 
 /// The parameters of the shader `decl` as the fields of the record literal its
 /// name heads: every instance member but the box the renderer writes, typed as
-/// the host value its parameter kind converts from, then every image texture,
-/// an `ImageAsset`. A member of no parameter kind is no field; the brush
-/// profile reports it where the shader paints.
+/// the host value its parameter kind converts from, then every image texture
+/// but the `picture` and `history` a scene pass is given, an `ImageAsset`. A
+/// member of no parameter kind is no field; the brush profile reports it
+/// where the shader paints.
 pub(super) fn parameters(decl: &ShaderDecl) -> Vec<FieldInfo> {
     let textures = decl.members().filter_map(|member| {
         let ShaderMember::Texture(m) = member else {
             return None;
         };
         let name = m.name()?;
+        if PASS_TEXTURES.contains(&&*name.text()) {
+            return None;
+        }
         let ty: String = m
             .ty()?
             .syntax()
@@ -206,6 +210,10 @@ pub(super) fn parameters(decl: &ShaderDecl) -> Vec<FieldInfo> {
         .collect();
     instance.into_iter().chain(textures).collect()
 }
+
+/// The textures a scene pass binds itself: the picture it takes and what it
+/// drew the last time.
+const PASS_TEXTURES: [&str; 2] = ["picture", "history"];
 
 /// The host type a parameter of `kind` takes its value from.
 fn host_ty(kind: ParamKind) -> HostTy {

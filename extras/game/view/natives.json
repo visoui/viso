@@ -180,7 +180,7 @@
         {"name":"AudioListener","hooks":[{"name":"audio_event","params":[{"name":"event","ty":{"Derived":"AudioEvent"}}],"domain":"presentation"}]}
       ],
       "widgets": [
-        {"name":"GameViewport","properties":[{"name":"camera","ty":"Option<viso::game::kit::CameraRig>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":true,"fills":true}
+        {"name":"GameViewport","properties":[{"name":"camera","ty":"Option<viso::game::kit::CameraRig>","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"light_pass","ty":"Shader","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"display_pass","ty":"Shader","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":true,"fills":true}
       ]
     },
     {"path":"viso::game::physics","version":1,"derives":[],"session":null,

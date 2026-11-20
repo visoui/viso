@@ -501,10 +501,11 @@ static COLLISION_EVENT_METHODS: [NativeFunction; 7] = [
 /// A `GameViewport`'s own properties: the rig its camera follows, or the
 /// stage's camera when `None`. It shows the World of the game its view's
 /// root runs, and a press on it focuses it, so the keys reach the game.
-static VIEWPORT_PROPERTIES: [WidgetProperty; 1] = [WidgetProperty::new(
-    "camera",
-    "Option<viso::game::kit::CameraRig>",
-)];
+static VIEWPORT_PROPERTIES: [WidgetProperty; 3] = [
+    WidgetProperty::new("camera", "Option<viso::game::kit::CameraRig>"),
+    WidgetProperty::new("light_pass", "Shader"),
+    WidgetProperty::new("display_pass", "Shader"),
+];
 
 /// The package's native libraries: the scheduler traits and the world, the
 /// session a view reads, the quick profile and the kit.

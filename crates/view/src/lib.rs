@@ -96,7 +96,7 @@ pub use session::{
     mount_view_session, queue_fault as queue_session_fault, register_session_host, running_session,
     session_devices_allowed, session_history, session_host, sheet_hosts, take_session_faults,
 };
-pub use shaders::{__embedded_shader, load_shader, load_shaders};
+pub use shaders::{__embedded_shader, load_shader, load_shaders, shader_params};
 #[cfg(not(target_family = "wasm"))]
 pub use tick_capture::{
     close_tick_capture, hand_over_ticks, open_tick_capture, take_captured_ticks, tick_capture,

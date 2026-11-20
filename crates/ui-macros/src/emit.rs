@@ -872,13 +872,18 @@ fn control_tokens(control: Control) -> TokenStream {
                     .map(|&(place, entry)| quote! { (#place, #entry) });
                 quote! { ::std::boxed::Box::new([#(#pairs),*]) }
             };
-            let (properties, events) = (pairs(&rust.properties), pairs(&rust.events));
+            let (properties, events, shaders) = (
+                pairs(&rust.properties),
+                pairs(&rust.events),
+                pairs(&rust.shaders),
+            );
             quote! {
                 ::core::option::Option::Some(::std::boxed::Box::new(
                     ::viso::__private::viso_view::RustEntries {
                         widget: ::std::boxed::Box::from(#widget),
                         properties: #properties,
                         events: #events,
+                        shaders: #shaders,
                     },
                 ))
             }

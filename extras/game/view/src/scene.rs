@@ -28,9 +28,9 @@ use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
     Camera, ColorLut, DepthOfField, Dither, Grade, Light, Lighting, LinearStraight, MaterialId,
-    MotionBlur, Outline, Post, Projection, Quality, QualityGovernor, SceneBodies, SceneFrame,
-    SceneGroup, SceneInstance, SceneMesh, SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine,
-    vec3,
+    MotionBlur, Outline, PassStage, Post, Projection, Quality, QualityGovernor, SceneBodies,
+    SceneFrame, SceneGroup, SceneInstance, SceneMesh, ScenePass, SceneSprite, SceneVertex, Shape,
+    ToneCurve, Vec3, affine, vec3,
 };
 use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
@@ -664,6 +664,12 @@ pub struct WorldScene {
     /// The colour table the look names, by its resource, once read: `None`
     /// for one that does not parse.
     lut: Option<(u64, Option<Arc<ColorLut>>)>,
+    /// The passes its viewport draws the picture through, in light and as
+    /// shown, whether they changed since the last frame, and the seconds
+    /// those reading `time` have seen.
+    passes: [Option<ScenePass>; 2],
+    passes_moved: bool,
+    pass_time: f32,
     /// The entities their ragdolls' bodies pose.
     ragdolls: crate::ragdoll::Ragdolls,
     shapes: Vec<DebugShape>,
@@ -1291,6 +1297,16 @@ impl WorldScene {
         self.fill_with(scheduler, view, frame, None)
     }
 
+    /// Draws the picture through `pass` at `stage` from the next frame, in
+    /// place of the one there; through none at it for `None`.
+    pub fn set_pass(&mut self, stage: PassStage, pass: Option<ScenePass>) {
+        let at = usize::from(stage == PassStage::Display);
+        if self.passes[at] != pass {
+            self.passes[at] = pass;
+            self.passes_moved = true;
+        }
+    }
+
     /// [`fill`](Self::fill), an entity drawn as a glTF model drawn from
     /// `models` once the model is resident, as its Kit model until then.
     pub(crate) fn fill_with(
@@ -1412,6 +1428,13 @@ impl WorldScene {
         };
         let same_animated = self.animated.as_slice() == stage.animators();
         let animating = !stage.animators().is_empty() && dt > 0.0;
+        // A pass reading the clock or what it drew last draws every frame.
+        let passing = self
+            .passes
+            .iter()
+            .flatten()
+            .any(|p| p.history.is_some() || p.program.layout.time.is_some());
+        self.pass_time += dt;
         let same_sockets = self.sockets.as_slice() == stage.sockets();
         let world = scheduler.world();
         let same_statics = !world.sync_static_set(&mut self.static_set);
@@ -1429,6 +1452,8 @@ impl WorldScene {
             && same_tubes
             && same_carved
             && !lut_read
+            && !passing
+            && !self.passes_moved
             && same_shapes
             && same_lights
             && same_bars
@@ -1573,6 +1598,14 @@ impl WorldScene {
         } else {
             0.0
         };
+        self.passes_moved = false;
+        frame.passes.clear();
+        frame
+            .passes
+            .extend(self.passes.iter().flatten().map(|p| ScenePass {
+                time: self.pass_time,
+                ..p.clone()
+            }));
         self.gpu_cull = stage.gpu_cull();
         frame.gpu_cull = self.gpu_cull;
         self.detail = detail_of(&stage);
@@ -2184,6 +2217,29 @@ pub(crate) fn set_viewport_rig(store: &mut NodeStore, slot: SceneSlot, rig: Opti
         viewport.camera.set(rig);
     }
     scenes.reset(slot);
+}
+
+/// Draws the picture of the viewport showing `node` through `pass` at
+/// `stage`, in place of the one there; through none at it for `None`.
+pub(crate) fn set_viewport_pass(
+    store: &mut NodeStore,
+    node: viso_ui::NodeId,
+    stage: PassStage,
+    pass: Option<ScenePass>,
+) {
+    let Some(slot) = store.set_scene(node) else {
+        return;
+    };
+    let scenes = store.scenes_mut();
+    let Some(state) = scenes.state_mut(slot) else {
+        return;
+    };
+    if let Some(viewport) = state
+        .get_or_insert_with(|| Box::new(Viewport::default()))
+        .downcast_mut::<Viewport>()
+    {
+        viewport.scene.set_pass(stage, pass);
+    }
 }
 
 /// Hands the viewport showing `node` the pointer samples its surface takes

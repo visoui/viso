@@ -347,6 +347,7 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
             .then(|| compiled.natives.widget(&node.type_name))
             .flatten();
         let mut rust_properties: Vec<(u16, u32)> = Vec::new();
+        let mut rust_shaders: Vec<(u16, u32)> = Vec::new();
         for (property, at, instance) in &node.control_reads {
             let own = widget.and_then(|w| w.own_property(property));
             let input = kind.input(property).filter(|_| own.is_none());
@@ -354,17 +355,29 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
             if input.is_none() && slot.is_none() && own.is_none() {
                 continue;
             }
-            if kind == ControlKind::Shader && input == Some(ControlInput::Value) {
+            // A shader view's value, or a Rust widget's property of type
+            // `Shader`, gives the parameters of a shader in the view's table.
+            let shaded = own.filter(|&place| {
+                widget
+                    .and_then(|w| w.own_properties().nth(place))
+                    .is_some_and(|p| p.ty == crate::hir::widget::SHADER_TY)
+            });
+            if (kind == ControlKind::Shader && input == Some(ControlInput::Value))
+                || shaded.is_some()
+            {
                 match painted(compiled, *instance, *at) {
                     Some((symbol, brush)) => {
                         let at = match shaders.iter().position(|(s, _)| *s == symbol) {
-                            Some(at) => at,
+                            Some(at) => at as u32,
                             None => {
                                 shaders.push((symbol, brush));
-                                shaders.len() - 1
+                                shaders.len() as u32 - 1
                             }
                         };
-                        control.shader = Some(at as u32);
+                        match shaded {
+                            Some(place) => rust_shaders.push((place as u16, at)),
+                            None => control.shader = Some(at),
+                        }
                     }
                     None => errors.push(MountError::new(
                         Some(*at),
@@ -409,6 +422,8 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
         if kind == ControlKind::Rust {
             rust_properties.sort_unstable_by_key(|&(place, _)| place);
             rust_properties.dedup_by_key(|&mut (place, _)| place);
+            rust_shaders.sort_unstable_by_key(|&(place, _)| place);
+            rust_shaders.dedup_by_key(|&mut (place, _)| place);
             let events: Vec<(u16, u32)> = rust_events
                 .iter()
                 .filter(|(node, _, _)| *node == key)
@@ -418,6 +433,7 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
                 widget: node.type_name.as_str().into(),
                 properties: rust_properties.into(),
                 events: events.into(),
+                shaders: rust_shaders.into(),
             }));
         }
         if let Some(styled) = &node.styled {

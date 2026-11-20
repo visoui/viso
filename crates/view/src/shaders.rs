@@ -128,6 +128,29 @@ pub(crate) fn encode_shader(
     Some((out.into(), images))
 }
 
+/// The parameters of `value`, the record of a shader laid out by `layout`
+/// whose textures are only the `picture` and `history` a scene pass binds
+/// itself, in its layout's order: what a Rust widget makes a scene pass of.
+/// `None` for a value of another shape, or a shader with images of its own.
+pub fn shader_params(layout: &BrushLayout, value: &Value) -> Option<Vec<ParamValue>> {
+    let Value::Agg(record) = value else {
+        return None;
+    };
+    let own_images = layout
+        .textures
+        .iter()
+        .any(|t| !matches!(&*t.name, "picture" | "history"));
+    if own_images || record.fields.len() != layout.params.len() {
+        return None;
+    }
+    layout
+        .params
+        .iter()
+        .zip(&record.fields)
+        .map(|(param, field)| param_value(param.kind, field))
+        .collect()
+}
+
 /// `value` as a parameter of `kind`: `F32` from a float, `I32` and `U32` from
 /// an integer in range, the vectors from records of floats, `ColorLinear`
 /// from a `Color` (sRGB `0xRRGGBBAA`) in linear light.

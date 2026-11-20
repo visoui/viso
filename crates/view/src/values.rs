@@ -2153,6 +2153,7 @@ impl Shown {
                     widget,
                     events,
                     shows: Vec::with_capacity(rust.properties.len()),
+                    programs: Vec::new(),
                 }));
                 self.parts = Some(Parts::Rust(Rc::clone(&built)));
                 built
@@ -2168,12 +2169,42 @@ impl Shown {
                     continue;
                 }
             };
+            let program = rust
+                .shaders
+                .binary_search_by_key(&place, |&(at, _)| at)
+                .ok()
+                .map(|k| host.shader(rust.shaders[k].1).cloned());
+            // A shader the view's table lacks leaves the widget as it is.
+            if let Some(None) = program {
+                continue;
+            }
+            let program = program.flatten();
+            let same_program = match (
+                &program,
+                built.programs.iter_mut().find(|(at, _)| *at == place),
+            ) {
+                (Some(next), Some((_, held))) => {
+                    let same = Arc::ptr_eq(next, held);
+                    *held = Arc::clone(next);
+                    same
+                }
+                (Some(next), None) => {
+                    built.programs.push((place, Arc::clone(next)));
+                    false
+                }
+                (None, _) => true,
+            };
             match built.shows.iter_mut().find(|(at, _)| *at == place) {
-                Some((_, held)) if *held == value => continue,
+                Some((_, held)) if *held == value && same_program => continue,
                 Some((_, held)) => *held = value.clone(),
                 None => built.shows.push((place, value.clone())),
             }
-            built.widget.set(cx, usize::from(place), &value);
+            match &program {
+                Some(program) => built
+                    .widget
+                    .set_shader(cx, usize::from(place), program, &value),
+                None => built.widget.set(cx, usize::from(place), &value),
+            }
         }
     }
 

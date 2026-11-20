@@ -1433,6 +1433,10 @@ pub struct RustEntries {
     pub properties: Box<[(u16, u32)]>,
     /// Each handled event's place and handler, in the order they run.
     pub events: Box<[(u16, u32)]>,
+    /// Each bound property of type `Shader`'s place and the index in the
+    /// view's shader table of the shader its value gives the parameters of,
+    /// ascending by place.
+    pub shaders: Box<[(u16, u32)]>,
 }
 
 /// The handler-table entries of whether a node shows, takes input and takes
@@ -2203,7 +2207,7 @@ impl Encode for Control {
             Some(rust) => {
                 enc.write_u8(1);
                 enc.write_str(&rust.widget);
-                for list in [&rust.properties, &rust.events] {
+                for list in [&rust.properties, &rust.events, &rust.shaders] {
                     enc.write_varint(list.len() as u64);
                     for &(place, entry) in list.iter() {
                         enc.write_varint(u64::from(place));
@@ -2427,10 +2431,12 @@ impl Decode for Control {
                 };
                 let properties = list(dec)?;
                 let events = list(dec)?;
+                let shaders = list(dec)?;
                 Some(Box::new(RustEntries {
                     widget,
                     properties,
                     events,
+                    shaders,
                 }))
             }
             _ => return Err(DecodeError::Malformed { offset }),
@@ -2710,6 +2716,7 @@ mod tests {
                 widget: "Gauge".into(),
                 properties: Box::new([(0, 56), (2, 57)]),
                 events: Box::new([(1, 3)]),
+                shaders: Box::new([(2, 1)]),
             })),
         };
         let bytes = control.encode_to_vec();

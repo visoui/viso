@@ -224,3 +224,66 @@ fn a_paused_game_opens_its_editor_in_a_dev_run_alone() {
         "a dev run's paused game shows its panels"
     );
 }
+
+/// Its `light_pass` and `display_pass` draw the picture through their
+/// shaders, each at its stage with the parameters given; one reading what
+/// it drew last keeps the viewport drawing.
+#[test]
+fn a_viewport_draws_its_picture_through_the_passes_it_is_given() {
+    use viso_render::scene3d::PassStage;
+    inline();
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        viso::view!("fixtures/passes.vs")(&mut cx).id()
+    };
+    assert!(viso_view::take_session_faults().is_empty());
+    let viewport = store.arena().children(root).next().expect("the viewport");
+    store.run_frame_clients(TICK);
+    let mut passes = Vec::new();
+    store.scenes_mut().sync(|s| {
+        if let SceneSync::Frame(_, frame) = s {
+            passes = frame
+                .passes
+                .iter()
+                .map(|p| (p.stage, p.history.is_some(), p.params.to_vec()))
+                .collect();
+        }
+    });
+    let param = |v: f32| -> Vec<u8> { v.to_le_bytes().to_vec() };
+    assert_eq!(passes.len(), 2, "{passes:?}");
+    assert_eq!(passes[0].0, PassStage::Light);
+    assert!(passes[0].1, "the echo reads its history");
+    assert!(
+        passes[0].2.windows(4).any(|w| w == param(0.5)),
+        "{passes:?}"
+    );
+    assert_eq!(passes[1].0, PassStage::Display);
+    assert!(!passes[1].1);
+    assert!(
+        passes[1].2.windows(4).any(|w| w == param(0.75)),
+        "{passes:?}"
+    );
+    // A still World, but the echo draws on.
+    let mut last = revision(&store, viewport);
+    for _ in 0..3 {
+        store.run_frame_clients(TICK);
+        let now = revision(&store, viewport);
+        assert!(now > last, "drawn again");
+        last = now;
+    }
+    let mut effects = EffectStore::new();
+    store.free_tree(root, &mut effects, &mut Vec::new());
+}

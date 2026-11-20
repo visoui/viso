@@ -1,23 +1,32 @@
 //! `GameViewport`, the package's Rust widget: its box shows the World of the
 //! game its view's root runs, through the stage's camera or the rig its
-//! `camera` names. A press on it takes the keyboard focus, so the keys no UI
+//! `camera` names, and through the passes its `light_pass` and
+//! `display_pass` give the parameters of: a shader taking the picture in
+//! `texture picture` (and what it drew last in `texture history`), as light
+//! before the bloom or as shown last. A press on it takes the keyboard focus, so the keys no UI
 //! node takes reach the game; while the game is paused in a dev run, presses and drags
 //! on it go to its editor, and so do Tab (the next tool) and `[` and `]`
 //! (the palette's prefab).
 
+use std::sync::Arc;
 use viso_behavior::native::NativeValue;
 use viso_game::kit::CameraRig;
 use viso_ui::{
     BoxStyle, BuildCx, DispatchPhase, Key, LeafStyle, Length, NodeId, PointerPhase, Role,
     Semantics, Sizing, StructureCx,
 };
+
+use viso_ui::scene3d::{PassStage, ScenePass};
+use viso_ui::shader::BrushProgram;
 use viso_view::{RustWidget, Value, WidgetEvents};
 
 use crate::editor::{Command, EditorPointer, Inbox, Press};
 use viso_game::editor::GizmoMode;
 
-/// Its `camera`, the place of its one own property.
+/// The places of its own properties.
 const CAMERA: usize = 0;
+const LIGHT_PASS: usize = 1;
+const DISPLAY_PASS: usize = 2;
 
 /// The most labels a viewport shows at once: the text nodes it lends its
 /// scene for them.
@@ -130,5 +139,25 @@ impl RustWidget for Viewport {
         if let (CAMERA, Some(node)) = (property, self.node) {
             crate::scene::game_viewport(cx.store, node, CameraRig::from_value(value));
         }
+    }
+
+    /// A shader that takes no picture, or parameters it cannot read, draws
+    /// no pass.
+    fn set_shader(
+        &mut self,
+        cx: &mut StructureCx<'_>,
+        property: usize,
+        program: &Arc<BrushProgram>,
+        value: &Value,
+    ) {
+        let stage = match property {
+            LIGHT_PASS => PassStage::Light,
+            DISPLAY_PASS => PassStage::Display,
+            _ => return,
+        };
+        let Some(node) = self.node else { return };
+        let pass = viso_view::shader_params(&program.layout, value)
+            .and_then(|params| ScenePass::new(Arc::clone(program), &params, stage).ok());
+        crate::scene::set_viewport_pass(cx.store, node, stage, pass);
     }
 }
