@@ -37,7 +37,7 @@ pub trait RustWidget: 'static {
     /// property at `property` of type `Shader`, in place of
     /// [`set`](Self::set): given once built, and again as either changes.
     /// [`shader_params`](crate::shader_params) reads a scene pass's
-    /// parameters out of it. Nothing by default.
+    /// parameters and images out of it. Nothing by default.
     fn set_shader(
         &mut self,
         cx: &mut StructureCx<'_>,

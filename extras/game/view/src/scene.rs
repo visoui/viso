@@ -670,6 +670,9 @@ pub struct WorldScene {
     /// shown, whether they changed since the last frame, and the seconds
     /// those reading `time` have seen.
     passes: [Option<ScenePass>; 2],
+    /// Each pass's own images: the texture parameter and the image bound to
+    /// it.
+    pass_images: [Box<[(usize, ResourceId)]>; 2],
     passes_moved: bool,
     pass_time: f32,
     /// The entities their ragdolls' bodies pose.
@@ -1300,11 +1303,19 @@ impl WorldScene {
     }
 
     /// Draws the picture through `pass` at `stage` from the next frame, in
-    /// place of the one there; through none at it for `None`.
-    pub fn set_pass(&mut self, stage: PassStage, pass: Option<ScenePass>) {
+    /// place of the one there; through none at it for `None`. `images` binds
+    /// each of the pass's own texture parameters to an image the view ships:
+    /// the pass draws once they are all resident.
+    pub fn set_pass(
+        &mut self,
+        stage: PassStage,
+        pass: Option<ScenePass>,
+        images: &[(usize, ResourceId)],
+    ) {
         let at = usize::from(stage == PassStage::Display);
-        if self.passes[at] != pass {
+        if self.passes[at] != pass || *self.pass_images[at] != *images {
             self.passes[at] = pass;
+            self.pass_images[at] = images.into();
             self.passes_moved = true;
         }
     }
@@ -1611,12 +1622,25 @@ impl WorldScene {
         };
         self.passes_moved = false;
         frame.passes.clear();
-        frame
-            .passes
-            .extend(self.passes.iter().flatten().map(|p| ScenePass {
-                time: self.pass_time,
-                ..p.clone()
-            }));
+        for (pass, images) in self.passes.iter().zip(&self.pass_images) {
+            let Some(pass) = pass else { continue };
+            let mut textures = pass.textures;
+            let mut resident = true;
+            for &(slot, id) in images.iter() {
+                let texture = models
+                    .as_mut()
+                    .and_then(|m| (m.asset)(id).and_then(|a| m.models.texture(&a)));
+                resident &= texture.is_some();
+                textures[slot] = texture;
+            }
+            if resident {
+                frame.passes.push(ScenePass {
+                    time: self.pass_time,
+                    textures,
+                    ..pass.clone()
+                });
+            }
+        }
         self.gpu_cull = stage.gpu_cull();
         frame.gpu_cull = self.gpu_cull;
         self.detail = detail_of(&stage);
@@ -2238,6 +2262,7 @@ pub(crate) fn set_viewport_pass(
     node: viso_ui::NodeId,
     stage: PassStage,
     pass: Option<ScenePass>,
+    images: &[(usize, ResourceId)],
 ) {
     let Some(slot) = store.set_scene(node) else {
         return;
@@ -2250,7 +2275,7 @@ pub(crate) fn set_viewport_pass(
         .get_or_insert_with(|| Box::new(Viewport::default()))
         .downcast_mut::<Viewport>()
     {
-        viewport.scene.set_pass(stage, pass);
+        viewport.scene.set_pass(stage, pass, images);
     }
 }
 

@@ -142,7 +142,7 @@ impl RustWidget for Viewport {
     }
 
     /// A shader that takes no picture, or parameters it cannot read, draws
-    /// no pass.
+    /// no pass; one with images of its own draws once they are resident.
     fn set_shader(
         &mut self,
         cx: &mut StructureCx<'_>,
@@ -156,8 +156,12 @@ impl RustWidget for Viewport {
             _ => return,
         };
         let Some(node) = self.node else { return };
-        let pass = viso_view::shader_params(&program.layout, value)
-            .and_then(|params| ScenePass::new(Arc::clone(program), &params, stage).ok());
-        crate::scene::set_viewport_pass(cx.store, node, stage, pass);
+        let (pass, images) = viso_view::shader_params(&program.layout, value)
+            .and_then(|(params, images)| {
+                let pass = ScenePass::new(Arc::clone(program), &params, stage).ok()?;
+                Some((Some(pass), images))
+            })
+            .unwrap_or_default();
+        crate::scene::set_viewport_pass(cx.store, node, stage, pass, &images);
     }
 }

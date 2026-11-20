@@ -128,27 +128,38 @@ pub(crate) fn encode_shader(
     Some((out.into(), images))
 }
 
-/// The parameters of `value`, the record of a shader laid out by `layout`
-/// whose textures are only the `picture` and `history` a scene pass binds
-/// itself, in its layout's order: what a Rust widget makes a scene pass of.
-/// `None` for a value of another shape, or a shader with images of its own.
-pub fn shader_params(layout: &BrushLayout, value: &Value) -> Option<Vec<ParamValue>> {
+/// The parameters of `value`, the record of a shader laid out by `layout`,
+/// in its layout's order, and the image each of its own texture parameters
+/// takes by the parameter's index: what a Rust widget makes a scene pass of.
+/// The `picture` and `history` a scene pass binds itself are not fields of
+/// the record. `None` for a value of another shape.
+pub fn shader_params(
+    layout: &BrushLayout,
+    value: &Value,
+) -> Option<(Vec<ParamValue>, Vec<(usize, ResourceId)>)> {
     let Value::Agg(record) = value else {
         return None;
     };
-    let own_images = layout
+    let own = layout
         .textures
         .iter()
-        .any(|t| !matches!(&*t.name, "picture" | "history"));
-    if own_images || record.fields.len() != layout.params.len() {
+        .enumerate()
+        .filter(|(_, t)| !matches!(&*t.name, "picture" | "history"));
+    if record.fields.len() != layout.params.len() + own.clone().count() {
         return None;
     }
-    layout
+    let (fields, images) = record.fields.split_at(layout.params.len());
+    let params = layout
         .params
         .iter()
-        .zip(&record.fields)
+        .zip(fields)
         .map(|(param, field)| param_value(param.kind, field))
-        .collect()
+        .collect::<Option<Vec<_>>>()?;
+    let images = own
+        .zip(images)
+        .map(|((slot, _), image)| Some((slot, crate::values::resource(image)?)))
+        .collect::<Option<Vec<_>>>()?;
+    Some((params, images))
 }
 
 /// `value` as a parameter of `kind`: `F32` from a float, `I32` and `U32` from

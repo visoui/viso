@@ -287,3 +287,79 @@ fn a_viewport_draws_its_picture_through_the_passes_it_is_given() {
     let mut effects = EffectStore::new();
     store.free_tree(root, &mut effects, &mut Vec::new());
 }
+
+/// A pass with an image of its own draws once the image is resident, bound
+/// to its texture parameter; the viewport holds the image.
+#[test]
+fn a_pass_draws_with_its_own_image_once_resident() {
+    use viso_render::TextureId;
+    use viso_render::asset::{RasterImage, ResourceId};
+    use viso_render::scene3d::PassStage;
+    inline();
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        viso::view!("fixtures/graded.vs")(&mut cx).id()
+    };
+    assert!(viso_view::take_session_faults().is_empty());
+    let viewport = store.arena().children(root).next().expect("the viewport");
+    let passes = |store: &mut NodeStore| {
+        let mut passes = None;
+        store.scenes_mut().sync(|s| {
+            if let SceneSync::Frame(_, frame) = s {
+                passes = Some(
+                    frame
+                        .passes
+                        .iter()
+                        .map(|p| (p.stage, p.picture, p.textures))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        });
+        passes
+    };
+    let image = ResourceId::of("sprites/quads.png");
+    store.run_frame_clients(TICK);
+    assert_eq!(passes(&mut store), Some(Vec::new()), "not until resident");
+    assert_eq!(
+        store.assets().nodes(image),
+        [viewport],
+        "the viewport holds it"
+    );
+
+    let revision = store
+        .assets()
+        .undecoded()
+        .find(|(id, ..)| *id == image)
+        .map(|(_, revision, _)| revision)
+        .expect("offered");
+    let raster = RasterImage::rgba8(16, 16, vec![255; 16 * 16 * 4]);
+    store.provide_asset(
+        image,
+        revision,
+        AssetPayload::Raster(std::sync::Arc::new(raster)),
+    );
+    store.attach_texture(image, revision, TextureId::new(7));
+    store.run_frame_clients(TICK);
+    let passes = passes(&mut store).expect("drawn again");
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    let (stage, picture, textures) = passes[0];
+    assert_eq!(stage, PassStage::Light);
+    let own: Vec<_> = (0..textures.len()).filter(|&i| i != picture).collect();
+    assert_eq!(textures[own[0]], Some(TextureId::new(7)), "{textures:?}");
+    assert!(own[1..].iter().all(|&i| textures[i].is_none()));
+    let mut effects = EffectStore::new();
+    store.free_tree(root, &mut effects, &mut Vec::new());
+}
