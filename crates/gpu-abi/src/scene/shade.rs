@@ -103,11 +103,11 @@ impl MeshFragment {
     }
 
     /// Its baked ambient occlusion in `material`: its vertex color's alpha
-    /// where the material says so, else one.
+    /// times its instance's where the material says so, else one.
     #[inline]
     fn vertex_occlusion(&self, material: &MaterialUniforms) -> f32 {
         if material.flags() & MATERIAL_VERTEX_OCCLUSION != 0 {
-            self.vertex_color[3]
+            self.vertex_color[3] * self.color[3]
         } else {
             1.0
         }
@@ -1468,12 +1468,17 @@ pub fn shade_mesh_hooked(
     for (b, c) in base.iter_mut().zip(f.color).take(3) {
         *b *= c / tint_a;
     }
-    base[3] *= tint_a;
+    // Where the occlusion is baked, an instance's alpha is its own share of
+    // it, the instance covering whole.
+    let baked = material.flags() & MATERIAL_VERTEX_OCCLUSION != 0;
+    if !baked {
+        base[3] *= tint_a;
+    }
     let time = frame.wind[1][3];
     if let Some(h) = hooks {
         base = h.hooks.albedo(&h.at(f.world, n_geom, f.uv, time), base);
     }
-    let mut a = tint_a;
+    let mut a = if baked { 1.0 } else { tint_a };
     match material.alpha() {
         Alpha::Blend => a = base[3],
         Alpha::Mask if base[3] < material.mode[2] => return None,

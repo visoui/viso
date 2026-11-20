@@ -34,11 +34,13 @@ use crate::world::Bundle;
 mod bake;
 mod height;
 mod light;
+mod sky;
 
 #[cfg(feature = "std")]
 pub use bake::bake_module;
 pub use bake::{BakeError, bake, scenes};
 pub use height::{GROUND_LAYERS, HeightTile, LAYERS, SunMap, ground_splat};
+pub use sky::{SKY_REACH, ScatterSky};
 
 const MAGIC: [u8; 4] = *b"VLV1";
 const CELL_MAGIC: [u8; 4] = *b"VLC1";

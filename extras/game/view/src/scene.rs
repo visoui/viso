@@ -809,8 +809,9 @@ type ByShape = Vec<(Shape, Vec<SceneInstance>)>;
 struct CellDraw {
     cell: ResidentCell,
     shapes: ByShape,
-    /// Each scatter batch's reach and instances by shape.
-    scatter: Vec<(f32, ByShape)>,
+    /// Each scatter batch's reach, instances by shape, and by shape each
+    /// instance's sky (what [`StaticCell::scatter_sky`] baked of its copy).
+    scatter: Vec<(f32, ByShape, Vec<Vec<f32>>)>,
     assets: Vec<Extracted>,
     /// The groups of its shapes and its scatter, made in the material they
     /// were made for.
@@ -906,9 +907,11 @@ impl CellDraw {
                 });
             }
         }
-        for batch in &data.scatter {
+        let skies = scatter_sky(data);
+        for (batch, skies) in data.scatter.iter().zip(&skies) {
             let mut shapes = Vec::new();
-            for item in &batch.items {
+            let mut sky: Vec<Vec<f32>> = Vec::new();
+            for (item, &seen) in batch.items.iter().zip(skies) {
                 let e = Extracted {
                     id: viso_game::NOBODY,
                     kind: BodyKind::Block,
@@ -919,11 +922,18 @@ impl CellDraw {
                     asset: 0,
                     facing: [item.yaw.sin(), item.yaw.cos()],
                 };
-                instances(&e, |shape, instance| by_shape(&mut shapes, shape, instance));
+                instances(&e, |shape, instance| {
+                    let at = shapes.iter().position(|(s, _)| *s == shape);
+                    by_shape(&mut shapes, shape, instance);
+                    match at {
+                        Some(k) => sky[k].push(seen),
+                        None => sky.push(vec![seen]),
+                    }
+                });
             }
             let n: usize = shapes.iter().map(|(_, all)| all.len()).sum();
             draw.bytes += n * SceneInstance::SIZE;
-            draw.scatter.push((batch.reach, shapes));
+            draw.scatter.push((batch.reach, shapes, sky));
         }
         let occluders = if data.terrain.is_empty() {
             Vec::new()
@@ -1059,10 +1069,28 @@ impl CellDraw {
             }
             groups.push(Arc::new(group));
         }
-        for (reach, shapes) in &self.scatter {
+        // Lit, each copy takes the sky it sees as its ambient light's
+        // share: its tint's alpha, premultiplied, in the baked material.
+        let baked = ground(material);
+        for (reach, shapes, skies) in &self.scatter {
             let mut group = SceneGroup::new();
-            for (shape, all) in shapes {
-                group.push_all(*shape, material, all);
+            for ((shape, all), sky) in shapes.iter().zip(skies) {
+                if baked == material {
+                    group.push_all(*shape, material, all);
+                    continue;
+                }
+                let seen: Vec<SceneInstance> = all
+                    .iter()
+                    .zip(sky)
+                    .map(|(i, &s)| {
+                        let s = s.max(MIN_SKY);
+                        SceneInstance {
+                            color: i.color.map(|c| c * s),
+                            ..*i
+                        }
+                    })
+                    .collect();
+                group.push_all(*shape, baked, &seen);
             }
             group.set_reach(*reach);
             groups.push(Arc::new(group));
@@ -1095,6 +1123,53 @@ impl CellDraw {
         }
     }
 }
+
+/// How much of the sky each copy `cell` scatters sees, by batch and copy:
+/// baked across the cores where there are many.
+fn scatter_sky(cell: &StaticCell) -> Vec<Vec<f32>> {
+    if cell.scatter.is_empty() {
+        return Vec::new();
+    }
+    let sky = viso_game::level::ScatterSky::new(cell);
+    let copies: Vec<(usize, usize)> = cell
+        .scatter
+        .iter()
+        .enumerate()
+        .flat_map(|(b, batch)| (0..batch.items.len()).map(move |i| (b, i)))
+        .collect();
+    let mut flat = vec![0.0f32; copies.len()];
+    let threads = if cfg!(target_family = "wasm") || copies.len() < 512 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    };
+    if threads <= 1 {
+        for (out, &(b, i)) in flat.iter_mut().zip(&copies) {
+            *out = sky.of(b, i);
+        }
+    } else {
+        let part = copies.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            for (outs, ins) in flat.chunks_mut(part).zip(copies.chunks(part)) {
+                let sky = &sky;
+                s.spawn(move || {
+                    for (out, &(b, i)) in outs.iter_mut().zip(ins) {
+                        *out = sky.of(b, i);
+                    }
+                });
+            }
+        });
+    }
+    let mut flat = flat.into_iter();
+    cell.scatter
+        .iter()
+        .map(|batch| flat.by_ref().take(batch.items.len()).collect())
+        .collect()
+}
+
+/// The least sky a scattered copy is drawn seeing: its tint's alpha stays
+/// above nothing.
+const MIN_SKY: f32 = 0.05;
 
 /// An instance placing a mesh as it is: its vertices are in the world.
 const PLACED: SceneInstance = SceneInstance {
@@ -3144,14 +3219,70 @@ system Idle implements FixedUpdate {
         let instances = |b: &mut dyn Iterator<
             Item = (MaterialId, viso_ui::scene3d::MeshId, &[SceneInstance]),
         >| { b.flat_map(|(_, _, i)| i.to_vec()).collect::<Vec<_>>() };
-        assert_eq!(
+        let (copies, bodies) = (
             instances(&mut strewn.batches()),
-            instances(&mut body.batches())
+            instances(&mut body.batches()),
         );
+        assert_eq!(copies.len(), bodies.len());
+        // In the baked material, its tint the body's with the sky it sees
+        // as its alpha, premultiplied: the middle rock, between the
+        // others, sees least.
+        assert!(strewn.batches().all(|(m, _, _)| m == MaterialId::BAKED));
+        let mut skies = Vec::new();
+        for (c, b) in copies.iter().zip(&bodies) {
+            assert_eq!(c.rows, b.rows);
+            let sky = c.color[3];
+            for k in 0..3 {
+                assert!((c.color[k] / sky - b.color[k]).abs() < 1e-5, "{c:?} {b:?}");
+            }
+            skies.push(sky);
+        }
+        assert!(skies[2] < skies[0] && skies[2] < skies[4], "{skies:?}");
+        assert!(skies.iter().all(|s| *s > 0.3 && *s <= 1.0), "{skies:?}");
         assert_eq!(
             game.counters().gpu_bytes as usize,
             (1 + 2 * strewn.instance_count()) * SceneInstance::SIZE
         );
+    }
+
+    /// How long a dense cell's scatter takes to bake on every core: 2 000
+    /// rocks and 500 trees over 64 m. Run by hand, in release.
+    #[test]
+    #[ignore]
+    fn how_long_a_cells_scatter_takes_on_every_core() {
+        use viso_game::level::{ScatterBatch, ScatterItem};
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut strew = |model, n: usize, half: [f32; 3]| ScatterBatch {
+            model,
+            half,
+            reach: 100.0,
+            items: (0..n)
+                .map(|_| ScatterItem {
+                    at: [next() * 64.0, half[1], next() * 64.0],
+                    yaw: next() * 6.28,
+                    scale: 0.8 + 0.4 * next(),
+                })
+                .collect(),
+        };
+        let cell = StaticCell {
+            scatter: vec![
+                strew(Model::Rock, 2000, [0.5, 0.4, 0.5]),
+                strew(Model::Tree, 500, [1.5, 4.0, 1.5]),
+            ],
+            ..StaticCell::default()
+        };
+        assert_eq!(scatter_sky(&cell), cell.scatter_sky(), "as on one");
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let _ = scatter_sky(&cell);
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        println!("2500 copies baked in {:.2} ms on every core", best * 1e3);
     }
 
     /// A tile baked lit by a fixed sun draws lit by its lightmap, each

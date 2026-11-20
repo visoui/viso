@@ -746,3 +746,104 @@ fn a_deformed_mesh_draws_its_frames_vertices_uploading_the_mesh_once() {
     let (none, _) = draw(&mut k, &rest[..3], 3);
     assert!(!red(&none, W / 2, H / 2), "short of the mesh's vertices");
 }
+
+/// A plane in [`MaterialId::BAKED`] lit by the sky alone, its instance's
+/// alpha `share`: the centre pixel, BGRA, on `gpu`.
+fn baked_plane<B: viso_gpu::GpuBackend>(
+    gpu: &mut B,
+    share: f32,
+    read: impl Fn(&mut B, viso_gpu::TextureId) -> Vec<u8>,
+) -> [u8; 4] {
+    use viso_gpu::{TextureDesc, TextureFormat};
+    use viso_render::scene3d::{AmbientOcclusion, MaterialId};
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "baked",
+    });
+    // The sun off, nothing but the sky: a frame the lean program may draw.
+    let mut f = SceneFrame::new();
+    f.camera = Camera {
+        eye: vec3(0.0, 4.0, 0.01),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    f.lighting.intensity = 0.0;
+    f.lighting.ambient = 1.0;
+    f.lighting.reflections = 0.0;
+    f.lighting.shadows = Shadows::NONE;
+    f.lighting.occlusion = AmbientOcclusion::NONE;
+    let grey = 0.6 * share;
+    f.push_with(
+        Shape::Plane,
+        MaterialId::BAKED,
+        SceneInstance {
+            color: [grey, grey, grey, share],
+            ..instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                vec3(4.0, 1.0, 4.0),
+                LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+            )
+        },
+    );
+    r.swap_scene(SLOT, &mut f);
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            },
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    r.render_to_texture(gpu, target, CLEAR, [W as f32, H as f32]);
+    let px = read(gpu, target);
+    let at = ((H / 2 * W + W / 2) * 4) as usize;
+    [px[at], px[at + 1], px[at + 2], px[at + 3]]
+}
+
+/// In the baked material an instance's alpha is its own share of the sky:
+/// a copy seeing a third of it is darker by it, covering whole; and the
+/// sky alone lighting the frame keeps it (a frame the lean program draws
+/// otherwise), on the CPU raster and on Metal alike.
+#[test]
+fn a_baked_instance_s_alpha_is_its_share_of_the_sky() {
+    let check = |open: [u8; 4], third: [u8; 4]| {
+        assert_eq!(third[3], 255, "whole: {third:?}");
+        let (o, t) = (u32::from(open[2]), u32::from(third[2]));
+        // A third of the light, encoded: well under two thirds of it.
+        assert!(t * 3 < o * 2 && t > 0, "{open:?} {third:?}");
+    };
+    let mut cpu = CpuRaster::new();
+    let read = |g: &mut CpuRaster, t| g.read_texture(t);
+    let cpu_px = (
+        baked_plane(&mut cpu, 1.0, read),
+        baked_plane(&mut cpu, 0.33, read),
+    );
+    check(cpu_px.0, cpu_px.1);
+    #[cfg(target_os = "macos")]
+    if let Some(mut metal) = viso_gpu::MetalBackend::try_new() {
+        let read = |g: &mut viso_gpu::MetalBackend, t| g.read_texture(t);
+        let metal_px = (
+            baked_plane(&mut metal, 1.0, read),
+            baked_plane(&mut metal, 0.33, read),
+        );
+        check(metal_px.0, metal_px.1);
+        for (a, b) in [(cpu_px.0, metal_px.0), (cpu_px.1, metal_px.1)] {
+            assert!(
+                a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 3),
+                "{a:?} against {b:?}"
+            );
+        }
+    }
+}

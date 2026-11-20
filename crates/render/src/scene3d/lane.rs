@@ -3354,7 +3354,11 @@ impl SceneLane {
             lit: uniforms.shading() == Shading::Lit || glass,
             plain: uniforms.shading() == Shading::Lit
                 && uniforms.alpha() == Alpha::Opaque
-                && uniforms.flags() & (MATERIAL_COAT | MATERIAL_SWAY | MATERIAL_SHEEN) == 0
+                // The lean program reads no vertex colors, so no baked
+                // occlusion either.
+                && uniforms.flags()
+                    & (MATERIAL_COAT | MATERIAL_SWAY | MATERIAL_SHEEN | MATERIAL_VERTEX_OCCLUSION)
+                    == 0
                 && maps.iter().all(Option::is_none),
             owns_maps: false,
             particles: None,

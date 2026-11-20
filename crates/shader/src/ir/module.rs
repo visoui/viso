@@ -9295,6 +9295,13 @@ if (tint_a <= 0.0) {
 }
 base = float4(base.xyz * (in.color.xyz / tint_a), base.w * tint_a);
 float a = tint_a;
+// Where the occlusion is baked, an instance's alpha is its own share of
+// it, the instance covering whole.
+if ((bits & 128u) != 0u) {
+    vertex_occlusion = vertex_occlusion * tint_a;
+    base.w = base.w / tint_a;
+    a = 1.0;
+}
 if (mode.y > 1.5) {
     a = base.w;
 } else if (mode.y > 0.5) {
