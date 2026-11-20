@@ -10345,6 +10345,74 @@ if (light_dir.w > 0.0 && nl > 0.0) {
     float e = light_dir.w * nl * shadow;
     own = (float3(fresnel * spec) + albedo * (1.0 - fresnel)) * float4(u.light_color).xyz * e;
 }
+// The point and spot lights the cluster it is in lists, as the sun is:
+// each falling off to nothing at its range, a spot's across its cone's
+// edge; a rectangle's light and the lights' shadows are not read.
+float4 lparams = float4(u.light_params);
+int listed_first = 0;
+int listed_n = 0;
+if (lparams.x > 0.0) {
+    float4 seen_at = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
+        + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
+    float2 at = clamp(seen_at.xy / max(seen_at.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
+    float4 axis = float4(u.cluster);
+    float depth = dot(axis.xyz, in.world) + axis.w;
+    float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
+    int cluster = (int(slice) * 9 + int(at.y * 9.0)) * 16 + int(at.x * 16.0);
+    float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
+        gradient2d(float2(0.0), float2(0.0)));
+    int hc = cluster & 3;
+    float hd = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
+    float hf = floor(hd * (1.0 / 256.0));
+    listed_first = int(hf);
+    listed_n = int(hd - hf * 256.0);
+}
+float4 et = float4(0.0);
+for (int k = 0; k < listed_n; ++k) {
+    int entry = listed_first + k;
+    if (k == 0 || (entry & 7) == 0) {
+        et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
+            gradient2d(float2(0.0), float2(0.0)));
+    }
+    int ec = (entry / 2) & 3;
+    float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
+    float even = floor(pair * (1.0 / 1024.0));
+    int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
+    float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
+        gradient2d(float2(0.0), float2(0.0)));
+    float3 to = lp.xyz - in.world;
+    float d2 = max(dot(to, to), 0.0001);
+    if (d2 < lp.w * lp.w && dot(n, to) > 0.0) {
+        float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
+            gradient2d(float2(0.0), float2(0.0)));
+        if (lc.w > -2.5) {
+            float4 ld = float4(0.0);
+            if (lc.w > -1.5) {
+                ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
+                    gradient2d(float2(0.0), float2(0.0)));
+            }
+            float3 ll = to * (1.0 / sqrt(d2));
+            float q = d2 / (lp.w * lp.w);
+            float window = clamp(1.0 - q * q, 0.0, 1.0);
+            float falloff = window * window / max(d2, 0.01);
+            float cone = 1.0;
+            if (lc.w > -1.5) {
+                float t = clamp((0.0 - dot(ll, ld.xyz) - lc.w) / max(ld.w - lc.w, 0.0001), 0.0, 1.0);
+                cone = t * t;
+            }
+            float lnl = max(dot(n, ll), 0.0);
+            if (falloff * cone > 0.0 && lnl > 0.0) {
+                float3 lh = normalize(ll + v);
+                float lnh = max(dot(n, lh), 0.0);
+                float lvh = max(dot(v, lh), 0.0);
+                float lfresnel = f0 + (1.0 - f0) * pow(1.0 - lvh, 5.0);
+                float lspec = ggx(lnh, a2) * smith(nv, lnl, a2) * M_PI_F;
+                own = own + (float3(lfresnel * lspec) + albedo * (1.0 - lfresnel)) * lc.xyz
+                    * (lnl * falloff * cone);
+            }
+        }
+    }
+}
 if (ambient.y > 0.0) {
     float3 r = n * (2.0 * dot(n, v)) - v;
     float lod = roughness * 5.0;

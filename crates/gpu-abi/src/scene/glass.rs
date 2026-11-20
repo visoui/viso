@@ -1,20 +1,21 @@
 //! Glass as the CPU raster draws it: over a copy of the picture under it,
 //! which it refracts by its index and thickness, blurs by its roughness and
-//! tints by its base color along the path through it; with the sun's
-//! highlight and the environment's reflection over it by Fresnel. Every
-//! backend's programs compute these expressions, in the same order.
+//! tints by its base color along the path through it; with the sun's and
+//! the point and spot lights' highlights and the environment's reflection
+//! over it by Fresnel. Every backend's programs compute these expressions,
+//! in the same order.
 
 use core::f32::consts::PI;
 
 use super::post::sun_reach;
 use super::shade::{
-    env_atlas_uv, env_brdf, env_direction_uv, fog_amount, ggx, sh_irradiance, smith, tonemap,
-    unpack_depth, untonemap,
+    cluster_entry, cluster_span, env_atlas_uv, env_brdf, env_direction_uv, fog_amount, ggx,
+    light_texel, sh_irradiance, smith, tonemap, unpack_depth, untonemap,
 };
 use super::{
     ENV_LEVELS, FrameUniforms, MATERIAL_DOUBLE_SIDED, MATERIAL_FLOW, MATERIAL_NORMAL_MAP,
-    MATERIAL_UNMAPPED, MaterialUniforms, MeshFragment, SceneTextures, add, cross, dot, length,
-    normalize, scale, sub,
+    MATERIAL_UNMAPPED, MaterialUniforms, MeshFragment, SceneTextures, add, cluster_of, cross, dot,
+    length, normalize, scale, sub,
 };
 use crate::scene::shade::PAST_WHITE;
 
@@ -279,6 +280,54 @@ pub fn shade_glass(
         let e = frame.light_dir[3] * nl * shadow;
         for i in 0..3 {
             own[i] = (fresnel * spec + (1.0 - fresnel) * albedo[i]) * frame.light_color[i] * e;
+        }
+    }
+    // The point and spot lights the cluster it is in lists, as the sun is:
+    // each falling off to nothing at its range, a spot's across its cone's
+    // edge; a rectangle's light and the lights' shadows are not read.
+    let (first, listed) = if frame.light_params[0] > 0.0 {
+        cluster_span(frame, cluster_of(frame, f.world), tex)
+    } else {
+        (0, 0)
+    };
+    for e in first..first + listed {
+        let light = cluster_entry(frame, e, tex);
+        let lp = light_texel(frame, light, 0, tex);
+        let to = sub([lp[0], lp[1], lp[2]], f.world);
+        let d2 = dot(to, to).max(0.0001);
+        if d2 >= lp[3] * lp[3] || dot(n, to) <= 0.0 {
+            continue;
+        }
+        let lc = light_texel(frame, light, 1, tex);
+        if lc[3] < -2.5 {
+            continue;
+        }
+        let ld = if lc[3] > -1.5 {
+            light_texel(frame, light, 2, tex)
+        } else {
+            [0.0; 4]
+        };
+        let ll = scale(to, 1.0 / d2.sqrt());
+        let q = d2 / (lp[3] * lp[3]);
+        let window = (1.0 - q * q).clamp(0.0, 1.0);
+        let falloff = window * window / d2.max(0.01);
+        let mut cone = 1.0;
+        if lc[3] > -1.5 {
+            let t = ((0.0 - dot(ll, [ld[0], ld[1], ld[2]]) - lc[3]) / (ld[3] - lc[3]).max(0.0001))
+                .clamp(0.0, 1.0);
+            cone = t * t;
+        }
+        let lnl = dot(n, ll).max(0.0);
+        if falloff * cone > 0.0 && lnl > 0.0 {
+            let h = normalize(add(ll, v));
+            let nh = dot(n, h).max(0.0);
+            let vh = dot(v, h).max(0.0);
+            let fresnel = f0 + (1.0 - f0) * (1.0 - vh).powf(5.0);
+            let spec = ggx(nh, a2) * smith(nv, lnl, a2) * PI;
+            let e = lnl * falloff * cone;
+            for i in 0..3 {
+                own[i] += (fresnel * spec + (1.0 - fresnel) * albedo[i]) * lc[i] * e;
+            }
         }
     }
     let ambient = frame.ambient;

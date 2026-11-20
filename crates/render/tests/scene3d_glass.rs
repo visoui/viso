@@ -1,5 +1,6 @@
 //! Glass tints what lies behind it and bends it where it is thick, blurs it
-//! where it is rough, glints in the sun, and hides nothing in front of it;
+//! where it is rough, glints in the sun and under a lamp, and hides nothing
+//! in front of it;
 //! and each GPU device here draws it as the CPU raster does.
 
 mod devices;
@@ -7,7 +8,7 @@ mod devices;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Material, Post, SceneFrame, Shadows, Shape, instance};
+use viso_render::scene3d::{Camera, Light, Material, Post, SceneFrame, Shadows, Shape, instance};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -18,6 +19,18 @@ const SLOT: SceneSlot = SceneSlot(0);
 /// a pane of `glass` before them (none: no pane), and `wall`, a gray box in
 /// front of the pane's left half, where asked; drawn on `gpu`.
 fn drawn<B: Device>(gpu: &mut B, glass: Option<Material>, wall: bool, post: Post) -> Vec<u8> {
+    drawn_under(gpu, glass, wall, post, None)
+}
+
+/// [`drawn`], under a white lamp at `lamp` where asked, reaching two
+/// units.
+fn drawn_under<B: Device>(
+    gpu: &mut B,
+    glass: Option<Material>,
+    wall: bool,
+    post: Post,
+    lamp: Option<Vec3>,
+) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -40,6 +53,10 @@ fn drawn<B: Device>(gpu: &mut B, glass: Option<Material>, wall: bool, post: Post
     f.lighting.direction = vec3(0.12, 0.1, 1.0);
     f.lighting.shadows = Shadows::NONE;
     f.post = post;
+    if let Some(at) = lamp {
+        // Reaching the pane alone, not what stands behind it.
+        f.push_light(Light::point(at, [1.0, 1.0, 1.0], 6.0, 2.0));
+    }
     for k in -6..6 {
         let shade = if k % 2 == 0 { 0.9 } else { 0.05 };
         f.push(
@@ -211,6 +228,34 @@ fn the_sun_glints_on_glass() {
     assert!((1..80).contains(&glint), "{glint} pixels the sun glints on");
 }
 
+/// A lamp before a pane glints on it where its way meets the eye's, as the
+/// sun does; past its reach it does not.
+#[test]
+fn a_lamp_glints_on_glass() {
+    let rough = Material {
+        roughness: 0.3,
+        ..green_pane()
+    };
+    let dark = drawn_under(&mut CpuRaster::new(), Some(rough), false, Post::NONE, None);
+    let lit = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        false,
+        Post::NONE,
+        Some(vec3(0.6, 0.4, 1.5)),
+    );
+    let glint = differing(&dark, &lit, 20);
+    assert!(glint >= 10, "{glint} pixels the lamp glints on");
+    let far = drawn_under(
+        &mut CpuRaster::new(),
+        Some(rough),
+        false,
+        Post::NONE,
+        Some(vec3(0.6, 0.4, 9.0)),
+    );
+    assert_eq!(differing(&dark, &far, 1), 0, "out of its reach");
+}
+
 struct Glazed;
 
 impl Draw for Glazed {
@@ -226,6 +271,16 @@ impl Draw for Glazed {
             false,
             Post::TEMPORAL,
         ));
+        px.extend(drawn_under(
+            gpu,
+            Some(Material {
+                roughness: 0.3,
+                ..green_pane()
+            }),
+            false,
+            Post::NONE,
+            Some(vec3(0.6, 0.4, 1.5)),
+        ));
         px
     }
 }
@@ -236,7 +291,7 @@ fn glass_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Glazed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (2 * W * H) as usize,
+            off * 50 < (3 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }
