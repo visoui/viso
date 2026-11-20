@@ -19,7 +19,7 @@ use viso_gpu::scene::{
     MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
     PARTICLE_CHUNK, ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS,
     SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms,
-    TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, particle_chunk,
+    TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, particle_chunk, sway_reach,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -4341,6 +4341,11 @@ impl SceneLane {
                 &mut occlusion,
             );
         let lag = slot.frame.lag;
+        // How far the wind may push a swaying material's vertices past its
+        // meshes' boxes, which every culling box grows by.
+        let gale = slot.frame.wind.uniforms()[0][2];
+        let sway_margin = |gpu: &GpuMaterial| sway_reach(&gpu.uniforms, gale);
+        let grown = |(c, h): ([f32; 3], [f32; 3]), m: f32| (c, h.map(|h| h + m));
         // How far a mesh's simpler levels may stray on screen.
         let lod_view = LodView::of(&slot.frame.camera, used[1], slot.frame.lod_pixels);
         // Whether an instance's box lies behind them, wherever between its
@@ -4371,7 +4376,7 @@ impl SceneLane {
                          skin: Option<u32>,
                          instance: &SceneInstance,
                          winding: Winding| {
-            let (centre, half) = bounds.placed(instance);
+            let (centre, half) = grown(bounds.placed(instance), sway_margin(gpu));
             has_glass |= gpu.glass;
             if casting && gpu.alpha != Alpha::Blend && instance.color[3] > 0.0 {
                 let cast_as = if gpu.alpha == Alpha::Mask || gpu.cuts {
@@ -4481,6 +4486,7 @@ impl SceneLane {
                 continue;
             };
             let (material, gpu) = self.material(material);
+            let swaying = sway_margin(&gpu);
             // An opaque batch that casts nothing goes in runs: each run of
             // seen instances drawn by one program is copied at once and
             // extends one draw.
@@ -4488,6 +4494,7 @@ impl SceneLane {
             let rest: &[SceneInstance] = if casting || gpu.alpha == Alpha::Blend {
                 batch
             } else if gpu_cull
+                && swaying == 0.0
                 && cfg!(target_endian = "little")
                 && batch.len() as u32 >= GPU_CULL_ROWS
                 && let Some((pipeline, moves)) =
@@ -4552,7 +4559,7 @@ impl SceneLane {
                 let mut fading = core::mem::take(&mut self.fading);
                 fading.clear();
                 for (k, instance) in batch.iter().enumerate() {
-                    let (centre, half) = mesh.bounds.placed(instance);
+                    let (centre, half) = grown(mesh.bounds.placed(instance), swaying);
                     let drawn = if !frustum.sees(centre, half) {
                         self.stats.culled += 1;
                         CULLED
@@ -4633,7 +4640,7 @@ impl SceneLane {
                 let (level, blend) = if mesh.lods == NO_LODS {
                     (mesh_id, None)
                 } else {
-                    let placed = mesh.bounds.placed(instance);
+                    let placed = grown(mesh.bounds.placed(instance), swaying);
                     let (level, blend) = self.level_blend(
                         mesh_id,
                         &mesh,
@@ -4927,18 +4934,25 @@ impl SceneLane {
                 self.stats.groups_culled += 1;
                 continue;
             }
-            let visible = frustum.sees(group.centre, group.half);
+            let reach_out = group
+                .runs
+                .iter()
+                .map(|r| sway_margin(&self.material(r.material).1))
+                .fold(0.0f32, f32::max);
+            let (group_centre, group_half) = grown((group.centre, group.half), reach_out);
+            let visible = frustum.sees(group_centre, group_half);
             if visible {
                 self.stats.groups += 1;
             } else {
                 self.stats.groups_culled += 1;
             }
             for k in 0..group.runs.len() {
-                let run = self.retained[at as usize].gpu.runs[k];
+                let mut run = self.retained[at as usize].gpu.runs[k];
                 let Some(Some(mesh)) = self.meshes.get(run.mesh.index()).copied() else {
                     continue;
                 };
                 let (material, gpu) = self.material(run.material);
+                (run.centre, run.half) = grown((run.centre, run.half), sway_margin(&gpu));
                 if gpu.alpha == Alpha::Blend || away(run.centre, run.half) > reach {
                     continue;
                 }
@@ -5045,6 +5059,7 @@ impl SceneLane {
                 if gpu_material.alpha == Alpha::Blend {
                     continue;
                 }
+                let swaying = sway_margin(&gpu_material);
                 let winding = if bucket.mirrored {
                     Winding::Mirrored
                 } else {
@@ -5065,7 +5080,9 @@ impl SceneLane {
                 };
                 // A large bucket is culled row by row on the GPU, drawn
                 // through what the kernel counts.
-                let on_gpu = gpu_cull && len as u32 >= GPU_CULL_ROWS;
+                // A swaying bucket is culled on the CPU, its boxes grown by
+                // the wind's reach.
+                let on_gpu = gpu_cull && len as u32 >= GPU_CULL_ROWS && swaying == 0.0;
                 if on_gpu {
                     let gb = &self.bodies[at as usize].buckets[b];
                     let (centre, half) = gb.pages[1..pages]
@@ -5126,7 +5143,11 @@ impl SceneLane {
                 // The pages seen, a draw a run of them at one level.
                 let mut run: Option<(usize, [f32; 3], [f32; 3], MeshId)> = None;
                 for p in (0..=pages).filter(|_| !on_gpu) {
-                    let page = (p < pages).then(|| self.bodies[at as usize].buckets[b].pages[p]);
+                    let page = (p < pages).then(|| {
+                        let mut g = self.bodies[at as usize].buckets[b].pages[p];
+                        (g.centre, g.half) = grown((g.centre, g.half), swaying);
+                        g
+                    });
                     let level = page.map(|g| {
                         self.level_at(bucket.mesh, &mesh, g.scale, (g.centre, g.half), &lod_view)
                     });
@@ -5203,11 +5224,14 @@ impl SceneLane {
                 for p0 in (0..pages).step_by(CAST_PAGES) {
                     let p1 = (p0 + CAST_PAGES).min(pages);
                     let gpu = &self.bodies[at as usize].buckets[b];
-                    let (centre, half) = gpu.pages[p0 + 1..p1]
-                        .iter()
-                        .fold((gpu.pages[p0].centre, gpu.pages[p0].half), |a, g| {
-                            union(a, (g.centre, g.half))
-                        });
+                    let (centre, half) = grown(
+                        gpu.pages[p0 + 1..p1]
+                            .iter()
+                            .fold((gpu.pages[p0].centre, gpu.pages[p0].half), |a, g| {
+                                union(a, (g.centre, g.half))
+                            }),
+                        swaying,
+                    );
                     let scale = gpu.pages[p0..p1].iter().fold(0.0f32, |s, g| s.max(g.scale));
                     let level = self.level_at(bucket.mesh, &mesh, scale, (centre, half), &lod_view);
                     group_casters.push(GroupCaster {
@@ -5242,7 +5266,13 @@ impl SceneLane {
             if draw.indirect.is_some() || draw.skin.is_some() || draw.count > CLUSTER_ROWS {
                 continue;
             }
-            let cone = !self.material(draw.material).1.double_sided;
+            // The wind moves a swaying mesh's clusters off their boxes and
+            // turns their faces.
+            let (_, drawn_in) = self.material(draw.material);
+            if sway_margin(&drawn_in) > 0.0 {
+                continue;
+            }
+            let cone = !drawn_in.double_sided;
             for r in 0..draw.count {
                 let placed = Draw {
                     first: draw.first + r,

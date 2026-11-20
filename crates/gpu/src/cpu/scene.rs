@@ -23,17 +23,17 @@ use crate::scene::{
     SPLAT_LEAST_CAST, SceneInstance, SceneProgram, SceneTextures, SceneVertex, ShaftUniforms,
     SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SAMPLERS, TEXTURE_SLOTS,
     TaaUniforms, TraceUniforms, UNIFORM_SLOTS, VertexExtra, WaterUniforms, affine_inverse,
-    grass_vertex, impostor_corner, impostor_dominant, line_vertex, normalize, particle_vertex,
-    shade_ao, shade_ao_blur, shade_ao_depth_down, shade_behind, shade_bloom_down, shade_bloom_up,
-    shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather, shade_gi,
-    shade_glass, shade_grass, shade_lightmap_bake, shade_lightmap_dilate, shade_lightmap_field,
-    shade_lightmap_lamp, shade_lightmap_mask, shade_lightmap_pack, shade_line, shade_mesh_hooked,
-    shade_meter, shade_motion, shade_motion_blur, shade_motion_near, shade_motion_streak,
-    shade_motion_tile, shade_outline, shade_particle, shade_post, shade_shaft_march, shade_shafts,
-    shade_sky, shade_splat, shade_splat_depth, shade_ssr, shade_taa, shade_trace,
-    shade_trace_filter, shade_trace_guide, shade_trace_show, shade_water, shade_water_filter,
-    shade_water_trace, skin_vertex, splat_seed, splat_vertex_above, sway, vertex_occlusion_uv,
-    water_vertex,
+    bend_normal, grass_vertex, impostor_corner, impostor_dominant, line_vertex, normalize,
+    particle_vertex, shade_ao, shade_ao_blur, shade_ao_depth_down, shade_behind, shade_bloom_down,
+    shade_bloom_up, shade_decal, shade_depth_hooked, shade_dof, shade_dof_down, shade_dof_gather,
+    shade_gi, shade_glass, shade_grass, shade_lightmap_bake, shade_lightmap_dilate,
+    shade_lightmap_field, shade_lightmap_lamp, shade_lightmap_mask, shade_lightmap_pack,
+    shade_line, shade_mesh_hooked, shade_meter, shade_motion, shade_motion_blur, shade_motion_near,
+    shade_motion_streak, shade_motion_tile, shade_outline, shade_particle, shade_post,
+    shade_shaft_march, shade_shafts, shade_sky, shade_splat, shade_splat_depth, shade_ssr,
+    shade_taa, shade_trace, shade_trace_filter, shade_trace_guide, shade_trace_show, shade_water,
+    shade_water_filter, shade_water_trace, skin_vertex, splat_seed, splat_vertex_above, sway,
+    vertex_occlusion_uv, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -728,15 +728,17 @@ pub(super) fn run<P: Px>(
                         };
                     }
                     let mut world = instance.place_lagging(v.position, frame.motion[0]);
+                    let mut bend = [0.0; 3];
                     if material.flags() & MATERIAL_SWAY != 0 {
                         let r = &instance.rows;
-                        world = sway(&frame, &material, [r[0][3], r[1][3], r[2][3]], world, v.uv);
+                        (world, bend) =
+                            sway(&frame, &material, [r[0][3], r[1][3], r[2][3]], world, v.uv);
                     }
                     Clip {
                         pos: frame.clip(world),
                         vary: Varyings {
                             world,
-                            normal: instance.turn_normal(v.normal),
+                            normal: bend_normal(instance.turn_normal(v.normal), bend),
                             tangent: instance.turn_tangent(v.tangent),
                             uv: v.uv,
                             uv1,

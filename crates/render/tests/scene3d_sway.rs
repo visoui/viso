@@ -1,6 +1,7 @@
 //! The wind sways a tree's crown along it while its foot stays, and not at
-//! all when it is still; cloth sways from where it hangs; and each GPU
-//! device here draws them as the CPU raster does.
+//! all when it is still, its surface lit as it leans; cloth sways from
+//! where it hangs; and each GPU device here draws them as the CPU raster
+//! does.
 
 mod devices;
 
@@ -17,6 +18,19 @@ const SLOT: SceneSlot = SceneSlot(0);
 /// A dark `shape` in `material` before a light background, standing up
 /// (cone) or hanging facing the eye (plane), in `wind`; drawn on `gpu`.
 fn drawn<B: Device>(gpu: &mut B, shape: Shape, material: &Material, wind: Wind) -> Vec<u8> {
+    drawn_lit(gpu, shape, material, wind, false, Vec3::ZERO)
+}
+
+/// [`drawn`], or where `overhead` a white `shape` before black under a sun
+/// straight above; standing at `at`.
+fn drawn_lit<B: Device>(
+    gpu: &mut B,
+    shape: Shape,
+    material: &Material,
+    wind: Wind,
+    overhead: bool,
+    at: Vec3,
+) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -33,10 +47,16 @@ fn drawn<B: Device>(gpu: &mut B, shape: Shape, material: &Material, wind: Wind) 
         target: vec3(0.0, 0.0, 0.0),
         ..Camera::default()
     };
-    f.background = LinearStraight::new(0.9, 0.9, 0.9, 1.0);
+    f.background = match overhead {
+        true => LinearStraight::new(0.0, 0.0, 0.0, 1.0),
+        false => LinearStraight::new(0.9, 0.9, 0.9, 1.0),
+    };
     f.lighting.sky = [0.1; 3];
     f.lighting.ground = [0.05; 3];
-    f.lighting.direction = vec3(0.3, 1.0, 0.6);
+    f.lighting.direction = match overhead {
+        true => vec3(0.0, 1.0, 0.0),
+        false => vec3(0.3, 1.0, 0.6),
+    };
     f.lighting.shadows = Shadows::NONE;
     f.wind = wind;
     let (turn, size) = match shape {
@@ -50,10 +70,13 @@ fn drawn<B: Device>(gpu: &mut B, shape: Shape, material: &Material, wind: Wind) 
         shape,
         m,
         instance(
-            Vec3::ZERO,
+            at,
             turn,
             size,
-            LinearStraight::new(0.1, 0.3, 0.1, 1.0),
+            match overhead {
+                true => LinearStraight::new(1.0, 1.0, 1.0, 1.0),
+                false => LinearStraight::new(0.1, 0.3, 0.1, 1.0),
+            },
         ),
     );
     r.swap_scene(SLOT, &mut f);
@@ -143,6 +166,49 @@ fn swayed_crown() -> Material {
     swaying(crown())
 }
 
+/// The mean green of the lit pixels of BGRA bytes `px` in rows `ys`, left
+/// and right of each row's middle.
+fn halves(px: &[u8], ys: std::ops::Range<u32>) -> [f32; 2] {
+    let (mut sum, mut n) = ([0.0f32; 2], [0.0f32; 2]);
+    for y in ys {
+        let lit: Vec<u32> = (0..W)
+            .filter(|&x| px[((y * W + x) * 4 + 1) as usize] > 8)
+            .collect();
+        let Some((&first, &last)) = lit.first().zip(lit.last()) else {
+            continue;
+        };
+        let mid = (first + last) / 2;
+        for x in lit {
+            let side = usize::from(x > mid);
+            sum[side] += f32::from(px[((y * W + x) * 4 + 1) as usize]);
+            n[side] += 1.0;
+        }
+    }
+    [sum[0] / n[0].max(1.0), sum[1] / n[1].max(1.0)]
+}
+
+#[test]
+fn a_leaning_crown_is_lit_as_it_leans() {
+    // Under a sun straight above, the wind to the right tilts the crown's
+    // left side up toward it and its right side down, away.
+    let cone = |w: Wind| {
+        drawn_lit(
+            &mut CpuRaster::new(),
+            Shape::Cone,
+            &swayed_crown(),
+            w,
+            true,
+            Vec3::ZERO,
+        )
+    };
+    let [l0, r0] = halves(&cone(Wind::STILL), 8..H / 2 - 4);
+    let [l1, r1] = halves(&cone(GALE), 8..H / 2 - 4);
+    assert!(
+        l1 > l0 + 3.0 && r1 < r0 - 3.0,
+        "left {l0} → {l1}, right {r0} → {r1}"
+    );
+}
+
 /// How many pixels of columns `xs` differ by more than `by` in a channel.
 fn moved_across(a: &[u8], b: &[u8], xs: std::ops::Range<u32>, by: u8) -> usize {
     (0..H)
@@ -187,6 +253,14 @@ impl Draw for Swayed {
             &swaying(Sway::cloth(2.0)),
             LEFTWARD,
         ));
+        px.extend(drawn_lit(
+            gpu,
+            Shape::Cone,
+            &swayed_crown(),
+            GALE,
+            true,
+            Vec3::ZERO,
+        ));
         px
     }
 }
@@ -197,8 +271,46 @@ fn swaying_draws_alike_on_every_device_here() {
     for (device, px) in on_devices(&Swayed) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (2 * W * H) as usize,
+            off * 50 < (3 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }
+}
+
+#[test]
+fn a_crown_blown_into_view_is_not_culled() {
+    // A sapling that bends far: its top moves metres.
+    let sapling = swaying(Sway {
+        bend: 6.0,
+        ..Sway::tree(0.5)
+    });
+    let dark = |px: &[u8]| {
+        (0..W * H)
+            .filter(|i| px[(i * 4 + 1) as usize] < 128)
+            .count()
+    };
+    let at = |x: f32, m: &Material, w: Wind| {
+        drawn_lit(
+            &mut CpuRaster::new(),
+            Shape::Cone,
+            m,
+            w,
+            false,
+            vec3(x, 0.0, 0.0),
+        )
+    };
+    // Just past the right edge of the view, standing still.
+    let mut x = 3.5;
+    while dark(&at(x, &Material::default(), Wind::STILL)) > 0 {
+        x += 0.05;
+    }
+    // Its box clear of the view, its far corners too.
+    x += 0.8;
+    assert_eq!(dark(&at(x, &sapling, Wind::STILL)), 0);
+    // Blown left, its crown leans into the view and is drawn.
+    let leaning = dark(&at(x, &sapling, LEFTWARD));
+    assert!(
+        leaning > 10,
+        "{leaning} pixels of the crown blown into view at {x}"
+    );
 }

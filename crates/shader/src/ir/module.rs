@@ -4784,23 +4784,30 @@ t = float4(a0 * t.x + a1 * t.y + a2 * t.z, t.w * sk);
 }
 
 /// The vertex in the world swayed by the frame's wind, where its material
-/// asks (`MATERIAL_SWAY`), as `viso_gpu_abi::scene::sway` moves it.
+/// asks (`MATERIAL_SWAY`), as `viso_gpu_abi::scene::sway` moves it, and the
+/// `bend` its normal turns by.
 macro_rules! scene_sway {
     () => {
         "\
+float3 bend = float3(0.0);
 if ((uint(float4(material.mode).w) & 524288u) != 0u) {
     float4 sw = float4(material.sway);
     float4 wa = float4(u.wind[0]);
     float4 wb = float4(u.wind[1]);
     if (wa.z > 0.0) {
         float sh = max(sw.y, 0.001);
-        float reach = clamp((world.y - r1.w) / sh, 0.0, 1.5);
+        float rise = (world.y - r1.w) / sh;
+        float reach = clamp(rise, 0.0, 1.5);
         float3 at = float3(r0.w, r1.w, r2.w);
         if (sw.w > 0.5) {
             reach = clamp(float2(v.uv).y, 0.0, 1.0);
             at = world;
         }
         float gust = sin(wa.w * (wa.x * at.x + wa.y * at.z) - wb.x) * 0.5 + 0.5;
+        if (sw.w <= 0.5 && rise > 0.0 && rise < 1.5) {
+            float slope = wa.z * sw.x * (0.4 + 0.6 * gust) * 2.0 * rise;
+            bend = float3(wa.x * slope, 0.0, wa.y * slope);
+        }
         float push = wa.z * sw.x * sh * (0.4 + 0.6 * gust) * reach * reach;
         float shiver = sin(wb.y + (world.x * 1.7 + world.y * 2.3 + world.z * 1.3) * 2.0)
             * sw.z * wa.z * sh * 0.03 * reach;
@@ -4839,7 +4846,9 @@ VOut out;
 out.position = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
     + float4(u.view_proj2) * world.z + float4(u.view_proj3);
 out.world = world;
-out.normal = (cross(c1, c2) * n.x + cross(c2, c0) * n.y + cross(c0, c1) * n.z) * side;
+float3 wn = (cross(c1, c2) * n.x + cross(c2, c0) * n.y + cross(c0, c1) * n.z) * side;
+// A swayed plant's surface sheared along the wind: its normal tilts back.
+out.normal = wn - float3(0.0, dot(bend, wn), 0.0);
 out.tangent = float4(c0 * t.x + c1 * t.y + c2 * t.z, t.w * side);
 out.uv = float2(v.uv);
 out.color = float4(inst.color);
