@@ -2621,9 +2621,9 @@ fn widen(old: I64) -> F64 { old as F64 }
             checked at compile time, so the package knows every asset it ships. It takes \
             exactly one argument, a string literal without interpolation; the path is relative \
             to `assets/` and may not climb out of it; the file must exist and be an image, an SVG, \
-            a video, a glTF model or a WAV sound. A compile without an assets directory, and a record \
-            expression building an `ImageAsset`, `SvgAsset`, `VideoAsset`, `ModelAsset` or \
-            `SoundAsset` directly, are also \
+            a video, a glTF model, a sound or a `.cube` colour table. A compile without an assets \
+            directory, and a record expression building an `ImageAsset`, `SvgAsset`, \
+            `VideoAsset`, `ModelAsset`, `SoundAsset` or `LookAsset` directly, are also \
             rejected. To choose between assets \
             at run time, branch between `asset(\"...\")` values.",
         example: Example::Source(

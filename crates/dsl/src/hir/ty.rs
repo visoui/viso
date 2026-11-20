@@ -522,6 +522,7 @@ impl Ty {
             SchemaTy::ModelAsset => Ty::named(crate::resolve::prelude::model_record()),
             SchemaTy::SoundAsset => Ty::named(crate::resolve::prelude::sound_record()),
             SchemaTy::ImageAsset => Ty::named(crate::resolve::prelude::image_record()),
+            SchemaTy::LookAsset => Ty::named(crate::resolve::prelude::look_record()),
         }
     }
 

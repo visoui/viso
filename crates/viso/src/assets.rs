@@ -357,9 +357,12 @@ pub(crate) fn decode(
         return raster(viso_image::texture::read(bytes)?);
     }
     match AssetFormat::sniff(bytes).map(|format| (format, format.kind())) {
-        // A video plays through the platform's player, and a sound through
-        // the game that plays it, never decoded here.
-        Some((format, AssetKind::Video | AssetKind::Audio)) => Err(AssetError::Kind(format)),
+        // A video plays through the platform's player, a sound through the
+        // game that plays it and a colour table through the game it grades,
+        // never decoded here.
+        Some((format, AssetKind::Video | AssetKind::Audio | AssetKind::Look)) => {
+            Err(AssetError::Kind(format))
+        }
         #[cfg(not(viso_converted_rasters))]
         Some((_, AssetKind::Raster)) => {
             raster(viso_render::asset::decode_raster_for(bytes, sampled)?)

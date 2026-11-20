@@ -239,13 +239,15 @@ export record DateTime { date: Date; time: Time }
 // Assets: only `asset("…")` makes an `ImageAsset` (a raster), which an `Image`
 // shows, an `SvgAsset`, which an `Svg` shows, a `VideoAsset` (MP4,
 // QuickTime, WebM, Matroska), which a `Video` plays, a `ModelAsset` (glTF),
-// which a game's entity is drawn as, or a `SoundAsset` (WAV), which a game
-// plays.
+// which a game's entity is drawn as, a `SoundAsset` (WAV), which a game
+// plays, or a `LookAsset` (a `.cube` colour table), which a game's picture
+// is graded through.
 export record ImageAsset { resource: I64 }
 export record SvgAsset { resource: I64 }
 export record VideoAsset { resource: I64 }
 export record ModelAsset { resource: I64 }
 export record SoundAsset { resource: I64 }
+export record LookAsset { resource: I64 }
 export enum ImageFit { contain; cover; fill; tile }
 // Which way a `CameraView`'s camera faces: toward the user, away, or
 // wherever it is put.

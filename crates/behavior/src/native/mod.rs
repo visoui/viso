@@ -78,8 +78,8 @@ pub use timers::Timers;
 #[cfg(feature = "std")]
 pub use timers::sleep;
 pub use value::{
-    Applied, Generic, ImageRef, KernelFn, ModelRef, NativeData, NativeHandle, NativeObject,
-    NativeValue, Obj, SoundRef, Ticks, TypeArg, TypeKey, TypeKeys,
+    Applied, Generic, ImageRef, KernelFn, LookRef, ModelRef, NativeData, NativeHandle,
+    NativeObject, NativeValue, Obj, SoundRef, Ticks, TypeArg, TypeKey, TypeKeys,
 };
 pub use vector::{
     QUAT_PATH, Quat, VEC2_PATH, VEC3_PATH, VEC4_PATH, Vec2, Vec3, Vec4, axis_angle, compose, rotate,
@@ -269,6 +269,9 @@ pub enum SchemaTy {
     /// A sound asset: the prelude `SoundAsset` that `asset("….wav")` makes,
     /// an aggregate of its resource id ([`SoundRef`]).
     SoundAsset,
+    /// A colour table asset: the prelude `LookAsset` that `asset("….cube")`
+    /// makes, an aggregate of its resource id ([`LookRef`]).
+    LookAsset,
 }
 
 impl fmt::Display for SchemaTy {
@@ -328,6 +331,7 @@ impl fmt::Display for SchemaTy {
             SchemaTy::ModelAsset => f.write_str("ModelAsset"),
             SchemaTy::SoundAsset => f.write_str("SoundAsset"),
             SchemaTy::ImageAsset => f.write_str("ImageAsset"),
+            SchemaTy::LookAsset => f.write_str("LookAsset"),
             SchemaTy::Action => f.write_str("Action"),
             SchemaTy::Derived(name) => f.write_str(name),
         }

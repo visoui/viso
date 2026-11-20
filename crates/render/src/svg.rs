@@ -121,7 +121,9 @@ pub fn decode_asset(bytes: &AssetBytes) -> Result<DecodedAsset, AssetError> {
         AssetKind::Vector => parse_svg(bytes)
             .map(|scene| DecodedAsset::Vector(scene.into_vector()))
             .map_err(|error| AssetError::Decode(error.to_string())),
-        AssetKind::Video | AssetKind::Model | AssetKind::Audio => Err(AssetError::Kind(format)),
+        AssetKind::Video | AssetKind::Model | AssetKind::Audio | AssetKind::Look => {
+            Err(AssetError::Kind(format))
+        }
     }
 }
 

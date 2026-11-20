@@ -87,6 +87,9 @@ pub enum AssetFormat {
     /// An MPEG audio Layer III sound.
     Mp3,
     Flac,
+    /// An Adobe `.cube` colour table: a 3D grid or a 1D curve over display
+    /// colour, as text.
+    Cube,
 }
 
 /// How an asset draws.
@@ -103,6 +106,9 @@ pub enum AssetKind {
     Model,
     /// Sound samples a player mixes; it draws nothing.
     Audio,
+    /// A colour table a scene's picture is graded through; it draws nothing
+    /// itself.
+    Look,
 }
 
 impl AssetFormat {
@@ -186,8 +192,15 @@ impl AssetFormat {
         // often first; the arrays every model has stand in for one written
         // later.
         let gltf = ["\"asset\"", "\"accessors\"", "\"bufferViews\""];
-        (text.starts_with('{') && gltf.iter().any(|key| text.contains(key)))
-            .then_some(AssetFormat::Gltf)
+        if text.starts_with('{') && gltf.iter().any(|key| text.contains(key)) {
+            return Some(AssetFormat::Gltf);
+        }
+        // A colour table names its size on a line of its own, after a
+        // title, comments and its domain if any.
+        text.lines()
+            .map(str::trim_start)
+            .any(|line| line.starts_with("LUT_3D_SIZE") || line.starts_with("LUT_1D_SIZE"))
+            .then_some(AssetFormat::Cube)
     }
 
     pub const fn kind(self) -> AssetKind {
@@ -197,6 +210,7 @@ impl AssetFormat {
                 AssetKind::Video
             }
             AssetFormat::Gltf => AssetKind::Model,
+            AssetFormat::Cube => AssetKind::Look,
             AssetFormat::Wav | AssetFormat::Ogg | AssetFormat::Mp3 | AssetFormat::Flac => {
                 AssetKind::Audio
             }
@@ -228,6 +242,7 @@ impl AssetFormat {
             AssetFormat::Ogg => "Ogg",
             AssetFormat::Mp3 => "MP3",
             AssetFormat::Flac => "FLAC",
+            AssetFormat::Cube => "Cube LUT",
         }
     }
 }
@@ -450,5 +465,15 @@ mod tests {
         // A JPEG's marker and a free-format frame are not MP3.
         assert_eq!(sniff(&[0xff, 0xfb, 0x00, 0x64]), None);
         assert_ne!(sniff(&[0xff, 0xd8, 0xff, 0xe0]), Some(AssetFormat::Mp3));
+    }
+
+    #[test]
+    fn a_colour_table_is_known_by_its_size_line() {
+        let sniff = AssetFormat::sniff;
+        let cube = b"TITLE \"warm\"\n# a comment\nDOMAIN_MIN 0 0 0\nLUT_3D_SIZE 2\n0 0 0\n";
+        assert_eq!(sniff(cube), Some(AssetFormat::Cube));
+        assert_eq!(sniff(b"LUT_1D_SIZE 4\n0 0 0\n"), Some(AssetFormat::Cube));
+        assert_eq!(AssetFormat::Cube.kind(), AssetKind::Look);
+        assert_eq!(sniff(b"TITLE \"no size\"\n0 0 0\n"), None);
     }
 }

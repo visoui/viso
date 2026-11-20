@@ -60,8 +60,8 @@ use core::cell::RefCell;
 
 use super::world::{BodyKind, Bundle, EntityId, GameWorld, Tag};
 use viso_behavior::native::{
-    Determinism, NativeData, NativeError, NativeFunction, NativeLibrary, NativeObject, NativeType,
-    Obj, SoundRef, Ticks, Vec3,
+    Determinism, LookRef, NativeData, NativeError, NativeFunction, NativeLibrary, NativeObject,
+    NativeType, Obj, SoundRef, Ticks, Vec3,
 };
 use viso_behavior::schema_enum;
 
@@ -310,7 +310,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 101] = [
+static KIT_METHODS: [NativeFunction; 102] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -728,6 +728,14 @@ static KIT_METHODS: [NativeFunction; 101] = [
     .presentation(),
     viso_behavior::native!(action "glow_tint" |_cx, this: Obj<Kit>, color: Vec3| -> () {
         this.stage().look_mut().glow_tint = [color.x, color.y, color.z].map(|c| c.max(0.0));
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "lut" |_cx, this: Obj<Kit>, table: LookRef, amount: f32| -> () {
+        let mut stage = this.stage();
+        let look = stage.look_mut();
+        look.lut = table.0;
+        look.lut_amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 0.0 };
         Ok(())
     })
     .presentation(),

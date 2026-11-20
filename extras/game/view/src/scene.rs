@@ -27,9 +27,10 @@ use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
 use viso_ui::scene3d::{
-    Camera, DepthOfField, Dither, Grade, Light, Lighting, LinearStraight, MaterialId, MotionBlur,
-    Outline, Post, Projection, Quality, QualityGovernor, SceneBodies, SceneFrame, SceneGroup,
-    SceneInstance, SceneMesh, SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine, vec3,
+    Camera, ColorLut, DepthOfField, Dither, Grade, Light, Lighting, LinearStraight, MaterialId,
+    MotionBlur, Outline, Post, Projection, Quality, QualityGovernor, SceneBodies, SceneFrame,
+    SceneGroup, SceneInstance, SceneMesh, SceneSprite, SceneVertex, Shape, ToneCurve, Vec3, affine,
+    vec3,
 };
 use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
@@ -660,6 +661,9 @@ pub struct WorldScene {
     /// placing it, and whether they were drawn flat.
     carved: Vec<(crate::carve::CarvedBody, Arc<SceneMesh>, Arc<SceneGroup>)>,
     carved_flat: bool,
+    /// The colour table the look names, by its resource, once read: `None`
+    /// for one that does not parse.
+    lut: Option<(u64, Option<Arc<ColorLut>>)>,
     /// The entities their ragdolls' bodies pose.
     ragdolls: crate::ragdoll::Ragdolls,
     shapes: Vec<DebugShape>,
@@ -1223,6 +1227,11 @@ impl WorldScene {
     ) -> bool {
         let stage = scheduler.stage();
         let view = view.unwrap_or_else(|| stage.view());
+        // A table read since the look named it grades the next picture.
+        let lut = stage.look().lut;
+        let lut_read = lut != 0
+            && self.lut.as_ref().is_none_or(|(id, _)| *id != lut)
+            && self.read_lut(lut, models.as_ref().map(|m| m.asset));
         self.slots.sync(scheduler.world());
         let alpha = scheduler.frame_alpha();
         let slots = &self.slots;
@@ -1344,6 +1353,7 @@ impl WorldScene {
             && same_softs
             && same_tubes
             && same_carved
+            && !lut_read
             && same_shapes
             && same_lights
             && same_bars
@@ -1478,6 +1488,16 @@ impl WorldScene {
         self.post = stage.post();
         self.look = *stage.look();
         frame.post = looked(post_of(view.flat, self.post), &self.look);
+        frame.lut = self
+            .lut
+            .as_ref()
+            .filter(|(id, _)| *id == self.look.lut && self.look.lut_amount > 0.0)
+            .and_then(|(_, t)| t.clone());
+        frame.post.grade.lut_amount = if frame.lut.is_some() {
+            self.look.lut_amount
+        } else {
+            0.0
+        };
         self.gpu_cull = stage.gpu_cull();
         frame.gpu_cull = self.gpu_cull;
         self.detail = detail_of(&stage);
@@ -1676,6 +1696,36 @@ impl WorldScene {
                 frame.push_light(light_of(l));
             }
         }
+        true
+    }
+
+    /// Reads the colour table of resource `id` from `asset`, whether it
+    /// did: held once read, `None` and reported when it does not parse; left
+    /// to read again on a later fill while the view has not shipped it.
+    pub(crate) fn read_lut(
+        &mut self,
+        id: u64,
+        asset: Option<&dyn Fn(ResourceId) -> Option<Asset>>,
+    ) -> bool {
+        let Some(asset) = asset.and_then(|a| a(ResourceId(id))) else {
+            return false;
+        };
+        let viso_ui::AssetSource::Bytes(bytes) = &asset.source else {
+            return false;
+        };
+        let table = core::str::from_utf8(bytes)
+            .map_err(|_| "it is not UTF-8 text".to_owned())
+            .and_then(|text| ColorLut::from_cube(text).map_err(|e| e.to_string()));
+        let table = match table {
+            Ok(t) => Some(Arc::new(t)),
+            Err(why) => {
+                viso_view::queue_session_fault(format!(
+                    "a look asset ({id:016x}) does not grade: {why}"
+                ));
+                None
+            }
+        };
+        self.lut = Some((id, table));
         true
     }
 
@@ -3367,6 +3417,90 @@ system Looks implements QuickGame {
 
         assert_eq!(looked(Post::GLOW, &StageLook::NONE), Post::GLOW);
         assert!(StageLook::named("film").is_some() && StageLook::named("sepia").is_none());
+    }
+
+    /// A look naming a `.cube` table grades the picture through it once the
+    /// view has shipped it, by its amount; one that does not parse is
+    /// reported and grades nothing.
+    #[test]
+    fn a_look_asset_grades_the_picture_through_its_table() {
+        let source = "
+import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
+system Graded implements QuickGame {
+    action start(cx: QuickStart) {
+        cx.kit.lut(asset(\"looks/invert.cube\"), 0.75);
+    }
+    action fixed(frame: QuickFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let catalog = viso_dsl::assets::AssetCatalog::of(
+            "/nonexistent/assets".into(),
+            [(
+                "looks/invert.cube".to_owned(),
+                viso_dsl::assets::AssetFormat::Cube,
+            )],
+        );
+        let profile = viso_dsl::hir::TargetProfile {
+            assets: Some(std::rc::Rc::new(catalog)),
+            ..Default::default()
+        };
+        let compiled =
+            viso_dsl::frontend::compile_file_for(source, &origin, viso_game::natives(), profile);
+        let errors: Vec<_> = compiled.errors().collect();
+        assert!(errors.is_empty(), "{errors:#?}");
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let game = Scheduler::new(vm).expect("a game");
+        let id = ResourceId::of("looks/invert.cube").0;
+        assert_eq!(game.stage().look().lut, id);
+
+        // Not shipped yet: nothing graded.
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert!(frame.lut.is_none());
+        assert_eq!(frame.post.grade.lut_amount, 0.0);
+
+        let mut cube = String::from("TITLE \"invert\"\nLUT_3D_SIZE 2\n");
+        for b in 0..2 {
+            for g in 0..2 {
+                for r in 0..2 {
+                    cube += &format!("{} {} {}\n", 1 - r, 1 - g, 1 - b);
+                }
+            }
+        }
+        let shipped = |bytes: Vec<u8>| move |_: ResourceId| Some(Asset::bytes(bytes.clone()));
+        let mut scene = WorldScene::default();
+        assert!(scene.read_lut(id, Some(&shipped(cube.into_bytes()))));
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        let table = frame.lut.clone().expect("the table");
+        assert_eq!(table.size(), 2);
+        assert_eq!(table.sample([0.25, 0.5, 1.0]), [0.75, 0.5, 0.0]);
+        assert_eq!(frame.post.grade.lut_amount, 0.75);
+        assert!(
+            !scene.fill(&game, None, &mut frame),
+            "a still look draws nothing new"
+        );
+
+        let mut scene = WorldScene::default();
+        assert!(scene.read_lut(id, Some(&shipped(b"LUT_3D_SIZE 2\n0 0\n".to_vec()))));
+        let faults = viso_view::take_session_faults();
+        assert!(
+            faults.iter().any(|f| f.contains("does not grade")),
+            "{faults:?}"
+        );
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert!(frame.lut.is_none() && frame.post.grade.lut_amount == 0.0);
     }
 
     fn game_of(source: &str) -> Scheduler {

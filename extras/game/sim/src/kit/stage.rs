@@ -293,6 +293,10 @@ pub struct StageLook {
     /// The fraction of the height black bars cover at the top and at the
     /// bottom each, in `0..=0.5`: a letterbox.
     pub bars: f32,
+    /// A colour table the picture is graded through last (the resource of
+    /// an `asset("….cube")`, `0` none), and how much, in `0..=1`.
+    pub lut: u64,
+    pub lut_amount: f32,
 }
 
 impl StageLook {
@@ -315,6 +319,8 @@ impl StageLook {
         creases: false,
         motion_blur: 0.0,
         glow_tint: [1.0; 3],
+        lut: 0,
+        lut_amount: 0.0,
         bars: 0.0,
     };
 

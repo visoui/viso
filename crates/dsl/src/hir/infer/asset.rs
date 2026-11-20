@@ -1,7 +1,8 @@
 //! The `asset("…")` built-in: a string literal naming a file under the
 //! package's `assets/`, checked when compiling, and typed by the file's format —
 //! an `ImageAsset` for a raster, an `SvgAsset` for an SVG, a `VideoAsset` for a
-//! video, a `ModelAsset` for a glTF model (`E3713` otherwise).
+//! video, a `ModelAsset` for a glTF model, a `SoundAsset` for a sound, a
+//! `LookAsset` for a `.cube` colour table (`E3713` otherwise).
 
 use super::InferCx;
 use super::interpolation::string_literal;
@@ -10,7 +11,9 @@ use crate::assets::{AssetIssue, AssetUse};
 use crate::ast::{AstNode, Expr};
 use crate::diag::{Applicability, Diagnostic, Fix, TextEdit};
 use crate::hir::ty::Ty;
-use crate::resolve::prelude::{image_record, model_record, sound_record, svg_record, video_record};
+use crate::resolve::prelude::{
+    image_record, look_record, model_record, sound_record, svg_record, video_record,
+};
 use crate::syntax::SyntaxNode;
 use viso_schema::resource::{AssetFormat, AssetKind, ResourceId, normalize_path};
 
@@ -36,11 +39,12 @@ pub(crate) fn asset_record(format: AssetFormat) -> crate::resolve::SymbolId {
         AssetKind::Video => video_record(),
         AssetKind::Model => model_record(),
         AssetKind::Audio => sound_record(),
+        AssetKind::Look => look_record(),
     }
 }
 
 impl InferCx<'_> {
-    /// Types `asset(path)`: an `ImageAsset`, `SvgAsset`, `VideoAsset`, `ModelAsset` or `SoundAsset` by the
+    /// Types `asset(path)`: an `ImageAsset`, `SvgAsset`, `VideoAsset`, `ModelAsset`, `SoundAsset` or `LookAsset` by the
     /// format of the file `path` names, which must be a string literal under `assets/`.
     pub(super) fn check_asset(&mut self, args: &[Expr], node: &SyntaxNode) -> Ty {
         let [arg] = args else {

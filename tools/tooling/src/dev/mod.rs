@@ -2510,8 +2510,8 @@ pub fn random_hex() -> String {
 /// Whether `bytes` decode as the app decodes an asset: a raster image to
 /// texels, an SVG to a document; why not. A video's container is taken as
 /// sniffed: the platform's player decodes it, only when it plays; a glTF
-/// model and a sound as sniffed too, the app decoding them when a scene
-/// draws one or a game plays the other.
+/// model, a sound and a colour table as sniffed too, the app decoding them
+/// when a scene draws one, a game plays one or grades its picture.
 fn check_asset(bytes: &[u8]) -> Result<(), String> {
     use viso_schema::resource::{AssetFormat, AssetKind};
     match AssetFormat::sniff(bytes).map(AssetFormat::kind) {
@@ -2521,7 +2521,7 @@ fn check_asset(bytes: &[u8]) -> Result<(), String> {
         Some(AssetKind::Vector) => viso_svg::parse(bytes)
             .map(drop)
             .map_err(|error| error.to_string()),
-        Some(AssetKind::Video | AssetKind::Model | AssetKind::Audio) => Ok(()),
+        Some(AssetKind::Video | AssetKind::Model | AssetKind::Audio | AssetKind::Look) => Ok(()),
         None => Err(viso_image::AssetError::Format.to_string()),
     }
 }

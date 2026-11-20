@@ -120,7 +120,8 @@ impl InferCx<'_> {
                 || id == crate::resolve::prelude::svg_record()
                 || id == crate::resolve::prelude::video_record()
                 || id == crate::resolve::prelude::model_record()
-                || id == crate::resolve::prelude::sound_record())
+                || id == crate::resolve::prelude::sound_record()
+                || id == crate::resolve::prelude::look_record())
         {
             let name = self.describe(&Ty::named(id));
             self.diagnostics.push(Diagnostic::error(

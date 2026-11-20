@@ -151,6 +151,12 @@ asset_ref!(
     SoundAsset
 );
 asset_ref!(
+    /// A colour table asset ([`SchemaTy::LookAsset`]), from
+    /// `asset("….cube")`.
+    LookRef,
+    LookAsset
+);
+asset_ref!(
     /// A raster image asset ([`SchemaTy::ImageAsset`]), from
     /// `asset("….png")`.
     ImageRef,

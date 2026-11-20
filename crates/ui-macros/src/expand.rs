@@ -476,7 +476,7 @@ pub fn asset(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         }
         let format = AssetFormat::sniff(&head).ok_or_else(|| {
             fail(format!(
-                "`assets/{path}` is not an image, SVG, video or glTF file"
+                "`assets/{path}` is not an image, SVG, video, glTF, sound or `.cube` file"
             ))
         })?;
         let (file, kind) = viso_dsl::assets::embedded_asset(&dir, &path, format);
@@ -492,6 +492,7 @@ pub fn asset(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             AssetKind::Video => quote! { Video },
             AssetKind::Model => quote! { Model },
             AssetKind::Audio => quote! { Audio },
+            AssetKind::Look => quote! { Look },
         };
         Ok(quote! {{
             #overlay
