@@ -71,8 +71,8 @@ use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
 use crate::program::{PROGRAM_TEXTURES, ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
-    CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode, PipelineDesc,
-    SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
+    CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode, MULTIVIEW_VARIANT,
+    PipelineDesc, SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::scene::{self, SceneInstance};
@@ -136,6 +136,13 @@ struct VulkanTexture {
     depth_framebuffer: Option<(TextureId, vk::Framebuffer)>,
     /// A texture pictures are converted into.
     converted: Option<Converted>,
+    /// The layers of `image` this texture is, the first and how many: all
+    /// of a texture's or an array's, one of a layer's.
+    layers: (u32, u32),
+    /// An array's layer textures, destroyed with it.
+    layer_ids: Vec<TextureId>,
+    /// A layer of an array, whose image and memory are the array's.
+    borrowed: bool,
 }
 
 /// What a texture pictures are converted into keeps: its UNORM view, the
@@ -293,6 +300,8 @@ struct RenderPassEntry {
     format: vk::Format,
     clear: bool,
     depth: Option<vk::Format>,
+    /// Draws both layers of its attachments, a view each.
+    views: bool,
     pass: vk::RenderPass,
 }
 
@@ -697,6 +706,16 @@ impl VulkanBackend {
             device_enabled.push(khr::external_memory_fd::NAME.as_ptr());
             device_enabled.push(ext::external_memory_dma_buf::NAME.as_ptr());
         }
+        // Two views a pass, core since 1.1, where the device has it.
+        let multiview = device_1_1 && {
+            let mut views = vk::PhysicalDeviceMultiviewFeatures::default();
+            let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut views);
+            // SAFETY: `physical` is a device of the live `instance`, and `all`
+            // chains only the multiview features, which outlive the call.
+            unsafe { instance.get_physical_device_features2(physical, &mut all) };
+            views.multiview == vk::TRUE
+        };
+        let mut multiview_on = vk::PhysicalDeviceMultiviewFeatures::default().multiview(true);
         let mut conversion = vk::PhysicalDeviceSamplerYcbcrConversionFeatures::default()
             .sampler_ycbcr_conversion(true);
         let mut device_info = vk::DeviceCreateInfo::default()
@@ -705,6 +724,9 @@ impl VulkanBackend {
             .enabled_features(&features);
         if ycbcr {
             device_info = device_info.push_next(&mut conversion);
+        }
+        if multiview {
+            device_info = device_info.push_next(&mut multiview_on);
         }
         if present_wait {
             device_info = device_info
@@ -807,8 +829,8 @@ impl VulkanBackend {
                 coverage_paths: false,
                 encodes_packed: false,
                 renders_half_float: true,
-                texture_arrays: false,
-                multiview: false,
+                texture_arrays: true,
+                multiview,
                 sampled,
             },
             retire_queue: RetireQueue::new(),
@@ -861,14 +883,17 @@ impl VulkanBackend {
         );
         self.ensure_recording();
         let tex = self.texture(id);
-        let (image, width, height) = (tex.image, tex.width, tex.height);
+        let (image, width, height, layers) = (tex.image, tex.width, tex.height, tex.layers);
         let size = tex.format.data_size(width, height) as u64;
         let aspect = aspect_of(tex.format);
         let (buffer, memory, ptr) =
             self.create_host_buffer(size.max(1), vk::BufferUsageFlags::TRANSFER_DST);
         let cmd = self.slots[self.slot].draw;
         let region = vk::BufferImageCopy::default()
-            .image_subresource(subresource_layers(aspect))
+            .image_subresource(vk::ImageSubresourceLayers {
+                base_array_layer: layers.0,
+                ..subresource_layers(aspect)
+            })
             .image_extent(vk::Extent3D {
                 width,
                 height,
@@ -876,13 +901,14 @@ impl VulkanBackend {
             });
         // SAFETY: `cmd` is in the recording state; `image` is a live texture
         // resting in SHADER_READ_ONLY_OPTIMAL with TRANSFER_SRC usage, and
-        // `buffer` holds `size` bytes, the whole mip 0.
+        // `buffer` holds `size` bytes, the whole mip 0 of its first layer.
         unsafe {
-            transition(
+            transition_layers(
                 &self.device,
                 cmd,
                 image,
                 aspect,
+                layers,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             );
@@ -893,11 +919,12 @@ impl VulkanBackend {
                 buffer,
                 &[region],
             );
-            transition(
+            transition_layers(
                 &self.device,
                 cmd,
                 image,
                 aspect,
+                layers,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             );
@@ -1001,6 +1028,19 @@ impl VulkanBackend {
 
     /// A texture of `levels` mip levels, every one cleared.
     fn new_texture_levels(&mut self, desc: &TextureDesc, mutable: bool, levels: u32) -> TextureId {
+        self.new_image(desc, mutable, levels, 1)
+    }
+
+    /// A texture of `levels` mip levels and `layers` layers, every one
+    /// cleared; an array's view spans its layers.
+    fn new_image(
+        &mut self,
+        desc: &TextureDesc,
+        mutable: bool,
+        levels: u32,
+        layers: u32,
+    ) -> TextureId {
+        let layers = layers.max(1);
         let format = vk_format(desc.format);
 
         let aspect = aspect_of(desc.format);
@@ -1029,7 +1069,7 @@ impl VulkanBackend {
                 depth: 1,
             })
             .mip_levels(levels.max(1))
-            .array_layers(1)
+            .array_layers(layers)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage)
@@ -1060,7 +1100,7 @@ impl VulkanBackend {
                 .expect("failed to bind Vulkan image memory");
             (image, memory)
         };
-        let view = self.create_view(image, format, aspect);
+        let view = self.create_layer_view(image, format, aspect, (0, layers));
         // A depth render target only ever serves as a pass's attachment.
         let rest = if depth && desc.render_target {
             vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
@@ -1075,15 +1115,16 @@ impl VulkanBackend {
         // SAFETY: `cmd` is recording; the image is fresh (UNDEFINED) and has
         // TRANSFER_DST usage.
         unsafe {
-            transition(
+            transition_layers(
                 &self.device,
                 cmd,
                 image,
                 aspect,
+                (0, layers),
                 vk::ImageLayout::UNDEFINED,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             );
-            let range = [subresource_range(aspect)];
+            let range = [layer_range(aspect, (0, layers))];
             if depth {
                 self.device.cmd_clear_depth_stencil_image(
                     cmd,
@@ -1101,11 +1142,12 @@ impl VulkanBackend {
                     &range,
                 );
             }
-            transition(
+            transition_layers(
                 &self.device,
                 cmd,
                 image,
                 aspect,
+                (0, layers),
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 rest,
             );
@@ -1122,6 +1164,9 @@ impl VulkanBackend {
                 framebuffer: vk::Framebuffer::null(),
                 depth_framebuffer: None,
                 converted: None,
+                layers: (0, layers),
+                layer_ids: Vec::new(),
+                borrowed: false,
             })
             .into()
     }
@@ -1916,19 +1961,30 @@ impl VulkanBackend {
         clear: bool,
         depth: Option<vk::Format>,
     ) -> vk::RenderPass {
-        if let Some(e) = self
-            .render_passes
-            .iter()
-            .find(|e| e.format == format && e.clear == clear && e.depth == depth)
-        {
+        self.views_pass(format, clear, depth, false)
+    }
+
+    /// [`render_pass`](Self::render_pass), drawing both layers of its
+    /// attachments, a view each, where `views` says so.
+    fn views_pass(
+        &mut self,
+        format: vk::Format,
+        clear: bool,
+        depth: Option<vk::Format>,
+        views: bool,
+    ) -> vk::RenderPass {
+        if let Some(e) = self.render_passes.iter().find(|e| {
+            e.format == format && e.clear == clear && e.depth == depth && e.views == views
+        }) {
             return e.pass;
         }
-        // SAFETY: the device is live.
-        let pass = unsafe { create_render_pass(&self.device, format, clear, depth) };
+        // SAFETY: the device is live, and has multiview where `views` is set.
+        let pass = unsafe { create_render_pass(&self.device, format, clear, depth, views) };
         self.render_passes.push(RenderPassEntry {
             format,
             clear,
             depth,
+            views,
             pass,
         });
         pass
@@ -2320,10 +2376,11 @@ impl VulkanBackend {
         vertex_input: &vk::PipelineVertexInputStateCreateInfo<'_>,
         layout: vk::PipelineLayout,
     ) -> Result<vk::Pipeline, vk::Result> {
-        let render_pass = self.render_pass(
+        let render_pass = self.views_pass(
             vk_format(desc.color_format),
             true,
             desc.depth.map(|d| vk_format(d.format)),
+            desc.variant & MULTIVIEW_VARIANT != 0,
         );
         // SAFETY: forwarded from the caller; the render pass is live.
         unsafe {
@@ -2666,6 +2723,30 @@ impl VulkanBackend {
             .expect("failed to create a Vulkan image view")
     }
 
+    /// A view of `layers` of `image` (the first and how many): an array's
+    /// where there are more than one.
+    fn create_layer_view(
+        &self,
+        image: vk::Image,
+        format: vk::Format,
+        aspect: vk::ImageAspectFlags,
+        layers: (u32, u32),
+    ) -> vk::ImageView {
+        let info = vk::ImageViewCreateInfo::default()
+            .image(image)
+            .view_type(if layers.1 > 1 {
+                vk::ImageViewType::TYPE_2D_ARRAY
+            } else {
+                vk::ImageViewType::TYPE_2D
+            })
+            .format(format)
+            .subresource_range(layer_range(aspect, layers));
+        // SAFETY: `image` is a live 2D image of `format` holding `layers`;
+        // the view spans its every level.
+        unsafe { self.device.create_image_view(&info, None) }
+            .expect("failed to create a Vulkan image view")
+    }
+
     fn create_framebuffer(
         &self,
         pass: vk::RenderPass,
@@ -2832,8 +2913,9 @@ impl VulkanBackend {
         let clear = matches!(pass.load, LoadOp::Clear(_));
         let depth = pass.depth.map(|d| {
             let t = self.texture(d.texture);
-            (d, t.image, t.view, vk_format(t.format))
+            (d, t.image, t.view, vk_format(t.format), t.layers)
         });
+        let views = matches!(pass.target, RenderTarget::Views(_));
         let (image, aspect, framebuffer, extent, format, texture) = match pass.target {
             RenderTarget::Surface(_) if depth.is_some() => {
                 panic!("a pass with a depth attachment draws into a texture")
@@ -2874,7 +2956,8 @@ impl VulkanBackend {
                 }
                 out
             }
-            RenderTarget::Texture(id) => {
+            // An array's framebuffer draws both its layers, a view each.
+            RenderTarget::Texture(id) | RenderTarget::Views(id) => {
                 let t = self.texture(id);
                 assert!(
                     t.render_target,
@@ -2889,7 +2972,7 @@ impl VulkanBackend {
                 );
                 let fb = match depth {
                     None if fb == vk::Framebuffer::null() => {
-                        let rp = self.render_pass(fmt, true, None);
+                        let rp = self.views_pass(fmt, true, None, views);
                         let fb = self.create_framebuffer(rp, &[view], w, h);
                         self.textures
                             .get_mut(id.into())
@@ -2898,13 +2981,13 @@ impl VulkanBackend {
                         fb
                     }
                     None => fb,
-                    Some((d, _, depth_view, depth_fmt)) => match t.depth_framebuffer {
+                    Some((d, _, depth_view, depth_fmt, _)) => match t.depth_framebuffer {
                         Some((with, fb)) if with == d.texture => fb,
                         old => {
                             if let Some((_, fb)) = old {
                                 self.dead_framebuffers.push((self.current_epoch, fb));
                             }
-                            let rp = self.render_pass(fmt, true, Some(depth_fmt));
+                            let rp = self.views_pass(fmt, true, Some(depth_fmt), views);
                             let fb = self.create_framebuffer(rp, &[view, depth_view], w, h);
                             self.textures
                                 .get_mut(id.into())
@@ -2923,11 +3006,12 @@ impl VulkanBackend {
                 // SAFETY: `cmd` is recording; the texture rests in
                 // SHADER_READ_ONLY_OPTIMAL between commands.
                 unsafe {
-                    transition(
+                    transition_layers(
                         &self.device,
                         cmd,
                         t.image,
                         vk::ImageAspectFlags::COLOR,
+                        t.layers,
                         old,
                         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     );
@@ -2944,25 +3028,26 @@ impl VulkanBackend {
                     Some(id),
                 )
             }
-            RenderTarget::Views(_) => unreachable!("this device draws one view a pass"),
         };
-        if let Some((_, depth_image, _, _)) = depth {
+        let layers = texture.map_or((0, 1), |id| self.texture(id).layers);
+        if let Some((_, depth_image, _, _, depth_layers)) = depth {
             // SAFETY: `cmd` is recording outside a render pass; a depth
             // render target rests in DEPTH_STENCIL_ATTACHMENT_OPTIMAL. The
             // barrier orders the previous pass's depth writes before this
             // pass's clear.
             unsafe {
-                transition(
+                transition_layers(
                     &self.device,
                     cmd,
                     depth_image,
                     vk::ImageAspectFlags::DEPTH,
+                    depth_layers,
                     vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                     vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                 );
             }
         }
-        let render_pass = self.render_pass(format, clear, depth.map(|d| d.3));
+        let render_pass = self.views_pass(format, clear, depth.map(|d| d.3), views);
         let clear_values = [
             vk::ClearValue {
                 color: vk::ClearColorValue {
@@ -3015,11 +3100,12 @@ impl VulkanBackend {
         unsafe {
             self.device.cmd_end_render_pass(cmd);
             if texture.is_some() {
-                transition(
+                transition_layers(
                     &self.device,
                     cmd,
                     image,
                     aspect,
+                    layers,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 );
@@ -3288,6 +3374,43 @@ impl GpuBackend for VulkanBackend {
 
     fn create_texture(&mut self, desc: &TextureDesc) -> TextureId {
         self.new_texture(desc, false)
+    }
+
+    fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId {
+        let id = self.new_image(desc, false, 1, layers);
+        let t = self.texture(id);
+        let (image, format, aspect) = (t.image, vk_format(t.format), aspect_of(t.format));
+        let layer_ids = (0..layers.max(1))
+            .map(|k| {
+                let view = self.create_layer_view(image, format, aspect, (k, 1));
+                let t = self.texture(id);
+                let layer = VulkanTexture {
+                    image,
+                    memory: vk::DeviceMemory::null(),
+                    view,
+                    format: t.format,
+                    width: t.width,
+                    height: t.height,
+                    render_target: t.render_target,
+                    framebuffer: vk::Framebuffer::null(),
+                    depth_framebuffer: None,
+                    converted: None,
+                    layers: (k, 1),
+                    layer_ids: Vec::new(),
+                    borrowed: true,
+                };
+                self.textures.insert(layer).into()
+            })
+            .collect();
+        self.textures
+            .get_mut(id.into())
+            .expect("texture handle")
+            .layer_ids = layer_ids;
+        id
+    }
+
+    fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId {
+        self.texture(array).layer_ids[layer as usize]
     }
 
     fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId {
@@ -3564,7 +3687,12 @@ impl GpuBackend for VulkanBackend {
     }
 
     fn destroy_texture(&mut self, id: TextureId) {
-        if self.textures.get(id.into()).is_some() {
+        if let Some(t) = self.textures.get(id.into()) {
+            // An array's layers go first: their views before its image.
+            for layer in t.layer_ids.clone() {
+                self.retire_queue
+                    .retire(ResourceKind::Texture, layer.into(), self.current_epoch);
+            }
             self.retire_queue
                 .retire(ResourceKind::Texture, id.into(), self.current_epoch);
         }
@@ -4381,6 +4509,7 @@ unsafe fn create_render_pass(
     format: vk::Format,
     clear: bool,
     depth: Option<vk::Format>,
+    views: bool,
 ) -> vk::RenderPass {
     let attachments = [
         vk::AttachmentDescription::default()
@@ -4420,12 +4549,21 @@ unsafe fn create_render_pass(
         subpass = subpass.depth_stencil_attachment(&depth_ref);
     }
     let subpasses = [subpass];
-    let info = vk::RenderPassCreateInfo::default()
+    // Views 0 and 1, drawn together.
+    let masks = [0b11];
+    let mut multiview = vk::RenderPassMultiviewCreateInfo::default()
+        .view_masks(&masks)
+        .correlation_masks(&masks);
+    let mut info = vk::RenderPassCreateInfo::default()
         .attachments(&attachments[..1 + usize::from(depth.is_some())])
         .subpasses(&subpasses);
+    if views {
+        info = info.push_next(&mut multiview);
+    }
     // SAFETY: `info` describes a color attachment, and a depth one if named,
-    // used by one subpass; the layouts around them are established by explicit
-    // barriers.
+    // used by one subpass (drawing two views on a device with multiview,
+    // where `views` is set); the layouts around them are established by
+    // explicit barriers.
     unsafe { device.create_render_pass(&info, None) }
         .expect("failed to create a Vulkan render pass")
 }
@@ -4658,7 +4796,7 @@ impl ProgramCompiler for VulkanCompiler {
                     None,
                 )
                 .expect("failed to create a program pipeline layout");
-            let pass = create_render_pass(device, vk_format(desc.color_format), true, None);
+            let pass = create_render_pass(device, vk_format(desc.color_format), true, None, false);
             let result = graphics_pipeline(
                 device,
                 self.cache,
@@ -4756,8 +4894,10 @@ unsafe fn destroy_texture(device: &ash::Device, t: VulkanTexture) {
             }
         }
         device.destroy_image_view(t.view, None);
-        device.destroy_image(t.image, None);
-        device.free_memory(t.memory, None);
+        if !t.borrowed {
+            device.destroy_image(t.image, None);
+            device.free_memory(t.memory, None);
+        }
     }
 }
 
@@ -4817,6 +4957,24 @@ unsafe fn transition(
     old: vk::ImageLayout,
     new: vk::ImageLayout,
 ) {
+    // SAFETY: forwarded from the caller.
+    unsafe { transition_layers(device, cmd, image, aspect, (0, 1), old, new) }
+}
+
+/// [`transition`] of `layers` of `image`: the first and how many.
+///
+/// # Safety
+///
+/// As for [`transition`]; the image holds those layers.
+unsafe fn transition_layers(
+    device: &ash::Device,
+    cmd: vk::CommandBuffer,
+    image: vk::Image,
+    aspect: vk::ImageAspectFlags,
+    layers: (u32, u32),
+    old: vk::ImageLayout,
+    new: vk::ImageLayout,
+) {
     let (src_access, src_stage) = layout_scope(old, true);
     let (dst_access, dst_stage) = layout_scope(new, false);
     let barrier = vk::ImageMemoryBarrier::default()
@@ -4827,7 +4985,7 @@ unsafe fn transition(
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .image(image)
-        .subresource_range(subresource_range(aspect));
+        .subresource_range(layer_range(aspect, layers));
     // SAFETY: guaranteed by the caller.
     unsafe {
         device.cmd_pipeline_barrier(
@@ -4861,6 +5019,18 @@ fn subresource_range(aspect: vk::ImageAspectFlags) -> vk::ImageSubresourceRange 
         level_count: vk::REMAINING_MIP_LEVELS,
         base_array_layer: 0,
         layer_count: 1,
+    }
+}
+
+/// Every level of `layers` (the first and how many).
+fn layer_range(
+    aspect: vk::ImageAspectFlags,
+    (base, count): (u32, u32),
+) -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange {
+        base_array_layer: base,
+        layer_count: count,
+        ..subresource_range(aspect)
     }
 }
 
