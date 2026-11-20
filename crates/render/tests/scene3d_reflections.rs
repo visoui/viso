@@ -28,13 +28,28 @@ fn drawn<B: Device>(
     drawn_at(gpu, [W, H], mirrors, roughness, fills)
 }
 
+/// The red box [`drawn`] stands on its floor: where, and its half size.
+const BOX: (Vec3, Vec3) = (Vec3::new(0.0, 0.6, 0.0), Vec3::new(0.6, 0.6, 0.6));
+
 /// [`drawn`] in a picture `size` large.
 fn drawn_at<B: Device>(
+    gpu: &mut B,
+    size: [u32; 2],
+    mirrors: ScreenReflections,
+    roughness: f32,
+    fills: u64,
+) -> Vec<u8> {
+    drawn_with(gpu, size, mirrors, roughness, fills, BOX)
+}
+
+/// [`drawn_at`] with its red box at `at`, `half` its half size.
+fn drawn_with<B: Device>(
     gpu: &mut B,
     [w, h]: [u32; 2],
     mirrors: ScreenReflections,
     roughness: f32,
     fills: u64,
+    (at, half): (Vec3, Vec3),
 ) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([w as f32, h as f32], 1.0);
@@ -86,9 +101,9 @@ fn drawn_at<B: Device>(
         f.push(
             Shape::Cube,
             instance(
-                Vec3::new(0.0, 0.6, 0.0),
+                at,
                 Quat::IDENTITY,
-                Vec3::new(0.6, 0.6, 0.6),
+                half,
                 LinearStraight::new(0.9, 0.05, 0.05, 1.0),
             ),
         );
@@ -173,11 +188,53 @@ fn a_rougher_floor_spreads_its_reflection_wider() {
     );
 }
 
+/// How many pixels of rows `ys` are red, of a `w` wide picture.
+fn reds(px: &[u8], w: u32, ys: std::ops::Range<u32>) -> usize {
+    ys.flat_map(|y| (0..w).map(move |x| ((y * w + x) * 4) as usize))
+        .filter(|&i| i32::from(px[i + 2]) > i32::from(px[i + 1]) + 40)
+        .count()
+}
+
+/// Thin poles far down the floor are met in few steps: the march skips
+/// the empty floor between by the nearest depth's coarser levels, and in
+/// 16 steps finds all of each pole's reflection 64 find, where a march of
+/// even steps passes over some of it.
+#[test]
+fn thin_poles_far_down_the_floor_are_met_in_few_steps() {
+    let size = [192, 128];
+    let reach = |steps| ScreenReflections {
+        steps,
+        reach: 30.0,
+        ..ScreenReflections::ON
+    };
+    for (z, half) in [(-5.0, 0.04), (-6.5, 0.06)] {
+        let pole = (Vec3::new(1.2, 0.8, z), Vec3::new(half, 0.8, half));
+        let red = |mirrors| {
+            let px = drawn_with(&mut CpuRaster::new(), size, mirrors, 0.02, 2, pole);
+            // Below the floor's horizon, where only the reflection is red.
+            reds(&px, 192, 64..128)
+        };
+        let (none, few, many) = (red(ScreenReflections::NONE), red(reach(16)), red(reach(64)));
+        assert!(
+            none == 0 && many > 10 && few == many,
+            "the pole at {z}: {none} red without, {few} in 16 steps, {many} in 64"
+        );
+    }
+}
+
 struct Mirrored(f32);
 
 impl Draw for Mirrored {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
-        drawn(gpu, ScreenReflections::ON, self.0, 2)
+        let mut px = drawn(gpu, ScreenReflections::ON, self.0, 2);
+        let pole = (Vec3::new(1.2, 0.8, -5.0), Vec3::new(0.08, 0.8, 0.08));
+        let far = ScreenReflections {
+            steps: 16,
+            reach: 30.0,
+            ..ScreenReflections::ON
+        };
+        px.extend(drawn_with(gpu, [W, H], far, self.0, 2, pole));
+        px
     }
 }
 
@@ -188,7 +245,7 @@ fn reflections_draw_alike_on_every_device_here() {
         for (device, px) in on_devices(&Mirrored(roughness)) {
             let off = differing(&cpu, &px, 4);
             assert!(
-                off * 50 < (W * H) as usize,
+                off * 50 < (2 * W * H) as usize,
                 "{off} pixels differ between the CPU raster and {device} at {roughness}"
             );
         }

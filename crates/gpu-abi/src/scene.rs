@@ -346,11 +346,16 @@ pub enum SceneProgram {
     /// the [`pack_depth`]ed `1 - z` of each fragment. Its bind group is the
     /// grass program's, its frame a shadow tile's or the view's.
     GrassDepth = 59,
+    /// A coarser level of the view's depth the screen's reflections march
+    /// through ([`shade_ssr_depth_down`]): each texel the nearest of the
+    /// four of the level below (slot 6). Uniform slot 1 holds the
+    /// [`AoUniforms`], its texel the level's.
+    SsrDepthDown = 60,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 60] = [
+    pub const ALL: [SceneProgram; 61] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -411,6 +416,7 @@ impl SceneProgram {
         SceneProgram::LightmapMask,
         SceneProgram::LightmapField,
         SceneProgram::GrassDepth,
+        SceneProgram::SsrDepthDown,
     ];
 
     /// The vertex layout it reads.
@@ -527,6 +533,7 @@ impl SceneProgram {
                 | SceneProgram::AoDepthDown
                 | SceneProgram::LightmapMask
                 | SceneProgram::LightmapField
+                | SceneProgram::SsrDepthDown
         )
     }
 
@@ -1652,15 +1659,16 @@ pub struct SsrUniforms {
     /// height in texels.
     pub texel: [f32; 4],
     /// How far a ray reaches, in world units; how far behind a surface it
-    /// may pass and still meet it, likewise; the steps along it; then the
-    /// share of a step its march starts at, past its texel's own.
+    /// may pass and still meet it, likewise; the most steps of its march;
+    /// then the share of a texel its march starts past a texel and a half
+    /// off its own.
     pub params: [f32; 4],
     /// The largest coordinates the fill before's picture holds; then
     /// unused.
     pub bound: [f32; 4],
 }
 
-/// The most steps a screen reflection's ray takes.
+/// The most steps a screen reflection's ray's march takes.
 pub const SSR_STEPS: u32 = 64;
 
 /// The waves of a water's block: the swell's, which move its surface, then
@@ -2355,8 +2363,8 @@ pub use post::{
     shade_shafts, shade_taa,
 };
 pub use screen::{
-    AO_LEVEL_SLOTS, AO_LEVELS, AO_REACH, shade_ao, shade_ao_blur, shade_ao_depth_down, shade_gi,
-    shade_sky, shade_ssr, sky_radiance,
+    AO_LEVEL_SLOTS, AO_LEVELS, AO_REACH, SSR_LEVEL_SLOTS, SSR_LEVELS, shade_ao, shade_ao_blur,
+    shade_ao_depth_down, shade_gi, shade_sky, shade_ssr, shade_ssr_depth_down, sky_radiance,
 };
 pub use splats::{
     SPLAT_DILATION, SPLAT_LEAST_ALPHA, SPLAT_LEAST_CAST, SPLAT_MAX_RADIUS, SPLAT_REACH,

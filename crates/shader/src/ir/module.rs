@@ -1774,11 +1774,38 @@ const SCENE_SSR: IrBlock = IrBlock {
 };
 
 /// The screen's reflections' resources past the frame's: their block, the
-/// fill before's picture in slot 0 through the linear sampler and the
-/// view's depth in slot 6 through the nearest.
+/// fill before's picture in slot 0 through the linear sampler, the nearest
+/// depth's coarser levels in slots 1 to 4 and the view's depth in slot 6
+/// through the nearest.
 static SCENE_SSR_BINDINGS: SceneBindings = SceneBindings {
     blocks: &[SCENE_SSR],
-    textures: SCENE_AO_BINDINGS.textures,
+    textures: &[
+        IrTexture {
+            name: "light_tex",
+            sampler: 0,
+        },
+        IrTexture {
+            name: "near1_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "near2_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "near3_tex",
+            sampler: 2,
+        },
+        IrTexture {
+            name: "near4_tex",
+            sampler: 2,
+        },
+        unread("unread5"),
+        IrTexture {
+            name: "depth_tex",
+            sampler: 2,
+        },
+    ],
     samplers: SCENE_AO_BINDINGS.samplers,
 };
 
@@ -2722,6 +2749,20 @@ pub fn scene_ao_depth_down_ir() -> ShaderIr {
     )
 }
 
+/// A coarser level of the nearest depth the screen's reflections march
+/// through (`viso_gpu_abi::scene::SceneProgram::SsrDepthDown`), as
+/// `viso_gpu_abi::scene::shade_ssr_depth_down` computes it.
+pub fn scene_ssr_depth_down_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_SCREEN_VARYINGS,
+        &SCENE_AO_BINDINGS,
+        SCENE_SCREEN_VERTEX_BODY,
+        SCENE_AO_DEPTH_DOWN_HELPERS,
+        SCENE_SSR_DEPTH_DOWN_FRAGMENT_BODY,
+    )
+}
+
 /// One axis of the depth-aware blur of the ambient occlusion
 /// (`viso_gpu_abi::scene::SceneProgram::AoBlur`), as
 /// `viso_gpu_abi::scene::shade_ao_blur` computes it.
@@ -3306,7 +3347,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 55] {
+pub fn scene_program_irs() -> [ShaderIr; 56] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -3363,6 +3404,7 @@ pub fn scene_program_irs() -> [ShaderIr; 55] {
         scene_lightmap_mask_ir(),
         scene_lightmap_field_ir(),
         scene_grass_depth_ir(),
+        scene_ssr_depth_down_ir(),
     ]
 }
 
@@ -5679,6 +5721,16 @@ static inline float4 pack_depth(float z) {
 }"
 );
 
+const SCENE_SSR_DEPTH_DOWN_FRAGMENT_BODY: &str = "\
+float2 ndc = in.ndc;
+float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+float2 h = float4(ao.texel).xy * 0.25;
+float za = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(-h.x, -h.y), gradient2d(float2(0.0), float2(0.0))));
+float zb = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(h.x, -h.y), gradient2d(float2(0.0), float2(0.0))));
+float zc = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(-h.x, h.y), gradient2d(float2(0.0), float2(0.0))));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(h.x, h.y), gradient2d(float2(0.0), float2(0.0))));
+return pack_depth(1.0 - max(max(za, zb), max(zc, zd)));";
+
 const SCENE_AO_DEPTH_DOWN_FRAGMENT_BODY: &str = "\
 float4 i0 = float4(ao.inv_view_proj0);
 float4 i1 = float4(ao.inv_view_proj1);
@@ -5857,41 +5909,100 @@ float4 v1 = float4(u.view_proj1);
 float4 v2 = float4(u.view_proj2);
 float4 v3 = float4(u.view_proj3);
 
-// The march: each step farther than the one before, until the ray lies
-// behind the depth by no more than the thickness and the step.
-int going = 1;
+// The ray on the view, out to its reach or the near plane: where it
+// starts and how it runs, its depth straight along it.
+float4 c0 = v0 * from.x + v1 * from.y + v2 * from.z + v3;
+if (c0.w <= 0.0001) {
+    return float4(0.0);
+}
+float3 far_end = from + r * reach;
+float4 c1 = v0 * far_end.x + v1 * far_end.y + v2 * far_end.z + v3;
+float ray_span = 1.0;
+if (c1.w < 0.0001) {
+    ray_span = (c0.w - 0.0001) / (c0.w - c1.w);
+    c1 = c0 + (c1 - c0) * ray_span;
+}
+float3 s0 = float3(c0.x / c0.w * 0.5 + 0.5, 0.5 - c0.y / c0.w * 0.5, c0.z / c0.w);
+float3 ray_run = float3(c1.x / c1.w * 0.5 + 0.5, 0.5 - c1.y / c1.w * 0.5, c1.z / c1.w) - s0;
+float long_run = length(ray_run.xy * texel.zw);
+if (long_run < 0.001) {
+    return float4(0.0);
+}
+// As far as it stays on the view.
+float t_end = 1.0;
+if (ray_run.x > 0.000000001) {
+    t_end = min(t_end, (1.0 - s0.x) / ray_run.x);
+} else if (ray_run.x < -0.000000001) {
+    t_end = min(t_end, -s0.x / ray_run.x);
+}
+if (ray_run.y > 0.000000001) {
+    t_end = min(t_end, (1.0 - s0.y) / ray_run.y);
+} else if (ray_run.y < -0.000000001) {
+    t_end = min(t_end, -s0.y / ray_run.y);
+}
+// The march through the nearest depth's levels: past a cell it stays in
+// front of, a level coarser; else a level finer, as far as it stays in
+// front; at the finest, met where it lies behind by no more than the
+// thickness and the texel's length along it.
+float t = (1.5 + jitter) / long_run;
+int lvl = 0;
 int met = 0;
 float lo = 0.0;
 float hi = 0.0;
-float before = 0.0;
 for (int i = 0; i < steps; ++i) {
-    if (going == 1) {
-        float f = (float(i) + jitter) / float(steps);
-        float t = reach * f * f;
-        float3 q = from + r * t;
-        float4 c = v0 * q.x + v1 * q.y + v2 * q.z + v3;
-        if (c.w <= 0.000001) {
-            going = 0;
+    if (met == 0 && t < t_end) {
+        float3 q = s0 + ray_run * t;
+        float2 cells = ceil(texel.zw / exp2(float(lvl)));
+        float2 cell = floor(q.xy * cells);
+        float out_t = t_end;
+        if (ray_run.x > 0.000000001) {
+            out_t = min(out_t, ((cell.x + 1.0) / cells.x - s0.x) / ray_run.x);
+        } else if (ray_run.x < -0.000000001) {
+            out_t = min(out_t, (cell.x / cells.x - s0.x) / ray_run.x);
+        }
+        if (ray_run.y > 0.000000001) {
+            out_t = min(out_t, ((cell.y + 1.0) / cells.y - s0.y) / ray_run.y);
+        } else if (ray_run.y < -0.000000001) {
+            out_t = min(out_t, (cell.y / cells.y - s0.y) / ray_run.y);
+        }
+        out_t = max(out_t, t) + 0.01 / long_run;
+        float2 centre = (cell + float2(0.5)) / cells;
+        float4 held = float4(0.0);
+        if (lvl == 0) {
+            held = depth_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+        } else if (lvl == 1) {
+            held = near1_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+        } else if (lvl == 2) {
+            held = near2_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+        } else if (lvl == 3) {
+            held = near3_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
         } else {
-            float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-            if (!(su.x >= 0.0 && su.x <= 1.0 && su.y >= 0.0 && su.y <= 1.0)) {
-                going = 0;
+            held = near4_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+        }
+        float nearest = 1.0 - unpack_depth(held);
+        // Nearer is larger.
+        float ray_z = min(s0.z + ray_run.z * t, s0.z + ray_run.z * out_t);
+        if (nearest <= 0.0 || ray_z > nearest) {
+            t = out_t;
+            lvl = min(lvl + 1, 4);
+        } else if (lvl > 0) {
+            if (ray_run.z < 0.0) {
+                t = max(t, min((nearest - s0.z) / ray_run.z, out_t));
+            }
+            lvl = lvl - 1;
+        } else {
+            float oe = min(out_t, 1.0);
+            float3 sq = unproject(i0, i1, i2, i3, float2(centre.x * 2.0 - 1.0, 1.0 - centre.y * 2.0), nearest);
+            float w_out = ray_span * reach * oe * c0.w / (oe * c0.w + (1.0 - oe) * c1.w);
+            float w_t = ray_span * reach * t * c0.w / (t * c0.w + (1.0 - t) * c1.w);
+            float3 rq = from + r * w_out;
+            float behind = length(rq - eye) - length(sq - eye);
+            if (behind <= params.y + (w_out - w_t)) {
+                met = 1;
+                lo = t;
+                hi = oe;
             } else {
-                float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
-                // A texel and a half or more from where it left, which its
-                // own texel may hide.
-                float2 moved = (su - uv) * texel.zw;
-                if (dot(moved, moved) >= 2.25 && sz > 0.0 && c.z / c.w < sz) {
-                    float3 sq = unproject(i0, i1, i2, i3, float2(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0), sz);
-                    float behind = length(q - eye) - length(sq - eye);
-                    if (behind <= params.y + (t - before)) {
-                        met = 1;
-                        going = 0;
-                        lo = before;
-                        hi = t;
-                    }
-                }
-                before = t;
+                t = out_t;
             }
         }
     }
@@ -5899,31 +6010,18 @@ for (int i = 0; i < steps; ++i) {
 if (met == 0) {
     return float4(0.0);
 }
-// The step it met the surface in, halved.
+// The texel it met the surface in, halved.
 for (int k = 0; k < 4; ++k) {
     float mid = 0.5 * (lo + hi);
-    float3 q = from + r * mid;
-    float4 c = v0 * q.x + v1 * q.y + v2 * q.z + v3;
-    int inside = 0;
-    if (c.w > 0.000001) {
-        float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-        float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
-        if (sz > 0.0 && c.z / c.w < sz) {
-            inside = 1;
-        }
-    }
-    if (inside == 1) {
+    float3 mq = s0 + ray_run * mid;
+    float mz = 1.0 - unpack_depth(depth_tex.sample(point_samp, mq.xy, gradient2d(float2(0.0), float2(0.0))));
+    if (mz > 0.0 && mq.z < mz) {
         hi = mid;
     } else {
         lo = mid;
     }
 }
-float3 hq = from + r * hi;
-float4 hc = v0 * hq.x + v1 * hq.y + v2 * hq.z + v3;
-if (hc.w <= 0.000001) {
-    return float4(0.0);
-}
-float2 hu = float2(hc.x / hc.w * 0.5 + 0.5, 0.5 - hc.y / hc.w * 0.5);
+float2 hu = (s0 + ray_run * hi).xy;
 float hz = 1.0 - unpack_depth(depth_tex.sample(point_samp, hu, gradient2d(float2(0.0), float2(0.0))));
 if (hz <= 0.0) {
     return float4(0.0);
@@ -5940,7 +6038,8 @@ if (!(pu2.x > 0.0 && pu2.x < bound.x && pu2.y > 0.0 && pu2.y < bound.y)) {
     return float4(0.0);
 }
 float edge = min(min(hu.x, 1.0 - hu.x), min(hu.y, 1.0 - hu.y));
-float trust = ramp(edge / 0.1) * (1.0 - ramp((hi / max(reach, 0.000001) - 0.8) / 0.2));
+float w_hi = ray_span * reach * hi * c0.w / (hi * c0.w + (1.0 - hi) * c1.w);
+float trust = ramp(edge / 0.1) * (1.0 - ramp((w_hi / max(reach, 0.000001) - 0.8) / 0.2));
 float4 lc = light_tex.sample(light_samp, pu2, gradient2d(float2(0.0), float2(0.0)));
 return float4(lc.xyz, trust);";
 

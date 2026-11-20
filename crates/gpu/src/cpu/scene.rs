@@ -31,9 +31,9 @@ use crate::scene::{
     shade_lightmap_pack, shade_line, shade_mesh_hooked, shade_meter, shade_motion,
     shade_motion_blur, shade_motion_near, shade_motion_streak, shade_motion_tile, shade_outline,
     shade_particle, shade_post, shade_shaft_march, shade_shafts, shade_sky, shade_splat,
-    shade_splat_depth, shade_ssr, shade_taa, shade_trace, shade_trace_filter, shade_trace_guide,
-    shade_trace_show, shade_water, shade_water_filter, shade_water_trace, skin_vertex, splat_seed,
-    splat_vertex_above, sway, sway_in, vertex_occlusion_uv, water_vertex,
+    shade_splat_depth, shade_ssr, shade_ssr_depth_down, shade_taa, shade_trace, shade_trace_filter,
+    shade_trace_guide, shade_trace_show, shade_water, shade_water_filter, shade_water_trace,
+    skin_vertex, splat_seed, splat_vertex_above, sway, sway_in, vertex_occlusion_uv, water_vertex,
 };
 
 /// The varyings a vertex carries to its fragments: of a vertex without an
@@ -372,7 +372,11 @@ pub(super) fn run<P: Px>(
         };
         let ao = if matches!(
             program,
-            SceneProgram::Ao | SceneProgram::AoBlur | SceneProgram::AoDepthDown | SceneProgram::Gi
+            SceneProgram::Ao
+                | SceneProgram::AoBlur
+                | SceneProgram::AoDepthDown
+                | SceneProgram::Gi
+                | SceneProgram::SsrDepthDown
         ) {
             let Some(ao) = bound.ao() else { continue };
             ao
@@ -1057,6 +1061,7 @@ fn shade(
             Some(shade_ao_depth_down(draw.frame, draw.ao, ndc, draw.bound))
         }
         SceneProgram::Gi => Some(shade_gi(draw.frame, draw.ao, ndc, draw.bound)),
+        SceneProgram::SsrDepthDown => Some(shade_ssr_depth_down(draw.ao, ndc, draw.bound)),
         SceneProgram::BloomDown => Some(shade_bloom_down(draw.post, ndc, draw.bound)),
         SceneProgram::BloomUp => Some(shade_bloom_up(draw.post, ndc, draw.bound)),
         SceneProgram::Post => Some(shade_post(draw.post, ndc, draw.bound)),

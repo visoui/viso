@@ -130,7 +130,10 @@ pub struct ScreenReflections {
     /// units: thicker finds thin things' backs, thinner keeps rays from
     /// meeting what they pass behind.
     pub thickness: f32,
-    /// The steps along a ray, at most [`SSR_STEPS`](viso_gpu::scene::SSR_STEPS).
+    /// The most steps of a ray's march, at most
+    /// [`SSR_STEPS`](viso_gpu::scene::SSR_STEPS): each across a cell of the
+    /// view's depth or of one of its coarser levels of the nearest surface,
+    /// so a ray over empty space covers it in a few.
     pub steps: u32,
     /// The roughness past which a surface keeps the environment's
     /// reflection alone; from half of it the screen's fades into it.
@@ -149,7 +152,7 @@ impl ScreenReflections {
         strength: 0.0,
         reach: 12.0,
         thickness: 0.3,
-        steps: 24,
+        steps: 16,
         roughness: 0.4,
     };
 

@@ -17,9 +17,10 @@ use viso_gpu::scene::{
     MATERIAL_IMPOSTOR, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL,
     MATERIAL_SHEEN, MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1,
     MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
-    PARTICLE_CHUNK, ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_STEPS,
-    SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms,
-    TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, particle_chunk, sway_reach,
+    PARTICLE_CHUNK, ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_LEVELS,
+    SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms,
+    SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, particle_chunk,
+    sway_reach,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -1160,6 +1161,9 @@ struct OcclusionTargets {
     /// finest first: each one's texture, the depth it is drawn against,
     /// its size and its pass's group.
     levels: [AoLevel; AO_LEVELS],
+    /// With the screen's reflections, the coarser levels of the nearest
+    /// depth their rays march through, finest first.
+    nearest: Option<[AoLevel; SSR_LEVELS]>,
 }
 
 /// A coarser level of the view's depth: half the one before.
@@ -1464,7 +1468,7 @@ struct Slot {
     /// The occlusion passes' uniform blocks: the occlusion and the blur
     /// across, the blur down, then each coarser level's of the view's
     /// depth.
-    occlusion_blocks: Option<[BufferId; 2 + AO_LEVELS]>,
+    occlusion_blocks: Option<[BufferId; 2 + AO_LEVELS + SSR_LEVELS]>,
     /// The post chain, while the frame has one.
     post: Option<PostTargets>,
     /// The frame has a sky.
@@ -1605,7 +1609,7 @@ pub(crate) struct SceneLane {
     /// The occlusion program's, the occlusion blur's, the bounced
     /// light's, the screen's reflections' and the view's depth's coarser
     /// levels' pipelines.
-    ao_pipelines: [Option<PipelineId>; 5],
+    ao_pipelines: [Option<PipelineId>; 6],
     /// The post passes' pipelines by [`post_index`], into the target's
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 15]; 2],
@@ -6175,7 +6179,7 @@ impl SceneLane {
         }
         if occluding {
             let blocks = *slot.occlusion_blocks.get_or_insert_with(|| {
-                [(); 2 + AO_LEVELS].map(|_| {
+                [(); 2 + AO_LEVELS + SSR_LEVELS].map(|_| {
                     backend.create_buffer(&BufferDesc {
                         size: AoUniforms::SIZE,
                         usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
@@ -6273,6 +6277,44 @@ impl SceneLane {
                     finer = texture;
                     level
                 });
+                // The nearest depth's levels, each from the one before.
+                let nearest = mirrors.on().then(|| {
+                    let mut level_size = ao_size;
+                    let mut finer = view_depth;
+                    core::array::from_fn(|k| {
+                        level_size = level_size.map(|n| n.div_ceil(2));
+                        let [width, height] = level_size;
+                        let made = |backend: &mut B, format, label| {
+                            backend.create_texture(&TextureDesc {
+                                width,
+                                height,
+                                format,
+                                render_target: true,
+                                label,
+                            })
+                        };
+                        let texture = made(backend, SHADOW_FORMAT, "scene-nearest-depth-level");
+                        let depth = made(
+                            backend,
+                            TextureFormat::Depth32Float,
+                            "scene-nearest-depth-level-depth",
+                        );
+                        let level = AoLevel {
+                            texture,
+                            depth,
+                            size: level_size,
+                            group: group(
+                                backend,
+                                blocks[2 + AO_LEVELS + k],
+                                finer,
+                                shared.white,
+                                None,
+                            ),
+                        };
+                        finer = texture;
+                        level
+                    })
+                });
                 let groups = [
                     group(
                         backend,
@@ -6295,6 +6337,7 @@ impl SceneLane {
                     size: ao_size,
                     groups,
                     levels,
+                    nearest,
                 });
             }
             let programs = [
@@ -6303,11 +6346,12 @@ impl SceneLane {
                 SceneProgram::Gi,
                 SceneProgram::Ssr,
                 SceneProgram::AoDepthDown,
+                SceneProgram::SsrDepthDown,
             ];
             for (k, program) in programs.into_iter().enumerate() {
                 let wanted = match program {
                     SceneProgram::Gi => gi.strength > 0.0,
-                    SceneProgram::Ssr => mirrors.on(),
+                    SceneProgram::Ssr | SceneProgram::SsrDepthDown => mirrors.on(),
                     _ => true,
                 };
                 if wanted {
@@ -6572,7 +6616,11 @@ impl SceneLane {
                         Binding::Uniform(shared.spare),
                         Binding::Texture(from),
                     ];
-                    bindings.extend([Binding::Texture(shared.white); 5]);
+                    let nearest = targets
+                        .nearest
+                        .map_or([shared.white; SSR_LEVELS], |l| l.map(|l| l.texture));
+                    bindings.extend(nearest.map(Binding::Texture));
+                    bindings.extend([Binding::Texture(shared.white); 5 - SSR_LEVELS]);
                     bindings.extend([
                         Binding::Texture(targets.view_depth),
                         Binding::Texture(shared.white),
@@ -6784,7 +6832,8 @@ impl SceneLane {
             block.write_to(&mut ao_bytes);
             backend.write_buffer(blocks[1], 0, &ao_bytes);
             // Each coarser level's: its own texel.
-            for (level, &buffer) in targets.levels.iter().zip(&blocks[2..]) {
+            let nearest = targets.nearest.iter().flatten();
+            for (level, &buffer) in targets.levels.iter().chain(nearest).zip(&blocks[2..]) {
                 let [w, h] = level.size.map(|n| n as f32);
                 block.texel = [1.0 / w, 1.0 / h, w, h];
                 block.write_to(&mut ao_bytes);
@@ -8081,7 +8130,7 @@ impl SceneLane {
             };
             // The ambient occlusion: the view's depth of the opaque draws,
             // its occlusion, then the blur across and down.
-            if let (Some(ao), [Some(raw), Some(blur), gi, ssr, down], Some(shared)) =
+            if let (Some(ao), [Some(raw), Some(blur), gi, ssr, down, nearest_down], Some(shared)) =
                 (slot.occlusion, self.ao_pipelines, self.shared)
             {
                 let scissor = Some((
@@ -8148,6 +8197,34 @@ impl SceneLane {
                     first_command,
                     commands.len() as u32 - first_command,
                 ));
+                // The nearest depth's coarser levels, each from the one
+                // before, which the reflections' rays march through.
+                if let (true, Some(down), Some(levels)) = (slot.ssr_on, nearest_down, ao.nearest) {
+                    let (geometry, instance_offset) = instanced(&shared.screen, 0, 1);
+                    let (mut w, mut h) = scissor.map_or((0, 0), |(_, _, w, h)| (w, h));
+                    for level in &levels {
+                        (w, h) = (w.div_ceil(2), h.div_ceil(2));
+                        passes.push(RenderPass {
+                            target: RenderTarget::Texture(level.texture),
+                            load: LoadOp::Clear([1.0; 4]),
+                            depth: Some(DepthAttachment {
+                                texture: level.depth,
+                                clear: 0.0,
+                            }),
+                            first_command: commands.len() as u32,
+                            command_count: 1,
+                        });
+                        commands.push(DrawCommand {
+                            pipeline: down,
+                            bind_group: Some(level.group),
+                            geometry,
+                            instance_buffer: instances,
+                            instance_offset,
+                            uniforms: InlineUniforms::EMPTY,
+                            scissor: Some((0, 0, w.min(level.size[0]), h.min(level.size[1]))),
+                        });
+                    }
+                }
                 // The water's reflections, from the fill before's picture.
                 if let (true, Some(pipeline), Some((_, group)), Some(mesh), Some(target)) = (
                     slot.water_traced,
@@ -9396,7 +9473,11 @@ fn release_occlusion<B: GpuBackend>(backend: &mut B, targets: OcclusionTargets) 
     for group in targets.groups {
         backend.destroy_bind_group(group);
     }
-    for level in targets.levels {
+    for level in targets
+        .levels
+        .into_iter()
+        .chain(targets.nearest.into_iter().flatten())
+    {
         backend.destroy_bind_group(level.group);
         backend.destroy_texture(level.texture);
         backend.destroy_texture(level.depth);
@@ -9425,6 +9506,7 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
             label: match program {
                 SceneProgram::AoBlur => "scene-occlusion-blur",
                 SceneProgram::AoDepthDown => "scene-view-depth-level",
+                SceneProgram::SsrDepthDown => "scene-nearest-depth-level",
                 SceneProgram::Gi => "scene-bounced-light",
                 SceneProgram::Ssr => "scene-reflections",
                 _ => "scene-occlusion",

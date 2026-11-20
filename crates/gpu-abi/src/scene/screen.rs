@@ -618,22 +618,61 @@ pub fn shade_gi(
 /// The times a reflection's ray halves the step it met a surface in.
 pub const SSR_REFINES: usize = 4;
 
+/// The coarser levels of the view's depth a reflection's ray skips empty
+/// space by, each half the one below; each texel the nearest of the four
+/// under it.
+pub const SSR_LEVELS: usize = 4;
+
+/// The texture slots of [`SSR_LEVELS`], finest first; the view's depth
+/// itself is slot 6.
+pub const SSR_LEVEL_SLOTS: [usize; SSR_LEVELS] = [1, 2, 3, 4];
+
+/// A texel of a coarser level of the view's depth at clip-space `ndc`, its
+/// `1 - z` packed: the nearest of the four points of the level below
+/// (texture slot 6) at its quarters, nothing where none is a surface.
+/// `ao.texel` is the level's own.
+pub fn shade_ssr_depth_down(ao: &AoUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -> [f32; 4] {
+    let uv = uv_of(ndc);
+    let (hx, hy) = (ao.texel[0] * 0.25, ao.texel[1] * 0.25);
+    let mut z = 0.0f32;
+    for k in 0..4 {
+        let at = [
+            uv[0] + if k & 1 == 0 { -hx } else { hx },
+            uv[1] + if k & 2 == 0 { -hy } else { hy },
+        ];
+        z = z.max(view_depth(tex, at));
+    }
+    pack_depth(1.0 - z)
+}
+
+/// The nearest depth level `k` of the view's depth holds at `uv`: the
+/// view's own at `0`.
+fn nearest_depth(tex: &dyn SceneTextures, k: usize, uv: [f32; 2]) -> f32 {
+    match k {
+        0 => view_depth(tex, uv),
+        k => 1.0 - unpack_depth(tex.sample(SSR_LEVEL_SLOTS[k - 1], uv, [0.0; 2], [0.0; 2])),
+    }
+}
+
 /// The screen's reflection at the view's texel at clip-space `ndc`: the
 /// light the fill before drew (texture slot 0) where the texel's mirror
 /// ray meets the view's depth (slot 6), and in alpha how far to trust it.
 ///
 /// The surface and its normal are found as [`shade_ao`] finds them; the
-/// ray leaves a hundredth of the distance off it. It is marched in
-/// `steps` steps out to `reach`, each farther than the one before (the
-/// share `((i + j) / steps)²`, `j` the texel's interleaved gradient noise
-/// turned by the march's share), and meets a surface where it first lies
-/// behind the depth there by no more than `thickness` and the step's
-/// length, a texel and a half or more from its own texel on the view; the
-/// step it met it in is halved [`SSR_REFINES`] times. Where it
-/// leaves the view, passes the camera, or meets nothing, it is not
-/// trusted; where it meets a surface it fades out over the outer tenth of
-/// the view and the last fifth of its reach. What it met is looked up
-/// through `prev_view_proj` where the fill before drew it, inside `bound`.
+/// ray leaves a hundredth of the distance off it, out to `reach` or the
+/// near plane, and is marched on the view, where its depth runs straight,
+/// from a texel and a half off its own plus the fill's turn of a texel,
+/// in at most `steps` steps through the view's depth and its
+/// [`SSR_LEVELS`] coarser levels (slots [`SSR_LEVEL_SLOTS`]): over a cell
+/// whose nearest surface it stays in front of it steps to the cell's edge
+/// and a level coarser, else a level finer, as far as it stays in front;
+/// at the finest it meets the surface where it lies behind it by no more
+/// than `thickness` and the texel's length along it, the texel it met it
+/// in halved [`SSR_REFINES`] times, and else passes behind. Where it
+/// leaves the view or meets nothing, it is not trusted; where it meets a
+/// surface it fades out over the outer tenth of the view and the last
+/// fifth of its reach. What it met is looked up through `prev_view_proj`
+/// where the fill before drew it, inside `bound`.
 pub fn shade_ssr(
     frame: &FrameUniforms,
     s: &SsrUniforms,
@@ -658,56 +697,103 @@ pub fn shade_ssr(
     let px = [(uv[0] * s.texel[2]).floor(), (uv[1] * s.texel[3]).floor()];
     let noise = 52.982_918 * (0.067_110_56 * px[0] + 0.005_837_15 * px[1]).fract();
     let jitter = (noise.fract() + s.params[3]).fract();
-    // Where along the ray `t` lands on the view, and the depth it has there.
-    let at = |t: f32| {
-        let c = frame.clip(add(from, scale(r, t)));
-        if c[3] <= 1e-6 {
-            return None;
-        }
-        Some((
-            [c[0] / c[3] * 0.5 + 0.5, 0.5 - c[1] / c[3] * 0.5],
+    // The ray on the view, out to its reach or the near plane: where it
+    // starts and how it runs, its depth `z / w` straight along it.
+    let c0 = frame.clip(from);
+    if c0[3] <= SSR_NEAR_W {
+        return [0.0; 4];
+    }
+    let mut c1 = frame.clip(add(from, scale(r, reach)));
+    let mut span = 1.0f32;
+    if c1[3] < SSR_NEAR_W {
+        span = (c0[3] - SSR_NEAR_W) / (c0[3] - c1[3]);
+        c1 = core::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * span);
+    }
+    let on_view = |c: [f32; 4]| {
+        [
+            c[0] / c[3] * 0.5 + 0.5,
+            0.5 - c[1] / c[3] * 0.5,
             c[2] / c[3],
-        ))
+        ]
     };
+    let s0 = on_view(c0);
+    let run = sub(on_view(c1), s0);
+    let size = [s.texel[2], s.texel[3]];
+    let long = ((run[0] * size[0]).powi(2) + (run[1] * size[1]).powi(2)).sqrt();
+    if long < 1e-3 {
+        return [0.0; 4];
+    }
+    // As far as it stays on the view.
+    let mut end = 1.0f32;
+    for a in 0..2 {
+        if run[a] > 1e-9 {
+            end = end.min((1.0 - s0[a]) / run[a]);
+        } else if run[a] < -1e-9 {
+            end = end.min(-s0[a] / run[a]);
+        }
+    }
+    let at = |t: f32| [s0[0] + run[0] * t, s0[1] + run[1] * t, s0[2] + run[2] * t];
+    // How far along the ray, in the world, share `t` of it on the view is.
+    let world = |t: f32| span * reach * t * c0[3] / (t * c0[3] + (1.0 - t) * c1[3]);
+    let mut t = (1.5 + jitter) / long;
+    let mut level = 0usize;
     let mut met = None;
-    let mut before = 0.0f32;
-    for i in 0..steps {
-        let f = (i as f32 + jitter) / steps as f32;
-        let t = reach * f * f;
-        let Some((su, rz)) = at(t) else {
-            break;
-        };
-        if !(su[0] >= 0.0 && su[0] <= 1.0 && su[1] >= 0.0 && su[1] <= 1.0) {
+    for _ in 0..steps {
+        if met.is_some() || t >= end {
             break;
         }
-        let sz = view_depth(tex, su);
-        // Nearer is larger: behind the surface there, a texel and a half
-        // or more from where it left, which its own texel may hide.
-        let moved = [(su[0] - uv[0]) * s.texel[2], (su[1] - uv[1]) * s.texel[3]];
-        let away = moved[0] * moved[0] + moved[1] * moved[1] >= 2.25;
-        if away && sz > 0.0 && rz < sz {
-            let q = unproject(inv, ndc_of(su), sz);
-            let behind = length(sub(add(from, scale(r, t)), eye)) - length(sub(q, eye));
-            if behind <= s.params[1] + (t - before) {
-                met = Some((before, t));
-                break;
+        let q = at(t);
+        let scale_k = (1u32 << level) as f32;
+        let cells = [(size[0] / scale_k).ceil(), (size[1] / scale_k).ceil()];
+        let cell = [(q[0] * cells[0]).floor(), (q[1] * cells[1]).floor()];
+        // Where it leaves the cell, a hundredth of a texel past its edge.
+        let mut out = end;
+        for a in 0..2 {
+            if run[a] > 1e-9 {
+                out = out.min(((cell[a] + 1.0) / cells[a] - s0[a]) / run[a]);
+            } else if run[a] < -1e-9 {
+                out = out.min((cell[a] / cells[a] - s0[a]) / run[a]);
             }
         }
-        before = t;
+        let out = out.max(t) + 0.01 / long;
+        let centre = [(cell[0] + 0.5) / cells[0], (cell[1] + 0.5) / cells[1]];
+        let nearest = nearest_depth(tex, level, centre);
+        // Nearer is larger.
+        let ray = (s0[2] + run[2] * t).min(s0[2] + run[2] * out);
+        if nearest <= 0.0 || ray > nearest {
+            t = out;
+            level = (level + 1).min(SSR_LEVELS);
+        } else if level > 0 {
+            if run[2] < 0.0 {
+                t = t.max(((nearest - s0[2]) / run[2]).min(out));
+            }
+            level -= 1;
+        } else {
+            let sq = unproject(inv, ndc_of(centre), nearest);
+            let rq = add(from, scale(r, world(out.min(1.0))));
+            let behind = length(sub(rq, eye)) - length(sub(sq, eye));
+            if behind <= s.params[1] + (world(out.min(1.0)) - world(t)) {
+                met = Some((t, out.min(1.0)));
+            } else {
+                t = out;
+            }
+        }
     }
     let Some((mut lo, mut hi)) = met else {
         return [0.0; 4];
     };
     for _ in 0..SSR_REFINES {
         let mid = 0.5 * (lo + hi);
-        match at(mid) {
-            Some((su, rz)) if view_depth(tex, su) > 0.0 && rz < view_depth(tex, su) => hi = mid,
-            _ => lo = mid,
+        let q = at(mid);
+        let sz = view_depth(tex, [q[0], q[1]]);
+        if sz > 0.0 && q[2] < sz {
+            hi = mid;
+        } else {
+            lo = mid;
         }
     }
-    let Some((su, _)) = at(hi) else {
-        return [0.0; 4];
-    };
+    let hit = at(hi);
+    let su = [hit[0], hit[1]];
     let sz = view_depth(tex, su);
     if sz <= 0.0 {
         return [0.0; 4];
@@ -724,10 +810,15 @@ pub fn shade_ssr(
         return [0.0; 4];
     }
     let edge = su[0].min(1.0 - su[0]).min(su[1]).min(1.0 - su[1]);
-    let trust = smoothstep(0.0, 0.1, edge) * (1.0 - smoothstep(0.8, 1.0, hi / reach.max(1e-6)));
+    let far = world(hi) / reach.max(1e-6);
+    let trust = smoothstep(0.0, 0.1, edge) * (1.0 - smoothstep(0.8, 1.0, far));
     let c = tex.sample(0, pu, [0.0; 2], [0.0; 2]);
     [c[0], c[1], c[2], trust]
 }
+
+/// The least clip `w` a reflection's ray is marched to: the near plane's
+/// side of the eye.
+const SSR_NEAR_W: f32 = 1e-4;
 
 /// The normal of the surface at `p`, the view's texel at `uv`: from the
 /// neighbouring texels' points, each axis from the side nearer in depth,
