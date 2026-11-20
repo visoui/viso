@@ -39,15 +39,27 @@ macro_rules! resource_id {
     };
 }
 
-resource_id!(/// Handle to a GPU buffer.
-    BufferId);
-resource_id!(/// Handle to a GPU texture.
-    TextureId);
-resource_id!(/// Handle to a sampler.
-    SamplerId);
-resource_id!(/// Handle to a render/compute pipeline.
-    PipelineId);
-resource_id!(/// Handle to a bind group.
-    BindGroupId);
-resource_id!(/// Handle to a swapchain/surface.
-    SurfaceId);
+resource_id!(
+    /// Handle to a GPU buffer.
+    BufferId
+);
+resource_id!(
+    /// Handle to a GPU texture.
+    TextureId
+);
+resource_id!(
+    /// Handle to a sampler.
+    SamplerId
+);
+resource_id!(
+    /// Handle to a render/compute pipeline.
+    PipelineId
+);
+resource_id!(
+    /// Handle to a bind group.
+    BindGroupId
+);
+resource_id!(
+    /// Handle to a swapchain/surface.
+    SurfaceId
+);

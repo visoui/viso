@@ -142,6 +142,9 @@ fn a_session_draws_its_eyes_and_reads_its_controllers() {
     let rows = seen[0].len() / (w as usize * 4);
     let (bottom, top) = (row(&seen[0], 0), row(&seen[0], rows - 1));
     assert!(2 * top[2] > 3 * top[0], "the top is sky: {top:?}");
-    assert!(4 * bottom[2] < 5 * bottom[0], "the bottom is floor: {bottom:?}");
+    assert!(
+        4 * bottom[2] < 5 * bottom[0],
+        "the bottom is floor: {bottom:?}"
+    );
     xr.close(&mut gpu);
 }
