@@ -8,6 +8,11 @@
 //! attacker-controlled input and a granule that claims 1000 scalefactor bands
 //! must produce an error, not an index panic.
 
+#![allow(
+    clippy::needless_range_loop,
+    reason = "the bitstream's fields are read in the order it holds them"
+)]
+
 use super::super::CodecError;
 use super::bits::BitReader;
 use super::header::FrameHeader;

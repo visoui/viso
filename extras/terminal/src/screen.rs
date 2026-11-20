@@ -457,8 +457,8 @@ impl Screen {
         self.bottom = rows - 1;
         let old_tabs = self.tabs.len();
         self.tabs.resize(cols, false);
-        for c in old_tabs..cols {
-            self.tabs[c] = c % 8 == 0;
+        for (c, tab) in self.tabs.iter_mut().enumerate().skip(old_tabs) {
+            *tab = c % 8 == 0;
         }
     }
 

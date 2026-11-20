@@ -101,7 +101,6 @@ fn page_style() -> FlexStyle {
         justify: Justify::Center,
         size: Sizing::fill(),
         style: BoxStyle::solid(srgb(0x1c, 0x1f, 0x26)),
-        ..Default::default()
     }
 }
 

@@ -47,9 +47,9 @@ fn glyph(face: &Face<'_>, ch: char) -> Option<u16> {
 fn assert_checksums(data: &[u8]) {
     let tables = sfnt::face_tables(data, 0).unwrap();
     let count = usize::from(read_u16(data, 4).unwrap());
-    for record in 0..count {
+    assert_eq!(tables.tables.len(), count);
+    for (record, &(tag, table)) in tables.tables.iter().enumerate().take(count) {
         let at = 12 + 16 * record;
-        let (tag, table) = tables.tables[record];
         let mut table = table.to_vec();
         if &tag == b"head" {
             table[8..12].fill(0);

@@ -133,6 +133,7 @@ pub(crate) fn encode_shader(
 /// takes by the parameter's index: what a Rust widget makes a scene pass of.
 /// The `picture` and `history` a scene pass binds itself are not fields of
 /// the record. `None` for a value of another shape.
+#[allow(clippy::type_complexity)]
 pub fn shader_params(
     layout: &BrushLayout,
     value: &Value,

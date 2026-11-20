@@ -2951,8 +2951,7 @@ fn layout_grid(
         let collapsed_tail = if matches!(adaptive_columns, Some(a) if a.mode == AutoRepeat::Fit) {
             let ncols = cols as usize;
             let mut occupied_to = 0usize; // one past the last occupied column
-            for i in 0..child_count {
-                let r = s.regions[i];
+            for r in &s.regions[..child_count] {
                 let end = (r.col as usize + r.col_span as usize).min(ncols);
                 occupied_to = occupied_to.max(end);
             }
