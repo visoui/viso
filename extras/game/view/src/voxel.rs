@@ -5,8 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use viso_game::voxel::{ChunkKey, ChunkSamples, VoxelField, VoxelMesh};
-use viso_game::{EntityId, GameWorld, VoxelEdit, VoxelTerrain};
+use viso_game::GameWorld;
+#[cfg(test)]
+use viso_game::VoxelEdit;
+use viso_game::kit::VoxelSource;
+use viso_game::voxel::{ChunkKey, ChunkSamples, LodChunk, VoxelField, VoxelMesh};
 use viso_ui::scene3d::{
     LinearStraight, MaterialId, Quat, SceneFrame, SceneGroup, SceneMesh, SceneVertex, Vec3,
     instance,
@@ -67,53 +70,21 @@ pub const VOXEL_PALETTE: [[f32; 4]; 8] = [
     [0.22, 0.21, 0.21, 1.0],
 ];
 
-/// How far from the eye the ground of a voxel terrain is meshed, in
-/// metres; the chunks edits made are meshed however far.
+/// How far from the eye a voxel terrain is meshed in full detail, in
+/// metres: each level of detail up reaches twice as far, the coarsest
+/// twice its own; the chunks edits made are meshed however far.
 pub(crate) const VOXEL_REACH: f32 = 64.0;
+
+/// A chunk of a level of detail: its level and its key at that level.
+type LodKey = (u8, ChunkKey);
 
 /// The World's voxel terrain as of a frame: its cells and ground (the last
 /// `kit.voxels` by entity) and its edits in the order of their entities.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct VoxelState {
-    cell: f32,
-    ground: f32,
-    edits: Vec<VoxelEdit>,
-}
+pub(crate) type VoxelState = VoxelSource;
 
 /// The voxel terrain of `world`; `None` where it has none.
 pub(crate) fn voxel_state(world: &GameWorld) -> Option<VoxelState> {
-    let store = world.store();
-    let terrain = store.component::<VoxelTerrain>()?;
-    let rows = |id| {
-        let mut out = Vec::new();
-        for t in store.matching(&[id], &[]) {
-            let table = store.table(t);
-            for p in 0..table.pages() {
-                if let Some(rows) = table.column::<VoxelTerrain>(p) {
-                    out.extend(table.entities(p).iter().copied().zip(rows.iter().copied()));
-                }
-            }
-        }
-        out
-    };
-    let (_, last) = rows(terrain).into_iter().max_by_key(|(e, _)| *e)?;
-    let mut edits: Vec<(EntityId, VoxelEdit)> = Vec::new();
-    if let Some(id) = store.component::<VoxelEdit>() {
-        for t in store.matching(&[id], &[]) {
-            let table = store.table(t);
-            for p in 0..table.pages() {
-                if let Some(rows) = table.column::<VoxelEdit>(p) {
-                    edits.extend(table.entities(p).iter().copied().zip(rows.iter().copied()));
-                }
-            }
-        }
-    }
-    edits.sort_by_key(|(e, _)| *e);
-    Some(VoxelState {
-        cell: last.cell,
-        ground: last.ground,
-        edits: edits.into_iter().map(|(_, e)| e).collect(),
-    })
+    VoxelSource::of(&world.store())
 }
 
 /// The meshes of `samples`, in order: on as many threads as there are
@@ -145,7 +116,7 @@ fn meshes(samples: &[ChunkSamples]) -> Vec<Option<SceneMesh>> {
 type Batch = Vec<(u64, ChunkSamples)>;
 
 /// A batch's meshes: each chunk, its request and its mesh.
-type Meshed = Vec<(ChunkKey, u64, Option<SceneMesh>)>;
+type Meshed = Vec<(LodChunk, u64, Option<SceneMesh>)>;
 
 /// A thread meshing chunks off the frame, a batch at a time; gone with
 /// its sender.
@@ -173,7 +144,7 @@ impl Mesher {
                         .iter()
                         .zip(asks)
                         .zip(made)
-                        .map(|((s, ask), mesh)| (s.key(), ask, mesh))
+                        .map(|((s, ask), mesh)| (s.chunk(), ask, mesh))
                         .collect();
                     if give.send(out).is_err() {
                         break;
@@ -185,18 +156,35 @@ impl Mesher {
     }
 }
 
+/// A chunk's mesh as made: the levels of the neighbours it was made
+/// against, and its group (none for no surface).
+#[derive(Debug, Clone)]
+struct Made {
+    around: [i8; 27],
+    group: Option<Arc<SceneGroup>>,
+}
+
 /// A viewport's voxel terrain as last drawn: the state, its field with the
-/// edits applied, and each chunk's mesh as a group (none for no surface).
+/// edits applied, the chunks of every level of detail about the eye, each
+/// chunk's mesh as made, and what it draws.
 #[derive(Debug, Default)]
 pub(crate) struct VoxelDrawn {
     state: Option<VoxelState>,
     field: Option<VoxelField>,
-    groups: BTreeMap<ChunkKey, Option<Arc<SceneGroup>>>,
+    /// The chunks to draw, as of the eye's chunk `eye`.
+    layout: Vec<LodChunk>,
+    eye: Option<[i32; 3]>,
+    held: usize,
+    made: BTreeMap<LodKey, Made>,
+    /// What it draws: the layout once each of its chunks is made against
+    /// its neighbours, until then the layout it drew before.
+    shown: Vec<Arc<SceneGroup>>,
     flat: bool,
     material: Option<MaterialId>,
-    /// The chunks being meshed off the frame, each by its latest request;
-    /// an answer to an older one is dropped.
-    asked: BTreeMap<ChunkKey, u64>,
+    /// The chunks being meshed off the frame, each by its latest request
+    /// and the neighbours' levels it was asked against; an answer to an
+    /// older one is dropped.
+    asked: BTreeMap<LodKey, (u64, [i8; 27])>,
     requests: u64,
     mesher: Option<Mesher>,
 }
@@ -204,10 +192,12 @@ pub(crate) struct VoxelDrawn {
 impl VoxelDrawn {
     /// Brings it to `state` seen from `eye`, `flat` or lit: the edits past
     /// those it applied applied in turn (all of them again where the cells,
-    /// the ground or an applied edit changed), the chunks they changed and
-    /// those of the ground come within reach meshed: at once for a field it
-    /// draws nothing of yet, else off the frame, a chunk keeping its mesh
-    /// until its new one is made. Whether what it draws changed.
+    /// the ground or an applied edit changed), the chunks of every level
+    /// about the eye laid out again where the eye's chunk or the field
+    /// changed, and those the edits changed or the layout brought meshed:
+    /// the finest at once for a field it draws nothing of yet, the rest
+    /// off the frame, what it drew kept until the new ones are made.
+    /// Whether what it draws changed.
     pub(crate) fn update(
         &mut self,
         state: Option<VoxelState>,
@@ -224,18 +214,20 @@ impl VoxelDrawn {
             };
             return had;
         };
-        let mut changed = self.collect();
+        let arrived = self.collect();
         let kept = self.state.as_ref().is_some_and(|was| {
             was.cell == state.cell
                 && was.ground == state.ground
                 && state.edits.starts_with(&was.edits)
         });
-        if !kept || self.flat != flat {
+        let reset = !kept || self.flat != flat;
+        if reset {
             self.field = Some(VoxelField::new(state.cell, Some(state.ground)));
-            self.groups.clear();
+            self.made.clear();
             self.asked.clear();
+            self.shown.clear();
+            self.eye = None;
             self.flat = flat;
-            changed = true;
         }
         self.material = Some(material);
         let field = self.field.as_mut().expect("made above");
@@ -249,47 +241,94 @@ impl VoxelDrawn {
                 field.apply(&brush);
             }
         }
-        let mut wanted = field.take_dirty();
-        wanted.retain(|key| self.groups.contains_key(key) || self.asked.contains_key(key));
-        wanted.extend(
-            field
-                .chunks_near(eye, VOXEL_REACH)
-                .into_iter()
-                .filter(|key| !self.groups.contains_key(key) && !self.asked.contains_key(key)),
-        );
+        let dirty = field.take_dirty();
+        let side = field.cell() * viso_game::voxel::CHUNK as f32;
+        let at = eye.map(|v| (v / side).floor() as i32);
+        // The layout follows the eye's chunk and the chunks held.
+        let held = field.held();
+        let moved = self.eye != Some(at) || self.held != held;
+        if moved {
+            self.layout = field.lod_chunks(eye, VOXEL_REACH);
+            self.eye = Some(at);
+            self.held = held;
+        }
         self.state = Some(state);
+        if !(reset || moved || !dirty.is_empty()) {
+            return arrived && self.show();
+        }
+        // A chunk of level 0 among its like reads what the field marks it
+        // for; others, what their samples reach.
+        let touched = |c: &LodChunk| {
+            if c.level == 0 && c.around == [0; 27] {
+                dirty.binary_search(&c.key).is_ok()
+            } else {
+                dirty.iter().any(|&d| c.reads(d))
+            }
+        };
+        // Those not made against their neighbours as they are now, and
+        // those made or asked for that an edit changed.
+        let wanted: Vec<LodChunk> = self
+            .layout
+            .iter()
+            .copied()
+            .filter(|c| {
+                let key = (c.level, c.key);
+                let made = self.made.get(&key).is_some_and(|m| m.around == c.around);
+                let asked = self.asked.get(&key).is_some_and(|a| a.1 == c.around);
+                (!made && !asked) || ((made || asked) && touched(c))
+            })
+            .collect();
         if wanted.is_empty() {
-            return changed;
+            return self.show() || reset;
+        }
+        if self.shown.is_empty() && self.made.is_empty() && self.asked.is_empty() {
+            // Nothing drawn yet: the first picture's finest chunks at once.
+            let field = self.field.as_ref().expect("made above");
+            let first: Vec<ChunkSamples> = wanted
+                .iter()
+                .filter(|c| c.level == 0)
+                .map(|&c| field.lod_samples(c))
+                .collect();
+            for (s, mesh) in first.iter().zip(meshes(&first)) {
+                self.place(s.chunk(), mesh);
+            }
         }
         let field = self.field.as_ref().expect("made above");
-        let samples: Vec<ChunkSamples> = wanted.iter().map(|&key| field.samples(key)).collect();
-        if self.groups.is_empty() && self.asked.is_empty() {
-            // Nothing drawn yet: the first picture whole.
-            for (s, mesh) in samples.iter().zip(meshes(&samples)) {
-                self.place(s.key(), mesh);
+        let rest: Vec<ChunkSamples> = wanted
+            .iter()
+            .filter(|c| {
+                let key = (c.level, c.key);
+                !self.made.get(&key).is_some_and(|m| m.around == c.around) || touched(c)
+            })
+            .map(|&c| field.lod_samples(c))
+            .collect();
+        if !rest.is_empty() {
+            if self.mesher.is_none() {
+                self.mesher = Mesher::start();
             }
-            return true;
-        }
-        if self.mesher.is_none() {
-            self.mesher = Mesher::start();
-        }
-        let Some(mesher) = &self.mesher else {
-            for (s, mesh) in samples.iter().zip(meshes(&samples)) {
-                self.place(s.key(), mesh);
+            match &self.mesher {
+                Some(mesher) => {
+                    let mut batch = Vec::with_capacity(rest.len());
+                    for s in rest {
+                        self.requests += 1;
+                        let c = s.chunk();
+                        self.asked
+                            .insert((c.level, c.key), (self.requests, c.around));
+                        batch.push((self.requests, s));
+                    }
+                    if mesher.jobs.send(batch).is_err() {
+                        self.mesher = None;
+                        self.asked.clear();
+                    }
+                }
+                None => {
+                    for (s, mesh) in rest.iter().zip(meshes(&rest)) {
+                        self.place(s.chunk(), mesh);
+                    }
+                }
             }
-            return true;
-        };
-        let mut batch = Vec::with_capacity(samples.len());
-        for s in samples {
-            self.requests += 1;
-            self.asked.insert(s.key(), self.requests);
-            batch.push((self.requests, s));
         }
-        if mesher.jobs.send(batch).is_err() {
-            self.mesher = None;
-            self.asked.clear();
-        }
-        changed
+        self.show() || reset
     }
 
     /// Whether chunks are being meshed off the frame: what it draws will
@@ -299,45 +338,45 @@ impl VoxelDrawn {
     }
 
     /// Takes the meshes made off the frame that answer the latest request
-    /// for their chunk; whether any changed what it draws.
+    /// for their chunk; whether any came.
     fn collect(&mut self) -> bool {
-        let mut changed = false;
+        let mut came = false;
         loop {
             let Some(batch) = self.mesher.as_ref().and_then(|m| m.done.try_recv().ok()) else {
-                return changed;
+                return came;
             };
-            for (key, ask, mesh) in batch {
-                if self.asked.get(&key) == Some(&ask) {
-                    self.asked.remove(&key);
-                    self.place(key, mesh);
-                    changed = true;
-                }
+            self.take(batch);
+            came = true;
+        }
+    }
+
+    /// The meshes of `batch` that answer the latest request for their
+    /// chunk, made.
+    fn take(&mut self, batch: Meshed) {
+        for (chunk, ask, mesh) in batch {
+            let key = (chunk.level, chunk.key);
+            if self.asked.get(&key).map(|a| a.0) == Some(ask) {
+                self.asked.remove(&key);
+                self.place(chunk, mesh);
             }
         }
     }
 
     /// Waits for every chunk being meshed off the frame and takes them;
-    /// whether any changed what it draws.
+    /// whether what it draws changed.
     #[cfg(test)]
     pub(crate) fn wait(&mut self) -> bool {
-        let mut changed = false;
         while self.pending() {
             let Some(batch) = self.mesher.as_ref().and_then(|m| m.done.recv().ok()) else {
                 break;
             };
-            for (key, ask, mesh) in batch {
-                if self.asked.get(&key) == Some(&ask) {
-                    self.asked.remove(&key);
-                    self.place(key, mesh);
-                    changed = true;
-                }
-            }
+            self.take(batch);
         }
-        changed
+        self.show()
     }
 
-    /// Chunk `key` drawn as `mesh`.
-    fn place(&mut self, key: ChunkKey, mesh: Option<SceneMesh>) {
+    /// Chunk `chunk` made as `mesh`.
+    fn place(&mut self, chunk: LodChunk, mesh: Option<SceneMesh>) {
         let material = self.material.unwrap_or(MaterialId::BAKED);
         let group = mesh.map(|mesh| {
             let mut g = SceneGroup::new();
@@ -350,12 +389,54 @@ impl VoxelDrawn {
             g.push_mesh(&Arc::new(mesh), material, place);
             Arc::new(g)
         });
-        self.groups.insert(key, group);
+        self.made.insert(
+            (chunk.level, chunk.key),
+            Made {
+                around: chunk.around,
+                group,
+            },
+        );
     }
 
-    /// Pushes every chunk's group into `frame`.
+    /// What it draws brought up to date: the layout where each of its
+    /// chunks is made against its neighbours as they are (the meshes of
+    /// chunks it no longer holds dropped), else what it drew, else what
+    /// of the layout is made; whether that changed.
+    fn show(&mut self) -> bool {
+        let complete = self.layout.iter().all(|c| {
+            self.made
+                .get(&(c.level, c.key))
+                .is_some_and(|m| m.around == c.around)
+        });
+        if !complete && !self.shown.is_empty() {
+            return false;
+        }
+        let groups: Vec<Arc<SceneGroup>> = self
+            .layout
+            .iter()
+            .filter_map(|c| {
+                let m = self.made.get(&(c.level, c.key))?;
+                (m.around == c.around).then(|| m.group.clone()).flatten()
+            })
+            .collect();
+        if complete {
+            let held: std::collections::BTreeSet<LodKey> =
+                self.layout.iter().map(|c| (c.level, c.key)).collect();
+            self.made
+                .retain(|k, _| held.contains(k) || self.asked.contains_key(k));
+        }
+        let same = groups.len() == self.shown.len()
+            && groups
+                .iter()
+                .zip(&self.shown)
+                .all(|(a, b)| Arc::ptr_eq(a, b));
+        self.shown = groups;
+        !same
+    }
+
+    /// Pushes every chunk's group it draws into `frame`.
     pub(crate) fn push(&self, frame: &mut SceneFrame) {
-        for group in self.groups.values().flatten() {
+        for group in &self.shown {
             frame.push_group(group);
         }
     }
@@ -422,7 +503,7 @@ system Dig implements Startup + FixedUpdate {
         assert_eq!((ground.cell, ground.ground), (0.5, 0.0));
         assert!(ground.edits.is_empty());
         assert!(drawn.update(Some(ground.clone()), eye, false, MaterialId::BAKED));
-        let flat = drawn.groups.values().flatten().count();
+        let flat = drawn.shown.len();
         assert!(flat > 0, "the ground about the eye");
         assert!(!drawn.update(Some(ground.clone()), eye, false, MaterialId::BAKED));
         game.step(1);
@@ -430,15 +511,21 @@ system Dig implements Startup + FixedUpdate {
         let dug = voxel_state(game.world()).expect("a terrain");
         assert_eq!(dug.edits.len(), 2);
         // The dig is meshed off the frame: the old ground drawn meanwhile.
-        let before = drawn.groups.clone();
+        let before = drawn.shown.clone();
         drawn.update(Some(dug.clone()), eye, false, MaterialId::BAKED);
         assert!(drawn.pending());
+        assert_eq!(
+            drawn.shown.len(),
+            before.len(),
+            "the old ground drawn meanwhile"
+        );
         assert!(drawn.wait());
         assert!(!drawn.pending());
         assert!(
-            drawn.groups.iter().any(|(k, g)| before
-                .get(k)
-                .is_some_and(|b| { b.as_ref().map(Arc::as_ptr) != g.as_ref().map(Arc::as_ptr) })),
+            drawn
+                .shown
+                .iter()
+                .any(|g| !before.iter().any(|b| Arc::ptr_eq(b, g))),
             "the dug chunks meshed anew"
         );
         let field = drawn.field.as_ref().expect("a field");
@@ -453,9 +540,9 @@ system Dig implements Startup + FixedUpdate {
         assert!(drawn.update(Some(ground), eye, false, MaterialId::BAKED));
         let field = drawn.field.as_ref().expect("a field");
         assert!(field.distance([0.0, -1.5, 0.0]) < 0.0);
-        assert_eq!(drawn.groups.values().flatten().count(), flat);
-        assert!(!drawn.update(None, eye, false, MaterialId::BAKED) || drawn.groups.is_empty());
-        assert!(drawn.groups.is_empty());
+        assert_eq!(drawn.shown.len(), flat);
+        assert!(drawn.update(None, eye, false, MaterialId::BAKED));
+        assert!(drawn.shown.is_empty());
     }
 }
 
@@ -482,13 +569,15 @@ mod cost {
             at: Vec3::new(3.0, 0.0, 3.0),
             size: Vec3::splat(2.0),
         };
-        let (mut first, mut still, mut dug, mut on_frame) =
-            (f64::MAX, f64::MAX, f64::MAX, f64::MAX);
+        let (mut first, mut levels, mut still, mut dug, mut on_frame) =
+            (f64::MAX, f64::MAX, f64::MAX, f64::MAX, f64::MAX);
         for _ in 0..5 {
             let mut drawn = VoxelDrawn::default();
             let t = std::time::Instant::now();
             drawn.update(Some(state(Vec::new())), eye, false, MaterialId::BAKED);
             first = first.min(t.elapsed().as_secs_f64());
+            drawn.wait();
+            levels = levels.min(t.elapsed().as_secs_f64());
             let t = std::time::Instant::now();
             drawn.update(Some(state(Vec::new())), eye, false, MaterialId::BAKED);
             still = still.min(t.elapsed().as_secs_f64());
@@ -498,13 +587,18 @@ mod cost {
             drawn.wait();
             dug = dug.min(t.elapsed().as_secs_f64());
         }
+        let chunks = VoxelField::new(0.5, Some(0.0)).lod_chunks(eye, VOXEL_REACH);
+        let at = |l: u8| chunks.iter().filter(|c| c.level == l).count();
         println!(
-            "ground {:.2} ms ({} chunks), still {:.3} ms, a carve {:.3} ms on the frame, \
-             meshed {:.3} ms after",
+            "ground {:.2} ms ({} chunks of level 0), every level {:.2} ms ({} chunks: {} {} {}), \
+             still {:.3} ms, a carve {:.3} ms on the frame, meshed {:.3} ms after",
             first * 1e3,
-            VoxelField::new(0.5, Some(0.0))
-                .chunks_near(eye, VOXEL_REACH)
-                .len(),
+            at(0),
+            levels * 1e3,
+            chunks.len(),
+            at(1),
+            at(2),
+            at(3),
             still * 1e3,
             on_frame * 1e3,
             dug * 1e3

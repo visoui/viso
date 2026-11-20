@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use super::*;
@@ -144,6 +144,80 @@ fn chunks_meet_across_their_faces_vertex_for_vertex() {
         .filter(|q| (sqrt(dot(sub(**q, c), sub(**q, c))) - 1.2).abs() < 0.03)
         .count();
     assert!(inner > 100, "the hollow's {inner} vertices");
+}
+
+/// Every chunk's mesh of `chunks`, welded as [`whole`] does.
+fn whole_lod(field: &VoxelField, chunks: &[LodChunk]) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+    let mut ids: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+    let mut points = Vec::new();
+    let mut tris = Vec::new();
+    for &c in chunks {
+        let m = field.lod_samples(c).mesh();
+        let id: Vec<u32> = m
+            .positions
+            .iter()
+            .map(|p| {
+                let next = ids.len() as u32;
+                *ids.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                    points.push(*p);
+                    next
+                })
+            })
+            .collect();
+        for t in m.indices.chunks(3) {
+            tris.push([id[t[0] as usize], id[t[1] as usize], id[t[2] as usize]]);
+        }
+    }
+    (points, tris)
+}
+
+#[test]
+fn chunks_of_two_levels_meet_closed_where_they_touch() {
+    // From the eye in the middle of chunk 0, level 0 reaches x = 38.4 and
+    // level 1 x = 76.8 (chunks 6.4 m a side, a level split within four of
+    // its own below it).
+    let eye = [3.2, 3.2, 3.2];
+    for x in [38.4f32, 76.8] {
+        let mut field = VoxelField::new(0.2, None);
+        let c = [x + 0.03, 3.15, 3.27];
+        field.apply(&ball(c, 3.0, BrushOp::Add, 2));
+        field.apply(&ball(c, 1.4, BrushOp::Carve, 0));
+        let chunks = field.lod_chunks(eye, 0.0);
+        let levels: BTreeSet<u8> = chunks.iter().map(|c| c.level).collect();
+        assert_eq!(levels.len(), 2, "{levels:?} about {x}");
+        assert!(chunks.iter().any(|c| c.around.iter().any(|&r| r != 0)));
+        let (p, tris) = whole_lod(&field, &chunks);
+        assert!(tris.len() > 200, "{} triangles", tris.len());
+        assert!(closed(&tris), "the levels' meshes leave a seam about {x}");
+        // Facing out, as one level's do.
+        let out = tris
+            .iter()
+            .filter(|t| {
+                let m = sub(p[t[0] as usize], c);
+                let f = face_normal(&p, **t);
+                let r = sqrt(dot(m, m));
+                dot(f, m) * if r > 2.2 { 1.0 } else { -1.0 } > 0.0
+            })
+            .count();
+        assert!(
+            out * 10 > tris.len() * 9,
+            "{out} of {} face out",
+            tris.len()
+        );
+    }
+}
+
+#[test]
+fn at_level_0_alone_a_chunk_meshes_as_it_did() {
+    let mut field = VoxelField::new(0.2, None);
+    let side = 0.2 * CHUNK as f32;
+    let c = [side + 0.03, side - 0.05, side + 0.07];
+    field.apply(&ball(c, 3.0, BrushOp::Add, 2));
+    let chunks = field.lod_chunks(c, 0.0);
+    assert!(chunks.iter().all(|c| c.level == 0 && c.around == [0; 27]));
+    for chunk in chunks {
+        assert_eq!(field.lod_samples(chunk).mesh(), field.mesh(chunk.key));
+    }
 }
 
 #[test]

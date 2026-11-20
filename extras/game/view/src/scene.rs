@@ -3356,7 +3356,7 @@ system Idle implements FixedUpdate {
             items: (0..n)
                 .map(|_| ScatterItem {
                     at: [next() * 64.0, half[1], next() * 64.0],
-                    yaw: next() * 6.28,
+                    yaw: next() * std::f32::consts::TAU,
                     scale: 0.8 + 0.4 * next(),
                 })
                 .collect(),

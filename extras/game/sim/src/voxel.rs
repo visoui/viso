@@ -5,6 +5,8 @@
 //! by chunk by dual contouring: a vertex in each cell the surface crosses,
 //! where the planes of its crossings meet (so a box keeps its edges and a
 //! hill stays smooth), and a quad about each edge the surface crosses.
+//! Afar, coarser chunks mesh every `2^l`th sample, closed where they meet
+//! finer ones ([`LodChunk`]).
 //!
 //! Where no chunk is held the field reads as its ground: air above a plane
 //! at `ground`, solid below, or air everywhere. Chunks hold what edits made
@@ -166,6 +168,11 @@ impl VoxelField {
     /// The chunks it holds.
     pub fn chunks(&self) -> impl Iterator<Item = ChunkKey> + '_ {
         self.chunks.keys().copied()
+    }
+
+    /// How many chunks it holds: an edit holds more, never fewer.
+    pub fn held(&self) -> usize {
+        self.chunks.len()
     }
 
     /// The chunks whose meshes changed since this was last asked, each
@@ -437,41 +444,145 @@ impl VoxelField {
     /// next to it: what meshes it away from the field, on another thread
     /// while the field takes more edits.
     pub fn samples(&self, key: ChunkKey) -> ChunkSamples {
-        ChunkSamples {
+        self.lod_samples(LodChunk {
+            level: 0,
             key,
+            around: [0; 27],
+        })
+    }
+
+    /// The samples a chunk of a level of detail meshes from: its own, every
+    /// `2^level`th, and where a neighbour is coarser, that neighbour's cells
+    /// along their faces, so the seam between them closes.
+    pub fn lod_samples(&self, chunk: LodChunk) -> ChunkSamples {
+        let n = CHUNK as i32;
+        let stride = 1i32 << chunk.level;
+        let lo = chunk.key.map(|k| k * n * stride);
+        let coarse = chunk.around.iter().any(|&r| r > 0);
+        // What its blocks read: two samples about it, or two of the next
+        // level's.
+        let pad = if coarse { 4 * stride } else { 2 * stride };
+        let hi = lo.map(|v| v + n * stride + pad);
+        if !self.holds_any(lo.map(|v| v - pad), hi) {
+            // All ground: read where it is meshed.
+            return ChunkSamples {
+                chunk,
+                cell: self.cell,
+                read: Read::Ground {
+                    ground: self.ground,
+                    material: self.ground_material,
+                },
+            };
+        }
+        let coarse = coarse.then(|| Block::read(self, lo, stride * 2, CHUNK / 2));
+        ChunkSamples {
+            chunk,
             cell: self.cell,
-            block: Block::read(self, key),
+            read: Read::Blocks {
+                block: Block::read(self, lo, stride, CHUNK),
+                coarse,
+            },
         }
     }
+
+    /// Whether it holds a chunk with samples from `lo` to `hi` (inclusive).
+    fn holds_any(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        let n = CHUNK as i32;
+        let (k0, k1) = (lo.map(|v| v.div_euclid(n)), hi.map(|v| v.div_euclid(n)));
+        self.chunks
+            .range([k0[0], i32::MIN, i32::MIN]..=[k1[0], i32::MAX, i32::MAX])
+            .any(|(k, _)| (1..3).all(|i| (k0[i]..=k1[i]).contains(&k[i])))
+    }
+}
+
+/// The samples a chunk meshes from, as taken.
+#[derive(Debug, Clone, PartialEq)]
+enum Read {
+    /// Its own and, where a neighbour is coarser, the next level's.
+    Blocks { block: Block, coarse: Option<Block> },
+    /// None held: all of them the ground's.
+    Ground { ground: Option<f32>, material: u8 },
 }
 
 /// A chunk's samples and those next to it, as [`VoxelField::samples`]
 /// took them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChunkSamples {
-    key: ChunkKey,
+    chunk: LodChunk,
     cell: f32,
-    block: Block,
+    read: Read,
 }
 
 impl ChunkSamples {
-    /// The chunk they are of.
+    /// The chunk they are of, at level 0.
     pub fn key(&self) -> ChunkKey {
-        self.key
+        self.chunk.key
     }
 
-    /// The chunk's mesh, as [`VoxelField::mesh`] makes it.
+    /// The chunk they are of, its level and its neighbours'.
+    pub fn chunk(&self) -> LodChunk {
+        self.chunk
+    }
+
+    /// The chunk's mesh, as [`VoxelField::mesh`] makes it: a quad about
+    /// each edge the surface crosses whose cells are of its level or
+    /// coarser, where the first of its finest cells is its own. Where a
+    /// cell is a coarser neighbour's, its vertex is that neighbour's (the
+    /// same samples, the same arithmetic), and a quad two of whose cells
+    /// are one is a triangle: the seam closes, as an octree's contour does.
     pub fn mesh(&self) -> VoxelMesh {
-        let (key, self_cell, block) = (self.key, self.cell, &self.block);
+        match &self.read {
+            Read::Blocks { block, coarse } => self.mesh_of(block, coarse.as_ref()),
+            &Read::Ground { ground, material } => {
+                let mut field = VoxelField::new(self.cell, ground);
+                field.ground_material = material;
+                let chunk = self.chunk;
+                let n = CHUNK as i32;
+                let stride = 1i32 << chunk.level;
+                let lo = chunk.key.map(|k| k * n * stride);
+                let coarse = chunk
+                    .around
+                    .iter()
+                    .any(|&r| r > 0)
+                    .then(|| Block::read(&field, lo, stride * 2, CHUNK / 2));
+                self.mesh_of(&Block::read(&field, lo, stride, CHUNK), coarse.as_ref())
+            }
+        }
+    }
+
+    fn mesh_of(&self, block: &Block, coarse: Option<&Block>) -> VoxelMesh {
+        let chunk = self.chunk;
+        let cell = self.cell * (1u32 << chunk.level) as f32;
         let mut mesh = VoxelMesh::default();
-        let mut vertex = vec![u32::MAX; Block::CELLS * Block::CELLS * Block::CELLS];
-        let origin = key.map(|k| k * CHUNK as i32);
         let n = CHUNK as i32;
-        let side = Block::SIDE;
+        let mut vertex = vec![u32::MAX; block.cells()];
+        let mut coarse_vertex = vec![u32::MAX; coarse.map_or(0, Block::cells)];
+        let origin = chunk.key.map(|k| k * n);
+        let coarse_origin = origin.map(|o| o.div_euclid(2));
+        let seams = chunk.around.iter().any(|&r| r != 0);
+        // The level of cell `c`'s chunk against this one's: -1 finer, 0
+        // the same, 1 coarser.
+        let level = |c: [i32; 3]| -> i8 {
+            let d = c.map(|v| {
+                if v < 0 {
+                    0
+                } else if v >= n {
+                    2
+                } else {
+                    1
+                }
+            });
+            chunk.around[d[0] + 3 * d[1] + 9 * d[2]]
+        };
+        let inside = |c: [i32; 3]| c.iter().all(|&v| (0..n).contains(&v));
+        let side = block.side();
         let step = [1, side, side * side];
-        for z in 0..n {
-            for y in 0..n {
-                let row = Block::index([0, y, z]);
+        // Without seams, the edges from its own samples; with them, those
+        // on its far faces too, where a coarser neighbour leaves them.
+        let last = if seams { n } else { n - 1 };
+        for z in 0..=last {
+            for y in 0..=last {
+                let row = block.index([0, y, z]);
                 let solid = |i: usize| block.distance[i] < 0.0;
                 // A row all of one side with its neighbours along `y` and
                 // `z` holds no crossing.
@@ -483,11 +594,14 @@ impl ChunkSamples {
                 if ends(row) && ends(row + step[1]) && ends(row + step[2]) {
                     continue;
                 }
-                for x in 0..n {
+                for x in 0..=last {
                     let s = [x, y, z];
                     let i = row + x as usize;
                     let d0 = block.distance[i];
                     for a in 0..3 {
+                        if s[a] >= n {
+                            continue;
+                        }
                         let d1 = block.distance[i + step[a]];
                         if (d0 < 0.0) == (d1 < 0.0) {
                             continue;
@@ -500,12 +614,34 @@ impl ChunkSamples {
                         cells[2][b] -= 1;
                         cells[2][c] -= 1;
                         cells[3][c] -= 1;
-                        let v = cells.map(|cell| {
-                            let k = Block::cell_index(cell);
-                            if vertex[k] == u32::MAX {
-                                vertex[k] = block.vertex(cell, origin, self_cell, &mut mesh);
+                        let levels = if seams { cells.map(level) } else { [0; 4] };
+                        if levels.iter().any(|&l| l < 0) {
+                            continue;
+                        }
+                        match levels.iter().position(|&l| l == 0) {
+                            Some(first) if inside(cells[first]) => {}
+                            _ => continue,
+                        }
+                        let v: [u32; 4] = core::array::from_fn(|k| {
+                            let at = cells[k];
+                            if levels[k] == 0 {
+                                let j = block.cell_index(at);
+                                if vertex[j] == u32::MAX {
+                                    vertex[j] = block.vertex(at, origin, cell, &mut mesh);
+                                }
+                                vertex[j]
+                            } else {
+                                let coarse = coarse.expect("a coarser neighbour");
+                                let at = core::array::from_fn(|i| {
+                                    (origin[i] + at[i]).div_euclid(2) - coarse_origin[i]
+                                });
+                                let j = coarse.cell_index(at);
+                                if coarse_vertex[j] == u32::MAX {
+                                    coarse_vertex[j] =
+                                        coarse.vertex(at, coarse_origin, cell * 2.0, &mut mesh);
+                                }
+                                coarse_vertex[j]
                             }
-                            vertex[k]
                         });
                         // Facing out of the solid: along the axis where
                         // the edge leaves it.
@@ -519,10 +655,15 @@ impl ChunkSamples {
                             let e = sub(p[i], p[j]);
                             dot(e, e)
                         };
-                        if span(0, 2) <= span(1, 3) {
-                            mesh.indices.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
+                        let tris = if span(0, 2) <= span(1, 3) {
+                            [[v[0], v[1], v[2]], [v[0], v[2], v[3]]]
                         } else {
-                            mesh.indices.extend([v[0], v[1], v[3], v[1], v[2], v[3]]);
+                            [[v[0], v[1], v[3]], [v[1], v[2], v[3]]]
+                        };
+                        for t in tris {
+                            if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
+                                mesh.indices.extend(t);
+                            }
                         }
                     }
                 }
@@ -562,29 +703,73 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// The samples a chunk's mesh reads: from two before its first to two past
-/// its last along each axis, in metres, and their materials.
+/// its last along each axis, in metres, and their materials; of a level of
+/// detail, every `stride`th.
 #[derive(Debug, Clone, PartialEq)]
 struct Block {
+    /// Cells along a side.
+    n: usize,
     distance: Vec<f32>,
     material: Vec<u8>,
 }
 
 impl Block {
     /// Samples along a side: the chunk's, two before and three after.
-    const SIDE: usize = CHUNK + 5;
-    /// The cells whose vertices a chunk's mesh may have along a side: one
-    /// before its first sample's to its last's.
-    const CELLS: usize = CHUNK + 1;
+    fn side(&self) -> usize {
+        self.n + 5
+    }
 
-    fn read(field: &VoxelField, key: ChunkKey) -> Block {
-        let n = CHUNK as i32;
-        let base = key.map(|k| k * n - 2);
-        let side = Block::SIDE;
+    /// The cells whose vertices its mesh may have: one before its first
+    /// sample's to its last's, a side.
+    fn cells(&self) -> usize {
+        let side = self.n + 2;
+        side * side * side
+    }
+
+    /// The samples from `lo` (in samples), every `stride`th, `n` cells a
+    /// side and two about them.
+    fn read(field: &VoxelField, lo: [i32; 3], stride: i32, n: usize) -> Block {
+        let side = n + 5;
+        let base = lo.map(|v| v - 2 * stride);
         let mut distance = Vec::with_capacity(side * side * side);
         let mut material = Vec::with_capacity(side * side * side);
+        let metres = |d: i8| f32::from(d) / STEPS * field.cell;
         for z in 0..side as i32 {
             for y in 0..side as i32 {
+                if stride > 1 {
+                    // Every `stride`th: the chunk each is in looked up
+                    // again only where it changes.
+                    let mut held: Option<(ChunkKey, Option<&Chunk>)> = None;
+                    for x in 0..side as i32 {
+                        let s = [
+                            base[0] + x * stride,
+                            base[1] + y * stride,
+                            base[2] + z * stride,
+                        ];
+                        let (k, i) = split(s);
+                        let chunk = match held {
+                            Some((was, c)) if was == k => c,
+                            _ => {
+                                let c = field.chunks.get(&k);
+                                held = Some((k, c));
+                                c
+                            }
+                        };
+                        match chunk {
+                            Some(c) => {
+                                distance.push(metres(c.distance[i]));
+                                material.push(c.material[i]);
+                            }
+                            None => {
+                                distance.push(metres(field.ground_steps(s)));
+                                material.push(field.ground_material);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // A run along `x` read from each chunk it crosses at once.
+                let n = CHUNK as i32;
                 let mut x = 0;
                 while x < side as i32 {
                     let s = [base[0] + x, base[1] + y, base[2] + z];
@@ -592,15 +777,11 @@ impl Block {
                     let run = (CHUNK as i32 - s[0].rem_euclid(n)).min(side as i32 - x) as usize;
                     match field.chunks.get(&k) {
                         Some(c) => {
-                            distance.extend(
-                                c.distance[i..i + run]
-                                    .iter()
-                                    .map(|&d| f32::from(d) / STEPS * field.cell),
-                            );
+                            distance.extend(c.distance[i..i + run].iter().map(|&d| metres(d)));
                             material.extend_from_slice(&c.material[i..i + run]);
                         }
                         None => {
-                            let d = f32::from(field.ground_steps(s)) / STEPS * field.cell;
+                            let d = metres(field.ground_steps(s));
                             distance.extend(core::iter::repeat_n(d, run));
                             material.extend(core::iter::repeat_n(field.ground_material, run));
                         }
@@ -609,18 +790,22 @@ impl Block {
                 }
             }
         }
-        Block { distance, material }
+        Block {
+            n,
+            distance,
+            material,
+        }
     }
 
-    /// The index of chunk-local sample `s` (from -2 to `CHUNK + 2`).
-    fn index(s: [i32; 3]) -> usize {
-        let side = Block::SIDE;
+    /// The index of local sample `s` (from -2 to `n + 2`).
+    fn index(&self, s: [i32; 3]) -> usize {
+        let side = self.side();
         let l = s.map(|v| (v + 2) as usize);
         (l[2] * side + l[1]) * side + l[0]
     }
 
     fn d(&self, s: [i32; 3]) -> f32 {
-        self.distance[Block::index(s)]
+        self.distance[self.index(s)]
     }
 
     /// The field's gradient at sample `s`, per sample: along each axis by
@@ -644,9 +829,9 @@ impl Block {
         })
     }
 
-    /// The index of chunk-local cell `c` (from -1 to `CHUNK - 1`).
-    fn cell_index(c: [i32; 3]) -> usize {
-        let side = Block::CELLS;
+    /// The index of local cell `c` (from -1 to `n`).
+    fn cell_index(&self, c: [i32; 3]) -> usize {
+        let side = self.n + 2;
         let l = c.map(|v| (v + 1) as usize);
         (l[2] * side + l[1]) * side + l[0]
     }
@@ -756,7 +941,7 @@ impl Block {
             [0.0, 1.0, 0.0]
         });
         // The material most of its solid corners are of; the least such.
-        let ms: [u8; 8] = core::array::from_fn(|k| self.material[Block::index(corner(k))]);
+        let ms: [u8; 8] = core::array::from_fn(|k| self.material[self.index(corner(k))]);
         let mut best = (0u32, u8::MAX);
         for k in 0..8 {
             if ds[k] >= 0.0 {
@@ -812,6 +997,10 @@ fn solve(ata: [f32; 6], atb: [f32; 3], mass: [f32; 3]) -> [f32; 3] {
     };
     core::array::from_fn(|k| mass[k] + d3(col(k)) / det)
 }
+
+mod lod;
+
+pub use lod::{LEVELS, LodChunk};
 
 #[cfg(test)]
 mod tests;
