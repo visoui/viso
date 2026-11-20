@@ -1,6 +1,7 @@
 //! A facade shows rooms behind its windows: the back wall straight ahead,
 //! the side walls turning as the eye moves; lit rooms light, unlit ones
-//! dark; and each GPU device here draws it as the CPU raster does.
+//! dark; furniture standing at its depth, curtains behind the glass; and
+//! each GPU device here draws it as the CPU raster does.
 
 mod devices;
 
@@ -59,7 +60,61 @@ fn facade(lit: f32) -> Interior {
         lit,
         dark: 0.05,
         roughness: 0.8,
+        furniture: None,
+        furniture_depth: 0.0,
+        curtain: None,
+        curtained: 0.0,
     }
+}
+
+/// Two cutouts of a white box standing on the floor in the middle of the
+/// room, the room around it clear.
+fn furniture() -> ModelImage {
+    let mut px = Vec::new();
+    for y in 0..PICTURE {
+        for _ in 0..2 {
+            for x in 0..PICTURE {
+                let solid = x.abs_diff(PICTURE / 2) < PICTURE / 5 && y > PICTURE / 2;
+                px.extend([240, 240, 240, if solid { 255 } else { 0 }]);
+            }
+        }
+    }
+    ModelImage::mipped(2 * PICTURE, PICTURE, px, ImageKind::Color)
+}
+
+/// A gray curtain over the window's left and right thirds.
+fn curtain() -> ModelImage {
+    let mut px = Vec::new();
+    for _ in 0..PICTURE {
+        for x in 0..PICTURE {
+            let cloth = x < PICTURE / 3 || x >= PICTURE - PICTURE / 3;
+            px.extend([200, 200, 200, if cloth { 255 } else { 0 }]);
+        }
+    }
+    ModelImage::mipped(PICTURE, PICTURE, px, ImageKind::Color)
+}
+
+/// [`facade`] all lit, its rooms furnished `depth` deep.
+fn furnished(depth: f32) -> Interior {
+    Interior {
+        furniture: Some(furniture()),
+        furniture_depth: depth,
+        ..facade(1.0)
+    }
+}
+
+/// The pixels of BGRA bytes `px` that are white or gray: every channel
+/// bright and alike. Their count and their mean column.
+fn pale(px: &[u8]) -> (usize, f32) {
+    let (mut n, mut sum) = (0, 0.0);
+    for (i, p) in px.chunks(4).enumerate() {
+        let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+        if lo > 120 && hi - lo < 30 {
+            n += 1;
+            sum += (i as u32 % W) as f32;
+        }
+    }
+    (n, sum / n.max(1) as f32)
 }
 
 /// A facade of `interior` facing the eye at `eye`, drawn on `gpu`.
@@ -184,12 +239,70 @@ fn an_unlit_room_is_dark() {
     assert!(none < some && some < lit, "red: {lit}, {some}, {none}");
 }
 
+#[test]
+fn furniture_stands_at_its_depth_in_the_room() {
+    let eye = vec3(0.0, 0.0, 4.0);
+    let side = vec3(3.0, 0.0, 3.0);
+    let bare = drawn(&mut CpuRaster::new(), &facade(1.0), eye);
+    let near = drawn(&mut CpuRaster::new(), &furnished(0.2), eye);
+    assert_eq!(pale(&bare).0, 0, "no furniture, nothing white");
+    // It stands in front of the back wall, hiding some of it.
+    let (white, _) = pale(&near);
+    assert!(white > 40, "{white} white pixels");
+    assert!(
+        walls(&near)[0] < walls(&bare)[0],
+        "the back wall partly hidden"
+    );
+    // From the side, furniture deep in the room slides further from where
+    // it stood ahead than furniture near the window.
+    let slide = |depth: f32| {
+        let ahead = pale(&drawn(&mut CpuRaster::new(), &furnished(depth), eye)).1;
+        let aside = pale(&drawn(&mut CpuRaster::new(), &furnished(depth), side)).1;
+        aside - ahead
+    };
+    let (shallow, deep) = (slide(0.1), slide(0.9));
+    assert!(
+        (deep - shallow).abs() > 1.5,
+        "slid {shallow} near the window, {deep} deep"
+    );
+}
+
+#[test]
+fn a_drawn_curtain_hangs_behind_the_glass() {
+    let eye = vec3(0.0, 0.0, 4.0);
+    let curtained = |share: f32| Interior {
+        curtain: Some(curtain()),
+        curtained: share,
+        ..facade(1.0)
+    };
+    let open = drawn(&mut CpuRaster::new(), &curtained(0.0), eye);
+    let shut = drawn(&mut CpuRaster::new(), &curtained(1.0), eye);
+    assert_eq!(pale(&open).0, 0, "no curtain drawn");
+    let (cloth, _) = pale(&shut);
+    assert!(cloth > 300, "{cloth} pixels of curtain");
+    // The curtain covers the side walls, not the middle of the back wall:
+    // half of it shows between the curtains.
+    assert!(walls(&shut)[1] * 2 < walls(&open)[1], "{:?}", walls(&shut));
+    assert!(
+        walls(&shut)[0] * 3 > walls(&open)[0],
+        "{:?} {:?}",
+        walls(&shut),
+        walls(&open)
+    );
+}
+
 struct Facade;
 
 impl Draw for Facade {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
         let mut px = drawn(gpu, &facade(0.6), vec3(0.0, 0.0, 4.0));
         px.extend(drawn(gpu, &facade(0.6), vec3(2.5, 1.0, 3.0)));
+        let dressed = Interior {
+            curtain: Some(curtain()),
+            curtained: 0.5,
+            ..furnished(0.5)
+        };
+        px.extend(drawn(gpu, &dressed, vec3(2.5, 1.0, 3.0)));
         px
     }
 }
@@ -200,7 +313,7 @@ fn interiors_draw_alike_on_every_device_here() {
     for (device, px) in on_devices(&Facade) {
         let off = differing(&cpu, &px, 4);
         assert!(
-            off * 50 < (2 * W * H) as usize,
+            off * 50 < (3 * W * H) as usize,
             "{off} pixels differ between the CPU raster and {device}"
         );
     }

@@ -161,7 +161,8 @@ enum Floor {
     Mapped(Material, Box<MaterialMaps>),
     /// A terrain of its relief, with cliffs or not.
     Terrain(f32, bool),
-    Interior,
+    /// Rooms behind windows, furnished and curtained or not.
+    Interior(bool),
     River,
     /// Four hundred trees among the shapes, swayed by the wind or not.
     Forest(bool),
@@ -289,7 +290,7 @@ fn terrain() -> Terrain {
 
 /// A facade of windows framed by wall, over rooms from a strip of four
 /// 256 × 256 pictures, half of them lit.
-fn interior() -> Interior {
+fn interior(furnished: bool) -> Interior {
     let mut facade = Vec::with_capacity(256 * 256 * 4);
     for y in 0..256u32 {
         for x in 0..256u32 {
@@ -319,6 +320,27 @@ fn interior() -> Interior {
         lit: 0.5,
         dark: 0.1,
         roughness: 0.8,
+        furniture: furnished.then(|| {
+            let mut px = Vec::with_capacity(1024 * 256 * 4);
+            for y in 0..256u32 {
+                for x in 0..1024u32 {
+                    let solid = (x % 256).abs_diff(128) < 60 && y > 150;
+                    px.extend([120, 90, 60, if solid { 255 } else { 0 }]);
+                }
+            }
+            ModelImage::mipped(1024, 256, px, ImageKind::Color)
+        }),
+        furniture_depth: 0.6,
+        curtain: furnished.then(|| {
+            let mut px = Vec::with_capacity(256 * 256 * 4);
+            for _ in 0..256u32 {
+                for x in 0..256u32 {
+                    px.extend([200, 190, 170, if x.abs_diff(128) > 80 { 255 } else { 0 }]);
+                }
+            }
+            ModelImage::mipped(256, 256, px, ImageKind::Color)
+        }),
+        curtained: 0.5,
     }
 }
 
@@ -397,7 +419,7 @@ fn run_through_with(
                     ..terrain()
                 },
             ),
-            Floor::Interior => r.create_scene_interior(&mut gpu, &interior()),
+            Floor::Interior(furnished) => r.create_scene_interior(&mut gpu, &interior(furnished)),
             Floor::River => r.create_scene_river(
                 &mut gpu,
                 &River {
@@ -1179,7 +1201,8 @@ fn what_terrain_and_interiors_cost() {
             ("terrain floor", Floor::Terrain(0.0, false)),
             ("raised terrain floor", Floor::Terrain(0.1, false)),
             ("raised terrain with cliffs", Floor::Terrain(0.1, true)),
-            ("interior floor", Floor::Interior),
+            ("interior floor", Floor::Interior(false)),
+            ("furnished interior floor", Floor::Interior(true)),
         ] {
             run_through_with(
                 name,

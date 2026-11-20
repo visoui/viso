@@ -3412,9 +3412,10 @@ impl SceneLane {
         if flags & MATERIAL_TERRAIN != 0 {
             flags = (flags | (0x1f * MATERIAL_UNMAPPED)) & !MATERIAL_NORMAL_MAP;
         }
-        // A facade's fifth slot holds its rooms' pictures, read its own way.
+        // A facade's second, third and fifth slots hold its rooms'
+        // furniture, curtain and pictures, read their own way.
         if flags & MATERIAL_INTERIOR != 0 {
-            flags |= MATERIAL_UNMAPPED << 4;
+            flags = (flags | (0b10110 * MATERIAL_UNMAPPED)) & !MATERIAL_NORMAL_MAP;
         }
         // A vertex occlusion map in the occlusion map's slot is read by the
         // vertices.

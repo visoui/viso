@@ -153,8 +153,11 @@ pub fn faces_away(f: &MeshFragment, camera: [f32; 3]) -> bool {
 /// as far as the back wall's size in the picture says) and the point it
 /// meets is read from the room's picture, one of a strip in slot 4 the
 /// cell's hash picks, as that picture's perspective places it. The cell's
-/// hash also says whether the room is lit; the glass passes what Fresnel
-/// does not reflect.
+/// hash also says whether the room is lit, which of the furniture cutouts
+/// in slot 1 stands across the room at its depth (`interior[1].z` of the
+/// room's, none at zero) and whether the curtain in slot 2 hangs behind the
+/// glass (in `interior[1].w` of the rooms); each covers what lies behind it
+/// by its alpha. The glass passes what Fresnel does not reflect.
 fn interior(
     material: &MaterialUniforms,
     f: &MeshFragment,
@@ -188,14 +191,14 @@ fn interior(
     dir[2] = dir[2].max(0.000001);
     let cells = [f.uv[0] * ia[0], f.uv[1] * ia[1]];
     let cell = [cells[0].floor(), cells[1].floor()];
-    let mut pos = [
+    let start = [
         (cells[0] - cell[0]) * 2.0 - 1.0,
         (cells[1] - cell[1]) * 2.0 - 1.0,
         -1.0,
     ];
-    let k: [f32; 3] = core::array::from_fn(|i| (1.0 / dir[i]).abs() - pos[i] / dir[i]);
+    let k: [f32; 3] = core::array::from_fn(|i| (1.0 / dir[i]).abs() - start[i] / dir[i]);
     let k_min = k[0].min(k[1]).min(k[2]);
-    pos = core::array::from_fn(|i| pos[i] + dir[i] * k_min);
+    let pos: [f32; 3] = core::array::from_fn(|i| start[i] + dir[i] * k_min);
     let t = (pos[2] * 0.5 + 0.5).clamp(0.0, 1.0);
     let t = (1.0 - 1.0 / (t / depth + 1.0)) * (depth + 1.0);
     let shrink = (1.0 + (far - 1.0) * t) * 0.5;
@@ -219,7 +222,36 @@ fn interior(
     let dy = [f.uv_dy[0] * per[0], f.uv_dy[1] * per[1]];
     let nv = dot(n, v).max(0.0);
     let through = 1.0 - (0.04 + 0.96 * (1.0 - nv).powf(5.0));
-    let seen = tex.sample(4, at, dx, dy);
+    let mut seen = tex.sample(4, at, dx, dy);
+    let over = |seen: &mut [f32; 4], c: [f32; 4]| {
+        for i in 0..3 {
+            seen[i] += (c[i] - seen[i]) * c[3];
+        }
+    };
+    // The furniture, where the ray crosses its depth before the room's
+    // walls.
+    let fd = ib[2];
+    if fd > 0.0 {
+        let tf = (fd.min(1.0) * 2.0) / dir[2];
+        if tf < k_min {
+            let q = [start[0] + dir[0] * tf, start[1] + dir[1] * tf];
+            let pick = (((h >> 18) & 255) as f32 / 256.0 * pictures)
+                .floor()
+                .min(pictures - 1.0);
+            let fat = [
+                (pick + (q[0] * 0.5 + 0.5).clamp(0.002, 0.998)) / pictures,
+                (q[1] * 0.5 + 0.5).clamp(0.002, 0.998),
+            ];
+            over(&mut seen, tex.sample(1, fat, dx, dy));
+        }
+    }
+    // The curtain, just behind the glass.
+    if ((h >> 26) & 63) as f32 / 64.0 < ib[3] {
+        let cat = [start[0] * 0.5 + 0.5, start[1] * 0.5 + 0.5];
+        let cdx = [f.uv_dx[0] * ia[0], f.uv_dx[1] * ia[1]];
+        let cdy = [f.uv_dy[0] * ia[0], f.uv_dy[1] * ia[1]];
+        over(&mut seen, tex.sample(2, cat, cdx, cdy));
+    }
     let k = lit * through * (1.0 - wall);
     (wall, [seen[0] * k, seen[1] * k, seen[2] * k])
 }

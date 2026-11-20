@@ -10112,10 +10112,11 @@ if (mode.x > 1.5) {
             dir.z = max(dir.z, 0.000001);
             float2 cells = uv0 * float2(ia.x, ia.y);
             float2 cell = floor(cells);
-            float3 pos = float3((cells - cell) * 2.0 - 1.0, -1.0);
+            float3 start = float3((cells - cell) * 2.0 - 1.0, -1.0);
             float3 id = 1.0 / dir;
-            float3 k = abs(id) - pos * id;
-            pos = pos + dir * min(min(k.x, k.y), k.z);
+            float3 k = abs(id) - start * id;
+            float k_min = min(min(k.x, k.y), k.z);
+            float3 pos = start + dir * k_min;
             float t = clamp(pos.z * 0.5 + 0.5, 0.0, 1.0);
             t = (1.0 - 1.0 / (t / depth + 1.0)) * (depth + 1.0);
             float2 iuv = pos.xy * ((1.0 + (far - 1.0) * t) * 0.5) + float2(0.5);
@@ -10137,8 +10138,27 @@ if (mode.x > 1.5) {
             float2 per = float2(ia.x / pictures, ia.y);
             float nv_room = max(dot(n_geom, v), 0.0);
             float through = 1.0 - (0.04 + 0.96 * pow(1.0 - nv_room, 5.0));
-            room = emissive_tex.sample(material_samp, at, gradient2d(uv_dx * per, uv_dy * per)).xyz
-                * (lit * through * (1.0 - wall));
+            float4 seen_room = emissive_tex.sample(material_samp, at, gradient2d(uv_dx * per, uv_dy * per));
+            // The furniture, where the ray crosses its depth before the
+            // room's walls; the curtain, just behind the glass.
+            if (ib.z > 0.0) {
+                float tf = (min(ib.z, 1.0) * 2.0) / dir.z;
+                if (tf < k_min) {
+                    float2 q = start.xy + dir.xy * tf;
+                    float fpick = min(floor(float((rh >> 18u) & 255u) / 256.0 * pictures), pictures - 1.0);
+                    float2 fat = float2((fpick + clamp(q.x * 0.5 + 0.5, 0.002, 0.998)) / pictures,
+                        clamp(q.y * 0.5 + 0.5, 0.002, 0.998));
+                    float4 fs = mr_tex.sample(material_samp, fat, gradient2d(uv_dx * per, uv_dy * per));
+                    seen_room = float4(seen_room.xyz + (fs.xyz - seen_room.xyz) * fs.w, seen_room.w);
+                }
+            }
+            if (float((rh >> 26u) & 63u) / 64.0 < ib.w) {
+                float2 across = float2(ia.x, ia.y);
+                float4 cs = normal_tex.sample(material_samp, start.xy * 0.5 + float2(0.5),
+                    gradient2d(uv_dx * across, uv_dy * across));
+                seen_room = float4(seen_room.xyz + (cs.xyz - seen_room.xyz) * cs.w, seen_room.w);
+            }
+            room = seen_room.xyz * (lit * through * (1.0 - wall));
         }
     }
     float4 mr = float4(1.0);

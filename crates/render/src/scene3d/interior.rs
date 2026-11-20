@@ -16,7 +16,10 @@ use super::{Material, MaterialId, SceneLane};
 /// box, as deep as the back wall's size in the picture says, and read from
 /// the picture where it lands, so the room's walls, floor and ceiling turn
 /// as the eye moves. The pictures lie side by side in `rooms`; each cell
-/// takes one by its hash and is lit or not by it.
+/// takes one by its hash and is lit or not by it. In front of the room's
+/// picture a cutout of furniture may stand across the room at a depth, and
+/// a curtain may hang behind the glass, each covering what lies behind it
+/// by its alpha.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Interior {
     /// The facade's color over the first texture coordinates, its alpha the
@@ -39,6 +42,19 @@ pub struct Interior {
     pub dark: f32,
     /// The wall's roughness; the window's glass is smooth.
     pub roughness: f32,
+    /// `pictures` cutouts of furniture side by side, each standing across
+    /// its room seen straight on, its alpha the furniture (`255`) or the
+    /// room behind it (`0`); each room takes one by its hash. `None`: no
+    /// furniture.
+    pub furniture: Option<ModelImage>,
+    /// How deep into its room the furniture stands, `0.0` at the window to
+    /// `1.0` at the back wall.
+    pub furniture_depth: f32,
+    /// A curtain seen straight on, filling the window of a room, its alpha
+    /// the cloth; `None`: no curtains.
+    pub curtain: Option<ModelImage>,
+    /// The share of rooms whose curtain is drawn, `0.0` to `1.0`.
+    pub curtained: f32,
 }
 
 /// The material drawing `interior` in `lane`, owning its images; `None`
@@ -54,8 +70,8 @@ pub(crate) fn create<B: GpuBackend>(
         backend,
         [
             Some((facade, true)),
-            None,
-            None,
+            interior.furniture.as_ref().map(|f| (f, true)),
+            interior.curtain.as_ref().map(|c| (c, true)),
             None,
             Some((&interior.rooms, true)),
         ],
@@ -77,8 +93,16 @@ pub(crate) fn create<B: GpuBackend>(
         [
             interior.lit.clamp(0.0, 1.0),
             interior.dark.max(0.0),
-            0.0,
-            0.0,
+            if interior.furniture.is_some() {
+                interior.furniture_depth.clamp(0.001, 1.0)
+            } else {
+                0.0
+            },
+            if interior.curtain.is_some() {
+                interior.curtained.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
         ],
     ];
     let sampler = SamplerDesc {
