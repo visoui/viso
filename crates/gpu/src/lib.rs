@@ -63,7 +63,7 @@ pub use d3d12::{D3D12Backend, D3D12Compiler, D3D12Program};
     viso_gpu = "gles",
     viso_gpu = "auto"
 ))]
-pub use gles::{Gles3Backend, Gles3Compiler, Gles3Program};
+pub use gles::{EglBinding, Gles3Backend, Gles3Compiler, Gles3Program};
 #[cfg(target_vendor = "apple")]
 pub use metal::{MetalBackend, MetalCompiler, MetalProgram};
 #[cfg(any(

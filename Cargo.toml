@@ -44,6 +44,7 @@ members = [
     "extras/game/server",
     "extras/game/rigid",
     "extras/game/weather",
+    "extras/xr",
     "vendor/box3d",
     "tools/project",
     "tools/package",

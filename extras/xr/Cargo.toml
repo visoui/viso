@@ -1,0 +1,21 @@
+[package]
+name = "viso-xr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# OpenXR on the GLES backend: a headset's session, a swapchain per eye the
+# renderer draws into, each eye's camera, the controllers, haptics, hand
+# joints and passthrough. The runtime's loader is opened at run time, so
+# nothing links against it. Optional, outside the default set.
+[dependencies]
+viso-math = { workspace = true, features = ["std"] }
+viso-render = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+viso-gpu = { workspace = true, features = ["gles"] }
+libloading = "0.8"
+
+[lints]
+workspace = true

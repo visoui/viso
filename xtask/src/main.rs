@@ -611,6 +611,17 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso-game", "viso-dsl"],
             },
         ),
+        // The OpenXR session is an optional extra over the GLES backend:
+        // its EGL context, the swapchain images as textures, the renderer's
+        // cameras and the maths of poses.
+        (
+            "viso-xr",
+            Allowed {
+                dir: "extras/xr",
+                deps: &["viso-gpu", "viso-render", "viso-math"],
+                dev: &[],
+            },
+        ),
         // The WOFF2 decompressor, a standalone library its callers run
         // before they hand a font over.
         (

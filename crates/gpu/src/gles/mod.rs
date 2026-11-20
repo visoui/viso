@@ -47,7 +47,7 @@
 mod external;
 mod sys;
 
-use std::ffi::{CStr, CString, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::{Arc, Mutex};
 
 use viso_handle::{ExternalHolds, ExternalImage, Nv12, RawWindowHandle, Scanout, ScanoutFormat};
@@ -99,6 +99,10 @@ struct GlTexture {
     /// Made to take external pictures; the luma and chroma textures NV12
     /// planes at hand are uploaded to, once they are.
     converted: Option<[GLuint; 2]>,
+    /// Made by someone else ([`Gles3Backend::adopt_gl_texture`]): not
+    /// deleted with the texture, and drawn upright, its bottom row first as
+    /// GL presents, where the backend's own are drawn flipped.
+    adopted: bool,
 }
 
 /// One vertex attribute of a built-in pipeline.
@@ -189,6 +193,17 @@ struct CompileContext {
 // SAFETY: the EGL handles are opaque tokens EGL accepts from any thread; the
 // context is only made current under the compiler's lock.
 unsafe impl Send for CompileContext {}
+
+/// What an XR runtime binds a session's graphics to (`XR_MNDX_egl_enable`,
+/// or `XR_KHR_opengl_es_enable` on Android): the backend's EGL display,
+/// config and context, and `eglGetProcAddress`.
+#[derive(Debug, Clone, Copy)]
+pub struct EglBinding {
+    pub display: *mut c_void,
+    pub config: *mut c_void,
+    pub context: *mut c_void,
+    pub get_proc_address: unsafe extern "C" fn(*const c_char) -> *const c_void,
+}
 
 /// The GLES3 backend.
 pub struct Gles3Backend {
@@ -281,6 +296,53 @@ impl Gles3Backend {
 
     fn gl(&self) -> &Gl {
         &self.libs.gl
+    }
+
+    /// The display, config and context an XR runtime binds a session's
+    /// graphics to, and EGL's `eglGetProcAddress`; the context current on
+    /// this thread, opened if need be.
+    pub fn egl_binding(&mut self) -> EglBinding {
+        self.ctx();
+        let d = self.display.as_ref().expect("the display is open");
+        EglBinding {
+            display: d.display,
+            config: d.config,
+            context: d.context,
+            get_proc_address: self.libs.egl.eglGetProcAddress,
+        }
+    }
+
+    /// The GL texture `name`, `width × height` texels of `format`, made by
+    /// someone else (an XR runtime's swapchain image) as a texture passes
+    /// draw into, upright as GL presents (bottom row first): destroying it
+    /// lets go of the backend's framebuffers for it, not of `name`.
+    pub fn adopt_gl_texture(
+        &mut self,
+        name: u32,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+    ) -> TextureId {
+        self.ctx();
+        self.textures
+            .insert(GlTexture {
+                name,
+                width,
+                height,
+                format,
+                fbo: None,
+                depth_fbo: None,
+                converted: None,
+                adopted: true,
+            })
+            .into()
+    }
+
+    /// Forgets which surface is current, so the next use makes the
+    /// backend's context current again: after a call into something (an XR
+    /// runtime) that may have made its own current on this thread.
+    pub fn forget_current(&mut self) {
+        self.current = None;
     }
 
     /// The display, opened on the default display for a backend asked for
@@ -676,7 +738,8 @@ impl Gles3Backend {
             }
             RenderTarget::Texture(id) => {
                 let (fbo, w, h) = self.texture_fbo(id, pass.depth.map(|d| d.texture));
-                (fbo, w, h, -1.0, 0)
+                let adopted = self.textures.get(id.into()).is_some_and(|t| t.adopted);
+                (fbo, w, h, if adopted { 1.0 } else { -1.0 }, 0)
             }
         };
         let gl = &self.libs.gl;
@@ -1515,6 +1578,7 @@ impl GpuBackend for Gles3Backend {
                 fbo: None,
                 depth_fbo: None,
                 converted: None,
+                adopted: false,
             })
             .into()
     }
@@ -1574,6 +1638,7 @@ impl GpuBackend for Gles3Backend {
                 fbo: None,
                 depth_fbo: None,
                 converted: None,
+                adopted: false,
             })
             .into()
     }
@@ -1755,7 +1820,9 @@ impl GpuBackend for Gles3Backend {
             // SAFETY: as for buffers; the framebuffer and the planes
             // uploaded to it are deleted with it.
             unsafe {
-                (self.libs.gl.glDeleteTextures)(1, &t.name);
+                if !t.adopted {
+                    (self.libs.gl.glDeleteTextures)(1, &t.name);
+                }
                 for plane in t.converted.into_iter().flatten().filter(|p| *p != 0) {
                     (self.libs.gl.glDeleteTextures)(1, &plane);
                 }
