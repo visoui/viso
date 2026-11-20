@@ -2,13 +2,17 @@
 //! largest first, each stored as is, Zstandard- or zlib-compressed. A file
 //! holds texels of a format a GPU samples — RGBA8, BC1/3/4/5/7, ETC2, ASTC,
 //! half or full floats — or Basis Universal UASTC blocks, which turn at load
-//! into the format the device samples ([`crate::codec::uastc`]).
+//! into the format the device samples ([`crate::codec::uastc`]), or Basis
+//! Universal ETC1S (BasisLZ): codebooks in the file's global data and each
+//! image Huffman-coded against them, decoded at load into ETC1 blocks.
 //!
-//! [`Ktx2::parse`] reads and checks the header, the level index and the data
-//! format descriptor; [`Ktx2::level`] gives a level's bytes, decompressed;
-//! [`decode_ktx2`] gives the base level as an image a device with
-//! [`SampledFormats`] samples — UASTC as ASTC 4×4, else BC7, else ETC2,
-//! where whole blocks cover it, a format it does not sample decoded to RGBA8.
+//! [`Ktx2::parse`] reads and checks the header, the level index, the data
+//! format descriptor and an ETC1S file's codebooks; [`Ktx2::level`] gives a
+//! level's bytes, decompressed (ETC1S as its ETC1 blocks); [`decode_ktx2`]
+//! gives the base level as an image a device with [`SampledFormats`]
+//! samples — UASTC as ASTC 4×4, else BC7, else ETC2, ETC1S without alpha as
+//! ETC2 RGB, where whole blocks cover it, a format it does not sample (and
+//! ETC1S with alpha) decoded to RGBA8.
 //! The image follows the texture convention: premultiplied, the channels as
 //! stored. A level whose alpha the descriptor does not mark premultiplied
 //! and that is not opaque is decoded and premultiplied, so it is RGBA8.
@@ -25,7 +29,8 @@
 //! order. [`Ktx2::image`] gives one of them, [`decode_ktx2_images`] every
 //! base image; [`Ktx2::level`] and [`decode_ktx2`] the first. A file's
 //! orientation key is not applied (rows are top first, as the format
-//! defaults to). ETC1S files (BasisLZ) are refused.
+//! defaults to). ETC1S video (images coded against the one before) is
+//! refused.
 
 #[cfg(test)]
 mod tests;
@@ -35,6 +40,7 @@ use std::borrow::Cow;
 use viso_gpu_abi::{SampledFormats, TextureFormat, f16_to_f32};
 use viso_schema::resource::AssetBytes;
 
+use crate::codec::etc1s::{Codebooks, etc1s_to_rgba};
 use crate::codec::{self, uastc};
 use crate::hdr::HdrImage;
 use crate::raster::{AssetError, RasterImage, Texels, check_size, premultiply};
@@ -76,6 +82,9 @@ pub enum Ktx2Content {
     Rgba32Float,
     /// UASTC blocks.
     Uastc,
+    /// ETC1S: each image decodes to ETC1 blocks, and, where the file has
+    /// alpha, a second set whose green is the alpha.
+    Etc1s,
 }
 
 impl Ktx2Content {
@@ -85,7 +94,7 @@ impl Ktx2Content {
         let texels = width as usize * height as usize;
         match self {
             Ktx2Content::Texels(format) => Some(format.data_size(width, height)),
-            Ktx2Content::Bc4 => blocks.checked_mul(8),
+            Ktx2Content::Bc4 | Ktx2Content::Etc1s => blocks.checked_mul(8),
             Ktx2Content::Bc5 | Ktx2Content::Uastc => blocks.checked_mul(16),
             Ktx2Content::Rgba16Float => texels.checked_mul(8),
             Ktx2Content::Rgba32Float => texels.checked_mul(16),
@@ -97,11 +106,13 @@ impl Ktx2Content {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scheme {
     None,
+    BasisLz,
     Zstd,
     Zlib,
 }
 
-/// Where a level lies in the file, and its size decompressed.
+/// Where a level lies in the file, and its size decompressed (an ETC1S
+/// level's: its ETC1 blocks).
 #[derive(Debug, Clone, Copy)]
 struct Level {
     offset: usize,
@@ -127,7 +138,31 @@ pub struct Ktx2<'a> {
     faces: u32,
     depth: u32,
     levels: Vec<Level>,
+    /// An ETC1S file's codebooks and where each image lies.
+    etc1s: Option<Etc1s>,
 }
+
+/// An ETC1S file's global data: its codebooks, and each image's coded color
+/// and alpha in the file, every level's images in turn.
+#[derive(Debug, Clone)]
+struct Etc1s {
+    codebooks: Codebooks,
+    images: Vec<Etc1sImage>,
+}
+
+/// Where an ETC1S image's coded color and alpha lie in the file.
+#[derive(Debug, Clone, Copy)]
+struct Etc1sImage {
+    color: (usize, usize),
+    alpha: Option<(usize, usize)>,
+}
+
+/// The sizes of an ETC1S global data header and of an image's entry.
+const ETC1S_HEADER: u64 = 20;
+const ETC1S_IMAGE: u64 = 20;
+
+/// An ETC1S image's flag marking it coded against the image before.
+const ETC1S_P_FRAME: u32 = 2;
 
 /// A refusal of the file, `why` it is malformed.
 fn bad(why: &str) -> AssetError {
@@ -233,9 +268,9 @@ impl<'a> Ktx2<'a> {
         let (dfd_at, dfd_len) = (field(9) as usize, field(10) as usize);
         let scheme = match scheme {
             0 => Scheme::None,
+            1 => Scheme::BasisLz,
             2 => Scheme::Zstd,
             3 => Scheme::Zlib,
-            1 => return Err(bad("is ETC1S (BasisLZ), which this build does not read")),
             _ => return Err(bad("names an unknown supercompression")),
         };
         let height = height.max(1);
@@ -271,20 +306,27 @@ impl<'a> Ktx2<'a> {
         let d = descriptor(dfd)?;
         let (content, srgb) = match vk {
             0 if d.model == MODEL_UASTC => (Ktx2Content::Uastc, d.srgb),
-            0 if d.model == MODEL_ETC1S => {
-                return Err(bad("is ETC1S (BasisLZ), which this build does not read"));
-            }
+            0 if d.model == MODEL_ETC1S => (Ktx2Content::Etc1s, d.srgb),
             vk => {
                 vk_format(vk).ok_or_else(|| bad("holds a texel format this build does not read"))?
             }
         };
-        // UASTC names its RGBA and RRRG channels 3 and 5; any other format
-        // names alpha 15.
+        if (content == Ktx2Content::Etc1s) != (scheme == Scheme::BasisLz) {
+            return Err(bad("pairs ETC1S and BasisLZ with something else"));
+        }
+        // UASTC names its RGBA and RRRG channels 3 and 5; ETC1S has a second
+        // sample, its alpha images; any other format names alpha 15.
         let alpha = match content {
             Ktx2Content::Uastc => d.channels.first().is_some_and(|&c| c == 3 || c == 5),
+            Ktx2Content::Etc1s => d.channels.len() > 1,
             Ktx2Content::Texels(f) => f != TextureFormat::Etc2Rgb8Unorm,
             _ => true,
         } || d.channels.contains(&15);
+        let slices = if content == Ktx2Content::Etc1s && alpha {
+            2
+        } else {
+            1
+        };
         let mut levels = Vec::with_capacity(level_count);
         for k in 0..level_count {
             let at = HEADER + 24 * k;
@@ -297,10 +339,19 @@ impl<'a> Ktx2<'a> {
             let images = images_at(layers, faces, depth, k);
             let expect = content
                 .size(w, h)
-                .and_then(|s| s.checked_mul(images))
+                .and_then(|s| s.checked_mul(images * slices))
                 .filter(|&s| s as u64 <= MAX_LEVEL_BYTES)
                 .ok_or_else(|| bad("has a level too large"))?;
-            if size != expect as u64 || (scheme == Scheme::None && length != size) {
+            // A BasisLZ level records no size of its own.
+            let recorded = if scheme == Scheme::BasisLz {
+                0
+            } else {
+                expect as u64
+            };
+            if size != recorded
+                || (scheme == Scheme::None && length != size)
+                || (scheme == Scheme::BasisLz && length == 0)
+            {
                 return Err(bad("has a level of the wrong size"));
             }
             let end = offset
@@ -315,6 +366,14 @@ impl<'a> Ktx2<'a> {
                 size: expect,
             });
         }
+        let etc1s = if scheme == Scheme::BasisLz {
+            let images: Vec<usize> = (0..levels.len())
+                .map(|k| images_at(layers, faces, depth, k))
+                .collect();
+            Some(etc1s_global(bytes, index_end, &levels, &images, alpha)?)
+        } else {
+            None
+        };
         Ok(Ktx2 {
             bytes,
             width,
@@ -328,6 +387,7 @@ impl<'a> Ktx2<'a> {
             faces,
             depth,
             levels,
+            etc1s,
         })
     }
 
@@ -379,7 +439,8 @@ impl<'a> Ktx2<'a> {
     }
 
     /// Whether the texels may have alpha below one: the descriptor names an
-    /// alpha channel, or the format carries one.
+    /// alpha channel (ETC1S: a second sample, its alpha images), or the
+    /// format carries one.
     pub fn alpha(&self) -> bool {
         self.alpha
     }
@@ -400,12 +461,14 @@ impl<'a> Ktx2<'a> {
     }
 
     /// Image `index` of level `k`'s bytes ([`image_index`](Self::image_index)),
-    /// decompressed: borrowed from the file when stored as is.
+    /// decompressed: borrowed from the file when stored as is. An ETC1S
+    /// image decodes to its ETC1 blocks, then, where the file has alpha, its
+    /// alpha's.
     ///
     /// # Errors
     ///
     /// No level `k` or image `index` in it, or a level that does not
-    /// decompress to its size.
+    /// decompress to its size or an ETC1S image that does not decode.
     pub fn image(&self, k: usize, index: usize) -> Result<Cow<'a, [u8]>, AssetError> {
         let level = self.levels.get(k).ok_or_else(|| bad("has no such level"))?;
         let images = self.images(k);
@@ -417,6 +480,7 @@ impl<'a> Ktx2<'a> {
         let range = index * image..(index + 1) * image;
         Ok(match self.scheme {
             Scheme::None => Cow::Borrowed(&stored[range]),
+            Scheme::BasisLz => Cow::Owned(self.etc1s_image(k, index, image)?),
             Scheme::Zstd => {
                 let all = crate::zstd::decompress(stored, level.size).map_err(|e| {
                     AssetError::Decode(format!("a KTX2 level does not decompress: {e}"))
@@ -438,6 +502,40 @@ impl<'a> Ktx2<'a> {
         })
     }
 
+    /// Image `index` of level `k` of an ETC1S file decoded to its ETC1
+    /// blocks, `size` bytes: the color's, then the alpha's where it has
+    /// alpha.
+    fn etc1s_image(&self, k: usize, index: usize, size: usize) -> Result<Vec<u8>, AssetError> {
+        let etc1s = self
+            .etc1s
+            .as_ref()
+            .ok_or_else(|| bad("has no ETC1S data"))?;
+        let first: usize = (0..k).map(|j| self.images(j)).sum();
+        let image = etc1s
+            .images
+            .get(first + index)
+            .ok_or_else(|| bad("has no such image"))?;
+        let (w, h) = level_size(self.width, self.height, k as u32);
+        let (bx, by) = (w.div_ceil(4) as usize, h.div_ceil(4) as usize);
+        let mut out = vec![0u8; size];
+        let (color, alpha) = out
+            .split_at_mut_checked(bx * by * 8)
+            .ok_or_else(|| bad("has a short level"))?;
+        let undecodable = || bad("has an ETC1S image that does not decode");
+        let (start, end) = image.color;
+        etc1s
+            .codebooks
+            .decode(bx, by, &self.bytes[start..end], color)
+            .ok_or_else(undecodable)?;
+        if let Some((start, end)) = image.alpha {
+            etc1s
+                .codebooks
+                .decode(bx, by, &self.bytes[start..end], alpha)
+                .ok_or_else(undecodable)?;
+        }
+        Ok(out)
+    }
+
     /// The byte range of image `index` of level `k` in the file, when it is
     /// stored as is.
     fn stored_range(&self, k: usize, index: usize) -> Option<(usize, usize)> {
@@ -451,8 +549,8 @@ impl<'a> Ktx2<'a> {
 
     /// The format level `k` takes on a device that samples `sampled`: the
     /// file's own when the device samples it (BC4 and BC5 included), UASTC
-    /// as ASTC 4×4, BC7 or
-    /// ETC2 in that order when whole blocks cover the level, else RGBA8.
+    /// as ASTC 4×4, BC7 or ETC2 in that order and ETC1S without alpha as
+    /// ETC2 RGB when whole blocks cover the level, else RGBA8.
     pub fn format_for(&self, k: usize, sampled: SampledFormats) -> TextureFormat {
         let (w, h) = level_size(self.width, self.height, k as u32);
         let whole = w % 4 == 0 && h % 4 == 0;
@@ -478,15 +576,21 @@ impl<'a> Ktx2<'a> {
                     TextureFormat::Etc2Rgb8Unorm
                 }
             }
+            Ktx2Content::Etc1s
+                if whole && !self.alpha && sampled.contains(SampledFormats::ETC2) =>
+            {
+                TextureFormat::Etc2Rgb8Unorm
+            }
             _ => TextureFormat::Rgba8Unorm,
         }
     }
 
     /// Level `k` as `format`, which [`format_for`](Self::format_for) names
-    /// for some device: the file's own texels, UASTC transcoded, or RGBA8
-    /// decoded from either — floats tone-clamped and sRGB-encoded, BC4 and
-    /// BC5 channels as red and green over opaque black. Channels as stored:
-    /// nothing is premultiplied here.
+    /// for some device: the file's own texels, UASTC transcoded, ETC1S's
+    /// color blocks as ETC2 RGB, or RGBA8 decoded from any — floats
+    /// tone-clamped and sRGB-encoded, BC4 and BC5 channels as red and green
+    /// over opaque black, ETC1S alpha from its alpha blocks' green. Channels
+    /// as stored: nothing is premultiplied here.
     ///
     /// # Errors
     ///
@@ -516,6 +620,18 @@ impl<'a> Ktx2<'a> {
             Ktx2Content::Bc4 if format == TextureFormat::Bc4RUnorm => Ok(data.into_owned()),
             Ktx2Content::Bc5 if format == TextureFormat::Bc5RgUnorm => Ok(data.into_owned()),
             Ktx2Content::Uastc => uastc::transcode_uastc(format, w, h, &data).ok_or_else(refused),
+            Ktx2Content::Etc1s => {
+                let blocks = w.div_ceil(4) as usize * h.div_ceil(4) as usize * 8;
+                let (color, alpha) = data.split_at_checked(blocks).ok_or_else(refused)?;
+                let alpha = (!alpha.is_empty()).then_some(alpha);
+                match format {
+                    TextureFormat::Etc2Rgb8Unorm => Ok(color.to_vec()),
+                    TextureFormat::Rgba8Unorm => {
+                        etc1s_to_rgba(w, h, color, alpha).ok_or_else(refused)
+                    }
+                    _ => Err(refused()),
+                }
+            }
             _ if format != TextureFormat::Rgba8Unorm => Err(refused()),
             Ktx2Content::Texels(f) => codec::decode(f, w, h, &data)
                 .map(|t| t.into_flattened())
@@ -607,6 +723,74 @@ impl Ktx2<'_> {
                 .collect()
         })
     }
+}
+
+/// The ETC1S global data of a file of `bytes`, whose level index ends at
+/// `index_end`, of `levels` holding `images` images each: its codebooks, and
+/// each image's color and (where the file has `alpha`) alpha, checked to lie
+/// in its level.
+fn etc1s_global(
+    bytes: &[u8],
+    index_end: usize,
+    levels: &[Level],
+    images: &[usize],
+    alpha: bool,
+) -> Result<Etc1s, AssetError> {
+    let (at, len) = (u64_at(bytes, 64), u64_at(bytes, 72));
+    let end = at
+        .checked_add(len)
+        .filter(|&e| at >= index_end as u64 && e <= bytes.len() as u64)
+        .ok_or_else(|| bad("has its ETC1S global data outside the file"))?;
+    let global = &bytes[at as usize..end as usize];
+    let short = || bad("has short ETC1S global data");
+    if (global.len() as u64) < ETC1S_HEADER {
+        return Err(short());
+    }
+    let count = |at: usize| usize::from(u16::from_le_bytes([global[at], global[at + 1]]));
+    let (endpoint_count, selector_count) = (count(0), count(2));
+    let lengths = [4, 8, 12, 16].map(|at| u64::from(u32_at(global, at)));
+    let image_count: usize = images.iter().sum();
+    let total = ETC1S_HEADER + ETC1S_IMAGE * image_count as u64 + lengths.iter().sum::<u64>();
+    if total > global.len() as u64 {
+        return Err(short());
+    }
+    if endpoint_count == 0 || selector_count == 0 || lengths[..3].contains(&0) {
+        return Err(bad("has empty ETC1S codebooks"));
+    }
+    let mut descs = global[ETC1S_HEADER as usize..].as_chunks::<20>().0.iter();
+    let mut out = Vec::with_capacity(image_count);
+    for (level, &n) in levels.iter().zip(images) {
+        let within = |offset: u32, length: u32| {
+            let (offset, length) = (offset as usize, length as usize);
+            (length > 0 && offset.checked_add(length)? <= level.length)
+                .then(|| (level.offset + offset, level.offset + offset + length))
+        };
+        for _ in 0..n {
+            let desc = descs.next().ok_or_else(short)?;
+            let field = |i: usize| u32_at(desc, 4 * i);
+            if field(0) & ETC1S_P_FRAME != 0 {
+                return Err(bad("is ETC1S video, which this build does not read"));
+            }
+            let outside = || bad("has an ETC1S image outside its level");
+            let color = within(field(1), field(2)).ok_or_else(outside)?;
+            let alpha = if alpha {
+                Some(within(field(3), field(4)).ok_or_else(outside)?)
+            } else {
+                None
+            };
+            out.push(Etc1sImage { color, alpha });
+        }
+    }
+    let data = &global[(ETC1S_HEADER + ETC1S_IMAGE * image_count as u64) as usize..];
+    let (endpoints, data) = data.split_at(lengths[0] as usize);
+    let (selectors, data) = data.split_at(lengths[1] as usize);
+    let tables = &data[..lengths[2] as usize];
+    let codebooks = Codebooks::new(endpoint_count, endpoints, selector_count, selectors, tables)
+        .ok_or_else(|| bad("has ETC1S codebooks that do not decode"))?;
+    Ok(Etc1s {
+        codebooks,
+        images: out,
+    })
 }
 
 /// The size of level `k` of a `width × height` texture.

@@ -11,6 +11,8 @@
 //! - [`astc`]: ASTC LDR at 4×4, 6×6 and 8×8 texel blocks, the mobile GPUs'.
 //! - [`uastc`]: Basis Universal's UASTC blocks, turned at load into ASTC,
 //!   BC7, ETC2 or texels.
+//! - `etc1s`: Basis Universal's ETC1S codebooks and Huffman-coded images,
+//!   decoded at load into ETC1 blocks (valid ETC2 RGB) or texels.
 //!
 //! Each block codec works on one block of texels, row by row from its top
 //! left; [`encode`] and [`decode`] walk an image's blocks, padding a partial
@@ -24,6 +26,7 @@
 pub mod astc;
 pub mod bc;
 pub mod etc;
+pub(crate) mod etc1s;
 pub mod packed;
 pub mod uastc;
 

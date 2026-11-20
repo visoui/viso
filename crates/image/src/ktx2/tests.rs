@@ -1,6 +1,8 @@
 //! The KTX2 reader on files a small writer here makes — UASTC from the
 //! UASTC test encoder, texels of the block formats, floats — stored as is,
-//! as Zstandard frames and zlib streams, and on every way of breaking them.
+//! as Zstandard frames and zlib streams, on ETC1S files of the reference
+//! encoder against the reference transcoder's output, and on every way of
+//! breaking them.
 
 use super::*;
 use crate::codec::uastc::tests::encode_test_image;
@@ -585,4 +587,286 @@ fn an_array_s_layers_and_a_3d_texture_s_slices_read_in_order() {
     // A volume whose level holds one slice too few.
     let file = ktx2_shaped(37, [4, 4, 4], [0, 1], 0, &[(vec![0; 192], 192)], &d);
     assert!(Ktx2::parse(&file).is_err());
+}
+
+/// A fixture of the reference encoder's from `tests/fixtures/ktx2`, with
+/// the reference transcoder's output for it from the `etc1s` beside it.
+macro_rules! fixture {
+    ($name:literal) => {
+        include_bytes!(concat!("../../tests/fixtures/ktx2/", $name))
+    };
+}
+
+/// An ETC1S fixture: the file, then for each level each image's RGBA32
+/// from the reference transcoder, and for each image its ETC1 blocks at
+/// every level (a KTX1 file).
+struct Etc1sFixture {
+    file: &'static [u8],
+    rgba: &'static [&'static [&'static [u8]]],
+    etc1: &'static [&'static [u8]],
+    srgb: bool,
+    alpha: bool,
+}
+
+const ETC1S_FIXTURES: [Etc1sFixture; 5] = [
+    // 37 × 22, sRGB, opaque, six levels.
+    Etc1sFixture {
+        file: fixture!("photo_etc1s.ktx2"),
+        rgba: &[
+            &[fixture!("etc1s/photo_level0.png")],
+            &[fixture!("etc1s/photo_level1.png")],
+            &[fixture!("etc1s/photo_level2.png")],
+            &[fixture!("etc1s/photo_level3.png")],
+            &[fixture!("etc1s/photo_level4.png")],
+            &[fixture!("etc1s/photo_level5.png")],
+        ],
+        etc1: &[fixture!("etc1s/photo_etc1.ktx")],
+        srgb: true,
+        alpha: false,
+    },
+    // 32 × 32 with alpha, six levels.
+    Etc1sFixture {
+        file: fixture!("icon_etc1s.ktx2"),
+        rgba: &[
+            &[fixture!("etc1s/icon_level0.png")],
+            &[fixture!("etc1s/icon_level1.png")],
+            &[fixture!("etc1s/icon_level2.png")],
+            &[fixture!("etc1s/icon_level3.png")],
+            &[fixture!("etc1s/icon_level4.png")],
+            &[fixture!("etc1s/icon_level5.png")],
+        ],
+        etc1: &[fixture!("etc1s/icon_etc1.ktx")],
+        srgb: true,
+        alpha: true,
+    },
+    // The photo, linear, one level.
+    Etc1sFixture {
+        file: fixture!("photo_etc1s_linear.ktx2"),
+        rgba: &[&[fixture!("etc1s/photo_linear_level0.png")]],
+        etc1: &[fixture!("etc1s/photo_linear_etc1.ktx")],
+        srgb: false,
+        alpha: false,
+    },
+    // 32 × 16, opaque, six levels: whole blocks down to 8 × 4.
+    Etc1sFixture {
+        file: fixture!("wide_etc1s.ktx2"),
+        rgba: &[
+            &[fixture!("etc1s/wide_level0.png")],
+            &[fixture!("etc1s/wide_level1.png")],
+            &[fixture!("etc1s/wide_level2.png")],
+            &[fixture!("etc1s/wide_level3.png")],
+            &[fixture!("etc1s/wide_level4.png")],
+            &[fixture!("etc1s/wide_level5.png")],
+        ],
+        etc1: &[fixture!("etc1s/wide_etc1.ktx")],
+        srgb: true,
+        alpha: false,
+    },
+    // A 16 × 16 array of two layers, one with alpha, one level.
+    Etc1sFixture {
+        file: fixture!("array_etc1s.ktx2"),
+        rgba: &[&[
+            fixture!("etc1s/array_layer0.png"),
+            fixture!("etc1s/array_layer1.png"),
+        ]],
+        etc1: &[
+            fixture!("etc1s/array_layer0_etc1.ktx"),
+            fixture!("etc1s/array_layer1_etc1.ktx"),
+        ],
+        srgb: true,
+        alpha: true,
+    },
+];
+
+/// The levels of a KTX1 file: after its 64-byte header and its key-value
+/// data, each level's size and bytes.
+fn ktx1_levels(file: &[u8]) -> Vec<&[u8]> {
+    let count = u32_at(file, 56).max(1) as usize;
+    let mut at = 64 + u32_at(file, 60) as usize;
+    (0..count)
+        .map(|_| {
+            let size = u32_at(file, at) as usize;
+            let level = &file[at + 4..at + 4 + size];
+            at += 4 + size.next_multiple_of(4);
+            level
+        })
+        .collect()
+}
+
+/// A reference PNG's texels, straight RGBA8.
+fn png_rgba(png: &[u8]) -> (u32, u32, Vec<u8>) {
+    let image = crate::raster::decode_straight(png).expect("a PNG");
+    (image.width, image.height, image.rgba.to_vec())
+}
+
+#[test]
+fn etc1s_fixtures_decode_as_the_reference_transcoder_does() {
+    for (i, f) in ETC1S_FIXTURES.iter().enumerate() {
+        let k = Ktx2::parse(f.file).expect("parses");
+        assert_eq!(k.content(), Ktx2Content::Etc1s);
+        assert_eq!(
+            (k.srgb(), k.alpha(), k.premultiplied()),
+            (f.srgb, f.alpha, false)
+        );
+        assert_eq!(k.level_count(), f.rgba.len(), "fixture {i}");
+        let etc1: Vec<Vec<&[u8]>> = f.etc1.iter().map(|file| ktx1_levels(file)).collect();
+        for (level, images) in f.rgba.iter().enumerate() {
+            assert_eq!(k.images(level), images.len());
+            let (w, h) = level_size(k.size().0, k.size().1, level as u32);
+            let blocks = (w.div_ceil(4) * h.div_ceil(4) * 8) as usize;
+            for (index, png) in images.iter().enumerate() {
+                let what = format!("fixture {i} level {level} image {index}");
+                let decoded = k.image(level, index).expect("decodes");
+                let slices = if f.alpha { 2 } else { 1 };
+                assert_eq!(decoded.len(), blocks * slices, "{what}");
+                assert_eq!(
+                    &decoded[..blocks],
+                    etc1[index][level],
+                    "{what}: ETC1 blocks"
+                );
+                let color = k
+                    .transcode_image(level, index, TextureFormat::Etc2Rgb8Unorm)
+                    .expect("transcodes");
+                assert_eq!(color, etc1[index][level], "{what}: ETC2 RGB");
+                let (pw, ph, expect) = png_rgba(png);
+                assert_eq!((pw, ph), (w, h), "{what}");
+                let rgba = k
+                    .transcode_image(level, index, TextureFormat::Rgba8Unorm)
+                    .expect("decodes");
+                assert!(rgba == expect, "{what}: RGBA8 differs from the reference");
+            }
+        }
+    }
+}
+
+#[test]
+fn etc1s_takes_etc2_where_sampled_whole_and_opaque() {
+    let [photo, icon, _, wide, array] = &ETC1S_FIXTURES;
+    let png = |f: &Etc1sFixture, level: usize, index: usize| png_rgba(f.rgba[level][index]).2;
+    let etc2 = SampledFormats::ETC2;
+    // Whole blocks, opaque: the ETC1 blocks where ETC2 is sampled, else
+    // RGBA8 — BC and ASTC are not transcoded to.
+    let bytes = shared(wide.file.to_vec());
+    let image = decode_ktx2(&bytes, etc2).expect("decodes");
+    assert_eq!((image.width, image.height), (32, 16));
+    assert_eq!(image.format, TextureFormat::Etc2Rgb8Unorm);
+    assert_eq!(*image.texels, ktx1_levels(wide.etc1[0])[0][..]);
+    for sampled in [
+        SampledFormats::BC | SampledFormats::ASTC,
+        SampledFormats::empty(),
+    ] {
+        let image = decode_ktx2(&bytes, sampled).expect("decodes");
+        assert_eq!(image.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(*image.texels, png(wide, 0, 0)[..]);
+    }
+    let k = Ktx2::parse(wide.file).expect("parses");
+    let formats: Vec<_> = (0..k.level_count())
+        .map(|l| k.format_for(l, etc2))
+        .collect();
+    assert_eq!(formats[..3], [TextureFormat::Etc2Rgb8Unorm; 3]);
+    assert_eq!(formats[3..], [TextureFormat::Rgba8Unorm; 3]);
+    assert!(k.transcode(0, TextureFormat::Bc7RgbaUnorm).is_err());
+    // Partial blocks: RGBA8.
+    let image = decode_ktx2(&shared(photo.file.to_vec()), etc2).expect("decodes");
+    assert_eq!(image.format, TextureFormat::Rgba8Unorm);
+    assert_eq!(*image.texels, png(photo, 0, 0)[..]);
+    // Alpha: RGBA8, premultiplied.
+    let premultiplied = |rgba: Vec<u8>| -> Vec<u8> {
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&t| premultiply(t))
+            .collect()
+    };
+    let image = decode_ktx2(&shared(icon.file.to_vec()), etc2).expect("decodes");
+    assert_eq!(image.format, TextureFormat::Rgba8Unorm);
+    assert_eq!(*image.texels, premultiplied(png(icon, 0, 0))[..]);
+    // Every layer, each in its place.
+    let images = decode_ktx2_images(&shared(array.file.to_vec()), etc2).expect("decodes");
+    assert_eq!(images.len(), 2);
+    for (index, image) in images.iter().enumerate() {
+        assert_eq!(image.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(*image.texels, premultiplied(png(array, 0, index))[..]);
+    }
+}
+
+/// Where the ETC1S global data of `file` starts.
+fn sgd(file: &[u8]) -> usize {
+    u64_at(file, 64) as usize
+}
+
+#[test]
+fn malformed_etc1s_is_an_error() {
+    let read_all = |bytes: &[u8]| {
+        if let Ok(k) = Ktx2::parse(bytes) {
+            for level in 0..k.level_count() {
+                for index in 0..k.images(level) {
+                    let _ = k.transcode_image(level, index, TextureFormat::Rgba8Unorm);
+                    let _ = k.transcode_image(level, index, TextureFormat::Etc2Rgb8Unorm);
+                }
+            }
+        }
+    };
+    for f in &ETC1S_FIXTURES {
+        // Cut anywhere: refused.
+        for end in 0..f.file.len() {
+            assert!(Ktx2::parse(&f.file[..end]).is_err(), "{end} bytes parse");
+        }
+        // Every byte flipped in turn: an error or an image, never a panic.
+        for i in 12..f.file.len() {
+            for bit in [0x01, 0x08, 0x80] {
+                let mut bad = f.file.to_vec();
+                bad[i] ^= bit;
+                read_all(&bad);
+            }
+        }
+    }
+    let file = ETC1S_FIXTURES[1].file;
+    let at = sgd(file);
+    let set = |offset: usize, v: &[u8]| {
+        let mut bad = file.to_vec();
+        bad[offset..offset + v.len()].copy_from_slice(v);
+        bad
+    };
+    // Global data shorter than its parts, or past the file.
+    let short = u64_at(file, 72) - 1;
+    assert!(Ktx2::parse(&set(72, &short.to_le_bytes())).is_err());
+    assert!(Ktx2::parse(&set(72, &(1u64 << 40).to_le_bytes())).is_err());
+    assert!(Ktx2::parse(&set(64, &u64::MAX.to_le_bytes())).is_err());
+    // Empty codebooks.
+    assert!(Ktx2::parse(&set(at, &[0, 0])).is_err());
+    assert!(Ktx2::parse(&set(at + 2, &[0, 0])).is_err());
+    assert!(Ktx2::parse(&set(at + 12, &[0; 4])).is_err());
+    // Huffman tables that do not read: a length code of more than its 21
+    // symbols.
+    // The icon's six levels hold one image each.
+    let codes = at + 20 + 20 * 6;
+    let endpoints = u32_at(file, at + 4) as usize;
+    let selectors = u32_at(file, at + 8) as usize;
+    for part in [codes, codes + endpoints + selectors] {
+        assert!(Ktx2::parse(&set(part, &[0xff; 4])).is_err());
+    }
+    // A codebook of fewer entries than the images name: the file parses,
+    // its images do not decode.
+    for count_at in [at, at + 2] {
+        let bad = set(count_at, &[1, 0]);
+        let k = Ktx2::parse(&bad).expect("parses");
+        assert!(k.level(0).is_err());
+        assert!(decode_ktx2(&shared(bad), SampledFormats::all()).is_err());
+    }
+    // An image reaching past its level, a P-frame, an image with no color
+    // or no alpha.
+    let image0 = at + 20;
+    assert!(Ktx2::parse(&set(image0 + 8, &u32::MAX.to_le_bytes())).is_err());
+    assert!(Ktx2::parse(&set(image0, &2u32.to_le_bytes())).is_err());
+    assert!(Ktx2::parse(&set(image0 + 8, &[0; 4])).is_err());
+    assert!(Ktx2::parse(&set(image0 + 16, &[0; 4])).is_err());
+    // An ETC1S descriptor without BasisLZ, BasisLZ without ETC1S, and a
+    // level recording a size.
+    assert!(Ktx2::parse(&set(44, &0u32.to_le_bytes())).is_err());
+    let (uastc, _, _) = uastc_file(0, true);
+    let mut bad = uastc.clone();
+    bad[44..48].copy_from_slice(&1u32.to_le_bytes());
+    assert!(Ktx2::parse(&bad).is_err());
+    assert!(Ktx2::parse(&set(HEADER + 16, &8u64.to_le_bytes())).is_err());
 }
