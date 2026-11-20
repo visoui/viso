@@ -1277,26 +1277,64 @@ pub fn shade_motion(
     Some(motion_texel(d, half))
 }
 
+/// The share of the view's height a reflection spreads over on a surface
+/// of roughness 1.
+pub const SSR_SPREAD: f32 = 0.1;
+
+/// The taps about the middle one a rough surface's reflection is spread
+/// over.
+pub const SSR_SPREAD_TAPS: usize = 8;
+
 /// The screen's reflection at `pixel` ([`REFLECT_SLOT`]) of a surface
 /// `roughness` rough, as light before the exposure, and how much of it
 /// stands in for the environment's: none where the frame has none or
-/// past the roughness it fades out at.
+/// past the roughness it fades out at. `spread`, it is the mean of the
+/// middle tap and [`SSR_SPREAD_TAPS`] over a disc [`SSR_SPREAD`] of the
+/// view's height times the roughness across (spiralling a golden angle
+/// apart from the pixel's interleaved gradient noise), each tap's light
+/// weighed by its trust, the trust their mean.
 fn screen_reflection(
     frame: &FrameUniforms,
     pixel: [f32; 2],
     roughness: f32,
+    spread: bool,
     tex: &dyn SceneTextures,
 ) -> ([f32; 3], f32) {
     let r = frame.reflect;
     if r[0] <= 0.0 || roughness >= r[2] {
         return ([0.0; 3], 0.0);
     }
-    let s = tex.sample(
-        REFLECT_SLOT,
-        [pixel[0] * frame.occlusion[1], pixel[1] * frame.occlusion[2]],
-        [0.0; 2],
-        [0.0; 2],
-    );
+    let tap = |p: [f32; 2]| {
+        tex.sample(
+            REFLECT_SLOT,
+            [p[0] * frame.occlusion[1], p[1] * frame.occlusion[2]],
+            [0.0; 2],
+            [0.0; 2],
+        )
+    };
+    let mut s = tap(pixel);
+    let reach = SSR_SPREAD * roughness / frame.occlusion[2].max(1e-6);
+    if spread && reach > 0.5 {
+        let turn =
+            (52.982_918 * (0.067_110_56 * pixel[0] + 0.005_837_15 * pixel[1]).fract()).fract();
+        let mut sum = [s[0] * s[3], s[1] * s[3], s[2] * s[3], s[3]];
+        for k in 0..SSR_SPREAD_TAPS {
+            let a = (k as f32 + turn) * 2.399_963_2;
+            let rr = reach * ((k as f32 + 0.5) / SSR_SPREAD_TAPS as f32).sqrt();
+            let t = tap([pixel[0] + a.cos() * rr, pixel[1] + a.sin() * rr]);
+            for i in 0..3 {
+                sum[i] += t[i] * t[3];
+            }
+            sum[3] += t[3];
+        }
+        let w = sum[3].max(1e-6);
+        s = [
+            sum[0] / w,
+            sum[1] / w,
+            sum[2] / w,
+            sum[3] / (SSR_SPREAD_TAPS + 1) as f32,
+        ];
+    }
     let fade = 1.0 - ((roughness - r[1]) / (r[2] - r[1]).max(1e-4)).clamp(0.0, 1.0);
     let light = if frame.past_white() {
         [s[0], s[1], s[2]]
@@ -1816,7 +1854,7 @@ pub fn shade_mesh_hooked(
             // The screen's reflection where it found one, faded into the
             // environment's as the surface roughens: the light the fill
             // before drew, its exposure and curve undone.
-            let (mirrored, trust) = screen_reflection(frame, f.pixel, roughness, tex);
+            let (mirrored, trust) = screen_reflection(frame, f.pixel, roughness, true, tex);
             // The coat's own reflection, of the environment along its
             // normal's mirror and of the screen, over what it lets through.
             let (coat_through, coat_reflected) = if coated {
@@ -1836,7 +1874,7 @@ pub fn shade_mesh_hooked(
                 };
                 let cab = env_brdf(coat_rough, cnv);
                 let weight = (0.04 * cab[0] + cab[1]) * coat[0];
-                let (m, t) = screen_reflection(frame, f.pixel, coat_rough, tex);
+                let (m, t) = screen_reflection(frame, f.pixel, coat_rough, false, tex);
                 let reflected: [f32; 3] = core::array::from_fn(|i| {
                     let r = seen[i] * weight * (spec_occ * ambient[1]);
                     if t > 0.0 {

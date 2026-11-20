@@ -25,11 +25,22 @@ fn drawn<B: Device>(
     roughness: f32,
     fills: u64,
 ) -> Vec<u8> {
+    drawn_at(gpu, [W, H], mirrors, roughness, fills)
+}
+
+/// [`drawn`] in a picture `size` large.
+fn drawn_at<B: Device>(
+    gpu: &mut B,
+    [w, h]: [u32; 2],
+    mirrors: ScreenReflections,
+    roughness: f32,
+    fills: u64,
+) -> Vec<u8> {
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
-    r.set_surface_size([W as f32, H as f32], 1.0);
+    r.set_surface_size([w as f32, h as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
-        width: W,
-        height: H,
+        width: w,
+        height: h,
         format: TextureFormat::Bgra8Unorm,
         render_target: true,
         label: "mirrored",
@@ -46,8 +57,8 @@ fn drawn<B: Device>(
     let rect = Rect {
         x: 0.0,
         y: 0.0,
-        w: W as f32,
-        h: H as f32,
+        w: w as f32,
+        h: h as f32,
     };
     for fill in 1..=fills {
         let mut f = SceneFrame::new();
@@ -91,7 +102,7 @@ fn drawn<B: Device>(
                 mask: None,
             })],
         );
-        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [w as f32, h as f32]);
     }
     gpu.read(target)
 }
@@ -129,22 +140,57 @@ fn a_mirror_floor_shows_the_box_on_it_and_a_rough_one_does_not() {
     assert_eq!(differing(&rough, &rough_on, 1), 0);
 }
 
-struct Mirrored;
+/// How many pixels of the row `y` of a `w` wide picture are partly as red
+/// as its reddest: the width of the reflection's edges.
+fn soft_edge(px: &[u8], w: u32, y: u32) -> usize {
+    let red: Vec<i32> = (0..w)
+        .map(|x| {
+            let i = ((y * w + x) * 4) as usize;
+            i32::from(px[i + 2]) - i32::from(px[i + 1])
+        })
+        .collect();
+    let top = *red.iter().max().expect("a row");
+    red.iter()
+        .filter(|&&r| r * 5 > top && r * 5 < top * 4)
+        .count()
+}
+
+/// A rough floor's reflection is spread as wide as it is rough: its edges
+/// soften from a glossy floor's to a rougher one's, and it still shows.
+#[test]
+fn a_rougher_floor_spreads_its_reflection_wider() {
+    let size = [192, 128];
+    // Through the box's reflection, below the box.
+    let row = 88;
+    let glossy = drawn_at(&mut CpuRaster::new(), size, ScreenReflections::ON, 0.1, 2);
+    let rough = drawn_at(&mut CpuRaster::new(), size, ScreenReflections::ON, 0.3, 2);
+    let rough_off = drawn_at(&mut CpuRaster::new(), size, ScreenReflections::NONE, 0.3, 2);
+    let (sharp, soft) = (soft_edge(&glossy, 192, row), soft_edge(&rough, 192, row));
+    assert!(soft >= sharp + 2, "edges {sharp} glossy, {soft} rough");
+    assert!(
+        differing(&rough, &rough_off, 4) > 100,
+        "the rough floor still reflects"
+    );
+}
+
+struct Mirrored(f32);
 
 impl Draw for Mirrored {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
-        drawn(gpu, ScreenReflections::ON, 0.05, 2)
+        drawn(gpu, ScreenReflections::ON, self.0, 2)
     }
 }
 
 #[test]
 fn reflections_draw_alike_on_every_device_here() {
-    let cpu = Mirrored.draw(&mut CpuRaster::new());
-    for (device, px) in on_devices(&Mirrored) {
-        let off = differing(&cpu, &px, 4);
-        assert!(
-            off * 50 < (W * H) as usize,
-            "{off} pixels differ between the CPU raster and {device}"
-        );
+    for roughness in [0.05, 0.3] {
+        let cpu = Mirrored(roughness).draw(&mut CpuRaster::new());
+        for (device, px) in on_devices(&Mirrored(roughness)) {
+            let off = differing(&cpu, &px, 4);
+            assert!(
+                off * 50 < (W * H) as usize,
+                "{off} pixels differ between the CPU raster and {device} at {roughness}"
+            );
+        }
     }
 }

@@ -9914,21 +9914,39 @@ if (mode.x > 1.5) {
     }
     // The screen's reflection where it found one, faded into the
     // environment's as the surface roughens: the light the fill before
-    // drew, its exposure and curve undone.
+    // drew, its exposure and curve undone; spread over a disc as wide as
+    // the surface is rough, each tap as far as it is trusted.
     float3 spec_weight = f0 * ab.x + ab.y * f90;
     float3 reflected = prefiltered * spec_weight * (spec_occ * ambient.y);
     float4 rf = float4(u.reflect);
     float4 ms = float4(0.0);
     float3 mirrored = float3(0.0);
     if (rf.x > 0.0 && min(roughness, coated ? coat_rough : 1.0) < rf.z) {
-        ms = reflect_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
+        float2 rp = float2(in.position.x, in.position.y);
+        ms = reflect_tex.sample(linear_samp, float2(rp.x * occ_params.y, rp.y * occ_params.z),
             gradient2d(float2(0.0), float2(0.0)));
         mirrored = (ambient.w > 0.5 ? ms.xyz : untonemap(ms.xyz)) / max(float4(u.camera).w, 0.000001);
         if (roughness < rf.z) {
+            float4 bs = ms;
+            float spread = 0.1 * roughness / max(occ_params.z, 0.000001);
+            if (spread > 0.5) {
+                float turn = fract(52.982918 * fract(0.06711056 * rp.x + 0.00583715 * rp.y));
+                float4 sum = float4(ms.x * ms.w, ms.y * ms.w, ms.z * ms.w, ms.w);
+                for (int k = 0; k < 8; k++) {
+                    float spin = (float(k) + turn) * 2.3999632;
+                    float rr = spread * sqrt((float(k) + 0.5) / 8.0);
+                    float2 tp = rp + float2(cos(spin), sin(spin)) * rr;
+                    float4 t = reflect_tex.sample(linear_samp, float2(tp.x * occ_params.y, tp.y * occ_params.z),
+                        gradient2d(float2(0.0), float2(0.0)));
+                    sum = sum + float4(t.x * t.w, t.y * t.w, t.z * t.w, t.w);
+                }
+                bs = float4(sum.xyz / max(sum.w, 0.000001), sum.w / 9.0);
+            }
+            float3 spread_light = (ambient.w > 0.5 ? bs.xyz : untonemap(bs.xyz)) / max(float4(u.camera).w, 0.000001);
             float fade = 1.0 - clamp((roughness - rf.y) / max(rf.z - rf.y, 0.0001), 0.0, 1.0);
-            float trust = clamp(ms.w * rf.x * fade, 0.0, 1.0);
+            float trust = clamp(bs.w * rf.x * fade, 0.0, 1.0);
             if (trust > 0.0) {
-                reflected = reflected + (mirrored * spec_weight - reflected) * trust;
+                reflected = reflected + (spread_light * spec_weight - reflected) * trust;
             }
         }
     }
