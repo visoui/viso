@@ -103,6 +103,12 @@ struct GlTexture {
     /// deleted with the texture, and drawn upright, its bottom row first as
     /// GL presents, where the backend's own are drawn flipped.
     adopted: bool,
+    /// Layer `k` of the array texture `name`: attached a layer at a time,
+    /// and not deleted with it (its array is).
+    layer: Option<GLint>,
+    /// An array's layers, destroyed with it. An array is attached whole, a
+    /// layer a view.
+    layers: Vec<TextureId>,
 }
 
 /// One vertex attribute of a built-in pipeline.
@@ -278,6 +284,8 @@ impl Gles3Backend {
                 coverage_paths: false,
                 encodes_packed: false,
                 renders_half_float: false,
+                texture_arrays: true,
+                multiview: false,
                 // Read from the context once it opens (`init_state`).
                 sampled: SampledFormats::empty(),
             },
@@ -334,8 +342,54 @@ impl Gles3Backend {
                 depth_fbo: None,
                 converted: None,
                 adopted: true,
+                layer: None,
+                layers: Vec::new(),
             })
             .into()
+    }
+
+    /// The GL array texture `name` of `layers` layers, each `width ×
+    /// height` texels of `format`, made by someone else (an XR runtime's
+    /// two-eye swapchain image) as [`adopt_gl_texture`](Self::adopt_gl_texture)
+    /// adopts one: its layers are drawn into, a layer or both at once.
+    pub fn adopt_gl_texture_array(
+        &mut self,
+        name: u32,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        layers: u32,
+    ) -> TextureId {
+        self.ctx();
+        self.insert_array(name, width, height, format, layers, true)
+    }
+
+    /// The array texture `name` and a texture for each of its layers.
+    fn insert_array(
+        &mut self,
+        name: GLuint,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        layers: u32,
+        adopted: bool,
+    ) -> TextureId {
+        let texture = |layer, layers| GlTexture {
+            name,
+            width,
+            height,
+            format,
+            fbo: None,
+            depth_fbo: None,
+            converted: None,
+            adopted,
+            layer,
+            layers,
+        };
+        let layers = (0..layers as GLint)
+            .map(|k| self.textures.insert(texture(Some(k), Vec::new())).into())
+            .collect();
+        self.textures.insert(texture(None, layers)).into()
     }
 
     /// Forgets which surface is current, so the next use makes the
@@ -458,6 +512,7 @@ impl Gles3Backend {
         self.caps.sampled = sampled_formats(&has);
         self.caps.renders_half_float =
             has("GL_EXT_color_buffer_half_float") || has("GL_EXT_color_buffer_float");
+        self.caps.multiview = self.libs.multiview.is_some() && has("GL_OVR_multiview2");
         self.uniform_align = (align.max(16) as usize).next_power_of_two();
         self.caps.program_instance_align = 4;
         self.uniform_ring = new_buffer(gl, 0);
@@ -605,41 +660,57 @@ impl Gles3Backend {
     }
 
     /// The texture's framebuffer, with `depth` as its depth attachment if
-    /// named, made on first use.
+    /// named, made on first use. An array's draws both its layers, a view
+    /// each, and its depth is an array too.
     fn texture_fbo(&mut self, id: TextureId, depth: Option<TextureId>) -> (GLuint, u32, u32) {
         let gl = &self.libs.gl;
-        let depth_name = depth.map(|d| {
-            self.textures
-                .get(d.into())
-                .expect("texture handle does not resolve")
-                .name
+        let multiview = self.libs.multiview;
+        let attachment = |t: &GlTexture| (t.name, t.layer, t.layers.len() as GLsizei);
+        let depth_attachment = depth.map(|d| {
+            attachment(
+                self.textures
+                    .get(d.into())
+                    .expect("texture handle does not resolve"),
+            )
         });
         let t = self
             .textures
             .get_mut(id.into())
             .expect("texture handle does not resolve");
-        let make = |depth: Option<GLuint>| {
+        let color = attachment(t);
+        let make = |depth: Option<(GLuint, Option<GLint>, GLsizei)>| {
+            let attach = |point: GLenum, (name, layer, views): (GLuint, Option<GLint>, GLsizei)| {
+                // SAFETY: the context is current and a framebuffer bound;
+                // `name` is a live texture: an array of `views` layers, the
+                // array holding `layer`, or a 2D texture.
+                unsafe {
+                    match (layer, views) {
+                        (_, 2..) => {
+                            let multiview = multiview.expect("this device draws one view a pass");
+                            multiview(GL_FRAMEBUFFER, point, name, 0, 0, views);
+                        }
+                        (Some(k), _) => {
+                            (gl.glFramebufferTextureLayer)(GL_FRAMEBUFFER, point, name, 0, k)
+                        }
+                        (None, _) => (gl.glFramebufferTexture2D)(
+                            GL_FRAMEBUFFER,
+                            point,
+                            GL_TEXTURE_2D,
+                            name,
+                            0,
+                        ),
+                    }
+                }
+            };
             let mut fbo = 0;
-            // SAFETY: the context is current; `t.name` is a live texture of
-            // a color-renderable format, `depth` one of a depth format.
+            // SAFETY: the context is current; the color attachment is of a
+            // color-renderable format, `depth` of a depth format.
             unsafe {
                 (gl.glGenFramebuffers)(1, &mut fbo);
                 (gl.glBindFramebuffer)(GL_FRAMEBUFFER, fbo);
-                (gl.glFramebufferTexture2D)(
-                    GL_FRAMEBUFFER,
-                    GL_COLOR_ATTACHMENT0,
-                    GL_TEXTURE_2D,
-                    t.name,
-                    0,
-                );
+                attach(GL_COLOR_ATTACHMENT0, color);
                 if let Some(depth) = depth {
-                    (gl.glFramebufferTexture2D)(
-                        GL_FRAMEBUFFER,
-                        GL_DEPTH_ATTACHMENT,
-                        GL_TEXTURE_2D,
-                        depth,
-                        0,
-                    );
+                    attach(GL_DEPTH_ATTACHMENT, depth);
                 }
                 let status = (gl.glCheckFramebufferStatus)(GL_FRAMEBUFFER);
                 assert_eq!(
@@ -650,16 +721,16 @@ impl Gles3Backend {
             }
             fbo
         };
-        let fbo = match (depth, depth_name) {
-            (Some(d), Some(name)) => match t.depth_fbo {
-                Some((with, fbo)) if with == d => fbo,
+        let fbo = match (depth, depth_attachment) {
+            (Some(d), Some(with)) => match t.depth_fbo {
+                Some((old, fbo)) if old == d => fbo,
                 old => {
                     if let Some((_, fbo)) = old {
                         // SAFETY: GL orders the deletion after the commands
                         // already issued against it.
                         unsafe { (gl.glDeleteFramebuffers)(1, &fbo) };
                     }
-                    let fbo = make(Some(name));
+                    let fbo = make(Some(with));
                     t.depth_fbo = Some((d, fbo));
                     fbo
                 }
@@ -736,7 +807,8 @@ impl Gles3Backend {
                 self.declare_damage(frame.surface, pass, commands);
                 (0, w, h, 1.0, turns)
             }
-            RenderTarget::Texture(id) => {
+            // An array's framebuffer draws both its layers, a view each.
+            RenderTarget::Texture(id) | RenderTarget::Views(id) => {
                 let (fbo, w, h) = self.texture_fbo(id, pass.depth.map(|d| d.texture));
                 let adopted = self.textures.get(id.into()).is_some_and(|t| t.adopted);
                 (fbo, w, h, if adopted { 1.0 } else { -1.0 }, 0)
@@ -1582,8 +1654,41 @@ impl GpuBackend for Gles3Backend {
                 depth_fbo: None,
                 converted: None,
                 adopted: false,
+                layer: None,
+                layers: Vec::new(),
             })
             .into()
+    }
+
+    fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId {
+        self.ctx();
+        let gl = self.gl();
+        let (internal, _, _) = texture_format(desc.format);
+        let mut name = 0;
+        // SAFETY: the context is current; one immutable-storage level of
+        // `layers` layers, each of a size the renderer keeps within
+        // `max_texture_size`.
+        unsafe {
+            (gl.glGenTextures)(1, &mut name);
+            (gl.glBindTexture)(GL_TEXTURE_2D_ARRAY, name);
+            (gl.glTexStorage3D)(
+                GL_TEXTURE_2D_ARRAY,
+                1,
+                internal,
+                desc.width.max(1) as GLsizei,
+                desc.height.max(1) as GLsizei,
+                layers.max(1) as GLsizei,
+            );
+            (gl.glBindTexture)(GL_TEXTURE_2D_ARRAY, 0);
+        }
+        self.insert_array(name, desc.width, desc.height, desc.format, layers, false)
+    }
+
+    fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId {
+        self.textures
+            .get(array.into())
+            .expect("texture handle does not resolve")
+            .layers[layer as usize]
     }
 
     fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId {
@@ -1642,6 +1747,8 @@ impl GpuBackend for Gles3Backend {
                 depth_fbo: None,
                 converted: None,
                 adopted: false,
+                layer: None,
+                layers: Vec::new(),
             })
             .into()
     }
@@ -1820,10 +1927,14 @@ impl GpuBackend for Gles3Backend {
 
     fn destroy_texture(&mut self, id: TextureId) {
         if let Some(t) = self.textures.remove(id.into()) {
+            for layer in &t.layers {
+                self.destroy_texture(*layer);
+            }
             // SAFETY: as for buffers; the framebuffer and the planes
-            // uploaded to it are deleted with it.
+            // uploaded to it are deleted with it, a layer's texture with its
+            // array.
             unsafe {
-                if !t.adopted {
+                if !t.adopted && t.layer.is_none() {
                     (self.libs.gl.glDeleteTextures)(1, &t.name);
                 }
                 for plane in t.converted.into_iter().flatten().filter(|p| *p != 0) {

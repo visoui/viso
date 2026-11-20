@@ -1115,6 +1115,8 @@ impl WebGpuBackend {
             coverage_paths: false,
             encodes_packed: false,
             renders_half_float: true,
+            texture_arrays: false,
+            multiview: false,
             sampled,
         };
         let clock = timestamps.then(|| Clock::new(&device));
@@ -1646,6 +1648,7 @@ impl WebGpuBackend {
                 self.pass_desc.target(&t.view, pass.load);
                 (t.width, t.height)
             }
+            RenderTarget::Views(_) => unreachable!("WebGPU draws one view a pass"),
         };
         self.pass_desc
             .depth(pass.depth.map(|d| (&self.texture(d.texture).view, d.clear)));

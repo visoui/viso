@@ -1259,12 +1259,15 @@ pub fn light_map_uv(i: usize, inv_height: f32) -> [f32; 2] {
 }
 
 /// The cluster world point `p` is in under `frame`: its column from the
-/// left and row from the bottom by where its clip-space point falls, and
+/// left and row from the bottom by where its point in the clusters' clip
+/// space falls ([`FrameUniforms::cluster_proj`]), and
 /// its slice by the log of its depth along the view
 /// ([`FrameUniforms::cluster`] and [`FrameUniforms::light_params`]).
 #[inline]
 pub fn cluster_of(frame: &FrameUniforms, p: [f32; 3]) -> usize {
-    let clip = frame.clip(p);
+    let m = &frame.cluster_proj;
+    let clip: [f32; 4] =
+        core::array::from_fn(|i| m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
     let w = clip[3].max(1e-4);
     let at = |v: f32, n: usize| {
         let t = (v / w * 0.5 + 0.5).clamp(0.0, 0.9999);
@@ -1284,7 +1287,7 @@ pub fn cluster_slice(frame: &FrameUniforms, depth: f32) -> usize {
     s.clamp(0.0, (CLUSTER_SLICES - 1) as f32) as usize
 }
 
-/// The frame's uniform block, uniform slot 0 of every scene draw. 720 bytes.
+/// The frame's uniform block, uniform slot 0 of every scene draw. 1056 bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameUniforms {
@@ -1384,6 +1387,14 @@ pub struct FrameUniforms {
     /// and the scene's clock in seconds, modulo an hour (what a material's
     /// hooks read as their time).
     pub wind: [[f32; 4]; 2],
+    /// World to the clip space the lights' clusters are laid out in,
+    /// column-major: [`view_proj`](Self::view_proj), but for a view of a
+    /// pair drawn at once, whose clusters both views share.
+    pub cluster_proj: [f32; 16],
+    /// Clip to world space, column-major: the inverse of `view_proj` but
+    /// for its sub-pixel step aside, which the sky unprojects a fragment's
+    /// view ray by.
+    pub inv_view_proj: [f32; 16],
 }
 
 /// A material's uniform block, uniform slot 1 of a scene draw. 256 bytes.
@@ -1462,13 +1473,10 @@ pub struct MaterialUniforms {
 
 /// The sky's uniform block, uniform slot 1 of a [`SceneProgram::Sky`]
 /// draw: the Preetham daylight model for one sun, as [`sky_radiance`]
-/// evaluates it, with its stars; or a dome of the environment. 240 bytes.
+/// evaluates it, with its stars; or a dome of the environment. 176 bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[repr(C)]
 pub struct SkyUniforms {
-    /// Clip to world space, column-major: the inverse of the frame's
-    /// `view_proj`, which a fragment's view ray is unprojected by.
-    pub inv_view_proj: [f32; 16],
     /// The Perez coefficients `A`, `B`, `C` and `D` of the sky's
     /// luminance `Y` and its chromaticities `x` and `y`.
     pub perez_y: [f32; 4],
@@ -2208,7 +2216,7 @@ macro_rules! as_bytes {
 
 as_bytes!(SceneVertex, 48);
 as_bytes!(SceneInstance, 80);
-as_bytes!(FrameUniforms, 928);
+as_bytes!(FrameUniforms, 1056);
 
 impl Default for FrameUniforms {
     /// Every field zero: no lights.
@@ -2217,7 +2225,7 @@ impl Default for FrameUniforms {
     }
 }
 as_bytes!(MaterialUniforms, 256);
-as_bytes!(SkyUniforms, 240);
+as_bytes!(SkyUniforms, 176);
 as_bytes!(AoUniforms, 192);
 as_bytes!(PostUniforms, 160);
 as_bytes!(TaaUniforms, 160);

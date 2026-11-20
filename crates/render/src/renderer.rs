@@ -6303,6 +6303,45 @@ impl Renderer {
         }
     }
 
+    /// Encode the staged draws into both layers of `target`, a two-layer
+    /// array ([`GpuBackend::create_texture_array`]) `viewport` pixels a
+    /// layer, in one pass: a scene whose frame both eyes see
+    /// ([`SceneFrame::stereo`](crate::scene3d::SceneFrame::stereo)) over the
+    /// whole viewport with nothing over it, its first eye into layer 0 and
+    /// the other into layer 1. Nothing is presented.
+    ///
+    /// Whether it did: `false`, having drawn nothing, where the device
+    /// draws one view a pass ([`Caps::multiview`](viso_gpu::Caps::multiview)),
+    /// the staged draws are not that scene alone, or the scene reads its
+    /// view once drawn (a post chain, the ambient occlusion, the bounced
+    /// light, the screen's reflections, water). Each eye is then drawn into
+    /// its layer ([`GpuBackend::texture_layer`]), one frame an eye.
+    pub fn render_views_to_texture<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        target: TextureId,
+        clear: [f32; 4],
+        viewport: [f32; 2],
+    ) -> bool {
+        if !backend.caps().multiview {
+            return false;
+        }
+        let Some((at, slot)) = self.direct_scene(viewport, true) else {
+            return false;
+        };
+        if !self.scene3d.stereo(slot) || self.draws_over(at) {
+            return false;
+        }
+        self.encode(
+            backend,
+            RenderTarget::Views(target),
+            clear,
+            viewport,
+            &Region::Full,
+        );
+        true
+    }
+
     /// Build the draw list and hand it to the backend (no present).
     ///
     /// Emits one [`RenderPass`] per entry of the compiled plan the render graph

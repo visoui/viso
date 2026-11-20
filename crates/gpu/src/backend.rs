@@ -50,6 +50,14 @@ pub enum RenderTarget {
     Surface(Frame),
     /// An offscreen texture (layer / composite pass).
     Texture(TextureId),
+    /// Both layers of a two-layer array ([`GpuBackend::create_texture_array`])
+    /// at once, view `k` into layer `k` ([`Caps::multiview`]): each draw runs
+    /// once a view, with pipelines made with [`MULTIVIEW_VARIANT`], and the
+    /// depth attachment, when there is one, a two-layer array too.
+    ///
+    /// [`Caps::multiview`]: crate::Caps::multiview
+    /// [`MULTIVIEW_VARIANT`]: crate::MULTIVIEW_VARIANT
+    Views(TextureId),
 }
 
 /// A render pass's depth attachment: a [`TextureFormat::Depth32Float`]
@@ -407,6 +415,29 @@ pub trait GpuBackend {
     fn create_texture(&mut self, desc: &TextureDesc) -> TextureId;
     /// Create a sampler.
     fn create_sampler(&mut self, desc: &SamplerDesc) -> SamplerId;
+
+    /// Create a texture of `layers` layers, each `desc.width × desc.height`
+    /// ([`Caps::texture_arrays`](crate::Caps::texture_arrays)): drawn into a
+    /// layer at a time through [`texture_layer`](Self::texture_layer), or
+    /// two at once as [`RenderTarget::Views`]. It is never sampled as an
+    /// array; its layers are.
+    ///
+    /// The default, for a backend without arrays, panics.
+    fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId {
+        let _ = (desc, layers);
+        panic!("this backend makes no texture arrays (Caps::texture_arrays)")
+    }
+
+    /// The texture that is layer `layer` of `array`: drawn into and read
+    /// back as any of its size and format, and sampled where the device
+    /// views a layer as a texture (not GLES). It lives as long as the array,
+    /// destroyed with it, and asking again gives the same one.
+    ///
+    /// The default, for a backend without arrays, panics.
+    fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId {
+        let _ = (array, layer);
+        panic!("this backend makes no texture arrays (Caps::texture_arrays)")
+    }
 
     /// Create a render pipeline. `layout` is the `#[derive(GpuPod)]` layout
     /// of the instance type; it is validated against `desc.instance_schema`

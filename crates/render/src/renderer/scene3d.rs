@@ -387,6 +387,13 @@ impl Renderer {
     /// whole picture, upright, unclipped and untinted over the whole surface
     /// of `viewport`, drawn nowhere else, on a frame drawn whole. What the
     /// surface draws before it lies under it.
+    /// Whether a draw into the surface follows draw `at`.
+    pub(super) fn draws_over(&self, at: usize) -> bool {
+        self.draws[at + 1..]
+            .iter()
+            .any(|seg| seg.target == PassTarget::Main && seg.count > 0)
+    }
+
     pub(super) fn direct_scene(&self, viewport: [f32; 2], whole: bool) -> Option<(usize, usize)> {
         if !whole || self.output.is_some() || !self.backdrop_captures.is_empty() {
             return None;

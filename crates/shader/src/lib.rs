@@ -27,7 +27,10 @@ pub mod program;
 pub mod reload;
 mod spirv_lower;
 
-pub use code::{hooked_scene_program_code, scene_program_code, shader_code};
+pub use code::{
+    hooked_multiview_scene_program_code, hooked_scene_program_code, multiview_scene_program_code,
+    scene_program_code, shader_code,
+};
 pub use manifest::{
     ColorTargetClass, PipelineEntry, PipelineFamily, PipelineManifest, VariantKey,
     standard_manifest,

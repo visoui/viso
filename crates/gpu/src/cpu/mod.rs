@@ -80,6 +80,9 @@ struct Texture {
     pixels: Pixels,
     /// The levels of its mip chain below the base, each half the previous.
     mips: Vec<Pixels>,
+    /// An array's layers, each a texture of its own; empty for a texture
+    /// of one.
+    layers: Vec<TextureId>,
 }
 
 impl Texture {
@@ -298,6 +301,8 @@ impl CpuRaster {
                 coverage_paths: true,
                 encodes_packed: true,
                 renders_half_float: true,
+                texture_arrays: true,
+                multiview: true,
                 // The 16-bit formats sample in place; a block-compressed image
                 // is decoded before it is uploaded.
                 sampled: SampledFormats::RGB565
@@ -546,7 +551,36 @@ fn encode_pass(
     (layers, layer_scratch, layer_of): (&[Layer], &[Scratch], &[u16]),
     list: &[DrawCommand],
     pass: &RenderPass,
+    view: usize,
 ) {
+    // A two-view pass is drawn once a view, into its layer against its
+    // layer of the depth.
+    if let RenderTarget::Views(array) = pass.target {
+        for view in 0..2 {
+            let layer = |res: &Resources, t: TextureId| res.texture(t).layers[view];
+            let one = RenderPass {
+                target: RenderTarget::Texture(layer(res, array)),
+                depth: pass.depth.map(|d| DepthAttachment {
+                    texture: layer(res, d.texture),
+                    ..d
+                }),
+                ..*pass
+            };
+            encode_pass(
+                res,
+                surfaces,
+                scratch,
+                pool,
+                workers,
+                None,
+                (layers, layer_scratch, layer_of),
+                list,
+                &one,
+                view,
+            );
+        }
+        return;
+    }
     let range = pass.command_range();
     let (slot, width, height, format) = target_pixels(res, surfaces, pass.target);
     // Out of its slot for the pass, so the resources it samples stay
@@ -590,6 +624,7 @@ fn encode_pass(
             load,
             depth,
             &list[range],
+            view,
         );
         *target_pixels(res, surfaces, pass.target).0 = px;
         return;
@@ -647,6 +682,7 @@ fn scene_pass(
     load: LoadOp,
     depth: DepthAttachment,
     commands: &[DrawCommand],
+    view: usize,
 ) {
     let len = width as usize * height as usize;
     let Some(texture) = res.textures.get_mut(depth.texture.into()) else {
@@ -671,6 +707,7 @@ fn scene_pass(
                     width,
                     height,
                     fmt,
+                    view,
                 },
                 commands,
             )
@@ -707,6 +744,7 @@ fn target_pixels<'a>(
                 .expect("texture handle does not resolve");
             (&mut t.pixels, t.width, t.height, t.format)
         }
+        RenderTarget::Views(_) => unreachable!("a two-view pass is drawn a view at a time"),
     }
 }
 
@@ -741,6 +779,7 @@ impl GpuBackend for CpuRaster {
                 format: desc.format,
                 pixels: Pixels::None,
                 mips: Vec::new(),
+                layers: Vec::new(),
             })
             .into()
     }
@@ -766,6 +805,7 @@ impl GpuBackend for CpuRaster {
                 format: desc.format,
                 pixels: Pixels::Static(&texels[..len * desc.format.bytes_per_texel()]),
                 mips: Vec::new(),
+                layers: Vec::new(),
             })
             .into()
     }
@@ -793,6 +833,25 @@ impl GpuBackend for CpuRaster {
 
     fn create_sampler(&mut self, desc: &SamplerDesc) -> SamplerId {
         self.res.samplers.insert(*desc).into()
+    }
+
+    fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId {
+        let layers = (0..layers).map(|_| self.create_texture(desc)).collect();
+        self.res
+            .textures
+            .insert(Texture {
+                width: desc.width,
+                height: desc.height,
+                format: desc.format,
+                pixels: Pixels::None,
+                mips: Vec::new(),
+                layers,
+            })
+            .into()
+    }
+
+    fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId {
+        self.res.texture(array).layers[layer as usize]
     }
 
     fn create_pipeline(
@@ -868,7 +927,11 @@ impl GpuBackend for CpuRaster {
     }
 
     fn destroy_texture(&mut self, id: TextureId) {
-        if self.res.textures.get(id.into()).is_some() {
+        if let Some(t) = self.res.textures.get(id.into()) {
+            for &layer in &t.layers {
+                self.retire_queue
+                    .retire(ResourceKind::Texture, layer.into(), self.current_epoch);
+            }
             self.retire_queue
                 .retire(ResourceKind::Texture, id.into(), self.current_epoch);
         }
@@ -1016,6 +1079,7 @@ impl GpuBackend for CpuRaster {
                 (&self.layers, &self.layer_scratch, &self.layer_of),
                 list.commands,
                 pass,
+                0,
             );
         }
         // A target whose last write was deferred holds no pixels: nothing

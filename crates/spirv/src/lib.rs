@@ -199,6 +199,7 @@ pub const GL_REFLECT: u32 = 71;
 // Capabilities.
 pub const CAP_SHADER: u32 = 1;
 pub const CAP_IMAGE_QUERY: u32 = 50;
+pub const CAP_MULTI_VIEW: u32 = 4439;
 
 // Addressing and memory models.
 pub const ADDRESSING_LOGICAL: u32 = 0;
@@ -245,6 +246,7 @@ pub const BUILTIN_FRAG_COORD: u32 = 15;
 pub const BUILTIN_GLOBAL_INVOCATION_ID: u32 = 28;
 pub const BUILTIN_VERTEX_INDEX: u32 = 42;
 pub const BUILTIN_INSTANCE_INDEX: u32 = 43;
+pub const BUILTIN_VIEW_INDEX: u32 = 4440;
 
 // Image dimensions and operands.
 pub const DIM_2D: u32 = 1;

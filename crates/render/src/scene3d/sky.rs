@@ -88,13 +88,11 @@ impl Default for Dome {
 }
 
 impl Dome {
-    /// Its block over the view `inv_view_proj` unprojects, `mapped` where
-    /// its environment holds its full map.
-    pub(crate) fn uniforms(&self, inv_view_proj: &[f32; 16], mapped: bool) -> SkyUniforms {
+    /// Its block, `mapped` where its environment holds its full map.
+    pub(crate) fn uniforms(&self, mapped: bool) -> SkyUniforms {
         let blur = self.blur.clamp(0.0, 1.0);
         let atlas = !mapped || blur > 0.0;
         SkyUniforms {
-            inv_view_proj: *inv_view_proj,
             dome: [
                 self.strength.max(1e-6),
                 if atlas { 1.0 } else { 0.0 },
@@ -217,16 +215,17 @@ impl Sky {
         } else {
             vec3(0.0, 1.0, 0.0)
         };
-        sky_radiance(&self.uniforms(&[0.0; 16]), d.to_array(), false)
+        sky_radiance(&self.uniforms(), d.to_array(), false)
     }
 
-    /// The uniform block a [`SceneProgram::Sky`] draw of it binds, for a
-    /// view whose clip-to-world transform is `inv_view_proj` (column-major):
+    /// The uniform block a [`SceneProgram::Sky`] draw of it binds (its
+    /// view rays unprojected by the frame's
+    /// [`inv_view_proj`](viso_gpu::scene::FrameUniforms::inv_view_proj)):
     /// what the lane writes for a frame's sky, for drawing it on a backend
     /// directly.
     ///
     /// [`SceneProgram::Sky`]: viso_gpu::scene::SceneProgram::Sky
-    pub fn uniforms(&self, inv_view_proj: &[f32; 16]) -> SkyUniforms {
+    pub fn uniforms(&self) -> SkyUniforms {
         let sun = self.sun_dir();
         let t = self.turbidity.clamp(1.7, 10.0);
         let el = sun.y.clamp(-1.0, 1.0).asin();
@@ -255,7 +254,6 @@ impl Sky {
         let light = self.sunlight();
         let quad = |c: [f32; 5]| [c[0], c[1], c[2], c[3]];
         SkyUniforms {
-            inv_view_proj: *inv_view_proj,
             perez_y: quad(py),
             perez_x: quad(px),
             perez_yc: quad(pc),
@@ -300,7 +298,7 @@ impl Environment {
     /// milliseconds).
     pub fn from_sky(sky: &Sky) -> Environment {
         let (w, h) = (128u32, 64u32);
-        let uniforms = sky.uniforms(&[0.0; 16]);
+        let uniforms = sky.uniforms();
         let mut radiance = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             let theta = (y as f32 + 0.5) / h as f32 * PI;

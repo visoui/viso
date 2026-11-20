@@ -83,9 +83,27 @@ pub fn stage_prelude(vertex: bool) -> &'static str {
 /// Emit the GLSL ES 3.00 program for `ir`, both stages, without its
 /// [`stage_prelude`].
 pub fn emit_glsl(ir: &ShaderIr) -> Result<String, BodyError> {
+    emit(ir, false)
+}
+
+/// Emit the GLSL ES 3.00 program for `ir` drawn in a two-view pass
+/// (`OVR_multiview2`), without its [`stage_prelude`]: its uniform block one
+/// a view, end to end, each stage reading its view's (the vertex stage by
+/// `gl_ViewID_OVR`, handing it to the fragment stage as a flat varying).
+pub fn emit_glsl_multiview(ir: &ShaderIr) -> Result<String, BodyError> {
+    emit(ir, true)
+}
+
+fn emit(ir: &ShaderIr, multiview: bool) -> Result<String, BodyError> {
     let parsed = parse_ir(ir)?;
     let names = Printer::new(Lang::Glsl);
     let mut out = String::with_capacity(4096);
+    if multiview {
+        let _ = writeln!(
+            out,
+            "#extension GL_OVR_multiview2 : require\n#ifdef {VERTEX_DEFINE}\nlayout(num_views = 2) in;\n#endif"
+        );
+    }
     out.push_str("precision highp float;\nprecision highp int;\n\n");
 
     let attrs = ir.vertex_source.attr_struct_name();
@@ -120,10 +138,19 @@ pub fn emit_glsl(ir: &ShaderIr) -> Result<String, BodyError> {
     for f in ir.uniforms {
         field(&mut out, f);
     }
-    let _ = writeln!(
-        out,
-        "}};\n\nlayout(std140) uniform {UNIFORM_BLOCK} {{\n    Uniforms uniforms;\n}};\n"
-    );
+    if multiview {
+        let _ = writeln!(
+            out,
+            "}};\n\nlayout(std140) uniform {UNIFORM_BLOCK} {{\n    Uniforms viso_views[2];\n}};\n\n\
+             #ifdef {VERTEX_DEFINE}\nflat out uint viso_view;\n#define uniforms viso_views[gl_ViewID_OVR]\n\
+             #else\nflat in uint viso_view;\n#define uniforms viso_views[viso_view]\n#endif\n"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "}};\n\nlayout(std140) uniform {UNIFORM_BLOCK} {{\n    Uniforms uniforms;\n}};\n"
+        );
+    }
     for (i, block) in ir.bindings.map_or(&[][..], |b| b.blocks).iter().enumerate() {
         let _ = writeln!(out, "struct {} {{", block.struct_name);
         for f in block.fields {
@@ -235,6 +262,10 @@ pub fn emit_glsl(ir: &ShaderIr) -> Result<String, BodyError> {
     }
     for (name, v) in &varyings {
         let _ = writeln!(out, "    {name} = o.{};", names.ident(v.name));
+    }
+    if multiview {
+        // The extension declares the index `uint`; some compilers, `int`.
+        out.push_str("    viso_view = uint(gl_ViewID_OVR);\n");
     }
     out.push_str("}\n\n#else\n\n");
 

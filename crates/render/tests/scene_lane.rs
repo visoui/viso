@@ -707,8 +707,10 @@ fn draw_sky<B: GpuBackend>(
         target: vec3(-0.45, 1.25, -1.0),
         ..Camera::default()
     };
+    let view_proj = camera.view_proj(W as f32 / H as f32);
     let frame = FrameUniforms {
-        view_proj: camera.view_proj(W as f32 / H as f32).v,
+        view_proj: view_proj.v,
+        inv_view_proj: view_proj.invert().v,
         ..uniforms(&env)
     };
     let mut frame_bytes = [0u8; FrameUniforms::SIZE];
@@ -717,7 +719,7 @@ fn draw_sky<B: GpuBackend>(
         sun: vec3(-0.3, 0.12, -1.0),
         ..Sky::default()
     };
-    let mut block = sky.uniforms(&Mat4 { v: frame.view_proj }.invert().v);
+    let mut block = sky.uniforms();
     // A disc a few pixels across at this size.
     block.sun[3] = 0.03;
     let mut sky_bytes = [0u8; viso_gpu::scene::SkyUniforms::SIZE];

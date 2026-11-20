@@ -1,14 +1,16 @@
 //! A view through an off-centre frustum ([`Projection::Fov`]), as each eye
 //! of a headset sees: a symmetric one draws as the plain perspective does,
-//! and an off-centre one as its part of a wider view, shadows and all; on
-//! the CPU raster and each GPU device here.
+//! and an off-centre one as its part of a wider view, shadows and all; both
+//! eyes of a frame drawn at once into an array's layers
+//! ([`Renderer::render_views_to_texture`]) as each drawn alone; on the CPU
+//! raster and each GPU device here.
 
 mod devices;
 
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
-use viso_render::scene3d::{Camera, Projection, SceneFrame, Shape, instance};
+use viso_render::scene3d::{Camera, Projection, SceneFrame, Shape, Sky, instance};
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
 const W: u32 = 96;
@@ -49,6 +51,11 @@ fn frame(projection: Projection) -> SceneFrame {
 
 /// `projection`'s view `size` large, drawn on `gpu`.
 fn drawn<B: Device>(gpu: &mut B, projection: Projection, size: [u32; 2]) -> Vec<u8> {
+    drawn_frame(gpu, frame(projection), size)
+}
+
+/// `f` drawn on `gpu` into a target `size` large.
+fn drawn_frame<B: Device>(gpu: &mut B, mut f: SceneFrame, size: [u32; 2]) -> Vec<u8> {
     let [w, h] = size;
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([w as f32, h as f32], 1.0);
@@ -59,7 +66,6 @@ fn drawn<B: Device>(gpu: &mut B, projection: Projection, size: [u32; 2]) -> Vec<
         render_target: true,
         label: "eye",
     });
-    let mut f = frame(projection);
     r.swap_scene(SLOT, &mut f);
     let rect = Rect {
         x: 0.0,
@@ -153,5 +159,158 @@ struct Eye;
 impl Draw for Eye {
     fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
         drawn(gpu, right_eye(), [W, H])
+    }
+}
+
+/// A headset's eyes, set wide apart to tell them apart: side by side about
+/// the frame's camera, looking its way, each through a frustum wider on its
+/// outer side.
+fn eyes() -> [Camera; 2] {
+    let centre = frame(Projection::Perspective { fov_y: FOV_Y }).camera;
+    let forward = (centre.target - centre.eye).normalize();
+    let across = forward.cross(centre.up).normalize() * 0.15;
+    let eye = |side: f32, projection| Camera {
+        eye: centre.eye + across * side,
+        target: centre.target + across * side,
+        projection,
+        ..centre
+    };
+    let (outer, inner, half) = (0.55, 0.4, FOV_Y * 0.5);
+    [
+        eye(
+            -1.0,
+            Projection::Fov {
+                left: -outer,
+                right: inner,
+                down: -half,
+                up: half,
+            },
+        ),
+        eye(
+            1.0,
+            Projection::Fov {
+                left: -inner,
+                right: outer,
+                down: -half,
+                up: half,
+            },
+        ),
+    ]
+}
+
+/// The frame both eyes see, a sky over it.
+fn stereo_frame() -> SceneFrame {
+    let [left, right] = eyes();
+    let mut f = frame(left.projection);
+    f.camera = left;
+    f.stereo = Some(right);
+    f.sky = Some(Sky::default());
+    // Screen-space occlusion reads each eye's depth once drawn.
+    f.lighting.occlusion.strength = 0.0;
+    f
+}
+
+/// `f`'s eyes drawn at once on `gpu` into the layers of an array, each
+/// layer read; `None` where the device or the renderer would not.
+fn at_once<B: Device>(gpu: &mut B, mut f: SceneFrame) -> Option<[Vec<u8>; 2]> {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
+    // Read once the renderer has made its resources: a GLES device knows
+    // its extensions once its context opens.
+    if !gpu.caps().multiview {
+        return None;
+    }
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let array = gpu.create_texture_array(
+        &TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8UnormSrgb,
+            render_target: true,
+            label: "eyes",
+        },
+        2,
+    );
+    r.swap_scene(SLOT, &mut f);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: W as f32,
+        h: H as f32,
+    };
+    r.upload(
+        gpu,
+        &[Primitive::Scene(SceneDraw {
+            rect,
+            slot: SLOT,
+            revision: 1,
+            mask: None,
+        })],
+    );
+    if !r.render_views_to_texture(gpu, array, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]) {
+        return None;
+    }
+    Some([0, 1].map(|k| {
+        let layer = gpu.texture_layer(array, k);
+        gpu.read(layer)
+    }))
+}
+
+/// Each eye of the stereo frame drawn alone.
+fn one_at_a_time<B: Device>(gpu: &mut B) -> [Vec<u8>; 2] {
+    eyes().map(|eye| {
+        let mut f = stereo_frame();
+        f.camera = eye;
+        f.stereo = None;
+        drawn_frame(gpu, f, [W, H])
+    })
+}
+
+#[test]
+fn both_eyes_drawn_at_once_are_each_drawn_alone() {
+    let cpu = &mut CpuRaster::new();
+    let both = at_once(cpu, stereo_frame()).expect("the CPU raster draws two views a pass");
+    let alone = one_at_a_time(cpu);
+    // The eyes see apart.
+    assert!(differing(&both[0], &both[1], 8) * 10 > (W * H) as usize);
+    for k in 0..2 {
+        let off = differing(&both[k], &alone[k], 3);
+        assert!(off * 100 < (W * H) as usize, "eye {k}: {off} pixels apart");
+    }
+    for (name, px) in on_devices(&BothEyes) {
+        let n = px.len() / 2;
+        for k in 0..2 {
+            let off = differing(&both[k], &px[k * n..(k + 1) * n], 4);
+            assert!(
+                off * 100 < (W * H) as usize,
+                "eye {k}: {off} pixels differ between the CPU and {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_frame_reading_its_view_is_drawn_an_eye_at_a_time() {
+    let mut f = stereo_frame();
+    f.post.bloom = 0.5;
+    assert!(at_once(&mut CpuRaster::new(), f).is_none());
+}
+
+/// The stereo frame's eyes on a device: at once where it draws two views a
+/// pass, else one at a time, the second's rows after the first's.
+struct BothEyes;
+
+impl Draw for BothEyes {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        let eyes = match at_once(gpu, stereo_frame()) {
+            Some(eyes) => eyes,
+            None => {
+                assert!(
+                    !gpu.caps().multiview,
+                    "a device drawing two views a pass would not"
+                );
+                one_at_a_time(gpu)
+            }
+        };
+        eyes.concat()
     }
 }

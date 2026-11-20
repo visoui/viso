@@ -181,7 +181,7 @@ pub fn shade_sky(
     ndc: [f32; 2],
     tex: &dyn SceneTextures,
 ) -> [f32; 4] {
-    let d = view_ray(&sky.inv_view_proj, ndc);
+    let d = view_ray(&frame.inv_view_proj, ndc);
     let dome = sky.dome;
     let r = if dome[0] > 0.0 {
         let uv = super::shade::env_direction_uv(d);
@@ -198,7 +198,7 @@ pub fn shade_sky(
     } else {
         let mut r = sky_radiance(sky, d, true);
         if sky.stars[0] > 0.0 {
-            let ray = |o: [f32; 2]| view_ray(&sky.inv_view_proj, [ndc[0] + o[0], ndc[1] + o[1]]);
+            let ray = |o: [f32; 2]| view_ray(&frame.inv_view_proj, [ndc[0] + o[0], ndc[1] + o[1]]);
             let dx = length(sub(ray([2.0 * frame.occlusion[1], 0.0]), d));
             let dy = length(sub(ray([0.0, 2.0 * frame.occlusion[2]]), d));
             r = add(r, stars(sky, d, dx.max(dy)));

@@ -13,22 +13,23 @@ use std::sync::OnceLock;
 use viso_gpu_abi::scene::SceneProgram;
 use viso_gpu_abi::{ShaderCode, ShaderLang};
 
-use crate::ir::codegen_glsl::emit_glsl;
+use crate::ir::codegen_glsl::{emit_glsl, emit_glsl_multiview};
 use crate::ir::codegen_hlsl::emit_hlsl;
-use crate::ir::codegen_msl::emit_msl;
-use crate::ir::codegen_spirv::emit_spirv;
+use crate::ir::codegen_msl::{emit_msl, emit_msl_multiview};
+use crate::ir::codegen_spirv::{emit_spirv, emit_spirv_multiview};
 use crate::ir::codegen_wgsl::emit_wgsl;
 use crate::ir::module::{
-    ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
-    analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, glyphrun_ir, gradient_ir,
-    image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir, quad_ir,
-    scene_ao_blur_ir, scene_ao_depth_down_ir, scene_ao_ir, scene_behind_blur_ir, scene_behind_ir,
-    scene_bloom_down_ir, scene_bloom_up_ir, scene_decal_ir, scene_depth_ir, scene_detail_extra_ir,
-    scene_detail_extra_skinned_ir, scene_detail_ir, scene_detail_skinned_ir, scene_dof_down_ir,
-    scene_dof_gather_ir, scene_dof_ir, scene_extra_depth_ir, scene_extra_glass_ir, scene_extra_ir,
-    scene_extra_motion_ir, scene_extra_skinned_depth_ir, scene_extra_skinned_glass_ir,
-    scene_extra_skinned_ir, scene_extra_skinned_motion_ir, scene_froxel_sum_ir, scene_gi_ir,
-    scene_glass_ir, scene_grass_depth_ir, scene_grass_ir, scene_ir, scene_lightmap_bake_ir,
+    ShaderIr, VertexSource, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir,
+    analytic_line_ir, analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir,
+    glyphrun_ir, gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir,
+    output_encode_ir, quad_ir, scene_ao_blur_ir, scene_ao_depth_down_ir, scene_ao_ir,
+    scene_behind_blur_ir, scene_behind_ir, scene_bloom_down_ir, scene_bloom_up_ir, scene_decal_ir,
+    scene_depth_ir, scene_detail_extra_ir, scene_detail_extra_skinned_ir, scene_detail_ir,
+    scene_detail_skinned_ir, scene_dof_down_ir, scene_dof_gather_ir, scene_dof_ir,
+    scene_extra_depth_ir, scene_extra_glass_ir, scene_extra_ir, scene_extra_motion_ir,
+    scene_extra_skinned_depth_ir, scene_extra_skinned_glass_ir, scene_extra_skinned_ir,
+    scene_extra_skinned_motion_ir, scene_froxel_sum_ir, scene_gi_ir, scene_glass_ir,
+    scene_grass_depth_ir, scene_grass_ir, scene_ir, scene_lightmap_bake_ir,
     scene_lightmap_dilate_ir, scene_lightmap_field_ir, scene_lightmap_lamp_ir,
     scene_lightmap_mask_ir, scene_lightmap_pack_ir, scene_lines_ir, scene_lit_ir, scene_meter_ir,
     scene_motion_blur_ir, scene_motion_ir, scene_motion_near_ir, scene_motion_streak_ir,
@@ -224,6 +225,53 @@ pub fn scene_program_code(program: SceneProgram, lang: ShaderLang) -> ShaderCode
     )
 }
 
+/// Scene lane program `program` drawn in a two-view pass, its pipeline
+/// made with [`MULTIVIEW_VARIANT`](viso_gpu_abi::MULTIVIEW_VARIANT), in
+/// `lang`: `None` for a program that is not a mesh program, or in a
+/// language that draws no two views at once (WGSL, HLSL). Written once for
+/// each program and language and kept for good.
+pub fn multiview_scene_program_code(program: SceneProgram, lang: ShaderLang) -> Option<ShaderCode> {
+    use std::sync::Mutex;
+    type Made = (SceneProgram, ShaderLang, Option<ShaderCode>);
+    static MADE: OnceLock<Mutex<Vec<Made>>> = OnceLock::new();
+
+    let mut made = MADE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(&(.., code)) = made.iter().find(|m| (m.0, m.1) == (program, lang)) {
+        return code;
+    }
+    let ir = match (program as usize).checked_sub(1) {
+        None => scene_ir(),
+        Some(i) => (SCENE_PROGRAMS.get(i)?.ir)(),
+    };
+    let code = multiview_code(&ir, lang);
+    made.push((program, lang, code));
+    code
+}
+
+/// `ir` drawn in a two-view pass, in `lang`; see
+/// [`multiview_scene_program_code`].
+fn multiview_code(ir: &ShaderIr, lang: ShaderLang) -> Option<ShaderCode> {
+    if ir.vertex_source != VertexSource::PerVertexInstanced || ir.bindings.is_none() {
+        return None;
+    }
+    let text = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    Some(match lang {
+        ShaderLang::None => ShaderCode::None,
+        ShaderLang::Msl => {
+            emit_wgsl(ir).ok()?;
+            ShaderCode::Msl(text(emit_msl_multiview(ir)))
+        }
+        ShaderLang::Glsl => ShaderCode::Glsl(text(emit_glsl_multiview(ir).ok()?)),
+        ShaderLang::SpirV => {
+            ShaderCode::SpirV(Box::leak(emit_spirv_multiview(ir).ok()?.into_boxed_slice()))
+        }
+        ShaderLang::Wgsl | ShaderLang::Hlsl => return None,
+    })
+}
+
 /// Scene lane program `program` calling a material's `hooks` (see
 /// [`crate::program::hooks`]), in `lang`: on the headless raster the hooks
 /// themselves. `None` for a program that runs no hooks: one that is not a
@@ -235,8 +283,27 @@ pub fn hooked_scene_program_code(
     hooks: &crate::program::SurfaceHooks,
     lang: ShaderLang,
 ) -> Option<ShaderCode> {
+    hooked_code(program, hooks, lang, false)
+}
+
+/// [`hooked_scene_program_code`] drawn in a two-view pass, as
+/// [`multiview_scene_program_code`] is.
+pub fn hooked_multiview_scene_program_code(
+    program: SceneProgram,
+    hooks: &crate::program::SurfaceHooks,
+    lang: ShaderLang,
+) -> Option<ShaderCode> {
+    hooked_code(program, hooks, lang, true)
+}
+
+fn hooked_code(
+    program: SceneProgram,
+    hooks: &crate::program::SurfaceHooks,
+    lang: ShaderLang,
+    multiview: bool,
+) -> Option<ShaderCode> {
     use std::sync::Mutex;
-    type Made = (u64, SceneProgram, ShaderLang, ShaderCode);
+    type Made = (u64, SceneProgram, ShaderLang, bool, Option<ShaderCode>);
     static MADE: OnceLock<Mutex<Vec<Made>>> = OnceLock::new();
 
     let base = match (program as usize).checked_sub(1) {
@@ -253,9 +320,14 @@ pub fn hooked_scene_program_code(
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let key = (hooks.key(), program, lang);
-    if let Some(&(.., code)) = made.iter().find(|m| (m.0, m.1, m.2) == key) {
-        return Some(code);
+    let key = (hooks.key(), program, lang, multiview);
+    if let Some(&(.., code)) = made.iter().find(|m| (m.0, m.1, m.2, m.3) == key) {
+        return code;
+    }
+    if multiview {
+        let code = multiview_code(&ir, lang);
+        made.push((key.0, key.1, key.2, key.3, code));
+        return code;
     }
     let text = |s: Result<String, crate::ir::body::BodyError>| -> Option<&'static str> {
         Some(Box::leak(s.ok()?.into_boxed_str()))
@@ -272,7 +344,7 @@ pub fn hooked_scene_program_code(
         ShaderLang::Glsl => ShaderCode::Glsl(text(emit_glsl(&ir))?),
         ShaderLang::SpirV => ShaderCode::SpirV(Box::leak(emit_spirv(&ir).ok()?.into_boxed_slice())),
     };
-    made.push((key.0, key.1, key.2, code));
+    made.push((key.0, key.1, key.2, key.3, Some(code)));
     Some(code)
 }
 
@@ -323,6 +395,44 @@ mod tests {
                 Some(p.name)
             );
         }
+    }
+
+    #[test]
+    fn every_mesh_programs_multiview_variant_is_valid() {
+        use crate::ir::codegen_glsl::tests::glslang;
+        let mut mesh = 0;
+        for program in SceneProgram::ALL {
+            let Some(ShaderCode::SpirV(words)) =
+                multiview_scene_program_code(program, ShaderLang::SpirV)
+            else {
+                assert_eq!(multiview_scene_program_code(program, ShaderLang::Msl), None);
+                continue;
+            };
+            mesh += 1;
+            if let Some(Err(e)) = viso_spirv::khronos_validate(words, "vulkan1.1") {
+                panic!("{program:?}: {e}");
+            }
+            let Some(ShaderCode::Glsl(src)) =
+                multiview_scene_program_code(program, ShaderLang::Glsl)
+            else {
+                panic!("{program:?} has SPIR-V but no GLSL multiview variant");
+            };
+            for vertex in [true, false] {
+                if let Some(Err(e)) = glslang(src, vertex, &format!("multiview_{program:?}")) {
+                    panic!("{program:?} vertex={vertex}:\n{e}\n{src}");
+                }
+            }
+            let Some(ShaderCode::Msl(msl)) = multiview_scene_program_code(program, ShaderLang::Msl)
+            else {
+                panic!("{program:?} has no MSL multiview variant");
+            };
+            assert!(msl.contains("[[amplification_id]]"), "{program:?}");
+            assert_eq!(
+                multiview_scene_program_code(program, ShaderLang::Wgsl),
+                None
+            );
+        }
+        assert!(mesh >= 10, "{mesh} mesh programs");
     }
 
     #[test]

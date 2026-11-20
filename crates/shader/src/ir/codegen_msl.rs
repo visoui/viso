@@ -47,6 +47,24 @@ pub fn schema_from_attrs(attrs: &'static [viso_gpu_abi::SchemaAttr]) -> Instance
 /// Emit the complete MSL program for `ir`, byte-for-byte matching the historical
 /// hand-written source for the built-ins.
 pub fn emit_msl(ir: &ShaderIr) -> String {
+    emit(ir, false)
+}
+
+/// Emit the MSL program for `ir`, a scene mesh program
+/// ([`VertexSource::PerVertexInstanced`]), drawn in a two-view pass by
+/// vertex amplification: its uniform block one a view, end to end, the
+/// vertex stage reading its amplification's and drawing into that layer,
+/// the fragment stage reading the layer's.
+pub fn emit_msl_multiview(ir: &ShaderIr) -> String {
+    assert_eq!(
+        ir.vertex_source,
+        VertexSource::PerVertexInstanced,
+        "only a scene mesh program draws two views at once"
+    );
+    emit(ir, true)
+}
+
+fn emit(ir: &ShaderIr, multiview: bool) -> String {
     // The hand-written sources open with a newline right after `r#"` and close
     // with a trailing newline before `"#`; reproduce both.
     let mut out = String::with_capacity(1024);
@@ -64,10 +82,14 @@ pub fn emit_msl(ir: &ShaderIr) -> String {
     out.push('\n');
     emit_uniforms(&mut out, ir);
     out.push('\n');
-    emit_vout(&mut out, ir);
+    emit_vout(&mut out, ir, multiview);
     out.push('\n');
 
-    emit_vertex_entry(&mut out, ir);
+    if multiview {
+        emit_multiview_vertex_entry(&mut out, ir);
+    } else {
+        emit_vertex_entry(&mut out, ir);
+    }
 
     if !ir.helpers.is_empty() {
         out.push('\n');
@@ -76,7 +98,7 @@ pub fn emit_msl(ir: &ShaderIr) -> String {
     }
 
     out.push('\n');
-    emit_fragment_entry(&mut out, ir);
+    emit_fragment_entry(&mut out, ir, multiview);
 
     out
 }
@@ -132,7 +154,7 @@ fn emit_uniforms(out: &mut String, ir: &ShaderIr) {
 /// `struct VOut { ... };` — the varyings. `position` carries its `[[position]]`
 /// attribute; any varyings that carry a trailing line comment are column-aligned
 /// exactly as the hand-written source, so the emitted text matches byte-for-byte.
-fn emit_vout(out: &mut String, ir: &ShaderIr) {
+fn emit_vout(out: &mut String, ir: &ShaderIr, multiview: bool) {
     out.push_str("struct VOut {\n");
 
     // The comment column is the widest commented field's declaration length plus
@@ -147,6 +169,9 @@ fn emit_vout(out: &mut String, ir: &ShaderIr) {
 
     for v in ir.varyings {
         push_varying(out, v, comment_col);
+    }
+    if multiview {
+        out.push_str("    uint viso_view [[render_target_array_index]];\n");
     }
     out.push_str("};\n");
 }
@@ -257,6 +282,72 @@ fn emit_vertex_entry(out: &mut String, ir: &ShaderIr) {
     out.push_str("}\n");
 }
 
+/// A scene mesh program's vertex entry drawing two views by vertex
+/// amplification: its body as a function of the view's uniform block,
+/// called with the amplification's, which picks the layer it draws into.
+fn emit_multiview_vertex_entry(out: &mut String, ir: &ShaderIr) {
+    const PAD: &str = "                        ";
+    let blocks = ir.bindings.map_or(&[][..], |b| b.blocks);
+    // The resources the body reads, as parameters and as arguments.
+    let mut params = Vec::new();
+    let mut entry = Vec::new();
+    let mut args = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        params.push(format!("constant {}& {}", block.struct_name, block.name));
+        entry.push(format!(
+            "constant {}& {} [[buffer({})]]",
+            block.struct_name,
+            block.name,
+            3 + i
+        ));
+        args.push(block.name.to_owned());
+    }
+    if let Some(b) = ir.bindings {
+        for (i, t) in b.textures.iter().enumerate() {
+            if mentions(ir.vertex_body, t.name) {
+                params.push(format!("texture2d<float> {}", t.name));
+                entry.push(format!("texture2d<float> {} [[texture({i})]]", t.name));
+                args.push(t.name.to_owned());
+            }
+        }
+        for (i, name) in b.samplers.iter().enumerate() {
+            if mentions(ir.vertex_body, name) {
+                params.push(format!("sampler {name}"));
+                entry.push(format!("sampler {name} [[sampler({i})]]"));
+                args.push((*name).to_owned());
+            }
+        }
+    }
+    out.push_str("static VOut viso_vertex(uint vid, uint iid,\n");
+    let _ = write!(
+        out,
+        "{PAD}const device VertexIn* verts,\n{PAD}const device InstanceIn* instances,\n{PAD}constant Uniforms& u"
+    );
+    for p in &params {
+        let _ = write!(out, ",\n{PAD}{p}");
+    }
+    out.push_str(") {\n");
+    push_body(out, ir.vertex_body);
+    out.push_str("}\n\n");
+    out.push_str("vertex VOut vertex_main(uint vid [[vertex_id]],\n");
+    let _ = write!(
+        out,
+        "{PAD}uint iid [[instance_id]],\n{PAD}ushort viso_amp [[amplification_id]],\n\
+         {PAD}const device VertexIn* verts [[buffer(0)]],\n\
+         {PAD}const device InstanceIn* instances [[buffer(1)]],\n\
+         {PAD}constant Uniforms* viso_views [[buffer(2)]]"
+    );
+    for e in &entry {
+        let _ = write!(out, ",\n{PAD}{e}");
+    }
+    out.push_str(") {\n");
+    out.push_str("    VOut o = viso_vertex(vid, iid, verts, instances, viso_views[viso_amp]");
+    for a in &args {
+        let _ = write!(out, ", {a}");
+    }
+    out.push_str(");\n    o.viso_view = viso_amp;\n    return o;\n}\n");
+}
+
 /// Whether `body` names `name`: an identifier of it, not part of a longer
 /// one.
 fn mentions(body: &str, name: &str) -> bool {
@@ -276,7 +367,7 @@ fn mentions(body: &str, name: &str) -> bool {
 /// primary source), slot 1 `dst_tex` (the destination a blend reads). One
 /// sampler serves every slot — Viso's textured built-ins all sample
 /// clamp-to-edge with the same filter.
-fn emit_fragment_entry(out: &mut String, ir: &ShaderIr) {
+fn emit_fragment_entry(out: &mut String, ir: &ShaderIr, multiview: bool) {
     if let Some(bindings) = ir.bindings {
         // A scene program: its blocks after `u`, its textures and samplers
         // by slot.
@@ -284,7 +375,8 @@ fn emit_fragment_entry(out: &mut String, ir: &ShaderIr) {
         out.push_str("fragment float4 fragment_main(VOut in [[stage_in]],\n");
         let _ = write!(
             out,
-            "{PAD}constant Uniforms& u [[buffer({})]]",
+            "{PAD}constant Uniforms{} [[buffer({})]]",
+            if multiview { "* viso_views" } else { "& u" },
             ir.vertex_source.uniform_buffer_index()
         );
         for (i, block) in bindings.blocks.iter().enumerate() {
@@ -303,6 +395,9 @@ fn emit_fragment_entry(out: &mut String, ir: &ShaderIr) {
             let _ = write!(out, ",\n{PAD}sampler {name} [[sampler({i})]]");
         }
         out.push_str(") {\n");
+        if multiview {
+            out.push_str("    constant Uniforms& u = viso_views[in.viso_view];\n");
+        }
     } else if ir.texture_count >= 1 {
         out.push_str("fragment float4 fragment_main(VOut in [[stage_in]],\n");
         if reads_uniforms(ir.fragment_body) {

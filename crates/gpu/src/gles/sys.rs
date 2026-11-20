@@ -139,6 +139,7 @@ pub const GL_RGBA16F: GLenum = 0x881A;
 pub const GL_RGBA32F: GLenum = 0x8814;
 pub const GL_DEPTH_COMPONENT32F: GLenum = 0x8CAC;
 pub const GL_TEXTURE_2D: GLenum = 0x0DE1;
+pub const GL_TEXTURE_2D_ARRAY: GLenum = 0x8C1A;
 pub const GL_TEXTURE0: GLenum = 0x84C0;
 pub const GL_TEXTURE_MIN_FILTER: GLenum = 0x2801;
 pub const GL_TEXTURE_MAG_FILTER: GLenum = 0x2800;
@@ -301,6 +302,7 @@ table! {
         glBindTexture: fn(GLenum, GLuint);
         glActiveTexture: fn(GLenum);
         glTexStorage2D: fn(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+        glTexStorage3D: fn(GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLsizei);
         glTexSubImage2D: fn(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, *const c_void);
         glCompressedTexSubImage2D: fn(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLsizei, *const c_void);
         glTexParameteri: fn(GLenum, GLenum, GLint);
@@ -312,6 +314,7 @@ table! {
         glDeleteFramebuffers: fn(GLsizei, *const GLuint);
         glBindFramebuffer: fn(GLenum, GLuint);
         glFramebufferTexture2D: fn(GLenum, GLenum, GLenum, GLuint, GLint);
+        glFramebufferTextureLayer: fn(GLenum, GLenum, GLuint, GLint, GLint);
         glCheckFramebufferStatus: fn(GLenum) -> GLenum;
         glInvalidateFramebuffer: fn(GLenum, GLsizei, *const GLenum);
         glCreateShader: fn(GLenum) -> GLuint;
@@ -373,6 +376,11 @@ pub struct Images {
     pub native_client_buffer: Option<unsafe extern "C" fn(*const c_void) -> EGLClientBuffer>,
 }
 
+/// `glFramebufferTextureMultiviewOVR` (`GL_OVR_multiview`): attaches
+/// `numViews` layers of an array texture from `baseViewIndex` on, one a view.
+pub type FramebufferTextureMultiview =
+    unsafe extern "C" fn(GLenum, GLenum, GLuint, GLint, GLint, GLsizei);
+
 /// `wl_egl_window_*`, the Wayland side of an EGL window.
 pub struct WaylandEgl {
     pub create: unsafe extern "C" fn(*mut c_void, i32, i32) -> *mut c_void,
@@ -389,6 +397,8 @@ pub struct Libs {
     pub set_damage_region: Option<SetDamageRegion>,
     /// `None` where EGL has no images.
     pub images: Option<Images>,
+    /// `None` where GL draws one view a pass.
+    pub multiview: Option<FramebufferTextureMultiview>,
     _egl: Library,
     _gles: Library,
 }
@@ -498,12 +508,18 @@ impl Libs {
                 })
             }
         })();
+        let multiview = find(c"glFramebufferTextureMultiviewOVR").map(|p| {
+            // SAFETY: `GL_OVR_multiview` defines this signature; it is only
+            // called where the context lists the extension.
+            unsafe { std::mem::transmute::<*const c_void, FramebufferTextureMultiview>(p) }
+        });
         Ok(Libs {
             egl,
             gl,
             swap_with_damage,
             set_damage_region,
             images,
+            multiview,
             _egl: egl_lib,
             _gles: gles_lib,
         })

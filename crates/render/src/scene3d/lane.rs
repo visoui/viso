@@ -25,19 +25,23 @@ use viso_gpu::scene::{
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
     BuiltinShader, CompareFunction, ComputePipelineDesc, CullMode, DepthState, FilterMode,
-    GpuBackend, GpuPod, LoadOp, PipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureDesc,
-    TextureFormat, TextureId,
+    GpuBackend, GpuPod, LoadOp, MULTIVIEW_VARIANT, PipelineDesc, PipelineId, SamplerDesc,
+    SamplerId, TextureDesc, TextureFormat, TextureId,
 };
 use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel, MORPH_THREADS, SORT_THREADS};
 
 use super::pass::{PassDraw, PassPipelines, PassStage};
 use viso_shader::program::SurfaceHooks;
-use viso_shader::{hooked_scene_program_code, scene_program_code};
+use viso_shader::{
+    hooked_multiview_scene_program_code, hooked_scene_program_code, multiview_scene_program_code,
+    scene_program_code,
+};
 
 mod baking;
 mod probing;
 mod traced;
 
+use super::Camera;
 use super::ColorLut;
 use super::Dither;
 use super::Kinds;
@@ -1563,6 +1567,16 @@ struct Slot {
     direct: bool,
     /// The traced view, while its frames trace one.
     traced: Option<traced::TracedSlot>,
+    /// The eyes of a frame both see, as last filled to be drawn at once
+    /// ([`SceneLane::stereo`]): its block is each one's in turn, and what it
+    /// draws is culled, lit and shadowed through the camera seeing both.
+    views: Option<[Camera; 2]>,
+    /// The depth of such a frame's two-view pass, a layer an eye, and its
+    /// size.
+    view_depth: Option<(TextureId, [u32; 2])>,
+    /// The revision whose frame was found to need what a two-view pass
+    /// cannot draw: it is filled an eye at a time.
+    mono: Option<u64>,
 }
 
 /// A frame the device read where its batches lie, through `through`:
@@ -1810,6 +1824,66 @@ pub(crate) struct SceneLane {
     /// The splat sort's kernels, once asked for; `None` inside where the
     /// device has none.
     sort_kernels: Option<Option<SortKernels>>,
+    /// The main pass's pipelines as made, with their two-view twins.
+    twins: Twins,
+}
+
+/// The pipelines a scene's main pass draws with, as made, and the twin of
+/// each drawn in a two-view pass ([`MULTIVIEW_VARIANT`]), made once a frame
+/// both eyes see is filled where the device draws two views at once.
+#[derive(Debug, Default)]
+struct Twins {
+    made: Vec<(PipelineId, PipelineDesc, Option<Arc<SurfaceHooks>>)>,
+    of: HashMap<PipelineId, PipelineId>,
+}
+
+impl Twins {
+    /// The pipeline `desc` describes, over its program's vertex layout,
+    /// calling `hooks` where they are; noted for its twin.
+    fn pipeline<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        desc: &PipelineDesc,
+        hooks: Option<&Arc<SurfaceHooks>>,
+    ) -> PipelineId {
+        let id = scene_pipeline(backend, desc);
+        self.made.push((id, *desc, hooks.cloned()));
+        id
+    }
+
+    /// Makes the twin of every pipeline that has none; whether each has
+    /// one.
+    fn make<B: GpuBackend>(&mut self, backend: &mut B) -> bool {
+        let lang = backend.shader_lang();
+        let mut all = true;
+        for (id, desc, hooks) in &self.made {
+            if self.of.contains_key(id) {
+                continue;
+            }
+            let Some(program) = SceneProgram::of_variant(desc.variant) else {
+                all = false;
+                continue;
+            };
+            let code = match hooks {
+                Some(h) => hooked_multiview_scene_program_code(program, h, lang),
+                None => multiview_scene_program_code(program, lang),
+            };
+            let Some(code) = code else {
+                all = false;
+                continue;
+            };
+            let twin = scene_pipeline(
+                backend,
+                &PipelineDesc {
+                    variant: desc.variant | MULTIVIEW_VARIANT,
+                    code,
+                    ..*desc
+                },
+            );
+            self.of.insert(*id, twin);
+        }
+        all
+    }
 }
 
 /// [`SceneLane`]'s upload budget, [`UPLOAD_BUDGET`] unless set.
@@ -2000,6 +2074,9 @@ impl SceneLane {
         }
         if let Some((texture, _)) = state.env {
             backend.destroy_texture(texture);
+        }
+        if let Some((depth, _)) = state.view_depth {
+            backend.destroy_texture(depth);
         }
         let targets = state.targets?;
         backend.destroy_texture(targets.depth);
@@ -3893,7 +3970,15 @@ impl SceneLane {
             if detail {
                 program = program.with_detail();
             }
-            mesh_pipeline(backend, program, base % 6 >= 3, cull, hdr, hooks)
+            mesh_pipeline(
+                backend,
+                &mut self.twins,
+                program,
+                base % 6 >= 3,
+                cull,
+                hdr,
+                hooks,
+            )
         })
     }
 
@@ -4317,6 +4402,12 @@ impl SceneLane {
         let mut slot = self.slots[i].take().expect("the caller checked the slot");
         let used = slot.used;
         let aspect = used[0] as f32 / used[1] as f32;
+        // A frame both eyes see, drawn at once where it can be: culled, lit
+        // and shadowed through the camera that sees what both do.
+        let eyes = stereo_eyes(backend.caps(), &slot, size);
+        if let Some([_, _, joint]) = eyes {
+            slot.frame.camera = joint;
+        }
         let view_proj = slot.frame.camera.view_proj(aspect);
         let frustum = Frustum::of(&view_proj);
         let (right, up, forward) = slot.frame.camera.basis();
@@ -6226,9 +6317,14 @@ impl SceneLane {
                 label,
             })
         };
+        // Room for two blocks, one an eye of a frame both see.
         let frame_buffer = match slot.uniforms {
             Some(buffer) => buffer,
-            None => *slot.uniforms.insert(new_frame(backend, "scene-frame")),
+            None => *slot.uniforms.insert(backend.create_buffer(&BufferDesc {
+                size: 2 * FrameUniforms::SIZE,
+                usage: BufferUsage::UNIFORM | BufferUsage::CPU_WRITE,
+                label: "scene-frame",
+            })),
         };
         // The ambient occlusion: half the targets' size, made while an
         // opaque lit mesh is drawn, let go of otherwise.
@@ -6500,6 +6596,7 @@ impl SceneLane {
             fitted
         };
         let mut uniforms = slot.frame.uniforms(&drawn, &env.sh);
+        uniforms.inv_view_proj = fitted.invert().v;
         uniforms.ambient[3] = f32::from(u8::from(hdr));
         // The lights' clusters, written into the light map.
         let mut light_map = core::mem::take(&mut self.light_map);
@@ -6871,7 +6968,13 @@ impl SceneLane {
                 ];
                 for k in [0, 1 + 2 * usize::from(hdr), 2 + 2 * usize::from(hdr)] {
                     self.water_pipelines[k].get_or_insert_with(|| {
-                        water_pipeline(backend, programs[k], color_formats[k], k >= 3)
+                        water_pipeline(
+                            backend,
+                            &mut self.twins,
+                            programs[k],
+                            color_formats[k],
+                            k >= 3,
+                        )
                     });
                 }
                 self.water_depth_pipeline
@@ -6944,6 +7047,19 @@ impl SceneLane {
         }
         uniforms.write_to(&mut bytes);
         backend.write_buffer(frame_buffer, 0, &bytes);
+        // Each eye's block: its own view and place, the clusters the
+        // joint camera's.
+        if let Some([left, right, _]) = eyes {
+            for (k, eye) in [left, right].iter().enumerate() {
+                let seen = fit_view(&eye.view_proj(aspect), used, size);
+                let mut block = uniforms;
+                block.view_proj = seen.v;
+                block.inv_view_proj = seen.invert().v;
+                block.camera[..3].copy_from_slice(&eye.eye.to_array());
+                block.write_to(&mut bytes);
+                backend.write_buffer(frame_buffer, k * FrameUniforms::SIZE, &bytes);
+            }
+        }
         if !only_sun_and_sky(&uniforms) {
             for d in &mut draws {
                 if (LIT_FIRST..DETAIL_FIRST).contains(&d.pipeline) {
@@ -6991,7 +7107,7 @@ impl SceneLane {
         };
         let block = match (&slot.frame.sky, dome) {
             (Some(sky), _) => {
-                let mut block = sky.uniforms(&fitted.invert().v);
+                let mut block = sky.uniforms();
                 // The sun's disc at least a pixel and a half across, so a
                 // small view still shows it.
                 if block.sun[3] > 0.0 {
@@ -7000,11 +7116,12 @@ impl SceneLane {
                 }
                 Some(block)
             }
-            (None, Some(dome)) => Some(dome.uniforms(&fitted.invert().v, dome_texture.is_some())),
+            (None, Some(dome)) => Some(dome.uniforms(dome_texture.is_some())),
             (None, None) => None,
         };
         if let Some(block) = block {
-            self.sky_pipeline[usize::from(hdr)].get_or_insert_with(|| sky_pipeline(backend, hdr));
+            self.sky_pipeline[usize::from(hdr)]
+                .get_or_insert_with(|| sky_pipeline(backend, &mut self.twins, hdr));
             let mut sky_bytes = [0u8; SkyUniforms::SIZE];
             block.write_to(&mut sky_bytes);
             let bound = if dome.is_some() {
@@ -7052,7 +7169,7 @@ impl SceneLane {
         // atlas, its pipeline and its tile's template.
         if let Some(grass) = &slot.frame.grass {
             self.grass_pipelines[usize::from(hdr)]
-                .get_or_insert_with(|| grass_pipeline(backend, hdr));
+                .get_or_insert_with(|| grass_pipeline(backend, &mut self.twins, hdr));
             let block = *slot.grass_block.get_or_insert_with(|| {
                 backend.create_buffer(&BufferDesc {
                     size: GrassUniforms::SIZE,
@@ -7680,7 +7797,7 @@ impl SceneLane {
                         SceneProgram::ExtraGlass,
                         SceneProgram::ExtraSkinnedGlass,
                     ][k / 3];
-                    mesh_pipeline(backend, program, false, mode, hdr, None)
+                    mesh_pipeline(backend, &mut self.twins, program, false, mode, hdr, None)
                 });
                 let (material, gpu) = self.material(d.material);
                 slot.glass_blurs |= glass_blurs(gpu.uniforms.params[1]);
@@ -7813,17 +7930,17 @@ impl SceneLane {
         }
         if decals_drawn {
             self.decal_pipelines[usize::from(hdr)]
-                .get_or_insert_with(|| decal_pipeline(backend, hdr));
+                .get_or_insert_with(|| decal_pipeline(backend, &mut self.twins, hdr));
         }
         for over in [false, true] {
             if lines_drawn[usize::from(over)] {
                 self.line_pipelines[usize::from(over)][usize::from(hdr)]
-                    .get_or_insert_with(|| line_pipeline(backend, hdr, over));
+                    .get_or_insert_with(|| line_pipeline(backend, &mut self.twins, hdr, over));
             }
         }
         if splats_drawn {
             self.splat_pipelines[usize::from(hdr)]
-                .get_or_insert_with(|| splat_pipeline(backend, hdr));
+                .get_or_insert_with(|| splat_pipeline(backend, &mut self.twins, hdr));
         }
         if shadow_draws.iter().any(|d| d.splats) {
             splats_drawn = true;
@@ -7859,7 +7976,7 @@ impl SceneLane {
         }
         if particles_drawn {
             self.particle_pipelines[usize::from(hdr)]
-                .get_or_insert_with(|| particle_pipeline(backend, hdr));
+                .get_or_insert_with(|| particle_pipeline(backend, &mut self.twins, hdr));
             if self.particle_mesh.is_none() {
                 let (vertices, indices) = super::particles::particle_mesh();
                 let mut vertex_bytes = Vec::with_capacity(vertices.len() * SceneVertex::SIZE);
@@ -7983,6 +8100,46 @@ impl SceneLane {
         {
             backend.destroy_bind_group(group);
         }
+        // Both eyes drawn at once, if nothing of the frame reads the view
+        // drawn; else it is filled again an eye at a time.
+        let mut mono = false;
+        if let Some([left, right, _]) = eyes {
+            slot.frame.camera = left;
+            let at_once = slot.post.is_none()
+                && slot.occlusion.is_none()
+                && slot.gi_prev.is_none()
+                && !slot.water_on
+                && slot.clear[3] >= 1.0
+                && self.twins.make(backend);
+            if at_once {
+                slot.views = Some([left, right]);
+                if slot.view_depth.is_none_or(|(_, at)| at != size) {
+                    if let Some((old, _)) = slot.view_depth.take() {
+                        backend.destroy_texture(old);
+                    }
+                    let depth = backend.create_texture_array(
+                        &TextureDesc {
+                            width: size[0],
+                            height: size[1],
+                            format: TextureFormat::Depth32Float,
+                            render_target: true,
+                            label: "scene-view-depth",
+                        },
+                        2,
+                    );
+                    slot.view_depth = Some((depth, size));
+                }
+            } else {
+                slot.views = None;
+                slot.mono = Some(slot.revision);
+                mono = true;
+            }
+        } else {
+            slot.views = None;
+            if let Some((old, _)) = slot.view_depth.take() {
+                backend.destroy_texture(old);
+            }
+        }
         self.slots[i] = Some(slot);
         self.scratch = scratch;
         self.whole = whole;
@@ -7992,6 +8149,18 @@ impl SceneLane {
         self.casters = casters;
         self.group_casters = group_casters;
         self.splat_casters = splat_casters;
+        if mono {
+            self.fill(backend, i, size, max_size);
+        }
+    }
+
+    /// Whether slot `i` was last filled to draw both its eyes at once
+    /// ([`SceneFrame::stereo`]), into a [`RenderTarget::Views`] pass.
+    pub(crate) fn stereo(&self, i: usize) -> bool {
+        self.slots
+            .get(i)
+            .and_then(Option::as_ref)
+            .is_some_and(|s| s.views.is_some())
     }
 
     /// Append the passes of every slot filled since it last rendered: its
@@ -8841,11 +9010,25 @@ impl SceneLane {
                 .as_ref()
                 .and_then(|c| c.behind)
                 .filter(|_| glass_first < slot.draws.len());
+            // Both eyes at once: the draws' two-view twins, against a
+            // depth a layer an eye.
+            let mut depth = targets.depth;
+            if let (Some(RenderTarget::Views(_)), Some((views, _))) = (into, slot.view_depth) {
+                depth = views;
+                for c in &mut commands[first_command as usize..] {
+                    c.pipeline = self
+                        .twins
+                        .of
+                        .get(&c.pipeline)
+                        .copied()
+                        .unwrap_or(c.pipeline);
+                }
+            }
             passes.push(RenderPass {
                 target: into.unwrap_or(RenderTarget::Texture(under.map_or(picture, |(t, _)| t))),
                 load: LoadOp::Clear(slot.clear),
                 depth: Some(DepthAttachment {
-                    texture: targets.depth,
+                    texture: depth,
                     clear: 0.0,
                 }),
                 first_command,
@@ -9159,6 +9342,7 @@ fn program_code(
 /// `cull`.
 fn mesh_pipeline<B: GpuBackend>(
     backend: &mut B,
+    twins: &mut Twins,
     program: SceneProgram,
     blended: bool,
     cull: CullMode,
@@ -9170,7 +9354,7 @@ fn mesh_pipeline<B: GpuBackend>(
     } else {
         (DepthState::REVERSED, BlendMode::Replace)
     };
-    scene_pipeline(
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label: if blended { "scene-blended" } else { "scene" },
@@ -9188,6 +9372,7 @@ fn mesh_pipeline<B: GpuBackend>(
             blend,
             instance_schema: program.vertex_schema(),
         },
+        hooks,
     )
 }
 
@@ -9864,6 +10049,7 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
 /// its depth for the blended draws over it.
 fn water_pipeline<B: GpuBackend>(
     backend: &mut B,
+    twins: &mut Twins,
     program: SceneProgram,
     color_format: TextureFormat,
     hdr: bool,
@@ -9888,7 +10074,7 @@ fn water_pipeline<B: GpuBackend>(
             BlendMode::PremultipliedOver,
         ),
     };
-    scene_pipeline(
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label,
@@ -9903,14 +10089,15 @@ fn water_pipeline<B: GpuBackend>(
             blend,
             instance_schema: program.vertex_schema(),
         },
+        None,
     )
 }
 
 /// The grass's pipeline: opaque, both sides of its blades, into the
 /// target's format or a picture past white.
-fn grass_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+fn grass_pipeline<B: GpuBackend>(backend: &mut B, twins: &mut Twins, hdr: bool) -> PipelineId {
     let program = SceneProgram::Grass;
-    scene_pipeline(
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label: "scene-grass",
@@ -9925,6 +10112,7 @@ fn grass_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             blend: BlendMode::Replace,
             instance_schema: program.vertex_schema(),
         },
+        None,
     )
 }
 
@@ -9975,9 +10163,9 @@ fn water_depth_pipeline<B: GpuBackend>(backend: &mut B) -> PipelineId {
 /// The particles' pipeline: blended over what lies behind, the depth
 /// tested and not written, both faces, into the target's format or a
 /// picture past white.
-fn particle_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+fn particle_pipeline<B: GpuBackend>(backend: &mut B, twins: &mut Twins, hdr: bool) -> PipelineId {
     let program = SceneProgram::Particles;
-    scene_pipeline(
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label: "scene-particles",
@@ -9992,15 +10180,21 @@ fn particle_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),
         },
+        None,
     )
 }
 
 /// The lines' pipeline: blended over what lies behind, both faces, the
 /// depth tested and not written, or neither for those drawn `over`
 /// everything; into the target's format or a picture past white.
-fn line_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool, over: bool) -> PipelineId {
+fn line_pipeline<B: GpuBackend>(
+    backend: &mut B,
+    twins: &mut Twins,
+    hdr: bool,
+    over: bool,
+) -> PipelineId {
     let program = SceneProgram::Lines;
-    scene_pipeline(
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label: "scene-lines",
@@ -10023,15 +10217,16 @@ fn line_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool, over: bool) -> Pipel
             blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),
         },
+        None,
     )
 }
 
 /// The splats' pipeline: blended over what lies behind, both faces, the
 /// depth tested and not written; into the target's format or a picture
 /// past white.
-fn splat_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+fn splat_pipeline<B: GpuBackend>(backend: &mut B, twins: &mut Twins, hdr: bool) -> PipelineId {
     let program = SceneProgram::Splats;
-    scene_pipeline(
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label: "scene-splats",
@@ -10046,6 +10241,7 @@ fn splat_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),
         },
+        None,
     )
 }
 
@@ -10075,9 +10271,9 @@ fn splat_depth_pipeline<B: GpuBackend>(backend: &mut B) -> PipelineId {
 /// is drawn too, blended over what lies behind, the depth neither tested
 /// nor written (what they cover lies in front of their back faces), into
 /// the target's format or a picture past white.
-fn decal_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
+fn decal_pipeline<B: GpuBackend>(backend: &mut B, twins: &mut Twins, hdr: bool) -> PipelineId {
     let program = SceneProgram::Decal;
-    scene_pipeline(
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label: "scene-decal",
@@ -10096,6 +10292,7 @@ fn decal_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             blend: BlendMode::PremultipliedOver,
             instance_schema: program.vertex_schema(),
         },
+        None,
     )
 }
 
@@ -10146,8 +10343,8 @@ fn reflect_format<B: GpuBackend>(backend: &B) -> TextureFormat {
 
 /// The sky program's pipeline: drawn where the depth is still clear, never
 /// writing it.
-fn sky_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
-    scene_pipeline(
+fn sky_pipeline<B: GpuBackend>(backend: &mut B, twins: &mut Twins, hdr: bool) -> PipelineId {
+    twins.pipeline(
         backend,
         &PipelineDesc {
             label: "scene-sky",
@@ -10166,6 +10363,7 @@ fn sky_pipeline<B: GpuBackend>(backend: &mut B, hdr: bool) -> PipelineId {
             blend: BlendMode::Replace,
             instance_schema: SceneProgram::Sky.vertex_schema(),
         },
+        None,
     )
 }
 
@@ -10245,6 +10443,32 @@ const GLASS_PIPELINES: usize = 12;
 /// would be `pipeline`: its culling, in the program for its vertices.
 fn glass_pipeline(mesh: &GpuMesh, pipeline: usize) -> usize {
     pipeline % 3 + 3 * (usize::from(mesh.skinned) + 2 * usize::from(mesh.extra))
+}
+
+/// The eyes of `slot`'s frame drawn at once into a target of `size`, and
+/// the camera that sees what both do: where the frame has a second eye
+/// and perspective cameras, the device draws two views a pass, the target
+/// is the size the frame is drawn at, nothing of the frame reads the view
+/// once drawn (a post chain, the occlusion, the bounced light, the screen's
+/// reflections, water) and its fill was not found to need it.
+fn stereo_eyes(caps: &viso_gpu::Caps, slot: &Slot, size: [u32; 2]) -> Option<[Camera; 3]> {
+    let f = &slot.frame;
+    let right = f.stereo?;
+    let l = &f.lighting;
+    let reads = f.post.on()
+        || !f.passes.is_empty()
+        || f.lut.is_some()
+        || f.water.is_some()
+        || f.traced.is_some()
+        || l.occlusion.strength > 0.0
+        || l.gi.strength > 0.0
+        || l.screen_reflections.on();
+    if !caps.multiview || reads || slot.used != size || slot.mono == Some(slot.revision) {
+        return None;
+    }
+    let aspect = size[0] as f32 / size[1] as f32;
+    let joint = f.camera.joint(&right, aspect)?;
+    Some([f.camera, right, joint])
 }
 
 /// The pipeline `desc` describes, over its program's vertex layout.

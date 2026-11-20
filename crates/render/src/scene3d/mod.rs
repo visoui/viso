@@ -739,6 +739,12 @@ impl Lighting {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SceneFrame {
     pub camera: Camera,
+    /// The other eye of a frame a headset shows, `camera` the first's: both
+    /// are drawn at once into the two layers of an array
+    /// ([`Renderer::render_views_to_texture`](crate::Renderer::render_views_to_texture)),
+    /// what each sees culled, lit and shadowed together. The eyes look the
+    /// same way, side by side.
+    pub stereo: Option<Camera>,
     pub lighting: Lighting,
     /// The environment lighting the scene; `None` for its sky's
     /// ([`Environment::from_sky`]), or without one its lighting's
@@ -1852,6 +1858,8 @@ impl SceneFrame {
         };
         FrameUniforms {
             view_proj: view_proj.v,
+            cluster_proj: view_proj.v,
+            inv_view_proj: view_proj.invert().v,
             camera: [c.x, c.y, c.z, l.exposure],
             light_dir: [d[0], d[1], d[2], l.intensity],
             light_color: [l.color[0], l.color[1], l.color[2], fog_falloff],
@@ -1911,6 +1919,50 @@ impl Camera {
         let forward = unit(self.target - self.eye, vec3(0.0, 0.0, -1.0));
         let right = unit(forward.cross(self.up), vec3(1.0, 0.0, 0.0));
         (right, right.cross(forward), forward)
+    }
+
+    /// The camera whose frustum holds both its own and `other`'s, an eye
+    /// beside it looking the same way, for views `aspect` wide per unit of
+    /// height: the apex behind both where the outer sides meet, the sides
+    /// theirs. What the two eyes cull, shadow and light by together. `None`
+    /// for an orthographic camera.
+    pub(crate) fn joint(&self, other: &Camera, aspect: f32) -> Option<Camera> {
+        let [l0, r0, d0, u0] = self.projection.tangents(aspect)?;
+        let [l1, r1, d1, u1] = other.projection.tangents(aspect)?;
+        let (right, up, forward) = self.basis();
+        let to = other.eye - self.eye;
+        let (dx, dz) = (to.dot(right), to.dot(forward));
+        // The left eye's left side `x = l·z` and the right eye's right side
+        // `x = dx + r·(z − dz)`, met at the apex; eyes swapped, the other
+        // way about.
+        let (l, r, x0, z0) = if dx >= 0.0 {
+            (l0, r1, 0.0, 0.0)
+        } else {
+            (l1, r0, dx, dz)
+        };
+        let (rx, rz) = if dx >= 0.0 { (dx, dz) } else { (0.0, 0.0) };
+        let z = if r > l {
+            ((rx - x0) - r * rz + l * z0) / (l - r)
+        } else {
+            0.0
+        };
+        let z = z.min(0.0);
+        let x = x0 + l * (z - z0);
+        let eye = self.eye + right * x + forward * z;
+        let (down, top) = (d0.min(d1), u0.max(u1));
+        Some(Camera {
+            eye,
+            target: eye + forward,
+            up,
+            projection: Projection::Fov {
+                left: l.atan(),
+                right: r.atan(),
+                down: down.atan(),
+                up: top.atan(),
+            },
+            near: self.near.min(other.near),
+            far: self.far.max(other.far),
+        })
     }
 }
 

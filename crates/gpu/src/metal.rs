@@ -67,7 +67,9 @@ use crate::resource::{
 };
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::slots::SlotMap;
-use crate::{BindGroupId, BufferId, PipelineId, SamplerId, SurfaceId, TextureId};
+use crate::{
+    BindGroupId, BufferId, MULTIVIEW_VARIANT, PipelineId, SamplerId, SurfaceId, TextureId,
+};
 
 /// A GPU buffer: a `StorageModeShared` `MTLBuffer` whose `contents()` we memcpy
 /// into on `write_buffer`.
@@ -155,6 +157,9 @@ struct MetalTexture {
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
     format: TextureFormat,
     external: Option<Adopted>,
+    /// An array's layers, each a view of one of its slices; empty for a
+    /// texture of one.
+    layers: Vec<TextureId>,
 }
 
 /// An IOSurface a texture samples, marked in use — which keeps the pool it
@@ -315,7 +320,15 @@ fn build_state(
     options: &MTLCompileOptions,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
     let library = compile_library(device, msl, options)?;
-    state_of(device, &library, entries, color_format, depth_format, blend)
+    state_of(
+        device,
+        &library,
+        entries,
+        color_format,
+        depth_format,
+        blend,
+        1,
+    )
 }
 
 /// A render pipeline state from `library`'s entries, or why it did not
@@ -327,6 +340,7 @@ fn state_of(
     color_format: TextureFormat,
     depth_format: Option<TextureFormat>,
     blend: BlendMode,
+    views: usize,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
     let vertex_fn = library
         .newFunctionWithName(&NSString::from_str(vertex_entry))
@@ -340,6 +354,15 @@ fn state_of(
     pd.setFragmentFunction(Some(&fragment_fn));
     if let Some(format) = depth_format {
         pd.setDepthAttachmentPixelFormat(pixel_format(format));
+    }
+    if views > 1 {
+        // SAFETY: the device amplifies this many views
+        // (`Caps::multiview`, checked when the caps were made); a layered
+        // draw names its primitives' class.
+        unsafe {
+            pd.setMaxVertexAmplificationCount(views);
+            pd.setInputPrimitiveTopology(objc2_metal::MTLPrimitiveTopologyClass::Triangle);
+        }
     }
 
     // colorAttachments[0]: the target format + the blend.
@@ -519,6 +542,7 @@ impl MetalBackend {
     /// there is none (an external GPU unplugged and no other present).
     pub fn try_new() -> Option<Self> {
         let device = MTLCreateSystemDefaultDevice()?;
+        let multiview = device.supportsVertexAmplificationCount(2);
         let queue = device.newCommandQueue()?;
         let max_texture_size = 16384;
         let sampled = sampled_formats(&device);
@@ -561,6 +585,8 @@ impl MetalBackend {
                 coverage_paths: false,
                 encodes_packed: false,
                 renders_half_float: true,
+                texture_arrays: true,
+                multiview,
                 sampled,
             },
             retire_queue: RetireQueue::new(),
@@ -1406,8 +1432,68 @@ impl GpuBackend for MetalBackend {
                 texture,
                 format: desc.format,
                 external: None,
+                layers: Vec::new(),
             })
             .into()
+    }
+
+    fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId {
+        let td = MTLTextureDescriptor::new();
+        td.setTextureType(objc2_metal::MTLTextureType::Type2DArray);
+        td.setPixelFormat(pixel_format(desc.format));
+        td.setStorageMode(objc2_metal::MTLStorageMode::Private);
+        let mut usage = MTLTextureUsage::ShaderRead;
+        if desc.render_target {
+            usage |= MTLTextureUsage::RenderTarget;
+        }
+        td.setUsage(usage);
+        // SAFETY: positive, in-range dimensions, one level and at least one
+        // slice on a freshly-created descriptor.
+        unsafe {
+            td.setWidth(desc.width.max(1) as usize);
+            td.setHeight(desc.height.max(1) as usize);
+            td.setMipmapLevelCount(1);
+            td.setArrayLength(layers.max(1) as usize);
+        }
+        let texture = self
+            .device
+            .newTextureWithDescriptor(&td)
+            .expect("failed to create a Metal texture array");
+        let layers = (0..layers.max(1) as usize)
+            .map(|k| {
+                // SAFETY: level 0 and slice `k` lie within the array, viewed
+                // in its own format as a 2D texture.
+                let view = unsafe {
+                    texture.newTextureViewWithPixelFormat_textureType_levels_slices(
+                        pixel_format(desc.format),
+                        objc2_metal::MTLTextureType::Type2D,
+                        objc2_foundation::NSRange::new(0, 1),
+                        objc2_foundation::NSRange::new(k, 1),
+                    )
+                }
+                .expect("failed to view a Metal texture array's layer");
+                self.textures
+                    .insert(MetalTexture {
+                        texture: view,
+                        format: desc.format,
+                        external: None,
+                        layers: Vec::new(),
+                    })
+                    .into()
+            })
+            .collect();
+        self.textures
+            .insert(MetalTexture {
+                texture,
+                format: desc.format,
+                external: None,
+                layers,
+            })
+            .into()
+    }
+
+    fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId {
+        self.texture(array).layers[layer as usize]
     }
 
     fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId {
@@ -1419,6 +1505,7 @@ impl GpuBackend for MetalBackend {
                 texture,
                 format: desc.format,
                 external: None,
+                layers: Vec::new(),
             })
             .into();
         self.write_texture(id, 0, 0, desc.width, desc.height, texels);
@@ -1468,6 +1555,7 @@ impl GpuBackend for MetalBackend {
                 texture,
                 format: desc.format,
                 external: None,
+                layers: Vec::new(),
             })
             .into()
     }
@@ -1481,6 +1569,7 @@ impl GpuBackend for MetalBackend {
                     texture,
                     format: TextureFormat::Bgra8UnormSrgb,
                     external: Some(Adopted::new(surface)),
+                    layers: Vec::new(),
                 })
                 .into(),
         )
@@ -1584,6 +1673,11 @@ impl GpuBackend for MetalBackend {
             desc.color_format,
             desc.depth.map(|depth| depth.format),
             desc.blend,
+            if desc.variant & MULTIVIEW_VARIANT != 0 {
+                2
+            } else {
+                1
+            },
         )
         .unwrap_or_else(|e| panic!("the standard pipeline `{}` does not build: {e}", desc.label));
         let depth = desc.depth.map(|depth| {
@@ -1649,7 +1743,11 @@ impl GpuBackend for MetalBackend {
     }
 
     fn destroy_texture(&mut self, id: TextureId) {
-        if self.textures.get(id.into()).is_some() {
+        if let Some(t) = self.textures.get(id.into()) {
+            for &layer in &t.layers {
+                self.retire_queue
+                    .retire(ResourceKind::Texture, layer.into(), self.current_epoch);
+            }
             self.retire_queue
                 .retire(ResourceKind::Texture, id.into(), self.current_epoch);
         }
@@ -2232,14 +2330,18 @@ impl MetalBackend {
                     None => return,
                 }
             }
-            RenderTarget::Texture(id) => {
+            RenderTarget::Texture(id) | RenderTarget::Views(id) => {
                 let tex = self.texture(id).texture.clone();
                 let (w, h) = (tex.width() as u32, tex.height() as u32);
                 (tex, w, h)
             }
         };
+        let views = matches!(pass.target, RenderTarget::Views(_));
 
         let rpd = MTLRenderPassDescriptor::renderPassDescriptor();
+        if views {
+            rpd.setRenderTargetArrayLength(2);
+        }
         // SAFETY: a render pass descriptor always has color attachment 0.
         let attach = unsafe { rpd.colorAttachments().objectAtIndexedSubscript(0) };
         attach.setTexture(Some(&color_tex));
@@ -2268,6 +2370,12 @@ impl MetalBackend {
         let encoder = cmd
             .renderCommandEncoderWithDescriptor(&rpd)
             .expect("failed to create a render command encoder");
+        if views {
+            // SAFETY: the device amplifies two views (`Caps::multiview`);
+            // with no mappings, each draws into the layer its vertex stage
+            // names.
+            unsafe { encoder.setVertexAmplificationCount_viewMappings(2, core::ptr::null()) };
+        }
 
         encoder.setViewport(MTLViewport {
             originX: 0.0,

@@ -40,9 +40,22 @@ const PI: f32 = std::f32::consts::PI;
 
 /// The SPIR-V module for `ir`, as the bytes a Vulkan device reads.
 pub fn emit_spirv(ir: &ShaderIr) -> Result<Vec<u8>, BodyError> {
+    emit_views(ir, 1)
+}
+
+/// The SPIR-V module for `ir` drawn in a two-view pass (`VK_KHR_multiview`):
+/// its uniform block one a view, end to end, each stage reading its view's
+/// (the vertex stage by its `ViewIndex`, handing it to the fragment stage
+/// as a flat varying after the others).
+pub fn emit_spirv_multiview(ir: &ShaderIr) -> Result<Vec<u8>, BodyError> {
+    emit_views(ir, 2)
+}
+
+fn emit_views(ir: &ShaderIr, views: u32) -> Result<Vec<u8>, BodyError> {
     let parsed = parse_ir(ir)?;
     let mut g = Gen {
         ir,
+        views,
         m: Module::new(),
         uniforms: None,
         blocks: vec![None; ir.bindings.map_or(0, |b| b.blocks.len())],
@@ -56,6 +69,10 @@ pub fn emit_spirv(ir: &ShaderIr) -> Result<Vec<u8>, BodyError> {
         .map(|v| ty_id(&mut g.m, ir_vty(v.ty)))
         .collect();
     g.vout_ty = g.m.type_struct_unique(&members);
+    if views > 1 {
+        g.m.capability(CAP_MULTI_VIEW);
+        g.m.extension("SPV_KHR_multiview");
+    }
     for item in &parsed.helpers {
         if let Item::Function { func, .. } = item {
             g.helper(func);
@@ -83,6 +100,9 @@ struct Helper {
 
 struct Gen<'a> {
     ir: &'a ShaderIr,
+    /// The views a pass draws at once: above one, the uniform block is an
+    /// array of them.
+    views: u32,
     m: Module,
     /// The uniform block's variable, storage class and member offsets'
     /// struct, once read.
@@ -126,6 +146,8 @@ struct Fx<'g, 'a> {
     /// The vertex stage's varying outputs, in `VOut` order; the fragment's
     /// color output.
     outputs: Vec<u32>,
+    /// A multiview vertex stage's output of its view, after the varyings.
+    view_out: Option<u32>,
 }
 
 fn scalar_lane(s: Scalar) -> Lane {
@@ -216,6 +238,13 @@ fn parse_int(text: &str) -> u64 {
 impl<'a> Gen<'a> {
     /// A uniform struct of `fields`, decorated as a `Block`.
     fn block_struct(&mut self, fields: &[IrField]) -> u32 {
+        let s = self.laid_struct(fields);
+        self.m.decorate(s, DECO_BLOCK, &[]);
+        s
+    }
+
+    /// A struct of `fields` laid out as a uniform block's.
+    fn laid_struct(&mut self, fields: &[IrField]) -> u32 {
         let members: Vec<u32> = fields
             .iter()
             .map(|f| {
@@ -227,7 +256,6 @@ impl<'a> Gen<'a> {
             })
             .collect();
         let s = self.m.type_struct_unique(&members);
-        self.m.decorate(s, DECO_BLOCK, &[]);
         for (i, off) in wgsl_offsets(fields).into_iter().enumerate() {
             self.m.member_decorate(s, i as u32, DECO_OFFSET, &[off]);
         }
@@ -239,13 +267,36 @@ impl<'a> Gen<'a> {
         if let Some(u) = self.uniforms {
             return u;
         }
-        let s = self.block_struct(self.ir.uniforms);
-        let u = if self.ir.vertex_source.uniform_buffer() {
+        let u = if self.views > 1 {
+            // One block a view, end to end: `{ Uniforms views[n]; }`.
+            let fields = self.ir.uniforms;
+            let each = self.laid_struct(fields);
+            let size = wgsl_offsets(fields)
+                .last()
+                .zip(fields.last())
+                .map_or(0, |(&at, f)| {
+                    let (_, size) = wgsl_align_size(f.ty);
+                    at + match f.count {
+                        0 => size,
+                        n => array_stride(f.ty) * n,
+                    }
+                });
+            let array = self.m.type_array(each, self.views, size.div_ceil(16) * 16);
+            let s = self.m.type_struct_unique(&[array]);
+            self.m.decorate(s, DECO_BLOCK, &[]);
+            self.m.member_decorate(s, 0, DECO_OFFSET, &[0]);
+            let var = self
+                .m
+                .resource(s, SC_UNIFORM, 0, NATIVE_UNIFORM_BINDINGS[0]);
+            (var, SC_UNIFORM)
+        } else if self.ir.vertex_source.uniform_buffer() {
+            let s = self.block_struct(self.ir.uniforms);
             let var = self
                 .m
                 .resource(s, SC_UNIFORM, 0, NATIVE_UNIFORM_BINDINGS[0]);
             (var, SC_UNIFORM)
         } else {
+            let s = self.block_struct(self.ir.uniforms);
             let ptr = self.m.type_pointer(SC_PUSH_CONSTANT, s);
             (
                 self.m.global_variable(ptr, SC_PUSH_CONSTANT),
@@ -375,7 +426,27 @@ impl<'g, 'a> Fx<'g, 'a> {
             interface: Vec::new(),
             inputs: HashMap::new(),
             outputs: Vec::new(),
+            view_out: None,
         }
+    }
+
+    /// The location after every varying's: where a multiview program's
+    /// view passes from the vertex stage to the fragment's.
+    fn view_location(&self) -> u32 {
+        let mut location = 0;
+        for v in self.g.ir.varyings {
+            varying_interface(v, &mut location);
+        }
+        location
+    }
+
+    /// The view this invocation draws, in a multiview program.
+    fn view(&mut self) -> u32 {
+        let at = match self.stage {
+            Stage::Vertex => Interface::Builtin(BUILTIN_VIEW_INDEX),
+            _ => Interface::Location(self.view_location(), true),
+        };
+        self.load_input("view", VTy::scalar(Lane::I32), at)
     }
 
     fn m(&mut self) -> &mut Module {
@@ -392,6 +463,16 @@ impl<'g, 'a> Fx<'g, 'a> {
                     let ty = ty_id(&mut self.g.m, ir_vty(v.ty));
                     let var = self.g.m.interface_var(ty, SC_OUTPUT, at);
                     self.outputs.push(var);
+                    self.interface.push(var);
+                }
+                if self.g.views > 1 {
+                    let ty = ty_id(&mut self.g.m, VTy::scalar(Lane::I32));
+                    let var = self.g.m.interface_var(
+                        ty,
+                        SC_OUTPUT,
+                        Interface::Location(self.view_location(), true),
+                    );
+                    self.view_out = Some(var);
                     self.interface.push(var);
                 }
             }
@@ -687,6 +768,10 @@ impl<'g, 'a> Fx<'g, 'a> {
                     }
                     self.f.store(self.outputs[i], value);
                 }
+                if let Some(out) = self.view_out {
+                    let view = self.view();
+                    self.f.store(out, view);
+                }
                 self.f.terminate(OP_RETURN, &[]);
             }
         }
@@ -803,9 +888,9 @@ impl<'g, 'a> Fx<'g, 'a> {
                 };
                 let i = self.expr_as(index, Some(Lane::I32));
                 let t = self.ty_of(ty);
-                let (var, storage, member) = self.uniform_member(block, name);
-                let m = self.g.m.const_u32(member);
-                let ptr = self.f.access(&mut self.g.m, storage, t, var, &[m, i]);
+                let (var, storage, mut path) = self.uniform_path(block, name);
+                path.push(i);
+                let ptr = self.f.access(&mut self.g.m, storage, t, var, &path);
                 self.f.load(&mut self.g.m, t, ptr)
             }
             ExprKind::Construct { ty: to, args } => self.construct(*to, args),
@@ -839,6 +924,28 @@ impl<'g, 'a> Fx<'g, 'a> {
             ),
             Res::Global(Global::Pi) => self.g.m.const_f32(PI),
             other => unreachable!("not read as a value: {other:?}"),
+        }
+    }
+
+    /// The variable, storage class and access chain of uniform member
+    /// `name` of the block `block` names: in a multiview program, through
+    /// this invocation's view's block.
+    fn uniform_path(&mut self, block: &Expr, name: &str) -> (u32, u32, Vec<u32>) {
+        let (var, storage, member) = self.uniform_member(block, name);
+        let m = self.g.m.const_u32(member);
+        let views = matches!(
+            block.kind,
+            ExprKind::Var {
+                res: Res::Global(Global::Uniforms),
+                ..
+            }
+        ) && self.g.views > 1;
+        if views {
+            let zero = self.g.m.const_u32(0);
+            let view = self.view();
+            (var, storage, vec![zero, view, m])
+        } else {
+            (var, storage, vec![m])
         }
     }
 
@@ -884,9 +991,8 @@ impl<'g, 'a> Fx<'g, 'a> {
                 ..
             } => {
                 let t = self.ty_of(ty);
-                let (var, storage, member) = self.uniform_member(base, name);
-                let m = self.g.m.const_u32(member);
-                let ptr = self.f.access(&mut self.g.m, storage, t, var, &[m]);
+                let (var, storage, path) = self.uniform_path(base, name);
+                let ptr = self.f.access(&mut self.g.m, storage, t, var, &path);
                 self.f.load(&mut self.g.m, t, ptr)
             }
             ExprKind::Var {

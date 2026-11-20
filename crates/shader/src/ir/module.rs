@@ -1300,6 +1300,14 @@ static SCENE_FRAME: &[IrField] = &[
     IrField::array("water_waves", IrType::F32X4, 8),
     IrField::array("water", IrType::F32X4, 2),
     IrField::array("wind", IrType::F32X4, 2),
+    IrField::new("cluster_proj0", IrType::F32X4),
+    IrField::new("cluster_proj1", IrType::F32X4),
+    IrField::new("cluster_proj2", IrType::F32X4),
+    IrField::new("cluster_proj3", IrType::F32X4),
+    IrField::new("inv_view_proj0", IrType::F32X4),
+    IrField::new("inv_view_proj1", IrType::F32X4),
+    IrField::new("inv_view_proj2", IrType::F32X4),
+    IrField::new("inv_view_proj3", IrType::F32X4),
 ];
 
 /// A scene mesh's vertex: `viso_gpu_abi::scene::SceneVertex`.
@@ -1582,16 +1590,11 @@ static SCENE_SKINNED_DEPTH_BINDINGS: SceneBindings = SceneBindings {
     samplers: SCENE_DEPTH_BINDINGS.samplers,
 };
 
-/// The sky's uniform block, `sky`: `viso_gpu_abi::scene::SkyUniforms`,
-/// its column-major inverse view-projection as four columns.
+/// The sky's uniform block, `sky`: `viso_gpu_abi::scene::SkyUniforms`.
 const SCENE_SKY: IrBlock = IrBlock {
     name: "sky",
     struct_name: "SkyBlock",
     fields: &[
-        IrField::new("inv_view_proj0", IrType::F32X4),
-        IrField::new("inv_view_proj1", IrType::F32X4),
-        IrField::new("inv_view_proj2", IrType::F32X4),
-        IrField::new("inv_view_proj3", IrType::F32X4),
         IrField::new("perez_y", IrType::F32X4),
         IrField::new("perez_x", IrType::F32X4),
         IrField::new("perez_yc", IrType::F32X4),
@@ -5481,10 +5484,10 @@ return out;";
 const SCENE_SKY_FRAGMENT_BODY: &str = "\
 // The view ray: from the near plane toward twice as far in depth.
 float2 ndc = in.ndc;
-float4 i0 = float4(sky.inv_view_proj0);
-float4 i1 = float4(sky.inv_view_proj1);
-float4 i2 = float4(sky.inv_view_proj2);
-float4 i3 = float4(sky.inv_view_proj3);
+float4 i0 = float4(u.inv_view_proj0);
+float4 i1 = float4(u.inv_view_proj1);
+float4 i2 = float4(u.inv_view_proj2);
+float4 i3 = float4(u.inv_view_proj3);
 float4 pn = i0 * ndc.x + i1 * ndc.y + i2 * 1.0 + i3;
 float4 pf = i0 * ndc.x + i1 * ndc.y + i2 * 0.5 + i3;
 float3 d = normalize(pf.xyz / pf.w - pn.xyz / pn.w);
@@ -7489,8 +7492,8 @@ for (int i = 0; i < steps; ++i) {
         // The point and spot lights the step's cluster lists, each by its
         // falloff, its cone and the phase toward it.
         if (locals > 0.5) {
-            float4 seen = float4(u.view_proj0) * p.x + float4(u.view_proj1) * p.y
-                + float4(u.view_proj2) * p.z + float4(u.view_proj3);
+            float4 seen = float4(u.cluster_proj0) * p.x + float4(u.cluster_proj1) * p.y
+                + float4(u.cluster_proj2) * p.z + float4(u.cluster_proj3);
             float2 cat = clamp(seen.xy / max(seen.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
             float4 axis = float4(u.cluster);
             float depth = dot(axis.xyz, p) + axis.w;
@@ -8736,8 +8739,8 @@ float4 lparams = float4(u.light_params);
 int listed_first = 0;
 int listed_n = 0;
 if (lparams.x > 0.0) {
-    float4 seen_at = float4(u.view_proj0) * p.x + float4(u.view_proj1) * p.y
-        + float4(u.view_proj2) * p.z + float4(u.view_proj3);
+    float4 seen_at = float4(u.cluster_proj0) * p.x + float4(u.cluster_proj1) * p.y
+        + float4(u.cluster_proj2) * p.z + float4(u.cluster_proj3);
     float2 at = clamp(seen_at.xy / max(seen_at.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
     float4 axis = float4(u.cluster);
     float depth = dot(axis.xyz, p) + axis.w;
@@ -10438,8 +10441,8 @@ if (mode.x > 1.5) {
     int listed_first = 0;
     int listed_n = 0;
     if (lparams.x > 0.0) {
-        float4 seen = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
-            + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
+        float4 seen = float4(u.cluster_proj0) * in.world.x + float4(u.cluster_proj1) * in.world.y
+            + float4(u.cluster_proj2) * in.world.z + float4(u.cluster_proj3);
         float2 at = clamp(seen.xy / max(seen.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
         float4 axis = float4(u.cluster);
         float depth = dot(axis.xyz, in.world) + axis.w;
@@ -11177,8 +11180,8 @@ float4 lparams = float4(u.light_params);
 int listed_first = 0;
 int listed_n = 0;
 if (lparams.x > 0.0) {
-    float4 seen_at = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.y
-        + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
+    float4 seen_at = float4(u.cluster_proj0) * in.world.x + float4(u.cluster_proj1) * in.world.y
+        + float4(u.cluster_proj2) * in.world.z + float4(u.cluster_proj3);
     float2 at = clamp(seen_at.xy / max(seen_at.w, 0.0001) * 0.5 + float2(0.5), float2(0.0), float2(0.9999));
     float4 axis = float4(u.cluster);
     float depth = dot(axis.xyz, in.world) + axis.w;

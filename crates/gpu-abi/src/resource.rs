@@ -710,6 +710,12 @@ pub struct PipelineDesc {
     pub instance_schema: crate::instance::InstanceSchema,
 }
 
+/// The [`PipelineDesc::variant`] bit of a pipeline drawn in a two-view
+/// pass (`RenderTarget::Views`, [`Caps::multiview`]): its program the
+/// multiview one, whose uniform block is one a view, end to end, and which
+/// reads its view's.
+pub const MULTIVIEW_VARIANT: u32 = 1 << 31;
+
 /// How a pipeline tests a fragment's depth against the depth attachment's,
 /// and whether a fragment that passes writes its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -925,6 +931,17 @@ pub struct Caps {
     /// as it is presented. GLES 3.0 needs `EXT_color_buffer_half_float` or
     /// `EXT_color_buffer_float`; every other backend does.
     pub renders_half_float: bool,
+    /// Whether the device makes textures of several layers
+    /// (`GpuBackend::create_texture_array`) and draws into one layer of
+    /// them (`GpuBackend::texture_layer`).
+    pub texture_arrays: bool,
+    /// Whether one pass draws two views at once into the two layers of an
+    /// array (`RenderTarget::Views`): each draw runs once a view, its
+    /// pipeline made with [`MULTIVIEW_VARIANT`] and reading the uniform
+    /// block of its view. Metal's vertex amplification, Vulkan's
+    /// multiview, GLES's `OVR_multiview2`; the CPU raster draws the pass
+    /// once a view. Implies [`texture_arrays`](Self::texture_arrays).
+    pub multiview: bool,
     /// The formats beyond the baseline the device samples: the
     /// 16-bit packed ones and the block-compressed families. An image in a
     /// format outside the set is decoded to RGBA8 before upload.

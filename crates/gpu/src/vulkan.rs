@@ -807,6 +807,8 @@ impl VulkanBackend {
                 coverage_paths: false,
                 encodes_packed: false,
                 renders_half_float: true,
+                texture_arrays: false,
+                multiview: false,
                 sampled,
             },
             retire_queue: RetireQueue::new(),
@@ -2942,6 +2944,7 @@ impl VulkanBackend {
                     Some(id),
                 )
             }
+            RenderTarget::Views(_) => unreachable!("this device draws one view a pass"),
         };
         if let Some((_, depth_image, _, _)) = depth {
             // SAFETY: `cmd` is recording outside a render pass; a depth

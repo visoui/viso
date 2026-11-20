@@ -295,7 +295,9 @@ fn box_tiles(
     for corner in 0..8 {
         let sign = |bit: u32| if corner & (1 << bit) != 0 { 1.0 } else { -1.0 };
         let p = c + a * sign(0) + b * sign(1) + along[(corner >> 2) as usize];
-        let clip = uniforms.clip(p.to_array());
+        let m = &uniforms.cluster_proj;
+        let clip: [f32; 4] =
+            core::array::from_fn(|i| m[i] * p.x + m[4 + i] * p.y + m[8 + i] * p.z + m[12 + i]);
         if clip[3] <= 1e-4 {
             return Some([0, 0, CLUSTERS_X - 1, CLUSTERS_Y - 1]);
         }
@@ -339,6 +341,7 @@ mod tests {
     fn frame(camera: &Camera) -> FrameUniforms {
         FrameUniforms {
             view_proj: camera.view_proj(1.0).v,
+            cluster_proj: camera.view_proj(1.0).v,
             ..FrameUniforms::default()
         }
     }

@@ -860,6 +860,8 @@ impl D3D12Backend {
                 coverage_paths: false,
                 encodes_packed: false,
                 renders_half_float: true,
+                texture_arrays: false,
+                multiview: false,
                 sampled,
             },
             retire_queue: RetireQueue::new(),
@@ -1929,6 +1931,7 @@ impl D3D12Backend {
                 }
                 out
             }
+            RenderTarget::Views(_) => unreachable!("Direct3D 12 here draws one view a pass"),
         };
         let viewport = D3D12_VIEWPORT {
             TopLeftX: 0.0,

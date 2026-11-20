@@ -12,6 +12,7 @@
 use super::pixels::{Fmt, Px};
 use super::sample::{View, sample};
 use super::{Pipeline, Resources, Texture};
+use crate::MULTIVIEW_VARIANT;
 use crate::backend::{DrawCommand, Geometry, IndexFormat};
 use crate::resource::{
     Binding, BlendMode, BuiltinShader, CullMode, DepthState, FilterMode, SamplerDesc,
@@ -115,6 +116,9 @@ pub(super) struct SceneTarget<'a, P> {
     pub width: u32,
     pub height: u32,
     pub fmt: Fmt,
+    /// The view of a two-view pass drawn: a multiview pipeline's frame
+    /// block is this one of its blocks.
+    pub view: usize,
 }
 
 /// What a scene draw's bind group binds, by slot.
@@ -336,9 +340,13 @@ pub(super) fn run<P: Px>(
         let Some(program) = SceneProgram::of_variant(pipe.variant) else {
             continue;
         };
-        let Some(bound) = Bound::of(res, cmd) else {
+        let Some(mut bound) = Bound::of(res, cmd) else {
             continue;
         };
+        if pipe.variant & MULTIVIEW_VARIANT != 0 {
+            bound.uniforms[0] =
+                bound.uniforms[0].and_then(|b| b.get(target.view * FrameUniforms::SIZE..));
+        }
         let Some(frame) = bound.frame() else {
             continue;
         };
