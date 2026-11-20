@@ -8,7 +8,7 @@
 
 use viso_spirv::*;
 
-use crate::kernel::{CLUSTER_WORDS, Kernel};
+use crate::kernel::{CLUSTER_WORDS, Kernel, SORT_GROUP};
 use crate::spirv_lower::{self as lower, Lane, VTy};
 
 /// The bytes of one row.
@@ -22,6 +22,11 @@ pub(crate) fn kernel_spirv(kernel: Kernel) -> Vec<u8> {
         Kernel::CullClusters => k.cull_clusters(),
         Kernel::ResetArgs => k.reset_args(),
         Kernel::Morph => k.morph(),
+        Kernel::SplatKeys => k.splat_keys(),
+        Kernel::RadixCount => k.radix_count(),
+        Kernel::RadixScan => k.radix_scan(),
+        Kernel::RadixOffsets => k.radix_offsets(),
+        Kernel::RadixScatter => k.radix_scatter(),
     }
     k.finish()
 }
@@ -650,5 +655,301 @@ impl Kx {
             let p = self.ptr(args, self.u32, &[zero, to]);
             self.f.store(p, v);
         }
+    }
+
+    /// Word `at` (an id) of word array `var`.
+    fn word(&mut self, var: u32, at: u32) -> u32 {
+        let zero = self.c(0);
+        self.load(var, self.u32, &[zero, at])
+    }
+
+    /// Word `k` of word array `var`.
+    fn word_k(&mut self, var: u32, k: u32) -> u32 {
+        let at = self.c(k);
+        self.word(var, at)
+    }
+
+    fn put(&mut self, var: u32, at: u32, v: u32) {
+        let zero = self.c(0);
+        let q = self.ptr(var, self.u32, &[zero, at]);
+        self.f.store(q, v);
+    }
+
+    fn int(&mut self, op: u32, a: u32, b: u32) -> u32 {
+        self.f.op(&mut self.m, op, self.u32, &[a, b])
+    }
+
+    fn test(&mut self, op: u32, a: u32, b: u32) -> u32 {
+        let b_ty = self.m.type_bool();
+        self.f.op(&mut self.m, op, b_ty, &[a, b])
+    }
+
+    /// A group's 256 words of shared memory.
+    fn shared(&mut self) -> u32 {
+        let words = self.m.type_array_unlaid(self.u32, SORT_GROUP);
+        let ptr = self.m.type_pointer(SC_WORKGROUP, words);
+        self.m.global_variable(ptr, SC_WORKGROUP)
+    }
+
+    fn shared_at(&mut self, var: u32, at: u32) -> u32 {
+        self.f
+            .access(&mut self.m, SC_WORKGROUP, self.u32, var, &[at])
+    }
+
+    /// Every thread of the group waits for the others' shared writes.
+    fn barrier(&mut self) {
+        let group = self.c(2);
+        // AcquireRelease | WorkgroupMemory.
+        let semantics = self.c(0x108);
+        self.f.inst(OP_CONTROL_BARRIER, &[group, group, semantics]);
+    }
+
+    /// `if (cond) then() else otherwise()`.
+    fn either(&mut self, cond: u32, then: impl FnOnce(&mut Kx), otherwise: impl FnOnce(&mut Kx)) {
+        let (a, b, merge) = (self.m.id(), self.m.id(), self.m.id());
+        self.f.selection_merge(merge);
+        self.f.branch_if(cond, a, b);
+        self.f.label(a);
+        then(self);
+        self.f.branch(merge);
+        self.f.label(b);
+        otherwise(self);
+        self.f.branch(merge);
+        self.f.label(merge);
+    }
+
+    /// `var += 1` where `cond` holds.
+    fn count_if(&mut self, var: u32, cond: u32) {
+        let (one, zero) = (self.c(1), self.c(0));
+        let add = self
+            .f
+            .op(&mut self.m, OP_SELECT, self.u32, &[cond, one, zero]);
+        let v = self.f.load(&mut self.m, self.u32, var);
+        let v = self.add(v, add);
+        self.f.store(var, v);
+    }
+
+    /// The thread's place in its group and the group's in the grid.
+    fn in_group(&mut self) -> (u32, u32, u32) {
+        let i = self.thread();
+        let size = self.c(SORT_GROUP);
+        let t = self.int(OP_U_MOD, i, size);
+        let g = self.int(OP_U_DIV, i, size);
+        (i, t, g)
+    }
+
+    /// The digit of pair `i`'s key (256 past the pairs), with the key and
+    /// index where it is one.
+    fn digit(&mut self, scratch: u32, job: u32, i: u32) -> (u32, u32, u32, u32) {
+        let n = self.word_k(job, 0);
+        let live = self.test(OP_U_LESS_THAN, i, n);
+        let [key, index, d] = [(); 3].map(|_| self.f.var(&mut self.m, self.u32));
+        let zero = self.c(0);
+        let none = self.c(SORT_GROUP);
+        self.f.store(key, zero);
+        self.f.store(index, zero);
+        self.f.store(d, none);
+        self.when(live, |k| {
+            let from = k.word_k(job, 4);
+            let two = k.c(2);
+            let at = k.mul(i, two);
+            let at = k.add(from, at);
+            let kv = k.word(scratch, at);
+            let one = k.c(1);
+            let next = k.add(at, one);
+            let iv = k.word(scratch, next);
+            let shift = k.word_k(job, 2);
+            let dv = k.int(OP_SHIFT_RIGHT_LOGICAL, kv, shift);
+            let mask = k.c(255);
+            let dv = k.int(OP_BITWISE_AND, dv, mask);
+            k.f.store(key, kv);
+            k.f.store(index, iv);
+            k.f.store(d, dv);
+        });
+        (live, key, index, d)
+    }
+
+    fn splat_keys(&mut self) {
+        let splats = self.buffer(0, self.u32, Some(4));
+        let scratch = self.buffer(1, self.u32, Some(4));
+        let job = self.buffer(3, self.u32, Some(4));
+        let i = self.thread();
+        let n = self.word_k(job, 0);
+        let past = self.ge_u(i, n);
+        self.return_if(past);
+        let stride = self.word_k(job, 9);
+        let at = self.mul(i, stride);
+        let c = self.vec3_at(splats, at);
+        let twelve = self.c(12);
+        let along = self.vec3_at(job, twelve);
+        let d = self.dot(c, along);
+        let ten = self.c(10);
+        let far = self.float_at(job, ten);
+        let eleven = self.c(11);
+        let k = self.float_at(job, eleven);
+        let far = self.f.op(&mut self.m, OP_F_SUB, self.f32, &[far, d]);
+        let far = self.fmul(self.f32, far, k);
+        let none = self.m.const_f32(0.0);
+        let far = self.f.ext(&mut self.m, self.f32, GL_F_MAX, &[far, none]);
+        let key = self.f.op(&mut self.m, OP_CONVERT_F_TO_U, self.u32, &[far]);
+        let top = self.c(65535);
+        let key = self.f.ext(&mut self.m, self.u32, GL_U_MIN, &[key, top]);
+        let out = self.word_k(job, 5);
+        let two = self.c(2);
+        let to = self.mul(i, two);
+        let to = self.add(out, to);
+        self.put(scratch, to, key);
+        let one = self.c(1);
+        let to = self.add(to, one);
+        self.put(scratch, to, i);
+    }
+
+    fn radix_count(&mut self) {
+        let scratch = self.buffer(1, self.u32, Some(4));
+        let job = self.buffer(3, self.u32, Some(4));
+        let digits = self.shared();
+        let (i, t, g) = self.in_group();
+        let (_, _, _, d) = self.digit(scratch, job, i);
+        let dv = self.f.load(&mut self.m, self.u32, d);
+        let mine = self.shared_at(digits, t);
+        self.f.store(mine, dv);
+        self.barrier();
+        let n = self.f.var(&mut self.m, self.u32);
+        let zero = self.c(0);
+        self.f.store(n, zero);
+        let all = self.c(SORT_GROUP);
+        self.repeat(all, |k, j| {
+            let at = k.shared_at(digits, j);
+            let x = k.f.load(&mut k.m, k.u32, at);
+            let same = k.test(OP_I_EQUAL, x, t);
+            k.count_if(n, same);
+        });
+        let counts = self.word_k(job, 6);
+        let groups = self.word_k(job, 1);
+        let at = self.mul(t, groups);
+        let at = self.add(at, g);
+        let at = self.add(counts, at);
+        let nv = self.f.load(&mut self.m, self.u32, n);
+        self.put(scratch, at, nv);
+    }
+
+    fn radix_scan(&mut self) {
+        let scratch = self.buffer(1, self.u32, Some(4));
+        let job = self.buffer(3, self.u32, Some(4));
+        let c = self.thread();
+        let groups = self.word_k(job, 1);
+        let past = self.ge_u(c, groups);
+        self.return_if(past);
+        let counts = self.word_k(job, 6);
+        let size = self.c(SORT_GROUP);
+        let base = self.mul(c, size);
+        let base = self.add(counts, base);
+        let sum = self.f.var(&mut self.m, self.u32);
+        let zero = self.c(0);
+        self.f.store(sum, zero);
+        self.repeat(size, |k, j| {
+            let at = k.add(base, j);
+            let v = k.word(scratch, at);
+            let s = k.f.load(&mut k.m, k.u32, sum);
+            k.put(scratch, at, s);
+            let s = k.add(s, v);
+            k.f.store(sum, s);
+        });
+        let totals = self.word_k(job, 7);
+        let at = self.add(totals, c);
+        let s = self.f.load(&mut self.m, self.u32, sum);
+        self.put(scratch, at, s);
+    }
+
+    fn radix_offsets(&mut self) {
+        let scratch = self.buffer(1, self.u32, Some(4));
+        let job = self.buffer(3, self.u32, Some(4));
+        let c = self.thread();
+        let groups = self.word_k(job, 1);
+        let past = self.ge_u(c, groups);
+        self.return_if(past);
+        let totals = self.word_k(job, 7);
+        let sum = self.f.var(&mut self.m, self.u32);
+        let zero = self.c(0);
+        self.f.store(sum, zero);
+        self.repeat(c, |k, j| {
+            let at = k.add(totals, j);
+            let v = k.word(scratch, at);
+            let s = k.f.load(&mut k.m, k.u32, sum);
+            let s = k.add(s, v);
+            k.f.store(sum, s);
+        });
+        let offsets = self.word_k(job, 8);
+        let at = self.add(offsets, c);
+        let s = self.f.load(&mut self.m, self.u32, sum);
+        self.put(scratch, at, s);
+    }
+
+    fn radix_scatter(&mut self) {
+        let splats = self.buffer(0, self.u32, Some(4));
+        let scratch = self.buffer(1, self.u32, Some(4));
+        let sorted = self.buffer(2, self.u32, Some(4));
+        let job = self.buffer(3, self.u32, Some(4));
+        let digits = self.shared();
+        let (i, t, g) = self.in_group();
+        let (live, key, index, d) = self.digit(scratch, job, i);
+        let dv = self.f.load(&mut self.m, self.u32, d);
+        let mine = self.shared_at(digits, t);
+        self.f.store(mine, dv);
+        self.barrier();
+        let b_ty = self.m.type_bool();
+        let dead = self.f.op(&mut self.m, OP_LOGICAL_NOT, b_ty, &[live]);
+        self.return_if(dead);
+        let rank = self.f.var(&mut self.m, self.u32);
+        let zero = self.c(0);
+        self.f.store(rank, zero);
+        self.repeat(t, |k, j| {
+            let at = k.shared_at(digits, j);
+            let x = k.f.load(&mut k.m, k.u32, at);
+            let same = k.test(OP_I_EQUAL, x, dv);
+            k.count_if(rank, same);
+        });
+        let groups = self.word_k(job, 1);
+        let at = self.mul(dv, groups);
+        let at = self.add(at, g);
+        let counts = self.word_k(job, 6);
+        let from = self.add(counts, at);
+        let base = self.word(scratch, from);
+        let offsets = self.word_k(job, 8);
+        let size = self.c(SORT_GROUP);
+        let run = self.int(OP_U_DIV, at, size);
+        let from = self.add(offsets, run);
+        let offset = self.word(scratch, from);
+        let rv = self.f.load(&mut self.m, self.u32, rank);
+        let dest = self.add(base, offset);
+        let dest = self.add(dest, rv);
+        let last = self.word_k(job, 3);
+        let last = self.test(OP_I_NOT_EQUAL, last, zero);
+        let kv = self.f.load(&mut self.m, self.u32, key);
+        let iv = self.f.load(&mut self.m, self.u32, index);
+        self.either(
+            last,
+            |k| {
+                let stride = k.word_k(job, 9);
+                let to = k.mul(dest, stride);
+                let from = k.mul(iv, stride);
+                k.repeat(stride, |k, w| {
+                    let src = k.add(from, w);
+                    let x = k.word(splats, src);
+                    let dst = k.add(to, w);
+                    k.put(sorted, dst, x);
+                });
+            },
+            |k| {
+                let out = k.word_k(job, 5);
+                let two = k.c(2);
+                let to = k.mul(dest, two);
+                let to = k.add(out, to);
+                k.put(scratch, to, kv);
+                let one = k.c(1);
+                let to = k.add(to, one);
+                k.put(scratch, to, iv);
+            },
+        );
     }
 }

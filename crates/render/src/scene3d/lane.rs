@@ -27,7 +27,7 @@ use viso_gpu::{
     GpuBackend, GpuPod, LoadOp, PipelineDesc, PipelineId, SamplerDesc, SamplerId, TextureDesc,
     TextureFormat, TextureId,
 };
-use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel, MORPH_THREADS};
+use viso_shader::kernel::{CULL_THREADS, JOB_BYTES, Kernel, MORPH_THREADS, SORT_THREADS};
 
 use super::pass::{PassDraw, PassPipelines, PassStage};
 use viso_shader::program::SurfaceHooks;
@@ -52,7 +52,7 @@ use super::post::{
     Step, StepKind, TAA_KEEP, TILED, UNFOCUSED,
 };
 use super::shadow::{self, Cascade, SpotShadow};
-use super::splats::{Splat, SplatCloud, SplatHarmonics};
+use super::splats::{SortJob, SortKernels, Splat, SplatCloud, SplatHarmonics};
 use super::{
     AlphaMode, Bounds, Environment, Frustum, Material, MaterialId, MaterialUniforms, premultiplied,
 };
@@ -1397,6 +1397,8 @@ struct Slot {
     /// record each, with how many the buffer holds.
     morph_jobs: Vec<(BufferId, BufferId, u32)>,
     morph_records: Option<(BufferId, usize)>,
+    /// The splat clouds the device sorts ahead of the fill's passes.
+    splat_sorts: Vec<SortJob>,
     /// Each palette's bind group, with the material and its generation it
     /// was made for.
     skin_groups: Vec<Option<(MaterialId, u32, BindGroupId)>>,
@@ -1712,6 +1714,9 @@ pub(crate) struct SceneLane {
     cull_kernels: Option<Option<[PipelineId; 3]>>,
     /// The morph kernel, likewise.
     morph_kernel: Option<Option<PipelineId>>,
+    /// The splat sort's kernels, once asked for; `None` inside where the
+    /// device has none.
+    sort_kernels: Option<Option<SortKernels>>,
 }
 
 /// [`SceneLane`]'s upload budget, [`UPLOAD_BUDGET`] unless set.
@@ -4019,6 +4024,41 @@ impl SceneLane {
         made
     }
 
+    /// The splat sort's kernels, made at their first use where the backend
+    /// dispatches and has them in its language.
+    fn sort_kernels<B: GpuBackend>(&mut self, backend: &mut B) -> Option<SortKernels> {
+        *self.sort_kernels.get_or_insert_with(|| {
+            if !backend.caps().compute_dispatch {
+                return None;
+            }
+            let lang = backend.shader_lang();
+            let mut made = [
+                Kernel::SplatKeys,
+                Kernel::RadixCount,
+                Kernel::RadixScan,
+                Kernel::RadixOffsets,
+                Kernel::RadixScatter,
+            ]
+            .map(|k| {
+                backend.create_compute_pipeline(&ComputePipelineDesc {
+                    label: k.entry(),
+                    code: k.code(lang)?,
+                    entry: k.entry(),
+                    threads: k.threads(),
+                    writes: k.writes(),
+                })
+            });
+            if made.iter().all(Option::is_some) {
+                Some(made.map(Option::unwrap))
+            } else {
+                for id in made.iter_mut().filter_map(Option::take) {
+                    backend.destroy_compute_pipeline(id);
+                }
+                None
+            }
+        })
+    }
+
     /// The morph kernel, made at its first use where the backend
     /// dispatches and has it in its language.
     fn morph_kernel<B: GpuBackend>(&mut self, backend: &mut B) -> Option<PipelineId> {
@@ -5331,6 +5371,12 @@ impl SceneLane {
         }
         // The splat clouds, each drawn whole at its centre's depth, its
         // splats sorted back to front along the view within it.
+        slot.splat_sorts.clear();
+        let sort_kernels = if slot.frame.splats().is_empty() {
+            None
+        } else {
+            self.sort_kernels(backend)
+        };
         for &(cloud, place) in slot.frame.splats() {
             let Some(Some(c)) = self.splat_clouds.get_mut(cloud.index()) else {
                 continue;
@@ -5419,9 +5465,11 @@ impl SceneLane {
                     (cof(0, i) * e[0] + cof(1, i) * e[1] + cof(2, i) * e[2]) * k
                 })
             };
-            if c.order(backend, along, seen_from) {
+            let ordered = c.order(backend, along, seen_from, sort_kernels);
+            if ordered.wrote {
                 self.stats.uploaded += u64::from(c.len()) * SceneInstance::SIZE as u64;
             }
+            slot.splat_sorts.extend(ordered.sort);
             self.stats.splats += c.len();
             let depth = (viso_math::Vec3::new(world[0], world[1], world[2]) - eye).dot(forward);
             blended.push(Blended {
@@ -7544,6 +7592,34 @@ impl SceneLane {
                     });
                 }
                 self.stats.compute_dispatches += slot.morph_jobs.len() as u32;
+            }
+            // The splat clouds sorted on the GPU, ahead of every pass of the
+            // slot: the keys, then each radix pass.
+            if let Some(Some([keys, count, scan, offsets, scatter])) = self.sort_kernels {
+                let before = passes.len() as u32;
+                for job in &slot.splat_sorts {
+                    let mut push = |pipeline, record: usize, groups: u32| {
+                        dispatches.push(Dispatch {
+                            pipeline,
+                            buffers: [
+                                Some((job.source, 0)),
+                                Some((job.scratch, 0)),
+                                Some((job.sorted, 0)),
+                                Some((job.jobs, record * JOB_BYTES)),
+                            ],
+                            groups: [groups.max(1), 1, 1],
+                            before,
+                        });
+                    };
+                    push(keys, 0, job.splats.div_ceil(SORT_THREADS));
+                    for record in [1, 2] {
+                        push(count, record, job.groups);
+                        push(scan, record, job.groups.div_ceil(SORT_THREADS));
+                        push(offsets, record, job.groups.div_ceil(SORT_THREADS));
+                        push(scatter, record, job.groups);
+                    }
+                }
+                self.stats.compute_dispatches += 9 * slot.splat_sorts.len() as u32;
             }
             // The buckets culled on the GPU, ahead of every pass of the slot:
             // their arguments started over, then each bucket's rows.

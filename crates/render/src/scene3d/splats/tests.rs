@@ -222,22 +222,26 @@ fn a_large_clouds_order_is_sorted_off_the_frame_and_drawn_when_done() {
     let mut cloud = SplatCloud::new(&mut gpu, &splats, None).unwrap();
     // The first order sorted at once; the same view needs none, nor does a
     // move of the eye of a cloud colored the same every way.
-    assert!(cloud.order(&mut gpu, [1.0, 0.0, 0.0], eye));
-    assert!(!cloud.order(&mut gpu, [1.0, 0.0, 0.0], eye));
-    assert!(!cloud.order(&mut gpu, [1.0, 0.0, 0.0], [5.0, 0.0, 10.0]));
+    assert!(cloud.order(&mut gpu, [1.0, 0.0, 0.0], eye, None).wrote);
+    assert!(!cloud.order(&mut gpu, [1.0, 0.0, 0.0], eye, None).wrote);
+    assert!(
+        !cloud
+            .order(&mut gpu, [1.0, 0.0, 0.0], [5.0, 0.0, 10.0], None)
+            .wrote
+    );
     // Turned, drawn in the order it had until the new one is done.
     let back = [-1.0, 0.0, 0.0];
-    assert!(!cloud.order(&mut gpu, back, eye));
+    assert!(!cloud.order(&mut gpu, back, eye, None).wrote);
     let wait = |cloud: &mut SplatCloud, gpu: &mut viso_gpu::CpuRaster, eye| {
         let start = std::time::Instant::now();
-        while !cloud.order(gpu, back, eye) {
+        while !cloud.order(gpu, back, eye, None).wrote {
             assert!(start.elapsed().as_secs() < 30, "the sort never finished");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     };
     wait(&mut cloud, &mut gpu, eye);
     assert_eq!(cloud.sorted.map(|v| v.along), Some(back));
-    assert!(!cloud.order(&mut gpu, back, eye));
+    assert!(!cloud.order(&mut gpu, back, eye, None).wrote);
     cloud.destroy(&mut gpu);
     // With higher harmonics, a move of the eye colors it again, a move
     // of less than a hundredth of the way to it does not.
@@ -245,10 +249,10 @@ fn a_large_clouds_order_is_sorted_off_the_frame_and_drawn_when_done() {
     let h = SplatHarmonics::new(1, &coefficients).unwrap();
     let mut cloud = SplatCloud::new(&mut gpu, &splats, Some(&h)).unwrap();
     assert!(cloud.shaded());
-    assert!(cloud.order(&mut gpu, back, eye));
-    assert!(!cloud.order(&mut gpu, back, [0.0, 0.0, 10.01]));
+    assert!(cloud.order(&mut gpu, back, eye, None).wrote);
+    assert!(!cloud.order(&mut gpu, back, [0.0, 0.0, 10.01], None).wrote);
     let moved = [0.0, 3.0, 10.0];
-    assert!(!cloud.order(&mut gpu, back, moved));
+    assert!(!cloud.order(&mut gpu, back, moved, None).wrote);
     wait(&mut cloud, &mut gpu, moved);
     assert_eq!(cloud.sorted.map(|v| v.eye), Some(moved));
     cloud.destroy(&mut gpu);

@@ -19,6 +19,7 @@
 pub mod code;
 pub mod ir;
 pub mod kernel;
+mod kernel_sort;
 mod kernel_spirv;
 pub mod manifest;
 pub mod msl;

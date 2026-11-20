@@ -9,8 +9,9 @@
 use std::sync::Arc;
 
 use viso_gpu::scene::{SceneInstance, SplatUniforms, splat_instance};
-use viso_gpu::{BufferDesc, BufferId, BufferUsage, GpuBackend};
+use viso_gpu::{BufferDesc, BufferId, BufferUsage, GpuBackend, PipelineId};
 use viso_math::{LinearStraight, Quat, Vec3};
+use viso_shader::kernel::{JOB_BYTES, SORT_GROUP};
 
 use casters::Level;
 
@@ -499,6 +500,9 @@ impl Shading {
 /// the latest order it finished.
 const SORTED_IN_FRAME: usize = 1 << 16;
 
+/// The depth keys a sort orders by: sixteen bits over the depths' range.
+const SORT_KEYS: u32 = 1 << 16;
+
 /// How far the view turns before a cloud's order is sorted again: the
 /// least cosine between the directions it was sorted along and the view's.
 const RESORT_COSINE: f32 = 0.999_999;
@@ -538,6 +542,46 @@ pub(crate) struct SplatCloud {
     /// Its shadow casters, where any of its splats casts.
     casters: CastersMade,
     sorter: Sorter,
+    /// Its sort on the device, once a sort asked for it: a cloud too large
+    /// to sort on the frame's thread and with no higher harmonics, where the
+    /// device runs the sort kernels.
+    device: Option<DeviceSort>,
+}
+
+/// The splat sort's kernels: keys, then each radix pass's count, scan,
+/// offsets and scatter.
+pub(crate) type SortKernels = [PipelineId; 5];
+
+/// A cloud's buffers for the device's sort: its splats as made, the
+/// scratch the passes share, and the three job records (the keys', then
+/// each pass's).
+#[derive(Debug)]
+struct DeviceSort {
+    source: BufferId,
+    scratch: BufferId,
+    jobs: BufferId,
+    groups: u32,
+}
+
+/// A sort the device runs ahead of the cloud's draw: the kernels'
+/// buffers, the splats and their groups.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SortJob {
+    pub(crate) source: BufferId,
+    pub(crate) scratch: BufferId,
+    pub(crate) sorted: BufferId,
+    pub(crate) jobs: BufferId,
+    pub(crate) splats: u32,
+    pub(crate) groups: u32,
+}
+
+/// What [`SplatCloud::order`] did.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Ordered {
+    /// Whether it wrote its buffer from the host.
+    pub(crate) wrote: bool,
+    /// The sort for the device to run first, where it sorts there.
+    pub(crate) sort: Option<SortJob>,
 }
 
 /// A cloud's shadow casters as they are made.
@@ -606,9 +650,15 @@ impl SplatCloud {
                 hi[i] = hi[i].max(s.rows[0][i] + reach);
             }
         }
+        // A cloud the device may sort is written by its kernels.
+        let storage = if splats.len() > SORTED_IN_FRAME && backend.caps().compute_dispatch {
+            BufferUsage::STORAGE
+        } else {
+            BufferUsage::empty()
+        };
         let buffer = backend.create_buffer(&BufferDesc {
             size: splats.len() * SceneInstance::SIZE,
-            usage: BufferUsage::VERTEX | BufferUsage::CPU_WRITE,
+            usage: BufferUsage::VERTEX | BufferUsage::CPU_WRITE | storage,
             label: "scene-splats",
         });
         // A large cloud's casters made off the frame's thread, cast once
@@ -636,6 +686,7 @@ impl SplatCloud {
             drawn: 0,
             cast: 0,
             casters,
+            device: None,
         })
     }
 
@@ -708,20 +759,121 @@ impl SplatCloud {
     /// now on a first draw or for a small cloud, else the latest order its
     /// sorter finished, a new one asked for where the view turned (or the
     /// eye moved) since. Whether its buffer was written.
+    ///
+    /// Where `kernels` are given and the cloud is one the device sorts, the
+    /// sort is the device's instead, run ahead of the draw.
     pub(crate) fn order<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         along: [f32; 3],
         eye: [f32; 3],
-    ) -> bool {
+        kernels: Option<SortKernels>,
+    ) -> Ordered {
         let len = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
         if len <= 0.0 {
-            return false;
+            return Ordered::default();
         }
         let want = View {
             along: along.map(|c| c / len),
             eye,
         };
+        if kernels.is_some() && self.shading.is_none() && self.splats.len() > SORTED_IN_FRAME {
+            if self.serves(self.sorted, want) {
+                return Ordered::default();
+            }
+            self.sorted = Some(want);
+            return Ordered {
+                wrote: false,
+                sort: Some(self.device_sort(backend, want.along)),
+            };
+        }
+        let wrote = self.order_on_host(backend, want);
+        Ordered { wrote, sort: None }
+    }
+
+    /// The device's sort along `along`: its buffers made at the first, its
+    /// job records written for this view.
+    fn device_sort<B: GpuBackend>(&mut self, backend: &mut B, along: [f32; 3]) -> SortJob {
+        let n = self.splats.len() as u32;
+        let groups = n.div_ceil(SORT_GROUP);
+        let device = self.device.get_or_insert_with(|| {
+            let source = backend.create_buffer(&BufferDesc {
+                size: self.splats.len() * SceneInstance::SIZE,
+                usage: BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
+                label: "scene-splats-unsorted",
+            });
+            backend.write_buffer(source, 0, SceneInstance::as_bytes(&self.splats));
+            let words = 4 * n as usize + (SORT_GROUP as usize + 2) * groups as usize;
+            let scratch = backend.create_buffer(&BufferDesc {
+                size: words * 4,
+                usage: BufferUsage::STORAGE,
+                label: "scene-splats-sort",
+            });
+            let jobs = backend.create_buffer(&BufferDesc {
+                size: 3 * JOB_BYTES,
+                usage: BufferUsage::STORAGE | BufferUsage::CPU_WRITE,
+                label: "scene-splats-sort-jobs",
+            });
+            DeviceSort {
+                source,
+                scratch,
+                jobs,
+                groups,
+            }
+        });
+        // The keys' range: the bounds' extent along the view.
+        let (c, half) = self.bounds;
+        let mid = c[0] * along[0] + c[1] * along[1] + c[2] * along[2];
+        let reach =
+            (half[0] * along[0]).abs() + (half[1] * along[1]).abs() + (half[2] * along[2]).abs();
+        let (far, near) = (mid + reach, mid - reach);
+        let k = if far > near {
+            (SORT_KEYS - 1) as f32 / (far - near)
+        } else {
+            0.0
+        };
+        let (a, b) = (0, 2 * n);
+        let counts = 4 * n;
+        let totals = counts + SORT_GROUP * groups;
+        let offsets = totals + groups;
+        let mut words = [0u32; 3 * JOB_BYTES / 4];
+        for (record, (from, to, shift, last)) in [(0, a, 0, 0), (a, b, 0, 0), (b, 0, 8, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let w = &mut words[record * JOB_BYTES / 4..][..15];
+            w.copy_from_slice(&[
+                n,
+                groups,
+                shift,
+                last,
+                from,
+                to,
+                counts,
+                totals,
+                offsets,
+                (SceneInstance::SIZE / 4) as u32,
+                far.to_bits(),
+                k.to_bits(),
+                along[0].to_bits(),
+                along[1].to_bits(),
+                along[2].to_bits(),
+            ]);
+        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        backend.write_buffer(device.jobs, 0, &bytes);
+        SortJob {
+            source: device.source,
+            scratch: device.scratch,
+            sorted: self.buffer,
+            jobs: device.jobs,
+            splats: n,
+            groups: device.groups,
+        }
+    }
+
+    /// [`SplatCloud::order`] on the host.
+    fn order_on_host<B: GpuBackend>(&mut self, backend: &mut B, want: View) -> bool {
         let mut wrote = false;
         if let Some((view, sorted)) = self.sorter.finished() {
             backend.write_buffer(self.buffer, 0, SceneInstance::as_bytes(&sorted));
@@ -757,6 +909,11 @@ impl SplatCloud {
 
     pub(crate) fn destroy<B: GpuBackend>(self, backend: &mut B) {
         backend.destroy_buffer(self.buffer);
+        if let Some(d) = self.device {
+            for b in [d.source, d.scratch, d.jobs] {
+                backend.destroy_buffer(b);
+            }
+        }
         if let CastersMade::Done(Some(c)) = self.casters {
             backend.destroy_buffer(c.buffer);
         }
@@ -805,7 +962,7 @@ fn sort_into(
     order: &mut Vec<u32>,
     mut index: Option<&mut Vec<u32>>,
 ) {
-    const BUCKETS: usize = 1 << 16;
+    const BUCKETS: usize = SORT_KEYS as usize;
     let depth = |s: &SceneInstance| {
         let p = s.rows[0];
         p[0] * along[0] + p[1] * along[1] + p[2] * along[2]

@@ -469,3 +469,192 @@ fn splat_shadows_draw_alike_on_every_device_here() {
         );
     }
 }
+
+/// A crowd too large to sort on the frame's thread: three layers of
+/// translucent splats (red behind, green, blue in front along `z`), seen
+/// from each of `views` in turn by one renderer: the pictures, and what the
+/// last frame counted.
+fn crowd<B: Device>(gpu: &mut B, views: &[Vec3]) -> (Vec<Vec<u8>>, SceneStats) {
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "crowd",
+    });
+    let colors = [
+        LinearStraight::new(1.0, 0.1, 0.1, 0.5),
+        LinearStraight::new(0.1, 1.0, 0.1, 0.5),
+        LinearStraight::new(0.1, 0.1, 1.0, 0.5),
+    ];
+    let splats: Vec<Splat> = (0..75_000u32)
+        .map(|k| {
+            let (layer, i) = ((k % 3) as usize, k / 3);
+            let (x, y) = ((i % 160) as f32 / 160.0, (i / 160) as f32 / 157.0);
+            splat(
+                vec3(x * 4.0 - 2.0, y * 3.0 - 1.5, layer as f32 * 0.6 - 0.6),
+                0.03,
+                colors[layer],
+            )
+        })
+        .collect();
+    let cloud = r
+        .create_scene_splats(gpu, &Splats::from(splats))
+        .expect("a cloud");
+    let mut pictures = Vec::new();
+    let mut stats = SceneStats::default();
+    for (k, &from) in views.iter().enumerate() {
+        let mut f = SceneFrame::new();
+        f.camera = Camera {
+            eye: from,
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        f.post = Post::NONE;
+        f.lighting.shadows = Shadows::NONE;
+        f.push_splats(
+            cloud,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, WHITE),
+        );
+        r.swap_scene(SLOT, &mut f);
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: W as f32,
+                    h: H as f32,
+                },
+                slot: SLOT,
+                revision: 1 + k as u64,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        stats = r.take_scene_stats();
+        pictures.push(gpu.read(target));
+    }
+    (pictures, stats)
+}
+
+const FRONT: Vec3 = vec3(0.5, 0.3, 5.0);
+const BEHIND: Vec3 = vec3(-0.5, 0.3, -5.0);
+
+struct Crowd;
+
+impl Draw for Crowd {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        crowd(gpu, &[FRONT, BEHIND]).0.concat()
+    }
+}
+
+#[test]
+fn a_crowd_sorted_on_the_device_draws_as_one_sorted_on_the_host() {
+    // The host's reference: each view a cloud's first, sorted at once.
+    let front = crowd(&mut CpuRaster::new(), &[FRONT]).0.remove(0);
+    let back = crowd(&mut CpuRaster::new(), &[BEHIND]).0.remove(0);
+    // Back to front each way: blue nearest from the front, red from behind.
+    let [r, _, b] = rgb(&front, W / 2, H / 2);
+    assert!(u32::from(b) > 2 * u32::from(r), "blue in front: {r} {b}");
+    let [r, _, b] = rgb(&back, W / 2, H / 2);
+    assert!(u32::from(r) > 2 * u32::from(b), "red in front: {r} {b}");
+    let cpu = [front, back].concat();
+    // A device sorting turns at once, its frame sorted again on it.
+    for (device, px) in on_devices(&Crowd) {
+        let off = differing(&cpu, &px, 8);
+        assert!(
+            off * 100 < 2 * (W * H) as usize,
+            "{off} pixels differ between the CPU raster and {device}"
+        );
+    }
+    #[cfg(target_vendor = "apple")]
+    if let Some(mut gpu) = viso_gpu::MetalBackend::try_new() {
+        let (_, stats) = crowd(&mut gpu, &[FRONT, BEHIND]);
+        assert_eq!(stats.compute_dispatches, 9, "the turn sorted on the device");
+        assert!(stats.uploaded < 1000, "no splat written from the host");
+    }
+}
+
+/// What the device's sort costs a frame: a million splats drawn turned
+/// (sorted) against drawn again unturned (not), each waited for.
+#[test]
+#[ignore = "a timing, not a check"]
+#[cfg(target_vendor = "apple")]
+fn how_long_the_device_sort_takes() {
+    use viso_gpu::GpuBackend;
+    let Some(mut gpu) = viso_gpu::MetalBackend::try_new() else {
+        return;
+    };
+    let gpu = &mut gpu;
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    let (w, h) = (1280u32, 720u32);
+    r.set_surface_size([w as f32, h as f32], 1.0);
+    let target = gpu.create_texture(&TextureDesc {
+        width: w,
+        height: h,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "crowd",
+    });
+    let splats: Vec<Splat> = (0..1_000_000u32)
+        .map(|k| {
+            let h = k.wrapping_mul(2_654_435_761);
+            let f = |s: u32| ((h >> s) & 1023) as f32 / 1023.0 - 0.5;
+            splat(
+                vec3(f(0) * 4.0, f(10) * 3.0, f(20) * 2.0),
+                0.01,
+                LinearStraight::new(0.5, 0.6, 0.7, 0.5),
+            )
+        })
+        .collect();
+    let cloud = r.create_scene_splats(gpu, &Splats::from(splats)).unwrap();
+    let frame = |r: &mut Renderer, gpu: &mut viso_gpu::MetalBackend, k: u64, a: f32| {
+        let mut f = SceneFrame::new();
+        f.camera = Camera {
+            eye: vec3(5.0 * a.sin(), 0.5, 5.0 * a.cos()),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        f.post = Post::NONE;
+        f.lighting.shadows = Shadows::NONE;
+        f.push_splats(
+            cloud,
+            instance(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE, WHITE),
+        );
+        r.swap_scene(SLOT, &mut f);
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: w as f32,
+                    h: h as f32,
+                },
+                slot: SLOT,
+                revision: k,
+                mask: None,
+            })],
+        );
+        let start = std::time::Instant::now();
+        r.render_to_texture(gpu, target, [0.0; 4], [w as f32, h as f32]);
+        let _ = gpu.read(target);
+        start.elapsed().as_secs_f64() * 1e3
+    };
+    let (mut sorted, mut still) = (0.0, 0.0);
+    let mut k = 1;
+    for i in 0..12 {
+        let a = i as f32 * 0.3;
+        let s = frame(&mut r, gpu, k, a);
+        let t = frame(&mut r, gpu, k + 1, a);
+        k += 2;
+        if i >= 2 {
+            sorted += s / 10.0;
+            still += t / 10.0;
+        }
+    }
+    println!("a million splats: {sorted:.2} ms turned and sorted, {still:.2} ms unturned");
+}

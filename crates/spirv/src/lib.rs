@@ -131,6 +131,7 @@ pub const OP_NOT: u32 = 200;
 pub const OP_DPDX: u32 = 207;
 pub const OP_DPDY: u32 = 208;
 pub const OP_FWIDTH: u32 = 209;
+pub const OP_CONTROL_BARRIER: u32 = 224;
 pub const OP_ATOMIC_STORE: u32 = 228;
 pub const OP_ATOMIC_I_ADD: u32 = 234;
 pub const OP_PHI: u32 = 245;
@@ -220,6 +221,7 @@ pub const SC_INPUT: u32 = 1;
 pub const SC_UNIFORM: u32 = 2;
 pub const SC_OUTPUT: u32 = 3;
 pub const SC_PUSH_CONSTANT: u32 = 9;
+pub const SC_WORKGROUP: u32 = 4;
 pub const SC_PRIVATE: u32 = 6;
 pub const SC_FUNCTION: u32 = 7;
 pub const SC_STORAGE_BUFFER: u32 = 12;
@@ -466,6 +468,20 @@ impl Module {
         let id = self.id();
         inst(&mut self.globals, OP_TYPE_ARRAY, &[id, element, len_id]);
         self.decorate(id, DECO_ARRAY_STRIDE, &[stride]);
+        self.interned.insert(key, id);
+        id
+    }
+
+    /// A sized array of no explicit layout: for `Workgroup`, `Private` and
+    /// `Function` storage, which take none.
+    pub fn type_array_unlaid(&mut self, element: u32, len: u32) -> u32 {
+        let len_id = self.const_u32(len);
+        let key = vec![OP_TYPE_ARRAY, 1, element, len_id];
+        if let Some(id) = self.interned.get(&key) {
+            return *id;
+        }
+        let id = self.id();
+        inst(&mut self.globals, OP_TYPE_ARRAY, &[id, element, len_id]);
         self.interned.insert(key, id);
         id
     }

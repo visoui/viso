@@ -222,7 +222,32 @@ pub enum Kernel {
     /// Slot 1 holds the base vertices, laid out as the mesh's, then each
     /// target's six words a vertex: its position's and its normal's offset.
     Morph,
+    /// Each splat's depth key along a view: one thread a splat,
+    /// [`SORT_THREADS`] a group, the key and the splat's index written to
+    /// the scratch as a pair. The splat sort's job record is laid out as
+    /// [`crate::kernel_sort`] says.
+    SplatKeys,
+    /// Counts each [`SORT_GROUP`] of pairs' digits: one thread a digit, the
+    /// counts by digit then group.
+    RadixCount,
+    /// Each [`SORT_GROUP`] counts' exclusive sum, and their total: one
+    /// thread a run.
+    RadixScan,
+    /// Each run's offset: the totals before it summed.
+    RadixOffsets,
+    /// Each pair to its place, stable: its digit's offset for its group,
+    /// plus the pairs ahead of it in its group with the same digit; on the
+    /// last pass the splat itself copied there instead.
+    RadixScatter,
 }
+
+/// The threads of one of [`Kernel::SplatKeys`]', [`Kernel::RadixScan`]'s or
+/// [`Kernel::RadixOffsets`]' groups.
+pub const SORT_THREADS: u32 = 64;
+
+/// The pairs one of [`Kernel::RadixCount`]'s or [`Kernel::RadixScatter`]'s
+/// groups takes, a thread each.
+pub const SORT_GROUP: u32 = 256;
 
 /// The threads of one of [`Kernel::Morph`]'s groups.
 pub const MORPH_THREADS: u32 = 64;
@@ -253,6 +278,11 @@ impl Kernel {
             Kernel::CullClusters => "cull_clusters",
             Kernel::ResetArgs => "reset_args",
             Kernel::Morph => "morph",
+            Kernel::SplatKeys => "splat_keys",
+            Kernel::RadixCount => "radix_count",
+            Kernel::RadixScan => "radix_scan",
+            Kernel::RadixOffsets => "radix_offsets",
+            Kernel::RadixScatter => "radix_scatter",
         }
     }
 
@@ -262,6 +292,8 @@ impl Kernel {
             Kernel::CullRows | Kernel::CullClusters => CULL_THREADS,
             Kernel::ResetArgs => 1,
             Kernel::Morph => MORPH_THREADS,
+            Kernel::SplatKeys | Kernel::RadixScan | Kernel::RadixOffsets => SORT_THREADS,
+            Kernel::RadixCount | Kernel::RadixScatter => SORT_GROUP,
         }
     }
 
@@ -271,17 +303,21 @@ impl Kernel {
             Kernel::CullRows => 0b0110,
             Kernel::CullClusters | Kernel::ResetArgs => 0b0100,
             Kernel::Morph => 0b0001,
+            Kernel::SplatKeys | Kernel::RadixCount | Kernel::RadixScan | Kernel::RadixOffsets => {
+                0b0010
+            }
+            Kernel::RadixScatter => 0b0110,
         }
     }
 
     /// Its code in `lang`, where it has some.
     pub fn code(self, lang: ShaderLang) -> Option<ShaderCode> {
         Some(match lang {
-            ShaderLang::Msl => ShaderCode::Msl(self.source(MSL)),
+            ShaderLang::Msl => ShaderCode::Msl(self.source(MSL, crate::kernel_sort::MSL)),
             ShaderLang::Wgsl => ShaderCode::Wgsl(self.wgsl()),
-            ShaderLang::Hlsl => ShaderCode::Hlsl(self.source(HLSL)),
+            ShaderLang::Hlsl => ShaderCode::Hlsl(self.source(HLSL, crate::kernel_sort::HLSL)),
             ShaderLang::SpirV => {
-                static SPIRV: [OnceLock<Vec<u8>>; 4] = [const { OnceLock::new() }; 4];
+                static SPIRV: [OnceLock<Vec<u8>>; 9] = [const { OnceLock::new() }; 9];
                 let i = self as usize;
                 ShaderCode::SpirV(SPIRV[i].get_or_init(|| crate::kernel_spirv::kernel_spirv(self)))
             }
@@ -291,15 +327,20 @@ impl Kernel {
 
     /// Its WGSL.
     pub const fn wgsl(self) -> &'static str {
-        self.source(WGSL)
+        self.source(WGSL, crate::kernel_sort::WGSL)
     }
 
-    const fn source(self, of: [&'static str; 4]) -> &'static str {
+    const fn source(self, of: [&'static str; 4], sort: [&'static str; 5]) -> &'static str {
         match self {
             Kernel::CullRows => of[0],
             Kernel::CullClusters => of[1],
             Kernel::ResetArgs => of[2],
             Kernel::Morph => of[3],
+            Kernel::SplatKeys => sort[0],
+            Kernel::RadixCount => sort[1],
+            Kernel::RadixScan => sort[2],
+            Kernel::RadixOffsets => sort[3],
+            Kernel::RadixScatter => sort[4],
         }
     }
 }
@@ -732,11 +773,16 @@ void morph(uint3 id : SV_DispatchThreadID)
 mod tests {
     use super::*;
 
-    const ALL: [(Kernel, &str); 4] = [
+    const ALL: [(Kernel, &str); 9] = [
         (Kernel::CullRows, "kernel_cull_rows"),
         (Kernel::CullClusters, "kernel_cull_clusters"),
         (Kernel::ResetArgs, "kernel_reset_args"),
         (Kernel::Morph, "kernel_morph"),
+        (Kernel::SplatKeys, "kernel_splat_keys"),
+        (Kernel::RadixCount, "kernel_radix_count"),
+        (Kernel::RadixScan, "kernel_radix_scan"),
+        (Kernel::RadixOffsets, "kernel_radix_offsets"),
+        (Kernel::RadixScatter, "kernel_radix_scatter"),
     ];
 
     #[test]
@@ -781,11 +827,11 @@ mod tests {
             }
             assert!(kernel.code(ShaderLang::Glsl).is_none());
             // Every culling kernel writes the arguments; the morph its
-            // vertices.
-            let writes = if kernel == Kernel::Morph {
-                0b0001
-            } else {
-                0b0100
+            // vertices; the sort its scratch.
+            let writes = match kernel {
+                Kernel::Morph => 0b0001,
+                Kernel::CullRows | Kernel::CullClusters | Kernel::ResetArgs => 0b0100,
+                _ => 0b0010,
             };
             assert_ne!(kernel.writes() & writes, 0);
         }
