@@ -440,6 +440,15 @@ impl CpuRaster {
             .collect()
     }
 
+    /// Depth texture `id`'s values, top-left first, as the last pass drawing
+    /// against it left them; empty for a texture of another format.
+    pub fn read_depth(&self, id: TextureId) -> Vec<f32> {
+        match &self.res.texture(id).pixels {
+            Pixels::Depth(values) => values.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The last presented framebuffer of `surface` as packed **RGBA16F**,
     /// premultiplied — an extended-range swapchain readback, which keeps
     /// values above `1.0` an 8-bit readback would clip.

@@ -843,3 +843,57 @@ fn a_scene_over_the_whole_surface_renders_straight_into_it() {
     k.present(&over);
     assert_eq!(k.r.take_scene_stats().passes, 0);
 }
+
+#[test]
+fn a_scene_rendered_straight_into_a_texture_keeps_its_depth_where_asked() {
+    use viso_gpu::{TextureDesc, TextureFormat};
+    let mut gpu = CpuRaster::new();
+    let texture = |gpu: &mut CpuRaster, format| {
+        gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format,
+            render_target: true,
+            label: "kept",
+        })
+    };
+    let target = texture(&mut gpu, TextureFormat::Bgra8UnormSrgb);
+    let depth = texture(&mut gpu, TextureFormat::Depth32Float);
+    let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let near = 0.5;
+    let draw = |r: &mut Renderer, gpu: &mut CpuRaster, at: Rect, revision| {
+        let mut frame = SceneFrame::new();
+        frame.camera = Camera {
+            eye: vec3(0.0, 0.0, 6.0),
+            target: Vec3::ZERO,
+            near,
+            ..Camera::default()
+        };
+        frame.background = LinearStraight::new(0.0, 0.0, 1.0, 1.0);
+        frame.push(
+            Shape::Cube,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                vec3(1.0, 1.0, 1.0),
+                LinearStraight::new(1.0, 0.0, 0.0, 1.0),
+            ),
+        );
+        r.swap_scene(SLOT, &mut frame);
+        r.upload(gpu, &stream(at, revision));
+        r.render_to_texture_with_depth(gpu, target, depth, CLEAR, [W as f32, H as f32])
+    };
+    let whole = rect(0.0, 0.0, W as f32, H as f32);
+    assert!(draw(&mut r, &mut gpu, whole, 1), "drawn straight in");
+    let values = gpu.read_depth(depth);
+    assert_eq!(values.len(), (W * H) as usize);
+    // Reversed: the cube's near face, 5 m ahead, at near / 5; the
+    // background, at infinity, 0.
+    let centre = values[(H / 2 * W + W / 2) as usize];
+    assert!((centre - near / 5.0).abs() < 1e-3, "{centre}");
+    assert_eq!(values[0], 0.0);
+    // A scene composited into part of the target does not write it.
+    let half = rect(0.0, 0.0, W as f32 / 2.0, H as f32);
+    assert!(!draw(&mut r, &mut gpu, half, 2), "composited");
+}

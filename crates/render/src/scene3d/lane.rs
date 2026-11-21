@@ -8187,17 +8187,20 @@ impl SceneLane {
     /// shadow casters, then its scene.
     /// Record the passes of every slot due to render. Slot `direct.0`
     /// ([`direct_slot`](Self::direct_slot)) renders its picture's pass into
-    /// `direct.1`, the surface, instead; a slot whose picture does not hold
-    /// its last render renders it again.
+    /// `direct.1`, the surface, instead, against `direct.2` as its depth
+    /// where named (which the pass then keeps); a slot whose picture does
+    /// not hold its last render renders it again. Whether the scene's depth
+    /// went into `direct.2`.
     pub(crate) fn encode(
         &mut self,
         commands: &mut Vec<DrawCommand>,
         passes: &mut Vec<RenderPass>,
         dispatches: &mut Vec<Dispatch>,
-        direct: Option<(usize, RenderTarget)>,
-    ) {
+        direct: Option<(usize, RenderTarget, Option<TextureId>)>,
+    ) -> bool {
         // A new frame's uploads start the budget over.
         self.spent = 0;
+        let mut kept_depth = false;
         // Lightmaps baked on the device ahead of every scene reading them.
         self.encode_bakes(commands, passes);
         self.encode_probes(commands, passes);
@@ -8205,7 +8208,10 @@ impl SceneLane {
             let Some(slot) = slot else {
                 continue;
             };
-            let into = direct.filter(|&(at, _)| at == i).map(|(_, target)| target);
+            let into = direct
+                .filter(|&(at, ..)| at == i)
+                .map(|(_, target, _)| target);
+            let into_depth = direct.filter(|&(at, ..)| at == i).and_then(|(.., d)| d);
             let Some(targets) = slot.targets.filter(|_| slot.pending || slot.direct) else {
                 continue;
             };
@@ -9044,6 +9050,13 @@ impl SceneLane {
                         .unwrap_or(c.pipeline);
                 }
             }
+            // Straight into the target, against the depth it names.
+            if into.is_some()
+                && let Some(d) = into_depth
+            {
+                depth = d;
+                kept_depth = true;
+            }
             passes.push(RenderPass {
                 target: into.unwrap_or(RenderTarget::Texture(under.map_or(picture, |(t, _)| t))),
                 load: LoadOp::Clear(slot.clear),
@@ -9338,6 +9351,7 @@ impl SceneLane {
                 slot.meter_prev = true;
             }
         }
+        kept_depth
     }
 
     /// The counters since the last call, which resets them.

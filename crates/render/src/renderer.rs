@@ -6476,10 +6476,46 @@ impl Renderer {
             clear,
             viewport,
             &Region::Full,
+            None,
         );
         if let Some(output) = &mut self.output {
             output.forget();
         }
+    }
+
+    /// [`render_to_texture`](Self::render_to_texture), the scene's depth
+    /// drawn into `depth` and kept there: a
+    /// [`TextureFormat::Depth32Float`] render target the size of `target`
+    /// (an XR runtime's depth image, which the compositor reprojects by).
+    /// The depth is reversed, 1 at the camera's near plane and 0 at its
+    /// far one, and holds the scene alone; what is drawn over it is not in
+    /// it.
+    ///
+    /// Whether `depth` holds the scene's: only a scene rendering straight
+    /// into the target writes it, one opaque scene covering the whole
+    /// viewport with nothing under it and no post chain, into a target of
+    /// the format the scene draws its pictures in
+    /// ([`TextureFormat::Bgra8UnormSrgb`]).
+    pub fn render_to_texture_with_depth<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        target: TextureId,
+        depth: TextureId,
+        clear: [f32; 4],
+        viewport: [f32; 2],
+    ) -> bool {
+        let kept = self.encode(
+            backend,
+            RenderTarget::Texture(target),
+            clear,
+            viewport,
+            &Region::Full,
+            Some(depth),
+        );
+        if let Some(output) = &mut self.output {
+            output.forget();
+        }
+        kept
     }
 
     /// Encode the staged draws into both layers of `target`, a two-layer
@@ -6517,8 +6553,41 @@ impl Renderer {
             clear,
             viewport,
             &Region::Full,
+            None,
         );
         true
+    }
+
+    /// [`render_views_to_texture`](Self::render_views_to_texture), each
+    /// eye's depth drawn into its layer of `depth`, a two-layer
+    /// [`TextureFormat::Depth32Float`] render-target array the size of
+    /// `target`, and kept there as
+    /// [`render_to_texture_with_depth`](Self::render_to_texture_with_depth)
+    /// keeps it. `None` where it drew nothing (as `render_views_to_texture`
+    /// answers `false`); else whether `depth` holds the scene's.
+    pub fn render_views_to_texture_with_depth<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        target: TextureId,
+        depth: TextureId,
+        clear: [f32; 4],
+        viewport: [f32; 2],
+    ) -> Option<bool> {
+        if !backend.caps().multiview {
+            return None;
+        }
+        let (at, slot) = self.direct_scene(viewport, true, true)?;
+        if !self.scene3d.stereo(slot) || self.draws_over(at) {
+            return None;
+        }
+        Some(self.encode(
+            backend,
+            RenderTarget::Views(target),
+            clear,
+            viewport,
+            &Region::Full,
+            Some(depth),
+        ))
     }
 
     /// Build the draw list and hand it to the backend (no present).
@@ -6535,6 +6604,9 @@ impl Renderer {
     ///
     /// A `redraw` of rects keeps the surface's pixels and redraws only inside
     /// them (see [`present`]).
+    ///
+    /// A scene rendering straight into `main` draws against `depth` where
+    /// named and keeps it there; whether one did.
     fn encode<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -6542,7 +6614,8 @@ impl Renderer {
         clear: [f32; 4],
         viewport: [f32; 2],
         redraw: &Region,
-    ) {
+        depth: Option<TextureId>,
+    ) -> bool {
         // Both scratch buffers are `Renderer`-owned and borrow-free
         // (`DrawCommand`/`RenderPass` carry no lifetime — uniforms are stored by
         // value). We take them out with `mem::take`, clear them (retaining their
@@ -6579,11 +6652,11 @@ impl Renderer {
             matches!(redraw, Region::Full),
             matches!(into, RenderTarget::Views(_)),
         );
-        self.scene3d.encode(
+        let kept_depth = self.scene3d.encode(
             &mut commands,
             &mut passes,
             &mut dispatches,
-            direct.map(|(_, slot)| (slot, main)),
+            direct.map(|(_, slot)| (slot, main, depth)),
         );
         let under = direct.map(|(at, _)| at);
 
@@ -6779,6 +6852,7 @@ impl Renderer {
         self.commands = commands;
         self.passes = passes;
         self.dispatches = dispatches;
+        kept_depth
     }
 
     /// The color the surface pass clears to in place of its first draw: an

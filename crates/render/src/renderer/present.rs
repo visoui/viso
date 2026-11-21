@@ -1006,6 +1006,7 @@ impl Renderer {
             clear,
             viewport,
             &redraw,
+            None,
         );
         let mut damage = [(0, 0, 0, 0); MAX_RECTS];
         let shown = match &region {
