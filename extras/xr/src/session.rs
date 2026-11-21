@@ -1,18 +1,26 @@
-//! A headset session on the GLES backend: the runtime's loader opened at
-//! run time, an instance and session bound to the backend's EGL context, a
-//! swapchain per eye whose images the renderer draws into as textures, the
-//! frame loop the runtime paces, and the composition: the eyes' projection
-//! layer over the passthrough's.
+//! A headset session on the GLES or the Vulkan backend: the runtime's
+//! loader opened at run time, an instance and a session bound to the
+//! backend's graphics (its EGL context, or the Vulkan instance and device
+//! the runtime made for it), a swapchain per eye whose images the renderer
+//! draws into as textures, with a depth swapchain beside each where the
+//! runtime takes depth, a swapchain per panel, the frame loop the runtime
+//! paces, and the composition: the passthrough's layer, the eyes'
+//! projection layer, then each panel's quad.
 
 use std::collections::HashSet;
 use std::ffi::{CString, c_char, c_void};
 use std::fmt;
+use std::marker::PhantomData;
 
-use viso_gpu::{Gles3Backend, GpuBackend, TextureFormat, TextureId};
+use viso_gpu::{Gles3Backend, TextureFormat, TextureId, VulkanBackend};
+use viso_math::Vec2;
 use viso_render::scene3d::Camera;
 
-use crate::input::{Actions, Hand, Input, xr_pose};
-use crate::pose::{Fov, Pose, eye_camera};
+use crate::actions::{Actions, xr_pose};
+use crate::graphics::{RuntimeHost, XrBackend};
+use crate::input::{Hand, Input};
+use crate::panel::{Aim, Panel, PanelEvent, PanelId, PanelPointers};
+use crate::pose::{Fov, Pose, depth_distances, eye_camera};
 use crate::sys::*;
 
 /// What went wrong opening or running a session.
@@ -26,6 +34,8 @@ pub enum XrError {
     Missing(&'static str),
     /// A runtime call failed with this `XrResult`.
     Call { call: &'static str, result: i32 },
+    /// The graphics device the session draws with did not open.
+    Graphics(String),
 }
 
 impl fmt::Display for XrError {
@@ -35,6 +45,7 @@ impl fmt::Display for XrError {
             XrError::NoHeadset => f.write_str("no headset"),
             XrError::Missing(what) => write!(f, "the OpenXR runtime lacks {what}"),
             XrError::Call { call, result } => write!(f, "{call} failed: XrResult {result}"),
+            XrError::Graphics(e) => write!(f, "no graphics device for the session: {e}"),
         }
     }
 }
@@ -78,6 +89,10 @@ pub struct XrOptions {
     pub hands: bool,
     /// Make passthrough available ([`Xr::set_passthrough`]).
     pub passthrough: bool,
+    /// Hand each eye's depth to the compositor
+    /// (`XR_KHR_composition_layer_depth`) where the runtime takes it:
+    /// [`Eye::depth`] is then the image to draw it into.
+    pub depth: bool,
     /// The eyes' near plane, in metres.
     pub near: f32,
     /// On Android, required.
@@ -91,6 +106,7 @@ impl Default for XrOptions {
             tracking: Tracking::Stage,
             hands: true,
             passthrough: true,
+            depth: true,
             near: 0.05,
             android: None,
         }
@@ -125,7 +141,7 @@ pub enum Passthrough {
     Additive,
 }
 
-/// One eye of a frame: where it is, what it sees, the texture to draw it
+/// One eye of a frame: where it is, what it sees, the textures to draw it
 /// into.
 #[derive(Debug, Clone, Copy)]
 pub struct Eye {
@@ -136,10 +152,31 @@ pub struct Eye {
     /// This frame's swapchain image, `size` texels, in [`Xr::format`].
     pub target: TextureId,
     pub size: [u32; 2],
+    /// This frame's depth image, a [`TextureFormat::Depth32Float`] render
+    /// target as large as `target`, where the runtime takes depth: draw
+    /// the scene's depth into it
+    /// ([`Renderer::render_to_texture_with_depth`]) and say so in
+    /// `depth_drawn`.
+    ///
+    /// [`Renderer::render_to_texture_with_depth`]: viso_render::Renderer::render_to_texture_with_depth
+    pub depth: Option<TextureId>,
+    /// Set once `depth` holds the eye's depth, reversed as `camera` draws
+    /// it: the compositor is handed it with the frame.
+    pub depth_drawn: bool,
 }
 
-/// A frame the runtime will show: draw each eye into its target, then hand
-/// it to [`Xr::end_frame`].
+/// A panel to draw this frame: its image, `size` texels, in
+/// [`Xr::format`], its first row the panel's top. The runtime shows the
+/// last one drawn until it is asked for again ([`Xr::redraw_panel`]).
+#[derive(Debug, Clone, Copy)]
+pub struct PanelTarget {
+    pub panel: PanelId,
+    pub target: TextureId,
+    pub size: [u32; 2],
+}
+
+/// A frame the runtime will show: draw each eye and each panel into its
+/// target, then hand it to [`Xr::end_frame`].
 #[derive(Debug, Clone)]
 pub struct XrFrame {
     /// When the frame is predicted to be shown, in the runtime's clock,
@@ -154,10 +191,18 @@ pub struct XrFrame {
     ///
     /// [`Renderer::render_views_to_texture`]: viso_render::Renderer::render_views_to_texture
     pub views: Option<TextureId>,
+    /// The eyes' depths as the two layers of one array, beside `views`
+    /// ([`Renderer::render_views_to_texture_with_depth`]); each eye's
+    /// `depth` is its layer.
+    ///
+    /// [`Renderer::render_views_to_texture_with_depth`]: viso_render::Renderer::render_views_to_texture_with_depth
+    pub views_depth: Option<TextureId>,
+    /// The panels to draw this frame: new ones and those asked to redraw.
+    pub panels: Vec<PanelTarget>,
 }
 
-/// A swapchain, an eye's or both eyes' as the layers of an array, and its
-/// images as the backend's textures.
+/// A swapchain, an eye's or both eyes' as the layers of an array, or a
+/// panel's, and its images as the backend's textures.
 struct Chain {
     swapchain: XrSwapchain,
     width: u32,
@@ -165,21 +210,47 @@ struct Chain {
     /// One, or two: a layer an eye.
     layers: u32,
     images: Vec<TextureId>,
+    /// The image acquired this frame.
+    acquired: Option<TextureId>,
 }
 
-/// A headset session.
-pub struct Xr {
+/// The eyes' color swapchain, and their depth one where there is one.
+struct EyeChain {
+    color: Chain,
+    depth: Option<Chain>,
+}
+
+/// A panel and its swapchain.
+struct PanelChain {
+    panel: Panel,
+    chain: Chain,
+    /// Its image is to be drawn again at the next frame.
+    redraw: bool,
+    /// An image of it has been released: the quad shows it.
+    shown: bool,
+    /// Removed during a frame: let go of at its end.
+    removed: bool,
+}
+
+/// A headset session drawn with the backend `G`: [`Gles3Backend`]
+/// ([`Xr::new`]) or [`VulkanBackend`] ([`Xr::new_vulkan`]).
+pub struct Xr<G: XrBackend = Gles3Backend> {
     fns: Fns,
     instance: XrInstance,
     session: XrSession,
     space: XrSpace,
-    chains: Vec<Chain>,
+    chains: Vec<EyeChain>,
     /// How many eyes the headset shows.
     eyes: usize,
     format: TextureFormat,
+    /// The runtime's color format, which a panel's swapchain is made in.
+    runtime_format: i64,
     blend_modes: Vec<i32>,
     actions: Actions,
     input: Input,
+    pointers: PanelPointers,
+    events: Vec<PanelEvent>,
+    panels: Vec<Option<PanelChain>>,
     passthrough: Passthrough,
     fb: Option<(XrPassthroughFB, XrPassthroughLayerFB)>,
     passthrough_on: bool,
@@ -187,6 +258,7 @@ pub struct Xr {
     running: bool,
     exiting: bool,
     near: f32,
+    _backend: PhantomData<fn(&mut G)>,
     _loader: libloading::Library,
 }
 
@@ -267,191 +339,440 @@ fn xr_fov(f: &XrFovf) -> Fov {
     }
 }
 
-impl Xr {
-    /// A session on the headset the runtime knows, drawn with `gpu`.
-    pub fn new(gpu: &mut Gles3Backend, options: &XrOptions) -> Result<Xr, XrError> {
-        let mut errors = Vec::new();
-        let loader = LOADERS
-            .iter()
-            // SAFETY: the OpenXR loader runs no initialiser with
-            // requirements on its caller.
-            .find_map(|name| match unsafe { libloading::Library::new(name) } {
-                Ok(l) => Some(l),
-                Err(e) => {
-                    errors.push(e.to_string());
-                    None
-                }
-            })
-            .ok_or_else(|| XrError::Loader(errors.join("; ")))?;
-        // SAFETY: the loader exports this entry point with this signature.
-        let get: PFN_xrGetInstanceProcAddr = unsafe {
-            *loader
-                .get::<PFN_xrGetInstanceProcAddr>(b"xrGetInstanceProcAddr\0")
-                .map_err(|e| XrError::Loader(e.to_string()))?
-        };
-        if let Some(a) = options.android {
-            type Init = unsafe extern "system" fn(*const XrLoaderInitInfoAndroidKHR) -> XrResult;
-            // SAFETY: the loader's entry point of this name has this
-            // signature.
-            let init: Init = unsafe {
-                core::mem::transmute::<unsafe extern "system" fn(), Init>(global(
-                    get,
-                    "xrInitializeLoaderKHR",
-                )?)
-            };
-            let info = XrLoaderInitInfoAndroidKHR {
-                ty: XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR,
-                next: core::ptr::null(),
-                applicationVM: a.vm,
-                applicationContext: a.activity,
-            };
-            // SAFETY: `info` carries the caller's VM and activity.
-            check("xrInitializeLoaderKHR", unsafe { init(&info) })?;
-        }
-        let offered = extensions(get)?;
-        let mut wanted: Vec<&'static str> = vec!["XR_KHR_opengl_es_enable"];
-        if cfg!(target_os = "android") {
-            wanted.push("XR_KHR_android_create_instance");
-        } else {
-            wanted.push("XR_MNDX_egl_enable");
-        }
-        if let Some(w) = wanted.iter().find(|w| !offered.contains(**w)) {
-            return Err(XrError::Missing(w));
-        }
-        let hand_ext = options.hands && offered.contains("XR_EXT_hand_tracking");
-        let fb_ext = options.passthrough && offered.contains("XR_FB_passthrough");
-        if hand_ext {
-            wanted.push("XR_EXT_hand_tracking");
-        }
-        if fb_ext {
-            wanted.push("XR_FB_passthrough");
-        }
-        let names: Vec<CString> = wanted
-            .iter()
-            .map(|w| CString::new(*w).expect("no NUL"))
-            .collect();
-        let pointers: Vec<*const c_char> = names.iter().map(|n| n.as_ptr()).collect();
-        let android = options.android.map(|a| XrInstanceCreateInfoAndroidKHR {
-            ty: XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR,
-            next: core::ptr::null(),
-            applicationVM: a.vm,
-            applicationActivity: a.activity,
-        });
-        let info = XrInstanceCreateInfo {
-            ty: XR_TYPE_INSTANCE_CREATE_INFO,
-            next: android.as_ref().map_or(core::ptr::null(), |a| {
-                (a as *const XrInstanceCreateInfoAndroidKHR).cast()
-            }),
-            createFlags: 0,
-            applicationInfo: XrApplicationInfo {
-                applicationName: c_name(&options.app_name),
-                applicationVersion: 1,
-                engineName: c_name("Viso"),
-                engineVersion: 1,
-                apiVersion: xr_make_version(1, 0, 0),
+fn xr_posef(pose: Pose) -> XrPosef {
+    let (p, q) = (pose.position, pose.orientation.to_vec4());
+    XrPosef {
+        orientation: XrQuaternionf {
+            x: q.x,
+            y: q.y,
+            z: q.z,
+            w: q.w,
+        },
+        position: XrVector3f {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        },
+    }
+}
+
+/// The whole of `chain`'s images, layer `layer`.
+fn sub_image(chain: &Chain, layer: u32) -> XrSwapchainSubImage {
+    XrSwapchainSubImage {
+        swapchain: chain.swapchain,
+        imageRect: XrRect2Di {
+            offset: XrOffset2Di { x: 0, y: 0 },
+            extent: XrExtent2Di {
+                width: chain.width as i32,
+                height: chain.height as i32,
             },
-            enabledApiLayerCount: 0,
-            enabledApiLayerNames: core::ptr::null(),
-            enabledExtensionCount: pointers.len() as u32,
-            enabledExtensionNames: pointers.as_ptr(),
-        };
-        type Create =
-            unsafe extern "system" fn(*const XrInstanceCreateInfo, *mut XrInstance) -> XrResult;
+        },
+        imageArrayIndex: layer,
+    }
+}
+
+/// The loader, opened and initialised for `options`, and its
+/// `xrGetInstanceProcAddr`.
+fn open_loader(
+    options: &XrOptions,
+) -> Result<(libloading::Library, PFN_xrGetInstanceProcAddr), XrError> {
+    let mut errors = Vec::new();
+    let loader = LOADERS
+        .iter()
+        // SAFETY: the OpenXR loader runs no initialiser with requirements
+        // on its caller.
+        .find_map(|name| match unsafe { libloading::Library::new(name) } {
+            Ok(l) => Some(l),
+            Err(e) => {
+                errors.push(e.to_string());
+                None
+            }
+        })
+        .ok_or_else(|| XrError::Loader(errors.join("; ")))?;
+    // SAFETY: the loader exports this entry point with this signature.
+    let get: PFN_xrGetInstanceProcAddr = unsafe {
+        *loader
+            .get::<PFN_xrGetInstanceProcAddr>(b"xrGetInstanceProcAddr\0")
+            .map_err(|e| XrError::Loader(e.to_string()))?
+    };
+    if let Some(a) = options.android {
+        type Init = unsafe extern "system" fn(*const XrLoaderInitInfoAndroidKHR) -> XrResult;
         // SAFETY: the loader's entry point of this name has this signature.
-        let create: Create = unsafe {
-            core::mem::transmute::<unsafe extern "system" fn(), Create>(global(
+        let init: Init = unsafe {
+            core::mem::transmute::<unsafe extern "system" fn(), Init>(global(
                 get,
-                "xrCreateInstance",
+                "xrInitializeLoaderKHR",
             )?)
         };
-        let mut instance = NULL_HANDLE;
-        // SAFETY: `info` and the names it points at outlive the call.
-        check("xrCreateInstance", unsafe { create(&info, &mut instance) })?;
-        // SAFETY: `instance` was just made through `get`.
-        let fns = match unsafe { Fns::load(get, instance, OPTIONAL) } {
-            Ok(f) => f,
-            Err(name) => {
-                return Err(XrError::Loader(format!("no {name}")));
+        let info = XrLoaderInitInfoAndroidKHR {
+            ty: XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR,
+            next: core::ptr::null(),
+            applicationVM: a.vm,
+            applicationContext: a.activity,
+        };
+        // SAFETY: `info` carries the caller's VM and activity.
+        check("xrInitializeLoaderKHR", unsafe { init(&info) })?;
+    }
+    Ok((loader, get))
+}
+
+/// An instance on the headset's system, what it offers, and the views it
+/// shows, before there is a session.
+struct Opened {
+    fns: Fns,
+    instance: XrInstance,
+    system: XrSystemId,
+    hands: bool,
+    fb: bool,
+    depth: bool,
+    views: Vec<XrViewConfigurationView>,
+    blend_modes: Vec<i32>,
+}
+
+/// An instance, and its session once there is one, destroyed if a
+/// session gives up opening partway.
+struct Partial {
+    fns: Fns,
+    instance: XrInstance,
+    session: XrSession,
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        // SAFETY: the handles are the ones the opening made; destroying the
+        // session or instance destroys what was made from them.
+        unsafe {
+            if self.session != NULL_HANDLE {
+                (self.fns.xrDestroySession)(self.session);
             }
-        };
-        // From here the instance is destroyed on failure.
-        let mut partial = Partial {
-            fns,
-            instance,
-            session: NULL_HANDLE,
-        };
-        let system_info = XrSystemGetInfo {
-            ty: XR_TYPE_SYSTEM_GET_INFO,
-            next: core::ptr::null(),
-            formFactor: XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY,
-        };
-        let mut system = 0;
-        // SAFETY: `system_info` is filled in; `system` is written.
-        match unsafe { (fns.xrGetSystem)(instance, &system_info, &mut system) } {
-            XR_ERROR_FORM_FACTOR_UNAVAILABLE => return Err(XrError::NoHeadset),
-            r => check("xrGetSystem", r)?,
-        };
-        let mut passthrough_props = XrSystemPassthroughPropertiesFB {
-            ty: XR_TYPE_SYSTEM_PASSTHROUGH_PROPERTIES_FB,
-            next: core::ptr::null(),
-            supportsPassthrough: 0,
-        };
-        let mut hand_props = XrSystemHandTrackingPropertiesEXT {
-            ty: XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT,
-            next: if fb_ext {
-                (&mut passthrough_props as *mut XrSystemPassthroughPropertiesFB).cast()
-            } else {
-                core::ptr::null_mut()
-            },
-            supportsHandTracking: 0,
-        };
-        let mut props = XrSystemProperties {
-            ty: XR_TYPE_SYSTEM_PROPERTIES,
-            next: if hand_ext {
-                (&mut hand_props as *mut XrSystemHandTrackingPropertiesEXT).cast()
-            } else if fb_ext {
-                (&mut passthrough_props as *mut XrSystemPassthroughPropertiesFB).cast()
-            } else {
-                core::ptr::null_mut()
-            },
-            systemId: 0,
-            vendorId: 0,
-            systemName: [0; XR_MAX_SYSTEM_NAME_SIZE],
-            graphicsProperties: XrSystemGraphicsProperties::default(),
-            trackingProperties: XrSystemTrackingProperties::default(),
-        };
-        // SAFETY: `props` and the chain it carries are typed as the
-        // extensions enabled declare them and outlive the call.
-        check("xrGetSystemProperties", unsafe {
-            (fns.xrGetSystemProperties)(instance, system, &mut props)
-        })?;
-        let hands = hand_ext && hand_props.supportsHandTracking != 0;
-        let fb = fb_ext && passthrough_props.supportsPassthrough != 0;
-        let view_blank = XrViewConfigurationView {
-            ty: XR_TYPE_VIEW_CONFIGURATION_VIEW,
+            (self.fns.xrDestroyInstance)(self.instance);
+        }
+    }
+}
+
+/// An instance with `graphics` (the extensions binding the backend's
+/// graphics) and what `options` asks for where offered, on the headset.
+fn open_instance(
+    get: PFN_xrGetInstanceProcAddr,
+    options: &XrOptions,
+    graphics: &[&'static str],
+) -> Result<(Opened, Partial), XrError> {
+    let offered = extensions(get)?;
+    let mut wanted: Vec<&'static str> = graphics.to_vec();
+    if cfg!(target_os = "android") {
+        wanted.push("XR_KHR_android_create_instance");
+    }
+    if let Some(w) = wanted.iter().find(|w| !offered.contains(**w)) {
+        return Err(XrError::Missing(w));
+    }
+    let hand_ext = options.hands && offered.contains("XR_EXT_hand_tracking");
+    let fb_ext = options.passthrough && offered.contains("XR_FB_passthrough");
+    let depth = options.depth && offered.contains("XR_KHR_composition_layer_depth");
+    for (on, name) in [
+        (hand_ext, "XR_EXT_hand_tracking"),
+        (fb_ext, "XR_FB_passthrough"),
+        (depth, "XR_KHR_composition_layer_depth"),
+    ] {
+        if on {
+            wanted.push(name);
+        }
+    }
+    let names: Vec<CString> = wanted
+        .iter()
+        .map(|w| CString::new(*w).expect("no NUL"))
+        .collect();
+    let pointers: Vec<*const c_char> = names.iter().map(|n| n.as_ptr()).collect();
+    let android = options.android.map(|a| XrInstanceCreateInfoAndroidKHR {
+        ty: XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR,
+        next: core::ptr::null(),
+        applicationVM: a.vm,
+        applicationActivity: a.activity,
+    });
+    let info = XrInstanceCreateInfo {
+        ty: XR_TYPE_INSTANCE_CREATE_INFO,
+        next: android.as_ref().map_or(core::ptr::null(), |a| {
+            (a as *const XrInstanceCreateInfoAndroidKHR).cast()
+        }),
+        createFlags: 0,
+        applicationInfo: XrApplicationInfo {
+            applicationName: c_name(&options.app_name),
+            applicationVersion: 1,
+            engineName: c_name("Viso"),
+            engineVersion: 1,
+            apiVersion: xr_make_version(1, 0, 0),
+        },
+        enabledApiLayerCount: 0,
+        enabledApiLayerNames: core::ptr::null(),
+        enabledExtensionCount: pointers.len() as u32,
+        enabledExtensionNames: pointers.as_ptr(),
+    };
+    type Create =
+        unsafe extern "system" fn(*const XrInstanceCreateInfo, *mut XrInstance) -> XrResult;
+    // SAFETY: the loader's entry point of this name has this signature.
+    let create: Create = unsafe {
+        core::mem::transmute::<unsafe extern "system" fn(), Create>(global(
+            get,
+            "xrCreateInstance",
+        )?)
+    };
+    let mut instance = NULL_HANDLE;
+    // SAFETY: `info` and the names it points at outlive the call.
+    check("xrCreateInstance", unsafe { create(&info, &mut instance) })?;
+    // SAFETY: `instance` was just made through `get`.
+    let fns = match unsafe { Fns::load(get, instance, OPTIONAL) } {
+        Ok(f) => f,
+        Err(name) => {
+            // SAFETY: the instance was just made, and nothing from it.
+            let destroy = unsafe { Fns::load(get, instance, &[]) };
+            if let Ok(f) = destroy {
+                // SAFETY: as above.
+                unsafe { (f.xrDestroyInstance)(instance) };
+            }
+            return Err(XrError::Loader(format!("no {name}")));
+        }
+    };
+    // From here the instance is destroyed on failure.
+    let partial = Partial {
+        fns,
+        instance,
+        session: NULL_HANDLE,
+    };
+    let system_info = XrSystemGetInfo {
+        ty: XR_TYPE_SYSTEM_GET_INFO,
+        next: core::ptr::null(),
+        formFactor: XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY,
+    };
+    let mut system = 0;
+    // SAFETY: `system_info` is filled in; `system` is written.
+    match unsafe { (fns.xrGetSystem)(instance, &system_info, &mut system) } {
+        XR_ERROR_FORM_FACTOR_UNAVAILABLE => return Err(XrError::NoHeadset),
+        r => check("xrGetSystem", r)?,
+    };
+    let mut passthrough_props = XrSystemPassthroughPropertiesFB {
+        ty: XR_TYPE_SYSTEM_PASSTHROUGH_PROPERTIES_FB,
+        next: core::ptr::null(),
+        supportsPassthrough: 0,
+    };
+    let mut hand_props = XrSystemHandTrackingPropertiesEXT {
+        ty: XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT,
+        next: if fb_ext {
+            (&mut passthrough_props as *mut XrSystemPassthroughPropertiesFB).cast()
+        } else {
+            core::ptr::null_mut()
+        },
+        supportsHandTracking: 0,
+    };
+    let mut props = XrSystemProperties {
+        ty: XR_TYPE_SYSTEM_PROPERTIES,
+        next: if hand_ext {
+            (&mut hand_props as *mut XrSystemHandTrackingPropertiesEXT).cast()
+        } else if fb_ext {
+            (&mut passthrough_props as *mut XrSystemPassthroughPropertiesFB).cast()
+        } else {
+            core::ptr::null_mut()
+        },
+        systemId: 0,
+        vendorId: 0,
+        systemName: [0; XR_MAX_SYSTEM_NAME_SIZE],
+        graphicsProperties: XrSystemGraphicsProperties::default(),
+        trackingProperties: XrSystemTrackingProperties::default(),
+    };
+    // SAFETY: `props` and the chain it carries are typed as the extensions
+    // enabled declare them and outlive the call.
+    check("xrGetSystemProperties", unsafe {
+        (fns.xrGetSystemProperties)(instance, system, &mut props)
+    })?;
+    let view_blank = XrViewConfigurationView {
+        ty: XR_TYPE_VIEW_CONFIGURATION_VIEW,
+        next: core::ptr::null_mut(),
+        recommendedImageRectWidth: 0,
+        maxImageRectWidth: 0,
+        recommendedImageRectHeight: 0,
+        maxImageRectHeight: 0,
+        recommendedSwapchainSampleCount: 0,
+        maxSwapchainSampleCount: 0,
+    };
+    let stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    let views = enumerate(
+        "xrEnumerateViewConfigurationViews",
+        view_blank,
+        |cap, n, out| {
+            // SAFETY: `out` holds `cap` typed entries, or is null for a count.
+            unsafe {
+                (fns.xrEnumerateViewConfigurationViews)(instance, system, stereo, cap, n, out)
+            }
+        },
+    )?;
+    let blend_modes = enumerate("xrEnumerateEnvironmentBlendModes", 0, |cap, n, out| {
+        // SAFETY: as above.
+        unsafe { (fns.xrEnumerateEnvironmentBlendModes)(instance, system, stereo, cap, n, out) }
+    })?;
+    let opened = Opened {
+        fns,
+        instance,
+        system,
+        hands: hand_ext && hand_props.supportsHandTracking != 0,
+        fb: fb_ext && passthrough_props.supportsPassthrough != 0,
+        depth,
+        views,
+        blend_modes,
+    };
+    Ok((opened, partial))
+}
+
+/// `swapchain`'s images: GL texture names or `VkImage`s.
+fn swapchain_images(fns: &Fns, swapchain: XrSwapchain, vulkan: bool) -> Result<Vec<u64>, XrError> {
+    let call = "xrEnumerateSwapchainImages";
+    if vulkan {
+        let blank = XrSwapchainImageVulkanKHR {
+            ty: XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR,
             next: core::ptr::null_mut(),
-            recommendedImageRectWidth: 0,
-            maxImageRectWidth: 0,
-            recommendedImageRectHeight: 0,
-            maxImageRectHeight: 0,
-            recommendedSwapchainSampleCount: 0,
-            maxSwapchainSampleCount: 0,
+            image: 0,
         };
-        let stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-        let views = enumerate(
-            "xrEnumerateViewConfigurationViews",
-            view_blank,
-            |cap, n, out| {
-                // SAFETY: `out` holds `cap` typed entries, or is null for a count.
-                unsafe {
-                    (fns.xrEnumerateViewConfigurationViews)(instance, system, stereo, cap, n, out)
-                }
-            },
-        )?;
-        let blend_modes = enumerate("xrEnumerateEnvironmentBlendModes", 0, |cap, n, out| {
-            // SAFETY: as above.
-            unsafe { (fns.xrEnumerateEnvironmentBlendModes)(instance, system, stereo, cap, n, out) }
+        let images = enumerate(call, blank, |cap, n, out| {
+            // SAFETY: `out` holds `cap` Vulkan image entries, the type a
+            // Vulkan session's swapchain enumerates.
+            unsafe { (fns.xrEnumerateSwapchainImages)(swapchain, cap, n, out.cast()) }
         })?;
+        Ok(images.iter().map(|i| i.image).collect())
+    } else {
+        let blank = XrSwapchainImageOpenGLESKHR {
+            ty: XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR,
+            next: core::ptr::null_mut(),
+            image: 0,
+        };
+        let images = enumerate(call, blank, |cap, n, out| {
+            // SAFETY: `out` holds `cap` GLES image entries, the type a GLES
+            // session's swapchain enumerates.
+            unsafe { (fns.xrEnumerateSwapchainImages)(swapchain, cap, n, out.cast()) }
+        })?;
+        Ok(images.iter().map(|i| u64::from(i.image)).collect())
+    }
+}
+
+/// A swapchain of `width × height` images of `layers` layers in the
+/// runtime's `format` (the backend's `as_format`), color or depth.
+#[allow(clippy::too_many_arguments)]
+fn make_chain<G: XrBackend>(
+    gpu: &mut G,
+    fns: &Fns,
+    session: XrSession,
+    (format, as_format): (i64, TextureFormat),
+    width: u32,
+    height: u32,
+    layers: u32,
+    depth: bool,
+) -> Result<Chain, XrError> {
+    let usage = if depth {
+        XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    } else {
+        XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT
+    };
+    let info = XrSwapchainCreateInfo {
+        ty: XR_TYPE_SWAPCHAIN_CREATE_INFO,
+        next: core::ptr::null(),
+        createFlags: 0,
+        // Read back for verification too.
+        usageFlags: usage | XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT,
+        format,
+        sampleCount: 1,
+        width,
+        height,
+        faceCount: 1,
+        arraySize: layers,
+        mipCount: 1,
+    };
+    let mut swapchain = NULL_HANDLE;
+    gpu.enter();
+    // SAFETY: `info` is filled in; the backend's graphics are ready.
+    let made = unsafe { (fns.xrCreateSwapchain)(session, &info, &mut swapchain) };
+    gpu.leave();
+    check("xrCreateSwapchain", made)?;
+    let images = match swapchain_images(fns, swapchain, G::VULKAN) {
+        Ok(images) => images,
+        Err(e) => {
+            // SAFETY: the swapchain was just made, and nothing uses it.
+            unsafe { (fns.xrDestroySwapchain)(swapchain) };
+            return Err(e);
+        }
+    };
+    let images = images
+        .into_iter()
+        .map(|image| gpu.adopt(image, width, height, as_format, layers))
+        .collect();
+    Ok(Chain {
+        swapchain,
+        width,
+        height,
+        layers,
+        images,
+        acquired: None,
+    })
+}
+
+/// Acquires and waits for `chain`'s next image; the texture over it.
+fn acquire(fns: &Fns, chain: &mut Chain) -> Result<TextureId, XrError> {
+    let mut index = 0;
+    let acquire = XrSwapchainImageAcquireInfo {
+        ty: XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO,
+        next: core::ptr::null(),
+    };
+    let wait = XrSwapchainImageWaitInfo {
+        ty: XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO,
+        next: core::ptr::null(),
+        timeout: XR_INFINITE_DURATION,
+    };
+    // SAFETY: the swapchain is this session's; `index` is written.
+    check("xrAcquireSwapchainImage", unsafe {
+        (fns.xrAcquireSwapchainImage)(chain.swapchain, &acquire, &mut index)
+    })?;
+    let image = chain.images[index as usize];
+    chain.acquired = Some(image);
+    // SAFETY: an image of it was just acquired.
+    check("xrWaitSwapchainImage", unsafe {
+        (fns.xrWaitSwapchainImage)(chain.swapchain, &wait)
+    })?;
+    Ok(image)
+}
+
+/// Lets go of `chain`'s textures in `gpu` and destroys it.
+fn drop_chain<G: XrBackend>(fns: &Fns, gpu: &mut G, chain: &Chain) {
+    for &t in &chain.images {
+        gpu.destroy_texture(t);
+    }
+    gpu.enter();
+    // SAFETY: the swapchain is the session's, none of its images acquired,
+    // destroyed once.
+    unsafe { (fns.xrDestroySwapchain)(chain.swapchain) };
+    gpu.leave();
+}
+
+/// Releases `chain`'s acquired image, if any; whether there was one.
+fn release(fns: &Fns, chain: &mut Chain) -> bool {
+    if chain.acquired.take().is_none() {
+        return false;
+    }
+    let info = XrSwapchainImageReleaseInfo {
+        ty: XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO,
+        next: core::ptr::null(),
+    };
+    // SAFETY: an image of it was acquired.
+    let _ = unsafe { (fns.xrReleaseSwapchainImage)(chain.swapchain, &info) };
+    true
+}
+
+impl Xr<Gles3Backend> {
+    /// A session on the headset the runtime knows, drawn with `gpu`.
+    pub fn new(gpu: &mut Gles3Backend, options: &XrOptions) -> Result<Xr, XrError> {
+        let (loader, get) = open_loader(options)?;
+        // Off Android the EGL context binds through Monado's extension.
+        let graphics: &[&'static str] = if cfg!(target_os = "android") {
+            &["XR_KHR_opengl_es_enable"]
+        } else {
+            &["XR_KHR_opengl_es_enable", "XR_MNDX_egl_enable"]
+        };
+        let (opened, partial) = open_instance(get, options, graphics)?;
+        let fns = opened.fns;
         let mut requirements = XrGraphicsRequirementsOpenGLESKHR {
             ty: XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR,
             next: core::ptr::null_mut(),
@@ -461,7 +782,11 @@ impl Xr {
         // A runtime asks for the requirements to be read before a session.
         // SAFETY: `requirements` is written.
         let _ = unsafe {
-            (fns.xrGetOpenGLESGraphicsRequirementsKHR)(instance, system, &mut requirements)
+            (fns.xrGetOpenGLESGraphicsRequirementsKHR)(
+                opened.instance,
+                opened.system,
+                &mut requirements,
+            )
         };
         let egl = gpu.egl_binding();
         let mndx = XrGraphicsBindingEGLMNDX {
@@ -472,28 +797,113 @@ impl Xr {
             config: egl.config,
             context: egl.context,
         };
-        let android_binding = XrGraphicsBindingOpenGLESAndroidKHR {
+        let android = XrGraphicsBindingOpenGLESAndroidKHR {
             ty: XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR,
             next: core::ptr::null(),
             display: egl.display,
             config: egl.config,
             context: egl.context,
         };
+        let binding: *const c_void = if cfg!(target_os = "android") {
+            (&android as *const XrGraphicsBindingOpenGLESAndroidKHR).cast()
+        } else {
+            (&mndx as *const XrGraphicsBindingEGLMNDX).cast()
+        };
+        Xr::finish(loader, gpu, opened, partial, binding, options)
+    }
+}
+
+impl Xr<VulkanBackend> {
+    /// A session on the headset the runtime knows, drawn with a Vulkan
+    /// backend on the instance and device the runtime makes for it
+    /// (`XR_KHR_vulkan_enable2`), handed back with it.
+    ///
+    /// The session uses the device: close it ([`Xr::close`]) before the
+    /// backend is dropped.
+    pub fn new_vulkan(options: &XrOptions) -> Result<(Xr<VulkanBackend>, VulkanBackend), XrError> {
+        let (loader, get) = open_loader(options)?;
+        let (opened, partial) = open_instance(get, options, &["XR_KHR_vulkan_enable2"])?;
+        let fns = opened.fns;
+        let mut requirements = XrGraphicsRequirementsVulkanKHR {
+            ty: XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR,
+            next: core::ptr::null_mut(),
+            minApiVersionSupported: 0,
+            maxApiVersionSupported: 0,
+        };
+        // Read before the runtime makes the instance, as it asks.
+        // SAFETY: `requirements` is written.
+        check("xrGetVulkanGraphicsRequirements2KHR", unsafe {
+            (fns.xrGetVulkanGraphicsRequirements2KHR)(
+                opened.instance,
+                opened.system,
+                &mut requirements,
+            )
+        })?;
+        let mut host = RuntimeHost {
+            fns: &fns,
+            instance: opened.instance,
+            system: opened.system,
+        };
+        let mut gpu = VulkanBackend::open_with(&mut host).map_err(XrError::Graphics)?;
+        let b = gpu.vulkan_binding();
+        let binding = XrGraphicsBindingVulkanKHR {
+            ty: XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR,
+            next: core::ptr::null(),
+            instance: b.instance,
+            physicalDevice: b.physical_device,
+            device: b.device,
+            queueFamilyIndex: b.queue_family,
+            queueIndex: b.queue_index,
+        };
+        // `partial` goes with `finish`'s failure, before the device does.
+        let xr = Xr::finish(
+            loader,
+            &mut gpu,
+            opened,
+            partial,
+            (&binding as *const XrGraphicsBindingVulkanKHR).cast(),
+            options,
+        )?;
+        Ok((xr, gpu))
+    }
+}
+
+impl<G: XrBackend> Xr<G> {
+    /// The session on `opened`'s system bound through `binding`, its
+    /// space, swapchains, actions and passthrough. On failure `partial`
+    /// goes first, then the loader it calls into: parameters are dropped
+    /// last to first.
+    fn finish(
+        loader: libloading::Library,
+        gpu: &mut G,
+        opened: Opened,
+        mut partial: Partial,
+        binding: *const c_void,
+        options: &XrOptions,
+    ) -> Result<Xr<G>, XrError> {
+        let Opened {
+            fns,
+            instance,
+            system,
+            hands,
+            fb,
+            depth,
+            views,
+            blend_modes,
+        } = opened;
         let session_info = XrSessionCreateInfo {
             ty: XR_TYPE_SESSION_CREATE_INFO,
-            next: if cfg!(target_os = "android") {
-                (&android_binding as *const XrGraphicsBindingOpenGLESAndroidKHR).cast()
-            } else {
-                (&mndx as *const XrGraphicsBindingEGLMNDX).cast()
-            },
+            next: binding,
             createFlags: 0,
             systemId: system,
         };
         let mut session = NULL_HANDLE;
-        // SAFETY: the binding names the backend's live display, config and
-        // context, current on this thread.
+        gpu.enter();
+        // SAFETY: the binding names the backend's live graphics (its
+        // context current on this thread, or its instance, device and
+        // queue).
         let made = unsafe { (fns.xrCreateSession)(instance, &session_info, &mut session) };
-        gpu.forget_current();
+        gpu.leave();
         check("xrCreateSession", made)?;
         partial.session = session;
         let space = {
@@ -519,69 +929,28 @@ impl Xr {
             // SAFETY: `out` holds `cap` entries, or is null for a count.
             unsafe { (fns.xrEnumerateSwapchainFormats)(session, cap, n, out) }
         })?;
-        let (gl_format, format) = if formats.contains(&GL_SRGB8_ALPHA8) {
-            (GL_SRGB8_ALPHA8, TextureFormat::Rgba8UnormSrgb)
-        } else if formats.contains(&GL_RGBA8) {
-            (GL_RGBA8, TextureFormat::Rgba8Unorm)
-        } else {
-            return Err(XrError::Missing("an RGBA8 swapchain format"));
-        };
-        // A swapchain of `width × height` images of `layers` layers.
-        let chain = |gpu: &mut Gles3Backend, width: u32, height: u32, layers: u32| {
-            let info = XrSwapchainCreateInfo {
-                ty: XR_TYPE_SWAPCHAIN_CREATE_INFO,
-                next: core::ptr::null(),
-                createFlags: 0,
-                usageFlags: XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT
-                    | XR_SWAPCHAIN_USAGE_SAMPLED_BIT,
-                format: gl_format,
-                sampleCount: 1,
-                width,
-                height,
-                faceCount: 1,
-                arraySize: layers,
-                mipCount: 1,
-            };
-            let mut swapchain = NULL_HANDLE;
-            gpu.egl_binding();
-            // SAFETY: `info` is filled in; the backend's context is current.
-            let made = unsafe { (fns.xrCreateSwapchain)(session, &info, &mut swapchain) };
-            gpu.forget_current();
-            check("xrCreateSwapchain", made)?;
-            let blank = XrSwapchainImageOpenGLESKHR {
-                ty: XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR,
-                next: core::ptr::null_mut(),
-                image: 0,
-            };
-            let images = enumerate("xrEnumerateSwapchainImages", blank, |cap, n, out| {
-                // SAFETY: `out` holds `cap` GLES image entries, the type a
-                // GLES session's swapchain enumerates.
-                unsafe { (fns.xrEnumerateSwapchainImages)(swapchain, cap, n, out) }
-            })?;
-            let images = images
-                .iter()
-                .map(|i| match layers {
-                    1 => gpu.adopt_gl_texture(i.image, width, height, format),
-                    _ => gpu.adopt_gl_texture_array(i.image, width, height, format, layers),
-                })
-                .collect();
-            Ok::<_, XrError>(Chain {
-                swapchain,
-                width,
-                height,
-                layers,
-                images,
-            })
-        };
+        let color = *G::COLOR_FORMATS
+            .iter()
+            .find(|(f, _)| formats.contains(f))
+            .ok_or(XrError::Missing("an RGBA8 sRGB swapchain format"))?;
+        let depth_format = (depth && formats.contains(&G::DEPTH_FORMAT))
+            .then_some((G::DEPTH_FORMAT, TextureFormat::Depth32Float));
         let size = |v: &XrViewConfigurationView| {
             (v.recommendedImageRectWidth, v.recommendedImageRectHeight)
+        };
+        // An eye's (or both eyes') color swapchain and its depth one,
+        // where the runtime takes depth and makes one.
+        let eye_chain = |gpu: &mut G, (w, h): (u32, u32), layers: u32| {
+            let color = make_chain(gpu, &fns, session, color, w, h, layers, false)?;
+            let depth = depth_format
+                .and_then(|f| make_chain(gpu, &fns, session, f, w, h, layers, true).ok());
+            Ok::<_, XrError>(EyeChain { color, depth })
         };
         // Both eyes in one array where the device draws them in one pass
         // and the runtime makes one; else a swapchain an eye.
         let shared = gpu.caps().multiview && views.len() == 2 && size(&views[0]) == size(&views[1]);
         let one = if shared {
-            let (w, h) = size(&views[0]);
-            chain(gpu, w, h, 2).ok()
+            eye_chain(gpu, size(&views[0]), 2).ok()
         } else {
             None
         };
@@ -589,10 +958,7 @@ impl Xr {
             Some(chain) => vec![chain],
             None => views
                 .iter()
-                .map(|v| {
-                    let (w, h) = size(v);
-                    chain(gpu, w, h, 1)
-                })
+                .map(|v| eye_chain(gpu, size(v), 1))
                 .collect::<Result<_, _>>()?,
         };
         let actions = Actions::new(&fns, instance, session, hands)?;
@@ -642,10 +1008,14 @@ impl Xr {
             space,
             chains,
             eyes: views.len(),
-            format,
+            format: color.1,
+            runtime_format: color.0,
             blend_modes,
             actions,
             input: Input::default(),
+            pointers: PanelPointers::default(),
+            events: Vec::new(),
+            panels: Vec::new(),
             passthrough,
             fb: passthrough_layer,
             passthrough_on: false,
@@ -653,12 +1023,13 @@ impl Xr {
             running: false,
             exiting: false,
             near: options.near,
+            _backend: PhantomData,
             _loader: loader,
         })
     }
 
-    /// The eyes' targets' format: a renderer drawing into them is made
-    /// for it.
+    /// The format of the eyes' and panels' targets: a renderer drawing
+    /// into them is made for it.
     pub fn format(&self) -> TextureFormat {
         self.format
     }
@@ -667,16 +1038,22 @@ impl Xr {
     pub fn eye_sizes(&self) -> Vec<[u32; 2]> {
         (0..self.eyes)
             .map(|k| {
-                let c = &self.chains[self.chain_of(k).0];
+                let c = &self.chains[self.chain_of(k).0].color;
                 [c.width, c.height]
             })
             .collect()
     }
 
+    /// Whether the eyes hand the compositor their depth: each frame's
+    /// [`Eye::depth`] is then an image to draw it into.
+    pub fn takes_depth(&self) -> bool {
+        self.chains.iter().all(|c| c.depth.is_some())
+    }
+
     /// The chain eye `k` is drawn into, and its layer there.
     fn chain_of(&self, k: usize) -> (usize, u32) {
         match self.chains.as_slice() {
-            [one] if one.layers > 1 => (0, k as u32),
+            [one] if one.color.layers > 1 => (0, k as u32),
             _ => (k, 0),
         }
     }
@@ -752,6 +1129,103 @@ impl Xr {
         self.actions.stop(&self.fns, self.session, hand);
     }
 
+    /// Adds `panel` to the world: a quad of its own the compositor shows
+    /// over the eyes' layer, its image drawn at the next frame
+    /// ([`XrFrame::panels`]) and whenever asked again
+    /// ([`Xr::redraw_panel`]).
+    pub fn add_panel(&mut self, gpu: &mut G, panel: Panel) -> Result<PanelId, XrError> {
+        let [w, h] = panel.pixels.map(|n| n.max(1));
+        let chain = make_chain(
+            gpu,
+            &self.fns,
+            self.session,
+            (self.runtime_format, self.format),
+            w,
+            h,
+            1,
+            false,
+        )?;
+        let id = PanelId(self.panels.len() as u32);
+        self.panels.push(Some(PanelChain {
+            panel: Panel {
+                pixels: [w, h],
+                ..panel
+            },
+            chain,
+            redraw: true,
+            shown: false,
+            removed: false,
+        }));
+        Ok(id)
+    }
+
+    /// The panel `id`, while it is there.
+    pub fn panel(&self, id: PanelId) -> Option<&Panel> {
+        self.live_panel(id).map(|p| &p.panel)
+    }
+
+    /// Moves panel `id` to `pose`.
+    pub fn set_panel_pose(&mut self, id: PanelId, pose: Pose) {
+        if let Some(p) = self.live_panel_mut(id) {
+            p.panel.pose = pose;
+        }
+    }
+
+    /// Makes panel `id` `size` metres wide and tall, its image as it was.
+    pub fn set_panel_size(&mut self, id: PanelId, size: Vec2) {
+        if let Some(p) = self.live_panel_mut(id) {
+            p.panel.size = size;
+        }
+    }
+
+    /// Asks for panel `id` to be drawn at the next frame: what it shows
+    /// changed.
+    pub fn redraw_panel(&mut self, id: PanelId) {
+        if let Some(p) = self.live_panel_mut(id) {
+            p.redraw = true;
+        }
+    }
+
+    /// Takes panel `id` out of the world and lets go of its image's
+    /// textures in `gpu`; during a frame, at its end.
+    pub fn remove_panel(&mut self, gpu: &mut G, id: PanelId) {
+        let k = id.0 as usize;
+        let Some(Some(p)) = self.panels.get_mut(k) else {
+            return;
+        };
+        if p.chain.acquired.is_some() {
+            p.removed = true;
+        } else if let Some(p) = self.panels[k].take() {
+            drop_chain(&self.fns, gpu, &p.chain);
+        }
+    }
+
+    fn live_panel(&self, id: PanelId) -> Option<&PanelChain> {
+        self.panels
+            .get(id.0 as usize)?
+            .as_ref()
+            .filter(|p| !p.removed)
+    }
+
+    fn live_panel_mut(&mut self, id: PanelId) -> Option<&mut PanelChain> {
+        self.panels
+            .get_mut(id.0 as usize)?
+            .as_mut()
+            .filter(|p| !p.removed)
+    }
+
+    /// The pointer events on the panels as of the last
+    /// [`Xr::begin_frame`], for the views they show.
+    pub fn panel_events(&self) -> &[PanelEvent] {
+        &self.events
+    }
+
+    /// `hand`'s pointer as of the last [`Xr::begin_frame`]: its ray, and
+    /// the panel it points at and where, to draw a laser and a cursor.
+    pub fn aim(&self, hand: Hand) -> Option<&Aim> {
+        self.pointers.aim(hand)
+    }
+
     /// Asks the runtime to end the session: the state goes to
     /// [`SessionState::Exiting`].
     pub fn request_exit(&mut self) {
@@ -823,12 +1297,16 @@ impl Xr {
         }
     }
 
-    /// Waits for the runtime's next frame and opens it: the input read and
-    /// each eye's pose, camera and target, to draw then hand to
-    /// [`Xr::end_frame`]. `None` while the session does not run or the
-    /// runtime shows nothing this frame (it is ended already); call again
-    /// next loop.
-    pub fn begin_frame(&mut self, gpu: &mut Gles3Backend) -> Result<Option<XrFrame>, XrError> {
+    /// Waits for the runtime's next frame and opens it: the input and the
+    /// panels' pointers read, and each eye's pose, camera and targets and
+    /// each panel to draw, to draw then hand to [`Xr::end_frame`]. `None`
+    /// while the session does not run or the runtime shows nothing this
+    /// frame (it is ended already); call again next loop.
+    ///
+    /// Draw the frame with no window frame of `gpu` open: what draws into
+    /// the runtime's images is then submitted as it is encoded, before the
+    /// images are handed back.
+    pub fn begin_frame(&mut self, gpu: &mut G) -> Result<Option<XrFrame>, XrError> {
         self.poll()?;
         if !self.running {
             return Ok(None);
@@ -853,14 +1331,21 @@ impl Xr {
             ty: XR_TYPE_FRAME_BEGIN_INFO,
             next: core::ptr::null(),
         };
-        gpu.egl_binding();
+        gpu.enter();
         // SAFETY: a frame was waited for.
         let r = unsafe { (fns.xrBeginFrame)(self.session, &begin) };
-        gpu.forget_current();
+        gpu.leave();
         check("xrBeginFrame", r)?;
         let time = state.predictedDisplayTime;
         self.actions
             .sync(&fns, self.session, self.space, time, &mut self.input);
+        self.events.clear();
+        let panels = self
+            .panels
+            .iter()
+            .enumerate()
+            .filter_map(|(k, p)| Some((PanelId(k as u32), &p.as_ref()?.panel)));
+        self.pointers.update(&self.input, panels, &mut self.events);
         let views = if state.shouldRender != 0 {
             self.views(time)?
         } else {
@@ -870,38 +1355,14 @@ impl Xr {
             self.submit(gpu, time, &[])?;
             return Ok(None);
         };
-        let mut acquired = Vec::with_capacity(self.chains.len());
-        gpu.egl_binding();
-        for chain in &self.chains {
-            let mut index = 0;
-            let acquire = XrSwapchainImageAcquireInfo {
-                ty: XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO,
-                next: core::ptr::null(),
-            };
-            let wait = XrSwapchainImageWaitInfo {
-                ty: XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO,
-                next: core::ptr::null(),
-                timeout: XR_INFINITE_DURATION,
-            };
-            // SAFETY: the swapchain is this session's; `index` is written.
-            let r = unsafe {
-                let r = (fns.xrAcquireSwapchainImage)(chain.swapchain, &acquire, &mut index);
-                if r >= 0 {
-                    (fns.xrWaitSwapchainImage)(chain.swapchain, &wait)
-                } else {
-                    r
-                }
-            };
-            if r < 0 {
-                gpu.forget_current();
-                return Err(XrError::Call {
-                    call: "xrAcquireSwapchainImage",
-                    result: r,
-                });
-            }
-            acquired.push(chain.images[index as usize]);
+        gpu.enter();
+        let acquired = self.acquire_all(&fns);
+        gpu.leave();
+        if let Err(e) = acquired {
+            // Hand back what was acquired before the failure.
+            self.release_all(gpu);
+            return Err(e);
         }
-        gpu.forget_current();
         let eyes = views
             .iter()
             .enumerate()
@@ -910,26 +1371,84 @@ impl Xr {
                 let chain = &self.chains[c];
                 let pose = xr_pose(&v.pose);
                 let fov = xr_fov(&v.fov);
+                let mut image = |c: &Chain| {
+                    let t = c.acquired.expect("acquired above");
+                    if c.layers > 1 {
+                        gpu.texture_layer(t, layer)
+                    } else {
+                        t
+                    }
+                };
                 Eye {
                     pose,
                     fov,
                     camera: eye_camera(pose, fov, self.near),
-                    target: if chain.layers > 1 {
-                        gpu.texture_layer(acquired[c], layer)
-                    } else {
-                        acquired[c]
-                    },
-                    size: [chain.width, chain.height],
+                    target: image(&chain.color),
+                    size: [chain.color.width, chain.color.height],
+                    depth: chain.depth.as_ref().map(image),
+                    depth_drawn: false,
                 }
             })
             .collect();
-        let views = (self.chains.len() == 1 && self.chains[0].layers > 1).then(|| acquired[0]);
+        let array =
+            (self.chains.len() == 1 && self.chains[0].color.layers > 1).then(|| &self.chains[0]);
+        let panels = self
+            .panels
+            .iter()
+            .enumerate()
+            .filter_map(|(k, p)| {
+                let p = p.as_ref()?;
+                Some(PanelTarget {
+                    panel: PanelId(k as u32),
+                    target: p.chain.acquired?,
+                    size: [p.chain.width, p.chain.height],
+                })
+            })
+            .collect();
         Ok(Some(XrFrame {
             time,
             period: state.predictedDisplayPeriod,
             eyes,
-            views,
+            views: array.and_then(|c| c.color.acquired),
+            views_depth: array.and_then(|c| c.depth.as_ref()?.acquired),
+            panels,
         }))
+    }
+
+    /// Acquires each eye chain's next images, and each panel's that is to
+    /// be drawn.
+    fn acquire_all(&mut self, fns: &Fns) -> Result<(), XrError> {
+        for chain in &mut self.chains {
+            acquire(fns, &mut chain.color)?;
+            if let Some(depth) = &mut chain.depth {
+                acquire(fns, depth)?;
+            }
+        }
+        for p in self.panels.iter_mut().flatten() {
+            if std::mem::take(&mut p.redraw) {
+                acquire(fns, &mut p.chain)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands back every image acquired this frame; a panel's is then
+    /// shown.
+    fn release_all(&mut self, gpu: &mut G) {
+        let fns = self.fns;
+        gpu.enter();
+        for chain in &mut self.chains {
+            release(&fns, &mut chain.color);
+            if let Some(depth) = &mut chain.depth {
+                release(&fns, depth);
+            }
+        }
+        for p in self.panels.iter_mut().flatten() {
+            if release(&fns, &mut p.chain) {
+                p.shown = true;
+            }
+        }
+        gpu.leave();
     }
 
     /// The eyes' views at `time`, `None` while the head is not tracked.
@@ -969,72 +1488,70 @@ impl Xr {
         Ok((state.viewStateFlags & valid == valid && n as usize == views.len()).then_some(views))
     }
 
-    /// Shows `frame`, each eye drawn into its target.
-    pub fn end_frame(&mut self, gpu: &mut Gles3Backend, frame: XrFrame) -> Result<(), XrError> {
-        let fns = self.fns;
-        gpu.egl_binding();
-        let release = XrSwapchainImageReleaseInfo {
-            ty: XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO,
-            next: core::ptr::null(),
-        };
-        for chain in &self.chains {
-            // SAFETY: the image was acquired in `begin_frame`.
-            let _ = unsafe { (fns.xrReleaseSwapchainImage)(chain.swapchain, &release) };
-        }
+    /// Shows `frame`, each eye and each panel drawn into its target, and
+    /// each eye's depth where it says it drew it.
+    pub fn end_frame(&mut self, gpu: &mut G, frame: XrFrame) -> Result<(), XrError> {
+        self.release_all(gpu);
+        // Each eye's depth, where drawn: the views point into this, which
+        // is not grown once they do.
+        let depths: Vec<Option<XrCompositionLayerDepthInfoKHR>> = frame
+            .eyes
+            .iter()
+            .enumerate()
+            .map(|(k, eye)| {
+                let (c, layer) = self.chain_of(k);
+                let depth = self.chains[c].depth.as_ref().filter(|_| eye.depth_drawn)?;
+                let (at_0, at_1) = depth_distances(&eye.camera);
+                Some(XrCompositionLayerDepthInfoKHR {
+                    ty: XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR,
+                    next: core::ptr::null(),
+                    subImage: sub_image(depth, layer),
+                    minDepth: 0.0,
+                    maxDepth: 1.0,
+                    nearZ: at_0,
+                    farZ: at_1,
+                })
+            })
+            .collect();
         let views: Vec<XrCompositionLayerProjectionView> = frame
             .eyes
             .iter()
             .enumerate()
             .map(|(k, eye)| {
                 let (c, layer) = self.chain_of(k);
-                let chain = &self.chains[c];
-                let (p, q) = (eye.pose.position, eye.pose.orientation.to_vec4());
                 XrCompositionLayerProjectionView {
                     ty: XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW,
-                    next: core::ptr::null(),
-                    pose: XrPosef {
-                        orientation: XrQuaternionf {
-                            x: q.x,
-                            y: q.y,
-                            z: q.z,
-                            w: q.w,
-                        },
-                        position: XrVector3f {
-                            x: p.x,
-                            y: p.y,
-                            z: p.z,
-                        },
-                    },
+                    next: depths[k].as_ref().map_or(core::ptr::null(), |d| {
+                        (d as *const XrCompositionLayerDepthInfoKHR).cast()
+                    }),
+                    pose: xr_posef(eye.pose),
                     fov: XrFovf {
                         angleLeft: eye.fov.left,
                         angleRight: eye.fov.right,
                         angleUp: eye.fov.up,
                         angleDown: eye.fov.down,
                     },
-                    subImage: XrSwapchainSubImage {
-                        swapchain: chain.swapchain,
-                        imageRect: XrRect2Di {
-                            offset: XrOffset2Di { x: 0, y: 0 },
-                            extent: XrExtent2Di {
-                                width: chain.width as i32,
-                                height: chain.height as i32,
-                            },
-                        },
-                        imageArrayIndex: layer,
-                    },
+                    subImage: sub_image(&self.chains[c].color, layer),
                 }
             })
             .collect();
         let r = self.submit(gpu, frame.time, &views);
-        gpu.forget_current();
+        // Panels removed during the frame go now.
+        for slot in &mut self.panels {
+            if slot.as_ref().is_some_and(|p| p.removed)
+                && let Some(p) = slot.take()
+            {
+                drop_chain(&self.fns, gpu, &p.chain);
+            }
+        }
         r
     }
 
-    /// Ends the frame at `time` with the eyes' `views`, none for an
-    /// empty frame.
+    /// Ends the frame at `time` with the eyes' `views` (none for an empty
+    /// frame) and the panels shown.
     fn submit(
         &mut self,
-        gpu: &mut Gles3Backend,
+        gpu: &mut G,
         time: XrTime,
         views: &[XrCompositionLayerProjectionView],
     ) -> Result<(), XrError> {
@@ -1058,13 +1575,40 @@ impl Xr {
             space: NULL_HANDLE,
             layerHandle: layer,
         });
-        let mut layers: Vec<*const XrCompositionLayerBaseHeader> = Vec::with_capacity(2);
+        // Each panel shown, over the eyes' layer: its image blended by its
+        // premultiplied alpha.
+        let quads: Vec<XrCompositionLayerQuad> = self
+            .panels
+            .iter()
+            .flatten()
+            .filter(|p| p.shown && !p.removed && !views.is_empty())
+            .map(|p| XrCompositionLayerQuad {
+                ty: XR_TYPE_COMPOSITION_LAYER_QUAD,
+                next: core::ptr::null(),
+                layerFlags: XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT,
+                space: self.space,
+                eyeVisibility: XR_EYE_VISIBILITY_BOTH,
+                subImage: sub_image(&p.chain, 0),
+                pose: xr_posef(p.panel.pose),
+                size: XrExtent2Df {
+                    width: p.panel.size.x,
+                    height: p.panel.size.y,
+                },
+            })
+            .collect();
+        let mut layers: Vec<*const XrCompositionLayerBaseHeader> =
+            Vec::with_capacity(2 + quads.len());
         if through && let Some(p) = &passthrough {
             layers.push((p as *const XrCompositionLayerPassthroughFB).cast());
         }
         if !views.is_empty() {
             layers.push((&projection as *const XrCompositionLayerProjection).cast());
         }
+        layers.extend(
+            quads
+                .iter()
+                .map(|q| (q as *const XrCompositionLayerQuad).cast()),
+        );
         let blend = match self.passthrough {
             Passthrough::AlphaBlend if through => XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND,
             Passthrough::Additive if through => XR_ENVIRONMENT_BLEND_MODE_ADDITIVE,
@@ -1085,29 +1629,36 @@ impl Xr {
             layerCount: layers.len() as u32,
             layers: layers.as_ptr(),
         };
-        gpu.egl_binding();
-        // SAFETY: the layers and the views they point at outlive the call;
-        // the backend's context is current.
+        gpu.enter();
+        // SAFETY: the layers, the views and depths they point at and the
+        // quads outlive the call; the backend's graphics are ready.
         let r = unsafe { (self.fns.xrEndFrame)(self.session, &info) };
-        gpu.forget_current();
+        gpu.leave();
         check("xrEndFrame", r)?;
         Ok(())
     }
 
-    /// Ends the session and lets go of the eyes' textures in `gpu`.
-    pub fn close(self, gpu: &mut Gles3Backend) {
+    /// Ends the session and lets go of its textures in `gpu`.
+    pub fn close(self, gpu: &mut G) {
         for chain in &self.chains {
-            for &t in &chain.images {
+            for c in std::iter::once(&chain.color).chain(&chain.depth) {
+                for &t in &c.images {
+                    gpu.destroy_texture(t);
+                }
+            }
+        }
+        for p in self.panels.iter().flatten() {
+            for &t in &p.chain.images {
                 gpu.destroy_texture(t);
             }
         }
-        gpu.egl_binding();
+        gpu.enter();
         drop(self);
-        gpu.forget_current();
+        gpu.leave();
     }
 }
 
-impl Drop for Xr {
+impl<G: XrBackend> Drop for Xr<G> {
     fn drop(&mut self) {
         let fns = &self.fns;
         self.actions.destroy(fns);
@@ -1119,7 +1670,13 @@ impl Drop for Xr {
                 (fns.xrDestroyPassthroughFB)(p);
             }
             for chain in &self.chains {
-                (fns.xrDestroySwapchain)(chain.swapchain);
+                (fns.xrDestroySwapchain)(chain.color.swapchain);
+                if let Some(d) = &chain.depth {
+                    (fns.xrDestroySwapchain)(d.swapchain);
+                }
+            }
+            for p in self.panels.iter().flatten() {
+                (fns.xrDestroySwapchain)(p.chain.swapchain);
             }
             (fns.xrDestroySpace)(self.space);
             if self.running {
@@ -1127,27 +1684,6 @@ impl Drop for Xr {
             }
             (fns.xrDestroySession)(self.session);
             (fns.xrDestroyInstance)(self.instance);
-        }
-    }
-}
-
-/// An instance, and its session once there is one, destroyed if
-/// [`Xr::new`] gives up partway.
-struct Partial {
-    fns: Fns,
-    instance: XrInstance,
-    session: XrSession,
-}
-
-impl Drop for Partial {
-    fn drop(&mut self) {
-        // SAFETY: the handles are the ones `Xr::new` made; destroying the
-        // session or instance destroys what was made from them.
-        unsafe {
-            if self.session != NULL_HANDLE {
-                (self.fns.xrDestroySession)(self.session);
-            }
-            (self.fns.xrDestroyInstance)(self.instance);
         }
     }
 }

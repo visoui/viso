@@ -105,6 +105,14 @@ pub const XR_TYPE_SYSTEM_PASSTHROUGH_PROPERTIES_FB: XrStructureType = 1_000_118_
 pub const XR_TYPE_PASSTHROUGH_CREATE_INFO_FB: XrStructureType = 1_000_118_001;
 pub const XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB: XrStructureType = 1_000_118_002;
 pub const XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB: XrStructureType = 1_000_118_003;
+pub const XR_TYPE_COMPOSITION_LAYER_QUAD: XrStructureType = 36;
+pub const XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR: XrStructureType = 1_000_010_000;
+pub const XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR: XrStructureType = 1_000_025_000;
+pub const XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR: XrStructureType = 1_000_025_001;
+pub const XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR: XrStructureType = 1_000_025_002;
+pub const XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR: XrStructureType = 1_000_090_000;
+pub const XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR: XrStructureType = 1_000_090_001;
+pub const XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR: XrStructureType = 1_000_090_003;
 
 // Enumerations.
 pub const XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY: i32 = 1;
@@ -147,6 +155,9 @@ pub const XR_VIEW_STATE_ORIENTATION_VALID_BIT: XrFlags64 = 0x1;
 pub const XR_VIEW_STATE_POSITION_VALID_BIT: XrFlags64 = 0x2;
 pub const XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB: XrFlags64 = 0x1;
 pub const XR_PASSTHROUGH_CAPABILITY_BIT_FB: XrFlags64 = 0x1;
+pub const XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT: XrFlags64 = 0x2;
+pub const XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT: XrFlags64 = 0x8;
+pub const XR_EYE_VISIBILITY_BOTH: i32 = 0;
 
 pub const XR_MAX_EXTENSION_NAME_SIZE: usize = 128;
 pub const XR_MAX_APPLICATION_NAME_SIZE: usize = 128;
@@ -161,6 +172,12 @@ pub const XR_MAX_LOCALIZED_ACTION_NAME_SIZE: usize = 128;
 /// The `GL_SRGB8_ALPHA8` and `GL_RGBA8` swapchain formats.
 pub const GL_SRGB8_ALPHA8: i64 = 0x8C43;
 pub const GL_RGBA8: i64 = 0x8058;
+/// The `GL_DEPTH_COMPONENT32F` swapchain format.
+pub const GL_DEPTH_COMPONENT32F: i64 = 0x8CAC;
+/// The `VkFormat`s a Vulkan session's swapchains are made in.
+pub const VK_FORMAT_R8G8B8A8_SRGB: i64 = 43;
+pub const VK_FORMAT_B8G8R8A8_SRGB: i64 = 50;
+pub const VK_FORMAT_D32_SFLOAT: i64 = 126;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -732,6 +749,102 @@ pub struct XrPassthroughLayerCreateInfoFB {
     pub purpose: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct XrExtent2Df {
+    pub width: f32,
+    pub height: f32,
+}
+
+/// A flat rectangle in the world showing a swapchain image.
+#[repr(C)]
+pub struct XrCompositionLayerQuad {
+    pub ty: XrStructureType,
+    pub next: *const c_void,
+    pub layerFlags: XrFlags64,
+    pub space: XrSpace,
+    pub eyeVisibility: i32,
+    pub subImage: XrSwapchainSubImage,
+    pub pose: XrPosef,
+    pub size: XrExtent2Df,
+}
+
+/// `XR_KHR_composition_layer_depth`'s, chained to a projection view: the
+/// view's depth image and the distances its depth range maps from.
+#[repr(C)]
+pub struct XrCompositionLayerDepthInfoKHR {
+    pub ty: XrStructureType,
+    pub next: *const c_void,
+    pub subImage: XrSwapchainSubImage,
+    pub minDepth: f32,
+    pub maxDepth: f32,
+    pub nearZ: f32,
+    pub farZ: f32,
+}
+
+/// A Vulkan session's swapchain image.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct XrSwapchainImageVulkanKHR {
+    pub ty: XrStructureType,
+    pub next: *mut c_void,
+    pub image: u64,
+}
+
+#[repr(C)]
+pub struct XrGraphicsRequirementsVulkanKHR {
+    pub ty: XrStructureType,
+    pub next: *mut c_void,
+    pub minApiVersionSupported: XrVersion,
+    pub maxApiVersionSupported: XrVersion,
+}
+
+/// `XR_KHR_vulkan_enable2`'s: the Vulkan instance the runtime makes.
+#[repr(C)]
+pub struct XrVulkanInstanceCreateInfoKHR {
+    pub ty: XrStructureType,
+    pub next: *const c_void,
+    pub systemId: XrSystemId,
+    pub createFlags: XrFlags64,
+    pub pfnGetInstanceProcAddr: *const c_void,
+    pub vulkanCreateInfo: *const c_void,
+    pub vulkanAllocator: *const c_void,
+}
+
+/// `XR_KHR_vulkan_enable2`'s: the Vulkan device the runtime makes.
+#[repr(C)]
+pub struct XrVulkanDeviceCreateInfoKHR {
+    pub ty: XrStructureType,
+    pub next: *const c_void,
+    pub systemId: XrSystemId,
+    pub createFlags: XrFlags64,
+    pub pfnGetInstanceProcAddr: *const c_void,
+    pub vulkanPhysicalDevice: *mut c_void,
+    pub vulkanCreateInfo: *const c_void,
+    pub vulkanAllocator: *const c_void,
+}
+
+#[repr(C)]
+pub struct XrVulkanGraphicsDeviceGetInfoKHR {
+    pub ty: XrStructureType,
+    pub next: *const c_void,
+    pub systemId: XrSystemId,
+    pub vulkanInstance: *mut c_void,
+}
+
+/// A Vulkan session's graphics: the instance, physical device, device and
+/// queue it submits on.
+#[repr(C)]
+pub struct XrGraphicsBindingVulkanKHR {
+    pub ty: XrStructureType,
+    pub next: *const c_void,
+    pub instance: *mut c_void,
+    pub physicalDevice: *mut c_void,
+    pub device: *mut c_void,
+    pub queueFamilyIndex: u32,
+    pub queueIndex: u32,
+}
+
 /// `XR_KHR_loader_init_android`'s: the VM and application context the
 /// loader finds the runtime through.
 #[repr(C)]
@@ -835,7 +948,7 @@ entry_points! {
     xrEnumerateSwapchainFormats: fn(XrSession, u32, *mut u32, *mut i64);
     xrCreateSwapchain: fn(XrSession, *const XrSwapchainCreateInfo, *mut XrSwapchain);
     xrDestroySwapchain: fn(XrSwapchain);
-    xrEnumerateSwapchainImages: fn(XrSwapchain, u32, *mut u32, *mut XrSwapchainImageOpenGLESKHR);
+    xrEnumerateSwapchainImages: fn(XrSwapchain, u32, *mut u32, *mut c_void);
     xrAcquireSwapchainImage: fn(XrSwapchain, *const XrSwapchainImageAcquireInfo, *mut u32);
     xrWaitSwapchainImage: fn(XrSwapchain, *const XrSwapchainImageWaitInfo);
     xrReleaseSwapchainImage: fn(XrSwapchain, *const XrSwapchainImageReleaseInfo);
@@ -867,6 +980,10 @@ entry_points! {
     xrCreatePassthroughLayerFB: fn(XrSession, *const XrPassthroughLayerCreateInfoFB, *mut XrPassthroughLayerFB);
     xrDestroyPassthroughLayerFB: fn(XrPassthroughLayerFB);
     xrPassthroughLayerResumeFB: fn(XrPassthroughLayerFB);
+    xrGetVulkanGraphicsRequirements2KHR: fn(XrInstance, XrSystemId, *mut XrGraphicsRequirementsVulkanKHR);
+    xrCreateVulkanInstanceKHR: fn(XrInstance, *const XrVulkanInstanceCreateInfoKHR, *mut *mut c_void, *mut i32);
+    xrGetVulkanGraphicsDevice2KHR: fn(XrInstance, *const XrVulkanGraphicsDeviceGetInfoKHR, *mut *mut c_void);
+    xrCreateVulkanDeviceKHR: fn(XrInstance, *const XrVulkanDeviceCreateInfoKHR, *mut *mut c_void, *mut i32);
 }
 
 /// The entry points of the extensions a session may go without.
@@ -882,6 +999,10 @@ pub const OPTIONAL: &[&str] = &[
     "xrCreatePassthroughLayerFB",
     "xrDestroyPassthroughLayerFB",
     "xrPassthroughLayerResumeFB",
+    "xrGetVulkanGraphicsRequirements2KHR",
+    "xrCreateVulkanInstanceKHR",
+    "xrGetVulkanGraphicsDevice2KHR",
+    "xrCreateVulkanDeviceKHR",
 ];
 
 /// A fixed-size C string field holding `s`, truncated to fit.
@@ -968,6 +1089,20 @@ mod tests {
         assert_eq!(size_of::<XrSwapchainImageWaitInfo>(), 24);
         assert_eq!(size_of::<XrLoaderInitInfoAndroidKHR>(), 32);
         assert_eq!(size_of::<XrInstanceCreateInfoAndroidKHR>(), 32);
+        assert_eq!(size_of::<XrCompositionLayerQuad>(), 112);
+        assert_eq!(offset_of!(XrCompositionLayerQuad, eyeVisibility), 32);
+        assert_eq!(offset_of!(XrCompositionLayerQuad, subImage), 40);
+        assert_eq!(offset_of!(XrCompositionLayerQuad, pose), 72);
+        assert_eq!(offset_of!(XrCompositionLayerQuad, size), 100);
+        assert_eq!(size_of::<XrCompositionLayerDepthInfoKHR>(), 64);
+        assert_eq!(offset_of!(XrCompositionLayerDepthInfoKHR, minDepth), 48);
+        assert_eq!(size_of::<XrSwapchainImageVulkanKHR>(), 24);
+        assert_eq!(size_of::<XrGraphicsRequirementsVulkanKHR>(), 32);
+        assert_eq!(size_of::<XrVulkanInstanceCreateInfoKHR>(), 56);
+        assert_eq!(size_of::<XrVulkanDeviceCreateInfoKHR>(), 64);
+        assert_eq!(size_of::<XrVulkanGraphicsDeviceGetInfoKHR>(), 32);
+        assert_eq!(size_of::<XrGraphicsBindingVulkanKHR>(), 48);
+        assert_eq!(offset_of!(XrGraphicsBindingVulkanKHR, queueIndex), 44);
     }
 
     /// The constants as the headers define them.
@@ -1063,5 +1198,19 @@ mod tests {
         assert_eq!(XR_MAX_ACTION_NAME_SIZE as i64, 64);
         assert_eq!(XR_MAX_LOCALIZED_ACTION_NAME_SIZE as i64, 128);
         assert_eq!(XR_MAX_RUNTIME_NAME_SIZE as i64, 128);
+        assert_eq!(XR_TYPE_COMPOSITION_LAYER_QUAD as i64, 36);
+        assert_eq!(XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR as i64, 1000010000);
+        assert_eq!(XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR as i64, 1000025000);
+        assert_eq!(XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR as i64, 1000025001);
+        assert_eq!(XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR as i64, 1000025002);
+        assert_eq!(XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR as i64, 1000090000);
+        assert_eq!(XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR as i64, 1000090001);
+        assert_eq!(
+            XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR as i64,
+            1000090003
+        );
+        assert_eq!(XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT as i64, 2);
+        assert_eq!(XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT as i64, 8);
+        assert_eq!(XR_EYE_VISIBILITY_BOTH as i64, 0);
     }
 }

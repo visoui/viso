@@ -66,9 +66,45 @@ pub fn eye_camera(pose: Pose, fov: Fov, near: f32) -> Camera {
     }
 }
 
+/// The distances, in metres, an eye's depth image maps from as `camera`
+/// draws it, as a compositor reads one (`XrCompositionLayerDepthInfoKHR`'s
+/// `nearZ` and `farZ`): the distance at depth 0 and the one at depth 1.
+/// The depth is reversed, so the first is the far plane's (infinite for a
+/// camera without one) and the second the near plane's.
+pub fn depth_distances(camera: &Camera) -> (f32, f32) {
+    // The near plane as `Camera::view_proj` clamps it.
+    (camera.far, camera.near.max(1e-4))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_depth_distances_are_where_the_projection_puts_depth_0_and_1() {
+        let fov = Fov {
+            left: -0.8,
+            right: 0.7,
+            down: -0.75,
+            up: 0.8,
+        };
+        let depth_at = |c: &Camera, d: f32| {
+            let p = c.eye + (c.target - c.eye).normalize() * d;
+            c.view_proj(1.0).transform_point(p).z
+        };
+        // Without a far plane: 1 at the near plane, 0 only at infinity,
+        // near / d between.
+        let c = eye_camera(Pose::default(), fov, 0.05);
+        let (at0, at1) = depth_distances(&c);
+        assert_eq!(at0, f32::INFINITY);
+        assert!((depth_at(&c, at1) - 1.0).abs() < 1e-5);
+        assert!((depth_at(&c, 10.0) - 0.05 / 10.0).abs() < 1e-6);
+        // With one: 0 at it.
+        let c = Camera { far: 100.0, ..c };
+        let (at0, at1) = depth_distances(&c);
+        assert!(depth_at(&c, at0).abs() < 1e-5);
+        assert!((depth_at(&c, at1) - 1.0).abs() < 1e-5);
+    }
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-5

@@ -925,7 +925,7 @@ impl VulkanBackend {
                 .push_next(&mut present_id_on)
                 .push_next(&mut present_wait_on);
         }
-        let device = match host.as_deref_mut() {
+        let device = match host {
             Some(host) => {
                 let raw = host
                     .create_device(
