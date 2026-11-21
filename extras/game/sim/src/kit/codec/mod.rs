@@ -1,5 +1,5 @@
 //! Compressed sound files decoded in-repo: MP3 (MPEG-1, 2 and 2.5 Layer
-//! III), FLAC and Ogg Vorbis.
+//! III), FLAC, Ogg Vorbis and Ogg Opus.
 //!
 //! The decoders read untrusted bytes, so they are total: malformed input is
 //! an error, never a panic, and nothing is allocated at a size taken from a
@@ -12,11 +12,14 @@
 //! when it is made: `next` and `seek` allocate nothing and take no lock, so
 //! an audio callback runs them. A decoder is handed the file's bytes on every
 //! call and holds no reference to them. A seek gives exactly the samples a
-//! decode from the start gives from there on.
+//! decode from the start gives from there on, but for Opus: its decoder
+//! carries state across packets, so it decodes a pre-roll before the target
+//! and converges on those samples instead.
 
 mod flac;
 mod mp3;
 mod ogg;
+mod opus;
 #[cfg(test)]
 mod tests;
 mod vorbis;
@@ -27,6 +30,7 @@ use core::fmt;
 
 use flac::{FlacDecoder, FlacStream};
 use mp3::{Mp3Decoder, Mp3Stream};
+use opus::{OpusDecoder, OpusStream};
 use vorbis::{VorbisDecoder, VorbisStream};
 
 /// A compressed format.
@@ -35,6 +39,7 @@ pub enum Codec {
     Mp3,
     Flac,
     Vorbis,
+    Opus,
 }
 
 impl Codec {
@@ -44,15 +49,20 @@ impl Codec {
             Codec::Mp3 => "MP3",
             Codec::Flac => "FLAC",
             Codec::Vorbis => "Ogg Vorbis",
+            Codec::Opus => "Ogg Opus",
         }
     }
 }
 
-/// The format `bytes` are in, from their signature: an Ogg page, the FLAC
-/// marker, or confirmed MP3 frames, each after any leading ID3v2 tag.
+/// The format `bytes` are in, from their signature: an Ogg page, Opus when
+/// its first packet is an Opus header, the FLAC marker, or confirmed MP3
+/// frames, each after any leading ID3v2 tag.
 pub fn sniff(bytes: &[u8]) -> Option<Codec> {
     if bytes.starts_with(b"OggS") {
-        return Some(Codec::Vorbis);
+        let opus = ogg::parse_page(bytes, 0)
+            .and_then(|p| bytes.get(p.body..p.end))
+            .is_some_and(|body| body.starts_with(b"OpusHead"));
+        return Some(if opus { Codec::Opus } else { Codec::Vorbis });
     }
     if flac::looks_like_flac(bytes) {
         return Some(Codec::Flac);
@@ -83,7 +93,9 @@ pub enum CodecError {
 impl fmt::Display for CodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CodecError::UnknownFormat => f.write_str("not an MP3, FLAC or Ogg Vorbis file"),
+            CodecError::UnknownFormat => {
+                f.write_str("not an MP3, FLAC, Ogg Vorbis or Ogg Opus file")
+            }
             CodecError::Truncated => f.write_str("the file is cut short"),
             CodecError::BadHeader(what) => write!(f, "a bad header: {what}"),
             CodecError::Unsupported(what) => write!(f, "not supported: {what}"),
@@ -171,6 +183,7 @@ enum Inner {
     Mp3(Mp3Stream),
     Flac(FlacStream),
     Vorbis(VorbisStream),
+    Opus(OpusStream),
 }
 
 impl Stream {
@@ -197,6 +210,7 @@ impl Stream {
             Codec::Mp3 => Inner::Mp3(Mp3Stream::open(bytes, &limits)?),
             Codec::Flac => Inner::Flac(FlacStream::open(bytes, &limits)?),
             Codec::Vorbis => Inner::Vorbis(VorbisStream::open(bytes, &limits)?),
+            Codec::Opus => Inner::Opus(OpusStream::open(bytes, &limits)?),
         };
         Ok(Stream { inner })
     }
@@ -206,6 +220,7 @@ impl Stream {
             Inner::Mp3(_) => Codec::Mp3,
             Inner::Flac(_) => Codec::Flac,
             Inner::Vorbis(_) => Codec::Vorbis,
+            Inner::Opus(_) => Codec::Opus,
         }
     }
 
@@ -215,6 +230,7 @@ impl Stream {
             Inner::Mp3(s) => s.rate(),
             Inner::Flac(s) => s.rate(),
             Inner::Vorbis(s) => s.rate(),
+            Inner::Opus(s) => s.rate(),
         }
     }
 
@@ -223,6 +239,7 @@ impl Stream {
             Inner::Mp3(s) => s.channels(),
             Inner::Flac(s) => s.channels(),
             Inner::Vorbis(s) => s.channels(),
+            Inner::Opus(s) => s.channels(),
         }
     }
 
@@ -232,6 +249,7 @@ impl Stream {
             Inner::Mp3(s) => s.frames(),
             Inner::Flac(s) => s.frames(),
             Inner::Vorbis(s) => s.frames(),
+            Inner::Opus(s) => s.frames(),
         }
     }
 
@@ -241,6 +259,7 @@ impl Stream {
             Inner::Mp3(s) => s.max_block(),
             Inner::Flac(s) => s.max_block(),
             Inner::Vorbis(s) => s.max_block(),
+            Inner::Opus(s) => s.max_block(),
         }
     }
 }
@@ -257,6 +276,7 @@ enum DecoderInner {
     Mp3(Box<Mp3Decoder>),
     Flac(Box<FlacDecoder>),
     Vorbis(Box<VorbisDecoder>),
+    Opus(Box<OpusDecoder>),
 }
 
 impl fmt::Debug for StreamDecoder {
@@ -265,6 +285,7 @@ impl fmt::Debug for StreamDecoder {
             DecoderInner::Mp3(_) => Codec::Mp3,
             DecoderInner::Flac(_) => Codec::Flac,
             DecoderInner::Vorbis(_) => Codec::Vorbis,
+            DecoderInner::Opus(_) => Codec::Opus,
         };
         f.debug_struct("StreamDecoder")
             .field("codec", &codec)
@@ -279,6 +300,7 @@ impl StreamDecoder {
             Inner::Mp3(s) => DecoderInner::Mp3(Box::new(Mp3Decoder::new(s))),
             Inner::Flac(s) => DecoderInner::Flac(Box::new(FlacDecoder::new(s))),
             Inner::Vorbis(s) => DecoderInner::Vorbis(Box::new(VorbisDecoder::new(s))),
+            Inner::Opus(s) => DecoderInner::Opus(Box::new(OpusDecoder::new(s))),
         };
         StreamDecoder { inner }
     }
@@ -293,6 +315,7 @@ impl StreamDecoder {
             (DecoderInner::Mp3(d), Inner::Mp3(s)) => d.seek(s, bytes, frame),
             (DecoderInner::Flac(d), Inner::Flac(s)) => d.seek(s, frame),
             (DecoderInner::Vorbis(d), Inner::Vorbis(s)) => d.seek(s, bytes, frame),
+            (DecoderInner::Opus(d), Inner::Opus(s)) => d.seek(s, bytes, frame),
             _ => return Err(CodecError::Corrupt("a decoder of another stream")),
         }
         Ok(())
@@ -313,6 +336,7 @@ impl StreamDecoder {
             (DecoderInner::Mp3(d), Inner::Mp3(s)) => d.next(s, bytes),
             (DecoderInner::Flac(d), Inner::Flac(s)) => d.next(s, bytes),
             (DecoderInner::Vorbis(d), Inner::Vorbis(s)) => d.next(s, bytes),
+            (DecoderInner::Opus(d), Inner::Opus(s)) => d.next(s, bytes),
             _ => Err(CodecError::Corrupt("a decoder of another stream")),
         }
     }
@@ -323,6 +347,7 @@ impl StreamDecoder {
             DecoderInner::Mp3(d) => d.position(),
             DecoderInner::Flac(d) => d.position(),
             DecoderInner::Vorbis(d) => d.position(),
+            DecoderInner::Opus(d) => d.position(),
         }
     }
 }

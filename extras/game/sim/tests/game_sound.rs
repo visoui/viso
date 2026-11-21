@@ -506,37 +506,45 @@ fn a_stop_is_never_dropped_however_many_sounds_follow() {
 }
 
 #[test]
-fn an_ogg_vorbis_sound_plays_and_an_opus_one_is_refused() {
+fn ogg_vorbis_and_ogg_opus_sounds_play() {
     use viso_dsl::assets::AssetFormat;
-    use viso_game::kit::{SoundError, decode_sound};
+    use viso_game::kit::decode_sound;
+    // Each sounds its 440 Hz: some 176 sign changes in a fifth of a second.
+    let crossings = |clip| {
+        let mut synth = Synth::new(48000.0);
+        synth.set_bank(Arc::new(ClipBank::new([(7, clip)])));
+        synth.play(&Cue::new(
+            Sound::Clip {
+                id: 7,
+                looped: false,
+                fade: 0.0,
+            },
+            Bus::SFX,
+        ));
+        let mut out = vec![0.0; 9600 * 2];
+        synth.render(&mut out, 2);
+        let left: Vec<f32> = out.iter().step_by(2).copied().skip(480).collect();
+        left.windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count()
+    };
+
     let vorbis = include_bytes!("sounds/tone.ogg");
     assert_eq!(AssetFormat::sniff(vorbis), Some(AssetFormat::Ogg));
     let clip = decode_sound(vorbis).expect("a Vorbis clip");
     assert_eq!((clip.rate(), clip.channels()), (22050.0, 2));
     // A quarter of a second, give or take the encoder's padding.
     assert!((clip.seconds() - 0.25).abs() < 0.03, "{}", clip.seconds());
-
-    // It sounds its 440 Hz: some 176 sign changes in a fifth of a second.
-    let mut synth = Synth::new(48000.0);
-    synth.set_bank(Arc::new(ClipBank::new([(7, clip)])));
-    synth.play(&Cue::new(
-        Sound::Clip {
-            id: 7,
-            looped: false,
-            fade: 0.0,
-        },
-        Bus::SFX,
-    ));
-    let mut out = vec![0.0; 9600 * 2];
-    synth.render(&mut out, 2);
-    let left: Vec<f32> = out.iter().step_by(2).copied().skip(480).collect();
-    let crossings = left
-        .windows(2)
-        .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
-        .count();
-    assert!((150..200).contains(&crossings), "{crossings} crossings");
+    let n = crossings(clip);
+    assert!((150..200).contains(&n), "Vorbis: {n} crossings");
 
     let opus = include_bytes!("sounds/tone.opus");
     assert_eq!(AssetFormat::sniff(opus), Some(AssetFormat::Ogg));
-    assert_eq!(decode_sound(opus).err(), Some(SoundError::Opus));
+    let clip = decode_sound(opus).expect("an Opus clip");
+    // Opus always decodes at 48 kHz; the pre-skip and the end padding are
+    // trimmed to the quarter second encoded.
+    assert_eq!((clip.rate(), clip.channels()), (48000.0, 1));
+    assert!((clip.seconds() - 0.25).abs() < 1e-6, "{}", clip.seconds());
+    let n = crossings(clip);
+    assert!((150..200).contains(&n), "Opus: {n} crossings");
 }

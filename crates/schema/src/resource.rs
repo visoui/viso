@@ -82,7 +82,7 @@ pub enum AssetFormat {
     Gltf,
     /// A RIFF WAVE sound: integer PCM or float samples.
     Wav,
-    /// An Ogg sound: Vorbis (an Opus stream is told apart and refused).
+    /// An Ogg sound: Vorbis or Opus.
     Ogg,
     /// An MPEG audio Layer III sound.
     Mp3,

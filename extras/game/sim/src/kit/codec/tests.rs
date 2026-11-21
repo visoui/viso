@@ -18,9 +18,11 @@ const VORBIS: &[u8] = include_bytes!("../../../tests/sounds/codec/vorbis_stereo.
 const VORBIS_REF: &[u8] = include_bytes!("../../../tests/sounds/codec/vorbis_stereo.s16");
 const TONE: &[u8] = include_bytes!("../../../tests/sounds/tone.ogg");
 const TONE_REF: &[u8] = include_bytes!("../../../tests/sounds/codec/vorbis_tone.s16");
+const OPUS: &[u8] = include_bytes!("../../../tests/sounds/tone.opus");
+const OPUS_REF: &[u8] = include_bytes!("../../../tests/sounds/codec/opus_tone.s16");
 
 /// Every fixture, by name.
-const FILES: [(&str, &[u8]); 8] = [
+const FILES: [(&str, &[u8]); 9] = [
     ("mp3 cbr", MP3_CBR),
     ("mp3 vbr", MP3_VBR),
     ("mp3 mpeg-2", MP3_MPEG2),
@@ -29,6 +31,7 @@ const FILES: [(&str, &[u8]); 8] = [
     ("flac 24", FLAC24),
     ("vorbis", VORBIS),
     ("vorbis tone", TONE),
+    ("opus tone", OPUS),
 ];
 
 fn s16(bytes: &[u8]) -> Vec<f32> {
@@ -126,6 +129,36 @@ fn vorbis_matches_its_reference_decode() {
     assert!((seconds - 0.25).abs() < 0.03, "{seconds}");
 }
 
+#[test]
+fn opus_matches_its_reference_decode() {
+    assert_eq!(sniff(OPUS), Some(Codec::Opus));
+    let stream = Stream::open(OPUS, Limits::default()).expect("a stream");
+    assert_eq!(stream.codec(), Codec::Opus);
+    let audio = whole(OPUS);
+    // Hybrid packets, then SILK ones; the reference is libopus's decode
+    // through ffmpeg, which trims the pre-skip and the end the same way.
+    assert_eq!((audio.rate, audio.channels), (48_000, 1));
+    assert_eq!(audio.frames() as u64, stream.frames());
+    let reference = s16(OPUS_REF);
+    assert_eq!(audio.samples.len(), reference.len());
+    let off = worst(&audio.samples, &reference);
+    assert!(off < 1.5e-4, "off by {off}");
+    let seconds = audio.frames() as f32 / 48_000.0;
+    assert!((seconds - 0.25).abs() < 0.01, "{seconds}");
+
+    // The header's output gain scales every sample.
+    let mut quieter = OPUS.to_vec();
+    let head = quieter.windows(8).position(|w| w == b"OpusHead").unwrap();
+    quieter[head + 16..head + 18].copy_from_slice(&(-6i16 * 256).to_le_bytes());
+    repair_ogg_checksums(&mut quieter);
+    let gain = 10f32.powf(-6.0 / 20.0);
+    let scaled = whole(&quieter).samples;
+    assert_eq!(scaled.len(), audio.samples.len());
+    for (&s, &v) in scaled.iter().zip(&audio.samples) {
+        assert!((s - v * gain).abs() <= 1e-6, "{s} against {v}");
+    }
+}
+
 /// The samples from `stream` read on from wherever its decoder is.
 fn rest(decoder: &mut StreamDecoder, stream: &Stream, bytes: &[u8]) -> Vec<f32> {
     let mut out = Vec::new();
@@ -198,6 +231,8 @@ fn a_vorbis_seek_from_any_packet_gives_what_decoding_through_does() {
 fn every_format_is_sniffed() {
     assert_eq!(sniff(FLAC16), Some(Codec::Flac));
     assert_eq!(sniff(b"OggS\0\x02"), Some(Codec::Vorbis));
+    assert_eq!(sniff(OPUS), Some(Codec::Opus));
+    assert_eq!(sniff(TONE), Some(Codec::Vorbis));
     assert_eq!(sniff(b""), None);
     assert_eq!(sniff(b"not audio at all, really quite long garbage"), None);
     // An ID3v2 tag before a FLAC marker is still FLAC.
@@ -316,8 +351,8 @@ fn repair_ogg_checksums(bytes: &mut [u8]) {
 #[test]
 fn flipped_bits_behind_valid_ogg_checksums_never_panic() {
     let mut rng = Lcg(0xface_b00c);
-    for file in [VORBIS, TONE] {
-        for _ in 0..120 {
+    for (file, rounds) in [(VORBIS, 120), (TONE, 120), (OPUS, 40)] {
+        for _ in 0..rounds {
             let mut bytes = file.to_vec();
             for _ in 0..1 + rng.next() % 4 {
                 // Past the first page, so the stream is still found.
@@ -354,6 +389,12 @@ fn lying_headers_are_refused_or_bounded() {
         Stream::open(VORBIS, mono),
         Err(CodecError::TooLarge(_))
     ));
+    // An Opus header claiming 255 channels in the one-stream family.
+    let mut wide_opus = OPUS.to_vec();
+    let head = wide_opus.windows(8).position(|w| w == b"OpusHead").unwrap();
+    wide_opus[head + 9] = 255;
+    repair_ogg_checksums(&mut wide_opus);
+    assert!(Stream::open(&wide_opus, Limits::default()).is_err());
     // A Vorbis identification header claiming 255 channels.
     let mut wide = VORBIS.to_vec();
     let ident = wide.windows(7).position(|w| w == b"\x01vorbis").unwrap();

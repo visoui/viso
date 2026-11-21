@@ -1,4 +1,5 @@
-//! Sampled sounds: the WAV, MP3, FLAC and Ogg Vorbis files a package names
+//! Sampled sounds: the WAV, MP3, FLAC, Ogg Vorbis and Ogg Opus files a
+//! package names
 //! with `asset("….wav")`, decoded into [`Clip`]s of float samples, gathered
 //! into a [`ClipBank`] the synthesizer plays them from, and handed to the
 //! audio thread through a [`BankSlot`] without a lock or an allocation
@@ -8,7 +9,7 @@
 //! as it is and decoded as it plays: each voice reads it forward through a
 //! [`Cursor`], a few integer steps a frame, so a long track streams from
 //! its compressed bytes instead of being decoded into memory whole. An MP3,
-//! FLAC or Vorbis file longer than [`STREAMED_AFTER`] seconds is kept the
+//! FLAC, Vorbis or Opus file longer than [`STREAMED_AFTER`] seconds is kept the
 //! same way: each voice playing it takes one of the decoders made for it
 //! when it loaded and decodes it a block at a time, seeking when it loops
 //! or resumes; shorter ones are decoded whole.
@@ -28,7 +29,7 @@ use super::music::Score;
 pub const MAX_CLIP_FRAMES: usize = 48_000 * 600;
 /// The longest clip kept compressed, in frames: an hour at 48 kHz.
 pub const MAX_STREAMED_FRAMES: usize = 48_000 * 3600;
-/// The seconds past which an MP3, FLAC or Vorbis file is kept compressed
+/// The seconds past which an MP3, FLAC, Vorbis or Opus file is kept compressed
 /// and decoded as it plays.
 pub const STREAMED_AFTER: f32 = 20.0;
 /// The voices that can play one compressed clip at once.
@@ -608,9 +609,7 @@ impl fmt::Display for WavError {
 pub enum SoundError {
     /// A WAV file that did not decode.
     Wav(WavError),
-    /// An Ogg Opus stream: the game plays Ogg Vorbis.
-    Opus,
-    /// An MP3, FLAC or Vorbis file that did not decode, and why.
+    /// An MP3, FLAC, Vorbis or Opus file that did not decode, and why.
     Codec(CodecError),
     /// No channel, or a rate of 0.
     Shape,
@@ -623,9 +622,6 @@ impl fmt::Display for SoundError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SoundError::Wav(e) => e.fmt(f),
-            SoundError::Opus => {
-                f.write_str("an Ogg Opus sound: the game plays WAV, MP3, FLAC and Ogg Vorbis")
-            }
             SoundError::Codec(e) => write!(f, "a sound that does not decode: {e}"),
             SoundError::Shape => f.write_str("a sound without channels or rate"),
             SoundError::TooLong => {
@@ -641,15 +637,15 @@ impl From<WavError> for SoundError {
     }
 }
 
-/// Decodes the sound file `bytes` — WAV, MP3, FLAC or Ogg Vorbis, told by
+/// Decodes the sound file `bytes` — WAV, MP3, FLAC, Ogg Vorbis or Ogg Opus, told by
 /// its bytes — into a clip of its first two channels, more dropped, mono
 /// kept mono. A compressed file longer than [`STREAMED_AFTER`] seconds is
 /// kept compressed and decoded as it plays.
 ///
 /// # Errors
 ///
-/// [`SoundError`]: none of those formats, an Opus stream, a file that does
-/// not decode, or one too long.
+/// [`SoundError`]: none of those formats, a file that does not decode, or
+/// one too long.
 pub fn decode_sound(bytes: &[u8]) -> Result<Clip, SoundError> {
     decode_sound_after(bytes, STREAMED_AFTER)
 }
@@ -669,14 +665,6 @@ pub fn stream_sound(bytes: &[u8]) -> Result<Clip, SoundError> {
 pub(crate) fn decode_sound_after(bytes: &[u8], streamed_after: f32) -> Result<Clip, SoundError> {
     if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
         return Ok(decode_wav(bytes)?);
-    }
-    // The first Ogg page holds the stream's identification header alone.
-    if bytes.starts_with(b"OggS")
-        && bytes[..bytes.len().min(64)]
-            .windows(8)
-            .any(|w| w == b"OpusHead")
-    {
-        return Err(SoundError::Opus);
     }
     let limits = Limits {
         max_frames: MAX_STREAMED_FRAMES,
