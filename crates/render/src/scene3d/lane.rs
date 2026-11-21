@@ -2962,7 +2962,8 @@ impl SceneLane {
     }
 
     /// Cut still mesh `id` into clusters on the device, when it is large
-    /// enough to be culled by them.
+    /// enough to be culled by them and the backend culls on the GPU; one
+    /// that cannot never pays for them.
     fn cluster<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -2970,7 +2971,7 @@ impl SceneLane {
         vertices: &[SceneVertex],
         indices: &[u32],
     ) {
-        if indices.len() / 3 < CLUSTER_MESH_TRIANGLES {
+        if indices.len() / 3 < CLUSTER_MESH_TRIANGLES || self.cull_kernels(backend).is_none() {
             return;
         }
         let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
