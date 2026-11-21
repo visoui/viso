@@ -2918,6 +2918,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-game-multibody"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "viso-behavior",
+ "viso-dsl",
+ "viso-game",
+ "viso-game-rigid",
+]
+
+[[package]]
 name = "viso-game-race"
 version = "0.0.0"
 dependencies = [

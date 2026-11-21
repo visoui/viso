@@ -41,6 +41,7 @@ members = [
     "extras/game/sim",
     "extras/game/view",
     "extras/game/brains",
+    "extras/game/multibody",
     "extras/game/race",
     "extras/game/server",
     "extras/game/rigid",
@@ -143,6 +144,7 @@ viso-editors = { path = "extras/editors", version = "0.0.0" }
 viso-game = { path = "extras/game/sim", version = "0.0.0" }
 viso-game-view = { path = "extras/game/view", version = "0.0.0" }
 viso-game-brains = { path = "extras/game/brains", version = "0.0.0" }
+viso-game-multibody = { path = "extras/game/multibody", version = "0.0.0" }
 viso-game-race = { path = "extras/game/race", version = "0.0.0" }
 viso-game-server = { path = "extras/game/server", version = "0.0.0" }
 viso-game-rigid = { path = "extras/game/rigid", version = "0.0.0" }

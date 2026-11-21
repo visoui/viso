@@ -681,6 +681,16 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso-dsl", "viso-game"],
             },
         ),
+        // Articulated multibody dynamics: a physics server stepped beside
+        // the rigid one in the Physics phase.
+        (
+            "viso-game-multibody",
+            Allowed {
+                dir: "extras/game/multibody",
+                deps: &["viso-behavior", "viso-game"],
+                dev: &["viso-dsl", "viso-game", "viso-game-rigid"],
+            },
+        ),
         // The game on a view: the session host, `GameViewport`, the World as
         // a scene, the audio device and the headless sheet. Its tests drive
         // the facade headless.

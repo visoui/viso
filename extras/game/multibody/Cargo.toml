@@ -1,0 +1,22 @@
+[package]
+name = "viso-game-multibody"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Articulated multibody dynamics for a game: trees of links in reduced
+# coordinates, stepped beside the rigid server, with joint limits, drives,
+# tendons and contact with the static world.
+[dependencies]
+libm = { workspace = true }
+viso-behavior = { workspace = true }
+viso-game = { workspace = true }
+
+[dev-dependencies]
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+viso-game-rigid = { workspace = true }
+
+[lints]
+workspace = true
