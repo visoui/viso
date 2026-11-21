@@ -465,7 +465,7 @@ mod tests {
     #[test]
     fn manifest_enumerates_the_standard_builtins() {
         let m = standard_manifest();
-        assert_eq!(m.entries().len(), 17);
+        assert_eq!(m.entries().len(), 18);
         assert!(m.entry(PipelineFamily::SolidRect).is_some());
         assert!(m.entry(PipelineFamily::Image).is_some());
         assert!(m.entry(PipelineFamily::MaskComposite).is_some());
@@ -483,6 +483,7 @@ mod tests {
         assert!(m.entry(PipelineFamily::AdvancedBlend).is_some());
         assert!(m.entry(PipelineFamily::OutputEncode).is_some());
         assert!(m.entry(PipelineFamily::LineMesh).is_some());
+        assert!(m.entry(PipelineFamily::CurveText).is_some());
     }
 
     /// The rule that default UI does not globally enable MSAA, stated as the

@@ -3590,7 +3590,7 @@ pub fn every_ir() -> Vec<ShaderIr> {
 }
 
 /// Every built-in's IR, in [`PrimitiveKind`] declaration order.
-pub fn builtin_irs() -> [ShaderIr; 18] {
+pub fn builtin_irs() -> [ShaderIr; 19] {
     [
         quad_ir(),
         image_ir(),
@@ -3610,6 +3610,7 @@ pub fn builtin_irs() -> [ShaderIr; 18] {
         scene_ir(),
         output_encode_ir(),
         line_mesh_ir(),
+        curves_ir(),
     ]
 }
 
@@ -4991,35 +4992,41 @@ if (hb > 0u && vb > 0u) {
     float4 e = tex.sample(samp, curve_at(1u + band, row0, texels));
     uint start = curve_word0(e);
     uint n = curve_word1(e);
-    for (uint k = 0u; k < n; k++) {
+    // A curve wholly behind the ray ends the walk: the loop's bound comes
+    // down to where it is.
+    uint n_end = n;
+    for (uint k = 0u; k < n_end; k++) {
         float4 pr = tex.sample(samp, curve_at(start + k / 2u, row0, texels));
         uint c = (k & 1u) == 0u ? curve_word0(pr) : curve_word1(pr);
         float2 p1 = (curve_point(tex.sample(samp, curve_at(c, row0, texels))) - uv) * ppu;
         float2 p2 = (curve_point(tex.sample(samp, curve_at(c + 1u, row0, texels))) - uv) * ppu;
         float2 p3 = (curve_point(tex.sample(samp, curve_at(c + 2u, row0, texels))) - uv) * ppu;
         if (max(max(p1.x, p2.x), p3.x) < -0.5) {
-            break;
+            n_end = k;
+        } else {
+            float2 r = curve_ray(p1, p2, p3);
+            cov_x += r.x;
+            wgt_x = max(wgt_x, r.y);
         }
-        float2 r = curve_ray(p1, p2, p3);
-        cov_x += r.x;
-        wgt_x = max(wgt_x, r.y);
     }
     uint column = uint(clamp(uv.x * float(vb), 0.0, float(vb) - 1.0));
     float4 f = tex.sample(samp, curve_at(1u + hb + column, row0, texels));
     uint first = curve_word0(f);
     uint m = curve_word1(f);
-    for (uint k = 0u; k < m; k++) {
+    uint m_end = m;
+    for (uint k = 0u; k < m_end; k++) {
         float4 pr = tex.sample(samp, curve_at(first + k / 2u, row0, texels));
         uint c = (k & 1u) == 0u ? curve_word0(pr) : curve_word1(pr);
         float2 q1 = (curve_point(tex.sample(samp, curve_at(c, row0, texels))) - uv) * ppu;
         float2 q2 = (curve_point(tex.sample(samp, curve_at(c + 1u, row0, texels))) - uv) * ppu;
         float2 q3 = (curve_point(tex.sample(samp, curve_at(c + 2u, row0, texels))) - uv) * ppu;
         if (max(max(q1.y, q2.y), q3.y) < -0.5) {
-            break;
+            m_end = k;
+        } else {
+            float2 r = curve_ray(q1.yx, q2.yx, q3.yx);
+            cov_y += r.x;
+            wgt_y = max(wgt_y, r.y);
         }
-        float2 r = curve_ray(q1.yx, q2.yx, q3.yx);
-        cov_y += r.x;
-        wgt_y = max(wgt_y, r.y);
     }
 }
 // Swapping the axes mirrors the outline: the column's count runs the other
