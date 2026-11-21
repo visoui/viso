@@ -39,12 +39,14 @@ pub mod codec;
 pub mod debris;
 pub mod dig;
 mod dynamics;
+pub mod instrument;
 pub mod music;
 mod particles;
 pub mod ragdoll;
 pub mod rope;
 pub mod sequence;
 pub mod softs;
+pub mod soundfont;
 pub mod spatial;
 pub mod sprite;
 mod stage;
@@ -79,9 +81,14 @@ pub use clip::{
 pub use debris::{BurstSpec, DebrisChunk, MAX_BURST, MAX_DEBRIS};
 pub use dig::{VoxelOp, VoxelShape, VoxelSource, VoxelSync};
 pub use dynamics::Dynamics;
+pub use instrument::{
+    Chorus, Delay, Effects, Ensemble, Envelope, Filter, FilterMode, Instruments, Lfo, NoteCue,
+    Oscillator, Patch, Program, Shape,
+};
 pub use music::{MusicCue, MusicEvent, MusicPlayer, Quantize, Score, Section, Stem};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
 pub use sequence::{Beat, Ramp, Script, Sequence, Shot};
+pub use soundfont::{FontError, SoundFont, Zone};
 pub use spatial::{DistanceModel, Falloff, Placement};
 pub use sprite::Sprite;
 pub use stage::{

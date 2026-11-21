@@ -1525,6 +1525,12 @@ impl Stage {
     /// waits to drain. A glide past [`MAX_CUES`] is dropped (the next frame
     /// sends another); a stop, a volume or the reverb never is, so a looped
     /// sound always stops.
+    /// Plays a note on the mixer's instruments, or changes them: a channel's
+    /// program, level, bend or pedal, or the effects.
+    pub fn note(&mut self, cue: super::instrument::NoteCue) {
+        self.mix(MixCue::Note(cue));
+    }
+
     fn mix(&mut self, mix: MixCue) {
         let same = |m: &MixCue| match (m, &mix) {
             (MixCue::Place { key: a, .. }, MixCue::Place { key: b, .. })

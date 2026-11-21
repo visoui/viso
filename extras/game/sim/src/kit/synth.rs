@@ -42,6 +42,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::clip::{ClipBank, Cursor};
 use super::dynamics::{Dynamics, MasterBus};
+use super::instrument::{Ensemble, Instruments, NoteCue};
 use super::music::{MusicCue, MusicPlayer, Timed};
 use super::spatial::{Placement, Spatializer};
 use super::vehicle_sound::{EnginePreset, EngineSpec, VehicleInput, VehicleSound};
@@ -182,6 +183,8 @@ pub enum MixCue {
     Thump { key: u32, strength: f32 },
     /// A change to the music.
     Music(MusicCue),
+    /// A note or a change to the instruments, played on the music bus.
+    Note(NoteCue),
 }
 
 /// What crosses to the audio thread: a sound to start or a change.
@@ -721,6 +724,8 @@ pub struct Synth {
     vehicles: Box<[VehicleSlot]>,
     music: MusicPlayer,
     music_buf: Box<[[f32; CHUNK]; 2]>,
+    /// The instruments played by note, summed into the music's buffer.
+    ensemble: Box<Ensemble>,
     master: MasterBus,
     /// The share of its frames' time a render may take, and whether over it
     /// the quietest voice yields.
@@ -763,12 +768,20 @@ impl Synth {
             vehicles,
             music: MusicPlayer::new(rate),
             music_buf: Box::new([[0.0; CHUNK]; 2]),
+            ensemble: Box::new(Ensemble::new(rate)),
             master: MasterBus::new(&Dynamics::default(), rate),
             budget: 0.25,
             shed: false,
             load: MixerLoad::default(),
             meter: Arc::new(LoadMeter::default()),
         }
+    }
+
+    /// Plays notes ([`MixCue::Note`]) on `instruments` from now on: the
+    /// patches and sound fonts a channel's [`Program`](super::Program)
+    /// names. Set up off the audio thread, or handed over whole.
+    pub fn set_instruments(&mut self, instruments: Arc<Instruments>) {
+        self.ensemble.set_instruments(instruments);
     }
 
     /// Plays clips from `bank` from now on; the clips sounding stop and the
@@ -978,6 +991,7 @@ impl Synth {
                 }
             }
             MixCue::Music(cue) => self.music.apply(&cue, &self.bank),
+            MixCue::Note(cue) => self.ensemble.apply(&cue),
         }
     }
 
@@ -1307,6 +1321,9 @@ impl Synth {
         l[..n].fill(0.0);
         r[..n].fill(0.0);
         self.music.render(&self.bank, &mut l[..n], &mut r[..n]);
+        if self.ensemble.playing() {
+            self.ensemble.render(&mut l[..n], &mut r[..n]);
+        }
     }
 
     /// Times the render begun at `start` of `frames` frames against its
@@ -1349,6 +1366,7 @@ impl Synth {
     fn silent(&self) -> bool {
         self.reverb.ringing == 0
             && !self.music.playing()
+            && !self.ensemble.playing()
             && !self.voices[..self.high].iter().any(|v| v.active)
     }
 
