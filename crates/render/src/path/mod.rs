@@ -23,8 +23,10 @@
 use crate::primitive::{PathCmd, Point, Rect};
 
 mod boolean;
+mod earcut;
 
 pub use boolean::{BoolOp, OffsetJoin, boolean, offset, stroke_outline};
+pub use earcut::Earcut;
 
 /// The interior-fill winding rule for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

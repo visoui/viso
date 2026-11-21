@@ -247,6 +247,48 @@ impl OutlineCache {
     }
 }
 
+/// The contours `text` draws as one line of the face in `sfnt` at `index`
+/// and `variations`, shaped left to right: each glyph's flattened polygons
+/// moved to its pen, in em units, y-up, the pen starting at 0, curves within
+/// `tolerance` em. Filled with the nonzero rule, as a font's outlines are.
+/// `None` when the bytes do not parse or the face's outlines are CFF2.
+pub fn line_outline(
+    sfnt: &std::sync::Arc<[u8]>,
+    index: u32,
+    variations: Variations,
+    text: &str,
+    tolerance: f32,
+) -> Option<Vec<Vec<[f32; 2]>>> {
+    let face = FontFaceId(u32::MAX);
+    let run = crate::Shaper::new().shape_run(
+        face,
+        sfnt,
+        index,
+        &variations,
+        text,
+        crate::Direction::LeftToRight,
+    )?;
+    let mut contours = Vec::new();
+    let mut pen = 0.0f32;
+    for g in &run.glyphs {
+        let req = OutlineRequest {
+            sfnt,
+            index,
+            variations,
+            face,
+            glyph: g.glyph_id,
+            revision: FontRevision(0),
+        };
+        let outline = flatten(&req, tolerance.max(1e-5))?;
+        let (dx, dy) = (pen + g.x_offset, g.y_offset);
+        for c in outline.contours() {
+            contours.push(c.iter().map(|&[x, y]| [x + dx, y + dy]).collect());
+        }
+        pen += g.x_advance;
+    }
+    Some(contours)
+}
+
 fn build(req: &OutlineRequest<'_>) -> Option<OutlineGlyph> {
     flatten(req, FLATTEN_TOLERANCE)
 }

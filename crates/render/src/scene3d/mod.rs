@@ -34,6 +34,7 @@ mod clusters;
 mod cull;
 mod decal;
 mod environment;
+mod extrude;
 mod fog;
 mod grass;
 mod group;
