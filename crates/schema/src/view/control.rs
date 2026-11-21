@@ -417,6 +417,7 @@ impl ControlKind {
             (_, "backdrop") => ControlInput::Backdrop,
             (_, "ripple") => ControlInput::Ripple,
             (_, "glass_merge") => ControlInput::GlassMerge,
+            (_, "paint") => ControlInput::Paint,
             (
                 ControlKind::Label
                 | ControlKind::Button
@@ -1307,6 +1308,9 @@ pub enum ControlInput {
     /// A QR code's `themed`: whether it draws in the theme's foreground on
     /// its background rather than black on white.
     Themed,
+    /// The node's `paint`: the parameters of the shader it and its subtree
+    /// are drawn through.
+    Paint,
 }
 
 /// A view-driven native node: its kind and the handler-table entries that
@@ -1403,6 +1407,12 @@ pub struct Control {
     /// The shader a shader view paints with, by its index in the view's
     /// shader table; its value gives the shader's parameters.
     pub shader: Option<u32>,
+    /// The entry of its `paint`: the parameters of the shader it and its
+    /// subtree are drawn through.
+    pub paint: Option<u32>,
+    /// The shader its `paint` gives the parameters of, by its index in the
+    /// view's shader table.
+    pub paint_shader: Option<u32>,
     /// The entries of the look it shows.
     pub look: Look,
     /// The look values its styles' `when` blocks select, the first that holds
@@ -1610,7 +1620,7 @@ pub enum Switched {
 
 impl ControlInput {
     /// Every input, by wire tag.
-    pub const ALL: [ControlInput; 96] = [
+    pub const ALL: [ControlInput; 97] = [
         ControlInput::Value,
         ControlInput::Min,
         ControlInput::Max,
@@ -1707,6 +1717,7 @@ impl ControlInput {
         ControlInput::Ecc,
         ControlInput::Quiet,
         ControlInput::Themed,
+        ControlInput::Paint,
     ];
 
     /// Its wire tag: its place in [`ControlInput::ALL`].
@@ -1836,6 +1847,8 @@ impl Control {
             quiet: None,
             themed: None,
             shader: None,
+            paint: None,
+            paint_shader: None,
             look: Look::default(),
             arms: Box::new([]),
             node: NodeEntries::default(),
@@ -1869,6 +1882,7 @@ impl Control {
             ControlInput::Ripple => self.look.ripple,
             ControlInput::TextShadow => self.look.text_shadow,
             ControlInput::GlassMerge => self.look.glass_merge,
+            ControlInput::Paint => self.paint,
             ControlInput::BackgroundTransition => self.look.background_transition,
             ControlInput::OpacityTransition => self.look.opacity_transition,
             ControlInput::Translate => self.look.translate,
@@ -1981,6 +1995,7 @@ impl Control {
             ControlInput::Ripple => &mut self.look.ripple,
             ControlInput::TextShadow => &mut self.look.text_shadow,
             ControlInput::GlassMerge => &mut self.look.glass_merge,
+            ControlInput::Paint => &mut self.paint,
             ControlInput::BackgroundTransition => &mut self.look.background_transition,
             ControlInput::OpacityTransition => &mut self.look.opacity_transition,
             ControlInput::Translate => &mut self.look.translate,
@@ -2118,6 +2133,8 @@ impl Encode for Control {
             self.quiet,
             self.themed,
             self.shader,
+            self.paint,
+            self.paint_shader,
             look.background,
             look.opacity,
             look.corner_radius,
@@ -2290,6 +2307,8 @@ impl Decode for Control {
             quiet: entry()?,
             themed: entry()?,
             shader: entry()?,
+            paint: entry()?,
+            paint_shader: entry()?,
             look: Look {
                 background: entry()?,
                 opacity: entry()?,
@@ -2501,6 +2520,7 @@ mod tests {
             Some(ControlInput::Opacity)
         );
         assert_eq!(ControlKind::Plain.input("text"), None);
+        assert_eq!(ControlKind::Label.input("paint"), Some(ControlInput::Paint));
         assert_eq!(
             ControlKind::Label.input("transition.opacity"),
             Some(ControlInput::OpacityTransition)
@@ -2640,6 +2660,8 @@ mod tests {
             quiet: Some(60),
             themed: Some(61),
             shader: Some(2),
+            paint: Some(62),
+            paint_shader: Some(1),
             look: Look {
                 background: Some(3),
                 opacity: None,

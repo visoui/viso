@@ -71,7 +71,7 @@ use crate::input::BackSink;
 use crate::kinds::Kind;
 use crate::layout_values::{alignment, layout_value, length};
 use crate::scope::Scope;
-use crate::shaders::encode_shader;
+use crate::shaders::{encode_paint, encode_shader};
 use crate::text_style::text_style;
 use crate::widget::{Built, WidgetEvents};
 
@@ -313,6 +313,7 @@ pub(crate) fn control_cells(
         control.ecc,
         control.quiet,
         control.themed,
+        control.paint,
     ])
     .flatten()
     .chain(arms)
@@ -348,9 +349,9 @@ pub(crate) fn control_cells(
 /// a video's `playing`, `looping`, `muted`, `volume`, `rate`, `controls`
 /// and `fullscreen`, a camera view's `mirror`, its `backdrop` and
 /// `ripple`, its text's `text_shadow`, a field's `invalid`, a level meter's
-/// `segments` or a needle meter's `ticks`, and a QR code's `ecc`, `quiet` and
-/// `themed`.
-const SHOWN: usize = 86;
+/// `segments` or a needle meter's `ticks`, a QR code's `ecc`, `quiet` and
+/// `themed`, and its `paint`.
+const SHOWN: usize = 87;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -440,6 +441,7 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::Ecc,
     ControlInput::Quiet,
     ControlInput::Themed,
+    ControlInput::Paint,
 ];
 
 /// Where `input`'s value sits among the values a node shows.
@@ -472,6 +474,11 @@ const TEXT_SHADOW: usize = at(ControlInput::TextShadow);
 
 /// Where its `glass_merge` sits among the values a node shows.
 const GLASS_MERGE: usize = at(ControlInput::GlassMerge);
+
+/// Where its `paint` sits among the values a node shows: the last, so the
+/// values its kind shows end before it.
+const PAINT: usize = at(ControlInput::Paint);
+const _: () = assert!(PAINT == SHOWN - 1);
 
 /// Where a QR code's `ecc`, `quiet` and `themed` sit among the values a node
 /// shows.
@@ -582,6 +589,8 @@ pub(crate) struct Shown {
     /// The program a shader view paints with, as last delivered: a reload
     /// that changes it repaints the node even when its parameters hold.
     program: Option<Arc<BrushProgram>>,
+    /// The program it is drawn through by its `paint`, as last delivered.
+    paint_program: Option<Arc<BrushProgram>>,
     /// The values of its layout entries it lays out by, `None` before the
     /// first delivery and after a hot reload, which restyles the node from
     /// its constants and so wants each of them again.
@@ -632,6 +641,7 @@ impl Shown {
             shows: None,
             seeded: false,
             program: None,
+            paint_program: None,
             laid: None,
             parts: None,
             kind,
@@ -715,10 +725,11 @@ impl Shown {
             ControlKind::Shader => control.shader.and_then(|at| host.shader(at)).cloned(),
             _ => None,
         };
-        let repaint = match (&program, &self.program) {
-            (Some(next), Some(prior)) => !Arc::ptr_eq(next, prior),
-            (next, prior) => next.is_some() != prior.is_some(),
-        };
+        let repaint = swapped(&program, &self.program);
+        // The program its `paint` draws it through: a reload that changes it
+        // draws the node through the new one even when its parameters hold.
+        let paint_program = control.paint_shader.and_then(|at| host.shader(at)).cloned();
+        let repainted = swapped(&paint_program, &self.paint_program);
         let prior = self.shows.as_ref();
         let first = prior.is_none() || std::mem::take(&mut self.seeded);
         // Outside its inputs both are the default, unless the values came
@@ -730,7 +741,7 @@ impl Shown {
                 .iter()
                 .all(|&at| prior[at as usize] == shows[at as usize]),
         });
-        if same && !repaint {
+        if same && !repaint && !repainted {
             return;
         }
         // A look value shows when an entry or an arm gives it; with arms and no
@@ -1123,6 +1134,30 @@ impl Shown {
         if (shown(RIPPLE) || rippled) && (first || changed(RIPPLE)) {
             store.set_ripple(self.node, truth(ripple, rippled));
         }
+        // Its `paint` draws it and its subtree through the program, which
+        // samples what they drew; a value that is not the program's
+        // parameters, or a program sampling other than one texture, draws
+        // it as it is. A parameter change under the program it is drawn
+        // through replaces only the parameters.
+        if shown(PAINT) && (first || changed(PAINT) || repainted) {
+            let drawn = paint_program
+                .as_ref()
+                .and_then(|program| Some((program, encode_paint(&program.layout, &shows[PAINT])?)));
+            match drawn {
+                Some((program, params)) if !repainted => {
+                    store.set_paint_program_params(self.node, params);
+                    self.paint_program = Some(Arc::clone(program));
+                }
+                Some((program, params)) => {
+                    store.set_paint_program(self.node, program, params);
+                    self.paint_program = Some(Arc::clone(program));
+                }
+                None => {
+                    store.clear_paint_program(self.node);
+                    self.paint_program = None;
+                }
+            }
+        }
         for (at, entry, value) in [
             (
                 LOOK,
@@ -1159,7 +1194,7 @@ impl Shown {
                 .chain(TEXT..TRANSLATE)
                 .chain(PIECES..SHADOW)
                 .chain([ACCESS_KEY, PAN_MARGIN, URL, REMOVABLE, WRAP])
-                .chain(SLIDE..SHOWN)
+                .chain(SLIDE..PAINT)
                 .all(|at| !changed(at))
             && !repaint
         {
@@ -3137,6 +3172,15 @@ pub(crate) fn easing(value: &Value) -> Easing {
             .and_then(|tag| u32::try_from(tag).ok())
             .and_then(Easing::named)
             .unwrap_or_default(),
+    }
+}
+
+/// Whether `next` is another program than `prior`, or one where there was
+/// none or none where there was one.
+fn swapped(next: &Option<Arc<BrushProgram>>, prior: &Option<Arc<BrushProgram>>) -> bool {
+    match (next, prior) {
+        (Some(next), Some(prior)) => !Arc::ptr_eq(next, prior),
+        (next, prior) => next.is_some() != prior.is_some(),
     }
 }
 

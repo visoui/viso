@@ -670,6 +670,21 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             .map(|vb| vb.routes(NodeKey(key)).to_vec())
             .unwrap_or_default();
         let kind = node.control;
+        // A node drawn through a shader exports drawn as it is.
+        if node.control_reads.iter().any(|(p, ..)| p == "paint") {
+            self.need(
+                Need::GpuOnly,
+                self.own(node.instance, node.origin),
+                format!(
+                    "a `{}` is drawn through a shader by its `paint`, which no HTML element runs",
+                    node.type_name
+                ),
+                vec![
+                    "build for the browser with the Viso renderer: `viso build web-gpu`, or with DOM and GPU islands: `viso build web-hybrid`".to_owned(),
+                    "or drop the `paint`".to_owned(),
+                ],
+            );
+        }
         match (node.kind, kind) {
             (_, ControlKind::Shader) => {
                 let what = "paints with a shader";

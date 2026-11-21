@@ -51,7 +51,9 @@ const LAYOUT: &[WidgetProperty] = &[
     prop("styles", "List<StyleRef<T>>"),
 ];
 
-/// Transform, opacity and clip properties every node but `Fragment` takes.
+/// Transform, opacity and clip properties every node but `Fragment` takes,
+/// and `paint`: the parameters of a brush shader the node and its subtree are
+/// drawn through, the shader sampling what they drew.
 const TRANSFORM: &[WidgetProperty] = &[
     look("translate", "Offset"),
     look("scale", "F32"),
@@ -62,6 +64,7 @@ const TRANSFORM: &[WidgetProperty] = &[
     look("visible", "Bool"),
     prop("sticky", "Bool"),
     prop("hero", "Option<String>"),
+    prop("paint", "Shader"),
 ];
 
 /// Focus, pointer and drag-and-drop properties every node but `Fragment`

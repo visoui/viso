@@ -134,8 +134,16 @@ pub(crate) trait ViewEnv: TypeEnv {
     fn profile(&self) -> &TargetProfile;
 
     /// Notes that the value at `at`, in the view of `component`, paints a
-    /// node with `shader`, which must then be a brush.
-    fn paints_with(&self, component: Option<SymbolId>, shader: SymbolId, at: TextRange);
+    /// node with `shader`, which must then be a brush: a `ShaderView`'s
+    /// `shader`, or with `through` a node's `paint`, the brush drawing what
+    /// the node drew.
+    fn paints_with(
+        &self,
+        component: Option<SymbolId>,
+        shader: SymbolId,
+        at: TextRange,
+        through: bool,
+    );
 }
 
 /// A module of the package as a view types a value of it: the references its
@@ -1406,7 +1414,7 @@ impl<'a> ViewWalk<'a> {
         }
         let at = value.syntax().text_range();
         if declared.as_ref().is_some_and(|d| d.shader) {
-            self.shader_value(&have, at);
+            self.shader_value(name.as_deref().unwrap_or("shader"), &have, at);
         }
         if let (Some(path), Some(_), Some(want)) = (
             &transition,
@@ -1451,17 +1459,19 @@ impl<'a> ViewWalk<'a> {
         }
     }
 
-    /// A `shader:` value: the parameters of a shader, which then paints the
-    /// node as a brush.
-    fn shader_value(&mut self, have: &Ty, at: TextRange) {
+    /// The value of property `name`, of type `Shader`: the parameters of a
+    /// shader, which then paints the node as a brush — for `paint`, drawing
+    /// back what the node and its subtree drew.
+    fn shader_value(&mut self, name: &str, have: &Ty, at: TextRange) {
         match have {
             Ty::Named(symbol, _) if self.env.symbol_kind(*symbol) == Some(SymbolKind::Shader) => {
-                self.env.paints_with(self.flow.own, *symbol, at);
+                let through = name == "paint";
+                self.env.paints_with(self.flow.own, *symbol, at, through);
             }
             Ty::Unknown => {}
             other => {
                 let message = format!(
-                    "`shader` takes a shader's parameters, written `ShaderName {{ .. }}`, not `{}`",
+                    "`{name}` takes a shader's parameters, written `ShaderName {{ .. }}`, not `{}`",
                     self.cx.describe(other)
                 );
                 self.diagnostics

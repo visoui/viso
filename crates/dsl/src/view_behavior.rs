@@ -81,8 +81,9 @@ pub struct ViewBehavior {
     /// by ascending key: the static ones the view mounts with it, the ones
     /// regions mount carrying theirs in their templates.
     pub named: Vec<(u32, NodeKey)>,
-    /// The view's shader table: each shader its shader views paint with, in
-    /// the order their controls index it.
+    /// The view's shader table: each shader its shader views paint with or
+    /// its nodes are drawn through by their `paint`, in the order their
+    /// controls index it.
     pub shaders: Vec<ViewBrush>,
     /// Each `Island`, in view order.
     pub islands: Vec<ViewIsland>,
@@ -355,14 +356,17 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
             if input.is_none() && slot.is_none() && own.is_none() {
                 continue;
             }
-            // A shader view's value, or a Rust widget's property of type
-            // `Shader`, gives the parameters of a shader in the view's table.
+            // A shader view's value, a node's `paint`, or a Rust widget's
+            // property of type `Shader`, gives the parameters of a shader in
+            // the view's table.
             let shaded = own.filter(|&place| {
                 widget
                     .and_then(|w| w.own_properties().nth(place))
                     .is_some_and(|p| p.ty == crate::hir::widget::SHADER_TY)
             });
+            let through = input == Some(ControlInput::Paint);
             if (kind == ControlKind::Shader && input == Some(ControlInput::Value))
+                || through
                 || shaded.is_some()
             {
                 match painted(compiled, *instance, *at) {
@@ -376,6 +380,7 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
                         };
                         match shaded {
                             Some(place) => rust_shaders.push((place as u16, at)),
+                            None if through => control.paint_shader = Some(at),
                             None => control.shader = Some(at),
                         }
                     }

@@ -2047,11 +2047,18 @@ impl ViewEnv for ModuleEnv<'_> {
         &self.decls.profile
     }
 
-    fn paints_with(&self, component: Option<SymbolId>, shader: SymbolId, at: TextRange) {
+    fn paints_with(
+        &self,
+        component: Option<SymbolId>,
+        shader: SymbolId,
+        at: TextRange,
+        through: bool,
+    ) {
         self.brushes.borrow_mut().push(ShaderPaint {
             component,
             at,
             shader,
+            through,
         });
     }
 }

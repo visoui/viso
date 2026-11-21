@@ -2,7 +2,8 @@
 //! target backend's code beside the reference interpreter's program, loaded
 //! once and shared by every mount, its node painting with the program and
 //! the value's parameters. A build drawing on the CPU runs the program as the
-//! Rust `view!` built from it.
+//! Rust `view!` built from it. A node's `paint` draws it through an embedded
+//! shader the same way.
 
 use std::sync::Arc;
 
@@ -76,4 +77,31 @@ fn an_embedded_shader_paints_its_view_with_the_targets_code() {
         Arc::ptr_eq(&painted(&again, root), &program),
         "loaded once, shared by every mount"
     );
+}
+
+#[test]
+fn an_embedded_paint_draws_its_node_through_the_program() {
+    let (mut store, root) = mount(viso::view!("fixtures/paint_card.vs"));
+    let screen = viso_ui::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    };
+    store.layout(root, screen, &mut Vec::new());
+    let mut out = Vec::new();
+    viso_ui::paint::paint_tree(&store, root, &mut out);
+    let draw = out
+        .iter()
+        .find_map(|p| match p {
+            viso_ui::Primitive::LayerProgram(draw) => Some(draw),
+            _ => None,
+        })
+        .expect("the text drawn through its program");
+    let program = store.shaders().get(draw.program).unwrap();
+    assert_eq!(&*program.name, "Glow");
+    assert_eq!(draw.params.len(), program.layout.stride as usize);
+    let at = program.layout.params[program.layout.param("strength").unwrap()].offset as usize;
+    let strength = f32::from_le_bytes(draw.params[at..at + 4].try_into().unwrap());
+    assert_eq!(strength, 0.5);
 }

@@ -1319,6 +1319,30 @@ fn a_shader_has_no_html_form() {
     );
 }
 
+#[test]
+fn a_paint_has_no_html_form() {
+    let source = "shader Glow {
+    instance strength: F32;
+    texture picture: Texture2D<Vec4F32>;
+    sampler smooth: Sampler;
+    fragment() -> Vec4F32 {
+        return sample(picture, smooth, uv) * strength;
+    }
+}
+export component Card {
+    view { Text(\"hi\") { paint: Glow { strength: 0.5 }; } }
+}";
+    let findings = export_in(source, None, false).unwrap_err();
+    assert!(
+        findings
+            .iter()
+            .any(|(need, at, message)| *need == Need::GpuOnly
+                && at.starts_with("Text")
+                && message.contains("`paint`")),
+        "{findings:#?}"
+    );
+}
+
 /// A view translated into German and Traditional Chinese beside English,
 /// exported with a script or `static_only`.
 fn translated(static_only: bool) -> HtmlExport {

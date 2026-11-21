@@ -1,4 +1,5 @@
-//! The brushes a view's `ShaderView`s paint with.
+//! The brushes a view's `ShaderView`s paint with and its nodes are drawn
+//! through by their `paint`.
 //!
 //! A view names each shader it paints with by its index in the view's shader
 //! table. The build packs each as a brush in the language the target's
@@ -115,17 +116,41 @@ pub(crate) fn encode_shader(
         return None;
     }
     let (params, images) = record.fields.split_at(layout.params.len());
-    let mut values = Vec::with_capacity(layout.params.len());
-    for (param, field) in layout.params.iter().zip(params) {
-        values.push(param_value(param.kind, field)?);
-    }
-    let mut out = Vec::new();
-    layout.encode(&values, &mut out).ok()?;
+    let params = encode_params(layout, params)?;
     let images = images
         .iter()
         .map(crate::values::resource)
         .collect::<Option<Vec<_>>>()?;
-    Some((out.into(), images))
+    Some((params, images))
+}
+
+/// What `value`, the record of a shader a node is drawn through by its
+/// `paint`, gives under `layout`: its parameters as one encoded instance
+/// whose box is zero. The one texture the layout samples is what the node
+/// drew, no field of the record. `None` for a value of another shape, or a
+/// layout sampling other than one texture.
+pub(crate) fn encode_paint(layout: &BrushLayout, value: &Value) -> Option<Arc<[u8]>> {
+    let Value::Agg(record) = value else {
+        return None;
+    };
+    if layout.textures.len() != 1 || record.fields.len() != layout.params.len() {
+        return None;
+    }
+    encode_params(layout, &record.fields)
+}
+
+/// `fields`, a value for each of `layout`'s parameters in order, as one
+/// encoded instance whose box is zero.
+fn encode_params(layout: &BrushLayout, fields: &[Value]) -> Option<Arc<[u8]>> {
+    let values = layout
+        .params
+        .iter()
+        .zip(fields)
+        .map(|(param, field)| param_value(param.kind, field))
+        .collect::<Option<Vec<_>>>()?;
+    let mut out = Vec::new();
+    layout.encode(&values, &mut out).ok()?;
+    Some(out.into())
 }
 
 /// The parameters of `value`, the record of a shader laid out by `layout`,

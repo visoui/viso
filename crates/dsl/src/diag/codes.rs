@@ -3631,15 +3631,17 @@ for i in 0..count { sum += 0.1; }
         severity: Severity::Error,
         stage: Stage::Shader,
         title: "Brush Profile Violated",
-        explanation: "A shader paints a node's box through a `ShaderView`, so it is a brush. Every \
+        explanation: "A shader paints a node's box through a `ShaderView`, or draws a node back \
+            through its `paint`, so it is a brush. Every \
             shader reads the members the renderer writes without declaring them: \
             `viewport_size: Vec2F32` and `time: F32`, the box's `rect_pos: Vec2F32` and \
             `rect_size: Vec2F32` and, without a `vertex` entry, the varyings `uv` and \
             `local`; declaring one of them is rejected. A brush declares no uniform, since \
             nothing on the host would write it. Its parameters are its instance members, \
             limited to `F32 I32 U32 Vec2F32 Vec3F32 ColorLinear`, and image textures within \
-            the texture and sampler limits; these rules are checked only for a shader a view \
-            paints with.",
+            the texture and sampler limits. A brush a `paint` draws through samples exactly \
+            one texture, `picture: Texture2D<Vec4F32>`: what the node and its subtree drew. \
+            These rules are checked only for a shader a view paints with.",
         example: Example::Source(
             r#"shader Glow {
     instance rect_size: Vec2F32

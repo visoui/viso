@@ -45,7 +45,8 @@ pub struct CheckedShader {
     pub(super) brush_errors: Vec<Diagnostic>,
 }
 
-/// A value a view paints a node with a shader by: a `ShaderView`'s `shader`.
+/// A value a view paints a node with a shader by: a `ShaderView`'s
+/// `shader`, or a node's `paint`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShaderPaint {
     /// The component whose view holds it; `None` in a fragment.
@@ -54,6 +55,9 @@ pub struct ShaderPaint {
     pub at: TextRange,
     /// The shader whose parameters it gives.
     pub shader: SymbolId,
+    /// Whether it is a node's `paint`: the shader draws the node and its
+    /// subtree back, sampling what they drew as its one texture, `picture`.
+    pub through: bool,
 }
 
 /// A type annotation as written, its head bound by the resolver.
@@ -677,7 +681,9 @@ pub(super) fn check(
 
 /// Reports, once each, how a shader a view paints with breaks the brush
 /// profile: in the shader's module, pointing at the first `ShaderView` that
-/// paints with it. `brushes` holds each use and its module.
+/// paints with it. `brushes` holds each use and its module. A `paint` whose
+/// brush samples other than the one texture `picture` is reported where it
+/// is written.
 pub(super) fn check_brushes(
     shaders: &[CheckedShader],
     brushes: &[(usize, ShaderPaint)],
@@ -688,16 +694,22 @@ pub(super) fn check_brushes(
     for &(
         module,
         ShaderPaint {
-            at, shader: symbol, ..
+            at,
+            shader: symbol,
+            through,
+            ..
         },
     ) in brushes
     {
-        if !reported.insert(symbol) {
-            continue;
-        }
         let Some(shader) = shaders.iter().find(|s| s.symbol == Some(symbol)) else {
             continue;
         };
+        if through && let Some(layout) = &shader.brush {
+            check_through(shader, layout, at, &mut per_module[module]);
+        }
+        if !reported.insert(symbol) {
+            continue;
+        }
         let Some(&home) = decls.homes.get(&symbol) else {
             continue;
         };
@@ -712,6 +724,35 @@ pub(super) fn check_brushes(
             per_module[home].push(d);
         }
     }
+}
+
+/// Reports a `paint` at `at` whose brush `layout` samples other than one
+/// texture, `picture`: what the node and its subtree drew.
+fn check_through(
+    shader: &CheckedShader,
+    layout: &BrushLayout,
+    at: TextRange,
+    out: &mut Vec<Diagnostic>,
+) {
+    let names: Vec<String> = layout
+        .textures
+        .iter()
+        .map(|t| format!("`{}`", t.name))
+        .collect();
+    if let [picture] = &layout.textures[..]
+        && &*picture.name == PASS_TEXTURES[0]
+    {
+        return;
+    }
+    let samples = match names.as_slice() {
+        [] => "no texture".to_owned(),
+        names => names.join(", "),
+    };
+    let message = format!(
+        "`paint` draws the node through a shader sampling one texture, `picture: Texture2D<Vec4F32>`, what the node drew; `{}` samples {samples}",
+        shader.name
+    );
+    out.push(Diagnostic::error("E8107", at, message));
 }
 
 const fn stage_word(stage: Stage) -> &'static str {

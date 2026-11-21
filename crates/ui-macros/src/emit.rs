@@ -801,6 +801,7 @@ fn control_tokens(control: Control) -> TokenStream {
     let ecc = entry(control.ecc);
     let quiet = entry(control.quiet);
     let themed = entry(control.themed);
+    let (paint, paint_shader) = (entry(control.paint), entry(control.paint_shader));
     let semantics = control.semantics;
     let role = match semantics.role {
         Some(role) => {
@@ -978,6 +979,8 @@ fn control_tokens(control: Control) -> TokenStream {
             quiet: #quiet,
             themed: #themed,
             shader: #shader,
+            paint: #paint,
+            paint_shader: #paint_shader,
             look: ::viso::__private::viso_view::Look {
                 background: #background,
                 opacity: #opacity,
