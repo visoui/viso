@@ -157,8 +157,6 @@ fn nv12_planes_in_a_dma_buf_are_converted_where_they_lie() {
         matrix: YuvMatrix::Bt601,
         full_range: false,
         left_chroma: false,
-        wide: false,
-        transfer: viso_handle::Transfer::Sdr,
         width,
         height: 2,
     };

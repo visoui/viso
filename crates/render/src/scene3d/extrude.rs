@@ -149,7 +149,7 @@ impl Build {
             let uv = self.cap_uv(p);
             self.vertex([p[0], p[1], z], normal, uv, tangent);
         }
-        for t in tris.chunks_exact(3) {
+        for t in tris.as_chunks::<3>().0 {
             self.tri([base + t[0], base + t[1], base + t[2]], normal);
         }
     }

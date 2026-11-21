@@ -425,7 +425,7 @@ pub fn offset(
 ) -> Vec<PathCmd> {
     let tolerance = if tolerance > 0.0 { tolerance } else { 0.25 };
     let d = distance.abs();
-    if !(d > 0.0) || !d.is_finite() {
+    if !(d > 0.0 && d.is_finite()) {
         return boolean(path, rule, &[], FillRule::NonZero, BoolOp::Union, tolerance);
     }
     let mut band = Vec::new();
@@ -474,7 +474,7 @@ pub fn stroke_outline(
 ) -> Vec<PathCmd> {
     let tolerance = if tolerance > 0.0 { tolerance } else { 0.25 };
     let d = width * 0.5;
-    if !(d > 0.0) || !d.is_finite() {
+    if !(d > 0.0 && d.is_finite()) {
         return Vec::new();
     }
     let mut band = Vec::new();
