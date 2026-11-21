@@ -6,12 +6,11 @@
 //! them further. `ttf_parser` only understands sfnt, so before parsing a font we
 //! detect the `wOF2` signature and reconstruct the original sfnt bytes here.
 //!
-//! Scope: we support the null transform (all tables except glyf/loca) and the
-//! glyf/loca transform version 0 — the two forms every real-world WOFF2 file
-//! produced by `woff2_compress` / fontTools uses. WOFF2 collections (`ttcf`
-//! flavor) and the (rare) hmtx transform are not reconstructed; those return
-//! `None` and the caller skips the font member, matching the existing
-//! "unparseable member is silently skipped" behaviour.
+//! Scope: the null transform, the glyf/loca transform version 0, the hmtx
+//! transform version 1 (left side bearings dropped where they equal each
+//! glyph's xMin), and collections (`ttcf` flavor, rebuilt as a TrueType
+//! collection whose fonts share the tables they list). An unknown transform
+//! returns `None` and the caller skips the font member.
 //!
 //! Every read is bounds-checked; any malformed input yields `None` rather than
 //! panicking.
@@ -28,10 +27,26 @@ const WORD_CODE: u8 = 253;
 /// The most table bytes a file may decompress to.
 const MAX_FONT_DATA: usize = 128 << 20;
 
-/// Decompress a WOFF2 file into the equivalent sfnt (TTF/OTF) bytes.
+/// The `ttcf` flavor of a font collection.
+const TTCF: u32 = 0x7474_6366;
+
+/// A tag as the big-endian `u32` the directory holds.
+const fn tag(t: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*t)
+}
+
+/// One font of the file: its flavor and the directory entries it holds, in
+/// the order its offset table lists them.
+struct Font {
+    flavor: u32,
+    tables: Vec<usize>,
+}
+
+/// Decompress a WOFF2 file into the equivalent sfnt (TTF/OTF) bytes, or a
+/// TrueType collection (`ttcf`) for a WOFF2 collection.
 ///
-/// Returns `None` if `data` is not a WOFF2 file, uses an unsupported feature
-/// (collections, unknown transform), or is malformed.
+/// Returns `None` if `data` is not a WOFF2 file, uses an unknown transform, or
+/// is malformed.
 pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
     let mut r = Reader::new(data);
 
@@ -40,9 +55,6 @@ pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
         return None; // not 'wOF2'
     }
     let flavor = r.read_u32()?;
-    if flavor == 0x7474_6366 {
-        return None; // 'ttcf' collections not supported
-    }
     let _length = r.read_u32()?;
     let num_tables = r.read_u16()? as usize;
     let _reserved = r.read_u16()?;
@@ -65,6 +77,20 @@ pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
     for _ in 0..num_tables {
         entries.push(read_table_entry(&mut r)?);
     }
+
+    // ── Collection directory (WOFF2 §5.3): which entries each font holds ──
+    let collection = flavor == TTCF;
+    let (version, fonts) = if collection {
+        read_collection(&mut r, num_tables)?
+    } else {
+        (
+            0,
+            vec![Font {
+                flavor,
+                tables: (0..num_tables).collect(),
+            }],
+        )
+    };
 
     // ── Compressed font data: one brotli stream over all table data ──
     // It holds the tables back to back; nothing past them is decompressed.
@@ -91,7 +117,48 @@ pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
         cursor = end;
     }
 
-    reconstruct_sfnt(flavor, &entries, &font_data, total_sfnt_size)
+    let tables = untransform(&entries, &fonts, &font_data)?;
+    if collection {
+        Some(write_collection(version, &fonts, &entries, &tables))
+    } else {
+        Some(write_sfnt(&fonts[0], &entries, &tables, 0, total_sfnt_size))
+    }
+}
+
+/// Reads the collection directory: its version and each font's flavor and
+/// table indices, every index within the `num_tables` of the directory.
+fn read_collection(r: &mut Reader, num_tables: usize) -> Option<(u32, Vec<Font>)> {
+    let version = r.read_u32()?;
+    let num_fonts = read_255u16_at(r)? as usize;
+    if num_fonts == 0 {
+        return None;
+    }
+    let mut fonts = Vec::with_capacity(num_fonts);
+    for _ in 0..num_fonts {
+        let n = read_255u16_at(r)? as usize;
+        let flavor = r.read_u32()?;
+        let mut tables = Vec::with_capacity(n);
+        for _ in 0..n {
+            let i = read_255u16_at(r)? as usize;
+            if i >= num_tables {
+                return None;
+            }
+            tables.push(i);
+        }
+        fonts.push(Font { flavor, tables });
+    }
+    Some((version, fonts))
+}
+
+/// Read a 255UInt16 (WOFF2 §5.1) from the file's own reader.
+fn read_255u16_at(r: &mut Reader) -> Option<u16> {
+    let code = r.read_u8()?;
+    Some(match code {
+        WORD_CODE => r.read_u16()?,
+        ONE_MORE_BYTE_CODE1 => r.read_u8()? as u16 + LOWEST_U_CODE * 2,
+        ONE_MORE_BYTE_CODE2 => r.read_u8()? as u16 + LOWEST_U_CODE,
+        c => c as u16,
+    })
 }
 
 /// One entry of the WOFF2 table directory, plus (after slicing) the byte range
@@ -99,8 +166,8 @@ pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
 struct TableEntry {
     tag: u32,
     orig_length: u32,
-    /// Present iff the table was transformed (glyf/loca): the length of the
-    /// *transformed* bytes stored in the stream.
+    /// Present iff the table was transformed (glyf/loca, hmtx): the length of
+    /// the *transformed* bytes stored in the stream.
     transform_length: Option<u32>,
     /// Transform version from the entry flags (0..=3).
     transform_version: u8,
@@ -160,64 +227,164 @@ fn read_table_entry(r: &mut Reader) -> Option<TableEntry> {
     })
 }
 
-/// Rebuild the sfnt: offset table + table records (4-byte aligned, with real
-/// checksums left as-is / zeroed) + table data. glyf/loca get reconstructed
-/// from their transformed form first.
-fn reconstruct_sfnt(
-    flavor: u32,
-    entries: &[TableEntry],
-    font_data: &[u8],
-    total_sfnt_size: usize,
-) -> Option<Vec<u8>> {
-    // First materialise each table's final (untransformed) bytes.
-    struct OutTable {
-        tag: u32,
-        bytes: Vec<u8>,
-    }
-    let mut tables: Vec<OutTable> = Vec::with_capacity(entries.len());
-
-    // glyf and loca are reconstructed together; remember the loca format the
-    // glyf transform decides so we can emit the matching loca table.
-    let glyf_idx = entries
-        .iter()
-        .position(|e| e.tag == u32::from_be_bytes(*b"glyf"));
-
+/// Every entry's final (untransformed) bytes: glyf and loca rebuilt together,
+/// a transformed hmtx rebuilt from its font's hhea, maxp and rebuilt glyf.
+fn untransform(entries: &[TableEntry], fonts: &[Font], font_data: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut tables: Vec<Option<Vec<u8>>> = vec![None; entries.len()];
+    let raw = |i: usize| -> Option<&[u8]> {
+        let (start, end) = entries[i].data_range;
+        font_data.get(start..end)
+    };
     for (i, e) in entries.iter().enumerate() {
-        let (start, end) = e.data_range;
-        let raw = font_data.get(start..end)?;
-        let is_glyf = e.tag == u32::from_be_bytes(*b"glyf");
-        let is_loca = e.tag == u32::from_be_bytes(*b"loca");
-
-        let bytes = if is_glyf && e.transform_length.is_some() {
-            // Reconstruct glyf (and stash loca for the loca entry below).
-            let (glyf, _loca) = reconstruct_glyf(raw)?;
-            glyf
-        } else if is_loca && e.transform_length.is_some() {
-            // loca is emitted from the glyf reconstruction; find glyf's raw and
-            // regenerate. (loca's own transformed length is 0.)
-            let gi = glyf_idx?;
-            let ge = &entries[gi];
-            let (gs, gend) = ge.data_range;
-            let graw = font_data.get(gs..gend)?;
-            let (_glyf, loca) = reconstruct_glyf(graw)?;
-            loca
-        } else {
-            // Untransformed table: bytes are already the original.
-            if e.transform_version != 0 && !is_glyf && !is_loca {
-                // Unknown transform on a non-glyf/loca table — unsupported.
+        if tables[i].is_some() {
+            continue;
+        }
+        match e.tag {
+            t if t == tag(b"glyf") && e.transform_length.is_some() => {
+                if e.transform_version != 0 {
+                    return None;
+                }
+                let (glyf, loca) = reconstruct_glyf(raw(i)?)?;
+                // The loca of a transformed glyf is the next entry (§5.1).
+                let li = (i + 1..entries.len()).find(|&j| entries[j].tag == tag(b"loca"))?;
+                tables[li] = Some(loca);
+                tables[i] = Some(glyf);
+            }
+            t if t == tag(b"loca") && e.transform_length.is_some() => {
+                // Filled by its glyf; a loca with no glyf before it is malformed.
                 return None;
             }
-            raw.to_vec()
-        };
-        let _ = i;
-        tables.push(OutTable { tag: e.tag, bytes });
+            t if t == tag(b"hmtx") && e.transform_length.is_some() => {}
+            _ => {
+                if e.transform_length.is_some() {
+                    return None;
+                }
+                tables[i] = Some(raw(i)?.to_vec());
+            }
+        }
     }
+    // The transformed hmtx tables, each from the font that holds it.
+    for (i, e) in entries.iter().enumerate() {
+        if tables[i].is_some() {
+            continue;
+        }
+        if e.tag != tag(b"hmtx") || e.transform_version != 1 {
+            return None;
+        }
+        let font = fonts.iter().find(|f| f.tables.contains(&i))?;
+        let find = |t: u32| {
+            font.tables
+                .iter()
+                .copied()
+                .find(|&j| entries[j].tag == t)
+                .and_then(|j| tables[j].as_deref())
+        };
+        let (hhea, maxp) = (find(tag(b"hhea"))?, find(tag(b"maxp"))?);
+        let (glyf, loca, head) = (
+            find(tag(b"glyf"))?,
+            find(tag(b"loca"))?,
+            find(tag(b"head"))?,
+        );
+        let num_h_metrics = be_u16(hhea, 34)? as usize;
+        let num_glyphs = be_u16(maxp, 4)? as usize;
+        let long_loca = be_u16(head, 50)? != 0;
+        let hmtx = reconstruct_hmtx(raw(i)?, num_glyphs, num_h_metrics, glyf, loca, long_loca)?;
+        if hmtx.len() != e.orig_length as usize {
+            return None;
+        }
+        tables[i] = Some(hmtx);
+    }
+    tables.into_iter().collect()
+}
 
-    // Build the offset table. Table records must be sorted by tag.
-    let mut order: Vec<usize> = (0..tables.len()).collect();
-    order.sort_by_key(|&i| tables[i].tag);
+/// A big-endian `u16` at `at` in `data`.
+fn be_u16(data: &[u8], at: usize) -> Option<u16> {
+    let b = data.get(at..at + 2)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
 
-    let num_tables = tables.len() as u16;
+/// Glyph `gid`'s xMin from the rebuilt glyf and loca, zero for an empty glyph.
+fn glyph_x_min(glyf: &[u8], loca: &[u8], long: bool, gid: usize) -> Option<i16> {
+    let (start, end) = if long {
+        let at = |i: usize| -> Option<usize> {
+            let b = loca.get(i * 4..i * 4 + 4)?;
+            Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        (at(gid)?, at(gid + 1)?)
+    } else {
+        (
+            be_u16(loca, gid * 2)? as usize * 2,
+            be_u16(loca, gid * 2 + 2)? as usize * 2,
+        )
+    };
+    if end <= start {
+        return Some(0);
+    }
+    Some(be_u16(glyf, start + 2)? as i16)
+}
+
+/// Rebuild an `hmtx` from its transformed form (WOFF2 §5.4): the advance
+/// widths, and whichever left side bearings the flags say were kept, the rest
+/// equal to each glyph's xMin.
+fn reconstruct_hmtx(
+    data: &[u8],
+    num_glyphs: usize,
+    num_h_metrics: usize,
+    glyf: &[u8],
+    loca: &[u8],
+    long_loca: bool,
+) -> Option<Vec<u8>> {
+    if num_h_metrics == 0 || num_h_metrics > num_glyphs {
+        return None;
+    }
+    let mut r = SubReader::new(data);
+    let flags = r.read_u8()?;
+    // Bits 2..7 are reserved; at least one of the two must be set.
+    if flags & 0xFC != 0 || flags & 0x03 == 0 {
+        return None;
+    }
+    let mut advances = Vec::with_capacity(num_h_metrics);
+    for _ in 0..num_h_metrics {
+        advances.push(r.read_u16()?);
+    }
+    let mut lsbs = Vec::with_capacity(num_glyphs);
+    for gid in 0..num_h_metrics {
+        lsbs.push(if flags & 1 == 0 {
+            r.read_i16()?
+        } else {
+            glyph_x_min(glyf, loca, long_loca, gid)?
+        });
+    }
+    for gid in num_h_metrics..num_glyphs {
+        lsbs.push(if flags & 2 == 0 {
+            r.read_i16()?
+        } else {
+            glyph_x_min(glyf, loca, long_loca, gid)?
+        });
+    }
+    let mut out = Vec::with_capacity(num_h_metrics * 4 + (num_glyphs - num_h_metrics) * 2);
+    for gid in 0..num_glyphs {
+        if gid < num_h_metrics {
+            out.extend_from_slice(&advances[gid].to_be_bytes());
+        }
+        out.extend_from_slice(&lsbs[gid].to_be_bytes());
+    }
+    Some(out)
+}
+
+/// The offset table and table records of `font`, whose tables `place` puts
+/// in the output: an offset for each of its entries.
+fn write_offset_table(
+    out: &mut Vec<u8>,
+    font: &Font,
+    entries: &[TableEntry],
+    tables: &[Vec<u8>],
+    place: &[usize],
+) {
+    let mut order: Vec<usize> = font.tables.clone();
+    order.sort_by_key(|&i| entries[i].tag);
+    order.dedup();
+    let num_tables = order.len() as u16;
     let mut search_range = 1u16;
     let mut entry_selector = 0u16;
     while (search_range as u32) * 2 <= num_tables as u32 {
@@ -226,44 +393,107 @@ fn reconstruct_sfnt(
     }
     search_range *= 16;
     let range_shift = num_tables.wrapping_mul(16).wrapping_sub(search_range);
-
-    let header_len = 12 + tables.len() * 16;
-    let mut out = Vec::with_capacity(total_sfnt_size.max(header_len));
-
-    out.extend_from_slice(&flavor.to_be_bytes());
+    out.extend_from_slice(&font.flavor.to_be_bytes());
     out.extend_from_slice(&num_tables.to_be_bytes());
     out.extend_from_slice(&search_range.to_be_bytes());
     out.extend_from_slice(&entry_selector.to_be_bytes());
     out.extend_from_slice(&range_shift.to_be_bytes());
-
-    // Compute each table's aligned offset.
-    let mut offset = header_len;
-    let mut offsets = vec![0usize; tables.len()];
-    for &i in &order {
-        offsets[i] = offset;
-        let padded = (tables[i].bytes.len() + 3) & !3;
-        offset += padded;
-    }
-
-    // Emit table records in sorted order.
     for &i in &order {
         let t = &tables[i];
-        out.extend_from_slice(&t.tag.to_be_bytes());
-        out.extend_from_slice(&table_checksum(&t.bytes).to_be_bytes());
-        out.extend_from_slice(&(offsets[i] as u32).to_be_bytes());
-        out.extend_from_slice(&(t.bytes.len() as u32).to_be_bytes());
+        out.extend_from_slice(&entries[i].tag.to_be_bytes());
+        out.extend_from_slice(&table_checksum(t).to_be_bytes());
+        out.extend_from_slice(&(place[i] as u32).to_be_bytes());
+        out.extend_from_slice(&(t.len() as u32).to_be_bytes());
     }
+}
 
-    // Emit table data in the same offset order, 4-byte padded.
-    for &i in &order {
-        debug_assert_eq!(out.len(), offsets[i]);
-        out.extend_from_slice(&tables[i].bytes);
+/// The length of `font`'s offset table and records.
+fn offset_table_len(font: &Font, entries: &[TableEntry]) -> usize {
+    let mut tags: Vec<u32> = font.tables.iter().map(|&i| entries[i].tag).collect();
+    tags.sort_unstable();
+    tags.dedup();
+    12 + 16 * tags.len()
+}
+
+/// Appends each of `which` tables 4-byte padded, recording where each went.
+fn write_tables(out: &mut Vec<u8>, which: &[usize], tables: &[Vec<u8>], place: &mut [usize]) {
+    for &i in which {
+        place[i] = out.len();
+        out.extend_from_slice(&tables[i]);
         while out.len() % 4 != 0 {
             out.push(0);
         }
     }
+}
 
-    Some(out)
+/// One sfnt of `font`'s tables, its offsets counted from `base`.
+fn write_sfnt(
+    font: &Font,
+    entries: &[TableEntry],
+    tables: &[Vec<u8>],
+    base: usize,
+    size_hint: usize,
+) -> Vec<u8> {
+    let header = offset_table_len(font, entries);
+    let mut order = font.tables.clone();
+    order.sort_by_key(|&i| entries[i].tag);
+    order.dedup();
+    let mut data = Vec::with_capacity(size_hint.saturating_sub(header));
+    let mut place = vec![0usize; tables.len()];
+    write_tables(&mut data, &order, tables, &mut place);
+    for p in &mut place {
+        *p += base + header;
+    }
+    let mut out = Vec::with_capacity(header + data.len());
+    write_offset_table(&mut out, font, entries, tables, &place);
+    out.extend_from_slice(&data);
+    out
+}
+
+/// A TrueType collection of `fonts`: the `ttcf` header, every font's offset
+/// table, then each table once, shared by the fonts that list it.
+fn write_collection(
+    version: u32,
+    fonts: &[Font],
+    entries: &[TableEntry],
+    tables: &[Vec<u8>],
+) -> Vec<u8> {
+    let header = 12 + 4 * fonts.len() + if version >= 0x0002_0000 { 12 } else { 0 };
+    let mut at = header;
+    let mut font_offsets = Vec::with_capacity(fonts.len());
+    for f in fonts {
+        font_offsets.push(at);
+        at += offset_table_len(f, entries);
+    }
+    let mut shared: Vec<usize> = Vec::new();
+    for f in fonts {
+        for &i in &f.tables {
+            if !shared.contains(&i) {
+                shared.push(i);
+            }
+        }
+    }
+    let mut data = Vec::new();
+    let mut place = vec![0usize; tables.len()];
+    write_tables(&mut data, &shared, tables, &mut place);
+    for p in &mut place {
+        *p += at;
+    }
+    let mut out = Vec::with_capacity(at + data.len());
+    out.extend_from_slice(&TTCF.to_be_bytes());
+    out.extend_from_slice(&version.to_be_bytes());
+    out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+    for o in &font_offsets {
+        out.extend_from_slice(&(*o as u32).to_be_bytes());
+    }
+    if version >= 0x0002_0000 {
+        out.extend_from_slice(&[0; 12]); // no DSIG
+    }
+    for f in fonts {
+        write_offset_table(&mut out, f, entries, tables, &place);
+    }
+    out.extend_from_slice(&data);
+    out
 }
 
 /// Reconstruct the `glyf` and `loca` tables from the WOFF2 transformed glyf
@@ -785,6 +1015,7 @@ impl<'a> SubReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustybuzz::ttf_parser;
 
     /// A real Noto Sans (latin subset) WOFF2, TrueType flavor with a
     /// transformed glyf/loca. Decompressing it must yield sfnt bytes that
@@ -895,6 +1126,83 @@ mod tests {
         // 65536 points of two bytes each pass 131070 bytes.
         assert!(reconstruct_glyf(&transformed_glyf(&[65535, 1], 0)).is_none());
         assert!(reconstruct_glyf(&transformed_glyf(&[65535, 1], 1)).is_some());
+    }
+
+    #[test]
+    fn a_transformed_hmtx_takes_the_dropped_bearings_from_xmin() {
+        // Two glyphs, short loca: glyph 0 empty, glyph 1 with xMin 7.
+        let mut glyf = vec![0u8; 12];
+        glyf[0..2].copy_from_slice(&1i16.to_be_bytes()); // one contour
+        glyf[2..4].copy_from_slice(&7i16.to_be_bytes()); // xMin
+        let loca: Vec<u8> = [0u16, 0, 6].iter().flat_map(|v| v.to_be_bytes()).collect();
+        // One long metric: flags 0b01 drop the proportional bearings, keep the
+        // monospaced one (glyph 1's, 3).
+        let mut data = vec![0b01u8];
+        data.extend_from_slice(&500u16.to_be_bytes());
+        data.extend_from_slice(&3i16.to_be_bytes());
+        let hmtx = reconstruct_hmtx(&data, 2, 1, &glyf, &loca, false).expect("rebuilt");
+        assert_eq!(hmtx, [1, 244, 0, 0, 0, 3]);
+        // Both dropped: glyph 1 takes its xMin.
+        let hmtx = reconstruct_hmtx(&[0b11, 1, 244], 2, 1, &glyf, &loca, false).expect("rebuilt");
+        assert_eq!(hmtx, [1, 244, 0, 0, 0, 7]);
+        assert!(reconstruct_hmtx(&[0b100, 1, 244], 2, 1, &glyf, &loca, false).is_none());
+        assert!(reconstruct_hmtx(&[0, 1, 244], 2, 1, &glyf, &loca, false).is_none());
+    }
+
+    #[test]
+    fn a_collection_shares_the_tables_its_fonts_list() {
+        let entry = |t: &[u8; 4]| TableEntry {
+            tag: tag(t),
+            orig_length: 4,
+            transform_length: None,
+            transform_version: 0,
+            data_range: (0, 0),
+        };
+        let entries = vec![entry(b"cmap"), entry(b"glyf"), entry(b"head")];
+        let tables = vec![vec![1u8; 4], vec![2u8; 4], vec![3u8; 4]];
+        let fonts = vec![
+            Font {
+                flavor: 0x0001_0000,
+                tables: vec![0, 1],
+            },
+            Font {
+                flavor: 0x0001_0000,
+                tables: vec![2, 1],
+            },
+        ];
+        let ttc = write_collection(0x0001_0000, &fonts, &entries, &tables);
+        assert_eq!(&ttc[0..4], b"ttcf");
+        assert_eq!(u32::from_be_bytes(ttc[8..12].try_into().unwrap()), 2);
+        assert_eq!(ttf_parser::fonts_in_collection(&ttc), Some(2));
+        let count = ttc.windows(4).filter(|w| *w == [2u8; 4]).count();
+        assert_eq!(count, 1, "the shared glyf is written once");
+        let raw = ttf_parser::RawFace::parse(&ttc, 1).expect("second font");
+        assert_eq!(
+            raw.table(ttf_parser::Tag::from_bytes(b"head")),
+            Some(&[3u8; 4][..])
+        );
+        assert_eq!(
+            raw.table(ttf_parser::Tag::from_bytes(b"glyf")),
+            Some(&[2u8; 4][..])
+        );
+        assert_eq!(raw.table(ttf_parser::Tag::from_bytes(b"cmap")), None);
+    }
+
+    #[test]
+    fn the_collection_directory_names_tables_in_range() {
+        // version 1, two fonts: one of two tables (0, 1), one of one (1).
+        let mut d = vec![0, 1, 0, 0, 2, 2, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1];
+        let mut r = Reader::new(&d);
+        let (version, fonts) = read_collection(&mut r, 2).expect("read");
+        assert_eq!(version, 0x0001_0000);
+        assert_eq!(fonts.len(), 2);
+        assert_eq!(fonts[0].tables, [0, 1]);
+        assert_eq!(fonts[1].tables, [1]);
+        d[17] = 5;
+        assert!(
+            read_collection(&mut Reader::new(&d), 2).is_none(),
+            "index past the directory"
+        );
     }
 
     #[test]
