@@ -4430,11 +4430,19 @@ fn stroke_subpath(
     mut lines: Lines,
     out: &mut Emit,
 ) {
-    let hw = if stroke.hairline {
-        // One device pixel; DPI scaling is threaded with surface/layer DPI later.
-        0.5
+    // A fringe is a device pixel wide at its bucket. A hairline is one
+    // device pixel; a stroke thinner than one draws one pixel wide at the
+    // coverage its width would have had, so it fades rather than breaks up.
+    let pixel = if fringe > 0.0 { fringe } else { 1.0 };
+    let (hw, thin) = if stroke.hairline {
+        (pixel * 0.5, 1.0)
     } else {
-        stroke.width * 0.5
+        let hw = stroke.width * 0.5;
+        if fringe > 0.0 && hw > 0.0 && hw * 2.0 < fringe {
+            (fringe * 0.5, hw * 2.0 / fringe)
+        } else {
+            (hw, 1.0)
+        }
     };
     if points.len() < 2 || hw <= 0.0 {
         return;
@@ -4451,10 +4459,10 @@ fn stroke_subpath(
         Some(dash) if dash.len > 0 => {
             for run in dash_runs(ring, closed, dash) {
                 // Each "on" run is a standalone open polyline with the stroke's caps.
-                stroke_polyline(&run, false, hw, &stroke, fringe, &mut lines, out);
+                stroke_polyline(&run, false, hw, thin, &stroke, fringe, &mut lines, out);
             }
         }
-        _ => stroke_polyline(ring, closed, hw, &stroke, fringe, &mut lines, out),
+        _ => stroke_polyline(ring, closed, hw, thin, &stroke, fringe, &mut lines, out),
     }
 }
 
@@ -4503,6 +4511,7 @@ fn stroke_polyline(
     points: &[Point],
     closed: bool,
     hw: f32,
+    thin: f32,
     stroke: &Stroke,
     fringe: f32,
     lines: &mut Lines,
@@ -4539,8 +4548,10 @@ fn stroke_polyline(
         }
     }
     let reach = hw + fringe * 0.5;
+    // A stroke drawn wider than it is (under a pixel) keeps its own
+    // coverage: its weights scaled by `thin`.
     let (center, rim) = if fringe > 0.0 {
-        (reach / fringe, 0.0)
+        (reach / fringe * thin, 0.0)
     } else {
         (1.0, 1.0)
     };
@@ -6005,6 +6016,35 @@ mod tests {
         let hb = stroke_bounds(&hair);
         assert!(tb.h > 9.0, "thick stroke ~10px tall, got {}", tb.h);
         assert!(hb.h < 3.5, "hairline ~1px core + fringe, got {}", hb.h);
+    }
+
+    #[test]
+    fn a_stroke_under_a_pixel_draws_a_pixel_wide_at_its_coverage() {
+        // A 0.2-point line at the identity bucket (a one-point pixel): drawn a
+        // pixel wide, its strongest coverage a fifth, so it fades rather than
+        // breaking up; a 1.5-point line is drawn as it is.
+        let peak = |width: f32| {
+            let path = open_line(Stroke::new(width, Rgba::new(0.0, 0.0, 0.0, 1.0)));
+            let geo = path.tessellate_geometry();
+            let edge = geo.verts[geo.fill_vert_end as usize..]
+                .iter()
+                .map(|v| v.edge)
+                .fold(0.0f32, f32::max);
+            (stroke_bounds(&path).h, edge)
+        };
+        let (h, edge) = peak(0.2);
+        assert!((1.5..2.5).contains(&h), "{h}");
+        assert!((edge - 0.2).abs() < 1e-5, "{edge}");
+        let (h, edge) = peak(1.5);
+        assert!(h > 2.0 && edge > 1.0, "{h} {edge}");
+        // At the same bucket, a hairline is the full pixel.
+        let hair = open_line(Stroke {
+            hairline: true,
+            ..Stroke::new(0.2, Rgba::new(0.0, 0.0, 0.0, 1.0))
+        });
+        let geo = hair.tessellate_geometry();
+        let edge = geo.verts.iter().map(|v| v.edge).fold(0.0f32, f32::max);
+        assert!((edge - 1.0).abs() < 1e-5, "{edge}");
     }
 
     #[test]
