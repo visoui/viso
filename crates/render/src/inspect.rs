@@ -132,6 +132,8 @@ pub enum BatchPipeline {
     GlyphRun,
     /// One run of MTSDF glyphs (the scalable-text pipeline).
     MtsdfRun,
+    /// One run of glyphs drawn from their curves (the curve-text pipeline).
+    CurveRun,
     /// A run of triangle meshes — `Path`/`Mesh`, the direct-geometry pipeline.
     Mesh,
     /// A single gradient fill (the gradient pipeline, binding its 1D LUT atlas).
@@ -168,6 +170,7 @@ impl BatchPipeline {
             BatchPipeline::Erase => "erase",
             BatchPipeline::GlyphRun => "glyph",
             BatchPipeline::MtsdfRun => "mtsdf",
+            BatchPipeline::CurveRun => "glyph-curves",
             BatchPipeline::Mesh => "mesh",
             BatchPipeline::Gradient => "gradient",
             BatchPipeline::AnalyticShadow => "analytic-shadow",
@@ -193,6 +196,7 @@ impl BatchPipeline {
             BatchPipeline::Erase => BatchFamily::Erase,
             BatchPipeline::GlyphRun => BatchFamily::GlyphRun,
             BatchPipeline::MtsdfRun => BatchFamily::MtsdfRun,
+            BatchPipeline::CurveRun => BatchFamily::CurveRun,
             BatchPipeline::Mesh => BatchFamily::Mesh,
             BatchPipeline::Gradient => BatchFamily::Gradient,
             BatchPipeline::AnalyticShadow => BatchFamily::AnalyticShadow,
@@ -466,6 +470,11 @@ impl Renderer {
                 self.mtsdf_pipeline_id(),
                 Some(bind_group),
             ),
+            SegmentKind::CurveRun { bind_group } => (
+                BatchPipeline::CurveRun,
+                self.curves_pipeline_id(),
+                Some(bind_group),
+            ),
             SegmentKind::Gradient { bind_group } => (
                 BatchPipeline::Gradient,
                 self.gradient_pipeline_id(),
@@ -685,6 +694,7 @@ impl Renderer {
                     let pipeline = match e.lane {
                         crate::primitive::GlyphLane::CoverageA8 => BatchPipeline::GlyphRun,
                         crate::primitive::GlyphLane::Mtsdf => BatchPipeline::MtsdfRun,
+                        crate::primitive::GlyphLane::Curves => BatchPipeline::CurveRun,
                     };
                     (pipeline, start, e.count)
                 }

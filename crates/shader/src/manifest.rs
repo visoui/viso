@@ -33,8 +33,9 @@ use crate::code::shader_code;
 use crate::msl::{
     PrimitiveKind, advanced_blend_schema, analytic_capsule_schema, analytic_ellipse_schema,
     analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, blur_schema,
-    color_transform_schema, glyphrun_schema, gradient_schema, image_schema, line_mesh_schema,
-    material_schema, mesh_schema, mtsdf_schema, output_encode_schema, quad_schema,
+    color_transform_schema, curves_schema, glyphrun_schema, gradient_schema, image_schema,
+    line_mesh_schema, material_schema, mesh_schema, mtsdf_schema, output_encode_schema,
+    quad_schema,
 };
 use std::sync::OnceLock;
 
@@ -119,6 +120,9 @@ pub enum PipelineFamily {
     /// quantized positions, sRGB colors and the distance along the line, its
     /// sides antialiased and its dashes cut per fragment.
     LineMesh,
+    /// Type past every distance field — the GlyphCurves built-in reads each
+    /// glyph's quadratic curves and covers each pixel exactly.
+    CurveText,
 }
 
 /// The color-target class a pipeline renders into. Part of [`VariantKey`]
@@ -300,6 +304,16 @@ pub fn standard_manifest() -> &'static PipelineManifest {
                 builtin: BuiltinShader::Mtsdf,
                 kind: PrimitiveKind::Mtsdf,
                 schema: mtsdf_schema(),
+                blend: BlendMode::PremultipliedOver,
+                vertex_entry: "vertex_main",
+                fragment_entry: "fragment_main",
+            },
+            PipelineEntry {
+                family: PipelineFamily::CurveText,
+                variant: VariantKey::standard(PipelineFamily::CurveText),
+                builtin: BuiltinShader::GlyphCurves,
+                kind: PrimitiveKind::GlyphCurves,
+                schema: curves_schema(),
                 blend: BlendMode::PremultipliedOver,
                 vertex_entry: "vertex_main",
                 fragment_entry: "fragment_main",

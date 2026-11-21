@@ -8,6 +8,7 @@
 //! backend returns for them. `viso-gpu` re-exports all of it next to the
 //! backends.
 
+pub mod glyph_curves;
 mod ids;
 pub mod instance;
 pub mod program;

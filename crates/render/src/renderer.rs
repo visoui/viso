@@ -312,6 +312,9 @@ pub(crate) enum SegmentKind {
     /// `bind_group`'s field pool. `start`/`count` count instances in that buffer.
     /// Shares the glyph instance ABI exactly; only the pipeline differs.
     MtsdfRun { bind_group: BindGroupId },
+    /// One run of glyphs drawn from their curves, in the same glyph buffer,
+    /// sampling `bind_group`'s curve atlas.
+    CurveRun { bind_group: BindGroupId },
     /// A single gradient fill, in the gradient buffer, sampling `bind_group`'s
     /// baked 1D LUT atlas. `start`/`count` count instances in that buffer.
     Gradient { bind_group: BindGroupId },
@@ -366,6 +369,7 @@ impl SegmentKind {
             SegmentKind::Erase { .. } => BatchFamily::Erase,
             SegmentKind::GlyphRun { .. } => BatchFamily::GlyphRun,
             SegmentKind::MtsdfRun { .. } => BatchFamily::MtsdfRun,
+            SegmentKind::CurveRun { .. } => BatchFamily::CurveRun,
             SegmentKind::Gradient { .. } => BatchFamily::Gradient,
             SegmentKind::AnalyticShadow => BatchFamily::AnalyticShadow,
             SegmentKind::Mesh => BatchFamily::Mesh,
@@ -394,6 +398,7 @@ impl SegmentKind {
             | SegmentKind::Erase { bind_group }
             | SegmentKind::GlyphRun { bind_group }
             | SegmentKind::MtsdfRun { bind_group }
+            | SegmentKind::CurveRun { bind_group }
             | SegmentKind::Gradient { bind_group }
             | SegmentKind::ColorTransform { bind_group }
             | SegmentKind::AdvancedBlend { bind_group }
@@ -1295,6 +1300,8 @@ pub struct Renderer {
     glyph_pipeline: PipelineId,
     /// The Mtsdf built-in pipeline — the scalable text lane (registered once).
     mtsdf_pipeline: PipelineId,
+    /// The curve built-in pipeline — type past every distance field.
+    curves_pipeline: PipelineId,
     /// The Gradient built-in pipeline (registered once).
     gradient_pipeline: PipelineId,
     /// The AnalyticShadow built-in pipeline (registered once).
@@ -2280,6 +2287,12 @@ impl Renderer {
                 &GlyphInstance::LAYOUT,
             )
             .expect("GlyphInstance layout matches the mtsdf shader schema");
+        let curves_pipeline = backend
+            .create_pipeline(
+                &desc(entry(PipelineFamily::CurveText), "glyph-curves"),
+                &GlyphInstance::LAYOUT,
+            )
+            .expect("GlyphInstance layout matches the curve shader schema");
 
         // The 1D gradient LUT atlas is renderer-internal: baked from stops at
         // lowering, uploaded into this texture before the pass. Unlike image and
@@ -2313,6 +2326,7 @@ impl Renderer {
             erase_pipeline,
             glyph_pipeline,
             mtsdf_pipeline,
+            curves_pipeline,
             gradient_pipeline,
             analytic_shadow_pipeline,
             blur_pipeline,
@@ -4584,6 +4598,7 @@ impl Renderer {
                     kind: match e.lane {
                         crate::GlyphLane::CoverageA8 => SegmentKind::GlyphRun { bind_group },
                         crate::GlyphLane::Mtsdf => SegmentKind::MtsdfRun { bind_group },
+                        crate::GlyphLane::Curves => SegmentKind::CurveRun { bind_group },
                     },
                     start,
                     count,
@@ -5203,6 +5218,11 @@ impl Renderer {
     /// The Mtsdf pipeline handle, for batch introspection.
     pub(crate) fn mtsdf_pipeline_id(&self) -> PipelineId {
         self.mtsdf_pipeline
+    }
+
+    /// The curve pipeline handle, for batch introspection.
+    pub(crate) fn curves_pipeline_id(&self) -> PipelineId {
+        self.curves_pipeline
     }
 
     /// The Mesh pipeline handle, for batch introspection.
@@ -6836,6 +6856,18 @@ impl Renderer {
                     .glyph_pool
                     .buffer()
                     .expect("glyph pool buffer exists when an mtsdf segment references it"),
+                instance_offset: seg.start as usize * GLYPH_STRIDE,
+                uniforms,
+                scissor,
+            },
+            SegmentKind::CurveRun { bind_group } => DrawCommand {
+                pipeline: self.curves_pipeline,
+                bind_group: Some(bind_group),
+                geometry: Geometry::Generated { count: seg.count },
+                instance_buffer: self
+                    .glyph_pool
+                    .buffer()
+                    .expect("glyph pool buffer exists when a curve segment references it"),
                 instance_offset: seg.start as usize * GLYPH_STRIDE,
                 uniforms,
                 scissor,

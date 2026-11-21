@@ -254,9 +254,9 @@ fn instances(r: &Renderer, kind: SegmentKind, slots: std::ops::Range<usize>) -> 
         SegmentKind::AnalyticLine => pod_bytes(&r.analytic_line_scratch[slots]).to_vec(),
         SegmentKind::AnalyticShadow => pod_bytes(&r.analytic_shadow_scratch[slots]).to_vec(),
         SegmentKind::Image { .. } => pod_bytes(&r.image_scratch[slots]).to_vec(),
-        SegmentKind::GlyphRun { .. } | SegmentKind::MtsdfRun { .. } => {
-            pod_bytes(&r.glyph_scratch[slots]).to_vec()
-        }
+        SegmentKind::GlyphRun { .. }
+        | SegmentKind::MtsdfRun { .. }
+        | SegmentKind::CurveRun { .. } => pod_bytes(&r.glyph_scratch[slots]).to_vec(),
         _ => [slots.start as u32, slots.end as u32]
             .iter()
             .flat_map(|v| v.to_le_bytes())

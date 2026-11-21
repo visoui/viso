@@ -289,6 +289,143 @@ pub fn line_outline(
     Some(contours)
 }
 
+/// A glyph's outline as quadratic Béziers, for the curve lane: its ink box
+/// in em units, y up (`[left, bottom, right, top]`), and each curve's start,
+/// control and end point in that box, `0` to `1` from its left and top
+/// edges. Lines are straight quadratics; a cubic is split into quadratics
+/// within a 1/4096 em. `None` when the bytes do not parse or the face's
+/// outlines are CFF2; an empty outline (a space) has no curves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphCurves {
+    pub bbox: [f32; 4],
+    pub curves: Vec<[[f32; 2]; 3]>,
+}
+
+/// `glyph`'s [`GlyphCurves`] in the face `sfnt` at `index` and `variations`.
+pub fn glyph_curves(
+    sfnt: &[u8],
+    index: u32,
+    variations: Variations,
+    glyph: GlyphId,
+) -> Option<GlyphCurves> {
+    let mut face = Face::parse(sfnt, index).ok()?;
+    if face.tables().cff2.is_some() {
+        return None;
+    }
+    variations.apply(&mut face);
+    let inv = 1.0 / f32::from(face.units_per_em());
+    let mut sink = Quadratics {
+        curves: Vec::new(),
+        start: [0.0; 2],
+        last: [0.0; 2],
+        tolerance: f32::from(face.units_per_em()) / 4096.0,
+    };
+    let _ = face.outline_glyph(ttf_parser::GlyphId(glyph.0), &mut sink);
+    sink.close();
+    if sink.curves.is_empty() {
+        return Some(GlyphCurves {
+            bbox: [0.0; 4],
+            curves: Vec::new(),
+        });
+    }
+    let mut e = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for p in sink.curves.iter().flatten() {
+        e = [
+            e[0].min(p[0]),
+            e[1].min(p[1]),
+            e[2].max(p[0]),
+            e[3].max(p[1]),
+        ];
+    }
+    let (w, h) = ((e[2] - e[0]).max(1e-6), (e[3] - e[1]).max(1e-6));
+    let curves = sink
+        .curves
+        .iter()
+        .map(|c| c.map(|p| [(p[0] - e[0]) / w, (e[3] - p[1]) / h]))
+        .collect();
+    Some(GlyphCurves {
+        bbox: e.map(|v| v * inv),
+        curves,
+    })
+}
+
+/// An outline collected as quadratics, in font units.
+struct Quadratics {
+    curves: Vec<[[f32; 2]; 3]>,
+    start: [f32; 2],
+    last: [f32; 2],
+    tolerance: f32,
+}
+
+impl Quadratics {
+    fn line(&mut self, to: [f32; 2]) {
+        let from = self.last;
+        if from != to {
+            let mid = [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5];
+            self.curves.push([from, mid, to]);
+        }
+        self.last = to;
+    }
+
+    fn close(&mut self) {
+        if self.last != self.start {
+            self.line(self.start);
+        }
+    }
+
+    /// The cubic from the last point split in halves until each half is
+    /// within the tolerance of one quadratic.
+    fn cubic(&mut self, p0: [f32; 2], c1: [f32; 2], c2: [f32; 2], p3: [f32; 2], depth: u32) {
+        // A cubic's distance from the quadratic through its ends is bounded
+        // by √3/36 of |p3 - 3c2 + 3c1 - p0|.
+        let d = [
+            p3[0] - 3.0 * c2[0] + 3.0 * c1[0] - p0[0],
+            p3[1] - 3.0 * c2[1] + 3.0 * c1[1] - p0[1],
+        ];
+        if depth >= 6 || d[0].hypot(d[1]) * 0.048_112_52 <= self.tolerance {
+            let q = [
+                (3.0 * (c1[0] + c2[0]) - p0[0] - p3[0]) * 0.25,
+                (3.0 * (c1[1] + c2[1]) - p0[1] - p3[1]) * 0.25,
+            ];
+            self.curves.push([p0, q, p3]);
+            return;
+        }
+        let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        let (a, b, c) = (mid(p0, c1), mid(c1, c2), mid(c2, p3));
+        let (ab, bc) = (mid(a, b), mid(b, c));
+        let m = mid(ab, bc);
+        self.cubic(p0, a, ab, m, depth + 1);
+        self.cubic(m, bc, c, p3, depth + 1);
+    }
+}
+
+impl ttf_parser::OutlineBuilder for Quadratics {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.close();
+        self.start = [x, y];
+        self.last = [x, y];
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line([x, y]);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.curves.push([self.last, [x1, y1], [x, y]]);
+        self.last = [x, y];
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let p0 = self.last;
+        self.cubic(p0, [x1, y1], [x2, y2], [x, y], 0);
+        self.last = [x, y];
+    }
+
+    fn close(&mut self) {
+        Quadratics::close(self);
+    }
+}
+
 fn build(req: &OutlineRequest<'_>) -> Option<OutlineGlyph> {
     flatten(req, FLATTEN_TOLERANCE)
 }

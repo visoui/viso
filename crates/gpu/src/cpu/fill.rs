@@ -77,7 +77,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask_radius", F4),
             ("turn", F2),
         ],
-        BuiltinShader::GlyphRun | BuiltinShader::Mtsdf => &[
+        BuiltinShader::GlyphRun | BuiltinShader::Mtsdf | BuiltinShader::GlyphCurves => &[
             RECT[0],
             RECT[1],
             ("uv_pos", F2),
@@ -500,7 +500,10 @@ pub(super) fn bounds(
                 scale,
             )
         }
-        BuiltinShader::Image | BuiltinShader::GlyphRun | BuiltinShader::Mtsdf
+        BuiltinShader::Image
+        | BuiltinShader::GlyphRun
+        | BuiltinShader::Mtsdf
+        | BuiltinShader::GlyphCurves
             if Turn::of(builtin, i).is_some() =>
         {
             let (pos, _, size) = rect(i);
@@ -513,6 +516,7 @@ pub(super) fn bounds(
         BuiltinShader::Image
         | BuiltinShader::GlyphRun
         | BuiltinShader::Mtsdf
+        | BuiltinShader::GlyphCurves
         | BuiltinShader::Blur
         | BuiltinShader::ColorTransform
         | BuiltinShader::OutputEncode
@@ -737,6 +741,37 @@ pub(super) fn draw(
                 [color[0] * a, color[1] * a, color[2] * a, a]
             });
         }
+        BuiltinShader::GlyphCurves => {
+            let Some((tex, _)) = texture_bindings(cx, 0) else {
+                return;
+            };
+            let color = i.f4(4);
+            let ink = Ink::of(color);
+            let (pos, size) = (i.f2(0), i.f2(1));
+            // The block's first row, and how far past the glyph's box the
+            // quad reaches.
+            let [row0, margin] = i.f2(2);
+            let (row0, width) = (row0.round().max(0.0) as u32, tex.width.max(1));
+            let span = 1.0 + 2.0 * margin;
+            let ppu = [size[0] * cx.pixels() / span, size[1] * cx.pixels() / span];
+            let fetch = |k: u32| {
+                tex.get(k % width, row0 + k / width)
+                    .map(|c| (c * 255.0 + 0.5) as u8)
+            };
+            let turn = Turn::of(builtin, i);
+            shade(cx, out, clip, |p| {
+                let Some(p) = upright(cx, &turn, p, pos, size) else {
+                    return [0.0; 4];
+                };
+                let uv = [
+                    (p[0] - pos[0]) / size[0] * span - margin,
+                    (p[1] - pos[1]) / size[1] * span - margin,
+                ];
+                let cov = viso_gpu_abi::glyph_curves::coverage(fetch, uv, ppu);
+                let a = color[3] * ink.coverage(cov);
+                [color[0] * a, color[1] * a, color[2] * a, a]
+            });
+        }
         BuiltinShader::Blur => blur(cx, i, out, clip),
         BuiltinShader::ColorTransform => {
             let Some((tex, samp)) = texture_bindings(cx, 0) else {
@@ -899,7 +934,7 @@ impl Turn {
     fn of(builtin: BuiltinShader, i: &Inst<'_>) -> Option<Turn> {
         let field = match builtin {
             BuiltinShader::Image => 8,
-            BuiltinShader::GlyphRun | BuiltinShader::Mtsdf => 5,
+            BuiltinShader::GlyphRun | BuiltinShader::Mtsdf | BuiltinShader::GlyphCurves => 5,
             _ => return None,
         };
         let [cos, sin] = i.f2(field);

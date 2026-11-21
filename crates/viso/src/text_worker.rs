@@ -251,6 +251,11 @@ pub(crate) enum ToWorker {
         id: u64,
         keys: Vec<GlyphKey>,
     },
+    /// Read the quadratic curves of these glyphs, for the curve lane.
+    Curves {
+        id: u64,
+        keys: Vec<GlyphKey>,
+    },
     /// Reply [`FromWorker::Flushed`] once every job sent before it ran.
     #[cfg(test)]
     Flush,
@@ -269,6 +274,10 @@ pub(crate) type Rastered = (GlyphKey, Option<CoverageBitmap>);
 /// A glyph's distance field and its RGBA8 texels; `None` when the face has no
 /// outline the generator reads.
 pub(crate) type Field = (GlyphKey, Option<(MtsdfGlyph, Vec<u8>)>);
+
+/// A glyph's quadratic curves; `None` when the face has no outline the
+/// parser reads.
+pub(crate) type Curves = (GlyphKey, Option<viso_text::GlyphCurves>);
 
 /// The narrowest width a paragraph lays out in without overflowing, its
 /// widest stretch no line breaks inside, and the width it takes on one line
@@ -319,6 +328,7 @@ pub(crate) enum FromWorker {
     Laid(Box<LayoutDone>),
     Rastered(Vec<Rastered>),
     Fields(Vec<Field>),
+    Curves(Vec<Curves>),
     /// Jobs a [`ToWorker::DropSlot`] cancelled before they ran; each would
     /// otherwise have replied.
     Cancelled(u32),
@@ -695,6 +705,8 @@ pub(crate) struct WorkerState {
     layouts: crate::slot_map::SlotMap<u64, LayoutJob>,
     rasters: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     fields: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
+    /// Curve jobs' glyphs, by job id.
+    curves: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     generator: MtsdfGenerator,
     /// Graphemes the current layout could not cover, deduplicated.
     needs: Vec<Need>,
@@ -730,6 +742,7 @@ impl WorkerState {
             layouts: Default::default(),
             rasters: Default::default(),
             fields: Default::default(),
+            curves: Default::default(),
             generator: MtsdfGenerator::default(),
             needs: Vec::new(),
             style: FallbackStyle::default(),
@@ -798,6 +811,13 @@ impl WorkerState {
                     });
                     self.fields.insert(id, keys);
                 }
+                ToWorker::Curves { id, keys } => {
+                    self.work.submit(TextJob {
+                        priority: Priority::InteractiveEdit,
+                        kind: JobKind::Rasterize { glyph: id },
+                    });
+                    self.curves.insert(id, keys);
+                }
                 #[cfg(test)]
                 ToWorker::Flush => self.flushes += 1,
             }
@@ -823,10 +843,15 @@ impl WorkerState {
                 Some(keys) => {
                     FromWorker::Fields(keys.into_iter().map(|key| self.field(key)).collect())
                 }
-                None => {
-                    let keys = self.rasters.remove(&id).unwrap_or_default();
-                    FromWorker::Rastered(keys.into_iter().map(|key| self.raster(key)).collect())
-                }
+                None => match self.curves.remove(&id) {
+                    Some(keys) => FromWorker::Curves(
+                        keys.into_iter().map(|key| self.curves_of(key)).collect(),
+                    ),
+                    None => {
+                        let keys = self.rasters.remove(&id).unwrap_or_default();
+                        FromWorker::Rastered(keys.into_iter().map(|key| self.raster(key)).collect())
+                    }
+                },
             },
             JobKind::PrewarmChar { .. } => return true,
         };
@@ -986,6 +1011,15 @@ impl WorkerState {
             return (key, Some(bitmap));
         }
         (key, self.unbaked(key))
+    }
+
+    /// The quadratic curves of `key`'s glyph.
+    fn curves_of(&mut self, key: GlyphKey) -> Curves {
+        let Some(face) = self.faces.get(&key.face) else {
+            return (key, None);
+        };
+        let curves = viso_text::glyph_curves(&face.bytes, face.index, face.variations, key.glyph);
+        (key, curves)
     }
 
     /// The distance field of `key`, generated from the outline at its bucket.

@@ -16,6 +16,7 @@ pub mod clip;
 pub mod color_atlas;
 pub mod color_effect;
 pub mod cull;
+pub mod curve_atlas;
 pub mod damage;
 pub mod effect_cost;
 pub mod effect_plan;
@@ -74,6 +75,7 @@ pub use inspect::{
 // tight (R8, ROI-sized, page-allocated), keyed so a stable mask is built once.
 // Consumed by the render walk and the widget layer, not by normal apps (not in the
 // prelude).
+pub use curve_atlas::{CurveAtlas, CurveBlock};
 pub use mask::{MaskCache, MaskFormat, MaskKey, MaskKind, MaskRequest, MaskResolution, MaskSlot};
 pub use mask_pages::MaskPages;
 pub use mtsdf_atlas::{MtsdfAlloc, MtsdfAtlas};

@@ -35,6 +35,7 @@ fn pipeline_family(pipeline: BatchPipeline) -> BatchFamily {
         BatchPipeline::Erase => BatchFamily::Erase,
         BatchPipeline::GlyphRun => BatchFamily::GlyphRun,
         BatchPipeline::MtsdfRun => BatchFamily::MtsdfRun,
+        BatchPipeline::CurveRun => BatchFamily::CurveRun,
         BatchPipeline::Mesh => BatchFamily::Mesh,
         BatchPipeline::Lines => BatchFamily::Lines,
         BatchPipeline::Gradient => BatchFamily::Gradient,

@@ -32,7 +32,7 @@ impl<'a> View<'a> {
     }
 
     #[inline]
-    fn get(&self, x: u32, y: u32) -> [f32; 4] {
+    pub(super) fn get(&self, x: u32, y: u32) -> [f32; 4] {
         let wx = x.saturating_sub(self.origin[0]).min(self.extent[0] - 1);
         let wy = y.saturating_sub(self.origin[1]).min(self.extent[1] - 1);
         self.texels.get((wy * self.extent[0] + wx) as usize)

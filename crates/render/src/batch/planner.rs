@@ -74,6 +74,9 @@ pub enum BatchFamily {
     /// instance ABI is shared, so a paragraph that mixes the lanes still fills
     /// one buffer.
     MtsdfRun,
+    /// One run of glyphs drawn from their curves, from the same glyph buffer,
+    /// binding the curve atlas's `bind_group`: a third fragment decode.
+    CurveRun,
     /// Triangle meshes (vector paths and raw meshes), drawn indexed from the
     /// shared mesh vertex/index buffers.
     Mesh,
@@ -137,6 +140,7 @@ impl BatchFamily {
             BatchFamily::Program => 14,
             BatchFamily::Erase => 15,
             BatchFamily::Lines => 16,
+            BatchFamily::CurveRun => 17,
         }
     }
 
@@ -160,6 +164,7 @@ impl BatchFamily {
             14 => Some(BatchFamily::Program),
             15 => Some(BatchFamily::Erase),
             16 => Some(BatchFamily::Lines),
+            17 => Some(BatchFamily::CurveRun),
             _ => None,
         }
     }
@@ -197,6 +202,7 @@ impl BatchFamily {
                 | BatchFamily::Image
                 | BatchFamily::GlyphRun
                 | BatchFamily::MtsdfRun
+                | BatchFamily::CurveRun
                 | BatchFamily::Gradient
                 | BatchFamily::Program
         )

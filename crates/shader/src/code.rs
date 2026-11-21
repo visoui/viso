@@ -21,7 +21,7 @@ use crate::ir::codegen_wgsl::emit_wgsl;
 use crate::ir::module::{
     ShaderIr, VertexSource, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir,
     analytic_line_ir, analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir,
-    glyphrun_ir, gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir,
+    curves_ir, glyphrun_ir, gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir,
     output_encode_ir, quad_ir, scene_ao_blur_ir, scene_ao_depth_down_ir, scene_ao_ir,
     scene_behind_blur_ir, scene_behind_ir, scene_bloom_down_ir, scene_bloom_up_ir, scene_decal_ir,
     scene_depth_ir, scene_detail_extra_ir, scene_detail_extra_skinned_ir, scene_detail_ir,
@@ -82,6 +82,7 @@ programs! {
     "scene" => scene_ir,
     "output_encode" => output_encode_ir,
     "line_mesh" => line_mesh_ir,
+    "curves" => curves_ir,
 }
 
 programs! {
@@ -179,16 +180,17 @@ fn program_index(kind: PrimitiveKind) -> Option<usize> {
         PrimitiveKind::Scene => 15,
         PrimitiveKind::OutputEncode => 16,
         PrimitiveKind::LineMesh => 17,
+        PrimitiveKind::GlyphCurves => 18,
         PrimitiveKind::Layer => return None,
     })
 }
 
 /// `kind`'s program in `lang`, or `None` if `kind` has no shader.
 pub fn shader_code(kind: PrimitiveKind, lang: ShaderLang) -> Option<ShaderCode> {
-    static WGSL: [OnceLock<String>; 18] = [const { OnceLock::new() }; 18];
-    static HLSL: [OnceLock<String>; 18] = [const { OnceLock::new() }; 18];
-    static GLSL: [OnceLock<String>; 18] = [const { OnceLock::new() }; 18];
-    static SPIRV: [OnceLock<Vec<u8>>; 18] = [const { OnceLock::new() }; 18];
+    static WGSL: [OnceLock<String>; 19] = [const { OnceLock::new() }; 19];
+    static HLSL: [OnceLock<String>; 19] = [const { OnceLock::new() }; 19];
+    static GLSL: [OnceLock<String>; 19] = [const { OnceLock::new() }; 19];
+    static SPIRV: [OnceLock<Vec<u8>>; 19] = [const { OnceLock::new() }; 19];
 
     let i = program_index(kind)?;
     if lang == ShaderLang::Msl {

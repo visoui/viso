@@ -958,6 +958,12 @@ pub(crate) struct TextShaper {
     field_size: u32,
     /// Fields to ask of the worker at the next dispatch.
     fields_wanted: Vec<GlyphKey>,
+    /// Glyphs whose curves are to be read for the curve lane.
+    curves_wanted: Vec<GlyphKey>,
+    /// The curve lane's atlas, made with its first glyph.
+    curve_atlas: Option<viso_render::CurveAtlas>,
+    /// Where each glyph's curves lie in it, and its ink box.
+    curve_uv: crate::slot_map::SlotMap<GlyphKey, represent::CurvePlacement>,
     /// A field page was reclaimed since the last [`Self::represent`].
     fields_reclaimed: bool,
     /// Slots whose drawn text sampled a coverage or color page reclaimed
@@ -1098,6 +1104,9 @@ impl TextShaper {
             mtsdf_atlas: None,
             field_size,
             fields_wanted: Vec::new(),
+            curves_wanted: Vec::new(),
+            curve_atlas: None,
+            curve_uv: Default::default(),
             fields_reclaimed: false,
             lost: Vec::new(),
             lost_glyphs: Default::default(),
@@ -2298,7 +2307,13 @@ impl TextShaper {
         let paint = drawn.placing.paint.as_deref();
         let base = entry.base_bucket();
         let representation = entry.representation();
-        let fields = representation.kind == GlyphImageKind::ScalableMtsdf;
+        let lane = match representation.kind {
+            GlyphImageKind::ScalableMtsdf => viso_render::GlyphLane::Mtsdf,
+            GlyphImageKind::OutlineVector => viso_render::GlyphLane::Curves,
+            _ => viso_render::GlyphLane::CoverageA8,
+        };
+        let fields = lane == viso_render::GlyphLane::Mtsdf;
+        let curves = lane == viso_render::GlyphLane::Curves;
         let plain = paint.is_none() && layout.boxes.is_empty();
         let memo = Arc::as_ptr(layout) as usize;
         if plain
@@ -2308,7 +2323,7 @@ impl TextShaper {
             && quads.dpi == dpi_factor.to_bits()
         {
             let glyphs = quads.glyphs.clone();
-            return self.text_content(entry, request, glyphs, Vec::new(), None, fields);
+            return self.text_content(entry, request, glyphs, Vec::new(), None, lane);
         }
         let mut whole = true;
         let mut glyphs = std::mem::take(&mut self.quad_scratch);
@@ -2362,7 +2377,31 @@ impl TextShaper {
             }
 
             let key = representation_key(&glyph, representation, base);
-            let quad = if fields {
+            let quad = if curves {
+                // The glyph's ink box, an em the glyph's size in logical px,
+                // reached past by the margin; the quad names the block's row.
+                self.curve_uv.get(&key).map(|placement| {
+                    let em = f32::from(glyph.bucket) / dpi_factor;
+                    let [left, bottom, right, top] = placement.bbox;
+                    let (w, h) = ((right - left) * em, (top - bottom) * em);
+                    let m = represent::CURVE_MARGIN;
+                    GlyphInstanceData {
+                        rect: Rect {
+                            x: glyph.origin[0] + left * em - m * w,
+                            y: glyph.origin[1] - top * em - m * h,
+                            w: w * (1.0 + 2.0 * m),
+                            h: h * (1.0 + 2.0 * m),
+                        },
+                        uv: Rect {
+                            x: placement.row as f32,
+                            y: m,
+                            w: 0.0,
+                            h: 0.0,
+                        },
+                        turn: 0.0,
+                    }
+                })
+            } else if fields {
                 // The field spans its texels at the size it was generated
                 // for; the glyph's em, in logical px, scales it to its own.
                 self.field_uv.get(&key).map(|placement| {
@@ -2492,7 +2531,7 @@ impl TextShaper {
                 },
             );
         }
-        self.text_content(entry, request, glyphs, color_glyphs, ink, fields)
+        self.text_content(entry, request, glyphs, color_glyphs, ink, lane)
     }
 
     /// `entry`'s drawn layout as content, drawing `glyphs` and `color_glyphs`.
@@ -2503,24 +2542,20 @@ impl TextShaper {
         glyphs: viso_render::GlyphQuads,
         color_glyphs: Vec<GlyphInstanceData>,
         ink: Option<Box<TextInk>>,
-        fields: bool,
+        lane: viso_render::GlyphLane,
     ) -> Content {
         let Some(drawn) = &entry.drawn else {
             return empty_content(request, entry.bound);
         };
         let layout = &drawn.placed;
-        let (atlas, lane) = if fields {
-            let atlas = self.mtsdf_atlas.as_ref();
-            (
-                atlas.map_or(TextureId::new(0), viso_render::MtsdfAtlas::texture),
-                viso_render::GlyphLane::Mtsdf,
-            )
-        } else {
-            let atlas = self.coverage_atlas.as_ref();
-            (
-                atlas.map_or(TextureId::new(0), GlyphAtlas::texture),
-                viso_render::GlyphLane::CoverageA8,
-            )
+        let atlas = match lane {
+            viso_render::GlyphLane::Mtsdf => (self.mtsdf_atlas.as_ref())
+                .map_or(TextureId::new(0), viso_render::MtsdfAtlas::texture),
+            viso_render::GlyphLane::Curves => (self.curve_atlas.as_ref())
+                .map_or(TextureId::new(0), viso_render::CurveAtlas::texture),
+            viso_render::GlyphLane::CoverageA8 => {
+                (self.coverage_atlas.as_ref()).map_or(TextureId::new(0), GlyphAtlas::texture)
+            }
         };
         Content::Text {
             glyphs,
@@ -3003,6 +3038,14 @@ impl TextShaper {
             });
             self.in_flight += 1;
         }
+        if !self.curves_wanted.is_empty() {
+            self.next_raster += 1;
+            self.outbox.push(ToWorker::Curves {
+                id: self.next_raster,
+                keys: std::mem::take(&mut self.curves_wanted),
+            });
+            self.in_flight += 1;
+        }
         if !self.outbox.is_empty() {
             // The next batch is likely the size of this one.
             let next = Vec::with_capacity(self.outbox.len());
@@ -3019,6 +3062,7 @@ impl TextShaper {
             || !self.outbox.is_empty()
             || !self.raster_wanted.is_empty()
             || !self.fields_wanted.is_empty()
+            || !self.curves_wanted.is_empty()
             || !self.startup.redraw.is_empty()
             || !self.lost.is_empty()
             || self.representation_waiting()
@@ -3213,6 +3257,7 @@ impl TextShaper {
                 self.raster_waiters = waiters;
             }
             FromWorker::Fields(fields) => self.admit_fields(backend, fields),
+            FromWorker::Curves(curves) => self.admit_curves(backend, curves),
             FromWorker::Cancelled(_) => {}
             #[cfg(test)]
             FromWorker::Flushed => {}
@@ -6707,6 +6752,58 @@ mod tests {
             panic!("text content");
         };
         glyphs.iter().fold(0.0f32, |w, g| w.max(g.rect.w))
+    }
+
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn a_run_zoomed_past_every_field_draws_from_its_curves() {
+        let mut shaper = shaper();
+        let mut gpu = headless();
+        let request = request(PAIR, 16.0);
+        shaper.shape_at(&mut gpu, slot(0), &request, 1.0, None);
+        shaper.wait_idle();
+        let _ = shaper.pump(
+            &mut gpu,
+            Duration::MAX,
+            Some(Duration::MAX),
+            &mut Vec::new(),
+        );
+        let mut content = shaper.shape_at(&mut gpu, slot(0), &request, 1.0, None);
+        let plain = content.clone();
+        // A zoom to 200x over a second, then held there zooming on: 3200 px
+        // to the em is past the top field's window.
+        let mut ms = 0;
+        let mut drawn = Vec::new();
+        for step in 0..=120 {
+            ms = step * 16;
+            let scale = 1.0 + 199.0 * (step as f32 / 60.0).min(1.0) + step as f32 * 0.01;
+            turned_frame(
+                &mut shaper,
+                &mut gpu,
+                &request,
+                &mut content,
+                ms,
+                Some((scale, false)),
+            );
+            drawn.push(lane(&content));
+        }
+        assert!(
+            drawn.contains(&viso_render::GlyphLane::Mtsdf),
+            "fields on the way"
+        );
+        assert_eq!(lane(&content), viso_render::GlyphLane::Curves, "{drawn:?}");
+        assert_eq!(glyph_count(&content), 2);
+        // Each glyph's curve quad covers its coverage box.
+        for (curve, ink) in quads(&content).iter().zip(&quads(&plain)) {
+            assert!(
+                curve.x <= ink.x + 0.5
+                    && curve.y <= ink.y + 0.5
+                    && curve.x + curve.w >= ink.x + ink.w - 0.5
+                    && curve.y + curve.h >= ink.y + ink.h - 0.5,
+                "{curve:?} covers {ink:?}"
+            );
+        }
+        let _ = ms;
     }
 
     #[cfg(feature = "rasterizer")]

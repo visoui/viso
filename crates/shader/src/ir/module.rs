@@ -815,6 +815,43 @@ pub fn mtsdf_ir() -> ShaderIr {
     }
 }
 
+/// Curve built-in: the lane for type too large for any distance field. The
+/// same instance ABI as the field lane, but the texture holds each glyph's
+/// quadratic curves ([`viso_gpu_abi::glyph_curves`]) and the fragment reads
+/// its exact coverage from them: `uv_pos` names the glyph's block (its first
+/// row) and the margin the quad reaches past the glyph's box, `uv_size` is
+/// unused.
+pub fn curves_ir() -> ShaderIr {
+    static ATTRS: &[IrField] = &[
+        IrField::new("rect_pos", IrType::F32X2),
+        IrField::new("rect_size", IrType::F32X2),
+        IrField::new("uv_pos", IrType::F32X2),
+        IrField::new("uv_size", IrType::F32X2),
+        IrField::new("color", IrType::F32X4),
+        IrField::new("turn", IrType::F32X2),
+    ];
+    static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
+    static VARYINGS: &[Varying] = &[
+        Varying::new("position", IrType::F32X4, " [[position]]", ""),
+        Varying::new("uv", IrType::F32X2, "", ""),
+        Varying::new("block", IrType::F32, "", ""),
+        Varying::new("color", IrType::F32X4, "", ""),
+    ];
+    ShaderIr {
+        kind: PrimitiveKind::GlyphCurves,
+        vertex_source: VertexSource::PerInstance,
+        attributes: ATTRS,
+        instance_attributes: &[],
+        uniforms: UNIFORMS,
+        varyings: VARYINGS,
+        texture_count: 1,
+        bindings: None,
+        vertex_body: CURVES_VERTEX_BODY,
+        helpers: CURVES_HELPERS,
+        fragment_body: CURVES_FRAGMENT_BODY,
+    }
+}
+
 /// General mesh built-in (shared by Path and Mesh): a real per-vertex buffer at
 /// index 0, uniforms at index 1, no instance buffer, no texture.
 pub fn mesh_ir() -> ShaderIr {
@@ -4825,6 +4862,172 @@ float2 texels = float2(float(tex.get_width()), float(tex.get_height()));
 float per_px = 0.5 * (length(dfdx(in.uv) * texels) + length(dfdy(in.uv) * texels));
 float px_range = distance_range / max(per_px, 1e-6);
 float cov = ink_coverage(clamp((sd - 0.5) * px_range + 0.5, 0.0, 1.0), in.color.rgb);
+float a = in.color.a * cov;
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+
+const CURVES_VERTEX_BODY: &str = "\
+InstanceIn inst = instances[iid];
+
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
+
+float2 pos = float2(inst.rect_pos);
+float2 size = float2(inst.rect_size);
+float2 pixel = pos + corner * size;
+
+float2 turn = float2(inst.turn);
+float2 off = pixel - (pos + size * 0.5);
+float2 turned = pixel + float2(off.x * (turn.x - 1.0) - off.y * turn.y,
+                               off.x * turn.y + off.y * (turn.x - 1.0));
+
+float2 vp = float2(u.viewport);
+float2 at = float2(u.axis_x) * turned.x + float2(u.axis_y) * turned.y + float2(u.shift);
+float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
+                    1.0 - at.y / vp.y * 2.0);
+
+// The quad reaches `margin` of the glyph's box past each edge, so the
+// pixels an edge half covers are drawn.
+float2 block = float2(inst.uv_pos);
+float margin = block.y;
+
+VOut out;
+out.position = float4(ndc, 0.0, 1.0);
+out.uv = corner * (1.0 + 2.0 * margin) - margin;
+out.block = block.x;
+out.color = float4(inst.color);
+return out;";
+
+const CURVES_HELPERS: &str = concat!(
+    "\
+// Where texel `i` of the block starting at row `row0` is sampled.
+static inline float2 curve_at(uint i, float row0, float2 texels) {
+    uint w = uint(texels.x);
+    float x = float(i % w);
+    float y = row0 + float(i / w);
+    return float2((x + 0.5) / texels.x, (y + 0.5) / texels.y);
+}
+
+// A texel's first and second 16-bit words, high byte first.
+static inline uint curve_word0(float4 t) {
+    return uint(t.x * 255.0 + 0.5) * 256u + uint(t.y * 255.0 + 0.5);
+}
+
+static inline uint curve_word1(float4 t) {
+    return uint(t.z * 255.0 + 0.5) * 256u + uint(t.w * 255.0 + 0.5);
+}
+
+// A point of a curve, in the glyph's box.
+static inline float2 curve_point(float4 t) {
+    return float2(float(curve_word0(t)), float(curve_word1(t))) / 65535.0;
+}
+
+// One curve's crossing of the ray along +x from the pixel's centre, its
+// points relative to it in pixels: the coverage it adds and how near the
+// crossing lies.
+static inline float2 curve_ray(float2 p1, float2 p2, float2 p3) {
+    uint code = (11892u >> ((p1.y > 0.0 ? 2u : 0u) + (p2.y > 0.0 ? 4u : 0u) + (p3.y > 0.0 ? 8u : 0u))) & 3u;
+    if (code == 0u) {
+        return float2(0.0, 0.0);
+    }
+    float ax = p1.x - 2.0 * p2.x + p3.x;
+    float ay = p1.y - 2.0 * p2.y + p3.y;
+    float bx = p1.x - p2.x;
+    float by = p1.y - p2.y;
+    float t1 = p1.y * 0.5 / by;
+    float t2 = t1;
+    if (abs(ay) > 0.0001 * abs(by)) {
+        float d = sqrt(max(by * by - ay * p1.y, 0.0));
+        float q = by >= 0.0 ? by + d : by - d;
+        float near = q != 0.0 ? p1.y / q : 0.0;
+        t1 = by >= 0.0 ? near : q / ay;
+        t2 = by >= 0.0 ? q / ay : near;
+    }
+    float x1 = (ax * t1 - 2.0 * bx) * t1 + p1.x;
+    float x2 = (ax * t2 - 2.0 * bx) * t2 + p1.x;
+    float cov = 0.0;
+    float wgt = 0.0;
+    if ((code & 1u) != 0u) {
+        cov += clamp(x1 + 0.5, 0.0, 1.0);
+        wgt = max(wgt, clamp(1.0 - abs(x1) * 2.0, 0.0, 1.0));
+    }
+    if (code > 1u) {
+        cov -= clamp(x2 + 0.5, 0.0, 1.0);
+        wgt = max(wgt, clamp(1.0 - abs(x2) * 2.0, 0.0, 1.0));
+    }
+    return float2(cov, wgt);
+}",
+    "\n\n",
+    "\
+// An sRGB-encoded value in linear light.
+static inline float srgb_decode(float v) {
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+static inline float ink_coverage(float cov, float3 ink) {
+    float l = clamp(dot(ink, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
+}",
+    "\n\n",
+    clip_helper!()
+);
+
+const CURVES_FRAGMENT_BODY: &str = "\
+// Two rays from the pixel's centre, along x through the curves of its row
+// of bands and along y through its column's, each sorted so the ray stops
+// at the first curve wholly behind it.
+float row0 = floor(in.block + 0.5);
+float2 texels = float2(float(tex.get_width()), float(tex.get_height()));
+float2 uv = in.uv;
+float2 fw = abs(dfdx(uv)) + abs(dfdy(uv));
+float2 ppu = 1.0 / max(fw, float2(0.0000001, 0.0000001));
+float4 head = tex.sample(samp, curve_at(0u, row0, texels));
+uint hb = curve_word0(head);
+uint vb = curve_word1(head);
+float cov_x = 0.0;
+float wgt_x = 0.0;
+float cov_y = 0.0;
+float wgt_y = 0.0;
+if (hb > 0u && vb > 0u) {
+    uint band = uint(clamp(uv.y * float(hb), 0.0, float(hb) - 1.0));
+    float4 e = tex.sample(samp, curve_at(1u + band, row0, texels));
+    uint start = curve_word0(e);
+    uint n = curve_word1(e);
+    for (uint k = 0u; k < n; k++) {
+        float4 pr = tex.sample(samp, curve_at(start + k / 2u, row0, texels));
+        uint c = (k & 1u) == 0u ? curve_word0(pr) : curve_word1(pr);
+        float2 p1 = (curve_point(tex.sample(samp, curve_at(c, row0, texels))) - uv) * ppu;
+        float2 p2 = (curve_point(tex.sample(samp, curve_at(c + 1u, row0, texels))) - uv) * ppu;
+        float2 p3 = (curve_point(tex.sample(samp, curve_at(c + 2u, row0, texels))) - uv) * ppu;
+        if (max(max(p1.x, p2.x), p3.x) < -0.5) {
+            break;
+        }
+        float2 r = curve_ray(p1, p2, p3);
+        cov_x += r.x;
+        wgt_x = max(wgt_x, r.y);
+    }
+    uint column = uint(clamp(uv.x * float(vb), 0.0, float(vb) - 1.0));
+    float4 f = tex.sample(samp, curve_at(1u + hb + column, row0, texels));
+    uint first = curve_word0(f);
+    uint m = curve_word1(f);
+    for (uint k = 0u; k < m; k++) {
+        float4 pr = tex.sample(samp, curve_at(first + k / 2u, row0, texels));
+        uint c = (k & 1u) == 0u ? curve_word0(pr) : curve_word1(pr);
+        float2 q1 = (curve_point(tex.sample(samp, curve_at(c, row0, texels))) - uv) * ppu;
+        float2 q2 = (curve_point(tex.sample(samp, curve_at(c + 1u, row0, texels))) - uv) * ppu;
+        float2 q3 = (curve_point(tex.sample(samp, curve_at(c + 2u, row0, texels))) - uv) * ppu;
+        if (max(max(q1.y, q2.y), q3.y) < -0.5) {
+            break;
+        }
+        float2 r = curve_ray(q1.yx, q2.yx, q3.yx);
+        cov_y += r.x;
+        wgt_y = max(wgt_y, r.y);
+    }
+}
+// Swapping the axes mirrors the outline: the column's count runs the other
+// way round.
+cov_y = -cov_y;
+float mixed = abs(cov_x * wgt_x + cov_y * wgt_y) / max(wgt_x + wgt_y, 1.0 / 65536.0);
+float covered = clamp(max(mixed, min(abs(cov_x), abs(cov_y))), 0.0, 1.0);
+float cov = ink_coverage(covered, in.color.rgb);
 float a = in.color.a * cov;
 return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 

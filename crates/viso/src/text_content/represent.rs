@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use viso_gpu::{GpuBackend, TextureDesc};
-use viso_render::{MtsdfAlloc, MtsdfAtlas, Rect};
+use viso_render::{CurveAtlas, MtsdfAlloc, MtsdfAtlas, Rect};
 use viso_text::mtsdf::{BUCKETS, MtsdfGlyph};
 use viso_text::{
     FontRevision, GlyphImageKind, GlyphKey, Representation, RepresentationState, RunClass,
@@ -17,7 +17,7 @@ use viso_text::{
 };
 
 use super::{Fate, PLACEMENT_RETRIES, ParagraphSlot, PositionedGlyph, TextShaper, TextSlot};
-use crate::text_worker::{Field, bucket};
+use crate::text_worker::{Curves, Field, bucket};
 
 /// Fields outlive no face change: a replaced face draws under a new id.
 const REVISION: FontRevision = FontRevision(0);
@@ -34,6 +34,21 @@ pub(super) struct FieldPlacement {
     pub(super) px_per_em: f32,
     pub(super) page: usize,
 }
+
+/// Where one glyph's curves live in the curve atlas: the block's first row
+/// and the glyph's ink box, in em units, y up (`[left, bottom, right, top]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct CurvePlacement {
+    pub(super) row: u32,
+    pub(super) bbox: [f32; 4],
+}
+
+/// How far a glyph's curve quad reaches past its ink box, as a share of the
+/// box: the pixels an edge half covers are drawn.
+pub(super) const CURVE_MARGIN: f32 = 1.0 / 32.0;
+
+/// The curve atlas's edge in texels.
+const CURVE_ATLAS_EDGE: u32 = 1024;
 
 /// The representation a run draws with and the transform history that
 /// chooses it, kept while the run is drawn turned or has not settled back.
@@ -89,6 +104,8 @@ pub(super) fn representation_key(
         GlyphImageKind::ScalableMtsdf => {
             nearest_field_bucket(f32::from(representation.bucket) * ratio)
         }
+        // Curves are the same at every size.
+        GlyphImageKind::OutlineVector => 0,
         _ if representation.bucket == base => glyph.bucket,
         _ => bucket(f32::from(representation.bucket), ratio),
     };
@@ -271,10 +288,6 @@ impl TextShaper {
             // The drawn representation was lost: its coverage is admitted as
             // it draws.
             Some(request) if request == resolution.draw => {}
-            // No outline lane draws at runtime: the run keeps its top field.
-            Some(request) if request.kind == GlyphImageKind::OutlineVector => {
-                look.state.lost(request);
-            }
             Some(request) => {
                 look.waiting = Some(request);
                 let _ = self.readiness(entry, request, base, true);
@@ -308,13 +321,16 @@ impl TextShaper {
             return Readiness::Failed;
         };
         let field = representation.kind == GlyphImageKind::ScalableMtsdf;
+        let curves = representation.kind == GlyphImageKind::OutlineVector;
         let mut readiness = Readiness::Ready;
         for glyph in &drawn.placed.glyphs {
             if glyph.emoji {
                 continue;
             }
             let key = representation_key(glyph, representation, base);
-            let resident = if field {
+            let resident = if curves {
+                self.curve_uv.get(&key).is_some()
+            } else if field {
                 self.field_uv.contains_key(&key)
             } else {
                 self.coverage_uv.contains_key(&key)
@@ -325,14 +341,16 @@ impl TextShaper {
             match self.fate.get(&key) {
                 // Nothing to draw yet or ever, or coverage the platform draws.
                 Some(Fate::Blank | Fate::Awaiting) => {}
-                Some(Fate::Platform | Fate::Refused) if !field => {}
+                Some(Fate::Platform | Fate::Refused) if !field && !curves => {}
                 Some(Fate::Platform | Fate::Refused) => return Readiness::Failed,
                 Some(Fate::Requested) => readiness = Readiness::Missing,
                 None => {
                     readiness = Readiness::Missing;
                     if ask {
                         self.fate.insert(key, Fate::Requested);
-                        if field {
+                        if curves {
+                            self.curves_wanted.push(key);
+                        } else if field {
                             self.fields_wanted.push(key);
                         } else {
                             self.raster_wanted.push(key);
@@ -468,6 +486,45 @@ impl TextShaper {
             }
         }
         false
+    }
+
+    /// Admit the curves the worker read: each glyph's block written into the
+    /// curve atlas, made with the first.
+    pub(super) fn admit_curves<B: GpuBackend>(&mut self, backend: &mut B, curves: Vec<Curves>) {
+        for (key, read) in curves {
+            if !self.worker_faces.contains(&key.face) || self.curve_uv.get(&key).is_some() {
+                self.fate.remove(&key);
+                continue;
+            }
+            match read {
+                Some(glyph) if glyph.curves.is_empty() => {
+                    self.fate.insert(key, Fate::Blank);
+                }
+                Some(glyph) => {
+                    let atlas = self.curve_atlas.get_or_insert_with(|| {
+                        CurveAtlas::new(backend, CURVE_ATLAS_EDGE, CURVE_ATLAS_EDGE)
+                    });
+                    match atlas.insert(backend, &glyph.curves) {
+                        Some(block) => {
+                            self.curve_uv.insert(
+                                key,
+                                CurvePlacement {
+                                    row: block.row,
+                                    bbox: glyph.bbox,
+                                },
+                            );
+                            self.fate.remove(&key);
+                        }
+                        None => {
+                            self.fate.insert(key, Fate::Refused);
+                        }
+                    }
+                }
+                None => {
+                    self.fate.insert(key, Fate::Platform);
+                }
+            }
+        }
     }
 
     /// The bytes of the MTSDF plane allocated on the device.

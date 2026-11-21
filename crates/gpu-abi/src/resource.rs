@@ -669,6 +669,10 @@ pub enum BuiltinShader {
     /// writes the sRGB encoding of each texel, for a surface whose format
     /// cannot encode, written with [`BlendMode::Replace`].
     OutputEncode,
+    /// A glyph quad drawn from the glyph's quadratic curves
+    /// ([`crate::glyph_curves`]): exact coverage at any size, the lane for type
+    /// past every distance field.
+    GlyphCurves,
 }
 
 /// Descriptor for a render pipeline (`GpuBackend::create_pipeline`).

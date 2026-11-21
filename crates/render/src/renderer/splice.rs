@@ -80,6 +80,7 @@ fn draws_leaves(kind: SegmentKind) -> bool {
             | SegmentKind::Image { .. }
             | SegmentKind::GlyphRun { .. }
             | SegmentKind::MtsdfRun { .. }
+            | SegmentKind::CurveRun { .. }
     )
 }
 

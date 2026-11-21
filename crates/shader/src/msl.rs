@@ -36,8 +36,9 @@ use viso_gpu_abi::{InstanceSchema, SchemaAttr};
 use crate::ir::codegen_msl::{emit_msl, emit_schema_attrs, schema_from_attrs};
 use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
-    analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, glyphrun_ir, gradient_ir,
-    image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir, quad_ir, scene_ir,
+    analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, curves_ir, glyphrun_ir,
+    gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir, quad_ir,
+    scene_ir,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -103,6 +104,9 @@ pub enum PrimitiveKind {
     /// A stroked line's strip of packed vertices, antialiased and dashed per
     /// fragment.
     LineMesh,
+    /// A run of glyphs drawn from their quadratic curves: exact coverage for
+    /// type past every distance field.
+    GlyphCurves,
 }
 
 /// The MSL source for `kind`, or `None` if that primitive has no shader.
@@ -112,6 +116,7 @@ pub fn shader_source(kind: PrimitiveKind) -> Option<&'static str> {
         PrimitiveKind::Image => Some(IMAGE_MSL()),
         PrimitiveKind::GlyphRun => Some(GLYPHRUN_MSL()),
         PrimitiveKind::Mtsdf => Some(MTSDF_MSL()),
+        PrimitiveKind::GlyphCurves => Some(CURVES_MSL()),
         PrimitiveKind::AnalyticRRect => Some(ANALYTIC_RRECT_MSL()),
         PrimitiveKind::AnalyticEllipse => Some(ANALYTIC_ELLIPSE_MSL()),
         PrimitiveKind::AnalyticCapsule => Some(ANALYTIC_CAPSULE_MSL()),
@@ -140,6 +145,7 @@ pub fn instance_schema(kind: PrimitiveKind) -> Option<InstanceSchema> {
         PrimitiveKind::Image => Some(image_schema()),
         PrimitiveKind::GlyphRun => Some(glyphrun_schema()),
         PrimitiveKind::Mtsdf => Some(mtsdf_schema()),
+        PrimitiveKind::GlyphCurves => Some(curves_schema()),
         PrimitiveKind::AnalyticRRect => Some(analytic_rrect_schema()),
         PrimitiveKind::AnalyticEllipse => Some(analytic_ellipse_schema()),
         PrimitiveKind::AnalyticCapsule => Some(analytic_capsule_schema()),
@@ -261,6 +267,13 @@ pub fn glyphrun_schema() -> InstanceSchema {
 pub fn mtsdf_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
     cached_schema(&CELL, &mtsdf_ir())
+}
+
+/// The per-instance schema the curve shader declares — projected from
+/// [`curves_ir`]; the field lane's layout.
+pub fn curves_schema() -> InstanceSchema {
+    static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
+    cached_schema(&CELL, &curves_ir())
 }
 
 /// The per-vertex schema the general mesh shader declares — projected from
@@ -536,6 +549,13 @@ pub fn GLYPHRUN_MSL() -> &'static str {
 pub fn MTSDF_MSL() -> &'static str {
     static CELL: OnceLock<String> = OnceLock::new();
     cached_msl(&CELL, || emit_msl(&mtsdf_ir()))
+}
+
+/// Inline MSL for the curve built-in, derived from [`curves_ir`].
+#[allow(non_snake_case)]
+pub fn CURVES_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&curves_ir()))
 }
 
 /// Inline MSL for the general mesh built-in (Path/Mesh, Metal backend), derived

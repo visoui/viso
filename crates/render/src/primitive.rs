@@ -1869,6 +1869,9 @@ pub enum GlyphLane {
     /// window, which is what lets one field serve a glyph under a sustained
     /// scale or rotation instead of re-rasterizing it every frame.
     Mtsdf,
+    /// Each glyph's quadratic curves ([`glyph_curves`](viso_gpu::glyph_curves)):
+    /// exact coverage at any size, for type past every field's window.
+    Curves,
 }
 
 /// A run of shaped glyphs sharing one atlas texture and one color.
