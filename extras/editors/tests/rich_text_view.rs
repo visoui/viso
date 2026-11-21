@@ -1,0 +1,343 @@
+//! The rich text editor driven through the facade: a press places the
+//! caret, typed text lands there, Shift with the arrows selects, the
+//! primary modifier with B bolds the selection, an edit gives new text only
+//! to the block it changed, the Markdown editor reads its source again a
+//! block at a time, and the editor reads as a named text field holding the
+//! document's text.
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+
+use common::*;
+use viso::__test_support::{DrivenApp, drive_scripted};
+use viso::platform::{KeyCode as Key, Modifiers as RawModifiers, RawEvent, RawImePreedit, RawText};
+use viso::prelude::*;
+use viso::ui::{BoxStyle, FlexStyle, LeafStyle, NodeId, PointerButtons, Sizing};
+use viso_editors::rich_text::{
+    Block, BlockKind, DocPos, DocSelection, Document, Mark, MarkKind, MarkSpan, RichTextHandle,
+    markdown_editor, rich_text_editor,
+};
+
+/// What a click on the test's spot runs.
+type Action = Box<dyn Fn(&mut EventCx<'_>, RichTextHandle)>;
+
+thread_local! {
+    static HANDLE: Cell<Option<RichTextHandle>> = const { Cell::new(None) };
+    static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+    static SOURCE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static CHANGES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The document the rich text app starts from: a heading and paragraphs.
+fn start_doc() -> Document {
+    let mut blocks = vec![
+        Block::new(BlockKind::Heading(1), "Notes"),
+        Block::paragraph("hello world").with_mark(0..5, Mark::Italic),
+        Block::new(BlockKind::Bullet { depth: 0 }, "first"),
+        Block::new(BlockKind::Ordered { depth: 0, start: 1 }, "second"),
+    ];
+    for i in 0..40 {
+        blocks.push(Block::paragraph(format!("filler paragraph {i}")));
+    }
+    Document::new(blocks)
+}
+
+struct App;
+
+impl Application for App {
+    fn new(cx: &mut AppCx) -> Self {
+        cx.load_font(
+            &include_bytes!("../../../crates/text/tests/fixtures/DejaVuSans-subset.ttf")[..],
+        );
+        App
+    }
+
+    fn window_config(&self) -> viso::ui::WindowConfig {
+        viso::ui::WindowConfig {
+            caption: false,
+            size: (800.0, 600.0),
+            ..Default::default()
+        }
+    }
+
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        cx.flex(
+            FlexStyle {
+                axis: viso::ui::Axis::Column,
+                size: Sizing::fill(),
+                ..FlexStyle::default()
+            },
+            |cx| {
+                let spot = cx.leaf(LeafStyle {
+                    size: Sizing::fixed(40.0, 40.0),
+                    style: BoxStyle::NONE,
+                });
+                let editor = match SOURCE.with(|s| s.borrow().clone()) {
+                    Some(src) => markdown_editor(&src),
+                    None => rich_text_editor(start_doc()),
+                };
+                let h = editor
+                    .on_change(|_, _| CHANGES.with(|c| c.set(c.get() + 1)))
+                    .build(cx);
+                HANDLE.with(|c| c.set(Some(h)));
+                cx.on_pointer(spot, move |ev| {
+                    if ev
+                        .pointer()
+                        .is_some_and(|p| p.released(PointerButtons::PRIMARY))
+                    {
+                        ACTION.with(|a| {
+                            if let Some(f) = a.borrow().as_ref() {
+                                f(ev, h);
+                            }
+                        });
+                    }
+                });
+            },
+        );
+    }
+}
+
+fn run(source: Option<&str>, steps: &[Vec<RawEvent>]) -> DrivenApp<App> {
+    SOURCE.with(|s| *s.borrow_mut() = source.map(str::to_owned));
+    CHANGES.with(|c| c.set(0));
+    let mut script = vec![redraw(), redraw(), redraw()];
+    for step in steps {
+        script.extend(step.iter().cloned());
+        script.extend(std::iter::repeat_n(redraw(), 3));
+    }
+    drive_scripted::<App>(script, STEP)
+}
+
+fn handle() -> RichTextHandle {
+    HANDLE.with(|c| c.get()).expect("built")
+}
+
+fn typed(text: &str) -> Vec<RawEvent> {
+    vec![
+        RawEvent::Text(RawText {
+            window: WIN,
+            text: text.into(),
+        }),
+        redraw(),
+        redraw(),
+    ]
+}
+
+fn preedit(text: &str) -> Vec<RawEvent> {
+    vec![
+        RawEvent::ImePreedit(RawImePreedit {
+            window: WIN,
+            text: text.into(),
+            caret: text.len(),
+            clauses: Default::default(),
+        }),
+        redraw(),
+        redraw(),
+    ]
+}
+
+/// The platform's primary modifier.
+fn primary() -> RawModifiers {
+    if viso::ui::primary_is_logo() {
+        RawModifiers {
+            logo: true,
+            ..RawModifiers::default()
+        }
+    } else {
+        RawModifiers {
+            control: true,
+            ..RawModifiers::default()
+        }
+    }
+}
+
+/// The text node of block `i`.
+fn text_node(app: &DrivenApp<App>, i: usize) -> NodeId {
+    handle().nodes(app.states()).expect("built").1[i]
+}
+
+fn settle(app: &mut DrivenApp<App>, steps: &[Vec<RawEvent>]) {
+    for step in steps {
+        app.step(step.iter().cloned(), 2);
+        app.settle(2);
+    }
+}
+
+#[test]
+fn typing_selecting_and_bolding() {
+    let mut app = run(None, &[]);
+    let h = handle();
+    let store = app.store();
+    // A press at the start of "hello world" puts the caret there.
+    let first = text_node(&app, 1);
+    let r = store.world(first);
+    assert!(r.w > 100.0 && r.h > 5.0, "laid out: {r:?}");
+    let press = within(store, first, 1.0, r.h * 0.5);
+    settle(&mut app, &[click(press)]);
+    assert_eq!(
+        h.selection(app.states()),
+        Some(DocSelection::caret(DocPos::new(1, 0)))
+    );
+    settle(&mut app, &[typed("A"), typed("b"), typed("c")]);
+    assert!(h.text(app.states()).contains("\nAbchello world\n"));
+    assert_eq!(CHANGES.with(Cell::get), 3);
+    // Typing gives new text to the one block typed in.
+    assert_eq!(h.relaid(app.states()), 1);
+    // At a block's start, typed text takes the marks of the text after
+    // it. Shift with Left selects back over what was typed.
+    let shift_left = key_with(Key::Left, shift());
+    settle(
+        &mut app,
+        &[shift_left.clone(), shift_left.clone(), shift_left],
+    );
+    assert_eq!(
+        h.selection(app.states()),
+        Some(DocSelection::new(DocPos::new(1, 3), DocPos::new(1, 0)))
+    );
+    // The selection is drawn over the three characters, from the text's
+    // left edge.
+    let quads = drawn_quads(&app, 1);
+    assert_eq!(quads.len(), 1, "{quads:?}");
+    let sel = quads[0];
+    assert!(sel.x.abs() < 0.5 && sel.w > 10.0 && sel.h > 10.0, "{sel:?}");
+    settle(&mut app, &[key_with(Key::B, primary())]);
+    assert!(h.has_mark(app.states(), MarkKind::Bold));
+    let marks = h
+        .with(app.states(), |rt| rt.document().block(1).marks().to_vec())
+        .expect("built");
+    assert_eq!(
+        marks,
+        [
+            MarkSpan::new(0..3, Mark::Bold),
+            MarkSpan::new(0..8, Mark::Italic),
+        ]
+    );
+    // Undo takes the bold back; the selection stays.
+    settle(&mut app, &[key_with(Key::Z, primary())]);
+    assert!(!h.has_mark(app.states(), MarkKind::Bold));
+    // Enter breaks the block: one block changed, one added.
+    settle(&mut app, &[key(Key::Right), key(Key::Enter)]);
+    let text = h.text(app.states());
+    assert!(text.contains("\nAbc\nhello world\n"), "{text:?}");
+    assert_eq!(h.relaid(app.states()), 2);
+    // The caret is drawn at the start of the block it is in, and the block
+    // it left draws nothing.
+    let caret = drawn_quads(&app, 2);
+    assert_eq!(caret.len(), 1, "{caret:?}");
+    assert!(caret[0].w < 3.0 && caret[0].x < 2.0 && caret[0].h > 10.0);
+    assert!(drawn_quads(&app, 1).is_empty());
+}
+
+/// The quads drawn over block `i`'s text: the selection and the caret.
+fn drawn_quads(app: &DrivenApp<App>, i: usize) -> Vec<viso::ui::Rect> {
+    let store = app.store();
+    let marks = store
+        .arena()
+        .next_sibling(text_node(app, i))
+        .expect("the marks over the text");
+    store.drawing(marks).map_or(Vec::new(), |d| {
+        d.primitives()
+            .iter()
+            .filter_map(|p| match p {
+                viso::ui::Primitive::Quad(q) => Some(q.rect),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn an_input_method_composes_in_place_and_commits() {
+    let mut app = run(None, &[]);
+    let h = handle();
+    let first = text_node(&app, 1);
+    let r = app.store().world(first);
+    let press = within(app.store(), first, 1.0, r.h * 0.5);
+    settle(&mut app, &[click(press)]);
+    settle(&mut app, &[preedit("ni")]);
+    // The composition is drawn, not yet in the document.
+    assert!(h.text(app.states()).contains("\nhello world\n"));
+    assert_eq!(
+        h.with(app.states(), |rt| rt.preedit().map(|(t, _)| t.to_owned())),
+        Some(Some("ni".to_owned()))
+    );
+    settle(&mut app, &[typed("你")]);
+    assert!(h.text(app.states()).contains("\n你hello world\n"));
+    assert_eq!(
+        h.with(app.states(), |rt| rt.preedit().is_none()),
+        Some(true)
+    );
+}
+
+#[test]
+fn the_editor_reads_as_a_text_field_holding_the_document() {
+    let mut app = run(None, &[]);
+    let (root, _) = handle().nodes(app.states()).expect("built");
+    let tree = semantics(app.store(), root);
+    let first = tree.lines().next().expect("a node");
+    assert!(
+        first.starts_with(
+            "textfield \"Rich text editor\" value=\"Notes\\nhello world\\nfirst\\nsecond\\n"
+        ),
+        "{tree}"
+    );
+    // What is selected is told too.
+    ACTION.with(|a| {
+        *a.borrow_mut() = Some(Box::new(|ev, h| {
+            h.select(ev, DocSelection::new(DocPos::new(1, 0), DocPos::new(1, 5)));
+        }))
+    });
+    settle(&mut app, &[click((20.0, 20.0))]);
+    let node = app.store().semantics(root).cloned().expect("semantics");
+    assert_eq!(node.hint.as_deref(), Some("5 characters selected"));
+}
+
+#[test]
+fn the_markdown_editor_reads_its_source_again_a_block_at_a_time() {
+    let mut src = String::from("# Title\n\n");
+    for i in 0..60 {
+        src.push_str(&format!("Paragraph {i} with *some* text.\n\n"));
+    }
+    let mut app = run(Some(&src), &[]);
+    let h = handle();
+    assert_eq!(h.markdown(app.states()), src);
+    let edited = src.replace("Paragraph 30 ", "Paragraph 30 **new** ");
+    let to = edited.clone();
+    ACTION.with(|a| {
+        *a.borrow_mut() = Some(Box::new(move |ev, h| h.set_markdown(ev, &to)));
+    });
+    settle(&mut app, &[click((20.0, 20.0))]);
+    assert!(
+        h.reparsed(app.states()) <= 3,
+        "{}",
+        h.reparsed(app.states())
+    );
+    assert_eq!(h.relaid(app.states()), 1);
+    assert_eq!(h.markdown(app.states()), edited);
+    let block = h
+        .with(app.states(), |rt| {
+            let b = rt.document().block(31);
+            (b.text().to_owned(), b.marks().to_vec())
+        })
+        .expect("built");
+    assert_eq!(block.0, "Paragraph 30 new with some text.");
+    assert!(block.1.contains(&MarkSpan::new(13..16, Mark::Bold)));
+    // Typing into it writes back only the block typed in.
+    let text = text_node(&app, 2);
+    let r = app.store().world(text);
+    let press = within(app.store(), text, 1.0, r.h * 0.5);
+    settle(&mut app, &[click(press), typed("X")]);
+    let md = h.markdown(app.states());
+    assert!(
+        md.contains("\n\nXParagraph 1 with *some* text.\n\n"),
+        "{md}"
+    );
+    // A shortcut typed turns the block into a heading.
+    settle(&mut app, &[key(Key::Home), typed("#"), typed(" ")]);
+    let md = h.markdown(app.states());
+    assert!(
+        md.contains("\n\n# XParagraph 1 with *some* text.\n\n"),
+        "{md}"
+    );
+}

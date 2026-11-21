@@ -6,13 +6,16 @@ license.workspace = true
 rust-version.workspace = true
 
 # Editors of structured values drawn by the UI's retained drawings: gradient
-# stops, curves, easing, a step sequencer's pattern and a kanban board.
+# stops, curves, easing, a step sequencer's pattern and a kanban board; and
+# a rich text editor of blocks and marks, with a WYSIWYG Markdown mode.
 # Optional, outside the default widget set.
 [dependencies]
 viso-render = { workspace = true }
 viso-ui = { workspace = true }
 viso-widgets = { workspace = true }
 viso-math = { workspace = true, features = ["std"] }
+# Grapheme clusters for caret stops and deletion, words for word moves.
+unicode-segmentation = { workspace = true }
 
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }
