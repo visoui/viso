@@ -1414,6 +1414,8 @@ fn shape_geo_kind(geom: &ShapeGeometry) -> i32 {
         ShapeGeometry::Hull(_) => 3,
         ShapeGeometry::Mesh(_) => 4,
         ShapeGeometry::Sphere(_) => 5,
+        ShapeGeometry::Tube(_) => 6,
+        ShapeGeometry::Field(_) => 7,
     }
 }
 
@@ -1474,6 +1476,14 @@ fn ser_shapes(buf: &mut RecBuffer, world: &World, rec: &mut Recording) {
                 buf.w_vec3(capsule.center1);
                 buf.w_vec3(capsule.center2);
                 buf.w_f32(capsule.radius);
+            }
+            ShapeGeometry::Tube(tube) => buf.w_tube(tube),
+            // A field is code: its box alone is written, and a shape read back holds it until
+            // `shape_bind_field` gives it its query again.
+            ShapeGeometry::Field(field) => {
+                let bounds = field.bounds();
+                buf.w_vec3(bounds.lower_bound);
+                buf.w_vec3(bounds.upper_bound);
             }
             ShapeGeometry::Hull(hull) => {
                 let gid = rec_intern_hull(rec, hull);
@@ -1572,6 +1582,23 @@ fn des_shapes(r: &mut RecCursor, world: &mut World, rdr: &RecReader) {
                 let center2 = r.r_vec3();
                 let radius = r.r_f32();
                 shape.geom = ShapeGeometry::Capsule(crate::types::Capsule { center1, center2, radius });
+            }
+            6 => {
+                let tube = r.r_tube();
+                if !r.ok {
+                    break;
+                }
+                shape.geom = ShapeGeometry::Tube(Arc::new(tube));
+            }
+            7 => {
+                let lower_bound = r.r_vec3();
+                let upper_bound = r.r_vec3();
+                let bounds = crate::math_functions::AABB { lower_bound, upper_bound };
+                if !r.ok || !crate::math_functions::is_valid_aabb(bounds) {
+                    r.ok = false;
+                    break;
+                }
+                shape.geom = ShapeGeometry::Field(Arc::new(crate::field::UnboundField { bounds }));
             }
             3 => {
                 // hull: cloned into the world DB via the registry slot

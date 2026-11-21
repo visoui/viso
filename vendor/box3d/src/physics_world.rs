@@ -110,7 +110,7 @@ pub struct TaskContext {
 
     pub manifold_counts: [i32; CONTACT_MANIFOLD_COUNT_BUCKETS],
 
-    /// Deferred (color_index, local_index, manifold_count) mesh contact spec
+    /// Deferred (color_index, local_index, manifold_count) multi-manifold contact spec
     /// updates recorded during the parallel collide pass. C writes the specs
     /// inline from workers (each touching contact owns exactly one spec slot);
     /// the port defers them so workers never alias the constraint graph.
@@ -128,6 +128,9 @@ pub struct TaskContext {
     /// b3ComputeMeshManifolds). Capacity-preserving reuse across contacts;
     /// see MeshCollideScratch.
     pub mesh_scratch: crate::mesh_contact::MeshCollideScratch,
+
+    /// Reusable segment-pair manifolds for tube contacts.
+    pub tube_scratch: crate::tube_contact::TubeCollideScratch,
 
     /// Scratch shape for the compound collide path's temporary child shape
     /// (C stack-copies the compound b3Shape; the port reuses this so the
@@ -332,7 +335,8 @@ use crate::constants::{
 use crate::constraint_graph::{add_contact_to_graph, remove_contact_from_graph, OVERFLOW_INDEX};
 use crate::contact::{
     update_contact, CONTACT_ENABLE_CONTACT_EVENTS, CONTACT_TOUCHING_FLAG, RELATIVE_TRANSFORM_VALID,
-    CONTACT_RECYCLE_FLAG, SIM_DISJOINT, SIM_MESH_CONTACT, SIM_STARTED_TOUCHING, SIM_STOPPED_TOUCHING,
+    CONTACT_RECYCLE_FLAG, SIM_DISJOINT, SIM_FIELD_CONTACT, SIM_MESH_CONTACT, SIM_STARTED_TOUCHING, SIM_STOPPED_TOUCHING,
+    SIM_TUBE_CONTACT,
     SIM_TOUCHING_FLAG,
 };
 use crate::core::{get_byte_count, NULL_INDEX, SECRET_COOKIE};
@@ -620,6 +624,22 @@ unsafe fn collide_task_trampoline(start_index: i32, end_index: i32, worker_index
     collide_task(ctx, start_index, end_index, worker_index);
 }
 
+/// Port extension: a field contact's manifold is swept along the step's motion, so a recycled one
+/// holds only while the sphere's motion against the field is as small as the pose's change may be.
+/// Two bodies going together keep their contact; a change of speed between them sweeps it again
+/// before the step can carry the sphere into a wall it doesn't hold.
+fn field_motion_is_within(
+    world: &World,
+    contact: &Contact,
+    transform_a: crate::math_functions::WorldTransform,
+    transform_b: crate::math_functions::WorldTransform,
+    tolerance: f32,
+) -> bool {
+    let (shape_a, shape_b) = (&world.shapes[contact.shape_id_a as usize], &world.shapes[contact.shape_id_b as usize]);
+    let motion = crate::contact::step_motion_in_a(world, shape_a.body_id, transform_a, shape_b.body_id, transform_b, shape_b.as_sphere().center);
+    crate::math_functions::length_squared(motion) < tolerance * tolerance
+}
+
 fn collide_task(ctx: &CollideCtx, start_index: i32, end_index: i32, worker_index: i32) {
     b3_assert!(start_index < end_index);
 
@@ -673,7 +693,7 @@ fn collide_task(ctx: &CollideCtx, start_index: i32, end_index: i32, worker_index
         let is_static_a = type_a == BodyType::Static;
         let is_static_b = type_b == BodyType::Static;
         let was_touching = (contact_flags & SIM_TOUCHING_FLAG) != 0;
-        let is_mesh_contact = (contact_flags & SIM_MESH_CONTACT) != 0;
+        let multi_manifold = (contact_flags & (SIM_MESH_CONTACT | SIM_TUBE_CONTACT)) != 0;
 
         if was_touching {
             b3_assert!(set_index_a == AWAKE_SET || set_index_a == STATIC_SET);
@@ -701,10 +721,11 @@ fn collide_task(ctx: &CollideCtx, start_index: i32, end_index: i32, worker_index
         // Contact recycling optimization. Please cite this library if you use this optimization.
         // This is inspired by persistent contact manifolds used in some physics engines, such as PhysX.
         // However, this allows larger relative motion and has fewer tuning parameters (just one).
-        if (!is_fast || !is_mesh_contact)
+        if (!is_fast || !multi_manifold)
             && recycle_distance > 0.0
             && (contact_flags & RELATIVE_TRANSFORM_VALID) != 0
             && (contact_flags & CONTACT_RECYCLE_FLAG) != 0
+            && ((contact_flags & SIM_FIELD_CONTACT) == 0 || field_motion_is_within(world, contact, transform_a, transform_b, recycle_tolerance))
         {
             let angle_a = dot_quat(transform_a.q, contact.cached_rotation_a);
             let angle_b = dot_quat(transform_b.q, contact.cached_rotation_b);
@@ -800,11 +821,11 @@ fn collide_task(ctx: &CollideCtx, start_index: i32, end_index: i32, worker_index
             task_context.manifold_counts[bucket_index as usize - 1] += 1;
         }
 
-        // Update the mesh contact spec. C writes the constraint graph slot
+        // Update the multi-manifold contact spec. C writes the constraint graph slot
         // inline (slot-disjoint per contact); the port defers to keep workers
         // from aliasing the graph.
         let contact_flags = contact.flags;
-        if touching && was_touching && (contact_flags & SIM_MESH_CONTACT) != 0 {
+        if touching && was_touching && (contact_flags & (SIM_MESH_CONTACT | SIM_TUBE_CONTACT)) != 0 {
             let (color_index, local_index) = (contact.color_index, contact.local_index);
             b3_assert!(color_index != NULL_INDEX);
             b3_assert!(0 <= color_index && color_index < GRAPH_COLOR_COUNT as i32);
@@ -935,7 +956,7 @@ fn collide(world: &mut World, context: &mut StepContext) {
         world.pre_solve_fcn = pre_solve;
     }
 
-    // Apply the deferred mesh contact spec updates (slot-disjoint, so worker
+    // Apply the deferred multi-manifold contact spec updates (slot-disjoint, so worker
     // order does not matter; iterate in worker order like the C merges).
     for i in 0..world.worker_count as usize {
         for k in 0..world.task_contexts[i].mesh_spec_updates.len() {
@@ -1060,8 +1081,8 @@ fn collide(world: &mut World, context: &mut StepContext) {
 
                 add_non_touching_contact(world, contact_id);
 
-                let is_mesh_contact = (world.contacts[contact_id as usize].flags & SIM_MESH_CONTACT) != 0;
-                remove_contact_from_graph(world, body_id_a, body_id_b, color_index, local_index, is_mesh_contact);
+                let multi_manifold = (world.contacts[contact_id as usize].flags & (SIM_MESH_CONTACT | SIM_TUBE_CONTACT)) != 0;
+                remove_contact_from_graph(world, body_id_a, body_id_b, color_index, local_index, multi_manifold);
             }
 
             // Clear the smallest set bit
@@ -2550,19 +2571,25 @@ pub fn world_explode(world: &mut World, explosion_def: &ExplosionDef) {
         // far from the origin. Everything below runs in that near-origin frame.
         let local_position = inv_transform_world_point(xf, position);
 
-        let mut proxy_buffer = [MVec3::ZERO; 2];
-        let local_points = [local_position];
-        let input = DistanceInput {
-            proxy_a: make_shape_proxy(&shape, &mut proxy_buffer),
-            proxy_b: ShapeProxy { points: &local_points, radius: 0.0 },
-            transform: Transform::IDENTITY,
-            use_radii: true,
+        let (witness_point, distance) = match &shape.geom {
+            crate::shape::ShapeGeometry::Tube(tube) => crate::tube::closest_point_on_tube(tube, local_position, true),
+            crate::shape::ShapeGeometry::Field(field) => crate::field::closest_point_on_field(&**field, local_position),
+            _ => {
+                let mut proxy_buffer = [MVec3::ZERO; 2];
+                let local_points = [local_position];
+                let input = DistanceInput {
+                    proxy_a: make_shape_proxy(&shape, &mut proxy_buffer),
+                    proxy_b: ShapeProxy { points: &local_points, radius: 0.0 },
+                    transform: Transform::IDENTITY,
+                    use_radii: true,
+                };
+                let mut cache = SimplexCache::default();
+                let output = crate::distance::shape_distance(&input, &mut cache, None);
+                (output.point_a, output.distance)
+            }
         };
 
-        let mut cache = SimplexCache::default();
-        let output = crate::distance::shape_distance(&input, &mut cache, None);
-
-        if output.distance > radius + falloff {
+        if distance > radius + falloff {
             continue;
         }
 
@@ -2573,8 +2600,8 @@ pub fn world_explode(world: &mut World, explosion_def: &ExplosionDef) {
         }
 
         // Witness point is already in the body local query frame
-        let mut closest_point = output.point_a;
-        if output.distance == 0.0 {
+        let mut closest_point = witness_point;
+        if distance == 0.0 {
             closest_point = get_shape_centroid(&shape);
         }
 
@@ -2587,8 +2614,8 @@ pub fn world_explode(world: &mut World, explosion_def: &ExplosionDef) {
 
         let area = get_shape_projected_area(&shape, direction);
         let mut scale = 1.0;
-        if output.distance > radius && falloff > 0.0 {
-            scale = clamp_float((radius + falloff - output.distance) / falloff, 0.0, 1.0);
+        if distance > radius && falloff > 0.0 {
+            scale = clamp_float((radius + falloff - distance) / falloff, 0.0, 1.0);
         }
 
         let magnitude = impulse_per_area * area * scale * shape.explosion_scale;
@@ -3008,7 +3035,7 @@ pub fn validate_contacts(world: &World) {
                     b3_assert!(contact.body_sim_index_b == body_b.local_index);
                 }
 
-                if (contact.flags & SIM_MESH_CONTACT) != 0 || contact.color_index == OVERFLOW_INDEX {
+                if (contact.flags & (SIM_MESH_CONTACT | SIM_TUBE_CONTACT)) != 0 || contact.color_index == OVERFLOW_INDEX {
                     let color = &world.constraint_graph.colors[contact.color_index as usize];
                     let contact_id = color.contacts[contact.local_index as usize].contact_id;
                     b3_assert!(contact_id == contact_index);

@@ -44,6 +44,10 @@ pub const SIM_ENABLE_PRE_SOLVE_EVENTS: u32 = 0x00200000;
 // This is a mesh contact
 pub const SIM_MESH_CONTACT: u32 = 0x00400000;
 pub const RELATIVE_TRANSFORM_VALID: u32 = 0x00800000;
+/// A tube contact can hold multiple segment-pair manifolds and uses no mesh cache.
+pub const SIM_TUBE_CONTACT: u32 = 0x01000000;
+/// Port extension: a sphere against a distance field, whose manifold is swept along the step's motion.
+pub const SIM_FIELD_CONTACT: u32 = 0x02000000;
 
 /// A contact edge is used to connect bodies and contacts together
 /// in a contact graph where each body is a node and each contact
@@ -68,7 +72,7 @@ pub struct ConvexContact {
 
 /// Manifold storage for a contact. Convex contacts have exactly 0 or 1
 /// manifold — stored inline so the hot paths (collide recycle, prepare,
-/// store impulses) reach it without a heap dereference. Mesh contacts with
+/// store impulses) reach it without a heap dereference. Mesh and tube contacts with
 /// two or more manifolds spill to a Vec. This deviates from C's
 /// `b3Manifold*` block allocation on purpose: the inline single manifold is
 /// the Rust equivalent of C's arena locality (see the README's intentional
@@ -159,7 +163,7 @@ impl<'a> IntoIterator for &'a mut Manifolds {
 
 /// Represents the persistent interaction between two shapes.
 /// The C union of {convexContact, meshContact} is stored as two fields;
-/// SIM_MESH_CONTACT in flags selects which one is active.
+/// SIM_MESH_CONTACT selects the mesh cache. Tube contacts use neither cache.
 // repr(C) with `manifolds` LAST: the enum is 272 bytes; letting the compiler
 // place it (or declaring it mid-struct) pushes the hot header and recycle
 // cache fields across extra cache lines for the passes that never touch the
@@ -206,9 +210,9 @@ pub struct Contact {
     /// Mixed friction
     pub friction: f32,
 
-    /// Usage determined by SIM_MESH_CONTACT in flags (C union member).
+    /// Cache for convex contacts; unused by mesh and tube contacts.
     pub convex_contact: ConvexContact,
-    /// Usage determined by SIM_MESH_CONTACT in flags (C union member).
+    /// Cache used only when SIM_MESH_CONTACT is set.
     pub mesh_contact: MeshContact,
 
     pub restitution: f32,
@@ -260,15 +264,16 @@ pub struct ContactSpec {
 //   installs a default callback at creation.
 
 use crate::b3_assert;
-use crate::constants::MAX_MANIFOLD_POINTS;
+use crate::constants::{speculative_distance, MAX_MANIFOLD_POINTS};
 use crate::container::array_remove_swap;
 use crate::core::NULL_INDEX;
 use crate::id::{ContactId, ShapeId};
 use crate::id_pool::{alloc_id, free_id};
 use crate::manifold::make_feature_id;
 use crate::math_functions::{
-    add, inv_mul_world_transforms, make_matrix_from_quat, max_float, mul_mv, mul_world_transforms, neg, offset_pos,
-    rotate_vector, sub, sub_pos, Vec3 as MVec3, WorldTransform,
+    add, cross, inv_mul_world_transforms, inv_rotate_vector, make_matrix_from_quat, max_float, mul_mv, mul_sv,
+    mul_world_transforms, neg, offset_pos, rotate_vector, sub, sub_pos, transform_world_point, Vec3 as MVec3,
+    WorldTransform,
 };
 use crate::physics_world::{World, AWAKE_SET, DISABLED_SET, STATIC_SET};
 use crate::shape::{get_shape_materials, Shape, ShapeGeometry};
@@ -332,7 +337,7 @@ pub(crate) fn mix_restitution(
 // b3AddType calls in b3InitializeContactRegisters.
 fn contact_register(type_a: ShapeType, type_b: ShapeType) -> (bool, bool) {
     use ShapeType::*;
-    const PAIRS: [(ShapeType, ShapeType); 15] = [
+    const PAIRS: [(ShapeType, ShapeType); 20] = [
         (Sphere, Sphere),
         (Capsule, Sphere),
         (Capsule, Capsule),
@@ -348,6 +353,11 @@ fn contact_register(type_a: ShapeType, type_b: ShapeType) -> (bool, bool) {
         (Height, Sphere),
         (Height, Capsule),
         (Height, Hull),
+        (Tube, Tube),
+        (Tube, Sphere),
+        (Tube, Capsule),
+        (Tube, Hull),
+        (Field, Sphere),
     ];
 
     for &(t1, t2) in PAIRS.iter() {
@@ -389,6 +399,7 @@ pub fn create_contact(world: &mut World, shape_id_a: i32, shape_id_b: i32, child
         let radius_a = match &shape_a.geom {
             ShapeGeometry::Sphere(sphere) => sphere.radius,
             ShapeGeometry::Capsule(capsule) => capsule.radius,
+            ShapeGeometry::Tube(tube) => tube.radius,
             _ => 0.0,
         };
         (
@@ -405,6 +416,7 @@ pub fn create_contact(world: &mut World, shape_id_a: i32, shape_id_b: i32, child
         let radius_b = match &shape_b.geom {
             ShapeGeometry::Sphere(sphere) => sphere.radius,
             ShapeGeometry::Capsule(capsule) => capsule.radius,
+            ShapeGeometry::Tube(tube) => tube.radius,
             _ => 0.0,
         };
         (
@@ -471,7 +483,11 @@ pub fn create_contact(world: &mut World, shape_id_a: i32, shape_id_b: i32, child
         }
     }
 
-    if type_a == ShapeType::Mesh || type_a == ShapeType::Height {
+    if type_a == ShapeType::Tube {
+        world.contacts[contact_id as usize].flags |= SIM_TUBE_CONTACT;
+    } else if type_a == ShapeType::Field {
+        world.contacts[contact_id as usize].flags |= SIM_FIELD_CONTACT;
+    } else if type_a == ShapeType::Mesh || type_a == ShapeType::Height {
         world.contacts[contact_id as usize].flags |= SIM_MESH_CONTACT;
     } else if type_a == ShapeType::Compound {
         let child = {
@@ -484,7 +500,7 @@ pub fn create_contact(world: &mut World, shape_id_a: i32, shape_id_b: i32, child
     }
 
     // todo impose these restrictions to make life easier
-    b3_assert!(type_b == ShapeType::Sphere || type_b == ShapeType::Capsule || type_b == ShapeType::Hull);
+    b3_assert!(type_b == ShapeType::Sphere || type_b == ShapeType::Capsule || type_b == ShapeType::Hull || type_b == ShapeType::Tube);
 
     // Is either body static?
     // Note: it is possible to have a dynamic mesh collide with a static convex shape.
@@ -552,7 +568,7 @@ pub fn create_contact(world: &mut World, shape_id_a: i32, shape_id_b: i32, child
 
     // Assuming the rolling resistance doesn't change
     world.contacts[contact_id as usize].rolling_resistance =
-        max_float(rolling_resistance_a, rolling_resistance_b) * max_radius;
+        if type_a == ShapeType::Tube { 0.0 } else { max_float(rolling_resistance_a, rolling_resistance_b) * max_radius };
 
     if enable_pre_solve_events_a || enable_pre_solve_events_b {
         world.contacts[contact_id as usize].flags |= SIM_ENABLE_PRE_SOLVE_EVENTS;
@@ -668,8 +684,8 @@ pub fn destroy_contact(world: &mut World, contact_id: i32, wake_bodies: bool) {
     if color_index != NULL_INDEX {
         // contact is an active constraint
         b3_assert!(set_index == AWAKE_SET);
-        let mesh_contact = (flags & SIM_MESH_CONTACT) != 0;
-        crate::constraint_graph::remove_contact_from_graph(world, body_id_a, body_id_b, color_index, local_index, mesh_contact);
+        let multi_manifold = (flags & (SIM_MESH_CONTACT | SIM_TUBE_CONTACT)) != 0;
+        crate::constraint_graph::remove_contact_from_graph(world, body_id_a, body_id_b, color_index, local_index, multi_manifold);
     } else {
         // contact is non-touching or is sleeping or is a sensor
         b3_assert!(set_index != AWAKE_SET || (flags & CONTACT_TOUCHING_FLAG) == 0);
@@ -698,6 +714,25 @@ pub fn destroy_contact(world: &mut World, contact_id: i32, wake_bodies: bool) {
         crate::body::wake_body(world, body_id_a);
         crate::body::wake_body(world, body_id_b);
     }
+}
+
+/// Port extension: how far `point_b` of body B goes against body A in a step, in A's frame, from
+/// their velocities as they are.
+pub(crate) fn step_motion_in_a(world: &World, body_a: i32, xf_a: WorldTransform, body_b: i32, xf_b: WorldTransform, point_b: MVec3) -> MVec3 {
+    if world.inv_dt == 0.0 {
+        return MVec3::ZERO;
+    }
+    let at = transform_world_point(xf_b, point_b);
+    let velocity = |id: i32| {
+        let body = &world.bodies[id as usize];
+        if body.set_index != AWAKE_SET {
+            return MVec3::ZERO;
+        }
+        let set = &world.solver_sets[AWAKE_SET as usize];
+        let (state, sim) = (&set.body_states[body.local_index as usize], &set.body_sims[body.local_index as usize]);
+        add(state.linear_velocity, cross(state.angular_velocity, sub_pos(at, sim.center)))
+    };
+    inv_rotate_vector(xf_a.q, mul_sv(1.0 / world.inv_dt, sub(velocity(body_b), velocity(body_a))))
 }
 
 // Standalone like C (see the note on collide_hulls).
@@ -746,6 +781,17 @@ fn compute_convex_manifold(
             shape_a.as_sphere(),
             shape_b.as_sphere(),
             transform_b_to_a,
+        );
+    } else if type_a == ShapeType::Field {
+        b3_assert!(type_b == ShapeType::Sphere);
+        crate::field::collide_field_and_sphere(
+            &mut geom_manifold,
+            point_capacity,
+            shape_a.as_field(),
+            shape_b.as_sphere(),
+            transform_b_to_a,
+            step_motion_in_a(world, shape_a.body_id, xf_a, shape_b.body_id, xf_b, shape_b.as_sphere().center),
+            speculative_distance(),
         );
     } else if type_a == ShapeType::Capsule {
         if type_b == ShapeType::Sphere {
@@ -953,6 +999,7 @@ fn update_convex_contact(
         let radius_a = match &shape_a.geom {
             ShapeGeometry::Sphere(sphere) => sphere.radius,
             ShapeGeometry::Capsule(capsule) => capsule.radius,
+            ShapeGeometry::Tube(tube) => tube.radius,
             ShapeGeometry::Hull(hull) => 0.25 * hull.inner_radius,
             _ => 0.0,
         };
@@ -960,6 +1007,7 @@ fn update_convex_contact(
         let radius_b = match &shape_b.geom {
             ShapeGeometry::Sphere(sphere) => sphere.radius,
             ShapeGeometry::Capsule(capsule) => capsule.radius,
+            ShapeGeometry::Tube(tube) => tube.radius,
             ShapeGeometry::Hull(hull) => 0.25 * hull.inner_radius,
             _ => 0.0,
         };
@@ -1125,6 +1173,8 @@ pub fn update_contact(
         // this update (materials keeps its capacity for the next contact).
         child_shape_a.geom = ShapeGeometry::default();
         task_context.child_shape_scratch = child_shape_a;
+    } else if shape_a.shape_type() == ShapeType::Tube {
+        touching = crate::tube_contact::update_tube_contact(world, task_context, contact, shape_a, xf_a, shape_b, xf_b);
     } else if shape_a.shape_type() == ShapeType::Mesh || shape_a.shape_type() == ShapeType::Height {
         // Does this contact touch a mesh or height-field?
 

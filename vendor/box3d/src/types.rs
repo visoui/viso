@@ -350,10 +350,14 @@ pub enum ShapeType {
     Mesh = 4,
     /// A sphere with an offset
     Sphere = 5,
+    /// A closed polyline swept by a sphere.
+    Tube = 6,
+    /// A solid given by a distance query.
+    Field = 7,
 }
 
 /// The number of shape types.
-pub const SHAPE_TYPE_COUNT: usize = 6;
+pub const SHAPE_TYPE_COUNT: usize = 8;
 
 /// Used to create a shape.
 #[derive(Clone, Debug)]
@@ -1468,6 +1472,27 @@ pub struct Capsule {
     pub radius: f32,
 }
 
+/// A closed polyline swept by a sphere, with 3 to 64 local points.
+/// Segment i joins points[i] to points[(i + 1) % points.len()].
+/// Mass properties sum the segment capsules, ignoring overlap at the joints.
+#[derive(Clone, Debug, Default)]
+pub struct Tube {
+    /// The vertices of the closed loop; do not repeat the first point at the end.
+    pub points: Vec<Vec3>,
+    /// The radius of every segment capsule.
+    pub radius: f32,
+}
+
+impl Tube {
+    pub(crate) fn segment(&self, i: usize) -> Capsule {
+        Capsule {
+            center1: self.points[i],
+            center2: self.points[(i + 1) % self.points.len()],
+            radius: self.radius,
+        }
+    }
+}
+
 /// A hull vertex. Identified by a half-edge with this vertex as its tail.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HullVertex {
@@ -1986,7 +2011,7 @@ pub struct ManifoldPoint {
     /// Uniquely identifies a contact point between two shapes.
     pub feature_id: u32,
 
-    /// Triangle index if one of the shapes is a mesh or height field.
+    /// Triangle index for mesh/height contacts, or segment-pair key for tube contacts.
     pub triangle_index: i32,
 
     /// Did this contact point exist in the previous step?
