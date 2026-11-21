@@ -4029,7 +4029,7 @@ impl NodeStore {
     fn raster(&self, resource: ResourceId) -> Option<TextureId> {
         match self.assets.resolve(resource).0 {
             AssetDraw::Raster(texture) => Some(texture),
-            AssetDraw::Nothing | AssetDraw::Failed | AssetDraw::Vector(_) => None,
+            AssetDraw::Nothing | AssetDraw::Failed | AssetDraw::Vector(..) => None,
         }
     }
 
@@ -4180,6 +4180,25 @@ impl NodeStore {
         }
     }
 
+    /// Records `textures`, uploaded from the rasters of `resource`'s vector
+    /// scene at `revision`, for its nodes to draw its images with; returns
+    /// the textures for the caller to release: those replaced, or `textures`
+    /// when the table has moved past `revision`.
+    pub fn attach_vector_textures(
+        &mut self,
+        resource: ResourceId,
+        revision: ResourceRevision,
+        textures: Vec<TextureId>,
+    ) -> Vec<TextureId> {
+        match self.assets.attach_vector(resource, revision, textures) {
+            Ok(old) => {
+                self.refresh_asset(resource);
+                old
+            }
+            Err(unused) => unused,
+        }
+    }
+
     /// Every live node showing `resource`, or a brush sampling it. Cold: a
     /// walk of the content column.
     pub fn asset_nodes(&self, resource: ResourceId) -> impl Iterator<Item = NodeId> + '_ {
@@ -4208,7 +4227,7 @@ impl NodeStore {
         let natural = Vec2::new(w, h);
         let raster = match draw {
             AssetDraw::Raster(texture) => Some(texture),
-            AssetDraw::Nothing | AssetDraw::Failed | AssetDraw::Vector(_) => None,
+            AssetDraw::Nothing | AssetDraw::Failed | AssetDraw::Vector(..) => None,
         };
         for i in 0..self.content_payload.len() {
             if let Some(Content::Shader { images, .. }) = self.content_payload[i].as_deref_mut() {

@@ -3738,6 +3738,12 @@ fn blend_desc(blend: BlendMode) -> D3D12_RENDER_TARGET_BLEND_DESC {
             D3D12_BLEND_INV_SRC_ALPHA,
             D3D12_BLEND_INV_SRC_ALPHA,
         ),
+        BlendMode::DestinationIn => (
+            true,
+            D3D12_BLEND_ZERO,
+            D3D12_BLEND_SRC_ALPHA,
+            D3D12_BLEND_SRC_ALPHA,
+        ),
         BlendMode::Multiply => (
             true,
             D3D12_BLEND_ZERO,

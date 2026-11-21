@@ -1439,6 +1439,7 @@ impl WebGpuBackend {
             BlendMode::DestinationOut => {
                 Some(("zero", "one-minus-src-alpha", "one-minus-src-alpha"))
             }
+            BlendMode::DestinationIn => Some(("zero", "src-alpha", "src-alpha")),
             BlendMode::Multiply => Some(("zero", "src", "src-alpha")),
         };
         if let Some((source, dest, dest_alpha)) = factors {

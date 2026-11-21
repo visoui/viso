@@ -1018,6 +1018,11 @@ fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, flat: Flat, v
                     P::load(px, &mut dst, target.fmt);
                     P::replace(px, &[dst[0].map(|d| d * (1.0 - shaded[3]))], target.fmt);
                 }
+                BlendMode::DestinationIn => {
+                    let mut dst = [[0.0; 4]];
+                    P::load(px, &mut dst, target.fmt);
+                    P::replace(px, &[dst[0].map(|d| d * shaded[3])], target.fmt);
+                }
                 BlendMode::Multiply => {
                     let mut dst = [[0.0; 4]];
                     P::load(px, &mut dst, target.fmt);

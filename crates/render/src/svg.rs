@@ -33,13 +33,19 @@
 //! blurred, recolored by a color matrix or a linear component transfer and
 //! blended, beside flood rects; blur, offset, flood, merge, blend, color
 //! matrix, drop shadow and `over`/`in` composites lower this way. A graph
-//! using anything else draws its content unfiltered. Images and text are
+//! using anything else draws its content unfiltered.
+//!
+//! An image is decoded once into the scene's rasters ([`SvgScene::images`])
+//! and drawn as an image primitive among the paths, whose texture's index
+//! names its raster until the asset table hands it a texture: placed by its
+//! transform's scale and turn (a skewed one fills the box it would cover),
+//! cut to its clip region's box, faded and shifted with its group. Text is
 //! skipped.
 
 use viso_math::{Point as MPoint, Rect};
 
 use crate::asset::{
-    AssetBytes, AssetError, AssetFormat, AssetKind, DecodedAsset, decode_raster_asset,
+    AssetBytes, AssetError, AssetFormat, AssetKind, DecodedAsset, RasterImage, decode_raster_asset,
 };
 
 pub use viso_svg::{SvgError, tree};
@@ -53,8 +59,11 @@ pub use viso_svg::{SvgError, tree};
 /// the natural layout box for the asset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SvgScene {
-    /// The lowered primitives, in paint order.
+    /// The lowered primitives, in paint order. An image's texture index
+    /// names its raster in `images`.
     pub prims: Vec<Primitive>,
+    /// The images its image primitives draw, decoded.
+    pub images: Vec<Arc<RasterImage>>,
     /// Intrinsic document size `(width, height)` in user-space units.
     pub size: (f32, f32),
 }
@@ -109,6 +118,7 @@ impl SvgScene {
     /// into a node's box.
     pub fn into_vector(self) -> crate::asset::VectorScene {
         crate::asset::VectorScene::of_primitives(self.prims, [self.size.0, self.size.1])
+            .with_rasters(self.images)
     }
 }
 
@@ -154,6 +164,35 @@ pub struct SvgAnimation {
     tree: tree::Tree,
     /// When its last animation ends, if one does; infinite when one runs on.
     end: Option<f32>,
+    /// Its images, decoded the first time a scene draws them.
+    decoded: Arc<std::sync::Mutex<Decoded>>,
+}
+
+/// Images decoded, by the bytes they were decoded from.
+#[derive(Debug, Default)]
+struct Decoded(Vec<(Arc<Vec<u8>>, Option<Arc<RasterImage>>)>);
+
+impl Decoded {
+    /// The image `kind`'s bytes decode to, once; `None` where they do not.
+    fn get(&mut self, kind: &svg::ImageKind) -> Option<Arc<RasterImage>> {
+        let bytes = match kind {
+            svg::ImageKind::Png(b)
+            | svg::ImageKind::Jpeg(b)
+            | svg::ImageKind::Gif(b)
+            | svg::ImageKind::Webp(b) => b,
+        };
+        // Each drawing of an image decodes its URL into bytes of its own.
+        if let Some((_, image)) = self
+            .0
+            .iter()
+            .find(|(b, _)| Arc::ptr_eq(b, bytes) || b == bytes)
+        {
+            return image.clone();
+        }
+        let image = crate::asset::decode_raster(bytes).ok().map(Arc::new);
+        self.0.push((Arc::clone(bytes), image.clone()));
+        image
+    }
 }
 
 impl SvgAnimation {
@@ -171,7 +210,11 @@ impl SvgAnimation {
                 end = Some(end.map_or(e, |x: f32| x.max(e)));
             }
         });
-        Ok(SvgAnimation { tree, end })
+        Ok(SvgAnimation {
+            tree,
+            end,
+            decoded: Arc::default(),
+        })
     }
 
     /// Whether it animates at all.
@@ -192,8 +235,11 @@ impl SvgAnimation {
 
     /// The document as it shows `seconds` into its timeline.
     pub fn scene_at(&self, seconds: f32) -> SvgScene {
+        let mut decoded = self.decoded.lock().unwrap_or_else(|e| e.into_inner());
+        let (prims, images) = lower_tree_at(&self.tree, seconds, &mut decoded);
         SvgScene {
-            prims: lower_tree_at(&self.tree, seconds),
+            prims,
+            images,
             size: self.tree.size,
         }
     }
@@ -214,30 +260,62 @@ use crate::blend::Blend;
 use crate::color_effect::{ColorEffect, ColorMatrix};
 use crate::path::{BoolOp, FillRule, OffsetJoin, boolean, stroke_outline};
 use crate::primitive::{
-    DashPattern, GradientPaint, GradientStop, LayerClip, LineCap, LineJoin, Path, PathCmd,
-    PathPaint, Point, Primitive, Rgba, Stroke, StrokeAlign,
+    DashPattern, GradientPaint, GradientStop, ImageDraw, LayerClip, LineCap, LineJoin, Path,
+    PathCmd, PathPaint, Point, Primitive, Rgba, Stroke, StrokeAlign,
 };
+use viso_gpu::{AddressMode, FilterMode, SamplerDesc, TextureId};
 use viso_math::{ExtendMode, InterpolationSpace, Srgb};
 
 use viso_svg::tree as svg;
 
 /// Lower every representable path of `tree` as it shows at `time`
 /// seconds, in paint order.
-pub(crate) fn lower_tree_at(tree: &svg::Tree, time: f32) -> Vec<Primitive> {
+fn lower_tree_at(
+    tree: &svg::Tree,
+    time: f32,
+    decoded: &mut Decoded,
+) -> (Vec<Primitive>, Vec<Arc<RasterImage>>) {
     let mut prims = Vec::new();
+    let mut images = Images {
+        decoded,
+        used: Vec::new(),
+    };
     let mut cx = Walk {
         time,
         out: &mut prims,
+        images: &mut images,
     };
     walk_group(&tree.root, &svg::Affine2::IDENTITY, 1.0, None, &mut cx);
-    prims
+    (prims, images.used)
 }
 
-/// What a walk carries: the time it samples animations at and where its
-/// primitives go.
-struct Walk<'a> {
+/// The images a lowering draws: decoded once, each numbered the first time
+/// it is drawn.
+struct Images<'a> {
+    decoded: &'a mut Decoded,
+    used: Vec<Arc<RasterImage>>,
+}
+
+impl Images<'_> {
+    fn index(&mut self, kind: &svg::ImageKind) -> Option<u32> {
+        let image = self.decoded.get(kind)?;
+        let at = match self.used.iter().position(|u| Arc::ptr_eq(u, &image)) {
+            Some(at) => at,
+            None => {
+                self.used.push(image);
+                self.used.len() - 1
+            }
+        };
+        Some(at as u32)
+    }
+}
+
+/// What a walk carries: the time it samples animations at, where its
+/// primitives go and the images they draw.
+struct Walk<'a, 'd> {
     time: f32,
     out: &'a mut Vec<Primitive>,
+    images: &'a mut Images<'d>,
 }
 
 /// `path` as `animations` show it at `time`.
@@ -355,7 +433,7 @@ fn walk_group(
     parent: &svg::Affine2,
     opacity: f32,
     clip: Option<&Region>,
-    cx: &mut Walk<'_>,
+    cx: &mut Walk<'_, '_>,
 ) {
     let (mut transform, mut own) = (group.transform, group.opacity);
     for a in &group.animations {
@@ -415,6 +493,7 @@ fn walk_group(
         let mut sub = Walk {
             time: cx.time,
             out: &mut content,
+            images: &mut *cx.images,
         };
         for node in &group.children {
             match node {
@@ -424,8 +503,7 @@ fn walk_group(
                     lower_path(&p, &ts, 1.0, clip, &mut sub);
                 }
                 svg::Node::Path(p) => lower_path(p, &ts, 1.0, clip, &mut sub),
-                // Images are their own lane.
-                svg::Node::Image(_) => {}
+                svg::Node::Image(image) => lower_image(image, &ts, clip, &mut sub),
             }
         }
     }
@@ -438,7 +516,7 @@ fn walk_group(
         }
     }
     if let Some(mask) = &group.mask {
-        content = masked(content, mask, &ts, cx.time);
+        content = masked(content, mask, &ts, cx.time, cx.images);
         if content.is_empty() {
             return;
         }
@@ -446,8 +524,10 @@ fn walk_group(
     let blend = blend_of(group.blend_mode);
     if fade < 1.0 && blend == Blend::SrcOver && !group.isolate && foldable(&content) {
         for prim in &mut content {
-            if let Primitive::Path(path) = prim {
-                fade_path(path, fade);
+            match prim {
+                Primitive::Path(path) => fade_path(path, fade),
+                Primitive::Image(draw) => draw.tint.a *= fade,
+                _ => {}
             }
         }
     } else if fade < 1.0 || blend != Blend::SrcOver || group.isolate {
@@ -457,6 +537,111 @@ fn walk_group(
         content = layered(content, bounds, fade, blend, group.isolate);
     }
     cx.out.extend(content);
+}
+
+/// `image` drawn under `ts`, cut to the box of `clip`.
+fn lower_image(
+    image: &svg::Image,
+    ts: &svg::Affine2,
+    clip: Option<&Region>,
+    cx: &mut Walk<'_, '_>,
+) {
+    let Some(index) = cx.images.index(&image.kind) else {
+        return;
+    };
+    let r = image.view_rect;
+    let at = |x: f32, y: f32| Point::new(ts.a * x + ts.c * y + ts.e, ts.b * x + ts.d * y + ts.f);
+    let centre = at(r.x + r.w * 0.5, r.y + r.h * 0.5);
+    let (sx, sy) = (ts.a.hypot(ts.b), ts.c.hypot(ts.d));
+    if sx * sy <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    // A turn and a scale along each axis keep it a turned rect; a skew draws
+    // it in the box it would cover.
+    let skewed = (ts.a * ts.c + ts.b * ts.d).abs() > 1e-4 * sx * sy;
+    let (w, h, turn) = if skewed {
+        let corners = [
+            at(r.x, r.y),
+            at(r.x + r.w, r.y),
+            at(r.x, r.y + r.h),
+            at(r.x + r.w, r.y + r.h),
+        ];
+        let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p.x), hi.max(p.x))
+        });
+        let (y0, y1) = corners.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p.y), hi.max(p.y))
+        });
+        (x1 - x0, y1 - y0, 0.0)
+    } else {
+        (r.w * sx, r.h * sy, ts.b.atan2(ts.a))
+    };
+    // A mirrored transform reads the image the other way across.
+    let uv = if ts.a * ts.d - ts.b * ts.c < 0.0 {
+        Rect {
+            x: 1.0,
+            y: 0.0,
+            w: -1.0,
+            h: 1.0,
+        }
+    } else {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        }
+    };
+    let draw = Primitive::Image(ImageDraw {
+        rect: Rect {
+            x: centre.x - w * 0.5,
+            y: centre.y - h * 0.5,
+            w,
+            h,
+        },
+        uv,
+        tint: Rgba::new(1.0, 1.0, 1.0, 1.0),
+        texture: TextureId::new(index),
+        sampler: SamplerDesc {
+            filter: if image.pixelated {
+                FilterMode::Nearest
+            } else {
+                FilterMode::Linear
+            },
+            address: AddressMode::ClampToEdge,
+        },
+        mask: None,
+        turn,
+    });
+    match clip {
+        Some(region) => {
+            let Some(clip) = region_box(region) else {
+                return;
+            };
+            cx.out
+                .extend(layered(vec![draw], clip, 1.0, Blend::SrcOver, false));
+        }
+        None => cx.out.push(draw),
+    }
+}
+
+/// The box an image draws in, turned or not.
+fn image_bounds(draw: &ImageDraw) -> Rect {
+    let r = draw.rect;
+    if draw.turn == 0.0 {
+        return r;
+    }
+    let (sin, cos) = draw.turn.sin_cos();
+    let (w, h) = (
+        (r.w * cos).abs() + (r.h * sin).abs(),
+        (r.w * sin).abs() + (r.h * cos).abs(),
+    );
+    Rect {
+        x: r.x + (r.w - w) * 0.5,
+        y: r.y + (r.h - h) * 0.5,
+        w,
+        h,
+    }
 }
 
 /// The most parts a translucent group takes its opacity into rather than
@@ -471,13 +656,17 @@ fn foldable(content: &[Primitive]) -> bool {
     }
     let mut boxes: Vec<Rect> = Vec::with_capacity(content.len());
     for prim in content {
-        let Primitive::Path(path) = prim else {
-            return false;
+        let b = match prim {
+            Primitive::Path(path) => {
+                if path.fill.is_some() && path.stroke.is_some() {
+                    return false;
+                }
+                path_bounds(path)
+            }
+            Primitive::Image(draw) => Some(image_bounds(draw)),
+            _ => return false,
         };
-        if path.fill.is_some() && path.stroke.is_some() {
-            return false;
-        }
-        let Some(b) = path_bounds(path) else {
+        let Some(b) = b else {
             continue;
         };
         if boxes
@@ -557,6 +746,7 @@ fn bounds_of(content: &[Primitive]) -> Option<Rect> {
                 continue;
             }
             Primitive::Path(path) if depth == 0 => path_bounds(path),
+            Primitive::Image(draw) if depth == 0 => Some(image_bounds(draw)),
             _ => continue,
         };
         if let Some(b) = b {
@@ -651,6 +841,7 @@ fn masked(
     mask: &svg::Mask,
     ts: &svg::Affine2,
     time: f32,
+    images: &mut Images<'_>,
 ) -> Vec<Primitive> {
     let r = mask.rect;
     let rect = lower_rect(r.x, r.y, r.w, r.h, ts);
@@ -666,10 +857,11 @@ fn masked(
         &mut Walk {
             time,
             out: &mut coverage,
+            images: &mut *images,
         },
     );
     if let Some(inner) = &mask.mask {
-        coverage = masked(coverage, inner, ts, time);
+        coverage = masked(coverage, inner, ts, time, images);
     }
     if coverage.is_empty() {
         return Vec::new();
@@ -986,6 +1178,14 @@ fn shifted(content: &[Primitive], d: Point) -> Vec<Primitive> {
                 },
                 ..*l
             }),
+            Primitive::Image(draw) => Primitive::Image(ImageDraw {
+                rect: Rect {
+                    x: draw.rect.x + d.x,
+                    y: draw.rect.y + d.y,
+                    ..draw.rect
+                },
+                ..*draw
+            }),
             other => other.clone(),
         })
         .collect()
@@ -1008,6 +1208,13 @@ fn recolored(content: &mut [Primitive], color: Rgba) {
                 };
             }
             path.paint = PathPaint::default();
+        } else if let Primitive::Image(draw) = prim {
+            // A tint scales the image's color: one in a single color keeps
+            // its alpha, its color only where it is white.
+            draw.tint = Rgba {
+                a: color.a * draw.tint.a,
+                ..color
+            };
         }
     }
 }
@@ -1106,7 +1313,7 @@ fn lower_path(
     ts: &svg::Affine2,
     opacity: f32,
     clip: Option<&Region>,
-    cx: &mut Walk<'_>,
+    cx: &mut Walk<'_, '_>,
 ) {
     let cmds = lower_geometry(&path.data, ts);
     if cmds.is_empty() {
@@ -1223,7 +1430,7 @@ fn offset_join(join: svg::LineJoin, miter_limit: f32) -> OffsetJoin {
 
 /// Paints `area` with pattern `pat` under `ts`: its content once a tile, the
 /// tiles covering the area's bounds, each cut to its tile and to the area.
-fn tile(pat: &svg::Pattern, ts: &svg::Affine2, area: &Region, opacity: f32, cx: &mut Walk<'_>) {
+fn tile(pat: &svg::Pattern, ts: &svg::Affine2, area: &Region, opacity: f32, cx: &mut Walk<'_, '_>) {
     if area.is_empty() || pat.rect.w <= 0.0 || pat.rect.h <= 0.0 {
         return;
     }

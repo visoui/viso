@@ -1175,7 +1175,7 @@ pub(crate) fn paint_asset(
                 turn: 0.0,
             }));
         }
-        AssetDraw::Vector(scene) => {
+        AssetDraw::Vector(scene, textures) => {
             let crop = matches!(fit, AssetFit::Cover | AssetFit::Tile);
             if crop {
                 out.push(Primitive::Layer(LayerClip {
@@ -1196,11 +1196,11 @@ pub(crate) fn paint_asset(
                             y: placed.y + row as f32 * natural.y,
                             ..placed
                         };
-                        scene.place_into(cell, tint, out);
+                        scene.place_with(cell, tint, textures, out);
                     }
                 }
             } else {
-                scene.place_into(placed, tint, out);
+                scene.place_with(placed, tint, textures, out);
             }
             if crop {
                 out.push(Primitive::LayerEnd);
@@ -2597,10 +2597,12 @@ mod tests {
             }]),
             size: [20.0, 10.0],
             layers: Arc::from([]),
+            images: Arc::from([]),
+            rasters: Arc::from([]),
         });
         let mut out = Vec::new();
         paint_asset(
-            &AssetDraw::Vector(scene),
+            &AssetDraw::Vector(scene, Arc::from([])),
             natural,
             AssetFit::Tile,
             None,
@@ -2827,6 +2829,8 @@ mod tests {
             }]),
             size: [20.0, 10.0],
             layers: Arc::from([]),
+            images: Arc::from([]),
+            rasters: Arc::from([]),
         });
         store.set_asset(c, other, AssetFit::Cover, None);
         store.provide_asset(other, r1, AssetPayload::Vector(scene));

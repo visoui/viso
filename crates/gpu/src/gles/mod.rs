@@ -903,6 +903,10 @@ impl Gles3Backend {
                         (gl.glEnable)(GL_BLEND);
                         (gl.glBlendFunc)(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
                     }
+                    BlendMode::DestinationIn => {
+                        (gl.glEnable)(GL_BLEND);
+                        (gl.glBlendFunc)(GL_ZERO, GL_SRC_ALPHA);
+                    }
                     BlendMode::Multiply => {
                         (gl.glEnable)(GL_BLEND);
                         (gl.glBlendFunc)(GL_ZERO, GL_SRC_COLOR);

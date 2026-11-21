@@ -244,7 +244,7 @@ pub(crate) fn paint_layers(
                             out,
                         );
                     }
-                    AssetDraw::Vector(_) => {
+                    AssetDraw::Vector(..) => {
                         out.push(Primitive::Layer(LayerClip {
                             clip: world,
                             opacity,

@@ -303,8 +303,9 @@ pub(crate) enum SegmentKind {
     /// `start`/`count` count instances in that buffer.
     Image { bind_group: BindGroupId },
     /// An erasing layer's composite, in the image buffer, sampling
-    /// `bind_group`'s texture: its coverage cuts its parent target.
-    Erase { bind_group: BindGroupId },
+    /// `bind_group`'s texture: its coverage cuts its parent target, or keeps
+    /// only what it covers.
+    Erase { bind_group: BindGroupId, by: Erase },
     /// One run of glyphs, in the glyph buffer, sampling `bind_group`'s A8 pool.
     /// `start`/`count` count instances in that buffer.
     GlyphRun { bind_group: BindGroupId },
@@ -395,7 +396,7 @@ impl SegmentKind {
     pub(crate) fn resource(self) -> Option<BindGroupId> {
         match self {
             SegmentKind::Image { bind_group }
-            | SegmentKind::Erase { bind_group }
+            | SegmentKind::Erase { bind_group, .. }
             | SegmentKind::GlyphRun { bind_group }
             | SegmentKind::MtsdfRun { bind_group }
             | SegmentKind::CurveRun { bind_group }
@@ -584,9 +585,10 @@ struct OffscreenPass {
     /// realized as [`PassWork::ColorTransform`] rungs and `color` stays `None`.
     blend: Option<(Blend, usize)>,
     /// Whether the composite erases its parent target by its coverage (a
-    /// `DstOut` layer) rather than drawing over it: the fixed-function stage
-    /// expresses it, so it reads no destination and nests anywhere.
-    erase: bool,
+    /// `DstOut` layer) or keeps only what it covers (`DstIn`) rather than
+    /// drawing over it: the fixed-function stage expresses either, so it
+    /// reads no destination and nests anywhere.
+    erase: Option<Erase>,
     /// The rounded rect the composite is masked to, in world space: the clip
     /// of a layer whose [`Primitive::ClipCorners`] rounds it. `None` for a
     /// layer its scissor clips.
@@ -999,6 +1001,15 @@ pub(crate) enum CompositeLowering {
     Program,
 }
 
+/// How an erasing layer's composite cuts its parent target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Erase {
+    /// Takes out what it covers (`DstOut`).
+    Out,
+    /// Keeps only what it covers (`DstIn`).
+    In,
+}
+
 /// A (source, destination) texture pair's bind group, cached the same way and for
 /// the same reason as [`TextureBinding`] — an isolated advanced blend is the one
 /// draw that binds two textures at once. The shared linear-clamp sampler
@@ -1311,6 +1322,9 @@ pub struct Renderer {
     /// The image pipeline blending destination-out: an erasing layer's
     /// composite.
     erase_pipeline: PipelineId,
+    /// The image pipeline blending destination-in: a layer keeping only what
+    /// its content covers.
+    keep_pipeline: PipelineId,
     /// The GlyphRun built-in pipeline (registered once).
     glyph_pipeline: PipelineId,
     /// The Mtsdf built-in pipeline — the scalable text lane (registered once).
@@ -2232,6 +2246,15 @@ impl Renderer {
                 &ImageInstance::LAYOUT,
             )
             .expect("ImageInstance layout matches the image shader schema");
+        let keep_pipeline = backend
+            .create_pipeline(
+                &PipelineDesc {
+                    blend: viso_gpu::BlendMode::DestinationIn,
+                    ..desc(entry(PipelineFamily::Image), "keep")
+                },
+                &ImageInstance::LAYOUT,
+            )
+            .expect("ImageInstance layout matches the image shader schema");
 
         let glyph_pipeline = backend
             .create_pipeline(
@@ -2341,6 +2364,7 @@ impl Renderer {
             analytic_line_pipeline,
             image_pipeline,
             erase_pipeline,
+            keep_pipeline,
             glyph_pipeline,
             mtsdf_pipeline,
             curves_pipeline,
@@ -3797,9 +3821,13 @@ impl Renderer {
                         // the surface pass can capture (see `backdrop_roi`); a
                         // nested one still isolates, but composites `SrcOver`.
                         let mut isolate = None;
-                        let erase = blend == Blend::DstOut;
+                        let erase = match blend {
+                            Blend::DstOut => Some(Erase::Out),
+                            Blend::DstIn => Some(Erase::In),
+                            _ => None,
+                        };
                         if blend != Blend::SrcOver
-                            && !erase
+                            && erase.is_none()
                             && program.is_none()
                             && matches!(target, PassTarget::Main)
                             && let Some(roi) = self.backdrop_roi(world_clip, 0.0)
@@ -3813,7 +3841,7 @@ impl Renderer {
                         if let Some(program) = program {
                             self.offscreen_passes[idx].program =
                                 Some(self.layer_programs.len() as u32);
-                            self.offscreen_passes[idx].erase = false;
+                            self.offscreen_passes[idx].erase = None;
                             self.layer_programs.push(program);
                         }
                         self.layers[record as usize].drawn = LayerDrawn::Offscreen(idx);
@@ -4676,8 +4704,8 @@ impl Renderer {
                 self.image_scratch.push(instance);
                 self.merge_or_push(Segment {
                     kind: match self.offscreen_passes[pass].erase {
-                        true => SegmentKind::Erase { bind_group },
-                        false => SegmentKind::Image { bind_group },
+                        Some(by) => SegmentKind::Erase { bind_group, by },
+                        None => SegmentKind::Image { bind_group },
                     },
                     start,
                     count: 1,
@@ -5275,7 +5303,7 @@ impl Renderer {
             CompositeLowering::Program
         } else if p.blend.is_some() {
             CompositeLowering::AdvancedBlend
-        } else if p.erase {
+        } else if p.erase.is_some() {
             CompositeLowering::Erase
         } else if p.color.is_some() {
             CompositeLowering::ColorTransform
@@ -5317,6 +5345,11 @@ impl Renderer {
     /// The erasing image pipeline handle, for batch introspection.
     pub(crate) fn erase_pipeline_id(&self) -> PipelineId {
         self.erase_pipeline
+    }
+
+    /// The destination-in image pipeline handle, for batch introspection.
+    pub(crate) fn keep_pipeline_id(&self) -> PipelineId {
+        self.keep_pipeline
     }
 
     /// The GlyphRun pipeline handle, for batch introspection.
@@ -6020,7 +6053,7 @@ impl Renderer {
         world_clip: Rect,
         opacity: f32,
         blend: Option<(Blend, usize)>,
-        erase: bool,
+        erase: Option<Erase>,
         mask: Option<RoundMask>,
     ) -> usize {
         let idx = self.offscreen_passes.len();
@@ -6289,8 +6322,9 @@ impl Renderer {
     /// used sub-rect of its source, for the same pooled-size-class reason the blur
     /// rungs do; the color math is per-texel, so no rung resizes.
     ///
-    /// A layer isolated by an advanced blend is the one exception: its composite is
-    /// an `AdvancedBlend` draw, which carries no color matrix, so *every* op gets a
+    /// A layer isolated by an advanced blend, or erasing its parent, is the
+    /// exception: its composite is an `AdvancedBlend` or erase draw, which
+    /// carries no color matrix, so *every* op gets a
     /// rung and the layer opacity rides the blend instance instead of the final
     /// op's alpha row. Such a layer pays one more pass than a `SrcOver` one — the
     /// honest price of a composite that already reads two textures.
@@ -6304,7 +6338,9 @@ impl Renderer {
                 pass.sample
                     .expect("offscreen pass target declared before its color chain is built"),
                 pass.opacity,
-                pass.blend.is_some(),
+                // An erasing composite is a plain quad through its own blend
+                // state, with no color matrix either.
+                pass.blend.is_some() || pass.erase.is_some(),
             )
         };
         let mut used = self.transient.used_extent(source);
@@ -6891,8 +6927,9 @@ impl Renderer {
                 uniforms,
                 scissor,
             },
-            SegmentKind::Image { bind_group } | SegmentKind::Erase { bind_group } => DrawCommand {
+            SegmentKind::Image { bind_group } | SegmentKind::Erase { bind_group, .. } => DrawCommand {
                 pipeline: match seg.kind {
+                    SegmentKind::Erase { by: Erase::In, .. } => self.keep_pipeline,
                     SegmentKind::Erase { .. } => self.erase_pipeline,
                     _ => self.image_pipeline,
                 },

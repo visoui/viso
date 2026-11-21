@@ -574,16 +574,16 @@ struct Erasing<'r, R>(&'r mut R, BlendMode);
 impl<R: Rows> Erasing<'_, R> {
     fn erase(&mut self, y: u32, x0: u32, src: &[[f32; 4]]) {
         let mut dst = [[0.0f32; 4]; 64];
-        let multiply = self.1 == BlendMode::Multiply;
+        let mode = self.1;
         for (at, chunk) in src.chunks(dst.len()).enumerate() {
             let x = x0 + (at * dst.len()) as u32;
             let dst = &mut dst[..chunk.len()];
             self.0.load(y, x, dst);
             for (d, s) in dst.iter_mut().zip(chunk) {
-                *d = if multiply {
-                    core::array::from_fn(|i| d[i] * s[i])
-                } else {
-                    d.map(|c| c * (1.0 - s[3]))
+                *d = match mode {
+                    BlendMode::Multiply => core::array::from_fn(|i| d[i] * s[i]),
+                    BlendMode::DestinationIn => d.map(|c| c * s[3]),
+                    _ => d.map(|c| c * (1.0 - s[3])),
                 };
             }
             self.0.replace(y, x, dst);
@@ -671,7 +671,7 @@ fn draw<P: Px>(
             let mut erasing;
             let rows: &mut dyn Rows = match pipe.blend {
                 BlendMode::Replace => &mut replacing,
-                BlendMode::DestinationOut | BlendMode::Multiply => {
+                BlendMode::DestinationOut | BlendMode::DestinationIn | BlendMode::Multiply => {
                     erasing = Erasing(replacing.0, pipe.blend);
                     &mut erasing
                 }

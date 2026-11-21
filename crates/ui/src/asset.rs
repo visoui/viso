@@ -58,7 +58,9 @@ pub enum AssetDraw {
     /// Nothing: its bytes could not be read or did not decode.
     Failed,
     Raster(TextureId),
-    Vector(Arc<VectorScene>),
+    /// A vector scene, and the textures of its rasters in this window (none
+    /// until they are resident: its images are left out until then).
+    Vector(Arc<VectorScene>, Arc<[TextureId]>),
 }
 
 /// How an asset fills its node's box.
@@ -235,6 +237,8 @@ pub(crate) struct AssetEntry {
     /// A model uploaded into this store's window, and the revision it was
     /// uploaded from.
     pub(crate) model: Option<(ResourceRevision, Arc<SceneModel>)>,
+    /// The textures of a vector scene's rasters in this store's window.
+    pub(crate) vector: Option<VectorResident>,
     /// The stand-in its newest model was decoded with
     /// ([`ModelAsset::far`]), kept once the rest is let go of.
     pub(crate) far: Option<Arc<SceneMesh>>,
@@ -259,6 +263,15 @@ pub(crate) struct Resident {
     pub(crate) bytes: u64,
 }
 
+/// A vector scene's raster textures, the revision they were uploaded from,
+/// and the bytes they take.
+#[derive(Debug, Clone)]
+pub(crate) struct VectorResident {
+    pub(crate) revision: ResourceRevision,
+    pub(crate) textures: Arc<[TextureId]>,
+    pub(crate) bytes: u64,
+}
+
 impl AssetEntry {
     fn new(offered: ResourceRevision) -> AssetEntry {
         AssetEntry {
@@ -271,6 +284,7 @@ impl AssetEntry {
             payload: None,
             texture: None,
             model: None,
+            vector: None,
             far: None,
             users: Vec::new(),
             shown: 0,
@@ -416,6 +430,22 @@ impl AssetTable {
                 if e.texture.is_none_or(|t| t.revision != *revision) =>
             {
                 Some((*id, *revision, image))
+            }
+            _ => None,
+        })
+    }
+
+    /// Every vector scene with rasters and no textures of them in this window
+    /// yet: its id, revision and scene.
+    pub fn unresident_vectors(
+        &self,
+    ) -> impl Iterator<Item = (ResourceId, ResourceRevision, &Arc<VectorScene>)> {
+        self.entries.iter().filter_map(|(id, e)| match &e.payload {
+            Some((revision, AssetPayload::Vector(scene)))
+                if !scene.rasters.is_empty()
+                    && e.vector.as_ref().is_none_or(|v| v.revision != *revision) =>
+            {
+                Some((*id, *revision, scene))
             }
             _ => None,
         })
@@ -598,6 +628,10 @@ impl AssetTable {
             if let Some((_, model)) = entry.model {
                 self.retired.push(model);
             }
+            if let Some(v) = entry.vector {
+                self.texture_bytes -= v.bytes;
+                v.textures.iter().copied().for_each(&mut release);
+            }
             match entry.texture {
                 Some(t) => {
                     self.texture_bytes -= t.bytes;
@@ -666,8 +700,12 @@ impl AssetTable {
             return (draw, size);
         }
         match (&entry.payload, entry.texture) {
-            (Some((_, AssetPayload::Vector(scene))), _) => {
-                (AssetDraw::Vector(Arc::clone(scene)), scene.size)
+            (Some((revision, AssetPayload::Vector(scene))), _) => {
+                let textures = match &entry.vector {
+                    Some(v) if v.revision == *revision => Arc::clone(&v.textures),
+                    _ => Arc::from([]),
+                };
+                (AssetDraw::Vector(Arc::clone(scene), textures), scene.size)
             }
             (_, Some(t)) => (AssetDraw::Raster(t.texture), t.size),
             (Some((_, payload)), None) => (AssetDraw::Nothing, payload.size()),
@@ -790,6 +828,44 @@ impl AssetTable {
         Ok(())
     }
 
+    /// Records `textures`, uploaded from the rasters of `id`'s vector scene at
+    /// `revision`, one for each; the textures they replace come back for the
+    /// caller to release, or `Err` gives `textures` back when the table has
+    /// moved past `revision`.
+    pub(crate) fn attach_vector(
+        &mut self,
+        id: ResourceId,
+        revision: ResourceRevision,
+        textures: Vec<TextureId>,
+    ) -> Result<Vec<TextureId>, Vec<TextureId>> {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return Err(textures);
+        };
+        let bytes = match &entry.payload {
+            Some((r, AssetPayload::Vector(scene)))
+                if *r == revision && scene.rasters.len() == textures.len() =>
+            {
+                scene.rasters.iter().map(|r| r.texture_bytes()).sum()
+            }
+            _ => return Err(textures),
+        };
+        let old = entry.vector.replace(VectorResident {
+            revision,
+            textures: textures.into(),
+            bytes,
+        });
+        self.texture_bytes += bytes;
+        self.unswept |= entry.users.is_empty();
+        self.revision += 1;
+        Ok(match old {
+            Some(old) => {
+                self.texture_bytes -= old.bytes;
+                old.textures.to_vec()
+            }
+            None => Vec::new(),
+        })
+    }
+
     /// Records `id` as a resource the facade provides itself, of no size
     /// yet.
     pub(crate) fn host(&mut self, id: ResourceId) {
@@ -884,7 +960,11 @@ impl AssetTable {
         for (id, e) in &mut self.entries {
             let size = e.texture.take().map(|t| t.size);
             let model = e.model.take();
+            let vector = e.vector.take();
             if size.is_none() && model.is_none() {
+                if vector.is_some() {
+                    lost.push(*id);
+                }
                 continue;
             }
             lost.push(*id);

@@ -463,6 +463,9 @@ pub enum BlendMode {
     /// Porter-Duff "destination out": `dst * (1 - src.a)` — the source's
     /// coverage erases what lies under it and adds nothing of its own.
     DestinationOut,
+    /// Porter-Duff "destination in": `dst * src.a` — what lies under the
+    /// source is kept by its coverage, and nothing of the source is added.
+    DestinationIn,
     /// `dst * src`, channel by channel: the source filters what lies under
     /// it, as a tinted medium lets a share of each color through.
     Multiply,

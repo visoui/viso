@@ -3972,7 +3972,7 @@ mod tests {
         let nodes = children(&ws.store, root);
         let (icon, photo) = (nodes[2], nodes[3]);
         let (draw, size) = shown(&ws, icon);
-        assert!(matches!(draw, viso_ui::AssetDraw::Vector(_)), "{draw:?}");
+        assert!(matches!(draw, viso_ui::AssetDraw::Vector(..)), "{draw:?}");
         assert_eq!(size, [10.0, 20.0]);
         assert_eq!(
             shown(&ws, photo).1,
@@ -4110,7 +4110,7 @@ mod tests {
             Some(Duration::MAX),
         );
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(shown(&later, icon).0, viso_ui::AssetDraw::Vector(_)) {
+        while !matches!(shown(&later, icon).0, viso_ui::AssetDraw::Vector(..)) {
             assert!(Instant::now() < deadline, "never served");
             std::thread::sleep(Duration::from_millis(1));
             assets.provide(std::iter::once(&mut later.store));

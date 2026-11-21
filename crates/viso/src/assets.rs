@@ -51,7 +51,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;
 
-use viso_gpu::{GpuBackend, SampledFormats, TextureDesc};
+use viso_gpu::{GpuBackend, SampledFormats, TextureDesc, TextureId};
 use viso_platform::LoopWaker;
 use viso_render::Renderer;
 use viso_render::asset::{AssetError, RasterImage, ResourceId, ResourceRevision, VectorScene};
@@ -437,6 +437,7 @@ pub(crate) struct Assets {
     /// Reused per window: the resources to serve.
     scratch: Vec<(ResourceId, ResourceRevision, Input)>,
     rasters: Vec<(ResourceId, ResourceRevision, Arc<RasterImage>)>,
+    vectors: Vec<(ResourceId, ResourceRevision, Arc<VectorScene>)>,
     models: Vec<(ResourceId, ResourceRevision, Arc<ModelAsset>)>,
     /// The formats every device served so far samples; every format until
     /// one is.
@@ -807,6 +808,58 @@ impl Assets {
         Served { deferred, inline }
     }
 
+    /// A texture of `image` on `backend`, which samples `sampled`: one
+    /// lacking its format takes it as RGBA8, decoded here once.
+    fn texture_of<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        image: &RasterImage,
+        sampled: SampledFormats,
+        id: ResourceId,
+        revision: ResourceRevision,
+    ) -> Option<TextureId> {
+        let fallback;
+        let image = if sampled.contains(image.format.sampled_class()) {
+            image
+        } else {
+            match sampleable(image.clone(), sampled) {
+                Ok(decoded) => {
+                    fallback = decoded;
+                    &fallback
+                }
+                Err(error) => {
+                    self.counters.decode_failures += 1;
+                    eprintln!(
+                        "[viso] asset {:016x} (revision {}) does not decode: {error}",
+                        id.0, revision.0
+                    );
+                    return None;
+                }
+            }
+        };
+        // An image holds sRGB-encoded color: its texture decodes a sample.
+        let desc = TextureDesc {
+            width: image.width,
+            height: image.height,
+            format: image.format.srgb().unwrap_or(image.format),
+            render_target: false,
+            label: "asset",
+        };
+        // An embedded converted image is created from where it lies; a
+        // device sampling it in place never copies it.
+        let texture = match image.texels.as_static() {
+            Some(texels) => backend.create_texture_static(&desc, texels),
+            None => {
+                let texture = backend.create_texture(&desc);
+                backend.write_texture(texture, 0, 0, image.width, image.height, &image.texels);
+                texture
+            }
+        };
+        self.counters.uploads += 1;
+        self.counters.upload_bytes += image.texels.len() as u64;
+        Some(texture)
+    }
+
     /// Uploads the rasters of `store` not resident into `backend`, releasing
     /// what they replace through `renderer`.
     pub(crate) fn upload<B: GpuBackend>(
@@ -823,50 +876,37 @@ impl Assets {
                 .map(|(id, revision, image)| (id, revision, Arc::clone(image))),
         );
         let sampled = backend.caps().sampled;
-        for (id, revision, image) in self.rasters.drain(..) {
-            // Decoded before this device was served: one lacking its format
-            // takes it as RGBA8, decoded here once.
-            let fallback;
-            let image = if sampled.contains(image.format.sampled_class()) {
-                &*image
-            } else {
-                match sampleable((*image).clone(), sampled) {
-                    Ok(decoded) => {
-                        fallback = decoded;
-                        &fallback
-                    }
-                    Err(error) => {
-                        self.counters.decode_failures += 1;
-                        eprintln!(
-                            "[viso] asset {:016x} (revision {}) does not decode: {error}",
-                            id.0, revision.0
-                        );
-                        continue;
-                    }
-                }
+        for (id, revision, image) in std::mem::take(&mut self.rasters).drain(..) {
+            let Some(texture) = self.texture_of(backend, &image, sampled, id, revision) else {
+                continue;
             };
-            // An image holds sRGB-encoded color: its texture decodes a sample.
-            let desc = TextureDesc {
-                width: image.width,
-                height: image.height,
-                format: image.format.srgb().unwrap_or(image.format),
-                render_target: false,
-                label: "asset",
-            };
-            // An embedded converted image is created from where it lies; a
-            // device sampling it in place never copies it.
-            let texture = match image.texels.as_static() {
-                Some(texels) => backend.create_texture_static(&desc, texels),
-                None => {
-                    let texture = backend.create_texture(&desc);
-                    backend.write_texture(texture, 0, 0, image.width, image.height, &image.texels);
-                    texture
-                }
-            };
-            self.counters.uploads += 1;
-            self.counters.upload_bytes += image.texels.len() as u64;
             if let Some(released) = store.attach_texture(id, revision, texture) {
                 renderer.release_texture(backend, released);
+            }
+        }
+        // A vector scene's images, a texture for each of its rasters.
+        self.vectors.clear();
+        self.vectors.extend(
+            store
+                .assets()
+                .unresident_vectors()
+                .map(|(id, revision, scene)| (id, revision, Arc::clone(scene))),
+        );
+        for (id, revision, scene) in std::mem::take(&mut self.vectors).drain(..) {
+            let mut textures = Vec::with_capacity(scene.rasters.len());
+            for image in scene.rasters.iter() {
+                match self.texture_of(backend, image, sampled, id, revision) {
+                    Some(t) => textures.push(t),
+                    None => break,
+                }
+            }
+            let released = if textures.len() == scene.rasters.len() {
+                store.attach_vector_textures(id, revision, textures)
+            } else {
+                textures
+            };
+            for t in released {
+                renderer.release_texture(backend, t);
             }
         }
         self.models.clear();
@@ -965,6 +1005,44 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_draws_its_images_once_their_textures_are_uploaded_into_the_window() {
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\">\
+             <rect width=\"20\" height=\"20\" fill=\"#00f\"/>\
+             <image width=\"10\" height=\"10\" href=\"data:image/jpeg;base64,{}\"/></svg>",
+            viso_ende::base64::encode(JPEG)
+        );
+        let svg: &'static [u8] = Box::leak(svg.into_bytes().into_boxed_slice());
+        let badge = ResourceId::of("badge.svg");
+        let mut assets = Assets::default();
+        let mut gpu = Gpu::new();
+        let (mut store, nodes) = store(&[(badge, svg)]);
+        serve(&mut assets, &mut store, &mut gpu);
+        let AssetDraw::Vector(scene, textures) = drawn(&store, nodes[0]).0 else {
+            panic!("a vector");
+        };
+        assert_eq!(scene.rasters.len(), 1);
+        assert_eq!(textures.len(), 1, "its one raster is resident");
+        assert_eq!(assets.counters().uploads, 1);
+        assert!(store.assets().texture_bytes() > 0);
+        assert_eq!(store.assets().unresident_vectors().count(), 0);
+        // Served again, nothing is uploaded again.
+        serve(&mut assets, &mut store, &mut gpu);
+        assert_eq!(assets.counters().uploads, 1);
+        // Unshown and swept, its texture goes with it.
+        let mut released = Vec::new();
+        store.set_asset(
+            nodes[0],
+            ResourceId::of("other.png"),
+            AssetFit::Contain,
+            None,
+        );
+        store.assets_mut().evict_unshown(|t| released.push(t));
+        assert_eq!(released, textures.to_vec());
+        assert_eq!(store.assets().texture_bytes(), 0);
+    }
+
+    #[test]
     fn assets_decode_once_upload_per_window_and_hold_no_pixels_once_resident() {
         let (photo, icon) = (ResourceId::of("photo.jpg"), ResourceId::of("icon.svg"));
         let mut assets = Assets::default();
@@ -976,7 +1054,7 @@ mod tests {
         assert!(matches!(draw, AssetDraw::Raster(_)), "{draw:?}");
         assert_eq!(size, [8.0, 4.0]);
         let (draw, size) = drawn(&first, nodes[1]);
-        assert!(matches!(draw, AssetDraw::Vector(_)), "{draw:?}");
+        assert!(matches!(draw, AssetDraw::Vector(..)), "{draw:?}");
         assert_eq!(size, [10.0, 20.0]);
         assert_eq!(
             assets.counters(),
@@ -999,7 +1077,7 @@ mod tests {
         let mut second_gpu = Gpu::new();
         let (mut second, nodes) = store(&[(icon, SVG), (photo, JPEG)]);
         serve(&mut assets, &mut second, &mut second_gpu);
-        assert!(matches!(drawn(&second, nodes[0]).0, AssetDraw::Vector(_)));
+        assert!(matches!(drawn(&second, nodes[0]).0, AssetDraw::Vector(..)));
         assert!(matches!(drawn(&second, nodes[1]).0, AssetDraw::Raster(_)));
         assert_eq!(assets.counters().decodes, 3);
         assert_eq!(assets.counters().uploads, 2);
@@ -1192,7 +1270,7 @@ mod tests {
         let (draw, size) = drawn(&store, nodes[0]);
         assert!(matches!(draw, AssetDraw::Raster(_)), "{draw:?}");
         assert_eq!(size, [8.0, 4.0]);
-        assert!(matches!(drawn(&store, nodes[1]).0, AssetDraw::Vector(_)));
+        assert!(matches!(drawn(&store, nodes[1]).0, AssetDraw::Vector(..)));
         assert_eq!(
             drawn(&store, nodes[2]).0,
             AssetDraw::Failed,
@@ -1329,7 +1407,7 @@ mod tests {
         let (mut assets, mut gpu) = (Assets::with_loader(Some(loader)), Gpu::new());
         serve(&mut assets, &mut store, &mut gpu);
         let (draw, size) = drawn(&store, nodes[0]);
-        assert!(matches!(draw, AssetDraw::Vector(_)), "{draw:?}");
+        assert!(matches!(draw, AssetDraw::Vector(..)), "{draw:?}");
         assert_eq!(size, [10.0, 20.0]);
         assert_eq!(drawn(&store, nodes[1]).0, AssetDraw::Failed);
         let mut asked = asked.borrow().clone();

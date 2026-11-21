@@ -412,7 +412,7 @@ impl Renderer {
         };
         let images = self.draws.iter().filter_map(|seg| match seg.kind {
             SegmentKind::Image { bind_group }
-            | SegmentKind::Erase { bind_group }
+            | SegmentKind::Erase { bind_group, .. }
             | SegmentKind::ColorTransform { bind_group } => texture_of(bind_group),
             _ => None,
         });

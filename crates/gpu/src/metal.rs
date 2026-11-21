@@ -390,6 +390,15 @@ fn state_of(
             attach.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
             attach.setAlphaBlendOperation(MTLBlendOperation::Add);
         }
+        BlendMode::DestinationIn => {
+            attach.setBlendingEnabled(true);
+            attach.setSourceRGBBlendFactor(MTLBlendFactor::Zero);
+            attach.setDestinationRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+            attach.setRgbBlendOperation(MTLBlendOperation::Add);
+            attach.setSourceAlphaBlendFactor(MTLBlendFactor::Zero);
+            attach.setDestinationAlphaBlendFactor(MTLBlendFactor::SourceAlpha);
+            attach.setAlphaBlendOperation(MTLBlendOperation::Add);
+        }
         BlendMode::Multiply => {
             attach.setBlendingEnabled(true);
             attach.setSourceRGBBlendFactor(MTLBlendFactor::Zero);

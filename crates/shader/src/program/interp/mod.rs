@@ -414,6 +414,7 @@ impl Canvas<'_, '_> {
                     std::array::from_fn(|i| src[i] + dst[i] * (1.0 - src[3]))
                 }
                 BlendMode::DestinationOut => dst.map(|d| d * (1.0 - src[3])),
+                BlendMode::DestinationIn => dst.map(|d| d * src[3]),
                 BlendMode::Multiply => std::array::from_fn(|i| dst[i] * src[i]),
             };
             self.0.pixels[at] = if self.0.unorm8 { unorm8(out) } else { out };

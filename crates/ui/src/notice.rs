@@ -279,7 +279,7 @@ pub fn deliver_notices(
                 Some(Content::Asset { draw, natural, .. }) => match draw {
                     AssetDraw::Nothing => None,
                     AssetDraw::Failed => Some(Notice::AssetFailed),
-                    AssetDraw::Raster(_) | AssetDraw::Vector(_) => {
+                    AssetDraw::Raster(_) | AssetDraw::Vector(..) => {
                         Some(Notice::AssetLoaded { size: *natural })
                     }
                 },

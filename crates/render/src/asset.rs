@@ -17,8 +17,10 @@ use std::sync::Arc;
 use crate::blend::Blend;
 use crate::color_effect::{ColorEffect, ColorMatrix};
 use crate::primitive::{
-    GradientKind, GradientPaint, LayerClip, Path, PathCmd, PathPaint, Point, Primitive, Rect, Rgba,
+    GradientKind, GradientPaint, ImageDraw, LayerClip, Path, PathCmd, PathPaint, Point, Primitive,
+    Rect, Rgba,
 };
+use viso_gpu::TextureId;
 
 pub use viso_image::raster::{
     AssetError, MAX_DIMENSION, MAX_PIXELS, RasterImage, Texels, decode_raster, decode_raster_asset,
@@ -38,23 +40,42 @@ pub enum DecodedAsset {
     Vector(VectorScene),
 }
 
-/// A vector asset: filled and stroked paths in its own space, `(0, 0)` its
-/// top-left and `size` its natural extent, and the layers that composite
-/// runs of them.
+/// A vector asset: filled and stroked paths and raster images in its own
+/// space, `(0, 0)` its top-left and `size` its natural extent, and the
+/// layers that composite runs of them.
+///
+/// Its parts are drawn in one paint order, its images placed among its
+/// paths: part `k` is the image whose [`at`](VectorImage::at) is `k`, or
+/// else the next path. Layers name their runs in that order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorScene {
     pub paths: Arc<[Path]>,
     pub size: [f32; 2],
     /// In the order they open, one inside another after it.
     pub layers: Arc<[VectorLayer]>,
+    /// In paint order.
+    pub images: Arc<[VectorImage]>,
+    /// The pixels its images sample, each a texture once resident in a
+    /// window.
+    pub rasters: Arc<[Arc<RasterImage>]>,
 }
 
-/// A layer over a run of a vector scene's paths: what lies under it drawn
+/// A raster image among a vector scene's paths.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VectorImage {
+    /// Its place in the scene's paint order: the parts drawn before it.
+    pub at: u32,
+    /// How it draws, in the scene's space; its texture's index names its
+    /// raster in [`VectorScene::rasters`].
+    pub draw: ImageDraw,
+}
+
+/// A layer over a run of a vector scene's parts: what lies under it drawn
 /// offscreen where it asks for it, cut to its clip, recolored, blurred and
 /// composited by its blend at its opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VectorLayer {
-    /// The paths it holds: from `first` up to `end`.
+    /// The parts it holds, in paint order: from `first` up to `end`.
     pub first: u32,
     pub end: u32,
     /// Its clip, in the scene's space.
@@ -74,13 +95,19 @@ impl VectorScene {
             paths: paths.into(),
             size,
             layers: Arc::from([]),
+            images: Arc::from([]),
+            rasters: Arc::from([]),
         }
     }
 
-    /// The scene of `prims`: their paths, and their layers' runs, markers
-    /// and clips (other primitives are dropped).
+    /// The scene of `prims`: their paths and images, and their layers' runs,
+    /// markers and clips (other primitives are dropped). An image's texture
+    /// index names its raster in [`with_rasters`](Self::with_rasters)'.
     pub fn of_primitives(prims: Vec<Primitive>, size: [f32; 2]) -> VectorScene {
         let mut paths = Vec::new();
+        let mut images: Vec<VectorImage> = Vec::new();
+        // Parts so far, paths and images.
+        let mut parts = 0u32;
         let mut layers: Vec<VectorLayer> = Vec::new();
         let mut open: Vec<usize> = Vec::new();
         // Markers follow their layer before its content.
@@ -90,12 +117,18 @@ impl VectorScene {
                 Primitive::Path(path) => {
                     marking = false;
                     paths.push(*path);
+                    parts += 1;
+                }
+                Primitive::Image(draw) => {
+                    marking = false;
+                    images.push(VectorImage { at: parts, draw });
+                    parts += 1;
                 }
                 Primitive::Layer(l) => {
                     open.push(layers.len());
                     layers.push(VectorLayer {
-                        first: paths.len() as u32,
-                        end: paths.len() as u32,
+                        first: parts,
+                        end: parts,
                         clip: l.clip,
                         opacity: l.opacity,
                         blur: l.blur_sigma,
@@ -121,7 +154,7 @@ impl VectorScene {
                 Primitive::LayerEnd => {
                     marking = false;
                     if let Some(at) = open.pop() {
-                        let end = paths.len() as u32;
+                        let end = parts;
                         if end == layers[at].first {
                             // Empty, and so is everything opened inside it.
                             layers.truncate(at);
@@ -135,28 +168,83 @@ impl VectorScene {
         }
         // Left open, a layer holds the rest.
         for at in open {
-            layers[at].end = paths.len() as u32;
+            layers[at].end = parts;
         }
         layers.retain(|l| l.end > l.first);
         VectorScene {
             paths: paths.into(),
             size,
             layers: layers.into(),
+            images: images.into(),
+            rasters: Arc::from([]),
         }
+    }
+
+    /// The scene with `rasters` for its images to sample; an image naming
+    /// none of them is dropped.
+    pub fn with_rasters(mut self, rasters: Vec<Arc<RasterImage>>) -> VectorScene {
+        if self
+            .images
+            .iter()
+            .any(|i| i.draw.texture.index as usize >= rasters.len())
+        {
+            // Its place in the order goes with it: the parts after move up.
+            let mut kept = Vec::with_capacity(self.images.len());
+            let mut dropped = Vec::new();
+            for image in self.images.iter() {
+                if (image.draw.texture.index as usize) < rasters.len() {
+                    kept.push(*image);
+                } else {
+                    dropped.push(image.at);
+                }
+            }
+            let shift = |k: u32| k - dropped.iter().filter(|&&d| d < k).count() as u32;
+            for image in &mut kept {
+                image.at = shift(image.at);
+            }
+            let mut layers: Vec<VectorLayer> = self.layers.to_vec();
+            for l in &mut layers {
+                l.first = shift(l.first);
+                l.end = shift(l.end);
+            }
+            layers.retain(|l| l.end > l.first);
+            self.images = kept.into();
+            self.layers = layers.into();
+        }
+        self.rasters = rasters.into();
+        self
     }
 
     /// About the bytes it holds.
     pub fn bytes(&self) -> u64 {
         let cmds: usize = self.paths.iter().map(|p| p.cmds.capacity()).sum();
+        let texels: usize = self.rasters.iter().map(|r| r.texels.len()).sum();
         (self.paths.len() * size_of::<Path>()
             + cmds * size_of::<PathCmd>()
-            + self.layers.len() * size_of::<VectorLayer>()) as u64
+            + self.layers.len() * size_of::<VectorLayer>()
+            + self.images.len() * size_of::<VectorImage>()
+            + texels) as u64
     }
 
     /// Its paths and layers placed into `rect` as [`place`](Self::place)
-    /// places them, appended to `out` in paint order.
+    /// places them, appended to `out` in paint order; its images are left
+    /// out (see [`place_with`](Self::place_with)).
     pub fn place_into(&self, rect: Rect, tint: Option<Rgba>, out: &mut Vec<Primitive>) {
-        if self.layers.is_empty() {
+        self.place_with(rect, tint, &[], out);
+    }
+
+    /// Its parts placed into `rect` as [`place_into`](Self::place_into)
+    /// places them, its images sampling `textures`, one for each of its
+    /// [`rasters`](Self::rasters) (an image whose texture is not there yet
+    /// is left out).
+    pub fn place_with(
+        &self,
+        rect: Rect,
+        tint: Option<Rgba>,
+        textures: &[TextureId],
+        out: &mut Vec<Primitive>,
+    ) {
+        if self.layers.is_empty() && self.images.is_empty() {
             out.extend(self.place(rect, tint).map(Primitive::from));
             return;
         }
@@ -173,8 +261,10 @@ impl VectorScene {
         let scale = (sx * sy).abs().sqrt();
         let mut open: Vec<u32> = Vec::new();
         let mut next = 0usize;
-        for (i, path) in self.place(rect, tint).enumerate() {
-            let i = i as u32;
+        let mut paths = self.place(rect, tint);
+        let mut images = self.images.iter().peekable();
+        let parts = (self.paths.len() + self.images.len()) as u32;
+        for i in 0..parts {
             while open.last().is_some_and(|&end| end <= i) {
                 open.pop();
                 out.push(Primitive::LayerEnd);
@@ -207,7 +297,38 @@ impl VectorScene {
                 }
                 open.push(l.end);
             }
-            out.push(Primitive::from(path));
+            match images.next_if(|image| image.at == i) {
+                Some(image) => {
+                    let Some(&texture) = textures.get(image.draw.texture.index as usize) else {
+                        continue;
+                    };
+                    let r = image.draw.rect;
+                    let (x0, x1) = (rect.x + r.x * sx, rect.x + (r.x + r.w) * sx);
+                    let (y0, y1) = (rect.y + r.y * sy, rect.y + (r.y + r.h) * sy);
+                    let t = image.draw.tint;
+                    out.push(Primitive::Image(ImageDraw {
+                        rect: Rect {
+                            x: x0.min(x1),
+                            y: y0.min(y1),
+                            w: (x1 - x0).abs(),
+                            h: (y1 - y0).abs(),
+                        },
+                        tint: tint.map_or(t, |c| Rgba {
+                            r: t.r * c.r,
+                            g: t.g * c.g,
+                            b: t.b * c.b,
+                            a: t.a * c.a,
+                        }),
+                        texture,
+                        ..image.draw
+                    }));
+                }
+                None => {
+                    if let Some(path) = paths.next() {
+                        out.push(Primitive::from(path));
+                    }
+                }
+            }
         }
         for _ in open {
             out.push(Primitive::LayerEnd);

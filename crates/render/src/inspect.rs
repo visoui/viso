@@ -455,9 +455,12 @@ impl Renderer {
                 self.image_pipeline_id(),
                 Some(bind_group),
             ),
-            SegmentKind::Erase { bind_group } => (
+            SegmentKind::Erase { bind_group, by } => (
                 BatchPipeline::Erase,
-                self.erase_pipeline_id(),
+                match by {
+                    crate::renderer::Erase::In => self.keep_pipeline_id(),
+                    crate::renderer::Erase::Out => self.erase_pipeline_id(),
+                },
                 Some(bind_group),
             ),
             SegmentKind::GlyphRun { bind_group } => (

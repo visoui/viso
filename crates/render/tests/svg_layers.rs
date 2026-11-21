@@ -213,3 +213,74 @@ fn a_vector_asset_places_its_layers_with_its_paths() {
         "{alone:?} {both:?}"
     );
 }
+/// A layer composited `DstIn` keeps only what its content covers, nested in
+/// another or not, its color chain applied first.
+#[test]
+fn a_destination_in_layer_keeps_what_it_covers_at_any_depth() {
+    use viso_render::{Blend, ColorEffect, ColorMatrix, LayerClip, Path, PathCmd, Point, Rgba};
+    let half = |x: f32, c: Rgba| {
+        Primitive::Path(Box::new(Path {
+            cmds: vec![
+                PathCmd::MoveTo(Point::new(x, 0.0)),
+                PathCmd::LineTo(Point::new(x + 50.0, 0.0)),
+                PathCmd::LineTo(Point::new(x + 50.0, 100.0)),
+                PathCmd::LineTo(Point::new(x, 100.0)),
+                PathCmd::Close,
+            ],
+            fill: Some(c),
+            stroke: None,
+            shadow: None,
+            paint: Default::default(),
+        }))
+    };
+    let layer = || {
+        Primitive::Layer(LayerClip {
+            clip: Rect::new(0.0, 0.0, 100.0, 100.0),
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        })
+    };
+    let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+    let alpha_of_luminance = ColorMatrix {
+        rows: [
+            [0.0; 5],
+            [0.0; 5],
+            [0.0; 5],
+            [0.2125, 0.7154, 0.0721, 0.0, 0.0],
+        ],
+    };
+    for (matrix, nested) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut prims = Vec::new();
+        if nested {
+            prims.extend([layer(), Primitive::Isolate]);
+        }
+        prims.extend([
+            half(0.0, red),
+            half(50.0, red),
+            layer(),
+            Primitive::Blend(Blend::DstIn),
+        ]);
+        let keep = if matrix {
+            prims.push(Primitive::ColorEffect(Box::new(ColorEffect::ColorMatrix(
+                alpha_of_luminance,
+            ))));
+            // Black over all of it, white over the left: kept by luminance.
+            prims.push(half(0.0, Rgba::new(0.0, 0.0, 0.0, 1.0)));
+            prims.push(half(50.0, Rgba::new(0.0, 0.0, 0.0, 1.0)));
+            Rgba::new(1.0, 1.0, 1.0, 1.0)
+        } else {
+            red
+        };
+        prims.extend([half(0.0, keep), Primitive::LayerEnd]);
+        if nested {
+            prims.push(Primitive::LayerEnd);
+        }
+        let px = Kit::new().draw_prims(&prims);
+        let case = format!("matrix {matrix}, nested {nested}");
+        assert_eq!(at(&px, 25, 40), [255, 0, 0], "{case}: kept");
+        if matrix {
+            assert_eq!(at(&px, 75, 40), [0, 0, 0], "{case}: let go");
+        }
+    }
+}
