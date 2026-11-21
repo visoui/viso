@@ -846,9 +846,19 @@ mod tests {
 
     #[test]
     fn a_closed_descriptor_fails() {
-        let (read, _write) = pipe();
-        let fd = read.as_raw_fd();
-        drop(read);
+        // A number no descriptor can have: every open one is below the
+        // limit. One just closed would do only until a test on another
+        // thread opened one in its place.
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a live, writable rlimit.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        let fd = i32::try_from(limit.rlim_cur).unwrap_or(i32::MAX);
         let (tx, _rx) = mpsc::channel();
         let waker = Waker::from(Arc::new(Signal(tx)));
         let mut cx = Context::from_waker(&waker);

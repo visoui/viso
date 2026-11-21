@@ -447,10 +447,9 @@ mod tests {
         // Linux counts where perf events are open to the process: not in
         // every container.
         let Some(before) = instructions() else {
-            assert!(
-                cfg!(target_os = "linux"),
-                "macOS counts a thread's instructions"
-            );
+            #[cfg(target_os = "macos")]
+            panic!("macOS counts a thread's instructions");
+            #[cfg(target_os = "linux")]
             return;
         };
         let mut x = 0u64;
