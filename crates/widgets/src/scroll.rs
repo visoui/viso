@@ -247,6 +247,13 @@ impl Scroll {
 
 impl Component for Scroll {
     fn build(&self, cx: &mut BuildCx<'_>) {
+        self.build_handle(cx);
+    }
+}
+
+impl Scroll {
+    /// Builds the viewport into `cx` and returns its handle.
+    pub(crate) fn build_handle(&self, cx: &mut BuildCx<'_>) -> Handle {
         // `scroll` takes `FnOnce(&mut BuildCx)`. `self.content` is a shared `Fn`
         // (see the field note); wrap it so the borrow is invoked through the
         // closure. `|_cx| {}` when there is no content keeps the viewport node
@@ -284,6 +291,7 @@ impl Component for Scroll {
             semantics = semantics.with_label(label.clone());
         }
         cx.semantics(handle, semantics);
+        handle
     }
 }
 

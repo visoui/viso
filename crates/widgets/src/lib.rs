@@ -58,11 +58,14 @@ pub use commands::{
     shortcut_of,
 };
 pub use containers::{View, ViewStyle, blur_view, view};
+pub use controls::{Accordion, AccordionStyle, accordion};
 pub use controls::{
     AdaptiveNavigation, AdaptiveNavigationStyle, AdaptiveSplit, AdaptiveSplitStyle,
     DestinationHandle, NavigationLayout, SplitHandle, SplitPane, adaptive_navigation,
     adaptive_split,
 };
+pub use controls::{Banner, EmptyState, Tone, banner, empty_state};
+pub use controls::{Breadcrumb, BreadcrumbStyle, breadcrumb};
 pub use controls::{
     Button, ButtonStyle, CaptionBar, CaptionBarStyle, CheckBox, CheckBoxStyle, Dock, DockHandle,
     DockNode, DockStyle, DockTree, DropPart, FileTree, FileTreeHandle, FileTreeStyle, Floating,
@@ -88,24 +91,37 @@ pub use controls::{
     MenuStyle, Shortcut, context_menu, menu, menu_bar, menu_item, separator,
 };
 pub use controls::{DatePicker, DatePickerStyle, date_picker};
+pub use controls::{EventState, Timeline, TimelineEvent, TimelineStyle, timeline};
 pub use controls::{
     Field, FieldValue, Fieldset, Form, FormControl, FormStyle, OnSubmit, OnValue, field, fieldset,
 };
+pub use controls::{HotkeyEditor, hotkey_editor};
+pub use controls::{MultiSelect, multi_select};
+pub use controls::{Pagination, PaginationStyle, pagination};
+pub use controls::{PropertyInspector, PropertyValue, property_inspector};
 pub use controls::{
     RADIAL_SWEEP, RadialItem, RadialMenu, RadialMenuHandle, RadialMenuStyle, radial_item,
     radial_menu,
 };
+pub use controls::{Rating, RatingStyle, rating};
 pub use controls::{SearchField, SearchFieldHandle, SearchFieldStyle, search_field};
 pub use controls::{SegmentedControl, SegmentedStyle, segmented_control};
 pub use controls::{
     Select, SelectHandle, SelectKind, SelectOption, SelectStyle, select, select_option,
 };
+pub use controls::{SpeedDial, speed_dial};
+pub use controls::{SplitButton, split_button};
 pub use controls::{Stepper, StepperStyle, stepper};
 pub use controls::{TOOLTIP_GRACE, TOOLTIP_LINGER, TOOLTIP_TOUCH, Tooltip, TooltipStyle, tooltip};
+pub use controls::{TagField, tag_field};
 pub use controls::{TimeNames, TimePicker, TimePickerStyle, time_picker};
 pub use controls::{
     Toolbar, ToolbarHandle, ToolbarItem, ToolbarStyle, give_way, toolbar, toolbar_item,
 };
+pub use controls::{Tour, TourStep, tour};
+pub use controls::{Transfer, transfer};
+pub use controls::{TreeSelect, tree_select};
+pub use controls::{WheelPicker, WheelPickerStyle, wheel_picker};
 pub use document::{
     Document, DocumentStyle, DocumentText, MathTypesetter, TypesetMath, html, markdown,
 };
