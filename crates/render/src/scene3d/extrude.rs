@@ -356,7 +356,9 @@ mod tests {
     fn volume(m: &SceneMesh) -> f32 {
         let p = |i: u32| m.vertices[i as usize].position;
         m.indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| {
                 let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
                 (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
@@ -380,7 +382,11 @@ mod tests {
     #[test]
     fn a_chamfer_takes_its_edges_off() {
         let square = square(0.0, 0.0, 10.0);
-        let sharp = volume(&SceneMesh::extruded(&[square.clone()], 3.0, 0.0));
+        let sharp = volume(&SceneMesh::extruded(
+            std::slice::from_ref(&square),
+            3.0,
+            0.0,
+        ));
         let beveled = volume(&SceneMesh::extruded(&[square], 3.0, 0.5));
         assert!((sharp - 300.0).abs() < 1e-2, "{sharp}");
         assert!(beveled < sharp && beveled > sharp - 30.0, "{beveled}");
