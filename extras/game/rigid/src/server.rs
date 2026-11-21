@@ -36,7 +36,7 @@ use viso_game::voxel::{ChunkKey, VoxelMesh};
 use viso_game::{
     Body, BodyKind, Character, Collider, EntityId, GRAVITY, GlobalTransform, HeldPhysics, NOBODY,
     Parent, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
-    PhysicsWrite, QueryShape, ResidentStatic, Transform, Velocity,
+    PhysicsWrite, QueryShape, ResidentStatic, ShapeKind, Transform, Velocity,
 };
 use viso_math::Vec3;
 
@@ -48,7 +48,7 @@ mod shapes;
 mod vehicles;
 
 pub(crate) use joints::JointEntry;
-use shapes::{Geometry, Part, add_shape, collider_bits, parts_hash};
+use shapes::{Geometry, Part, add_shape, answers_queries, bind_fields, collider_bits, parts_hash};
 
 /// The substeps of each step.
 const SUBSTEPS: i32 = 4;
@@ -300,6 +300,10 @@ pub struct Rigid {
     /// Whether its world was loaded since the last sync: the sync reads
     /// every page against it rather than starting afresh.
     loaded: bool,
+    /// Whether its world was read from a save since the last sync: its
+    /// distance fields' shapes hold only their boxes until the sync gives
+    /// them their fields again.
+    fields_unbound: bool,
     ids: Option<Ids>,
     /// The bodies in query order, and each entity index's place in it.
     order: Vec<EntityId>,
@@ -387,6 +391,7 @@ impl Rigid {
             cells_epoch: None,
             since: None,
             loaded: false,
+            fields_unbound: false,
             ids: None,
             order: Vec::new(),
             characters: Vec::new(),
@@ -1283,7 +1288,10 @@ impl Rigid {
         let translation = v3(dir.map(|d| d * max));
         let mut best: Option<PhysicsHit> = None;
         let mut hit = |shape: ShapeId, point: b3::Vec3, normal: b3::Vec3, fraction: f32| -> f32 {
-            if fraction == 0.0 || shape_is_sensor(&self.world, shape) {
+            if fraction == 0.0
+                || shape_is_sensor(&self.world, shape)
+                || !answers_queries(&self.world, shape)
+            {
                 return -1.0;
             }
             let entity = self.shape_entity(shape);
@@ -1406,6 +1414,14 @@ impl Rigid {
                 }
             }
             all = true;
+        }
+        if core::mem::take(&mut self.fields_unbound) {
+            for e in self.entries.iter().flatten() {
+                let asset = u64::from(e.collider[7]) | u64::from(e.collider[8]) << 32;
+                if ShapeKind::from_index(i64::from(e.collider[3])) == Some(ShapeKind::Field) {
+                    bind_fields(&mut self.world, &mut self.geometry, sync, e.body, asset);
+                }
+            }
         }
         all |= self.read_parts(store, ids);
         let newer =
@@ -1975,6 +1991,7 @@ impl Physics for Rigid {
                 self.joint_live = k.joint_live;
                 self.anchor = k.anchor;
                 self.loaded();
+                self.fields_unbound = true;
                 Ok(())
             }
             None => {

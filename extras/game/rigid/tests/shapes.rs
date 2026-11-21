@@ -494,3 +494,74 @@ fn a_world_of_shapes_restores_bit_for_bit() {
         .collect();
     assert_eq!(again, ahead);
 }
+
+/// The bowl of a distance field: a block 3 m across and a metre high, a
+/// ball of 1.2 m scooped from its top.
+fn bowl() -> CollisionShape {
+    use viso_game::field::{self, DistanceField};
+    let bowl = |p: [f32; 3]| {
+        field::cuboid(p, [0.0, 0.5, 0.0], [1.5, 0.5, 1.5]).max(-field::sphere(
+            p,
+            [0.0, 1.5, 0.0],
+            1.2,
+        ))
+    };
+    CollisionShape::Field(
+        DistanceField::from_fn([41, 21, 41], 0.1, [-2.0, -0.5, -2.0], bowl)
+            .unwrap()
+            .into(),
+    )
+}
+
+#[test]
+fn a_ball_meets_a_field_itself_a_box_its_surface_and_both_load_from_bytes_bit_for_bit() {
+    let spawn = format!(
+        "{GROUND} cx.spawn(Bundle::fixed(Shape::field(asset(\"models/bowl.glb\"))).at({}));
+        ids.push(cx.spawn(Bundle::rigid(Shape::ball(0.2f32)).at({})));
+        ids.push(cx.spawn(Bundle::rigid(Shape::cuboid(Vec3F32::new(0.2f32, 0.2f32, 0.2f32))).at({})));",
+        v(0.0, 0.0, 0.0),
+        v(0.5, 0.8, 0.2),
+        v(1.25, 1.6, 1.25),
+    );
+    let make = || {
+        let game = game(&spawn);
+        game.world().register_geometry(model("bowl"), bowl());
+        game
+    };
+    let mut game = make();
+    game.step(120);
+    // The ball on the field's scoop, a metre from its centre; the box held
+    // up on the rim by the field's surface, a cell or so below the field's
+    // own top.
+    let ball = at(&game, 0);
+    let r = (ball[0].powi(2) + (ball[1] - 1.5).powi(2) + ball[2].powi(2)).sqrt();
+    assert!(
+        (r - 1.0).abs() < 0.02 && ball[1] < 0.9,
+        "on the field: {ball:?} {r}"
+    );
+    let block = at(&game, 1);
+    assert!(
+        block[1] > 1.0 && block[1] < 1.25,
+        "on the surface: {block:?}"
+    );
+    let saved = game.snapshot();
+    assert!(!saved.degraded());
+    let ahead: Vec<u64> = (0..90)
+        .map(|_| {
+            game.step(1);
+            game.snapshot().hash()
+        })
+        .collect();
+    let decoded = viso_game::GameSnapshot::decode(&saved.encode()).expect("decoded");
+    let mut other = make();
+    other.step(2);
+    assert!(!other.restore(&decoded).degraded);
+    let again: Vec<u64> = (0..90)
+        .map(|_| {
+            other.step(1);
+            other.snapshot().hash()
+        })
+        .collect();
+    assert_eq!(again, ahead);
+    assert_eq!(at(&other, 0), at(&game, 0));
+}

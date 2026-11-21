@@ -1,22 +1,27 @@
 //! The shapes of a body: its collider's, made of a box, a ball, a capsule or
 //! a registered asset's geometry, and its child colliders' at their places.
+//! A distance field's body holds the field itself as well, which balls
+//! collide with in place of its surface.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use viso_box3d::body::{body_get_shape_count, body_get_shapes};
+use viso_box3d::field::DistanceField as Solid;
 use viso_box3d::height_field::create_height_field;
 use viso_box3d::hull::{create_hull, make_box_hull};
-use viso_box3d::id::BodyId;
+use viso_box3d::id::{BodyId, ShapeId};
 use viso_box3d::math_functions::{self as b3, rotate_vector};
 use viso_box3d::mesh::create_mesh;
 use viso_box3d::physics_world::World;
 use viso_box3d::shape::{
-    create_capsule_shape, create_height_field_shape, create_hull_shape, create_mesh_shape,
-    create_sphere_shape,
+    create_capsule_shape, create_field_shape, create_height_field_shape, create_hull_shape,
+    create_mesh_shape, create_sphere_shape, shape_bind_field, shape_get_type,
 };
 use viso_box3d::types::{
-    HeightFieldData, HeightFieldDef, HullData, MeshData, MeshDef, ShapeDef, Sphere,
+    HeightFieldData, HeightFieldDef, HullData, MeshData, MeshDef, ShapeDef, ShapeType, Sphere,
 };
+use viso_game::field::DistanceField;
 use viso_game::{BodyKind, Collider, CollisionShape, EntityId, PhysicsSync, ShapeKind};
 
 use crate::convert::{bits, v3};
@@ -25,6 +30,30 @@ use super::capsule_of;
 
 /// The most points a hull keeps.
 const HULL_POINTS: i32 = 64;
+
+/// The collision category of a ball's shapes. A distance field's own shape
+/// collides with balls alone, and its surface's with all but balls: a ball
+/// meets the field once, where the field puts it.
+const BALL: u64 = 1 << 63;
+
+/// A distance field as Box3D's solid: the grid's distance and way out.
+#[derive(Debug)]
+struct Grid(Arc<DistanceField>);
+
+impl Solid for Grid {
+    fn distance(&self, p: b3::Vec3) -> (f32, b3::Vec3) {
+        let p = [p.x, p.y, p.z];
+        (self.0.distance(p), v3(self.0.normal(p)))
+    }
+
+    fn bounds(&self) -> b3::AABB {
+        let (lo, hi) = self.0.bounds();
+        b3::AABB {
+            lower_bound: v3(lo),
+            upper_bound: v3(hi),
+        }
+    }
+}
 
 /// A child collider of a body: its entity, its place in the body's space,
 /// and its collider.
@@ -79,7 +108,8 @@ pub(crate) fn collider_bits(c: &Collider) -> [u32; 9] {
 }
 
 /// The geometry made of the registered assets, by asset, for the epoch it
-/// was made in: a mesh's, a field's, and the hull of each.
+/// was made in: a mesh's, a height field's, a distance field's solid, and
+/// the hull of each.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Geometry {
     /// `None` until the first sync and after a load or a reset, when the
@@ -88,6 +118,7 @@ pub(crate) struct Geometry {
     hulls: BTreeMap<u64, Option<Arc<HullData>>>,
     meshes: BTreeMap<u64, Option<Arc<MeshData>>>,
     fields: BTreeMap<u64, Arc<HeightFieldData>>,
+    solids: BTreeMap<u64, Arc<dyn Solid>>,
 }
 
 impl Geometry {
@@ -99,6 +130,7 @@ impl Geometry {
             self.hulls.clear();
             self.meshes.clear();
             self.fields.clear();
+            self.solids.clear();
             self.epoch = Some(epoch);
         }
         changed
@@ -120,6 +152,17 @@ impl Geometry {
             .entry(asset)
             .or_insert_with(|| mesh_of(shape))
             .clone()
+    }
+
+    fn solid(&mut self, asset: u64, shape: &CollisionShape) -> Option<Arc<dyn Solid>> {
+        let CollisionShape::Field(field) = shape else {
+            return None;
+        };
+        let solid = self
+            .solids
+            .entry(asset)
+            .or_insert_with(|| Arc::new(Grid(field.clone())));
+        Some(solid.clone())
     }
 
     fn field(&mut self, asset: u64, shape: &CollisionShape) -> Option<Arc<HeightFieldData>> {
@@ -254,6 +297,8 @@ fn field_of(shape: &CollisionShape) -> Option<Arc<HeightFieldData>> {
 /// its space (`None` for its centre): a mesh for a static or kinematic
 /// body's own collider (a distance field's surface), a height field for a
 /// static one's, the hull of each otherwise; a box of its half extents when its asset has no geometry.
+/// A body's own distance field, but a sensor's, a character's or a one-way
+/// one's, is a shape of its body as well, the one balls collide with.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add_shape(
     world: &mut World,
@@ -270,6 +315,22 @@ pub(crate) fn add_shape(
     let asset = sync.geometry(collider.asset);
     let main = place.is_none();
     let (p, q) = place.unwrap_or((b3::Vec3::ZERO, b3::Quat::IDENTITY));
+    let solid = match (kind, shape, asset) {
+        (BodyKind::Block | BodyKind::Kinematic | BodyKind::Dynamic, ShapeKind::Field, Some(g))
+            if main && !collider.one_way =>
+        {
+            geometry.solid(collider.asset, g)
+        }
+        _ => None,
+    };
+    let mut def = def.clone();
+    if let Some(solid) = solid {
+        let mut balls = def.clone();
+        balls.filter.mask_bits = BALL;
+        create_field_shape(world, body, &balls, &solid);
+        def.filter.mask_bits &= !BALL;
+    }
+    let def = &mut def;
     let hull = match (kind, shape, asset) {
         (BodyKind::Character, ..) if main => {
             let capsule = capsule_of(half);
@@ -292,6 +353,7 @@ pub(crate) fn add_shape(
                 center: p,
                 radius: half[0],
             };
+            def.filter.category_bits = BALL;
             create_sphere_shape(world, body, def, &sphere);
             return;
         }
@@ -340,4 +402,34 @@ pub(crate) fn add_shape(
         }
     });
     create_hull_shape(world, body, def, &hull);
+}
+
+/// Gives `body`'s distance field shapes their field again, that of
+/// `asset`: a world read from a save holds only their boxes.
+pub(crate) fn bind_fields(
+    world: &mut World,
+    geometry: &mut Geometry,
+    sync: &PhysicsSync<'_>,
+    body: BodyId,
+    asset: u64,
+) {
+    let Some(solid) = sync.geometry(asset).and_then(|g| geometry.solid(asset, g)) else {
+        return;
+    };
+    if !viso_box3d::physics_world::body_is_valid(world, body) {
+        return;
+    }
+    let mut shapes = vec![ShapeId::default(); body_get_shape_count(world, body) as usize];
+    body_get_shapes(world, body, &mut shapes);
+    for shape in shapes {
+        if shape_get_type(world, shape) == ShapeType::Field {
+            shape_bind_field(world, shape, &solid);
+        }
+    }
+}
+
+/// Whether a query meets `shape`: a distance field's own shape is met as
+/// its surface's shape.
+pub(crate) fn answers_queries(world: &World, shape: ShapeId) -> bool {
+    shape_get_type(world, shape) != ShapeType::Field
 }

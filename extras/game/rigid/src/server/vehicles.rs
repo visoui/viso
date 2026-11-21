@@ -229,7 +229,10 @@ impl Rigid {
             scale(up, -reach),
             default_query_filter(),
             &mut |shape, point, normal, fraction, _, _, _| {
-                if shape_get_body(world, shape) == body || shape_is_sensor(world, shape) {
+                if shape_get_body(world, shape) == body
+                    || shape_is_sensor(world, shape)
+                    || !super::shapes::answers_queries(world, shape)
+                {
                     return -1.0;
                 }
                 if best.is_none_or(|b| fraction * reach < b.2) {

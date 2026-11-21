@@ -32,8 +32,8 @@ pub enum ShapeKind {
     /// box that bounds it.
     HeightField,
     /// An asset's distance field: its surface for a static or kinematic
-    /// body, the surface's hull for a moving one; soft bodies the field
-    /// itself.
+    /// body, the surface's hull for a moving one; balls and soft bodies
+    /// the field itself.
     Field,
 }
 
