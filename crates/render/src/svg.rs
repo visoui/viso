@@ -142,11 +142,69 @@ pub fn decode_asset(bytes: &AssetBytes) -> Result<DecodedAsset, AssetError> {
 /// tessellator flattens them); the accumulated transform is baked into every
 /// coordinate. Paths with no solid paint we can represent are skipped.
 pub fn parse_svg(bytes: &[u8]) -> Result<SvgScene, SvgError> {
-    let tree = viso_svg::parse(bytes)?;
-    Ok(SvgScene {
-        prims: lower_tree(&tree),
-        size: tree.size,
-    })
+    Ok(SvgAnimation::parse(bytes)?.scene_at(0.0))
+}
+
+/// A parsed SVG document whose SMIL animations play: parsed once, lowered
+/// at any time ([`scene_at`](Self::scene_at)) with every animation sampled
+/// there, so a frame clock drives it without parsing again.
+#[derive(Debug, Clone)]
+pub struct SvgAnimation {
+    tree: tree::Tree,
+    /// When its last animation ends, if one does; infinite when one runs on.
+    end: Option<f32>,
+}
+
+impl SvgAnimation {
+    /// Parse SVG `bytes`, keeping their animations.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are not a valid SVG document.
+    pub fn parse(bytes: &[u8]) -> Result<SvgAnimation, SvgError> {
+        let tree = viso_svg::parse(bytes)?;
+        let mut end: Option<f32> = None;
+        visit_groups(&tree.root, &mut |g| {
+            for a in &g.animations {
+                let e = a.end();
+                end = Some(end.map_or(e, |x: f32| x.max(e)));
+            }
+        });
+        Ok(SvgAnimation { tree, end })
+    }
+
+    /// Whether it animates at all.
+    pub fn is_animated(&self) -> bool {
+        self.end.is_some()
+    }
+
+    /// When it stops changing, in seconds: `None` for a still document,
+    /// infinite for one that loops or holds an animation on indefinitely.
+    pub fn duration(&self) -> Option<f32> {
+        self.end
+    }
+
+    /// Its intrinsic size.
+    pub fn size(&self) -> (f32, f32) {
+        self.tree.size
+    }
+
+    /// The document as it shows `seconds` into its timeline.
+    pub fn scene_at(&self, seconds: f32) -> SvgScene {
+        SvgScene {
+            prims: lower_tree_at(&self.tree, seconds),
+            size: self.tree.size,
+        }
+    }
+}
+
+fn visit_groups(g: &svg::Group, f: &mut dyn FnMut(&svg::Group)) {
+    f(g);
+    for c in &g.children {
+        if let svg::Node::Group(inner) = c {
+            visit_groups(inner, f);
+        }
+    }
 }
 
 use std::sync::Arc;
@@ -160,11 +218,64 @@ use viso_math::{ExtendMode, InterpolationSpace, Srgb};
 
 use viso_svg::tree as svg;
 
-/// Lower every representable path of `tree`, in paint order.
-pub(crate) fn lower_tree(tree: &svg::Tree) -> Vec<Primitive> {
+/// Lower every representable path of `tree` as it shows at `time`
+/// seconds, in paint order.
+pub(crate) fn lower_tree_at(tree: &svg::Tree, time: f32) -> Vec<Primitive> {
     let mut prims = Vec::new();
-    walk_group(&tree.root, &svg::Affine2::IDENTITY, 1.0, None, &mut prims);
+    let mut cx = Walk {
+        time,
+        out: &mut prims,
+    };
+    walk_group(&tree.root, &svg::Affine2::IDENTITY, 1.0, None, &mut cx);
     prims
+}
+
+/// What a walk carries: the time it samples animations at and where its
+/// primitives go.
+struct Walk<'a> {
+    time: f32,
+    out: &'a mut Vec<Primitive>,
+}
+
+/// `path` as `animations` show it at `time`.
+fn animated_path(path: &svg::Path, animations: &[Arc<svg::Animation>], time: f32) -> svg::Path {
+    let mut p = path.clone();
+    for a in animations {
+        match a.target {
+            svg::AnimTarget::FillOpacity => {
+                if let (Some(f), Some(v)) = (&mut p.fill, a.number(time)) {
+                    f.opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            svg::AnimTarget::StrokeOpacity => {
+                if let (Some(s), Some(v)) = (&mut p.stroke, a.number(time)) {
+                    s.opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            svg::AnimTarget::StrokeWidth => {
+                if let (Some(s), Some(v)) = (&mut p.stroke, a.number(time)) {
+                    s.width = v.max(0.0);
+                }
+            }
+            svg::AnimTarget::Fill => {
+                if let (Some(f), Some(c)) = (&mut p.fill, a.color(time)) {
+                    f.paint = svg::Paint::Color(c);
+                }
+            }
+            svg::AnimTarget::Stroke => {
+                if let (Some(s), Some(c)) = (&mut p.stroke, a.color(time)) {
+                    s.paint = svg::Paint::Color(c);
+                }
+            }
+            svg::AnimTarget::Data => {
+                if let Some(d) = a.path(time) {
+                    p.data = d;
+                }
+            }
+            svg::AnimTarget::Opacity | svg::AnimTarget::Transform(_) => {}
+        }
+    }
+    p
 }
 
 /// How finely clipped geometry is flattened, in document pixels.
@@ -312,10 +423,30 @@ fn walk_group(
     parent: &svg::Affine2,
     opacity: f32,
     clip: Option<&Region>,
-    out: &mut Vec<Primitive>,
+    cx: &mut Walk<'_>,
 ) {
-    let ts = parent.pre_concat(&group.transform);
-    let mut opacity = opacity * group.opacity;
+    let (mut transform, mut own) = (group.transform, group.opacity);
+    for a in &group.animations {
+        match a.target {
+            svg::AnimTarget::Transform(_) => {
+                if let Some(m) = a.transform(cx.time) {
+                    transform = if a.additive {
+                        transform.pre_concat(&m)
+                    } else {
+                        m
+                    };
+                }
+            }
+            svg::AnimTarget::Opacity => {
+                if let Some(v) = a.number(cx.time) {
+                    own = v.clamp(0.0, 1.0);
+                }
+            }
+            _ => {}
+        }
+    }
+    let ts = parent.pre_concat(&transform);
+    let mut opacity = opacity * own;
     let mut kept: Option<Region> = clip.cloned();
     if let Some(cp) = &group.clip_path {
         let region = clip_region(cp, &ts);
@@ -337,10 +468,20 @@ fn walk_group(
         return;
     }
     let clip = kept.as_ref();
+    let paints = group.animations.iter().any(|a| {
+        !matches!(
+            a.target,
+            svg::AnimTarget::Opacity | svg::AnimTarget::Transform(_)
+        )
+    });
     for node in &group.children {
         match node {
-            svg::Node::Group(g) => walk_group(g, &ts, opacity, clip, out),
-            svg::Node::Path(p) => lower_path(p, &ts, opacity, clip, out),
+            svg::Node::Group(g) => walk_group(g, &ts, opacity, clip, cx),
+            svg::Node::Path(p) if paints => {
+                let p = animated_path(p, &group.animations, cx.time);
+                lower_path(&p, &ts, opacity, clip, cx);
+            }
+            svg::Node::Path(p) => lower_path(p, &ts, opacity, clip, cx),
             // Images are their own lane.
             svg::Node::Image(_) => {}
         }
@@ -369,7 +510,7 @@ fn lower_path(
     ts: &svg::Affine2,
     opacity: f32,
     clip: Option<&Region>,
-    out: &mut Vec<Primitive>,
+    cx: &mut Walk<'_>,
 ) {
     let cmds = lower_geometry(&path.data, ts);
     if cmds.is_empty() {
@@ -396,7 +537,7 @@ fn lower_path(
         }
         let (fill, fill_paint) = fill.unzip();
         let (stroke, stroke_paint) = stroke.unzip();
-        out.push(Primitive::Path(Box::new(Path {
+        cx.out.push(Primitive::Path(Box::new(Path {
             cmds,
             fill,
             stroke,
@@ -425,18 +566,18 @@ fn lower_path(
             }
         };
         if let svg::Paint::Pattern(pat) = &f.paint {
-            tile(pat, ts, &area(), f.opacity * opacity, out);
+            tile(pat, ts, &area(), f.opacity * opacity, cx);
         } else if let Some((color, paint)) = fill {
             let area = area();
             if !area.is_empty() {
-                out.push(filled(area, color, paint));
+                cx.out.push(filled(area, color, paint));
             }
         }
     }
     if let Some(st) = &path.stroke {
         let cut = clip.is_some() || stroke_pattern;
         match stroke {
-            Some((stroke, paint)) if !cut => out.push(Primitive::Path(Box::new(Path {
+            Some((stroke, paint)) if !cut => cx.out.push(Primitive::Path(Box::new(Path {
                 cmds,
                 fill: None,
                 stroke: Some(stroke),
@@ -464,11 +605,11 @@ fn lower_path(
                     None => outline,
                 };
                 if let svg::Paint::Pattern(pat) = &st.paint {
-                    tile(pat, ts, &outline, st.opacity * opacity, out);
+                    tile(pat, ts, &outline, st.opacity * opacity, cx);
                 } else if let Some((stroke, paint)) = stroke
                     && !outline.is_empty()
                 {
-                    out.push(filled(outline, stroke.color, paint));
+                    cx.out.push(filled(outline, stroke.color, paint));
                 }
             }
         }
@@ -486,13 +627,7 @@ fn offset_join(join: svg::LineJoin, miter_limit: f32) -> OffsetJoin {
 
 /// Paints `area` with pattern `pat` under `ts`: its content once a tile, the
 /// tiles covering the area's bounds, each cut to its tile and to the area.
-fn tile(
-    pat: &svg::Pattern,
-    ts: &svg::Affine2,
-    area: &Region,
-    opacity: f32,
-    out: &mut Vec<Primitive>,
-) {
+fn tile(pat: &svg::Pattern, ts: &svg::Affine2, area: &Region, opacity: f32, cx: &mut Walk<'_>) {
     if area.is_empty() || pat.rect.w <= 0.0 || pat.rect.h <= 0.0 {
         return;
     }
@@ -524,7 +659,7 @@ fn tile(
                 continue;
             }
             let at = m.pre_concat(&svg::Affine2::translate(x, y));
-            walk_group(&pat.root, &at, opacity, Some(&cell), out);
+            walk_group(&pat.root, &at, opacity, Some(&cell), cx);
         }
     }
 }

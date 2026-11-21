@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+pub use crate::animate::{AnimTarget, AnimValues, Animation, CalcMode, Step, TransformKind};
 pub use crate::color::Color;
 pub use crate::geom::{Affine2, PathData, Rect, Segment, Vec2};
 pub use crate::xml::XmlError;
@@ -74,6 +75,9 @@ pub struct Group {
     pub mask: Option<Arc<Mask>>,
     /// Filter chain (applied in order), in this group's coordinate system.
     pub filters: Vec<Arc<Filter>>,
+    /// Its SMIL animations: of the group (transform, opacity) and of the
+    /// paths that are its children (paint, opacity, width, outline).
+    pub animations: Vec<Arc<Animation>>,
     pub children: Vec<Node>,
 }
 
@@ -88,6 +92,7 @@ impl Default for Group {
             clip_path: None,
             mask: None,
             filters: Vec::new(),
+            animations: Vec::new(),
             children: Vec::new(),
         }
     }

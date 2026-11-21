@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use crate::animate::{AnimTarget, AnimValues, Animation, CalcMode, TransformKind};
 use crate::color::Color;
 use crate::geom::{Affine2, PathData, Rect};
 use crate::path_data::{self, CmdSpan};
@@ -100,6 +101,9 @@ pub(crate) struct Converter<'a> {
     /// Elements being expanded (`use` targets, resources), innermost last.
     pub stack: Vec<NodeId>,
     budget: Budget,
+    /// Geometry attributes read as other values: an animation's, while its
+    /// outlines are built.
+    overrides: Vec<(NodeId, String, String)>,
 }
 
 /// The transform mapping the unit square onto `r`.
@@ -164,6 +168,7 @@ pub(crate) fn convert_doc_within(sd: &StyledDoc, budget: &mut Budget) -> Result<
         sd,
         stack: Vec::new(),
         budget: *budget,
+        overrides: Vec::new(),
     };
     let mut out = Vec::new();
     c.with_group(root, &st, Affine2::IDENTITY, &mut out, |c, st, kids| {
@@ -192,12 +197,20 @@ pub(crate) fn convert_doc_within(sd: &StyledDoc, budget: &mut Budget) -> Result<
     })
 }
 
+fn values_len(v: &AnimValues) -> usize {
+    match v {
+        AnimValues::Numbers(v) => v.len(),
+        AnimValues::Colors(v) => v.len(),
+        AnimValues::Paths(v) => v.len(),
+    }
+}
+
 /// Push `g`, or just its children when it is a plain identity group.
 fn push_group(out: &mut Vec<Node>, mut g: Group) {
     if g.children.is_empty() && g.filters.is_empty() {
         return;
     }
-    if g.transform.is_identity() && !g.needs_layer() {
+    if g.transform.is_identity() && !g.needs_layer() && g.animations.is_empty() {
         out.append(&mut g.children);
     } else {
         out.push(Node::Group(Box::new(g)));
@@ -220,6 +233,20 @@ impl<'a> Converter<'a> {
         self.sd.doc.element_name(node)
     }
 
+    /// A geometry property or attribute as written, or as an animation
+    /// being read overrides it.
+    fn raw(&self, node: NodeId, name: &str) -> Option<&str> {
+        if let Some((_, _, v)) = self
+            .overrides
+            .iter()
+            .rev()
+            .find(|(n, k, _)| *n == node && k == name)
+        {
+            return Some(v.as_str());
+        }
+        self.sd.geometry(node, name)
+    }
+
     /// A length attribute/geometry property resolved in `st`.
     pub(crate) fn length(
         &self,
@@ -230,18 +257,14 @@ impl<'a> Converter<'a> {
         default: Length,
     ) -> f32 {
         let l = self
-            .sd
-            .geometry(node, name)
+            .raw(node, name)
             .and_then(syntax::parse_length)
             .unwrap_or(default);
         st.resolve(l, axis)
     }
 
     fn opt_length(&self, node: NodeId, name: &str, st: &State, axis: Axis) -> Option<f32> {
-        let l = self
-            .sd
-            .geometry(node, name)
-            .and_then(syntax::parse_length)?;
+        let l = self.raw(node, name).and_then(syntax::parse_length)?;
         Some(st.resolve(l, axis))
     }
 
@@ -353,6 +376,9 @@ impl<'a> Converter<'a> {
             ..Group::default()
         };
         build(self, st, &mut g.children);
+        if !st.in_clip {
+            g.animations = self.animations(node, st);
+        }
 
         if !st.in_clip {
             g.opacity = st.style.opacity;
@@ -391,6 +417,196 @@ impl<'a> Converter<'a> {
         }
         fold_opacity(&mut g);
         push_group(out, g);
+    }
+
+    /// The SMIL animations among `node`'s children, read in `st`.
+    fn animations(&mut self, node: NodeId, st: &State) -> Vec<Arc<Animation>> {
+        use crate::animate as a;
+        let kids: Vec<NodeId> = self.sd.doc.element_children(node).collect();
+        let mut out = Vec::new();
+        for k in kids {
+            let Some(kind) = self.name(k) else { continue };
+            if !matches!(kind, "animate" | "set" | "animateTransform") {
+                continue;
+            }
+            let sd = self.sd;
+            let attr = |n: &str| sd.doc.attr(k, n);
+            let attribute = attr("attributeName").map(str::trim).unwrap_or("");
+            let target = if kind == "animateTransform" {
+                AnimTarget::Transform(a::kind_of(attr("type")))
+            } else {
+                match a::target_of(attribute) {
+                    Some(t) => t,
+                    None => continue,
+                }
+            };
+            let mode = match (kind, attr("calcMode").map(str::trim)) {
+                ("set", _) | (_, Some("discrete")) => CalcMode::Discrete,
+                (_, Some("spline")) => CalcMode::Spline,
+                _ => CalcMode::Linear,
+            };
+            // The values as written: `values`, else `from`, `to` and `by`.
+            let written: Vec<String> = match (kind, attr("values")) {
+                ("set", _) => attr("to").map(|t| vec![t.to_string()]).unwrap_or_default(),
+                (_, Some(v)) => v
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+                _ => {
+                    let (from, to, by) = (attr("from"), attr("to"), attr("by"));
+                    let mut v = Vec::new();
+                    match from {
+                        Some(f) => v.push(f.to_string()),
+                        // From the element's own value.
+                        None => v.push(String::new()),
+                    }
+                    match (to, by) {
+                        (Some(t), _) => v.push(t.to_string()),
+                        (None, Some(b)) => v.push(format!("+{b}")),
+                        _ => {}
+                    }
+                    v
+                }
+            };
+            if written.is_empty() {
+                continue;
+            }
+            let Some(values) = self.anim_values(node, st, target, attribute, &written) else {
+                continue;
+            };
+            let count = values_len(&values);
+            let dur = attr("dur").and_then(a::clock).filter(|d| *d > 0.0);
+            let repeat = match attr("repeatCount").map(str::trim) {
+                Some("indefinite") => f32::INFINITY,
+                Some(n) => n.parse().ok().filter(|n: &f32| *n > 0.0).unwrap_or(1.0),
+                None => 1.0,
+            };
+            let repeat_dur = match attr("repeatDur").map(str::trim) {
+                Some("indefinite") => Some(f32::INFINITY),
+                Some(d) => a::clock(d),
+                None => None,
+            };
+            // A repeat with no count but a duration repeats for it.
+            let repeat = if attr("repeatCount").is_none() && repeat_dur.is_some() {
+                f32::INFINITY
+            } else {
+                repeat
+            };
+            out.push(Arc::new(Animation {
+                target,
+                key_times: a::key_times(attr("keyTimes"), mode, count),
+                key_splines: a::splines(attr("keySplines")),
+                values,
+                mode,
+                begin: a::begin(attr("begin")),
+                dur: dur.unwrap_or(f32::INFINITY),
+                repeat,
+                repeat_dur,
+                freeze: attr("fill").map(str::trim) == Some("freeze"),
+                additive: attr("additive").map(str::trim) == Some("sum"),
+            }));
+        }
+        out
+    }
+
+    /// The values `written` read as `target`'s: an empty one the element's
+    /// own, a `+by` one the first plus it.
+    fn anim_values(
+        &mut self,
+        node: NodeId,
+        st: &State,
+        target: AnimTarget,
+        attribute: &str,
+        written: &[String],
+    ) -> Option<AnimValues> {
+        use crate::animate as a;
+        match target {
+            AnimTarget::Transform(kind) => {
+                let own = match kind {
+                    TransformKind::Scale => [1.0, 1.0, 0.0],
+                    _ => [0.0; 3],
+                };
+                let mut v = Vec::new();
+                for w in written {
+                    v.push(match w.strip_prefix('+') {
+                        _ if w.is_empty() => own,
+                        Some(by) => {
+                            let b = a::transform_value(kind, by)?;
+                            let f = v.first().copied().unwrap_or(own);
+                            [f[0] + b[0], f[1] + b[1], f[2] + b[2]]
+                        }
+                        None => a::transform_value(kind, w)?,
+                    });
+                }
+                Some(AnimValues::Numbers(v))
+            }
+            AnimTarget::Fill | AnimTarget::Stroke => {
+                let spec = if target == AnimTarget::Fill {
+                    &st.style.fill
+                } else {
+                    &st.style.stroke
+                };
+                let own = match spec {
+                    PaintSpec::Color(c) => *c,
+                    PaintSpec::CurrentColor => st.style.color,
+                    _ => Color::BLACK,
+                };
+                let v = written
+                    .iter()
+                    .map(|w| {
+                        if w.is_empty() {
+                            Some(own)
+                        } else if w.trim() == "currentColor" {
+                            Some(st.style.color)
+                        } else {
+                            a::color_value(w)
+                        }
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(AnimValues::Colors(v))
+            }
+            AnimTarget::Data => {
+                let name = self.name(node)?;
+                if !is_shape(name) {
+                    return None;
+                }
+                let mut v = Vec::new();
+                for w in written {
+                    if !w.is_empty() {
+                        self.overrides
+                            .push((node, attribute.to_string(), w.clone()));
+                    }
+                    let outline = self.shape_outline(node, name, st);
+                    if !w.is_empty() {
+                        self.overrides.pop();
+                    }
+                    v.push(Arc::new(outline?.0));
+                }
+                Some(AnimValues::Paths(v))
+            }
+            _ => {
+                let own = match target {
+                    AnimTarget::Opacity => st.style.opacity,
+                    AnimTarget::FillOpacity => st.style.fill_opacity,
+                    AnimTarget::StrokeOpacity => st.style.stroke_opacity,
+                    _ => st.resolve(st.style.stroke_width, Axis::Diag),
+                };
+                let mut v: Vec<[f32; 3]> = Vec::new();
+                for w in written {
+                    v.push(match w.strip_prefix('+') {
+                        _ if w.is_empty() => [own, 0.0, 0.0],
+                        Some(by) => {
+                            let b = a::number_value(target, by)?[0];
+                            [v.first().map_or(own, |f| f[0]) + b, 0.0, 0.0]
+                        }
+                        None => a::number_value(target, w)?,
+                    });
+                }
+                Some(AnimValues::Numbers(v))
+            }
+        }
     }
 
     fn convert_nested_svg(
@@ -692,7 +908,7 @@ impl<'a> Converter<'a> {
                 Some((p, spans))
             }
             "polyline" | "polygon" => {
-                let pts = syntax::parse_number_list(self.attr(node, "points")?);
+                let pts = syntax::parse_number_list(self.raw(node, "points")?);
                 if pts.len() < 4 {
                     return None;
                 }
@@ -710,7 +926,7 @@ impl<'a> Converter<'a> {
                 Some((p, spans))
             }
             "path" => {
-                let d = self.sd.geometry(node, "d")?;
+                let d = self.raw(node, "d")?;
                 let d = d.trim();
                 let d = match d.strip_prefix("path(") {
                     Some(rest) => rest
@@ -1013,6 +1229,7 @@ pub(crate) fn rect_clip(r: Rect) -> ClipPath {
 /// output without an offscreen layer.
 fn fold_opacity(g: &mut Group) {
     if g.opacity >= 1.0
+        || !g.animations.is_empty()
         || g.clip_path.is_some()
         || g.mask.is_some()
         || !g.filters.is_empty()

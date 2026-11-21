@@ -409,3 +409,68 @@ fn a_mask_shows_through_its_shapes_at_their_strength() {
     let a = shown[0].fill.expect("a fill").a;
     assert!((a - 0.5).abs() < 0.01, "{a}");
 }
+
+#[test]
+fn smil_animations_play_without_parsing_again() {
+    use viso_render::svg::SvgAnimation;
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <rect x="0" y="0" width="10" height="10" fill="red">
+            <animate attributeName="width" from="10" to="50" dur="2s" fill="freeze"/>
+            <animate attributeName="fill" values="red;blue" dur="2s" fill="freeze"/>
+            <animate attributeName="opacity" from="1" to="0" begin="2s" dur="1s"/>
+        </rect>
+        <circle cx="50" cy="50" r="5" fill="black">
+            <animateTransform attributeName="transform" type="translate" from="0 0" to="20 0" dur="1s" repeatCount="indefinite"/>
+        </circle>
+    </svg>"#;
+    let doc = SvgAnimation::parse(svg).expect("valid svg");
+    assert!(doc.is_animated());
+    assert_eq!(doc.duration(), Some(f32::INFINITY), "the circle loops");
+    let rect_right = |t: f32| {
+        let scene = doc.scene_at(t);
+        let Primitive::Path(p) = &scene.prims[0] else {
+            panic!("a path")
+        };
+        let x = p
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => Some(p.x),
+                _ => None,
+            })
+            .fold(f32::MIN, f32::max);
+        (x, p.fill.expect("a fill"))
+    };
+    let (x, fill) = rect_right(0.0);
+    assert_eq!(x, 10.0);
+    assert!(fill.r > 0.9 && fill.b < 0.1);
+    let (x, fill) = rect_right(1.0);
+    assert!((x - 30.0).abs() < 1e-3, "{x}");
+    assert!(fill.r > 0.1 && fill.b > 0.1, "{fill:?}");
+    let (x, fill) = rect_right(2.5);
+    assert!((x - 50.0).abs() < 1e-3, "frozen: {x}");
+    assert!((fill.a - 0.5).abs() < 0.02, "fading: {fill:?}");
+    // Past its fade the opacity is the element's own again.
+    let (_, fill) = rect_right(4.0);
+    assert!(fill.a > 0.99);
+    // The circle moves half way in half a second, and again each second.
+    let circle_x = |t: f32| {
+        let scene = doc.scene_at(t);
+        let Primitive::Path(p) = scene.prims.last().expect("the circle") else {
+            panic!("a path")
+        };
+        let xs: Vec<f32> = p
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                PathCmd::MoveTo(p) => Some(p.x),
+                PathCmd::CubicTo(_, _, p) => Some(p.x),
+                _ => None,
+            })
+            .collect();
+        (xs.iter().copied().fold(f32::MAX, f32::min) + xs.iter().copied().fold(f32::MIN, f32::max))
+            / 2.0
+    };
+    assert!((circle_x(0.5) - 60.0).abs() < 1e-3, "{}", circle_x(0.5));
+    assert!((circle_x(3.5) - 60.0).abs() < 1e-3);
+}
