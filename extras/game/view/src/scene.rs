@@ -26,13 +26,13 @@ use viso_game::level::{HeightTile, StaticMesh};
 use viso_game::{BodyKind, Extracted, ResidentCell, Scheduler, StaticCell};
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::model::Pose;
+use viso_ui::scene3d::{BakeScene, Lightmap, Mat4, OcclusionBake, SceneModel, SunBake};
 use viso_ui::scene3d::{
     Camera, ColorLut, DepthOfField, Dither, Grade, Light, Lighting, LinearStraight, MaterialId,
     MotionBlur, Outline, PassStage, Post, Projection, Quality, QualityGovernor, SceneBodies,
     SceneFrame, SceneGroup, SceneInstance, SceneMesh, ScenePass, SceneSprite, SceneVertex, Shape,
     ToneCurve, Vec3, affine, vec3,
 };
-use viso_ui::scene3d::{Lightmap, Mat4, SceneModel};
 use viso_ui::scenes::{SceneLabel, SceneModels, SceneSlot};
 use viso_ui::{Asset, FrameWork, NodeStore, Rgba, SceneTarget};
 
@@ -855,6 +855,14 @@ struct CellDraw {
     assets_group: Option<(Arc<SceneGroup>, MaterialId)>,
     /// The part of the pixels its glTF boxes draw in this fill.
     assets_dither: Dither,
+    /// Its Kit boxes as one mesh in the world lit by a lightmap of the
+    /// fixed sun its terrain was baked under, drawn lit in place of their
+    /// instances once baked; the bake under way off the frame's thread.
+    lit: Option<Arc<SceneMesh>>,
+    lit_bake: Option<std::thread::JoinHandle<Option<SceneMesh>>>,
+    /// The bytes its Kit boxes' instances take, which the lit mesh's
+    /// replace in its group's.
+    shapes_bytes: usize,
 }
 
 impl CellDraw {
@@ -881,6 +889,9 @@ impl CellDraw {
             assets_waiting: false,
             assets_group: None,
             assets_dither: Dither::ALL,
+            lit: None,
+            lit_bake: None,
+            shapes_bytes: 0,
         };
         // An instance among those of its shape.
         let by_shape =
@@ -983,6 +994,10 @@ impl CellDraw {
                 });
             }
             draw.bytes += all.len() * SceneInstance::SIZE;
+            draw.shapes_bytes += all.len() * SceneInstance::SIZE;
+        }
+        if let Some(toward) = draw.sun {
+            draw.lit_bake = bake_lit(&draw.shapes, &draw.terrain, toward);
         }
         if !draw.shapes.is_empty() {
             draw.centre = vec3(
@@ -1057,6 +1072,24 @@ impl CellDraw {
         }
     }
 
+    /// Takes its lit boxes once their bake is done: its groups are made
+    /// again to draw them. Whether one is still under way.
+    fn poll_lit(&mut self) -> bool {
+        let Some(bake) = &self.lit_bake else {
+            return false;
+        };
+        if !bake.is_finished() {
+            return true;
+        }
+        let baked = self.lit_bake.take().and_then(|b| b.join().ok().flatten());
+        if let Some(mesh) = baked {
+            self.bytes = self.bytes - self.shapes_bytes + mesh.bytes() + SceneInstance::SIZE;
+            self.lit = Some(Arc::new(mesh));
+            self.group = None;
+        }
+        false
+    }
+
     /// Whether it draws nothing of its own as a group.
     fn is_empty(&self) -> bool {
         self.shapes.is_empty() && self.scatter.is_empty() && self.terrain.is_empty()
@@ -1072,8 +1105,13 @@ impl CellDraw {
             if let Some(stand_in) = self.stand_in(material) {
                 group.set_stand_in(stand_in);
             }
-            for (shape, all) in &self.shapes {
-                group.push_all(*shape, material, all);
+            match &self.lit {
+                Some(lit) if material == MaterialId::LIT => group.push_mesh(lit, material, PLACED),
+                _ => {
+                    for (shape, all) in &self.shapes {
+                        group.push_all(*shape, material, all);
+                    }
+                }
             }
             for mesh in &self.terrain {
                 group.push_mesh(mesh, ground(material), PLACED);
@@ -1133,6 +1171,97 @@ impl CellDraw {
             }
         }
     }
+}
+
+/// A lit cell's texel, in metres.
+const LIT_TEXEL: f32 = 0.25;
+
+/// The most texels a side a lit cell's lightmap takes.
+const LIT_MOST: u32 = 1024;
+
+/// The most triangles of Kit boxes a cell bakes a lightmap over; past them
+/// its boxes draw as instances, lit by the frame alone.
+const LIT_MOST_TRIANGLES: usize = 150_000;
+
+/// The rays a lit cell's texel casts at the sky.
+const LIT_SKY: OcclusionBake = OcclusionBake {
+    rays: 32,
+    reach: 2.0,
+};
+
+/// Starts baking `shapes` (a cell's Kit boxes' instances) into one mesh in
+/// the world, unwrapped and lit by the sun toward `toward` and the sky,
+/// shadowed by themselves and the cell's `terrain`, on a thread of its
+/// own; none where the target has no threads or they pass
+/// [`LIT_MOST_TRIANGLES`].
+fn bake_lit(
+    shapes: &ByShape,
+    terrain: &[Arc<SceneMesh>],
+    toward: [f32; 3],
+) -> Option<std::thread::JoinHandle<Option<SceneMesh>>> {
+    if cfg!(target_family = "wasm") || shapes.is_empty() {
+        return None;
+    }
+    let geometry: Vec<(Vec<SceneVertex>, Vec<u32>)> = shapes
+        .iter()
+        .map(|(shape, _)| {
+            let (v, i) = shape.geometry();
+            (v, i.into_iter().map(u32::from).collect())
+        })
+        .collect();
+    let triangles: usize = geometry
+        .iter()
+        .zip(shapes)
+        .map(|((_, i), (_, all))| i.len() / 3 * all.len())
+        .sum();
+    if triangles > LIT_MOST_TRIANGLES {
+        return None;
+    }
+    let shapes: Vec<Vec<SceneInstance>> = shapes.iter().map(|(_, all)| all.clone()).collect();
+    let terrain = terrain.to_vec();
+    std::thread::Builder::new()
+        .name("viso-game-lightmap".into())
+        .spawn(move || {
+            let merged = lit_mesh(&geometry, &shapes);
+            let unwrapped = merged.unwrap(LIT_TEXEL, LIT_MOST);
+            let world = BakeScene::new(
+                std::iter::once((&unwrapped.mesh, Mat4::IDENTITY))
+                    .chain(terrain.iter().map(|t| (&**t, Mat4::IDENTITY))),
+            );
+            let map = world.lightmap(
+                &unwrapped.mesh,
+                Mat4::IDENTITY,
+                unwrapped.size,
+                Some(SunBake::new(toward)),
+                Some(LIT_SKY),
+            )?;
+            Some(unwrapped.mesh.with_lightmap(map))
+        })
+        .ok()
+}
+
+/// Each shape's `geometry` placed by each of its instances (`shapes`, in
+/// the same order), as one mesh in the world colored by their tints.
+fn lit_mesh(geometry: &[(Vec<SceneVertex>, Vec<u32>)], shapes: &[Vec<SceneInstance>]) -> SceneMesh {
+    let mut vertices = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    for ((v, idx), all) in geometry.iter().zip(shapes) {
+        let unit = SceneMesh::new(v.clone(), &[], idx);
+        for i in all {
+            let r = &i.rows;
+            let at = Mat4::from_cols_array([
+                r[0][0], r[1][0], r[2][0], 0.0, r[0][1], r[1][1], r[2][1], 0.0, r[0][2], r[1][2],
+                r[2][2], 0.0, r[0][3], r[1][3], r[2][3], 1.0,
+            ]);
+            let placed = SceneMesh::merged([(&unit, at)]);
+            let first = vertices.len() as u32;
+            vertices.extend_from_slice(placed.vertices());
+            colors.extend(std::iter::repeat_n(i.color, placed.vertices().len()));
+            indices.extend(placed.indices().iter().map(|&k| first + k));
+        }
+    }
+    SceneMesh::new(vertices, &colors, &indices)
 }
 
 /// How much of the sky each copy `cell` scatters sees, by batch and copy:
@@ -1706,6 +1835,9 @@ impl WorldScene {
         let want = material(view.flat);
         for &c in &order {
             let cell = &mut self.cells[c];
+            if cell.poll_lit() {
+                self.waiting = true;
+            }
             let d = (cell.centre - eye).length();
             let start = self.budget.proxy_beyond as f32;
             let end = start * CROSSFADE;
@@ -3400,6 +3532,51 @@ system Idle implements FixedUpdate {
                 .lightmap()
                 .is_none()
         );
+    }
+
+    /// A cell's Kit boxes under a fixed sun bake into one lit mesh: their
+    /// tints kept, a box's shadow falling in its lightmap, and the bake
+    /// done off the frame's thread.
+    #[test]
+    fn kit_boxes_under_a_fixed_sun_bake_into_one_lit_mesh() {
+        let white = [1.0f32, 1.0, 1.0];
+        let ground = instance(
+            &[[8.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 8.0]],
+            [0.0, 0.0, 0.0],
+            white,
+        );
+        let block = instance(
+            &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0, 1.5, 0.0],
+            [0.8, 0.2, 0.2],
+        );
+        let shapes: ByShape = vec![(Shape::Plane, vec![ground]), (Shape::Cube, vec![block])];
+        let started = std::time::Instant::now();
+        let mesh = bake_lit(&shapes, &[], [0.0, 1.0, 0.0])
+            .expect("a bake")
+            .join()
+            .expect("the bake ends")
+            .expect("a lit mesh");
+        eprintln!(
+            "lit cell baked in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        let map = mesh.lightmap().expect("lit by its lightmap");
+        let [w, h] = map.size();
+        assert!(w * h > 1000, "{w}×{h}");
+        // The ground under the block is in its shadow, the rest in the sun.
+        let dark = map.sun().iter().filter(|&&t| t < 64).count();
+        let bright = map.sun().iter().filter(|&&t| t > 192).count();
+        assert!(dark > 20 && bright > dark, "{dark} dark, {bright} bright");
+        let tinted = mesh
+            .vertices()
+            .iter()
+            .filter(|v| v.position[1] > 0.4)
+            .count();
+        assert!(tinted >= 24, "the block's vertices kept");
+        // Past the cap, no bake.
+        let many: ByShape = vec![(Shape::Sphere, vec![block; 20_000])];
+        assert!(bake_lit(&many, &[], [0.0, 1.0, 0.0]).is_none());
     }
 
     /// A cell's terrain draws as a mesh its group owns, every sample a
