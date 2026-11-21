@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-07-text-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A form: text fields bound to state, validation computed from them, and
+# a submit that is enabled only when the form is valid.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

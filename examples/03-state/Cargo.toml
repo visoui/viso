@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-03-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# State: cells a view owns, values computed from them, actions that
+# write them and an effect that runs after each committed change.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

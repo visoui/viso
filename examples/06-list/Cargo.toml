@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-06-list"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Lists: a keyed `for` that adds and removes rows in place, and a
+# virtual list that mounts only the rows in view of ten thousand.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

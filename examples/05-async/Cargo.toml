@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-05-async"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Async work: a task a view starts and owns, its policy when started
+# again, and what the view shows while it waits.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

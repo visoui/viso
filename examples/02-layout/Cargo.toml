@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-02-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Layout: rows, columns, a grid, a wrap and a stack, sized by fixed,
+# fill and fit lengths, with gaps, padding and alignment.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

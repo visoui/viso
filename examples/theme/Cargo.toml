@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Theme: the palette controls draw with, styles reading it, and the app's
+# choice of a light or dark scheme.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

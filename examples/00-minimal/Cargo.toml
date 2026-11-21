@@ -1,0 +1,16 @@
+[package]
+name = "viso-example-00-minimal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The smallest Viso app: one `.vs` view with a line of text.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-animation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Animation: properties that ease to a new value (transitions) and a
+# named node played through keyframes from an action.
+[dependencies]
+viso = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

@@ -130,6 +130,76 @@ impl<A: Application> DrivenApp<A> {
         self.driver().windows.len()
     }
 
+    /// The published node `label` names, with an assistive technology
+    /// listening ([`drive_accessible`]): the first in id order.
+    pub fn labelled(&self, label: &str) -> Option<viso_platform::AccessNode> {
+        self.published()?
+            .into_iter()
+            .find(|n| n.label.as_deref() == Some(label))
+    }
+
+    /// Whether any published node's label or value is `text`.
+    pub fn says(&self, text: &str) -> bool {
+        self.published().is_some_and(|nodes| {
+            nodes
+                .iter()
+                .any(|n| n.label.as_deref() == Some(text) || n.value.as_deref() == Some(text))
+        })
+    }
+
+    /// Performs `action` on the node `label` names, as an assistive
+    /// technology would, and runs on a few frames; `false` when no
+    /// published node has that label.
+    pub fn act(&mut self, label: &str, action: viso_platform::AccessAction) -> bool {
+        let Some(node) = self.labelled(label) else {
+            return false;
+        };
+        let window = self.window_id_at(0);
+        let request = viso_platform::AccessRequest::Action {
+            target: node.id,
+            action,
+        };
+        self.step(
+            [viso_platform::RawEvent::Accessibility { window, request }],
+            0,
+        );
+        self.settle(3);
+        true
+    }
+
+    /// Clicks the node `label` names: [`act`](Self::act) with a click.
+    pub fn click(&mut self, label: &str) -> bool {
+        self.act(label, viso_platform::AccessAction::Click)
+    }
+
+    /// Types `text` into the focused field, as a committed input.
+    pub fn type_text(&mut self, text: &str) {
+        let window = self.window_id_at(0);
+        self.step(
+            [viso_platform::RawEvent::Text(viso_platform::RawText {
+                window,
+                text: text.to_owned(),
+            })],
+            0,
+        );
+        self.settle(3);
+    }
+
+    /// Runs on `frames` redraw beats, each a step of the clock: time for
+    /// timers, tasks and animations to move.
+    pub fn settle(&mut self, frames: u32) {
+        let window = self.window_id_at(0);
+        let beats: Vec<_> = (0..frames)
+            .flat_map(|_| {
+                [
+                    viso_platform::RawEvent::Wakeup,
+                    viso_platform::RawEvent::RedrawRequested { window },
+                ]
+            })
+            .collect();
+        self.step(beats, frames);
+    }
+
     /// The retained store of the window at `index` (open order; `0` is the
     /// launch window), for asserting per-window state isolation.
     pub fn store_at(&self, index: usize) -> &NodeStore {
@@ -353,6 +423,25 @@ pub fn drive_scripted<A: Application>(
     step: Duration,
 ) -> DrivenApp<A> {
     drive_host::<A>(script, step, true, None, None)
+}
+
+/// Drives `A` on a desktop host with an assistive technology listening
+/// from its first frame, the clock stepping `step` a frame: the run a
+/// test reads through [`DrivenApp::labelled`], [`DrivenApp::says`] and
+/// drives through [`DrivenApp::click`] and [`DrivenApp::type_text`],
+/// needing no node's place on screen.
+pub fn drive_accessible<A: Application>(step: Duration) -> DrivenApp<A> {
+    let window = viso_platform::WindowId(1);
+    let redraw = || viso_platform::RawEvent::RedrawRequested { window };
+    let mut script = vec![
+        redraw(),
+        viso_platform::RawEvent::Accessibility {
+            window,
+            request: viso_platform::AccessRequest::Activated,
+        },
+    ];
+    script.extend(std::iter::repeat_n(redraw(), 6));
+    drive_scripted_with_caps::<A>(script, step, viso_platform::PlatformCaps::DESKTOP)
 }
 
 thread_local! {

@@ -2652,6 +2652,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-00-minimal"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
 name = "viso-example-01-counter"
 version = "0.0.0"
 dependencies = [
@@ -2660,7 +2667,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-02-layout"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
+name = "viso-example-03-state"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
 name = "viso-example-04-navigation"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
+name = "viso-example-05-async"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
+name = "viso-example-06-list"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
+name = "viso-example-07-text-input"
 version = "0.0.0"
 dependencies = [
  "viso",
@@ -2679,6 +2721,13 @@ version = "0.0.0"
 dependencies = [
  "viso",
  "viso-example-gauge",
+]
+
+[[package]]
+name = "viso-example-animation"
+version = "0.0.0"
+dependencies = [
+ "viso",
 ]
 
 [[package]]
@@ -2809,6 +2858,13 @@ dependencies = [
 
 [[package]]
 name = "viso-example-spectra-kit"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
+name = "viso-example-theme"
 version = "0.0.0"
 dependencies = [
  "viso",
