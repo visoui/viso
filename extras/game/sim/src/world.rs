@@ -1560,6 +1560,17 @@ impl GameWorld {
         self.store.borrow().get::<T>(id).copied()
     }
 
+    /// `id`'s `T` as the running Simulation hook leaves it: the one its
+    /// commands give `id` at the commit, else the stored one; outside a
+    /// hook, the stored one. What a plugin's natives read to build on what
+    /// the same hook spawned or set.
+    pub fn pending<T: Component>(&self, id: EntityId) -> Option<T> {
+        match self.writer() {
+            Ok(writer) => self.part_of(writer, id),
+            Err(_) => self.get(id),
+        }
+    }
+
     /// Runs `f` on resource `R` in the running Simulation hook, undone with
     /// the hook if it fails; false when the world holds no `R`.
     ///
