@@ -2699,7 +2699,8 @@ pub enum Primitive {
     /// program that samples no texture, or whose textures are all given,
     /// leaves the marker unread. Same placement rule as
     /// [`Primitive::ColorEffect`], the last one in the run winning; a
-    /// layer composited through a program takes no blend mode.
+    /// layer composited through a program takes no blend mode and not its
+    /// own opacity (a translucent layer around it fades it).
     LayerProgram(Box<ShaderDraw>),
     /// Pop the most recent [`Primitive::Layer`] clip (and, for a translucent
     /// layer, close its offscreen pass and emit the composite).

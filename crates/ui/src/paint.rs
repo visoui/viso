@@ -364,10 +364,7 @@ fn paint_subtree<S: PaintSpans>(
     }
     // A translucent node composites itself and its subtree as one layer over
     // all its subtree draws: its reach.
-    // A node drawn through a program draws offscreen alike, the program
-    // painting its box back.
-    let program = store.paint_program(root);
-    let faded = opacity < 1.0 || program.is_some();
+    let faded = opacity < 1.0;
     if faded {
         out.push(Primitive::Layer(LayerClip {
             clip: store.reach(root).translate(space.snapped),
@@ -375,14 +372,24 @@ fn paint_subtree<S: PaintSpans>(
             blur_sigma: 0.0,
             backdrop_sigma: 0.0,
         }));
-        if let Some(p) = program {
-            out.push(Primitive::LayerProgram(Box::new(ShaderDraw {
-                rect: Rect::ZERO,
-                program: p.program,
-                params: Arc::clone(&p.params),
-                textures: Default::default(),
-            })));
-        }
+    }
+    // A node drawn through a program draws offscreen in a layer of its own,
+    // the program painting its box back (inside its fade, which a program's
+    // output does not take).
+    let program = store.paint_program(root);
+    if let Some(p) = program {
+        out.push(Primitive::Layer(LayerClip {
+            clip: store.reach(root).translate(space.snapped),
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }));
+        out.push(Primitive::LayerProgram(Box::new(ShaderDraw {
+            rect: Rect::ZERO,
+            program: p.program,
+            params: Arc::clone(&p.params),
+            textures: Default::default(),
+        })));
     }
     let own_start = out.len();
     paint_own(store, root, world, out);
@@ -464,6 +471,9 @@ fn paint_subtree<S: PaintSpans>(
         out.push(Primitive::TransformEnd);
     }
     if clips {
+        out.push(Primitive::LayerEnd);
+    }
+    if program.is_some() {
         out.push(Primitive::LayerEnd);
     }
     if faded {
