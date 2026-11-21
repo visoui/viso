@@ -73,7 +73,7 @@ pub use metal::{MetalBackend, MetalCompiler, MetalProgram};
         feature = "native-vulkan"
     )
 ))]
-pub use vulkan::{VulkanBackend, VulkanCompiler, VulkanProgram};
+pub use vulkan::{VulkanBackend, VulkanBinding, VulkanCompiler, VulkanHost, VulkanProgram};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use web::{WebBackend, WebCompiler, WebProgram};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

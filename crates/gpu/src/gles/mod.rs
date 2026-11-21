@@ -323,7 +323,9 @@ impl Gles3Backend {
     /// The GL texture `name`, `width × height` texels of `format`, made by
     /// someone else (an XR runtime's swapchain image) as a texture passes
     /// draw into, upright as GL presents (bottom row first): destroying it
-    /// lets go of the backend's framebuffers for it, not of `name`.
+    /// lets go of the backend's framebuffers for it, not of `name`. A
+    /// [`TextureFormat::Depth32Float`] one serves as a pass's depth, which
+    /// the pass then keeps rather than discards.
     pub fn adopt_gl_texture(
         &mut self,
         name: u32,
@@ -838,13 +840,21 @@ impl Gles3Backend {
         for (k, c) in commands.iter().enumerate() {
             self.draw(c, first + k, [width, height], flip, turns, &mut bound, slot);
         }
+        // An adopted depth is its owner's to read once the pass is done.
+        let keep_depth = pass
+            .depth
+            .and_then(|d| self.textures.get(d.texture.into()))
+            .is_some_and(|t| t.adopted);
         // SAFETY: the context is current and `fbo` bound; the depth is
-        // transient, so its contents are invalidated rather than stored, and
-        // the 2D passes after it run with no depth test or culling.
+        // transient, so its contents are invalidated rather than stored
+        // (unless kept), and the 2D passes after it run with no depth test
+        // or culling.
         unsafe {
             if pass.depth.is_some() {
-                let attachment = [GL_DEPTH_ATTACHMENT];
-                (gl.glInvalidateFramebuffer)(GL_FRAMEBUFFER, 1, attachment.as_ptr());
+                if !keep_depth {
+                    let attachment = [GL_DEPTH_ATTACHMENT];
+                    (gl.glInvalidateFramebuffer)(GL_FRAMEBUFFER, 1, attachment.as_ptr());
+                }
                 (gl.glDisable)(GL_DEPTH_TEST);
                 (gl.glDisable)(GL_CULL_FACE);
             }

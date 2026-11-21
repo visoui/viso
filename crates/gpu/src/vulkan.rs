@@ -59,7 +59,7 @@ use std::ffi::CString;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use ash::vk;
+use ash::vk::{self, Handle};
 use ash::{ext, khr};
 use viso_handle::{ExternalHold, ExternalImage, RawWindowHandle};
 
@@ -143,6 +143,24 @@ struct VulkanTexture {
     layer_ids: Vec<TextureId>,
     /// A layer of an array, whose image and memory are the array's.
     borrowed: bool,
+    /// Made by someone else ([`VulkanBackend::adopt_vk_image`]): its image
+    /// is not destroyed with it, and it rests as an attachment.
+    adopted: bool,
+}
+
+impl VulkanTexture {
+    /// The layout the texture rests in between commands: a depth render
+    /// target and an adopted image as attachments (where their owner hands
+    /// them over and takes them back), every other sampled.
+    fn rest(&self) -> vk::ImageLayout {
+        if aspect_of(self.format) == vk::ImageAspectFlags::DEPTH && self.render_target {
+            vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        } else if self.adopted {
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+        } else {
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+        }
+    }
 }
 
 /// What a texture pictures are converted into keeps: its UNORM view, the
@@ -302,6 +320,8 @@ struct RenderPassEntry {
     depth: Option<vk::Format>,
     /// Draws both layers of its attachments, a view each.
     views: bool,
+    /// Stores its depth rather than discarding it.
+    keep_depth: bool,
     pass: vk::RenderPass,
 }
 
@@ -425,6 +445,60 @@ impl Default for VulkanBackend {
     }
 }
 
+/// What makes the instance and device a backend opened through it
+/// ([`VulkanBackend::open_with`]) runs on, in place of the loader: an
+/// OpenXR runtime (`XR_KHR_vulkan_enable2`), which adds what it needs to
+/// each create info and picks the physical device.
+///
+/// Handles are passed raw, a dispatchable one (instance, physical device,
+/// device) as its pointer.
+///
+/// # Safety
+///
+/// Each method returns a live handle made from what it was given: the
+/// instance from `info`, a `VkInstanceCreateInfo`; a physical device of
+/// `instance`; the device of `physical` from `info`, a
+/// `VkDeviceCreateInfo`, with at least the queues, extensions and features
+/// it asks for. The backend owns the instance and device and destroys them.
+pub unsafe trait VulkanHost {
+    /// Makes the instance from `info` through `get_instance_proc_addr`,
+    /// the loader's `vkGetInstanceProcAddr`.
+    fn create_instance(
+        &mut self,
+        get_instance_proc_addr: *const c_void,
+        info: *const c_void,
+    ) -> Result<*mut c_void, String>;
+
+    /// The physical device of `instance` the backend runs on.
+    fn physical_device(&mut self, instance: *mut c_void) -> Result<*mut c_void, String>;
+
+    /// Makes the device of `physical` from `info` through
+    /// `get_instance_proc_addr`.
+    fn create_device(
+        &mut self,
+        get_instance_proc_addr: *const c_void,
+        physical: *mut c_void,
+        info: *const c_void,
+    ) -> Result<*mut c_void, String>;
+}
+
+/// The handles an OpenXR session binds its graphics to
+/// (`XrGraphicsBindingVulkan2KHR`): the backend's instance, physical
+/// device and device as their pointers, and the queue it submits on.
+#[derive(Debug, Clone, Copy)]
+pub struct VulkanBinding {
+    pub instance: *mut c_void,
+    pub physical_device: *mut c_void,
+    pub device: *mut c_void,
+    pub queue_family: u32,
+    pub queue_index: u32,
+}
+
+/// A dispatchable Vulkan handle as the pointer it is.
+fn raw_pointer(handle: u64) -> *mut c_void {
+    handle as usize as *mut c_void
+}
+
 /// Record every validation error into the counter `user` points at and print
 /// every warning and error.
 unsafe extern "system" fn on_validation_message(
@@ -483,8 +557,99 @@ impl VulkanBackend {
         Self::open(std::env::var_os("VISO_VULKAN_VALIDATION").is_some())
     }
 
+    /// Create the backend on the instance and device `host` makes from the
+    /// backend's own create infos, or say which step failed. Enables the
+    /// validation layer as [`try_new`](Self::try_new) does.
+    pub fn open_with(host: &mut dyn VulkanHost) -> Result<Self, String> {
+        Self::open_through(
+            std::env::var_os("VISO_VULKAN_VALIDATION").is_some(),
+            Some(host),
+        )
+    }
+
+    /// The handles an OpenXR session binds to.
+    pub fn vulkan_binding(&self) -> VulkanBinding {
+        VulkanBinding {
+            instance: raw_pointer(self.instance.handle().as_raw()),
+            physical_device: raw_pointer(self.physical.as_raw()),
+            device: raw_pointer(self.device.handle().as_raw()),
+            queue_family: self.queue_family,
+            queue_index: 0,
+        }
+    }
+
+    /// A texture over `image`, a `VkImage` of this device made by someone
+    /// else (an OpenXR runtime's swapchain image): `width × height` texels
+    /// of `format` in `layers` layers, an array with a texture a layer
+    /// ([`GpuBackend::texture_layer`]) where there are more than one.
+    /// Passes draw into it; destroying it lets go of its views and
+    /// framebuffers, not of `image`.
+    ///
+    /// It rests as an attachment, `COLOR_ATTACHMENT_OPTIMAL` (a depth
+    /// format `DEPTH_STENCIL_ATTACHMENT_OPTIMAL`), the layout its owner
+    /// hands it over and takes it back in, so it is drawn into, read back
+    /// and written, not sampled. A pass against an adopted depth stores
+    /// it. The work drawing into it is submitted by the
+    /// [`encode`](GpuBackend::encode) that records it while no surface
+    /// frame is open.
+    ///
+    /// # Safety
+    ///
+    /// `image` is a live 2D image of this device, of `format`, at least
+    /// that large and of `layers` layers, made with color (or depth)
+    /// attachment usage, and outlives the texture; with transfer usage too
+    /// to be read back or written.
+    pub unsafe fn adopt_vk_image(
+        &mut self,
+        image: u64,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        layers: u32,
+    ) -> TextureId {
+        let image = vk::Image::from_raw(image);
+        let layers = layers.max(1);
+        let (vk_fmt, aspect) = (vk_format(format), aspect_of(format));
+        let texture = |view, at: (u32, u32), borrowed| VulkanTexture {
+            image,
+            memory: vk::DeviceMemory::null(),
+            view,
+            format,
+            width: width.max(1),
+            height: height.max(1),
+            render_target: true,
+            framebuffer: vk::Framebuffer::null(),
+            depth_framebuffer: None,
+            converted: None,
+            layers: at,
+            layer_ids: Vec::new(),
+            borrowed,
+            adopted: true,
+        };
+        let mut layer_ids = Vec::new();
+        if layers > 1 {
+            for k in 0..layers {
+                let view = self.create_layer_view(image, vk_fmt, aspect, (k, 1));
+                layer_ids.push(self.textures.insert(texture(view, (k, 1), true)).into());
+            }
+        }
+        let view = self.create_layer_view(image, vk_fmt, aspect, (0, layers));
+        let mut whole = texture(view, (0, layers), false);
+        whole.layer_ids = layer_ids;
+        self.textures.insert(whole).into()
+    }
+
     /// Create the backend, or say which step failed.
     fn open(validation: bool) -> Result<Self, String> {
+        Self::open_through(validation, None)
+    }
+
+    /// Create the backend, its instance and device made by `host` where
+    /// there is one, or say which step failed.
+    fn open_through(
+        validation: bool,
+        mut host: Option<&mut dyn VulkanHost>,
+    ) -> Result<Self, String> {
         // SAFETY: loading the system Vulkan loader runs its initialisers, which
         // is the documented way to reach Vulkan; nothing else is loaded.
         let entry = unsafe { ash::Entry::load() }
@@ -555,16 +720,29 @@ impl VulkanBackend {
             .application_name(c"viso")
             .engine_name(c"viso")
             .api_version(api_version);
-        let create = |enabled: &[*const c_char], layers: &[*const c_char]| {
+        let gipa = entry.static_fn().get_instance_proc_addr as *const c_void;
+        let mut create = |enabled: &[*const c_char], layers: &[*const c_char]| {
             let info = vk::InstanceCreateInfo::default()
                 .flags(flags)
                 .application_info(&app)
                 .enabled_extension_names(enabled)
                 .enabled_layer_names(layers);
-            // SAFETY: every extension and layer name was enumerated as
-            // available and is a 'static NUL-terminated string; `info` borrows
-            // live locals.
-            unsafe { entry.create_instance(&info, None) }
+            let Some(host) = host.as_deref_mut() else {
+                // SAFETY: every extension and layer name was enumerated as
+                // available and is a 'static NUL-terminated string; `info`
+                // borrows live locals.
+                return unsafe { entry.create_instance(&info, None) }.map_err(|e| e.to_string());
+            };
+            let raw =
+                host.create_instance(gipa, (&info as *const vk::InstanceCreateInfo).cast())?;
+            // SAFETY: the host made `raw` from `info` through this loader
+            // (`VulkanHost`'s contract).
+            Ok(unsafe {
+                ash::Instance::load(
+                    entry.static_fn(),
+                    vk::Instance::from_raw(raw as usize as u64),
+                )
+            })
         };
         let instance = if validation {
             // A layer that is listed but whose library does not load (a
@@ -603,7 +781,18 @@ impl VulkanBackend {
             (loader, messenger)
         });
 
-        let (physical, queue_family) = match pick_physical_device(&instance) {
+        let picked = match host.as_deref_mut() {
+            Some(host) => host
+                .physical_device(raw_pointer(instance.handle().as_raw()))
+                .and_then(|raw| {
+                    let pd = vk::PhysicalDevice::from_raw(raw as usize as u64);
+                    graphics_family(&instance, pd)
+                        .map(|family| (pd, family))
+                        .ok_or_else(|| "the host's device has no graphics queue".to_string())
+                }),
+            None => pick_physical_device(&instance),
+        };
+        let (physical, queue_family) = match picked {
             Ok(picked) => picked,
             Err(why) => {
                 // SAFETY: nothing was created from `instance` except the messenger,
@@ -736,10 +925,29 @@ impl VulkanBackend {
                 .push_next(&mut present_id_on)
                 .push_next(&mut present_wait_on);
         }
-        // SAFETY: `queue_family` has a graphics queue on `physical`, and every
-        // extension was enumerated as supported by it.
-        let device = unsafe { instance.create_device(physical, &device_info, None) }
-            .map_err(|e| format!("cannot create the device: {e}"))?;
+        let device = match host.as_deref_mut() {
+            Some(host) => {
+                let raw = host
+                    .create_device(
+                        gipa,
+                        raw_pointer(physical.as_raw()),
+                        (&device_info as *const vk::DeviceCreateInfo<'_>).cast(),
+                    )
+                    .map_err(|e| format!("cannot create the device: {e}"))?;
+                // SAFETY: the host made `raw` of `physical` from
+                // `device_info` (`VulkanHost`'s contract).
+                unsafe {
+                    ash::Device::load(
+                        instance.fp_v1_0(),
+                        vk::Device::from_raw(raw as usize as u64),
+                    )
+                }
+            }
+            // SAFETY: `queue_family` has a graphics queue on `physical`, and
+            // every extension was enumerated as supported by it.
+            None => unsafe { instance.create_device(physical, &device_info, None) }
+                .map_err(|e| format!("cannot create the device: {e}"))?,
+        };
         // SAFETY: queue 0 of `queue_family` was requested above.
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         // SAFETY: `physical` belongs to `instance`.
@@ -891,6 +1099,7 @@ impl VulkanBackend {
         self.ensure_recording();
         let tex = self.texture(id);
         let (image, width, height, layers) = (tex.image, tex.width, tex.height, tex.layers);
+        let rest = tex.rest();
         let size = tex.format.data_size(width, height) as u64;
         let aspect = aspect_of(tex.format);
         let (buffer, memory, ptr) =
@@ -907,8 +1116,8 @@ impl VulkanBackend {
                 depth: 1,
             });
         // SAFETY: `cmd` is in the recording state; `image` is a live texture
-        // resting in SHADER_READ_ONLY_OPTIMAL with TRANSFER_SRC usage, and
-        // `buffer` holds `size` bytes, the whole mip 0 of its first layer.
+        // resting in `rest` with TRANSFER_SRC usage, and `buffer` holds
+        // `size` bytes, the whole mip 0 of its first layer.
         unsafe {
             transition_layers(
                 &self.device,
@@ -916,7 +1125,7 @@ impl VulkanBackend {
                 image,
                 aspect,
                 layers,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                rest,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             );
             self.device.cmd_copy_image_to_buffer(
@@ -933,7 +1142,7 @@ impl VulkanBackend {
                 aspect,
                 layers,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                rest,
             );
             let to_host = vk::MemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
@@ -979,7 +1188,7 @@ impl VulkanBackend {
         bytes: &[u8],
     ) {
         let t = self.texture(id);
-        let (image, aspect) = (t.image, aspect_of(t.format));
+        let (image, aspect, rest) = (t.image, aspect_of(t.format), t.rest());
         self.ensure_recording();
         let (buffer, offset) = self.stage(bytes);
         let cmd = self.slots[self.slot].upload;
@@ -999,16 +1208,16 @@ impl VulkanBackend {
                 height: h,
                 depth: 1,
             });
-        // SAFETY: `cmd` is recording; the texture rests in
-        // SHADER_READ_ONLY_OPTIMAL and returns to it; the staged bytes cover the
-        // tightly packed `w`×`h` region.
+        // SAFETY: `cmd` is recording; the texture rests in `rest` and
+        // returns to it; the staged bytes cover the tightly packed `w`×`h`
+        // region.
         unsafe {
             transition(
                 &self.device,
                 cmd,
                 image,
                 aspect,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                rest,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             );
             self.device.cmd_copy_buffer_to_image(
@@ -1024,7 +1233,7 @@ impl VulkanBackend {
                 image,
                 aspect,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                rest,
             );
         }
     }
@@ -1174,6 +1383,7 @@ impl VulkanBackend {
                 layers: (0, layers),
                 layer_ids: Vec::new(),
                 borrowed: false,
+                adopted: false,
             })
             .into()
     }
@@ -1991,18 +2201,37 @@ impl VulkanBackend {
         depth: Option<vk::Format>,
         views: bool,
     ) -> vk::RenderPass {
+        self.pass_of(format, clear, depth, views, false)
+    }
+
+    /// [`views_pass`](Self::views_pass), storing its depth where
+    /// `keep_depth` says so rather than discarding it.
+    fn pass_of(
+        &mut self,
+        format: vk::Format,
+        clear: bool,
+        depth: Option<vk::Format>,
+        views: bool,
+        keep_depth: bool,
+    ) -> vk::RenderPass {
         if let Some(e) = self.render_passes.iter().find(|e| {
-            e.format == format && e.clear == clear && e.depth == depth && e.views == views
+            e.format == format
+                && e.clear == clear
+                && e.depth == depth
+                && e.views == views
+                && e.keep_depth == keep_depth
         }) {
             return e.pass;
         }
         // SAFETY: the device is live, and has multiview where `views` is set.
-        let pass = unsafe { create_render_pass(&self.device, format, clear, depth, views) };
+        let pass =
+            unsafe { create_render_pass(&self.device, format, clear, depth, views, keep_depth) };
         self.render_passes.push(RenderPassEntry {
             format,
             clear,
             depth,
             views,
+            keep_depth,
             pass,
         });
         pass
@@ -2933,6 +3162,8 @@ impl VulkanBackend {
             let t = self.texture(d.texture);
             (d, t.image, t.view, vk_format(t.format), t.layers)
         });
+        // An adopted depth is its owner's to read once the pass is done.
+        let keep_depth = pass.depth.is_some_and(|d| self.texture(d.texture).adopted);
         let views = matches!(pass.target, RenderTarget::Views(_));
         let (image, aspect, framebuffer, extent, format, texture) = match pass.target {
             RenderTarget::Surface(_) if depth.is_some() => {
@@ -3019,10 +3250,10 @@ impl VulkanBackend {
                 let old = if clear {
                     vk::ImageLayout::UNDEFINED
                 } else {
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                    t.rest()
                 };
-                // SAFETY: `cmd` is recording; the texture rests in
-                // SHADER_READ_ONLY_OPTIMAL between commands.
+                // SAFETY: `cmd` is recording; the texture rests in its
+                // resting layout between commands.
                 unsafe {
                     transition_layers(
                         &self.device,
@@ -3047,7 +3278,10 @@ impl VulkanBackend {
                 )
             }
         };
-        let layers = texture.map_or((0, 1), |id| self.texture(id).layers);
+        let (layers, rest) = texture.map_or(((0, 1), vk::ImageLayout::UNDEFINED), |id| {
+            let t = self.texture(id);
+            (t.layers, t.rest())
+        });
         if let Some((_, depth_image, _, _, depth_layers)) = depth {
             // SAFETY: `cmd` is recording outside a render pass; a depth
             // render target rests in DEPTH_STENCIL_ATTACHMENT_OPTIMAL. The
@@ -3065,7 +3299,7 @@ impl VulkanBackend {
                 );
             }
         }
-        let render_pass = self.views_pass(format, clear, depth.map(|d| d.3), views);
+        let render_pass = self.pass_of(format, clear, depth.map(|d| d.3), views, keep_depth);
         let clear_values = [
             vk::ClearValue {
                 color: vk::ClearColorValue {
@@ -3125,7 +3359,7 @@ impl VulkanBackend {
                     aspect,
                     layers,
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    rest,
                 );
             }
         }
@@ -3416,6 +3650,7 @@ impl GpuBackend for VulkanBackend {
                     layers: (k, 1),
                     layer_ids: Vec::new(),
                     borrowed: true,
+                    adopted: false,
                 };
                 self.textures.insert(layer).into()
             })
@@ -4401,6 +4636,15 @@ impl Drop for VulkanBackend {
     }
 }
 
+/// The first queue family of `pd` with a graphics queue.
+fn graphics_family(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Option<u32> {
+    // SAFETY: `pd` is a physical device of the live `instance`.
+    unsafe { instance.get_physical_device_queue_family_properties(pd) }
+        .iter()
+        .position(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        .map(|family| family as u32)
+}
+
 /// The best physical device with a graphics queue: discrete over integrated
 /// over anything else.
 fn pick_physical_device(instance: &ash::Instance) -> Result<(vk::PhysicalDevice, u32), String> {
@@ -4554,6 +4798,7 @@ unsafe fn create_render_pass(
     clear: bool,
     depth: Option<vk::Format>,
     views: bool,
+    keep_depth: bool,
 ) -> vk::RenderPass {
     let attachments = [
         vk::AttachmentDescription::default()
@@ -4569,12 +4814,17 @@ unsafe fn create_render_pass(
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
             .initial_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL),
-        // Transient: cleared on load, discarded on store.
+        // Cleared on load; transient, discarded on store, unless kept for
+        // its owner.
         vk::AttachmentDescription::default()
             .format(depth.unwrap_or(vk::Format::D32_SFLOAT))
             .samples(vk::SampleCountFlags::TYPE_1)
             .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .store_op(if keep_depth {
+                vk::AttachmentStoreOp::STORE
+            } else {
+                vk::AttachmentStoreOp::DONT_CARE
+            })
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
             .initial_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
@@ -4849,7 +5099,14 @@ impl ProgramCompiler for VulkanCompiler {
                     None,
                 )
                 .expect("failed to create a program pipeline layout");
-            let pass = create_render_pass(device, vk_format(desc.color_format), true, None, false);
+            let pass = create_render_pass(
+                device,
+                vk_format(desc.color_format),
+                true,
+                None,
+                false,
+                false,
+            );
             let result = graphics_pipeline(
                 device,
                 self.cache,
@@ -4947,7 +5204,7 @@ unsafe fn destroy_texture(device: &ash::Device, t: VulkanTexture) {
             }
         }
         device.destroy_image_view(t.view, None);
-        if !t.borrowed {
+        if !t.borrowed && !t.adopted {
             device.destroy_image(t.image, None);
             device.free_memory(t.memory, None);
         }
