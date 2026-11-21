@@ -365,6 +365,9 @@ pub enum FilterInput {
     Reference(String),
     /// The previous primitive's result (or `SourceGraphic` for the first one).
     Previous,
+    /// `BackgroundImage` / `BackgroundAlpha`: no backdrop is kept for a
+    /// filter to read, so transparent black.
+    Background,
 }
 
 #[derive(Debug, Clone, PartialEq)]

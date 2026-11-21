@@ -440,10 +440,9 @@ fn url_filter(
 fn parse_input(v: Option<&str>, results: &[String]) -> FilterInput {
     match v.map(str::trim) {
         None | Some("") => FilterInput::Previous,
-        Some("SourceGraphic" | "BackgroundImage" | "FillPaint" | "StrokePaint") => {
-            FilterInput::SourceGraphic
-        }
-        Some("SourceAlpha" | "BackgroundAlpha") => FilterInput::SourceAlpha,
+        Some("SourceGraphic" | "FillPaint" | "StrokePaint") => FilterInput::SourceGraphic,
+        Some("SourceAlpha") => FilterInput::SourceAlpha,
+        Some("BackgroundImage" | "BackgroundAlpha") => FilterInput::Background,
         // A reference to an unknown (or later) result acts as if `in` were
         // omitted.
         Some(r) if results.iter().any(|x| x == r) => FilterInput::Reference(r.to_string()),

@@ -1,8 +1,8 @@
 //! SVG compositing drawn through the renderer's layers: a translucent
 //! group's overlaps drawn once, a soft mask by luminance, and filter graphs
 //! (drop shadows, floods composited in a shape, color matrices) as the
-//! copies of their source they draw; a vector asset keeps its layers when
-//! it is placed.
+//! copies of their source they draw, any other graph as an image; a vector
+//! asset keeps its layers when it is placed.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_render::asset::VectorScene;
@@ -155,7 +155,7 @@ fn a_flood_in_the_source_alpha_colors_its_shape() {
 }
 
 #[test]
-fn a_color_matrix_recolors_and_an_unknown_primitive_draws_unfiltered() {
+fn a_color_matrix_recolors_and_a_graph_beyond_the_layers_draws_as_an_image() {
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
         <defs><filter id="f">
             <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
@@ -168,12 +168,14 @@ fn a_color_matrix_recolors_and_an_unknown_primitive_draws_unfiltered() {
         c[2] > 250 && c[0] < 10,
         "red's channel moved to blue: {c:?}"
     );
-    let unknown = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+    // Turbulence is evaluated on the CPU: one image in place of the rect.
+    let noise = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
         <defs><filter id="f"><feTurbulence baseFrequency="0.05"/></filter></defs>
         <rect x="10" y="10" width="40" height="40" fill="red" filter="url(#f)"/>
     </svg>"#;
-    let px = Kit::new().draw(unknown);
-    assert!(at(&px, 30, 30)[0] > 250);
+    let scene = parse_svg(noise).unwrap();
+    assert_eq!(scene.images.len(), 1);
+    assert!(matches!(scene.prims.as_slice(), [Primitive::Image(_)]));
 }
 
 #[test]

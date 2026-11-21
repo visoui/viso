@@ -32,8 +32,12 @@
 //! for `SourceAlpha` or a flood composited `in` it, shifted by offsets),
 //! blurred, recolored by a color matrix or a linear component transfer and
 //! blended, beside flood rects; blur, offset, flood, merge, blend, color
-//! matrix, drop shadow and `over`/`in` composites lower this way. A graph
-//! using anything else draws its content unfiltered.
+//! matrix, drop shadow and `over`/`in` composites lower this way, staying
+//! sharp at any scale. Any other graph is evaluated on the CPU
+//! (`filter_raster`): its content is rasterized at [`FILTER_SCALE`] pixels a
+//! document pixel (coarser where the region would pass
+//! [`FILTER_MAX_PIXELS`]), the graph run over those pixels, and the result
+//! drawn as one image over the filter region, its raster among the scene's.
 //!
 //! An image is decoded once into the scene's rasters ([`SvgScene::images`])
 //! and drawn as an image primitive among the paths, whose texture's index
@@ -168,11 +172,46 @@ pub struct SvgAnimation {
     decoded: Arc<std::sync::Mutex<Decoded>>,
 }
 
-/// Images decoded, by the bytes they were decoded from.
+/// What a document's lowerings keep between them: its images decoded, by
+/// the bytes they were decoded from, and the filters last evaluated on the
+/// CPU.
 #[derive(Debug, Default)]
-struct Decoded(Vec<(Arc<Vec<u8>>, Option<Arc<RasterImage>>)>);
+struct Decoded {
+    images: Vec<DecodedImage>,
+    filtered: Vec<Evaluated>,
+}
+
+/// An image's bytes and what they decode to, if anything.
+type DecodedImage = (Arc<Vec<u8>>, Option<Arc<RasterImage>>);
+
+/// A filter evaluated on the CPU, kept for a lowering that filters the same
+/// content the same way (a still part of an animated document).
+#[derive(Debug)]
+struct Evaluated {
+    filter: Arc<svg::Filter>,
+    ts: svg::Affine2,
+    view: Rect,
+    content: Vec<Primitive>,
+    /// The rasters `content`'s images draw, by index.
+    rasters: Vec<Arc<RasterImage>>,
+    /// What it drew and where; `None` for nothing.
+    result: Option<(Arc<RasterImage>, Rect)>,
+}
+
+/// The most raster bytes the evaluated filters keep.
+const KEPT_FILTER_BYTES: u64 = 64 << 20;
 
 impl Decoded {
+    fn keep(&mut self, evaluated: Evaluated) {
+        self.filtered.push(evaluated);
+        let bytes = |e: &Evaluated| e.result.as_ref().map_or(0, |(r, _)| r.texture_bytes());
+        while self.filtered.len() > 1
+            && self.filtered.iter().map(bytes).sum::<u64>() > KEPT_FILTER_BYTES
+        {
+            self.filtered.remove(0);
+        }
+    }
+
     /// The image `kind`'s bytes decode to, once; `None` where they do not.
     fn get(&mut self, kind: &svg::ImageKind) -> Option<Arc<RasterImage>> {
         let bytes = match kind {
@@ -183,14 +222,14 @@ impl Decoded {
         };
         // Each drawing of an image decodes its URL into bytes of its own.
         if let Some((_, image)) = self
-            .0
+            .images
             .iter()
             .find(|(b, _)| Arc::ptr_eq(b, bytes) || b == bytes)
         {
             return image.clone();
         }
         let image = crate::asset::decode_raster(bytes).ok().map(Arc::new);
-        self.0.push((Arc::clone(bytes), image.clone()));
+        self.images.push((Arc::clone(bytes), image.clone()));
         image
     }
 }
@@ -268,6 +307,8 @@ use viso_math::{ExtendMode, InterpolationSpace, Srgb};
 
 use viso_svg::tree as svg;
 
+mod filter_raster;
+
 /// Lower every representable path of `tree` as it shows at `time`
 /// seconds, in paint order.
 fn lower_tree_at(
@@ -282,6 +323,7 @@ fn lower_tree_at(
     };
     let mut cx = Walk {
         time,
+        view: Rect::new(0.0, 0.0, tree.size.0, tree.size.1),
         out: &mut prims,
         images: &mut images,
     };
@@ -308,12 +350,19 @@ impl Images<'_> {
         };
         Some(at as u32)
     }
+
+    /// `image`, numbered as a raster of its own.
+    fn push(&mut self, image: Arc<RasterImage>) -> u32 {
+        self.used.push(image);
+        (self.used.len() - 1) as u32
+    }
 }
 
-/// What a walk carries: the time it samples animations at, where its
-/// primitives go and the images they draw.
+/// What a walk carries: the time it samples animations at, the document's
+/// box, where its primitives go and the images they draw.
 struct Walk<'a, 'd> {
     time: f32,
+    view: Rect,
     out: &'a mut Vec<Primitive>,
     images: &'a mut Images<'d>,
 }
@@ -492,6 +541,7 @@ fn walk_group(
     {
         let mut sub = Walk {
             time: cx.time,
+            view: cx.view,
             out: &mut content,
             images: &mut *cx.images,
         };
@@ -511,12 +561,17 @@ fn walk_group(
         return;
     }
     for filter in &group.filters {
-        if let Some(filtered) = filtered(&content, filter, &ts) {
+        if let Some(filtered) =
+            filtered(&content, filter, &ts).or_else(|| raster_filtered(&content, filter, &ts, cx))
+        {
             content = filtered;
         }
     }
+    if content.is_empty() {
+        return;
+    }
     if let Some(mask) = &group.mask {
-        content = masked(content, mask, &ts, cx.time, cx.images);
+        content = masked(content, mask, &ts, cx.view, cx.time, cx.images);
         if content.is_empty() {
             return;
         }
@@ -840,6 +895,7 @@ fn masked(
     content: Vec<Primitive>,
     mask: &svg::Mask,
     ts: &svg::Affine2,
+    view: Rect,
     time: f32,
     images: &mut Images<'_>,
 ) -> Vec<Primitive> {
@@ -856,12 +912,13 @@ fn masked(
         Some(&rect),
         &mut Walk {
             time,
+            view,
             out: &mut coverage,
             images: &mut *images,
         },
     );
     if let Some(inner) = &mask.mask {
-        coverage = masked(coverage, inner, ts, time, images);
+        coverage = masked(coverage, inner, ts, view, time, images);
     }
     if coverage.is_empty() {
         return Vec::new();
@@ -983,6 +1040,7 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                 svg::FilterInput::Previous => {
                     previous.clone().unwrap_or_else(|| vec![FilterDraw::SOURCE])
                 }
+                svg::FilterInput::Background => Vec::new(),
             })
         };
         let out: Vec<FilterDraw> = match &prim.kind {
@@ -1289,6 +1347,287 @@ fn filtered(
     } else {
         out
     })
+}
+
+/// Raster pixels a document pixel that a filter evaluated on the CPU is
+/// drawn at: fine enough to stay sharp when the document is drawn at twice
+/// its size.
+pub const FILTER_SCALE: f32 = 2.0;
+
+/// The most pixels the canvas of a filter evaluated on the CPU holds; a
+/// larger region is evaluated at the finest scale under [`FILTER_SCALE`]
+/// that keeps within it.
+pub const FILTER_MAX_PIXELS: u32 = 4 << 20;
+
+/// The widest and tallest such a canvas is.
+const FILTER_MAX_SIDE: u32 = 8192;
+
+/// Where a filter evaluated on the CPU is rasterized: the canvas's pixel
+/// box, at `scale` pixels a document pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame {
+    x0: f32,
+    y0: f32,
+    width: u32,
+    height: u32,
+    scale: f32,
+}
+
+impl Frame {
+    /// The box it covers in document space.
+    fn rect(&self) -> Rect {
+        Rect::new(
+            self.x0 / self.scale,
+            self.y0 / self.scale,
+            self.width as f32 / self.scale,
+            self.height as f32 / self.scale,
+        )
+    }
+
+    /// User space under `ts` to canvas pixels.
+    fn device(&self, ts: &svg::Affine2) -> svg::Affine2 {
+        svg::Affine2::translate(-self.x0, -self.y0)
+            .pre_concat(&svg::Affine2::scale(self.scale, self.scale))
+            .pre_concat(ts)
+    }
+}
+
+/// How far, in document pixels, a filter's output can draw from what lies
+/// that far away; `None` for one that reaches anywhere (a tile).
+fn filter_reach(filter: &svg::Filter, ts: &svg::Affine2) -> Option<f32> {
+    use svg::FilterKind as K;
+    let (mut user, mut doc) = (0.0f32, 1.0f32);
+    for p in &filter.primitives {
+        match &p.kind {
+            K::GaussianBlur {
+                std_dev_x,
+                std_dev_y,
+                ..
+            } => user += 3.0 * std_dev_x.max(*std_dev_y),
+            K::Offset { dx, dy, .. } => user += dx.hypot(*dy),
+            K::DropShadow {
+                dx,
+                dy,
+                std_dev_x,
+                std_dev_y,
+                ..
+            } => user += dx.hypot(*dy) + 3.0 * std_dev_x.max(*std_dev_y),
+            K::Morphology { rx, ry, .. } => user += rx.max(*ry),
+            K::DisplacementMap { scale, .. } => user += scale.abs() * 0.5,
+            K::ConvolveMatrix {
+                order_x, order_y, ..
+            } => doc += (*order_x).max(*order_y) as f32,
+            K::DiffuseLighting { .. } | K::SpecularLighting { .. } => doc += 1.0,
+            K::Tile { .. } => return None,
+            _ => {}
+        }
+    }
+    Some(user * ts.max_scale() + doc)
+}
+
+/// The canvas `filter` under `ts` is evaluated on: its region's box, cut to
+/// what can reach the document's box `view`, at [`FILTER_SCALE`] or as fine
+/// as [`FILTER_MAX_PIXELS`] allows; `None` where it covers nothing.
+fn filter_frame(filter: &svg::Filter, ts: &svg::Affine2, view: Rect) -> Option<Frame> {
+    let region = filter.region.transform_bounds(ts);
+    let area = match filter_reach(filter, ts) {
+        Some(reach) => region.intersect(view.inflate(reach)),
+        None => region,
+    };
+    if !area.is_finite() || area.w <= 0.0 || area.h <= 0.0 {
+        return None;
+    }
+    let (most, side) = (FILTER_MAX_PIXELS as f32, FILTER_MAX_SIDE as f32);
+    let mut scale = FILTER_SCALE
+        .min((most / (area.w * area.h)).sqrt())
+        .min(side / area.w)
+        .min(side / area.h);
+    loop {
+        let x0 = (area.x * scale).floor();
+        let y0 = (area.y * scale).floor();
+        let w = ((area.x + area.w) * scale).ceil() - x0;
+        let h = ((area.y + area.h) * scale).ceil() - y0;
+        if (w * h <= most && w <= side && h <= side) || scale < 1e-6 {
+            return Some(Frame {
+                x0,
+                y0,
+                width: (w as u32).max(1),
+                height: (h as u32).max(1),
+                scale,
+            });
+        }
+        scale *= 0.99;
+    }
+}
+
+/// Whether a lowered part draws on the CPU raster with nothing outside the
+/// scene.
+fn rasterizable(prim: &Primitive) -> bool {
+    matches!(
+        prim,
+        Primitive::Path(_)
+            | Primitive::Image(_)
+            | Primitive::Layer(_)
+            | Primitive::LayerEnd
+            | Primitive::Blend(_)
+            | Primitive::ColorEffect(_)
+            | Primitive::Isolate
+            | Primitive::ClipCorners(_)
+    )
+}
+
+/// `content` drawn on `frame`'s canvas over transparent black, its images
+/// sampling `rasters`: its pixels, color in sRGB.
+fn rasterize(
+    content: &[Primitive],
+    frame: &Frame,
+    rasters: &[Arc<RasterImage>],
+) -> Option<filter_raster::Pixmap> {
+    use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, TextureDesc};
+    let (w, h) = (frame.width, frame.height);
+    if content.is_empty() {
+        return Some(filter_raster::Pixmap::new(w, h));
+    }
+    let mut gpu = CpuRaster::new();
+    let mut prims = shifted(
+        content,
+        Point::new(-frame.x0 / frame.scale, -frame.y0 / frame.scale),
+    );
+    let mut textures: Vec<Option<TextureId>> = vec![None; rasters.len()];
+    for prim in &mut prims {
+        let Primitive::Image(draw) = prim else {
+            continue;
+        };
+        let at = draw.texture.index as usize;
+        let image = rasters.get(at)?;
+        let texture = *textures[at].get_or_insert_with(|| {
+            let t = gpu.create_texture(&TextureDesc {
+                width: image.width,
+                height: image.height,
+                format: image.format.srgb().unwrap_or(image.format),
+                render_target: false,
+                label: "svg filter image",
+            });
+            gpu.write_texture(t, 0, 0, image.width, image.height, &image.texels);
+            t
+        });
+        draw.texture = texture;
+    }
+    let surface = gpu.create_surface(RawWindowHandle::Headless, w, h);
+    let format = gpu.surface_format(surface);
+    let mut renderer = crate::Renderer::new(&mut gpu, format);
+    renderer.set_surface_size([w as f32, h as f32], frame.scale);
+    renderer.upload(&mut gpu, &prims);
+    renderer.submit(
+        &mut gpu,
+        surface,
+        [0.0; 4],
+        [w as f32 / frame.scale, h as f32 / frame.scale],
+    );
+    let mut rgba = gpu.read_pixels_bgra8(surface);
+    for p in rgba.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+    Some(filter_raster::Pixmap::from_straight_rgba8(w, h, &rgba))
+}
+
+/// `content` through `filter` under `ts`, evaluated on the CPU: one image
+/// over the filter region, or nothing where it draws nothing; `None` for
+/// content the CPU raster cannot draw.
+fn raster_filtered(
+    content: &[Primitive],
+    filter: &Arc<svg::Filter>,
+    ts: &svg::Affine2,
+    cx: &mut Walk<'_, '_>,
+) -> Option<Vec<Primitive>> {
+    if !content.iter().all(rasterizable) {
+        return None;
+    }
+    if filter.primitives.is_empty() {
+        return Some(Vec::new());
+    }
+    let Some(frame) = filter_frame(filter, ts, cx.view) else {
+        return Some(Vec::new());
+    };
+    let mut drawn: Vec<Arc<RasterImage>> = Vec::new();
+    for prim in content {
+        if let Primitive::Image(d) = prim {
+            drawn.push(Arc::clone(cx.images.used.get(d.texture.index as usize)?));
+        }
+    }
+    let kept = cx.images.decoded.filtered.iter().find(|e| {
+        Arc::ptr_eq(&e.filter, filter)
+            && e.ts == *ts
+            && e.view == cx.view
+            && e.content == content
+            && e.rasters.len() == drawn.len()
+            && e.rasters.iter().zip(&drawn).all(|(a, b)| Arc::ptr_eq(a, b))
+    });
+    let result = match kept {
+        Some(e) => e.result.clone(),
+        None => {
+            let source = rasterize(content, &frame, &cx.images.used)?;
+            let canvas = filter_raster::Canvas {
+                width: frame.width,
+                height: frame.height,
+                ts: frame.device(ts),
+                unit: frame.scale,
+            };
+            let (time, view) = (cx.time, cx.view);
+            let images = &mut *cx.images;
+            let out = filter_raster::evaluate(filter, source, &canvas, &mut |root| {
+                let mut prims = Vec::new();
+                walk_group(
+                    root,
+                    ts,
+                    1.0,
+                    None,
+                    &mut Walk {
+                        time,
+                        view,
+                        out: &mut prims,
+                        images: &mut *images,
+                    },
+                );
+                if !prims.iter().all(rasterizable) {
+                    return None;
+                }
+                rasterize(&prims, &frame, &images.used)
+            });
+            let result = if out.is_clear() {
+                None
+            } else {
+                RasterImage::from_straight_rgba8(out.width, out.height, &out.to_straight_rgba8())
+                    .ok()
+                    .map(|r| (Arc::new(r), frame.rect()))
+            };
+            cx.images.decoded.keep(Evaluated {
+                filter: Arc::clone(filter),
+                ts: *ts,
+                view: cx.view,
+                content: content.to_vec(),
+                rasters: drawn,
+                result: result.clone(),
+            });
+            result
+        }
+    };
+    let Some((raster, rect)) = result else {
+        return Some(Vec::new());
+    };
+    let index = cx.images.push(raster);
+    Some(vec![Primitive::Image(ImageDraw {
+        rect,
+        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+        tint: Rgba::new(1.0, 1.0, 1.0, 1.0),
+        texture: TextureId::new(index),
+        sampler: SamplerDesc {
+            filter: FilterMode::Linear,
+            address: AddressMode::ClampToEdge,
+        },
+        mask: None,
+        turn: 0.0,
+    })])
 }
 
 /// A filled region painted `color`, or by `paint` in its place.
