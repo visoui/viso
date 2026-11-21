@@ -1169,7 +1169,7 @@ impl PlatformApp for WebApp {
         let rect = page.canvas.get_bounding_client_rect();
         let canvas = (rect.left(), rect.top(), rect.width(), rect.height());
         if let Some(access) = page.access.borrow_mut().as_mut() {
-            access.update(&document(), delta, canvas, page.scale.get());
+            access.update(&document(), &page.canvas, delta, canvas, page.scale.get());
         }
     }
 

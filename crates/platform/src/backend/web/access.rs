@@ -11,7 +11,10 @@
 //! and a node's transform becomes its element's CSS transform: a scroll
 //! rewrites only the content's element, the rows' move with it.
 //! The mirror takes no pointer input: the canvas keeps every mouse and touch
-//! event. A screen reader's click on an element queues a click on its node;
+//! event, and the keyboard focus. The canvas owns the mirror
+//! (`aria-owns`) and names the focused node's element as its active
+//! descendant, so a screen reader follows the focus as it moves, without
+//! the DOM focus leaving the canvas. A screen reader's click on an element queues a click on its node;
 //! arrow keys on a focused slider step it.
 
 use std::collections::{HashMap, HashSet};
@@ -45,14 +48,20 @@ pub(super) struct WebAccess {
     placeholder: Option<HtmlElement>,
     mirror: TreeMirror,
     elements: HashMap<SemanticsId, HtmlElement>,
+    /// The node the canvas last named as its active descendant.
+    focus: Option<SemanticsId>,
     _listeners: Vec<Listener>,
 }
+
+/// The mirror's root element id, which the canvas owns.
+const CONTAINER_ID: &str = "viso-access";
 
 impl WebAccess {
     /// Build the mirror, still inactive, as the last child of `parent`.
     pub(super) fn attach(document: &Document, parent: &Element) -> Option<Self> {
         let container: HtmlElement = document.create_element("div").ok()?.unchecked_into();
         container.set_attribute("style", CONTAINER_STYLE).ok()?;
+        container.set_id(CONTAINER_ID);
         let placeholder: HtmlElement = document.create_element("button").ok()?.unchecked_into();
         placeholder.set_attribute("style", ELEMENT_STYLE).ok()?;
         placeholder
@@ -69,6 +78,7 @@ impl WebAccess {
             placeholder: Some(placeholder),
             mirror: TreeMirror::new(),
             elements: HashMap::new(),
+            focus: None,
             _listeners: listeners,
         })
     }
@@ -82,6 +92,7 @@ impl WebAccess {
     pub(super) fn update(
         &mut self,
         document: &Document,
+        canvas_element: &Element,
         delta: SemanticsDelta,
         canvas: (f64, f64, f64, f64),
         scale: f64,
@@ -100,6 +111,7 @@ impl WebAccess {
             let _ = style.set_property(name, &format!("{value}px"));
         }
 
+        let focus = delta.focus;
         let changes = self.mirror.apply(delta);
         for id in &changes.removed {
             if let Some(element) = self.elements.remove(id) {
@@ -147,6 +159,24 @@ impl WebAccess {
         {
             let _ = container.append_child(root);
         }
+        self.follow(canvas_element, focus);
+    }
+
+    /// Name `focus`'s element as the canvas's active descendant, when it
+    /// moved or its element was made anew.
+    fn follow(&mut self, canvas: &Element, focus: SemanticsId) {
+        let shown = self.elements.contains_key(&focus).then_some(focus);
+        if canvas.get_attribute("aria-owns").as_deref() != Some(CONTAINER_ID) {
+            let _ = canvas.set_attribute("aria-owns", CONTAINER_ID);
+        }
+        if shown == self.focus {
+            return;
+        }
+        self.focus = shown;
+        let _ = match shown {
+            Some(id) => canvas.set_attribute("aria-activedescendant", &element_id(id)),
+            None => canvas.remove_attribute("aria-activedescendant"),
+        };
     }
 
     /// The activation button was pressed: drop it and start publishing.

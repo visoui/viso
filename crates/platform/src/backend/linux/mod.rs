@@ -291,6 +291,14 @@ impl Pump {
             .push((window, access::LinuxAccess::attach(window, waker)));
     }
 
+    /// Where `window`'s content sits on screen, physical pixels.
+    #[cfg(feature = "x11")]
+    pub(crate) fn place_access(&mut self, window: WindowId, x: i32, y: i32) {
+        if let Some((_, access)) = self.access.iter_mut().find(|(w, _)| *w == window) {
+            access.set_origin(x as f32, y as f32);
+        }
+    }
+
     #[cfg(any(feature = "x11", feature = "wayland"))]
     pub(crate) fn update_access(&mut self, window: WindowId, delta: crate::SemanticsDelta) {
         if let Some((_, access)) = self.access.iter_mut().find(|(w, _)| *w == window) {

@@ -1349,6 +1349,15 @@ impl X11 {
                 let window = self.windows[i].id;
                 self.pump.push(RawEvent::Moved { window, x, y });
             }
+            if let Ok(Ok(t)) = self
+                .conn
+                .translate_coordinates(xid, self.root, 0, 0)
+                .map(|c| c.reply())
+            {
+                let window = self.windows[i].id;
+                self.pump
+                    .place_access(window, i32::from(t.dst_x), i32::from(t.dst_y));
+            }
         }
         let size = (u32::from(e.width), u32::from(e.height));
         if self.windows[i].size != size {

@@ -18,9 +18,9 @@
 //! flipped, the focus moved, live regions announced.
 //!
 //! Node `n` of window `w` lives at `/org/a11y/atspi/accessible/w<w>_<n>`.
-//! Bounds are physical pixels in the window; the window's place on screen
-//! is not known (Wayland does not say), so screen and window coordinates
-//! agree.
+//! Bounds are physical pixels in the window. Screen coordinates add the
+//! window's place on screen where the backend knows it (X11 tells it);
+//! Wayland does not say, and there screen and window coordinates agree.
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -62,6 +62,7 @@ impl LinuxAccess {
                 waker: waker.clone(),
                 mirror: TreeMirror::new(),
                 focused: false,
+                origin: (0.0, 0.0),
             });
             state.bus.is_some()
         };
@@ -90,6 +91,15 @@ impl LinuxAccess {
         let sender = bus.unique_name();
         for event in events {
             event.emit(&bus, &sender, window);
+        }
+    }
+
+    /// Where the window's content sits on screen, in physical pixels, for
+    /// what asks in screen coordinates.
+    pub(crate) fn set_origin(&mut self, x: f32, y: f32) {
+        let mut state = crate::thread::lock(&self.bridge.state);
+        if let Some(tree) = state.windows.iter_mut().find(|w| w.window == self.window) {
+            tree.origin = (x, y);
         }
     }
 
@@ -173,6 +183,8 @@ struct WindowTree {
     waker: Waker,
     mirror: TreeMirror,
     focused: bool,
+    /// The window's content origin on screen, physical pixels.
+    origin: (f32, f32),
 }
 
 impl Bridge {
@@ -919,6 +931,24 @@ impl View<'_> {
         }
     }
 
+    /// What a point or box in `coord_type` adds to one in the window: the
+    /// window's place for screen coordinates (0), nothing for window ones.
+    fn offset(&self, at: At, coord_type: u32) -> (f32, f32) {
+        match (coord_type, at) {
+            (0, At::Node(window, _)) => self.window(window).map_or((0.0, 0.0), |w| w.origin),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// `at`'s bounds in `coord_type`.
+    fn extents_in(&self, at: At, coord_type: u32) -> SemanticsRect {
+        let mut r = self.extents(at);
+        let (dx, dy) = self.offset(at, coord_type);
+        r.x += dx;
+        r.y += dy;
+        r
+    }
+
     fn deepest_at(&self, at: At, x: f32, y: f32) -> Option<At> {
         let inside =
             |r: SemanticsRect| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
@@ -952,6 +982,11 @@ impl Tree {
         .flatten()
         .unwrap_or(false)
     }
+}
+
+/// The coordinate type argument at `i`: 0 screen, 1 window, 2 parent.
+fn coord(args: &[Value], i: usize) -> u32 {
+    args.get(i).and_then(Value::as_u32).unwrap_or(1)
 }
 
 fn point(args: &[Value]) -> (f32, f32) {
@@ -1227,7 +1262,7 @@ fn answer(
             vec![Value::strs(names)]
         }
         (COMPONENT, "GetExtents") => {
-            let r = v.extents(at);
+            let r = v.extents_in(at, coord(args, 0));
             vec![Value::Struct(vec![
                 Value::I32(r.x as i32),
                 Value::I32(r.y as i32),
@@ -1236,7 +1271,7 @@ fn answer(
             ])]
         }
         (COMPONENT, "GetPosition") => {
-            let r = v.extents(at);
+            let r = v.extents_in(at, coord(args, 0));
             vec![Value::I32(r.x as i32), Value::I32(r.y as i32)]
         }
         (COMPONENT, "GetSize") => {
@@ -1245,13 +1280,15 @@ fn answer(
         }
         (COMPONENT, "Contains") => {
             let (x, y) = point(args);
-            let r = v.extents(at);
+            let r = v.extents_in(at, coord(args, 2));
             vec![Value::Bool(
                 x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height,
             )]
         }
         (COMPONENT, "GetAccessibleAtPoint") => {
             let (x, y) = point(args);
+            let (dx, dy) = v.offset(at, coord(args, 2));
+            let (x, y) = (x - dx, y - dy);
             vec![
                 v.deepest_at(at, x, y)
                     .map_or_else(|| v.null(), |c| v.reference(c)),
