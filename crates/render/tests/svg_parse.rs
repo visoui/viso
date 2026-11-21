@@ -395,18 +395,38 @@ fn a_pattern_tiles_its_content_over_the_shape() {
 }
 
 #[test]
-fn a_mask_shows_through_its_shapes_at_their_strength() {
+fn a_mask_composites_its_content_in_by_its_luminance() {
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="50">
             <rect x="0" y="0" width="50" height="50" fill="white" fill-opacity="0.5"/>
         </mask>
         <rect x="0" y="0" width="100" height="100" fill="red" mask="url(#m)"/>
     </svg>"#;
     let scene = parse_svg(svg).expect("valid svg");
+    let kinds: Vec<&str> = scene
+        .prims
+        .iter()
+        .map(|p| match p {
+            Primitive::Layer(_) => "layer",
+            Primitive::Isolate => "isolate",
+            Primitive::Blend(_) => "blend",
+            Primitive::ColorEffect(_) => "effect",
+            Primitive::Path(_) => "path",
+            Primitive::LayerEnd => "end",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "layer", "isolate", "path", "layer", "blend", "effect", "path", "path", "end", "end"
+        ]
+    );
+    // The content is cut to the mask's rect, the mask drawn over black.
     let shown = paths(&scene);
-    assert_eq!(shown.len(), 1);
-    assert!((filled_area(shown[0]) - 2500.0).abs() < 1.0);
-    let a = shown[0].fill.expect("a fill").a;
+    assert!((filled_area(shown[0]) - 5000.0).abs() < 1.0);
+    assert_eq!(shown[1].fill.expect("black").r, 0.0);
+    let a = shown[2].fill.expect("a fill").a;
     assert!((a - 0.5).abs() < 0.01, "{a}");
 }
 

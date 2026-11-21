@@ -14,7 +14,11 @@
 
 use std::sync::Arc;
 
-use crate::primitive::{GradientKind, GradientPaint, Path, PathCmd, PathPaint, Point, Rect, Rgba};
+use crate::blend::Blend;
+use crate::color_effect::{ColorEffect, ColorMatrix};
+use crate::primitive::{
+    GradientKind, GradientPaint, LayerClip, Path, PathCmd, PathPaint, Point, Primitive, Rect, Rgba,
+};
 
 pub use viso_image::raster::{
     AssetError, MAX_DIMENSION, MAX_PIXELS, RasterImage, Texels, decode_raster, decode_raster_asset,
@@ -35,18 +39,179 @@ pub enum DecodedAsset {
 }
 
 /// A vector asset: filled and stroked paths in its own space, `(0, 0)` its
-/// top-left and `size` its natural extent.
+/// top-left and `size` its natural extent, and the layers that composite
+/// runs of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VectorScene {
     pub paths: Arc<[Path]>,
     pub size: [f32; 2],
+    /// In the order they open, one inside another after it.
+    pub layers: Arc<[VectorLayer]>,
+}
+
+/// A layer over a run of a vector scene's paths: what lies under it drawn
+/// offscreen where it asks for it, cut to its clip, recolored, blurred and
+/// composited by its blend at its opacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VectorLayer {
+    /// The paths it holds: from `first` up to `end`.
+    pub first: u32,
+    pub end: u32,
+    /// Its clip, in the scene's space.
+    pub clip: Rect,
+    pub opacity: f32,
+    /// Its content's blur, in the scene's units.
+    pub blur: f32,
+    pub matrix: Option<ColorMatrix>,
+    pub blend: Blend,
+    pub isolate: bool,
 }
 
 impl VectorScene {
+    /// The scene of `paths`, `size` its natural extent, no layers.
+    pub fn new(paths: impl Into<Arc<[Path]>>, size: [f32; 2]) -> VectorScene {
+        VectorScene {
+            paths: paths.into(),
+            size,
+            layers: Arc::from([]),
+        }
+    }
+
+    /// The scene of `prims`: their paths, and their layers' runs, markers
+    /// and clips (other primitives are dropped).
+    pub fn of_primitives(prims: Vec<Primitive>, size: [f32; 2]) -> VectorScene {
+        let mut paths = Vec::new();
+        let mut layers: Vec<VectorLayer> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        // Markers follow their layer before its content.
+        let mut marking = false;
+        for prim in prims {
+            match prim {
+                Primitive::Path(path) => {
+                    marking = false;
+                    paths.push(*path);
+                }
+                Primitive::Layer(l) => {
+                    open.push(layers.len());
+                    layers.push(VectorLayer {
+                        first: paths.len() as u32,
+                        end: paths.len() as u32,
+                        clip: l.clip,
+                        opacity: l.opacity,
+                        blur: l.blur_sigma,
+                        matrix: None,
+                        blend: Blend::SrcOver,
+                        isolate: false,
+                    });
+                    marking = true;
+                }
+                // A scene's effects are matrices (gamma has no vector source).
+                Primitive::ColorEffect(e) if marking => {
+                    if let ColorEffect::ColorMatrix(m) = *e {
+                        let layer = layers.last_mut().expect("a layer is open");
+                        layer.matrix = Some(layer.matrix.map_or(m, |o| o.then(&m)));
+                    }
+                }
+                Primitive::Blend(b) if marking => {
+                    layers.last_mut().expect("a layer is open").blend = b;
+                }
+                Primitive::Isolate if marking => {
+                    layers.last_mut().expect("a layer is open").isolate = true;
+                }
+                Primitive::LayerEnd => {
+                    marking = false;
+                    if let Some(at) = open.pop() {
+                        let end = paths.len() as u32;
+                        if end == layers[at].first {
+                            // Empty, and so is everything opened inside it.
+                            layers.truncate(at);
+                        } else {
+                            layers[at].end = end;
+                        }
+                    }
+                }
+                _ => marking = false,
+            }
+        }
+        // Left open, a layer holds the rest.
+        for at in open {
+            layers[at].end = paths.len() as u32;
+        }
+        layers.retain(|l| l.end > l.first);
+        VectorScene {
+            paths: paths.into(),
+            size,
+            layers: layers.into(),
+        }
+    }
+
     /// About the bytes it holds.
     pub fn bytes(&self) -> u64 {
         let cmds: usize = self.paths.iter().map(|p| p.cmds.capacity()).sum();
-        (self.paths.len() * size_of::<Path>() + cmds * size_of::<PathCmd>()) as u64
+        (self.paths.len() * size_of::<Path>()
+            + cmds * size_of::<PathCmd>()
+            + self.layers.len() * size_of::<VectorLayer>()) as u64
+    }
+
+    /// Its paths and layers placed into `rect` as [`place`](Self::place)
+    /// places them, appended to `out` in paint order.
+    pub fn place_into(&self, rect: Rect, tint: Option<Rgba>, out: &mut Vec<Primitive>) {
+        if self.layers.is_empty() {
+            out.extend(self.place(rect, tint).map(Primitive::from));
+            return;
+        }
+        let sx = if self.size[0] > 0.0 {
+            rect.w / self.size[0]
+        } else {
+            0.0
+        };
+        let sy = if self.size[1] > 0.0 {
+            rect.h / self.size[1]
+        } else {
+            0.0
+        };
+        let scale = (sx * sy).abs().sqrt();
+        let mut open: Vec<u32> = Vec::new();
+        let mut next = 0usize;
+        for (i, path) in self.place(rect, tint).enumerate() {
+            let i = i as u32;
+            while open.last().is_some_and(|&end| end <= i) {
+                open.pop();
+                out.push(Primitive::LayerEnd);
+            }
+            while let Some(l) = self.layers.get(next).filter(|l| l.first == i) {
+                next += 1;
+                let (x0, x1) = (rect.x + l.clip.x * sx, rect.x + (l.clip.x + l.clip.w) * sx);
+                let (y0, y1) = (rect.y + l.clip.y * sy, rect.y + (l.clip.y + l.clip.h) * sy);
+                out.push(Primitive::Layer(LayerClip {
+                    clip: Rect {
+                        x: x0.min(x1),
+                        y: y0.min(y1),
+                        w: (x1 - x0).abs(),
+                        h: (y1 - y0).abs(),
+                    },
+                    opacity: l.opacity,
+                    blur_sigma: l.blur * scale,
+                    backdrop_sigma: 0.0,
+                }));
+                if l.blend != Blend::SrcOver {
+                    out.push(Primitive::Blend(l.blend));
+                }
+                if let Some(m) = l.matrix {
+                    out.push(Primitive::ColorEffect(Box::new(ColorEffect::ColorMatrix(
+                        m,
+                    ))));
+                }
+                if l.isolate {
+                    out.push(Primitive::Isolate);
+                }
+                open.push(l.end);
+            }
+            out.push(Primitive::from(path));
+        }
+        for _ in open {
+            out.push(Primitive::LayerEnd);
+        }
     }
 
     /// Its paths placed into `rect`, stretched to fill it, each color multiplied
@@ -190,10 +355,7 @@ mod tests {
             shadow: None,
             paint: Default::default(),
         };
-        let scene = VectorScene {
-            paths: Arc::from(vec![path]),
-            size: [10.0, 20.0],
-        };
+        let scene = VectorScene::new(vec![path], [10.0, 20.0]);
         let rect = Rect {
             x: 100.0,
             y: 50.0,

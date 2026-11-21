@@ -10,19 +10,31 @@
 //! to the path's [`PathPaint`] (its spread as the extend, interpolated in
 //! sRGB), and its stroke cap/join/miter mapped onto [`Stroke`].
 //!
-//! Group opacity is multiplied into each descendant's paint alpha (exact for
-//! non-overlapping content). A radial gradient draws as a circle about its
-//! end circle's center, its focal point and any stretch left out.
+//! A translucent group whose parts cannot overlap (a lone fill or stroke,
+//! or parts whose boxes are apart) takes its opacity into their paints;
+//! otherwise it draws as one offscreen layer at that opacity, as does a
+//! group with a blend mode or `isolation`. A radial gradient draws as a
+//! circle about its end circle's center, its focal point and any stretch
+//! left out.
 //!
 //! Clipping is done on the geometry: a clip path's children union into a
 //! region (each by its clip rule), nested clips intersect it, and every path
 //! under it is cut to it ([`boolean`](crate::path::boolean)), its stroke as
-//! the outline the stroke covers. A mask clips to its region and the shapes
-//! it paints, its content's strongest luminance (or alpha) scaling the
-//! opacity under it. A pattern paint tiles its content over the shape, each
-//! tile cut to the tile and the shape. An even-odd fill is turned into loops
-//! that fill alike under the renderer's rule. Images, text and filters are
-//! skipped (a filtered group's content still renders).
+//! the outline the stroke covers. A mask is a soft one: the group draws
+//! isolated, cut to the mask's rect, and its content composites in by the
+//! mask content's luminance (drawn over black, its color turned to alpha) or
+//! alpha. A pattern paint tiles its content over the shape, each tile cut to
+//! the tile and the shape. An even-odd fill is turned into loops that fill
+//! alike under the renderer's rule.
+//!
+//! A filter's graph is evaluated into the copies of its source it draws:
+//! each a layer over the filter region, its content the group's (recolored
+//! for `SourceAlpha` or a flood composited `in` it, shifted by offsets),
+//! blurred, recolored by a color matrix or a linear component transfer and
+//! blended, beside flood rects; blur, offset, flood, merge, blend, color
+//! matrix, drop shadow and `over`/`in` composites lower this way. A graph
+//! using anything else draws its content unfiltered. Images and text are
+//! skipped.
 
 use viso_math::{Point as MPoint, Rect};
 
@@ -96,18 +108,7 @@ impl SvgScene {
     /// [`VectorScene::place`](crate::asset::VectorScene::place) stretches
     /// into a node's box.
     pub fn into_vector(self) -> crate::asset::VectorScene {
-        let paths: Vec<crate::primitive::Path> = self
-            .prims
-            .into_iter()
-            .filter_map(|prim| match prim {
-                Primitive::Path(path) => Some(*path),
-                _ => None,
-            })
-            .collect();
-        crate::asset::VectorScene {
-            paths: paths.into(),
-            size: [self.size.0, self.size.1],
-        }
+        crate::asset::VectorScene::of_primitives(self.prims, [self.size.0, self.size.1])
     }
 }
 
@@ -209,10 +210,12 @@ fn visit_groups(g: &svg::Group, f: &mut dyn FnMut(&svg::Group)) {
 
 use std::sync::Arc;
 
+use crate::blend::Blend;
+use crate::color_effect::{ColorEffect, ColorMatrix};
 use crate::path::{BoolOp, FillRule, OffsetJoin, boolean, stroke_outline};
 use crate::primitive::{
-    DashPattern, GradientPaint, GradientStop, LineCap, LineJoin, Path, PathCmd, PathPaint, Point,
-    Primitive, Rgba, Stroke, StrokeAlign,
+    DashPattern, GradientPaint, GradientStop, LayerClip, LineCap, LineJoin, Path, PathCmd,
+    PathPaint, Point, Primitive, Rgba, Stroke, StrokeAlign,
 };
 use viso_math::{ExtendMode, InterpolationSpace, Srgb};
 
@@ -329,77 +332,6 @@ fn clip_region(clip: &svg::ClipPath, ts: &svg::Affine2) -> Region {
     }
 }
 
-/// The region a mask shows through, under `ts`, and how strongly: its rect
-/// cut to the shapes its content paints, and its content's strongest
-/// luminance (or alpha) times opacity.
-fn mask_region(mask: &svg::Mask, ts: &svg::Affine2) -> (Region, f32) {
-    let r = mask.rect;
-    let rect = lower_rect(r.x, r.y, r.w, r.h, ts);
-    let mut shapes: Region = Vec::new();
-    let mut strength = 0.0f32;
-    let mut paint_of = |paint: &svg::Paint, opacity: f32| {
-        let (c, a) = match paint {
-            svg::Paint::Color(c) => (*c, c.a as f32 / 255.0),
-            svg::Paint::LinearGradient(g) => match g.stops.iter().max_by_key(|s| s.color.a) {
-                Some(s) => (s.color, s.color.a as f32 / 255.0),
-                None => return,
-            },
-            svg::Paint::RadialGradient(g) => match g.stops.iter().max_by_key(|s| s.color.a) {
-                Some(s) => (s.color, s.color.a as f32 / 255.0),
-                None => return,
-            },
-            svg::Paint::Pattern(_) => (svg::Color::new(255, 255, 255, 255), 1.0),
-        };
-        let lum = match mask.kind {
-            svg::MaskType::Luminance => {
-                let lin = Srgb::from_u8(c.r, c.g, c.b, 255).into_linear_straight();
-                0.2125 * lin.r + 0.7154 * lin.g + 0.0721 * lin.b
-            }
-            svg::MaskType::Alpha => 1.0,
-        };
-        strength = strength.max(lum * a * opacity);
-    };
-    mask.root.for_each_path(ts, &mut |p, m| {
-        if let Some(f) = &p.fill {
-            paint_of(&f.paint, f.opacity);
-            let geometry = lower_geometry(&p.data, m);
-            shapes = boolean(
-                &shapes,
-                FillRule::NonZero,
-                &geometry,
-                rule(f.rule),
-                BoolOp::Union,
-                CUT_TOLERANCE,
-            );
-        }
-        if let Some(st) = &p.stroke {
-            paint_of(&st.paint, st.opacity);
-            let outline = stroke_outline(
-                &lower_geometry(&p.data, m),
-                st.width * m.mean_scale(),
-                map_cap(st.cap),
-                offset_join(st.join, st.miter_limit),
-                CUT_TOLERANCE,
-            );
-            shapes = boolean(
-                &shapes,
-                FillRule::NonZero,
-                &outline,
-                FillRule::NonZero,
-                BoolOp::Union,
-                CUT_TOLERANCE,
-            );
-        }
-    });
-    let mut region = intersect(&rect, &shapes);
-    if let Some(inner) = &mask.mask {
-        let (cut, s) = mask_region(inner, ts);
-        region = intersect(&region, &cut);
-        strength *= s;
-    }
-    (region, strength.clamp(0.0, 1.0))
-}
-
 /// The rectangle `x y w h` under `ts`.
 fn lower_rect(x: f32, y: f32, w: f32, h: f32, ts: &svg::Affine2) -> Region {
     let at = |px: f32, py: f32| {
@@ -446,7 +378,10 @@ fn walk_group(
         }
     }
     let ts = parent.pre_concat(&transform);
-    let mut opacity = opacity * own;
+    let fade = opacity * own;
+    if fade <= 0.0 {
+        return;
+    }
     let mut kept: Option<Region> = clip.cloned();
     if let Some(cp) = &group.clip_path {
         let region = clip_region(cp, &ts);
@@ -456,15 +391,15 @@ fn walk_group(
         });
     }
     if let Some(mask) = &group.mask {
-        let (region, strength) = mask_region(mask, &ts);
-        opacity *= strength;
+        let r = mask.rect;
+        let rect = lower_rect(r.x, r.y, r.w, r.h, &ts);
         kept = Some(match kept {
-            Some(k) => intersect(&k, &region),
-            None => region,
+            Some(k) => intersect(&k, &rect),
+            None => rect,
         });
     }
     // Clipped to nothing: nothing under it draws.
-    if kept.as_ref().is_some_and(Vec::is_empty) || opacity <= 0.0 {
+    if kept.as_ref().is_some_and(Vec::is_empty) {
         return;
     }
     let clip = kept.as_ref();
@@ -474,18 +409,679 @@ fn walk_group(
             svg::AnimTarget::Opacity | svg::AnimTarget::Transform(_)
         )
     });
-    for node in &group.children {
-        match node {
-            svg::Node::Group(g) => walk_group(g, &ts, opacity, clip, cx),
-            svg::Node::Path(p) if paints => {
-                let p = animated_path(p, &group.animations, cx.time);
-                lower_path(&p, &ts, opacity, clip, cx);
+    // Its children as a run of their own, so the group's effects wrap it.
+    let mut content = Vec::new();
+    {
+        let mut sub = Walk {
+            time: cx.time,
+            out: &mut content,
+        };
+        for node in &group.children {
+            match node {
+                svg::Node::Group(g) => walk_group(g, &ts, 1.0, clip, &mut sub),
+                svg::Node::Path(p) if paints => {
+                    let p = animated_path(p, &group.animations, cx.time);
+                    lower_path(&p, &ts, 1.0, clip, &mut sub);
+                }
+                svg::Node::Path(p) => lower_path(p, &ts, 1.0, clip, &mut sub),
+                // Images are their own lane.
+                svg::Node::Image(_) => {}
             }
-            svg::Node::Path(p) => lower_path(p, &ts, opacity, clip, cx),
-            // Images are their own lane.
-            svg::Node::Image(_) => {}
         }
     }
+    if content.is_empty() {
+        return;
+    }
+    for filter in &group.filters {
+        if let Some(filtered) = filtered(&content, filter, &ts) {
+            content = filtered;
+        }
+    }
+    if let Some(mask) = &group.mask {
+        content = masked(content, mask, &ts, cx.time);
+        if content.is_empty() {
+            return;
+        }
+    }
+    let blend = blend_of(group.blend_mode);
+    if fade < 1.0 && blend == Blend::SrcOver && !group.isolate && foldable(&content) {
+        for prim in &mut content {
+            if let Primitive::Path(path) = prim {
+                fade_path(path, fade);
+            }
+        }
+    } else if fade < 1.0 || blend != Blend::SrcOver || group.isolate {
+        let Some(bounds) = bounds_of(&content) else {
+            return;
+        };
+        content = layered(content, bounds, fade, blend, group.isolate);
+    }
+    cx.out.extend(content);
+}
+
+/// The most parts a translucent group takes its opacity into rather than
+/// drawing as a layer.
+const MOST_FOLDED: usize = 16;
+
+/// Whether a run's opacity can go into its parts' paints: a few paths, none
+/// both filled and stroked, no two whose boxes meet.
+fn foldable(content: &[Primitive]) -> bool {
+    if content.len() > MOST_FOLDED {
+        return false;
+    }
+    let mut boxes: Vec<Rect> = Vec::with_capacity(content.len());
+    for prim in content {
+        let Primitive::Path(path) = prim else {
+            return false;
+        };
+        if path.fill.is_some() && path.stroke.is_some() {
+            return false;
+        }
+        let Some(b) = path_bounds(path) else {
+            continue;
+        };
+        if boxes
+            .iter()
+            .any(|o| o.x < b.x + b.w && b.x < o.x + o.w && o.y < b.y + b.h && b.y < o.y + o.h)
+        {
+            return false;
+        }
+        boxes.push(b);
+    }
+    true
+}
+
+/// `path`'s paints at `fade` of their alpha.
+fn fade_path(path: &mut Path, fade: f32) {
+    if let Some(f) = &mut path.fill {
+        f.a *= fade;
+    }
+    if let Some(s) = &mut path.stroke {
+        s.color.a *= fade;
+    }
+}
+
+/// The box a path's anchors and controls span, grown by its stroke.
+fn path_bounds(path: &Path) -> Option<Rect> {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    let mut take = |p: Point| {
+        lo = [lo[0].min(p.x), lo[1].min(p.y)];
+        hi = [hi[0].max(p.x), hi[1].max(p.y)];
+    };
+    for cmd in &path.cmds {
+        match *cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => take(p),
+            PathCmd::QuadTo(c, p) => {
+                take(c);
+                take(p);
+            }
+            PathCmd::CubicTo(a, b, p) => {
+                take(a);
+                take(b);
+                take(p);
+            }
+            PathCmd::Close => {}
+        }
+    }
+    if lo[0] > hi[0] {
+        return None;
+    }
+    // A miter reaches past half the width; twice it covers the usual limit.
+    let grow = path
+        .stroke
+        .as_ref()
+        .map_or(0.0, |s| s.width * 0.5 * s.miter_limit.clamp(1.0, 4.0));
+    Some(Rect {
+        x: lo[0] - grow,
+        y: lo[1] - grow,
+        w: hi[0] - lo[0] + 2.0 * grow,
+        h: hi[1] - lo[1] + 2.0 * grow,
+    })
+}
+
+/// The box a run draws within: its paths' and its layers' clips.
+fn bounds_of(content: &[Primitive]) -> Option<Rect> {
+    let mut out: Option<Rect> = None;
+    let mut depth = 0u32;
+    for prim in content {
+        let b = match prim {
+            Primitive::Layer(l) => {
+                depth += 1;
+                if depth > 1 {
+                    continue;
+                }
+                Some(l.clip)
+            }
+            Primitive::LayerEnd => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            Primitive::Path(path) if depth == 0 => path_bounds(path),
+            _ => continue,
+        };
+        if let Some(b) = b {
+            out = Some(match out {
+                Some(o) => {
+                    let (x, y) = (o.x.min(b.x), o.y.min(b.y));
+                    Rect {
+                        x,
+                        y,
+                        w: (o.x + o.w).max(b.x + b.w) - x,
+                        h: (o.y + o.h).max(b.y + b.h) - y,
+                    }
+                }
+                None => b,
+            });
+        }
+    }
+    out
+}
+
+/// The box `region` (a lowered rect) spans.
+fn region_box(region: &Region) -> Option<Rect> {
+    bounds_of(&[filled(region.clone(), Rgba::new(0.0, 0.0, 0.0, 1.0), None)])
+}
+
+/// `content` in a layer over `clip`: composited at `opacity` by `blend`,
+/// drawn offscreen alone where `isolate`.
+fn layered(
+    content: Vec<Primitive>,
+    clip: Rect,
+    opacity: f32,
+    blend: Blend,
+    isolate: bool,
+) -> Vec<Primitive> {
+    let mut out = Vec::with_capacity(content.len() + 4);
+    out.push(Primitive::Layer(LayerClip {
+        clip,
+        opacity,
+        blur_sigma: 0.0,
+        backdrop_sigma: 0.0,
+    }));
+    if blend != Blend::SrcOver {
+        out.push(Primitive::Blend(blend));
+    }
+    if isolate {
+        out.push(Primitive::Isolate);
+    }
+    out.extend(content);
+    out.push(Primitive::LayerEnd);
+    out
+}
+
+/// The renderer's blend for a tree blend mode.
+fn blend_of(mode: svg::BlendMode) -> Blend {
+    use svg::BlendMode as M;
+    match mode {
+        M::Normal => Blend::SrcOver,
+        M::Multiply => Blend::Multiply,
+        M::Screen => Blend::Screen,
+        M::Overlay => Blend::Overlay,
+        M::Darken => Blend::Darken,
+        M::Lighten => Blend::Lighten,
+        M::ColorDodge => Blend::ColorDodge,
+        M::ColorBurn => Blend::ColorBurn,
+        M::HardLight => Blend::HardLight,
+        M::SoftLight => Blend::SoftLight,
+        M::Difference => Blend::Difference,
+        M::Exclusion => Blend::Exclusion,
+        M::Hue => Blend::Hue,
+        M::Saturation => Blend::Saturation,
+        M::Color => Blend::Color,
+        M::Luminosity => Blend::Luminosity,
+    }
+}
+
+/// Luminance as alpha, the color dropped: a luminance mask's content, drawn
+/// over black, turned into the coverage it lets through.
+const LUMINANCE_TO_ALPHA: ColorMatrix = ColorMatrix {
+    rows: [
+        [0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.2125, 0.7154, 0.0721, 0.0, 0.0],
+    ],
+};
+
+/// `content` under `mask` (under `ts`): drawn isolated over the mask's
+/// rect, its mask content composited `in` it as coverage; nothing for a
+/// mask that draws nothing.
+fn masked(
+    content: Vec<Primitive>,
+    mask: &svg::Mask,
+    ts: &svg::Affine2,
+    time: f32,
+) -> Vec<Primitive> {
+    let r = mask.rect;
+    let rect = lower_rect(r.x, r.y, r.w, r.h, ts);
+    let Some(clip) = region_box(&rect) else {
+        return Vec::new();
+    };
+    let mut coverage = Vec::new();
+    walk_group(
+        &mask.root,
+        ts,
+        1.0,
+        Some(&rect),
+        &mut Walk {
+            time,
+            out: &mut coverage,
+        },
+    );
+    if let Some(inner) = &mask.mask {
+        coverage = masked(coverage, inner, ts, time);
+    }
+    if coverage.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(content.len() + coverage.len() + 8);
+    out.push(Primitive::Layer(LayerClip {
+        clip,
+        opacity: 1.0,
+        blur_sigma: 0.0,
+        backdrop_sigma: 0.0,
+    }));
+    out.push(Primitive::Isolate);
+    out.extend(content);
+    out.push(Primitive::Layer(LayerClip {
+        clip,
+        opacity: 1.0,
+        blur_sigma: 0.0,
+        backdrop_sigma: 0.0,
+    }));
+    out.push(Primitive::Blend(Blend::DstIn));
+    if mask.kind == svg::MaskType::Luminance {
+        out.push(Primitive::ColorEffect(Box::new(ColorEffect::ColorMatrix(
+            LUMINANCE_TO_ALPHA,
+        ))));
+        out.push(filled(rect, Rgba::new(0.0, 0.0, 0.0, 1.0), None));
+    }
+    out.extend(coverage);
+    out.push(Primitive::LayerEnd);
+    out.push(Primitive::LayerEnd);
+    out
+}
+
+/// One thing a filter's result draws: its source again, or a flood.
+#[derive(Debug, Clone, PartialEq)]
+enum FilterDraw {
+    /// The group's content, every paint `color` (its alpha scaled by the
+    /// part's) where recolored, shifted by `offset` (user space), blurred
+    /// by `sigma` (user space), recolored by `matrix`, composited by
+    /// `blend`.
+    Copy {
+        color: Option<Rgba>,
+        offset: [f32; 2],
+        sigma: f32,
+        matrix: Option<ColorMatrix>,
+        blend: Blend,
+    },
+    /// `color` over `region` (user space).
+    Flood {
+        color: Rgba,
+        region: viso_svg::tree::Rect,
+        blend: Blend,
+    },
+}
+
+impl FilterDraw {
+    const SOURCE: FilterDraw = FilterDraw::Copy {
+        color: None,
+        offset: [0.0; 2],
+        sigma: 0.0,
+        matrix: None,
+        blend: Blend::SrcOver,
+    };
+
+    fn blended(mut self, mode: Blend) -> FilterDraw {
+        match &mut self {
+            FilterDraw::Copy { blend, .. } | FilterDraw::Flood { blend, .. } => *blend = mode,
+        }
+        self
+    }
+
+    /// Recolored by `m`: a color it paints in directly, else its matrix.
+    fn through(mut self, m: &ColorMatrix) -> FilterDraw {
+        let apply = |c: Rgba| {
+            let [r, g, b, a] = m.apply([c.r, c.g, c.b, c.a]);
+            Rgba::new(
+                r.clamp(0.0, 1.0),
+                g.clamp(0.0, 1.0),
+                b.clamp(0.0, 1.0),
+                a.clamp(0.0, 1.0),
+            )
+        };
+        match &mut self {
+            FilterDraw::Copy { color: Some(c), .. } => *c = apply(*c),
+            FilterDraw::Copy { matrix, .. } => {
+                *matrix = Some(matrix.map_or(*m, |o| o.then(m)));
+            }
+            FilterDraw::Flood { color, .. } => *color = apply(*color),
+        }
+        self
+    }
+}
+
+/// A filter primitive's color, `color-interpolation-filters` aside.
+fn filter_color(c: svg::Color) -> Rgba {
+    Srgb::from_u8(c.r, c.g, c.b, c.a).into_linear_straight()
+}
+
+/// The draws `filter`'s graph comes to; `None` for one using a primitive
+/// or a combination it cannot lower.
+fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
+    let mut results: Vec<(&str, Vec<FilterDraw>)> = Vec::new();
+    let mut previous: Option<Vec<FilterDraw>> = None;
+    for prim in &filter.primitives {
+        let input = |i: &svg::FilterInput| -> Option<Vec<FilterDraw>> {
+            Some(match i {
+                svg::FilterInput::SourceGraphic => vec![FilterDraw::SOURCE],
+                svg::FilterInput::SourceAlpha => vec![FilterDraw::Copy {
+                    color: Some(Rgba::new(0.0, 0.0, 0.0, 1.0)),
+                    offset: [0.0; 2],
+                    sigma: 0.0,
+                    matrix: None,
+                    blend: Blend::SrcOver,
+                }],
+                svg::FilterInput::Reference(name) => results
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| *n == name.as_str())
+                    .map(|(_, d)| d.clone())?,
+                svg::FilterInput::Previous => {
+                    previous.clone().unwrap_or_else(|| vec![FilterDraw::SOURCE])
+                }
+            })
+        };
+        let out: Vec<FilterDraw> = match &prim.kind {
+            svg::FilterKind::GaussianBlur {
+                input: i,
+                std_dev_x,
+                std_dev_y,
+            } => {
+                let s = (std_dev_x + std_dev_y) * 0.5;
+                input(i)?
+                    .into_iter()
+                    .map(|mut d| {
+                        if let FilterDraw::Copy { sigma, .. } = &mut d {
+                            *sigma = (*sigma * *sigma + s * s).sqrt();
+                        }
+                        d
+                    })
+                    .collect()
+            }
+            svg::FilterKind::Offset { input: i, dx, dy } => input(i)?
+                .into_iter()
+                .map(|mut d| {
+                    if let FilterDraw::Copy { offset, .. } = &mut d {
+                        *offset = [offset[0] + dx, offset[1] + dy];
+                    }
+                    d
+                })
+                .collect(),
+            svg::FilterKind::Flood { color } => vec![FilterDraw::Flood {
+                color: filter_color(*color),
+                region: prim.region,
+                blend: Blend::SrcOver,
+            }],
+            svg::FilterKind::Merge { inputs } => {
+                let mut all = Vec::new();
+                for i in inputs {
+                    all.extend(input(i)?);
+                }
+                all
+            }
+            svg::FilterKind::Blend {
+                input1,
+                input2,
+                mode,
+            } => {
+                let mut all = input(input2)?;
+                all.extend(
+                    input(input1)?
+                        .into_iter()
+                        .map(|d| d.blended(blend_of(*mode))),
+                );
+                all
+            }
+            svg::FilterKind::Composite { input1, input2, op } => match op {
+                svg::CompositeOp::Over => {
+                    let mut all = input(input2)?;
+                    all.extend(input(input1)?);
+                    all
+                }
+                // A flood `in` a shape: the shape in the flood's color.
+                svg::CompositeOp::In => {
+                    let top = input(input1)?;
+                    let [FilterDraw::Flood { color: c, .. }] = top.as_slice() else {
+                        return None;
+                    };
+                    let c = *c;
+                    input(input2)?
+                        .into_iter()
+                        .map(|d| match d {
+                            FilterDraw::Copy {
+                                color,
+                                offset,
+                                sigma,
+                                blend,
+                                ..
+                            } => Some(FilterDraw::Copy {
+                                color: Some(Rgba {
+                                    a: c.a * color.map_or(1.0, |k| k.a),
+                                    ..c
+                                }),
+                                offset,
+                                sigma,
+                                matrix: None,
+                                blend,
+                            }),
+                            FilterDraw::Flood { .. } => None,
+                        })
+                        .collect::<Option<Vec<_>>>()?
+                }
+                _ => return None,
+            },
+            svg::FilterKind::ColorMatrix { input: i, matrix } => {
+                let m = ColorMatrix {
+                    rows: core::array::from_fn(|r| core::array::from_fn(|c| matrix[r * 5 + c])),
+                };
+                input(i)?.into_iter().map(|d| d.through(&m)).collect()
+            }
+            svg::FilterKind::ComponentTransfer { input: i, funcs } => {
+                let mut m = ColorMatrix::IDENTITY;
+                for (k, f) in funcs.iter().enumerate() {
+                    match *f {
+                        svg::TransferFunc::Identity => {}
+                        svg::TransferFunc::Linear { slope, intercept } => {
+                            m.rows[k][k] = slope;
+                            m.rows[k][4] = intercept;
+                        }
+                        _ => return None,
+                    }
+                }
+                input(i)?.into_iter().map(|d| d.through(&m)).collect()
+            }
+            svg::FilterKind::DropShadow {
+                input: i,
+                dx,
+                dy,
+                std_dev_x,
+                std_dev_y,
+                color,
+            } => {
+                let source = input(i)?;
+                let c = filter_color(*color);
+                let s = (std_dev_x + std_dev_y) * 0.5;
+                let mut all: Vec<FilterDraw> = source
+                    .iter()
+                    .map(|d| match d {
+                        FilterDraw::Copy {
+                            color,
+                            offset,
+                            sigma,
+                            blend,
+                            ..
+                        } => Some(FilterDraw::Copy {
+                            color: Some(Rgba {
+                                a: c.a * color.map_or(1.0, |k| k.a),
+                                ..c
+                            }),
+                            offset: [offset[0] + dx, offset[1] + dy],
+                            sigma: (sigma * sigma + s * s).sqrt(),
+                            matrix: None,
+                            blend: *blend,
+                        }),
+                        FilterDraw::Flood { .. } => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                all.extend(source);
+                all
+            }
+            _ => return None,
+        };
+        if !prim.result.is_empty() {
+            results.push((prim.result.as_str(), out.clone()));
+        }
+        previous = Some(out);
+    }
+    previous
+}
+
+/// `content` shifted by `d`: its paths, their gradients and its layers'
+/// clips.
+fn shifted(content: &[Primitive], d: Point) -> Vec<Primitive> {
+    let at = |p: Point| Point::new(p.x + d.x, p.y + d.y);
+    content
+        .iter()
+        .map(|prim| match prim {
+            Primitive::Path(path) => {
+                let mut path = path.clone();
+                for cmd in &mut path.cmds {
+                    *cmd = match *cmd {
+                        PathCmd::MoveTo(p) => PathCmd::MoveTo(at(p)),
+                        PathCmd::LineTo(p) => PathCmd::LineTo(at(p)),
+                        PathCmd::QuadTo(c, p) => PathCmd::QuadTo(at(c), at(p)),
+                        PathCmd::CubicTo(a, b, p) => PathCmd::CubicTo(at(a), at(b), at(p)),
+                        PathCmd::Close => PathCmd::Close,
+                    };
+                }
+                for g in [&mut path.paint.fill, &mut path.paint.stroke]
+                    .into_iter()
+                    .flatten()
+                {
+                    let g = Arc::make_mut(g);
+                    g.p0 = at(g.p0);
+                    if g.kind == crate::primitive::GradientKind::Linear {
+                        g.p1 = at(g.p1);
+                    }
+                }
+                Primitive::Path(path)
+            }
+            Primitive::Layer(l) => Primitive::Layer(LayerClip {
+                clip: Rect {
+                    x: l.clip.x + d.x,
+                    y: l.clip.y + d.y,
+                    ..l.clip
+                },
+                ..*l
+            }),
+            other => other.clone(),
+        })
+        .collect()
+}
+
+/// `content`'s paints all `color`, each at its own alpha too.
+fn recolored(content: &mut [Primitive], color: Rgba) {
+    for prim in content {
+        if let Primitive::Path(path) = prim {
+            if let Some(f) = &mut path.fill {
+                *f = Rgba {
+                    a: color.a * f.a,
+                    ..color
+                };
+            }
+            if let Some(s) = &mut path.stroke {
+                s.color = Rgba {
+                    a: color.a * s.color.a,
+                    ..color
+                };
+            }
+            path.paint = PathPaint::default();
+        }
+    }
+}
+
+/// `content` through `filter` under `ts`: each of its graph's draws a layer
+/// over the filter region; `None` where the graph cannot be lowered.
+fn filtered(
+    content: &[Primitive],
+    filter: &svg::Filter,
+    ts: &svg::Affine2,
+) -> Option<Vec<Primitive>> {
+    let draws = filter_draws(filter)?;
+    let r = filter.region;
+    let region = lower_rect(r.x, r.y, r.w, r.h, ts);
+    let clip = region_box(&region)?;
+    let scale = ts.mean_scale();
+    let mut out = Vec::new();
+    let mut blends = false;
+    for draw in draws {
+        let (blend, items, sigma, matrix) = match draw {
+            FilterDraw::Copy {
+                color,
+                offset,
+                sigma,
+                matrix,
+                blend,
+            } => {
+                let d = ts.transform_vector(svg::Vec2::new(offset[0], offset[1]));
+                let mut items = if d.x == 0.0 && d.y == 0.0 {
+                    content.to_vec()
+                } else {
+                    shifted(content, Point::new(d.x, d.y))
+                };
+                if let Some(c) = color {
+                    recolored(&mut items, c);
+                }
+                (blend, items, sigma * scale, matrix)
+            }
+            FilterDraw::Flood {
+                color,
+                region: f,
+                blend,
+            } => {
+                let area = intersect(&lower_rect(f.x, f.y, f.w, f.h, ts), &region);
+                if area.is_empty() || color.a <= 0.0 {
+                    continue;
+                }
+                (blend, vec![filled(area, color, None)], 0.0, None)
+            }
+        };
+        blends |= blend != Blend::SrcOver;
+        out.push(Primitive::Layer(LayerClip {
+            clip,
+            opacity: 1.0,
+            blur_sigma: sigma,
+            backdrop_sigma: 0.0,
+        }));
+        if blend != Blend::SrcOver {
+            out.push(Primitive::Blend(blend));
+        }
+        if let Some(m) = matrix.filter(|m| !m.is_identity()) {
+            out.push(Primitive::ColorEffect(Box::new(ColorEffect::ColorMatrix(
+                m,
+            ))));
+        }
+        out.extend(items);
+        out.push(Primitive::LayerEnd);
+    }
+    // A blend inside the filter mixes with its other draws, not the page.
+    Some(if blends {
+        layered(out, clip, 1.0, Blend::SrcOver, true)
+    } else {
+        out
+    })
 }
 
 /// A filled region painted `color`, or by `paint` in its place.

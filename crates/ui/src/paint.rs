@@ -1175,11 +1175,11 @@ pub(crate) fn paint_asset(
                             y: placed.y + row as f32 * natural.y,
                             ..placed
                         };
-                        out.extend(scene.place(cell, tint).map(Primitive::from));
+                        scene.place_into(cell, tint, out);
                     }
                 }
             } else {
-                out.extend(scene.place(placed, tint).map(Primitive::from));
+                scene.place_into(placed, tint, out);
             }
             if crop {
                 out.push(Primitive::LayerEnd);
@@ -2499,6 +2499,7 @@ mod tests {
                 paint: Default::default(),
             }]),
             size: [20.0, 10.0],
+            layers: Arc::from([]),
         });
         let mut out = Vec::new();
         paint_asset(
@@ -2728,6 +2729,7 @@ mod tests {
                 paint: Default::default(),
             }]),
             size: [20.0, 10.0],
+            layers: Arc::from([]),
         });
         store.set_asset(c, other, AssetFit::Cover, None);
         store.provide_asset(other, r1, AssetPayload::Vector(scene));
