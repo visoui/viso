@@ -257,6 +257,7 @@ mod tests {
         let request = store.text_request(text).expect("a text").clone();
         let sizing = viso_ui::TextSizing {
             env: viso_ui::LengthEnv::default(),
+            weight: None,
             font_size: HUD_FONT_SIZE,
             line_height: None,
             rtl: false,

@@ -37,6 +37,9 @@ pub struct TextSizing {
     pub rtl: bool,
     /// What the sizes of its spans resolve against.
     pub env: LengthEnv,
+    /// The weight its node shows in place of its style's while one moves
+    /// ([`NodeStore::set_font_weight`]): a variable face draws at it.
+    pub weight: Option<FontWeight>,
 }
 
 /// The family a text draws with: a role the platform or the app's fonts
@@ -94,6 +97,36 @@ pub struct TextStyle {
     pub max_lines: Option<NonZeroU32>,
     pub overflow: TextOverflow,
     pub align: TextAlign,
+    /// Sizes it to the width of its box between two scales of its font
+    /// size; `None` draws it at its size.
+    pub fit: Option<TextFit>,
+}
+
+/// How a text fits the width of its box: its font size scaled so its widest
+/// line just spans the box, but no less than `min` and no more than `max`
+/// times the size it asks for. A line limit's ellipsis is left out of the
+/// measure, so a text shrinks rather than cuts while it can.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextFit {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl TextFit {
+    /// Shrinks to `min` of its size where the box is narrow, never grows.
+    pub const fn shrink(min: f32) -> TextFit {
+        TextFit { min, max: 1.0 }
+    }
+
+    /// The size a text of `size` whose widest line is `em` wide fits a box
+    /// `width` wide at; `size` for an empty text.
+    pub fn size(&self, size: f32, em: f32, width: f32) -> f32 {
+        if !(em > 0.0 && size > 0.0 && width.is_finite()) {
+            return size;
+        }
+        let (lo, hi) = (self.min.min(self.max), self.max.max(self.min));
+        (width / em).clamp(size * lo.max(0.0), size * hi.max(0.0))
+    }
 }
 
 impl TextStyle {
@@ -101,7 +134,7 @@ impl TextStyle {
     /// of its box; `rtl` when a line of it runs right to left, which starts
     /// at the box's right edge.
     pub fn width_use(&self, soft_wrap: bool, rtl: bool) -> WidthUse {
-        if self.align != TextAlign::Start || rtl {
+        if self.align != TextAlign::Start || rtl || self.fit.is_some() {
             WidthUse::Any
         } else if soft_wrap || self.overflow == TextOverflow::Ellipsis {
             WidthUse::Narrower
@@ -153,6 +186,9 @@ impl NodeStore {
                 .and_then(|terms| terms.fold_font(&env, font_size)),
             rtl: self.layout_direction(id) == crate::adaptive::LayoutDirection::Rtl,
             env,
+            weight: self
+                .font_weight(id)
+                .map(|w| FontWeight(w.round().clamp(1.0, 1000.0) as u16)),
         }
     }
 }

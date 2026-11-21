@@ -152,6 +152,9 @@ pub enum LookValue {
     /// How far a segmented control's thumb has slid to the selected
     /// segment: `0` where it slid from, `1` on the segment.
     Thumb(f32),
+    /// The weight its text draws at, from 1 to 1000: a variable face moves
+    /// along its weight axis, a static one steps between its weights.
+    FontWeight(f32),
 }
 
 impl LookValue {
@@ -179,7 +182,8 @@ impl LookValue {
             | LookValue::Scale(v)
             | LookValue::Rotation(v)
             | LookValue::Check(v)
-            | LookValue::Thumb(v) => [v, 0.0, 0.0, 0.0],
+            | LookValue::Thumb(v)
+            | LookValue::FontWeight(v) => [v, 0.0, 0.0, 0.0],
         }
     }
 
@@ -210,6 +214,7 @@ impl LookValue {
             LookValue::Rotation(_) => LookValue::Rotation(p[0]),
             LookValue::Check(_) => LookValue::Check(unit(p[0])),
             LookValue::Thumb(_) => LookValue::Thumb(unit(p[0])),
+            LookValue::FontWeight(_) => LookValue::FontWeight(p[0].clamp(1.0, 1000.0)),
         }
     }
 
@@ -218,6 +223,7 @@ impl LookValue {
     fn rest(&self) -> f32 {
         match self {
             LookValue::Translate(_) | LookValue::Width(_) | LookValue::Height(_) => 0.01,
+            LookValue::FontWeight(_) => 0.5,
             _ => 1e-3,
         }
     }
@@ -816,6 +822,37 @@ mod tests {
             min_content: 0.0,
             max_content: 0.0,
         }
+    }
+
+    #[test]
+    fn a_text_weight_moves_from_the_one_set_and_reaches_its_sizing() {
+        let ms = Duration::from_millis;
+        let (mut store, node) = one_leaf();
+        let request = crate::TextRequest {
+            text: "w".into(),
+            font_size: crate::FontSize::Fixed(14.0),
+            color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+            soft_wrap: false,
+            locale: None,
+            style: crate::TextStyle::default(),
+            spans: Vec::new(),
+        };
+        assert_eq!(store.text_sizing(node, &request).weight, None);
+        store.set_font_weight(node, Some(400.0));
+        assert!(store.take_text_resized());
+        store.transition(node, LookValue::FontWeight(700.0), linear(100));
+        store.tick_transitions(ms(50));
+        assert_eq!(store.font_weight(node), Some(550.0));
+        assert!(store.take_text_resized(), "a whole weight crossed");
+        assert_eq!(
+            store.text_sizing(node, &request).weight,
+            Some(crate::FontWeight(550))
+        );
+        store.tick_transitions(ms(50));
+        assert_eq!(store.font_weight(node), Some(700.0));
+        // Its style's weight again.
+        store.set_font_weight(node, None);
+        assert_eq!(store.text_sizing(node, &request).weight, None);
     }
 
     #[test]

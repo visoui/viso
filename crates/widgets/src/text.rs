@@ -267,6 +267,15 @@ impl Label {
         self
     }
 
+    /// Size an unwrapped label to the width of its box: its font size scaled
+    /// so its widest line just spans it, between `min` and `max` times the
+    /// size it asks for (`fit(0.5, 1.0)` shrinks to half, never grows). Its
+    /// box needs a width of its own (fixed or filling).
+    pub fn fit(mut self, min: f32, max: f32) -> Self {
+        self.text_style.fit = Some(viso_ui::TextFit { min, max });
+        self
+    }
+
     /// Set where lines sit in the label's box.
     pub fn align(mut self, align: TextAlign) -> Self {
         self.text_style.align = align;

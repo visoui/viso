@@ -950,6 +950,9 @@ pub struct NodeStore {
     /// at most one per node and property. Empty while nothing moves, so a
     /// settled frame never walks it.
     transitions: Vec<LookTransition>,
+    /// The weights text nodes show in place of their styles', by node:
+    /// those [`set_font_weight`](NodeStore::set_font_weight) or a move set.
+    font_weights: Vec<(NodeId, f32)>,
     /// Cold: the animations nodes run by request, at most one per node and
     /// property, and the ones ended since the last delivery.
     pub(crate) animations: Vec<NodeAnimation>,
@@ -5497,6 +5500,7 @@ impl NodeStore {
                 Some(Content::Segments(segments)) => LookValue::Thumb(segments.shown()),
                 _ => *of,
             },
+            LookValue::FontWeight(_) => self.font_weight(id).map_or(*of, LookValue::FontWeight),
         }
     }
 
@@ -5516,6 +5520,7 @@ impl NodeStore {
             }
             LookValue::Translate(offset) => self.set_translate(id, offset),
             LookValue::Thumb(shown) => self.slide_thumb(id, shown),
+            LookValue::FontWeight(weight) => self.write_font_weight(id, Some(weight)),
             LookValue::Check(progress) => {
                 if let Some((mark, shown)) = self.check_marks.get_mut(self.arena.slot(id))
                     && *shown != progress
@@ -5553,6 +5558,58 @@ impl NodeStore {
                 }
             }
         }
+    }
+
+    /// The weight text node `id` shows in place of its style's, if one was
+    /// set or is moving.
+    pub fn font_weight(&self, id: NodeId) -> Option<f32> {
+        self.font_weights
+            .iter()
+            .find(|(n, _)| *n == id)
+            .map(|&(_, w)| w)
+    }
+
+    /// Shows text node `id` at `weight` (1 to 1000) in place of its style's,
+    /// or at its style's again (`None`), from the next shaping on. A variable
+    /// face draws at the weight itself; [`transition`](Self::transition)
+    /// with [`LookValue::FontWeight`] moves it from the weight set here.
+    /// A stale handle is a no-op.
+    pub fn set_font_weight(&mut self, id: NodeId, weight: Option<f32>) {
+        if self.arena.is_live(id) {
+            self.settle(id, &LookValue::FontWeight(0.0));
+            self.write_font_weight(id, weight);
+        }
+    }
+
+    fn write_font_weight(&mut self, id: NodeId, weight: Option<f32>) {
+        let arena = &self.arena;
+        self.font_weights.retain(|(n, _)| arena.is_live(*n));
+        let at = self.font_weights.iter().position(|(n, _)| *n == id);
+        let weight = weight
+            .filter(|w| w.is_finite())
+            .map(|w| w.clamp(1.0, 1000.0));
+        let was = at.map(|k| self.font_weights[k].1);
+        // The weight drawn is whole: a move between two whole weights
+        // shapes again only as it crosses one.
+        if was.map(f32::round) == weight.map(f32::round) {
+            if let (Some(k), Some(w)) = (at, weight) {
+                self.font_weights[k].1 = w;
+            }
+            return;
+        }
+        match (at, weight) {
+            (Some(k), Some(w)) => self.font_weights[k].1 = w,
+            (Some(k), None) => {
+                self.font_weights.swap_remove(k);
+            }
+            (None, Some(w)) => self.font_weights.push((id, w)),
+            (None, None) => return,
+        }
+        self.resize_text();
+        self.mark_dirty(
+            id,
+            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
+        );
     }
 
     /// Whether the property `of` names is moving on `id`.

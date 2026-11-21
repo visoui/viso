@@ -77,6 +77,7 @@ fn title(weight: FontWeight) -> TextStyle {
         max_lines: NonZeroU32::new(2),
         overflow: TextOverflow::Ellipsis,
         align: TextAlign::Center,
+        fit: None,
     }
 }
 

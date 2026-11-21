@@ -316,6 +316,7 @@ fn request(text: &str, font_size: f32, soft_wrap: bool) -> TextRequest {
 fn sizing(font_size: f32) -> TextSizing {
     TextSizing {
         env: viso_ui::LengthEnv::default(),
+        weight: None,
         font_size,
         line_height: None,
         rtl: false,

@@ -454,7 +454,12 @@ struct Look<'a> {
 /// (`None` for the widest line's).
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Placing {
+    /// The size it draws at: the size it asks for, or what that fits its
+    /// box at under `fit`.
     font_size: f32,
+    /// The size it asks for, and how it fits its box's width.
+    asked: f32,
+    fit: Option<viso_ui::TextFit>,
     /// Device pixels per logical pixel.
     dpi: f32,
     line_height: Option<f32>,
@@ -464,6 +469,18 @@ struct Placing {
     paint: Option<Arc<[PaintSpan]>>,
     /// The boxes its spans draw in place of their text, in order.
     boxes: Option<Arc<[BoxSpan]>>,
+}
+
+impl Placing {
+    /// This placing for lines `content_em` wide: its size fitted to its
+    /// box when it fits one.
+    fn fitted(&self, content_em: ContentWidths) -> Placing {
+        let mut p = self.clone();
+        if let (Some(fit), Some(width)) = (p.fit, p.width) {
+            p.font_size = fit.size(p.asked, content_em.max, width);
+        }
+        p
+    }
 }
 
 /// What a request's spans add to its text: the styles it shapes in, the
@@ -1886,7 +1903,11 @@ impl TextShaper {
         PreparedLayout {
             glyphs,
             natural: Vec2 { x: widest, y },
-            min_content: content_em.min * size,
+            // A fitted text gives way down to its smallest size.
+            min_content: content_em.min
+                * placing
+                    .fit
+                    .map_or(size, |f| placing.asked * f.min.min(f.max).max(0.0)),
             max_content: content_em.max * size,
             baseline: first_baseline.unwrap_or(own_look.top),
             lines_at,
@@ -2094,12 +2115,15 @@ impl TextShaper {
         max_width: Option<f32>,
         shown: Option<&TextRequest>,
     ) -> Option<Content> {
-        let Some(base) = self.resolve_face(&request.style) else {
+        let weight = sizing.weight.unwrap_or(request.style.weight);
+        let Some(base) =
+            self.resolve_styled(request.style.family.as_ref(), weight, request.style.slant)
+        else {
             return Some(empty_content(request, None));
         };
         self.ensure_worker_face(base);
         let fallback = FallbackStyle {
-            weight: request.style.weight,
+            weight,
             slant: request.style.slant,
             ..FallbackStyle::default()
         };
@@ -2143,7 +2167,12 @@ impl TextShaper {
             tailoring,
             base,
             style: fallback,
-            limit: line_limit(&request.style, request.soft_wrap, bound.map(em)),
+            // A fitted text is measured whole, so it shrinks before it cuts.
+            limit: line_limit(
+                &request.style,
+                request.soft_wrap,
+                bound.filter(|_| request.style.fit.is_none()).map(em),
+            ),
             direction: if sizing.rtl {
                 BaseDirection::AutoRightToLeft
             } else {
@@ -2192,14 +2221,22 @@ impl TextShaper {
         };
         entry.bound = bound;
         entry.width_ignored = width_use == WidthUse::Ignored;
-        entry.placing = Placing {
+        let placing = Placing {
             font_size: size,
+            asked: size,
+            fit: request.style.fit.filter(|_| !request.soft_wrap),
             dpi: dpi_factor,
             line_height: sizing.line_height,
             align: request.style.align,
             width: bound,
             paint,
             boxes,
+        };
+        // What it shows fits its box by the lines it shows.
+        let shown_em = entry.drawn.as_ref().map(|d| d.content_em);
+        entry.placing = match shown_em {
+            Some(em) => placing.fitted(em),
+            None => placing,
         };
         entry.sizing = Some(sizing);
         // A run placed at another size or density looks afresh.
@@ -2210,16 +2247,17 @@ impl TextShaper {
             entry.look = None;
         }
         for committed in [&mut entry.drawn, &mut entry.staged].into_iter().flatten() {
-            if committed.placing != entry.placing {
+            let placing = entry.placing.fitted(committed.content_em);
+            if committed.placing != placing {
                 let committed = Arc::make_mut(committed);
                 committed.placed = Arc::new(self.place(
                     &committed.target,
                     &committed.lines,
                     committed.content_em,
-                    &entry.placing,
+                    &placing,
                     None,
                 ));
-                committed.placing = entry.placing.clone();
+                committed.placing = placing;
             }
         }
         self.try_promote(slot, &mut entry);
@@ -3282,9 +3320,8 @@ impl TextShaper {
                     if done.relaid && !following {
                         self.counters.record_shape(target.width_em != 0);
                     }
-                    let alike = shared
-                        .as_ref()
-                        .filter(|staged| staged.placing == entry.placing);
+                    let placing = entry.placing.fitted(done.content_em);
+                    let alike = shared.as_ref().filter(|staged| staged.placing == placing);
                     let staged = match alike.filter(|staged| staged.target == target) {
                         Some(staged) => {
                             for &face in staged.faces.iter() {
@@ -3299,7 +3336,7 @@ impl TextShaper {
                                 lines.clone(),
                                 done.content_em,
                                 faces.clone(),
-                                entry.placing.clone(),
+                                placing,
                                 placed,
                             )
                         }
@@ -3938,6 +3975,7 @@ mod tests {
             };
             let sizing = TextSizing {
                 env: viso_ui::LengthEnv::default(),
+                weight: None,
                 font_size,
                 line_height: request.style.line_height.map(|terms| terms.dp),
                 rtl: false,
@@ -5888,6 +5926,34 @@ mod tests {
     }
 
     #[test]
+    fn a_fitted_line_scales_to_span_its_box_within_its_bounds() {
+        let mut gpu = headless();
+        let plain = styled("fit me", TextStyle::default());
+        let natural = laid(&mut shaper(), &mut gpu, &plain, None).0.x;
+        let mut fit = |min: f32, max: f32, width: f32| {
+            let fitted = styled(
+                "fit me",
+                TextStyle {
+                    fit: Some(viso_ui::TextFit { min, max }),
+                    ..TextStyle::default()
+                },
+            );
+            laid(&mut shaper(), &mut gpu, &fitted, Some(width)).0.x
+        };
+        let close = |a: f32, b: f32| (a - b).abs() <= 1.5;
+        // Half the room: half the size.
+        let half = fit(0.25, 1.0, natural * 0.5);
+        assert!(close(half, natural * 0.5), "{half} for {natural}");
+        // Never under its floor, never over its ceiling.
+        let floor = fit(0.75, 1.0, natural * 0.5);
+        assert!(close(floor, natural * 0.75), "{floor} for {natural}");
+        let held = fit(0.5, 1.0, natural * 2.0);
+        assert!(close(held, natural), "{held} for {natural}");
+        let grown = fit(0.5, 2.0, natural * 2.0);
+        assert!(close(grown, natural * 2.0), "{grown} for {natural}");
+    }
+
+    #[test]
     fn a_line_aligns_within_its_box_by_its_alignment() {
         let mut gpu = headless();
         let mut shaper = shaper();
@@ -5929,6 +5995,7 @@ mod tests {
         for turned in [false, true, false] {
             let sizing = TextSizing {
                 env: viso_ui::LengthEnv::default(),
+                weight: None,
                 font_size: 16.0,
                 line_height: None,
                 rtl: turned,
@@ -5971,6 +6038,7 @@ mod tests {
         assert_eq!(width, Some(200.0), "an aligned run keeps its box");
         let big = TextSizing {
             env: viso_ui::LengthEnv::default(),
+            weight: None,
             font_size: 40.0,
             line_height: Some(60.0),
             rtl: false,

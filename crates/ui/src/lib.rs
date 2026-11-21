@@ -212,8 +212,8 @@ pub use pinch::{
 pub use row_gesture::{ReorderLift, RowGesture, SwipeEdge, SwipeParts};
 pub use sheet::{SheetDetent, SheetEdge, SheetSpec};
 pub use text_style::{
-    FontFamily, FontSize, FontSlant, FontWeight, InlineBox, SpanStyle, TextAlign, TextOverflow,
-    TextSizing, TextSpan, TextStyle, WidthUse,
+    FontFamily, FontSize, FontSlant, FontWeight, InlineBox, SpanStyle, TextAlign, TextFit,
+    TextOverflow, TextSizing, TextSpan, TextStyle, WidthUse,
 };
 pub use transform::{TransformTable, Turn};
 pub use video::{
