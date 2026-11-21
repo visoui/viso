@@ -447,6 +447,23 @@ impl ProgramTable {
         })
     }
 
+    /// Which texture a draw of `slot` with `params` and `textures` leaves for
+    /// a layer's content to fill: the one it does not give, every other
+    /// given; `None` where there is not exactly that one or it would not draw.
+    pub(crate) fn layer_input(
+        &self,
+        slot: ProgramSlot,
+        params: &[u8],
+        textures: &ProgramTextures,
+    ) -> Option<usize> {
+        let (_, layout) = self.get(slot)?;
+        let given = &textures[..layout.textures.len()];
+        let input = given.iter().position(Option::is_none)?;
+        (params.len() == layout.stride as usize
+            && given.iter().filter(|t| t.is_none()).count() == 1)
+            .then_some(input)
+    }
+
     /// The bind group a draw of `slot` sampling `textures` binds, created on
     /// first sight; `None` for a program binding nothing.
     ///

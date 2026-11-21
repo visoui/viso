@@ -597,6 +597,17 @@ struct OffscreenPass {
     /// The transform root it was opened in: its content is drawn where that
     /// root painted it, and its composite goes to the root's place.
     slot: u32,
+    /// The program it composites through, if a [`Primitive::LayerProgram`]
+    /// names one: its index in the frame's layer programs.
+    program: Option<u32>,
+}
+
+/// A layer's composite through a program: the draw, and which of its
+/// textures is the layer's content.
+#[derive(Debug, Clone)]
+struct LayerProgramDraw {
+    draw: crate::ShaderDraw,
+    input: usize,
 }
 
 /// How much empty area a backdrop group may absorb before a joining layer opens
@@ -657,7 +668,8 @@ fn keeps_to_a_round_clip(primitives: &[Primitive], layer_index: usize) -> bool {
             | Primitive::Scene(_)
             | Primitive::Frosted(_)
             | Primitive::ColorEffect(_)
-            | Primitive::Blend(_) => return false,
+            | Primitive::Blend(_)
+            | Primitive::LayerProgram(_) => return false,
             _ => {}
         }
     }
@@ -710,7 +722,8 @@ fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFa
             Primitive::ColorEffect(_)
             | Primitive::Blend(_)
             | Primitive::ClipCorners(_)
-            | Primitive::Isolate => continue,
+            | Primitive::Isolate
+            | Primitive::LayerProgram(_) => continue,
             _ if depth > 0 => continue,
             Primitive::Quad(quad) => Some(quad.rect),
             Primitive::AnalyticRRect(rrect) => Some(rrect.rect),
@@ -982,6 +995,8 @@ pub(crate) enum CompositeLowering {
     /// An erasing layer: the same quad through the image pipeline that
     /// blends destination-out.
     Erase,
+    /// A program paints the layer's content box, sampling what it drew.
+    Program,
 }
 
 /// A (source, destination) texture pair's bind group, cached the same way and for
@@ -1564,6 +1579,8 @@ pub struct Renderer {
     /// layers, in creation order. Reused each frame; emitted before the surface
     /// pass in [`Renderer::encode`].
     offscreen_passes: Vec<OffscreenPass>,
+    /// This frame's layer programs, by [`OffscreenPass::program`].
+    layer_programs: Vec<LayerProgramDraw>,
     /// The separable Gaussian blur passes for this frame's blurred layers, in
     /// execution order. Built during `finalize_offscreen` (one per `BlurStep` of
     /// each layer's [`BlurPlan`]); drained in [`Renderer::encode`] between the
@@ -2445,6 +2462,8 @@ impl Renderer {
             layer_stack: Vec::with_capacity(8),
             transforms: Transforms::default(),
             offscreen_passes: Vec::with_capacity(4),
+            layer_programs: Vec::new(),
+
             blur_passes: Vec::with_capacity(4),
             color_passes: Vec::with_capacity(2),
             color_ops: Vec::with_capacity(4),
@@ -3292,6 +3311,7 @@ impl Renderer {
         self.surface_moved = false;
         self.layer_stack.clear();
         self.offscreen_passes.clear();
+        self.layer_programs.clear();
         self.blur_passes.clear();
         self.color_passes.clear();
         self.color_ops.clear();
@@ -3576,9 +3596,32 @@ impl Renderer {
                                 | Primitive::Blend(_)
                                 | Primitive::ClipCorners(_)
                                 | Primitive::Isolate
+                                | Primitive::LayerProgram(_)
                         )
                     });
-                    let isolated = markers.clone().any(|p| matches!(p, Primitive::Isolate));
+                    // The last program marker the layer composites through,
+                    // where its program samples a texture left for the
+                    // layer's content.
+                    let program = markers
+                        .clone()
+                        .filter_map(|p| match p {
+                            Primitive::LayerProgram(draw) => Some(draw),
+                            _ => None,
+                        })
+                        .last()
+                        .and_then(|draw| {
+                            let input = self.programs.layer_input(
+                                draw.program,
+                                &draw.params,
+                                &draw.textures,
+                            )?;
+                            Some(LayerProgramDraw {
+                                draw: crate::ShaderDraw::clone(draw),
+                                input,
+                            })
+                        });
+                    let isolated = program.is_some()
+                        || markers.clone().any(|p| matches!(p, Primitive::Isolate));
                     // The last corners marker rounds the clip; sharp corners
                     // leave it to the scissor.
                     let mask = markers
@@ -3757,6 +3800,7 @@ impl Renderer {
                         let erase = blend == Blend::DstOut;
                         if blend != Blend::SrcOver
                             && !erase
+                            && program.is_none()
                             && matches!(target, PassTarget::Main)
                             && let Some(roi) = self.backdrop_roi(world_clip, 0.0)
                         {
@@ -3766,6 +3810,12 @@ impl Renderer {
                         }
                         let idx =
                             self.open_offscreen(world_clip, layer.opacity, isolate, erase, mask);
+                        if let Some(program) = program {
+                            self.offscreen_passes[idx].program =
+                                Some(self.layer_programs.len() as u32);
+                            self.offscreen_passes[idx].erase = false;
+                            self.layer_programs.push(program);
+                        }
                         self.layers[record as usize].drawn = LayerDrawn::Offscreen(idx);
                         self.layer_stack.push(LayerEntry {
                             clip: world_clip,
@@ -3797,7 +3847,8 @@ impl Renderer {
                 Primitive::ColorEffect(_)
                 | Primitive::Blend(_)
                 | Primitive::ClipCorners(_)
-                | Primitive::Isolate => {}
+                | Primitive::Isolate
+                | Primitive::LayerProgram(_) => {}
                 Primitive::Transform(slot) => {
                     self.transforms
                         .push(slot.0, !matches!(target, PassTarget::Main));
@@ -3923,6 +3974,11 @@ impl Renderer {
         self.graph.apply_lifetimes(&mut self.transient);
         self.transient
             .assign(backend, self.sampler, self.graph.surface_slot());
+        // A layer program's bind groups name the pooled textures they read:
+        // those the pool let go take them along.
+        for texture in self.transient.take_retired() {
+            self.programs.release_texture(backend, texture);
+        }
         // A capture given a texture other than last frame's draws again.
         self.captures_drawn
             .resize(self.backdrop_captures.len(), None);
@@ -4475,6 +4531,57 @@ impl Renderer {
                     .expect("offscreen pass finalized before its composite lowers");
                 let bind_group = self.transient.bind_group(sample);
                 instance = instance.rebased(origin);
+                // A layer through a program: its brush paints the content box
+                // over the whole pooled target, so the `uv` it is handed reads
+                // the target as it lies, and is cut to the box.
+                if let Some(p) = self.offscreen_passes[pass].program {
+                    let p = &self.layer_programs[p as usize];
+                    let mut textures = p.draw.textures;
+                    textures[p.input] = Some(self.transient.texture(sample));
+                    let program = p.draw.program;
+                    let used = self.transient.used_extent(sample);
+                    let phys = self.transient.phys_extent(sample);
+                    let rect = self.offscreen_passes[pass].rect;
+                    let size = [
+                        rect.w * phys[0] as f32 / used[0].max(1) as f32,
+                        rect.h * phys[1] as f32 / used[1].max(1) as f32,
+                    ];
+                    let pos = [rect.x - origin[0], rect.y - origin[1]];
+                    let box_clip = Rect {
+                        x: pos[0],
+                        y: pos[1],
+                        w: rect.w,
+                        h: rect.h,
+                    };
+                    let clip = Some(clip.map_or(box_clip, |c| c.intersect(box_clip)));
+                    let bind_group = self.programs.bind_group(backend, program, &textures);
+                    let segment = Segment {
+                        kind: SegmentKind::Program {
+                            slot: program,
+                            bind_group,
+                        },
+                        start: 0,
+                        count: 1,
+                        clip,
+                        target,
+                        space,
+                        cover: region,
+                    };
+                    let extends = self
+                        .segments
+                        .last()
+                        .is_some_and(|prev| joins(&prev.batch_item(), &segment.batch_item()));
+                    let params = &self.layer_programs
+                        [self.offscreen_passes[pass].program.unwrap() as usize]
+                        .draw
+                        .params;
+                    let Some(start) = self.programs.push(program, extends, params, pos, size)
+                    else {
+                        return;
+                    };
+                    self.merge_or_push(Segment { start, ..segment });
+                    return;
+                }
                 // An advanced blend cannot ride the fixed-function stage, so this
                 // layer's composite becomes one `AdvancedBlend` draw: it samples
                 // both the layer and the bounded destination snapshot its capture
@@ -5164,7 +5271,9 @@ impl Renderer {
     /// every composite is a plain image draw would misattribute both.
     pub(crate) fn composite_lowering(&self, pass: usize) -> CompositeLowering {
         let p = &self.offscreen_passes[pass];
-        if p.blend.is_some() {
+        if p.program.is_some() {
+            CompositeLowering::Program
+        } else if p.blend.is_some() {
             CompositeLowering::AdvancedBlend
         } else if p.erase {
             CompositeLowering::Erase
@@ -5928,6 +6037,7 @@ impl Renderer {
             mask,
             key: 0,
             slot: self.transforms.slot(),
+            program: None,
         });
         idx
     }
@@ -6060,6 +6170,15 @@ impl Renderer {
         }
         if let Some(mask) = pass.mask {
             key = key.rect(mask.rect).f32s(&mask.radius.to_array());
+        }
+        if let Some(p) = pass
+            .program
+            .and_then(|p| self.layer_programs.get(p as usize))
+        {
+            key = key.word(u64::from(p.draw.program.0)).bytes(&p.draw.params);
+            for t in p.draw.textures.iter().flatten() {
+                key = key.word(u64::from(t.index())).word(u64::from(t.generation));
+            }
         }
         key.finish()
     }

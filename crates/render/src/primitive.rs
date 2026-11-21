@@ -2689,6 +2689,18 @@ pub enum Primitive {
     /// marker run immediately after [`Primitive::Layer`], ignored anywhere
     /// else.
     Isolate,
+    /// Draw the layer just opened offscreen and composite it through a
+    /// program: `draw`'s brush paints over the layer's content box, its
+    /// first texture left `None` bound to what the layer drew (sampled with
+    /// the `uv` the box gives it). A paint hook for any content (text, paths,
+    /// SVG) and a brush's second pass over what an earlier one drew.
+    ///
+    /// The draw's `rect` is not read: it covers the layer's content. A
+    /// program that samples no texture, or whose textures are all given,
+    /// leaves the marker unread. Same placement rule as
+    /// [`Primitive::ColorEffect`], the last one in the run winning; a
+    /// layer composited through a program takes no blend mode.
+    LayerProgram(Box<ShaderDraw>),
     /// Pop the most recent [`Primitive::Layer`] clip (and, for a translucent
     /// layer, close its offscreen pass and emit the composite).
     LayerEnd,
@@ -2762,6 +2774,7 @@ impl Primitive {
             Primitive::LayerEnd => "layer_end",
             Primitive::Transform(_) => "transform",
             Primitive::TransformEnd => "transform_end",
+            Primitive::LayerProgram(_) => "layer_program",
         }
     }
 }

@@ -656,6 +656,7 @@ impl Renderer {
                         image_cursor += 1;
                         (BatchPipeline::Erase, start, 1)
                     }
+                    CompositeLowering::Program => (BatchPipeline::Program, 0, 1),
                 },
                 StoreRef::MaterialComposite { .. } => {
                     let start = material_cursor;
@@ -896,6 +897,7 @@ impl Renderer {
                     CompositeLowering::ColorTransform => (BatchFamily::ColorTransform, true),
                     CompositeLowering::Image => (BatchFamily::Image, true),
                     CompositeLowering::Erase => (BatchFamily::Erase, true),
+                    CompositeLowering::Program => (BatchFamily::Program, true),
                 },
                 StoreRef::MaterialComposite { .. } => (BatchFamily::Material, true),
                 StoreRef::Gradient(_) => (BatchFamily::Gradient, true),

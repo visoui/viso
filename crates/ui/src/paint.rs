@@ -364,7 +364,10 @@ fn paint_subtree<S: PaintSpans>(
     }
     // A translucent node composites itself and its subtree as one layer over
     // all its subtree draws: its reach.
-    let faded = opacity < 1.0;
+    // A node drawn through a program draws offscreen alike, the program
+    // painting its box back.
+    let program = store.paint_program(root);
+    let faded = opacity < 1.0 || program.is_some();
     if faded {
         out.push(Primitive::Layer(LayerClip {
             clip: store.reach(root).translate(space.snapped),
@@ -372,6 +375,14 @@ fn paint_subtree<S: PaintSpans>(
             blur_sigma: 0.0,
             backdrop_sigma: 0.0,
         }));
+        if let Some(p) = program {
+            out.push(Primitive::LayerProgram(Box::new(ShaderDraw {
+                rect: Rect::ZERO,
+                program: p.program,
+                params: Arc::clone(&p.params),
+                textures: Default::default(),
+            })));
+        }
     }
     let own_start = out.len();
     paint_own(store, root, world, out);
@@ -2340,6 +2351,82 @@ mod tests {
             !d.intersects(DirtyClass::LAYOUT | DirtyClass::MEASURE),
             "overlay lays out in place — no relayout"
         );
+    }
+
+    #[test]
+    fn a_node_drawn_through_a_program_paints_its_subtree_in_a_layer_it_composites() {
+        use std::sync::Arc;
+        use viso_render::{BrushLayout, BrushProgram, ProgramSlot};
+
+        let program = Arc::new(BrushProgram {
+            name: "Hook".into(),
+            layout: BrushLayout {
+                stride: 16,
+                rect_pos: 0,
+                rect_size: 8,
+                uniform_size: 16,
+                viewport_size: 0,
+                time: None,
+                textures: Vec::new(),
+                samplers: Vec::new(),
+                vertex_textures: false,
+                params: Vec::new(),
+            },
+            code: Vec::new(),
+        });
+        let mut store = NodeStore::new();
+        let mut leaf = None;
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(FlexStyle::default(), |cx| {
+                leaf = Some(
+                    cx.leaf(LeafStyle {
+                        size: Sizing::fixed(30.0, 20.0),
+                        style: BoxStyle {
+                            fill: RED,
+                            ..BoxStyle::NONE
+                        },
+                    })
+                    .id(),
+                );
+            });
+            cx.root().unwrap()
+        };
+        let leaf = leaf.unwrap();
+        let params: Arc<[u8]> = Arc::from(vec![1u8; 16]);
+        store.set_paint_program(leaf, &program, Arc::clone(&params));
+        assert_eq!(store.shaders().iter().count(), 1);
+        let mut scratch = Vec::new();
+        let screen = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+        };
+        store.layout(root, screen, &mut scratch);
+        let mut out = Vec::new();
+        paint_tree(&store, root, &mut out);
+        let at = out
+            .iter()
+            .position(|p| matches!(p, Primitive::LayerProgram(_)))
+            .expect("the program marker");
+        assert!(matches!(out[at - 1], Primitive::Layer(l) if l.opacity == 1.0));
+        let Primitive::LayerProgram(draw) = &out[at] else {
+            unreachable!()
+        };
+        assert_eq!(draw.program, ProgramSlot(0));
+        assert!(Arc::ptr_eq(&draw.params, &params));
+        assert!(matches!(out.last(), Some(Primitive::LayerEnd)));
+
+        // New parameters repaint it; clearing it frees the slot.
+        store.clear_dirty();
+        store.set_paint_program_params(leaf, Arc::from(vec![2u8; 16]));
+        assert!(store.dirty(leaf).contains(DirtyClass::PAINT));
+        store.clear_paint_program(leaf);
+        assert_eq!(store.shaders().iter().count(), 0, "the slot let go");
+        let mut out = Vec::new();
+        paint_tree(&store, root, &mut out);
+        assert!(!out.iter().any(|p| matches!(p, Primitive::LayerProgram(_))));
     }
 
     #[test]

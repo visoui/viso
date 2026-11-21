@@ -878,3 +878,61 @@ fn glass_over_the_clock_blurs_it_again_as_it_moves() {
         .submit(&mut f.gpu, f.surface, WHITE, [W as f32, H as f32]);
     assert_eq!(f.pixel(16, 16), fresh.pixel(16, 16));
 }
+
+#[test]
+fn a_layer_composites_through_a_program_that_reads_what_it_drew() {
+    let mut f = Frame::new();
+    let layout = f.install(0, &imaged("Image"));
+    let program = |textures: [Option<TextureId>; 1]| {
+        let Primitive::Shader(mut draw) = shaded(&layout, 0, Rect::ZERO, WHITE) else {
+            unreachable!()
+        };
+        draw.textures[..1].copy_from_slice(&textures);
+        Primitive::LayerProgram(draw)
+    };
+    let solid = |r: Rect, c: [f32; 4]| {
+        Primitive::Quad(Quad {
+            rect: r,
+            color: Rgba {
+                r: c[0],
+                g: c[1],
+                b: c[2],
+                a: c[3],
+            },
+            radius: 0.0,
+            border: Border::NONE,
+        })
+    };
+    let layer = |marker: Primitive| {
+        vec![
+            Primitive::Layer(LayerClip {
+                clip: rect(0.0, 0.0, W as f32, H as f32),
+                opacity: 1.0,
+                blur_sigma: 0.0,
+                backdrop_sigma: 0.0,
+            }),
+            marker,
+            solid(rect(8.0, 8.0, 40.0, 40.0), RED),
+            solid(rect(8.0, 8.0, 4.0, 4.0), BLUE),
+            Primitive::LayerEnd,
+        ]
+    };
+    // The program fills the content's box with the texel at its middle:
+    // the corner the layer drew blue comes out red.
+    f.draw(&layer(program([None])));
+    assert_eq!(f.pixel(30, 30), bgra(RED));
+    assert_eq!(f.pixel(9, 9), bgra(RED), "the program painted over it");
+    assert_eq!(f.pixel(52, 52), bgra(WHITE), "outside the content box");
+    let batches = f.renderer.inspect_batches();
+    assert!(
+        (0..batches.len() as u32)
+            .filter_map(|i| batches.get(viso_render::BatchId(i)))
+            .any(|b| b.pipeline == BatchPipeline::Program)
+    );
+    // A program left no texture to fill reads nothing: the layer
+    // composites as it would without it.
+    let green = f.image(GREEN);
+    f.draw(&layer(program([Some(green)])));
+    assert_eq!(f.pixel(9, 9), bgra(BLUE));
+    assert_eq!(f.pixel(30, 30), bgra(RED));
+}

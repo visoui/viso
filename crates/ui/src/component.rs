@@ -916,7 +916,7 @@ pub struct NodeStore {
     /// checks only.
     check_marks: Sparse<(CheckMark, f32)>,
     /// The brush programs `Content::Shader` nodes paint with, by slot.
-    shaders: ShaderSlots,
+    pub(crate) shaders: ShaderSlots,
     scenes: crate::scenes::SceneSlots,
     /// The scene commits being marked, kept for its capacity.
     scratch_scene_marks: Vec<(NodeId, u64)>,
@@ -1103,6 +1103,8 @@ pub struct NodeStore {
     pub(crate) shadows: crate::shadow::Shadows,
     /// Cold: the nodes whose boxes paint background layers.
     pub(crate) backgrounds: crate::background::Backgrounds,
+    /// Cold: the nodes drawn through a program.
+    pub(crate) paint_programs: crate::paint_program::PaintPrograms,
     /// Cold: the nodes whose text casts shadows.
     pub(crate) text_shadows: crate::text_shadow::TextShadows,
     /// Cold: the nodes whose text is drawn off its line.
@@ -1345,6 +1347,7 @@ impl NodeStore {
         self.wakes.clear();
         self.shadows.clear();
         self.backgrounds.clear();
+        self.paint_programs.clear();
         self.text_shadows.clear();
         self.text_warps.clear();
         self.content_insets.clear();
@@ -4815,6 +4818,7 @@ impl NodeStore {
         self.release_trap_of_freed(node);
         self.leave_content(node);
         self.leave_background(node);
+        self.leave_paint_program(node);
         self.content_payload[index] = None;
         self.estimated.set(index, false);
         // The handlers and the controls' parts go with the node: a handle to a

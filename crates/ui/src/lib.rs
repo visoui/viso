@@ -67,6 +67,7 @@ pub mod notice;
 pub mod number_format;
 pub mod page_dots;
 pub mod paint;
+mod paint_program;
 pub mod part_writes;
 pub mod pinch;
 pub mod plate;

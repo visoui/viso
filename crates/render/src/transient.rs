@@ -248,6 +248,9 @@ pub struct TransientTargets {
     deltas: Vec<i64>,
     /// This frame's accounting, filled by `assign`.
     stats: TransientStats,
+    /// Textures destroyed since the last [`take_retired`](Self::take_retired),
+    /// for whatever bound them to let go.
+    retired: Vec<TextureId>,
 }
 
 impl Default for TransientTargets {
@@ -264,7 +267,13 @@ impl TransientTargets {
             virtuals: Vec::with_capacity(8),
             deltas: Vec::with_capacity(16),
             stats: TransientStats::default(),
+            retired: Vec::new(),
         }
+    }
+
+    /// The textures destroyed since it was last asked.
+    pub fn take_retired(&mut self) -> Vec<TextureId> {
+        core::mem::take(&mut self.retired)
     }
 
     /// Drop the previous frame's declarations. Physical textures are kept — that
@@ -547,6 +556,7 @@ impl TransientTargets {
             freed += p.key.bytes();
             backend.destroy_bind_group(p.bind_group);
             backend.destroy_texture(p.texture);
+            self.retired.push(p.texture);
         }
         self.stats.pool_bytes = self.physicals.iter().map(|p| p.key.bytes()).sum();
         self.stats.targets = self.physicals.len();
@@ -570,6 +580,7 @@ impl TransientTargets {
                 let p = self.physicals.swap_remove(i);
                 backend.destroy_bind_group(p.bind_group);
                 backend.destroy_texture(p.texture);
+                self.retired.push(p.texture);
             } else {
                 i += 1;
             }
