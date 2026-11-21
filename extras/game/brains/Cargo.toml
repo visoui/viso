@@ -1,0 +1,19 @@
+[package]
+name = "viso-game-brains"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# A brains kit for a game: characters that choose each tick between roaming,
+# chasing, striking, fleeing and going home by scoring what they see.
+[dependencies]
+viso-behavior = { workspace = true }
+viso-game = { workspace = true }
+
+[dev-dependencies]
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+
+[lints]
+workspace = true

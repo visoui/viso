@@ -2909,6 +2909,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-game-brains"
+version = "0.0.0"
+dependencies = [
+ "viso-behavior",
+ "viso-dsl",
+ "viso-game",
+]
+
+[[package]]
 name = "viso-game-race"
 version = "0.0.0"
 dependencies = [
@@ -2937,6 +2946,16 @@ dependencies = [
  "viso-behavior",
  "viso-dsl",
  "viso-game",
+]
+
+[[package]]
+name = "viso-game-vehicles"
+version = "0.0.0"
+dependencies = [
+ "viso-behavior",
+ "viso-dsl",
+ "viso-game",
+ "viso-game-rigid",
 ]
 
 [[package]]

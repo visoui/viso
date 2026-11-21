@@ -1,0 +1,20 @@
+[package]
+name = "viso-game-vehicles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# A vehicles kit for a game: roads of waypoints and cars on wheels that drive
+# them, slowing for corners and keeping their gap.
+[dependencies]
+viso-behavior = { workspace = true }
+viso-game = { workspace = true }
+
+[dev-dependencies]
+viso-game-rigid = { workspace = true }
+viso-dsl = { workspace = true }
+viso-game = { workspace = true, features = ["dsl"] }
+
+[lints]
+workspace = true
