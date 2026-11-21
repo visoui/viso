@@ -681,6 +681,24 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &["viso-dsl", "viso-game"],
             },
         ),
+        // A brains kit: characters choosing what to do, as a plugin.
+        (
+            "viso-game-brains",
+            Allowed {
+                dir: "extras/game/brains",
+                deps: &["viso-behavior", "viso-game"],
+                dev: &["viso-dsl", "viso-game"],
+            },
+        ),
+        // A vehicles kit: roads and an autopilot, as a plugin.
+        (
+            "viso-game-vehicles",
+            Allowed {
+                dir: "extras/game/vehicles",
+                deps: &["viso-behavior", "viso-game"],
+                dev: &["viso-dsl", "viso-game", "viso-game-rigid"],
+            },
+        ),
         // Articulated multibody dynamics: a physics server stepped beside
         // the rigid one in the Physics phase.
         (
