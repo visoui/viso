@@ -692,7 +692,7 @@ mod tests {
                 // Device and game codes are about one subject and fail in
                 // more than one way.
                 "NEW" => &[USAGE, ENVIRONMENT, INTERNAL],
-                "INSPECT" => &[USAGE, ENVIRONMENT, INTERNAL],
+                "INSPECT" => &[USAGE, ENVIRONMENT, INTERNAL, DIAGNOSTICS],
                 "PROFILE" => &[ENVIRONMENT, RUNTIME, INTERNAL],
                 "ANDROID" => &[USAGE, ENVIRONMENT],
                 "IOS" => &[USAGE],

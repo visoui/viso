@@ -67,6 +67,8 @@ fn every_command_keeps_the_event_contract() {
         &["inspect", "frame", "--window", "1"],
         &["inspect", "events", "--seconds", "1"],
         &["inspect", "query", "Button"],
+        &["inspect", "lint"],
+        &["inspect", "drive", "clock stop"],
         &["inspect"],
         &["clean"],
         &["new"],
