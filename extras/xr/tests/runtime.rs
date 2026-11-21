@@ -6,8 +6,9 @@
 //! controllers read and pulse, and it ends when asked. Where no runtime is
 //! (no loader, no headset, no Vulkan device for it) the test says so and
 //! passes, unless `VISO_XR_REQUIRE` is set; a headless Monado
-//! (`XRT_COMPOSITOR_NULL=1`, `SIMULATED_ENABLE=1`) is one to run it
-//! against, with lavapipe for Vulkan.
+//! (`XRT_COMPOSITOR_NULL=1`, `SIMULATED_ENABLE=1`, and
+//! `SIMULATED_LEFT=simple SIMULATED_RIGHT=simple` for controllers to pulse)
+//! is one to run it against, with llvmpipe and lavapipe.
 
 #![cfg(any(target_os = "linux", target_os = "android"))]
 
