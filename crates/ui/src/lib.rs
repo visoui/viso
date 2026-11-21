@@ -106,6 +106,7 @@ pub mod suspend;
 pub mod task;
 pub mod text_edit;
 pub mod text_entry;
+pub mod text_lines;
 pub mod text_shadow;
 pub mod text_style;
 pub mod text_warp;
@@ -280,6 +281,7 @@ pub use text_edit::{
     Motion, Reach, SelectionEnd, TextEdits, TouchEdit, TouchState,
 };
 pub use text_entry::TextEntryRequest;
+pub use text_lines::{TextLine, TextLines};
 pub use timer::{TimerId, TimerRegistry, TimerRequest};
 pub use typed_state::{State, StateKind, StateRead};
 pub use viewer::{ViewerLimits, ViewerMove};

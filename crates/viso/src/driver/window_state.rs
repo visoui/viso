@@ -420,6 +420,25 @@ impl WindowState {
         }
     }
 
+    /// Give each text node that keeps its lines and was shaped since they
+    /// were last copied the lines it is drawn with now. A no-op when none
+    /// was (the steady case).
+    pub(crate) fn copy_text_lines(&mut self) {
+        if !self.store.has_text_lines_due() {
+            return;
+        }
+        let due = self.store.take_text_lines_due();
+        let Some(text) = self.text.as_ref() else {
+            return;
+        };
+        for id in due {
+            if let Some(layout) = text_edit::EditGeometry::layout(text, id) {
+                let lines = viso_ui::TextLines::from_layout(&layout);
+                self.store.set_text_lines(id, lines);
+            }
+        }
+    }
+
     /// Wait, within a quarter of the refresh interval, for the layouts and
     /// glyphs this frame asked of the text worker and commit what came back,
     /// so a run declared or edited this frame measures and draws in it. Two

@@ -1878,6 +1878,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         // Every layout this frame asked for goes to the worker
                         // at once, so it lays them out while the frame renders.
                         ws.dispatch_text_work();
+                        // The texts shaped this frame that keep their lines
+                        // are given them, for the watches told after layout.
+                        ws.copy_text_lines();
                         passes
                     };
                     // First-frame double-shape visibility: a wrapped `Fill`

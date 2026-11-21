@@ -67,11 +67,14 @@ pub enum Notice {
     /// A viewer's content scale and its pan, the shift of its top-left
     /// corner from where it was laid out ([`NodeStore::set_viewer`]).
     Zoom { scale: f32, pan: Vec2 },
+    /// Text node `node`, the watched node or one inside it that keeps its
+    /// lines ([`NodeStore::keep_text_lines`]), was drawn with new ones.
+    TextLines { node: NodeId },
 }
 
 /// Which notices a watched node reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct NoticeKinds(u8);
+pub struct NoticeKinds(u16);
 
 impl NoticeKinds {
     pub const SCROLL: Self = Self(1);
@@ -82,6 +85,7 @@ impl NoticeKinds {
     pub const FULLSCREEN: Self = Self(32);
     pub const SIZE: Self = Self(64);
     pub const ZOOM: Self = Self(128);
+    pub const TEXT_LINES: Self = Self(256);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -217,8 +221,10 @@ pub fn deliver_notices(
         }
     }
     if !store.has_watches() {
+        store.text_lines.take_told();
         return delivered;
     }
+    delivered += tell_text_lines(store, states);
     let mut at = 0;
     while at < store.notices().watches.len() {
         let Watch {
@@ -349,6 +355,34 @@ pub fn deliver_notices(
             }
         }
         at += 1;
+    }
+    delivered
+}
+
+/// Tells each node given new lines since the last delivery to the nearest
+/// watch for them, on it or an ancestor. Returns how many it told.
+fn tell_text_lines(store: &mut NodeStore, states: &mut StateStore) -> u32 {
+    let told = store.text_lines.take_told();
+    if told.is_empty()
+        || !store
+            .notices()
+            .watches
+            .iter()
+            .any(|w| w.kinds.contains(NoticeKinds::TEXT_LINES))
+    {
+        return 0;
+    }
+    let mut delivered = 0;
+    for node in told {
+        let notice = Notice::TextLines { node };
+        let mut at = Some(node);
+        while let Some(id) = at {
+            if tell(store, id, NoticeKinds::TEXT_LINES, &notice, states) {
+                delivered += 1;
+                break;
+            }
+            at = store.parent(id);
+        }
     }
     delivered
 }
@@ -503,5 +537,53 @@ mod tests {
                 Notice::Size(Vec2::new(80.0, 50.0))
             ]
         );
+    }
+
+    #[test]
+    fn new_lines_are_told_to_the_nearest_watch_above_once() {
+        use crate::text_lines::{TextLine, TextLines};
+        let mut store = NodeStore::new();
+        let mut cx = BuildCx::new(&mut store);
+        let mut text = None;
+        let outer = cx
+            .flex(Default::default(), |cx| {
+                text = Some(cx.leaf(LeafStyle::default()).id());
+            })
+            .id();
+        let text = text.unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&seen);
+        store.watch(
+            outer,
+            NoticeKinds::TEXT_LINES,
+            Box::new(move |notice, _| log.borrow_mut().push(*notice)),
+        );
+        store.keep_text_lines(text);
+        assert_eq!(
+            store.take_text_lines_due(),
+            [text],
+            "drawn lines are asked for"
+        );
+        let lines = TextLines {
+            text: "ab".into(),
+            lines: vec![TextLine {
+                range: 0..2,
+                top: 0.0,
+                bottom: 10.0,
+                stops: vec![(0, 0.0), (1, 5.0), (2, 10.0)],
+            }],
+        };
+        store.set_text_lines(text, lines.clone());
+        let mut states = StateStore::new();
+        let lists = VirtualLists::new();
+        assert_eq!(deliver_notices(&mut store, &lists, &mut states), 1);
+        store.set_text_lines(text, lines.clone());
+        assert_eq!(
+            deliver_notices(&mut store, &lists, &mut states),
+            0,
+            "the same lines"
+        );
+        assert_eq!(seen.borrow().as_slice(), [Notice::TextLines { node: text }]);
+        assert_eq!(store.text_lines(text), Some(&lines));
     }
 }

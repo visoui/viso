@@ -1111,6 +1111,8 @@ pub struct NodeStore {
     pub(crate) text_warps: crate::text_warp::TextWarps,
     /// Cold: the leaves whose content keeps from their edges.
     pub(crate) content_insets: crate::content_inset::ContentInsets,
+    /// Cold: the text nodes that keep the lines they are drawn with.
+    pub(crate) text_lines: crate::text_lines::KeptLines,
     /// Cold: the nodes whose boxes are glass.
     pub(crate) backdrops: crate::backdrop::Backdrops,
     /// Cold: the nodes a press ripples, the ripples showing and the haptic
@@ -1351,6 +1353,7 @@ impl NodeStore {
         self.text_shadows.clear();
         self.text_warps.clear();
         self.content_insets.clear();
+        self.text_lines.clear();
         self.backdrops.clear();
         self.feedback.clear();
         self.ring.clear();
@@ -3910,6 +3913,9 @@ impl NodeStore {
             classes |= DirtyClass::SEMANTICS;
         }
         let classes = self.replacing(id, &content, classes);
+        if matches!(content, Content::Text { .. }) {
+            self.text_lines.shaped(id);
+        }
         let mut content = content;
         self.arriving(id, &mut content);
         self.leave_content(id);
@@ -4867,6 +4873,7 @@ impl NodeStore {
             &content,
             DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
         );
+        self.text_lines.shaped(id);
         self.arriving(id, &mut content);
         self.leave_content(id);
         self.hold_content(id, content);
@@ -6816,6 +6823,7 @@ impl NodeStore {
         self.text_shadows.forget(i as u32);
         self.text_warps.forget(i as u32);
         self.content_insets.forget(i as u32);
+        self.text_lines.forget(i as u32);
         self.backdrops.forget(i as u32);
         self.feedback.forget(i as u32);
         self.ring.forget(i as u32);

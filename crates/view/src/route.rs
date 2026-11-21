@@ -284,7 +284,7 @@ pub fn notice_payload(notice: &Notice) -> Option<(EventRoute, Value)> {
                 record([mixed(pan.x), mixed(pan.y)]),
             ]),
         ),
-        Notice::Size(_) => return None,
+        Notice::Size(_) | Notice::TextLines { .. } => return None,
     })
 }
 
