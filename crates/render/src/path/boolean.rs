@@ -429,7 +429,11 @@ pub fn offset(
         return boolean(path, rule, &[], FillRule::NonZero, BoolOp::Union, tolerance);
     }
     let mut band = Vec::new();
-    for line in flatten_polylines(path, tolerance) {
+    for mut line in flatten_polylines(path, tolerance) {
+        // A closed loop ends on its start: that corner is joined once.
+        if line.len() > 2 && line.first() == line.last() {
+            line.pop();
+        }
         let n = line.len();
         if n < 2 {
             continue;
@@ -670,8 +674,8 @@ mod tests {
         let union = of(BoolOp::Union);
         assert!((area(&union) - 175.0).abs() < 1e-3, "{}", area(&union));
         assert_eq!(loops(&union), 1);
-        // An L of eight corners.
-        assert_eq!(union.len(), 8 + 2);
+        // An L of eight corners: a move, a line to each other one, a close.
+        assert_eq!(union.len(), 8 + 1);
         let both = of(BoolOp::Intersect);
         assert!((area(&both) - 25.0).abs() < 1e-3);
         let less = of(BoolOp::Difference);
@@ -716,7 +720,7 @@ mod tests {
             0.25,
         );
         assert_eq!(loops(&joined), 1);
-        assert_eq!(joined.len(), 4 + 2);
+        assert_eq!(joined.len(), 4 + 1);
         // Touching at a corner alone: two loops.
         let apart = boolean(
             &rect(0.0, 0.0, 5.0, 5.0),
