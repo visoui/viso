@@ -30,6 +30,14 @@
 //! does not come and go each send. The client's world lacks the rest, which
 //! its prediction treats as gone until it comes near again.
 //!
+//! Farther regions can be sent less often ([`with_rate`](Interest::with_rate)):
+//! between their turns a region's rows keep the values last sent, while
+//! which entities are there stays current, so a far region costs nothing
+//! in a delta until its turn. The regions of one rate take turns, so the
+//! bytes they cost spread over the sends. A component's field can be held
+//! back as a whole component can ([`replicate_field`](ServerSession::replicate_field)):
+//! a client not sent it reads it empty (zeros, an id naming nobody).
+//!
 //! Packets are transport-agnostic and survive loss and reordering: a
 //! client's packet repeats every input the server has not acknowledged,
 //! and a state names the state it is a delta against.
@@ -97,13 +105,21 @@ impl ServerConfig {
 /// rows a state (0 for no bound, and one region a state at the least):
 /// the rest come in with the states after, so a client that turns up in a
 /// crowd is sent what is around it first.
+///
+/// Regions farther than a rate's distance are sent every so many states
+/// (up to [`RATES`] rates; the farthest one a region is past counts).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Interest {
     pub at: [f32; 3],
     pub radius: f32,
     pub margin: f32,
     pub budget: u32,
+    /// Beyond `.0` metres, one state in `.1`; unused while `.1` is 0.
+    pub rates: [(f32, u32); RATES],
 }
+
+/// The most rates an [`Interest`] has.
+pub const RATES: usize = 4;
 
 impl Interest {
     /// Within `radius` of `at`, kept a quarter of it farther, every region
@@ -114,7 +130,34 @@ impl Interest {
             radius,
             margin: radius / 4.0,
             budget: 0,
+            rates: [(0.0, 0); RATES],
         }
+    }
+
+    /// Regions farther than `metres` sent one state in `every`. A rate at a
+    /// distance it has already replaces that one; past [`RATES`] rates the
+    /// nearest is replaced.
+    pub fn with_rate(mut self, metres: f32, every: u32) -> Interest {
+        let slot = self
+            .rates
+            .iter()
+            .position(|&(m, e)| e == 0 || m == metres)
+            .unwrap_or_else(|| {
+                let near = self.rates.iter().enumerate();
+                near.min_by(|a, b| a.1.0.total_cmp(&b.1.0))
+                    .map_or(0, |(i, _)| i)
+            });
+        self.rates[slot] = (metres, every.max(1));
+        self
+    }
+
+    /// One state in how many a region `d` metres away is sent.
+    fn every(&self, d: f32) -> u32 {
+        self.rates
+            .iter()
+            .filter(|&&(m, e)| e > 0 && d > m)
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(1, |&(_, e)| e)
     }
 
     /// The regions coming in sent about `bytes` of rows a state.
@@ -156,6 +199,9 @@ pub struct ServerStats {
     /// Regions within a client's interest left for a later state by its
     /// budget, one a client a send.
     pub deferred: u64,
+    /// Regions sent with the values of their last turn, their rate's turn
+    /// not come, one a client a send.
+    pub held: u64,
 }
 
 /// A client as the server tracks it.
@@ -180,6 +226,10 @@ struct Seat {
     /// dropped: an acknowledgement up to it names a state the shared ones
     /// of the same tick differ from.
     own_until: Option<u64>,
+    /// Its states made, and the last before encoding: what a region whose
+    /// turn has not come keeps its values from.
+    sends: u64,
+    sent_last: Option<GameSnapshot>,
 }
 
 impl Seat {
@@ -223,6 +273,12 @@ pub struct ServerSession {
     sent_inputs: Vec<TickInput>,
     /// The components sent to fewer than every client.
     tiers: Vec<(super::storage::ComponentId, Replicate)>,
+    /// The fields sent to fewer than every client.
+    fields: Vec<(
+        super::storage::ComponentId,
+        alloc::boxed::Box<str>,
+        Replicate,
+    )>,
     stats: ServerStats,
 }
 
@@ -257,6 +313,8 @@ impl ServerSession {
             regions: BTreeSet::new(),
             own: VecDeque::new(),
             own_until: None,
+            sends: 0,
+            sent_last: None,
         };
         let mut session = ServerSession {
             build: game.build(),
@@ -267,6 +325,7 @@ impl ServerSession {
             deltas: Vec::new(),
             sent_inputs: vec![TickInput::default(); config.players as usize],
             tiers: Vec::new(),
+            fields: Vec::new(),
             stats: ServerStats::default(),
             game,
             config,
@@ -348,6 +407,11 @@ impl ServerSession {
                 snapshot.strip(c, &|_| true);
             }
         }
+        for (c, field, how) in &self.fields {
+            if *how == Replicate::Never {
+                snapshot.clear_field(*c, field, &|_| true);
+            }
+        }
         let (bytes, segments) = snapshot.encode_segments();
         let tick = self.tick();
         let keep = (self.config.history / self.config.send_every).max(2) as usize;
@@ -398,12 +462,39 @@ impl ServerSession {
                     spent += bytes;
                     take.insert(region);
                 }
+                // Regions already in whose rate's turn has not come: their
+                // turns staggered by region, so a rate's regions spread out.
+                let held: BTreeSet<u32> = match &seat.sent_last {
+                    None => BTreeSet::new(),
+                    Some(_) => take
+                        .iter()
+                        .copied()
+                        .filter(|r| seat.regions.contains(r))
+                        .filter(|&r| {
+                            let every = u64::from(interest.every(far(r)));
+                            every > 1 && !(seat.sends + u64::from(r)).is_multiple_of(every)
+                        })
+                        .collect(),
+                };
                 seat.regions = near.keep_regions(|r| take.contains(&r), &**engine);
                 for &(c, how) in &self.tiers {
                     if let Replicate::Within(metres) = how {
                         near.strip(c, &|region| far(region) > metres);
                     }
                 }
+                for (c, field, how) in &self.fields {
+                    if let Replicate::Within(metres) = *how {
+                        near.clear_field(*c, field, &|region| far(region) > metres);
+                    }
+                }
+                if let (Some(last), false) = (&seat.sent_last, held.is_empty()) {
+                    near.keep_values_from(last, &|r| held.contains(&r));
+                    self.stats.held += held.len() as u64;
+                }
+            }
+            seat.sends += 1;
+            if interest.rates.iter().any(|&(_, e)| e > 1) {
+                seat.sent_last = Some(near.clone());
             }
             let (bytes, segments) = near.encode_segments();
             seat.own.push_back(Sent {
@@ -427,6 +518,32 @@ impl ServerSession {
         }
     }
 
+    /// Sends `component`'s field `field` to the clients `how` names from the
+    /// next state on, the others reading it empty (zeros, an id naming
+    /// nobody); [`Replicate::All`] again by default. False, and nothing
+    /// changed, when the component has no such field.
+    pub fn replicate_field(
+        &mut self,
+        component: super::storage::ComponentId,
+        field: &str,
+        how: Replicate,
+    ) -> bool {
+        let known = {
+            let store = self.game.world().store();
+            store.layouts().get(component.0 as usize).is_some()
+                && store.layout(component).field(field).is_some()
+        };
+        if !known {
+            return false;
+        }
+        self.fields
+            .retain(|(c, f, _)| !(*c == component && &**f == field));
+        if how != Replicate::All {
+            self.fields.push((component, field.into(), how));
+        }
+        true
+    }
+
     /// Has `player`'s client sent only the regions near where it looks from
     /// the next state on, or every region (`None`). What it acknowledged
     /// before stays a base its deltas are made against while kept.
@@ -440,6 +557,7 @@ impl ServerSession {
             seat.own_until = seat.own.back().map(|s| s.tick).or(seat.own_until);
             seat.own.clear();
             seat.regions.clear();
+            seat.sent_last = None;
         }
         seat.interest = interest;
     }

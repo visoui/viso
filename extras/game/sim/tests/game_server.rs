@@ -769,3 +769,114 @@ fn a_server_packet_that_holds_no_state_leaves_the_client_as_it_was() {
     // Its lead as it was: a tick owed runs one.
     assert_eq!(client.advance(1), 1);
 }
+
+#[test]
+fn a_field_is_sent_to_the_clients_its_tier_names() {
+    let module = crowd();
+    let mut net = Net::of(&module, 1, 0, 0);
+    let collider = net
+        .server
+        .game()
+        .world()
+        .store()
+        .component::<Collider>()
+        .expect("colliders");
+    assert!(
+        !net.server
+            .replicate_field(collider, "no_such_field", Replicate::Never)
+    );
+    net.server
+        .set_interest(0, Some(Interest::around([0.0, 0.0, 0.0], 100.0)));
+    assert!(
+        net.server
+            .replicate_field(collider, "friction", Replicate::Within(20.0))
+    );
+    for _ in 0..20 {
+        net.step();
+    }
+    let world = net.clients[0].game().world();
+    let store = world.store();
+    let served = net.server.game().world().store();
+    let (mut near, mut far) = (0, 0);
+    for id in world.entities() {
+        let (Some(mine), Some(theirs)) = (store.get::<Collider>(id), served.get::<Collider>(id))
+        else {
+            continue;
+        };
+        assert!(theirs.friction > 0.0);
+        // The rest of the record is sent wherever the row is.
+        assert_eq!(mine.half, theirs.half);
+        let at = world.position(id).unwrap();
+        if at.x.abs().max(at.z.abs()) > 52.0 {
+            assert_eq!(mine.friction, 0.0, "{at:?}");
+            far += 1;
+        } else if at.x.abs().max(at.z.abs()) < 20.0 {
+            assert_eq!(mine.friction, theirs.friction, "{at:?}");
+            near += 1;
+        }
+    }
+    assert!(near > 0 && far > 0, "{near} near, {far} far");
+    drop((store, served));
+    // The server's alone: every client reads it empty.
+    net.server
+        .replicate_field(collider, "friction", Replicate::Never);
+    for _ in 0..4 {
+        net.step();
+    }
+    for client in &net.clients {
+        let world = client.game().world();
+        let store = world.store();
+        for id in world.entities() {
+            if let Some(c) = store.get::<Collider>(id) {
+                assert_eq!(c.friction, 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn far_regions_are_sent_less_often_and_still_come_right() {
+    let run = |rated: bool| {
+        let mut net = Net::of(&crowd(), 1, 0, 0);
+        // Where it looks is far from both heroes: their regions are past
+        // the rate's distance.
+        let mut look = Interest::around([150.0, 0.0, 150.0], 500.0);
+        if rated {
+            look = look.with_rate(60.0, 4);
+        }
+        net.server.set_interest(0, Some(look));
+        hold(&mut net.clients[1], &[Key::D, Key::W]);
+        for _ in 0..80 {
+            net.step();
+        }
+        hold(&mut net.clients[1], &[]);
+        for _ in 0..60 {
+            net.step();
+        }
+        net
+    };
+    let (rated, every) = (run(true), run(false));
+    assert!(rated.server.stats().held > 0);
+    assert_eq!(every.server.stats().held, 0);
+    assert!(
+        rated.server.stats().delta_bytes < every.server.stats().delta_bytes,
+        "{} against {}",
+        rated.server.stats().delta_bytes,
+        every.server.stats().delta_bytes
+    );
+    // Who is there is always current, and the values come right on their
+    // turn once the heroes stand still.
+    let client = rated.clients[0].game().world();
+    let server = rated.server.game().world();
+    assert_eq!(
+        client.entities().len(),
+        every.clients[0].game().world().entities().len()
+    );
+    for hero in heroes(rated.server.game()) {
+        let (a, b) = (
+            client.position(hero).unwrap(),
+            server.position(hero).unwrap(),
+        );
+        assert!((a - b).length() < 0.05, "{a:?} against {b:?}");
+    }
+}

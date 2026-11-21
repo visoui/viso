@@ -254,6 +254,23 @@ impl GameSnapshot {
         self.world.strip_component(component, strip);
     }
 
+    /// Empties `component`'s field `field` on its rows in every region
+    /// `strip` names; false when it has no such field.
+    pub(crate) fn clear_field(
+        &mut self,
+        component: ComponentId,
+        field: &str,
+        strip: &dyn Fn(u32) -> bool,
+    ) -> bool {
+        self.world.clear_field(component, field, strip)
+    }
+
+    /// Puts back `old`'s records on the rows in every region `stale` names
+    /// that it holds too: those regions' values as `old` had them.
+    pub(crate) fn keep_values_from(&mut self, old: &GameSnapshot, stale: &dyn Fn(u32) -> bool) {
+        self.world.keep_values_from(&old.world, stale);
+    }
+
     /// Keeps only the regions `keep` keeps (and the global one, which it
     /// always does): the others' rows taken out, their static cells and
     /// removal masks dropped, and the engine's state cut to the bodies left.

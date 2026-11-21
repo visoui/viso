@@ -14,7 +14,7 @@ use super::command::{Commands, InvalidRecord, NOBODY, Op};
 use super::directory::Directory;
 use super::event::EventQueue;
 use super::hash::{Hasher, Lanes, column_hash, page_hash, words_hash};
-use super::layout::{Component, FieldType, Layout, same_fields, valid_record};
+use super::layout::{Component, FieldKind, FieldType, Layout, same_fields, valid_record};
 use super::nodes::Tables;
 use super::page::{PageRef, PageVec, Pool};
 use super::region::{NO_REGION, RegionGrid};
@@ -992,6 +992,97 @@ impl Store {
             self.remove_component(id, component);
         }
         ids.len()
+    }
+
+    /// Writes the empty value (zeros; nobody for an id) over `component`'s
+    /// field `field` on every row in a region `strip` names: a field a
+    /// client is not sent. False when the component has no such field.
+    pub(crate) fn clear_field(
+        &mut self,
+        component: ComponentId,
+        field: &str,
+        strip: &dyn Fn(u32) -> bool,
+    ) -> bool {
+        let Some(f) = self.registry.layout(component).field(field) else {
+            return false;
+        };
+        let (offset, kind) = (f.offset as usize, f.kind);
+        let stamp = self.stamp;
+        let tables: Vec<u32> = self
+            .index
+            .by_region
+            .iter()
+            .filter(|(r, _)| strip(**r))
+            .flat_map(|(_, t)| t.iter().copied())
+            .collect();
+        for t in tables {
+            let table = &mut self.tables[t as usize];
+            let Some(column) = table.meta.column(component) else {
+                continue;
+            };
+            for row in 0..table.len() {
+                let dst = table.row_ptr_mut(column, row, stamp);
+                // SAFETY: the field lies within the record at `dst`, of its
+                // kind's size.
+                unsafe {
+                    let dst = dst.add(offset);
+                    match kind {
+                        FieldKind::Entity => dst.cast::<EntityId>().write_unaligned(NOBODY),
+                        _ => core::ptr::write_bytes(dst, 0, kind.size() as usize),
+                    }
+                }
+                if table.is_tracked(column) {
+                    table.mark(column, row, stamp);
+                }
+            }
+        }
+        true
+    }
+
+    /// On every row in a region `stale` names whose entity `old` holds with
+    /// the same components, puts back the records `old` has: rows whose
+    /// values stay as last sent while who is there is current. Returns the
+    /// rows put back.
+    pub(crate) fn keep_values_from(&mut self, old: &Store, stale: &dyn Fn(u32) -> bool) -> usize {
+        if !self.fits(old) {
+            return 0;
+        }
+        let stamp = self.stamp;
+        let tables: Vec<u32> = self
+            .index
+            .by_region
+            .iter()
+            .filter(|(r, _)| stale(**r))
+            .flat_map(|(_, t)| t.iter().copied())
+            .collect();
+        let mut rows = 0;
+        for t in tables {
+            let len = self.tables[t as usize].len();
+            for row in 0..len {
+                let id = self.tables[t as usize].entity(row);
+                let Some(was) = old.at(id) else {
+                    continue;
+                };
+                let from = &old.tables[was.table as usize];
+                let table = &mut self.tables[t as usize];
+                if from.meta.components != table.meta.components {
+                    continue;
+                }
+                for column in 0..table.meta.columns.len() {
+                    let size = table.meta.columns[column].1 as usize;
+                    let src = from.row_ptr(column, was.row);
+                    let dst = table.row_ptr_mut(column, row, stamp);
+                    // SAFETY: records of the same component, `size` bytes
+                    // each, in two stores' own pages.
+                    unsafe { core::ptr::copy_nonoverlapping(src, dst, size) };
+                    if table.is_tracked(column) {
+                        table.mark(column, row, stamp);
+                    }
+                }
+                rows += 1;
+            }
+        }
+        rows
     }
 
     /// About the bytes the rows of `region` encode to: each row's id and
