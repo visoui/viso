@@ -4056,6 +4056,15 @@ fn geo_bounds(verts: &[GeoVertex]) -> Rect {
     }
 }
 
+/// The polylines `cmds` flatten to within `tolerance`, one a subpath,
+/// without repeated points: what a path's area operations read.
+pub(crate) fn flatten_polylines(cmds: &[PathCmd], tolerance: f32) -> Vec<Vec<Point>> {
+    let mut subpaths = Vec::new();
+    let n = flatten_into(cmds, tolerance, &mut subpaths);
+    subpaths.truncate(n);
+    subpaths.into_iter().map(|s| s.points).collect()
+}
+
 /// A flattened subpath: a polyline plus whether it is closed.
 struct Subpath {
     points: Vec<Point>,

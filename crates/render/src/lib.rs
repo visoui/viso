@@ -85,7 +85,10 @@ pub use raster_mask::{path_bounds, rasterize_path_coverage};
 pub use opacity::{ChildOverlap, LayerReason, OpacityPlan, fold_child_opacity, plan_group_opacity};
 // Compact vector-path storage. Not in the prelude yet — the widget
 // layer promotes these once it consumes them.
-pub use path::{ConvexityHint, FillRule, PathArena, PathMetadata, SimpleShapeHint};
+pub use path::{
+    BoolOp, ConvexityHint, FillRule, OffsetJoin, PathArena, PathMetadata, SimpleShapeHint, boolean,
+    offset,
+};
 pub use primitive::{
     Align, Align2, AnalyticCapsule, AnalyticCapsuleInstance, AnalyticEllipse,
     AnalyticEllipseInstance, AnalyticLine, AnalyticLineInstance, AnalyticRRect,

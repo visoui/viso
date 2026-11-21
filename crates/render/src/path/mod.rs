@@ -22,6 +22,10 @@
 
 use crate::primitive::{PathCmd, Point, Rect};
 
+mod boolean;
+
+pub use boolean::{BoolOp, OffsetJoin, boolean, offset};
+
 /// The interior-fill winding rule for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FillRule {
