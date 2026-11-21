@@ -130,7 +130,7 @@ impl Animation {
     /// ends unless frozen.
     pub fn step(&self, time: f32) -> Option<Step> {
         let n = self.values.len();
-        if n == 0 || !(time >= self.begin) {
+        if n == 0 || time.is_nan() || time < self.begin {
             return None;
         }
         let end = self.end();
@@ -153,7 +153,7 @@ impl Animation {
             };
             return Some(self.at(into / self.dur));
         }
-        if !(self.dur > 0.0) || !self.dur.is_finite() {
+        if self.dur.is_nan() || self.dur <= 0.0 || !self.dur.is_finite() {
             // No duration: the first value holds.
             return Some(Step {
                 from: 0,
