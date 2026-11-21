@@ -1319,11 +1319,20 @@ impl VulkanBackend {
     /// Texture `id` where it is one planes are converted into, of `width` ×
     /// `height`, else a new one; its plane images and the planar pipeline
     /// made if they are not yet.
-    fn plane_target(&mut self, id: Option<TextureId>, width: u32, height: u32) -> TextureId {
+    fn plane_target(
+        &mut self,
+        id: Option<TextureId>,
+        width: u32,
+        height: u32,
+        wide: bool,
+    ) -> TextureId {
         let id = match id {
             Some(id)
                 if self.textures.get(id.into()).is_some_and(|t| {
-                    t.converted.is_some() && (t.width, t.height) == (width, height)
+                    t.converted
+                        .as_ref()
+                        .is_some_and(|c| c.planes.as_ref().is_none_or(|p| p.wide == wide))
+                        && (t.width, t.height) == (width, height)
                 }) =>
             {
                 id
@@ -1349,7 +1358,7 @@ impl VulkanBackend {
                     vk::MemoryPropertyFlags::empty(),
                 )
             };
-            let made = planar.planes(&self.device, memory_type, width, height);
+            let made = planar.planes(&self.device, memory_type, width, height, wide);
             if let Some(c) = self
                 .textures
                 .get_mut(id.into())
@@ -1495,7 +1504,7 @@ impl VulkanBackend {
         };
         let (buffer, holds) = self.imports.get(at);
         let hold = holds.hold();
-        let id = self.plane_target(id, width, height);
+        let id = self.plane_target(id, width, height, false);
         let picture = Nv12 {
             width,
             height,
@@ -1506,6 +1515,8 @@ impl VulkanBackend {
             matrix,
             full_range,
             left_chroma,
+            wide: false,
+            transfer: viso_handle::Transfer::Sdr,
         };
         let staged = |offset: u64, row_length: u32| planes::Staged {
             buffer,
@@ -3469,26 +3480,37 @@ impl GpuBackend for VulkanBackend {
     fn write_nv12(&mut self, id: Option<TextureId>, picture: &Nv12<'_>) -> Option<TextureId> {
         let (w, h) = (picture.width, picture.height);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        // A sample's bytes: two for P010, its sixteen-bit planes read whole.
+        let bytes = if picture.wide { 2 } else { 1 };
         let (luma, chroma) = (
-            rows_of(picture.y, picture.y_stride, w as usize, h as usize)?,
-            rows_of(picture.uv, picture.uv_stride, cw as usize * 2, ch as usize)?,
+            rows_of(picture.y, picture.y_stride, w as usize * bytes, h as usize)?,
+            rows_of(
+                picture.uv,
+                picture.uv_stride,
+                cw as usize * 2 * bytes,
+                ch as usize,
+            )?,
         );
-        if w == 0 || h == 0 || !picture.uv_stride.is_multiple_of(2) {
+        if w == 0
+            || h == 0
+            || !picture.y_stride.is_multiple_of(bytes)
+            || !picture.uv_stride.is_multiple_of(2 * bytes)
+        {
             return None;
         }
-        let id = self.plane_target(id, w, h);
+        let id = self.plane_target(id, w, h, picture.wide);
         self.ensure_recording();
         let (buffer, offset) = self.stage_aligned(luma, 4);
         let luma = planes::Staged {
             buffer,
             offset,
-            row_length: picture.y_stride as u32,
+            row_length: (picture.y_stride / bytes) as u32,
         };
         let (buffer, offset) = self.stage_aligned(chroma, 4);
         let chroma = planes::Staged {
             buffer,
             offset,
-            row_length: (picture.uv_stride / 2) as u32,
+            row_length: (picture.uv_stride / (2 * bytes)) as u32,
         };
         self.convert_planes(id, picture, [luma, chroma], None);
         Some(id)

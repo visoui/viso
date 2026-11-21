@@ -17,10 +17,11 @@ use viso_handle::ExternalHolds;
 use super::ycbcr::{self, Target};
 use crate::Nv12;
 use crate::retire::Epoch;
+use viso_handle::hdr;
 
-/// The bytes of the push constants: the region, the matrix's three rows and
-/// the chroma site.
-const PUSHED: usize = 80;
+/// The bytes of the push constants: the region, the matrix's three rows,
+/// the chroma site and, for HDR, how its light is tone-mapped.
+const PUSHED: usize = 112;
 
 /// How many imported dma-bufs stay: a few players' buffer pools.
 const IMPORTS: usize = 16;
@@ -126,10 +127,13 @@ unsafe fn destroy_import(device: &ash::Device, import: &Imported) {
 pub(super) struct Planar {
     vertex: vk::ShaderModule,
     fragment: vk::ShaderModule,
+    hdr_fragment: vk::ShaderModule,
     sampler: vk::Sampler,
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    /// The pipeline for a picture in PQ or HLG, tone-mapped to SDR.
+    hdr_pipeline: vk::Pipeline,
 }
 
 /// One image a picture's plane is uploaded into.
@@ -149,6 +153,8 @@ pub(super) struct Planes {
     set: vk::DescriptorSet,
     /// Not yet written: its images' contents are undefined.
     fresh: bool,
+    /// Its samples are two bytes (P010), its images sixteen bits.
+    pub(super) wide: bool,
 }
 
 /// Where a picture's plane lies staged: the buffer, the offset in it and
@@ -174,6 +180,7 @@ impl Planar {
     ) -> Planar {
         let vertex = ycbcr::module(device, &super::picture_shaders::region_vertex());
         let fragment = ycbcr::module(device, &super::picture_shaders::nv12_fragment());
+        let hdr_fragment = ycbcr::module(device, &super::picture_shaders::nv12_hdr_fragment());
         // Linear: chroma, at half resolution, is reconstructed between its
         // samples; luma is sampled at its texel centers, so exactly.
         let sampler_info = vk::SamplerCreateInfo::default()
@@ -218,31 +225,41 @@ impl Planar {
                 )
                 .expect("failed to create a pipeline layout");
             let pipeline = ycbcr::pipeline(device, cache, pass, layout, [vertex, fragment]);
+            let hdr_pipeline = ycbcr::pipeline(device, cache, pass, layout, [vertex, hdr_fragment]);
             Planar {
                 vertex,
                 fragment,
+                hdr_fragment,
                 sampler,
                 set_layout,
                 layout,
                 pipeline,
+                hdr_pipeline,
             }
         }
     }
 
-    /// The plane images of a `width` × `height` picture, their memory of
-    /// the type `memory_type` picks of the bits allowed.
+    /// The plane images of a `width` × `height` picture, of sixteen-bit
+    /// samples where `wide`, their memory of the type `memory_type` picks of
+    /// the bits allowed.
     pub(super) fn planes(
         &self,
         device: &ash::Device,
         memory_type: impl Fn(u32) -> u32,
         width: u32,
         height: u32,
+        wide: bool,
     ) -> Planes {
-        let luma = plane(device, &memory_type, vk::Format::R8_UNORM, width, height);
+        let (one, two) = if wide {
+            (vk::Format::R16_UNORM, vk::Format::R16G16_UNORM)
+        } else {
+            (vk::Format::R8_UNORM, vk::Format::R8G8_UNORM)
+        };
+        let luma = plane(device, &memory_type, one, width, height);
         let chroma = plane(
             device,
             &memory_type,
-            vk::Format::R8G8_UNORM,
+            two,
             width.div_ceil(2),
             height.div_ceil(2),
         );
@@ -286,6 +303,7 @@ impl Planar {
                 pool,
                 set,
                 fresh: true,
+                wide,
             }
         }
     }
@@ -385,7 +403,12 @@ impl Planar {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             );
             device.cmd_begin_render_pass(cmd, &begin, vk::SubpassContents::INLINE);
-            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            let pipeline = if picture.transfer.is_hdr() {
+                self.hdr_pipeline
+            } else {
+                self.pipeline
+            };
+            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
             device.cmd_set_viewport(cmd, 0, &[viewport]);
             device.cmd_set_scissor(cmd, 0, &[area]);
             device.cmd_bind_descriptor_sets(
@@ -425,11 +448,13 @@ impl Planar {
         // SAFETY: the caller's contract; children go first.
         unsafe {
             device.destroy_pipeline(self.pipeline, None);
+            device.destroy_pipeline(self.hdr_pipeline, None);
             device.destroy_pipeline_layout(self.layout, None);
             device.destroy_descriptor_set_layout(self.set_layout, None);
             device.destroy_sampler(self.sampler, None);
             device.destroy_shader_module(self.vertex, None);
             device.destroy_shader_module(self.fragment, None);
+            device.destroy_shader_module(self.hdr_fragment, None);
         }
     }
 }
@@ -450,12 +475,27 @@ fn push_constants(picture: &Nv12<'_>, cw: u32, ch: u32) -> [u8; PUSHED] {
     } else {
         0.0
     };
+    // HDR's light: where the content's peak and the display's top (SDR
+    // white) fall in PQ's space, and where the roll-off begins.
+    let transfer = picture.transfer;
+    let peak = hdr::content_peak(transfer, None);
+    let top = hdr::nits_to_pq(peak * hdr::SDR_WHITE_NITS);
+    let most = hdr::nits_to_pq(hdr::SDR_WHITE_NITS) / top;
+    let knee = if most >= 1.0 { 2.0 } else { 1.5 * most - 0.5 };
+    let flag = |b: bool| if b { 1.0 } else { 0.0 };
     let words = [
         [0.0, 0.0, 1.0, 1.0],
         rows[0],
         rows[1],
         rows[2],
         [sx, sy, ox, 0.0],
+        [
+            flag(transfer == hdr::Transfer::Hlg),
+            flag(picture.matrix == viso_handle::YuvMatrix::Bt2020),
+            top,
+            most,
+        ],
+        [knee, 0.0, 0.0, 0.0],
     ];
     let mut out = [0u8; PUSHED];
     for (i, v) in words.as_flattened().iter().enumerate() {
@@ -543,6 +583,56 @@ mod tests {
     use super::super::VulkanBackend;
     use crate::{GpuBackend, Nv12, YuvMatrix};
 
+    /// P010 planes in PQ convert on the GPU as the CPU converts them: SDR
+    /// white a little under white, PQ's top on white, and a texture of
+    /// eight-bit planes is not reused for sixteen-bit ones.
+    #[test]
+    fn p010_planes_in_pq_tone_map_on_the_gpu_as_on_the_cpu() {
+        let Some(mut gpu) = VulkanBackend::try_new_with(true) else {
+            eprintln!("no Vulkan device; skipped");
+            return;
+        };
+        let level = |v: f32| ((v * 65535.0) as u16).to_le_bytes();
+        let row = |v: f32| [level(v), level(v)].concat();
+        // Two by two: SDR white's code on top, PQ's top below.
+        let y = [row(0.58), row(1.0)].concat();
+        let uv = [level(0.5), level(0.5)].concat();
+        let picture = Nv12 {
+            width: 2,
+            height: 2,
+            y: &y,
+            y_stride: 4,
+            uv: &uv,
+            uv_stride: 4,
+            matrix: YuvMatrix::Bt2020,
+            full_range: true,
+            left_chroma: true,
+            wide: true,
+            transfer: viso_handle::Transfer::Pq,
+        };
+        let id = gpu
+            .write_nv12(None, &picture)
+            .expect("Vulkan converts P010");
+        let px = gpu.read_texture(id);
+        let (white, top) = (&px[0..4], &px[8..12]);
+        assert!(
+            white[0] > 200 && white[0] < 255 && white[3] == 255,
+            "{px:?}"
+        );
+        assert!(top.iter().all(|&c| c >= 253), "{px:?}");
+        let narrow = Nv12 {
+            y: &[0; 4],
+            y_stride: 2,
+            uv: &[128; 2],
+            uv_stride: 2,
+            wide: false,
+            transfer: viso_handle::Transfer::Sdr,
+            ..picture
+        };
+        assert_ne!(gpu.write_nv12(Some(id), &narrow), Some(id));
+        assert_eq!(gpu.validation_errors(), 0);
+    }
+
     /// NV12 planes in padded rows — a red block and a white one, studio
     /// range in BT.601 — convert into opaque sRGB-encoded RGBA, and a second
     /// picture rewrites the same texture.
@@ -569,6 +659,8 @@ mod tests {
             matrix: YuvMatrix::Bt601,
             full_range: false,
             left_chroma: false,
+            wide: false,
+            transfer: viso_handle::Transfer::Sdr,
         };
         let id = gpu
             .write_nv12(None, &picture)
@@ -631,6 +723,8 @@ mod tests {
             matrix: YuvMatrix::Bt709,
             full_range: false,
             left_chroma: true,
+            wide: false,
+            transfer: viso_handle::Transfer::Sdr,
         };
         let id = gpu
             .write_nv12(None, &picture)

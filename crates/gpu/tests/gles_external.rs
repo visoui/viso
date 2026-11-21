@@ -60,6 +60,8 @@ fn nv12_planes_at_hand_convert_into_an_srgb_texture() {
         matrix: YuvMatrix::Bt601,
         full_range: false,
         left_chroma: false,
+        wide: false,
+        transfer: viso_handle::Transfer::Sdr,
     };
     let id = gpu.write_nv12(None, &picture).expect("GLES converts NV12");
     red_and_white(&gpu.read_texture(id));
@@ -155,6 +157,8 @@ fn nv12_planes_in_a_dma_buf_are_converted_where_they_lie() {
         matrix: YuvMatrix::Bt601,
         full_range: false,
         left_chroma: false,
+        wide: false,
+        transfer: viso_handle::Transfer::Sdr,
         width,
         height: 2,
     };

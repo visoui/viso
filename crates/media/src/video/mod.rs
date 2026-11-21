@@ -437,25 +437,7 @@ impl<'a> Frame<'a> {
                 if let Some(copied) = copied.filter(|_| tell) {
                     copied.set(true);
                 }
-                let plane = |bytes, row_stride, pixel_stride| yuv::Plane {
-                    bytes,
-                    row_stride,
-                    pixel_stride,
-                };
-                yuv::to_rgba(
-                    w,
-                    h,
-                    plane(picture.y, picture.y_stride, 1),
-                    plane(picture.uv, picture.uv_stride, 2),
-                    plane(
-                        picture.uv.get(1..).unwrap_or_default(),
-                        picture.uv_stride,
-                        2,
-                    ),
-                    picture.matrix,
-                    picture.full_range,
-                    out,
-                )
+                yuv::nv12_to_rgba(&picture, out)
             }
             Texels::External(_) => false,
         }
@@ -807,6 +789,8 @@ mod tests {
             matrix: viso_handle::YuvMatrix::Bt601,
             full_range: false,
             left_chroma: true,
+            wide: false,
+            transfer: viso_handle::Transfer::Sdr,
         };
         let frame = Frame::nv12_watched(picture, &copied, Duration::ZERO);
         assert_eq!((frame.width, frame.height), (2, 2));

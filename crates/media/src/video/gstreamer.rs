@@ -25,7 +25,7 @@ use std::ptr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use viso_handle::{ExternalHolds, ExternalImage, Nv12, YuvMatrix};
+use viso_handle::{ExternalHolds, ExternalImage, Nv12, Transfer, YuvMatrix};
 
 use super::camera::CameraFacing;
 use super::{
@@ -157,8 +157,8 @@ const PROBE_HANDLED: c_int = 4;
 /// them are, NV12 or BGRA in memory at hand, BGRA alone once rows are
 /// wanted.
 const CAPS_DMA_BUF: &CStr = c"video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12; \
-    video/x-raw(memory:DMABuf),format=NV12; video/x-raw,format={ NV12, BGRA }";
-const CAPS_AT_HAND: &CStr = c"video/x-raw,format={ NV12, BGRA }";
+    video/x-raw(memory:DMABuf),format=NV12; video/x-raw,format={ NV12, P010_10LE, BGRA }";
+const CAPS_AT_HAND: &CStr = c"video/x-raw,format={ NV12, P010_10LE, BGRA }";
 const CAPS_ROWS: &CStr = c"video/x-raw,format=BGRA";
 
 /// `playbin`'s video, audio, software volume and deinterlacing, without the
@@ -477,22 +477,8 @@ impl<'a> Picture<'a> {
             return false;
         };
         let mut rows = self.rows.borrow_mut();
-        let (w, h) = (planes.width as usize, planes.height as usize);
-        let plane = |bytes, row_stride, pixel_stride| yuv::Plane {
-            bytes,
-            row_stride,
-            pixel_stride,
-        };
-        if !yuv::to_rgba(
-            w,
-            h,
-            plane(planes.y, planes.y_stride, 1),
-            plane(planes.uv, planes.uv_stride, 2),
-            plane(planes.uv.get(1..).unwrap_or_default(), planes.uv_stride, 2),
-            planes.matrix,
-            planes.full_range,
-            &mut rows,
-        ) {
+        let w = planes.width as usize;
+        if !yuv::nv12_to_rgba(&planes, &mut rows) {
             return false;
         }
         f(&rows, w * 4);
@@ -966,6 +952,7 @@ impl Player {
             };
             // A dma-buf: named for the GPU, mapped only once asked.
             if let Some(colors) = self.planes
+                && !colors.wide
                 && let Some((image, holds)) = self.dma_buf(buffer, &layout, colors)
             {
                 self.release_shown();
@@ -1024,8 +1011,8 @@ impl Player {
     unsafe fn layout_of(&self, buffer: *mut GstBuffer) -> Option<Layout> {
         let (width, height) = (self.width as usize, self.height as usize);
         let planes = if self.planes.is_some() { 2 } else { 1 };
-        let default = if planes == 2 {
-            nv12_layout(width, height)
+        let default = if let Some(colors) = self.planes {
+            nv12_layout(if colors.wide { width * 2 } else { width }, height)
         } else {
             Layout {
                 offsets: [0, 0],
@@ -1150,17 +1137,24 @@ impl Player {
             self.caps = caps;
             self.width = width.max(0) as u32;
             self.height = height.max(0) as u32;
-            let nv12 = match text(c"format") {
-                Some(b"NV12") => true,
+            let (nv12, wide) = match text(c"format") {
+                Some(b"NV12") => (true, false),
+                // Ten bits a sample in two bytes, the value high.
+                Some(b"P010_10LE") => (true, true),
                 // Linear NV12, as asked for.
-                Some(b"DMA_DRM") => matches!(
-                    text(c"drm-format"),
-                    Some(b"NV12" | b"NV12:0x0000000000000000")
+                Some(b"DMA_DRM") => (
+                    matches!(
+                        text(c"drm-format"),
+                        Some(b"NV12" | b"NV12:0x0000000000000000")
+                    ),
+                    false,
                 ),
-                _ => false,
+                _ => (false, false),
             };
-            self.planes =
-                nv12.then(|| colors(text(c"colorimetry"), text(c"chroma-site"), self.height));
+            self.planes = nv12.then(|| Colors {
+                wide,
+                ..colors(text(c"colorimetry"), text(c"chroma-site"), self.height)
+            });
         }
     }
 
@@ -1461,6 +1455,9 @@ struct Colors {
     matrix: YuvMatrix,
     full_range: bool,
     left_chroma: bool,
+    /// Samples in two bytes (P010).
+    wide: bool,
+    transfer: Transfer,
 }
 
 /// The encoding caps' `colorimetry` and `chroma-site` name, for a picture
@@ -1471,12 +1468,20 @@ fn colors(colorimetry: Option<&[u8]>, site: Option<&[u8]>, height: u32) -> Color
         full_range: false,
         // Unsaid, as H.264 and later codecs site it.
         left_chroma: !matches!(site, Some(b"jpeg" | b"none")),
+        wide: false,
+        transfer: Transfer::Sdr,
     };
     match colorimetry {
         Some(b"bt601" | b"smpte170m") => out.matrix = YuvMatrix::Bt601,
         Some(b"bt709" | b"smpte240m") => out.matrix = YuvMatrix::Bt709,
-        Some(b"bt2020" | b"bt2020-10" | b"bt2100-pq" | b"bt2100-hlg") => {
+        Some(b"bt2020" | b"bt2020-10") => out.matrix = YuvMatrix::Bt2020,
+        Some(b"bt2100-pq") => {
             out.matrix = YuvMatrix::Bt2020;
+            out.transfer = Transfer::Pq;
+        }
+        Some(b"bt2100-hlg") => {
+            out.matrix = YuvMatrix::Bt2020;
+            out.transfer = Transfer::Hlg;
         }
         Some(b"jpeg") => {
             out.matrix = YuvMatrix::Bt601;
@@ -1485,12 +1490,18 @@ fn colors(colorimetry: Option<&[u8]>, site: Option<&[u8]>, height: u32) -> Color
         // Range, matrix, transfer and primaries by number.
         Some(fields) => {
             let mut parts = fields.split(|&b| b == b':');
-            let (range, matrix) = (parts.next(), parts.next());
+            let (range, matrix, transfer) = (parts.next(), parts.next(), parts.next());
             out.full_range = range == Some(b"1");
             match matrix {
                 Some(b"3" | b"5") => out.matrix = YuvMatrix::Bt709,
                 Some(b"4") => out.matrix = YuvMatrix::Bt601,
                 Some(b"6") => out.matrix = YuvMatrix::Bt2020,
+                _ => {}
+            }
+            // GStreamer's numbers for SMPTE ST 2084 and ARIB STD-B67.
+            match transfer {
+                Some(b"14") => out.transfer = Transfer::Pq,
+                Some(b"15") => out.transfer = Transfer::Hlg,
                 _ => {}
             }
         }
@@ -1525,6 +1536,8 @@ impl Layout {
             matrix: colors.matrix,
             full_range: colors.full_range,
             left_chroma: colors.left_chroma,
+            wide: colors.wide,
+            transfer: colors.transfer,
         })
     }
 }
@@ -1724,8 +1737,14 @@ mod tests {
                 matrix: YuvMatrix::Bt709,
                 full_range: false,
                 left_chroma: true,
+                wide: false,
+                transfer: Transfer::Sdr,
             }
         );
+        let c = colors(Some(b"bt2100-pq"), None, 2160);
+        assert_eq!((c.matrix, c.transfer), (YuvMatrix::Bt2020, Transfer::Pq));
+        let c = colors(Some(b"2:6:15:9"), None, 2160);
+        assert_eq!((c.matrix, c.transfer), (YuvMatrix::Bt2020, Transfer::Hlg));
         let c = colors(Some(b"1:4:0:0"), Some(b"jpeg"), 1080);
         assert_eq!(
             (c.matrix, c.full_range, c.left_chroma),

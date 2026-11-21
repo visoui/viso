@@ -37,4 +37,4 @@ pub use video::{ImageReader, attach_android};
 pub use video::{MediaStreams, web_live};
 #[cfg(target_os = "windows")]
 pub use video::{SharedCanvas, SharedPictures};
-pub use viso_handle::{Nv12, YuvMatrix};
+pub use viso_handle::{Nv12, Transfer, YuvMatrix, hdr};

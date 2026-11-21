@@ -23,6 +23,10 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod hdr;
+
+pub use hdr::Transfer;
+
 use core::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -445,6 +449,12 @@ pub struct Nv12<'a> {
     /// Chroma sited with the left luma sample of its pair, as H.264 and
     /// later codecs site it, rather than midway between the two.
     pub left_chroma: bool,
+    /// Each sample in two bytes, little-endian, its value in the high bits
+    /// (P010, P016), rather than one; the strides count bytes either way.
+    pub wide: bool,
+    /// How the code values become light: HDR is tone-mapped to the display
+    /// ([`hdr`]); a BT.2020 matrix also means BT.2020's primaries.
+    pub transfer: Transfer,
 }
 
 /// The matrix a Y′CbCr picture was encoded with.

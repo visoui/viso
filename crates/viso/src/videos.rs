@@ -824,6 +824,8 @@ mod tests {
                     matrix: viso_media::YuvMatrix::Bt709,
                     full_range: true,
                     left_chroma: true,
+                    wide: false,
+                    transfer: viso_media::Transfer::Sdr,
                 };
                 return Some(Frame::nv12(picture, Duration::ZERO));
             }

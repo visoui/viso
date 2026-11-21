@@ -3444,6 +3444,7 @@ impl TextShaper {
     /// The face text of `style` draws with: its family, else the default
     /// one, at its weight, the primary face when nothing provides one.
     /// Resolved once per family and weight.
+    #[cfg(test)]
     fn resolve_face(&mut self, style: &TextStyle) -> Option<FontFaceId> {
         self.resolve_styled(style.family.as_ref(), style.weight, style.slant)
     }

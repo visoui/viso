@@ -2011,6 +2011,10 @@ impl GpuBackend for Gles3Backend {
     }
 
     fn write_nv12(&mut self, id: Option<TextureId>, picture: &Nv12<'_>) -> Option<TextureId> {
+        // Eight-bit SDR planes alone; the caller converts the rest.
+        if picture.wide || picture.transfer.is_hdr() {
+            return None;
+        }
         let (w, h) = (picture.width, picture.height);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let holds = |bytes: &[u8], stride: usize, row: usize, rows: usize| {

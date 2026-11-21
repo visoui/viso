@@ -482,6 +482,8 @@ impl Converter {
                     matrix,
                     full_range,
                     left_chroma,
+                    wide: false,
+                    transfer: viso_handle::Transfer::Sdr,
                 };
                 let read = Read::Planar {
                     textures: source.textures,
