@@ -87,7 +87,7 @@ pub use opacity::{ChildOverlap, LayerReason, OpacityPlan, fold_child_opacity, pl
 // layer promotes these once it consumes them.
 pub use path::{
     BoolOp, ConvexityHint, FillRule, OffsetJoin, PathArena, PathMetadata, SimpleShapeHint, boolean,
-    offset,
+    offset, stroke_outline,
 };
 pub use primitive::{
     Align, Align2, AnalyticCapsule, AnalyticCapsuleInstance, AnalyticEllipse,

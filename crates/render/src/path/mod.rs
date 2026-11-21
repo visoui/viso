@@ -24,7 +24,7 @@ use crate::primitive::{PathCmd, Point, Rect};
 
 mod boolean;
 
-pub use boolean::{BoolOp, OffsetJoin, boolean, offset};
+pub use boolean::{BoolOp, OffsetJoin, boolean, offset, stroke_outline};
 
 /// The interior-fill winding rule for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

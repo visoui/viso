@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 
 use super::FillRule;
-use crate::primitive::{PathCmd, Point, flatten_polylines};
+use crate::primitive::{LineCap, PathCmd, Point, flatten_polylines, flatten_subpaths};
 
 /// Grid steps a point: vertices snap to 1/256 point.
 const GRID: f64 = 256.0;
@@ -462,6 +462,87 @@ pub fn offset(
     boolean(path, rule, &band, FillRule::NonZero, op, tolerance)
 }
 
+/// The area a stroke `width` wide along `path` covers, as an outline: its
+/// edges' bands, `join` at each corner and `cap` at each open end, unioned
+/// into loops that fill alike under either rule. Dashes are not applied.
+pub fn stroke_outline(
+    path: &[PathCmd],
+    width: f32,
+    cap: LineCap,
+    join: OffsetJoin,
+    tolerance: f32,
+) -> Vec<PathCmd> {
+    let tolerance = if tolerance > 0.0 { tolerance } else { 0.25 };
+    let d = width * 0.5;
+    if !(d > 0.0) || !d.is_finite() {
+        return Vec::new();
+    }
+    let mut band = Vec::new();
+    for (mut line, closed) in flatten_subpaths(path, tolerance) {
+        if closed && line.len() > 2 && line.first() == line.last() {
+            line.pop();
+        }
+        let n = line.len();
+        if n < 2 {
+            continue;
+        }
+        if !closed && cap == LineCap::Square {
+            // The ends run on by half the width.
+            for (end, next) in [(0, 1), (n - 1, n - 2)] {
+                let (p, q) = (line[end], line[next]);
+                let l = (p.x - q.x).hypot(p.y - q.y);
+                if l > 0.0 {
+                    line[end] = Point::new(p.x + (p.x - q.x) / l * d, p.y + (p.y - q.y) / l * d);
+                }
+            }
+        }
+        let edges = if closed { n } else { n - 1 };
+        for i in 0..edges {
+            let (a, b) = (line[i], line[(i + 1) % n]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let len = dx.hypot(dy);
+            if len == 0.0 {
+                continue;
+            }
+            let (nx, ny) = (-dy / len * d, dx / len * d);
+            quad(
+                &mut band,
+                [
+                    Point::new(a.x + nx, a.y + ny),
+                    Point::new(b.x + nx, b.y + ny),
+                    Point::new(b.x - nx, b.y - ny),
+                    Point::new(a.x - nx, a.y - ny),
+                ],
+            );
+        }
+        let corners = if closed { 0..n } else { 1..n - 1 };
+        for i in corners {
+            corner(
+                &mut band,
+                line[(i + n - 1) % n],
+                line[i],
+                line[(i + 1) % n],
+                d,
+                join,
+                tolerance,
+            );
+        }
+        if !closed && cap == LineCap::Round {
+            for end in [line[0], line[n - 1]] {
+                disc(&mut band, end, d, tolerance);
+            }
+        }
+    }
+    boolean(
+        &band,
+        FillRule::NonZero,
+        &[],
+        FillRule::NonZero,
+        BoolOp::Union,
+        tolerance,
+    )
+}
+
 /// Adds polygon `points` turned to wind the same way as every other piece
 /// of a band, so overlapping pieces add up under the nonzero rule.
 fn polygon(out: &mut Vec<PathCmd>, mut points: Vec<Point>) {
@@ -480,6 +561,19 @@ fn polygon(out: &mut Vec<PathCmd>, mut points: Vec<Point>) {
     out.push(PathCmd::MoveTo(points[0]));
     out.extend(points[1..].iter().map(|&p| PathCmd::LineTo(p)));
     out.push(PathCmd::Close);
+}
+
+/// A circle of radius `d` round `at`, its chords within `tolerance`.
+fn disc(out: &mut Vec<PathCmd>, at: Point, d: f32, tolerance: f32) {
+    let step = (1.0 - (tolerance / d).min(1.0)).acos().max(0.05) * 2.0;
+    let count = ((std::f32::consts::TAU / step).ceil() as usize).clamp(8, 256);
+    let points = (0..count)
+        .map(|k| {
+            let t = k as f32 / count as f32 * std::f32::consts::TAU;
+            Point::new(at.x + d * t.cos(), at.y + d * t.sin())
+        })
+        .collect();
+    polygon(out, points);
 }
 
 fn quad(out: &mut Vec<PathCmd>, points: [Point; 4]) {
@@ -508,18 +602,7 @@ fn corner(
         return;
     };
     match join {
-        OffsetJoin::Round => {
-            // A circle round the vertex, its chords within `tolerance`.
-            let step = (1.0 - (tolerance / d).min(1.0)).acos().max(0.05) * 2.0;
-            let count = ((std::f32::consts::TAU / step).ceil() as usize).clamp(8, 256);
-            let points = (0..count)
-                .map(|k| {
-                    let t = k as f32 / count as f32 * std::f32::consts::TAU;
-                    Point::new(at.x + d * t.cos(), at.y + d * t.sin())
-                })
-                .collect();
-            polygon(out, points);
-        }
+        OffsetJoin::Round => disc(out, at, d, tolerance),
         OffsetJoin::Bevel | OffsetJoin::Miter(_) => {
             // Both sides of the corner: the outer one is filled, the inner
             // one already lies under the two quads.
@@ -687,6 +770,39 @@ mod tests {
         );
         assert_eq!(loops(&tie), 2);
         assert!((area(&tie) - 50.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_stroke_outlines_its_band_with_its_caps() {
+        let line = vec![
+            PathCmd::MoveTo(Point::new(0.0, 0.0)),
+            PathCmd::LineTo(Point::new(10.0, 0.0)),
+        ];
+        let butt = stroke_outline(&line, 2.0, LineCap::Butt, OffsetJoin::Miter(4.0), 0.05);
+        assert!((area(&butt) - 20.0).abs() < 1e-3, "{}", area(&butt));
+        let square = stroke_outline(&line, 2.0, LineCap::Square, OffsetJoin::Miter(4.0), 0.05);
+        assert!((area(&square) - 24.0).abs() < 1e-3, "{}", area(&square));
+        let round = stroke_outline(&line, 2.0, LineCap::Round, OffsetJoin::Round, 0.01);
+        let pi = std::f32::consts::PI;
+        assert!(
+            (area(&round) - (20.0 + pi)).abs() < 0.05,
+            "{}",
+            area(&round)
+        );
+        // A closed square's stroke is a ring: twelve outside, eight inside.
+        let ring = stroke_outline(
+            &rect(0.0, 0.0, 10.0, 10.0),
+            2.0,
+            LineCap::Butt,
+            OffsetJoin::Miter(4.0),
+            0.05,
+        );
+        assert_eq!(loops(&ring), 2);
+        assert!(
+            (area(&ring) - (144.0 - 64.0)).abs() < 1e-2,
+            "{}",
+            area(&ring)
+        );
     }
 
     #[test]

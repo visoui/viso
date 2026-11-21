@@ -298,3 +298,114 @@ fn a_scene_becomes_a_vector_asset_of_its_paths_and_size() {
     assert_eq!(vector.size, [24.0, 12.0]);
     assert_eq!(vector.paths.len(), 2);
 }
+
+/// The area the loops of `path` fill (they never cross), by their signed
+/// areas.
+fn filled_area(path: &viso_render::Path) -> f32 {
+    let mut total = 0.0;
+    let (mut start, mut last) = (None, Point::new(0.0, 0.0));
+    let mut edge = |a: Point, b: Point| total += a.x * b.y - b.x * a.y;
+    for cmd in &path.cmds {
+        match *cmd {
+            PathCmd::MoveTo(p) => {
+                start = Some(p);
+                last = p;
+            }
+            PathCmd::LineTo(p) => {
+                edge(last, p);
+                last = p;
+            }
+            PathCmd::Close => {
+                if let Some(s) = start {
+                    edge(last, s);
+                    last = s;
+                }
+            }
+            _ => panic!("cut geometry is polygons"),
+        }
+    }
+    (total * 0.5).abs()
+}
+
+fn paths(scene: &SvgScene) -> Vec<&viso_render::Path> {
+    scene
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Path(p) => Some(&**p),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_clip_path_cuts_the_fill_and_the_stroke() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <clipPath id="c"><rect x="0" y="0" width="50" height="100"/></clipPath>
+        <g clip-path="url(#c)">
+            <rect x="20" y="20" width="60" height="60" fill="red" stroke="blue" stroke-width="4"/>
+        </g>
+    </svg>"#;
+    let scene = parse_svg(svg).expect("valid svg");
+    let cut = paths(&scene);
+    assert_eq!(cut.len(), 2, "the fill and the stroke's outline");
+    // The fill: 30 of its 60 across.
+    assert!(
+        (filled_area(cut[0]) - 30.0 * 60.0).abs() < 1.0,
+        "{}",
+        filled_area(cut[0])
+    );
+    // The stroke: its band cut at x = 50, painted as a fill in its color.
+    let stroke = cut[1];
+    assert!(stroke.stroke.is_none());
+    let blue = stroke.fill.expect("the stroke's color");
+    assert!(blue.b > 0.9 && blue.r < 0.1);
+    for cmd in &stroke.cmds {
+        if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) = cmd {
+            assert!(p.x <= 50.0 + 1e-3, "{p:?}");
+        }
+    }
+}
+
+#[test]
+fn an_even_odd_fill_keeps_its_hole() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <path fill-rule="evenodd" fill="black" d="M0 0H40V40H0Z M10 10H30V30H10Z"/>
+    </svg>"#;
+    let scene = parse_svg(svg).expect("valid svg");
+    let ring = paths(&scene);
+    assert_eq!(ring.len(), 1);
+    assert!((filled_area(ring[0]) - (1600.0 - 400.0)).abs() < 1.0);
+}
+
+#[test]
+fn a_pattern_tiles_its_content_over_the_shape() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">
+            <rect width="5" height="5" fill="green"/>
+        </pattern>
+        <rect x="0" y="0" width="40" height="20" fill="url(#p)"/>
+    </svg>"#;
+    let scene = parse_svg(svg).expect("valid svg");
+    let tiles = paths(&scene);
+    assert_eq!(tiles.len(), 8, "four across, two down");
+    for t in &tiles {
+        assert!((filled_area(t) - 25.0).abs() < 0.5);
+    }
+}
+
+#[test]
+fn a_mask_shows_through_its_shapes_at_their_strength() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+            <rect x="0" y="0" width="50" height="50" fill="white" fill-opacity="0.5"/>
+        </mask>
+        <rect x="0" y="0" width="100" height="100" fill="red" mask="url(#m)"/>
+    </svg>"#;
+    let scene = parse_svg(svg).expect("valid svg");
+    let shown = paths(&scene);
+    assert_eq!(shown.len(), 1);
+    assert!((filled_area(shown[0]) - 2500.0).abs() < 1.0);
+    let a = shown[0].fill.expect("a fill").a;
+    assert!((a - 0.5).abs() < 0.01, "{a}");
+}

@@ -12,10 +12,17 @@
 //!
 //! Group opacity is multiplied into each descendant's paint alpha (exact for
 //! non-overlapping content). A radial gradient draws as a circle about its
-//! end circle's center, its focal point and any stretch left out. Pattern
-//! paints, images, and text are skipped rather than mis-rendered; clip-paths,
-//! masks, and filters are ignored (their content paths still render) until
-//! the renderer grows layers.
+//! end circle's center, its focal point and any stretch left out.
+//!
+//! Clipping is done on the geometry: a clip path's children union into a
+//! region (each by its clip rule), nested clips intersect it, and every path
+//! under it is cut to it ([`boolean`](crate::path::boolean)), its stroke as
+//! the outline the stroke covers. A mask clips to its region and the shapes
+//! it paints, its content's strongest luminance (or alpha) scaling the
+//! opacity under it. A pattern paint tiles its content over the shape, each
+//! tile cut to the tile and the shape. An even-odd fill is turned into loops
+//! that fill alike under the renderer's rule. Images, text and filters are
+//! skipped (a filtered group's content still renders).
 
 use viso_math::{Point as MPoint, Rect};
 
@@ -144,6 +151,7 @@ pub fn parse_svg(bytes: &[u8]) -> Result<SvgScene, SvgError> {
 
 use std::sync::Arc;
 
+use crate::path::{BoolOp, FillRule, OffsetJoin, boolean, stroke_outline};
 use crate::primitive::{
     DashPattern, GradientPaint, GradientStop, LineCap, LineJoin, Path, PathCmd, PathPaint, Point,
     Primitive, Rgba, Stroke, StrokeAlign,
@@ -155,33 +163,225 @@ use viso_svg::tree as svg;
 /// Lower every representable path of `tree`, in paint order.
 pub(crate) fn lower_tree(tree: &svg::Tree) -> Vec<Primitive> {
     let mut prims = Vec::new();
-    walk_group(&tree.root, &svg::Affine2::IDENTITY, 1.0, &mut prims);
+    walk_group(&tree.root, &svg::Affine2::IDENTITY, 1.0, None, &mut prims);
     prims
 }
 
+/// How finely clipped geometry is flattened, in document pixels.
+const CUT_TOLERANCE: f32 = 0.1;
+
+/// The most pattern tiles one shape is painted with.
+const MAX_TILES: usize = 4096;
+
+/// A clip region in document space: loops that fill alike under either
+/// rule.
+type Region = Vec<PathCmd>;
+
+fn intersect(a: &Region, b: &Region) -> Region {
+    boolean(
+        a,
+        FillRule::NonZero,
+        b,
+        FillRule::NonZero,
+        BoolOp::Intersect,
+        CUT_TOLERANCE,
+    )
+}
+
+fn rule(r: svg::FillRule) -> FillRule {
+    match r {
+        svg::FillRule::NonZero => FillRule::NonZero,
+        svg::FillRule::EvenOdd => FillRule::EvenOdd,
+    }
+}
+
+/// The region a clip path keeps, under `ts`: its children's fills unioned,
+/// cut by its own clip path; `None` for one that keeps nothing.
+fn clip_region(clip: &svg::ClipPath, ts: &svg::Affine2) -> Region {
+    let ts = ts.pre_concat(&clip.transform);
+    let mut region: Region = Vec::new();
+    clip.root.for_each_path(&ts, &mut |p, m| {
+        let r = p.fill.as_ref().map_or(svg::FillRule::NonZero, |f| f.rule);
+        let geometry = lower_geometry(&p.data, m);
+        region = boolean(
+            &region,
+            FillRule::NonZero,
+            &geometry,
+            rule(r),
+            BoolOp::Union,
+            CUT_TOLERANCE,
+        );
+    });
+    match &clip.clip_path {
+        Some(inner) => intersect(&region, &clip_region(inner, &ts)),
+        None => region,
+    }
+}
+
+/// The region a mask shows through, under `ts`, and how strongly: its rect
+/// cut to the shapes its content paints, and its content's strongest
+/// luminance (or alpha) times opacity.
+fn mask_region(mask: &svg::Mask, ts: &svg::Affine2) -> (Region, f32) {
+    let r = mask.rect;
+    let rect = lower_rect(r.x, r.y, r.w, r.h, ts);
+    let mut shapes: Region = Vec::new();
+    let mut strength = 0.0f32;
+    let mut paint_of = |paint: &svg::Paint, opacity: f32| {
+        let (c, a) = match paint {
+            svg::Paint::Color(c) => (*c, c.a as f32 / 255.0),
+            svg::Paint::LinearGradient(g) => match g.stops.iter().max_by_key(|s| s.color.a) {
+                Some(s) => (s.color, s.color.a as f32 / 255.0),
+                None => return,
+            },
+            svg::Paint::RadialGradient(g) => match g.stops.iter().max_by_key(|s| s.color.a) {
+                Some(s) => (s.color, s.color.a as f32 / 255.0),
+                None => return,
+            },
+            svg::Paint::Pattern(_) => (svg::Color::new(255, 255, 255, 255), 1.0),
+        };
+        let lum = match mask.kind {
+            svg::MaskType::Luminance => {
+                let lin = Srgb::from_u8(c.r, c.g, c.b, 255).into_linear_straight();
+                0.2125 * lin.r + 0.7154 * lin.g + 0.0721 * lin.b
+            }
+            svg::MaskType::Alpha => 1.0,
+        };
+        strength = strength.max(lum * a * opacity);
+    };
+    mask.root.for_each_path(ts, &mut |p, m| {
+        if let Some(f) = &p.fill {
+            paint_of(&f.paint, f.opacity);
+            let geometry = lower_geometry(&p.data, m);
+            shapes = boolean(
+                &shapes,
+                FillRule::NonZero,
+                &geometry,
+                rule(f.rule),
+                BoolOp::Union,
+                CUT_TOLERANCE,
+            );
+        }
+        if let Some(st) = &p.stroke {
+            paint_of(&st.paint, st.opacity);
+            let outline = stroke_outline(
+                &lower_geometry(&p.data, m),
+                st.width * m.mean_scale(),
+                map_cap(st.cap),
+                offset_join(st.join, st.miter_limit),
+                CUT_TOLERANCE,
+            );
+            shapes = boolean(
+                &shapes,
+                FillRule::NonZero,
+                &outline,
+                FillRule::NonZero,
+                BoolOp::Union,
+                CUT_TOLERANCE,
+            );
+        }
+    });
+    let mut region = intersect(&rect, &shapes);
+    if let Some(inner) = &mask.mask {
+        let (cut, s) = mask_region(inner, ts);
+        region = intersect(&region, &cut);
+        strength *= s;
+    }
+    (region, strength.clamp(0.0, 1.0))
+}
+
+/// The rectangle `x y w h` under `ts`.
+fn lower_rect(x: f32, y: f32, w: f32, h: f32, ts: &svg::Affine2) -> Region {
+    let at = |px: f32, py: f32| {
+        let q = ts.transform_point(svg::Vec2::new(px, py));
+        Point::new(q.x, q.y)
+    };
+    vec![
+        PathCmd::MoveTo(at(x, y)),
+        PathCmd::LineTo(at(x + w, y)),
+        PathCmd::LineTo(at(x + w, y + h)),
+        PathCmd::LineTo(at(x, y + h)),
+        PathCmd::Close,
+    ]
+}
+
 /// Depth-first walk of a tree group, appending lowered primitives in paint
-/// order. `parent` is the accumulated transform and `opacity` the accumulated
-/// group opacity above this group.
-fn walk_group(group: &svg::Group, parent: &svg::Affine2, opacity: f32, out: &mut Vec<Primitive>) {
+/// order. `parent` is the accumulated transform, `opacity` the accumulated
+/// group opacity and `clip` the region kept above this group.
+fn walk_group(
+    group: &svg::Group,
+    parent: &svg::Affine2,
+    opacity: f32,
+    clip: Option<&Region>,
+    out: &mut Vec<Primitive>,
+) {
     let ts = parent.pre_concat(&group.transform);
-    let opacity = opacity * group.opacity;
+    let mut opacity = opacity * group.opacity;
+    let mut kept: Option<Region> = clip.cloned();
+    if let Some(cp) = &group.clip_path {
+        let region = clip_region(cp, &ts);
+        kept = Some(match kept {
+            Some(k) => intersect(&k, &region),
+            None => region,
+        });
+    }
+    if let Some(mask) = &group.mask {
+        let (region, strength) = mask_region(mask, &ts);
+        opacity *= strength;
+        kept = Some(match kept {
+            Some(k) => intersect(&k, &region),
+            None => region,
+        });
+    }
+    // Clipped to nothing: nothing under it draws.
+    if kept.as_ref().is_some_and(Vec::is_empty) || opacity <= 0.0 {
+        return;
+    }
+    let clip = kept.as_ref();
     for node in &group.children {
         match node {
-            svg::Node::Group(g) => walk_group(g, &ts, opacity, out),
-            svg::Node::Path(p) => {
-                if let Some(prim) = lower_path(p, &ts, opacity) {
-                    out.push(prim);
-                }
-            }
+            svg::Node::Group(g) => walk_group(g, &ts, opacity, clip, out),
+            svg::Node::Path(p) => lower_path(p, &ts, opacity, clip, out),
             // Images are their own lane.
             svg::Node::Image(_) => {}
         }
     }
 }
 
-/// Lower a single tree path to a [`Primitive::Path`], or `None` when it has no
-/// fill or stroke we can represent (a pattern-only paint).
-fn lower_path(path: &svg::Path, ts: &svg::Affine2, opacity: f32) -> Option<Primitive> {
+/// A filled region painted `color`, or by `paint` in its place.
+fn filled(cmds: Vec<PathCmd>, color: Rgba, paint: Option<Arc<GradientPaint>>) -> Primitive {
+    Primitive::Path(Box::new(Path {
+        cmds,
+        fill: Some(color),
+        stroke: None,
+        shadow: None,
+        paint: PathPaint {
+            fill: paint,
+            stroke: None,
+        },
+    }))
+}
+
+/// Lower a single tree path, cut to `clip`, into `out`: one
+/// [`Primitive::Path`] when it needs no cutting, else its fill and its
+/// stroke's outline each as filled regions; a pattern paint as its tiles.
+fn lower_path(
+    path: &svg::Path,
+    ts: &svg::Affine2,
+    opacity: f32,
+    clip: Option<&Region>,
+    out: &mut Vec<Primitive>,
+) {
+    let cmds = lower_geometry(&path.data, ts);
+    if cmds.is_empty() {
+        return;
+    }
+    let pattern = |p: &svg::Paint| matches!(p, svg::Paint::Pattern(_));
+    let fill_pattern = path.fill.as_ref().is_some_and(|f| pattern(&f.paint));
+    let stroke_pattern = path.stroke.as_ref().is_some_and(|s| pattern(&s.paint));
+    let even_odd = path
+        .fill
+        .as_ref()
+        .is_some_and(|f| f.rule == svg::FillRule::EvenOdd);
     let fill = path
         .fill
         .as_ref()
@@ -190,25 +390,143 @@ fn lower_path(path: &svg::Path, ts: &svg::Affine2, opacity: f32) -> Option<Primi
         let (color, paint) = lower_paint(&s.paint, ts, s.opacity * opacity)?;
         Some((solid_stroke(s, ts, color), paint))
     });
-    if fill.is_none() && stroke.is_none() {
-        return None;
+    if clip.is_none() && !even_odd && !fill_pattern && !stroke_pattern {
+        if fill.is_none() && stroke.is_none() {
+            return;
+        }
+        let (fill, fill_paint) = fill.unzip();
+        let (stroke, stroke_paint) = stroke.unzip();
+        out.push(Primitive::Path(Box::new(Path {
+            cmds,
+            fill,
+            stroke,
+            shadow: None,
+            paint: PathPaint {
+                fill: fill_paint.flatten(),
+                stroke: stroke_paint.flatten(),
+            },
+        })));
+        return;
     }
-    let cmds = lower_geometry(&path.data, ts);
-    if cmds.is_empty() {
-        return None;
+    // The fill's area, as loops the renderer fills alike, cut to the clip.
+    if let Some(f) = &path.fill {
+        let area = || {
+            let area = boolean(
+                &cmds,
+                rule(f.rule),
+                &[],
+                FillRule::NonZero,
+                BoolOp::Union,
+                CUT_TOLERANCE,
+            );
+            match clip {
+                Some(c) => intersect(&area, c),
+                None => area,
+            }
+        };
+        if let svg::Paint::Pattern(pat) = &f.paint {
+            tile(pat, ts, &area(), f.opacity * opacity, out);
+        } else if let Some((color, paint)) = fill {
+            let area = area();
+            if !area.is_empty() {
+                out.push(filled(area, color, paint));
+            }
+        }
     }
-    let (fill, fill_paint) = fill.unzip();
-    let (stroke, stroke_paint) = stroke.unzip();
-    Some(Primitive::Path(Box::new(Path {
-        cmds,
-        fill,
-        stroke,
-        shadow: None,
-        paint: PathPaint {
-            fill: fill_paint.flatten(),
-            stroke: stroke_paint.flatten(),
-        },
-    })))
+    if let Some(st) = &path.stroke {
+        let cut = clip.is_some() || stroke_pattern;
+        match stroke {
+            Some((stroke, paint)) if !cut => out.push(Primitive::Path(Box::new(Path {
+                cmds,
+                fill: None,
+                stroke: Some(stroke),
+                shadow: None,
+                paint: PathPaint {
+                    fill: None,
+                    stroke: paint,
+                },
+            }))),
+            stroke => {
+                let width = if st.non_scaling {
+                    st.width
+                } else {
+                    st.width * ts.mean_scale()
+                };
+                let outline = stroke_outline(
+                    &cmds,
+                    width,
+                    map_cap(st.cap),
+                    offset_join(st.join, st.miter_limit),
+                    CUT_TOLERANCE,
+                );
+                let outline = match clip {
+                    Some(c) => intersect(&outline, c),
+                    None => outline,
+                };
+                if let svg::Paint::Pattern(pat) = &st.paint {
+                    tile(pat, ts, &outline, st.opacity * opacity, out);
+                } else if let Some((stroke, paint)) = stroke
+                    && !outline.is_empty()
+                {
+                    out.push(filled(outline, stroke.color, paint));
+                }
+            }
+        }
+    }
+}
+
+/// The renderer's join for a tree join and miter limit.
+fn offset_join(join: svg::LineJoin, miter_limit: f32) -> OffsetJoin {
+    match join {
+        svg::LineJoin::Round => OffsetJoin::Round,
+        svg::LineJoin::Bevel => OffsetJoin::Bevel,
+        _ => OffsetJoin::Miter(miter_limit),
+    }
+}
+
+/// Paints `area` with pattern `pat` under `ts`: its content once a tile, the
+/// tiles covering the area's bounds, each cut to its tile and to the area.
+fn tile(
+    pat: &svg::Pattern,
+    ts: &svg::Affine2,
+    area: &Region,
+    opacity: f32,
+    out: &mut Vec<Primitive>,
+) {
+    if area.is_empty() || pat.rect.w <= 0.0 || pat.rect.h <= 0.0 {
+        return;
+    }
+    let m = ts.pre_concat(&pat.transform);
+    let Some(inv) = m.invert() else { return };
+    // The area's bounds in pattern space.
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for cmd in area {
+        if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) = *cmd {
+            let q = inv.transform_point(svg::Vec2::new(p.x, p.y));
+            lo = [lo[0].min(q.x), lo[1].min(q.y)];
+            hi = [hi[0].max(q.x), hi[1].max(q.y)];
+        }
+    }
+    let (r, w, h) = (pat.rect, pat.rect.w, pat.rect.h);
+    let i0 = ((lo[0] - r.x) / w).floor() as i64;
+    let i1 = ((hi[0] - r.x) / w).ceil() as i64;
+    let j0 = ((lo[1] - r.y) / h).floor() as i64;
+    let j1 = ((hi[1] - r.y) / h).ceil() as i64;
+    let tiles = (i1 - i0).max(0) as usize * (j1 - j0).max(0) as usize;
+    if tiles == 0 || tiles > MAX_TILES {
+        return;
+    }
+    for j in j0..j1 {
+        for i in i0..i1 {
+            let (x, y) = (r.x + i as f32 * w, r.y + j as f32 * h);
+            let cell = intersect(&lower_rect(x, y, w, h, &m), area);
+            if cell.is_empty() {
+                continue;
+            }
+            let at = m.pre_concat(&svg::Affine2::translate(x, y));
+            walk_group(&pat.root, &at, opacity, Some(&cell), out);
+        }
+    }
 }
 
 /// Convert tree path data to Viso [`PathCmd`]s, transforming every

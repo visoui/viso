@@ -4065,6 +4065,14 @@ pub(crate) fn flatten_polylines(cmds: &[PathCmd], tolerance: f32) -> Vec<Vec<Poi
     subpaths.into_iter().map(|s| s.points).collect()
 }
 
+/// [`flatten_polylines`] with whether each subpath is closed.
+pub(crate) fn flatten_subpaths(cmds: &[PathCmd], tolerance: f32) -> Vec<(Vec<Point>, bool)> {
+    let mut subpaths = Vec::new();
+    let n = flatten_into(cmds, tolerance, &mut subpaths);
+    subpaths.truncate(n);
+    subpaths.into_iter().map(|s| (s.points, s.closed)).collect()
+}
+
 /// A flattened subpath: a polyline plus whether it is closed.
 struct Subpath {
     points: Vec<Point>,
