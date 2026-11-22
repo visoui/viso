@@ -6770,13 +6770,14 @@ mod tests {
         );
         let mut content = shaper.shape_at(&mut gpu, slot(0), &request, 1.0, None);
         let plain = content.clone();
-        // A zoom to 200x over a second, then held there zooming on: 3200 px
-        // to the em is past the top field's window.
+        // A pinch to 200x over a second, geometric as a pinch is, then held
+        // there zooming on: 3200 px to the em is past the top field's window.
+        // The zoom sustains at about twice the size, inside the fields.
         let mut ms = 0;
         let mut drawn = Vec::new();
         for step in 0..=120 {
             ms = step * 16;
-            let scale = 1.0 + 199.0 * (step as f32 / 60.0).min(1.0) + step as f32 * 0.01;
+            let scale = 200f32.powf((step as f32 / 60.0).min(1.0)) + step as f32 * 0.01;
             turned_frame(
                 &mut shaper,
                 &mut gpu,
@@ -6789,19 +6790,20 @@ mod tests {
         }
         assert!(
             drawn.contains(&viso_render::GlyphLane::Mtsdf),
-            "fields on the way"
+            "fields on the way: {drawn:?}"
         );
         assert_eq!(lane(&content), viso_render::GlyphLane::Curves, "{drawn:?}");
         assert_eq!(glyph_count(&content), 2);
-        // Each glyph's curve quad covers its coverage box.
+        // Each glyph's curve quad is its exact ink, where the coverage box is
+        // that ink rounded out to whole pixels from a pen snapped to one:
+        // every edge within a pixel of the box's.
         for (curve, ink) in quads(&content).iter().zip(&quads(&plain)) {
-            assert!(
-                curve.x <= ink.x + 0.5
-                    && curve.y <= ink.y + 0.5
-                    && curve.x + curve.w >= ink.x + ink.w - 0.5
-                    && curve.y + curve.h >= ink.y + ink.h - 0.5,
-                "{curve:?} covers {ink:?}"
-            );
+            let edges = |r: &Rect| [r.x, r.y, r.x + r.w, r.y + r.h];
+            let near = edges(curve)
+                .iter()
+                .zip(edges(ink))
+                .all(|(a, b)| (a - b).abs() < 1.0);
+            assert!(near, "{curve:?} is the ink of {ink:?}");
         }
         let _ = ms;
     }
