@@ -235,22 +235,6 @@ pub(super) fn write_batch(
     }
 }
 
-/// Whether a filled path's outline is a simple convex straight-edge polygon —
-/// the shape class the tessellated path lane handles ideally (a fan of
-/// triangles, geometry reused across pure translations).
-///
-/// A curve command (`QuadTo`/`CubicTo`) is never convex here: its flattened
-/// outline is generally non-convex and its coverage is what analytic
-/// rasterization is for, so any curve-bearing path returns `false`. For a
-/// straight-edge outline, convexity is the sign of the cross product of
-/// consecutive edge vectors: convex iff every turn has the same sign (the
-/// wrapping edge back to the start included). Fewer than three vertices is
-/// degenerate and treated as convex (nothing to mask).
-///
-/// This is the hot-path discriminator for [`mask_solid_fill`](Renderer::mask_solid_fill):
-/// convex fills keep the tessellated lane (with its transform-only diff reuse),
-/// concave or curved fills — exactly where coverage caching beats
-/// re-tessellating — divert to the R8 mask lane.
 /// The coverage of `shadow` cast by the outline `cmds`, over `roi` at
 /// `scale` into `size` pixels: a drop shadow's silhouette grown by the
 /// spread and blurred (drawn displaced by the offset), or an inner shadow's
@@ -318,36 +302,6 @@ fn shadow_coverage(
         }
     }
     cov
-}
-
-fn path_is_convex(cmds: &[PathCmd]) -> bool {
-    let mut pts: Vec<crate::primitive::Point> = Vec::with_capacity(cmds.len());
-    for cmd in cmds {
-        match *cmd {
-            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => pts.push(p),
-            PathCmd::QuadTo(..) | PathCmd::CubicTo(..) => return false,
-            PathCmd::Close => {}
-        }
-    }
-    if pts.len() < 3 {
-        return true;
-    }
-    let mut sign = 0.0f32;
-    let n = pts.len();
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        let c = pts[(i + 2) % n];
-        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-        if cross != 0.0 {
-            if sign == 0.0 {
-                sign = cross;
-            } else if (cross > 0.0) != (sign > 0.0) {
-                return false;
-            }
-        }
-    }
-    true
 }
 
 /// What a [`Segment`] draws, and where its geometry lives.
@@ -2913,9 +2867,7 @@ impl Renderer {
             match prim {
                 Primitive::Path(path)
                     if path.paint.is_solid()
-                        && !(path.fill.is_some()
-                            && path.stroke.is_none()
-                            && (coverage || !path_is_convex(&path.cmds))) =>
+                        && !(coverage && path.fill.is_some() && path.stroke.is_none()) =>
                 {
                     Some(&**path)
                 }
@@ -2945,22 +2897,18 @@ impl Renderer {
         path: &crate::primitive::Path,
         ctx: EmitContext,
     ) {
-        // A concave or curve-bearing solid-fill-only path is a
-        // self-masked solid fill: its own coverage is one R8
-        // mask, and the fill color times that coverage is exactly the
-        // glyph fragment, so it lowers as a single masked draw sampling
-        // its mask-page slot rather than through tessellation — the lane
-        // where coverage caching beats re-tessellating a complex outline.
-        // A convex straight-edge fill (a triangle, a quad) keeps the
-        // tessellated lane, which fans it trivially and reuses geometry
-        // across pure translations; a stroked path or a degenerate fill
-        // keeps that lane too. A backend that fills by scanline
-        // rather than by triangle sends every solid fill to the mask.
-        // Either way what it records still sizes the offscreen
-        // layer around it.
+        // A backend that fills by scanline rather than by triangle draws a
+        // solid-fill-only path as a self-masked solid fill: its own coverage
+        // is one R8 mask, and the fill color times that coverage is exactly
+        // the glyph fragment, so it lowers as a single masked draw sampling
+        // its mask-page slot. Every other solid path tessellates, whatever
+        // its shape: a convex one fans, any other is cut into monotone
+        // pieces, and its geometry is reused across pure translations.
+        // Either way what it records still sizes the offscreen layer
+        // around it.
         let masked = path.fill.is_some_and(|fill| {
-            path.stroke.is_none()
-                && (self.coverage_paths || !path_is_convex(&path.cmds))
+            self.coverage_paths
+                && path.stroke.is_none()
                 && self.mask_solid_fill(backend, path, fill, ctx)
         });
         if !masked {
@@ -4840,12 +4788,15 @@ impl Renderer {
                 let fill_col = e.paint.fill.map(rgba_array).unwrap_or([0.0; 4]);
                 let stroke_col = e.paint.stroke_color.map(rgba_array).unwrap_or([0.0; 4]);
                 let opacity = e.paint.opacity;
+                // A fill's fringe moves its vertices by device pixels, so the
+                // ramp is a pixel wide at this scale whatever bucket built it.
+                let px = 1.0 / self.scale.max(1e-6);
                 let lowered = Lowered::new(
                     e.revision,
                     fill_col
                         .into_iter()
                         .chain(stroke_col)
-                        .chain([opacity, ox, oy, scale, origin[0], origin[1]]),
+                        .chain([opacity, ox, oy, scale, origin[0], origin[1], px]),
                 );
                 let (start, count) = self.meshes.place(
                     backend,
@@ -4861,14 +4812,17 @@ impl Renderer {
                         {
                             col[3] *= opacity;
                             for (o, v) in out[range.clone()].iter_mut().zip(&geo.verts[range]) {
-                                *o = MeshVertex::new(
-                                    [
-                                        (v.pos[0] * scale + ox) - origin[0],
-                                        (v.pos[1] * scale + oy) - origin[1],
-                                    ],
-                                    col,
-                                    v.edge,
-                                );
+                                *o = MeshVertex {
+                                    extrude: [v.dir[0] * px, v.dir[1] * px],
+                                    ..MeshVertex::new(
+                                        [
+                                            (v.pos[0] * scale + ox) - origin[0],
+                                            (v.pos[1] * scale + oy) - origin[1],
+                                        ],
+                                        col,
+                                        v.edge,
+                                    )
+                                };
                             }
                         }
                     },
@@ -7612,9 +7566,8 @@ mod tests {
     }
 
     /// A solid-filled *concave* path (a chevron/arrow with one reflex vertex,
-    /// fill only, no stroke): the self-masked solid-fill case. A convex
-    /// outline keeps the tessellated lane, so the mask-lane fixtures must be
-    /// non-convex to divert.
+    /// fill only, no stroke): the self-masked solid-fill case on the CPU
+    /// raster, which fills by scanline coverage.
     fn solid_path(ox: f32, oy: f32) -> Primitive {
         use crate::primitive::Point as P;
         Primitive::Path(Box::new(crate::primitive::Path {
@@ -7959,40 +7912,6 @@ mod tests {
         let mut r = Renderer::new(&mut gpu, format);
         r.upload(&mut gpu, &[prim]);
         assert_eq!(r.frame_stats().clip_mask_builds, 0);
-    }
-
-    /// The convexity discriminator: convex polygons and degenerate stubs are
-    /// convex; a reflex vertex or any curve command is not.
-    #[test]
-    fn convexity_discriminator() {
-        use crate::primitive::Point as P;
-        let square = [
-            PathCmd::MoveTo(P::new(0.0, 0.0)),
-            PathCmd::LineTo(P::new(4.0, 0.0)),
-            PathCmd::LineTo(P::new(4.0, 4.0)),
-            PathCmd::LineTo(P::new(0.0, 4.0)),
-            PathCmd::Close,
-        ];
-        assert!(path_is_convex(&square));
-        let chevron = [
-            PathCmd::MoveTo(P::new(0.0, 0.0)),
-            PathCmd::LineTo(P::new(4.0, 2.0)),
-            PathCmd::LineTo(P::new(0.0, 4.0)),
-            PathCmd::LineTo(P::new(1.5, 2.0)),
-            PathCmd::Close,
-        ];
-        assert!(!path_is_convex(&chevron));
-        let curved = [
-            PathCmd::MoveTo(P::new(0.0, 0.0)),
-            PathCmd::QuadTo(P::new(2.0, 2.0), P::new(4.0, 0.0)),
-            PathCmd::Close,
-        ];
-        assert!(!path_is_convex(&curved));
-        // Fewer than three vertices is degenerate, treated as convex.
-        assert!(path_is_convex(&[
-            PathCmd::MoveTo(P::new(0.0, 0.0)),
-            PathCmd::LineTo(P::new(1.0, 0.0)),
-        ]));
     }
 
     /// A convex straight-edge solid fill (a triangle) stays on the tessellated

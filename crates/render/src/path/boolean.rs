@@ -159,7 +159,22 @@ fn meet(a: (P, P), b: (P, P), on_a: &mut Vec<P>, on_b: &mut Vec<P>) {
 }
 
 /// `edges` split wherever two meet, so the pieces meet only at their ends.
+/// A crossing rounded to the grid can land on a third edge, so the pieces
+/// are split again until none is (a pass or two).
 fn split(edges: &[Edge]) -> Vec<Edge> {
+    let mut pieces = split_once(edges);
+    for _ in 0..3 {
+        let again = split_once(&pieces);
+        if again.len() == pieces.len() {
+            break;
+        }
+        pieces = again;
+    }
+    pieces
+}
+
+/// `edges` split once wherever two meet.
+fn split_once(edges: &[Edge]) -> Vec<Edge> {
     let n = edges.len();
     let mut cuts: Vec<Vec<P>> = vec![Vec::new(); n];
     // Swept by their left ends: a pair is looked at only while their x
@@ -248,32 +263,63 @@ impl Bands {
         }
     }
 
-    /// The winding of each outline round `(x, y)`: the signed crossings of
-    /// a ray from it toward +x.
-    fn winding(&self, edges: &[Edge], x: f64, y: f64) -> (i32, i32) {
-        let row = ((y - self.y0) / self.step).floor();
-        if row < 0.0 || row as usize >= self.rows.len() {
-            return (0, 0);
-        }
+    /// The winding of each outline just beside the piece `p q`, an
+    /// infinitesimal step off its middle along `s·n` (`n` its normal
+    /// `(-dy, dx)`): the signed crossings of a ray from there toward +x,
+    /// each read exactly, so no other edge passing however near the piece
+    /// misreads it.
+    fn winding_beside(&self, edges: &[Edge], p: P, q: P, s: i64) -> (i32, i32) {
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        // The middle, doubled to stay on integers.
+        let (mx, my) = (p.0 + q.0, p.1 + q.1);
+        // The middle lies on an edge, so within the bands; one at their
+        // very bottom reads the last.
+        let row = ((my as f64 * 0.5 - self.y0) / self.step).floor().max(0.0) as usize;
+        let row = row.min(self.rows.len() - 1);
+        // Which way the step moves off the middle's height.
+        let lift = (s * dx).signum();
+        let key = if p <= q { (p, q) } else { (q, p) };
         let (mut wa, mut wb) = (0, 0);
-        for &i in &self.rows[row as usize] {
+        for &i in &self.rows[row] {
             let e = edges[i];
-            let (y0, y1) = (e.from.1 as f64, e.to.1 as f64);
-            let dir = if y0 <= y && y < y1 {
-                1
-            } else if y1 <= y && y < y0 {
-                -1
-            } else {
+            let (y0, y1) = (2 * e.from.1, 2 * e.to.1);
+            let up = y0 < y1;
+            let (lo, hi) = if up { (y0, y1) } else { (y1, y0) };
+            if lo == hi {
                 continue;
+            }
+            let own = if e.from <= e.to {
+                (e.from, e.to)
+            } else {
+                (e.to, e.from)
             };
-            let (x0, x1) = (e.from.0 as f64, e.to.0 as f64);
-            let cx = x0 + (y - y0) / (y1 - y0) * (x1 - x0);
-            if cx > x {
-                if e.b {
-                    wb += dir;
-                } else {
-                    wa += dir;
+            let counted = if own == key {
+                // The piece itself (or a run on it) lies right of the step
+                // as `s·dy` is positive.
+                s * dy > 0
+            } else {
+                let spans = match lift {
+                    1 => lo <= my && my < hi,
+                    -1 => lo < my && my <= hi,
+                    _ => lo <= my && my < hi,
+                };
+                if !spans {
+                    continue;
                 }
+                // Right of the middle where it crosses the middle's height.
+                let (x0, x1) = (2 * e.from.0, 2 * e.to.0);
+                let ahead =
+                    (x1 - x0) as i128 * (my - y0) as i128 + (x0 - mx) as i128 * (y1 - y0) as i128;
+                if up { ahead > 0 } else { ahead < 0 }
+            };
+            if !counted {
+                continue;
+            }
+            let dir = if up { 1 } else { -1 };
+            if e.b {
+                wb += dir;
+            } else {
+                wa += dir;
             }
         }
         (wa, wb)
@@ -392,18 +438,13 @@ fn kept(edges: &[Edge], a_rule: FillRule, b_rule: FillRule, op: BoolOp) -> Vec<(
             continue;
         }
         let (p, q) = key;
-        let (dx, dy) = ((q.0 - p.0) as f64, (q.1 - p.1) as f64);
-        let len = dx.hypot(dy);
-        // A quarter grid step either side of its middle.
-        let (nx, ny) = (-dy / len * 0.25, dx / len * 0.25);
-        let (mx, my) = ((p.0 + q.0) as f64 * 0.5, (p.1 + q.1) as f64 * 0.5);
-        let side = |s: f64| {
-            let (wa, wb) = bands.winding(&pieces, mx + nx * s, my + ny * s);
+        let side = |s: i64| {
+            let (wa, wb) = bands.winding_beside(&pieces, p, q, s);
             op.keeps(inside(a_rule, wa), inside(b_rule, wb))
         };
         // The inside is kept on the screen-left of each edge, `-n` of it in
         // a y-down space: an outer loop runs counterclockwise on screen.
-        let (left, right) = (side(-1.0), side(1.0));
+        let (left, right) = (side(-1), side(1));
         match (left, right) {
             (true, false) => out.push((p, q)),
             (false, true) => out.push((q, p)),
@@ -841,5 +882,106 @@ mod tests {
         // Shrunk past its middle, nothing is left.
         let gone = offset(&square, FillRule::NonZero, -6.0, OffsetJoin::Round, 0.05);
         assert!(gone.is_empty(), "{gone:?}");
+    }
+
+    /// The winding of the closed polygons of `cmds` round `p`.
+    fn winding_at(cmds: &[PathCmd], p: (f64, f64)) -> i32 {
+        let mut w = 0;
+        for line in flatten_polylines(cmds, 0.25) {
+            let n = line.len();
+            for i in 0..n {
+                let (a, b) = (line[i], line[(i + 1) % n]);
+                let (ax, ay, bx, by) = (
+                    f64::from(a.x),
+                    f64::from(a.y),
+                    f64::from(b.x),
+                    f64::from(b.y),
+                );
+                let side = (bx - ax) * (p.1 - ay) - (p.0 - ax) * (by - ay);
+                if ay <= p.1 && by > p.1 && side > 0.0 {
+                    w += 1;
+                } else if by <= p.1 && ay > p.1 && side < 0.0 {
+                    w -= 1;
+                }
+            }
+        }
+        w
+    }
+
+    /// Whether `p` lies within `by` of an edge of `cmds`.
+    fn near(cmds: &[PathCmd], p: (f64, f64), by: f64) -> bool {
+        flatten_polylines(cmds, 0.25).iter().any(|line| {
+            let n = line.len();
+            (0..n).any(|i| {
+                let (a, b) = (line[i], line[(i + 1) % n]);
+                let (ax, ay) = (f64::from(a.x), f64::from(a.y));
+                let (dx, dy) = (f64::from(b.x) - ax, f64::from(b.y) - ay);
+                let t = (((p.0 - ax) * dx + (p.1 - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                (p.0 - ax - t * dx).hypot(p.1 - ay - t * dy) < by
+            })
+        })
+    }
+
+    /// Random outlines crossing themselves many times over resolve into
+    /// loops filling what their rule fills, however near their edges pass.
+    #[test]
+    fn crossing_outlines_resolve_to_what_their_rule_fills() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32 * 100.0
+        };
+        // An outline a winding read a fixed step off each piece's middle
+        // misjudged.
+        let star = [
+            (17.40744, 62.744667),
+            (64.12878, 18.196482),
+            (40.715664, 64.17047),
+            (45.916634, 25.061243),
+            (71.579155, 73.54707),
+            (29.098516, 90.67567),
+            (55.378376, 30.722893),
+        ];
+        for case in 0..=200 {
+            let n = 5 + case % 9;
+            let mut cmds = Vec::new();
+            for k in 0..n {
+                let (x, y) = if case == 200 {
+                    star[k % star.len()]
+                } else {
+                    (next(), next())
+                };
+                if case == 200 && k >= star.len() {
+                    break;
+                }
+                cmds.push(if k == 0 {
+                    PathCmd::MoveTo(Point::new(x, y))
+                } else {
+                    PathCmd::LineTo(Point::new(x, y))
+                });
+            }
+            cmds.push(PathCmd::Close);
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let out = boolean(&cmds, rule, &[], FillRule::NonZero, BoolOp::Union, 0.25);
+                for sy in 0..60 {
+                    for sx in 0..60 {
+                        let p = (f64::from(sx) * 1.667 + 0.371, f64::from(sy) * 1.667 + 0.613);
+                        // A sample within a few grid steps of an edge may
+                        // read either way.
+                        if near(&cmds, p, 0.02) {
+                            continue;
+                        }
+                        let want = inside(rule, winding_at(&cmds, p));
+                        assert_eq!(
+                            want,
+                            winding_at(&out, p) != 0,
+                            "{p:?} for {rule:?} {cmds:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

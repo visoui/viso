@@ -24,9 +24,11 @@ use crate::primitive::{PathCmd, Point, Rect};
 
 mod boolean;
 mod earcut;
+mod monotone;
 
 pub use boolean::{BoolOp, OffsetJoin, boolean, offset, stroke_outline};
 pub use earcut::Earcut;
+pub(crate) use monotone::Monotone;
 
 /// The interior-fill winding rule for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

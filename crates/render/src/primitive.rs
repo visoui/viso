@@ -2196,11 +2196,13 @@ impl Stroke {
 
 /// A filled and/or stroked vector path.
 ///
-/// The CPU tessellator flattens curves, fan-triangulates the fill (assuming a
-/// simple, roughly convex outline), and expands the stroke into segment quads
-/// with miter/bevel/round joins and butt/square/round caps, adding a 1px
-/// coverage-AA fringe. It does not implement even-odd/nonzero winding fills of
-/// self-intersecting outlines.
+/// The CPU tessellator flattens curves and fills the outline under the
+/// non-zero rule whatever its shape: a convex one as a fan, any other
+/// (concave, holed, crossing itself) resolved into loops that never cross and
+/// cut into monotone pieces by a sweep. The fill's coverage ramp is one device
+/// pixel wide, centered on the outline, at any scale. The stroke expands into
+/// segment quads with miter/bevel/round joins and butt/square/round caps and
+/// its own antialiasing fringe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Path {
     /// The outline commands.
@@ -3495,6 +3497,10 @@ pub struct GeoVertex {
     /// weighs more than `1`, so its coverage is full until half a fringe
     /// inside the stroke's edge and ramps to `0` half a fringe past it.
     pub edge: f32,
+    /// How far a fill's fringe moves this vertex off `pos` on screen, in
+    /// device pixels, whatever the scale it is drawn at: so the fill's ramp is
+    /// one pixel wide at any scale or zoom. Zero for every other vertex.
+    pub dir: [f32; 2],
 }
 
 /// A triangle-list index buffer at the narrowest width that addresses its mesh:
@@ -3628,7 +3634,7 @@ impl PathGeometry {
         self.verts.clear();
         self.verts.extend(from.verts.iter().map(|v| GeoVertex {
             pos: [v.pos[0] + by[0], v.pos[1] + by[1]],
-            edge: v.edge,
+            ..*v
         }));
         self.indices.clone_from(&from.indices);
         self.fill_vert_end = from.fill_vert_end;
@@ -3663,6 +3669,8 @@ struct Tessellation {
     shifted: Vec<Point>,
     /// The segments of the centerline a stroke works on.
     segs: Vec<Seg>,
+    /// A fill of any shape's loops and triangles.
+    general: GeneralFill,
 }
 
 thread_local! {
@@ -3686,11 +3694,13 @@ impl PathGeometry {
 /// Bézier curves to line segments.
 const FLATTEN_TOLERANCE: f32 = 0.25;
 
-/// Width of the antialiasing fringe added around fills and strokes, in points
-/// at the identity scale. A quality bucket drawn at a higher device scale
-/// narrows it by the bucket's lowest scale ([`fringe_at`]), so the ramp stays
-/// about a device pixel wide. The ramp is centered on the shape's edge:
-/// coverage `0.5` on it, `1` half a fringe inside and `0` half a fringe out.
+/// Width of the antialiasing fringe added around strokes, in points at the
+/// identity scale. A quality bucket drawn at a higher device scale narrows it
+/// by the bucket's lowest scale ([`fringe_at`]), so the ramp stays about a
+/// device pixel wide. The ramp is centered on the shape's edge: coverage `0.5`
+/// on it, `1` half a fringe inside and `0` half a fringe out. A fill's ramp is
+/// a device pixel exactly: its vertices move by pixels when drawn
+/// ([`GeoVertex::dir`]).
 const AA_FRINGE: f32 = 1.0;
 
 /// The fringe width, in points, of a tessellation at quality `bucket`.
@@ -3771,6 +3781,7 @@ impl Path {
                 line,
                 shifted,
                 segs,
+                general,
             } = scratch;
             let tolerance = FLATTEN_TOLERANCE / (bucket as f32 + 1.0);
             let count = flatten_into(&self.cmds, tolerance, subpaths);
@@ -3780,8 +3791,12 @@ impl Path {
 
             if fill {
                 let mut emit = Emit { verts, indices };
-                for sub in subpaths {
-                    fill_subpath(&sub.points, fringe, line, segs, &mut emit);
+                if fans(subpaths, line) {
+                    for sub in subpaths {
+                        fill_subpath(&sub.points, fringe, line, segs, &mut emit);
+                    }
+                } else {
+                    fill_general(&self.cmds, subpaths, tolerance, fringe, general, &mut emit);
                 }
             }
             let fill_vert_end = verts.len() as u32;
@@ -3829,7 +3844,10 @@ impl Path {
             } else {
                 stroke_col
             };
-            verts.push(MeshVertex::new(v.pos, col, v.edge));
+            verts.push(MeshVertex {
+                extrude: v.dir,
+                ..MeshVertex::new(v.pos, col, v.edge)
+            });
         }
         geo.indices.extend_offset(indices, base);
     }
@@ -4054,17 +4072,21 @@ fn geo_bounds(verts: &[GeoVertex]) -> Rect {
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
+    // How far a fringe reaches past the vertices: in pixels, so in points at
+    // most as far at any scale of one or more.
+    let mut reach = 0.0f32;
     for v in verts {
         min_x = min_x.min(v.pos[0]);
         min_y = min_y.min(v.pos[1]);
         max_x = max_x.max(v.pos[0]);
         max_y = max_y.max(v.pos[1]);
+        reach = reach.max(v.dir[0].abs()).max(v.dir[1].abs());
     }
     Rect {
-        x: min_x,
-        y: min_y,
-        w: (max_x - min_x).max(0.0),
-        h: (max_y - min_y).max(0.0),
+        x: min_x - reach,
+        y: min_y - reach,
+        w: (max_x - min_x).max(0.0) + 2.0 * reach,
+        h: (max_y - min_y).max(0.0) + 2.0 * reach,
     }
 }
 
@@ -4215,6 +4237,17 @@ impl Emit<'_> {
         at
     }
 
+    /// Append a fill's fringe vertex at `p`, moved `dir` device pixels off
+    /// it when drawn, of coverage weight `edge`; its index.
+    fn fringe(&mut self, p: Point, dir: (f32, f32), edge: f32) -> u32 {
+        let at = self.verts.len() as u32;
+        self.verts.push(GeoVertex {
+            dir: [dir.0, dir.1],
+            ..geo_vert(p, edge)
+        });
+        at
+    }
+
     fn tri(&mut self, a: u32, b: u32, c: u32) {
         self.indices.extend_from_slice(&[a, b, c]);
     }
@@ -4242,12 +4275,44 @@ fn distinct_into(points: &[Point], closed: bool, out: &mut Vec<Point>) {
     }
 }
 
+/// Whether each of `subpaths` fills as a fan of its own: every one convex,
+/// and no two whose bounds meet (a few of them; many go the general way).
+fn fans(subpaths: &[Subpath], ring: &mut Vec<Point>) -> bool {
+    if subpaths.len() > 16 {
+        return false;
+    }
+    let mut boxes: [Rect; 16] = [Rect::ZERO; 16];
+    for (k, sub) in subpaths.iter().enumerate() {
+        distinct_into(&sub.points, true, ring);
+        if !ring_is_convex(ring) {
+            return false;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in ring.iter() {
+            (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y));
+        }
+        let b = Rect {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        };
+        let meets =
+            |a: &Rect| a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
+        if boxes[..k].iter().any(meets) {
+            return false;
+        }
+        boxes[k] = b;
+    }
+    true
+}
+
 /// Fan-triangulate a filled subpath from its centroid, with a coverage fringe
-/// `fringe` wide centered on the outline (coverage `0.5` on it). The fan
-/// assumes an outline every point of which the centroid sees (convex, or
-/// star-shaped about it). The fringe is one ring between the outline moved in
-/// and out by half the fringe, each corner where the edges' moved lines meet,
-/// so the ramp is `fringe` wide along every edge; a corner sharper than
+/// (none where `fringe` is zero) a device pixel wide centered on the outline
+/// (coverage `0.5` on it). The fan assumes an outline every point of which
+/// the centroid sees (convex, or star-shaped about it). The fringe is one ring
+/// between the outline moved in and out by half a pixel when drawn, each
+/// corner where the edges' moved lines meet; a corner sharper than
 /// [`FILL_FRINGE_MITER`] bevels its outer side. No-op for degenerate outlines
 /// (< 3 points).
 fn fill_subpath(
@@ -4275,7 +4340,6 @@ fn fill_subpath(
         }
         return;
     }
-    let half = fringe * 0.5;
 
     // Which side the inside lies on: left of every edge when the signed area
     // is positive.
@@ -4299,40 +4363,15 @@ fn fill_subpath(
     let normal = |i: usize| normals[i % n].dir;
 
     // Per corner: its fully covered vertex half a fringe in, and its outer
-    // fringe vertices half a fringe out — the one that ends the edge before
-    // it and the one that starts the edge after it, the same unless it bevels.
-    let corner = |i: usize, out: &mut Emit| -> (u32, u32, u32) {
-        let p = ring[i];
-        let (u0, u1) = (normal(i + n - 1), normal(i));
-        let dot = u0.0 * u1.0 + u0.1 * u1.1;
-        let limit = FILL_FRINGE_MITER;
-        let m = (1.0 + dot > 1e-3).then(|| {
-            let k = 1.0 / (1.0 + dot);
-            ((u0.0 + u1.0) * k, (u0.1 + u1.1) * k)
-        });
-        let len = m.map_or(0.0, |m| (m.0 * m.0 + m.1 * m.1).sqrt());
-        let inward = match m {
-            Some(m) if len > limit => (m.0 * limit / len, m.1 * limit / len),
-            Some(m) => m,
-            None => (0.0, 0.0),
-        };
-        let inner = out.vert(
-            Point::new(p.x - inward.0 * half, p.y - inward.1 * half),
-            1.0,
-        );
-        if let Some(m) = m
-            && len <= limit
-        {
-            let at = out.vert(Point::new(p.x + m.0 * half, p.y + m.1 * half), 0.0);
-            return (inner, at, at);
-        }
-        let end = out.vert(Point::new(p.x + u0.0 * half, p.y + u0.1 * half), 0.0);
-        let start = out.vert(Point::new(p.x + u1.0 * half, p.y + u1.1 * half), 0.0);
-        // A convex corner's bevel closes the fringe across its tip.
-        if (u0.0 * u1.1 - u0.1 * u1.0) * area > 0.0 {
-            out.tri(inner, end, start);
-        }
-        (inner, end, start)
+    // fringe vertices half a fringe out.
+    let corner = |i: usize, out: &mut Emit| {
+        fringe_corner(
+            ring[i],
+            [normal(i + n - 1), normal(i)],
+            [0.5, 0.5],
+            area,
+            out,
+        )
     };
     let first = corner(0, out);
     let mut prev = first;
@@ -4343,6 +4382,380 @@ fn fill_subpath(
         out.tri(a, a_start, b_end);
         out.tri(a, b_end, b);
         prev = next;
+    }
+}
+
+/// Where a fill's fringe moves corner `p`, between edges whose outward unit
+/// normals are `u0` (before it) and `u1` (after): along the miter, where the
+/// two edges' moved lines meet, at most [`FILL_FRINGE_MITER`] long; `None`
+/// for a corner that turns straight back.
+fn fringe_miter(u0: (f32, f32), u1: (f32, f32)) -> Option<((f32, f32), f32)> {
+    let dot = u0.0 * u1.0 + u0.1 * u1.1;
+    (1.0 + dot > 1e-3).then(|| {
+        let k = 1.0 / (1.0 + dot);
+        let m = ((u0.0 + u1.0) * k, (u0.1 + u1.1) * k);
+        (m, (m.0 * m.0 + m.1 * m.1).sqrt())
+    })
+}
+
+/// The way corner `p`'s fully covered vertex moves in, a unit of it for a
+/// unit of fringe: along its miter, clamped.
+fn fringe_inward([u0, u1]: [(f32, f32); 2]) -> (f32, f32) {
+    match fringe_miter(u0, u1) {
+        Some((m, len)) if len > FILL_FRINGE_MITER => {
+            (m.0 * FILL_FRINGE_MITER / len, m.1 * FILL_FRINGE_MITER / len)
+        }
+        Some((m, _)) => m,
+        None => (0.0, 0.0),
+    }
+}
+
+/// Corner `p`'s fully covered vertex moved `inset` points in.
+fn fringe_inner(p: Point, normals: [(f32, f32); 2], inset: f32) -> Point {
+    let inward = fringe_inward(normals);
+    Point::new(p.x - inward.0 * inset, p.y - inward.1 * inset)
+}
+
+/// One corner of a fill's fringe: its fully covered vertex `inset` device
+/// pixels in, and its uncovered vertices `outset` pixels out — the one that
+/// ends the edge before it and the one that starts the edge after, the same
+/// unless the corner is sharper than [`FILL_FRINGE_MITER`] and bevels. Each
+/// sits on `p`, moved off it by the pixels when drawn. `orient` is positive
+/// when the fill turns counterclockwise in its space (a convex corner's
+/// `u0 × u1` is then positive). Returns `(inner, end, start)`.
+fn fringe_corner(
+    p: Point,
+    normals: [(f32, f32); 2],
+    [inset, outset]: [f32; 2],
+    orient: f32,
+    out: &mut Emit,
+) -> (u32, u32, u32) {
+    let [u0, u1] = normals;
+    let inward = fringe_inward(normals);
+    let inner = out.fringe(p, (-inward.0 * inset, -inward.1 * inset), 1.0);
+    if let Some((m, len)) = fringe_miter(u0, u1)
+        && len <= FILL_FRINGE_MITER
+    {
+        let at = out.fringe(p, (m.0 * outset, m.1 * outset), 0.0);
+        return (inner, at, at);
+    }
+    let end = out.fringe(p, (u0.0 * outset, u0.1 * outset), 0.0);
+    let start = out.fringe(p, (u1.0 * outset, u1.1 * outset), 0.0);
+    // A convex corner's bevel closes the fringe across its tip.
+    if (u0.0 * u1.1 - u0.1 * u1.0) * orient > 0.0 {
+        out.tri(inner, end, start);
+    }
+    (inner, end, start)
+}
+
+/// Whether the closed outline `ring` (no point repeated) is convex: it turns
+/// one way only, and once round.
+fn ring_is_convex(ring: &[Point]) -> bool {
+    let n = ring.len();
+    if n < 3 {
+        return true;
+    }
+    let mut sign = 0.0f32;
+    // How often the edges' direction flips along x: twice round a convex
+    // outline, more round one that winds again.
+    let mut flips = 0;
+    let mut last_dx = 0.0f32;
+    for i in 0..n {
+        let (a, b, c) = (ring[i], ring[(i + 1) % n], ring[(i + 2) % n]);
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if cross != 0.0 {
+            if sign == 0.0 {
+                sign = cross;
+            } else if (cross > 0.0) != (sign > 0.0) {
+                return false;
+            }
+        }
+        let dx = b.x - a.x;
+        if dx != 0.0 {
+            if last_dx != 0.0 && (dx > 0.0) != (last_dx > 0.0) {
+                flips += 1;
+            }
+            last_dx = dx;
+        }
+    }
+    // The wrap from the last direction back to the first.
+    let first_dx = (0..n)
+        .map(|i| ring[(i + 1) % n].x - ring[i].x)
+        .find(|&dx| dx != 0.0);
+    if let Some(dx) = first_dx
+        && (dx > 0.0) != (last_dx > 0.0)
+    {
+        flips += 1;
+    }
+    flips <= 2
+}
+
+/// What a fill of any shape builds on the way.
+#[derive(Default)]
+struct GeneralFill {
+    points: Vec<Point>,
+    loops: Vec<std::ops::Range<usize>>,
+    tris: Vec<[u32; 3]>,
+    monotone: crate::path::Monotone,
+    earcut: crate::path::Earcut,
+    normals: Vec<(f32, f32)>,
+    corners: Vec<(u32, u32, u32)>,
+}
+
+/// Triangulate the filled outline `cmds` (non-zero), whatever its shape:
+/// resolved into loops that never cross, holes among them, its curves
+/// flattened within `tolerance` ([`boolean`](crate::path::boolean)), and cut
+/// into monotone pieces by a sweep ([`Monotone`](crate::path::Monotone)).
+/// The fringe (none where `fringe` is zero) is a device pixel wide and
+/// centered on every loop, as a convex fill's is; where moving the corners
+/// half of it in would fold a triangle (a part thinner than `fringe`, the
+/// pixel at the bucket's lowest scale), the fill keeps its outline and the
+/// fringe lies all outside it.
+fn fill_general(
+    cmds: &[PathCmd],
+    subpaths: &[Subpath],
+    tolerance: f32,
+    fringe: f32,
+    scratch: &mut GeneralFill,
+    out: &mut Emit,
+) {
+    use crate::path::{BoolOp, FillRule, boolean};
+    let GeneralFill {
+        points,
+        loops,
+        tris,
+        monotone,
+        earcut,
+        normals,
+        corners,
+    } = scratch;
+    tris.clear();
+    // One outline that does not cross or touch itself is its own loop: the
+    // sweep takes it as it is, and tells where it does not.
+    let mut swept = false;
+    if let [sub] = subpaths {
+        points.clear();
+        loops.clear();
+        distinct_into(&sub.points, true, points);
+        if points.len() >= 3 {
+            loops.push(0..points.len());
+            swept = monotone.triangulate(points, loops, tris);
+        }
+    }
+    if !swept {
+        let resolved = boolean(
+            cmds,
+            FillRule::NonZero,
+            &[],
+            FillRule::NonZero,
+            BoolOp::Union,
+            tolerance,
+        );
+        resolve_loops(&resolved, points, loops);
+    }
+    if loops.is_empty() {
+        return;
+    }
+    let area = |r: &std::ops::Range<usize>| -> f64 {
+        let mut a = 0.0;
+        for i in r.clone() {
+            let j = if i + 1 == r.end { r.start } else { i + 1 };
+            let (p, q) = (points[i], points[j]);
+            a += f64::from(p.x) * f64::from(q.y) - f64::from(q.x) * f64::from(p.y);
+        }
+        a
+    };
+    // Every loop has the fill on the same hand; the loop of most area is
+    // an outer one, so its turn is the fill's.
+    let orient = loops
+        .iter()
+        .map(area)
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0);
+    let orient = if orient > 0.0 { 1.0f32 } else { -1.0 };
+    if !swept && !monotone.triangulate(points, loops, tris) {
+        earcut_loops(points, loops, orient, area, earcut, tris);
+    }
+
+    if fringe <= 0.0 {
+        let base = out.verts.len() as u32;
+        for &p in points.iter() {
+            out.vert(p, 1.0);
+        }
+        for t in tris.iter() {
+            out.tri(base + t[0], base + t[1], base + t[2]);
+        }
+        return;
+    }
+
+    // The outward unit normal of each loop's edge out of each point.
+    normals.clear();
+    normals.resize(points.len(), (0.0, 0.0));
+    for r in loops.iter() {
+        for i in r.clone() {
+            let j = if i + 1 == r.end { r.start } else { i + 1 };
+            let d = norm(points[j].x - points[i].x, points[j].y - points[i].y);
+            normals[i] = if orient > 0.0 {
+                (d.1, -d.0)
+            } else {
+                (-d.1, d.0)
+            };
+        }
+    }
+    let half = fringe * 0.5;
+    // Moving every corner in must leave every triangle turning as it did.
+    let turns =
+        |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    // Each point's edge in, by the point it leaves.
+    let mut prev_of = vec![0usize; points.len()];
+    for r in loops.iter() {
+        for i in r.clone() {
+            prev_of[i] = if i == r.start { r.end - 1 } else { i - 1 };
+        }
+    }
+    let inner = |i: usize| fringe_inner(points[i], [normals[prev_of[i]], normals[i]], half);
+    let folds = tris.iter().any(|t| {
+        let [a, b, c] = t.map(|i| i as usize);
+        let was = turns(points[a], points[b], points[c]);
+        let now = turns(inner(a), inner(b), inner(c));
+        was != 0.0 && (now == 0.0 || (now > 0.0) != (was > 0.0))
+    });
+    // In device pixels: half one in and half out, or all of it out.
+    let (inset, outset) = if folds { (0.0, 1.0) } else { (0.5, 0.5) };
+    corners.clear();
+    for i in 0..points.len() {
+        let c = fringe_corner(
+            points[i],
+            [normals[prev_of[i]], normals[i]],
+            [inset, outset],
+            orient,
+            out,
+        );
+        corners.push(c);
+    }
+    for t in tris.iter() {
+        out.tri(
+            corners[t[0] as usize].0,
+            corners[t[1] as usize].0,
+            corners[t[2] as usize].0,
+        );
+    }
+    for r in loops.iter() {
+        for i in r.clone() {
+            let j = if i + 1 == r.end { r.start } else { i + 1 };
+            let ((a, _, a_start), (b, b_end, _)) = (corners[i], corners[j]);
+            out.tri(a, a_start, b_end);
+            out.tri(a, b_end, b);
+        }
+    }
+}
+
+/// The closed loops of resolved commands into `points`, back to back, each
+/// a range of `loops`; a point repeating the one before it dropped.
+fn resolve_loops(
+    cmds: &[PathCmd],
+    points: &mut Vec<Point>,
+    loops: &mut Vec<std::ops::Range<usize>>,
+) {
+    points.clear();
+    loops.clear();
+    let mut start = 0;
+    for cmd in cmds {
+        match *cmd {
+            PathCmd::MoveTo(p) => {
+                start = points.len();
+                points.push(p);
+            }
+            PathCmd::LineTo(p) => {
+                if points.last() != Some(&p) {
+                    points.push(p);
+                }
+            }
+            PathCmd::Close => {
+                // A loop through one point twice can end on its first.
+                while points.len() > start + 1 && points.last() == points.get(start) {
+                    points.pop();
+                }
+                if points.len() - start >= 3 {
+                    loops.push(start..points.len());
+                } else {
+                    points.truncate(start);
+                }
+            }
+            PathCmd::QuadTo(..) | PathCmd::CubicTo(..) => {}
+        }
+    }
+}
+
+/// Triangulate the loops by ear clipping instead: each outer loop (turning
+/// as `orient`) with the holes whose first point it holds most tightly.
+fn earcut_loops(
+    points: &[Point],
+    loops: &[std::ops::Range<usize>],
+    orient: f32,
+    area: impl Fn(&std::ops::Range<usize>) -> f64,
+    earcut: &mut crate::path::Earcut,
+    tris: &mut Vec<[u32; 3]>,
+) {
+    let outer = |r: &std::ops::Range<usize>| (area(r) > 0.0) == (orient > 0.0);
+    let holds = |r: &std::ops::Range<usize>, p: Point| {
+        let mut w = 0;
+        for i in r.clone() {
+            let j = if i + 1 == r.end { r.start } else { i + 1 };
+            let (a, b) = (points[i], points[j]);
+            let side = (b.x - a.x) * (p.y - a.y) - (p.x - a.x) * (b.y - a.y);
+            if a.y <= p.y && b.y > p.y && side > 0.0 {
+                w += 1;
+            } else if b.y <= p.y && a.y > p.y && side < 0.0 {
+                w -= 1;
+            }
+        }
+        w != 0
+    };
+    let mut flat: Vec<[f32; 2]> = Vec::new();
+    let mut map: Vec<u32> = Vec::new();
+    let mut holes: Vec<u32> = Vec::new();
+    let mut local: Vec<u32> = Vec::new();
+    for (k, r) in loops.iter().enumerate() {
+        if !outer(r) {
+            continue;
+        }
+        flat.clear();
+        map.clear();
+        holes.clear();
+        for i in r.clone() {
+            flat.push([points[i].x, points[i].y]);
+            map.push(i as u32);
+        }
+        for hole in loops.iter() {
+            if outer(hole) || !holds(r, points[hole.start]) {
+                continue;
+            }
+            // The tightest outer loop holding it takes it.
+            let tighter = loops.iter().enumerate().any(|(o, other)| {
+                o != k
+                    && outer(other)
+                    && holds(other, points[hole.start])
+                    && area(other).abs() < area(r).abs()
+            });
+            if tighter {
+                continue;
+            }
+            holes.push(flat.len() as u32);
+            for i in hole.clone() {
+                flat.push([points[i].x, points[i].y]);
+                map.push(i as u32);
+            }
+        }
+        local.clear();
+        earcut.triangulate(&flat, &holes, 0, &mut local);
+        tris.extend(
+            local
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| t.map(|i| map[i as usize])),
+        );
     }
 }
 
@@ -4891,6 +5304,7 @@ fn geo_vert(p: Point, edge: f32) -> GeoVertex {
     GeoVertex {
         pos: [p.x, p.y],
         edge,
+        dir: [0.0, 0.0],
     }
 }
 
@@ -5863,12 +6277,17 @@ mod tests {
         }
     }
 
-    /// The triangles of `geo` from vertex `from` on, as corner triples.
+    /// The triangles of `geo` from vertex `from` on, as corner triples where
+    /// they draw at scale 1 (a fill's fringe moved by its pixels).
     fn triangles(geo: &PathGeometry, from: u32) -> Vec<[GeoVertex; 3]> {
         let idx: Vec<u32> = geo.indices.iter_u32().collect();
+        let drawn = |v: GeoVertex| GeoVertex {
+            pos: [v.pos[0] + v.dir[0], v.pos[1] + v.dir[1]],
+            ..v
+        };
         idx.chunks(3)
             .filter(|t| t[0] >= from)
-            .map(|t| [0, 1, 2].map(|k| geo.verts[t[k] as usize]))
+            .map(|t| [0, 1, 2].map(|k| drawn(geo.verts[t[k] as usize])))
             .collect()
     }
 
@@ -5964,6 +6383,139 @@ mod tests {
         assert!((coverage_at(&tris, [20.0, 40.0]).unwrap() - 0.5).abs() < 1e-3);
         assert!((coverage_at(&tris, [20.0, 20.0]).unwrap() - 0.5).abs() < 1e-3);
         assert_eq!(coverage_at(&tris, [21.0, 40.0]), Some(1.0));
+    }
+
+    /// How many of the triangles hold `p` strictly inside.
+    fn holding(tris: &[[GeoVertex; 3]], p: [f32; 2]) -> usize {
+        tris.iter()
+            .filter(|t| {
+                let [a, b, c] = t.map(|v| v.pos);
+                let e = |a: [f32; 2], b: [f32; 2]| {
+                    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+                };
+                let (x, y, z) = (e(a, b), e(b, c), e(c, a));
+                (x > 0.0 && y > 0.0 && z > 0.0) || (x < 0.0 && y < 0.0 && z < 0.0)
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_concave_fill_with_a_hole_is_cut_into_pieces_and_ramps_on_every_loop() {
+        // A U, its arms 10 wide, with a square hole in its base.
+        let mut cmds = Vec::new();
+        for (k, &(x, y)) in [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 30.0),
+            (30.0, 30.0),
+            (30.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 50.0),
+            (0.0, 50.0),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let p = Point::new(x, y);
+            cmds.push(if k == 0 {
+                PathCmd::MoveTo(p)
+            } else {
+                PathCmd::LineTo(p)
+            });
+        }
+        cmds.push(PathCmd::Close);
+        for (k, &(x, y)) in [(15.0, 35.0), (15.0, 45.0), (25.0, 45.0), (25.0, 35.0)]
+            .iter()
+            .enumerate()
+        {
+            let p = Point::new(x, y);
+            cmds.push(if k == 0 {
+                PathCmd::MoveTo(p)
+            } else {
+                PathCmd::LineTo(p)
+            });
+        }
+        cmds.push(PathCmd::Close);
+        let path = Path {
+            cmds,
+            fill: Some(Rgba::new(0.0, 0.0, 0.0, 1.0)),
+            stroke: None,
+            shadow: None,
+            paint: Default::default(),
+        };
+        let geo = path.tessellate_geometry();
+        let tris = triangles(&geo, 0);
+        // Inside the arms and the base: covered, once.
+        for p in [[5.0, 15.0], [35.0, 15.0], [20.0, 32.5], [5.0, 45.0]] {
+            assert_eq!(holding(&tris, p), 1, "{p:?}");
+            let c = coverage_at(&tris, p).unwrap();
+            assert!((c - 1.0).abs() < 1e-5, "{p:?}: {c}");
+        }
+        // Between the arms and in the hole: nothing.
+        for p in [[20.0, 15.0], [20.0, 40.0]] {
+            assert_eq!(holding(&tris, p), 0, "{p:?}");
+        }
+        // Half covered on the outline, the notch's and the hole's alike.
+        for p in [[10.0, 15.0], [20.0, 30.0], [15.0, 40.0], [40.0, 25.0]] {
+            let c = coverage_at(&tris, p).unwrap();
+            assert!((c - 0.5).abs() < 1e-3, "{p:?}: {c}");
+        }
+        // The core and the ramp together: the outline's area plus half a pixel
+        // along every edge, out and in alike.
+        let area = 40.0 * 50.0 - 20.0 * 30.0 - 10.0 * 10.0;
+        let sum: f32 = tris.iter().map(tri_area).sum();
+        let perimeter = 2.0 * (40.0 + 50.0) + 2.0 * 30.0 + 4.0 * 10.0;
+        assert!((sum - (area + 0.5 * perimeter)).abs() < 2.0, "{sum}");
+    }
+
+    #[test]
+    fn a_self_crossing_fill_covers_its_doubly_wound_middle_once() {
+        // A pentagram: its middle wound twice, filled once under non-zero.
+        let star = [
+            (50.0, 0.0),
+            (80.0, 95.0),
+            (0.0, 35.0),
+            (100.0, 35.0),
+            (20.0, 95.0),
+        ];
+        let mut cmds: Vec<PathCmd> = star
+            .iter()
+            .enumerate()
+            .map(|(k, &(x, y))| {
+                let p = Point::new(x, y);
+                if k == 0 {
+                    PathCmd::MoveTo(p)
+                } else {
+                    PathCmd::LineTo(p)
+                }
+            })
+            .collect();
+        cmds.push(PathCmd::Close);
+        let path = Path {
+            cmds,
+            fill: Some(Rgba::new(0.0, 0.0, 0.0, 1.0)),
+            stroke: None,
+            shadow: None,
+            paint: Default::default(),
+        };
+        let tris = triangles(&path.tessellate_geometry(), 0);
+        for p in [[50.0, 50.0], [50.0, 20.0], [15.0, 40.0], [70.0, 70.0]] {
+            assert_eq!(holding(&tris, p), 1, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_fills_ramp_is_a_pixel_wide_at_any_scale() {
+        // Drawn at scale `k`, every fringe vertex sits `1 / k` points nearer
+        // the outline, whatever bucket built the geometry.
+        let geo = square(true, None).tessellate_geometry_at(2);
+        for v in &geo.verts {
+            let len = v.dir[0].hypot(v.dir[1]);
+            assert!(
+                len == 0.0 || (len - 0.5).abs() < 1e-3 || (len - 0.5 * 2f32.sqrt()).abs() < 1e-3,
+                "{len}"
+            );
+        }
     }
 
     #[test]

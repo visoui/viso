@@ -1822,7 +1822,7 @@ impl MeshStore {
             let mut paint = false;
             if !structural && !same {
                 for (a, b) in prev.vertices.iter().zip(vertices) {
-                    if a.pos != b.pos || a.edge != b.edge {
+                    if a.pos != b.pos || a.edge != b.edge || a.extrude != b.extrude {
                         geometry = true;
                     }
                     if a.color != b.color {
