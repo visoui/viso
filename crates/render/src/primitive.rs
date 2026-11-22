@@ -2209,9 +2209,9 @@ pub struct Path {
     pub fill: Option<Rgba>,
     /// Stroke, if the outline is painted (drawn over the fill).
     pub stroke: Option<Stroke>,
-    /// A soft shadow cast by this path's silhouette, if any. Drawn
-    /// under the path via the tight-mask fallback lane — the path's own coverage
-    /// mask, offset and tinted; no analytic SDF exists for an arbitrary outline.
+    /// A soft shadow cast by this path's silhouette, if any: its coverage
+    /// grown, blurred and tinted through the mask lane, a drop shadow under
+    /// the path and an inner one over its fill.
     pub shadow: Option<PathShadow>,
     /// Gradients the fill and the stroke paint with in place of their colors.
     pub paint: PathPaint,
@@ -2338,28 +2338,23 @@ impl GradientPaint {
 
 /// A soft shadow cast by an arbitrary [`Path`] silhouette.
 ///
-/// Unlike [`AnalyticShadow`] there is no closed-form SDF for a general outline, so
-/// this lowers through the tight-coverage-mask fallback: the path's own coverage
-/// is rasterized to one R8 mask (the same mask lane a self-masked fill uses),
-/// then composited under the path, displaced by `offset` and tinted by `color`.
-/// The unshaded mask is keyed on `{geometry, sigma}` and reused across frames when
-/// only `color`/`offset` change.
-///
-/// `sigma` is recorded and folds into the mask's cache key so a separable blur
-/// drops in without re-keying; the current minimal fallback composites the sharp
-/// mask (no convolution pass). `inner` selects an inner shadow, which routes
-/// through the same mask lane.
+/// There is no closed form for a general outline, so the shadow is the
+/// path's own coverage rasterized into a mask page: grown or shrunk by
+/// `spread`, blurred by `sigma` (three box blurs, near the Gaussian the
+/// analytic shadows integrate), tinted by `color`. The mask is kept while
+/// the outline, the blur and the spread hold still; a drop shadow's
+/// `offset` and `color` move and tint it without rasterizing again. An
+/// inner shadow is the part of the shape outside its hole (the outline
+/// shrunk by `spread`, moved by `offset`, blurred), drawn over the fill.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathShadow {
     /// Shadow color (straight linear RGBA; `a` scales the whole ramp).
     pub color: Rgba,
     /// Shadow displacement in points.
     pub offset: [f32; 2],
-    /// Blur standard deviation in pixels (blur-radius semantic). Recorded in the
-    /// mask cache key; the current fallback composites the sharp mask unblurred.
+    /// Blur standard deviation in points.
     pub sigma: f32,
-    /// Silhouette grow (`+`) / shrink (`-`) in pixels. Recorded in the key; the
-    /// fallback does not yet dilate the mask, so it affects the key only.
+    /// Silhouette grow (`+`) / shrink (`-`) in points, its corners rounded.
     pub spread: f32,
     /// `false` = drop shadow under the path; `true` = inner shadow.
     pub inner: bool,

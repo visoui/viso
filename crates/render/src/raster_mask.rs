@@ -204,6 +204,84 @@ pub fn rasterize_path_coverage(
     out
 }
 
+/// Blur `cov`, `width × height` coverage bytes, by a Gaussian of standard
+/// deviation `sigma` pixels: three box blurs a direction whose widths add
+/// up to its variance, each a running sum, so the cost a pixel takes does not
+/// grow with `sigma`. What falls past the edges is lost (the caller pads).
+pub(crate) fn blur_coverage(cov: &mut [u8], width: usize, height: usize, sigma: f32) {
+    if sigma.is_nan() || sigma <= 0.0 || width == 0 || height == 0 {
+        return;
+    }
+    let radii = box_radii(sigma);
+    let mut a: Vec<f32> = cov.iter().map(|&c| f32::from(c)).collect();
+    let mut b = vec![0.0f32; a.len()];
+    for r in radii {
+        box_pass(&a, &mut b, width, height, r, 1, width);
+        std::mem::swap(&mut a, &mut b);
+    }
+    for r in radii {
+        box_pass(&a, &mut b, height, width, r, width, 1);
+        std::mem::swap(&mut a, &mut b);
+    }
+    for (c, v) in cov.iter_mut().zip(&a) {
+        *c = v.round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// The radii of three box blurs whose variances add up to `sigma²`: two of
+/// one width and one of the next odd width, as near the Gaussian as boxes
+/// of whole pixels come.
+fn box_radii(sigma: f32) -> [usize; 3] {
+    let n = 3.0;
+    let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+    let mut lower = ideal.floor() as i32;
+    if lower % 2 == 0 {
+        lower -= 1;
+    }
+    let lower = lower.max(1);
+    let upper = lower + 2;
+    let l = lower as f32;
+    let m = ((12.0 * sigma * sigma - n * l * l - 4.0 * n * l - 3.0 * n) / (-4.0 * l - 4.0))
+        .round()
+        .clamp(0.0, n) as usize;
+    std::array::from_fn(|k| {
+        let w = if k < m { lower } else { upper };
+        (w as usize - 1) / 2
+    })
+}
+
+/// One box blur of radius `r` along lines of `len` samples `step` apart,
+/// `lines` of them `stride` apart, from `src` into `dst`; outside the line
+/// reads zero.
+fn box_pass(
+    src: &[f32],
+    dst: &mut [f32],
+    len: usize,
+    lines: usize,
+    r: usize,
+    step: usize,
+    stride: usize,
+) {
+    if r == 0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    let scale = 1.0 / (2 * r + 1) as f32;
+    for line in 0..lines {
+        let at = |i: usize| line * stride + i * step;
+        let mut sum: f32 = (0..r.min(len)).map(|i| src[at(i)]).sum();
+        for i in 0..len {
+            if i + r < len {
+                sum += src[at(i + r)];
+            }
+            dst[at(i)] = sum * scale;
+            if i >= r {
+                sum -= src[at(i - r)];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +310,32 @@ mod tests {
         assert_eq!(cov[(4 * 8 + 4) as usize], 255);
         // Corner outside the square stays empty.
         assert_eq!(cov[0], 0);
+    }
+
+    /// The blur keeps the coverage's sum (away from the edges), spreads an
+    /// edge into a ramp whose 16–84% width is two sigmas, and leaves an even
+    /// field alone.
+    #[test]
+    fn blur_is_near_a_gaussian() {
+        let (w, h) = (128usize, 96usize);
+        let mut cov = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 64..w {
+                cov[y * w + x] = 255;
+            }
+        }
+        let sigma = 6.0;
+        blur_coverage(&mut cov, w, h, sigma);
+        let row: Vec<f32> = (0..w).map(|x| f32::from(cov[48 * w + x]) / 255.0).collect();
+        assert!((row[96] - 1.0).abs() < 0.02, "{}", row[96]);
+        assert!(row[32] < 0.02, "{}", row[32]);
+        assert!((row[64] - 0.5).abs() < 0.06, "{}", row[64]);
+        let at = |v: f32| row.iter().position(|&c| c >= v).unwrap() as f32;
+        let spread = at(0.84) - at(0.16);
+        assert!((spread - 2.0 * sigma).abs() <= 2.0, "{spread}");
+        let mut field = vec![200u8; 64];
+        blur_coverage(&mut field, 8, 8, 0.0);
+        assert!(field.iter().all(|&c| c == 200));
     }
 
     /// Bounds enclose every on- and off-curve point of the stream.

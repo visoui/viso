@@ -251,6 +251,75 @@ pub(super) fn write_batch(
 /// convex fills keep the tessellated lane (with its transform-only diff reuse),
 /// concave or curved fills — exactly where coverage caching beats
 /// re-tessellating — divert to the R8 mask lane.
+/// The coverage of `shadow` cast by the outline `cmds`, over `roi` at
+/// `scale` into `size` pixels: a drop shadow's silhouette grown by the
+/// spread and blurred (drawn displaced by the offset), or an inner shadow's
+/// part of the shape outside its blurred, displaced and shrunk hole.
+fn shadow_coverage(
+    cmds: &[PathCmd],
+    shadow: &crate::primitive::PathShadow,
+    roi: Rect,
+    scale: f32,
+    [w, h]: [u32; 2],
+) -> Vec<u8> {
+    use crate::path::{FillRule, OffsetJoin, offset};
+    let sigma = shadow.sigma.max(0.0) * scale;
+    let tolerance = 0.25 / scale.max(1.0);
+    let grown = |by: f32| -> Cow<'_, [PathCmd]> {
+        if by == 0.0 {
+            Cow::Borrowed(cmds)
+        } else {
+            Cow::Owned(offset(
+                cmds,
+                FillRule::NonZero,
+                by,
+                OffsetJoin::Round,
+                tolerance,
+            ))
+        }
+    };
+    if !shadow.inner {
+        let mut cov =
+            rasterize_path_coverage(grown(shadow.spread).iter().copied(), roi, scale, w, h);
+        crate::raster_mask::blur_coverage(&mut cov, w as usize, h as usize, sigma);
+        return cov;
+    }
+    // The hole over the roi padded by the blur's reach, so what blurs in
+    // from past the shape's edge is there to blur.
+    let pad = (3.0 * sigma).ceil() as u32;
+    let (sw, sh) = (w + 2 * pad, h + 2 * pad);
+    let source = Rect {
+        x: roi.x - pad as f32 / scale,
+        y: roi.y - pad as f32 / scale,
+        w: sw as f32 / scale,
+        h: sh as f32 / scale,
+    };
+    let [dx, dy] = shadow.offset;
+    let moved = |p: crate::primitive::Point| crate::primitive::Point::new(p.x + dx, p.y + dy);
+    let hole = grown(-shadow.spread)
+        .iter()
+        .map(|c| match *c {
+            PathCmd::MoveTo(p) => PathCmd::MoveTo(moved(p)),
+            PathCmd::LineTo(p) => PathCmd::LineTo(moved(p)),
+            PathCmd::QuadTo(c, p) => PathCmd::QuadTo(moved(c), moved(p)),
+            PathCmd::CubicTo(a, b, p) => PathCmd::CubicTo(moved(a), moved(b), moved(p)),
+            PathCmd::Close => PathCmd::Close,
+        })
+        .collect::<Vec<_>>();
+    let mut out = rasterize_path_coverage(hole, source, scale, sw, sh);
+    crate::raster_mask::blur_coverage(&mut out, sw as usize, sh as usize, sigma);
+    let shape = rasterize_path_coverage(cmds.iter().copied(), roi, scale, w, h);
+    let mut cov = vec![0u8; shape.len()];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let inside = u32::from(shape[y * w as usize + x]);
+            let hole = u32::from(out[(y + pad as usize) * sw as usize + x + pad as usize]);
+            cov[y * w as usize + x] = ((inside * (255 - hole) + 127) / 255) as u8;
+        }
+    }
+    cov
+}
+
 fn path_is_convex(cmds: &[PathCmd]) -> bool {
     let mut pts: Vec<crate::primitive::Point> = Vec::with_capacity(cmds.len());
     for cmd in cmds {
@@ -3180,20 +3249,19 @@ impl Renderer {
         true
     }
 
-    /// Draw an arbitrary path's drop shadow through the mask lane.
+    /// Draw an arbitrary path's shadow through the mask lane: its coverage
+    /// rasterized once while the shape, the blur and the spread hold still
+    /// (a slot of its own, apart from the shape's fill mask), grown or shrunk
+    /// by the spread, blurred by the sigma, and tinted by the color.
     ///
-    /// The fallback rasterizes the path's own tight coverage once — keyed on
-    /// {geometry, sigma} so it is a distinct slot from the shape's own fill mask
-    /// and survives color/offset-only changes — then composites it offset by
-    /// `offset` and tinted by `color` under the shape. There is no separable blur
-    /// convolution yet: the cached mask is sharp and the recorded sigma is part of
-    /// the key so a ROI-padded blurred reblit can drop in without a re-key. A soft
-    /// `sigma` therefore reads as a sharp offset silhouette; the
-    /// geometry/offset/color/bounds contract is already final.
+    /// A drop shadow's mask is the silhouette over the path's bounds padded
+    /// by the blur's reach; it is drawn under the path displaced by the
+    /// offset, so moving it re-rasterizes nothing. An inner shadow's mask is
+    /// what of the shape lies outside its hole (the outline shrunk by the
+    /// spread, displaced by the offset and blurred), drawn over the fill.
     ///
-    /// Returns `false` (caller keeps the normal fill lane, shadow undrawn) for a
-    /// degenerate path, an inner shadow (routed to the analytic lane), or
-    /// a packer-declined ROI.
+    /// Returns `false` (the shadow undrawn) for a degenerate path or a slot
+    /// the pages declined.
     fn mask_path_shadow<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -3201,32 +3269,44 @@ impl Renderer {
         shadow: &crate::primitive::PathShadow,
         ctx: EmitContext,
     ) -> bool {
-        // Inner shadows on a general path are a filter-lane concern; the
-        // analytic families carry inner shadow directly, so the general
-        // path lane only serves the outer drop shadow.
-        if shadow.inner {
+        let shape = path_bounds(path.cmds.iter().copied());
+        if shape.w <= 0.0 || shape.h <= 0.0 {
             return false;
         }
-
-        let roi = self.snap(path_bounds(path.cmds.iter().copied()));
+        let sigma = shadow.sigma.max(0.0);
+        let blur = 3.0 * sigma;
+        let roi = if shadow.inner {
+            self.snap(shape)
+        } else {
+            let reach = blur + shadow.spread.max(0.0) + 1.0 / self.scale;
+            self.snap(Rect {
+                x: shape.x - reach,
+                y: shape.y - reach,
+                w: shape.w + 2.0 * reach,
+                h: shape.h + 2.0 * reach,
+            })
+        };
         if roi.w <= 0.0 || roi.h <= 0.0 {
             return false;
         }
-
         let plan = plan_clip(ClipShape::Path { bounds: roi }, false);
         if !plan.tier.builds_mask() {
             return false;
         }
 
-        // Fold sigma into the geometry revision so a shadow mask never aliases the
-        // shape's own solid-fill mask (same cmds, no sigma) and so a blurred
-        // reblit re-keys automatically when the blur radius changes.
+        // The mask's own key: never the shape's fill mask (same commands, no
+        // blur), and an inner shadow's holds its offset, which moves the hole
+        // within it.
         let source_revision = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             hash_path_cmds(&path.cmds).hash(&mut h);
-            shadow.sigma.to_bits().hash(&mut h);
+            sigma.to_bits().hash(&mut h);
             shadow.spread.to_bits().hash(&mut h);
+            shadow.inner.hash(&mut h);
+            if shadow.inner {
+                shadow.offset.map(f32::to_bits).hash(&mut h);
+            }
             h.finish()
         };
         let key = MaskKey {
@@ -3248,50 +3328,50 @@ impl Renderer {
         self.sync_mask_pages(backend);
 
         if res.rasterized || self.mask_pages.needs_full_reblit() {
-            let cov = rasterize_path_coverage(
-                path.cmds.iter().copied(),
+            let cov = shadow_coverage(
+                &path.cmds,
+                shadow,
                 roi,
                 self.scale,
-                res.slot.w,
-                res.slot.h,
+                [res.slot.w, res.slot.h],
             );
             self.mask_pages.blit(res.slot, cov);
             self.mask_builds_this_frame += 1;
         }
 
-        // Composite the cached coverage offset by the drop and tinted by the
-        // shadow color. The shadow footprint extends the emitted quad's bounds by
-        // the blur reach (3σ) plus outward spread plus the offset, so the retained
-        // paint/effect bounds cover the soft, shifted silhouette.
+        let at = if shadow.inner {
+            roi
+        } else {
+            Rect {
+                x: roi.x + shadow.offset[0],
+                y: roi.y + shadow.offset[1],
+                ..roi
+            }
+        };
+        // Through the gradient lane's cover, one color at both ends: it
+        // weighs the shade by the mask's coverage as it is, where the glyph
+        // lane would reshape it as text ink.
+        let stop = |offset| crate::primitive::GradientStop {
+            offset,
+            color: shadow.color,
+        };
+        let mut inst = self.gradient_instance(&crate::primitive::Gradient {
+            rect: at,
+            kind: crate::primitive::GradientKind::Linear,
+            extend: viso_math::ExtendMode::Clamp,
+            p0: crate::primitive::Point::new(at.x, at.y),
+            p1: crate::primitive::Point::new(at.x + at.w, at.y),
+            stops: vec![stop(0.0), stop(1.0)],
+            interp: InterpolationSpace::LinearRgb,
+            mask: None,
+        });
         let size = self.mask_pages.edge(res.slot.page) as f32;
-        let shadow_rect = Rect {
-            x: roi.x + shadow.offset[0],
-            y: roi.y + shadow.offset[1],
-            w: roi.w,
-            h: roi.h,
-        };
-        let inst = GlyphInstance {
-            rect_pos: [shadow_rect.x, shadow_rect.y],
-            rect_size: [shadow_rect.w, shadow_rect.h],
-            uv_pos: [res.slot.x as f32 / size, res.slot.y as f32 / size],
-            uv_size: [res.slot.w as f32 / size, res.slot.h as f32 / size],
-            color: [
-                shadow.color.r,
-                shadow.color.g,
-                shadow.color.b,
-                shadow.color.a,
-            ],
-            turn: [1.0, 0.0],
-        };
-        let filter = 3.0 * shadow.sigma + shadow.spread.max(0.0);
-        let bounds = crate::scene::bounds::Bounds::from_world(shadow_rect, 0.0, filter);
-        self.scene.ingest_glyph_run(
-            std::iter::once(inst),
-            self.mask_pages.texture(res.slot.page),
-            crate::GlyphLane::CoverageA8,
-            ctx,
-            bounds,
-        );
+        inst.cover_pos = [res.slot.x as f32 / size, res.slot.y as f32 / size];
+        inst.cover_size = [res.slot.w as f32 / size, res.slot.h as f32 / size];
+        let bounds = crate::scene::bounds::Bounds::from_world(at, 0.0, 0.0);
+        let lut = self.gradient_lut.texture();
+        let page = self.mask_pages.texture(res.slot.page);
+        self.scene.ingest_gradient(inst, lut, page, ctx, bounds);
         true
     }
 
@@ -3429,16 +3509,18 @@ impl Renderer {
                     self.scene.ingest_gradient(inst, lut, lut, ctx, bounds);
                 }
                 Primitive::Path(path) => {
-                    // A path drop shadow lowers first so it sits under the fill:
-                    // its tight coverage is cached once (keyed on geometry+sigma)
-                    // and composited offset + tinted through the mask lane.
-                    if let Some(shadow) = path.shadow.as_ref() {
+                    // A drop shadow lies under the fill, an inner one over it.
+                    let shadow = path.shadow.as_ref();
+                    if let Some(shadow) = shadow.filter(|s| !s.inner) {
                         self.mask_path_shadow(backend, path, shadow, ctx);
                     }
                     if path.paint.is_solid() {
                         self.lower_solid_path(backend, path, ctx);
                     } else {
                         self.lower_painted_path(backend, path, ctx);
+                    }
+                    if let Some(shadow) = shadow.filter(|s| s.inner) {
+                        self.mask_path_shadow(backend, path, shadow, ctx);
                     }
                 }
                 Primitive::Shader(draw) => {
@@ -7766,10 +7848,22 @@ mod tests {
         }))
     }
 
+    /// The kinds of `r`'s segments, in submission order, as family names.
+    fn segment_families(r: &Renderer) -> Vec<&'static str> {
+        r.segments
+            .iter()
+            .filter_map(|s| match s.kind {
+                SegmentKind::GlyphRun { .. } => Some("glyph"),
+                SegmentKind::Gradient { .. } => Some("gradient"),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// An outer path shadow builds a second mask (distinct from the fill mask, so
-    /// keyed apart by sigma) and composites it offset by the drop through the
-    /// reused glyph-coverage pipeline — two masked instances, shadow under fill,
-    /// and because both sample the same mask page they are one draw.
+    /// keyed apart by sigma) and draws it, offset by the drop, under the fill:
+    /// through the gradient lane's linear cover, the fill through the glyph
+    /// coverage lane.
     #[test]
     fn outer_path_shadow_builds_a_second_offset_mask() {
         let mut gpu = CpuRaster::new();
@@ -7780,32 +7874,19 @@ mod tests {
         // One build for the shadow silhouette, one for the fill: the sigma-folded
         // key keeps them from colliding on the same slot.
         assert_eq!(r.frame_stats().clip_mask_builds, 2);
-        let glyph: Vec<_> = r
-            .segments
-            .iter()
-            .filter(|s| matches!(s.kind, SegmentKind::GlyphRun { .. }))
-            .collect();
-        assert_eq!(
-            glyph.len(),
-            1,
-            "both masked draws share the mask page, so they batch into one"
-        );
-        assert_eq!(
-            glyph[0].count, 2,
-            "shadow and fill each lower as a masked coverage instance"
-        );
+        assert_eq!(segment_families(&r), ["gradient", "glyph"]);
     }
 
-    /// An inner path shadow is a filter-lane concern: the general path lane
-    /// declines it, so only the fill mask is built.
+    /// An inner path shadow builds its own mask too, and draws over the fill.
     #[test]
-    fn inner_path_shadow_skips_the_general_lane() {
+    fn inner_path_shadow_draws_over_the_fill() {
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, 64, 64);
         let format = gpu.surface_format(surface);
         let mut r = Renderer::new(&mut gpu, format);
         r.upload(&mut gpu, &[shadowed_path(true)]);
-        assert_eq!(r.frame_stats().clip_mask_builds, 1);
+        assert_eq!(r.frame_stats().clip_mask_builds, 2);
+        assert_eq!(segment_families(&r), ["glyph", "gradient"]);
     }
 
     /// A stable shadowed path re-resolves both slots with no re-raster.
