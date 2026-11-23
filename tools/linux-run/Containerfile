@@ -1,0 +1,13 @@
+# Linux desktop sessions for running Viso apps without a GPU: an X server
+# (Xvfb) and a Wayland compositor (sway, headless), drawn by Mesa's lavapipe
+# (Vulkan) and llvmpipe (GLES), with the tools to screenshot each.
+FROM docker.io/library/rust:latest
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      mesa-vulkan-drivers libvulkan1 vulkan-tools \
+      libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri \
+      xvfb x11-utils xauth imagemagick \
+      sway grim wayland-utils \
+      libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
+      libx11-6 libx11-xcb1 libxcb1 libxcursor1 libxi6 libxrandr2 \
+      dbus fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
