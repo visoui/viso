@@ -129,7 +129,7 @@ pub(crate) fn nv12_to_rgba(picture: &Nv12<'_>, out: &mut Vec<u8>) -> bool {
             f32::from(p[at]) / 255.0
         }
     };
-    let rows = picture.matrix.rows(picture.full_range);
+    let rows = picture.rows();
     let light = Light::of(picture.transfer, picture.matrix == YuvMatrix::Bt2020);
     out.clear();
     out.resize(w * h * 4, 0);

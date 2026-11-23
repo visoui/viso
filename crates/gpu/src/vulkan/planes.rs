@@ -462,7 +462,7 @@ impl Planar {
 /// The push constants converting `picture` from a chroma plane of
 /// `cw` × `ch` samples.
 fn push_constants(picture: &Nv12<'_>, cw: u32, ch: u32) -> [u8; PUSHED] {
-    let rows = picture.matrix.rows(picture.full_range);
+    let rows = picture.rows();
     // A plane rounded up to whole samples spans a little more than the
     // picture; a left-sited sample lies on its left luma sample, a quarter
     // of a sample before where its texel's center falls.

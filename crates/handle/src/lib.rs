@@ -457,6 +457,24 @@ pub struct Nv12<'a> {
     pub transfer: Transfer,
 }
 
+impl Nv12<'_> {
+    /// [`YuvMatrix::rows`] for this picture's samples each read as a unit
+    /// value of its own width: a 16-bit code (`wide`) is 256 of the 8-bit
+    /// code the rows are for, so chroma's zero 0x8000 is 128 and the narrow
+    /// range's black 0x1000 is 16.
+    pub fn rows(&self) -> [[f32; 4]; 3] {
+        let mut rows = self.matrix.rows(self.full_range);
+        if self.wide {
+            for row in &mut rows {
+                for k in &mut row[..3] {
+                    *k *= 65535.0 / (256.0 * 255.0);
+                }
+            }
+        }
+        rows
+    }
+}
+
 /// The matrix a Y′CbCr picture was encoded with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YuvMatrix {
