@@ -418,6 +418,81 @@ const MAX_TILES: usize = 4096;
 /// rule.
 type Region = Vec<PathCmd>;
 
+/// Whether `region` holds everything `cmds` reaches, `reach` past their
+/// points: `region` one convex loop of straight edges with the box around
+/// the points (curves keep inside their control points) inside it.
+fn holds(region: &Region, cmds: &[PathCmd], reach: f32) -> bool {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    let mut grow = |p: &Point| {
+        lo = [lo[0].min(p.x), lo[1].min(p.y)];
+        hi = [hi[0].max(p.x), hi[1].max(p.y)];
+    };
+    for cmd in cmds {
+        match cmd {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => grow(p),
+            PathCmd::QuadTo(c, p) => {
+                grow(c);
+                grow(p);
+            }
+            PathCmd::CubicTo(c1, c2, p) => {
+                grow(c1);
+                grow(c2);
+                grow(p);
+            }
+            PathCmd::Close => {}
+        }
+    }
+    if !(lo[0] <= hi[0] && lo[1] <= hi[1] && reach.is_finite()) {
+        return false;
+    }
+    let (lo, hi) = (
+        [lo[0] - reach, lo[1] - reach],
+        [hi[0] + reach, hi[1] + reach],
+    );
+    let mut points = Vec::with_capacity(region.len());
+    for (i, cmd) in region.iter().enumerate() {
+        match *cmd {
+            PathCmd::MoveTo(p) if i == 0 => points.push(p),
+            PathCmd::LineTo(p) if i > 0 => points.push(p),
+            PathCmd::Close if i + 1 == region.len() => {}
+            _ => return false,
+        }
+    }
+    if points.len() > 1 && points.first() == points.last() {
+        points.pop();
+    }
+    let n = points.len();
+    if n < 3 {
+        return false;
+    }
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    if area == 0.0 || !area.is_finite() {
+        return false;
+    }
+    let side = area.signum();
+    let corners = [
+        (lo[0], lo[1]),
+        (hi[0], lo[1]),
+        (hi[0], hi[1]),
+        (lo[0], hi[1]),
+    ];
+    (0..n).all(|i| {
+        let (a, b, c) = (points[i], points[(i + 1) % n], points[(i + 2) % n]);
+        let (ex, ey) = (b.x - a.x, b.y - a.y);
+        // Convex: every turn the same way (or none).
+        let turn = ex * (c.y - b.y) - ey * (c.x - b.x);
+        turn * side >= 0.0
+            && corners
+                .iter()
+                .all(|&(x, y)| (ex * (y - a.y) - ey * (x - a.x)) * side >= 0.0)
+    })
+}
+
 fn intersect(a: &Region, b: &Region) -> Region {
     boolean(
         a,
@@ -1658,6 +1733,21 @@ fn lower_path(
     if cmds.is_empty() {
         return;
     }
+    // A clip that holds all the path covers cuts nothing: drawn uncut, it
+    // draws the same, without cutting its fill and its stroke's outline.
+    let reach = path.stroke.as_ref().map_or(0.0, |st| {
+        let width = if st.non_scaling {
+            st.width
+        } else {
+            st.width * ts.mean_scale()
+        };
+        let miter = match st.join {
+            svg::LineJoin::Miter | svg::LineJoin::MiterClip => st.miter_limit.max(1.0),
+            _ => 1.0,
+        };
+        0.5 * width * miter.max(core::f32::consts::SQRT_2)
+    });
+    let clip = clip.filter(|c| !holds(c, &cmds, reach));
     let pattern = |p: &svg::Paint| matches!(p, svg::Paint::Pattern(_));
     let fill_pattern = path.fill.as_ref().is_some_and(|f| pattern(&f.paint));
     let stroke_pattern = path.stroke.as_ref().is_some_and(|s| pattern(&s.paint));
@@ -1793,17 +1883,51 @@ fn tile(pat: &svg::Pattern, ts: &svg::Affine2, area: &Region, opacity: f32, cx: 
     if tiles == 0 || tiles > MAX_TILES {
         return;
     }
+    // A tile the area holds whole is cut to its own rect alone, so its
+    // content lowers alike in every such tile up to a move: the first is
+    // lowered, the rest are it moved (unless a mask, filter or image in it
+    // lowers by where it falls in the view).
+    let movable = placeless(&pat.root);
+    let mut whole: Option<(Point, Vec<Primitive>)> = None;
+    let corner = |x: f32, y: f32| {
+        let q = m.transform_point(svg::Vec2::new(x, y));
+        Point::new(q.x, q.y)
+    };
     for j in j0..j1 {
         for i in i0..i1 {
             let (x, y) = (r.x + i as f32 * w, r.y + j as f32 * h);
-            let cell = intersect(&lower_rect(x, y, w, h, &m), area);
+            let rect = lower_rect(x, y, w, h, &m);
+            let held = holds(area, &rect, 0.0);
+            if held && let Some((from, drawn)) = &whole {
+                let to = corner(x, y);
+                cx.out
+                    .extend(shifted(drawn, Point::new(to.x - from.x, to.y - from.y)));
+                continue;
+            }
+            let cell = if held { rect } else { intersect(&rect, area) };
             if cell.is_empty() {
                 continue;
             }
             let at = m.pre_concat(&svg::Affine2::translate(x, y));
+            let start = cx.out.len();
             walk_group(&pat.root, &at, opacity, Some(&cell), cx);
+            if held && movable {
+                whole = Some((corner(x, y), cx.out[start..].to_vec()));
+            }
         }
     }
+}
+
+/// Whether `group` lowers the same wherever it falls, up to a move: no
+/// mask, filter or image in it, whose lowering reads the view.
+fn placeless(group: &svg::Group) -> bool {
+    group.mask.is_none()
+        && group.filters.is_empty()
+        && group.children.iter().all(|node| match node {
+            svg::Node::Group(g) => placeless(g),
+            svg::Node::Path(_) => true,
+            svg::Node::Image(_) => false,
+        })
 }
 
 /// Convert tree path data to Viso [`PathCmd`]s, transforming every

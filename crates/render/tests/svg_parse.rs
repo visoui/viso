@@ -368,6 +368,38 @@ fn a_clip_path_cuts_the_fill_and_the_stroke() {
 }
 
 #[test]
+fn a_clip_that_holds_the_whole_path_leaves_it_uncut() {
+    // Inside the clip with room for its stroke: drawn as it is without the
+    // clip, one path stroked as a stroke. A miter corner that reaches past
+    // the clip is still cut.
+    let draw = |clip: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <clipPath id="c"><rect {clip}/></clipPath>
+                <g clip-path="url(#c)">
+                    <path d="M20 20H80V80H20Z" fill="red" stroke="blue" stroke-width="4"/>
+                </g>
+            </svg>"#
+        );
+        parse_svg(svg.as_bytes()).expect("valid svg")
+    };
+    let held = draw(r#"x="0" y="0" width="100" height="100""#);
+    let held = paths(&held);
+    assert_eq!(held.len(), 1);
+    assert!(held[0].stroke.is_some() && held[0].fill.is_some());
+    let unclipped = parse_svg(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <path d="M20 20H80V80H20Z" fill="red" stroke="blue" stroke-width="4"/>
+        </svg>"#,
+    )
+    .expect("valid svg");
+    assert_eq!(held[0].cmds, only_path(&unclipped).cmds);
+    // The stroke reaches 2 past the square's sides (more at the corners).
+    let tight = draw(r#"x="19" y="19" width="62" height="62""#);
+    assert_eq!(paths(&tight).len(), 2, "the fill and the stroke's outline");
+}
+
+#[test]
 fn an_even_odd_fill_keeps_its_hole() {
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
         <path fill-rule="evenodd" fill="black" d="M0 0H40V40H0Z M10 10H30V30H10Z"/>
@@ -391,6 +423,56 @@ fn a_pattern_tiles_its_content_over_the_shape() {
     assert_eq!(tiles.len(), 8, "four across, two down");
     for t in &tiles {
         assert!((filled_area(t) - 25.0).abs() < 0.5);
+    }
+}
+
+#[test]
+fn a_patterns_whole_tiles_draw_what_each_tile_clipped_alone_draws() {
+    // Content that crosses the tile's edges, so each tile cuts it; four
+    // across and two down, all inside the shape.
+    let content = r#"<path d="M10 0H0V10" fill="none" stroke="black" stroke-width="2"/>
+        <circle cx="3" cy="3" r="2" fill="green"/>"#;
+    let tiled = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <pattern id="p" width="10" height="10" patternUnits="userSpaceOnUse">{content}</pattern>
+            <rect x="0" y="0" width="40" height="20" fill="url(#p)"/>
+        </svg>"#
+    );
+    let mut alone =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">"#);
+    for (j, i) in (0..2).flat_map(|j| (0..4).map(move |i| (j, i))) {
+        let (x, y) = (i * 10, j * 10);
+        alone += &format!(
+            r#"<clipPath id="t{i}{j}"><rect x="{x}" y="{y}" width="10" height="10"/></clipPath>
+            <g clip-path="url(#t{i}{j})"><g transform="translate({x} {y})">{content}</g></g>"#
+        );
+    }
+    alone += "</svg>";
+    let (tiled, alone) = (
+        parse_svg(tiled.as_bytes()).expect("valid svg"),
+        parse_svg(alone.as_bytes()).expect("valid svg"),
+    );
+    let (tiled, alone) = (paths(&tiled), paths(&alone));
+    assert_eq!(tiled.len(), alone.len());
+    assert_eq!(tiled.len(), 16, "a stroke outline and a dot a tile");
+    for (t, a) in tiled.iter().zip(&alone) {
+        assert_eq!(t.cmds.len(), a.cmds.len());
+        for (p, q) in t.cmds.iter().zip(&a.cmds) {
+            let point = |c: &PathCmd| match *c {
+                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => Some(p),
+                PathCmd::QuadTo(_, p) | PathCmd::CubicTo(_, _, p) => Some(p),
+                PathCmd::Close => None,
+            };
+            match (point(p), point(q)) {
+                (Some(p), Some(q)) => {
+                    assert!(
+                        (p.x - q.x).abs() < 1e-3 && (p.y - q.y).abs() < 1e-3,
+                        "{p:?} {q:?}"
+                    )
+                }
+                (p, q) => assert_eq!(p.is_none(), q.is_none()),
+            }
+        }
     }
 }
 
