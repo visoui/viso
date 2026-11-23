@@ -84,7 +84,7 @@ const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// How many mesh pipelines draw into one format; the pipelines into a
 /// picture past white follow those into the target.
-const MESH_PIPELINES: usize = 51;
+const MESH_PIPELINES: usize = 54;
 
 /// The first of the [`SceneProgram::LitMesh`] pipelines, one per culling
 /// past it: a plain mesh's instances that are whole and opaque in a plain
@@ -95,6 +95,11 @@ const LIT_FIRST: usize = 24;
 /// and its kin), in the order of those before [`LIT_FIRST`]: a material's
 /// with a sheen or parallax.
 const DETAIL_FIRST: usize = 27;
+
+/// The first of the [`SceneProgram::FlatMesh`] pipelines, one per culling
+/// past it: the [`LIT_FIRST`] draws of a faceted mesh in a material that
+/// [`GpuMaterial::flat`] allows.
+const FLAT_FIRST: usize = 51;
 
 /// A material's hooks and the pipelines of the programs that call them,
 /// each made on first use: shared by every material with hooks alike.
@@ -326,6 +331,9 @@ pub struct SceneStats {
 #[derive(Debug, Clone, Copy)]
 struct GpuMesh {
     vertices: BufferId,
+    /// Each triangle's vertices share one normal (a box's faces): lit as
+    /// one color a triangle where [`GpuMaterial::flat`].
+    faceted: bool,
     indices: BufferId,
     format: IndexFormat,
     count: u32,
@@ -583,6 +591,18 @@ impl GpuMaterial {
             && self.uniforms.fade[0] >= 0.0
     }
 
+    /// Its lean draws of a faceted mesh are one color a triangle: drawn from
+    /// one side, without the specular the lean fragment reads the view for.
+    fn flat(&self) -> bool {
+        let specular = 1.0 - self.uniforms.emissive[3];
+        let metallic = self.uniforms.params[0].clamp(0.0, 1.0);
+        self.plain
+            && self.hooks.is_none()
+            && !self.double_sided
+            && specular <= 0.0
+            && metallic <= 0.0
+    }
+
     /// The index in [`SceneLane::pipelines`] of its pipeline over `mesh`,
     /// placed with `winding`: a mirrored placement's faces wind the other
     /// way, so a one-sided material culls its front faces instead; where
@@ -616,7 +636,11 @@ impl GpuMaterial {
             && instance.motion[3] == 0.0
             && instance.color[3] > 0.0
         {
-            LIT_FIRST + index
+            if mesh.faceted && self.flat() {
+                FLAT_FIRST + index
+            } else {
+                LIT_FIRST + index
+            }
         } else {
             index
         }
@@ -625,10 +649,16 @@ impl GpuMaterial {
     /// What [`pipeline_of`](Self::pipeline_of) picks for the instances of
     /// unskinned `mesh`, worked out once for them all.
     fn programs(&self, mesh: &GpuMesh) -> Programs {
+        let lean = self.plain && !mesh.extra && !mesh.skinned;
         Programs {
             kept: self.pipeline(mesh, Winding::Kept),
             mirrored: self.pipeline(mesh, Winding::Mirrored),
-            lean: self.plain && !mesh.extra && !mesh.skinned,
+            lean,
+            lean_first: if lean && mesh.faceted && self.flat() {
+                FLAT_FIRST
+            } else {
+                LIT_FIRST
+            },
         }
     }
 }
@@ -640,6 +670,8 @@ struct Programs {
     kept: usize,
     mirrored: usize,
     lean: bool,
+    /// Where its lean pipelines start: [`FLAT_FIRST`] or [`LIT_FIRST`].
+    lean_first: usize,
 }
 
 impl Programs {
@@ -662,11 +694,21 @@ impl Programs {
             self.mirrored
         };
         if self.lean && instance.motion[3] == 0.0 && instance.color[3] > 0.0 {
-            LIT_FIRST + index
+            self.lean_first + index
         } else {
             index
         }
     }
+}
+
+/// Whether each triangle of `indices` over `vertices` has one normal at its
+/// three corners, to the bit.
+fn faceted(vertices: &[SceneVertex], indices: &[u32]) -> bool {
+    let normal = |i: u32| vertices.get(i as usize).map(|v| v.normal.map(f32::to_bits));
+    indices.chunks_exact(3).all(|t| {
+        let n = normal(t[0]);
+        n.is_some() && normal(t[1]) == n && normal(t[2]) == n
+    })
 }
 
 /// Whether a frame of `uniforms` lights its meshes by the sun and the sky
@@ -2638,6 +2680,9 @@ impl SceneLane {
         }
         let bounds = Bounds::around(vertices.iter().map(|v| v.position));
         let id = self.add_mesh(backend, &bytes, vertices.len(), bounds, indices, None);
+        if let Some(Some(mesh)) = self.meshes.get_mut(id.index()) {
+            mesh.faceted = faceted(vertices, indices);
+        }
         self.cluster(backend, id, vertices, indices);
         self.own_occluder(id, vertices, indices);
         id
@@ -2806,6 +2851,8 @@ impl SceneLane {
             let level = GpuMesh {
                 indices: buffer,
                 count: indices.len() as u32,
+                // A coarser level's triangles may join vertices of other faces.
+                faceted: false,
                 clusters: None,
                 lods: NO_LODS,
                 shares: true,
@@ -3937,6 +3984,7 @@ impl SceneLane {
         mesh.bounds = Bounds::UNIT;
         let positions: Vec<[f32; 3]> = vertices.iter().map(|v| v.position).collect();
         let indices: Vec<u32> = indices.iter().map(|&i| u32::from(i)).collect();
+        mesh.faceted = faceted(&vertices, &indices);
         self.set_occluder(id, Occluder::new(&positions, &indices, false));
         if self.meshes.len() <= id.index() {
             self.meshes.resize(id.index() + 1, None);
@@ -3969,6 +4017,17 @@ impl SceneLane {
         };
         *pipelines[usize::from(hdr)][index].get_or_insert_with(|| {
             let cull = [CullMode::Back, CullMode::None, CullMode::Front][index % 3];
+            if index >= FLAT_FIRST {
+                return mesh_pipeline(
+                    backend,
+                    &mut self.twins,
+                    SceneProgram::FlatMesh,
+                    false,
+                    cull,
+                    hdr,
+                    hooks,
+                );
+            }
             let (detail, base) = if index >= DETAIL_FIRST {
                 (true, index - DETAIL_FIRST)
             } else {
@@ -5051,6 +5110,8 @@ impl SceneLane {
             let mesh = GpuMesh {
                 vertices: buffer,
                 bounds: d.bounds,
+                // Its targets move its normals.
+                faceted: false,
                 clusters: None,
                 lods: NO_LODS,
                 ..base
@@ -7084,6 +7145,8 @@ impl SceneLane {
             for d in &mut draws {
                 if (LIT_FIRST..DETAIL_FIRST).contains(&d.pipeline) {
                     d.pipeline -= LIT_FIRST;
+                } else if (FLAT_FIRST..MESH_PIPELINES).contains(&d.pipeline) {
+                    d.pipeline -= FLAT_FIRST;
                 }
             }
         }
@@ -10539,6 +10602,7 @@ fn upload<B: GpuBackend>(
     };
     GpuMesh {
         vertices: buffer(backend, vertex_bytes, BufferUsage::VERTEX, "scene-mesh"),
+        faceted: false,
         indices: buffer(
             backend,
             index_bytes,

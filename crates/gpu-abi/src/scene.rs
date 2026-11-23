@@ -389,11 +389,17 @@ pub enum SceneProgram {
     /// The probes' states as the light map's probe texels
     /// ([`shade_probe_pack`]).
     ProbePack = 69,
+    /// [`LitMesh`](Self::LitMesh) of a faceted mesh (each triangle's
+    /// vertices share one normal) in a one-sided material that reflects
+    /// no specular: its picture is one color a triangle, which the vertex
+    /// stage works out and the fragment returns. The same picture, lit
+    /// once a vertex instead of once a pixel.
+    FlatMesh = 70,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 70] = [
+    pub const ALL: [SceneProgram; 71] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -464,6 +470,7 @@ impl SceneProgram {
         SceneProgram::ProbeTrace,
         SceneProgram::ProbeGather,
         SceneProgram::ProbePack,
+        SceneProgram::FlatMesh,
     ];
 
     /// The vertex layout it reads.
@@ -523,7 +530,9 @@ impl SceneProgram {
     /// [`VertexExtra`]; a screen program is its own.
     pub const fn with_extra(self) -> SceneProgram {
         match self {
-            SceneProgram::Mesh | SceneProgram::LitMesh => SceneProgram::ExtraMesh,
+            SceneProgram::Mesh | SceneProgram::LitMesh | SceneProgram::FlatMesh => {
+                SceneProgram::ExtraMesh
+            }
             SceneProgram::Depth => SceneProgram::ExtraDepth,
             SceneProgram::SkinnedMesh => SceneProgram::ExtraSkinnedMesh,
             SceneProgram::SkinnedDepth => SceneProgram::ExtraSkinnedDepth,

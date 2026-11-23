@@ -2612,6 +2612,102 @@ pub fn scene_lit_ir() -> ShaderIr {
     )
 }
 
+/// The lean mesh program of a faceted mesh in a one-sided material without
+/// specular (`viso_gpu_abi::scene::SceneProgram::FlatMesh`): the lean
+/// fragment's light depends only on the normal there, one a triangle, so
+/// the vertex stage lights it and the fragment returns that color.
+pub fn scene_flat_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_FLAT_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_FLAT_VERTEX_BODY,
+        "",
+        "return in.shade;",
+    )
+}
+
+/// The flat mesh program's varyings: its triangle's color, lit.
+static SCENE_FLAT_VARYINGS: &[Varying] = &[
+    Varying::new("position", IrType::F32X4, " [[position]]", ""),
+    Varying::new(
+        "shade",
+        IrType::F32X4,
+        " [[flat]]",
+        "the triangle's color, premultiplied",
+    ),
+];
+
+/// The flat mesh program's vertex: placed as the mesh program places it,
+/// then lit by the lean fragment's steps where it reflects no specular
+/// (`tonemap` written out: helpers follow the vertex entry).
+const SCENE_FLAT_VERTEX_BODY: &str = "\
+VertexIn v = verts[vid];
+InstanceIn inst = instances[iid];
+float3 p = float3(v.position);
+float3 n = float3(v.normal);
+// The vertex in the world: the instance's affine, as three rows.
+float4 r0 = float4(inst.row0);
+float4 r1 = float4(inst.row1);
+float4 r2 = float4(inst.row2);
+// Drawn back along the latest step's motion by the frame's lag.
+float3 world = float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w)
+    - float4(inst.motion).xyz * float4(u.motion).x;
+// The normal through the cofactor of the linear part, turned back out by a
+// mirroring instance.
+float3 c0 = float3(r0.x, r1.x, r2.x);
+float3 c1 = float3(r0.y, r1.y, r2.y);
+float3 c2 = float3(r0.z, r1.z, r2.z);
+float side = dot(c0, cross(c1, c2)) < 0.0 ? -1.0 : 1.0;
+float3 n_geom = normalize((cross(c1, c2) * n.x + cross(c2, c0) * n.y + cross(c0, c1) * n.z) * side);
+
+VOut out;
+out.position = float4(u.view_proj0) * world.x + float4(u.view_proj1) * world.y
+    + float4(u.view_proj2) * world.z + float4(u.view_proj3);
+
+float4 base = float4(material.base_color);
+float4 tint = float4(inst.color);
+float tint_a = tint.w;
+base = float4(base.xyz * (tint.xyz / tint_a), base.w * tint_a);
+float a = tint_a;
+float metallic = clamp(float4(material.params).x, 0.0, 1.0);
+float3 albedo = base.xyz * (1.0 - metallic);
+float4 light_dir = float4(u.light_dir);
+float nl = max(dot(n_geom, light_dir.xyz), 0.0);
+float3 color = albedo * (float4(u.light_color).xyz * (light_dir.w * nl));
+float3 irradiance = float4(u.sh[0]).xyz + float4(u.sh[1]).xyz * n_geom.y
+    + float4(u.sh[2]).xyz * n_geom.z + float4(u.sh[3]).xyz * n_geom.x
+    + float4(u.sh[4]).xyz * (n_geom.x * n_geom.y) + float4(u.sh[5]).xyz * (n_geom.y * n_geom.z)
+    + float4(u.sh[6]).xyz * (3.0 * n_geom.z * n_geom.z - 1.0)
+    + float4(u.sh[7]).xyz * (n_geom.x * n_geom.z)
+    + float4(u.sh[8]).xyz * (n_geom.x * n_geom.x - n_geom.y * n_geom.y);
+irradiance = max(irradiance, float3(0.0));
+float4 ambient = float4(u.ambient);
+color = color + albedo * irradiance * ambient.x + float4(material.emissive).xyz;
+float3 c = color * float4(u.camera).w;
+if (ambient.w < 0.5) {
+    // `tonemap`.
+    float low = min(c.x, min(c.y, c.z));
+    float offset = low < 0.08 ? low - 6.25 * low * low : 0.04;
+    float3 d = c - float3(offset);
+    float peak = max(d.x, max(d.y, d.z));
+    if (peak >= 0.76) {
+        float e = 0.24;
+        float new_peak = 1.0 - e * e / (peak + e - 0.76);
+        d = d * (new_peak / peak);
+        float g = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
+        d = d + (float3(new_peak) - d) * g;
+    }
+    c = d;
+}
+if (ambient.w > 0.5) {
+    c = min(max(c, float3(0.0)), float3(60000.0));
+} else {
+    c = clamp(c, float3(0.0), float3(1.0));
+}
+out.shade = float4(c * a, a);
+return out;";
+
 /// How much of a revealing material's fragment at `p` is drawn: none
 /// within the corridor from the eye to the frame's `reveal` target (a cone
 /// from the eye widening to the radius `reveal.w` at the target, a cylinder

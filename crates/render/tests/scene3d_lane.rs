@@ -897,3 +897,79 @@ fn a_scene_rendered_straight_into_a_texture_keeps_its_depth_where_asked() {
     let half = rect(0.0, 0.0, W as f32 / 2.0, H as f32);
     assert!(!draw(&mut r, &mut gpu, half, 2), "composited");
 }
+
+/// A turned cube in `MaterialId::MATTE`, lit by the sun and the sky alone,
+/// drawn by `gpu` into a BGRA8 texture read back: its mesh faceted, or, with
+/// `signed`, one normal's zero negated so its triangles no longer share a
+/// normal to the bit, and so drawn by the per-fragment program.
+fn matte_cube<B: Device>(gpu: &mut B, signed: bool) -> Vec<u8> {
+    use viso_gpu::{TextureDesc, TextureFormat};
+    let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let (mut vertices, indices) = Shape::Cube.geometry();
+    if signed {
+        let zero = vertices[0]
+            .normal
+            .iter()
+            .position(|&n| n == 0.0)
+            .expect("a zero");
+        vertices[0].normal[zero] = -0.0;
+    }
+    let indices: Vec<u32> = indices.iter().map(|&i| u32::from(i)).collect();
+    let mesh = r.create_scene_mesh(gpu, &vertices, &indices);
+    let mut frame = facing_frame();
+    frame.camera.eye = vec3(2.0, 2.0, 4.0);
+    frame.lighting.direction = vec3(0.5, 0.8, 0.3);
+    frame.lighting.occlusion = AmbientOcclusion::NONE;
+    frame.lighting.shadows = Shadows::NONE;
+    frame.lighting.reflections = 0.0;
+    frame.push_with(
+        mesh,
+        MaterialId::MATTE,
+        instance(
+            Vec3::ZERO,
+            Quat::from_axis_angle(vec3(0.2, 1.0, 0.1).normalize(), 0.6),
+            vec3(1.5, 1.5, 1.5),
+            LinearStraight::new(0.9, 0.4, 0.2, 1.0),
+        ),
+    );
+    r.swap_scene(SLOT, &mut frame);
+    r.upload(gpu, &stream(rect(0.0, 0.0, W as f32, H as f32), 1));
+    let target = gpu.create_texture(&TextureDesc {
+        width: W,
+        height: H,
+        format: TextureFormat::Bgra8Unorm,
+        render_target: true,
+        label: "out",
+    });
+    r.render_to_texture(gpu, target, CLEAR, [W as f32, H as f32]);
+    gpu.read(target)
+}
+
+/// [`matte_cube`], faceted or not.
+struct MatteCube(bool);
+
+impl Draw for MatteCube {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        matte_cube(gpu, self.0)
+    }
+}
+
+#[test]
+fn a_faceted_matte_mesh_lit_once_a_triangle_draws_what_it_does_lit_per_fragment() {
+    let flat = matte_cube(&mut CpuRaster::new(), false);
+    let lit = matte_cube(&mut CpuRaster::new(), true);
+    let shown = flat.as_chunks::<4>().0.iter().filter(|p| p[2] > 40).count();
+    assert!(shown > (W * H / 8) as usize, "the cube shows");
+    assert_eq!(differing(&flat, &lit, 1), 0, "on the cpu raster");
+    let flats = on_devices(&MatteCube(false));
+    for ((device, flat), (_, lit)) in flats.iter().zip(on_devices(&MatteCube(true))) {
+        assert_eq!(differing(flat, &lit, 1), 0, "on {device}");
+        // An edge pixel or two rasterized apart.
+        let off = differing(flat, &matte_cube(&mut CpuRaster::new(), false), 2);
+        assert!(
+            off * 100 < (W * H) as usize,
+            "{device}: {off} differ from the cpu raster"
+        );
+    }
+}
