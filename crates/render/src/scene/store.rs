@@ -1407,6 +1407,18 @@ pub struct PathEntry {
 /// cached [`PathGeometry`]; the tessellator runs only on a geometry change. A
 /// pure translation/uniform-scale updates [`PathTransform`] and a recolor updates
 /// [`PathPaint`], both without touching the geometry.
+/// A tessellation made ahead of the walk: its key, the anchor of the
+/// outline it was made from, and the geometry, until a path at that anchor
+/// takes it whole; from then on `taken` names the entry that holds it, and
+/// `geometry` the buffer it gave back.
+#[derive(Debug)]
+struct Prepared {
+    key: GeometryKey,
+    from: Point,
+    geometry: PathGeometry,
+    taken: Option<usize>,
+}
+
 #[derive(Debug, Default)]
 pub struct VectorPathStore {
     entries: Vec<PathEntry>,
@@ -1414,7 +1426,7 @@ pub struct VectorPathStore {
     /// Tessellations made ahead of the walk, sorted by key, each with the
     /// anchor of the outline it was made from: the key holds no position, so
     /// every path of the key the walk meets takes a copy moved to its own.
-    prepared: Vec<(GeometryKey, Point, Option<PathGeometry>)>,
+    prepared: Vec<Prepared>,
     /// Commands the last walk tessellated: a store that churned keeps
     /// preparing.
     churned: usize,
@@ -1493,17 +1505,14 @@ impl VectorPathStore {
         if misses.len() < 2 || commands < PARALLEL_PATH_COMMANDS {
             return 0;
         }
-        let mut made: Vec<Option<PathGeometry>> = (0..misses.len())
-            .map(|_| Some(self.spare.pop().unwrap_or_default()))
+        let mut made: Vec<PathGeometry> = (0..misses.len())
+            .map(|_| self.spare.pop().unwrap_or_default())
             .collect();
         // Contiguous runs of about equal work, one job each.
         let jobs = (commands / JOB_COMMANDS).clamp(2, misses.len());
         let per = commands.div_ceil(jobs);
         // Each job's misses and the slots its geometry lands in.
-        type Run<'r, 'p> = (
-            &'r [(GeometryKey, &'p Path)],
-            &'r mut [Option<PathGeometry>],
-        );
+        type Run<'r, 'p> = (&'r [(GeometryKey, &'p Path)], &'r mut [PathGeometry]);
         let mut runs: Vec<Run> = Vec::new();
         let (mut rest, mut out) = (&misses[..], &mut made[..]);
         while !rest.is_empty() {
@@ -1523,10 +1532,8 @@ impl VectorPathStore {
             .iter_mut()
             .map(|(run, slots)| {
                 move || {
-                    for ((key, path), slot) in run.iter().zip(slots.iter_mut()) {
-                        if let Some(geometry) = slot {
-                            path.tessellate_geometry_into(key.quality_bucket, geometry);
-                        }
+                    for ((key, path), geometry) in run.iter().zip(slots.iter_mut()) {
+                        path.tessellate_geometry_into(key.quality_bucket, geometry);
                     }
                 }
             })
@@ -1544,25 +1551,38 @@ impl VectorPathStore {
             misses
                 .iter()
                 .zip(made)
-                .map(|((key, path), made)| (*key, anchor_of(path), made)),
+                .map(|((key, path), geometry)| Prepared {
+                    key: *key,
+                    from: anchor_of(path),
+                    geometry,
+                    taken: None,
+                }),
         );
         forked
     }
 
-    /// `out` made the geometry of `path` at `key`: what was made ahead for
-    /// its key, moved from the outline it was made from to `path`'s place
-    /// (outlines of one key are one shape up to a move), else tessellated
-    /// into it.
+    /// `out` made the geometry of `path` at `key`, for the entry at the
+    /// cursor: what was made ahead for its key, taken whole by the first path
+    /// where it was made and moved from there for the rest (outlines of one
+    /// key are one shape up to a move), else tessellated into it.
     fn geometry(&mut self, path: &Path, key: GeometryKey, out: &mut PathGeometry) {
         self.churning += path.cmds.len();
         if let Ok(at) = self
             .prepared
-            .binary_search_by_key(&key.fingerprint, |(k, _, _)| k.fingerprint)
-            && let (made_key, from, Some(geometry)) = &self.prepared[at]
-            && *made_key == key
+            .binary_search_by_key(&key.fingerprint, |p| p.key.fingerprint)
+            && self.prepared[at].key == key
         {
             let to = anchor_of(path);
-            out.copy_moved(geometry, [to.x - from.x, to.y - from.y]);
+            let made = &mut self.prepared[at];
+            let by = [to.x - made.from.x, to.y - made.from.y];
+            match made.taken {
+                None if by == [0.0, 0.0] => {
+                    std::mem::swap(out, &mut made.geometry);
+                    made.taken = Some(self.cursor);
+                }
+                None => out.copy_moved(&made.geometry, by),
+                Some(entry) => out.copy_moved(&self.entries[entry].geometry, by),
+            }
             return;
         }
         path.tessellate_geometry_into(key.quality_bucket, out);
@@ -1573,11 +1593,9 @@ impl VectorPathStore {
         // What was made ahead and not taken is kept for its buffers, as many
         // as a frame of the store could fill.
         let keep = self.cursor.max(self.entries.len());
-        for (_, _, geometry) in self.prepared.drain(..) {
-            if let Some(geometry) = geometry
-                && self.spare.len() < keep
-            {
-                self.spare.push(geometry);
+        for made in self.prepared.drain(..) {
+            if self.spare.len() < keep {
+                self.spare.push(made.geometry);
             }
         }
         self.spare.truncate(keep);
