@@ -31,14 +31,14 @@
 //!   (`GPU (budget)`; on the software raster these are heap bytes too)
 //!   ([`headless`]).
 //!
-//! The Viso subjects are `benches/footprint` built as `viso build` builds
-//! each profile; the Makepad ones are `benches/footprint/makepad`, built
+//! The Viso subjects are `xtask/footprint` built as `viso build` builds
+//! each profile; the Makepad ones are `xtask/footprint/makepad`, built
 //! against a Makepad checkout (`--makepad`, else `$MAKEPAD_DIR`, else
 //! `../makepad` beside the workspace) in its own crate, and Makepad's own
 //! `examples/counter` for its size.
 //!
 //! The table is printed. `--record` writes it as the baseline
-//! (`benches/footprint/baseline.json` and `baseline.md`); with `--only` it
+//! (`xtask/footprint/baseline.json` and `baseline.md`); with `--only` it
 //! replaces just the rows it measured and keeps the rest; `--check` measures
 //! the Viso subjects and fails on a metric worse than the baseline by more
 //! than its tolerance ([`METRICS`]), as a trend on another machine.
@@ -568,7 +568,7 @@ fn run(options: &Options) -> Result<(), String> {
     let mut meta = baseline::Meta::collect(makepad.as_deref(), options.runs);
     meta.board = options.board.as_ref().and_then(board::Board::describe);
     println!("{}", baseline::markdown(&meta, &rows));
-    let dir = root.join("benches/footprint");
+    let dir = root.join("xtask/footprint");
     if let (Some(rev), Some(base)) = (&options.against, base) {
         let recorded = baseline::read(&dir.join("baseline.json"))?;
         let paired = baseline::check_paired(rev, &base, &rows);

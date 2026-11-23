@@ -36,10 +36,10 @@ use super::build::{self, Build};
 use super::headless::from_first_input;
 
 /// The baseline, under the workspace root.
-const BASELINE: &str = "benches/footprint/work.txt";
+const BASELINE: &str = "xtask/footprint/work.txt";
 
 /// The UI thread's instructions per scenario, per host, under the root.
-const INSTRUCTIONS: &str = "benches/footprint/instructions.txt";
+const INSTRUCTIONS: &str = "xtask/footprint/instructions.txt";
 
 /// How far the instructions may stray from the host's line, in percent.
 const TOLERANCE: f64 = 3.0;

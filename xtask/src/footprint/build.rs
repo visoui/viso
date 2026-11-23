@@ -68,7 +68,7 @@ fn profile(env: &[(&str, &str)]) -> (&'static str, &'static [&'static str]) {
 
 /// What to build.
 pub(super) enum Build {
-    /// `benches/footprint` with the facade features of a profile.
+    /// `xtask/footprint` with the facade features of a profile.
     Viso {
         features: &'static [&'static str],
         default_features: bool,
@@ -76,7 +76,7 @@ pub(super) enum Build {
         /// The triple it is cross-built for; the host's when `None`.
         triple: Option<String>,
     },
-    /// `benches/footprint/makepad` against the checkout.
+    /// `xtask/footprint/makepad` against the checkout.
     Makepad { checkout: PathBuf },
     /// A package of the checkout's own workspace.
     MakepadExample {
@@ -228,12 +228,12 @@ pub(super) fn build(
 }
 
 /// Writes the crate the Makepad apps build in under `scratch`: their
-/// sources in `benches/footprint/makepad`, `makepad-widgets` from the
+/// sources in `xtask/footprint/makepad`, `makepad-widgets` from the
 /// checkout, and the checkout's lock file and Cargo configuration, so its
 /// dependencies resolve and compile as in the checkout's own workspace.
 fn makepad_crate(root: &Path, checkout: &Path, scratch: &Path) -> Result<PathBuf, String> {
     let dir = scratch.join("makepad");
-    let sources = root.join("benches/footprint/makepad");
+    let sources = root.join("xtask/footprint/makepad");
     std::fs::create_dir_all(dir.join(".cargo"))
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let manifest = format!(

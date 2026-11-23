@@ -12,3 +12,9 @@ examples/*/dist/
 examples/*/target/
 
 target/
+CLAUDE.md
+.DS_Store
+
+# Plans stay local.
+/TODO.md
+/todo_*.md

@@ -1111,13 +1111,13 @@ fn unlisted_members(root: &Path, allowed: &BTreeMap<&'static str, Allowed>) -> V
 
 /// Whether a member sits outside the dependency DAG entirely.
 ///
-/// Examples and the apps under `benches/` are applications: they consume the
+/// Examples and the apps under `xtask/` are applications: they consume the
 /// facade and nothing consumes them, so an allowlist entry would only
 /// restate that, and `xtask` is the checker itself. None of them can weaken the
 /// DAG, because a framework crate that named one would still fail the allowlist
 /// above.
 fn outside_the_dag(dir: &str) -> bool {
-    dir == "xtask" || dir.starts_with("examples/") || dir.starts_with("benches/")
+    dir == "xtask" || dir.starts_with("xtask/") || dir.starts_with("examples/")
 }
 
 /// Member paths from `[workspace] members = [...]`.

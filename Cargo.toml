@@ -86,7 +86,7 @@ members = [
     "examples/11-native-widget/gauge",
     "examples/pointer",
     "examples/code-editor",
-    "benches/footprint",
+    "xtask/footprint",
 ]
 
 # viso-ext/ is a user-maintained plugin library and is intentionally NOT a
