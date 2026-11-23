@@ -1074,12 +1074,14 @@ mod tests {
     #[test]
     fn the_delay_echoes_after_its_time() {
         let mut e = Ensemble::new(1000.0);
-        let mut fx = Effects::default();
-        fx.delay = Delay {
-            wet: 1.0,
-            time: 0.1,
-            feedback: 0.0,
-            ping_pong: false,
+        let fx = Effects {
+            delay: Delay {
+                wet: 1.0,
+                time: 0.1,
+                feedback: 0.0,
+                ping_pong: false,
+            },
+            ..Effects::default()
         };
         e.apply(&NoteCue::Effects(fx));
         let mut out = [(0.0, 0.0); 200];

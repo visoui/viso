@@ -208,10 +208,8 @@ impl Component for Breadcrumb {
                     for &id in &ellipsis {
                         s.store.set_hidden(id, open);
                     }
-                    if open {
-                        if let Some(&first) = hidden.first() {
-                            s.store.set_focused(Some(first));
-                        }
+                    if open && let Some(&first) = hidden.first() {
+                        s.store.set_focused(Some(first));
                     }
                 });
             });

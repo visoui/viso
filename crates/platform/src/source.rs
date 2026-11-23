@@ -854,10 +854,8 @@ mod tests {
             rlim_max: 0,
         };
         // SAFETY: `limit` is a live, writable rlimit.
-        assert_eq!(
-            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
-            0
-        );
+        let got = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) };
+        assert_eq!(got, 0);
         let fd = i32::try_from(limit.rlim_cur).unwrap_or(i32::MAX);
         let (tx, _rx) = mpsc::channel();
         let waker = Waker::from(Arc::new(Signal(tx)));

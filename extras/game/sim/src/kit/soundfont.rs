@@ -236,8 +236,11 @@ impl Bytes<'_> {
     }
 }
 
-/// The chunks inside a RIFF list's body: id and body.
-fn chunks(mut body: &[u8]) -> Result<Vec<([u8; 4], &[u8])>, FontError> {
+/// A RIFF chunk: its id and body.
+type Chunk<'a> = ([u8; 4], &'a [u8]);
+
+/// The chunks inside a RIFF list's body.
+fn chunks(mut body: &[u8]) -> Result<Vec<Chunk<'_>>, FontError> {
     let mut out = Vec::new();
     while body.len() >= 8 {
         let id = [body[0], body[1], body[2], body[3]];
@@ -303,7 +306,7 @@ fn layers(firsts: &[usize], gens: &[Gens], terminal: u16) -> Result<Vec<Vec<Laye
                 .iter()
                 .filter_map(|z| {
                     let g = z.over(&global);
-                    let target = usize::try_from(g.get(terminal)? as u16).ok()?;
+                    let target = usize::from(g.get(terminal)? as u16);
                     Some(Layer {
                         keys: g.range(op::KEY_RANGE),
                         vels: g.range(op::VEL_RANGE),
@@ -349,8 +352,10 @@ impl SoundFont {
             .map(|(_, b)| *b)
             .ok_or(FontError::Missing("smpl"))?;
         let samples = smpl
-            .chunks_exact(2)
-            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| f32::from(i16::from_le_bytes(b)) / 32768.0)
             .collect();
         let find = |name: &[u8; 4]| pdta.iter().find(|(id, _)| id == name).map(|(_, b)| *b);
         let phdr = records(find(b"phdr"), 38, "phdr")?;

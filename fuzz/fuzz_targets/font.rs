@@ -15,6 +15,6 @@ fuzz_target!(|data: &[u8]| {
     }
     for glyph in 0..8 {
         let _ = rasterize_coverage(data, 0, glyph, 24.0);
-        let _ = rasterize_color(data, 0, glyph, 24);
+        let _ = rasterize_color(data, 0, viso_text::GlyphId(glyph), 24);
     }
 });

@@ -329,7 +329,7 @@ impl TextShaper {
             }
             let key = representation_key(glyph, representation, base);
             let resident = if curves {
-                self.curve_uv.get(&key).is_some()
+                self.curve_uv.contains_key(&key)
             } else if field {
                 self.field_uv.contains_key(&key)
             } else {
@@ -492,7 +492,7 @@ impl TextShaper {
     /// curve atlas, made with the first.
     pub(super) fn admit_curves<B: GpuBackend>(&mut self, backend: &mut B, curves: Vec<Curves>) {
         for (key, read) in curves {
-            if !self.worker_faces.contains(&key.face) || self.curve_uv.get(&key).is_some() {
+            if !self.worker_faces.contains(&key.face) || self.curve_uv.contains_key(&key) {
                 self.fate.remove(&key);
                 continue;
             }
