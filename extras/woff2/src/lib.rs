@@ -420,7 +420,7 @@ fn write_tables(out: &mut Vec<u8>, which: &[usize], tables: &[Vec<u8>], place: &
     for &i in which {
         place[i] = out.len();
         out.extend_from_slice(&tables[i]);
-        while out.len() % 4 != 0 {
+        while !out.len().is_multiple_of(4) {
             out.push(0);
         }
     }
@@ -1151,15 +1151,17 @@ mod tests {
 
     #[test]
     fn a_collection_shares_the_tables_its_fonts_list() {
-        let entry = |t: &[u8; 4]| TableEntry {
+        let entry = |t: &[u8; 4], orig_length| TableEntry {
             tag: tag(t),
-            orig_length: 4,
+            orig_length,
             transform_length: None,
             transform_version: 0,
             data_range: (0, 0),
         };
-        let entries = vec![entry(b"cmap"), entry(b"glyf"), entry(b"head")];
-        let tables = vec![vec![1u8; 4], vec![2u8; 4], vec![3u8; 4]];
+        // The glyf is two words long, so no directory's checksum of it
+        // (0x04040404) reads as its bytes.
+        let entries = vec![entry(b"cmap", 4), entry(b"glyf", 8), entry(b"head", 4)];
+        let tables = vec![vec![1u8; 4], vec![2u8; 8], vec![3u8; 4]];
         let fonts = vec![
             Font {
                 flavor: 0x0001_0000,
@@ -1174,7 +1176,7 @@ mod tests {
         assert_eq!(&ttc[0..4], b"ttcf");
         assert_eq!(u32::from_be_bytes(ttc[8..12].try_into().unwrap()), 2);
         assert_eq!(ttf_parser::fonts_in_collection(&ttc), Some(2));
-        let count = ttc.windows(4).filter(|w| *w == [2u8; 4]).count();
+        let count = ttc.windows(8).filter(|w| *w == [2u8; 8]).count();
         assert_eq!(count, 1, "the shared glyf is written once");
         let raw = ttf_parser::RawFace::parse(&ttc, 1).expect("second font");
         assert_eq!(
@@ -1183,7 +1185,7 @@ mod tests {
         );
         assert_eq!(
             raw.table(ttf_parser::Tag::from_bytes(b"glyf")),
-            Some(&[2u8; 4][..])
+            Some(&[2u8; 8][..])
         );
         assert_eq!(raw.table(ttf_parser::Tag::from_bytes(b"cmap")), None);
     }
