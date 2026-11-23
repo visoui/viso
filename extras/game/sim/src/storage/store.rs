@@ -1070,11 +1070,23 @@ impl Store {
                 }
                 for column in 0..table.meta.columns.len() {
                     let size = table.meta.columns[column].1 as usize;
-                    let src = from.row_ptr(column, was.row);
-                    let dst = table.row_ptr_mut(column, row, stamp);
                     // SAFETY: records of the same component, `size` bytes
                     // each, in two stores' own pages.
-                    unsafe { core::ptr::copy_nonoverlapping(src, dst, size) };
+                    let (src, now) = unsafe {
+                        (
+                            core::slice::from_raw_parts(from.row_ptr(column, was.row), size),
+                            core::slice::from_raw_parts(table.row_ptr(column, row), size),
+                        )
+                    };
+                    // A record that held still is left as it is: its page
+                    // stays the one the states before it share.
+                    if src == now {
+                        continue;
+                    }
+                    let dst = table.row_ptr_mut(column, row, stamp);
+                    // SAFETY: as above; `dst` is this store's own page, apart
+                    // from `src`'s.
+                    unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), dst, size) };
                     if table.is_tracked(column) {
                         table.mark(column, row, stamp);
                     }

@@ -185,8 +185,9 @@ fn choose(b: &Brain, at: Vec3, foe: Option<(f32, EntityId, Vec3)>, tick: u64) ->
     let remembered = b.mode == CHASE && b.has_target() && tick.saturating_sub(b.seen_at) <= MEMORY;
     let mut score = [0.0f32; 5];
     score[ROAM as usize] = 0.2;
+    // Far from home it goes back, over roaming even while it roams.
     score[HOME as usize] = if apart(at, b.home) > b.roam * 1.5 + 1.0 {
-        0.3
+        0.2 + 2.0 * STICK
     } else {
         0.0
     };
@@ -196,7 +197,8 @@ fn choose(b: &Brain, at: Vec3, foe: Option<(f32, EntityId, Vec3)>, tick: u64) ->
         None => 0.0,
     };
     score[STRIKE as usize] = match foe {
-        Some((d, _, _)) if d <= b.reach && confidence >= 0.25 => 0.5 + 0.5 * confidence,
+        // Within reach, striking outranks the chase it held.
+        Some((d, _, _)) if d <= b.reach && confidence >= 0.25 => confidence + 2.0 * STICK,
         _ => 0.0,
     };
     score[FLEE as usize] = near.map_or(0.0, |n| (1.0 - confidence) * (0.3 + 0.7 * n));
