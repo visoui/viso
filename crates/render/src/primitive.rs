@@ -4499,7 +4499,58 @@ struct GeneralFill {
     monotone: crate::path::Monotone,
     earcut: crate::path::Earcut,
     normals: Vec<(f32, f32)>,
+    prev_of: Vec<usize>,
     corners: Vec<(u32, u32, u32)>,
+}
+
+/// Fan the closed outline `ring` (no point repeated) from the mean of its
+/// points into `tris` when it is star-shaped from there: every edge turns the
+/// same way about it, clearly, and the edges go round it once. The mean is
+/// pushed onto `ring` as the fan's centre; the fan covers the outline once.
+fn star_fan(ring: &mut Vec<Point>, tris: &mut Vec<[u32; 3]>) -> bool {
+    let n = ring.len();
+    let (mut cx, mut cy) = (0.0f64, 0.0f64);
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for p in ring.iter() {
+        let (x, y) = (f64::from(p.x), f64::from(p.y));
+        (cx, cy) = (cx + x, cy + y);
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    let (cx, cy) = (cx / n as f64, cy / n as f64);
+    let extent = (hi.0 - lo.0).max(hi.1 - lo.1);
+    // Well clear of rounding: a turn this small falls to the sweep.
+    let clear = extent * extent * 1e-7;
+    let mut sign = 0.0f64;
+    let mut rounds = 0;
+    for i in 0..n {
+        let (p, q) = (ring[i], ring[if i + 1 == n { 0 } else { i + 1 }]);
+        let (px, py) = (f64::from(p.x) - cx, f64::from(p.y) - cy);
+        let (qx, qy) = (f64::from(q.x) - cx, f64::from(q.y) - cy);
+        let turn = px * qy - py * qx;
+        if turn.abs() <= clear || turn * sign < 0.0 {
+            return false;
+        }
+        sign = turn;
+        // Turning one way about the centre, the edges cross the line through
+        // it one way to its one side: once for each time round.
+        let up = if turn > 0.0 {
+            py < 0.0 && qy >= 0.0
+        } else {
+            qy < 0.0 && py >= 0.0
+        };
+        rounds += usize::from(up);
+    }
+    if rounds != 1 {
+        return false;
+    }
+    let c = n as u32;
+    ring.push(Point::new(cx as f32, cy as f32));
+    for i in 0..n as u32 {
+        let j = if i + 1 == c { 0 } else { i + 1 };
+        tris.push([c, i, j]);
+    }
+    true
 }
 
 /// Triangulate the filled outline `cmds` (non-zero), whatever its shape:
@@ -4527,6 +4578,7 @@ fn fill_general(
         monotone,
         earcut,
         normals,
+        prev_of,
         corners,
     } = scratch;
     tris.clear();
@@ -4539,7 +4591,7 @@ fn fill_general(
         distinct_into(&sub.points, true, points);
         if points.len() >= 3 {
             loops.push(0..points.len());
-            swept = monotone.triangulate(points, loops, tris);
+            swept = star_fan(points, tris) || monotone.triangulate(points, loops, tris);
         }
     }
     if !swept {
@@ -4588,6 +4640,9 @@ fn fill_general(
         return;
     }
 
+    // Points past the loops' are inside the fill (a fan's centre), drawn
+    // fully covered without a fringe.
+    let rim = loops.last().map_or(0, |r| r.end);
     // The outward unit normal of each loop's edge out of each point.
     normals.clear();
     normals.resize(points.len(), (0.0, 0.0));
@@ -4607,13 +4662,20 @@ fn fill_general(
     let turns =
         |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     // Each point's edge in, by the point it leaves.
-    let mut prev_of = vec![0usize; points.len()];
+    prev_of.clear();
+    prev_of.resize(points.len(), 0);
     for r in loops.iter() {
         for i in r.clone() {
             prev_of[i] = if i == r.start { r.end - 1 } else { i - 1 };
         }
     }
-    let inner = |i: usize| fringe_inner(points[i], [normals[prev_of[i]], normals[i]], half);
+    let inner = |i: usize| {
+        if i < rim {
+            fringe_inner(points[i], [normals[prev_of[i]], normals[i]], half)
+        } else {
+            points[i]
+        }
+    };
     let folds = tris.iter().any(|t| {
         let [a, b, c] = t.map(|i| i as usize);
         let was = turns(points[a], points[b], points[c]);
@@ -4623,7 +4685,7 @@ fn fill_general(
     // In device pixels: half one in and half out, or all of it out.
     let (inset, outset) = if folds { (0.0, 1.0) } else { (0.5, 0.5) };
     corners.clear();
-    for i in 0..points.len() {
+    for i in 0..rim {
         let c = fringe_corner(
             points[i],
             [normals[prev_of[i]], normals[i]],
@@ -4632,6 +4694,10 @@ fn fill_general(
             out,
         );
         corners.push(c);
+    }
+    for &p in &points[rim..] {
+        let at = out.vert(p, 1.0);
+        corners.push((at, at, at));
     }
     for t in tris.iter() {
         out.tri(
@@ -6501,6 +6567,83 @@ mod tests {
         let tris = triangles(&path.tessellate_geometry(), 0);
         for p in [[50.0, 50.0], [50.0, 20.0], [15.0, 40.0], [70.0, 70.0]] {
             assert_eq!(holding(&tris, p), 1, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_star_shaped_fill_fans_from_its_middle_and_others_do_not() {
+        let ring = |pts: &[(f32, f32)]| -> Vec<Point> {
+            pts.iter().map(|&(x, y)| Point::new(x, y)).collect()
+        };
+        // A ten-point star, its inner corners deep: a fan from its middle.
+        let star: Vec<(f32, f32)> = (0..10)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::PI / 5.0 + 0.3;
+                let r = if k % 2 == 0 { 18.0 } else { 5.0 };
+                (40.0 + r * a.cos(), 30.0 + r * a.sin())
+            })
+            .collect();
+        let mut points = ring(&star);
+        let mut tris = Vec::new();
+        assert!(star_fan(&mut points, &mut tris));
+        assert_eq!((points.len(), tris.len()), (11, 10));
+        let cmds = |pts: &[(f32, f32)]| {
+            let mut cmds: Vec<PathCmd> = pts
+                .iter()
+                .enumerate()
+                .map(|(k, &(x, y))| {
+                    let p = Point::new(x, y);
+                    if k == 0 {
+                        PathCmd::MoveTo(p)
+                    } else {
+                        PathCmd::LineTo(p)
+                    }
+                })
+                .collect();
+            cmds.push(PathCmd::Close);
+            cmds
+        };
+        let path = Path {
+            cmds: cmds(&star),
+            fill: Some(Rgba::new(0.0, 0.0, 0.0, 1.0)),
+            stroke: None,
+            shadow: None,
+            paint: Default::default(),
+        };
+        let drawn = triangles(&path.tessellate_geometry(), 0);
+        for (k, &(x, y)) in star.iter().enumerate() {
+            // Inside near each corner (off the fan's spoke to it), and
+            // outside past each inner one.
+            let inside = [40.0 + (x - 40.0) * 0.8 + 0.05, 30.0 + (y - 30.0) * 0.8];
+            assert_eq!(holding(&drawn, inside), 1, "{k} {inside:?}");
+            if k % 2 == 1 {
+                let outside = [40.0 + (x - 40.0) * 1.6, 30.0 + (y - 30.0) * 1.6];
+                assert_eq!(holding(&drawn, outside), 0, "{k} {outside:?}");
+            }
+        }
+        // Round its middle twice (a pentagram), or not seen whole from its
+        // mean (a C), the sweep cuts it instead.
+        let pentagram = [
+            (50.0, 0.0),
+            (80.0, 95.0),
+            (0.0, 35.0),
+            (100.0, 35.0),
+            (20.0, 95.0),
+        ];
+        let c = [
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, 5.0),
+            (5.0, 5.0),
+            (5.0, 25.0),
+            (30.0, 25.0),
+            (30.0, 30.0),
+            (0.0, 30.0),
+        ];
+        for outline in [&pentagram[..], &c[..]] {
+            let mut points = ring(outline);
+            assert!(!star_fan(&mut points, &mut tris), "{outline:?}");
+            assert_eq!(points.len(), outline.len());
         }
     }
 
