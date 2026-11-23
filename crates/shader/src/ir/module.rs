@@ -408,6 +408,84 @@ pub fn quad_ir() -> ShaderIr {
     }
 }
 
+/// The Quad built-in's opaque core, for a pass that draws against a depth
+/// buffer of its own: the part of each opaque quad its fill covers whole,
+/// drawn without blending and nearer the later the quad, so a tile GPU
+/// shades only the core on top. A quad the fill does not cover opaque draws
+/// nothing. The view uniforms' first clip rect holds the draw's order in `x`
+/// (the draw is unclipped): its first quad's place in the pass.
+pub fn quad_core_ir() -> ShaderIr {
+    static VARYINGS: &[Varying] = &[
+        Varying::new("position", IrType::F32X4, " [[position]]", ""),
+        Varying::new(
+            "color",
+            IrType::Vector {
+                scalar: ScalarType::U32,
+                lanes: 2,
+            },
+            " [[flat]]",
+            "the fill in half floats, two a word",
+        ),
+    ];
+    ShaderIr {
+        kind: PrimitiveKind::Quad,
+        vertex_source: VertexSource::PerInstance,
+        attributes: quad_ir().attributes,
+        instance_attributes: &[],
+        uniforms: VIEW_UNIFORMS,
+        varyings: VARYINGS,
+        texture_count: 0,
+        bindings: None,
+        vertex_body: QUAD_CORE_VERTEX_BODY,
+        helpers: "",
+        fragment_body: QUAD_CORE_FRAGMENT_BODY,
+    }
+}
+
+/// The Quad built-in drawn over its core ([`quad_core_ir`]): the same quad
+/// at the same depth, tested `Less`, so what a core already drew (its own,
+/// or a later quad's) is not shaded again and only the edges blend. Its
+/// coverage math runs in device pixels, scaled once a vertex; it draws
+/// unclipped, the first clip rect holding its order.
+pub fn quad_edge_ir() -> ShaderIr {
+    static VARYINGS: &[Varying] = &[
+        Varying::new("position", IrType::F32X4, " [[position]]", ""),
+        Varying::new(
+            "local",
+            IrType::F32X2,
+            "",
+            "position from the rect's center (device pixels)",
+        ),
+        Varying::new(
+            "core",
+            IrType::F32X2,
+            " [[flat]]",
+            "half extents less the corner (device pixels)",
+        ),
+        Varying::new("corner", IrType::F32, " [[flat]]", ""),
+        Varying::new("border_width", IrType::F32, " [[flat]]", ""),
+        Varying::new(
+            "colors",
+            IrType::U32X4,
+            " [[flat]]",
+            "fill then border, half floats two a word",
+        ),
+    ];
+    ShaderIr {
+        kind: PrimitiveKind::Quad,
+        vertex_source: VertexSource::PerInstance,
+        attributes: quad_ir().attributes,
+        instance_attributes: &[],
+        uniforms: VIEW_UNIFORMS,
+        varyings: VARYINGS,
+        texture_count: 0,
+        bindings: None,
+        vertex_body: QUAD_EDGE_VERTEX_BODY,
+        helpers: "",
+        fragment_body: QUAD_EDGE_FRAGMENT_BODY,
+    }
+}
+
 /// Textured-image built-in. Per-instance data, uniforms at buffer 0, one texture.
 pub fn image_ir() -> ShaderIr {
     static ATTRS: &[IrField] = &[
@@ -3695,6 +3773,109 @@ if (in.border_width > 0.0) {
     src = fill * inner + (border + fill * (1.0 - border_color.a)) * (fill_cov - inner);
 }
 return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+
+/// The device pixels a unit of the draw spans (`view_aa`, inlined: helpers
+/// follow the vertex entry) and the depth of the draw's quad `iid`: exact,
+/// the later the nearer, from `1 - 2^-24` on.
+macro_rules! quad_depth_prelude {
+    () => {
+        "\
+InstanceIn inst = instances[iid];
+
+// The quad's corner: `vid` 0..4 at (vid & 1, vid >> 1).
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
+
+float2 pos = float2(inst.rect_pos);
+float2 size = float2(inst.rect_size);
+float2 half_size = size * 0.5;
+float k = min(2.0 * inst.radius, min(half_size.x, half_size.y));
+
+// Device pixels a unit of the draw spans.
+float2 ax = float2(u.axis_x);
+float2 ay = float2(u.axis_y);
+float det = ax.x * ay.y - ax.y * ay.x;
+float2 dx = float2(ay.y, -ax.y) * u.density.z;
+float2 dy = float2(-ay.x, ax.x) * u.density.w;
+float aa = abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+
+// Its depth: whole numbers below 2^24 are exact, so the core and the edge
+// of a quad land on the same depth.
+float z = (16777215.0 - (u.clip_rect.x + float(iid))) * (1.0 / 16777216.0);
+float2 vp = float2(u.viewport);
+"
+    };
+}
+
+const QUAD_CORE_VERTEX_BODY: &str = concat!(
+    quad_depth_prelude!(),
+    "
+// The core: inset until the fill covers it whole, a device pixel past where
+// coverage reaches one, the border inside and the corners' round cut off.
+float m = inst.border_width + 1.0 / max(aa, 1e-6);
+float inset = max(m, k * 0.29289322 + m * 0.70710678);
+float2 inner = half_size - inset;
+uint2 fill = uint2(pack_half2(float4(inst.color).xy), pack_half2(float4(inst.color).zw));
+
+VOut out;
+out.color = fill;
+if (unpack_half2(fill.y).y < 1.0 || inner.x <= 0.0 || inner.y <= 0.0) {
+    // Not opaque, or no core: no area.
+    out.position = float4(-2.0, -2.0, 0.0, 1.0);
+    return out;
+}
+float2 pixel = pos + half_size - inner + corner * (2.0 * inner);
+float2 at = ax * pixel.x + ay * pixel.y + float2(u.shift);
+out.position = float4(at.x / vp.x * 2.0 - 1.0, 1.0 - at.y / vp.y * 2.0, z, 1.0);
+return out;"
+);
+
+const QUAD_CORE_FRAGMENT_BODY: &str = "\
+// Opaque: what the edge's blend leaves where the fill covers whole.
+return float4(unpack_half2(in.color.x), unpack_half2(in.color.y));";
+
+const QUAD_EDGE_VERTEX_BODY: &str = concat!(
+    quad_depth_prelude!(),
+    "
+// Half a device pixel past each edge holds the AA ramp, widened by a place
+// that shrinks the draw.
+float shrink = min(length(ax), length(ay)) * min(u.density.x, u.density.y);
+float2 pad = float2(0.5 / max(shrink, 0.0625));
+float2 pixel = pos - pad + corner * (size + 2.0 * pad);
+float2 at = ax * pixel.x + ay * pixel.y + float2(u.shift);
+
+VOut out;
+out.position = float4(at.x / vp.x * 2.0 - 1.0, 1.0 - at.y / vp.y * 2.0, z, 1.0);
+out.local = (pixel - (pos + half_size)) * aa;
+out.core = (half_size - k) * aa;
+out.corner = k * aa;
+out.border_width = inst.border_width * aa;
+float4 fill_color = float4(inst.color);
+float4 edge_color = float4(inst.border_color);
+out.colors = uint4(pack_half2(fill_color.xy), pack_half2(fill_color.zw),
+                   pack_half2(edge_color.xy), pack_half2(edge_color.zw));
+return out;"
+);
+
+const QUAD_EDGE_FRAGMENT_BODY: &str = "\
+// The rounded box's signed distance, in device pixels.
+float2 q = abs(in.local) - in.core;
+float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - in.corner;
+
+// Coverage: a ramp one device pixel wide, centred on the edge.
+float fill_cov = clamp(0.5 - d, 0.0, 1.0);
+
+// Fill, premultiplied: a band the border's width inside the edge takes the
+// border over the fill (both premultiplied source-over), the rest the fill.
+float4 color = float4(unpack_half2(in.colors.x), unpack_half2(in.colors.y));
+float4 fill = float4(color.rgb * color.a, color.a);
+float4 src = fill * fill_cov;
+if (in.border_width > 0.0) {
+    float inner = clamp(0.5 - (d + in.border_width), 0.0, 1.0);
+    float4 border_color = float4(unpack_half2(in.colors.z), unpack_half2(in.colors.w));
+    float4 border = float4(border_color.rgb * border_color.a, border_color.a);
+    src = fill * inner + (border + fill * (1.0 - border_color.a)) * (fill_cov - inner);
+}
+return src;";
 
 const ANALYTIC_RRECT_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];

@@ -1117,6 +1117,7 @@ impl WebGpuBackend {
             renders_half_float: true,
             texture_arrays: false,
             multiview: false,
+            depth_2d: false,
             sampled,
         };
         let clock = timestamps.then(|| Clock::new(&device));

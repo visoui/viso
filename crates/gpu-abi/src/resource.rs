@@ -949,6 +949,13 @@ pub struct Caps {
     /// multiview, GLES's `OVR_multiview2`; the CPU raster draws the pass
     /// once a view. Implies [`texture_arrays`](Self::texture_arrays).
     pub multiview: bool,
+    /// Whether every single-view 2D pass draws against a depth buffer of its
+    /// own, cleared to `1.0` (far) and kept in tile memory, so a pipeline made
+    /// with a depth test tests and writes in a pass that names no depth: an
+    /// opaque draw then hides what lies under it before that is shaded. Only
+    /// where the depth costs no memory (a tile GPU's memoryless storage);
+    /// every pipeline made without a depth test draws as if there were none.
+    pub depth_2d: bool,
     /// The formats beyond the baseline the device samples: the
     /// 16-bit packed ones and the block-compressed families. An image in a
     /// format outside the set is decoded to RGBA8 before upload.

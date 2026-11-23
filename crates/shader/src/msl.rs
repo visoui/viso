@@ -37,8 +37,8 @@ use crate::ir::codegen_msl::{emit_msl, emit_schema_attrs, schema_from_attrs};
 use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, curves_ir, glyphrun_ir,
-    gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir, quad_ir,
-    scene_ir,
+    gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir,
+    quad_core_ir, quad_edge_ir, quad_ir, scene_ir,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -394,6 +394,28 @@ fn cached_msl(cell: &'static OnceLock<String>, ir: impl FnOnce() -> String) -> &
 /// **straight** and the fragment premultiplies (blend `src One`, `dst
 /// OneMinusSourceAlpha`); a rounded-rect SDF with linear-coverage AA and
 /// border-over-fill reproduces the headless math.
+#[allow(non_snake_case)]
+pub fn QUAD_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&quad_ir()))
+}
+
+/// Inline MSL for the Quad built-in's opaque core ([`quad_core_ir`]), for a
+/// backend with `Caps::depth_2d`.
+#[allow(non_snake_case)]
+pub fn QUAD_CORE_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&quad_core_ir()))
+}
+
+/// Inline MSL for the Quad built-in drawn over its core
+/// ([`quad_edge_ir`]), for a backend with `Caps::depth_2d`.
+#[allow(non_snake_case)]
+pub fn QUAD_EDGE_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&quad_edge_ir()))
+}
+
 /// Inline MSL for the scene built-in (Metal backend), derived from
 /// [`scene_ir`].
 ///
@@ -406,12 +428,6 @@ fn cached_msl(cell: &'static OnceLock<String>, ir: impl FnOnce() -> String) -> &
 pub fn SCENE_MSL() -> &'static str {
     static CELL: OnceLock<String> = OnceLock::new();
     cached_msl(&CELL, || emit_msl(&scene_ir()))
-}
-
-#[allow(non_snake_case)]
-pub fn QUAD_MSL() -> &'static str {
-    static CELL: OnceLock<String> = OnceLock::new();
-    cached_msl(&CELL, || emit_msl(&quad_ir()))
 }
 
 /// Inline MSL for the Image built-in (Metal backend), derived from [`image_ir`].

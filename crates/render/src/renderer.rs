@@ -1328,6 +1328,9 @@ pub struct Renderer {
     /// The quad pipeline writing its color without blending: the clear of a
     /// partially redrawn frame's damaged rects.
     clear_pipeline: PipelineId,
+    /// Where each 2D pass has a depth of its own (`Caps::depth_2d`): the
+    /// opaque cores of a run of quads, then the run over them.
+    quad_depth: Option<QuadDepth>,
     /// What the surface pass draws and what the last frame presented.
     present: present::Presenter,
     /// Reused surface commands of a partial redraw.
@@ -2225,6 +2228,41 @@ impl Renderer {
                 &QuadInstance::LAYOUT,
             )
             .expect("QuadInstance layout matches the quad shader schema");
+        let quad_depth =
+            (backend.caps().depth_2d && lang == viso_gpu::ShaderLang::Msl).then(|| {
+                let quad = entry(PipelineFamily::SolidRect);
+                let mut make = |label, code, blend, write| {
+                    backend
+                        .create_pipeline(
+                            &PipelineDesc {
+                                code: viso_gpu::ShaderCode::Msl(code),
+                                blend,
+                                depth: Some(viso_gpu::DepthState {
+                                    format: TextureFormat::Depth32Float,
+                                    compare: viso_gpu::CompareFunction::Less,
+                                    write,
+                                }),
+                                ..desc(quad, label)
+                            },
+                            &QuadInstance::LAYOUT,
+                        )
+                        .expect("QuadInstance layout matches the quad shader schema")
+                };
+                QuadDepth {
+                    core: make(
+                        "quad-core",
+                        viso_shader::msl::QUAD_CORE_MSL(),
+                        viso_gpu::BlendMode::Replace,
+                        true,
+                    ),
+                    edge: make(
+                        "quad-edge",
+                        viso_shader::msl::QUAD_EDGE_MSL(),
+                        quad.blend,
+                        false,
+                    ),
+                }
+            });
 
         let analytic_rrect_pipeline = backend
             .create_pipeline(
@@ -2379,6 +2417,7 @@ impl Renderer {
         Self {
             quad_pipeline,
             clear_pipeline,
+            quad_depth,
             present: present::Presenter::default(),
             partial_scratch: Vec::new(),
             analytic_rrect_pipeline,
@@ -6743,6 +6782,8 @@ impl Renderer {
             };
             let uniforms = view_uniforms(vp, density, Affine2::IDENTITY, [None; 2]);
             let first_command = commands.len() as u32;
+            // The quads the pass ordered by depth so far.
+            let mut order = 0;
             for work in works {
                 match *work {
                     // A layer's own content: every segment routed to this pass.
@@ -6752,7 +6793,11 @@ impl Renderer {
                             .iter()
                             .filter(|seg| seg.target == PassTarget::Offscreen(i as usize))
                         {
-                            commands.push(self.command_for(seg, vp, density));
+                            self.push_ordered(
+                                &mut commands,
+                                self.command_for(seg, vp, density),
+                                &mut order,
+                            );
                         }
                     }
                     // One step of a separable blur ladder: a single
@@ -6800,7 +6845,11 @@ impl Renderer {
                             .iter()
                             .filter(|seg| seg.target == PassTarget::Capture(i as usize))
                         {
-                            commands.push(self.command_for(seg, vp, density));
+                            self.push_ordered(
+                                &mut commands,
+                                self.command_for(seg, vp, density),
+                                &mut order,
+                            );
                         }
                     }
                     // The frame's visible result: everything not routed offscreen,
@@ -6834,7 +6883,9 @@ impl Renderer {
                                 Some(command)
                             });
                         let Region::Rects(rects) = redraw else {
-                            commands.extend(surface_commands);
+                            for command in surface_commands {
+                                self.push_ordered(&mut commands, command, &mut order);
+                            }
                             self.partial_scratch = surface;
                             continue;
                         };
@@ -6889,6 +6940,19 @@ impl Renderer {
         self.passes = passes;
         self.dispatches = dispatches;
         kept_depth
+    }
+
+    /// Push `command` into a pass's `commands`: a run of quads, where the pass
+    /// has a depth of its own, as its opaque cores and then itself over them
+    /// ([`QuadDepth`]), after the `order` quads ordered before it. A partial
+    /// redraw draws its commands once a damaged rect, so it keeps them whole.
+    fn push_ordered(&self, commands: &mut Vec<DrawCommand>, command: DrawCommand, order: &mut u32) {
+        match self.quad_depth {
+            Some(depth) if command.pipeline == self.quad_pipeline => {
+                commands.extend(depth.split(command, order).into_iter().flatten());
+            }
+            _ => commands.push(command),
+        }
     }
 
     /// The color the surface pass clears to in place of its first draw: an
@@ -7269,6 +7333,62 @@ fn physical_size(viewport: [f32; 2], scale: f32) -> [u32; 2] {
 /// then the rounded clips it keeps to, innermost first, each one's box and
 /// corner radii, or a box of no width for none; last the target's `density`,
 /// its pixels per unit of `viewport` on x and y, and their inverses.
+/// The two pipelines a run of quads draws through in a pass with a depth of
+/// its own: [`core`](Self::core) writes the part of each opaque quad its fill
+/// covers whole, without blending, nearer the later the quad; then
+/// [`edge`](Self::edge) draws the run as the quad pipeline would, tested
+/// against those cores at the same depth, so only what no core covers is
+/// shaded and blended. A tile GPU shades only the top core of a pixel.
+#[derive(Debug, Clone, Copy)]
+struct QuadDepth {
+    core: PipelineId,
+    edge: PipelineId,
+}
+
+/// The most quads a pass orders by depth: their depths are whole numbers
+/// below 2^24 over 2^24, exact in `f32`.
+const DEPTH_ORDERS: u32 = 1 << 24;
+
+impl QuadDepth {
+    /// `command`, a run of quads in a pass with a depth of its own, as its
+    /// cores and then itself over them, ordered after the `order` quads the
+    /// pass drew so before; as it is where it cannot be (a rounded clip, the
+    /// pass out of depths).
+    fn split(self, command: DrawCommand, order: &mut u32) -> [Option<DrawCommand>; 2] {
+        let Geometry::Generated { count } = command.geometry else {
+            return [Some(command), None];
+        };
+        let bytes = command.uniforms.as_bytes();
+        let word = |i: usize| {
+            bytes
+                .get(i * 4..i * 4 + 4)
+                .map_or(0.0, |w| f32::from_ne_bytes([w[0], w[1], w[2], w[3]]))
+        };
+        // The clip rects' widths: a rounded clip keeps its blend.
+        let clipped = word(10) > 0.0 || word(18) > 0.0;
+        if clipped || bytes.len() < 36 || DEPTH_ORDERS - *order <= count {
+            return [Some(command), None];
+        }
+        let mut ordered = [0u8; InlineUniforms::MAX];
+        ordered[..bytes.len()].copy_from_slice(bytes);
+        ordered[32..36].copy_from_slice(&(*order as f32).to_ne_bytes());
+        let uniforms = InlineUniforms::new(&ordered[..bytes.len()]);
+        *order += count;
+        [
+            Some(DrawCommand {
+                pipeline: self.core,
+                uniforms,
+                ..command
+            }),
+            Some(DrawCommand {
+                pipeline: self.edge,
+                uniforms,
+                ..command
+            }),
+        ]
+    }
+}
+
 pub(crate) fn view_uniforms(
     viewport: [f32; 2],
     density: [f32; 2],

@@ -234,6 +234,8 @@ pub struct MetalProgram {
 pub struct MetalCompiler {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     library_compiles: Arc<AtomicU64>,
+    /// [`Caps::depth_2d`]: a program draws in passes with a depth attachment.
+    depth_2d: bool,
 }
 
 impl ProgramCompiler for MetalCompiler {
@@ -261,7 +263,7 @@ impl ProgramCompiler for MetalCompiler {
             msl,
             (desc.vertex_entry, desc.fragment_entry),
             desc.color_format,
-            None,
+            self.depth_2d.then_some(TextureFormat::Depth32Float),
             desc.blend,
             &options,
         )?;
@@ -515,6 +517,12 @@ pub struct MetalBackend {
     clock_reported: u64,
     /// Whether a pass's depth lives in tile memory only, on a GPU that has it.
     memoryless_depth: bool,
+    /// The memoryless depth a 2D pass of each size draws against
+    /// ([`Caps::depth_2d`]), the last used first.
+    depths_2d: Vec<((u32, u32), Retained<ProtocolObject<dyn MTLTexture>>)>,
+    /// The depth state of a pipeline made without a depth test, in a pass
+    /// with a depth attachment: every fragment passes and none is written.
+    depth_ignored: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,
 }
 
 /// How many recent frames the clock keeps: more than are ever in flight.
@@ -563,6 +571,9 @@ impl MetalBackend {
     pub fn try_new() -> Option<Self> {
         let device = MTLCreateSystemDefaultDevice()?;
         let multiview = device.supportsVertexAmplificationCount(2);
+        // A tile GPU keeps a pass's depth in tile memory: a 2D pass's own
+        // costs no memory and no bandwidth.
+        let depth_2d = device.supportsFamily(MTLGPUFamily::Apple1);
         let queue = device.newCommandQueue()?;
         let max_texture_size = 16384;
         let sampled = sampled_formats(&device);
@@ -607,6 +618,7 @@ impl MetalBackend {
                 renders_half_float: true,
                 texture_arrays: true,
                 multiview,
+                depth_2d,
                 sampled,
             },
             retire_queue: RetireQueue::new(),
@@ -630,6 +642,8 @@ impl MetalBackend {
             clock_reported: 0,
             lost: Arc::new(AtomicBool::new(false)),
             memoryless_depth: true,
+            depths_2d: Vec::new(),
+            depth_ignored: None,
         })
     }
 
@@ -1407,6 +1421,7 @@ impl GpuBackend for MetalBackend {
         MetalCompiler {
             device: self.device.clone(),
             library_compiles: Arc::clone(&self.library_compiles),
+            depth_2d: self.caps.depth_2d,
         }
     }
 
@@ -1694,7 +1709,9 @@ impl GpuBackend for MetalBackend {
             &library,
             (desc.vertex_entry, desc.fragment_entry),
             desc.color_format,
-            desc.depth.map(|depth| depth.format),
+            desc.depth.map(|depth| depth.format).or((self.caps.depth_2d
+                && desc.variant & MULTIVIEW_VARIANT == 0)
+                .then_some(TextureFormat::Depth32Float)),
             desc.blend,
             if desc.variant & MULTIVIEW_VARIANT != 0 {
                 2
@@ -2310,6 +2327,14 @@ impl MetalBackend {
         self.memoryless_depth = on;
     }
 
+    /// Whether 2D passes draw against a depth of their own
+    /// ([`Caps::depth_2d`]), where the GPU has one; set before any pipeline
+    /// is made: for the test that holds the two to the same image.
+    #[doc(hidden)]
+    pub fn set_depth_2d(&mut self, on: bool) {
+        self.caps.depth_2d = on && self.device.supportsFamily(MTLGPUFamily::Apple1);
+    }
+
     /// The bytes the device has allocated, every resource of the process's
     /// on it included.
     pub fn allocated_bytes(&self) -> u64 {
@@ -2368,6 +2393,41 @@ impl MetalBackend {
     /// texture (a translucent Layer's render-to-texture target); the viewport is
     /// sized to whichever is bound. A drawable target is kept alive by
     /// `MetalSurface::current` until `present`.
+    /// The memoryless depth a 2D pass of `width` × `height` draws against:
+    /// one a size, the few last used kept.
+    fn depth_2d(&mut self, width: u32, height: u32) -> Retained<ProtocolObject<dyn MTLTexture>> {
+        const KEPT: usize = 8;
+        if let Some(at) = self
+            .depths_2d
+            .iter()
+            .position(|(size, _)| *size == (width, height))
+        {
+            let kept = self.depths_2d.remove(at);
+            let texture = kept.1.clone();
+            self.depths_2d.insert(0, kept);
+            return texture;
+        }
+        let td = MTLTextureDescriptor::new();
+        td.setTextureType(objc2_metal::MTLTextureType::Type2D);
+        td.setPixelFormat(pixel_format(TextureFormat::Depth32Float));
+        td.setStorageMode(objc2_metal::MTLStorageMode::Memoryless);
+        td.setUsage(MTLTextureUsage::RenderTarget);
+        // SAFETY: positive, in-range dimensions and a single mip level on a
+        // fresh descriptor uphold `MTLTextureDescriptor`'s invariants.
+        unsafe {
+            td.setWidth(width.max(1) as usize);
+            td.setHeight(height.max(1) as usize);
+            td.setMipmapLevelCount(1);
+        }
+        let texture = self
+            .device
+            .newTextureWithDescriptor(&td)
+            .expect("failed to create a memoryless depth texture");
+        self.depths_2d.insert(0, ((width, height), texture.clone()));
+        self.depths_2d.truncate(KEPT);
+        texture
+    }
+
     fn encode_pass(&mut self, pass: &RenderPass, commands: &[DrawCommand]) {
         // Resolve the color attachment texture and its size. The drawable is only
         // ready after `begin_frame`; bail if the surface has none yet.
@@ -2407,12 +2467,27 @@ impl MetalBackend {
             LoadOp::Load => attach.setLoadAction(MTLLoadAction::Load),
         }
         attach.setStoreAction(MTLStoreAction::Store);
+        // A 2D pass draws against a depth of its own, in tile memory.
+        let own_depth = pass.depth.is_none() && self.caps.depth_2d && !views;
         if let Some(depth) = pass.depth {
             let attach = rpd.depthAttachment();
             attach.setTexture(Some(&self.texture(depth.texture).texture));
             attach.setLoadAction(MTLLoadAction::Clear);
             attach.setClearDepth(f64::from(depth.clear));
             attach.setStoreAction(MTLStoreAction::DontCare);
+        } else if own_depth {
+            let texture = self.depth_2d(width, height);
+            let attach = rpd.depthAttachment();
+            attach.setTexture(Some(&texture));
+            attach.setLoadAction(MTLLoadAction::Clear);
+            attach.setClearDepth(1.0);
+            attach.setStoreAction(MTLStoreAction::DontCare);
+        }
+        if own_depth && self.depth_ignored.is_none() {
+            let dd = MTLDepthStencilDescriptor::new();
+            dd.setDepthCompareFunction(MTLCompareFunction::Always);
+            dd.setDepthWriteEnabled(false);
+            self.depth_ignored = self.device.newDepthStencilStateWithDescriptor(&dd);
         }
 
         let cmd = self.frame_cmd();
@@ -2435,8 +2510,13 @@ impl MetalBackend {
             zfar: 1.0,
         });
 
+        let ignored = if own_depth {
+            self.depth_ignored.as_deref()
+        } else {
+            None
+        };
         for c in commands {
-            self.encode_command(&encoder, c, width, height);
+            self.encode_command(&encoder, c, width, height, ignored);
         }
 
         encoder.endEncoding();
@@ -2455,6 +2535,7 @@ impl MetalBackend {
         c: &DrawCommand,
         surface_w: u32,
         surface_h: u32,
+        ignored: Option<&ProtocolObject<dyn MTLDepthStencilState>>,
     ) {
         // A scissor of `None` means "full surface"; set the whole surface so a
         // prior command's scissor never leaks into this one within the pass.
@@ -2478,7 +2559,7 @@ impl MetalBackend {
 
         let pipeline = self.pipeline(c.pipeline);
         encoder.setRenderPipelineState(&pipeline.state);
-        if let Some(depth) = &pipeline.depth {
+        if let Some(depth) = pipeline.depth.as_deref().or(ignored) {
             encoder.setDepthStencilState(Some(depth));
         }
         encoder.setFrontFacingWinding(MTLWinding::CounterClockwise);

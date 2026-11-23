@@ -1046,6 +1046,7 @@ impl VulkanBackend {
                 renders_half_float: true,
                 texture_arrays: true,
                 multiview,
+                depth_2d: false,
                 sampled,
             },
             retire_queue: RetireQueue::new(),

@@ -303,6 +303,7 @@ impl CpuRaster {
                 renders_half_float: true,
                 texture_arrays: true,
                 multiview: true,
+                depth_2d: false,
                 // The 16-bit formats sample in place; a block-compressed image
                 // is decoded before it is uploaded.
                 sampled: SampledFormats::RGB565

@@ -286,6 +286,7 @@ impl Gles3Backend {
                 renders_half_float: false,
                 texture_arrays: true,
                 multiview: false,
+                depth_2d: false,
                 // Read from the context once it opens (`init_state`).
                 sampled: SampledFormats::empty(),
             },

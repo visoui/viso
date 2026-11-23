@@ -521,6 +521,7 @@ impl Libs {
             set_damage_region,
             images,
             multiview,
+            depth_2d: false,
             _egl: egl_lib,
             _gles: gles_lib,
         })
