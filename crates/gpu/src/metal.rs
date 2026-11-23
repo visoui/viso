@@ -432,12 +432,21 @@ struct MetalSurface {
     drawables: usize,
     /// Frames in a row that found a drawable without waiting.
     on_time: u32,
+    /// Frames on time before trying two drawables again: longer each time
+    /// two soon waited, as they will again while the frame's cost holds.
+    patience: u32,
+    /// Frames since the layer last went to two drawables.
+    since_two: u32,
 }
 
 /// A drawable wait at least this long means the frames fell behind.
 const DRAWABLE_WAIT: std::time::Duration = std::time::Duration::from_millis(4);
-/// Frames on time before the layer drops back to two drawables.
+/// Frames on time before the layer first drops back to two drawables.
 const ON_TIME_FRAMES: u32 = 120;
+/// Two drawables that wait within this many frames did not hold.
+const TWO_HELD: u32 = 60;
+/// The longest wait before trying two drawables again (~2 minutes at 60 Hz).
+const MAX_PATIENCE: u32 = ON_TIME_FRAMES * 64;
 
 /// The native Metal backend.
 pub struct MetalBackend {
@@ -1968,6 +1977,8 @@ impl GpuBackend for MetalBackend {
                 current: None,
                 drawables: 3,
                 on_time: 0,
+                patience: ON_TIME_FRAMES,
+                since_two: 0,
             })
             .into()
     }
@@ -2039,13 +2050,23 @@ impl GpuBackend for MetalBackend {
         if asked.elapsed() >= DRAWABLE_WAIT {
             s.on_time = 0;
             if s.drawables != 3 {
+                // Two that soon waited cost a late frame each try: try later.
+                if s.since_two < TWO_HELD {
+                    s.patience = s.patience.saturating_mul(4).min(MAX_PATIENCE);
+                }
                 s.drawables = 3;
                 s.layer.setMaximumDrawableCount(3);
             }
         } else {
             s.on_time = s.on_time.saturating_add(1);
-            if s.on_time >= ON_TIME_FRAMES && s.drawables != 2 {
+            if s.drawables == 2 {
+                s.since_two = s.since_two.saturating_add(1);
+                if s.since_two == TWO_HELD {
+                    s.patience = ON_TIME_FRAMES;
+                }
+            } else if s.on_time >= s.patience {
                 s.drawables = 2;
+                s.since_two = 0;
                 s.layer.setMaximumDrawableCount(2);
             }
         }
