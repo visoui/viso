@@ -325,10 +325,10 @@ pub use viso_gpu_abi::{
     BufferUsage, BuiltinShader, Caps, ColorDomain, ColorSpace, CompareFunction,
     ComputePipelineDesc, CpuDraw, CpuProgram, CpuTarget, CpuTexels, CpuTexture, CullMode,
     DepthState, FilterMode, FormatBlock, InstanceField, InstanceLayout, InstanceSchema,
-    LayoutError, MULTIVIEW_VARIANT, PROGRAM_SAMPLERS, PROGRAM_TEXTURES, Packed16, PipelineDesc,
-    PipelineId, ProgramAbi, ProgramCode, ProgramCompiler, ProgramDesc, SampledFormats, SamplerDesc,
-    SamplerId, SchemaAttr, ShaderCode, ShaderLang, SurfaceId, TextureDesc, TextureFormat,
-    TextureId, f16_to_f32, f32_to_f16, rgb565_to_8,
+    LayoutError, MULTIVIEW_VARIANT, OCTAGON_VARIANT, PROGRAM_SAMPLERS, PROGRAM_TEXTURES, Packed16,
+    PipelineDesc, PipelineId, ProgramAbi, ProgramCode, ProgramCompiler, ProgramDesc,
+    SampledFormats, SamplerDesc, SamplerId, SchemaAttr, ShaderCode, ShaderLang, SurfaceId,
+    TextureDesc, TextureFormat, TextureId, f16_to_f32, f32_to_f16, rgb565_to_8,
 };
 pub use viso_gpu_abi::{glyph_curves, instance, program, resource, scene, srgb};
 /// Re-exported so consumers of [`GpuBackend::create_surface`] can name the

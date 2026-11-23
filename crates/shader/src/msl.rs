@@ -38,7 +38,7 @@ use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, curves_ir, glyphrun_ir,
     gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir,
-    quad_core_ir, quad_edge_ir, quad_ir, scene_ir,
+    quad_core_ir, quad_edge_ir, quad_ir, quad_octagon_core_ir, scene_ir,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -406,6 +406,14 @@ pub fn QUAD_MSL() -> &'static str {
 pub fn QUAD_CORE_MSL() -> &'static str {
     static CELL: OnceLock<String> = OnceLock::new();
     cached_msl(&CELL, || emit_msl(&quad_core_ir()))
+}
+
+/// Inline MSL for the Quad built-in's opaque core of eight corners
+/// ([`quad_octagon_core_ir`]), for a backend with `Caps::depth_2d`.
+#[allow(non_snake_case)]
+pub fn QUAD_OCTAGON_CORE_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&quad_octagon_core_ir()))
 }
 
 /// Inline MSL for the Quad built-in drawn over its core

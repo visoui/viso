@@ -62,8 +62,8 @@ use crate::instance::InstanceLayout;
 use crate::program::{ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
-    CompareFunction, ComputePipelineDesc, CullMode, FilterMode, PipelineDesc, SampledFormats,
-    SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
+    CompareFunction, ComputePipelineDesc, CullMode, FilterMode, OCTAGON_VARIANT, PipelineDesc,
+    SampledFormats, SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat,
 };
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::slots::SlotMap;
@@ -215,7 +215,10 @@ struct MetalPipeline {
     /// The bytes per instance its draws read; `None` for a program, whose
     /// draws are taken to read the whole instance buffer.
     stride: Option<usize>,
+    octagon: bool,
 }
+
+const OCTAGON_INDICES: [u16; 18] = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7];
 
 /// A compute pipeline and the threads of each of its groups.
 struct MetalCompute {
@@ -578,17 +581,27 @@ impl MetalBackend {
         let max_texture_size = 16384;
         let sampled = sampled_formats(&device);
         let quad_indices = device.newBufferWithLength_options(
-            size_of_val(&QUAD_INDICES),
+            size_of_val(&QUAD_INDICES) + size_of_val(&OCTAGON_INDICES),
             MTLResourceOptions::StorageModeShared,
         )?;
         // SAFETY: a shared-storage buffer's bytes are CPU-visible through
-        // `contents()`, it holds `QUAD_INDICES` exactly, and no command reads it yet.
+        // `contents()`, it holds `QUAD_INDICES` then `OCTAGON_INDICES` exactly,
+        // and no command reads it yet.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 QUAD_INDICES.as_ptr(),
                 quad_indices.contents().as_ptr().cast::<u16>(),
                 QUAD_INDICES.len(),
-            )
+            );
+            core::ptr::copy_nonoverlapping(
+                OCTAGON_INDICES.as_ptr(),
+                quad_indices
+                    .contents()
+                    .as_ptr()
+                    .cast::<u16>()
+                    .add(QUAD_INDICES.len()),
+                OCTAGON_INDICES.len(),
+            );
         };
         Some(Self {
             device,
@@ -1434,6 +1447,7 @@ impl GpuBackend for MetalBackend {
                 depth: None,
                 cull: CullMode::None,
                 stride: None,
+                octagon: false,
             })
             .into()
     }
@@ -1738,6 +1752,7 @@ impl GpuBackend for MetalBackend {
                 depth,
                 cull: desc.cull,
                 stride: Some(layout.stride),
+                octagon: desc.variant & OCTAGON_VARIANT != 0,
             })
             .into())
     }
@@ -2667,18 +2682,24 @@ impl MetalBackend {
                     );
                 }
 
-                // Two triangles over four corners per instance, the corner
-                // from `vertex_id`; each corner is shaded once.
-                // SAFETY: the index buffer holds `QUAD_INDICES` as u16, and the
-                // instance count is positive.
+                // Two triangles over four corners per instance (six over
+                // eight for an octagon), the corner from `vertex_id`; each
+                // corner is shaded once.
+                let (indices, offset): (&[u16], usize) = if pipeline.octagon {
+                    (&OCTAGON_INDICES, size_of_val(&QUAD_INDICES))
+                } else {
+                    (&QUAD_INDICES, 0)
+                };
+                // SAFETY: the index buffer holds `QUAD_INDICES` then
+                // `OCTAGON_INDICES` as u16, and the instance count is positive.
                 unsafe {
                     encoder
                         .drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
                             MTLPrimitiveType::Triangle,
-                            QUAD_INDICES.len(),
+                            indices.len(),
                             MTLIndexType::UInt16,
                             &self.quad_indices,
-                            0,
+                            offset,
                             count as usize,
                         );
                 }

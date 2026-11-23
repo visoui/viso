@@ -2231,10 +2231,12 @@ impl Renderer {
         let quad_depth =
             (backend.caps().depth_2d && lang == viso_gpu::ShaderLang::Msl).then(|| {
                 let quad = entry(PipelineFamily::SolidRect);
-                let mut make = |label, code, blend, write| {
+                let mut make = |label, code, blend, write, variant| {
+                    let desc = desc(quad, label);
                     backend
                         .create_pipeline(
                             &PipelineDesc {
+                                variant: desc.variant | variant,
                                 code: viso_gpu::ShaderCode::Msl(code),
                                 blend,
                                 depth: Some(viso_gpu::DepthState {
@@ -2242,7 +2244,7 @@ impl Renderer {
                                     compare: viso_gpu::CompareFunction::Less,
                                     write,
                                 }),
-                                ..desc(quad, label)
+                                ..desc
                             },
                             &QuadInstance::LAYOUT,
                         )
@@ -2254,12 +2256,21 @@ impl Renderer {
                         viso_shader::msl::QUAD_CORE_MSL(),
                         viso_gpu::BlendMode::Replace,
                         true,
+                        0,
+                    ),
+                    octagon: make(
+                        "quad-octagon-core",
+                        viso_shader::msl::QUAD_OCTAGON_CORE_MSL(),
+                        viso_gpu::BlendMode::Replace,
+                        true,
+                        viso_gpu::OCTAGON_VARIANT,
                     ),
                     edge: make(
                         "quad-edge",
                         viso_shader::msl::QUAD_EDGE_MSL(),
                         quad.blend,
                         false,
+                        0,
                     ),
                 }
             });
@@ -6796,6 +6807,8 @@ impl Renderer {
                             self.push_ordered(
                                 &mut commands,
                                 self.command_for(seg, vp, density),
+                                seg.cover,
+                                density,
                                 &mut order,
                             );
                         }
@@ -6848,6 +6861,8 @@ impl Renderer {
                             self.push_ordered(
                                 &mut commands,
                                 self.command_for(seg, vp, density),
+                                seg.cover,
+                                density,
                                 &mut order,
                             );
                         }
@@ -6866,16 +6881,16 @@ impl Renderer {
                                 seg.target == PassTarget::Main && under.is_none_or(|u| *at > u)
                             })
                             .filter_map(|(_, seg)| {
-                                let mut command = self.command_for(seg, vp, density);
+                                let mut command = (self.command_for(seg, vp, density), seg.cover);
                                 if std::mem::take(&mut skip) {
                                     // The background quad is the clear: draw the
                                     // rest of its run.
-                                    let Geometry::Generated { count } = &mut command.geometry
+                                    let Geometry::Generated { count } = &mut command.0.geometry
                                     else {
                                         unreachable!("a quad run is generated geometry")
                                     };
                                     *count -= 1;
-                                    command.instance_offset += QUAD_STRIDE;
+                                    command.0.instance_offset += QUAD_STRIDE;
                                     if *count == 0 {
                                         return None;
                                     }
@@ -6883,13 +6898,19 @@ impl Renderer {
                                 Some(command)
                             });
                         let Region::Rects(rects) = redraw else {
-                            for command in surface_commands {
-                                self.push_ordered(&mut commands, command, &mut order);
+                            for (command, cover) in surface_commands {
+                                self.push_ordered(
+                                    &mut commands,
+                                    command,
+                                    cover,
+                                    density,
+                                    &mut order,
+                                );
                             }
                             self.partial_scratch = surface;
                             continue;
                         };
-                        surface.extend(surface_commands);
+                        surface.extend(surface_commands.map(|(command, _)| command));
                         self.push_partial_surface(&mut commands, rects, vp, &surface);
                         self.partial_scratch = surface;
                     }
@@ -6946,10 +6967,18 @@ impl Renderer {
     /// has a depth of its own, as its opaque cores and then itself over them
     /// ([`QuadDepth`]), after the `order` quads ordered before it. A partial
     /// redraw draws its commands once a damaged rect, so it keeps them whole.
-    fn push_ordered(&self, commands: &mut Vec<DrawCommand>, command: DrawCommand, order: &mut u32) {
+    fn push_ordered(
+        &self,
+        commands: &mut Vec<DrawCommand>,
+        command: DrawCommand,
+        cover: Option<Rect>,
+        density: [f32; 2],
+        order: &mut u32,
+    ) {
         match self.quad_depth {
             Some(depth) if command.pipeline == self.quad_pipeline => {
-                commands.extend(depth.split(command, order).into_iter().flatten());
+                let pixels = cover.map(|c| c.w * c.h * density[0] * density[1]);
+                commands.extend(depth.split(command, pixels, order).into_iter().flatten());
             }
             _ => commands.push(command),
         }
@@ -7342,8 +7371,17 @@ fn physical_size(viewport: [f32; 2], scale: f32) -> [u32; 2] {
 #[derive(Debug, Clone, Copy)]
 struct QuadDepth {
     core: PipelineId,
+    /// The cores of eight corners, for a run spread thin enough that what
+    /// they cover more than [`core`](Self::core) pays for their triangles.
+    octagon: PipelineId,
     edge: PipelineId,
 }
+
+/// The fewest device pixels of its cover a quad of a run has for its cores
+/// to be octagons. Where quads lie thicker, the triangles a tile takes in
+/// cost more than the edge pixels the octagons spare, most of which the
+/// cores of later quads hide anyway.
+const OCTAGON_PIXELS: f32 = 160.0;
 
 /// The most quads a pass orders by depth: their depths are whole numbers
 /// below 2^24 over 2^24, exact in `f32`.
@@ -7353,8 +7391,13 @@ impl QuadDepth {
     /// `command`, a run of quads in a pass with a depth of its own, as its
     /// cores and then itself over them, ordered after the `order` quads the
     /// pass drew so before; as it is where it cannot be (a rounded clip, the
-    /// pass out of depths).
-    fn split(self, command: DrawCommand, order: &mut u32) -> [Option<DrawCommand>; 2] {
+    /// pass out of depths). `pixels` is the device area the run may touch.
+    fn split(
+        self,
+        command: DrawCommand,
+        pixels: Option<f32>,
+        order: &mut u32,
+    ) -> [Option<DrawCommand>; 2] {
         let Geometry::Generated { count } = command.geometry else {
             return [Some(command), None];
         };
@@ -7374,9 +7417,10 @@ impl QuadDepth {
         ordered[32..36].copy_from_slice(&(*order as f32).to_ne_bytes());
         let uniforms = InlineUniforms::new(&ordered[..bytes.len()]);
         *order += count;
+        let thin = pixels.is_some_and(|p| p >= count as f32 * OCTAGON_PIXELS);
         [
             Some(DrawCommand {
-                pipeline: self.core,
+                pipeline: if thin { self.octagon } else { self.core },
                 uniforms,
                 ..command
             }),

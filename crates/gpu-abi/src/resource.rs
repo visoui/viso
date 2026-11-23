@@ -723,6 +723,13 @@ pub struct PipelineDesc {
 /// reads its view's.
 pub const MULTIVIEW_VARIANT: u32 = 1 << 31;
 
+/// The [`PipelineDesc::variant`] bit of a pipeline whose generated draws go
+/// round eight corners an instance, `vertex_id` 0..8, as six triangles
+/// fanned from the first, where other generated draws take a quad's four.
+/// Drawn only by a backend with [`Caps::depth_2d`], for the octagonal cores
+/// of rounded quads.
+pub const OCTAGON_VARIANT: u32 = 1 << 30;
+
 /// How a pipeline tests a fragment's depth against the depth attachment's,
 /// and whether a fragment that passes writes its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

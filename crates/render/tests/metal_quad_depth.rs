@@ -11,11 +11,12 @@ const H: u32 = 128;
 
 /// Quads of every kind over each other: opaque and see-through fills, sharp
 /// and round corners, borders, sizes from under a pixel to most of the
-/// target, one by one and in a batch.
-fn scene() -> Vec<Primitive> {
+/// target, one by one and in a batch; `n` of them, so many their cores are
+/// rectangles, or few enough that they are octagons.
+fn scene(n: u32) -> Vec<Primitive> {
     let mut out = Vec::new();
     let mut batch = Vec::new();
-    for i in 0..240u32 {
+    for i in 0..n {
         let f = i as f32;
         let alpha = match i % 5 {
             0 => 0.5,
@@ -55,13 +56,13 @@ fn scene() -> Vec<Primitive> {
     out
 }
 
-fn draw(depth: bool, scale: f32) -> Vec<u8> {
+fn draw(depth: bool, scale: f32, n: u32) -> Vec<u8> {
     let mut gpu = MetalBackend::new();
     gpu.set_depth_2d(depth);
     assert_eq!(gpu.caps().depth_2d, depth, "an Apple GPU has the depth");
     let mut renderer = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     renderer.set_surface_size([W as f32, H as f32], scale);
-    renderer.upload(&mut gpu, &scene());
+    renderer.upload(&mut gpu, &scene(n));
     let target = gpu.create_texture(&TextureDesc {
         width: W,
         height: H,
@@ -80,8 +81,11 @@ fn draw(depth: bool, scale: f32) -> Vec<u8> {
 
 #[test]
 fn quads_over_their_cores_draw_what_blended_quads_draw() {
-    for scale in [1.0, 2.0, 1.5] {
-        let (cored, blended) = (draw(true, scale), draw(false, scale));
+    for (scale, n) in [1.0, 2.0, 1.5]
+        .into_iter()
+        .flat_map(|s| [(s, 240), (s, 40)])
+    {
+        let (cored, blended) = (draw(true, scale, n), draw(false, scale, n));
         let worst = cored
             .iter()
             .zip(&blended)
@@ -95,7 +99,7 @@ fn quads_over_their_cores_draw_what_blended_quads_draw() {
             .count();
         assert!(
             worst <= 1 && off * 1000 <= (W * H) as usize,
-            "at scale {scale}: worst channel {worst}, {off} pixels differ"
+            "{n} quads at scale {scale}: worst channel {worst}, {off} pixels differ"
         );
     }
 }

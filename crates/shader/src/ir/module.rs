@@ -415,6 +415,19 @@ pub fn quad_ir() -> ShaderIr {
 /// nothing. The view uniforms' first clip rect holds the draw's order in `x`
 /// (the draw is unclipped): its first quad's place in the pass.
 pub fn quad_core_ir() -> ShaderIr {
+    quad_core(QUAD_CORE_VERTEX_BODY)
+}
+
+/// [`quad_core_ir`] with a core of eight corners: the rounded box's corner
+/// arcs cut at their 22.5° and 67.5° points rather than the box inset past
+/// them, `vertex_id` 0..8 going round it, drawn as six triangles fanned from
+/// the first (`OCTAGON_VARIANT`). A square corner's two points meet, and
+/// its triangles have no area.
+pub fn quad_octagon_core_ir() -> ShaderIr {
+    quad_core(QUAD_OCTAGON_VERTEX_BODY)
+}
+
+fn quad_core(vertex_body: &'static str) -> ShaderIr {
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new(
@@ -436,7 +449,7 @@ pub fn quad_core_ir() -> ShaderIr {
         varyings: VARYINGS,
         texture_count: 0,
         bindings: None,
-        vertex_body: QUAD_CORE_VERTEX_BODY,
+        vertex_body,
         helpers: "",
         fragment_body: QUAD_CORE_FRAGMENT_BODY,
     }
@@ -3920,6 +3933,34 @@ if (unpack_half2(fill.y).y < 1.0 || inner.x <= 0.0 || inner.y <= 0.0) {
     return out;
 }
 float2 pixel = pos + half_size - inner + corner * (2.0 * inner);
+float2 at = ax * pixel.x + ay * pixel.y + float2(u.shift);
+out.position = float4(at.x / vp.x * 2.0 - 1.0, 1.0 - at.y / vp.y * 2.0, z, 1.0);
+return out;"
+);
+
+const QUAD_OCTAGON_VERTEX_BODY: &str = concat!(
+    quad_depth_prelude!(),
+    "
+// The core: the rounded box shrunk a device pixel past where coverage
+// reaches one, the border inside, its corners' arcs cut by the octagon of
+// their 22.5° and 67.5° points; `vid` 0..8 goes round it from 22.5°.
+float m = inst.border_width + 1.0 / max(aa, 1e-6);
+float rho = max(k - m, 0.0);
+float2 inner = half_size - m;
+float2 center = inner - rho;
+uint2 fill = uint2(pack_half2(float4(inst.color).xy), pack_half2(float4(inst.color).zw));
+
+VOut out;
+out.color = fill;
+if (unpack_half2(fill.y).y < 1.0 || center.x < 0.0 || center.y < 0.0) {
+    // Not opaque, or no core: no area.
+    out.position = float4(-2.0, -2.0, 0.0, 1.0);
+    return out;
+}
+bool steep = ((vid + 1u) & 2u) != 0u;
+float2 dir = steep ? float2(0.38268343, 0.92387953) : float2(0.92387953, 0.38268343);
+float2 side = float2(((vid + 2u) & 4u) != 0u ? -1.0 : 1.0, (vid & 4u) != 0u ? -1.0 : 1.0);
+float2 pixel = pos + half_size + side * (center + rho * dir);
 float2 at = ax * pixel.x + ay * pixel.y + float2(u.shift);
 out.position = float4(at.x / vp.x * 2.0 - 1.0, 1.0 - at.y / vp.y * 2.0, z, 1.0);
 return out;"
