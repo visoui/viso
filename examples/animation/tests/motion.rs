@@ -2,11 +2,24 @@
 
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_accessible};
+use viso::__test_support::{DrivenApp, drive_scripted_frames};
+use viso::platform::{AccessRequest, RawEvent, WindowId};
 use viso_example_animation::App;
 
+/// The app with an assistive technology listening, run a frame budget at a
+/// time so a transition is seen partway.
 fn app() -> DrivenApp<App> {
-    drive_accessible::<App>(Duration::from_millis(16))
+    let window = WindowId(1);
+    let redraw = || RawEvent::RedrawRequested { window };
+    let mut script = vec![
+        redraw(),
+        RawEvent::Accessibility {
+            window,
+            request: AccessRequest::Activated,
+        },
+    ];
+    script.extend(std::iter::repeat_n(redraw(), 6));
+    drive_scripted_frames::<App>(script, Duration::from_millis(16), 8)
 }
 
 fn puck_x(app: &DrivenApp<App>) -> f32 {
@@ -28,8 +41,14 @@ fn the_puck_eases_to_its_new_place() {
     let early = puck_x(&app);
     app.settle(40);
     let end = puck_x(&app);
-    assert!(early < end, "partway after a few frames: {start} {early} {end}");
-    assert!((end - start - 360.0).abs() < 1.0, "there after the transition");
+    assert!(
+        early < end,
+        "partway after a few frames: {start} {early} {end}"
+    );
+    assert!(
+        (end - start - 360.0).abs() < 1.0,
+        "there after the transition"
+    );
 }
 
 #[test]

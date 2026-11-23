@@ -4969,17 +4969,25 @@ impl NodeStore {
 
     /// Show `request` on text node `id` in place of the text it shows: it is
     /// shaped again before the next layout, and a label's accessible name
-    /// follows it. A stale handle is a no-op.
+    /// follows it — or, for a label named apart from its text (one reading
+    /// its text as its value), its value does. A stale handle is a no-op.
     pub fn set_text(&mut self, id: NodeId, request: TextRequest) {
         if !self.arena.is_live(id) {
             return;
         }
         if let Some(s) = self.semantics(id)
             && s.role == Role::Label
-            && s.label.as_deref() != Some(request.text.as_str())
         {
-            let named = s.clone().with_label(request.text.clone());
-            self.set_semantics(id, named);
+            let text = request.text.as_str();
+            let named = match (&s.label, &s.value) {
+                (Some(_), Some(value)) if value != text => Some(s.clone().with_value(text)),
+                (Some(_), Some(_)) => None,
+                (label, None) if label.as_deref() != Some(text) => Some(s.clone().with_label(text)),
+                _ => None,
+            };
+            if let Some(named) = named {
+                self.set_semantics(id, named);
+            }
         }
         self.set_text_request(id, request);
     }

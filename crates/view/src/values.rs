@@ -924,6 +924,14 @@ impl Shown {
                 value: match control.kind {
                     // A QR code reads out the text it holds.
                     ControlKind::QrCode => spoken.as_str().or(value.as_str()),
+                    // A label named apart from its text reads the text as
+                    // its value.
+                    ControlKind::Label if label.as_str().is_some() => {
+                        spoken.as_str().or(match &spanned {
+                            Some((text, _)) => Some(text.as_str()),
+                            None => value.as_str(),
+                        })
+                    }
                     _ => spoken.as_str().filter(|_| role != Role::SecureField),
                 },
                 hidden: hidden.as_int().is_some_and(|v| v != 0),

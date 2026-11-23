@@ -147,11 +147,23 @@ impl<A: Application> DrivenApp<A> {
         })
     }
 
-    /// Performs `action` on the node `label` names, as an assistive
-    /// technology would, and runs on a few frames; `false` when no
-    /// published node has that label.
+    /// Performs `action` on the node `label` names (the first of them that
+    /// takes it), as an assistive technology would, and runs on a few
+    /// frames; `false` when no published node has that label.
     pub fn act(&mut self, label: &str, action: viso_platform::AccessAction) -> bool {
-        let Some(node) = self.labelled(label) else {
+        // A field's caption and the field share their name.
+        let named: Vec<_> = self
+            .published()
+            .into_iter()
+            .flatten()
+            .filter(|n| n.label.as_deref() == Some(label))
+            .collect();
+        let Some(node) = named
+            .iter()
+            .find(|n| n.actions.contains(action))
+            .or(named.first())
+            .cloned()
+        else {
             return false;
         };
         let window = self.window_id_at(0);
