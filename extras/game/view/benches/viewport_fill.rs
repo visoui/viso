@@ -147,7 +147,8 @@ fn run(game: &mut Scheduler, churn: bool) -> (Vec<f64>, usize) {
         let drew = scene.fill(game, None, &mut frame);
         ms.push(start.elapsed().as_secs_f64() * 1e3);
         assert!(drew, "the walker moves every frame");
-        instances = frame.batches().map(|(_, _, i)| i.len()).sum();
+        instances = frame.batches().map(|(_, _, i)| i.len()).sum::<usize>()
+            + frame.groups().map(|g| g.instance_count()).sum::<usize>();
     }
     ms.sort_by(f64::total_cmp);
     (ms, instances)
