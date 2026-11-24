@@ -1,8 +1,10 @@
-// Starfall Isle's screen: the island as the game draws it, and over it the
-// HUD and the title, pause and end cards, ordinary components reading the
-// game through its queries.
+// Starfall Isle's screen: the island as the game draws it, through a
+// shockwave pass of its own, and over it the HUD and the title, intro,
+// pause and end cards, ordinary components reading the game through its
+// queries.
 
 import island::{Phase}
+import viso::math::Vec2F32
 
 const INK: Color = #fff8e8
 const DIM: Color = #fff8e8b0
@@ -10,6 +12,7 @@ const PANEL: Color = #10162acc
 const GOLD: Color = #ffd25a
 const SHARD: Color = #7fe6ff
 const HEART: Color = #ff5f6d
+const MOON: Color = #b9c8ff
 
 fn tally(found: I64, total: I64) -> String {
     "{found} / {total}"
@@ -22,6 +25,29 @@ fn labelled(label: String, n: I64) -> String {
 fn clock(seconds: I64) -> String {
     let s = seconds % 60
     if s < 10 { "{seconds / 60}:0{s}" } else { "{seconds / 60}:{s}" }
+}
+
+// The ring a pulse of starlight sends out from the middle of the screen:
+// the picture pushed outward across a band `ring` out, `strength` of it,
+// the band tinted the shards' cyan.
+shader Shockwave {
+    instance strength: F32
+    instance ring: F32
+    texture picture: Texture2D<Vec4F32>
+    sampler linear: Sampler
+
+    fragment () -> Vec4F32 {
+        let centre = Vec2F32(0.5, 0.55)
+        let d = (uv - centre) * Vec2F32(rect_size.x / rect_size.y, 1.0)
+        let r = length(d)
+        let band = 1.0 - smoothstep(0.0, 0.12, abs(r - ring))
+        let push = band * strength * 0.06
+        let along = d / max(r, 0.0001) * push
+        let at = uv - along * Vec2F32(rect_size.y / rect_size.x, 1.0)
+        let light = sample(picture, linear, at)
+        let glint = band * strength * 0.5
+        return Vec4F32(light.x + glint * 0.5, light.y + glint * 0.9, light.z + glint, light.w)
+    }
 }
 
 // A rounded pill of the HUD.
@@ -53,6 +79,27 @@ component Lamp {
     }
 }
 
+// A meter `fraction` full, in `color`.
+component Meter {
+    input fraction: F64
+    input color: Color
+
+    view {
+        Row {
+            width: 90dp
+            height: 8dp
+            corner_radius: 4dp
+            background: #ffffff1f
+            Column {
+                width: (90.0 * fraction) as F32 * 1dp
+                height: 8dp
+                corner_radius: 4dp
+                background: color
+            }
+        }
+    }
+}
+
 // A key and what it does.
 component Hint {
     input keys: String
@@ -78,7 +125,7 @@ component Hint {
 component Card {
     view {
         Column {
-            width: 440dp
+            width: 470dp
             padding: 30dp
             gap: 14dp
             align: Align::center
@@ -106,9 +153,10 @@ component Title {
                 text_shadow: [TextShadow { y: 2dp, blur: 12dp, color: #ff9a3c90 }]
                 semantics.role: Role::heading
                 semantics.heading_level: 1
+                align: TextAlign::center
             }
             Text(tagline) {
-                width: 380dp
+                width: 400dp
                 font_size: 15sp
                 color: DIM
                 soft_wrap: true
@@ -124,9 +172,12 @@ component Controls {
             gap: 7dp
             padding: EdgeInsets { top: 4dp }
             Hint { keys: "W A S D"; does: "walk, or drive the jeep" }
-            Hint { keys: "Space"; does: "jump" }
+            Hint { keys: "Shift"; does: "sprint" }
+            Hint { keys: "Space"; does: "jump; land on a Gloom to fly" }
+            Hint { keys: "X"; does: "pulse of starlight: crates, rubble, Mossbacks" }
             Hint { keys: "Q  E"; does: "turn the camera" }
             Hint { keys: "F"; does: "get in or out of the jeep" }
+            Hint { keys: "C  M"; does: "change the look · map view" }
             Hint { keys: "Esc"; does: "pause" }
         }
     }
@@ -149,11 +200,16 @@ export component Starfall {
         Stack {
             width: fill
             height: fill
-            GameViewport { width: fill; height: fill; semantics.label: "Starfall Isle" }
+            GameViewport {
+                width: fill
+                height: fill
+                semantics.label: "Starfall Isle"
+                display_pass: Shockwave { strength: game.shock(), ring: game.shock_ring() }
+            }
 
             if game.phase() == Phase::playing || game.phase() == Phase::paused {
-                // The HUD: shards and score on the left, the lamps and the
-                // clock on the right.
+                // The HUD: shards and score on the left, the night, the
+                // lamps and the clock on the right.
                 Row {
                     width: fill
                     padding: 18dp
@@ -185,6 +241,10 @@ export component Starfall {
                     }
                     Row { width: fill }
                     Pill {
+                        Text("Night") { font_size: 13sp; color: MOON }
+                        Meter { fraction: game.night(); color: MOON }
+                    }
+                    Pill {
                         Lamp { lit: game.lives() >= 1 }
                         Lamp { lit: game.lives() >= 2 }
                         Lamp { lit: game.lives() >= 3 }
@@ -205,8 +265,38 @@ export component Starfall {
                         Pill { Prompt { text: game.banner() } }
                     }
                 }
+                // Bottom left: the pulse's charge and the look; bottom right
+                // the speed at the wheel.
+                Row {
+                    width: fill
+                    padding: 18dp
+                    gap: 12dp
+                    stack.align: Option::Some(Alignment2D::bottom)
+                    Pill {
+                        Text("Pulse") { font_size: 13sp; color: if game.pulse_ready() { SHARD } else { DIM } }
+                        Meter { fraction: game.pulse_charge(); color: SHARD }
+                    }
+                    Pill {
+                        Text("Look · {game.look_name()}") { font_size: 13sp; color: DIM }
+                    }
+                    if game.map_view() {
+                        Pill { Text("Map") { font_size: 13sp; color: GOLD } }
+                    }
+                    Row { width: fill }
+                    if game.driving() {
+                        Pill {
+                            Text("{game.km_h()}") {
+                                font_size: 22sp
+                                font_weight: FontWeight::bold
+                                color: INK
+                                semantics.label: "Speed"
+                            }
+                            Text("km/h") { font_size: 12sp; color: DIM }
+                        }
+                    }
+                }
                 Column {
-                    padding: EdgeInsets { bottom: 26dp }
+                    padding: EdgeInsets { bottom: 70dp }
                     stack.align: Option::Some(Alignment2D::bottom)
                     if game.near_jeep() && !game.driving() {
                         Pill { Prompt { text: "Press F to drive the jeep" } }
@@ -222,7 +312,7 @@ export component Starfall {
                     Card {
                         Title {
                             heading: "Starfall Isle"
-                            tagline: "A star broke over the island at dusk. Help Pip the lamplighter gather its shards and relight the beacon before night falls."
+                            tagline: "Stormlight. A star broke over the island at dusk. Gather its shards with Pip the lamplighter and relight the beacon before the storm-night swallows the isle."
                         }
                         Controls {}
                         Prompt { text: "Press Enter or Space to begin" }
@@ -233,6 +323,14 @@ export component Starfall {
                 }
             }
 
+            if game.skippable() {
+                Column {
+                    padding: 22dp
+                    stack.align: Option::Some(Alignment2D::top_end)
+                    Pill { Text("Enter to skip") { font_size: 12sp; color: DIM } }
+                }
+            }
+
             if game.phase() == Phase::paused {
                 Column {
                     stack.align: Option::Some(Alignment2D::center)
@@ -240,6 +338,7 @@ export component Starfall {
                         Title { heading: "Paused"; tagline: "The island holds its breath." }
                         Hint { keys: "Esc"; does: "resume" }
                         Hint { keys: "R"; does: "start the round over" }
+                        Hint { keys: "C"; does: "change the look" }
                     }
                 }
             }
@@ -248,7 +347,7 @@ export component Starfall {
                 Column {
                     stack.align: Option::Some(Alignment2D::center)
                     Card {
-                        Title { heading: "The beacon shines!"; tagline: "Every shard is home and the island glows through the night." }
+                        Title { heading: "The beacon blazes!"; tagline: "Every shard is home, the storm breaks and the island glows through the night." }
                         Text(labelled("Score", game.score())) { font_size: 22sp; font_weight: FontWeight::semibold; color: INK }
                         Text(labelled("Best", game.best())) { font_size: 13sp; color: DIM }
                         Prompt { text: "Press Enter to play again" }
@@ -260,7 +359,7 @@ export component Starfall {
                 Column {
                     stack.align: Option::Some(Alignment2D::center)
                     Card {
-                        Title { heading: "Night falls"; tagline: "{game.shards_left()} shards still glimmer out on the hills." }
+                        Title { heading: "Night falls"; tagline: "{game.shards_left()} shards still glimmer out in the storm." }
                         Text(labelled("Score", game.score())) { font_size: 22sp; font_weight: FontWeight::semibold; color: INK }
                         Text(labelled("Best", game.best())) { font_size: 13sp; color: DIM }
                         Prompt { text: "Press Enter to try again" }

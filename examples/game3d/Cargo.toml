@@ -5,15 +5,19 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# Starfall Isle: a small 3D game written in `.vs`. A seeded terraced island
-# from the game kit, a third-person lamplighter gathering fallen star shards
-# against the clock, Mossbacks that give chase and Tickers on patrol, a jeep
-# to drive, particles, synthesized sound and rumble; the HUD, title, pause
-# and game-over screens are ordinary components over a `GameViewport`.
+# Starfall Isle: Stormlight, a 3D game written in `.vs` that shows off the
+# 3D side of the game kit: a scene-built island under a baked low sun, a
+# dusk-to-storm night with rain, wind, fog and lightning, spot lights that
+# cast shadows, a four-wheel jeep on springs, ropes, hinges and a motor on
+# the rigid server, cloth, jelly, voxels, carving, debris and particles, an
+# intro cinematic, post looks and a shockwave pass; the HUD, title, pause
+# and end screens are ordinary components over a `GameViewport`.
 [dependencies]
 viso = { workspace = true }
 # The game runtime its view runs: the session, the viewport, the audio.
 viso-game-view = { workspace = true }
+# The rigid server its joints, rope, wheels and crates step on.
+viso-game-rigid = { workspace = true }
 
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }
