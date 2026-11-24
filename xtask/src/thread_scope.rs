@@ -90,6 +90,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/widgets/src/controls/tooltip.rs", "TIPS"),
     ("extras/game/sim/src/pool.rs", "WORKER"),
     ("extras/game/sim/src/storage/nodes.rs", "NEXT"),
+    ("extras/game/view/src/report.rs", "REPORT"),
     ("extras/game/view/src/session.rs", "AUDIO"),
     ("extras/game/view/src/threaded.rs", "EXECUTOR"),
     ("extras/map/src/load.rs", "SCRATCH"),
