@@ -35,7 +35,8 @@ use viso_dsl::syntax::{SyntaxElement, SyntaxKind, SyntaxNode, tokenize};
 use viso_dsl::{Severity, diag::Applicability};
 use viso_game::Scheduler;
 
-const SPEC: &str = include_str!("../../../Viso_DSL_1.0.md");
+#[path = "support/docs.rs"]
+mod docs;
 
 /// The codes the full frontend reports for `src`, in order.
 fn codes(src: &str) -> Vec<&'static str> {
@@ -48,9 +49,9 @@ fn codes(src: &str) -> Vec<&'static str> {
 }
 
 /// The words of the first ` ```text ` block after `heading` in the spec.
-fn spec_words(heading: &str) -> Vec<&'static str> {
-    let at = SPEC.find(heading).unwrap_or_else(|| panic!("{heading}"));
-    let block = &SPEC[at..];
+fn spec_words(spec: &'static str, heading: &str) -> Vec<&'static str> {
+    let at = spec.find(heading).unwrap_or_else(|| panic!("{heading}"));
+    let block = &spec[at..];
     let start = block.find("```text\n").expect("a text block") + "```text\n".len();
     let end = block[start..].find("```").expect("closed") + start;
     block[start..end].split_whitespace().collect()
@@ -58,9 +59,12 @@ fn spec_words(heading: &str) -> Vec<&'static str> {
 
 #[test]
 fn the_ebnf_rows_are_read_from_the_spec() {
+    let Some(spec) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
     // `ebnf_golden.rs` holds one row per Appendix A production and fails on a
     // production added or dropped; it parses the appendix it checks against.
-    assert!(SPEC.contains("# 附录 A：规范性合并 EBNF"));
+    assert!(spec.contains("# 附录 A：规范性合并 EBNF"));
     assert!(
         include_str!("ebnf_golden.rs").contains("fn every_appendix_production_has_exactly_one_row")
     );
@@ -68,9 +72,12 @@ fn the_ebnf_rows_are_read_from_the_spec() {
 
 #[test]
 fn the_keyword_lists_are_the_section_12_lists() {
-    let strict: Vec<_> = spec_words("### 12.1 严格关键字")
+    let Some(spec) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
+    let strict: Vec<_> = spec_words(spec, "### 12.1 严格关键字")
         .into_iter()
-        .chain(spec_words("### 12.2 保留并禁止使用"))
+        .chain(spec_words(spec, "### 12.2 保留并禁止使用"))
         .collect();
     for word in &strict {
         let kind = SyntaxKind::from_ident(word);
@@ -90,7 +97,7 @@ fn the_keyword_lists_are_the_section_12_lists() {
         );
     }
     // Every keyword kind the lexer and parser know is one the spec lists.
-    let contextual = spec_words("### 12.3 上下文关键字");
+    let contextual = spec_words(spec, "### 12.3 上下文关键字");
     let kinds = (SyntaxKind::TryKw as u16 - SyntaxKind::ImportKw as u16 + 1) as usize;
     assert_eq!(kinds, strict.len() + contextual.len(), "the keyword kinds");
     for word in contextual {
@@ -172,8 +179,11 @@ const LEVELS: [&str; 14] = [
 
 #[test]
 fn precedence_and_associativity_are_golden_trees() {
-    let at = SPEC.find("## 64. 运算符优先级和结合性表").expect("§64");
-    let rows: Vec<&str> = SPEC[at..]
+    let Some(spec) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
+    let at = spec.find("## 64. 运算符优先级和结合性表").expect("§64");
+    let rows: Vec<&str> = spec[at..]
         .lines()
         .filter(|l| l.trim_start().starts_with('|') && l.contains('`'))
         .take(LEVELS.len())

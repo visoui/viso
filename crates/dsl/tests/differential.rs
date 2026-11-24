@@ -44,6 +44,8 @@ mod tasks_native;
 mod docs_native;
 #[path = "support/doc_blocks.rs"]
 mod doc_blocks;
+#[path = "support/docs.rs"]
+mod docs;
 
 const CORE: &str = include_str!("differential/core.vs");
 const TASKS: &str = include_str!("differential/tasks.vs");
@@ -76,9 +78,9 @@ fn compiled(source: &str) -> Rc<Module> {
 /// Each ```viso example of the documentation that compiles to behavior, with
 /// where it is and the first source it compiles to behavior as: the block
 /// itself, or the block as a component's members, an action's body or a view's.
-fn doc_modules() -> Vec<(String, String)> {
+fn doc_modules() -> Option<Vec<(String, String)>> {
     let mut out = Vec::new();
-    let blocks = doc_blocks::all_blocks();
+    let blocks = doc_blocks::all_blocks()?;
     for block in blocks.iter().filter(|b| b.info == "viso" && !b.lexical) {
         let body = &block.body;
         let forms = [
@@ -99,13 +101,13 @@ fn doc_modules() -> Vec<(String, String)> {
             out.push((format!("{}:{}", block.file, block.line), source));
         }
     }
-    out
+    Some(out)
 }
 
 /// The lowering of every example [`doc_modules`] finds, each in a module of
 /// its own, in order, and their table.
-fn docs_lowering() -> String {
-    let docs = doc_modules();
+fn docs_lowering() -> Option<String> {
+    let docs = doc_modules()?;
     let mut out = String::from(
         "//! Generated from the documentation's examples by the differential test:\n\
          //! each one's chunks compiled to Rust. Do not edit; rerun with BLESS=1.\n\n",
@@ -122,20 +124,22 @@ fn docs_lowering() -> String {
         let _ = writeln!(out, "    &m{at}::NATIVE,");
     }
     out.push_str("];\n");
-    out
+    Some(out)
 }
 
 #[test]
 fn the_checked_in_lowerings_are_current() {
-    let lowerings = [
+    let mut lowerings = vec![
         ("core", lower_module(&compiled(CORE), "viso_behavior")),
         (
             "core_values",
             lower_module_as(&compiled(CORE), "viso_behavior", Typing::Values),
         ),
         ("tasks", lower_module(&compiled(TASKS), "viso_behavior")),
-        ("docs", docs_lowering()),
     ];
+    // Without the documents, `docs.rs` stays as checked in.
+    let docs = docs_lowering();
+    lowerings.extend(docs.clone().map(|docs| ("docs", docs)));
     for (name, lowered) in lowerings {
         let path = format!(
             "{}/tests/differential/{name}.rs",
@@ -151,11 +155,9 @@ fn the_checked_in_lowerings_are_current() {
             "tests/differential/{name}.rs is stale: rerun with BLESS=1"
         );
     }
-    assert_eq!(
-        docs_lowering(),
-        docs_lowering(),
-        "the lowering is deterministic"
-    );
+    if docs.is_some() {
+        assert_eq!(docs, docs_lowering(), "the lowering is deterministic");
+    }
 }
 
 /// Timers whose sleeps never finish: the script resumes every task itself.
@@ -736,7 +738,9 @@ fn a_view_host_runs_the_lowered_module_and_refuses_another_build() {
 
 #[test]
 fn every_doc_example_matches() {
-    let docs = doc_modules();
+    let Some(docs) = doc_modules() else {
+        return;
+    };
     assert_eq!(
         docs.len(),
         docs_native::ALL.len(),

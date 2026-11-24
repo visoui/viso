@@ -571,9 +571,19 @@ fn a_multi_system_game_runs_deterministically_over_every_phase() {
     }
 }
 
-/// The `viso` block of the game spec declaring `system`.
-fn spec_example(system: &str) -> String {
-    let spec = include_str!("../../../../Viso_DSL_Game.md");
+/// The game spec, which lives beside the workspace but outside the
+/// repository, or `None` (noted on stderr) when this checkout lacks it.
+fn game_spec() -> Option<String> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../Viso_DSL_Game.md");
+    let spec = std::fs::read_to_string(path).ok();
+    if spec.is_none() {
+        eprintln!("skipped: Viso_DSL_Game.md is not in this checkout");
+    }
+    spec
+}
+
+/// The `viso` block of `spec` declaring `system`.
+fn spec_example(spec: &str, system: &str) -> String {
     spec.split("```viso\n")
         .skip(1)
         .filter_map(|block| block.split("\n```").next())
@@ -584,10 +594,14 @@ fn spec_example(system: &str) -> String {
 
 #[test]
 fn the_specs_games_move_through_the_physics_handle() {
+    let Some(spec) = game_spec() else {
+        return;
+    };
     let tape =
         || InputTape::parse("5..120: axis move = (1, 0)\n40: tap jump", 3, 60).expect("a tape");
     // `TinyGame`: walks right, jumps once on the floor.
-    let mut game = Scheduler::with_seed(vm(module(&spec_example("TinyGame"))), 3).expect("starts");
+    let mut game =
+        Scheduler::with_seed(vm(module(&spec_example(&spec, "TinyGame"))), 3).expect("starts");
     game.play(tape()).expect("plays");
     game.step(30);
     let rest = x_of(&game);
@@ -601,8 +615,8 @@ fn the_specs_games_move_through_the_physics_handle() {
 
     // `PlayerController`: the same through `let physics = frame.physics`,
     // collecting the coin it walks into.
-    let mut game =
-        Scheduler::with_seed(vm(module(&spec_example("PlayerController"))), 3).expect("starts");
+    let mut game = Scheduler::with_seed(vm(module(&spec_example(&spec, "PlayerController"))), 3)
+        .expect("starts");
     game.play(tape()).expect("plays");
     game.step(120);
     assert!(game.faults().is_empty(), "{:#?}", game.faults());

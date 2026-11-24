@@ -6,7 +6,8 @@ use viso_dsl::syntax::grammar::{Entry, parse_entry};
 use viso_dsl::syntax::{ParseErrorKind, tokenize};
 
 /// The Viso DSL specification, whose Appendix C is the code registry.
-const SPEC: &str = include_str!("../../../Viso_DSL_1.0.md");
+#[path = "support/docs.rs"]
+mod docs;
 
 /// Every kind, its frozen code, and an entry/snippet that produces it.
 const PINNED: &[(ParseErrorKind, &str, Entry, &str)] = &[
@@ -106,7 +107,10 @@ fn every_kind_keeps_its_frozen_code() {
 
 #[test]
 fn every_code_has_an_appendix_c_row() {
-    let appendix = &SPEC[SPEC.find("# 附录 C").expect("Appendix C heading")..];
+    let Some(spec) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
+    let appendix = &spec[spec.find("# 附录 C").expect("Appendix C heading")..];
     for &(kind, code, _, _) in PINNED {
         assert!(
             appendix.contains(&format!("| {code} ")),

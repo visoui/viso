@@ -8,18 +8,14 @@ use viso_dsl::syntax::SyntaxNode;
 use viso_dsl::syntax::grammar::{Entry, parse_entry};
 use viso_dsl::{SyntaxKind, tokenize};
 
-const DOCS: [&str; 5] = [
-    include_str!("../../../Viso_DSL_1.0.md"),
-    include_str!("../../../Viso_DSL_UI.md"),
-    include_str!("../../../Viso_DSL_Game.md"),
-    include_str!("../../../Viso_DSL_Implementation.md"),
-    include_str!("../../../Viso_DSL_Rationale.md"),
-];
+#[path = "support/docs.rs"]
+mod docs;
 
-/// The ```viso blocks of the DSL documents.
-fn examples() -> Vec<String> {
+/// The ```viso blocks of the DSL documents, or `None` when this checkout
+/// lacks them.
+fn examples() -> Option<Vec<String>> {
     let mut out = Vec::new();
-    for text in DOCS {
+    for (_, text) in docs::dsl()? {
         let mut open: Option<String> = None;
         for line in text.lines() {
             let fence = line.trim_start();
@@ -34,7 +30,7 @@ fn examples() -> Vec<String> {
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// The tree's shape with layout erased: each node's kind with its children
@@ -79,7 +75,10 @@ fn parses_clean(src: &str) -> bool {
 fn formatting_keeps_the_tree_of_every_example() {
     let mut checked = 0;
     let mut failures = Vec::new();
-    for src in examples().iter().filter(|s| parses_clean(s)) {
+    let Some(examples) = examples() else {
+        return;
+    };
+    for src in examples.iter().filter(|s| parses_clean(s)) {
         checked += 1;
         let once = format(src);
         if shape(&once) != shape(src) {
@@ -207,7 +206,9 @@ fn random_and_mutated_sources_never_make_the_formatter_panic() {
             "{src:?} formatted to {once:?}"
         );
     }
-    let corpus = examples();
+    let Some(corpus) = examples() else {
+        return;
+    };
     for _ in 0..1500 {
         let mut src = corpus[rng.below(corpus.len())].clone();
         for _ in 0..1 + rng.below(4) {

@@ -1,25 +1,5 @@
 //! The fenced code blocks of the DSL documents.
 
-const DOCS: [(&str, &str); 5] = [
-    (
-        "Viso_DSL_1.0.md",
-        include_str!("../../../../Viso_DSL_1.0.md"),
-    ),
-    ("Viso_DSL_UI.md", include_str!("../../../../Viso_DSL_UI.md")),
-    (
-        "Viso_DSL_Game.md",
-        include_str!("../../../../Viso_DSL_Game.md"),
-    ),
-    (
-        "Viso_DSL_Implementation.md",
-        include_str!("../../../../Viso_DSL_Implementation.md"),
-    ),
-    (
-        "Viso_DSL_Rationale.md",
-        include_str!("../../../../Viso_DSL_Rationale.md"),
-    ),
-];
-
 /// One fenced block: its info string, the line it opens on, its body, and
 /// whether it sits in the lexical part of the specification.
 pub struct Block {
@@ -65,9 +45,13 @@ fn blocks(file: &'static str, text: &'static str) -> Vec<Block> {
     out
 }
 
-/// Every block of the DSL documents, the specification first.
-pub fn all_blocks() -> Vec<Block> {
-    DOCS.iter()
-        .flat_map(|&(file, text)| blocks(file, text))
-        .collect()
+/// Every block of the DSL documents, the specification first, or `None`
+/// when this checkout lacks them.
+pub fn all_blocks() -> Option<Vec<Block>> {
+    let docs = crate::docs::dsl()?;
+    Some(
+        docs.into_iter()
+            .flat_map(|(file, text)| blocks(file, text))
+            .collect(),
+    )
 }

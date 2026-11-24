@@ -21,7 +21,8 @@ use std::collections::BTreeSet;
 use viso_dsl::syntax::grammar::{Entry, parse_entry};
 use viso_dsl::syntax::tokenize;
 
-const SPEC: &str = include_str!("../../../Viso_DSL_1.0.md");
+#[path = "support/docs.rs"]
+mod docs;
 
 /// One production: its name, the entry both sources parse through, a source
 /// using it, and a source broken in it with the codes that must follow.
@@ -277,15 +278,15 @@ const ROWS: &[Row] = &[
 
 /// The productions Appendix A defines: every `Name` line followed by a
 /// `::=` line inside its `ebnf` blocks.
-fn appendix_productions() -> BTreeSet<&'static str> {
-    let start = SPEC.find("# 附录 A").expect("Appendix A");
-    let end = SPEC[start..]
+fn appendix_productions(spec: &'static str) -> BTreeSet<&'static str> {
+    let start = spec.find("# 附录 A").expect("Appendix A");
+    let end = spec[start..]
         .find("# 附录 B")
-        .map_or(SPEC.len(), |at| start + at);
+        .map_or(spec.len(), |at| start + at);
     let mut names = BTreeSet::new();
     let mut in_ebnf = false;
     let mut previous = "";
-    for line in SPEC[start..end].lines() {
+    for line in spec[start..end].lines() {
         if line.starts_with("```") {
             in_ebnf = line == "```ebnf";
             continue;
@@ -309,7 +310,10 @@ fn appendix_productions() -> BTreeSet<&'static str> {
 
 #[test]
 fn every_appendix_production_has_exactly_one_row() {
-    let spec = appendix_productions();
+    let Some(text) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
+    let spec = appendix_productions(text);
     let mut rows = BTreeSet::new();
     for row in ROWS {
         assert!(rows.insert(row.production), "{} twice", row.production);
@@ -323,12 +327,12 @@ fn every_appendix_production_has_exactly_one_row() {
 }
 
 /// Each production's maturity, as the table of Appendix A.14 gives it.
-fn maturities() -> Vec<(&'static str, &'static str)> {
-    let start = SPEC.find("## A.14").expect("Appendix A.14");
-    let end = SPEC[start..]
+fn maturities(spec: &'static str) -> Vec<(&'static str, &'static str)> {
+    let start = spec.find("## A.14").expect("Appendix A.14");
+    let end = spec[start..]
         .find("\n---")
-        .map_or(SPEC.len(), |at| start + at);
-    SPEC[start..end]
+        .map_or(spec.len(), |at| start + at);
+    spec[start..end]
         .lines()
         .filter_map(|line| {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
@@ -341,9 +345,12 @@ fn maturities() -> Vec<(&'static str, &'static str)> {
 
 #[test]
 fn every_appendix_production_has_one_maturity() {
+    let Some(text) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
     let mut listed = BTreeSet::new();
     let mut failures = Vec::new();
-    for (production, maturity) in maturities() {
+    for (production, maturity) in maturities(text) {
         if !listed.insert(production) {
             failures.push(format!("{production} listed twice"));
         }
@@ -351,7 +358,7 @@ fn every_appendix_production_has_one_maturity() {
             failures.push(format!("{production}: unknown maturity {maturity:?}"));
         }
     }
-    let spec = appendix_productions();
+    let spec = appendix_productions(text);
     let missing: Vec<_> = spec.difference(&listed).collect();
     let extra: Vec<_> = listed.difference(&spec).collect();
     assert!(
@@ -363,13 +370,16 @@ fn every_appendix_production_has_one_maturity() {
 
 #[test]
 fn a_reserved_production_parses_but_does_not_compile() {
+    let Some(text) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
     use viso_dsl::frontend::{Origin, compile_file};
     let origin = Origin {
         package: "app".to_owned(),
         module: vec!["main".to_owned()],
         ..Default::default()
     };
-    let reserved: Vec<_> = (maturities().into_iter())
+    let reserved: Vec<_> = (maturities(text).into_iter())
         .filter(|(_, maturity)| *maturity == "reserved")
         .map(|(production, _)| production)
         .collect();

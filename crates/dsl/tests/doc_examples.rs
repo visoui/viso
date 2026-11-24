@@ -8,6 +8,8 @@ use viso_dsl::syntax::{SyntaxKind, Token, tokenize};
 
 #[path = "support/doc_blocks.rs"]
 mod doc_blocks;
+#[path = "support/docs.rs"]
+mod docs;
 
 use doc_blocks::all_blocks;
 
@@ -50,9 +52,12 @@ fn has_placeholder(tokens: &[Token]) -> bool {
 
 #[test]
 fn every_viso_example_parses_under_one_entry() {
+    let Some(blocks) = all_blocks() else {
+        return;
+    };
     let mut failures = Vec::new();
     let mut checked = 0;
-    for block in all_blocks().iter().filter(|b| b.info == "viso") {
+    for block in blocks.iter().filter(|b| b.info == "viso") {
         checked += 1;
         let src = &block.body;
         let tokens = tokenize(src);
@@ -81,9 +86,12 @@ fn every_viso_example_parses_under_one_entry() {
 
 #[test]
 fn every_invalid_example_is_rejected_by_every_entry() {
+    let Some(blocks) = all_blocks() else {
+        return;
+    };
     let mut failures = Vec::new();
     let mut checked = 0;
-    for block in all_blocks().iter().filter(|b| b.info == "viso-invalid") {
+    for block in blocks.iter().filter(|b| b.info == "viso-invalid") {
         checked += 1;
         let tokens = tokenize(&block.body);
         for entry in ENTRIES {

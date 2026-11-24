@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use viso_dsl::diag::codes::{CODES, Example, lookup, nearest};
 use viso_dsl::frontend::{Origin, compile_file_in};
 
+#[path = "support/docs.rs"]
+mod docs;
+
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -84,7 +87,9 @@ fn the_registry_is_the_codes_the_sources_raise() {
 
 #[test]
 fn the_specification_lists_the_registered_codes() {
-    let spec = fs::read_to_string(workspace().join("Viso_DSL_1.0.md")).unwrap();
+    let Some(spec) = docs::read("Viso_DSL_1.0.md") else {
+        return;
+    };
     let table = spec
         .split_once("# 附录 C")
         .map(|(_, rest)| rest)
