@@ -80,6 +80,7 @@ members = [
     "examples/spectra/kit",
     "examples/vcall",
     "examples/game3d",
+    "examples/vale",
     "examples/gallery",
     "examples/gallery/samples",
     "examples/11-native-widget",

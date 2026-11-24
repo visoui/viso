@@ -1,0 +1,7 @@
+[package]
+name = "vale"
+capabilities = []
+
+[simulation]
+tick_rate = 60
+physics = "rigid"

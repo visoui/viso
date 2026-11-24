@@ -1,0 +1,26 @@
+[package]
+name = "viso-example-vale"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Lumen Vale, a 3D scene written in `.vs` that puts the renderer's heavier
+# features into one valley to measure them together: grass over the hills,
+# a lake with screen-space reflections, mist and light shafts, a physical
+# sky turning from dawn to night, bounce light, auto exposure, dozens of
+# lanterns (some casting shadows), campfires giving off GPU fire, smoke and
+# sparks, glass, metal and car-paint finishes, a forest, and stacks of rigid
+# crates. Keys toggle each feature; `VISO_GAME_REPORT=<frames>` prints the
+# frame times and exits.
+[dependencies]
+viso = { workspace = true }
+viso-game-view = { workspace = true }
+viso-game-rigid = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+viso-dsl = { workspace = true }
+
+[lints]
+workspace = true

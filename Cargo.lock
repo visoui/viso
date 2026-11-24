@@ -2873,6 +2873,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-vale"
+version = "0.0.0"
+dependencies = [
+ "viso",
+ "viso-dsl",
+ "viso-game-rigid",
+ "viso-game-view",
+]
+
+[[package]]
 name = "viso-example-vcall"
 version = "0.0.0"
 dependencies = [
