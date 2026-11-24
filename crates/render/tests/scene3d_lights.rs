@@ -4,13 +4,15 @@
 //! each tile of the screen with the lights that reach it; a casting spot
 //! shadows the ground behind what stands in its light, a casting point
 //! light behind what stands around it, and a view that sees nothing move
-//! is kept and not drawn again; a blob shadow darkens the ground under
+//! (still bodies too, however far behind a frame draws them) is kept and
+//! not drawn again; a blob shadow darkens the ground under
 //! it, softly.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Light, MAX_LIGHTS, SceneFrame, Shadows, Shape, Silhouette, StaticLights, instance,
+    Camera, Light, MAX_LIGHTS, MaterialId, SceneBodies, SceneFrame, Shadows, Shape, Silhouette,
+    StaticLights, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -362,6 +364,74 @@ fn a_view_that_sees_nothing_move_is_kept_and_one_that_does_is_drawn_again() {
     let mut fresh = Kit::new();
     let whole = fresh.draw_over(&[light], &cubes, Shadows::default());
     assert_eq!(moved, whole);
+}
+
+/// The ground of [`Kit::draw_over`] by night, lit by `light`, and `bodies`
+/// over it, drawn `lag` of a step behind.
+fn over_bodies(light: Light, bodies: &mut SceneBodies, lag: f32) -> SceneFrame {
+    let mut frame = SceneFrame::new();
+    frame.camera = Camera {
+        eye: vec3(0.0, 10.0, 0.01),
+        target: Vec3::ZERO,
+        ..Camera::default()
+    };
+    frame.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+    frame.lighting.intensity = 0.0;
+    frame.lighting.ambient = 0.0;
+    frame.lighting.reflections = 0.0;
+    frame.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+    frame.lag = lag;
+    frame.push(
+        Shape::Plane,
+        instance(
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            vec3(20.0, 1.0, 20.0),
+            LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+        ),
+    );
+    frame.push_bodies(bodies);
+    frame.push_light(light);
+    frame
+}
+
+#[test]
+fn a_view_over_still_bodies_is_kept_however_far_behind_the_frame_draws() {
+    let mut k = Kit::new();
+    let light = Light::point(vec3(0.0, 1.5, 0.0), [1.0, 1.0, 1.0], 24.0, 8.0).casting();
+    let mut bodies = SceneBodies::new();
+    let cube = |x: f32| {
+        instance(
+            vec3(x, 0.5, 0.0),
+            Quat::IDENTITY,
+            vec3(0.3, 0.3, 0.3),
+            LinearStraight::new(0.5, 0.5, 0.5, 1.0),
+        )
+    };
+    bodies.put(0, Shape::Cube, MaterialId::LIT, 0, cube(1.5));
+    bodies.put(1, Shape::Cube, MaterialId::LIT, 0, cube(-1.5));
+    let first = k.draw_frame(over_bodies(light, &mut bodies, 0.0));
+    let drawn = k.r.take_scene_stats();
+    assert_eq!(
+        (drawn.shadow_views, drawn.shadow_views_kept),
+        (6, 0),
+        "{drawn:?}"
+    );
+    // Still bodies drawn another share of a step behind: every view kept.
+    let again = k.draw_frame(over_bodies(light, &mut bodies, 0.4));
+    let kept = k.r.take_scene_stats();
+    assert_eq!(
+        (kept.shadow_views_kept, kept.shadow_passes),
+        (6, 0),
+        "{kept:?}"
+    );
+    assert_eq!(first, again);
+    // A body moved: the views that see it are drawn again.
+    bodies.put(0, Shape::Cube, MaterialId::LIT, 0, cube(1.2));
+    k.draw_frame(over_bodies(light, &mut bodies, 0.0));
+    let moved = k.r.take_scene_stats();
+    assert_eq!(moved.shadow_passes, 1, "{moved:?}");
+    assert!(moved.shadow_views_kept < 6, "{moved:?}");
 }
 
 #[test]

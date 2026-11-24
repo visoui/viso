@@ -279,6 +279,15 @@ impl Sky {
     }
 
     /// A key that tells skies apart.
+    /// Whether it lights the world closely enough as `other` does to light
+    /// by `other`'s environment: the same air and strength, its sun within
+    /// the angle whose cosine is `cos` of `other`'s.
+    pub(crate) fn lights_near(&self, other: &Sky, cos: f32) -> bool {
+        self.turbidity == other.turbidity
+            && self.strength == other.strength
+            && self.sun_dir().dot(other.sun_dir()) >= cos
+    }
+
     pub(crate) fn key(&self) -> [u32; 6] {
         [
             self.sun.x.to_bits(),

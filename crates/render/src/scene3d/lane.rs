@@ -45,6 +45,7 @@ use super::Camera;
 use super::ColorLut;
 use super::Dither;
 use super::Kinds;
+use super::Sky;
 use super::clusters::LightMap;
 use super::cull::{CLUSTER_MESH_TRIANGLES, CLUSTER_ROWS, Cull, CullJob, GPU_CULL_ROWS, morton};
 use super::environment::DomeMap;
@@ -194,6 +195,22 @@ impl core::ops::DerefMut for MeshPipelines {
 
 /// How many sky environments the lane keeps built for frames that name none.
 const KEPT_SKIES: usize = 4;
+
+/// How far a sky's sun turns from one the lane lit by, as the cosine of
+/// the angle, before the light the sky gives is made again: about a degree.
+const SKY_HOLD: f32 = 0.999_85;
+
+/// How far a sky's sun may have turned from one the lane lit by, as the
+/// cosine of the angle, for that one's light to stand in while the turned
+/// sky's is made off the frame: about ten degrees. Past it the light is
+/// made at once.
+const SKY_TURNING: f32 = 0.985;
+
+/// What names the environment of `sky` among the lane's kept ones.
+fn sky_key(sky: &Sky) -> [u32; 7] {
+    let k = sky.key();
+    [1, k[0], k[1], k[2], k[3], k[4], k[5]]
+}
 
 /// The format of a shadow atlas: a packed depth in every texel.
 const SHADOW_FORMAT: TextureFormat = TextureFormat::Rgba8Data;
@@ -946,6 +963,11 @@ struct GroupCaster {
     half: [f32; 3],
     /// A body set's pages, written when the run casts.
     pages: Option<BodyPages>,
+    /// For a body set's run, the writes that last changed its pages,
+    /// folded, and whether any of their rows moved in the latest step: a
+    /// light's view of still pages is kept.
+    written: u64,
+    moves: bool,
 }
 
 /// A splat cloud that casts, for a fill's shadow tiles: its material, its
@@ -1546,6 +1568,13 @@ struct Slot {
     occlusion_blocks: Option<[BufferId; 2 + AO_LEVELS + SSR_LEVELS]>,
     /// The post chain, while the frame has one.
     post: Option<PostTargets>,
+    /// The chain the latest fill made anew in place of, kept until the next
+    /// fill: the fill that replaced it read its picture (the light it
+    /// bounced, the reflections, the water's march) before replacing it,
+    /// and a fill can run before the frame it is drawn in opens, so a
+    /// release then would let the device reclaim the picture before that
+    /// frame reads it.
+    post_replaced: Option<PostTargets>,
     /// The frame has a sky.
     sky_drawn: bool,
     /// The fills resolved since the histories were made: it picks the
@@ -1767,8 +1796,11 @@ pub(crate) struct SceneLane {
     /// Every sampler a material samples through, made once each.
     samplers: Vec<(SamplerDesc, SamplerId)>,
     /// The environments of the latest skies and lightings of frames that
-    /// named none.
-    skies: Vec<([u32; 7], Arc<Environment>)>,
+    /// named none, each with its sky.
+    skies: Vec<([u32; 7], Option<Sky>, Arc<Environment>)>,
+    /// A turned sky's environment, being made off the frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    sky_making: Option<(Sky, std::thread::JoinHandle<Environment>)>,
     slots: Vec<Option<Slot>>,
     /// The bytes of a fill's surviving instances.
     scratch: Vec<u8>,
@@ -2114,7 +2146,7 @@ impl SceneLane {
                 backend.destroy_buffer(buffer);
             }
         }
-        if let Some(chain) = state.post {
+        for chain in state.post.into_iter().chain(state.post_replaced) {
             release_post(backend, chain);
         }
         for buffer in state
@@ -4091,16 +4123,29 @@ impl SceneLane {
 
     /// The environment of `frame`'s sky, or else of its lighting's sky and
     /// ground colors, built once for the latest few.
+    /// The environment `frame` lights by: its own, or its sky's, or its
+    /// lighting's. A sky turned less than [`SKY_HOLD`] from one lit by
+    /// before lights by that one's; one turned a little further lights by
+    /// it while its own is made off the frame, so a sun crossing the sky
+    /// costs the frame nothing.
     fn environment(&mut self, frame: &SceneFrame) -> Arc<Environment> {
         if let Some(env) = &frame.environment {
             return Arc::clone(env);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self
+            .sky_making
+            .as_ref()
+            .is_some_and(|(_, h)| h.is_finished())
+        {
+            let (sky, making) = self.sky_making.take().expect("checked");
+            if let Ok(env) = making.join() {
+                self.keep_sky(sky_key(&sky), Some(sky), Arc::new(env));
+            }
+        }
         let l = &frame.lighting;
         let key = match &frame.sky {
-            Some(sky) => {
-                let k = sky.key();
-                [1, k[0], k[1], k[2], k[3], k[4], k[5]]
-            }
+            Some(sky) => sky_key(sky),
             None => [
                 0,
                 l.sky[0].to_bits(),
@@ -4111,21 +4156,49 @@ impl SceneLane {
                 l.ground[2].to_bits(),
             ],
         };
-        if let Some(i) = self.skies.iter().position(|(k, _)| *k == key) {
+        let near = |skies: &[([u32; 7], Option<Sky>, Arc<Environment>)], cos: f32| {
+            skies.iter().rposition(|(k, kept, _)| {
+                *k == key
+                    || frame
+                        .sky
+                        .is_some_and(|s| kept.is_some_and(|k| k.lights_near(&s, cos)))
+            })
+        };
+        if let Some(i) = near(&self.skies, SKY_HOLD) {
             let entry = self.skies.remove(i);
-            let env = Arc::clone(&entry.1);
+            let env = Arc::clone(&entry.2);
             self.skies.push(entry);
             return env;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(sky), Some(i)) = (frame.sky, near(&self.skies, SKY_TURNING)) {
+            if self.sky_making.is_none() {
+                self.sky_making = std::thread::Builder::new()
+                    .name("viso-sky".into())
+                    .spawn(move || Environment::from_sky(&sky))
+                    .ok()
+                    .map(|making| (sky, making));
+            }
+            if self.sky_making.is_some() {
+                return Arc::clone(&self.skies[i].2);
+            }
         }
         let env = Arc::new(match &frame.sky {
             Some(sky) => Environment::from_sky(sky),
             None => l.sky_environment(),
         });
+        self.keep_sky(key, frame.sky, Arc::clone(&env));
+        env
+    }
+
+    /// Keeps `env`, the environment of `sky` (or the lighting `key` names),
+    /// the oldest kept going past [`KEPT_SKIES`].
+    fn keep_sky(&mut self, key: [u32; 7], sky: Option<Sky>, env: Arc<Environment>) {
+        self.skies.retain(|(k, _, _)| *k != key);
         if self.skies.len() >= KEPT_SKIES {
             self.skies.remove(0);
         }
-        self.skies.push((key, Arc::clone(&env)));
-        env
+        self.skies.push((key, sky, env));
     }
 
     /// The slot whose picture is `texture`, when rendering it straight into
@@ -4447,6 +4520,9 @@ impl SceneLane {
             for r in &mut slot.retired {
                 r.check(backend);
             }
+            if let Some(chain) = slot.post_replaced.take() {
+                release_post(backend, chain);
+            }
         }
         // A traced view in place of the frame's draws.
         if let Some(mut slot) = self.slots[i].take() {
@@ -4580,22 +4656,12 @@ impl SceneLane {
                 let rect = p.rect(face, tile);
                 let shadow = SpotShadow::fit(l.position, dir, half, l.range, rect[2]);
                 let at = l.position;
-                let seen = [
-                    at.x,
-                    at.y,
-                    at.z,
-                    dir.x,
-                    dir.y,
-                    dir.z,
-                    half,
-                    l.range,
-                    slot.frame.lag,
-                ]
-                .map(f32::to_bits)
-                .into_iter()
-                .chain(rect)
-                .chain([tile, self.generation])
-                .fold(local::SEEN, local::mix);
+                let seen = [at.x, at.y, at.z, dir.x, dir.y, dir.z, half, l.range]
+                    .map(f32::to_bits)
+                    .into_iter()
+                    .chain(rect)
+                    .chain([tile, self.generation])
+                    .fold(local::SEEN, local::mix);
                 local[views] = Some(LocalView {
                     light: k,
                     shadow,
@@ -5283,6 +5349,8 @@ impl SceneLane {
                         centre: run.centre,
                         half: run.half,
                         pages: None,
+                        written: 0,
+                        moves: false,
                     });
                     for k in 0..3 {
                         caster_box.0[k] = caster_box.0[k].min(run.centre[k] - run.half[k]);
@@ -5548,6 +5616,10 @@ impl SceneLane {
                         centre,
                         half,
                         pages: Some(of(p0, p1)),
+                        written: gpu.pages[p0..p1].iter().fold(local::SEEN, |h, g| {
+                            local::mix(local::mix(h, g.boxed as u32), (g.boxed >> 32) as u32)
+                        }),
+                        moves: gpu.pages[p0..p1].iter().any(|g| g.moves),
                     });
                     for k in 0..3 {
                         caster_box.0[k] = caster_box.0[k].min(centre[k] - half[k]);
@@ -6060,7 +6132,7 @@ impl SceneLane {
             // A light's view is kept where the atlas holds it as drawn
             // before, seeing the same: its light and tile alike, and its
             // casters each where they were, none posed by joints, fading or
-            // in a body set.
+            // moving in a body set.
             let same_atlas = slot
                 .shadow
                 .is_some_and(|t| t.tile == fit.tile && t.rows == fit.rows());
@@ -6124,9 +6196,10 @@ impl SceneLane {
                 for c in &group_casters {
                     if fit.reaches(cascade, c.centre, c.half) {
                         if view.is_some() {
-                            moving |= c.pages.is_some();
+                            moving |= c.moves;
                             seen = [c.buffer.index, c.buffer.generation, c.first, c.count]
                                 .into_iter()
+                                .chain([c.written as u32, (c.written >> 32) as u32])
                                 .chain([c.mesh.index() as u32, c.material.index() as u32])
                                 .chain(c.centre.iter().chain(&c.half).map(|v| v.to_bits()))
                                 .fold(seen, local::mix);
@@ -7391,7 +7464,10 @@ impl SceneLane {
                 || c.behind.is_some() != has_glass
                 || (reads_depth && c.view_depth.is_none())
         }) {
-            release_post(backend, slot.post.take().expect("checked"));
+            if let Some(chain) = slot.post_replaced.take() {
+                release_post(backend, chain);
+            }
+            slot.post_replaced = slot.post.take();
         }
         if chained || reads_depth {
             if slot.post.is_none() {
@@ -10912,5 +10988,40 @@ mod tests {
         let mut last = SceneFrame::new();
         lane.swap(slot, &mut last);
         assert!(lane.slots[0].as_ref().unwrap().retired.len() <= RETIRED);
+    }
+
+    /// A frame under a sky whose sun stands `degrees` up from the east.
+    fn sky_frame(degrees: f32) -> SceneFrame {
+        let e = degrees.to_radians();
+        let mut frame = SceneFrame::new();
+        frame.sky = Some(Sky {
+            sun: Vec3::new(e.cos(), e.sin(), 0.0),
+            ..Sky::default()
+        });
+        frame
+    }
+
+    #[test]
+    fn a_turning_sun_lights_by_a_near_sky_while_its_own_is_made_aside() {
+        let mut lane = SceneLane::default();
+        let noon = lane.environment(&sky_frame(40.0));
+        // Turned under a degree: the same light.
+        assert!(Arc::ptr_eq(&noon, &lane.environment(&sky_frame(40.5))));
+        // Turned a few degrees: the near sky's light, its own made aside.
+        let turned = sky_frame(44.0);
+        assert!(Arc::ptr_eq(&noon, &lane.environment(&turned)));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (_, making) = lane.sky_making.take().expect("made aside");
+            let made = Arc::new(making.join().expect("made"));
+            let sky = turned.sky.expect("a sky");
+            lane.keep_sky(sky_key(&sky), Some(sky), Arc::clone(&made));
+            assert!(Arc::ptr_eq(&made, &lane.environment(&turned)));
+        }
+        // A sky far from any lit by before is made at once.
+        let dusk = lane.environment(&sky_frame(5.0));
+        assert!(!Arc::ptr_eq(&noon, &dusk));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(lane.sky_making.is_none());
     }
 }
