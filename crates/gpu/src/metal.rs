@@ -180,6 +180,9 @@ impl Drop for Adopted {
 }
 
 /// An IOSurface and a texture sampling it.
+/// A memoryless depth texture a 2D pass draws against.
+type DepthTexture = Retained<ProtocolObject<dyn MTLTexture>>;
+
 type SurfaceTexture = (
     CFRetained<IOSurfaceRef>,
     Retained<ProtocolObject<dyn MTLTexture>>,
@@ -522,7 +525,7 @@ pub struct MetalBackend {
     memoryless_depth: bool,
     /// The memoryless depth a 2D pass of each size draws against
     /// ([`Caps::depth_2d`]), the last used first.
-    depths_2d: Vec<((u32, u32), Retained<ProtocolObject<dyn MTLTexture>>)>,
+    depths_2d: Vec<((u32, u32), DepthTexture)>,
     /// The depth state of a pipeline made without a depth test, in a pass
     /// with a depth attachment: every fragment passes and none is written.
     depth_ignored: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,

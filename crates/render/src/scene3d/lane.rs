@@ -705,9 +705,10 @@ impl Programs {
 /// three corners, to the bit.
 fn faceted(vertices: &[SceneVertex], indices: &[u32]) -> bool {
     let normal = |i: u32| vertices.get(i as usize).map(|v| v.normal.map(f32::to_bits));
-    indices.chunks_exact(3).all(|t| {
-        let n = normal(t[0]);
-        n.is_some() && normal(t[1]) == n && normal(t[2]) == n
+    let (triangles, _) = indices.as_chunks::<3>();
+    triangles.iter().all(|&[a, b, c]| {
+        let n = normal(a);
+        n.is_some() && normal(b) == n && normal(c) == n
     })
 }
 

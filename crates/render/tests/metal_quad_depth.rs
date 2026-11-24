@@ -93,8 +93,10 @@ fn quads_over_their_cores_draw_what_blended_quads_draw() {
             .max()
             .unwrap_or(0);
         let off = cored
-            .chunks_exact(4)
-            .zip(blended.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(blended.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();
         assert!(
