@@ -1032,14 +1032,29 @@ impl WindowState {
         let (w, h) = gpu.size;
         gpu.renderer
             .set_surface_size([w as f32, h as f32], self.dpi.max(1.0));
-        // The scenes committed since the last frame, ahead of the draws that
-        // show them.
+        // What the scenes' fills asked the renderer to make, then the scenes
+        // committed since the last frame, ahead of the draws that show them.
+        {
+            let (renderer, backend) = (&mut gpu.renderer, &mut gpu.backend);
+            self.store.make_scene_looks(|look| match look {
+                viso_ui::SceneLook::Material(m) => Some(renderer.create_scene_material(backend, m)),
+                viso_ui::SceneLook::Particles(p) => renderer.create_scene_particles(backend, p),
+                viso_ui::SceneLook::River(r) => renderer.create_scene_river(backend, r),
+                viso_ui::SceneLook::Terrain(t) => renderer.create_scene_terrain(backend, t),
+                viso_ui::SceneLook::Splats(s) => renderer.create_scene_splats(backend, s),
+            });
+        }
         self.store.scenes_mut().sync(|sync| match sync {
             viso_ui::SceneSync::Frame(slot, frame) => gpu.renderer.swap_scene(slot, frame),
             viso_ui::SceneSync::Released(slot) => {
                 gpu.renderer.release_scene(&mut gpu.backend, slot)
             }
         });
+        // Looks no slot draws with now that the renderer holds the frames
+        // that no longer name them.
+        for id in self.store.scenes_mut().take_retired_looks() {
+            gpu.renderer.release_scene_material(&mut gpu.backend, id);
+        }
         for model in self.store.assets_mut().take_retired_models() {
             gpu.renderer.release_scene_model(&mut gpu.backend, &model);
         }

@@ -44,6 +44,7 @@ pub mod music;
 mod particles;
 pub mod ragdoll;
 pub mod rope;
+mod scenery;
 pub mod sequence;
 pub mod softs;
 pub mod soundfont;
@@ -87,6 +88,10 @@ pub use instrument::{
 };
 pub use music::{MusicCue, MusicEvent, MusicPlayer, Quantize, Score, Section, Stem};
 pub use particles::{MAX_EMITTERS, MAX_PARTICLES, ParticleSprite};
+pub use scenery::{
+    MAX_EFFECTS, MAX_MIST, MAX_TRAMPLERS, Scenery, StageEffect, StageGrass, StageMist, StageSky,
+    StageWater,
+};
 pub use sequence::{Beat, Ramp, Script, Sequence, Shot};
 pub use soundfont::{FontError, SoundFont, Zone};
 pub use spatial::{DistanceModel, Falloff, Placement};
@@ -138,6 +143,25 @@ schema_enum! {
     Particle = "viso::game::kit::Particle" {
         Spark = "spark", Smoke = "smoke", Dust = "dust", Trail = "trail",
         Fire = "fire", Confetti = "confetti", Rain = "rain", Snow = "snow",
+    }
+}
+
+schema_enum! {
+    /// A GPU particle effect an entity gives off: rising smoke, flames,
+    /// sparks, drifting dust.
+    Effect = "viso::game::kit::Effect" {
+        Smoke = "smoke", Fire = "fire", Sparks = "sparks", Dust = "dust",
+    }
+}
+
+schema_enum! {
+    /// What a body's surface is made of past its color: `plain` as drawn
+    /// by default, `matte` without a highlight, `glass` clear and
+    /// refracting, `metal` polished, `car_paint` coated with flakes,
+    /// `glow` lit from within.
+    Finish = "viso::game::kit::Finish" {
+        Plain = "plain", Matte = "matte", Glass = "glass", Metal = "metal",
+        CarPaint = "car_paint", Glow = "glow",
     }
 }
 
@@ -319,7 +343,7 @@ const fn simulation(f: NativeFunction) -> NativeFunction {
     f.reproducible(Determinism::CrossPlatform).reaches_all()
 }
 
-static KIT_METHODS: [NativeFunction; 104] = [
+static KIT_METHODS: [NativeFunction; 122] = [
     simulation(
         viso_behavior::native!(action "terrain" |_cx, this: Obj<Kit>, terrain: Terrain| -> i64 {
             if terrain.fixed_sun().is_some() {
@@ -489,6 +513,89 @@ static KIT_METHODS: [NativeFunction; 104] = [
     .presentation(),
     viso_behavior::native!(action "stop_emit" |_cx, this: Obj<Kit>, id: EntityId| -> () {
         this.stage().stop_emit(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "water" |_cx, this: Obj<Kit>, level: f64, swell: f64| -> () {
+        this.stage().scenery_mut().set_water(level, swell)
+    })
+    .presentation(),
+    viso_behavior::native!(action "clear_water" |_cx, this: Obj<Kit>| -> () {
+        this.stage().scenery_mut().clear_water();
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "grass" |_cx, this: Obj<Kit>, layer: i64, density: f64, height: f64| -> () {
+        this.stage().scenery_mut().set_grass(layer, density, height)
+    })
+    .presentation(),
+    viso_behavior::native!(action "clear_grass" |_cx, this: Obj<Kit>| -> () {
+        this.stage().scenery_mut().clear_grass();
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "trample" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().scenery_mut().trample(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "untrample" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().scenery_mut().untrample(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "mist" |_cx, this: Obj<Kit>, at: Vec3, half: Vec3, density: f64, color: Vec3| -> () {
+        this.stage().scenery_mut().add_mist(at, half, density, color)
+    })
+    .presentation(),
+    viso_behavior::native!(action "clear_mist" |_cx, this: Obj<Kit>| -> () {
+        this.stage().scenery_mut().clear_mist();
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "sky" |_cx, this: Obj<Kit>, sun: Vec3, stars: f64| -> () {
+        this.stage().scenery_mut().set_sky(sun, stars)
+    })
+    .presentation(),
+    viso_behavior::native!(action "clear_sky" |_cx, this: Obj<Kit>| -> () {
+        this.stage().scenery_mut().clear_sky();
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "reflections" |_cx, this: Obj<Kit>, strength: f64| -> () {
+        this.stage().scenery_mut().set_reflections(strength)
+    })
+    .presentation(),
+    viso_behavior::native!(action "bounce" |_cx, this: Obj<Kit>, strength: f64| -> () {
+        this.stage().scenery_mut().set_bounce(strength)
+    })
+    .presentation(),
+    viso_behavior::native!(action "shafts" |_cx, this: Obj<Kit>, strength: f64| -> () {
+        this.stage().scenery_mut().set_shafts(strength)
+    })
+    .presentation(),
+    viso_behavior::native!(action "auto_exposure" |_cx, this: Obj<Kit>, on: bool| -> () {
+        this.stage().scenery_mut().set_auto_exposure(on);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "casting" |_cx, this: Obj<Kit>, id: EntityId, on: bool| -> () {
+        this.stage().scenery_mut().set_casting(id, on);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "effect" |_cx, this: Obj<Kit>, id: EntityId, effect: Effect| -> () {
+        this.stage().scenery_mut().set_effect(id, effect);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "stop_effect" |_cx, this: Obj<Kit>, id: EntityId| -> () {
+        this.stage().scenery_mut().stop_effect(id);
+        Ok(())
+    })
+    .presentation(),
+    viso_behavior::native!(action "finish" |_cx, this: Obj<Kit>, id: EntityId, finish: Finish| -> () {
+        this.stage().scenery_mut().set_finish(id, finish);
         Ok(())
     })
     .presentation(),
@@ -1132,6 +1239,8 @@ pub static KIT: NativeLibrary = NativeLibrary {
         NativeType::enumeration("Model", Model::VARIANTS),
         NativeType::enumeration("Prefab", Prefab::VARIANTS),
         NativeType::enumeration("Particle", Particle::VARIANTS),
+        NativeType::enumeration("Effect", Effect::VARIANTS),
+        NativeType::enumeration("Finish", Finish::VARIANTS),
         NativeType::enumeration("Sfx", Sfx::VARIANTS),
         NativeType::enumeration("Wave", Wave::VARIANTS),
         NativeType::enumeration("HapticSpot", HapticSpot::VARIANTS),

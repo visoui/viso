@@ -645,6 +645,8 @@ pub struct Stage {
     softs: Softs,
     /// Scratch: the distance fields the soft props are pushed out of.
     fields: Vec<super::softs::PlacedField>,
+    /// What the world looks like past its bodies.
+    scenery: super::Scenery,
 }
 
 impl Stage {
@@ -762,6 +764,17 @@ impl Stage {
     /// The wind, in m/s.
     pub fn wind(&self) -> [f32; 3] {
         self.wind
+    }
+
+    /// What the world looks like past its bodies: water, grass, mist, the
+    /// sky, the light's reach, the GPU effects and the surfaces' finish.
+    pub fn scenery(&self) -> &super::Scenery {
+        &self.scenery
+    }
+
+    /// [`scenery`](Self::scenery), to change.
+    pub fn scenery_mut(&mut self) -> &mut super::Scenery {
+        &mut self.scenery
     }
 
     /// Sets the wind, held until set again; one not finite or stronger than
@@ -886,6 +899,15 @@ impl Stage {
     /// The lights to draw this frame.
     pub fn lights(&self) -> impl Iterator<Item = &StageLight> {
         self.lights.iter().filter(|l| l.placed).map(|l| &l.light)
+    }
+
+    /// The lights to draw this frame, each with whether it casts shadows:
+    /// a spot always, a point light on an entity the scenery has cast.
+    pub fn lights_casting(&self) -> impl Iterator<Item = (StageLight, bool)> + '_ {
+        self.lights.iter().filter(|l| l.placed).map(|l| {
+            let cast = l.light.cone.is_some() || l.on.is_some_and(|e| self.scenery.casts(e));
+            (l.light, cast)
+        })
     }
 
     /// The bars to draw this frame.
@@ -1646,6 +1668,7 @@ impl Stage {
             }
         }
         self.particles.advance(dt, world, alpha);
+        self.scenery.end_frame(dt, world, alpha);
         // A burst lands on what stands under its point as it starts.
         self.debris.start(dt, |at| {
             world.ground_under(at, GROUND_REACH, |e| world.is_character(e))

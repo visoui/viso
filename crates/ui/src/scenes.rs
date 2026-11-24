@@ -35,6 +35,12 @@
 //! scaled with its height, so an orthographic camera's world maps onto it
 //! the same way at every size. Its images sample textures the slot's node
 //! holds as it holds models ([`SceneModels::texture`]).
+//!
+//! What the renderer makes for a fill to draw with beside models — a
+//! material, a particle look, a river, a terrain, a splat cloud — a fill asks
+//! for by what it is ([`SceneModels::look`]): the window keeps one of each
+//! look its slots draw with, made by the facade before the frames are handed
+//! over and released once no slot's fill draws with it.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -46,7 +52,7 @@ use crate::NodeId;
 use crate::asset::{Asset, AssetTable};
 use crate::node::NodeArena;
 use viso_render::asset::ResourceId;
-use viso_render::scene3d::SceneMesh;
+use viso_render::scene3d::{Material, MaterialId, Particles, River, SceneMesh, Splats, Terrain};
 use viso_render::{Primitive, Rect, Rgba, TextureId};
 
 struct Entry {
@@ -66,11 +72,112 @@ struct Entry {
     used: Vec<ResourceId>,
     /// The models a fill no longer drew, for its node to let go of.
     dropped: Vec<ResourceId>,
+    /// The looks its fills draw with, and those the last fill asked for,
+    /// by their place in the window's table.
+    looks: Vec<u32>,
+    used_looks: Vec<u32>,
     /// The labels the last fill showed, and the text nodes that draw them
     /// with what each shows.
     labels: Vec<SceneLabel>,
     label_nodes: Vec<(NodeId, Option<SceneLabel>)>,
     overlay: SceneOverlay,
+}
+
+/// What a window's renderer makes for a fill to draw with: each is drawn by
+/// the [`MaterialId`] [`SceneModels::look`] hands back. Two looks are the
+/// same look when their values are equal, or, for a terrain and a splat
+/// cloud, when they share their data.
+#[derive(Debug, Clone)]
+pub enum SceneLook {
+    /// A material for meshes and shapes.
+    Material(Material),
+    /// A look GPU particle emitters draw in.
+    Particles(Particles),
+    /// Running water for a river's surface.
+    River(River),
+    /// A terrain's layers blended by its splat map.
+    Terrain(Arc<Terrain>),
+    /// A cloud of Gaussian splats.
+    Splats(Arc<Splats>),
+}
+
+impl SceneLook {
+    fn same(&self, other: &SceneLook) -> bool {
+        match (self, other) {
+            (SceneLook::Material(a), SceneLook::Material(b)) => a == b,
+            (SceneLook::Particles(a), SceneLook::Particles(b)) => a == b,
+            (SceneLook::River(a), SceneLook::River(b)) => a == b,
+            (SceneLook::Terrain(a), SceneLook::Terrain(b)) => Arc::ptr_eq(a, b),
+            (SceneLook::Splats(a), SceneLook::Splats(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// A look the window keeps, while some slot draws with it.
+struct LookEntry {
+    look: SceneLook,
+    /// What the renderer made of it; `None` before, or when it could not.
+    id: Option<MaterialId>,
+    /// Whether the renderer was asked to make it.
+    made: bool,
+    /// How many slots draw with it.
+    holders: u32,
+    /// The slots that asked for it before it was made, to draw it once it is.
+    waiting: Vec<SceneSlot>,
+}
+
+/// The looks a window's slots draw with.
+#[derive(Default)]
+struct SceneLooks {
+    entries: Vec<Option<LookEntry>>,
+    /// What the renderer made of looks no slot draws with any more.
+    retired: Vec<MaterialId>,
+}
+
+impl SceneLooks {
+    /// The place of `look` in the table, entered if it is new.
+    fn place(&mut self, look: &SceneLook) -> u32 {
+        if let Some(at) = self
+            .entries
+            .iter()
+            .position(|e| e.as_ref().is_some_and(|e| e.look.same(look)))
+        {
+            return at as u32;
+        }
+        let entry = LookEntry {
+            look: look.clone(),
+            id: None,
+            made: false,
+            holders: 0,
+            waiting: Vec::new(),
+        };
+        match self.entries.iter().position(Option::is_none) {
+            Some(at) => {
+                self.entries[at] = Some(entry);
+                at as u32
+            }
+            None => {
+                self.entries.push(Some(entry));
+                (self.entries.len() - 1) as u32
+            }
+        }
+    }
+
+    /// One slot fewer draws with the look at `at`: retired when none does.
+    fn let_go(&mut self, at: u32) {
+        let Some(slot) = self.entries.get_mut(at as usize) else {
+            return;
+        };
+        let Some(entry) = slot else { return };
+        entry.holders = entry.holders.saturating_sub(1);
+        if entry.holders == 0 {
+            if let Some(id) = entry.id {
+                self.retired.push(id);
+            }
+            *slot = None;
+        }
+    }
 }
 
 /// The flat drawing a fill shows over its scene, under its labels: its
@@ -218,6 +325,10 @@ pub struct SceneModels<'a> {
     held: &'a [ResourceId],
     asked: &'a mut Vec<Asset>,
     used: &'a mut Vec<ResourceId>,
+    slot: SceneSlot,
+    looks: &'a mut SceneLooks,
+    held_looks: &'a mut Vec<u32>,
+    used_looks: &'a mut Vec<u32>,
 }
 
 impl SceneModels<'_> {
@@ -258,6 +369,28 @@ impl SceneModels<'_> {
         self.assets.texture(asset.id).map(|(_, t)| t)
     }
 
+    /// What the window's renderer made of `look`, to draw with: `None`
+    /// until it is made (the slot is reset then, so the fill draws it) and
+    /// for a look the renderer cannot make. The slot draws with it from the
+    /// end of the fill on: a fill that reports a change asks for every look
+    /// it draws with, and the window lets go of those no slot asked for.
+    /// Ask once a fill for each look, and reuse what it hands back.
+    pub fn look(&mut self, look: &SceneLook) -> Option<MaterialId> {
+        let at = self.looks.place(look);
+        if !self.used_looks.contains(&at) {
+            self.used_looks.push(at);
+        }
+        let entry = self.looks.entries[at as usize].as_mut()?;
+        if !self.held_looks.contains(&at) {
+            self.held_looks.push(at);
+            entry.holders += 1;
+        }
+        if !entry.made && !entry.waiting.contains(&self.slot) {
+            entry.waiting.push(self.slot);
+        }
+        entry.id
+    }
+
     fn ask(&mut self, asset: &Asset) {
         if !self.used.contains(&asset.id) {
             self.used.push(asset.id);
@@ -294,6 +427,8 @@ pub struct SceneSlots {
     committed: Vec<(NodeId, u64)>,
     /// The nodes whose drawing a fill moved, for them to mark `TRANSFORM`.
     moved: Vec<NodeId>,
+    /// The looks the slots draw with.
+    looks: SceneLooks,
 }
 
 impl std::fmt::Debug for SceneSlots {
@@ -356,6 +491,8 @@ impl SceneSlots {
             asked: Vec::new(),
             used: Vec::new(),
             dropped: Vec::new(),
+            looks: Vec::new(),
+            used_looks: Vec::new(),
             labels: Vec::new(),
             label_nodes: Vec::new(),
             overlay: SceneOverlay::default(),
@@ -376,6 +513,9 @@ impl SceneSlots {
         match self.entries.get_mut(slot.0 as usize).and_then(Option::take) {
             Some(entry) => {
                 self.released.push(slot);
+                for at in entry.looks {
+                    self.looks.let_go(at);
+                }
                 entry.models
             }
             None => Vec::new(),
@@ -444,6 +584,11 @@ impl SceneSlots {
     /// filler draws it afresh for the next renderer.
     pub fn forget_renderer(&mut self) {
         self.released.clear();
+        self.looks.retired.clear();
+        for entry in self.looks.entries.iter_mut().flatten() {
+            entry.id = None;
+            entry.made = false;
+        }
         for entry in self.entries.iter_mut().flatten() {
             entry.fresh = true;
             entry.unsent = false;
@@ -497,6 +642,7 @@ impl SceneSlots {
                 continue;
             }
             entry.used.clear();
+            entry.used_looks.clear();
             let target = SceneTarget {
                 slot: SceneSlot(at as u32),
                 frame: &mut entry.frame,
@@ -507,6 +653,10 @@ impl SceneSlots {
                     held: &entry.models,
                     asked: &mut entry.asked,
                     used: &mut entry.used,
+                    slot: SceneSlot(at as u32),
+                    looks: &mut self.looks,
+                    held_looks: &mut entry.looks,
+                    used_looks: &mut entry.used_looks,
                 },
                 labels: &mut entry.labels,
                 overlay: &mut entry.overlay,
@@ -528,12 +678,22 @@ impl SceneSlots {
                     models,
                     used,
                     dropped,
+                    looks,
+                    used_looks,
                     ..
                 } = entry;
                 models.retain(|id| {
                     let keep = used.contains(id);
                     if !keep {
                         dropped.push(*id);
+                    }
+                    keep
+                });
+                let table = &mut self.looks;
+                looks.retain(|&at| {
+                    let keep = used_looks.contains(&at);
+                    if !keep {
+                        table.let_go(at);
                     }
                     keep
                 });
@@ -559,6 +719,35 @@ impl SceneSlots {
             }
             dropped.extend(entry.dropped.drain(..).map(|id| (entry.node, id)));
         }
+    }
+
+    /// Has `make` make each look a slot asked for that the renderer has not
+    /// made, resetting the slots that wait for it and returning their
+    /// nodes, for them to paint again.
+    pub(crate) fn make_looks(
+        &mut self,
+        make: &mut dyn FnMut(&SceneLook) -> Option<MaterialId>,
+        reset: &mut Vec<NodeId>,
+    ) {
+        for entry in self.looks.entries.iter_mut().flatten() {
+            if entry.made {
+                continue;
+            }
+            entry.made = true;
+            entry.id = make(&entry.look);
+            for slot in entry.waiting.drain(..) {
+                if let Some(Some(e)) = self.entries.get_mut(slot.0 as usize) {
+                    e.fresh = true;
+                    reset.push(e.node);
+                }
+            }
+        }
+    }
+
+    /// What the renderer made of the looks no slot draws with any more, for
+    /// it to release.
+    pub fn take_retired_looks(&mut self) -> std::vec::Drain<'_, MaterialId> {
+        self.looks.retired.drain(..)
     }
 
     /// Lends `slot` the text nodes `nodes` to draw its labels with, in
@@ -802,5 +991,91 @@ mod tests {
             "the crate is drawn no more"
         );
         assert_eq!(fill(&mut scenes, &[&crate_, &barrel], true), (1, vec![]));
+    }
+
+    /// A fill under `node` that asks for `looks` and returns what each
+    /// gave, drawing anew when `drew`.
+    fn ask_looks(
+        scenes: &mut SceneSlots,
+        arena: &NodeArena,
+        node: NodeId,
+        looks: &[SceneLook],
+        drew: bool,
+    ) -> Vec<Option<MaterialId>> {
+        let assets = AssetTable::default();
+        let mut got = Vec::new();
+        scenes.fill_under(arena, &assets, node, &mut |mut t| {
+            got = looks.iter().map(|l| t.models.look(l)).collect();
+            drew
+        });
+        got
+    }
+
+    #[test]
+    fn a_look_two_slots_ask_for_is_made_once_and_both_draw_again() {
+        let mut arena = NodeArena::new();
+        let (root, a, b) = (arena.alloc(), arena.alloc(), arena.alloc());
+        arena.append_child(root, a);
+        arena.append_child(root, b);
+        let mut scenes = SceneSlots::default();
+        let (sa, sb) = (scenes.take(a), scenes.take(b));
+        let glass = SceneLook::Material(Material::glass([1.0; 3]));
+        assert_eq!(
+            ask_looks(
+                &mut scenes,
+                &arena,
+                root,
+                std::slice::from_ref(&glass),
+                true
+            ),
+            [None],
+            "not made yet"
+        );
+        let (mut made, mut reset) = (0, Vec::new());
+        scenes.make_looks(
+            &mut |_| {
+                made += 1;
+                Some(MaterialId::MATTE)
+            },
+            &mut reset,
+        );
+        assert_eq!(made, 1, "one look for both slots");
+        assert!(
+            reset.len() == 2 && reset.contains(&a) && reset.contains(&b),
+            "both waited and draw again"
+        );
+        assert!(scenes.entries[sa.0 as usize].as_ref().unwrap().fresh);
+        assert!(scenes.entries[sb.0 as usize].as_ref().unwrap().fresh);
+        assert_eq!(
+            ask_looks(&mut scenes, &arena, a, std::slice::from_ref(&glass), true),
+            [Some(MaterialId::MATTE)]
+        );
+        reset.clear();
+        scenes.make_looks(&mut |_| unreachable!("made already"), &mut reset);
+        assert!(reset.is_empty());
+    }
+
+    #[test]
+    fn a_look_no_drawing_fill_asks_for_is_retired() {
+        let mut arena = NodeArena::new();
+        let (root, a, b) = (arena.alloc(), arena.alloc(), arena.alloc());
+        arena.append_child(root, a);
+        arena.append_child(root, b);
+        let mut scenes = SceneSlots::default();
+        let (_, sb) = (scenes.take(a), scenes.take(b));
+        let fire = SceneLook::Particles(Particles::fire());
+        ask_looks(&mut scenes, &arena, root, std::slice::from_ref(&fire), true);
+        scenes.make_looks(&mut |_| Some(MaterialId::LIT), &mut Vec::new());
+        let retired = |scenes: &mut SceneSlots| scenes.take_retired_looks().collect::<Vec<_>>();
+        // A fill that drew nothing anew keeps what it drew with.
+        ask_looks(&mut scenes, &arena, a, &[], false);
+        assert!(retired(&mut scenes).is_empty());
+        // One slot draws without it; the other still holds it.
+        ask_looks(&mut scenes, &arena, a, &[], true);
+        assert!(retired(&mut scenes).is_empty(), "b draws with it");
+        scenes.leave(sb);
+        assert_eq!(retired(&mut scenes), [MaterialId::LIT], "no slot holds it");
+        // Asked again, it is made anew.
+        assert_eq!(ask_looks(&mut scenes, &arena, a, &[fire], true), [None]);
     }
 }

@@ -971,3 +971,75 @@ fn grid_step_equals_testing_every_pair(statics: bool) {
         assert!(!began_fast.is_empty(), "seed {seed} met no contact");
     }
 }
+
+#[test]
+fn the_scenery_takes_only_what_it_can_draw() {
+    use kit::Scenery;
+    let mut s = Scenery::default();
+    assert!(s.set_water(1.0, 2.0).is_err(), "a swell past an open sea");
+    assert!(s.set_water(f64::NAN, 0.5).is_err());
+    assert!(s.set_grass(4, 60.0, 0.5).is_err(), "no fifth terrain layer");
+    assert!(s.set_grass(0, 0.0, 0.5).is_err());
+    assert!(s.set_grass(0, 60.0, 5.0).is_err());
+    let at = Vec3::new(0.0, 1.0, 0.0);
+    assert!(
+        s.add_mist(at, Vec3::new(1.0, 0.0, 1.0), 0.1, Vec3::ONE)
+            .is_err()
+    );
+    assert!(s.add_mist(at, Vec3::ONE, -0.1, Vec3::ONE).is_err());
+    assert!(s.set_sky(Vec3::ZERO, 0.0).is_err(), "a sun somewhere");
+    assert!(s.set_reflections(1.5).is_err());
+    assert!(s.water().is_none() && s.grass().is_none() && s.mist().is_empty());
+    assert!(!s.animates());
+
+    let before = s.revision();
+    s.set_water(1.0, 0.25).expect("water");
+    s.set_sky(Vec3::new(0.0, 2.0, 0.0), 0.5).expect("a sky");
+    assert_eq!(
+        s.sky().map(|k| k.sun),
+        Some(Vec3::new(0.0, 1.0, 0.0)),
+        "made a unit"
+    );
+    assert!(s.revision() > before && s.animates());
+    for k in 0..kit::MAX_MIST + 1 {
+        s.add_mist(Vec3::new(k as f32, 0.0, 0.0), Vec3::ONE, 0.1, Vec3::ONE)
+            .expect("mist");
+    }
+    assert_eq!(s.mist().len(), kit::MAX_MIST);
+    assert_eq!(s.mist()[0].centre.x, 1.0, "the oldest went");
+}
+
+#[test]
+fn an_effect_follows_its_entity_and_goes_with_it() {
+    use kit::{Effect, Finish, Scenery};
+    let world = GameWorld::new(3);
+    let block = spawn_block(&world, 0, [1.0, 2.0, 3.0]);
+    world.commit();
+    let mut s = Scenery::default();
+    s.set_effect(block, Effect::Fire);
+    s.set_casting(block, true);
+    s.set_finish(block, Finish::Glass);
+    s.trample(block);
+    assert_eq!(s.effects().count(), 0, "not placed before a frame");
+    s.end_frame(0.5, &world, 1.0);
+    let placed: Vec<_> = s.effects().map(|e| (e.effect, e.at, e.started)).collect();
+    assert_eq!(
+        placed,
+        [(Effect::Fire, Some(Vec3::new(1.0, 2.0, 3.0)), 0.0)]
+    );
+    assert_eq!(s.trampled(), [Vec3::new(1.0, 2.0, 3.0)]);
+    // The same effect again keeps its age; another starts over.
+    s.set_effect(block, Effect::Fire);
+    assert_eq!(s.effects().next().map(|e| e.started), Some(0.0));
+    s.set_effect(block, Effect::Smoke);
+    assert_eq!(s.effects().next().map(|e| e.started), Some(0.5));
+    assert!(s.casts(block) && s.finish(block) == Finish::Glass && s.has_finishes());
+
+    hook(&world, 0, |w| w.remove(block).expect("open"));
+    world.commit();
+    s.end_frame(0.5, &world, 1.0);
+    assert_eq!(s.effects().count(), 0);
+    assert!(s.trampled().is_empty());
+    assert!(!s.casts(block) && s.finish(block) == Finish::Plain && !s.has_finishes());
+    assert_eq!(s.clock(), 1.0);
+}

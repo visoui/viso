@@ -4651,6 +4651,23 @@ impl NodeStore {
         Ok(())
     }
 
+    /// Has `make` make each look a scene fill asked for
+    /// ([`SceneModels::look`](crate::scenes::SceneModels::look)) that the
+    /// window's renderer has not made, and resets the scenes waiting for it,
+    /// for their fillers to draw with it.
+    pub fn make_scene_looks(
+        &mut self,
+        mut make: impl FnMut(&crate::scenes::SceneLook) -> Option<viso_render::scene3d::MaterialId>,
+    ) {
+        let mut reset = Vec::new();
+        self.scenes.make_looks(&mut make, &mut reset);
+        for node in reset {
+            if self.arena.is_live(node) {
+                self.mark_dirty(node, DirtyClass::PAINT);
+            }
+        }
+    }
+
     /// Resets the scenes whose nodes hold `resource`, for their fillers to
     /// draw it now that it is resident.
     fn reset_scenes_holding(&mut self, resource: ResourceId) {

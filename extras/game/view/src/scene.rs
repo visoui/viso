@@ -678,8 +678,14 @@ pub struct WorldScene {
     /// The entities their ragdolls' bodies pose.
     ragdolls: crate::ragdoll::Ragdolls,
     shapes: Vec<DebugShape>,
-    lights: Vec<StageLight>,
+    /// The lights as last drawn, each with whether it casts shadows.
+    lights: Vec<(StageLight, bool)>,
     bars: Vec<StageBar>,
+    /// What the renderer made of the finishes and effects drawn with, the
+    /// grass grown and the scenery's revision as last drawn.
+    looks: crate::scenery::Looks,
+    grass: crate::scenery::GrassCache,
+    scenery: Option<u64>,
     camera: Option<CameraView>,
     /// What the picture went through, and how it was graded.
     post: PostLevel,
@@ -1480,7 +1486,9 @@ impl WorldScene {
         }
         // Every row anew when they change material or sockets.
         let sockets = stage.sockets();
+        let looks = crate::scenery::Looks::ask(stage.scenery(), models.as_mut());
         let rewrite = self.rows_flat != Some(view.flat)
+            || looks != self.looks
             || sockets
                 .iter()
                 .any(|s| self.rows_sockets.binary_search(&s.on).is_err())
@@ -1489,6 +1497,7 @@ impl WorldScene {
                 .iter()
                 .any(|&on| !sockets.iter().any(|s| s.on == on));
         if rewrite {
+            self.looks = looks;
             self.rows_flat = Some(view.flat);
             self.rows_sockets.clear();
             self.rows_sockets.extend(sockets.iter().map(|s| s.on));
@@ -1530,7 +1539,12 @@ impl WorldScene {
                 ..latest
             };
             let m = slots.motion(slot);
-            let (material, cell) = (material(view.flat), cluster(slot.cell()));
+            let finish = match view.flat {
+                true => None,
+                false => self.looks.finish(stage.scenery().finish(slot.id)),
+            };
+            let material = finish.unwrap_or(material(view.flat));
+            let cell = cluster(slot.cell());
             let mut n = 0;
             let rows = &mut self.rows;
             instances(&latest, |shape, mut instance| {
@@ -1568,7 +1582,7 @@ impl WorldScene {
         let same_softs = self.softs.len() == stage.softs().count()
             && self.softs.iter().zip(stage.softs()).all(|(d, s)| d.is(s));
         let same_shapes = self.shapes.iter().eq(stage.debug_shapes());
-        let same_lights = self.lights.iter().eq(stage.lights());
+        let same_lights = self.lights.iter().copied().eq(stage.lights_casting());
         let same_bars = self.bars.iter().eq(stage.bars());
         // A paused game's animations hold still.
         let dt = if scheduler.clock().paused() {
@@ -1607,6 +1621,8 @@ impl WorldScene {
             && !self.passes_moved
             && same_shapes
             && same_lights
+            && self.scenery == Some(stage.scenery().revision())
+            && !stage.scenery().animates()
             && same_bars
             && same_animated
             && !animating
@@ -1700,7 +1716,7 @@ impl WorldScene {
         }
         if !same_lights {
             self.lights.clear();
-            self.lights.extend(stage.lights().copied());
+            self.lights.extend(stage.lights_casting());
         }
         if !same_bars {
             self.bars.clear();
@@ -1968,10 +1984,20 @@ impl WorldScene {
         }
         // A flat view draws unlit.
         if !view.flat {
-            for l in &self.lights {
-                frame.push_light(light_of(l));
+            for (l, cast) in &self.lights {
+                frame.push_light(light_of(l, *cast));
             }
         }
+        self.scenery = Some(stage.scenery().revision());
+        crate::scenery::apply(
+            frame,
+            stage.scenery(),
+            stage.wind(),
+            view.flat,
+            scheduler.world(),
+            &mut self.grass,
+            &self.looks,
+        );
         true
     }
 
@@ -2268,14 +2294,14 @@ fn looked(post: Post, look: &StageLook) -> Post {
     }
 }
 
-/// The scene light a stage light draws as.
-fn light_of(l: &StageLight) -> Light {
+/// The scene light a stage light draws as, casting shadows when `cast`.
+fn light_of(l: &StageLight, cast: bool) -> Light {
     let light = Light::point(l.at, l.color, l.intensity, l.range);
-    match l.cone {
-        // A stage's spots cast, the brightest few the frame lights with.
-        Some(c) => light.spot(c.direction, c.inner, c.outer).casting(),
+    let light = match l.cone {
+        Some(c) => light.spot(c.direction, c.inner, c.outer),
         None => light,
-    }
+    };
+    if cast { light.casting() } else { light }
 }
 
 /// Makes what the resident static cells draw: a cell resident as it
@@ -2506,11 +2532,15 @@ pub(crate) fn fill_viewport(
     asset: &dyn Fn(ResourceId) -> Option<Asset>,
 ) -> bool {
     let adaptive = scheduler.stage().quality() == StageQuality::Adaptive;
-    let work = if adaptive {
+    let reporting = crate::report::on();
+    let work = if adaptive || reporting {
         target.frame_work()
     } else {
         FrameWork::default()
     };
+    if reporting {
+        crate::report::record(dt, work);
+    }
     let Some(viewport) = target
         .state
         .as_mut()
@@ -3922,6 +3952,68 @@ system Graded implements QuickGame {
     /// The stage's lights light a lit view, a spot with its cone, and a
     /// fill whose lights did not change draws nothing new.
     #[test]
+    fn the_stages_scenery_draws_on_a_lit_view_and_not_on_a_flat_one() {
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let mut game = Scheduler::new(vm).expect("a game");
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        assert!(scene.fill(&game, None, &mut frame));
+        assert!(frame.water.is_none() && frame.sky.is_none() && frame.fog_volumes.is_empty());
+        assert!(
+            !scene.fill(&game, None, &mut frame),
+            "a still stage draws nothing new"
+        );
+        {
+            let mut stage = game.stage_mut();
+            let s = stage.scenery_mut();
+            s.set_water(1.5, 0.0).expect("water");
+            s.add_mist(Vec3::ZERO, Vec3::ONE, 0.05, Vec3::ONE)
+                .expect("mist");
+            s.set_sky(vec3(0.0, 1.0, 0.0), 0.0).expect("a sky");
+            s.set_reflections(0.8).expect("reflections");
+            s.set_bounce(0.5).expect("bounce");
+            s.set_auto_exposure(true);
+        }
+        assert!(scene.fill(&game, None, &mut frame));
+        assert_eq!(frame.water.map(|w| w.level), Some(1.5));
+        assert_eq!(frame.fog_volumes.len(), 1);
+        assert!(
+            frame.post.shafts.on() && frame.post.shafts.froxels,
+            "lit by froxels"
+        );
+        assert!(frame.sky.is_some());
+        assert_eq!(frame.lighting.screen_reflections.strength, 0.8);
+        assert_eq!(frame.lighting.gi.strength, 0.5);
+        assert_eq!(frame.post.exposure, viso_render::scene3d::AutoExposure::EYE);
+        assert!(
+            scene.fill(&game, None, &mut frame),
+            "the water moves of itself"
+        );
+        let flat = CameraView {
+            flat: true,
+            ..game.stage().view()
+        };
+        assert!(scene.fill(&game, Some(flat), &mut frame));
+        assert!(frame.water.is_none() && frame.sky.is_none() && frame.fog_volumes.is_empty());
+    }
+
+    #[test]
     fn the_stage_lights_light_a_lit_view() {
         let source = "
 import viso::game::quick::{QuickGame, QuickStart, QuickFrame};
@@ -3970,16 +4062,21 @@ system Lamps implements QuickGame {
             inner: 0.2,
             outer: 0.5,
         };
-        let spot = light_of(&StageLight {
+        let lamp = StageLight {
             at: Vec3::ZERO,
             color: [1.0; 3],
             intensity: 1.0,
             range: 4.0,
             cone: Some(cone),
-        });
+        };
+        let spot = light_of(&lamp, true);
+        assert!(
+            !light_of(&lamp, false).shadow,
+            "a light set not to cast does not"
+        );
         let want = Light::point(Vec3::ZERO, [1.0; 3], 1.0, 4.0)
             .spot(cone.direction, 0.2, 0.5)
             .casting();
-        assert_eq!(spot, want, "a stage's spot casts");
+        assert_eq!(spot, want, "a casting spot casts");
     }
 }
