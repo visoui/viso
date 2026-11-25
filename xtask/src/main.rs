@@ -622,6 +622,28 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                 dev: &[],
             },
         ),
+        // PDF documents of views, an optional extra over the facade: the
+        // paged capture they are written from, the primitives they draw and
+        // the glyph rasterizer for the fonts they embed. Its viewer goldens
+        // compare through the image snapshots.
+        (
+            "viso-pdf",
+            Allowed {
+                dir: "extras/pdf",
+                deps: &["viso"],
+                dev: &["viso", "viso-image"],
+            },
+        ),
+        // The platform's web view shown over a node, an optional extra over
+        // the facade's native views and the services' replies.
+        (
+            "viso-webview",
+            Allowed {
+                dir: "extras/webview",
+                deps: &["viso"],
+                dev: &["viso"],
+            },
+        ),
         // The WOFF2 decompressor, a standalone library its callers run
         // before they hand a font over.
         (

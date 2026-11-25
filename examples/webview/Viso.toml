@@ -1,0 +1,5 @@
+[package]
+name = "webview"
+
+[package.permissions]
+network = "Loads the pages it shows"

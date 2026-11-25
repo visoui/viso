@@ -1,0 +1,32 @@
+[package]
+name = "viso-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "PDF documents of Viso views: laid out on pages, drawn as vectors, text as embedded outlines"
+keywords = ["viso", "pdf", "export", "document", "vector"]
+readme = "README.md"
+
+
+[dependencies]
+# The paged capture the documents are written from, and the primitive types
+# they draw. The glyph rasterizer draws the platform's fonts the text is set
+# in; the app chooses the rest.
+viso = { workspace = true, default-features = false, features = ["rasterizer"] }
+miniz_oxide = { workspace = true }
+# The font programs a document embeds, and the faces standing in for those
+# it does not: their outlines, metrics and maps.
+ttf-parser = { workspace = true }
+# The hashes of the standard security handler's AES-256 revisions.
+sha2 = "0.10"
+
+
+[dev-dependencies]
+# The headless frame loop the export and viewer tests drive, and the
+# snapshots the viewer's goldens compare.
+viso = { workspace = true, default-features = false, features = ["rasterizer", "headless"] }
+viso-image = { workspace = true }
+
+[lints]
+workspace = true

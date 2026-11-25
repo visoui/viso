@@ -1,0 +1,114 @@
+[package]
+name = "viso-webview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A browser for Viso apps: the platform's web view shown over a node"
+keywords = ["viso", "webview", "browser", "web", "native"]
+readme = "README.md"
+
+# Android: the Java half compiled into a dex the crate embeds.
+[build-dependencies]
+android-build = "0.1.4"
+
+[dependencies]
+viso = { workspace = true, default-features = false }
+
+# android.webkit.WebView through JNI by hand; the VM from `ndk-context`, the
+# framework's Activity from the symbols its platform layer exports.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"
+ndk-context = "0.1"
+
+# WKWebView in a clipping host view, added to the window's content view.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSKeyValueObserving",
+    "NSObjCRuntime",
+    "NSString",
+    "NSURL",
+    "NSURLRequest",
+    "NSValue",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "WKFrameInfo",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKUIDelegate",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebpagePreferences",
+    "WKWindowFeatures",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+] }
+
+# iOS: WKWebView through messages (the bindings are AppKit-only).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "UIResponder",
+    "UIView",
+] }
+
+# Windows: WebView2 in a clipping child window.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Linux: WebKitGTK loaded at run time, on a GTK thread of its own.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+# The web: an iframe over the canvas.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2.128"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "CssStyleDeclaration",
+    "Document",
+    "DomRect",
+    "Element",
+    "Event",
+    "EventTarget",
+    "History",
+    "HtmlElement",
+    "HtmlIFrameElement",
+    "Location",
+    "Node",
+    "Window",
+] }
+
+[dev-dependencies]
+viso = { workspace = true, default-features = false, features = ["rasterizer", "headless"] }
+
+[lints]
+workspace = true

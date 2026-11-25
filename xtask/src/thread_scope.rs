@@ -96,6 +96,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("extras/map/src/load.rs", "SCRATCH"),
     ("extras/math/src/typeset.rs", "KEPT_BOXES"),
     ("extras/map/src/view/mod.rs", "AROUND"),
+    ("extras/webview/src/os/linux.rs", "VIEWS"),
 ];
 
 /// The unregistered thread locals and the stale entries of [`REGISTERED`]

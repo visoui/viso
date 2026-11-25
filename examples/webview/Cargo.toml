@@ -1,0 +1,16 @@
+[package]
+name = "viso-example-webview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A browser: back, forward and reload over the platform's web view. With
+# `VISO_WEBVIEW_CHECK` set it loads a page of its own, runs a script in it,
+# prints what came back and quits.
+[dependencies]
+viso = { workspace = true }
+viso-webview = { workspace = true }
+
+[lints]
+workspace = true

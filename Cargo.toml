@@ -48,6 +48,8 @@ members = [
     "extras/game/vehicles",
     "extras/game/weather",
     "extras/xr",
+    "extras/pdf",
+    "extras/webview",
     "vendor/box3d",
     "tools/project",
     "tools/package",
@@ -87,6 +89,7 @@ members = [
     "examples/11-native-widget/gauge",
     "examples/pointer",
     "examples/code-editor",
+    "examples/webview",
     "xtask/footprint",
 ]
 
@@ -139,6 +142,8 @@ viso-widgets = { path = "crates/widgets", version = "0.0.0" }
 viso-charts = { path = "extras/charts", version = "0.0.0" }
 viso-latex = { path = "extras/math", version = "0.0.0" }
 viso-map = { path = "extras/map", version = "0.0.0" }
+viso-pdf = { path = "extras/pdf", version = "0.0.0" }
+viso-webview = { path = "extras/webview", version = "0.0.0" }
 viso-code-editor = { path = "extras/code-editor", version = "0.0.0" }
 viso-terminal = { path = "extras/terminal", version = "0.0.0" }
 viso-editors = { path = "extras/editors", version = "0.0.0" }
