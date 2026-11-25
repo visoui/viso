@@ -1,0 +1,273 @@
+impl FixedStepClock :: pub fn new(base: Instant, step: Duration) -> Self
+impl FrameDecision :: pub fn to_control_flow(self) -> ControlFlow
+impl FramePhase :: pub const ORDER: [FramePhase
+impl InputSample :: pub fn window(&self) -> WindowId
+impl KeySample :: pub fn shortcut_key(&self) -> Key
+impl ManualClock :: pub fn advance(&mut self, delta: std::time::Duration)
+impl ManualClock :: pub fn new(base: Instant) -> Self
+impl RedrawReasons :: pub const fn new() -> Self
+impl RedrawReasons :: pub fn add(&mut self, reason: RedrawReason)
+impl RedrawReasons :: pub fn contains(self, reason: RedrawReason) -> bool
+impl RedrawReasons :: pub fn decide(self) -> FrameDecision
+impl RedrawReasons :: pub fn is_idle(self) -> bool
+impl RedrawReasons :: pub fn take(&mut self) -> RedrawReasons
+impl TaskId :: pub fn fresh() -> Self
+impl<'a> RuntimeCx<'a> :: pub fn appearance(&self) -> Appearance
+impl<'a> RuntimeCx<'a> :: pub fn capabilities(&self) -> PlatformCaps
+impl<'a> RuntimeCx<'a> :: pub fn close_window(&mut self, window: WindowId)
+impl<'a> RuntimeCx<'a> :: pub fn create_window(&mut self, config: WindowConfig) -> Result<WindowId, PlatformError>
+impl<'a> RuntimeCx<'a> :: pub fn display_features(&self, window: WindowId) -> Vec<viso_platform::DisplayFeature>
+impl<'a> RuntimeCx<'a> :: pub fn force_gamepad(&mut self, id: GamepadId, force: Force) -> bool
+impl<'a> RuntimeCx<'a> :: pub fn frame_delta(&self) -> Duration
+impl<'a> RuntimeCx<'a> :: pub fn frame_now(&self) -> Instant
+impl<'a> RuntimeCx<'a> :: pub fn frame_timing(&self) -> Option<viso_platform::FrameTiming>
+impl<'a> RuntimeCx<'a> :: pub fn framed_windows(&self) -> bool
+impl<'a> RuntimeCx<'a> :: pub fn haptic_gamepad(&mut self, id: GamepadId, haptic: Haptic) -> bool
+impl<'a> RuntimeCx<'a> :: pub fn inner_size(&self, window: WindowId) -> Option<(u32, u32)>
+impl<'a> RuntimeCx<'a> :: pub fn locale(&self) -> String
+impl<'a> RuntimeCx<'a> :: pub fn loop_waker(&self) -> LoopWaker
+impl<'a> RuntimeCx<'a> :: pub fn post_event(&mut self, event: RawEvent)
+impl<'a> RuntimeCx<'a> :: pub fn raw_handle(&self, window: WindowId) -> Option<RawWindowHandle>
+impl<'a> RuntimeCx<'a> :: pub fn request_paste( &mut self, window: WindowId, kinds: viso_platform::ClipboardKinds, token: u32, )
+impl<'a> RuntimeCx<'a> :: pub fn request_redraw(&mut self, window: WindowId)
+impl<'a> RuntimeCx<'a> :: pub fn request_state_flush(&mut self, window: WindowId)
+impl<'a> RuntimeCx<'a> :: pub fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool
+impl<'a> RuntimeCx<'a> :: pub fn scale_factor(&self, window: WindowId) -> Option<f64>
+impl<'a> RuntimeCx<'a> :: pub fn set_badge(&mut self, badge: Option<&viso_platform::AppBadge>)
+impl<'a> RuntimeCx<'a> :: pub fn set_clipboard(&mut self, data: viso_platform::ClipboardData)
+impl<'a> RuntimeCx<'a> :: pub fn set_cursor(&mut self, window: WindowId, icon: CursorIcon)
+impl<'a> RuntimeCx<'a> :: pub fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect])
+impl<'a> RuntimeCx<'a> :: pub fn set_edit_menu(&mut self, window: WindowId, menu: Option<EditMenu>)
+impl<'a> RuntimeCx<'a> :: pub fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool)
+impl<'a> RuntimeCx<'a> :: pub fn set_loupe(&mut self, window: WindowId, loupe: Option<Loupe>)
+impl<'a> RuntimeCx<'a> :: pub fn set_maximize_region(&mut self, window: WindowId, region: Option<LogicalRect>)
+impl<'a> RuntimeCx<'a> :: pub fn set_menu(&mut self, menu: &viso_platform::Menu)
+impl<'a> RuntimeCx<'a> :: pub fn set_pointer_lock(&mut self, window: WindowId, lock: bool)
+impl<'a> RuntimeCx<'a> :: pub fn set_surrounding_text(&mut self, window: WindowId, text: Option<&SurroundingText>)
+impl<'a> RuntimeCx<'a> :: pub fn set_text_entry(&mut self, window: WindowId, entry: Option<TextEntry>)
+impl<'a> RuntimeCx<'a> :: pub fn set_tray(&mut self, tray: Option<&viso_platform::Tray>)
+impl<'a> RuntimeCx<'a> :: pub fn show_context_menu(&mut self, window: WindowId, menu: EditMenu, labels: EditLabels)
+impl<'a> RuntimeCx<'a> :: pub fn show_soft_keyboard(&mut self, window: WindowId, show: bool)
+impl<'a> RuntimeCx<'a> :: pub fn start_drag(&mut self, window: WindowId, drag: viso_platform::DragOut) -> bool
+impl<'a> RuntimeCx<'a> :: pub fn update_accessibility(&mut self, window: WindowId, delta: SemanticsDelta)
+impl<'a> RuntimeCx<'a> :: pub fn window_chrome_geom(&self, window: WindowId) -> Option<LogicalRect>
+impl<'a> RuntimeCx<'a> :: pub fn window_material(&self, window: WindowId) -> viso_platform::WindowMaterial
+impl<'a> RuntimeCx<'a> :: pub fn window_mode(&self, window: WindowId) -> Option<viso_platform::WindowMode>
+impl<'a> RuntimeCx<'a> :: pub fn window_position(&self, window: WindowId) -> Option<(f64, f64)>
+impl<'a> RuntimeCx<'a> :: pub fn window_shows_menu_bar(&self, window: WindowId) -> bool
+impl<C: FrameClock> ScriptedClock<C> :: pub fn new(inner: C) -> Self
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn driver(&self) -> &D
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn driver_mut(&mut self) -> &mut D
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn pump(&mut self)
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn run(mut self)
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn run_detached(self)
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn run_returning(mut self) -> D
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn with_clock(app: Box<dyn PlatformApp>, driver: D, clock: C) -> Self
+impl<D: FrameDriver> Scheduler<D, WallClock> :: pub fn new(app: Box<dyn PlatformApp>, driver: D) -> Self
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn cancel(&mut self, id: TaskId) -> bool
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn cancel_owned(&mut self, owner: T)
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn cancel_where(&mut self, mut owned: impl FnMut(T) -> bool)
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn clear(&mut self)
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn is_empty(&self) -> bool
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn is_woken(&self) -> bool
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn len(&self) -> usize
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn new(loop_waker: LoopWaker) -> Self
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn poll(&mut self, out: &mut Vec<O>)
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn poll_with(&mut self, mut done: impl FnMut(T, O))
+impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn spawn(&mut self, id: TaskId, tag: T, future: Pin<Box<dyn Future<Output = O>>>)
+pub enum FrameDecision
+pub enum FrameDecision :: FrameAtNextVsync
+pub enum FrameDecision :: ImmediateFrame
+pub enum FrameDecision :: NoFrame
+pub enum FramePhase
+pub enum FramePhase :: AdvanceAnimations
+pub enum FramePhase :: ApplyDevPatches
+pub enum FramePhase :: BuildPaintChanges
+pub enum FramePhase :: BuildRenderBatches
+pub enum FramePhase :: CollectInput
+pub enum FramePhase :: DispatchInput
+pub enum FramePhase :: FlushStateTransactions
+pub enum FramePhase :: Layout
+pub enum FramePhase :: Measure
+pub enum FramePhase :: PostFrameCleanup
+pub enum FramePhase :: ResolveStyle
+pub enum FramePhase :: RunContinuations
+pub enum FramePhase :: RunEffects
+pub enum FramePhase :: Submit
+pub enum FramePhase :: UpdateSemantics
+pub enum FramePhase :: UpdateTransforms
+pub enum FramePhase :: UploadGpuChanges
+pub enum InputSample
+pub enum InputSample :: Copy(CopySample)
+pub enum InputSample :: DragEnded
+pub enum InputSample :: Drop(DropSample)
+pub enum InputSample :: EditMenu(EditMenuSample)
+pub enum InputSample :: Gesture(GestureSample)
+pub enum InputSample :: ImeEdit(ImeEditSample)
+pub enum InputSample :: ImePreedit(ImePreeditSample)
+pub enum InputSample :: Key(KeySample)
+pub enum InputSample :: Motion
+pub enum InputSample :: Paste(PasteSample)
+pub enum InputSample :: PasteRequest(PasteRequestSample)
+pub enum InputSample :: Pointer(PointerSample)
+pub enum InputSample :: Scroll(ScrollSample)
+pub enum InputSample :: Text(TextSample)
+pub enum Lifecycle
+pub enum Lifecycle :: LowMemory
+pub enum Lifecycle :: Resumed
+pub enum Lifecycle :: Suspended
+pub enum PointerPhase
+pub enum PointerPhase :: Cancel
+pub enum PointerPhase :: Down
+pub enum PointerPhase :: Leave
+pub enum PointerPhase :: Move
+pub enum PointerPhase :: Up
+pub enum RedrawReason
+pub enum RedrawReason :: AnimationActive
+pub enum RedrawReason :: AsyncCompletion
+pub enum RedrawReason :: ExternalSurfaceInvalidation
+pub enum RedrawReason :: FirstFrame
+pub enum RedrawReason :: InputDirty
+pub enum RedrawReason :: StateDirty
+pub enum RedrawReason :: WindowResize
+pub fn advance(by: Duration)
+pub fn held() -> bool
+pub fn pause()
+pub fn resume()
+pub fn run_frame<D: FrameDriver>(driver: &mut D, cx: &mut RuntimeCx<'_>)
+pub mod clock
+pub mod context
+pub mod driver
+pub mod frame
+pub mod input
+pub mod phase
+pub mod schedule
+pub mod scheduler
+pub mod script
+pub mod task
+pub struct CopySample
+pub struct CopySample :: pub cut: bool
+pub struct CopySample :: pub reply: ClipboardReply
+pub struct CopySample :: pub window: WindowId
+pub struct DropSample
+pub struct DropSample :: pub offer: DropOffer
+pub struct DropSample :: pub phase: DropPhase
+pub struct DropSample :: pub reply: DropReply
+pub struct DropSample :: pub window: WindowId
+pub struct DropSample :: pub x: f32
+pub struct DropSample :: pub y: f32
+pub struct EditMenuSample
+pub struct EditMenuSample :: pub action: EditMenuAction
+pub struct EditMenuSample :: pub window: WindowId
+pub struct FixedStepClock
+pub struct GestureSample
+pub struct GestureSample :: pub dx: f32
+pub struct GestureSample :: pub dy: f32
+pub struct GestureSample :: pub modifiers: Modifiers
+pub struct GestureSample :: pub phase: GesturePhase
+pub struct GestureSample :: pub rotation: f32
+pub struct GestureSample :: pub scale: f32
+pub struct GestureSample :: pub window: WindowId
+pub struct GestureSample :: pub x: f32
+pub struct GestureSample :: pub y: f32
+pub struct ImeEditSample
+pub struct ImeEditSample :: pub edit: ImeEdit
+pub struct ImeEditSample :: pub window: WindowId
+pub struct ImePreeditSample
+pub struct ImePreeditSample :: pub caret: usize
+pub struct ImePreeditSample :: pub clauses: PreeditClauses
+pub struct ImePreeditSample :: pub text: String
+pub struct ImePreeditSample :: pub window: WindowId
+pub struct KeySample
+pub struct KeySample :: pub key: Key
+pub struct KeySample :: pub logical: Option<char>
+pub struct KeySample :: pub modifiers: Modifiers
+pub struct KeySample :: pub pressed: bool
+pub struct KeySample :: pub repeat: bool
+pub struct KeySample :: pub window: WindowId
+pub struct ManualClock
+pub struct Modifiers
+pub struct Modifiers :: pub alt: bool
+pub struct Modifiers :: pub control: bool
+pub struct Modifiers :: pub logo: bool
+pub struct Modifiers :: pub shift: bool
+pub struct PasteRequestSample
+pub struct PasteRequestSample :: pub reply: PasteReply
+pub struct PasteRequestSample :: pub window: WindowId
+pub struct PasteSample
+pub struct PasteSample :: pub data: ClipboardData
+pub struct PasteSample :: pub token: Option<u32>
+pub struct PasteSample :: pub window: WindowId
+pub struct PointerSample
+pub struct PointerSample :: pub buttons: u8
+pub struct PointerSample :: pub kind: PointerKind
+pub struct PointerSample :: pub modifiers: Modifiers
+pub struct PointerSample :: pub phase: PointerPhase
+pub struct PointerSample :: pub pointer: PointerId
+pub struct PointerSample :: pub pressure: f32
+pub struct PointerSample :: pub window: WindowId
+pub struct PointerSample :: pub x: f32
+pub struct PointerSample :: pub y: f32
+pub struct RedrawReasons(u8)
+pub struct RuntimeCx<'a>
+pub struct Scheduler<D: FrameDriver, C: FrameClock = WallClock>
+pub struct ScriptedClock<C>
+pub struct ScrollSample
+pub struct ScrollSample :: pub delta_x: f32
+pub struct ScrollSample :: pub delta_y: f32
+pub struct ScrollSample :: pub modifiers: Modifiers
+pub struct ScrollSample :: pub phase: ScrollPhase
+pub struct ScrollSample :: pub window: WindowId
+pub struct ScrollSample :: pub x: f32
+pub struct ScrollSample :: pub y: f32
+pub struct TaskId(u64)
+pub struct TaskSet<O, T>
+pub struct TextSample
+pub struct TextSample :: pub text: String
+pub struct TextSample :: pub window: WindowId
+pub struct WallClock
+pub trait FrameClock
+pub trait FrameClock :: fn at_present(&mut self, target: Instant) -> Instant
+pub trait FrameClock :: fn now(&mut self) -> Instant
+pub trait FrameClock :: fn peek(&self) -> Instant
+pub trait FrameDriver
+pub trait FrameDriver :: fn after_input(&mut self, _cx: &mut RuntimeCx<'_>, _window: WindowId)
+pub trait FrameDriver :: fn next_timer_deadline(&self) -> Option<Instant>
+pub trait FrameDriver :: fn on_accessibility(&mut self, _window: WindowId, _request: AccessRequest)
+pub trait FrameDriver :: fn on_appearance(&mut self, _appearance: Appearance)
+pub trait FrameDriver :: fn on_display_features(&mut self, _window: WindowId, _features: &[DisplayFeature])
+pub trait FrameDriver :: fn on_fullscreen_changed(&mut self, _window: WindowId, _fullscreen: bool)
+pub trait FrameDriver :: fn on_gamepad(&mut self, _cx: &mut RuntimeCx<'_>, _event: GamepadEvent)
+pub trait FrameDriver :: fn on_geometry(&mut self, window: WindowId, scale: f64, width: u32, height: u32)
+pub trait FrameDriver :: fn on_input(&mut self, sample: InputSample, at: Instant)
+pub trait FrameDriver :: fn on_keyboard_inset(&mut self, _window: WindowId, _height: f64)
+pub trait FrameDriver :: fn on_launch(&mut self, cx: &mut RuntimeCx<'_>)
+pub trait FrameDriver :: fn on_lifecycle(&mut self, _cx: &mut RuntimeCx<'_>, _event: Lifecycle)
+pub trait FrameDriver :: fn on_locale(&mut self, _locale: &str)
+pub trait FrameDriver :: fn on_menu_command(&mut self, _command: MenuCommandId)
+pub trait FrameDriver :: fn on_open_url(&mut self, _cx: &mut RuntimeCx<'_>, _url: &str)
+pub trait FrameDriver :: fn on_pointer_lock(&mut self, _window: WindowId, _locked: bool)
+pub trait FrameDriver :: fn on_safe_area(&mut self, _window: WindowId, _insets: LogicalInsets)
+pub trait FrameDriver :: fn on_surface(&mut self, _cx: &mut RuntimeCx<'_>, _window: WindowId, _available: bool)
+pub trait FrameDriver :: fn on_tray(&mut self, _event: TrayEvent)
+pub trait FrameDriver :: fn on_wakeup(&mut self, _cx: &mut RuntimeCx<'_>)
+pub trait FrameDriver :: fn on_window_chrome_geom( &mut self, _cx: &mut RuntimeCx<'_>, _window: WindowId, _buttons_rect: LogicalRect, )
+pub trait FrameDriver :: fn on_window_closed(&mut self, _window: WindowId)
+pub trait FrameDriver :: fn on_window_focus(&mut self, _window: WindowId, _focused: bool)
+pub trait FrameDriver :: fn on_window_placed(&mut self, _cx: &mut RuntimeCx<'_>, _window: WindowId)
+pub trait FrameDriver :: fn on_window_visible(&mut self, _window: WindowId, _visible: bool)
+pub trait FrameDriver :: fn run_phase(&mut self, phase: FramePhase, cx: &mut RuntimeCx<'_>)
+pub trait FrameDriver :: fn wants_animation(&self) -> bool
+pub trait FrameDriver :: fn wants_gamepads(&self) -> bool
+pub trait TaskOwner: Copy + Eq
+pub trait TaskOwner: Copy + Eq :: fn key(self) -> u32
+pub use clock::
+pub use context::RuntimeCx
+pub use driver::
+pub use frame::run_frame
+pub use input::
+pub use phase::FramePhase
+pub use schedule::
+pub use scheduler::Scheduler
+pub use task::
+pub use viso_platform::

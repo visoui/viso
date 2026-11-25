@@ -1,0 +1,323 @@
+impl AndroidFontProvider :: pub fn new(live: LiveFontRegistry) -> Self
+impl CoreTextColorRaster :: pub fn forget_face(&self, face: FontFaceId)
+impl CoreTextColorRaster :: pub fn new(live: super::LiveFontRegistry) -> Self
+impl CoreTextColorRaster :: pub fn rasterize_coverage_glyph( &self, face: FontFaceId, glyph: GlyphId, pixels_per_em: u16, ) -> Option<viso_text::CoverageBitmap>
+impl CoreTextColorRaster :: pub fn register_face(&self, face: FontFaceId, ps_name: &str, _expected_glyph_count: u16)
+impl CoreTextProvider :: pub fn new(live: super::LiveFontRegistry) -> Self
+impl Counting<System> :: pub const fn system() -> Counting<System>
+impl DirectWriteProvider :: pub fn new(live: LiveFontRegistry) -> Self
+impl FontConfig :: pub fn candidates(&self, want: &Want) -> Vec<&FontFile>
+impl FontConfig :: pub fn declares(&self, name: &str) -> bool
+impl FontConfig :: pub fn parse(xml: &str) -> Self
+impl FontconfigProvider :: pub fn new(live: LiveFontRegistry) -> Self
+impl Footprint :: pub const fn allows(self, lang: ShaderLang) -> bool
+impl Footprint :: pub const fn default_budget(self) -> MemoryBudget
+impl Footprint :: pub const fn default_workers(self) -> Option<usize>
+impl Footprint :: pub const fn first_mask_page(self) -> u32
+impl Footprint :: pub const fn name(self) -> &'static str
+impl Footprint :: pub const fn of_build() -> Footprint
+impl ImageLoader :: pub fn new<F, Fut, B, E>(fetch: F) -> ImageLoader
+impl LiveFontRegistry :: pub fn get(&self, ps_name: &str) -> Option<CFRetained<CTFont>>
+impl LiveFontRegistry :: pub fn insert(&self, ps_name: String, font: CFRetained<CTFont>)
+impl LiveFontRegistry :: pub fn new() -> Self
+impl Margins :: pub const fn all(points: f32) -> Margins
+impl Margins :: pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -> Margins
+impl MemoryBudget :: pub const fn of_build() -> MemoryBudget
+impl NoColorRaster :: pub fn forget_face(&self, _face: viso_text::FontFaceId)
+impl NoColorRaster :: pub fn new(_live: LiveFontRegistry) -> Self
+impl NoColorRaster :: pub fn rasterize_coverage_glyph( &self, _face: viso_text::FontFaceId, _glyph: viso_text::GlyphId, _pixels_per_em: u16, ) -> Option<viso_text::CoverageBitmap>
+impl NoColorRaster :: pub fn register_face( &self, _face: viso_text::FontFaceId, _ps_name: &str, _expected_glyph_count: u16, )
+impl NoSystemFonts :: pub fn new(_live: LiveFontRegistry) -> Self
+impl PageSize :: pub const A3: PageSize = PageSize::new(841.89, 1190.55)
+impl PageSize :: pub const A4: PageSize = PageSize::new(595.28, 841.89)
+impl PageSize :: pub const A5: PageSize = PageSize::new(419.53, 595.28)
+impl PageSize :: pub const LEGAL: PageSize = PageSize::new(612.0, 1008.0)
+impl PageSize :: pub const LETTER: PageSize = PageSize::new(612.0, 792.0)
+impl PageSize :: pub const TABLOID: PageSize = PageSize::new(792.0, 1224.0)
+impl PageSize :: pub const fn landscape(self) -> PageSize
+impl PageSize :: pub const fn new(width: f32, height: f32) -> PageSize
+impl Paged :: pub fn footer(mut self, footer: impl Fn(&mut BuildCx<'_>, PageNumber) + 'static) -> Paged
+impl Paged :: pub fn header(mut self, header: impl Fn(&mut BuildCx<'_>, PageNumber) + 'static) -> Paged
+impl Paged :: pub fn margins(mut self, margins: Margins) -> Paged
+impl Paged :: pub fn new(view: impl FnOnce(&mut BuildCx<'_>) + 'static) -> Paged
+impl Paged :: pub fn scale(mut self, points_per_pixel: f32) -> Paged
+impl Paged :: pub fn size(mut self, size: PageSize) -> Paged
+impl TextHarness :: pub fn caret( &self, paragraph: u32, text: &str, font_size: f32, offset: usize, ) -> Option<[f32
+impl TextHarness :: pub fn commit(&mut self, budget: Duration) -> usize
+impl TextHarness :: pub fn draw( &mut self, paragraph: u32, text: &str, font_size: f32, wrap: Option<f32>, ) -> TextDraw
+impl TextHarness :: pub fn end_frame(&mut self)
+impl TextHarness :: pub fn inspect(&self) -> TextInspection
+impl TextHarness :: pub fn line_structure(&self, paragraph: u32) -> Vec<LineShape>
+impl TextHarness :: pub fn pending(&self) -> bool
+impl TextHarness :: pub fn retain(&mut self, mut live: impl FnMut(u32) -> bool)
+impl TextHarness :: pub fn settle(&mut self)
+impl TextHarness :: pub fn shape_calls(&self, paragraph: u32) -> u64
+impl TextHarness :: pub fn stats(&self) -> TextStats
+impl TextHarness :: pub fn system() -> Self
+impl TextHarness :: pub fn with_font(font: &[u8]) -> Self
+impl TextHarness :: pub fn with_font_and_atlas(font: &[u8], plane: u32, page: u32) -> Self
+impl WindowBuilder :: pub fn content(mut self, build: impl FnOnce(&mut BuildCx) -> Option<NodeId> + 'static) -> Self
+impl WindowBuilder :: pub fn open(self, ev: &mut EventCx<'_>) -> WindowHandle
+impl WindowHandle :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl WindowHandle :: pub fn id(&self) -> Option<WindowId>
+impl<'a> Capture<'a> :: pub fn pages(&self) -> &'a [Page<'a>]
+impl<A> Counting<A> :: pub const fn new(inner: A) -> Counting<A>
+pub const SAMPLE_SCALARS: usize = 64
+pub const fn version() -> &'static str
+pub enum BudgetKind
+pub enum BudgetKind :: Gpu
+pub enum BudgetKind :: Heap
+pub enum BudgetKind :: Images
+pub enum BudgetKind :: Resident
+pub enum CjkRegion
+pub enum CjkRegion :: Japanese
+pub enum CjkRegion :: Korean
+pub enum CjkRegion :: SimplifiedChinese
+pub enum CjkRegion :: TraditionalChinese
+pub enum DecodeError
+pub enum DecodeError :: Cursor(CursorError)
+pub enum DecodeError :: Image(viso_image::AssetError)
+pub enum Draw<'a>
+pub enum Draw<'a> :: Primitive(&'a Primitive)
+pub enum Draw<'a> :: Text(&'a TextRun)
+pub enum Footprint
+pub enum Footprint :: Desktop
+pub enum Footprint :: EmbeddedCpu
+pub enum Footprint :: EmbeddedGpu
+pub enum Footprint :: Mobile
+pub enum Footprint :: Web
+pub enum GlyphShape
+pub enum GlyphShape :: Empty
+pub enum GlyphShape :: Mask
+pub enum GlyphShape :: Outline(Vec<PathCmd>)
+pub fn badge_supported() -> bool
+pub fn cameras() -> Vec<viso_ui::CameraInfo>
+pub fn capture<T: 'static>( paged: Paged, take: impl FnOnce(&mut Capture<'_>) -> T + 'static, ) -> Reply<T>
+pub fn cjk_region(lang: &str, sample: &str) -> CjkRegion
+pub fn decode(bytes: &[u8], hotspot: [u32
+pub fn distinct_scalars(sample: &str) -> Vec<char>
+pub fn effective_role(query: &SystemFontQuery) -> FontRole
+pub fn heap() -> Option<Heap>
+pub fn icon(asset: &Asset) -> Result<IconImage, AssetError>
+pub fn keep_together(node: Handle)
+pub fn open(names: &[&CStr]) -> Option<*mut c_void>
+pub fn page_break(cx: &mut BuildCx<'_>)
+pub fn run<A: Application>()
+pub fn set_badge(badge: Option<AppBadge>)
+pub fn set_tray(tray: Option<Tray>)
+pub fn text_commit_budget(interval: Duration) -> Duration
+pub fn tray_supported() -> bool
+pub fn window(config: WindowConfig) -> WindowBuilder
+pub mod alloc
+pub mod cursor
+pub mod fonts
+pub mod gpu
+pub mod math
+pub mod native
+pub mod paged
+pub mod platform
+pub mod prelude
+pub mod render
+pub mod runtime
+pub mod services
+pub mod shell
+pub mod system_fonts
+pub mod ui
+pub mod widgets
+pub natural: [f32
+pub origin: [f32
+pub size: [f32
+pub struct Alias
+pub struct Alias :: pub name: String
+pub struct Alias :: pub to: String
+pub struct Alias :: pub weight: Option<u16>
+pub struct AndroidFontProvider
+pub struct BudgetExceeded
+pub struct BudgetExceeded :: pub budget: u64
+pub struct BudgetExceeded :: pub kind: BudgetKind
+pub struct BudgetExceeded :: pub used: u64
+pub struct Capture<'a>
+pub struct CoreTextColorRaster
+pub struct CoreTextProvider
+pub struct Counting<A = System>
+pub struct DirectWriteProvider
+pub struct Family
+pub struct Family :: pub fonts: Vec<FontFile>
+pub struct Family :: pub langs: Vec<String>
+pub struct Family :: pub name: Option<String>
+pub struct Family :: pub variant: Option<String>
+pub struct FontConfig
+pub struct FontConfig :: pub aliases: Vec<Alias>
+pub struct FontConfig :: pub families: Vec<Family>
+pub struct FontFile
+pub struct FontFile :: pub fallback_for: Option<String>
+pub struct FontFile :: pub file: String
+pub struct FontFile :: pub index: u32
+pub struct FontFile :: pub italic: bool
+pub struct FontFile :: pub postscript_name: Option<String>
+pub struct FontFile :: pub weight: u16
+pub struct FontconfigProvider
+pub struct Glyph
+pub struct Glyph :: pub advance: f32
+pub struct Glyph :: pub ascender: f32
+pub struct Glyph :: pub descender: f32
+pub struct Glyph :: pub shape: GlyphShape
+pub struct Glyph :: pub units_per_em: f32
+pub struct Heap
+pub struct Heap :: pub live: u64
+pub struct Heap :: pub peak: u64
+pub struct ImageLoader(Rc<dyn Fn(&str) -> Fetch>)
+pub struct LiveFontRegistry
+pub struct Margins
+pub struct Margins :: pub bottom: f32
+pub struct Margins :: pub left: f32
+pub struct Margins :: pub right: f32
+pub struct Margins :: pub top: f32
+pub struct MemoryBudget
+pub struct MemoryBudget :: pub faces: u64
+pub struct MemoryBudget :: pub glyph_atlas: u64
+pub struct MemoryBudget :: pub gpu: Option<u64>
+pub struct MemoryBudget :: pub heap: Option<u64>
+pub struct MemoryBudget :: pub images: u64
+pub struct MemoryBudget :: pub nodes: Option<u32>
+pub struct MemoryBudget :: pub resident: Option<u64>
+pub struct MemoryBudget :: pub shaping: u64
+pub struct NoColorRaster
+pub struct NoSystemFonts
+pub struct Page<'a>
+pub struct Page<'a> :: pub parts: Vec<PagePart<'a>>
+pub struct PageNumber
+pub struct PageNumber :: pub count: usize
+pub struct PageNumber :: pub number: usize
+pub struct PagePart<'a>
+pub struct PagePart<'a> :: pub area: Rect
+pub struct PagePart<'a> :: pub draws: &'a [Draw<'a>]
+pub struct PagePart<'a> :: pub places: &'a [Affine2]
+pub struct PagePart<'a> :: pub scale: f32
+pub struct PageSize
+pub struct PageSize :: pub height: f32
+pub struct PageSize :: pub width: f32
+pub struct Paged
+pub struct Raster
+pub struct Raster :: pub height: u32
+pub struct Raster :: pub pixels: Vec<u8>
+pub struct Raster :: pub width: u32
+pub struct TextDraw
+pub struct TextDraw :: pub color_glyphs: usize
+pub struct TextDraw :: pub glyphs: usize
+pub struct TextGlyph
+pub struct TextGlyph :: pub glyph: u16
+pub struct TextGlyph :: pub text: Box<str>
+pub struct TextHarness
+pub struct TextRun
+pub struct TextRun :: pub color: Rgba
+pub struct TextRun :: pub face: u32
+pub struct TextRun :: pub glyphs: Vec<TextGlyph>
+pub struct TextRun :: pub size: f32
+pub struct TextStats
+pub struct TextStats :: pub admission_failures: u64
+pub struct TextStats :: pub atlas_upload_bytes: u64
+pub struct TextStats :: pub color_resident: u64
+pub struct TextStats :: pub commits: u64
+pub struct TextStats :: pub coverage_evictions: u64
+pub struct TextStats :: pub coverage_parses: u64
+pub struct TextStats :: pub coverage_resident: u64
+pub struct TextStats :: pub deferred: u64
+pub struct TextStats :: pub demotions: u64
+pub struct TextStats :: pub evictions: u64
+pub struct TextStats :: pub face_evictions: u64
+pub struct TextStats :: pub face_hits: u64
+pub struct TextStats :: pub face_misses: u64
+pub struct TextStats :: pub face_recency_updates: u64
+pub struct TextStats :: pub face_resident: u64
+pub struct TextStats :: pub fallback_plan_hits: u64
+pub struct TextStats :: pub fallback_plan_misses: u64
+pub struct TextStats :: pub fields: u64
+pub struct TextStats :: pub main_shaped_runs: u64
+pub struct TextStats :: pub promotions: u64
+pub struct TextStats :: pub rasters: u64
+pub struct TextStats :: pub relinebreaks: u64
+pub struct TextStats :: pub representation_evaluations: u64
+pub struct TextStats :: pub reshapes: u64
+pub struct TextStats :: pub shaped_runs: u64
+pub struct TextStats :: pub span_evictions: u64
+pub struct TextStats :: pub span_hits: u64
+pub struct TextStats :: pub span_misses: u64
+pub struct TextStats :: pub system_queries: u64
+pub struct TextStats :: pub upload_bytes_total: u64
+pub struct Want<'a>
+pub struct Want<'a> :: pub family: Option<&'a str>
+pub struct Want<'a> :: pub italic: bool
+pub struct Want<'a> :: pub region: Option<CjkRegion>
+pub struct Want<'a> :: pub role: FontRole
+pub struct Want<'a> :: pub sample: &'a str
+pub struct Want<'a> :: pub weight: u16
+pub struct WindowBuilder
+pub struct WindowHandle
+pub trait Application: Sized + 'static
+pub trait Application: Sized + 'static :: fn build(&mut self, cx: &mut BuildCx<'_>)
+pub trait Application: Sized + 'static :: fn image_loader() -> Option<ImageLoader>
+pub trait Application: Sized + 'static :: fn memory_budget() -> MemoryBudget
+pub trait Application: Sized + 'static :: fn menu(&self) -> Option<viso_platform::Menu>
+pub trait Application: Sized + 'static :: fn new(cx: &mut AppCx) -> Self
+pub trait Application: Sized + 'static :: fn on_lifecycle(&mut self, cx: &mut viso_ui::EventCx<'_>, event: Lifecycle)
+pub trait Application: Sized + 'static :: fn on_menu_command(&mut self, command: viso_platform::MenuCommandId)
+pub trait Application: Sized + 'static :: fn on_open_url(&mut self, cx: &mut viso_ui::EventCx<'_>, url: &str)
+pub trait Application: Sized + 'static :: fn on_tray(&mut self, event: shell::TrayEvent)
+pub trait Application: Sized + 'static :: fn window_config(&self) -> WindowConfig
+pub trait PageSource
+pub trait PageSource :: fn glyph(&mut self, face: u32, glyph: u16) -> Option<Glyph>
+pub trait PageSource :: fn raster(&mut self, draws: &[Primitive], rect: Rect, scale: f32) -> Option<Raster>
+pub trait ServicesExt
+pub trait ServicesExt :: fn services(&self) -> &Services
+pub type LineShape = ( (usize, usize), u32, Vec<((usize, usize), (u32, u32), Vec<u16>)>, )
+pub unsafe fn symbol<F: Copy>(library: *mut c_void, name: &CStr) -> Option<F>
+pub use android::AndroidFontProvider as PlatformFontProvider
+pub use app::
+pub use assets::ImageLoader
+pub use color::CoreTextColorRaster
+pub use coretext::
+pub use crate::
+pub use crate::__eprint as eprint
+pub use crate::__eprintln as eprintln
+pub use crate::__native as native
+pub use crate::__print as print
+pub use crate::__println as println
+pub use crate::services::ServicesExt
+pub use declining::
+pub use directwrite::DirectWriteProvider as PlatformFontProvider
+pub use fontconfig::FontconfigProvider as PlatformFontProvider
+pub use footprint::
+pub use imp::CoreTextProvider
+pub use live_fonts::LiveFontRegistry
+pub use no_system::NoSystemFonts as PlatformFontProvider
+pub use videos::cameras
+pub use viso_behavior::Value
+pub use viso_behavior::native::
+pub use viso_behavior::native::schema::check
+pub use viso_gpu::*
+pub use viso_macros::NativeData
+pub use viso_macros::packaged_fonts
+pub use viso_math::
+pub use viso_math::*
+pub use viso_platform::
+pub use viso_platform::*
+pub use viso_render::*
+pub use viso_render::Rgba
+pub use viso_render::asset::AssetError
+pub use viso_render::svg
+pub use viso_runtime::*
+pub use viso_runtime::Lifecycle
+pub use viso_services::*
+pub use viso_text::
+pub use viso_ui::
+pub use viso_ui::*
+pub use viso_ui::clipboard
+pub use viso_ui::context::AppCx
+pub use viso_ui::dirty::DirtyClass
+pub use viso_ui::node::NodeId
+pub use viso_ui_macros::
+pub use viso_view::
+pub use viso_widgets::
+pub use viso_widgets::*
+pub use window::

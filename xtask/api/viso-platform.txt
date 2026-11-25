@@ -1,0 +1,1311 @@
+impl Accel :: pub fn is_set(&self) -> bool
+impl Accel :: pub fn primary(key: impl Into<String>) -> Self
+impl AcceptCell :: pub fn accept(&self)
+impl AcceptCell :: pub fn deny(&self)
+impl AcceptCell :: pub fn is_accepted(&self) -> bool
+impl AcceptCell :: pub fn new() -> Self
+impl AccessAction :: pub const ALL: [AccessAction
+impl AccessActions :: pub const NONE: Self = Self(0)
+impl AccessActions :: pub const fn contains(self, action: AccessAction) -> bool
+impl AccessActions :: pub const fn is_empty(self) -> bool
+impl AccessActions :: pub const fn with(self, action: AccessAction) -> Self
+impl AccessActions :: pub fn iter(self) -> impl Iterator<Item = AccessAction>
+impl AndroidApp :: pub fn new() -> Result<Self, PlatformError>
+impl AppBadge :: pub fn count(&self) -> Option<u32>
+impl AppBadge :: pub fn text(&self, short: bool) -> Option<String>
+impl AudioOutput :: pub fn format(&self) -> AudioFormat
+impl AudioOutput :: pub fn is_running(&self) -> bool
+impl AudioOutput :: pub fn open() -> Result<AudioOutput, AudioError>
+impl AudioOutput :: pub fn pause(&mut self) -> bool
+impl AudioOutput :: pub fn resume(&mut self) -> Result<(), AudioError>
+impl AudioOutput :: pub fn start( &mut self, render: impl FnMut(&mut [f32]) + Send + 'static, ) -> Result<(), AudioError>
+impl AudioOutput :: pub fn stop(&mut self)
+impl Caps :: pub fn any(&self) -> bool
+impl Caps :: pub fn libinput(&self) -> bool
+impl Caps :: pub fn pointer(&self) -> bool
+impl Card :: pub fn add_fb( &self, width: u32, height: u32, format: u32, handle: u32, pitch: u32, ) -> io::Result<u32>
+impl Card :: pub fn add_fb_planes( &self, (width, height): (u32, u32), format: u32, handles: [u32
+impl Card :: pub fn close_handle(&self, handle: u32)
+impl Card :: pub fn commit(&self, req: &Request, flags: u32) -> io::Result<()>
+impl Card :: pub fn connector(&self, id: u32) -> io::Result<Connector>
+impl Card :: pub fn connector_properties(&self, connector: u32) -> io::Result<Vec<(Property, u64)>>
+impl Card :: pub fn create_blob<T>(&self, data: &[T]) -> io::Result<u32>
+impl Card :: pub fn create_dumb(&self, width: u32, height: u32, bpp: u32) -> io::Result<(u32, u32, u64)>
+impl Card :: pub fn crtc_properties(&self, crtc: u32) -> io::Result<Vec<(Property, u64)>>
+impl Card :: pub fn damage_blob(&self, rects: &[(u32, u32, u32, u32)]) -> io::Result<u32>
+impl Card :: pub fn destroy_blob(&self, id: u32)
+impl Card :: pub fn destroy_dumb(&self, handle: u32)
+impl Card :: pub fn encoder(&self, id: u32) -> io::Result<(u32, u32)>
+impl Card :: pub fn from_fd(fd: OwnedFd) -> io::Result<Card>
+impl Card :: pub fn import_dma_buf(&self, fd: RawFd) -> io::Result<u32>
+impl Card :: pub fn map_dumb(&self, handle: u32) -> io::Result<u64>
+impl Card :: pub fn move_cursor(&self, crtc: u32, x: i32, y: i32)
+impl Card :: pub fn page_flip(&self, crtc: u32, fb: u32) -> io::Result<()>
+impl Card :: pub fn plane_properties(&self, plane: u32) -> io::Result<Vec<(Property, u64)>>
+impl Card :: pub fn planes(&self) -> io::Result<Vec<Plane>>
+impl Card :: pub fn queue_refresh(&self, crtc: u32) -> io::Result<()>
+impl Card :: pub fn read_events(&self, mut f: impl FnMut(Flip))
+impl Card :: pub fn remove_fb(&self, fb: u32)
+impl Card :: pub fn resources(&self) -> io::Result<(Vec<u32>, Vec<u32>)>
+impl Card :: pub fn set_crtc(&self, crtc: u32, fb: u32, connector: u32, mode: ModeInfo) -> io::Result<()>
+impl Card :: pub fn set_cursor(&self, crtc: u32, handle: u32, w: u32, h: u32) -> io::Result<()>
+impl ClipboardData :: pub fn html(html: impl Into<String>, text: impl Into<String>) -> ClipboardData
+impl ClipboardData :: pub fn image(image: ClipboardImage) -> ClipboardData
+impl ClipboardData :: pub fn is_empty(&self) -> bool
+impl ClipboardData :: pub fn kinds(&self) -> ClipboardKinds
+impl ClipboardData :: pub fn taken(&self, kinds: ClipboardKinds) -> ClipboardData
+impl ClipboardData :: pub fn text(text: impl Into<String>) -> ClipboardData
+impl ClipboardData :: pub fn with_text(mut self, text: impl Into<String>) -> ClipboardData
+impl ClipboardImage :: pub fn encoded(bytes: impl Into<Arc<[u8]>>) -> ClipboardImage
+impl ClipboardImage :: pub fn encoded_bytes(&self) -> Option<&Arc<[u8]>>
+impl ClipboardImage :: pub fn png(&self) -> Option<Arc<[u8]>>
+impl ClipboardImage :: pub fn rgba(width: u32, height: u32, pixels: Vec<u8>) -> Option<ClipboardImage>
+impl ClipboardImage :: pub fn rgba_pixels(&self) -> Option<(u32, u32, &[u8])>
+impl ClipboardImage :: pub fn same(&self, other: &ClipboardImage) -> bool
+impl ClipboardKinds :: pub const ALL: ClipboardKinds = ClipboardKinds
+impl ClipboardKinds :: pub const NONE: ClipboardKinds = ClipboardKinds
+impl ClipboardKinds :: pub const TEXT: ClipboardKinds = ClipboardKinds
+impl ClipboardKinds :: pub fn any(self) -> bool
+impl ClipboardKinds :: pub fn pick(self, held: ClipboardKinds) -> ClipboardKinds
+impl ClipboardReply :: pub fn get(&self) -> Option<ClipboardData>
+impl ClipboardReply :: pub fn new() -> Self
+impl ClipboardReply :: pub fn set(&self, data: ClipboardData)
+impl ClipboardReply :: pub fn take(&self) -> Option<ClipboardData>
+impl Connection :: pub fn call( &self, destination: Option<&str>, path: &str, interface: Option<&str>, member: &str, args: Vec<Value>, ) -> Result<Vec<Value>, Error>
+impl Connection :: pub fn call_no_reply( &self, destination: Option<&str>, path: &str, interface: Option<&str>, member: &str, args: Vec<Value>, ) -> Result<(), Error>
+impl Connection :: pub fn emit( &self, path: &str, interface: &str, member: &str, args: Vec<Value>, ) -> Result<(), Error>
+impl Connection :: pub fn get_property( &self, destination: &str, path: &str, interface: &str, name: &str, ) -> Result<Value, Error>
+impl Connection :: pub fn name_has_owner(&self, name: &str) -> Result<bool, Error>
+impl Connection :: pub fn open(address: &str) -> Result<Connection, Error>
+impl Connection :: pub fn release_name(&self, name: &str) -> Result<(), Error>
+impl Connection :: pub fn request_name(&self, name: &str) -> Result<bool, Error>
+impl Connection :: pub fn serve(&self, path: &str, object: Arc<dyn Object>)
+impl Connection :: pub fn serve_subtree(&self, prefix: &str, object: Arc<dyn Object>)
+impl Connection :: pub fn session() -> Result<Connection, Error>
+impl Connection :: pub fn subscribe(&self, rule: Match) -> Result<Receiver<Message>, Error>
+impl Connection :: pub fn unique_name(&self) -> String
+impl Connection :: pub fn unserve(&self, path: &str)
+impl CursorImage :: pub fn at_scale(&self, scale: f64) -> ScaledCursor<'_>
+impl CursorImage :: pub fn height(&self) -> u32
+impl CursorImage :: pub fn hotspot(&self) -> [u32
+impl CursorImage :: pub fn new( width: u32, height: u32, rgba: impl Into<Box<[u8]>>, hotspot: [u32
+impl CursorImage :: pub fn rgba(&self) -> &[u8]
+impl CursorImage :: pub fn scale(&self) -> f32
+impl CursorImage :: pub fn width(&self) -> u32
+impl CursorImage :: pub fn with_scale(mut self, scale: f32) -> CursorImage
+impl CustomCursor :: pub fn image(self) -> Arc<CursorImage>
+impl CustomCursor :: pub fn index(self) -> usize
+impl CustomCursor :: pub fn new(image: CursorImage) -> CustomCursor
+impl Decoder :: pub fn cancel(&mut self, out: &mut Vec<Input>)
+impl Device :: pub fn id(&self) -> Option<c_int>
+impl DragOut :: pub fn plain_text(&self) -> String
+impl DragOut :: pub fn uri_list(&self) -> String
+impl DropActions :: pub const ALL: DropActions = DropActions
+impl DropActions :: pub fn allows(self, action: DropAction) -> bool
+impl DropActions :: pub fn settle(self, wanted: Option<DropAction>) -> Option<DropAction>
+impl DropKinds :: pub fn any(self) -> bool
+impl DropReply :: pub fn get(&self) -> Option<DropAction>
+impl DropReply :: pub fn new() -> Self
+impl DropReply :: pub fn set(&self, action: Option<DropAction>)
+impl EditLabels :: pub fn for_locale(locale: &str) -> EditLabels
+impl Fault :: pub fn invalid_args(text: impl Into<String>) -> Fault
+impl Fault :: pub fn unknown_method(text: impl Into<String>) -> Fault
+impl FrameTiming :: pub fn ahead(ahead_secs: f64, interval_secs: f64) -> FrameTiming
+impl GamepadAxis :: pub const COUNT: usize = 8
+impl GamepadButton :: pub const ALL: [GamepadButton
+impl GamepadButton :: pub const fn bit(self) -> u32
+impl GamepadState :: pub fn axis(&self, axis: GamepadAxis) -> f32
+impl GamepadState :: pub fn held(&self, button: GamepadButton) -> bool
+impl GamepadState :: pub fn set(&mut self, button: GamepadButton, held: bool)
+impl Gbm :: pub fn create_device(&self, fd: RawFd) -> *mut c_void
+impl Gbm :: pub fn load() -> Option<Gbm>
+impl Gbm :: pub unsafe fn create_surface( &self, device: *mut c_void, width: u32, height: u32, format: u32, ) -> *mut c_void
+impl Gbm :: pub unsafe fn destroy_surface(&self, surface: *mut c_void)
+impl Gbm :: pub unsafe fn handle_and_stride(&self, bo: *mut c_void) -> (u32, u32)
+impl Gbm :: pub unsafe fn lock_front(&self, surface: *mut c_void) -> *mut c_void
+impl Gbm :: pub unsafe fn release(&self, surface: *mut c_void, bo: *mut c_void)
+impl Haptic :: pub const TICK: Duration = Duration::from_millis(20)
+impl Haptic :: pub fn as_rumble(self) -> Option<Rumble>
+impl HeadlessApp :: pub fn attach_gamepads(&mut self, pads: HeadlessGamepads)
+impl HeadlessApp :: pub fn badge(&self) -> Option<&crate::AppBadge>
+impl HeadlessApp :: pub fn clipboard(&self) -> &ClipboardData
+impl HeadlessApp :: pub fn context_menu(&self, window: WindowId) -> Option<(EditMenu, EditLabels)>
+impl HeadlessApp :: pub fn cursor(&self, window: WindowId) -> Option<CursorIcon>
+impl HeadlessApp :: pub fn drags(&self) -> &[(WindowId, crate::DragOut)]
+impl HeadlessApp :: pub fn edit_menu(&self, window: WindowId) -> Option<EditMenu>
+impl HeadlessApp :: pub fn feed(&mut self) -> HeadlessFeed
+impl HeadlessApp :: pub fn fixed_surface(&mut self, width: u32, height: u32, scale: f64)
+impl HeadlessApp :: pub fn frame_budget(&mut self, frames: u32)
+impl HeadlessApp :: pub fn is_fullscreen(&self, window: WindowId) -> Option<bool>
+impl HeadlessApp :: pub fn is_pointer_locked(&self, window: WindowId) -> Option<bool>
+impl HeadlessApp :: pub fn loupe(&self, window: WindowId) -> Option<Loupe>
+impl HeadlessApp :: pub fn new() -> Self
+impl HeadlessApp :: pub fn scripted(script: impl IntoIterator<Item = RawEvent>) -> Self
+impl HeadlessApp :: pub fn set_appearance(&mut self, appearance: Appearance)
+impl HeadlessApp :: pub fn set_capabilities(&mut self, caps: PlatformCaps)
+impl HeadlessApp :: pub fn set_display_features(&mut self, features: Vec<DisplayFeature>)
+impl HeadlessApp :: pub fn set_framed_windows(&mut self, framed: bool)
+impl HeadlessApp :: pub fn set_locale(&mut self, locale: &str)
+impl HeadlessApp :: pub fn soft_keyboard_shown(&self, window: WindowId) -> bool
+impl HeadlessApp :: pub fn surrounding_text(&self, window: WindowId) -> Option<&SurroundingText>
+impl HeadlessApp :: pub fn text_entry(&self, window: WindowId) -> Option<TextEntry>
+impl HeadlessApp :: pub fn tray(&self) -> Option<&crate::Tray>
+impl HeadlessFeed :: pub fn add_frames(&self, frames: u32)
+impl HeadlessFeed :: pub fn push(&self, event: RawEvent)
+impl HeadlessGamepads :: pub fn connect(&self, name: &str) -> HeadlessPad
+impl HeadlessGamepads :: pub fn connect_as(&self, name: &str, kind: GamepadKind) -> HeadlessPad
+impl HeadlessGamepads :: pub fn disconnect(&self, pad: HeadlessPad)
+impl HeadlessGamepads :: pub fn forces(&self) -> Vec<(GamepadId, Force)>
+impl HeadlessGamepads :: pub fn haptics(&self) -> Vec<(GamepadId, Haptic)>
+impl HeadlessGamepads :: pub fn id(&self, pad: HeadlessPad) -> Option<GamepadId>
+impl HeadlessGamepads :: pub fn idle(&self)
+impl HeadlessGamepads :: pub fn pending(&self) -> usize
+impl HeadlessGamepads :: pub fn rumbles(&self) -> Vec<(GamepadId, Rumble)>
+impl HeadlessGamepads :: pub fn set(&self, pad: HeadlessPad, state: GamepadState)
+impl IconImage :: pub fn from_rgba(width: u32, height: u32, rgba: impl Into<Arc<[u8]>>) -> Option<IconImage>
+impl IconImage :: pub fn height(&self) -> u32
+impl IconImage :: pub fn resized(&self, width: u32, height: u32) -> IconImage
+impl IconImage :: pub fn rgba(&self) -> &[u8]
+impl IconImage :: pub fn same(&self, other: &IconImage) -> bool
+impl IconImage :: pub fn width(&self) -> u32
+impl InputDevice :: pub fn cancel(&mut self, out: &mut Vec<Input>)
+impl InputDevice :: pub fn close(self, seat: &mut Seat)
+impl InputDevice :: pub fn fd(&self) -> RawFd
+impl InputDevice :: pub fn open(seat: &mut Seat, path: &Path) -> io::Result<Option<InputDevice>>
+impl InputDevice :: pub fn read(&mut self, out: &mut Vec<Input>) -> bool
+impl InputKind :: pub const fn literal(self) -> bool
+impl InputKind :: pub const fn numeric(self) -> bool
+impl Instant :: pub fn checked_add(&self, d: Duration) -> Option<Self>
+impl Instant :: pub fn checked_duration_since(&self, earlier: Self) -> Option<Duration>
+impl Instant :: pub fn checked_sub(&self, d: Duration) -> Option<Self>
+impl Instant :: pub fn duration_since(&self, earlier: Self) -> Duration
+impl Instant :: pub fn elapsed(&self) -> Duration
+impl Instant :: pub fn now() -> Self
+impl Instant :: pub fn saturating_duration_since(&self, earlier: Self) -> Duration
+impl IosApp :: pub fn new() -> Result<Self, PlatformError>
+impl KeyCode :: pub const NAMED: [KeyCode
+impl KeyCode :: pub fn named_index(self) -> Option<u16>
+impl KeyCode :: pub fn shortcut(self, logical: Option<char>) -> KeyCode
+impl KeyCode :: pub fn us_char(self) -> Option<char>
+impl LibInput :: pub fn add(&mut self, path: &Path) -> bool
+impl LibInput :: pub fn fd(&self) -> RawFd
+impl LibInput :: pub fn has_pointer(&self) -> bool
+impl LibInput :: pub fn open(seat: &mut Seat) -> Option<LibInput>
+impl LibInput :: pub fn read(&mut self, out: &mut Vec<(u32, Input)>)
+impl LibInput :: pub fn reads(&self, path: &Path) -> bool
+impl LibInput :: pub fn remove(&mut self, path: &Path) -> bool
+impl LibInput :: pub fn resume(&mut self)
+impl LibInput :: pub fn suspend(&mut self)
+impl Library :: pub fn open(names: &[&CStr]) -> Option<Library>
+impl Library :: pub fn symbol(&self, name: &CStr) -> *mut c_void
+impl LogicalRect :: pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self
+impl LogicalRect :: pub fn contains(&self, px: f64, py: f64) -> bool
+impl LoopWaker :: pub fn inert() -> Self
+impl LoopWaker :: pub fn new(kick: impl Fn() + Send + Sync + 'static) -> Self
+impl LoopWaker :: pub fn wake(&self)
+impl MacApp :: pub fn new() -> Result<Self, PlatformError>
+impl Menu :: pub fn item(name: impl Into<String>, command: MenuCommandId, accel: Accel) -> Self
+impl Menu :: pub fn item_plain(name: impl Into<String>, command: MenuCommandId) -> Self
+impl Menu :: pub fn sub(name: impl Into<String>, items: impl IntoIterator<Item = Menu>) -> Self
+impl Menu :: pub fn system(action: SystemAction) -> Self
+impl Message :: pub fn call( destination: Option<&str>, path: &str, interface: Option<&str>, member: &str, body: Vec<Value>, ) -> Message
+impl Message :: pub fn decode(bytes: &[u8]) -> Result<Message, Malformed>
+impl Message :: pub fn encode(&self, serial: u32) -> Vec<u8>
+impl Message :: pub fn error_to(call: &Message, name: &str, text: &str) -> Message
+impl Message :: pub fn length(head: &[u8
+impl Message :: pub fn reply_to(call: &Message, body: Vec<Value>) -> Message
+impl Message :: pub fn signal(path: &str, interface: &str, member: &str, body: Vec<Value>) -> Message
+impl Modifiers :: pub fn is_primary(self) -> bool
+impl Output :: pub fn card(&self) -> &Card
+impl Output :: pub fn flip_pending(&self) -> bool
+impl Output :: pub fn flush_planes(&self)
+impl Output :: pub fn logical_size(&self) -> (u32, u32)
+impl Output :: pub fn move_cursor(&self, x: f64, y: f64)
+impl Output :: pub fn native_size(&self) -> (u32, u32)
+impl Output :: pub fn open(card: Card) -> io::Result<Option<Output>>
+impl Output :: pub fn pause(&self)
+impl Output :: pub fn queue_refresh(&self) -> bool
+impl Output :: pub fn read_flips(&self)
+impl Output :: pub fn reprobe(&self) -> Option<Change>
+impl Output :: pub fn resume(&self)
+impl Output :: pub fn rotation(&self) -> Rotation
+impl Output :: pub fn scale(&self) -> f64
+impl Output :: pub fn set_cursor(&self, icon: Option<CursorIcon>, scale: f64)
+impl Output :: pub fn take_flipped(&self) -> bool
+impl PasteReply :: pub fn get(&self) -> ClipboardKinds
+impl PasteReply :: pub fn new() -> Self
+impl PasteReply :: pub fn set(&self, kinds: ClipboardKinds)
+impl PlatformCaps :: pub const DESKTOP: PlatformCaps = PlatformCaps
+impl PlatformCaps :: pub const FULLSCREEN: PlatformCaps = PlatformCaps
+impl PlatformCaps :: pub const MOBILE: PlatformCaps = PlatformCaps
+impl PointerButtons :: pub const MIDDLE: PointerButtons = PointerButtons(1 << 2)
+impl PointerButtons :: pub const NONE: PointerButtons = PointerButtons(0)
+impl PointerButtons :: pub const PRIMARY: PointerButtons = PointerButtons(1 << 0)
+impl PointerButtons :: pub const SECONDARY: PointerButtons = PointerButtons(1 << 1)
+impl PointerButtons :: pub fn contains(self, other: PointerButtons) -> bool
+impl PointerButtons :: pub fn is_empty(self) -> bool
+impl PointerId :: pub const MOUSE: PointerId = PointerId(0)
+impl PreeditClauses :: pub fn from_utf16( text: &str, clauses: &[(usize, usize)], selected: Option<(usize, usize)>, ) -> PreeditClauses
+impl RawKey :: pub fn shortcut_key(&self) -> KeyCode
+impl RawPointer :: pub fn mouse( window: WindowId, x: f64, y: f64, buttons: PointerButtons, modifiers: Modifiers, phase: PointerPhase, ) -> Self
+impl Request :: pub fn set(&mut self, obj: u32, prop: u32, value: u64)
+impl Rotation :: pub fn logical(self, (w, h): (u32, u32)) -> (u32, u32)
+impl Rotation :: pub fn parse(s: &str) -> Option<Rotation>
+impl Rotation :: pub fn quarter(self) -> bool
+impl Rotation :: pub fn to_logical(self, u: f64, v: f64) -> (f64, f64)
+impl Rotation :: pub fn to_native(self, u: f64, v: f64) -> (f64, f64)
+impl Seat :: pub fn close_device(&mut self, device: Device)
+impl Seat :: pub fn dispatch(&mut self) -> SeatChange
+impl Seat :: pub fn fd(&self) -> Option<RawFd>
+impl Seat :: pub fn open() -> Seat
+impl Seat :: pub fn open_device(&mut self, path: &Path, flags: c_int) -> io::Result<Device>
+impl Seat :: pub fn release(&mut self, id: Option<c_int>)
+impl SemanticsTransform :: pub const IDENTITY: Self = Self::translate(0.0, 0.0)
+impl SemanticsTransform :: pub const fn translate(x: f32, y: f32) -> Self
+impl SemanticsTransform :: pub fn is_translation(&self) -> bool
+impl SemanticsTransform :: pub fn point(&self, x: f32, y: f32) -> (f32, f32)
+impl SemanticsTransform :: pub fn rect(&self, rect: SemanticsRect) -> SemanticsRect
+impl SemanticsTransform :: pub fn then(&self, outer: &Self) -> Self
+impl SurroundingText :: pub fn selection(&self) -> (usize, usize)
+impl Tray :: pub fn new(icon: IconImage) -> Tray
+impl Uevents :: pub fn open() -> io::Result<Uevents>
+impl Uevents :: pub fn read(&self, out: &mut Vec<Hotplug>)
+impl Value :: pub fn as_bool(&self) -> Option<bool>
+impl Value :: pub fn as_f64(&self) -> Option<f64>
+impl Value :: pub fn as_i32(&self) -> Option<i32>
+impl Value :: pub fn as_i64(&self) -> Option<i64>
+impl Value :: pub fn as_str(&self) -> Option<&str>
+impl Value :: pub fn as_u32(&self) -> Option<u32>
+impl Value :: pub fn dict_sv(entries: impl IntoIterator<Item = (String, Value)>) -> Value
+impl Value :: pub fn entries(&self) -> Option<&[(Value, Value)]>
+impl Value :: pub fn items(&self) -> Option<&[Value]>
+impl Value :: pub fn path(s: impl Into<String>) -> Value
+impl Value :: pub fn signature(&self) -> String
+impl Value :: pub fn str(s: impl Into<String>) -> Value
+impl Value :: pub fn strs<S: Into<String>>(items: impl IntoIterator<Item = S>) -> Value
+impl Value :: pub fn unwrapped(&self) -> &Value
+impl Value :: pub fn variant(v: Value) -> Value
+impl WebApp :: pub fn new() -> Result<Self, PlatformError>
+impl WinApp :: pub fn new() -> Result<Self, PlatformError>
+impl Writer :: pub fn new() -> Writer
+impl Writer :: pub fn pad(&mut self, to: usize)
+impl Writer :: pub fn value(&mut self, value: &Value)
+impl<'a> Reader<'a> :: pub fn align(&mut self, to: usize) -> Result<(), Malformed>
+impl<'a> Reader<'a> :: pub fn new(buf: &'a [u8], at: usize) -> Reader<'a>
+impl<'a> Reader<'a> :: pub fn u32(&mut self) -> Result<u32, Malformed>
+impl<'a> Reader<'a> :: pub fn value(&mut self, sig: &str) -> Result<Value, Malformed>
+impl<'a> Reader<'a> :: pub fn values(&mut self, signature: &str) -> Result<Vec<Value>, Malformed>
+pub accent: Option<[f32
+pub async fn decode_image(bytes: &[u8], mime: &str) -> Result<DecodedImage, String>
+pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String>
+pub async fn sleep(millis: i32)
+pub axes: [f32
+pub const ACTIVE: u32 = 1
+pub const ANNOUNCED: &[(u32, &str)] = &[ (CHECKED, "checked"), (EXPANDED, "expanded"), (SELECTED, "selected"), (ENABLED, "enabled"), (SENSITIVE, "sensitive"), (PRESSED, "pressed"), (INDETERMINATE, "indeterminate"), (REQUIRED, "required"), (INVALID_ENTRY, "invalid-entry"), ]
+pub const APPLICATION: u32 = 75
+pub const BUTTON: u32 = 43
+pub const BUTTON_PRESS: i32 = 11
+pub const BUTTON_RELEASE: i32 = 12
+pub const CANCEL: i32 = 3
+pub const CHECKABLE: u32 = 41
+pub const CHECKED: u32 = 4
+pub const CHECK_BOX: u32 = 7
+pub const CHECK_MENU_ITEM: u32 = 8
+pub const COLLAPSED: u32 = 5
+pub const COLUMN_HEADER: u32 = 10
+pub const COMBO_BOX: u32 = 11
+pub const DEFAULT_FRAME_BUDGET: Duration = Duration::from_micros(16_666)
+pub const DIALOG: u32 = 16
+pub const DOWN: i32 = 0
+pub const EDITABLE: u32 = 7
+pub const ENABLED: u32 = 8
+pub const ENTRY: u32 = 79
+pub const EXPANDABLE: u32 = 9
+pub const EXPANDED: u32 = 10
+pub const FOCUSABLE: u32 = 11
+pub const FOCUSED: u32 = 12
+pub const FRAME: u32 = 23
+pub const GRACE: Duration = Duration::from_millis(250)
+pub const HEADING: u32 = 83
+pub const HORIZONTAL: u32 = 14
+pub const HOVER_ENTER: i32 = 9
+pub const HOVER_EXIT: i32 = 10
+pub const HOVER_MOVE: i32 = 7
+pub const IMAGE: u32 = 27
+pub const INDETERMINATE: u32 = 32
+pub const INVALID_ENTRY: u32 = 36
+pub const LABEL: u32 = 29
+pub const LANDMARK: u32 = 110
+pub const LINK: u32 = 88
+pub const LIST: u32 = 31
+pub const LIST_BOX: u32 = 98
+pub const LIST_ITEM: u32 = 32
+pub const MAX_CURSOR_SIDE: u32 = 256
+pub const MENU: u32 = 33
+pub const MENU_BAR: u32 = 34
+pub const MENU_ITEM: u32 = 35
+pub const MOVE: i32 = 2
+pub const NO_REPLY_EXPECTED: u8 = 0x1
+pub const PAGE_TAB: u32 = 37
+pub const PAGE_TAB_LIST: u32 = 38
+pub const PANEL: u32 = 39
+pub const PASSWORD_TEXT: u32 = 40
+pub const POINTER_DOWN: i32 = 5
+pub const POINTER_UP: i32 = 6
+pub const PRESSED: u32 = 20
+pub const PROGRESS_BAR: u32 = 42
+pub const RADIO_BUTTON: u32 = 44
+pub const RADIO_MENU_ITEM: u32 = 45
+pub const REQUIRED: u32 = 33
+pub const SECTION: u32 = 85
+pub const SELECTABLE: u32 = 22
+pub const SELECTABLE_TEXT: u32 = 38
+pub const SELECTED: u32 = 23
+pub const SENSITIVE: u32 = 24
+pub const SEPARATOR: u32 = 50
+pub const SHOWING: u32 = 25
+pub const SINGLE_LINE: u32 = 26
+pub const SLIDER: u32 = 51
+pub const SPIN_BUTTON: u32 = 52
+pub const STATUS_BAR: u32 = 54
+pub const STICK_REST: f32 = 0.1
+pub const TABLE: u32 = 55
+pub const TABLE_CELL: u32 = 56
+pub const TABLE_ROW: u32 = 90
+pub const TOOL_TIP: u32 = 64
+pub const TREE: u32 = 65
+pub const TREE_ITEM: u32 = 91
+pub const TRIGGER_PRESS: f32 = 0.25
+pub const TRIGGER_RELEASE: f32 = 0.15
+pub const UP: i32 = 1
+pub const VERTICAL: u32 = 29
+pub const VISIBLE: u32 = 30
+pub enum AccessAction
+pub enum AccessAction :: Click
+pub enum AccessAction :: Decrement
+pub enum AccessAction :: Focus
+pub enum AccessAction :: Increment
+pub enum AccessAction :: Refresh
+pub enum AccessAction :: Remove
+pub enum AccessAction :: ScrollDown
+pub enum AccessAction :: ScrollIntoView
+pub enum AccessAction :: ScrollLeft
+pub enum AccessAction :: ScrollRight
+pub enum AccessAction :: ScrollUp
+pub enum AccessRequest
+pub enum AccessRequest :: Action
+pub enum AccessRequest :: Activated
+pub enum AccessRequest :: Deactivated
+pub enum AppBadge
+pub enum AppBadge :: Count(u32)
+pub enum AppBadge :: Label(String)
+pub enum AudioError
+pub enum AudioError :: Device(String)
+pub enum AudioError :: Unsupported
+pub enum ClipboardShortcut
+pub enum ClipboardShortcut :: Copy
+pub enum ClipboardShortcut :: Cut
+pub enum ClipboardShortcut :: Paste
+pub enum ColorScheme
+pub enum ColorScheme :: Dark
+pub enum ColorScheme :: Light
+pub enum ControlFlow
+pub enum ControlFlow :: Exit
+pub enum ControlFlow :: Poll
+pub enum ControlFlow :: Wait
+pub enum ControlFlow :: WaitUntil(crate::Instant)
+pub enum CursorError
+pub enum CursorError :: Hotspot
+pub enum CursorError :: Pixels
+pub enum CursorError :: Size
+pub enum CursorIcon
+pub enum CursorIcon :: Alias
+pub enum CursorIcon :: ContextMenu
+pub enum CursorIcon :: Copy
+pub enum CursorIcon :: Crosshair
+pub enum CursorIcon :: Custom(CustomCursor)
+pub enum CursorIcon :: Default
+pub enum CursorIcon :: Grab
+pub enum CursorIcon :: Grabbing
+pub enum CursorIcon :: Help
+pub enum CursorIcon :: Hidden
+pub enum CursorIcon :: Move
+pub enum CursorIcon :: NotAllowed
+pub enum CursorIcon :: Pointer
+pub enum CursorIcon :: Progress
+pub enum CursorIcon :: ResizeCol
+pub enum CursorIcon :: ResizeEw
+pub enum CursorIcon :: ResizeNesw
+pub enum CursorIcon :: ResizeNs
+pub enum CursorIcon :: ResizeNwse
+pub enum CursorIcon :: ResizeRow
+pub enum CursorIcon :: Text
+pub enum CursorIcon :: VerticalText
+pub enum CursorIcon :: Wait
+pub enum CursorIcon :: ZoomIn
+pub enum CursorIcon :: ZoomOut
+pub enum DisplayFeatureKind
+pub enum DisplayFeatureKind :: Cutout
+pub enum DisplayFeatureKind :: Fold
+pub enum DisplayFeatureKind :: Hinge
+pub enum DropAction
+pub enum DropAction :: Copy
+pub enum DropAction :: Link
+pub enum DropAction :: Move
+pub enum DropPhase
+pub enum DropPhase :: Drop
+pub enum DropPhase :: Leave
+pub enum DropPhase :: Over
+pub enum EditMenuAction
+pub enum EditMenuAction :: Closed
+pub enum EditMenuAction :: SelectAll
+pub enum Error
+pub enum Error :: Io(String)
+pub enum Error :: Remote
+pub enum Error :: Timeout
+pub enum Force
+pub enum Force :: Constant
+pub enum Force :: Damper
+pub enum Force :: Spring
+pub enum Force :: Stop
+pub enum GamepadAxis
+pub enum GamepadAxis :: Brake
+pub enum GamepadAxis :: Clutch
+pub enum GamepadAxis :: Gas
+pub enum GamepadAxis :: Pitch
+pub enum GamepadAxis :: Roll
+pub enum GamepadAxis :: Steering
+pub enum GamepadAxis :: Throttle
+pub enum GamepadAxis :: Yaw
+pub enum GamepadButton
+pub enum GamepadButton :: DpadDown
+pub enum GamepadButton :: DpadLeft
+pub enum GamepadButton :: DpadRight
+pub enum GamepadButton :: DpadUp
+pub enum GamepadButton :: East
+pub enum GamepadButton :: Home
+pub enum GamepadButton :: LeftShoulder
+pub enum GamepadButton :: LeftThumb
+pub enum GamepadButton :: LeftTrigger
+pub enum GamepadButton :: North
+pub enum GamepadButton :: RightShoulder
+pub enum GamepadButton :: RightThumb
+pub enum GamepadButton :: RightTrigger
+pub enum GamepadButton :: Select
+pub enum GamepadButton :: South
+pub enum GamepadButton :: Start
+pub enum GamepadButton :: West
+pub enum GamepadEvent
+pub enum GamepadEvent :: Changed(GamepadId, GamepadState)
+pub enum GamepadEvent :: Connected(GamepadInfo)
+pub enum GamepadEvent :: Disconnected(GamepadId)
+pub enum GamepadKind
+pub enum GamepadKind :: FlightStick
+pub enum GamepadKind :: Gamepad
+pub enum GamepadKind :: Joystick
+pub enum GamepadKind :: Wheel
+pub enum GesturePhase
+pub enum GesturePhase :: Began
+pub enum GesturePhase :: Changed
+pub enum GesturePhase :: Ended
+pub enum HapticSpot
+pub enum HapticSpot :: Handles
+pub enum HapticSpot :: LeftHandle
+pub enum HapticSpot :: LeftTrigger
+pub enum HapticSpot :: RightHandle
+pub enum HapticSpot :: RightTrigger
+pub enum ImeEdit
+pub enum ImeEdit :: Recompose
+pub enum ImeEdit :: Replace
+pub enum ImeEdit :: Select
+pub enum InputKind
+pub enum InputKind :: Decimal
+pub enum InputKind :: Digits
+pub enum InputKind :: Email
+pub enum InputKind :: Integer
+pub enum InputKind :: Phone
+pub enum InputKind :: Search
+pub enum InputKind :: Text
+pub enum InputKind :: Url
+pub enum Interest
+pub enum Interest :: Readable
+pub enum Interest :: Writable
+pub enum KeyCode
+pub enum KeyCode :: A
+pub enum KeyCode :: AltLeft
+pub enum KeyCode :: AltRight
+pub enum KeyCode :: B
+pub enum KeyCode :: Back
+pub enum KeyCode :: Backquote
+pub enum KeyCode :: Backslash
+pub enum KeyCode :: Backspace
+pub enum KeyCode :: BracketLeft
+pub enum KeyCode :: BracketRight
+pub enum KeyCode :: C
+pub enum KeyCode :: CapsLock
+pub enum KeyCode :: Comma
+pub enum KeyCode :: ContextMenu
+pub enum KeyCode :: ControlLeft
+pub enum KeyCode :: ControlRight
+pub enum KeyCode :: Convert
+pub enum KeyCode :: D
+pub enum KeyCode :: Delete
+pub enum KeyCode :: Digit0
+pub enum KeyCode :: Digit1
+pub enum KeyCode :: Digit2
+pub enum KeyCode :: Digit3
+pub enum KeyCode :: Digit4
+pub enum KeyCode :: Digit5
+pub enum KeyCode :: Digit6
+pub enum KeyCode :: Digit7
+pub enum KeyCode :: Digit8
+pub enum KeyCode :: Digit9
+pub enum KeyCode :: Down
+pub enum KeyCode :: E
+pub enum KeyCode :: End
+pub enum KeyCode :: Enter
+pub enum KeyCode :: Equal
+pub enum KeyCode :: Escape
+pub enum KeyCode :: F
+pub enum KeyCode :: F1
+pub enum KeyCode :: F10
+pub enum KeyCode :: F11
+pub enum KeyCode :: F12
+pub enum KeyCode :: F13
+pub enum KeyCode :: F14
+pub enum KeyCode :: F15
+pub enum KeyCode :: F16
+pub enum KeyCode :: F17
+pub enum KeyCode :: F18
+pub enum KeyCode :: F19
+pub enum KeyCode :: F2
+pub enum KeyCode :: F20
+pub enum KeyCode :: F21
+pub enum KeyCode :: F22
+pub enum KeyCode :: F23
+pub enum KeyCode :: F24
+pub enum KeyCode :: F3
+pub enum KeyCode :: F4
+pub enum KeyCode :: F5
+pub enum KeyCode :: F6
+pub enum KeyCode :: F7
+pub enum KeyCode :: F8
+pub enum KeyCode :: F9
+pub enum KeyCode :: Fn
+pub enum KeyCode :: Forward
+pub enum KeyCode :: G
+pub enum KeyCode :: H
+pub enum KeyCode :: Home
+pub enum KeyCode :: I
+pub enum KeyCode :: Insert
+pub enum KeyCode :: IntlBackslash
+pub enum KeyCode :: IntlRo
+pub enum KeyCode :: IntlYen
+pub enum KeyCode :: J
+pub enum KeyCode :: K
+pub enum KeyCode :: L
+pub enum KeyCode :: Lang1
+pub enum KeyCode :: Lang2
+pub enum KeyCode :: Left
+pub enum KeyCode :: LogoLeft
+pub enum KeyCode :: LogoRight
+pub enum KeyCode :: M
+pub enum KeyCode :: MediaPlayPause
+pub enum KeyCode :: MediaStop
+pub enum KeyCode :: MediaTrackNext
+pub enum KeyCode :: MediaTrackPrevious
+pub enum KeyCode :: Minus
+pub enum KeyCode :: N
+pub enum KeyCode :: NonConvert
+pub enum KeyCode :: NumLock
+pub enum KeyCode :: Numpad0
+pub enum KeyCode :: Numpad1
+pub enum KeyCode :: Numpad2
+pub enum KeyCode :: Numpad3
+pub enum KeyCode :: Numpad4
+pub enum KeyCode :: Numpad5
+pub enum KeyCode :: Numpad6
+pub enum KeyCode :: Numpad7
+pub enum KeyCode :: Numpad8
+pub enum KeyCode :: Numpad9
+pub enum KeyCode :: NumpadAdd
+pub enum KeyCode :: NumpadComma
+pub enum KeyCode :: NumpadDecimal
+pub enum KeyCode :: NumpadDivide
+pub enum KeyCode :: NumpadEqual
+pub enum KeyCode :: NumpadMultiply
+pub enum KeyCode :: NumpadSubtract
+pub enum KeyCode :: O
+pub enum KeyCode :: Other(u32)
+pub enum KeyCode :: P
+pub enum KeyCode :: PageDown
+pub enum KeyCode :: PageUp
+pub enum KeyCode :: Pause
+pub enum KeyCode :: Period
+pub enum KeyCode :: PrintScreen
+pub enum KeyCode :: Q
+pub enum KeyCode :: Quote
+pub enum KeyCode :: R
+pub enum KeyCode :: Right
+pub enum KeyCode :: S
+pub enum KeyCode :: ScrollLock
+pub enum KeyCode :: Semicolon
+pub enum KeyCode :: ShiftLeft
+pub enum KeyCode :: ShiftRight
+pub enum KeyCode :: Slash
+pub enum KeyCode :: Space
+pub enum KeyCode :: T
+pub enum KeyCode :: Tab
+pub enum KeyCode :: U
+pub enum KeyCode :: Up
+pub enum KeyCode :: V
+pub enum KeyCode :: VolumeDown
+pub enum KeyCode :: VolumeMute
+pub enum KeyCode :: VolumeUp
+pub enum KeyCode :: W
+pub enum KeyCode :: X
+pub enum KeyCode :: Y
+pub enum KeyCode :: Z
+pub enum Kind
+pub enum Kind :: Call
+pub enum Kind :: Error
+pub enum Kind :: Return
+pub enum Kind :: Signal
+pub enum Menu
+pub enum Menu :: Item
+pub enum Menu :: Line
+pub enum Menu :: Main
+pub enum Menu :: Sub
+pub enum Menu :: System
+pub enum PlatformError
+pub enum PlatformError :: Backend(String)
+pub enum PlatformError :: NoBackend
+pub enum PlatformError :: WindowCreation(String)
+pub enum PointerKind
+pub enum PointerKind :: Mouse
+pub enum PointerKind :: Pen
+pub enum PointerKind :: Touch
+pub enum PointerPhase
+pub enum PointerPhase :: Cancel
+pub enum PointerPhase :: Down
+pub enum PointerPhase :: Left
+pub enum PointerPhase :: Moved
+pub enum PointerPhase :: Up
+pub enum RawEvent
+pub enum RawEvent :: Accessibility
+pub enum RawEvent :: AppLaunched
+pub enum RawEvent :: AppearanceChanged(Appearance)
+pub enum RawEvent :: CloseRequested
+pub enum RawEvent :: CopyRequested
+pub enum RawEvent :: DisplayFeaturesChanged
+pub enum RawEvent :: DragEnded
+pub enum RawEvent :: Drop(crate::drop::RawDrop)
+pub enum RawEvent :: EditMenu
+pub enum RawEvent :: FullscreenChanged
+pub enum RawEvent :: Gesture(RawGesture)
+pub enum RawEvent :: ImeEdit(RawImeEdit)
+pub enum RawEvent :: ImePreedit(RawImePreedit)
+pub enum RawEvent :: Key(RawKey)
+pub enum RawEvent :: KeyboardInsetChanged
+pub enum RawEvent :: LocaleChanged
+pub enum RawEvent :: LowMemory
+pub enum RawEvent :: MenuCommand
+pub enum RawEvent :: Moved
+pub enum RawEvent :: OpenUrl
+pub enum RawEvent :: Paste
+pub enum RawEvent :: PasteRequested
+pub enum RawEvent :: Pointer(RawPointer)
+pub enum RawEvent :: PointerLockChanged
+pub enum RawEvent :: PointerMotion
+pub enum RawEvent :: RedrawRequested
+pub enum RawEvent :: Resized
+pub enum RawEvent :: Resumed
+pub enum RawEvent :: SafeAreaChanged
+pub enum RawEvent :: ScaleFactorChanged
+pub enum RawEvent :: Scroll(RawScroll)
+pub enum RawEvent :: SurfaceCreated
+pub enum RawEvent :: SurfaceDestroyed
+pub enum RawEvent :: Suspended
+pub enum RawEvent :: Text(RawText)
+pub enum RawEvent :: Tray(crate::shell::TrayEvent)
+pub enum RawEvent :: Wakeup
+pub enum RawEvent :: WindowChromeGeom
+pub enum RawEvent :: WindowClosed
+pub enum RawEvent :: WindowFocused
+pub enum RawEvent :: WindowVisible
+pub enum ScrollPhase
+pub enum ScrollPhase :: Began
+pub enum ScrollPhase :: Changed
+pub enum ScrollPhase :: Ended
+pub enum ScrollPhase :: Momentum
+pub enum ScrollPhase :: MomentumEnded
+pub enum ScrollPhase :: None
+pub enum SemanticsLive
+pub enum SemanticsLive :: Assertive
+pub enum SemanticsLive :: Off
+pub enum SemanticsLive :: Polite
+pub enum SemanticsRole
+pub enum SemanticsRole :: Button
+pub enum SemanticsRole :: Cell
+pub enum SemanticsRole :: CheckBox
+pub enum SemanticsRole :: ColumnHeader
+pub enum SemanticsRole :: ComboBox
+pub enum SemanticsRole :: Container
+pub enum SemanticsRole :: Dialog
+pub enum SemanticsRole :: EditableComboBox
+pub enum SemanticsRole :: Grid
+pub enum SemanticsRole :: GridCell
+pub enum SemanticsRole :: Group
+pub enum SemanticsRole :: Heading
+pub enum SemanticsRole :: Image
+pub enum SemanticsRole :: Label
+pub enum SemanticsRole :: Link
+pub enum SemanticsRole :: List
+pub enum SemanticsRole :: ListBox
+pub enum SemanticsRole :: ListItem
+pub enum SemanticsRole :: ListOption
+pub enum SemanticsRole :: Menu
+pub enum SemanticsRole :: MenuBar
+pub enum SemanticsRole :: MenuItem
+pub enum SemanticsRole :: MenuItemCheckBox
+pub enum SemanticsRole :: MenuItemRadio
+pub enum SemanticsRole :: Navigation
+pub enum SemanticsRole :: ProgressIndicator
+pub enum SemanticsRole :: Radio
+pub enum SemanticsRole :: Region
+pub enum SemanticsRole :: Row
+pub enum SemanticsRole :: SearchField
+pub enum SemanticsRole :: SecureField
+pub enum SemanticsRole :: Separator
+pub enum SemanticsRole :: Slider
+pub enum SemanticsRole :: SpinButton
+pub enum SemanticsRole :: Status
+pub enum SemanticsRole :: Tab
+pub enum SemanticsRole :: TabList
+pub enum SemanticsRole :: TabPanel
+pub enum SemanticsRole :: Table
+pub enum SemanticsRole :: TextField
+pub enum SemanticsRole :: Tooltip
+pub enum SemanticsRole :: Tree
+pub enum SemanticsRole :: TreeItem
+pub enum SemanticsRole :: Window
+pub enum SemanticsSort
+pub enum SemanticsSort :: Ascending
+pub enum SemanticsSort :: Descending
+pub enum Stream
+pub enum Stream :: Err
+pub enum Stream :: Out
+pub enum SystemAction
+pub enum SystemAction :: CloseWindow
+pub enum SystemAction :: Copy
+pub enum SystemAction :: Cut
+pub enum SystemAction :: Hide
+pub enum SystemAction :: Minimize
+pub enum SystemAction :: Paste
+pub enum SystemAction :: Quit
+pub enum TrayEvent
+pub enum TrayEvent :: Click
+pub enum TrayEvent :: DoubleClick
+pub enum Urgency
+pub enum Urgency :: Background
+pub enum Urgency :: Interactive
+pub enum Value
+pub enum Value :: Array(String, Vec<Value>)
+pub enum Value :: Bool(bool)
+pub enum Value :: Byte(u8)
+pub enum Value :: Dict(String, String, Vec<(Value, Value)>)
+pub enum Value :: F64(f64)
+pub enum Value :: Fd(u32)
+pub enum Value :: I16(i16)
+pub enum Value :: I32(i32)
+pub enum Value :: I64(i64)
+pub enum Value :: Path(String)
+pub enum Value :: Sig(String)
+pub enum Value :: Str(String)
+pub enum Value :: Struct(Vec<Value>)
+pub enum Value :: U16(u16)
+pub enum Value :: U32(u32)
+pub enum Value :: U64(u64)
+pub enum Value :: Variant(Box<Value>)
+pub enum WindowChrome
+pub enum WindowChrome :: Native
+pub enum WindowChrome :: SelfDrawn
+pub enum WindowMaterial
+pub enum WindowMaterial :: Acrylic
+pub enum WindowMaterial :: Mica
+pub enum WindowMaterial :: MicaAlt
+pub enum WindowMaterial :: None
+pub enum WindowMaterial :: Vibrancy
+pub enum WindowMode
+pub enum WindowMode :: Fullscreen
+pub enum WindowMode :: Maximized
+pub enum WindowMode :: Minimized
+pub enum WindowMode :: Normal
+pub extern "C" fn viso_android_activity_generation() -> u64
+pub fn __viso_audio(device: u32, frames: u32, channels: u32) -> u32
+pub fn __viso_thread(job: u32)
+pub fn clipboard_shortcut(code: KeyCode, m: Modifiers) -> Option<ClipboardShortcut>
+pub fn create_app() -> Result<Box<dyn PlatformApp>, PlatformError>
+pub fn create_headless_app() -> Box<dyn PlatformApp>
+pub fn create_native() -> Result<Box<dyn PlatformApp>, PlatformError>
+pub fn dispatch()
+pub fn end_run()
+pub fn enter()
+pub fn file_path(uri: &str) -> Option<PathBuf>
+pub fn file_uri(path: &std::path::Path) -> Option<String>
+pub fn finish()
+pub fn instructions() -> Option<u64>
+pub fn launch_var(name: &str) -> Option<String>
+pub fn leave()
+pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T>
+pub fn over_resident_limit() -> bool
+pub fn parallelism() -> usize
+pub fn primary_is_logo() -> bool
+pub fn readiness(source: Source, interest: Interest) -> Readiness
+pub fn requested() -> bool
+pub fn resident() -> Option<u64>
+pub fn run_ended()
+pub fn set_fd() -> Option<i32>
+pub fn set_urgency(urgency: Urgency) -> bool
+pub fn signature_of(values: &[Value]) -> String
+pub fn spawn(name: String, job: impl FnOnce() + Send + 'static) -> io::Result<()>
+pub fn split_one(sig: &str) -> Result<(&str, &str), Malformed>
+pub fn start(stall: Option<Duration>, resident_limit: Option<u64>, waker: LoopWaker)
+pub fn uri_list(list: &str) -> (Vec<PathBuf>, Option<String>)
+pub fn watch(waker: LoopWaker)
+pub fn with_activity<R>(f: impl FnOnce(*mut JNIEnv, jobject) -> R) -> Option<R>
+pub fn write(stream: Stream, args: fmt::Arguments<'_>)
+pub hotspot: [u32
+pub left_stick: [f32
+pub mod accessibility
+pub mod android
+pub mod audio
+pub mod backend
+pub mod browser
+pub mod clipboard
+pub mod control
+pub mod cursor
+pub mod dbus
+pub mod drop
+pub mod event
+pub mod gamepad
+pub mod handler
+pub mod headless
+pub mod ios
+pub mod linux
+pub mod macos
+pub mod menu
+pub mod shell
+pub mod source
+pub mod stdio
+pub mod termination
+pub mod thread
+pub mod time
+pub mod wake
+pub mod watchdog
+pub mod web
+pub mod windows
+pub right_stick: [f32
+pub struct Accel
+pub struct Accel :: pub alt: bool
+pub struct Accel :: pub control: bool
+pub struct Accel :: pub key: String
+pub struct Accel :: pub primary: bool
+pub struct Accel :: pub shift: bool
+pub struct AcceptCell(Rc<Cell<bool>>)
+pub struct AccessActions(u16)
+pub struct AccessNode
+pub struct AccessNode :: pub access_key: Option<char>
+pub struct AccessNode :: pub actions: AccessActions
+pub struct AccessNode :: pub active_descendant: Option<SemanticsId>
+pub struct AccessNode :: pub bounds: SemanticsRect
+pub struct AccessNode :: pub children: Vec<SemanticsId>
+pub struct AccessNode :: pub description: Option<String>
+pub struct AccessNode :: pub error_message: Option<SemanticsId>
+pub struct AccessNode :: pub id: SemanticsId
+pub struct AccessNode :: pub label: Option<String>
+pub struct AccessNode :: pub labelled_by: Option<SemanticsId>
+pub struct AccessNode :: pub level: Option<u8>
+pub struct AccessNode :: pub live: SemanticsLive
+pub struct AccessNode :: pub role: SemanticsRole
+pub struct AccessNode :: pub state: SemanticsState
+pub struct AccessNode :: pub transform: Option<SemanticsTransform>
+pub struct AccessNode :: pub value: Option<String>
+pub struct AndroidApp
+pub struct AndroidWindow
+pub struct Appearance
+pub struct Appearance :: pub color_scheme: ColorScheme
+pub struct Appearance :: pub double_click: Option<core::time::Duration>
+pub struct Appearance :: pub high_contrast: bool
+pub struct Appearance :: pub low_power: bool
+pub struct Appearance :: pub overlay_scroll_bars: bool
+pub struct Appearance :: pub reduce_motion: bool
+pub struct Appearance :: pub reduce_transparency: bool
+pub struct Appearance :: pub text_scale: f32
+pub struct AudioFormat
+pub struct AudioFormat :: pub channels: usize
+pub struct AudioFormat :: pub max_frames: usize
+pub struct AudioFormat :: pub sample_rate: f64
+pub struct AudioOutput
+pub struct ClipboardData
+pub struct ClipboardData :: pub html: Option<String>
+pub struct ClipboardData :: pub image: Option<ClipboardImage>
+pub struct ClipboardData :: pub text: Option<String>
+pub struct ClipboardImage(Arc<Image>)
+pub struct ClipboardKinds
+pub struct ClipboardKinds :: pub html: bool
+pub struct ClipboardKinds :: pub image: bool
+pub struct ClipboardKinds :: pub text: bool
+pub struct ClipboardReply(Rc<RefCell<Option<ClipboardData>>>)
+pub struct Connection
+pub struct CursorImage
+pub struct CustomCursor(NonZeroU32)
+pub struct DecodedImage
+pub struct DecodedImage :: pub height: u32
+pub struct DecodedImage :: pub rgba: Vec<u8>
+pub struct DecodedImage :: pub width: u32
+pub struct DisplayFeature
+pub struct DisplayFeature :: pub bounds: LogicalRect
+pub struct DisplayFeature :: pub kind: DisplayFeatureKind
+pub struct DragOut
+pub struct DragOut :: pub actions: DropActions
+pub struct DragOut :: pub files: Vec<PathBuf>
+pub struct DragOut :: pub text: Option<String>
+pub struct DragOut :: pub uri: Option<String>
+pub struct DropActions
+pub struct DropActions :: pub copies: bool
+pub struct DropActions :: pub links: bool
+pub struct DropActions :: pub moves: bool
+pub struct DropKinds
+pub struct DropKinds :: pub files: bool
+pub struct DropKinds :: pub text: bool
+pub struct DropKinds :: pub uri: bool
+pub struct DropOffer
+pub struct DropOffer :: pub files: Vec<PathBuf>
+pub struct DropOffer :: pub kinds: DropKinds
+pub struct DropOffer :: pub text: Option<String>
+pub struct DropOffer :: pub uri: Option<String>
+pub struct DropReply(Rc<Cell<Option<DropAction>>>)
+pub struct EditLabels
+pub struct EditLabels :: pub copy: &'static str
+pub struct EditLabels :: pub cut: &'static str
+pub struct EditLabels :: pub paste: &'static str
+pub struct EditLabels :: pub select_all: &'static str
+pub struct EditMenu
+pub struct EditMenu :: pub at: LogicalRect
+pub struct EditMenu :: pub copy: bool
+pub struct EditMenu :: pub cut: bool
+pub struct EditMenu :: pub paste: bool
+pub struct EditMenu :: pub select_all: bool
+pub struct Fault
+pub struct Fault :: pub name: &'static str
+pub struct Fault :: pub text: String
+pub struct FrameTiming
+pub struct FrameTiming :: pub refresh_interval: std::time::Duration
+pub struct FrameTiming :: pub target_present: Instant
+pub struct GamepadId(pub u32)
+pub struct GamepadInfo
+pub struct GamepadInfo :: pub force: bool
+pub struct GamepadInfo :: pub haptics: bool
+pub struct GamepadInfo :: pub id: GamepadId
+pub struct GamepadInfo :: pub kind: GamepadKind
+pub struct GamepadInfo :: pub name: String
+pub struct GamepadInfo :: pub rumble: bool
+pub struct GamepadState
+pub struct GamepadState :: pub buttons: u32
+pub struct GamepadState :: pub left_trigger: f32
+pub struct GamepadState :: pub numbered: u64
+pub struct GamepadState :: pub right_trigger: f32
+pub struct Haptic
+pub struct Haptic :: pub duration: Duration
+pub struct Haptic :: pub intensity: f32
+pub struct Haptic :: pub sharpness: f32
+pub struct Haptic :: pub spot: HapticSpot
+pub struct HeadlessApp
+pub struct HeadlessFeed(Rc<RefCell<Feed>>)
+pub struct HeadlessGamepads(Rc<RefCell<HeadlessPads>>)
+pub struct HeadlessPad(u64)
+pub struct HeadlessWindow
+pub struct IconImage
+pub struct Instant(Duration)
+pub struct IosApp
+pub struct IosWindow
+pub struct LogicalInsets
+pub struct LogicalInsets :: pub bottom: f64
+pub struct LogicalInsets :: pub left: f64
+pub struct LogicalInsets :: pub right: f64
+pub struct LogicalInsets :: pub top: f64
+pub struct LogicalRect
+pub struct LogicalRect :: pub height: f64
+pub struct LogicalRect :: pub width: f64
+pub struct LogicalRect :: pub x: f64
+pub struct LogicalRect :: pub y: f64
+pub struct LoopWaker
+pub struct Loupe
+pub struct Loupe :: pub caret: LogicalRect
+pub struct Loupe :: pub x: f64
+pub struct Loupe :: pub y: f64
+pub struct MacApp
+pub struct MacWindow
+pub struct Malformed(pub &'static str)
+pub struct Match
+pub struct Match :: pub arg0: Option<String>
+pub struct Match :: pub interface: Option<String>
+pub struct Match :: pub member: Option<String>
+pub struct Match :: pub path: Option<String>
+pub struct Match :: pub sender: Option<String>
+pub struct MenuCommandId(pub u32)
+pub struct Message
+pub struct Message :: pub body: Vec<Value>
+pub struct Message :: pub destination: Option<String>
+pub struct Message :: pub error_name: Option<String>
+pub struct Message :: pub flags: u8
+pub struct Message :: pub interface: Option<String>
+pub struct Message :: pub kind: Kind
+pub struct Message :: pub member: Option<String>
+pub struct Message :: pub path: Option<String>
+pub struct Message :: pub reply_serial: Option<u32>
+pub struct Message :: pub sender: Option<String>
+pub struct Message :: pub serial: u32
+pub struct Modifiers
+pub struct Modifiers :: pub alt: bool
+pub struct Modifiers :: pub control: bool
+pub struct Modifiers :: pub logo: bool
+pub struct Modifiers :: pub shift: bool
+pub struct PasteReply(Rc<Cell<ClipboardKinds>>)
+pub struct PlatformCaps
+pub struct PlatformCaps :: pub accessibility: bool
+pub struct PlatformCaps :: pub badge: bool
+pub struct PlatformCaps :: pub context_menu: bool
+pub struct PlatformCaps :: pub custom_cursors: bool
+pub struct PlatformCaps :: pub edit_menu: bool
+pub struct PlatformCaps :: pub ime: bool
+pub struct PlatformCaps :: pub loupe: bool
+pub struct PlatformCaps :: pub menus: bool
+pub struct PlatformCaps :: pub multi_window: bool
+pub struct PlatformCaps :: pub pointer_lock: bool
+pub struct PlatformCaps :: pub portals: bool
+pub struct PlatformCaps :: pub system_clipboard: bool
+pub struct PlatformCaps :: pub tray: bool
+pub struct PointerButtons(pub u8)
+pub struct PointerId(pub u64)
+pub struct PreeditClauses
+pub struct PreeditClauses :: pub clauses: Vec<(usize, usize)>
+pub struct PreeditClauses :: pub selected: Option<(usize, usize)>
+pub struct RawDrop
+pub struct RawDrop :: pub offer: DropOffer
+pub struct RawDrop :: pub phase: DropPhase
+pub struct RawDrop :: pub reply: DropReply
+pub struct RawDrop :: pub window: WindowId
+pub struct RawDrop :: pub x: f64
+pub struct RawDrop :: pub y: f64
+pub struct RawGesture
+pub struct RawGesture :: pub dx: f64
+pub struct RawGesture :: pub dy: f64
+pub struct RawGesture :: pub modifiers: Modifiers
+pub struct RawGesture :: pub phase: GesturePhase
+pub struct RawGesture :: pub rotation: f64
+pub struct RawGesture :: pub scale: f64
+pub struct RawGesture :: pub window: WindowId
+pub struct RawGesture :: pub x: f64
+pub struct RawGesture :: pub y: f64
+pub struct RawImeEdit
+pub struct RawImeEdit :: pub edit: ImeEdit
+pub struct RawImeEdit :: pub window: WindowId
+pub struct RawImePreedit
+pub struct RawImePreedit :: pub caret: usize
+pub struct RawImePreedit :: pub clauses: PreeditClauses
+pub struct RawImePreedit :: pub text: String
+pub struct RawImePreedit :: pub window: WindowId
+pub struct RawKey
+pub struct RawKey :: pub code: KeyCode
+pub struct RawKey :: pub logical: Option<char>
+pub struct RawKey :: pub modifiers: Modifiers
+pub struct RawKey :: pub pressed: bool
+pub struct RawKey :: pub repeat: bool
+pub struct RawKey :: pub window: WindowId
+pub struct RawPointer
+pub struct RawPointer :: pub buttons: PointerButtons
+pub struct RawPointer :: pub kind: PointerKind
+pub struct RawPointer :: pub modifiers: Modifiers
+pub struct RawPointer :: pub phase: PointerPhase
+pub struct RawPointer :: pub pointer: PointerId
+pub struct RawPointer :: pub pressure: f32
+pub struct RawPointer :: pub window: WindowId
+pub struct RawPointer :: pub x: f64
+pub struct RawPointer :: pub y: f64
+pub struct RawScroll
+pub struct RawScroll :: pub delta_x: f64
+pub struct RawScroll :: pub delta_y: f64
+pub struct RawScroll :: pub modifiers: Modifiers
+pub struct RawScroll :: pub phase: ScrollPhase
+pub struct RawScroll :: pub window: WindowId
+pub struct RawScroll :: pub x: f64
+pub struct RawScroll :: pub y: f64
+pub struct RawText
+pub struct RawText :: pub text: String
+pub struct RawText :: pub window: WindowId
+pub struct Reader<'a>
+pub struct Reader<'a> :: pub at: usize
+pub struct Reader<'a> :: pub buf: &'a [u8]
+pub struct Readiness
+pub struct Rumble
+pub struct Rumble :: pub duration: Duration
+pub struct Rumble :: pub strong: f32
+pub struct Rumble :: pub weak: f32
+pub struct ScaledCursor<'a>
+pub struct ScaledCursor<'a> :: pub height: u32
+pub struct ScaledCursor<'a> :: pub rgba: Cow<'a, [u8]>
+pub struct ScaledCursor<'a> :: pub width: u32
+pub struct SemanticsDelta
+pub struct SemanticsDelta :: pub focus: SemanticsId
+pub struct SemanticsDelta :: pub nodes: Vec<AccessNode>
+pub struct SemanticsDelta :: pub root: Option<SemanticsId>
+pub struct SemanticsId(pub u64)
+pub struct SemanticsRect
+pub struct SemanticsRect :: pub height: f32
+pub struct SemanticsRect :: pub width: f32
+pub struct SemanticsRect :: pub x: f32
+pub struct SemanticsRect :: pub y: f32
+pub struct SemanticsScroll
+pub struct SemanticsScroll :: pub at: f32
+pub struct SemanticsScroll :: pub least: f32
+pub struct SemanticsScroll :: pub most: f32
+pub struct SemanticsState
+pub struct SemanticsState :: pub disabled: bool
+pub struct SemanticsState :: pub expanded: Option<bool>
+pub struct SemanticsState :: pub invalid: bool
+pub struct SemanticsState :: pub numeric_range: Option<(f32, f32)>
+pub struct SemanticsState :: pub numeric_value: Option<f32>
+pub struct SemanticsState :: pub position: Option<(u32, u32)>
+pub struct SemanticsState :: pub required: bool
+pub struct SemanticsState :: pub scroll_x: Option<SemanticsScroll>
+pub struct SemanticsState :: pub scroll_y: Option<SemanticsScroll>
+pub struct SemanticsState :: pub selected: Option<bool>
+pub struct SemanticsState :: pub sort: Option<SemanticsSort>
+pub struct SemanticsState :: pub table_extent: Option<(u32, u32)>
+pub struct SemanticsState :: pub table_place: Option<(u32, u32)>
+pub struct SemanticsState :: pub toggled: Option<bool>
+pub struct SemanticsTransform
+pub struct SemanticsTransform :: pub a: f32
+pub struct SemanticsTransform :: pub b: f32
+pub struct SemanticsTransform :: pub c: f32
+pub struct SemanticsTransform :: pub d: f32
+pub struct SemanticsTransform :: pub e: f32
+pub struct SemanticsTransform :: pub f: f32
+pub struct SurfaceId(pub u32)
+pub struct SurroundingText
+pub struct SurroundingText :: pub anchor: usize
+pub struct SurroundingText :: pub composition: Option<(usize, usize)>
+pub struct SurroundingText :: pub focus: usize
+pub struct SurroundingText :: pub offset: usize
+pub struct SurroundingText :: pub text: String
+pub struct TextEntry
+pub struct TextEntry :: pub caret: LogicalRect
+pub struct TextEntry :: pub kind: InputKind
+pub struct TextEntry :: pub multiline: bool
+pub struct TextEntry :: pub secure: bool
+pub struct Tray
+pub struct Tray :: pub icon: IconImage
+pub struct Tray :: pub menu: Vec<Menu>
+pub struct Tray :: pub menu_on_click: bool
+pub struct Tray :: pub template: Option<IconImage>
+pub struct Tray :: pub tooltip: String
+pub struct WebApp
+pub struct WebWindow
+pub struct WinApp
+pub struct WinWindow
+pub struct WindowConfig
+pub struct WindowConfig :: pub chrome: WindowChrome
+pub struct WindowConfig :: pub cpu_frames: bool
+pub struct WindowConfig :: pub logical_size: (f64, f64)
+pub struct WindowConfig :: pub material: WindowMaterial
+pub struct WindowConfig :: pub maximized: bool
+pub struct WindowConfig :: pub position: Option<(f64, f64)>
+pub struct WindowConfig :: pub title: String
+pub struct WindowId(pub u32)
+pub struct Writer
+pub struct Writer :: pub buf: Vec<u8>
+pub trait AppHandler
+pub trait AppHandler :: fn handle(&mut self, app: &mut dyn PlatformApp, event: RawEvent) -> ControlFlow
+pub trait AppHandler :: fn idle(&mut self, app: &mut dyn PlatformApp) -> ControlFlow
+pub trait Object: Send + Sync
+pub trait Object: Send + Sync :: fn call( &self, path: &str, interface: &str, member: &str, args: &[Value], ) -> Result<Vec<Value>, Fault>
+pub trait Object: Send + Sync :: fn introspection(&self, path: &str) -> Option<String>
+pub trait Object: Send + Sync :: fn properties(&self, path: &str, interface: &str) -> Vec<(String, Value)>
+pub trait Object: Send + Sync :: fn property(&self, path: &str, interface: &str, name: &str) -> Option<Value>
+pub trait Object: Send + Sync :: fn set_property(&self, path: &str, interface: &str, name: &str, value: &Value) -> bool
+pub trait PlatformApp
+pub trait PlatformApp :: fn appearance(&self) -> Appearance
+pub trait PlatformApp :: fn capabilities(&self) -> PlatformCaps
+pub trait PlatformApp :: fn close_window(&mut self, window: WindowId)
+pub trait PlatformApp :: fn create_window(&mut self, config: WindowConfig) -> Result<WindowId, PlatformError>
+pub trait PlatformApp :: fn display_features(&self, window: WindowId) -> Vec<DisplayFeature>
+pub trait PlatformApp :: fn force_gamepad(&mut self, id: GamepadId, force: Force) -> bool
+pub trait PlatformApp :: fn frame_timing(&self) -> Option<FrameTiming>
+pub trait PlatformApp :: fn framed_windows(&self) -> bool
+pub trait PlatformApp :: fn haptic_gamepad(&mut self, id: GamepadId, haptic: Haptic) -> bool
+pub trait PlatformApp :: fn locale(&self) -> String
+pub trait PlatformApp :: fn loop_waker(&self) -> LoopWaker
+pub trait PlatformApp :: fn poll_gamepads(&mut self, events: &mut Vec<GamepadEvent>)
+pub trait PlatformApp :: fn request_paste(&mut self, window: WindowId, kinds: ClipboardKinds, token: u32)
+pub trait PlatformApp :: fn request_redraw(&mut self, window: WindowId)
+pub trait PlatformApp :: fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool
+pub trait PlatformApp :: fn run(&mut self, handler: &mut dyn AppHandler)
+pub trait PlatformApp :: fn set_badge(&mut self, badge: Option<&AppBadge>)
+pub trait PlatformApp :: fn set_clipboard(&mut self, data: ClipboardData)
+pub trait PlatformApp :: fn set_cursor(&mut self, window: WindowId, icon: CursorIcon)
+pub trait PlatformApp :: fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect])
+pub trait PlatformApp :: fn set_edit_menu(&mut self, window: WindowId, menu: Option<EditMenu>)
+pub trait PlatformApp :: fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool)
+pub trait PlatformApp :: fn set_loupe(&mut self, window: WindowId, loupe: Option<Loupe>)
+pub trait PlatformApp :: fn set_maximize_region(&mut self, window: WindowId, region: Option<LogicalRect>)
+pub trait PlatformApp :: fn set_menu(&mut self, menu: &Menu)
+pub trait PlatformApp :: fn set_pointer_lock(&mut self, window: WindowId, lock: bool)
+pub trait PlatformApp :: fn set_surrounding_text(&mut self, window: WindowId, text: Option<&SurroundingText>)
+pub trait PlatformApp :: fn set_text_entry(&mut self, window: WindowId, entry: Option<TextEntry>)
+pub trait PlatformApp :: fn set_tray(&mut self, tray: Option<&Tray>)
+pub trait PlatformApp :: fn show_context_menu(&mut self, window: WindowId, menu: EditMenu, labels: EditLabels)
+pub trait PlatformApp :: fn show_soft_keyboard(&mut self, window: WindowId, show: bool)
+pub trait PlatformApp :: fn start_drag(&mut self, window: WindowId, drag: DragOut) -> bool
+pub trait PlatformApp :: fn update_accessibility(&mut self, window: WindowId, delta: SemanticsDelta)
+pub trait PlatformApp :: fn window(&self, id: WindowId) -> Option<&dyn Window>
+pub trait Window
+pub trait Window :: fn chrome_geom(&self) -> Option<LogicalRect>
+pub trait Window :: fn id(&self) -> WindowId
+pub trait Window :: fn inner_size(&self) -> (u32, u32)
+pub trait Window :: fn material(&self) -> WindowMaterial
+pub trait Window :: fn mode(&self) -> WindowMode
+pub trait Window :: fn outer_position(&self) -> Option<(f64, f64)>
+pub trait Window :: fn raw_handle(&self) -> RawWindowHandle
+pub trait Window :: fn request_redraw(&self)
+pub trait Window :: fn scale_factor(&self) -> f64
+pub trait Window :: fn set_title(&mut self, title: &str)
+pub trait Window :: fn shows_menu_bar(&self) -> bool
+pub type AudioRender = Box<dyn FnMut(&mut [f32]) + Send>
+pub type Source = i32
+pub type Source = std::os::fd::RawFd
+pub type Source = std::os::windows::io::RawHandle
+pub unsafe extern "C" fn viso_android_activity(env: *mut JNIEnv) -> jobject
+pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> jint
+pub use accessibility::
+pub use clipboard::
+pub use connection::
+pub use control::
+pub use crate::cursor::CursorIcon
+pub use cursor::
+pub use drop::
+pub use event::
+pub use gamepad::
+pub use handler::AppHandler
+pub use jni::with_activity
+pub use launch::
+pub use menu::
+pub use message::
+pub use shell::
+pub use std::time::Instant
+pub use time::
+pub use viso_handle::RawWindowHandle
+pub use wake::LoopWaker
+pub use web::Instant
+pub use wire::

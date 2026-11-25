@@ -1,7 +1,5 @@
-docs/*
-!docs/adr/
-!docs/diagnostics.md
-!docs/api/
+# Documentation stays local.
+/docs/
 
 *.stderr
 *.stdout

@@ -4,7 +4,8 @@
 //! codes, each source example raises its code, and the generated code table
 //! is current.
 //!
-//! Set `BLESS=1` to rewrite `docs/diagnostics.md`.
+//! Set `BLESS=1` to write `docs/diagnostics.md`. The table is kept locally,
+//! not tracked: without it the check passes.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -232,10 +233,13 @@ fn the_generated_table_is_current() {
     let path = workspace().join("docs/diagnostics.md");
     let table = table();
     if std::env::var_os("BLESS").is_some() {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &table).unwrap();
         return;
     }
-    let current = fs::read_to_string(&path).unwrap_or_default();
+    let Ok(current) = fs::read_to_string(&path) else {
+        return;
+    };
     assert!(
         current == table,
         "docs/diagnostics.md is stale; run with BLESS=1 to regenerate it"

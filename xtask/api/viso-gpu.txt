@@ -1,0 +1,532 @@
+impl AndroidBackend :: pub fn api(&self) -> Api
+impl AndroidBackend :: pub fn new() -> Self
+impl AndroidBackend :: pub fn read_texture(&mut self, id: TextureId) -> Vec<u8>
+impl AndroidBackend :: pub fn try_new() -> Option<Self>
+impl Api :: pub const fn shader_lang(self) -> ShaderLang
+impl CpuRaster :: pub fn bind_group_count(&self) -> usize
+impl CpuRaster :: pub fn buffer_bytes(&self, id: BufferId) -> Option<&[u8]>
+impl CpuRaster :: pub fn buffer_count(&self) -> usize
+impl CpuRaster :: pub fn deferred_layers(&self) -> usize
+impl CpuRaster :: pub fn lose_device(&mut self)
+impl CpuRaster :: pub fn map_buffers(&mut self, on: bool)
+impl CpuRaster :: pub fn new() -> Self
+impl CpuRaster :: pub fn pixel_bytes(&self) -> usize
+impl CpuRaster :: pub fn read_depth(&self, id: TextureId) -> Vec<f32>
+impl CpuRaster :: pub fn read_pixels_bgra8(&self, surface: SurfaceId) -> Vec<u8>
+impl CpuRaster :: pub fn read_pixels_rgba16f(&self, surface: SurfaceId) -> Vec<u8>
+impl CpuRaster :: pub fn read_texture(&self, id: TextureId) -> Vec<u8>
+impl CpuRaster :: pub fn retired_count(&self) -> usize
+impl CpuRaster :: pub fn scratch_bytes(&self) -> usize
+impl CpuRaster :: pub fn set_blitter(&mut self, blitter: Option<Box<dyn Blitter>>)
+impl CpuRaster :: pub fn set_coverage_paths(&mut self, on: bool)
+impl CpuRaster :: pub fn set_layer_deferral(&mut self, on: bool)
+impl CpuRaster :: pub fn set_surface_color_target( &mut self, surface: SurfaceId, format: TextureFormat, color_space: ColorSpace, )
+impl CpuRaster :: pub fn surface_texel(&self, surface: SurfaceId, x: u32, y: u32) -> [f32
+impl CpuRaster :: pub fn texture_count(&self) -> usize
+impl CpuRaster :: pub fn try_new() -> Option<Self>
+impl CpuRaster :: pub fn with_workers(workers: usize) -> Self
+impl D3D12Backend :: pub fn new() -> Self
+impl D3D12Backend :: pub fn read_texture(&mut self, id: TextureId) -> Vec<u8>
+impl D3D12Backend :: pub fn remove_device(&mut self)
+impl D3D12Backend :: pub fn retired_count(&self) -> usize
+impl D3D12Backend :: pub fn try_new() -> Option<Self>
+impl D3D12Backend :: pub fn try_new_with(debug: bool) -> Option<Self>
+impl D3D12Backend :: pub fn validation_enabled(&self) -> bool
+impl D3D12Backend :: pub fn validation_errors(&self) -> u32
+impl DrawList<'_> :: pub fn dispatches_before(&self, pass: usize) -> &[Dispatch]
+impl Epoch :: pub const START: Epoch = Epoch(0)
+impl Epoch :: pub const fn next(self) -> Epoch
+impl Fence :: pub const fn at(epoch: Epoch) -> Self
+impl Fence :: pub const fn completed(&self) -> Epoch
+impl Fence :: pub const fn new() -> Self
+impl Fence :: pub fn signal(&mut self, epoch: Epoch)
+impl Geometry :: pub const INDIRECT_ARGS: usize = 20
+impl Gles3Backend :: pub fn adopt_gl_texture( &mut self, name: u32, width: u32, height: u32, format: TextureFormat, ) -> TextureId
+impl Gles3Backend :: pub fn adopt_gl_texture_array( &mut self, name: u32, width: u32, height: u32, format: TextureFormat, layers: u32, ) -> TextureId
+impl Gles3Backend :: pub fn egl_binding(&mut self) -> EglBinding
+impl Gles3Backend :: pub fn forget_current(&mut self)
+impl Gles3Backend :: pub fn load() -> Result<Self, String>
+impl Gles3Backend :: pub fn new() -> Self
+impl Gles3Backend :: pub fn read_texture(&mut self, id: TextureId) -> Vec<u8>
+impl Gles3Backend :: pub fn try_new() -> Option<Self>
+impl IndexFormat :: pub const fn size(self) -> usize
+impl InlineUniforms :: pub const EMPTY: Self = Self
+impl InlineUniforms :: pub const MAX: usize = 112
+impl InlineUniforms :: pub fn as_bytes(&self) -> &[u8]
+impl InlineUniforms :: pub fn is_empty(&self) -> bool
+impl InlineUniforms :: pub fn new(src: &[u8]) -> Self
+impl Libs :: pub fn load() -> Result<Libs, String>
+impl MetalBackend :: pub fn allocated_bytes(&self) -> u64
+impl MetalBackend :: pub fn library_compiles(&self) -> u64
+impl MetalBackend :: pub fn new() -> Self
+impl MetalBackend :: pub fn read_texture(&self, id: TextureId) -> Vec<u8>
+impl MetalBackend :: pub fn retired_count(&self) -> usize
+impl MetalBackend :: pub fn staging_buffers(&self) -> usize
+impl MetalBackend :: pub fn try_new() -> Option<Self>
+impl RenderPass :: pub fn command_range(&self) -> core::ops::Range<usize>
+impl RetireQueue :: pub const fn new() -> Self
+impl RetireQueue :: pub fn drain_completed(&mut self, fence: Fence, out: &mut Vec<Retired>)
+impl RetireQueue :: pub fn is_empty(&self) -> bool
+impl RetireQueue :: pub fn len(&self) -> usize
+impl RetireQueue :: pub fn retire(&mut self, kind: ResourceKind, id: crate::slots::RawId, epoch: Epoch)
+impl VulkanBackend :: pub fn new() -> Self
+impl VulkanBackend :: pub fn open_with(host: &mut dyn VulkanHost) -> Result<Self, String>
+impl VulkanBackend :: pub fn read_texture(&mut self, id: TextureId) -> Vec<u8>
+impl VulkanBackend :: pub fn retired_count(&self) -> usize
+impl VulkanBackend :: pub fn try_new() -> Option<Self>
+impl VulkanBackend :: pub fn try_new_with(validation: bool) -> Option<Self>
+impl VulkanBackend :: pub fn try_open() -> Result<Self, String>
+impl VulkanBackend :: pub fn validation_enabled(&self) -> bool
+impl VulkanBackend :: pub fn validation_errors(&self) -> u32
+impl VulkanBackend :: pub fn vulkan_binding(&self) -> VulkanBinding
+impl VulkanBackend :: pub unsafe fn adopt_vk_image( &mut self, image: u64, width: u32, height: u32, format: TextureFormat, layers: u32, ) -> TextureId
+impl WaylandEgl :: pub fn load() -> Result<WaylandEgl, String>
+impl WebBackend :: pub fn is_cpu(&self) -> bool
+impl WebBackend :: pub fn new() -> Self
+impl WebBackend :: pub fn try_new() -> Option<Self>
+impl WebGpuBackend :: pub async fn read_texture(&mut self, id: TextureId) -> Vec<u8>
+impl WebGpuBackend :: pub async fn request() -> Option<Self>
+impl WebGpuBackend :: pub fn float32_filterable(&self) -> bool
+impl WebGpuBackend :: pub fn new() -> Self
+impl WebGpuBackend :: pub fn retired_count(&self) -> usize
+impl WebGpuBackend :: pub fn try_new() -> Option<Self>
+impl WebGpuBackend :: pub fn validation_errors(&self) -> u32
+impl<T> SlotMap<T> :: pub const fn new() -> Self
+impl<T> SlotMap<T> :: pub fn created(&self) -> usize
+impl<T> SlotMap<T> :: pub fn drain(&mut self) -> impl Iterator<Item = T> + '_
+impl<T> SlotMap<T> :: pub fn get(&self, id: RawId) -> Option<&T>
+impl<T> SlotMap<T> :: pub fn get_mut(&mut self, id: RawId) -> Option<&mut T>
+impl<T> SlotMap<T> :: pub fn insert(&mut self, value: T) -> RawId
+impl<T> SlotMap<T> :: pub fn is_empty(&self) -> bool
+impl<T> SlotMap<T> :: pub fn iter(&self) -> impl Iterator<Item = &T> + '_
+impl<T> SlotMap<T> :: pub fn len(&self) -> usize
+impl<T> SlotMap<T> :: pub fn remove(&mut self, id: RawId) -> Option<T>
+pub async fn prepare() -> bool
+pub buffers: [Option<(BufferId, usize)>
+pub const API_VAR: &str = "VISO_GPU"
+pub const DISPATCH_BUFFERS: usize = 4
+pub const DRM_FORMAT_GR88: EGLint = 0x3838_5247
+pub const DRM_FORMAT_R8: EGLint = 0x2020_3852
+pub const EGL_ALPHA_SIZE: EGLint = 0x3021
+pub const EGL_BLUE_SIZE: EGLint = 0x3022
+pub const EGL_BUFFER_AGE_EXT: EGLint = 0x313D
+pub const EGL_CONTEXT_LOST: EGLint = 0x300E
+pub const EGL_CONTEXT_MAJOR_VERSION: EGLint = 0x3098
+pub const EGL_CONTEXT_MINOR_VERSION: EGLint = 0x30FB
+pub const EGL_DEFAULT_DISPLAY: *mut c_void = std::ptr::null_mut()
+pub const EGL_DEPTH_SIZE: EGLint = 0x3025
+pub const EGL_DMA_BUF_PLANE0_FD_EXT: EGLint = 0x3272
+pub const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: EGLint = 0x3444
+pub const EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT: EGLint = 0x3443
+pub const EGL_DMA_BUF_PLANE0_OFFSET_EXT: EGLint = 0x3273
+pub const EGL_DMA_BUF_PLANE0_PITCH_EXT: EGLint = 0x3274
+pub const EGL_DRAW: EGLint = 0x3059
+pub const EGL_EXTENSIONS: EGLint = 0x3055
+pub const EGL_GL_COLORSPACE_KHR: EGLint = 0x309D
+pub const EGL_GL_COLORSPACE_SRGB_KHR: EGLint = 0x3089
+pub const EGL_GREEN_SIZE: EGLint = 0x3023
+pub const EGL_HEIGHT: EGLint = 0x3056
+pub const EGL_IMAGE_PRESERVED_KHR: EGLint = 0x30D2
+pub const EGL_LINUX_DMA_BUF_EXT: EGLenum = 0x3270
+pub const EGL_LINUX_DRM_FOURCC_EXT: EGLint = 0x3271
+pub const EGL_NATIVE_BUFFER_ANDROID: EGLenum = 0x3140
+pub const EGL_NATIVE_VISUAL_ID: EGLint = 0x302E
+pub const EGL_NONE: EGLint = 0x3038
+pub const EGL_OPENGL_ES3_BIT: EGLint = 0x0040
+pub const EGL_OPENGL_ES_API: EGLenum = 0x30A0
+pub const EGL_PBUFFER_BIT: EGLint = 0x0001
+pub const EGL_PLATFORM_GBM_KHR: EGLenum = 0x31D7
+pub const EGL_PLATFORM_SURFACELESS_MESA: EGLenum = 0x31DD
+pub const EGL_PLATFORM_WAYLAND_KHR: EGLenum = 0x31D8
+pub const EGL_PLATFORM_XCB_EXT: EGLenum = 0x31DC
+pub const EGL_PLATFORM_XCB_SCREEN_EXT: EGLAttrib = 0x31DE
+pub const EGL_READ: EGLint = 0x305A
+pub const EGL_RED_SIZE: EGLint = 0x3024
+pub const EGL_RENDERABLE_TYPE: EGLint = 0x3040
+pub const EGL_STENCIL_SIZE: EGLint = 0x3026
+pub const EGL_SUCCESS: EGLint = 0x3000
+pub const EGL_SURFACE_TYPE: EGLint = 0x3033
+pub const EGL_TRUE: EGLBoolean = 1
+pub const EGL_WIDTH: EGLint = 0x3057
+pub const EGL_WINDOW_BIT: EGLint = 0x0004
+pub const GL_ALREADY_SIGNALED: GLenum = 0x911A
+pub const GL_ALWAYS: GLenum = 0x0207
+pub const GL_ARRAY_BUFFER: GLenum = 0x8892
+pub const GL_BACK: GLenum = 0x0405
+pub const GL_BLEND: GLenum = 0x0BE2
+pub const GL_CCW: GLenum = 0x0901
+pub const GL_CLAMP_TO_EDGE: GLint = 0x812F
+pub const GL_COLOR: GLenum = 0x1800
+pub const GL_COLOR_ATTACHMENT0: GLenum = 0x8CE0
+pub const GL_COLOR_BUFFER_BIT: GLbitfield = 0x4000
+pub const GL_COMPILE_STATUS: GLenum = 0x8B81
+pub const GL_COMPRESSED_RED_GREEN_RGTC2_EXT: GLenum = 0x8DBD
+pub const GL_COMPRESSED_RED_RGTC1_EXT: GLenum = 0x8DBB
+pub const GL_COMPRESSED_RGB8_ETC2: GLenum = 0x9274
+pub const GL_COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2: GLenum = 0x9276
+pub const GL_COMPRESSED_RGBA8_ETC2_EAC: GLenum = 0x9278
+pub const GL_COMPRESSED_RGBA_ASTC_4X4_KHR: GLenum = 0x93B0
+pub const GL_COMPRESSED_RGBA_ASTC_6X6_KHR: GLenum = 0x93B4
+pub const GL_COMPRESSED_RGBA_ASTC_8X8_KHR: GLenum = 0x93B7
+pub const GL_COMPRESSED_RGBA_BPTC_UNORM_EXT: GLenum = 0x8E8C
+pub const GL_COMPRESSED_RGBA_S3TC_DXT1_EXT: GLenum = 0x83F1
+pub const GL_COMPRESSED_RGBA_S3TC_DXT5_EXT: GLenum = 0x83F3
+pub const GL_COMPRESSED_SRGB8_ALPHA8_ASTC_4X4_KHR: GLenum = 0x93D0
+pub const GL_COMPRESSED_SRGB8_ALPHA8_ASTC_6X6_KHR: GLenum = 0x93D4
+pub const GL_COMPRESSED_SRGB8_ALPHA8_ASTC_8X8_KHR: GLenum = 0x93D7
+pub const GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC: GLenum = 0x9279
+pub const GL_COMPRESSED_SRGB8_ETC2: GLenum = 0x9275
+pub const GL_COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2: GLenum = 0x9277
+pub const GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: GLenum = 0x8E8D
+pub const GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT: GLenum = 0x8C4D
+pub const GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: GLenum = 0x8C4F
+pub const GL_CONDITION_SATISFIED: GLenum = 0x911C
+pub const GL_COPY_READ_BUFFER: GLenum = 0x8F36
+pub const GL_COPY_WRITE_BUFFER: GLenum = 0x8F37
+pub const GL_CULL_FACE: GLenum = 0x0B44
+pub const GL_CW: GLenum = 0x0900
+pub const GL_DEPTH_ATTACHMENT: GLenum = 0x8D00
+pub const GL_DEPTH_BUFFER_BIT: GLbitfield = 0x0100
+pub const GL_DEPTH_COMPONENT32F: GLenum = 0x8CAC
+pub const GL_DEPTH_COMPONENT: GLenum = 0x1902
+pub const GL_DEPTH_TEST: GLenum = 0x0B71
+pub const GL_DITHER: GLenum = 0x0BD0
+pub const GL_DRAW_FRAMEBUFFER: GLenum = 0x8CA9
+pub const GL_DYNAMIC_DRAW: GLenum = 0x88E8
+pub const GL_ELEMENT_ARRAY_BUFFER: GLenum = 0x8893
+pub const GL_EXTENSIONS: GLenum = 0x1F03
+pub const GL_FALSE: GLboolean = 0
+pub const GL_FLOAT: GLenum = 0x1406
+pub const GL_FRAGMENT_SHADER: GLenum = 0x8B30
+pub const GL_FRAMEBUFFER: GLenum = 0x8D40
+pub const GL_FRAMEBUFFER_COMPLETE: GLenum = 0x8CD5
+pub const GL_FRONT: GLenum = 0x0404
+pub const GL_GEQUAL: GLenum = 0x0206
+pub const GL_GREATER: GLenum = 0x0204
+pub const GL_HALF_FLOAT: GLenum = 0x140B
+pub const GL_INFO_LOG_LENGTH: GLenum = 0x8B84
+pub const GL_INT: GLenum = 0x1404
+pub const GL_INVALID_INDEX: GLuint = 0xFFFF_FFFF
+pub const GL_LEQUAL: GLenum = 0x0203
+pub const GL_LESS: GLenum = 0x0201
+pub const GL_LINEAR: GLint = 0x2601
+pub const GL_LINEAR_MIPMAP_LINEAR: GLint = 0x2703
+pub const GL_LINK_STATUS: GLenum = 0x8B82
+pub const GL_MAX_TEXTURE_SIZE: GLenum = 0x0D33
+pub const GL_MAX_UNIFORM_BLOCK_SIZE: GLenum = 0x8A30
+pub const GL_MIRRORED_REPEAT: GLint = 0x8370
+pub const GL_NEAREST: GLint = 0x2600
+pub const GL_NO_ERROR: GLenum = 0
+pub const GL_NUM_EXTENSIONS: GLenum = 0x821D
+pub const GL_ONE: GLenum = 1
+pub const GL_ONE_MINUS_SRC_ALPHA: GLenum = 0x0303
+pub const GL_PACK_ALIGNMENT: GLenum = 0x0D05
+pub const GL_R8: GLenum = 0x8229
+pub const GL_RED: GLenum = 0x1903
+pub const GL_RENDERER: GLenum = 0x1F01
+pub const GL_REPEAT: GLint = 0x2901
+pub const GL_RG8: GLenum = 0x822B
+pub const GL_RG: GLenum = 0x8227
+pub const GL_RGB565: GLenum = 0x8D62
+pub const GL_RGB5_A1: GLenum = 0x8057
+pub const GL_RGB: GLenum = 0x1907
+pub const GL_RGBA16F: GLenum = 0x881A
+pub const GL_RGBA32F: GLenum = 0x8814
+pub const GL_RGBA4: GLenum = 0x8056
+pub const GL_RGBA8: GLenum = 0x8058
+pub const GL_RGBA: GLenum = 0x1908
+pub const GL_SCISSOR_TEST: GLenum = 0x0C11
+pub const GL_SRC_ALPHA: GLenum = 0x0302
+pub const GL_SRC_COLOR: GLenum = 0x0300
+pub const GL_SRGB8_ALPHA8: GLenum = 0x8C43
+pub const GL_STREAM_DRAW: GLenum = 0x88E0
+pub const GL_SYNC_FLUSH_COMMANDS_BIT: GLbitfield = 0x0001
+pub const GL_SYNC_GPU_COMMANDS_COMPLETE: GLenum = 0x9117
+pub const GL_TEXTURE0: GLenum = 0x84C0
+pub const GL_TEXTURE_2D: GLenum = 0x0DE1
+pub const GL_TEXTURE_2D_ARRAY: GLenum = 0x8C1A
+pub const GL_TEXTURE_EXTERNAL_OES: GLenum = 0x8D65
+pub const GL_TEXTURE_MAG_FILTER: GLenum = 0x2800
+pub const GL_TEXTURE_MIN_FILTER: GLenum = 0x2801
+pub const GL_TEXTURE_WRAP_S: GLenum = 0x2802
+pub const GL_TEXTURE_WRAP_T: GLenum = 0x2803
+pub const GL_TIMEOUT_EXPIRED: GLenum = 0x911B
+pub const GL_TRIANGLES: GLenum = 0x0004
+pub const GL_TRUE: GLboolean = 1
+pub const GL_UNIFORM_BUFFER: GLenum = 0x8A11
+pub const GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: GLenum = 0x8A34
+pub const GL_UNPACK_ALIGNMENT: GLenum = 0x0CF5
+pub const GL_UNPACK_ROW_LENGTH: GLenum = 0x0CF2
+pub const GL_UNSIGNED_BYTE: GLenum = 0x1401
+pub const GL_UNSIGNED_INT: GLenum = 0x1405
+pub const GL_UNSIGNED_SHORT: GLenum = 0x1403
+pub const GL_UNSIGNED_SHORT_4_4_4_4: GLenum = 0x8033
+pub const GL_UNSIGNED_SHORT_5_5_5_1: GLenum = 0x8034
+pub const GL_UNSIGNED_SHORT_5_6_5: GLenum = 0x8363
+pub const GL_VERSION: GLenum = 0x1F02
+pub const GL_VERTEX_SHADER: GLenum = 0x8B31
+pub const GL_WAIT_FAILED: GLenum = 0x911D
+pub const GL_ZERO: GLenum = 0
+pub const HEADLESS: bool = cfg!(feature = "headless")
+pub const HOST_PAGE: usize = 16384
+pub const INSTANCE_CHUNK: usize = 16384
+pub const NO_CONTEXT: EGLContext = std::ptr::null_mut()
+pub const NO_DISPLAY: EGLDisplay = std::ptr::null_mut()
+pub const NO_IMAGE: EGLImage = std::ptr::null_mut()
+pub const NO_SURFACE: EGLSurface = std::ptr::null_mut()
+pub const QUAD_INDICES: [u16
+pub enum AndroidBackend
+pub enum AndroidBackend :: Gles(Gles3Backend)
+pub enum AndroidBackend :: Vulkan(VulkanBackend)
+pub enum AndroidCompiler
+pub enum AndroidCompiler :: Gles(Gles3Compiler)
+pub enum AndroidCompiler :: Vulkan(VulkanCompiler)
+pub enum AndroidProgram
+pub enum AndroidProgram :: Gles(Gles3Program)
+pub enum AndroidProgram :: Vulkan(VulkanProgram)
+pub enum Api
+pub enum Api :: Gles
+pub enum Api :: Vulkan
+pub enum FillPixels<'a>
+pub enum FillPixels<'a> :: Bytes4
+pub enum FillPixels<'a> :: Rgb565
+pub enum Geometry
+pub enum Geometry :: Generated
+pub enum Geometry :: IndexedMesh
+pub enum Geometry :: InstancedMesh
+pub enum Geometry :: InstancedMeshIndirect
+pub enum IndexFormat
+pub enum IndexFormat :: U16
+pub enum IndexFormat :: U32
+pub enum LoadOp
+pub enum LoadOp :: 4])
+pub enum LoadOp :: Load
+pub enum RenderTarget
+pub enum RenderTarget :: Surface(Frame)
+pub enum RenderTarget :: Texture(TextureId)
+pub enum RenderTarget :: Views(TextureId)
+pub enum ResourceKind
+pub enum ResourceKind :: BindGroup
+pub enum ResourceKind :: Buffer
+pub enum ResourceKind :: Pipeline
+pub enum ResourceKind :: Sampler
+pub enum ResourceKind :: Texture
+pub enum WebBackend
+pub enum WebBackend :: Cpu(CpuRaster)
+pub enum WebBackend :: Gpu(WebGpuBackend)
+pub enum WebCompiler
+pub enum WebCompiler :: Cpu(CpuCompiler)
+pub enum WebCompiler :: Gpu(WebGpuCompiler)
+pub enum WebProgram
+pub enum WebProgram :: Cpu(CpuRasterProgram)
+pub enum WebProgram :: Gpu(WebGpuProgram)
+pub fn ask(name: &str)
+pub fn ask_api(name: &str)
+pub fn chosen() -> Api
+pub fn create_device() -> Backend
+pub fn is_prepared() -> bool
+pub fn set_cache_dir(dir: Option<std::path::PathBuf>)
+pub fn shader_lang() -> ShaderLang
+pub fn try_create_device() -> Option<Backend>
+pub groups: [u32
+pub mod android
+pub mod backend
+pub mod cpu
+pub mod d3d12
+pub mod gles
+pub mod metal
+pub mod retire
+pub mod slots
+pub mod vulkan
+pub mod web
+pub mod webgpu
+pub rect: [u32
+pub struct CpuCompiler
+pub struct CpuRaster
+pub struct CpuRasterProgram
+pub struct D3D12Backend
+pub struct D3D12Compiler
+pub struct D3D12Program
+pub struct DepthAttachment
+pub struct DepthAttachment :: pub clear: f32
+pub struct DepthAttachment :: pub texture: TextureId
+pub struct Dispatch
+pub struct Dispatch :: pub before: u32
+pub struct Dispatch :: pub pipeline: PipelineId
+pub struct DrawCommand
+pub struct DrawCommand :: pub bind_group: Option<BindGroupId>
+pub struct DrawCommand :: pub geometry: Geometry
+pub struct DrawCommand :: pub instance_buffer: BufferId
+pub struct DrawCommand :: pub instance_offset: usize
+pub struct DrawCommand :: pub pipeline: PipelineId
+pub struct DrawCommand :: pub scissor: Option<(u32, u32, u32, u32)>
+pub struct DrawCommand :: pub uniforms: InlineUniforms
+pub struct DrawList<'a>
+pub struct DrawList<'a> :: pub commands: &'a [DrawCommand]
+pub struct DrawList<'a> :: pub dispatches: &'a [Dispatch]
+pub struct DrawList<'a> :: pub passes: &'a [RenderPass]
+pub struct EglBinding
+pub struct EglBinding :: pub config: *mut c_void
+pub struct EglBinding :: pub context: *mut c_void
+pub struct EglBinding :: pub display: *mut c_void
+pub struct EglBinding :: pub get_proc_address: unsafe extern "C" fn(*const c_char) -> *const c_void
+pub struct Epoch(pub u64)
+pub struct Fence
+pub struct Fill<'a>
+pub struct Fill<'a> :: pub height: u32
+pub struct Fill<'a> :: pub pixels: FillPixels<'a>
+pub struct Fill<'a> :: pub width: u32
+pub struct Frame
+pub struct Frame :: pub drawable: u32
+pub struct Frame :: pub surface: SurfaceId
+pub struct Gles3Backend
+pub struct Gles3Compiler
+pub struct Gles3Program
+pub struct Images
+pub struct Images :: pub create: unsafe extern "C" fn( EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, *const EGLint, ) -> EGLImage
+pub struct Images :: pub destroy: unsafe extern "C" fn(EGLDisplay, EGLImage) -> EGLBoolean
+pub struct Images :: pub native_client_buffer: Option<unsafe extern "C" fn(*const c_void) -> EGLClientBuffer>
+pub struct Images :: pub target_texture: unsafe extern "C" fn(GLenum, EGLImage)
+pub struct InlineUniforms
+pub struct Libs
+pub struct Libs :: pub egl: Egl
+pub struct Libs :: pub gl: Gl
+pub struct Libs :: pub images: Option<Images>
+pub struct Libs :: pub multiview: Option<FramebufferTextureMultiview>
+pub struct Libs :: pub set_damage_region: Option<SetDamageRegion>
+pub struct Libs :: pub swap_with_damage: Option<SwapWithDamage>
+pub struct MetalBackend
+pub struct MetalCompiler
+pub struct MetalProgram
+pub struct RawId
+pub struct RawId :: pub generation: u32
+pub struct RawId :: pub index: u32
+pub struct RenderPass
+pub struct RenderPass :: pub command_count: u32
+pub struct RenderPass :: pub depth: Option<DepthAttachment>
+pub struct RenderPass :: pub first_command: u32
+pub struct RenderPass :: pub load: LoadOp
+pub struct RenderPass :: pub target: RenderTarget
+pub struct RetireQueue
+pub struct Retired
+pub struct Retired :: pub epoch: Epoch
+pub struct Retired :: pub id: crate::slots::RawId
+pub struct Retired :: pub kind: ResourceKind
+pub struct SlotMap<T>
+pub struct VulkanBackend
+pub struct VulkanBinding
+pub struct VulkanBinding :: pub device: *mut c_void
+pub struct VulkanBinding :: pub instance: *mut c_void
+pub struct VulkanBinding :: pub physical_device: *mut c_void
+pub struct VulkanBinding :: pub queue_family: u32
+pub struct VulkanBinding :: pub queue_index: u32
+pub struct VulkanCompiler
+pub struct VulkanProgram
+pub struct WaylandEgl
+pub struct WaylandEgl :: pub create: unsafe extern "C" fn(*mut c_void, i32, i32) -> *mut c_void
+pub struct WaylandEgl :: pub destroy: unsafe extern "C" fn(*mut c_void)
+pub struct WaylandEgl :: pub resize: unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32)
+pub struct WebGpuBackend
+pub struct WebGpuCompiler
+pub struct WebGpuProgram
+pub trait Blitter: Send
+pub trait Blitter: Send :: fn fill(&mut self, fill: Fill<'_>) -> bool
+pub trait GpuBackend
+pub trait GpuBackend :: const SHADER_LANG: crate::ShaderLang
+pub trait GpuBackend :: const TIMES_FRAMES: bool = false
+pub trait GpuBackend :: fn abandon_frame(&mut self, surface: SurfaceId)
+pub trait GpuBackend :: fn adopt_external(&mut self, id: TextureId, image: &ExternalImage) -> bool
+pub trait GpuBackend :: fn begin_frame(&mut self, surface: SurfaceId) -> Option<Frame>
+pub trait GpuBackend :: fn buffer_busy(&self, id: BufferId) -> bool
+pub trait GpuBackend :: fn caps(&self) -> &Caps
+pub trait GpuBackend :: fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId
+pub trait GpuBackend :: fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId
+pub trait GpuBackend :: fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId>
+pub trait GpuBackend :: fn create_pipeline( &mut self, desc: &PipelineDesc, layout: &InstanceLayout, ) -> Result<PipelineId, crate::instance::LayoutError>
+pub trait GpuBackend :: fn create_sampler(&mut self, desc: &SamplerDesc) -> SamplerId
+pub trait GpuBackend :: fn create_surface(&mut self, raw: RawWindowHandle, width: u32, height: u32) -> SurfaceId
+pub trait GpuBackend :: fn create_texture(&mut self, desc: &TextureDesc) -> TextureId
+pub trait GpuBackend :: fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId
+pub trait GpuBackend :: fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId
+pub trait GpuBackend :: fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId
+pub trait GpuBackend :: fn destroy_bind_group(&mut self, id: BindGroupId)
+pub trait GpuBackend :: fn destroy_buffer(&mut self, id: BufferId)
+pub trait GpuBackend :: fn destroy_compute_pipeline(&mut self, id: PipelineId)
+pub trait GpuBackend :: fn destroy_pipeline(&mut self, id: PipelineId)
+pub trait GpuBackend :: fn destroy_sampler(&mut self, id: SamplerId)
+pub trait GpuBackend :: fn destroy_surface(&mut self, id: SurfaceId)
+pub trait GpuBackend :: fn destroy_texture(&mut self, id: TextureId)
+pub trait GpuBackend :: fn encode(&mut self, list: &DrawList<'_>)
+pub trait GpuBackend :: fn finished_frame_times(&mut self, out: &mut Vec<(u64, u64)>)
+pub trait GpuBackend :: fn frame_age(&self, frame: Frame) -> u32
+pub trait GpuBackend :: fn frame_epoch(&self) -> u64
+pub trait GpuBackend :: fn import_external(&mut self, image: &ExternalImage) -> Option<TextureId>
+pub trait GpuBackend :: fn install_program(&mut self, program: ProgramOf<Self>) -> PipelineId
+pub trait GpuBackend :: fn is_lost(&self) -> bool
+pub trait GpuBackend :: fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>>
+pub trait GpuBackend :: fn present(&mut self, frame: Frame)
+pub trait GpuBackend :: fn present_with_damage(&mut self, frame: Frame, damage: &[(u32, u32, u32, u32)])
+pub trait GpuBackend :: fn program_compiler(&self) -> Self::Compiler
+pub trait GpuBackend :: fn resize_surface(&mut self, id: SurfaceId, width: u32, height: u32)
+pub trait GpuBackend :: fn set_cpu_workers(&mut self, threads: usize)
+pub trait GpuBackend :: fn shader_lang(&self) -> crate::ShaderLang
+pub trait GpuBackend :: fn surface_color_space(&self, surface: SurfaceId) -> crate::ColorSpace
+pub trait GpuBackend :: fn surface_format(&self, surface: SurfaceId) -> TextureFormat
+pub trait GpuBackend :: fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId
+pub trait GpuBackend :: fn time_frames(&mut self, on: bool)
+pub trait GpuBackend :: fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8])
+pub trait GpuBackend :: fn write_nv12(&mut self, id: Option<TextureId>, picture: &Nv12<'_>) -> Option<TextureId>
+pub trait GpuBackend :: fn write_texture(&mut self, id: TextureId, x: u32, y: u32, w: u32, h: u32, bytes: &[u8])
+pub trait GpuBackend :: type Compiler: ProgramCompiler
+pub trait GpuBackend :: unsafe fn import_host_buffer( &mut self, bytes: NonNull<u8>, len: usize, usage: BufferUsage, ) -> Option<BufferId>
+pub type Backend = AndroidBackend
+pub type Backend = CpuRaster
+pub type Backend = D3D12Backend
+pub type Backend = Gles3Backend
+pub type Backend = MetalBackend
+pub type Backend = VulkanBackend
+pub type Backend = WebBackend
+pub type EGLAttrib = isize
+pub type EGLBoolean = u32
+pub type EGLClientBuffer = *mut c_void
+pub type EGLConfig = *mut c_void
+pub type EGLContext = *mut c_void
+pub type EGLDisplay = *mut c_void
+pub type EGLImage = *mut c_void
+pub type EGLSurface = *mut c_void
+pub type EGLenum = u32
+pub type EGLint = i32
+pub type FramebufferTextureMultiview = unsafe extern "C" fn(GLenum, GLenum, GLuint, GLint, GLint, GLsizei)
+pub type GLbitfield = u32
+pub type GLboolean = u8
+pub type GLenum = u32
+pub type GLfloat = f32
+pub type GLint = i32
+pub type GLintptr = isize
+pub type GLsizei = i32
+pub type GLsizeiptr = isize
+pub type GLsync = *const c_void
+pub type GLuint = u32
+pub type GLuint64 = u64
+pub type ProgramOf<B> = <<B as GpuBackend>::Compiler as ProgramCompiler>::Program
+pub type SetDamageRegion = unsafe extern "C" fn(EGLDisplay, EGLSurface, *const EGLint, EGLint) -> EGLBoolean
+pub type SwapWithDamage = unsafe extern "C" fn(EGLDisplay, EGLSurface, *const EGLint, EGLint) -> EGLBoolean
+pub unsafe trait GpuPod: Copy + 'static
+pub unsafe trait GpuPod: Copy + 'static :: const STRIDE: usize
+pub unsafe trait VulkanHost
+pub unsafe trait VulkanHost :: fn create_device( &mut self, get_instance_proc_addr: *const c_void, physical: *mut c_void, info: *const c_void, ) -> Result<*mut c_void, String>
+pub unsafe trait VulkanHost :: fn create_instance( &mut self, get_instance_proc_addr: *const c_void, info: *const c_void, ) -> Result<*mut c_void, String>
+pub unsafe trait VulkanHost :: fn physical_device(&mut self, instance: *mut c_void) -> Result<*mut c_void, String>
+pub use android::
+pub use backend::
+pub use cpu::
+pub use d3d12::
+pub use gles::
+pub use metal::
+pub use self::blit::
+pub use viso_gpu_abi::
+pub use viso_handle::
+pub use viso_macros::GpuPod
+pub use vulkan::
+pub use web::
+pub use webgpu::

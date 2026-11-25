@@ -1,0 +1,389 @@
+impl Aabb :: pub const fn from_point(p: Vec3) -> Aabb
+impl Aabb :: pub const fn new(min: Vec3, max: Vec3) -> Aabb
+impl Aabb :: pub fn center(self) -> Vec3
+impl Aabb :: pub fn contains(self, p: Vec3) -> bool
+impl Aabb :: pub fn extend(self, p: Vec3) -> Aabb
+impl Aabb :: pub fn intersects(self, other: Aabb) -> bool
+impl Aabb :: pub fn union(self, other: Aabb) -> Aabb
+impl Affine2 :: pub const IDENTITY: Affine2 = Affine2::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+impl Affine2 :: pub const fn from_scale(s: Vec2) -> Affine2
+impl Affine2 :: pub const fn from_translation(t: Vec2) -> Affine2
+impl Affine2 :: pub const fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Affine2
+impl Affine2 :: pub const fn scale(sx: f32, sy: f32) -> Affine2
+impl Affine2 :: pub const fn translate(tx: f32, ty: f32) -> Affine2
+impl Affine2 :: pub const fn translation(&self) -> Vec2
+impl Affine2 :: pub fn determinant(&self) -> f32
+impl Affine2 :: pub fn from_rotation(angle: f32) -> Affine2
+impl Affine2 :: pub fn inverse(&self) -> Affine2
+impl Affine2 :: pub fn invert(&self) -> Option<Affine2>
+impl Affine2 :: pub fn is_identity(&self) -> bool
+impl Affine2 :: pub fn is_scale_translate(&self) -> bool
+impl Affine2 :: pub fn is_translation(&self) -> bool
+impl Affine2 :: pub fn is_valid(&self) -> bool
+impl Affine2 :: pub fn max_scale(&self) -> f32
+impl Affine2 :: pub fn mean_scale(&self) -> f32
+impl Affine2 :: pub fn pre_concat(&self, o: &Affine2) -> Affine2
+impl Affine2 :: pub fn skew_x(angle: f32) -> Affine2
+impl Affine2 :: pub fn skew_y(angle: f32) -> Affine2
+impl Affine2 :: pub fn then(&self, rhs: &Affine2) -> Affine2
+impl Affine2 :: pub fn transform_point(&self, p: Vec2) -> Vec2
+impl Affine2 :: pub fn transform_vector(&self, v: Vec2) -> Vec2
+impl Coverage :: pub const FULL: Coverage = Coverage(1.0)
+impl Coverage :: pub const ZERO: Coverage = Coverage(0.0)
+impl Coverage :: pub fn get(self) -> f32
+impl Coverage :: pub fn new(v: f32) -> Coverage
+impl CubicBezier :: pub fn at(&self, t: f32) -> f32
+impl CubicBezier :: pub fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self
+impl Curve :: pub const ALL: [Curve
+impl DisplayP3 :: pub fn into_linear_premul(self) -> LinearPremul
+impl DisplayP3 :: pub fn into_linear_straight(self) -> LinearStraight
+impl Easing :: pub const EASE_IN: Easing = Easing::In(Curve::Cubic)
+impl Easing :: pub const EASE_IN_OUT: Easing = Easing::InOut(Curve::Cubic)
+impl Easing :: pub const EASE_OUT: Easing = Easing::Out(Curve::Cubic)
+impl Easing :: pub const NAMED: u32 = 4 + 3 * Curve::ALL.len() as u32
+impl Easing :: pub fn apply(&self, t: f32) -> f32
+impl Easing :: pub fn named(index: u32) -> Option<Easing>
+impl Easing :: pub fn overshoots(&self) -> bool
+impl ExtendedLinear :: pub fn into_linear_premul(self) -> LinearPremul
+impl ExtendedLinear :: pub fn into_linear_straight(self) -> LinearStraight
+impl GeometryLegality :: pub fn is_drawable(self) -> bool
+impl GeometryLegality :: pub fn is_illegal(self) -> bool
+impl Hairline :: pub const ONE: Hairline = Hairline
+impl Hairline :: pub fn geometric_width(self, sx: f32, sy: f32) -> f32
+impl Hairline :: pub fn logical_width(self, device_scale: f32) -> f32
+impl Insets :: pub const ZERO: Insets = Insets
+impl Insets :: pub const fn all(v: f32) -> Insets
+impl Insets :: pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -> Insets
+impl Insets :: pub fn horizontal(self) -> f32
+impl Insets :: pub fn vertical(self) -> f32
+impl LinearPremul :: pub const TRANSPARENT: LinearPremul = LinearPremul
+impl LinearPremul :: pub const fn new(r: f32, g: f32, b: f32, a: f32) -> LinearPremul
+impl LinearPremul :: pub fn over(self, dst: LinearPremul) -> LinearPremul
+impl LinearPremul :: pub fn scale(self, s: f32) -> LinearPremul
+impl LinearPremul :: pub fn unpremultiply(self) -> LinearStraight
+impl LinearSrgb :: pub fn into_linear_premul(self) -> LinearPremul
+impl LinearSrgb :: pub fn into_linear_straight(self) -> LinearStraight
+impl LinearStraight :: pub const TRANSPARENT: LinearStraight = LinearStraight
+impl LinearStraight :: pub const fn new(r: f32, g: f32, b: f32, a: f32) -> LinearStraight
+impl LinearStraight :: pub fn premultiply(self) -> LinearPremul
+impl Mat2 :: pub const IDENTITY: Mat2 = Mat2
+impl Mat2 :: pub const fn from_cols_array(v: [f32
+impl Mat2 :: pub const fn from_scale(s: Vec2) -> Mat2
+impl Mat2 :: pub const fn transpose(&self) -> Mat2
+impl Mat2 :: pub fn determinant(&self) -> f32
+impl Mat2 :: pub fn from_angle(angle: f32) -> Mat2
+impl Mat2 :: pub fn mul(&self, rhs: &Mat2) -> Mat2
+impl Mat2 :: pub fn transform_vec2(&self, v: Vec2) -> Vec2
+impl Mat3 :: pub const IDENTITY: Mat3 = Mat3
+impl Mat3 :: pub const fn from_cols_array(v: [f32
+impl Mat3 :: pub const fn transpose(&self) -> Mat3
+impl Mat3 :: pub fn determinant(&self) -> f32
+impl Mat3 :: pub fn mul(&self, rhs: &Mat3) -> Mat3
+impl Mat3 :: pub fn transform_vec3(&self, v: Vec3) -> Vec3
+impl Mat4 :: pub const IDENTITY: Mat4 = Mat4
+impl Mat4 :: pub const fn from_cols_array(v: [f32
+impl Mat4 :: pub const fn from_scale(s: Vec3) -> Mat4
+impl Mat4 :: pub const fn from_translation(t: Vec3) -> Mat4
+impl Mat4 :: pub const fn transpose(&self) -> Mat4
+impl Mat4 :: pub fn determinant(&self) -> f32
+impl Mat4 :: pub fn frustum_reversed( left: f32, right: f32, down: f32, up: f32, near: f32, far: f32, ) -> Mat4
+impl Mat4 :: pub fn invert(&self) -> Mat4
+impl Mat4 :: pub fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> Mat4
+impl Mat4 :: pub fn mul(&self, rhs: &Mat4) -> Mat4
+impl Mat4 :: pub fn ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4
+impl Mat4 :: pub fn ortho_reversed(width: f32, height: f32, near: f32, far: f32) -> Mat4
+impl Mat4 :: pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4
+impl Mat4 :: pub fn perspective_reversed(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4
+impl Mat4 :: pub fn transform_point(&self, p: Vec3) -> Vec3
+impl Mat4 :: pub fn transform_vec4(&self, v: Vec4) -> Vec4
+impl Plane :: pub fn from_point_normal(point: Vec3, normal: Vec3) -> Plane
+impl Plane :: pub fn signed_distance(self, point: Vec3) -> f32
+impl Point :: pub const ZERO: Point = Point
+impl Point :: pub const fn new(x: f32, y: f32) -> Point
+impl Point :: pub const fn to_vec2(self) -> Vec2
+impl Quat :: pub const IDENTITY: Quat = Quat
+impl Quat :: pub const fn new(x: f32, y: f32, z: f32, w: f32) -> Quat
+impl Quat :: pub const fn to_vec4(self) -> Vec4
+impl Quat :: pub fn conjugate(self) -> Quat
+impl Quat :: pub fn dot(self, rhs: Quat) -> f32
+impl Quat :: pub fn from_axis_angle(axis: Vec3, angle: f32) -> Quat
+impl Quat :: pub fn length(self) -> f32
+impl Quat :: pub fn mul(self, rhs: Quat) -> Quat
+impl Quat :: pub fn normalize(self) -> Quat
+impl Quat :: pub fn rotate(self, v: Vec3) -> Vec3
+impl Quat :: pub fn slerp(self, rhs: Quat, t: f32) -> Quat
+impl Quat :: pub fn slerp_portable(self, rhs: Quat, t: f32) -> Quat
+impl Quat :: pub fn to_mat4(self) -> Mat4
+impl Ray :: pub const fn new(origin: Vec3, direction: Vec3) -> Ray
+impl Ray :: pub fn at(self, t: f32) -> Vec3
+impl Ray :: pub fn intersect_plane(self, plane: Plane) -> Option<f32>
+impl Rect :: pub const INFINITE: Rect = Rect::new( -f32::MAX / 4.0, -f32::MAX / 4.0, f32::MAX / 2.0, f32::MAX / 2.0, )
+impl Rect :: pub const ZERO: Rect = Rect::new(0.0, 0.0, 0.0, 0.0)
+impl Rect :: pub const fn from_origin_size(origin: Point, size: Size) -> Rect
+impl Rect :: pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Rect
+impl Rect :: pub const fn origin(self) -> Point
+impl Rect :: pub const fn size(self) -> Size
+impl Rect :: pub fn accumulate(self, other: Rect) -> Rect
+impl Rect :: pub fn center(self) -> Point
+impl Rect :: pub fn contains(self, px: f32, py: f32) -> bool
+impl Rect :: pub fn contains_point(self, p: Point) -> bool
+impl Rect :: pub fn from_ltrb(l: f32, t: f32, r: f32, b: f32) -> Rect
+impl Rect :: pub fn has_area(self) -> bool
+impl Rect :: pub fn inflate(self, amount: f32) -> Rect
+impl Rect :: pub fn inset(self, insets: Insets) -> Rect
+impl Rect :: pub fn intersect(self, other: Rect) -> Rect
+impl Rect :: pub fn intersects(self, other: Rect) -> bool
+impl Rect :: pub fn is_empty(self) -> bool
+impl Rect :: pub fn is_finite(self) -> bool
+impl Rect :: pub fn max_x(self) -> f32
+impl Rect :: pub fn max_y(self) -> f32
+impl Rect :: pub fn transform_bounds(self, t: &Affine2) -> Rect
+impl Rect :: pub fn translate(self, delta: Vec2) -> Rect
+impl Rect :: pub fn union(self, other: Rect) -> Rect
+impl Size :: pub const ZERO: Size = Size
+impl Size :: pub const fn new(w: f32, h: f32) -> Size
+impl Size :: pub const fn to_vec2(self) -> Vec2
+impl Size :: pub fn area(self) -> f32
+impl Spring :: pub const BOUNCY: Spring = half_second(0.7)
+impl Spring :: pub const SMOOTH: Spring = half_second(1.0)
+impl Spring :: pub const SNAPPY: Spring = half_second(0.85)
+impl Spring :: pub fn at(&self, x0: f32, v0: f32, t: f32) -> (f32, f32)
+impl Spring :: pub fn damping_ratio(&self) -> f32
+impl Spring :: pub fn new(stiffness: f32, damping: f32, mass: f32) -> Self
+impl Spring :: pub fn settle_time(&self, rest: f32) -> f32
+impl Spring :: pub fn settled(&self, x: f32, v: f32, rest: f32) -> bool
+impl Spring :: pub fn step(&self, t: f32) -> f32
+impl Spring :: pub fn with_response(response: f32, ratio: f32) -> Self
+impl Srgb :: pub fn from_rgba32(v: u32) -> Srgb
+impl Srgb :: pub fn from_u8(r: u8, g: u8, b: u8, a: u8) -> Srgb
+impl Srgb :: pub fn into_linear_premul(self) -> LinearPremul
+impl Srgb :: pub fn into_linear_straight(self) -> LinearStraight
+impl Transform3 :: pub const IDENTITY: Transform3 = Transform3
+impl Transform3 :: pub const fn from_rotation(rotation: Quat) -> Transform3
+impl Transform3 :: pub const fn from_translation(t: Vec3) -> Transform3
+impl Transform3 :: pub fn inverse(&self) -> Transform3
+impl Transform3 :: pub fn then(&self, rhs: &Transform3) -> Transform3
+impl Transform3 :: pub fn to_mat4(&self) -> Mat4
+impl Transform3 :: pub fn transform_point(&self, p: Vec3) -> Vec3
+impl Transform3 :: pub fn transform_vector(&self, v: Vec3) -> Vec3
+impl Vec2 :: pub const ONE: Vec2 = Vec2
+impl Vec2 :: pub const X: Vec2 = Vec2
+impl Vec2 :: pub const Y: Vec2 = Vec2
+impl Vec2 :: pub const ZERO: Vec2 = Vec2
+impl Vec2 :: pub const fn extend(self, z: f32) -> Vec3
+impl Vec2 :: pub const fn new(x: f32, y: f32) -> Vec2
+impl Vec2 :: pub const fn splat(v: f32) -> Vec2
+impl Vec2 :: pub fn cross(self, other: Vec2) -> f32
+impl Vec2 :: pub fn distance(self, other: Vec2) -> f32
+impl Vec2 :: pub fn dot(self, other: Vec2) -> f32
+impl Vec2 :: pub fn is_finite(self) -> bool
+impl Vec2 :: pub fn length(self) -> f32
+impl Vec2 :: pub fn length_squared(self) -> f32
+impl Vec2 :: pub fn lerp(self, other: Vec2, t: f32) -> Vec2
+impl Vec2 :: pub fn max(self, other: Vec2) -> Vec2
+impl Vec2 :: pub fn min(self, other: Vec2) -> Vec2
+impl Vec2 :: pub fn normalize(self) -> Vec2
+impl Vec2 :: pub fn try_normalize(self) -> Option<Vec2>
+impl Vec3 :: pub const ONE: Vec3 = Vec3
+impl Vec3 :: pub const X: Vec3 = Vec3
+impl Vec3 :: pub const Y: Vec3 = Vec3
+impl Vec3 :: pub const Z: Vec3 = Vec3
+impl Vec3 :: pub const ZERO: Vec3 = Vec3
+impl Vec3 :: pub const fn extend(self, w: f32) -> Vec4
+impl Vec3 :: pub const fn from_array([x, y, z]: [f32
+impl Vec3 :: pub const fn new(x: f32, y: f32, z: f32) -> Vec3
+impl Vec3 :: pub const fn splat(v: f32) -> Vec3
+impl Vec3 :: pub const fn to_array(self) -> [f32
+impl Vec3 :: pub const fn truncate(self) -> Vec2
+impl Vec3 :: pub fn cross(self, other: Vec3) -> Vec3
+impl Vec3 :: pub fn distance(self, other: Vec3) -> f32
+impl Vec3 :: pub fn dot(self, other: Vec3) -> f32
+impl Vec3 :: pub fn length(self) -> f32
+impl Vec3 :: pub fn length_squared(self) -> f32
+impl Vec3 :: pub fn lerp(self, other: Vec3, t: f32) -> Vec3
+impl Vec3 :: pub fn max(self, other: Vec3) -> Vec3
+impl Vec3 :: pub fn min(self, other: Vec3) -> Vec3
+impl Vec3 :: pub fn normalize(self) -> Vec3
+impl Vec4 :: pub const ONE: Vec4 = Vec4
+impl Vec4 :: pub const ZERO: Vec4 = Vec4
+impl Vec4 :: pub const fn new(x: f32, y: f32, z: f32, w: f32) -> Vec4
+impl Vec4 :: pub const fn splat(v: f32) -> Vec4
+impl Vec4 :: pub const fn truncate(self) -> Vec3
+impl Vec4 :: pub fn dot(self, other: Vec4) -> f32
+impl Vec4 :: pub fn length(self) -> f32
+impl Vec4 :: pub fn length_squared(self) -> f32
+impl Vec4 :: pub fn lerp(self, other: Vec4, t: f32) -> Vec4
+impl Vec4 :: pub fn normalize(self) -> Vec4
+pub const fn vec2(x: f32, y: f32) -> Vec2
+pub const fn vec3(x: f32, y: f32, z: f32) -> Vec3
+pub const fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4
+pub enum Curve
+pub enum Curve :: Back
+pub enum Curve :: Bounce
+pub enum Curve :: Circ
+pub enum Curve :: Cubic
+pub enum Curve :: Elastic
+pub enum Curve :: Expo
+pub enum Curve :: Quad
+pub enum Curve :: Quart
+pub enum Curve :: Quint
+pub enum Curve :: Sine
+pub enum Easing
+pub enum Easing :: CubicBezier(CubicBezier)
+pub enum Easing :: In(Curve)
+pub enum Easing :: InOut(Curve)
+pub enum Easing :: Linear
+pub enum Easing :: Out(Curve)
+pub enum ExtendMode
+pub enum ExtendMode :: Clamp
+pub enum ExtendMode :: Mirror
+pub enum ExtendMode :: Repeat
+pub enum GeometryLegality
+pub enum GeometryLegality :: Degenerate
+pub enum GeometryLegality :: IllegalExtent
+pub enum GeometryLegality :: NaN
+pub enum GeometryLegality :: NonFinite
+pub enum GeometryLegality :: Ok
+pub enum GeometryLegality :: SingularTransform
+pub enum InterpolationSpace
+pub enum InterpolationSpace :: LinearRgb
+pub enum InterpolationSpace :: OkLab
+pub enum InterpolationSpace :: Srgb
+pub enum PixelSnap
+pub enum PixelSnap :: Bounds
+pub enum PixelSnap :: None
+pub enum PixelSnap :: Position
+pub enum PixelSnap :: Stroke
+pub fn acos(x: f32) -> f32
+pub fn classify_extent(v: f32) -> GeometryLegality
+pub fn classify_rect(x: f32, y: f32, w: f32, h: f32) -> GeometryLegality
+pub fn classify_transform(t: &Affine2) -> GeometryLegality
+pub fn composite(premul: LinearPremul, coverage: Coverage) -> LinearPremul
+pub fn exp(x: f32) -> f32
+pub fn linear_srgb_to_oklab(rgb: [f32
+pub fn linear_to_srgb(c: f32) -> f32
+pub fn oklab_to_linear_srgb(lab: [f32
+pub fn point_bounds(points: &[Point]) -> Rect
+pub fn powf(x: f32, y: f32) -> f32
+pub fn round(x: f32) -> f32
+pub fn segment_lengths(points: &[Point], out: &mut [f32])
+pub fn sin(x: f32) -> f32
+pub fn sin_cos(x: f32) -> (f32, f32)
+pub fn snap_bounds(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32)
+pub fn snap_device(v: f32) -> f32
+pub fn snap_position(x: f32, y: f32) -> (f32, f32)
+pub fn snap_stroke_center(center: f32, device_width: f32) -> f32
+pub fn sqrt(x: f32) -> f32
+pub fn srgb_to_linear(c: f32) -> f32
+pub fn tan(x: f32) -> f32
+pub struct Aabb
+pub struct Aabb :: pub max: Vec3
+pub struct Aabb :: pub min: Vec3
+pub struct Affine2
+pub struct Affine2 :: pub a: f32
+pub struct Affine2 :: pub b: f32
+pub struct Affine2 :: pub c: f32
+pub struct Affine2 :: pub d: f32
+pub struct Affine2 :: pub e: f32
+pub struct Affine2 :: pub f: f32
+pub struct Coverage(f32)
+pub struct CubicBezier
+pub struct CubicBezier :: pub x1: f32
+pub struct CubicBezier :: pub x2: f32
+pub struct CubicBezier :: pub y1: f32
+pub struct CubicBezier :: pub y2: f32
+pub struct DisplayP3
+pub struct DisplayP3 :: pub a: f32
+pub struct DisplayP3 :: pub b: f32
+pub struct DisplayP3 :: pub g: f32
+pub struct DisplayP3 :: pub r: f32
+pub struct ExtendedLinear
+pub struct ExtendedLinear :: pub a: f32
+pub struct ExtendedLinear :: pub b: f32
+pub struct ExtendedLinear :: pub g: f32
+pub struct ExtendedLinear :: pub r: f32
+pub struct Hairline
+pub struct Hairline :: pub device_px: f32
+pub struct Insets
+pub struct Insets :: pub bottom: f32
+pub struct Insets :: pub left: f32
+pub struct Insets :: pub right: f32
+pub struct Insets :: pub top: f32
+pub struct LinearPremul
+pub struct LinearPremul :: pub a: f32
+pub struct LinearPremul :: pub b: f32
+pub struct LinearPremul :: pub g: f32
+pub struct LinearPremul :: pub r: f32
+pub struct LinearSrgb
+pub struct LinearSrgb :: pub a: f32
+pub struct LinearSrgb :: pub b: f32
+pub struct LinearSrgb :: pub g: f32
+pub struct LinearSrgb :: pub r: f32
+pub struct LinearStraight
+pub struct LinearStraight :: pub a: f32
+pub struct LinearStraight :: pub b: f32
+pub struct LinearStraight :: pub g: f32
+pub struct LinearStraight :: pub r: f32
+pub struct Mat2
+pub struct Mat3
+pub struct Mat4
+pub struct Plane
+pub struct Plane :: pub distance: f32
+pub struct Plane :: pub normal: Vec3
+pub struct Point
+pub struct Point :: pub x: f32
+pub struct Point :: pub y: f32
+pub struct Quat
+pub struct Quat :: pub w: f32
+pub struct Quat :: pub x: f32
+pub struct Quat :: pub y: f32
+pub struct Quat :: pub z: f32
+pub struct Ray
+pub struct Ray :: pub direction: Vec3
+pub struct Ray :: pub origin: Vec3
+pub struct Rect
+pub struct Rect :: pub h: f32
+pub struct Rect :: pub w: f32
+pub struct Rect :: pub x: f32
+pub struct Rect :: pub y: f32
+pub struct Size
+pub struct Size :: pub h: f32
+pub struct Size :: pub w: f32
+pub struct Spring
+pub struct Spring :: pub damping: f32
+pub struct Spring :: pub mass: f32
+pub struct Spring :: pub stiffness: f32
+pub struct Srgb
+pub struct Srgb :: pub a: f32
+pub struct Srgb :: pub b: f32
+pub struct Srgb :: pub g: f32
+pub struct Srgb :: pub r: f32
+pub struct Transform3
+pub struct Transform3 :: pub rotation: Quat
+pub struct Transform3 :: pub translation: Vec3
+pub struct Vec2
+pub struct Vec2 :: pub x: f32
+pub struct Vec2 :: pub y: f32
+pub struct Vec3
+pub struct Vec3 :: pub x: f32
+pub struct Vec3 :: pub y: f32
+pub struct Vec3 :: pub z: f32
+pub struct Vec4
+pub struct Vec4 :: pub w: f32
+pub struct Vec4 :: pub x: f32
+pub struct Vec4 :: pub y: f32
+pub struct Vec4 :: pub z: f32
+pub use batch::
+pub use color::
+pub use coverage::
+pub use easing::
+pub use geom::
+pub use legality::
+pub use mat::
+pub use quat::Quat
+pub use rect::
+pub use snap::
+pub use spring::Spring
+pub use transform::
+pub use vec::
+pub v: [f32

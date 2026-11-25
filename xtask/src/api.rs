@@ -8,7 +8,7 @@
 //! up to the body, prefixed by the `impl` or `trait` it is in. Lines are
 //! whitespace-normalized and sorted, so moving code does not change the list,
 //! but changing a signature, adding or removing an item does. The lists live in
-//! `docs/api/<crate>.txt`. A change fails until the snapshot is rewritten with
+//! `xtask/api/<crate>.txt`. A change fails until the snapshot is rewritten with
 //! `--bless` (or `cargo xtask bless`) in the same commit, which puts every API
 //! change in the diff a reviewer reads.
 //!
@@ -43,7 +43,7 @@ pub fn check_api(args: &[String]) -> ExitCode {
         }
     };
     let root = crate::workspace_root();
-    let dir = root.join("docs/api");
+    let dir = root.join("xtask/api");
     let mut stale = Vec::new();
     for (name, src) in CRATES {
         let text = snapshot(&root.join(src));
@@ -64,11 +64,11 @@ pub fn check_api(args: &[String]) -> ExitCode {
         }
     }
     if bless {
-        println!("check-api: snapshots written under docs/api/");
+        println!("check-api: snapshots written under xtask/api/");
         return ExitCode::SUCCESS;
     }
     if stale.is_empty() {
-        println!("check-api: the public API matches docs/api/");
+        println!("check-api: the public API matches xtask/api/");
         ExitCode::SUCCESS
     } else {
         eprintln!(

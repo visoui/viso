@@ -1,0 +1,1733 @@
+impl Accordion :: pub fn multiple(mut self, multiple: bool) -> Self
+impl Accordion :: pub fn on_toggle(self, handler: impl FnMut(&mut EventCx<'_>, usize, bool) + 'static) -> Self
+impl Accordion :: pub fn open(mut self, index: usize) -> Self
+impl Accordion :: pub fn section(mut self, title: impl Into<String>, body: impl Component + 'static) -> Self
+impl Accordion :: pub fn style(mut self, style: AccordionStyle) -> Self
+impl AdaptiveNavigation :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> DestinationHandle
+impl AdaptiveNavigation :: pub fn destination( mut self, caption: impl Into<String>, page: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
+impl AdaptiveNavigation :: pub fn destination_with_icon( mut self, caption: impl Into<String>, icon: impl Fn(&mut BuildCx<'_>) + 'static, page: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
+impl AdaptiveNavigation :: pub fn handle(mut self, handle: DestinationHandle) -> Self
+impl AdaptiveNavigation :: pub fn layouts( mut self, compact: NavigationLayout, medium: NavigationLayout, expanded: NavigationLayout, ) -> Self
+impl AdaptiveNavigation :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl AdaptiveNavigation :: pub fn selected(mut self, destination: usize) -> Self
+impl AdaptiveNavigation :: pub fn style(mut self, style: AdaptiveNavigationStyle) -> Self
+impl AdaptiveSplit :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SplitHandle
+impl AdaptiveSplit :: pub fn detail(mut self, pane: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl AdaptiveSplit :: pub fn detail_shown(mut self, shown: bool) -> Self
+impl AdaptiveSplit :: pub fn handle(mut self, handle: SplitHandle) -> Self
+impl AdaptiveSplit :: pub fn list(mut self, pane: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl AdaptiveSplit :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, SplitPane) + 'static) -> Self
+impl AdaptiveSplit :: pub fn side_by_side(mut self, class: SizeClass) -> Self
+impl AdaptiveSplit :: pub fn style(mut self, style: AdaptiveSplitStyle) -> Self
+impl Avatar :: pub fn image(mut self, image: Asset) -> Self
+impl Avatar :: pub fn side(mut self, side: f32) -> Self
+impl Avatar :: pub fn tint(mut self, fill: Rgba) -> Self
+impl Badge :: pub fn bind(mut self, cell: StateId) -> Self
+impl Badge :: pub fn font_size(mut self, size: f32) -> Self
+impl Badge :: pub fn ink(mut self, ink: Rgba) -> Self
+impl Badge :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Badge :: pub fn max(mut self, max: i64) -> Self
+impl Badge :: pub fn tint(mut self, fill: Rgba) -> Self
+impl Banner :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
+impl Banner :: pub fn dismissible(mut self, on_dismiss: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Banner :: pub fn message(mut self, message: impl Into<String>) -> Self
+impl Breadcrumb :: pub fn max_shown(mut self, max: usize) -> Self
+impl Breadcrumb :: pub fn on_select(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl Breadcrumb :: pub fn style(mut self, style: BreadcrumbStyle) -> Self
+impl BuildOut :: pub fn empty(cx: &mut BuildCx<'_>) -> Self
+impl Button :: pub fn background(mut self, background: BoxStyle) -> Self
+impl Button :: pub fn hover(mut self, hover: BoxStyle) -> Self
+impl Button :: pub fn on_click(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Button :: pub fn size(mut self, size: Sizing) -> Self
+impl Button :: pub fn style(mut self, style: ButtonStyle) -> Self
+impl Calendar :: pub fn bind(mut self, cell: StateId) -> Self
+impl Calendar :: pub fn first_weekday(mut self, day: Weekday) -> Self
+impl Calendar :: pub fn max(mut self, date: Date) -> Self
+impl Calendar :: pub fn min(mut self, date: Date) -> Self
+impl Calendar :: pub fn names(mut self, names: DateNames) -> Self
+impl Calendar :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
+impl Calendar :: pub fn style(mut self, style: CalendarStyle) -> Self
+impl Calendar :: pub fn today(mut self, date: Date) -> Self
+impl Calendar :: pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self
+impl Calendar :: pub fn value(mut self, date: Date) -> Self
+impl Calendar :: pub fn week_numbers(mut self, on: bool) -> Self
+impl CameraView :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> VideoHandle
+impl CameraView :: pub fn error(mut self, error: impl Component + 'static) -> Self
+impl CameraView :: pub fn fit(mut self, fit: AssetFit) -> Self
+impl CameraView :: pub fn handle(mut self, handle: VideoHandle) -> Self
+impl CameraView :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl CameraView :: pub fn mirror(mut self, mirror: bool) -> Self
+impl CameraView :: pub fn on_load(mut self, handler: impl FnMut(ImageLoad, &mut StateStore) + 'static) -> Self
+impl CameraView :: pub fn on_progress( mut self, handler: impl FnMut(VideoStatus, &mut StateStore) + 'static, ) -> Self
+impl CameraView :: pub fn placeholder(mut self, placeholder: impl Component + 'static) -> Self
+impl CameraView :: pub fn playing(mut self, playing: bool) -> Self
+impl CameraView :: pub fn size(mut self, size: Sizing) -> Self
+impl CameraView :: pub fn tint(mut self, tint: Rgba) -> Self
+impl CaptionBar :: pub fn background(mut self, background: BoxStyle) -> Self
+impl CaptionBar :: pub fn build_root(&self, cx: &mut BuildCx<'_>) -> viso_ui::Handle
+impl CaptionBar :: pub fn height(mut self, height: f32) -> Self
+impl CaptionBar :: pub fn on_close(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl CaptionBar :: pub fn on_maximize(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl CaptionBar :: pub fn on_minimize(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl CaptionBar :: pub fn padding(mut self, padding: f32) -> Self
+impl CaptionBar :: pub fn style(mut self, style: CaptionBarStyle) -> Self
+impl CaptionBar :: pub fn title_color(mut self, color: Rgba) -> Self
+impl Carousel :: pub fn items(mut self, items: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Carousel :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Carousel :: pub fn on_snap( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
+impl CheckBox :: pub fn checked(mut self, checked: bool) -> Self
+impl CheckBox :: pub fn color(mut self, color: Rgba) -> Self
+impl CheckBox :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self
+impl CheckBox :: pub fn size(mut self, size: Sizing) -> Self
+impl CheckBox :: pub fn style(mut self, style: CheckBoxStyle) -> Self
+impl Chip :: pub fn color(mut self, color: Rgba) -> Self
+impl Chip :: pub fn on_change(mut self, handler: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self
+impl Chip :: pub fn on_click(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Chip :: pub fn on_remove(mut self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Chip :: pub fn selected(mut self, selected: bool) -> Self
+impl Chip :: pub fn size(mut self, size: Sizing) -> Self
+impl Chip :: pub fn style(mut self, style: ChipStyle) -> Self
+impl ColorPicker :: pub fn alpha(mut self, alpha: bool) -> Self
+impl ColorPicker :: pub fn bind(mut self, cell: StateId) -> Self
+impl ColorPicker :: pub fn labels(mut self, labels: ColorPickerLabels) -> Self
+impl ColorPicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Rgba) + 'static) -> Self
+impl ColorPicker :: pub fn style(mut self, style: ColorPickerStyle) -> Self
+impl ColorPicker :: pub fn value(mut self, color: Rgba) -> Self
+impl ColorPicker :: pub fn wheel(mut self, wheel: bool) -> Self
+impl ColorPicker :: pub fn width(mut self, width: f32) -> Self
+impl ComboBox :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ComboBoxHandle
+impl ComboBox :: pub fn empty_text(mut self, text: impl Into<String>) -> Self
+impl ComboBox :: pub fn free_text(mut self, free: bool) -> Self
+impl ComboBox :: pub fn handle(mut self, handle: ComboBoxHandle) -> Self
+impl ComboBox :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl ComboBox :: pub fn on_pick(mut self, pick: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl ComboBox :: pub fn on_text(mut self, commit: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl ComboBox :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
+impl ComboBox :: pub fn selected(mut self, index: usize) -> Self
+impl ComboBox :: pub fn size(mut self, size: Sizing) -> Self
+impl ComboBox :: pub fn style(mut self, style: ComboBoxStyle) -> Self
+impl ComboBox :: pub fn text(mut self, text: impl Into<String>) -> Self
+impl ComboBoxHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl ComboBoxHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
+impl ComboBoxHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl ComboBoxHandle :: pub fn select(self, ev: &mut EventCx<'_>, index: Option<usize>)
+impl ComboBoxHandle :: pub fn selected(self, cx: &impl Controls) -> Option<usize>
+impl ComboBoxHandle :: pub fn set_text(self, ev: &mut EventCx<'_>, text: &str)
+impl ComboBoxHandle :: pub fn text(self, cx: &impl Controls) -> String
+impl ComboBoxParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl ComboBoxParts :: pub fn is_open(&self) -> bool
+impl ComboBoxParts :: pub fn open(&self, ev: &mut EventCx<'_>)
+impl ComboBoxParts :: pub fn select(&self, ev: &mut EventCx<'_>, index: Option<usize>)
+impl ComboBoxParts :: pub fn selected(&self) -> Option<usize>
+impl ComboBoxParts :: pub fn set_text(&self, ev: &mut EventCx<'_>, text: &str)
+impl ComboBoxParts :: pub fn text(&self) -> String
+impl Command :: pub fn category(mut self, category: impl Into<String>) -> Self
+impl Command :: pub fn enabled(mut self, enabled: bool) -> Self
+impl Command :: pub fn id(&self) -> &Arc<str>
+impl Command :: pub fn on_run(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Command :: pub fn shortcut(mut self, shortcut: Shortcut) -> Self
+impl Command :: pub fn title(&self) -> &str
+impl CommandPalette :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> CommandPaletteHandle
+impl CommandPalette :: pub fn handle(mut self, handle: CommandPaletteHandle) -> Self
+impl CommandPalette :: pub fn label(mut self, text: impl Into<String>) -> Self
+impl CommandPalette :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
+impl CommandPalette :: pub fn style(mut self, style: CommandPaletteStyle) -> Self
+impl CommandPaletteHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl CommandPaletteHandle :: pub fn highlighted(self, cx: &impl Controls) -> Option<usize>
+impl CommandPaletteHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
+impl CommandPaletteHandle :: pub fn listed(self, cx: &impl Controls) -> Vec<Arc<str>>
+impl CommandPaletteHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl Commands :: pub fn add(&self, command: Command)
+impl Commands :: pub fn command_for(&self, shortcut: Shortcut) -> Option<Arc<str>>
+impl Commands :: pub fn conflicts(&self) -> Vec<Conflict>
+impl Commands :: pub fn defaults(&self, id: &str) -> Vec<Shortcut>
+impl Commands :: pub fn get(&self, id: &str) -> Option<Command>
+impl Commands :: pub fn ids(&self) -> Vec<Arc<str>>
+impl Commands :: pub fn is_enabled(&self, id: &str) -> bool
+impl Commands :: pub fn is_rebound(&self, id: &str) -> bool
+impl Commands :: pub fn load(&self, text: &str) -> Vec<LoadError>
+impl Commands :: pub fn new() -> Commands
+impl Commands :: pub fn rebind(&self, id: &str, shortcuts: impl IntoIterator<Item = Shortcut>) -> Vec<Conflict>
+impl Commands :: pub fn remove(&self, id: &str)
+impl Commands :: pub fn reserve(&self, shortcut: Shortcut, why: impl Into<String>)
+impl Commands :: pub fn reset(&self, id: &str)
+impl Commands :: pub fn reset_all(&self)
+impl Commands :: pub fn run(&self, ev: &mut EventCx<'_>, id: &str) -> bool
+impl Commands :: pub fn save(&self) -> String
+impl Commands :: pub fn search(&self, query: &str) -> Vec<CommandMatch>
+impl Commands :: pub fn set_enabled(&self, id: &str, enabled: bool)
+impl Commands :: pub fn shortcuts(&self, id: &str) -> Vec<Shortcut>
+impl ContextMenu :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> MenuHandle
+impl ContextMenu :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl ContextMenu :: pub fn handle(mut self, handle: MenuHandle) -> Self
+impl ContextMenu :: pub fn item(mut self, item: MenuItem) -> Self
+impl ContextMenu :: pub fn items(mut self, entries: impl IntoIterator<Item = MenuEntry>) -> Self
+impl ContextMenu :: pub fn on_close(mut self, close: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl ContextMenu :: pub fn separator(mut self) -> Self
+impl ContextMenu :: pub fn size(mut self, size: Sizing) -> Self
+impl ContextMenu :: pub fn style(mut self, style: MenuStyle) -> Self
+impl DataGrid :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> DataGridHandle
+impl DataGrid :: pub fn cell(mut self, cell: impl Fn(&mut BuildCx<'_>, usize, usize) + 'static) -> Self
+impl DataGrid :: pub fn handle(mut self, handle: DataGridHandle) -> Self
+impl DataGrid :: pub fn on_activate( mut self, handler: impl FnMut(&mut EventCx<'_>, usize, usize) + 'static, ) -> Self
+impl DataGrid :: pub fn on_reorder(mut self, handler: impl FnMut(&mut EventCx<'_>, &[usize]) + 'static) -> Self
+impl DataGrid :: pub fn on_resize( mut self, handler: impl FnMut(&mut EventCx<'_>, usize, f32) + 'static, ) -> Self
+impl DataGrid :: pub fn on_select( mut self, handler: impl FnMut(&mut EventCx<'_>, &GridSelection) + 'static, ) -> Self
+impl DataGrid :: pub fn on_sort( mut self, handler: impl FnMut(&mut EventCx<'_>, usize, SortOrder) + 'static, ) -> Self
+impl DataGrid :: pub fn select(mut self, select: GridSelect) -> Self
+impl DataGrid :: pub fn size(mut self, size: Sizing) -> Self
+impl DataGrid :: pub fn style(mut self, style: DataGridStyle) -> Self
+impl DataGrid :: pub fn text(mut self, text: impl Fn(usize, usize) -> String + 'static) -> Self
+impl DataGridHandle :: pub fn clear_selection(self, ev: &mut EventCx<'_>)
+impl DataGridHandle :: pub fn cursor(self, cx: &impl Controls) -> Option<(Option<usize>, usize)>
+impl DataGridHandle :: pub fn order(self, cx: &impl Controls) -> Vec<usize>
+impl DataGridHandle :: pub fn refresh(self, ev: &mut EventCx<'_>)
+impl DataGridHandle :: pub fn rows(self, cx: &impl Controls) -> usize
+impl DataGridHandle :: pub fn selection(self, cx: &impl Controls) -> Option<GridSelection>
+impl DataGridHandle :: pub fn set_rows(self, ev: &mut EventCx<'_>, rows: usize)
+impl DataGridHandle :: pub fn show_sort(self, ev: &mut EventCx<'_>, sort: Option<(usize, SortOrder)>)
+impl DataGridHandle :: pub fn width(self, cx: &impl Controls, column: usize) -> Option<f32>
+impl DataGridParts :: pub fn clear_selection(&self, ev: &mut EventCx<'_>)
+impl DataGridParts :: pub fn cursor(&self) -> (Option<usize>, usize)
+impl DataGridParts :: pub fn order(&self) -> Vec<usize>
+impl DataGridParts :: pub fn refresh(&self, ev: &mut EventCx<'_>)
+impl DataGridParts :: pub fn rows(&self) -> usize
+impl DataGridParts :: pub fn selection(&self) -> GridSelection
+impl DataGridParts :: pub fn set_rows(&self, ev: &mut EventCx<'_>, rows: usize)
+impl DataGridParts :: pub fn show_sort(&self, ev: &mut EventCx<'_>, sort: Option<(usize, SortOrder)>)
+impl DataGridParts :: pub fn width(&self, column: usize) -> Option<f32>
+impl DateNames :: pub fn month(&self, date: Date) -> &str
+impl DateNames :: pub fn weekday(&self, day: Weekday) -> &str
+impl DatePicker :: pub fn bind(mut self, cell: StateId) -> Self
+impl DatePicker :: pub fn first_weekday(mut self, day: Weekday) -> Self
+impl DatePicker :: pub fn max(mut self, date: Date) -> Self
+impl DatePicker :: pub fn min(mut self, date: Date) -> Self
+impl DatePicker :: pub fn names(mut self, names: DateNames) -> Self
+impl DatePicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
+impl DatePicker :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
+impl DatePicker :: pub fn style(mut self, style: DatePickerStyle) -> Self
+impl DatePicker :: pub fn today(mut self, date: Date) -> Self
+impl DatePicker :: pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self
+impl DatePicker :: pub fn value(mut self, date: Date) -> Self
+impl DatePicker :: pub fn week_numbers(mut self, on: bool) -> Self
+impl DestinationHandle :: pub fn layout(self, ev: &mut EventCx<'_>) -> Option<NavigationLayout>
+impl DestinationHandle :: pub fn select(self, ev: &mut EventCx<'_>, destination: usize)
+impl DestinationHandle :: pub fn selected(self, ev: &mut EventCx<'_>) -> Option<usize>
+impl Dock :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> DockHandle
+impl Dock :: pub fn handle(mut self, handle: DockHandle) -> Self
+impl Dock :: pub fn panel(mut self, key: PanelKey, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Dock :: pub fn size(mut self, size: Sizing) -> Self
+impl Dock :: pub fn style(mut self, style: DockStyle) -> Self
+impl Dock :: pub fn titled_panel( mut self, key: PanelKey, title: impl Into<String>, content: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
+impl DockHandle :: pub fn close(self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockHandle :: pub fn dock(self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
+impl DockHandle :: pub fn float(self, _ev: &mut EventCx<'_>, key: PanelKey, rect: viso_ui::Rect)
+impl DockHandle :: pub fn reconcile(self, store: &mut NodeStore, states: &StateStore)
+impl DockHandle :: pub fn select_tab(self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockHandle :: pub fn undock(self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockNode :: pub fn contains(&self, key: PanelKey) -> bool
+impl DockNode :: pub fn panel(key: PanelKey) -> DockNode
+impl DockNode :: pub fn panels(&self, out: &mut Vec<PanelKey>)
+impl DockNode :: pub fn select(&mut self, key: PanelKey) -> Option<(Vec<PanelKey>, usize)>
+impl DockNode :: pub fn split(axis: Axis, fraction: f32, a: DockNode, b: DockNode) -> DockNode
+impl DockNode :: pub fn tabs(panels: Vec<PanelKey>) -> DockNode
+impl DockParts :: pub fn close(&self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockParts :: pub fn dock(&self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
+impl DockParts :: pub fn float(&self, _ev: &mut EventCx<'_>, key: PanelKey, rect: viso_ui::Rect)
+impl DockParts :: pub fn reconcile(&self, store: &mut NodeStore, states: &StateStore)
+impl DockParts :: pub fn select_tab(&self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockParts :: pub fn undock(&self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockTree :: pub fn contains(&self, key: PanelKey) -> bool
+impl DockTree :: pub fn dock(&mut self, key: PanelKey, target: PanelKey, part: DropPart) -> bool
+impl DockTree :: pub fn float(&mut self, key: PanelKey, rect: viso_ui::Rect) -> bool
+impl DockTree :: pub fn new(root: DockNode) -> DockTree
+impl DockTree :: pub fn panels(&self) -> Vec<PanelKey>
+impl DockTree :: pub fn remove(&mut self, key: PanelKey) -> bool
+impl DockTree :: pub fn single(key: PanelKey) -> DockTree
+impl Document :: pub fn color(mut self, color: Rgba) -> Self
+impl Document :: pub fn font_size(mut self, font_size: f32) -> Self
+impl Document :: pub fn math(mut self, typesetter: impl MathTypesetter + 'static) -> Self
+impl Document :: pub fn on_link(mut self, handler: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl Document :: pub fn on_task(mut self, handler: impl FnMut(&mut EventCx<'_>, usize, bool) + 'static) -> Self
+impl Document :: pub fn pictures(mut self, resolve: impl Fn(&str) -> Option<Asset> + 'static) -> Self
+impl Document :: pub fn selectable(mut self) -> Self
+impl Document :: pub fn size(mut self, size: Sizing) -> Self
+impl Document :: pub fn style(mut self, style: DocumentStyle) -> Self
+impl DocumentText :: pub fn new(text: impl Into<String>) -> Self
+impl DocumentText :: pub fn push_str(&self, cx: &mut impl StateWriter, more: &str)
+impl DocumentText :: pub fn set(&self, cx: &mut impl StateWriter, text: impl Into<String>)
+impl DocumentText :: pub fn text(&self) -> Ref<'_, str>
+impl Draggable :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Draggable :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Draggable :: pub fn on_end(self, handler: impl FnMut(&mut EventCx<'_>, DragEnd) + 'static) -> Self
+impl Draggable :: pub fn preview(mut self, preview: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Draggable :: pub fn style(mut self, style: DraggableStyle) -> Self
+impl DropZone :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl DropZone :: pub fn on_drop(self, handler: impl FnMut(&mut EventCx<'_>, &DropEvent) + 'static) -> Self
+impl DropZone :: pub fn on_enter(self, handler: impl FnMut(&mut EventCx<'_>, &DropEvent) + 'static) -> Self
+impl DropZone :: pub fn on_leave(self, handler: impl FnMut(&mut EventCx<'_>, &DropEvent) + 'static) -> Self
+impl DropZone :: pub fn operation(mut self, operation: DropOperation) -> Self
+impl DropZone :: pub fn style(mut self, style: DropZoneStyle) -> Self
+impl EmptyState :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
+impl EmptyState :: pub fn glyph(mut self, glyph: impl Into<String>) -> Self
+impl EmptyState :: pub fn message(mut self, message: impl Into<String>) -> Self
+impl FieldValue<'_> :: pub fn is_empty(&self) -> bool
+impl FieldValue<'_> :: pub fn number(&self) -> Option<f64>
+impl FieldValue<'_> :: pub fn text(&self) -> Option<&str>
+impl Fieldset :: pub fn style(mut self, style: FormStyle) -> Self
+impl FileTree :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> FileTreeHandle
+impl FileTree :: pub fn handle(mut self, handle: FileTreeHandle) -> Self
+impl FileTree :: pub fn open(mut self, key: NodeKey) -> Self
+impl FileTree :: pub fn select_mode(mut self, mode: SelectMode) -> Self
+impl FileTree :: pub fn size(mut self, size: Sizing) -> Self
+impl FileTree :: pub fn style(mut self, style: FileTreeStyle) -> Self
+impl FileTreeHandle :: pub fn click(self, ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn collapse(self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn expand(self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn focus(self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn on_key(self, _ev: &mut EventCx<'_>, key_event: &viso_ui::KeyEvent)
+impl FileTreeHandle :: pub fn reconcile(self, cx: &impl Controls, store: &mut NodeStore, lists: &mut VirtualLists)
+impl FileTreeHandle :: pub fn select(self, _ev: &mut EventCx<'_>, key: NodeKey, op: SelectOp)
+impl FileTreeHandle :: pub fn toggle(self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeParts :: pub fn click(&self, ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeParts :: pub fn collapse(&self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeParts :: pub fn expand(&self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeParts :: pub fn focus(&self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeParts :: pub fn on_key(&self, _ev: &mut EventCx<'_>, key_event: &viso_ui::KeyEvent)
+impl FileTreeParts :: pub fn reconcile(&self, store: &mut NodeStore, lists: &mut VirtualLists)
+impl FileTreeParts :: pub fn select(&self, _ev: &mut EventCx<'_>, key: NodeKey, op: SelectOp)
+impl FileTreeParts :: pub fn toggle(&self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl Form :: pub fn is_valid(&self) -> bool
+impl Form :: pub fn new() -> Self
+impl Form :: pub fn on_submit(&self, handler: impl FnMut(&mut EventCx<'_>) + 'static)
+impl Form :: pub fn reset(&self, ev: &mut EventCx<'_>)
+impl Form :: pub fn submit(&self, ev: &mut EventCx<'_>) -> bool
+impl Grid :: pub fn children(mut self, children: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Grid :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl GridColumn :: pub fn align(mut self, align: TextAlign) -> Self
+impl GridColumn :: pub fn align_end(self) -> Self
+impl GridColumn :: pub fn fixed(mut self) -> Self
+impl GridColumn :: pub fn max(mut self, max: f32) -> Self
+impl GridColumn :: pub fn min(mut self, min: f32) -> Self
+impl GridColumn :: pub fn sortable(mut self) -> Self
+impl GridColumn :: pub fn width(mut self, width: f32) -> Self
+impl GridSelection :: pub fn cells(&self) -> Vec<(usize, usize)>
+impl GridSelection :: pub fn contains(&self, row: usize, column: usize) -> bool
+impl GridSelection :: pub fn is_empty(&self) -> bool
+impl GridSelection :: pub fn ranges(&self) -> &[GridRange]
+impl GridSelection :: pub fn rows(&self) -> Vec<usize>
+impl HotkeyEditor :: pub fn accept(mut self, accept: impl Fn(Shortcut) -> bool + 'static) -> Self
+impl HotkeyEditor :: pub fn chord(mut self, chord: Shortcut) -> Self
+impl HotkeyEditor :: pub fn on_change( self, handler: impl FnMut(&mut EventCx<'_>, Option<Shortcut>) + 'static, ) -> Self
+impl Icon :: pub fn fill(mut self, fill: Rgba) -> Self
+impl Icon :: pub fn size(mut self, size: Sizing) -> Self
+impl Icon :: pub fn stroke(mut self, stroke: Stroke) -> Self
+impl Image :: pub fn animate(mut self, animate: bool) -> Self
+impl Image :: pub fn error(mut self, error: impl Component + 'static) -> Self
+impl Image :: pub fn fit(mut self, fit: AssetFit) -> Self
+impl Image :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Image :: pub fn on_load(mut self, handler: impl FnMut(ImageLoad, &mut StateStore) + 'static) -> Self
+impl Image :: pub fn placeholder(mut self, placeholder: impl Component + 'static) -> Self
+impl Image :: pub fn size(mut self, size: Sizing) -> Self
+impl Image :: pub fn tint(mut self, tint: Rgba) -> Self
+impl Image :: pub fn uv(mut self, uv: Rect) -> Self
+impl InteractiveViewer :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ViewerHandle
+impl InteractiveViewer :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl InteractiveViewer :: pub fn handle(mut self, handle: ViewerHandle) -> Self
+impl InteractiveViewer :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Label :: pub fn align(mut self, align: TextAlign) -> Self
+impl Label :: pub fn color(mut self, color: Rgba) -> Self
+impl Label :: pub fn ellipsis(mut self) -> Self
+impl Label :: pub fn family(mut self, family: FontFamily) -> Self
+impl Label :: pub fn fit(mut self, min: f32, max: f32) -> Self
+impl Label :: pub fn font_size(mut self, font_size: f32) -> Self
+impl Label :: pub fn italic(mut self) -> Self
+impl Label :: pub fn line_height(mut self, height: f32) -> Self
+impl Label :: pub fn locale(mut self, locale: impl Into<String>) -> Self
+impl Label :: pub fn max_lines(mut self, lines: u32) -> Self
+impl Label :: pub fn on_link(mut self, handler: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl Label :: pub fn selectable(mut self) -> Self
+impl Label :: pub fn size(mut self, size: Sizing) -> Self
+impl Label :: pub fn span(mut self, range: std::ops::Range<usize>, style: SpanStyle) -> Self
+impl Label :: pub fn weight(mut self, weight: FontWeight) -> Self
+impl Label :: pub fn wrap(mut self) -> Self
+impl LazyGrid :: pub fn full_line(self, is_full: impl Fn(usize) -> bool + 'static) -> Self
+impl LazyGrid :: pub fn items( mut self, count: usize, item: impl FnMut(usize, &mut BuildCx<'_>) + 'static, ) -> Self
+impl LazyGrid :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl LazyGrid :: pub fn on_snap( mut self, snap: viso_ui::ScrollSnap, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
+impl LazyGrid :: pub fn section_headers(self, is_header: impl Fn(usize) -> bool + 'static) -> Self
+impl LevelMeter :: pub fn ballistics(mut self, seconds: f32, hold: f32) -> Self
+impl LevelMeter :: pub fn bind(mut self, cell: StateId) -> Self
+impl LevelMeter :: pub fn ink(mut self, ink: MeterInk) -> Self
+impl LevelMeter :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl LevelMeter :: pub fn range(mut self, min: f32, max: f32) -> Self
+impl LevelMeter :: pub fn segments(mut self, segments: u16) -> Self
+impl LevelMeter :: pub fn size(mut self, size: Sizing) -> Self
+impl LevelMeter :: pub fn vertical(mut self) -> Self
+impl LevelMeter :: pub fn zones(mut self, warn: f32, hot: f32) -> Self
+impl Menu :: pub fn anchor(mut self, anchor: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Menu :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> MenuHandle
+impl Menu :: pub fn handle(mut self, handle: MenuHandle) -> Self
+impl Menu :: pub fn item(mut self, item: MenuItem) -> Self
+impl Menu :: pub fn items(mut self, entries: impl IntoIterator<Item = MenuEntry>) -> Self
+impl Menu :: pub fn on_close(mut self, close: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Menu :: pub fn placement(mut self, placement: Anchoring) -> Self
+impl Menu :: pub fn separator(mut self) -> Self
+impl Menu :: pub fn style(mut self, style: MenuStyle) -> Self
+impl MenuBar :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> MenuBarHandle
+impl MenuBar :: pub fn handle(mut self, handle: MenuBarHandle) -> Self
+impl MenuBar :: pub fn menu(mut self, menu: MenuItem) -> Self
+impl MenuBar :: pub fn menus(mut self, menus: impl IntoIterator<Item = MenuItem>) -> Self
+impl MenuBar :: pub fn style(mut self, style: MenuBarStyle) -> Self
+impl MenuBarHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl MenuBarHandle :: pub fn focus(self, ev: &mut EventCx<'_>)
+impl MenuBarHandle :: pub fn open(self, ev: &mut EventCx<'_>, index: usize)
+impl MenuBarHandle :: pub fn open_menu(self, cx: &impl Controls) -> Option<usize>
+impl MenuBarParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl MenuBarParts :: pub fn focus(&self, ev: &mut EventCx<'_>)
+impl MenuBarParts :: pub fn open(&self, ev: &mut EventCx<'_>, index: usize)
+impl MenuBarParts :: pub fn open_menu(&self) -> Option<usize>
+impl MenuHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl MenuHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
+impl MenuHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl MenuHandle :: pub fn open_at(self, ev: &mut EventCx<'_>, at: Vec2)
+impl MenuItem :: pub fn checked(mut self, checked: bool) -> Self
+impl MenuItem :: pub fn enabled(mut self, enabled: bool) -> Self
+impl MenuItem :: pub fn icon(mut self, icon: Icon) -> Self
+impl MenuItem :: pub fn item(mut self, item: MenuItem) -> Self
+impl MenuItem :: pub fn items(mut self, entries: impl IntoIterator<Item = MenuEntry>) -> Self
+impl MenuItem :: pub fn on_check(mut self, check: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self
+impl MenuItem :: pub fn on_pick(mut self, mut pick: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl MenuItem :: pub fn radio(mut self, chosen: bool) -> Self
+impl MenuItem :: pub fn separator(mut self) -> Self
+impl MenuItem :: pub fn shortcut(mut self, shortcut: Shortcut) -> Self
+impl MenuItem :: pub fn shortcut_text(mut self, text: impl Into<String>) -> Self
+impl Modal :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ModalHandle
+impl Modal :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Modal :: pub fn dismiss_on_scrim(mut self, dismiss: bool) -> Self
+impl Modal :: pub fn handle(mut self, handle: ModalHandle) -> Self
+impl Modal :: pub fn on_dismiss(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Modal :: pub fn scrim(mut self, scrim: Rgba) -> Self
+impl Modal :: pub fn size(mut self, size: Sizing) -> Self
+impl Modal :: pub fn style(mut self, style: ModalStyle) -> Self
+impl ModalHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl ModalHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl ModalHandle :: pub fn toggle(self, ev: &mut EventCx<'_>)
+impl MultiSelect :: pub fn chosen(mut self, indices: impl IntoIterator<Item = usize>) -> Self
+impl MultiSelect :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, &[usize]) + 'static) -> Self
+impl MultiSelect :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
+impl MultiSelect :: pub fn summary_after(mut self, after: usize) -> Self
+impl NavHandle :: pub fn pop(self, ev: &mut EventCx<'_>)
+impl NavHandle :: pub fn push(self, ev: &mut EventCx<'_>)
+impl NavParts :: pub fn pop(&self, ev: &mut EventCx<'_>)
+impl NavParts :: pub fn push(&self, ev: &mut EventCx<'_>)
+impl NavigationStack :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> NavHandle
+impl NavigationStack :: pub fn handle(mut self, handle: NavHandle) -> Self
+impl NavigationStack :: pub fn on_navigate(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl NavigationStack :: pub fn page(mut self, page: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl NavigationStack :: pub fn size(mut self, size: Sizing) -> Self
+impl NavigationStack :: pub fn style(mut self, style: NavigationStackStyle) -> Self
+impl NavigationStack :: pub fn transition(mut self, transition: PageTransition) -> Self
+impl NeedleMeter :: pub fn bind(mut self, cell: StateId) -> Self
+impl NeedleMeter :: pub fn ink(mut self, ink: MeterInk) -> Self
+impl NeedleMeter :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl NeedleMeter :: pub fn range(mut self, min: f32, max: f32) -> Self
+impl NeedleMeter :: pub fn size(mut self, size: Sizing) -> Self
+impl NeedleMeter :: pub fn sweep(mut self, start: f32, end: f32) -> Self
+impl NeedleMeter :: pub fn ticks(mut self, major: u16, minor: u16) -> Self
+impl NeedleMeter :: pub fn zones(mut self, warn: f32, hot: f32) -> Self
+impl NumberField :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, f64) + 'static) -> Self
+impl NumberField :: pub fn precision(mut self, precision: u8) -> Self
+impl NumberField :: pub fn range(mut self, min: f64, max: f64) -> Self
+impl NumberField :: pub fn size(mut self, size: Sizing) -> Self
+impl NumberField :: pub fn step(mut self, step: f64) -> Self
+impl NumberField :: pub fn style(mut self, style: TextInputStyle) -> Self
+impl NumberField :: pub fn value(mut self, value: f64) -> Self
+impl Pager :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Pager :: pub fn on_page( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
+impl Pager :: pub fn pages( mut self, count: usize, page: impl FnMut(usize, &mut BuildCx<'_>) + 'static, ) -> Self
+impl Pagination :: pub fn bind(mut self, cell: StateId) -> Self
+impl Pagination :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, u32) + 'static) -> Self
+impl Pagination :: pub fn page(mut self, page: u32) -> Self
+impl Pagination :: pub fn siblings(mut self, siblings: u32) -> Self
+impl Pagination :: pub fn style(mut self, style: PaginationStyle) -> Self
+impl Placeholder :: pub fn content(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Placeholder :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Placeholder :: pub fn skeleton(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Popup :: pub fn anchor(mut self, anchor: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Popup :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> PopupHandle
+impl Popup :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Popup :: pub fn handle(mut self, handle: PopupHandle) -> Self
+impl Popup :: pub fn keep_open_on_outside_press(mut self) -> Self
+impl Popup :: pub fn on_dismiss(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Popup :: pub fn placement(mut self, placement: Anchoring) -> Self
+impl Popup :: pub fn scrim(mut self, scrim: Rgba) -> Self
+impl Popup :: pub fn size(mut self, size: Sizing) -> Self
+impl Popup :: pub fn style(mut self, style: PopupStyle) -> Self
+impl PopupHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl PopupHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl PopupHandle :: pub fn toggle(self, ev: &mut EventCx<'_>)
+impl PopupParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl PopupParts :: pub fn open(&self, ev: &mut EventCx<'_>)
+impl PopupParts :: pub fn toggle(&self, ev: &mut EventCx<'_>)
+impl ProgressIndicator :: pub fn bind(mut self, cell: StateId) -> Self
+impl ProgressIndicator :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl ProgressIndicator :: pub fn range(mut self, min: f32, max: f32) -> Self
+impl ProgressIndicator :: pub fn size(mut self, size: Sizing) -> Self
+impl ProgressIndicator :: pub fn tint(mut self, tint: Rgba) -> Self
+impl ProgressIndicator :: pub fn value(mut self, value: f32) -> Self
+impl PropertyInspector :: pub fn group(mut self, title: impl Into<String>) -> Self
+impl PropertyInspector :: pub fn name_width(mut self, width: f32) -> Self
+impl PropertyInspector :: pub fn on_change( self, handler: impl FnMut(&mut EventCx<'_>, &str, &PropertyValue) + 'static, ) -> Self
+impl PropertyInspector :: pub fn property( mut self, key: impl Into<String>, name: impl Into<String>, value: PropertyValue, ) -> Self
+impl PropertyValue :: pub fn choice<S: Into<String>>(options: impl IntoIterator<Item = S>, chosen: usize) -> Self
+impl PropertyValue :: pub fn number(value: f64, min: f64, max: f64, step: f64) -> Self
+impl QrCodeHandle :: pub fn set_text(self, ev: &mut EventCx<'_>, text: &str)
+impl QrCodeHandle :: pub fn text(self, cx: &impl Controls) -> Option<String>
+impl QrCodeView :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> QrCodeHandle
+impl QrCodeView :: pub fn colors(mut self, dark: Rgba, light: Rgba) -> Self
+impl QrCodeView :: pub fn ecc(mut self, ecc: QrEcc) -> Self
+impl QrCodeView :: pub fn handle(mut self, handle: QrCodeHandle) -> Self
+impl QrCodeView :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl QrCodeView :: pub fn quiet(mut self, modules: usize) -> Self
+impl QrCodeView :: pub fn size(mut self, size: Sizing) -> Self
+impl QrCodeView :: pub fn themed(self) -> Self
+impl RadialItem :: pub fn disabled(mut self) -> Self
+impl RadialItem :: pub fn on_pick(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl RadialMenu :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> RadialMenuHandle
+impl RadialMenu :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl RadialMenu :: pub fn handle(mut self, handle: RadialMenuHandle) -> Self
+impl RadialMenu :: pub fn item(mut self, item: RadialItem) -> Self
+impl RadialMenu :: pub fn items(mut self, items: impl IntoIterator<Item = RadialItem>) -> Self
+impl RadialMenu :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl RadialMenu :: pub fn size(mut self, size: Sizing) -> Self
+impl RadialMenu :: pub fn style(mut self, style: RadialMenuStyle) -> Self
+impl RadialMenuHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl RadialMenuHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
+impl RadialMenuHandle :: pub fn lit(self, cx: &impl Controls) -> Option<usize>
+impl RadialMenuHandle :: pub fn open_at(self, ev: &mut EventCx<'_>, at: Vec2)
+impl RadioGroup :: pub fn color(mut self, color: Rgba) -> Self
+impl RadioGroup :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl RadioGroup :: pub fn selected(mut self, index: usize) -> Self
+impl RadioGroup :: pub fn size(mut self, size: Sizing) -> Self
+impl RadioGroup :: pub fn style(mut self, style: RadioStyle) -> Self
+impl RangeSlider :: pub fn bind(mut self, low: StateId, high: StateId) -> Self
+impl RangeSlider :: pub fn marks(mut self, marks: bool) -> Self
+impl RangeSlider :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, f32, f32) + 'static) -> Self
+impl RangeSlider :: pub fn range(mut self, min: f32, max: f32) -> Self
+impl RangeSlider :: pub fn size(mut self, size: Sizing) -> Self
+impl RangeSlider :: pub fn step(mut self, step: f32) -> Self
+impl RangeSlider :: pub fn style(mut self, style: SliderStyle) -> Self
+impl RangeSlider :: pub fn thumb_labels(mut self, low: impl Into<String>, high: impl Into<String>) -> Self
+impl RangeSlider :: pub fn values(mut self, low: f32, high: f32) -> Self
+impl RangeSlider :: pub fn vertical(mut self) -> Self
+impl Rating :: pub fn bind(mut self, cell: StateId) -> Self
+impl Rating :: pub fn clearable(mut self, clearable: bool) -> Self
+impl Rating :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Rating :: pub fn max(mut self, max: u32) -> Self
+impl Rating :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, u32) + 'static) -> Self
+impl Rating :: pub fn read_only(mut self, read_only: bool) -> Self
+impl Rating :: pub fn style(mut self, style: RatingStyle) -> Self
+impl ReorderHandle :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl ReorderHandle :: pub fn style(mut self, style: ReorderHandleStyle) -> Self
+impl Scroll :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Scroll :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Scroll :: pub fn on_refresh(mut self, handler: impl FnMut(&mut EventCx<'_>, Handle) + 'static) -> Self
+impl Scroll :: pub fn on_reorder( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize, usize) + 'static, ) -> Self
+impl Scroll :: pub fn on_snap( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
+impl SearchField :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SearchFieldHandle
+impl SearchField :: pub fn clear_label(mut self, label: impl Into<String>) -> Self
+impl SearchField :: pub fn debounce(mut self, delay: Duration) -> Self
+impl SearchField :: pub fn handle(mut self, handle: SearchFieldHandle) -> Self
+impl SearchField :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl SearchField :: pub fn max_suggestions(mut self, n: usize) -> Self
+impl SearchField :: pub fn on_change(mut self, change: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl SearchField :: pub fn on_submit(mut self, submit: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl SearchField :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
+impl SearchField :: pub fn size(mut self, size: Sizing) -> Self
+impl SearchField :: pub fn style(mut self, style: SearchFieldStyle) -> Self
+impl SearchField :: pub fn text(mut self, text: impl Into<String>) -> Self
+impl SearchFieldHandle :: pub fn clear(self, ev: &mut EventCx<'_>)
+impl SearchFieldHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
+impl SearchFieldHandle :: pub fn set_suggestions<I>(self, ev: &mut EventCx<'_>, suggestions: I)
+impl SearchFieldHandle :: pub fn set_text(self, ev: &mut EventCx<'_>, text: &str)
+impl SearchFieldHandle :: pub fn suggestions(self, cx: &impl Controls) -> Vec<String>
+impl SearchFieldHandle :: pub fn text(self, cx: &impl Controls) -> String
+impl SearchFieldParts :: pub fn clear(&self, ev: &mut EventCx<'_>)
+impl SearchFieldParts :: pub fn is_open(&self) -> bool
+impl SearchFieldParts :: pub fn set_suggestions<I>(&self, ev: &mut EventCx<'_>, suggestions: I)
+impl SearchFieldParts :: pub fn set_text(&self, ev: &mut EventCx<'_>, text: &str)
+impl SearchFieldParts :: pub fn suggestions(&self) -> Vec<String>
+impl SearchFieldParts :: pub fn text(&self) -> String
+impl SegmentedControl :: pub fn bind(mut self, cell: StateId) -> Self
+impl SegmentedControl :: pub fn color(mut self, color: Rgba) -> Self
+impl SegmentedControl :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl SegmentedControl :: pub fn selected(mut self, index: usize) -> Self
+impl SegmentedControl :: pub fn size(mut self, size: Sizing) -> Self
+impl SegmentedControl :: pub fn style(mut self, style: SegmentedStyle) -> Self
+impl Select :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SelectHandle
+impl Select :: pub fn handle(mut self, handle: SelectHandle) -> Self
+impl Select :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Select :: pub fn on_change(mut self, change: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl Select :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
+impl Select :: pub fn selected(mut self, index: usize) -> Self
+impl Select :: pub fn size(mut self, size: Sizing) -> Self
+impl Select :: pub fn style(mut self, style: SelectStyle) -> Self
+impl SelectHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl SelectHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
+impl SelectHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl SelectHandle :: pub fn select(self, ev: &mut EventCx<'_>, index: Option<usize>)
+impl SelectHandle :: pub fn selected(self, cx: &impl Controls) -> Option<usize>
+impl SelectKind :: pub fn native() -> Self
+impl SelectOption :: pub fn enabled(mut self, enabled: bool) -> Self
+impl SelectParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl SelectParts :: pub fn is_open(&self) -> bool
+impl SelectParts :: pub fn open(&self, ev: &mut EventCx<'_>)
+impl SelectParts :: pub fn select(&self, ev: &mut EventCx<'_>, index: Option<usize>)
+impl SelectParts :: pub fn selected(&self) -> Option<usize>
+impl Sheet :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SheetHandle
+impl Sheet :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Sheet :: pub fn detent(mut self, detent: usize) -> Self
+impl Sheet :: pub fn detents(mut self, detents: impl IntoIterator<Item = SheetDetent>) -> Self
+impl Sheet :: pub fn dismissible(mut self, dismissible: bool) -> Self
+impl Sheet :: pub fn edge(mut self, edge: SheetEdge) -> Self
+impl Sheet :: pub fn extent(mut self, extent: f32) -> Self
+impl Sheet :: pub fn grabber(mut self, grabber: bool) -> Self
+impl Sheet :: pub fn handle(mut self, handle: SheetHandle) -> Self
+impl Sheet :: pub fn on_detent(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl Sheet :: pub fn on_dismiss(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Sheet :: pub fn scrim(mut self, scrim: Rgba) -> Self
+impl Sheet :: pub fn style(mut self, style: SheetStyle) -> Self
+impl SheetHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl SheetHandle :: pub fn node(self, cx: &impl Controls) -> Option<NodeId>
+impl SheetHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl SheetHandle :: pub fn set_detent(self, ev: &mut EventCx<'_>, detent: usize)
+impl SheetHandle :: pub fn toggle(self, ev: &mut EventCx<'_>)
+impl SheetParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl SheetParts :: pub fn node(&self) -> NodeId
+impl SheetParts :: pub fn open(&self, ev: &mut EventCx<'_>)
+impl SheetParts :: pub fn set_detent(&self, ev: &mut EventCx<'_>, detent: usize)
+impl SheetParts :: pub fn toggle(&self, ev: &mut EventCx<'_>)
+impl Shortcut :: pub const fn new(key: Key, modifiers: Modifiers) -> Self
+impl Shortcut :: pub fn alt(mut self) -> Self
+impl Shortcut :: pub fn primary(key: Key) -> Self
+impl Shortcut :: pub fn shift(mut self) -> Self
+impl Shortcut :: pub fn text(self) -> String
+impl Skeleton :: pub fn look(mut self, look: ShimmerLook) -> Self
+impl Skeleton :: pub fn style(mut self, style: SkeletonStyle) -> Self
+impl Slider :: pub fn bind(mut self, cell: StateId) -> Self
+impl Slider :: pub fn default_value(mut self, value: f32) -> Self
+impl Slider :: pub fn marks(mut self, marks: bool) -> Self
+impl Slider :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, f32) + 'static) -> Self
+impl Slider :: pub fn origin(mut self, value: f32) -> Self
+impl Slider :: pub fn range(mut self, min: f32, max: f32) -> Self
+impl Slider :: pub fn size(mut self, size: Sizing) -> Self
+impl Slider :: pub fn step(mut self, step: f32) -> Self
+impl Slider :: pub fn style(mut self, style: SliderStyle) -> Self
+impl Slider :: pub fn value(mut self, value: f32) -> Self
+impl Slider :: pub fn vertical(mut self) -> Self
+impl SpeedDial :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
+impl Spinner :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Spinner :: pub fn side(mut self, side: f32) -> Self
+impl Spinner :: pub fn tint(mut self, tint: Rgba) -> Self
+impl SplitButton :: pub fn item( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
+impl SplitButton :: pub fn on_click(mut self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl SplitHandle :: pub fn show_detail(self, ev: &mut EventCx<'_>)
+impl SplitHandle :: pub fn show_list(self, ev: &mut EventCx<'_>)
+impl SplitHandle :: pub fn stacked(self, ev: &mut EventCx<'_>) -> bool
+impl Splitter :: pub fn at(mut self, at: SplitAt) -> Self
+impl Splitter :: pub fn axis(mut self, axis: Axis) -> Self
+impl Splitter :: pub fn min(mut self, lead: f32, trail: f32) -> Self
+impl Splitter :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, SplitAt) + 'static) -> Self
+impl Splitter :: pub fn panes( mut self, lead: impl Fn(&mut BuildCx<'_>) + 'static, trail: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
+impl Splitter :: pub fn size(mut self, size: Sizing) -> Self
+impl Splitter :: pub fn style(mut self, style: SplitterStyle) -> Self
+impl Stepper :: pub fn bind(mut self, cell: StateId) -> Self
+impl Stepper :: pub fn color(mut self, color: Rgba) -> Self
+impl Stepper :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Stepper :: pub fn max(mut self, max: f32) -> Self
+impl Stepper :: pub fn min(mut self, min: f32) -> Self
+impl Stepper :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, f32) + 'static) -> Self
+impl Stepper :: pub fn range(mut self, min: f32, max: f32) -> Self
+impl Stepper :: pub fn size(mut self, size: Sizing) -> Self
+impl Stepper :: pub fn step(mut self, step: f32) -> Self
+impl Stepper :: pub fn style(mut self, style: StepperStyle) -> Self
+impl Stepper :: pub fn wrap(mut self, wrap: bool) -> Self
+impl SwipeAction :: pub fn color(mut self, color: Rgba) -> Self
+impl SwipeAction :: pub fn destructive(self) -> Self
+impl SwipeAction :: pub fn on_tap(mut self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl SwipeAction :: pub fn tint(mut self, tint: Rgba) -> Self
+impl SwipeRow :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SwipeRowHandle
+impl SwipeRow :: pub fn handle(mut self, handle: SwipeRowHandle) -> Self
+impl SwipeRow :: pub fn leading(mut self, actions: impl IntoIterator<Item = SwipeAction>) -> Self
+impl SwipeRow :: pub fn style(mut self, style: SwipeRowStyle) -> Self
+impl SwipeRow :: pub fn trailing(mut self, actions: impl IntoIterator<Item = SwipeAction>) -> Self
+impl SwipeRowHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl SwipeRowHandle :: pub fn node(self, cx: &impl Controls) -> Option<NodeId>
+impl SwipeRowHandle :: pub fn open(self, ev: &mut EventCx<'_>, edge: SwipeEdge)
+impl SwipeRowParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl SwipeRowParts :: pub fn node(&self) -> NodeId
+impl SwipeRowParts :: pub fn open(&self, ev: &mut EventCx<'_>, edge: SwipeEdge)
+impl Tabs :: pub fn closable(mut self, on: bool) -> Self
+impl Tabs :: pub fn close_label(mut self, label: impl Into<String>) -> Self
+impl Tabs :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl Tabs :: pub fn on_close(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl Tabs :: pub fn on_reorder(self, handler: impl FnMut(&mut EventCx<'_>, usize, usize) + 'static) -> Self
+impl Tabs :: pub fn permanent_tab( mut self, caption: impl Into<String>, panel: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
+impl Tabs :: pub fn reorderable(mut self, on: bool) -> Self
+impl Tabs :: pub fn selected(mut self, tab: usize) -> Self
+impl Tabs :: pub fn size(mut self, size: Sizing) -> Self
+impl Tabs :: pub fn style(mut self, style: TabsStyle) -> Self
+impl Tabs :: pub fn tab( mut self, caption: impl Into<String>, panel: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
+impl TagField :: pub fn max(mut self, max: usize) -> Self
+impl TagField :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, &[String]) + 'static) -> Self
+impl TagField :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
+impl TagField :: pub fn separator(mut self, separator: char) -> Self
+impl TagField :: pub fn tags<S: Into<String>>(mut self, tags: impl IntoIterator<Item = S>) -> Self
+impl TextInput :: pub fn color(mut self, color: Rgba) -> Self
+impl TextInput :: pub fn filter(mut self, filter: impl Fn(&str) -> String + 'static) -> Self
+impl TextInput :: pub fn font_size(mut self, font_size: f32) -> Self
+impl TextInput :: pub fn input(mut self, kind: InputKind) -> Self
+impl TextInput :: pub fn max_length(mut self, max: u32) -> Self
+impl TextInput :: pub fn multiline(mut self, multiline: bool) -> Self
+impl TextInput :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl TextInput :: pub fn on_submit(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl TextInput :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
+impl TextInput :: pub fn secure(mut self, secure: bool) -> Self
+impl TextInput :: pub fn size(mut self, size: Sizing) -> Self
+impl TextInput :: pub fn style(mut self, style: TextInputStyle) -> Self
+impl TextInput :: pub fn value(mut self, value: impl Into<String>) -> Self
+impl TimePicker :: pub fn bind(mut self, cell: StateId) -> Self
+impl TimePicker :: pub fn hour_cycle(mut self, cycle: HourCycle) -> Self
+impl TimePicker :: pub fn max(mut self, time: Time) -> Self
+impl TimePicker :: pub fn min(mut self, time: Time) -> Self
+impl TimePicker :: pub fn minute_step(mut self, step: u32) -> Self
+impl TimePicker :: pub fn names(mut self, names: TimeNames) -> Self
+impl TimePicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Time) + 'static) -> Self
+impl TimePicker :: pub fn seconds(mut self, on: bool) -> Self
+impl TimePicker :: pub fn style(mut self, style: TimePickerStyle) -> Self
+impl TimePicker :: pub fn value(mut self, time: Time) -> Self
+impl Timeline :: pub fn event(mut self, event: TimelineEvent) -> Self
+impl Timeline :: pub fn style(mut self, style: TimelineStyle) -> Self
+impl TimelineEvent :: pub fn current(title: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn detail(mut self, detail: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn done(title: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn new(title: impl Into<String>, state: EventState) -> Self
+impl TimelineEvent :: pub fn pending(title: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn time(mut self, time: impl Into<String>) -> Self
+impl Toast :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ToastHandle
+impl Toast :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Toast :: pub fn duration(mut self, duration: Duration) -> Self
+impl Toast :: pub fn edge(mut self, edge: ToastEdge) -> Self
+impl Toast :: pub fn handle(mut self, handle: ToastHandle) -> Self
+impl Toast :: pub fn on_dismiss(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Toast :: pub fn style(mut self, style: ToastStyle) -> Self
+impl ToastHandle :: pub fn dismiss(self, ev: &mut EventCx<'_>)
+impl ToastHandle :: pub fn show(self, ev: &mut EventCx<'_>)
+impl ToastParts :: pub fn dismiss(&self, ev: &mut EventCx<'_>)
+impl ToastParts :: pub fn show(&self, ev: &mut EventCx<'_>)
+impl Toggle :: pub fn color(mut self, color: Rgba) -> Self
+impl Toggle :: pub fn on(mut self, on: bool) -> Self
+impl Toggle :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self
+impl Toggle :: pub fn size(mut self, size: Sizing) -> Self
+impl Toggle :: pub fn style(mut self, style: ToggleStyle) -> Self
+impl Tone :: pub fn accent(self) -> Rgba
+impl Toolbar :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ToolbarHandle
+impl Toolbar :: pub fn handle(mut self, handle: ToolbarHandle) -> Self
+impl Toolbar :: pub fn item(mut self, item: ToolbarItem) -> Self
+impl Toolbar :: pub fn items(mut self, items: impl IntoIterator<Item = ToolbarItem>) -> Self
+impl Toolbar :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Toolbar :: pub fn more_label(mut self, label: impl Into<String>) -> Self
+impl Toolbar :: pub fn size(mut self, size: Sizing) -> Self
+impl Toolbar :: pub fn style(mut self, style: ToolbarStyle) -> Self
+impl ToolbarHandle :: pub fn folded(self, cx: &impl Controls) -> Vec<usize>
+impl ToolbarItem :: pub fn disabled(mut self) -> Self
+impl ToolbarItem :: pub fn on_press(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl ToolbarItem :: pub fn priority(mut self, priority: i32) -> Self
+impl Tooltip :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Tooltip :: pub fn delay(mut self, delay: Duration) -> Self
+impl Tooltip :: pub fn placement(mut self, placement: Anchoring) -> Self
+impl Tooltip :: pub fn style(mut self, style: TooltipStyle) -> Self
+impl Tour :: pub fn on_end(self, handler: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self
+impl Tour :: pub fn placement(mut self, placement: Anchoring) -> Self
+impl Tour :: pub fn step(mut self, step: TourStep) -> Self
+impl TourStep :: pub fn new(target: Handle, title: impl Into<String>, text: impl Into<String>) -> Self
+impl Transfer :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, &[usize]) + 'static) -> Self
+impl Transfer :: pub fn right(mut self, indices: impl IntoIterator<Item = usize>) -> Self
+impl Transfer :: pub fn titles(mut self, left: impl Into<String>, right: impl Into<String>) -> Self
+impl TreeNode :: pub fn dir(key: NodeKey, label: impl Into<String>, children: Vec<TreeNode>) -> TreeNode
+impl TreeNode :: pub fn file(key: NodeKey, label: impl Into<String>) -> TreeNode
+impl TreeNode :: pub fn find(&self, key: NodeKey) -> Option<&TreeNode>
+impl TreeSelect :: pub fn chosen(mut self, key: NodeKey) -> Self
+impl TreeSelect :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self
+impl TreeSelect :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
+impl Video :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> VideoHandle
+impl Video :: pub fn controls(mut self, controls: bool) -> Self
+impl Video :: pub fn controls_labels(mut self, labels: VideoLabels) -> Self
+impl Video :: pub fn controls_style(mut self, style: VideoControlsStyle) -> Self
+impl Video :: pub fn error(mut self, error: impl Component + 'static) -> Self
+impl Video :: pub fn fit(mut self, fit: AssetFit) -> Self
+impl Video :: pub fn handle(mut self, handle: VideoHandle) -> Self
+impl Video :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Video :: pub fn looping(mut self, looping: bool) -> Self
+impl Video :: pub fn mirror(mut self, mirror: bool) -> Self
+impl Video :: pub fn muted(mut self, muted: bool) -> Self
+impl Video :: pub fn on_ended(mut self, handler: impl FnMut(&mut StateStore) + 'static) -> Self
+impl Video :: pub fn on_load(mut self, handler: impl FnMut(ImageLoad, &mut StateStore) + 'static) -> Self
+impl Video :: pub fn on_progress( mut self, handler: impl FnMut(VideoStatus, &mut StateStore) + 'static, ) -> Self
+impl Video :: pub fn playing(mut self, playing: bool) -> Self
+impl Video :: pub fn poster(mut self, poster: impl Component + 'static) -> Self
+impl Video :: pub fn rate(mut self, rate: f32) -> Self
+impl Video :: pub fn size(mut self, size: Sizing) -> Self
+impl Video :: pub fn tint(mut self, tint: Rgba) -> Self
+impl Video :: pub fn volume(mut self, volume: f32) -> Self
+impl VideoHandle :: pub fn node(self, cx: &impl Controls) -> Option<NodeId>
+impl VideoHandle :: pub fn pause(self, ev: &mut EventCx<'_>)
+impl VideoHandle :: pub fn play(self, ev: &mut EventCx<'_>)
+impl VideoHandle :: pub fn seek(self, ev: &mut EventCx<'_>, time: Duration)
+impl VideoHandle :: pub fn set_fullscreen(self, ev: &mut EventCx<'_>, on: bool)
+impl VideoHandle :: pub fn set_playback(self, ev: &mut EventCx<'_>, playback: Playback)
+impl VideoHandle :: pub fn status(self, ev: &EventCx<'_>) -> Option<VideoStatus>
+impl VideoHandle :: pub fn toggle(self, ev: &mut EventCx<'_>)
+impl View :: pub fn children(mut self, children: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl View :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl ViewerHandle :: pub fn node(self, cx: &impl Controls) -> Option<NodeId>
+impl ViewerHandle :: pub fn pan_by(self, ev: &mut EventCx<'_>, by: Vec2)
+impl ViewerHandle :: pub fn reset(self, ev: &mut EventCx<'_>)
+impl ViewerHandle :: pub fn zoom_by(self, ev: &mut EventCx<'_>, factor: f32, at: Option<Vec2>)
+impl ViewerHandle :: pub fn zoom_to(self, ev: &mut EventCx<'_>, scale: f32, at: Option<Vec2>)
+impl ViewerParts :: pub fn node(&self) -> NodeId
+impl ViewerParts :: pub fn pan_by(&self, ev: &mut EventCx<'_>, by: Vec2)
+impl ViewerParts :: pub fn reset(&self, ev: &mut EventCx<'_>)
+impl ViewerParts :: pub fn zoom_by(&self, ev: &mut EventCx<'_>, factor: f32, at: Option<Vec2>)
+impl ViewerParts :: pub fn zoom_to(&self, ev: &mut EventCx<'_>, scale: f32, at: Option<Vec2>)
+impl VirtualList :: pub fn items( mut self, item_count: usize, item: impl FnMut(usize, &mut BuildCx<'_>) + 'static, ) -> Self
+impl VirtualList :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl VirtualList :: pub fn on_refresh( mut self, handler: impl FnMut(&mut viso_ui::EventCx<'_>, viso_ui::Handle) + 'static, ) -> Self
+impl VirtualList :: pub fn on_reorder( mut self, handler: impl FnMut(&mut viso_ui::EventCx<'_>, viso_ui::Handle, usize, usize) + 'static, ) -> Self
+impl VirtualList :: pub fn on_snap( mut self, handler: impl FnMut(&mut viso_ui::EventCx<'_>, viso_ui::Handle, usize) + 'static, ) -> Self
+impl VirtualList :: pub fn section_headers(self, is_header: impl Fn(usize) -> bool + 'static) -> Self
+impl VoiceWave :: pub fn bars(mut self, bars: u16) -> Self
+impl VoiceWave :: pub fn bind(mut self, cell: StateId) -> Self
+impl VoiceWave :: pub fn color(mut self, color: Rgba) -> Self
+impl VoiceWave :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl VoiceWave :: pub fn size(mut self, size: Sizing) -> Self
+impl Waveform :: pub fn bars(mut self, bar: f32, gap: f32) -> Self
+impl Waveform :: pub fn bind(mut self, cell: StateId) -> Self
+impl Waveform :: pub fn ink(mut self, ink: MeterInk) -> Self
+impl Waveform :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Waveform :: pub fn on_seek(self, handler: impl FnMut(&mut EventCx<'_>, f32) + 'static) -> Self
+impl Waveform :: pub fn played(mut self, played: f32) -> Self
+impl Waveform :: pub fn size(mut self, size: Sizing) -> Self
+impl WheelPicker :: pub fn chosen(mut self, at: usize) -> Self
+impl WheelPicker :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl WheelPicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl WheelPicker :: pub fn style(mut self, style: WheelPickerStyle) -> Self
+impl<C: FormControl> Field<C> :: pub fn form(self, form: &Form) -> Self
+impl<C: FormControl> Field<C> :: pub fn help(mut self, help: impl Into<String>) -> Self
+impl<C: FormControl> Field<C> :: pub fn required(self, message: impl Into<String>) -> Self
+impl<C: FormControl> Field<C> :: pub fn rule(self, rule: impl Fn(&FieldValue<'_>) -> Result<(), String> + 'static) -> Self
+impl<C: FormControl> Field<C> :: pub fn style(mut self, style: FormStyle) -> Self
+impl<F: Component> Labelled<F> :: pub fn above(mut self) -> Self
+impl<F: Component> Labelled<F> :: pub fn color(mut self, color: Rgba) -> Self
+impl<F: Component> Labelled<F> :: pub fn gap(mut self, gap: f32) -> Self
+pub const HOVER_GRACE: Duration = Duration::from_millis(300)
+pub const HOVER_OPEN: Duration = Duration::from_millis(200)
+pub const METER_INK: MeterInk = MeterInk::THEME
+pub const RADIAL_SWEEP: f32 = 12.0
+pub const TOOLTIP_GRACE: Duration = Duration::from_millis(400)
+pub const TOOLTIP_LINGER: Duration = Duration::from_millis(120)
+pub const TOOLTIP_TOUCH: Duration = Duration::from_millis(1500)
+pub const TYPE_AHEAD: Duration = Duration::from_millis(1000)
+pub enum DockNode
+pub enum DockNode :: Split
+pub enum DockNode :: Tabs
+pub enum DropPart
+pub enum DropPart :: Bottom
+pub enum DropPart :: Center
+pub enum DropPart :: Left
+pub enum DropPart :: Right
+pub enum DropPart :: TabBar
+pub enum DropPart :: Top
+pub enum EventState
+pub enum EventState :: Current
+pub enum EventState :: Done
+pub enum EventState :: Pending
+pub enum FieldValue<'a>
+pub enum FieldValue<'a> :: Choice(Option<usize>)
+pub enum FieldValue<'a> :: Date(Option<Date>)
+pub enum FieldValue<'a> :: Flag(bool)
+pub enum FieldValue<'a> :: Number(f64)
+pub enum FieldValue<'a> :: Text(&'a str)
+pub enum GridSelect
+pub enum GridSelect :: Cells
+pub enum GridSelect :: None
+pub enum GridSelect :: Rows
+pub enum ImageLoad
+pub enum ImageLoad :: Failed
+pub enum ImageLoad :: Loaded
+pub enum MenuEntry
+pub enum MenuEntry :: Item(Box<MenuItem>)
+pub enum MenuEntry :: Separator
+pub enum Nav
+pub enum Nav :: Collapse(NodeKey)
+pub enum Nav :: Expand(NodeKey)
+pub enum Nav :: Focus(NodeKey)
+pub enum NavigationLayout
+pub enum NavigationLayout :: Bar
+pub enum NavigationLayout :: Rail
+pub enum NavigationLayout :: Sidebar
+pub enum PropertyValue
+pub enum PropertyValue :: Bool(bool)
+pub enum PropertyValue :: Choice
+pub enum PropertyValue :: Color(Rgba)
+pub enum PropertyValue :: Number
+pub enum PropertyValue :: Text(String)
+pub enum SelectKind
+pub enum SelectKind :: DropDown
+pub enum SelectKind :: PopUp
+pub enum SelectMode
+pub enum SelectMode :: Multi
+pub enum SelectMode :: Single
+pub enum SelectOp
+pub enum SelectOp :: Range
+pub enum SelectOp :: Replace
+pub enum SelectOp :: Toggle
+pub enum SplitAt
+pub enum SplitAt :: End(f32)
+pub enum SplitAt :: Fraction(f32)
+pub enum SplitAt :: Start(f32)
+pub enum SplitPane
+pub enum SplitPane :: Detail
+pub enum SplitPane :: List
+pub enum ToastEdge
+pub enum ToastEdge :: Bottom
+pub enum ToastEdge :: Leading
+pub enum ToastEdge :: Top
+pub enum ToastEdge :: Trailing
+pub enum Tone
+pub enum Tone :: Error
+pub enum Tone :: Info
+pub enum Tone :: Success
+pub enum Tone :: Warning
+pub fn accordion() -> Accordion
+pub fn adaptive_navigation() -> AdaptiveNavigation
+pub fn adaptive_split() -> AdaptiveSplit
+pub fn apply_select( sel: &mut HashSet<NodeKey>, rows: &[VisibleRow], anchor: Option<NodeKey>, key: NodeKey, op: SelectOp, ) -> Option<NodeKey>
+pub fn avatar(name: impl Into<String>) -> Avatar
+pub fn badge(count: i64) -> Badge
+pub fn banner(tone: Tone, title: impl Into<String>) -> Banner
+pub fn blur_view(style: ViewStyle) -> View
+pub fn breadcrumb<S: Into<String>>(steps: impl IntoIterator<Item = S>) -> Breadcrumb
+pub fn build_tree( cx: &mut BuildCx<'_>, visible: &VisibleRows, labels: &Labels, style: &FileTreeStyle, row_nodes: &RowNodes, ) -> NodeId
+pub fn button(label: impl Into<String>) -> Button
+pub fn calendar(label: impl Into<String>) -> Calendar
+pub fn camera_view(camera: impl Into<Camera>) -> CameraView
+pub fn caption_bar(title: impl Into<String>) -> CaptionBar
+pub fn carousel(style: CarouselStyle) -> Carousel
+pub fn checkbox(label: impl Into<String>) -> CheckBox
+pub fn chip(label: impl Into<String>) -> Chip
+pub fn color_picker(label: impl Into<String>) -> ColorPicker
+pub fn combo_box<I>(options: I) -> ComboBox
+pub fn command(id: impl Into<Arc<str>>, title: impl Into<String>) -> Command
+pub fn command_keys(commands: &Commands) -> CommandKeys
+pub fn command_palette(commands: &Commands) -> CommandPalette
+pub fn context_menu() -> ContextMenu
+pub fn data_grid(label: impl Into<String>, rows: usize, columns: Vec<GridColumn>) -> DataGrid
+pub fn date_picker(label: impl Into<String>) -> DatePicker
+pub fn dock(tree: DockTree) -> Dock
+pub fn dot_badge() -> Badge
+pub fn draggable(data: DragData) -> Draggable
+pub fn drop_zone(accepts: impl IntoIterator<Item = DragAccept>) -> DropZone
+pub fn empty_state(title: impl Into<String>) -> EmptyState
+pub fn field<C: FormControl>(caption: impl Into<String>, control: C) -> Field<C>
+pub fn fieldset( legend: impl Into<String>, content: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Fieldset
+pub fn file_tree(roots: Vec<TreeNode>) -> FileTree
+pub fn flatten(roots: &[TreeNode], open: &HashSet<NodeKey>) -> Vec<VisibleRow>
+pub fn focus_down(rows: &[VisibleRow], focus: Option<NodeKey>) -> Option<Nav>
+pub fn focus_end(rows: &[VisibleRow]) -> Option<Nav>
+pub fn focus_home(rows: &[VisibleRow]) -> Option<Nav>
+pub fn focus_left(rows: &[VisibleRow], roots: &[TreeNode], focus: Option<NodeKey>) -> Option<Nav>
+pub fn focus_right(rows: &[VisibleRow], focus: Option<NodeKey>) -> Option<Nav>
+pub fn focus_up(rows: &[VisibleRow], focus: Option<NodeKey>) -> Option<Nav>
+pub fn give_way(widths: &[f32], priorities: &[i32], room: f32, gap: f32, more: f32) -> Vec<bool>
+pub fn grid(style: GridViewStyle) -> Grid
+pub fn grid_column(title: impl Into<String>) -> GridColumn
+pub fn hotkey_editor(label: impl Into<String>) -> HotkeyEditor
+pub fn html(source: impl Into<DocumentText>) -> Document
+pub fn icon(cmds: impl Into<Vec<PathCmd>>, width: f32, height: f32) -> Icon
+pub fn image(texture: TextureId, width: f32, height: f32) -> Image
+pub fn image_asset(asset: Asset) -> Image
+pub fn interactive_viewer(style: InteractiveViewerStyle) -> InteractiveViewer
+pub fn knob(label: impl Into<String>) -> Slider
+pub fn label(text: impl Into<String>) -> Label
+pub fn labelled<F: Component>(caption: impl Into<String>, field: F) -> Labelled<F>
+pub fn lazy_grid(style: LazyGridStyle) -> LazyGrid
+pub fn level_meter(value: f32) -> LevelMeter
+pub fn link_label(text: impl Into<String>, url: impl Into<std::sync::Arc<str>>) -> Label
+pub fn markdown(source: impl Into<DocumentText>) -> Document
+pub fn menu() -> Menu
+pub fn menu_bar() -> MenuBar
+pub fn menu_item(label: impl Into<String>) -> MenuItem
+pub fn modal() -> Modal
+pub fn multi_select<S: Into<String>>( label: impl Into<String>, options: impl IntoIterator<Item = S>, ) -> MultiSelect
+pub fn navigation_stack() -> NavigationStack
+pub fn needle_meter(value: f32) -> NeedleMeter
+pub fn number_field(label: impl Into<String>) -> NumberField
+pub fn pager(style: PagerStyle) -> Pager
+pub fn pagination(total: u32) -> Pagination
+pub fn parent_of(roots: &[TreeNode], key: NodeKey) -> Option<NodeKey>
+pub fn placeholder(loading: StateId) -> Placeholder
+pub fn platform_reserved() -> Vec<(Shortcut, &'static str)>
+pub fn popover() -> Popup
+pub fn popup() -> Popup
+pub fn progress_bar() -> ProgressIndicator
+pub fn progress_ring() -> ProgressIndicator
+pub fn property_inspector() -> PropertyInspector
+pub fn qr_code(text: impl Into<String>) -> QrCodeView
+pub fn radial_item(label: impl Into<String>) -> RadialItem
+pub fn radial_menu() -> RadialMenu
+pub fn radio_group<I, S>(options: I) -> RadioGroup
+pub fn range_between(rows: &[VisibleRow], anchor: NodeKey, focus: NodeKey) -> Vec<NodeKey>
+pub fn range_slider(label: impl Into<String>) -> RangeSlider
+pub fn rating(value: u32) -> Rating
+pub fn reorder_handle() -> ReorderHandle
+pub fn rich_text<S: AsRef<str>>(pieces: impl IntoIterator<Item = (S, SpanStyle)>) -> Label
+pub fn scroll(style: ScrollViewStyle) -> Scroll
+pub fn search_field() -> SearchField
+pub fn segmented_control<I, S>(options: I) -> SegmentedControl
+pub fn select<I>(options: I) -> Select
+pub fn select_option(label: impl Into<String>) -> SelectOption
+pub fn separator() -> MenuEntry
+pub fn sheet() -> Sheet
+pub fn shortcut_of(ev: &KeyEvent) -> Option<Shortcut>
+pub fn skeleton_circle(diameter: f32) -> Skeleton
+pub fn skeleton_rect(size: Sizing) -> Skeleton
+pub fn skeleton_text(lines: u32) -> Skeleton
+pub fn slider(label: impl Into<String>) -> Slider
+pub fn speed_dial(label: impl Into<String>) -> SpeedDial
+pub fn spinner() -> Spinner
+pub fn split_button(caption: impl Into<String>) -> SplitButton
+pub fn splitter(label: impl Into<String>) -> Splitter
+pub fn stepper(value: f32) -> Stepper
+pub fn swipe_action(label: impl Into<String>) -> SwipeAction
+pub fn swipe_row(content: impl Fn(&mut BuildCx<'_>) + 'static) -> SwipeRow
+pub fn tabs() -> Tabs
+pub fn tag_field(label: impl Into<String>) -> TagField
+pub fn text_input(label: impl Into<String>) -> TextInput
+pub fn time_picker(label: impl Into<String>) -> TimePicker
+pub fn timeline() -> Timeline
+pub fn toast() -> Toast
+pub fn toggle(label: impl Into<String>) -> Toggle
+pub fn toolbar() -> Toolbar
+pub fn toolbar_item(label: impl Into<String>) -> ToolbarItem
+pub fn tooltip(text: impl Into<String>) -> Tooltip
+pub fn tour(running: StateId) -> Tour
+pub fn transfer<S: Into<String>>(items: impl IntoIterator<Item = S>) -> Transfer
+pub fn tree_select(label: impl Into<String>, roots: Vec<TreeNode>) -> TreeSelect
+pub fn video(source: impl Into<VideoSource>) -> Video
+pub fn view(style: ViewStyle) -> View
+pub fn virtual_list(style: VirtualListViewStyle) -> VirtualList
+pub fn voice_wave(level: f32) -> VoiceWave
+pub fn waveform(peaks: Arc<WavePeaks>) -> Waveform
+pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> WheelPicker
+pub layouts: [NavigationLayout
+pub mod avatar
+pub mod badge
+pub mod camera_view
+pub mod commands
+pub mod containers
+pub mod controls
+pub mod document
+pub mod drag_drop
+pub mod grid
+pub mod icon
+pub mod image
+pub mod interactive_viewer
+pub mod lazy_grid
+pub mod list
+pub mod meter
+pub mod model
+pub mod pager
+pub mod progress
+pub mod qr_code
+pub mod reorder_handle
+pub mod scroll
+pub mod skeleton
+pub mod swipe_row
+pub mod text
+pub mod video
+pub months: [String
+pub short_months: [String
+pub short_weekdays: [String
+pub struct Accordion
+pub struct AccordionStyle
+pub struct AccordionStyle :: pub body_padding: Inset
+pub struct AccordionStyle :: pub divider: Rgba
+pub struct AccordionStyle :: pub font_size: f32
+pub struct AccordionStyle :: pub header: BoxStyle
+pub struct AccordionStyle :: pub ink: Rgba
+pub struct AccordionStyle :: pub size: Sizing
+pub struct AdaptiveNavigation
+pub struct AdaptiveNavigationStyle
+pub struct AdaptiveNavigationStyle :: pub bar: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub caption: Rgba
+pub struct AdaptiveNavigationStyle :: pub deselected: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub gap: f32
+pub struct AdaptiveNavigationStyle :: pub hover: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub item_padding: Inset
+pub struct AdaptiveNavigationStyle :: pub padding: Inset
+pub struct AdaptiveNavigationStyle :: pub rail_width: f32
+pub struct AdaptiveNavigationStyle :: pub selected: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub sidebar_width: f32
+pub struct AdaptiveNavigationStyle :: pub size: Sizing
+pub struct AdaptiveNavigationStyle :: pub transition: PageTransition
+pub struct AdaptiveSplit
+pub struct AdaptiveSplitStyle
+pub struct AdaptiveSplitStyle :: pub divider: Rgba
+pub struct AdaptiveSplitStyle :: pub divider_width: f32
+pub struct AdaptiveSplitStyle :: pub list_width: f32
+pub struct AdaptiveSplitStyle :: pub side_by_side: SizeClass
+pub struct AdaptiveSplitStyle :: pub size: Sizing
+pub struct AdaptiveSplitStyle :: pub transition: PageTransition
+pub struct Avatar
+pub struct Badge
+pub struct Banner
+pub struct Breadcrumb
+pub struct BreadcrumbStyle
+pub struct BreadcrumbStyle :: pub current: Rgba
+pub struct BreadcrumbStyle :: pub font_size: f32
+pub struct BreadcrumbStyle :: pub link: Rgba
+pub struct BreadcrumbStyle :: pub separator: String
+pub struct BreadcrumbStyle :: pub separator_ink: Rgba
+pub struct Button
+pub struct ButtonStyle
+pub struct ButtonStyle :: pub background: BoxStyle
+pub struct ButtonStyle :: pub hover: BoxStyle
+pub struct ButtonStyle :: pub pressed: BoxStyle
+pub struct ButtonStyle :: pub ripple: bool
+pub struct ButtonStyle :: pub size: Sizing
+pub struct Calendar
+pub struct CalendarStyle
+pub struct CalendarStyle :: pub accent: Rgba
+pub struct CalendarStyle :: pub cell: f32
+pub struct CalendarStyle :: pub font_size: f32
+pub struct CalendarStyle :: pub hover: Rgba
+pub struct CalendarStyle :: pub ink: Rgba
+pub struct CalendarStyle :: pub quiet: Rgba
+pub struct CalendarStyle :: pub selected_ink: Rgba
+pub struct CalendarStyle :: pub title_size: f32
+pub struct CameraView
+pub struct CaptionBar
+pub struct CaptionBarStyle
+pub struct CaptionBarStyle :: pub background: BoxStyle
+pub struct CaptionBarStyle :: pub height: f32
+pub struct CaptionBarStyle :: pub padding: f32
+pub struct CaptionBarStyle :: pub title_color: Rgba
+pub struct Carousel
+pub struct CarouselStyle
+pub struct CarouselStyle :: pub align: SnapAlign
+pub struct CarouselStyle :: pub background: BoxStyle
+pub struct CarouselStyle :: pub gap: f32
+pub struct CarouselStyle :: pub padding: f32
+pub struct CarouselStyle :: pub paging: bool
+pub struct CarouselStyle :: pub size: Sizing
+pub struct CheckBox
+pub struct CheckBoxStyle
+pub struct CheckBoxStyle :: pub color: Rgba
+pub struct CheckBoxStyle :: pub size: Sizing
+pub struct Chip
+pub struct ChipStyle
+pub struct ChipStyle :: pub color: Rgba
+pub struct ChipStyle :: pub ripple: bool
+pub struct ChipStyle :: pub size: Sizing
+pub struct ColorPicker
+pub struct ComboBox
+pub struct Command
+pub struct CommandKeys
+pub struct CommandMatch
+pub struct CommandMatch :: pub hits: Vec<usize>
+pub struct CommandMatch :: pub id: Arc<str>
+pub struct CommandMatch :: pub score: i32
+pub struct CommandMatch :: pub text: String
+pub struct CommandPalette
+pub struct CommandPaletteStyle
+pub struct CommandPaletteStyle :: pub font_size: f32
+pub struct CommandPaletteStyle :: pub highlight: BoxStyle
+pub struct CommandPaletteStyle :: pub hit: Rgba
+pub struct CommandPaletteStyle :: pub padding: Inset
+pub struct CommandPaletteStyle :: pub panel: BoxStyle
+pub struct CommandPaletteStyle :: pub quiet: Rgba
+pub struct CommandPaletteStyle :: pub row_height: f32
+pub struct CommandPaletteStyle :: pub rows: usize
+pub struct CommandPaletteStyle :: pub shadow: Option<Shadow>
+pub struct CommandPaletteStyle :: pub text: Rgba
+pub struct CommandPaletteStyle :: pub top: f32
+pub struct CommandPaletteStyle :: pub width: f32
+pub struct Commands(Rc<RefCell<Registry>>)
+pub struct Conflict
+pub struct Conflict :: pub commands: Vec<Arc<str>>
+pub struct Conflict :: pub reserved: Option<String>
+pub struct Conflict :: pub shortcut: Shortcut
+pub struct ContextMenu
+pub struct DataGrid
+pub struct DataGridStyle
+pub struct DataGridStyle :: pub background: Rgba
+pub struct DataGridStyle :: pub cursor: Rgba
+pub struct DataGridStyle :: pub cursor_width: f32
+pub struct DataGridStyle :: pub font_size: f32
+pub struct DataGridStyle :: pub header_fill: Rgba
+pub struct DataGridStyle :: pub header_height: f32
+pub struct DataGridStyle :: pub header_line: Rgba
+pub struct DataGridStyle :: pub header_text: Rgba
+pub struct DataGridStyle :: pub hover: Rgba
+pub struct DataGridStyle :: pub line: Rgba
+pub struct DataGridStyle :: pub padding: f32
+pub struct DataGridStyle :: pub row_height: f32
+pub struct DataGridStyle :: pub selection: Rgba
+pub struct DataGridStyle :: pub selection_idle: Rgba
+pub struct DataGridStyle :: pub size: Sizing
+pub struct DataGridStyle :: pub stripe: Rgba
+pub struct DataGridStyle :: pub text: Rgba
+pub struct DateNames
+pub struct DateNames :: pub long: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub next: String
+pub struct DateNames :: pub previous: String
+pub struct DateNames :: pub short: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub title: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub today: String
+pub struct DateNames :: pub unavailable: String
+pub struct DateNames :: pub week: String
+pub struct DatePicker
+pub struct DatePickerStyle
+pub struct DatePickerStyle :: pub calendar: CalendarStyle
+pub struct DatePickerStyle :: pub field: BoxStyle
+pub struct DatePickerStyle :: pub field_hover: BoxStyle
+pub struct DatePickerStyle :: pub field_padding: Inset
+pub struct DatePickerStyle :: pub font_size: f32
+pub struct DatePickerStyle :: pub ink: Rgba
+pub struct DatePickerStyle :: pub padding: Inset
+pub struct DatePickerStyle :: pub panel: BoxStyle
+pub struct DatePickerStyle :: pub quiet: Rgba
+pub struct DatePickerStyle :: pub shadow: Option<Shadow>
+pub struct Dock
+pub struct DockStyle
+pub struct DockStyle :: pub seam: BoxStyle
+pub struct DockStyle :: pub size: Sizing
+pub struct DockStyle :: pub tab: BoxStyle
+pub struct DockTree
+pub struct DockTree :: pub floating: Vec<Floating>
+pub struct DockTree :: pub root: DockNode
+pub struct Document
+pub struct DocumentStyle
+pub struct DocumentStyle :: pub block_gap: f32
+pub struct DocumentStyle :: pub code_background: Rgba
+pub struct DocumentStyle :: pub code_scale: f32
+pub struct DocumentStyle :: pub color: Rgba
+pub struct DocumentStyle :: pub font_size: f32
+pub struct DocumentStyle :: pub line_height: f32
+pub struct DocumentStyle :: pub link: Rgba
+pub struct DocumentStyle :: pub muted: Rgba
+pub struct DocumentStyle :: pub rule: Rgba
+pub struct DocumentStyle :: pub size: Sizing
+pub struct DocumentStyle :: pub table_cell: Rgba
+pub struct DocumentStyle :: pub table_header: Rgba
+pub struct DocumentText(Rc<Source>)
+pub struct Draggable
+pub struct DraggableStyle
+pub struct DraggableStyle :: pub preview_opacity: f32
+pub struct DraggableStyle :: pub preview_shadow: Option<Shadow>
+pub struct DraggableStyle :: pub size: Sizing
+pub struct DropZone
+pub struct DropZoneStyle
+pub struct DropZoneStyle :: pub background: BoxStyle
+pub struct DropZoneStyle :: pub size: Sizing
+pub struct EmptyState
+pub struct Field<C>
+pub struct Fieldset
+pub struct FileTree
+pub struct FileTreeStyle
+pub struct FileTreeStyle :: pub arrow_width: f32
+pub struct FileTreeStyle :: pub background: BoxStyle
+pub struct FileTreeStyle :: pub gap: f32
+pub struct FileTreeStyle :: pub indent: f32
+pub struct FileTreeStyle :: pub overscan: u32
+pub struct FileTreeStyle :: pub row_height: f32
+pub struct FileTreeStyle :: pub size: Sizing
+pub struct Floating
+pub struct Floating :: pub panel: PanelKey
+pub struct Floating :: pub rect: viso_ui::Rect
+pub struct Form(Rc<FormState>)
+pub struct FormStyle
+pub struct FormStyle :: pub error: Rgba
+pub struct FormStyle :: pub frame: BoxStyle
+pub struct FormStyle :: pub gap: f32
+pub struct FormStyle :: pub help: Rgba
+pub struct FormStyle :: pub legend: Rgba
+pub struct FormStyle :: pub legend_size: f32
+pub struct FormStyle :: pub note_size: f32
+pub struct FormStyle :: pub padding: f32
+pub struct FormStyle :: pub spacing: f32
+pub struct Grid
+pub struct GridColumn
+pub struct GridRange
+pub struct GridRange :: pub columns: (usize, usize)
+pub struct GridRange :: pub rows: (usize, usize)
+pub struct GridSelection
+pub struct GridViewStyle
+pub struct GridViewStyle :: pub auto_rows: TrackSizing
+pub struct GridViewStyle :: pub background: BoxStyle
+pub struct GridViewStyle :: pub column_gap: f32
+pub struct GridViewStyle :: pub columns: Vec<TrackSizing>
+pub struct GridViewStyle :: pub padding: Inset
+pub struct GridViewStyle :: pub row_gap: f32
+pub struct GridViewStyle :: pub rows: Vec<TrackSizing>
+pub struct GridViewStyle :: pub size: Sizing
+pub struct HotkeyEditor
+pub struct Icon
+pub struct IconStyle
+pub struct IconStyle :: pub fill: Option<Rgba>
+pub struct IconStyle :: pub size: Sizing
+pub struct IconStyle :: pub stroke: Option<Stroke>
+pub struct Image
+pub struct ImageStyle
+pub struct ImageStyle :: pub size: Sizing
+pub struct ImageStyle :: pub tint: Rgba
+pub struct ImageStyle :: pub uv: Rect
+pub struct InteractiveViewer
+pub struct InteractiveViewerStyle
+pub struct InteractiveViewerStyle :: pub background: BoxStyle
+pub struct InteractiveViewerStyle :: pub double_tap: Option<f32>
+pub struct InteractiveViewerStyle :: pub limits: ViewerLimits
+pub struct InteractiveViewerStyle :: pub size: Sizing
+pub struct Label
+pub struct LabelStyle
+pub struct LabelStyle :: pub color: Rgba
+pub struct LabelStyle :: pub font_size: f32
+pub struct LabelStyle :: pub size: Sizing
+pub struct LabelStyle :: pub soft_wrap: bool
+pub struct Labelled<F>
+pub struct LazyGrid
+pub struct LazyGridStyle
+pub struct LazyGridStyle :: pub axis: Axis
+pub struct LazyGridStyle :: pub background: BoxStyle
+pub struct LazyGridStyle :: pub bars: ScrollBars
+pub struct LazyGridStyle :: pub columns: Columns
+pub struct LazyGridStyle :: pub cross_gap: f32
+pub struct LazyGridStyle :: pub estimated_item: f32
+pub struct LazyGridStyle :: pub gap: f32
+pub struct LazyGridStyle :: pub masonry: bool
+pub struct LazyGridStyle :: pub overscan: u32
+pub struct LazyGridStyle :: pub size: Sizing
+pub struct LevelMeter
+pub struct LoadError
+pub struct LoadError :: pub line: usize
+pub struct LoadError :: pub text: String
+pub struct Menu
+pub struct MenuBar
+pub struct MenuBarStyle
+pub struct MenuBarStyle :: pub bar: BoxStyle
+pub struct MenuBarStyle :: pub disabled: f32
+pub struct MenuBarStyle :: pub font_size: f32
+pub struct MenuBarStyle :: pub gap: f32
+pub struct MenuBarStyle :: pub highlight: BoxStyle
+pub struct MenuBarStyle :: pub ink: Rgba
+pub struct MenuBarStyle :: pub menu: MenuStyle
+pub struct MenuBarStyle :: pub padding: Inset
+pub struct MenuBarStyle :: pub title_padding: Inset
+pub struct MenuItem
+pub struct MenuStyle
+pub struct MenuStyle :: pub disabled: f32
+pub struct MenuStyle :: pub font_size: f32
+pub struct MenuStyle :: pub highlight: BoxStyle
+pub struct MenuStyle :: pub ink: Rgba
+pub struct MenuStyle :: pub item_padding: Inset
+pub struct MenuStyle :: pub min_width: f32
+pub struct MenuStyle :: pub padding: Inset
+pub struct MenuStyle :: pub panel: BoxStyle
+pub struct MenuStyle :: pub placement: Anchoring
+pub struct MenuStyle :: pub quiet: Rgba
+pub struct MenuStyle :: pub rule: Rgba
+pub struct MenuStyle :: pub shadow: Option<Shadow>
+pub struct Modal
+pub struct ModalStyle
+pub struct ModalStyle :: pub dismiss_on_scrim: bool
+pub struct ModalStyle :: pub scrim: Option<Rgba>
+pub struct ModalStyle :: pub size: Sizing
+pub struct MultiSelect
+pub struct NavigationStack
+pub struct NavigationStackStyle
+pub struct NavigationStackStyle :: pub size: Sizing
+pub struct NavigationStackStyle :: pub transition: PageTransition
+pub struct NeedleMeter
+pub struct NodeKey(pub u64)
+pub struct NumberField
+pub struct Pager
+pub struct PagerStyle
+pub struct PagerStyle :: pub axis: Axis
+pub struct PagerStyle :: pub background: BoxStyle
+pub struct PagerStyle :: pub dots: Option<PageDotsStyle>
+pub struct PagerStyle :: pub size: Sizing
+pub struct Pagination
+pub struct PaginationStyle
+pub struct PaginationStyle :: pub current: Rgba
+pub struct PaginationStyle :: pub font_size: f32
+pub struct PaginationStyle :: pub ink: Rgba
+pub struct PanelKey(pub u32)
+pub struct Placeholder
+pub struct Popup
+pub struct PopupArrow
+pub struct PopupArrow :: pub color: Rgba
+pub struct PopupArrow :: pub size: f32
+pub struct PopupStyle
+pub struct PopupStyle :: pub arrow: Option<PopupArrow>
+pub struct PopupStyle :: pub body: BoxStyle
+pub struct PopupStyle :: pub light_dismiss: bool
+pub struct PopupStyle :: pub padding: Inset
+pub struct PopupStyle :: pub placement: Anchoring
+pub struct PopupStyle :: pub scrim: Option<Rgba>
+pub struct PopupStyle :: pub size: Sizing
+pub struct ProgressIndicator
+pub struct PropertyInspector
+pub struct QrCodeView
+pub struct RadialItem
+pub struct RadialMenu
+pub struct RadialMenuStyle
+pub struct RadialMenuStyle :: pub fill: Rgba
+pub struct RadialMenuStyle :: pub font_size: f32
+pub struct RadialMenuStyle :: pub gap: f32
+pub struct RadialMenuStyle :: pub highlight: Rgba
+pub struct RadialMenuStyle :: pub hole: f32
+pub struct RadialMenuStyle :: pub hub: Rgba
+pub struct RadialMenuStyle :: pub label_box: Vec2
+pub struct RadialMenuStyle :: pub outline: Rgba
+pub struct RadialMenuStyle :: pub quiet: Rgba
+pub struct RadialMenuStyle :: pub radius: f32
+pub struct RadialMenuStyle :: pub shadow: Option<Shadow>
+pub struct RadialMenuStyle :: pub text: Rgba
+pub struct RadioGroup
+pub struct RadioStyle
+pub struct RadioStyle :: pub color: Rgba
+pub struct RadioStyle :: pub size: Sizing
+pub struct RangeSlider
+pub struct Rating
+pub struct RatingStyle
+pub struct RatingStyle :: pub gap: f32
+pub struct RatingStyle :: pub off: Rgba
+pub struct RatingStyle :: pub on: Rgba
+pub struct RatingStyle :: pub star: f32
+pub struct ReorderHandle
+pub struct ReorderHandleStyle
+pub struct ReorderHandleStyle :: pub bar: (f32, f32)
+pub struct ReorderHandleStyle :: pub color: Rgba
+pub struct ReorderHandleStyle :: pub gap: f32
+pub struct ReorderHandleStyle :: pub size: Sizing
+pub struct Scroll
+pub struct ScrollViewStyle
+pub struct ScrollViewStyle :: pub across: bool
+pub struct ScrollViewStyle :: pub axis: Axis
+pub struct ScrollViewStyle :: pub background: BoxStyle
+pub struct ScrollViewStyle :: pub bars: ScrollBars
+pub struct ScrollViewStyle :: pub dots: Option<viso_ui::PageDotsStyle>
+pub struct ScrollViewStyle :: pub size: Sizing
+pub struct ScrollViewStyle :: pub snap: Option<viso_ui::ScrollSnap>
+pub struct ScrollViewStyle :: pub tail: bool
+pub struct SearchField
+pub struct SegmentedControl
+pub struct SegmentedStyle
+pub struct SegmentedStyle :: pub color: Rgba
+pub struct SegmentedStyle :: pub divider: Rgba
+pub struct SegmentedStyle :: pub size: Sizing
+pub struct SegmentedStyle :: pub thumb: Rgba
+pub struct SegmentedStyle :: pub track: Rgba
+pub struct Select
+pub struct SelectOption
+pub struct SelectStyle
+pub struct SelectStyle :: pub disabled: f32
+pub struct SelectStyle :: pub field: BoxStyle
+pub struct SelectStyle :: pub field_hover: BoxStyle
+pub struct SelectStyle :: pub field_padding: Inset
+pub struct SelectStyle :: pub font_size: f32
+pub struct SelectStyle :: pub highlight: BoxStyle
+pub struct SelectStyle :: pub ink: Rgba
+pub struct SelectStyle :: pub item_padding: Inset
+pub struct SelectStyle :: pub kind: SelectKind
+pub struct SelectStyle :: pub max_height: f32
+pub struct SelectStyle :: pub min_width: f32
+pub struct SelectStyle :: pub padding: Inset
+pub struct SelectStyle :: pub panel: BoxStyle
+pub struct SelectStyle :: pub quiet: Rgba
+pub struct SelectStyle :: pub shadow: Option<Shadow>
+pub struct Sheet
+pub struct SheetStyle
+pub struct SheetStyle :: pub background: BoxStyle
+pub struct SheetStyle :: pub dismissible: bool
+pub struct SheetStyle :: pub edge: SheetEdge
+pub struct SheetStyle :: pub extent: f32
+pub struct SheetStyle :: pub grabber: bool
+pub struct SheetStyle :: pub scrim: Option<Rgba>
+pub struct Shortcut
+pub struct Shortcut :: pub key: Key
+pub struct Shortcut :: pub modifiers: Modifiers
+pub struct Skeleton
+pub struct SkeletonStyle
+pub struct SkeletonStyle :: pub base: Rgba
+pub struct SkeletonStyle :: pub highlight: Rgba
+pub struct SkeletonStyle :: pub last_line: f32
+pub struct SkeletonStyle :: pub line_gap: f32
+pub struct SkeletonStyle :: pub line_height: f32
+pub struct SkeletonStyle :: pub radius: f32
+pub struct Slider
+pub struct SliderStyle
+pub struct SliderStyle :: pub fill: Rgba
+pub struct SliderStyle :: pub size: Sizing
+pub struct SliderStyle :: pub thumb: Rgba
+pub struct SliderStyle :: pub track: Rgba
+pub struct SpeedDial
+pub struct Spinner
+pub struct SplitButton
+pub struct Splitter
+pub struct SplitterStyle
+pub struct SplitterStyle :: pub axis: Axis
+pub struct SplitterStyle :: pub bar: BoxStyle
+pub struct SplitterStyle :: pub bar_size: f32
+pub struct SplitterStyle :: pub drag: BoxStyle
+pub struct SplitterStyle :: pub hover: BoxStyle
+pub struct SplitterStyle :: pub size: Sizing
+pub struct Stepper
+pub struct StepperStyle
+pub struct StepperStyle :: pub color: Rgba
+pub struct StepperStyle :: pub fill: Rgba
+pub struct StepperStyle :: pub size: Sizing
+pub struct SwipeAction
+pub struct SwipeRow
+pub struct SwipeRowStyle
+pub struct SwipeRowStyle :: pub action_width: f32
+pub struct SwipeRowStyle :: pub background: BoxStyle
+pub struct SwipeRowStyle :: pub full_leading: bool
+pub struct SwipeRowStyle :: pub full_trailing: bool
+pub struct SwipeRowStyle :: pub size: Sizing
+pub struct Tabs
+pub struct TabsStyle
+pub struct TabsStyle :: pub area_gap: f32
+pub struct TabsStyle :: pub caption: Rgba
+pub struct TabsStyle :: pub close: Rgba
+pub struct TabsStyle :: pub close_hover: BoxStyle
+pub struct TabsStyle :: pub deselected: BoxStyle
+pub struct TabsStyle :: pub gap: f32
+pub struct TabsStyle :: pub hover: BoxStyle
+pub struct TabsStyle :: pub padding: Inset
+pub struct TabsStyle :: pub selected: BoxStyle
+pub struct TabsStyle :: pub size: Sizing
+pub struct TabsStyle :: pub strip: BoxStyle
+pub struct TagField
+pub struct TextInput
+pub struct TextInputStyle
+pub struct TextInputStyle :: pub color: Rgba
+pub struct TextInputStyle :: pub font_size: f32
+pub struct TextInputStyle :: pub size: Sizing
+pub struct TimeNames
+pub struct TimeNames :: pub am: String
+pub struct TimeNames :: pub hours: String
+pub struct TimeNames :: pub minutes: String
+pub struct TimeNames :: pub period: String
+pub struct TimeNames :: pub placeholder: String
+pub struct TimeNames :: pub pm: String
+pub struct TimeNames :: pub seconds: String
+pub struct TimePicker
+pub struct TimePickerStyle
+pub struct TimePickerStyle :: pub accent: Rgba
+pub struct TimePickerStyle :: pub field: BoxStyle
+pub struct TimePickerStyle :: pub field_padding: Inset
+pub struct TimePickerStyle :: pub font_size: f32
+pub struct TimePickerStyle :: pub ink: Rgba
+pub struct TimePickerStyle :: pub quiet: Rgba
+pub struct TimePickerStyle :: pub selected_ink: Rgba
+pub struct Timeline
+pub struct TimelineEvent
+pub struct TimelineStyle
+pub struct TimelineStyle :: pub accent: Rgba
+pub struct TimelineStyle :: pub ink: Rgba
+pub struct TimelineStyle :: pub quiet: Rgba
+pub struct TimelineStyle :: pub rail: Rgba
+pub struct Toast
+pub struct ToastStyle
+pub struct ToastStyle :: pub duration: Duration
+pub struct ToastStyle :: pub edge: ToastEdge
+pub struct Toggle
+pub struct ToggleStyle
+pub struct ToggleStyle :: pub color: Rgba
+pub struct ToggleStyle :: pub size: Sizing
+pub struct Toolbar
+pub struct ToolbarItem
+pub struct ToolbarStyle
+pub struct ToolbarStyle :: pub bar: BoxStyle
+pub struct ToolbarStyle :: pub disabled: f32
+pub struct ToolbarStyle :: pub font_size: f32
+pub struct ToolbarStyle :: pub gap: f32
+pub struct ToolbarStyle :: pub height: f32
+pub struct ToolbarStyle :: pub hover: BoxStyle
+pub struct ToolbarStyle :: pub more_width: f32
+pub struct ToolbarStyle :: pub padding: Inset
+pub struct ToolbarStyle :: pub panel: BoxStyle
+pub struct ToolbarStyle :: pub pressed: BoxStyle
+pub struct ToolbarStyle :: pub text: Rgba
+pub struct Tooltip
+pub struct TooltipStyle
+pub struct TooltipStyle :: pub bubble: BoxStyle
+pub struct TooltipStyle :: pub delay: Duration
+pub struct TooltipStyle :: pub font_size: f32
+pub struct TooltipStyle :: pub ink: Rgba
+pub struct TooltipStyle :: pub max_width: f32
+pub struct TooltipStyle :: pub padding: Inset
+pub struct TooltipStyle :: pub placement: Anchoring
+pub struct TooltipStyle :: pub shadow: Option<Shadow>
+pub struct Tour
+pub struct TourStep
+pub struct Transfer
+pub struct TreeNode
+pub struct TreeNode :: pub children: Vec<TreeNode>
+pub struct TreeNode :: pub is_dir: bool
+pub struct TreeNode :: pub key: NodeKey
+pub struct TreeNode :: pub label: String
+pub struct TreeSelect
+pub struct TypesetMath
+pub struct TypesetMath :: pub inline: InlineBox
+pub struct TypesetMath :: pub spoken: String
+pub struct Video
+pub struct View
+pub struct ViewStyle
+pub struct ViewStyle :: pub align: Align
+pub struct ViewStyle :: pub axis: Axis
+pub struct ViewStyle :: pub backdrop: Option<Backdrop>
+pub struct ViewStyle :: pub background: BoxStyle
+pub struct ViewStyle :: pub gap: f32
+pub struct ViewStyle :: pub padding: Inset
+pub struct ViewStyle :: pub scroll_axis: Option<Axis>
+pub struct ViewStyle :: pub size: Sizing
+pub struct VirtualList
+pub struct VirtualListViewStyle
+pub struct VirtualListViewStyle :: pub axis: Axis
+pub struct VirtualListViewStyle :: pub background: BoxStyle
+pub struct VirtualListViewStyle :: pub bars: viso_ui::ScrollBars
+pub struct VirtualListViewStyle :: pub dots: Option<viso_ui::PageDotsStyle>
+pub struct VirtualListViewStyle :: pub estimated_row: f32
+pub struct VirtualListViewStyle :: pub overscan: u32
+pub struct VirtualListViewStyle :: pub pages: bool
+pub struct VirtualListViewStyle :: pub size: Sizing
+pub struct VirtualListViewStyle :: pub snap: Option<viso_ui::ScrollSnap>
+pub struct VirtualListViewStyle :: pub tail: bool
+pub struct VisibleRow
+pub struct VisibleRow :: pub depth: u16
+pub struct VisibleRow :: pub expanded: bool
+pub struct VisibleRow :: pub is_dir: bool
+pub struct VisibleRow :: pub key: NodeKey
+pub struct VoiceWave
+pub struct Waveform
+pub struct WheelPicker
+pub struct WheelPickerStyle
+pub struct WheelPickerStyle :: pub band: Rgba
+pub struct WheelPickerStyle :: pub font_size: f32
+pub struct WheelPickerStyle :: pub ink: Rgba
+pub struct WheelPickerStyle :: pub row: f32
+pub struct WheelPickerStyle :: pub rows: u32
+pub struct WheelPickerStyle :: pub width: f32
+pub trait FormControl: Component + 'static
+pub trait FormControl: Component + 'static :: fn reporting(self, report: OnValue) -> Self
+pub trait FormControl: Component + 'static :: fn submitting(self, _submit: OnSubmit) -> Self
+pub trait FormControl: Component + 'static :: fn value(&self) -> FieldValue<'_>
+pub trait MathTypesetter
+pub trait MathTypesetter :: fn typeset( &self, source: &str, display: bool, font_size: f32, color: Rgba, ) -> Option<TypesetMath>
+pub type CellBuilder = Rc<dyn Fn(&mut BuildCx<'_>, usize, usize)>
+pub type CellText = Rc<dyn Fn(usize, usize) -> String>
+pub type OnSubmit = Box<dyn FnMut(&mut EventCx<'_>)>
+pub type OnValue = Box<dyn FnMut(&mut EventCx<'_>, FieldValue<'_>)>
+pub type PanelContent = Box<dyn Fn(&mut BuildCx<'_>)>
+pub use accordion::
+pub use adaptive_navigation::
+pub use adaptive_split::
+pub use avatar::
+pub use badge::
+pub use bar::
+pub use breadcrumb::
+pub use button::
+pub use calendar::
+pub use camera_view::
+pub use caption_bar::
+pub use checkbox::
+pub use chip::
+pub use color_picker::
+pub use combo_box::
+pub use command::DockHandle
+pub use command::FileTreeHandle
+pub use commands::
+pub use containers::
+pub use controls::
+pub use data_grid::
+pub use date_picker::
+pub use dock::
+pub use document::
+pub use drag_drop::
+pub use file_tree::
+pub use form::
+pub use grid::
+pub use hotkey_editor::
+pub use icon::
+pub use image::
+pub use interactive_viewer::
+pub use labelled::
+pub use lazy_grid::
+pub use list::
+pub use menu::
+pub use meter::
+pub use modal::
+pub use model::
+pub use multi_select::
+pub use navigation_stack::
+pub use notice::
+pub use number_field::
+pub use pager::
+pub use pagination::
+pub use popup::
+pub use progress::
+pub use property_inspector::
+pub use qr_code::
+pub use radial_menu::
+pub use radio::
+pub use rating::
+pub use reorder_handle::
+pub use scroll::
+pub use search_field::
+pub use segmented::
+pub use select::
+pub use selection::
+pub use sheet::
+pub use skeleton::
+pub use slider::
+pub use speed_dial::
+pub use split_button::
+pub use splitter::
+pub use state::MenuHandle
+pub use stepper::
+pub use swipe_row::
+pub use tabs::
+pub use tag_field::
+pub use text::
+pub use text_input::
+pub use time_picker::
+pub use timeline::
+pub use toast::
+pub use toggle::
+pub use toolbar::
+pub use tooltip::
+pub use tour::
+pub use transfer::
+pub use tree::
+pub use tree_select::
+pub use video::
+pub use viso_ui::
+pub use viso_ui::color_picker::
+pub use viso_ui::combo_box::ComboBoxStyle
+pub use viso_ui::search_field::SearchFieldStyle
+pub use wheel_picker::
+pub weekdays: [String
