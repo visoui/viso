@@ -8,9 +8,9 @@ use std::time::Duration;
 use ::windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use ::windows::Win32::Globalization::GetUserDefaultLocaleName;
 use ::windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
-    DwmSetWindowAttribute,
+    DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
+    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use ::windows::Win32::Graphics::Gdi::{
     CreateBitmap, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
@@ -280,6 +280,8 @@ pub(super) fn set_material(hwnd: HWND, material: crate::WindowMaterial) -> bool 
         M::Mica | M::Vibrancy => DWMSBT_MAINWINDOW,
         M::MicaAlt => DWMSBT_TABBEDWINDOW,
         M::Acrylic | M::Blur => DWMSBT_TRANSIENTWINDOW,
+        // No backdrop: the client area's alpha shows the desktop as it is.
+        M::Transparent => DWMSBT_NONE,
     };
     let sheet = |edge: i32| MARGINS {
         cxLeftWidth: edge,

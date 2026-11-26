@@ -836,6 +836,7 @@ pub enum WindowMaterial :: Blur
 pub enum WindowMaterial :: Mica
 pub enum WindowMaterial :: MicaAlt
 pub enum WindowMaterial :: None
+pub enum WindowMaterial :: Transparent
 pub enum WindowMaterial :: Vibrancy
 pub enum WindowMode
 pub enum WindowMode :: Fullscreen

@@ -316,6 +316,10 @@ pub enum WindowMaterial {
     /// editors and terminals with a see-through window do. macOS blurs the
     /// window's backdrop itself; Windows draws Acrylic.
     Blur,
+    /// What lies behind the window as it is, neither blurred nor tinted: the
+    /// app's own background alone sets how much shows. A window with nothing
+    /// drawn is not there to see.
+    Transparent,
 }
 
 impl Default for WindowConfig {

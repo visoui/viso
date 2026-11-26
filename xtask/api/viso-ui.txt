@@ -2262,6 +2262,7 @@ pub enum WindowMaterial :: Blur
 pub enum WindowMaterial :: Mica
 pub enum WindowMaterial :: MicaAlt
 pub enum WindowMaterial :: None
+pub enum WindowMaterial :: Transparent
 pub enum WindowMaterial :: Vibrancy
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32
 pub fn attach_list( store: &mut NodeStore, lists: &mut VirtualLists, viewport: NodeId, shape: ListShape, item_count: usize, builder: ItemBuilder, key_of: Option<KeyOf>, ) -> Option<Box<VirtualListState>>

@@ -728,9 +728,9 @@ impl PlatformApp for MacApp {
             None => config.material,
         };
         match material_view(self.mtm, material, content_rect) {
-            // No material: the window is clear, and once it is on screen the
-            // window server blurs what lies behind it.
-            None if material == WindowMaterial::Blur => {
+            // No material: the window is clear, and for a blur, once it is
+            // on screen the window server blurs what lies behind it.
+            None if matches!(material, WindowMaterial::Blur | WindowMaterial::Transparent) => {
                 window.setContentView(Some(&view));
                 window.setOpaque(false);
                 window.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -2171,14 +2171,14 @@ fn traffic_lights_geom(window: &NSWindow) -> Option<LogicalRect> {
 
 /// The visual effect view that draws `material` behind a window's content
 /// of `frame`, following the window's active state: none for no material
-/// or a blur, which the window server draws.
+/// or a clear window, which the window server shows as it is or blurred.
 fn material_view(
     mtm: MainThreadMarker,
     material: WindowMaterial,
     frame: NSRect,
 ) -> Option<Retained<NSVisualEffectView>> {
     let material = match material {
-        WindowMaterial::None | WindowMaterial::Blur => return None,
+        WindowMaterial::None | WindowMaterial::Blur | WindowMaterial::Transparent => return None,
         WindowMaterial::Mica => NSVisualEffectMaterial::UnderWindowBackground,
         WindowMaterial::MicaAlt => NSVisualEffectMaterial::WindowBackground,
         WindowMaterial::Acrylic => NSVisualEffectMaterial::Popover,
