@@ -83,7 +83,7 @@ use objc2_foundation::{
     NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSURL,
     NSUserDefaults,
 };
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CALayer};
 
 use crate::RawWindowHandle;
 use crate::clipboard::{ClipboardData, ClipboardKinds, ClipboardReply, PasteReply};
@@ -729,8 +729,7 @@ impl PlatformApp for MacApp {
         };
         // A window over a material is clear, its content view in a plain
         // container that follows the window's size, over a visual effect
-        // view when the material is one. The window server blurs what lies
-        // behind a blurred one once it is on screen.
+        // view when the material is one, a blur included.
         let (container, effect) = match material {
             WindowMaterial::None => {
                 window.setContentView(Some(&view));
@@ -738,8 +737,7 @@ impl PlatformApp for MacApp {
             }
             _ => {
                 let container = NSView::initWithFrame(NSView::alloc(self.mtm), content_rect);
-                let effect =
-                    effect_material(material).map(|m| effect_view(self.mtm, m, content_rect));
+                let effect = effect_view(self.mtm, material, content_rect);
                 if let Some(effect) = &effect {
                     container.addSubview(effect);
                 }
@@ -760,9 +758,6 @@ impl PlatformApp for MacApp {
         let access = MacAccess::attach(&view, id, self.access_sink());
 
         window.makeKeyAndOrderFront(None);
-        if material == WindowMaterial::Blur {
-            blur_behind(&window, BLUR_RADIUS);
-        }
 
         // Self-drawn chrome: report the initial traffic-light geometry so the app
         // can align its caption from the first frame, before any resize.
@@ -1088,31 +1083,28 @@ impl PlatformApp for MacApp {
         let Some(container) = &w.container else {
             return w.material;
         };
-        match effect_material(material) {
-            Some(kind) => {
-                let effect = w.effect.get_or_insert_with(|| {
-                    let effect = effect_view(mtm, kind, container.bounds());
+        // A blur's view is of its own class: one of a system material only
+        // takes another system material.
+        let wanted = effect_material(material);
+        let same_class = (w.material == WindowMaterial::Blur) == (material == WindowMaterial::Blur);
+        if (wanted.is_none() || !same_class)
+            && let Some(effect) = w.effect.take()
+        {
+            effect.removeFromSuperview();
+        }
+        match (&w.effect, wanted) {
+            (Some(effect), Some(kind)) => effect.setMaterial(kind),
+            (None, Some(_)) => {
+                w.effect = effect_view(mtm, material, container.bounds());
+                if let Some(effect) = &w.effect {
                     container.addSubview_positioned_relativeTo(
-                        &effect,
+                        effect,
                         NSWindowOrderingMode::Below,
                         Some(&w.content_view),
                     );
-                    effect
-                });
-                effect.setMaterial(kind);
-            }
-            None => {
-                if let Some(effect) = w.effect.take() {
-                    effect.removeFromSuperview();
                 }
             }
-        }
-        let radius = match material {
-            WindowMaterial::Blur => BLUR_RADIUS,
-            _ => 0,
-        };
-        if radius > 0 || w.material == WindowMaterial::Blur {
-            blur_behind(&w.window, radius);
+            _ => {}
         }
         w.material = material;
         material
@@ -2224,30 +2216,103 @@ const FILL: NSAutoresizingMaskOptions =
     NSAutoresizingMaskOptions::ViewWidthSizable.union(NSAutoresizingMaskOptions::ViewHeightSizable);
 
 /// The visual effect material that draws `material`: none for no material
-/// or a clear window, which the window server shows as it is or blurred.
+/// or a clear window. A blur is one whose tint is stripped off.
 fn effect_material(material: WindowMaterial) -> Option<NSVisualEffectMaterial> {
     match material {
-        WindowMaterial::None | WindowMaterial::Blur | WindowMaterial::Transparent => None,
-        WindowMaterial::Mica => Some(NSVisualEffectMaterial::UnderWindowBackground),
+        WindowMaterial::None | WindowMaterial::Transparent => None,
+        WindowMaterial::Mica | WindowMaterial::Blur => {
+            Some(NSVisualEffectMaterial::UnderWindowBackground)
+        }
         WindowMaterial::MicaAlt => Some(NSVisualEffectMaterial::WindowBackground),
         WindowMaterial::Acrylic => Some(NSVisualEffectMaterial::Popover),
         WindowMaterial::Vibrancy => Some(NSVisualEffectMaterial::Sidebar),
     }
 }
 
-/// A visual effect view of `material` filling `frame`, behind the window,
-/// following the window's active state.
+/// The visual effect view that draws `material` filling `frame`, behind the
+/// window and clipped to its rounded corners: none for no material or a
+/// clear window. A system material follows the window's active state; a
+/// blur stays one. Where the user asked the system to reduce transparency,
+/// every one draws opaque, as the system draws it.
 fn effect_view(
     mtm: MainThreadMarker,
-    material: NSVisualEffectMaterial,
+    material: WindowMaterial,
     frame: NSRect,
-) -> Retained<NSVisualEffectView> {
-    let effect = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
-    effect.setMaterial(material);
+) -> Option<Retained<NSVisualEffectView>> {
+    let kind = effect_material(material)?;
+    let (effect, state) = match material {
+        WindowMaterial::Blur => {
+            // SAFETY: the subclass adds no state, so the superclass's
+            // initializer makes it whole.
+            let blur: Retained<UntintedBlur> =
+                unsafe { msg_send![UntintedBlur::alloc(mtm), initWithFrame: frame] };
+            (Retained::into_super(blur), NSVisualEffectState::Active)
+        }
+        _ => (
+            NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame),
+            NSVisualEffectState::FollowsWindowActiveState,
+        ),
+    };
+    effect.setMaterial(kind);
     effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-    effect.setState(NSVisualEffectState::FollowsWindowActiveState);
+    effect.setState(state);
     effect.setAutoresizingMask(FILL);
-    effect
+    Some(effect)
+}
+
+define_class!(
+    /// A visual effect view that draws only its blur of what lies behind the
+    /// window: each time it lays out its layers it strips them of their
+    /// fills, the desktop tint and the raised saturation. Where the user
+    /// asked the system to reduce transparency it leaves them, and draws
+    /// opaque as the system does.
+    #[unsafe(super(NSVisualEffectView, NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "VisoUntintedBlur"]
+    struct UntintedBlur;
+
+    impl UntintedBlur {
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            // SAFETY: the superclass draws its layers as it would unsubclassed.
+            let _: () = unsafe { msg_send![super(self), updateLayer] };
+            let reduced = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency();
+            if !reduced && let Some(layer) = self.layer() {
+                untint(&layer);
+            }
+        }
+    }
+);
+
+/// Strips `layer` and the layers under it of all but a blur: their fills,
+/// the layer that tints them with the desktop's colors, and the filter that
+/// raises their saturation. A layer the system adds that these miss only
+/// tints the blur again.
+fn untint(layer: &CALayer) {
+    layer.setBackgroundColor(None);
+    if layer.class().name().to_bytes() == b"CAChameleonLayer" {
+        layer.setHidden(true);
+        return;
+    }
+    if let Some(filters) = layer.filters() {
+        let saturates = |filter: &AnyObject| {
+            // SAFETY: a filter is an object, and every object describes itself.
+            let description: Retained<NSString> = unsafe { msg_send![filter, description] };
+            description.to_string().contains("Saturat")
+        };
+        if filters.iter().any(|f| saturates(&f)) {
+            let kept: Vec<Retained<AnyObject>> = filters.iter().filter(|f| !saturates(f)).collect();
+            // SAFETY: what is kept is the layer's own filters.
+            unsafe { layer.setFilters(Some(&NSArray::from_retained_slice(&kept))) };
+        }
+    }
+    // SAFETY: a layer's sublayers are layers, read on the main thread that
+    // draws them.
+    if let Some(sublayers) = unsafe { layer.sublayers() } {
+        for sublayer in sublayers.iter() {
+            untint(&sublayer);
+        }
+    }
 }
 
 /// The traffic lights' box in `content`'s (flipped, top-left) space.
@@ -3756,30 +3821,8 @@ impl VisoContentView {
     }
 }
 
-/// How far the window server blurs what lies behind a clear window, in
-/// points.
-const BLUR_RADIUS: i64 = 80;
-
-/// Has the window server blur what lies behind `window` by `radius`, or
-/// not at all with 0; the window must be on screen to have a number.
-fn blur_behind(window: &NSWindow, radius: i64) {
-    // SAFETY: the connection is this process's own and the window number
-    // names a live window of it; the call only sets a window attribute.
-    unsafe {
-        CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), window.windowNumber(), radius);
-    }
-}
-
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    // The window server's own calls, without a public header; long stable,
-    // and how apps with a see-through window blur it.
-    fn CGSMainConnectionID() -> *mut std::ffi::c_void;
-    fn CGSSetWindowBackgroundBlurRadius(
-        connection: *mut std::ffi::c_void,
-        window: isize,
-        radius: i64,
-    ) -> i32;
     fn CGWarpMouseCursorPosition(point: NSPoint) -> i32;
     fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
     fn CGSetLocalEventsSuppressionInterval(seconds: f64) -> i32;

@@ -313,8 +313,9 @@ pub enum WindowMaterial {
     Vibrancy,
     /// What lies behind the window, blurred but not tinted: the app's own
     /// background, drawn partly transparent, sets how much of it shows, as
-    /// editors and terminals with a see-through window do. macOS blurs the
-    /// window's backdrop itself; Windows draws Acrylic.
+    /// editors and terminals with a see-through window do. macOS draws its
+    /// under-window blur with the tint stripped off; Windows draws Acrylic.
+    /// Where the user asked the system to reduce transparency, it is opaque.
     Blur,
     /// What lies behind the window as it is, neither blurred nor tinted: the
     /// app's own background alone sets how much shows. A window with nothing
