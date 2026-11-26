@@ -295,9 +295,8 @@ mod tests {
         assert!(bmp.is_empty());
     }
 
-    /// Noto Sans, the subset apps ship.
-    const NOTO: &[u8] =
-        include_bytes!("../../../tools/cli/templates/app/assets/fonts/NotoSans-Regular.ttf");
+    /// Noto Sans, cut to Latin-1.
+    const NOTO: &[u8] = include_bytes!("../../macros/tests/fixtures/NotoSans-Latin.ttf");
 
     /// The rows of `bitmap` holding ink, a row of coverage `limit` or less
     /// counting as empty, as runs of inked rows.

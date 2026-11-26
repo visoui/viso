@@ -7,8 +7,8 @@
 //! other apps, no binary). Each is a Cargo package depending on `viso` at
 //! this CLI's version, or on the framework at `--framework`'s path (a
 //! checkout, or its `crates/viso`), a `Viso.toml`, a message catalog its
-//! views take their text from, an app's font in `assets/fonts/` (so its text
-//! looks the same everywhere, headless snapshots included), and its tests:
+//! views take their text from, an empty `assets/fonts/` for the faces it may
+//! package (until then text draws in the platform's fonts), and its tests:
 //! as created it passes `viso check` and `viso test`.
 //!
 //! The package is named after the directory unless `--name` names it, and
@@ -65,13 +65,6 @@ impl File {
         }
     }
 
-    const fn binary(path: &'static str, bytes: &'static [u8]) -> File {
-        File {
-            path,
-            body: Body::Verbatim(bytes),
-        }
-    }
-
     const fn filled(path: &'static str, text: &'static str) -> File {
         File {
             path,
@@ -86,23 +79,6 @@ macro_rules! template {
     };
 }
 
-macro_rules! template_bytes {
-    ($path:literal) => {
-        include_bytes!(concat!("../../templates/", $path))
-    };
-}
-
-/// The face an app renders its text with, the same on every platform and in
-/// headless snapshots, and its license.
-const FONT: File = File::binary(
-    "assets/fonts/NotoSans-Regular.ttf",
-    template_bytes!("app/assets/fonts/NotoSans-Regular.ttf"),
-);
-const FONT_LICENSE: File = File::verbatim(
-    "assets/fonts/OFL.txt",
-    template!("app/assets/fonts/OFL.txt"),
-);
-
 const CARGO: File = File::filled("Cargo.toml", template!("app/Cargo.toml.in"));
 const GITIGNORE: File = File::verbatim(".gitignore", template!("app/gitignore"));
 const MAIN: File = File::verbatim("src/main.rs", template!("app/src/main.rs"));
@@ -116,8 +92,6 @@ const APP_FILES: &[File] = &[
     APP,
     File::verbatim("src/app.vs", template!("app/src/app.vs")),
     File::verbatim("i18n/en.toml", template!("app/i18n/en.toml")),
-    FONT,
-    FONT_LICENSE,
     File::verbatim(
         "tests/ui/clicks.tape",
         template!("app/tests/ui/clicks.tape"),
@@ -132,8 +106,6 @@ const GAME_FILES: &[File] = &[
     APP,
     File::verbatim("src/app.vs", template!("game/src/app.vs")),
     File::verbatim("i18n/en.toml", template!("game/i18n/en.toml")),
-    FONT,
-    FONT_LICENSE,
     File::verbatim(
         "tests/game/jump.tape",
         template!("game/tests/game/jump.tape"),
@@ -149,8 +121,6 @@ const WEB_FILES: &[File] = &[
     APP,
     File::verbatim("src/app.vs", template!("app/src/app.vs")),
     File::verbatim("i18n/en.toml", template!("app/i18n/en.toml")),
-    FONT,
-    FONT_LICENSE,
     File::verbatim(
         "tests/ui/clicks.tape",
         template!("app/tests/ui/clicks.tape"),
@@ -166,8 +136,10 @@ const LIBRARY_FILES: &[File] = &[
     File::verbatim("i18n/en.toml", template!("library/i18n/en.toml")),
 ];
 
-/// The directories every project starts with, empty.
-const DIRECTORIES: &[&str] = &["assets"];
+/// The directories every project starts with, empty, parents first:
+/// `assets/fonts/` takes the faces the app packages, and while it holds none
+/// text draws in the platform's fonts.
+const DIRECTORIES: &[&str] = &["assets", "assets/fonts"];
 
 fn files(template: Template) -> &'static [File] {
     match template {
@@ -867,12 +839,6 @@ mod tests {
                     matches!(file.body, Body::Filled(_)),
                     "{}",
                     file.path
-                );
-            }
-            if binary {
-                assert!(
-                    paths.iter().any(|p| p.starts_with("assets/fonts/")),
-                    "{template:?}"
                 );
             }
         }

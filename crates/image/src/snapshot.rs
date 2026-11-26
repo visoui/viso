@@ -376,6 +376,31 @@ pub mod golden {
         check(path, &Image::from_bgra8(width, height, bgra), tolerance);
     }
 
+    /// The golden `path` names, for this host's platform: `<stem>-<os>.png`
+    /// beside it, as for a rendering that draws in the platform's fonts.
+    pub fn on_host(path: &Path) -> PathBuf {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        path.with_file_name(format!("{stem}-{}.png", std::env::consts::OS))
+    }
+
+    /// [`check`] against this host's golden ([`on_host`]); a platform that has
+    /// none yet passes, saying so, until `BLESS=1` writes it.
+    #[track_caller]
+    pub fn check_on_host(path: &Path, actual: &Image, tolerance: u8) {
+        let path = on_host(path);
+        if !blessing() && !path.exists() {
+            eprintln!(
+                "no golden {} for this platform; BLESS=1 writes it",
+                path.display()
+            );
+            return;
+        }
+        check(&path, actual, tolerance);
+    }
+
     /// [`check`], returning the departure instead of panicking.
     ///
     /// # Errors

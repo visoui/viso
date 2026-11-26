@@ -11,7 +11,7 @@ use viso::platform::{
 };
 use viso::ui::{NodeId, NodeStore, Role};
 use viso_example_gallery::{Gallery, PAGES};
-use viso_image::snapshot::{Image, compare};
+use viso_image::snapshot::Image;
 
 const STEP: Duration = Duration::from_millis(16);
 const WIN: WindowId = WindowId(1);
@@ -433,18 +433,8 @@ fn the_home_page_matches_its_golden() {
     let (w, h, bgra) = app.pixels().expect("the window has a surface");
     let image = Image::from_bgra8(w, h, &bgra);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/home.png");
-    if std::env::var_os("BLESS").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, image.to_png()).unwrap();
-        return;
-    }
-    let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-        .expect("the golden decodes");
-    let comparison = compare(&golden, &image, 0.0);
-    assert!(
-        comparison.same_size && comparison.differing == 0,
-        "the home page departs from its golden: {comparison:?}"
-    );
+    // Its text draws in the platform's fonts, so each platform has its own.
+    viso_image::snapshot::golden::check_on_host(&path, &image, 0);
 }
 
 /// Renders the pages `PAGE` lists (`buttons` by default), after clicking

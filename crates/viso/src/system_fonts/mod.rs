@@ -11,7 +11,7 @@
 //! | Linux / BSD (not Android)       | fontconfig, loaded at runtime  | `fontconfig`   |
 //! | Android                         | `AFontMatcher`, else `fonts.xml` | `android`    |
 //! | everything else (WASM)          | none — the application's fonts | —              |
-//! | a `headless` or embedded build  | none — the application's fonts | —              |
+//! | an embedded build               | none — the application's fonts | —              |
 //!
 //! Every resolver answers the same question — a face for a role, style,
 //! language and sample run — with the face's own file bytes and collection
@@ -21,9 +21,10 @@
 //! are painted from the face's `COLR` / `CBDT` / `sbix` tables and the platform
 //! raster declines.
 //!
-//! A headless build reads no system font on any target, so what it draws
-//! depends on the project alone; nor does an embedded profile unless built
-//! with `system-fonts` (both are `cfg(viso_no_system_fonts)`).
+//! An embedded profile reads no system font unless built with `system-fonts`
+//! (`cfg(viso_no_system_fonts)`). A headless build reads them as its target
+//! does, behind the application's own: an app that packages every face it
+//! draws in draws the same on every host.
 
 #[cfg(all(target_os = "android", not(viso_no_system_fonts)))]
 mod android;

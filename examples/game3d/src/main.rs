@@ -15,8 +15,8 @@ struct Starfall;
 
 impl Application for Starfall {
     fn new(cx: &mut AppCx) -> Self {
-        // A face of its own, so the HUD draws the same on every host,
-        // headless included.
+        // The faces in `assets/fonts/`, if it holds any; text draws in the
+        // platform's fonts otherwise.
         cx.use_packaged_fonts(viso::packaged_fonts!());
         rigid();
         Starfall

@@ -5,9 +5,9 @@
 //! node and nothing else is rebuilt. The number carries a `Label` role whose
 //! text is the count, so assistive technology reads it as it changes.
 //!
-//! Its text is drawn in the face it carries, `assets/fonts`: Noto Sans cut
-//! down to ASCII and the minus sign, a few kilobytes, so it reads the same
-//! on every platform, in a browser and headless.
+//! Its text draws in the platform's fonts; a face dropped into
+//! `assets/fonts` is packaged into the binary and draws instead, the same on
+//! every platform, in a browser and headless.
 
 use viso::prelude::*;
 use viso::ui::{FontSize, Length, TextStyle};
@@ -16,8 +16,8 @@ struct Counter;
 
 impl Application for Counter {
     fn new(cx: &mut AppCx) -> Self {
-        // Its own face, so the text draws where the system offers none: in a
-        // browser, headless.
+        // The faces in `assets/fonts/`, if it holds any; text draws in the
+        // platform's fonts otherwise.
         cx.use_packaged_fonts(viso::packaged_fonts!());
         Counter
     }
@@ -166,11 +166,10 @@ fn main() {
 mod tests {
     use std::time::Duration;
 
-    use viso_image::snapshot::{Image, compare};
+    use viso_image::snapshot::Image;
 
     /// The launch frame, headless on a host whose windows fill the screen,
-    /// as `golden/counter.png` holds it: the frame a browser tab of the same
-    /// size shows, drawn by WebGPU or by the CPU.
+    /// as `golden/counter-<os>.png` holds it.
     #[test]
     fn the_launch_frame_matches_its_golden() {
         let app = viso::__test_support::drive_scripted_full_screen::<super::Counter>(
@@ -180,17 +179,7 @@ mod tests {
         let (w, h, bgra) = app.pixels().expect("the window has a surface");
         let image = Image::from_bgra8(w, h, &bgra);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/counter.png");
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, image.to_png()).unwrap();
-            return;
-        }
-        let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-            .expect("the golden decodes");
-        let comparison = compare(&golden, &image, 0.0);
-        assert!(
-            comparison.same_size && comparison.differing == 0,
-            "the frame departs from its golden: {comparison:?}"
-        );
+        // Its text draws in the platform's fonts, so each platform has its own.
+        viso_image::snapshot::golden::check_on_host(&path, &image, 0);
     }
 }

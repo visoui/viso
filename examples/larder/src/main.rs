@@ -37,7 +37,7 @@ mod tests {
         RawText, WindowId,
     };
     use viso::ui::{NodeId, NodeStore};
-    use viso_image::snapshot::{Image, compare};
+    use viso_image::snapshot::Image;
 
     const STEP: Duration = Duration::from_millis(16);
     const WIN: WindowId = WindowId(1);
@@ -357,24 +357,14 @@ mod tests {
         );
     }
 
-    /// The recipe list, as `golden/recipes.png` holds it.
+    /// The recipe list, as `golden/recipes-<os>.png` holds it.
     #[test]
     fn the_recipe_list_matches_its_golden() {
         let app = drive(&settle());
         let (w, h, bgra) = app.pixels().expect("the window has a surface");
         let image = Image::from_bgra8(w, h, &bgra);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/recipes.png");
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, image.to_png()).unwrap();
-            return;
-        }
-        let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-            .expect("the golden decodes");
-        let comparison = compare(&golden, &image, 0.0);
-        assert!(
-            comparison.same_size && comparison.differing == 0,
-            "the frame departs from its golden: {comparison:?}"
-        );
+        // Its text draws in the platform's fonts, so each platform has its own.
+        viso_image::snapshot::golden::check_on_host(&path, &image, 0);
     }
 }

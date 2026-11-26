@@ -64,8 +64,8 @@ pub struct Tv {
 
 impl Application for Tv {
     fn new(cx: &mut AppCx) -> Self {
-        // A face of its own, so the page reads the same where the system
-        // offers none, as on the web.
+        // The faces in `assets/fonts/`, if it holds any; text draws in the
+        // platform's fonts otherwise.
         cx.use_packaged_fonts(viso::packaged_fonts!());
         let args: Vec<String> = std::env::args().skip(1).collect();
         let source = args

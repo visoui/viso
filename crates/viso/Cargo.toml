@@ -115,8 +115,8 @@ inspector = ["viso-text/inspector"]
 vulkan = ["viso-gpu/vulkan"]
 # The headless build `viso build headless` and `viso test` make: no window and
 # no device; every window draws through the software raster at a fixed
-# surface, frames step a fixed clock, text resolves through the app's own
-# fonts only and shapes on the frame that asks for it.
+# surface, frames step a fixed clock, and text shapes on the frame that asks
+# for it.
 headless = ["viso-gpu/headless", "viso-view/inspect"]
 # OpenGL ES 3 as the backend on Linux and Android (the embedded-gpu profile).
 gles = ["viso-gpu/gles"]

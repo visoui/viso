@@ -16,8 +16,8 @@ struct Materials;
 
 impl Application for Materials {
     fn new(cx: &mut AppCx) -> Self {
-        // A face of its own, so its text draws the same on every host,
-        // headless included.
+        // The faces in `assets/fonts/`, if it holds any; text draws in the
+        // platform's fonts otherwise.
         cx.use_packaged_fonts(viso::packaged_fonts!());
         Materials
     }
@@ -50,7 +50,7 @@ mod tests {
     use viso::platform::{Modifiers, PointerButtons, PointerPhase, RawEvent, RawPointer, WindowId};
     use viso::render::FrameStats;
     use viso::ui::{NodeId, NodeStore};
-    use viso_image::snapshot::{Image, compare};
+    use viso_image::snapshot::Image;
 
     const STEP: Duration = Duration::from_millis(16);
     const WIN: WindowId = WindowId(1);
@@ -132,25 +132,15 @@ mod tests {
         assert_ne!(early, late, "later frames show the picture moved on");
     }
 
-    /// The gallery's frame, as `golden/materials.png` holds it.
+    /// The gallery's frame, as `golden/materials-<os>.png` holds it.
     #[test]
     fn the_gallery_frame_matches_its_golden() {
         let (app, _) = drive(vec![redraw()], 6);
         let (w, h, bgra) = app.pixels().expect("the window has a surface");
         let image = Image::from_bgra8(w, h, &bgra);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/materials.png");
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, image.to_png()).unwrap();
-            return;
-        }
-        let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-            .expect("the golden decodes");
-        let comparison = compare(&golden, &image, 0.0);
-        assert!(
-            comparison.same_size && comparison.differing == 0,
-            "the frame departs from its golden: {comparison:?}"
-        );
+        // Its text draws in the platform's fonts, so each platform has its own.
+        viso_image::snapshot::golden::check_on_host(&path, &image, 0);
     }
 
     /// Over the moving picture each frame reads the backdrop once per glass,

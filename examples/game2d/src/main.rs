@@ -402,7 +402,7 @@ mod tests {
         );
     }
 
-    /// A run's first catch in a small window, its beats four ticks apart, as `golden/first-catch.png` holds it: the sky, the hollow
+    /// A run's first catch in a small window, its beats four ticks apart, as `golden/first-catch-<os>.png` holds it: the sky, the hollow
     /// drawn flat, the confetti of the catch and the HUD over them.
     #[test]
     fn the_first_catch_matches_its_golden() {
@@ -421,18 +421,8 @@ mod tests {
         let (w, h, bgra) = app.pixels().expect("the window has a surface");
         let image = Image::from_bgra8(w, h, &bgra);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/first-catch.png");
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, image.to_png()).unwrap();
-            return;
-        }
-        let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-            .expect("the golden decodes");
-        let comparison = compare(&golden, &image, 0.0);
-        assert!(
-            comparison.same_size && comparison.differing == 0,
-            "the frame departs from its golden: {comparison:?}"
-        );
+        // Its text draws in the platform's fonts, so each platform has its own.
+        viso_image::snapshot::golden::check_on_host(&path, &image, 0);
     }
 
     #[test]

@@ -6,7 +6,8 @@ pub struct App;
 impl Application for App {
     fn new(cx: &mut AppCx) -> Self {
         // Text renders with the faces in `assets/fonts/`, the same on every
-        // platform and in headless snapshots.
+        // platform and in headless snapshots; while it holds none, in the
+        // platform's fonts.
         cx.use_packaged_fonts(viso::packaged_fonts!());
         App
     }

@@ -172,5 +172,4 @@ Nominatim and Overpass answers read as places.
 ## Credits
 
 Map data and tiles © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
-available under the Open Database Licence. Noto Sans is under the SIL Open
-Font License (`assets/fonts/OFL.txt`).
+available under the Open Database Licence.

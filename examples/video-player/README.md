@@ -181,5 +181,4 @@ Big Buck Bunny, Elephants Dream, Sintel and Tears of Steel are open movies by
 the Blender Foundation (© Blender Foundation, CC BY 3.0,
 <https://www.blender.org/about/projects/>). The streams are public test
 streams hosted by Mux, Unified Streaming, the Internet Archive and the W3C.
-The uploader, counts and comments are made up. Noto Sans is under the SIL
-Open Font License (`assets/fonts/OFL.txt`).
+The uploader, counts and comments are made up.

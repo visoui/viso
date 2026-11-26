@@ -121,12 +121,10 @@ fn main() {
         _ => {}
     }
 
-    // The platform's fonts back the app's own unless the build is headless (what
-    // it draws depends on the project alone) or embedded without
-    // `system-fonts`.
+    // The platform's fonts back the app's own unless the build is embedded
+    // without `system-fonts`.
     println!("cargo::rustc-check-cfg=cfg(viso_no_system_fonts)");
-    let system_fonts =
-        !(headless || (footprint.starts_with("embedded") && !feature("system-fonts")));
+    let system_fonts = !(footprint.starts_with("embedded") && !feature("system-fonts"));
     if !system_fonts {
         println!("cargo::rustc-cfg=viso_no_system_fonts");
     }

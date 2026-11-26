@@ -1,6 +1,7 @@
 # Font fixtures
 
-Both fonts are under the SIL Open Font License 1.1 ([OFL.txt](OFL.txt)).
+Both fonts are under the SIL Open Font License 1.1
+(<https://openfontlicense.org>).
 
 - `NotoSans-Latin.ttf` — Noto Sans cut to Latin-1 and a few quotes.
   Copyright 2022 The Noto Project Authors

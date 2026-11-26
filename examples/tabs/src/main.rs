@@ -19,8 +19,8 @@ struct Tabs;
 
 impl Application for Tabs {
     fn new(cx: &mut AppCx) -> Self {
-        // A face of its own, so its text draws the same on every host,
-        // headless included.
+        // The faces in `assets/fonts/`, if it holds any; text draws in the
+        // platform's fonts otherwise.
         cx.use_packaged_fonts(viso::packaged_fonts!());
         Tabs
     }
@@ -55,7 +55,7 @@ mod tests {
     use viso::__test_support::{DrivenApp, drive_scripted_frames};
     use viso::platform::{Modifiers, PointerButtons, PointerPhase, RawEvent, RawPointer, WindowId};
     use viso::ui::{NodeId, NodeStore, Palette, Role};
-    use viso_image::snapshot::{Image, compare};
+    use viso_image::snapshot::Image;
 
     const STEP: Duration = Duration::from_millis(16);
     const WIN: WindowId = WindowId(1);
@@ -321,24 +321,14 @@ mod tests {
         );
     }
 
-    /// The window as `golden/tabs.png` holds it.
+    /// The window as `golden/tabs-<os>.png` holds it.
     #[test]
     fn the_window_matches_its_golden() {
         let app = launch();
         let (w, h, bgra) = app.pixels().expect("the window has a surface");
         let image = Image::from_bgra8(w, h, &bgra);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/tabs.png");
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, image.to_png()).unwrap();
-            return;
-        }
-        let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-            .expect("the golden decodes");
-        let comparison = compare(&golden, &image, 0.0);
-        assert!(
-            comparison.same_size && comparison.differing == 0,
-            "the frame departs from its golden: {comparison:?}"
-        );
+        // Its text draws in the platform's fonts, so each platform has its own.
+        viso_image::snapshot::golden::check_on_host(&path, &image, 0);
     }
 }

@@ -75,21 +75,25 @@ fn expand_dir(
     bake: &Bake,
 ) -> syn::Result<TokenStream> {
     let span = dir.as_ref().map_or_else(Span::call_site, LitStr::span);
+    // A named directory must exist; the default one may be absent (git keeps
+    // no empty directory), which packages nothing.
+    let named = dir.is_some();
     let relative = dir.map_or_else(|| DEFAULT_DIR.to_owned(), |dir| dir.value());
     let root = manifest_dir(span)?.join(&relative);
-    if !root.is_dir() {
+    let mut files = Vec::new();
+    if root.is_dir() {
+        collect(&root, &mut files).map_err(|error| {
+            syn::Error::new(
+                span,
+                format!("packaged_fonts!: cannot read `{}`: {error}", root.display()),
+            )
+        })?;
+    } else if named {
         return Err(syn::Error::new(
             span,
             format!("packaged_fonts!: no font directory at `{}`", root.display()),
         ));
     }
-    let mut files = Vec::new();
-    collect(&root, &mut files).map_err(|error| {
-        syn::Error::new(
-            span,
-            format!("packaged_fonts!: cannot read `{}`: {error}", root.display()),
-        )
-    })?;
     files.sort();
 
     // The variables are read through `option_env!` too, so rustc records them
@@ -600,7 +604,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_directory_is_an_error() {
+    fn a_missing_default_directory_packages_nothing() {
+        // This crate has no `assets/fonts/`.
+        let tokens = expand_dir(None, None, &Bake::new(None, None).unwrap()).unwrap();
+        assert!(!tokens.to_string().contains("include_bytes"), "{tokens}");
+    }
+
+    #[test]
+    fn a_missing_named_directory_is_an_error() {
         let error = expand_dir(
             Some(LitStr::new("/nonexistent/viso/fonts", Span::call_site())),
             None,

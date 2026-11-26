@@ -435,7 +435,7 @@ mod tests {
         let mut paths: Vec<String> = [
             "crates/text/tests/fixtures/DejaVuSans-subset.ttf",
             "crates/text/tests/fixtures/RobotoVF-subset.ttf",
-            "examples/gallery/assets/fonts/NotoSans-Regular.ttf",
+            "crates/macros/tests/fixtures/NotoSans-Latin.ttf",
             "examples/gallery/assets/fonts/NotoSans-Italic.ttf",
             "examples/gallery/assets/fonts/LiberationMono-Regular.ttf",
         ]
@@ -543,7 +543,7 @@ mod tests {
     fn a_face_that_kerns_shapes_most_ascii_pairwise() {
         let bytes = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/gallery/assets/fonts/NotoSans-Regular.ttf"
+            "/../macros/tests/fixtures/NotoSans-Latin.ttf"
         ))
         .unwrap();
         let face = rustybuzz::Face::from_slice(&bytes, 0).unwrap();

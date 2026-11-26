@@ -37,7 +37,7 @@ mod tests {
         RawText, WindowId,
     };
     use viso::ui::{NodeId, NodeStore};
-    use viso_image::snapshot::{Image, compare};
+    use viso_image::snapshot::Image;
 
     const STEP: Duration = Duration::from_millis(16);
     const WIN: WindowId = WindowId(1);
@@ -301,25 +301,15 @@ mod tests {
         assert!(shows(&app, "通讯录") && shows(&app, "按住说话"));
     }
 
-    /// The chats beside the open conversation, as `golden/chats.png` holds
+    /// The chats beside the open conversation, as `golden/chats-<os>.png` holds
     /// them.
     #[test]
     fn the_chats_match_their_golden() {
         let app = drive(&settle());
         let image = png(&app);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("golden/chats.png");
-        if std::env::var_os("BLESS").is_some() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, image.to_png()).unwrap();
-            return;
-        }
-        let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-            .expect("the golden decodes");
-        let comparison = compare(&golden, &image, 0.0);
-        assert!(
-            comparison.same_size && comparison.differing == 0,
-            "the frame departs from its golden: {comparison:?}"
-        );
+        // Its text draws in the platform's fonts, so each platform has its own.
+        viso_image::snapshot::golden::check_on_host(&path, &image, 0);
     }
 
     /// With `VCALL_SHOTS` naming a directory, the app at each size class,
