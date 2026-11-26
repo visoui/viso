@@ -1042,6 +1042,11 @@ pub struct NodeStore {
     draggable_regions: Vec<NodeId>,
     /// Cold: the maximize button a self-drawn caption drew, if any.
     maximize_button: Option<NodeId>,
+    /// Cold: the window's chrome facts, as the facade last learned them: who
+    /// draws the chrome and the room the OS window buttons take. Every build
+    /// over the store reads them, the widgets a view mounts later included.
+    /// A window's fact, so a structural rebuild keeps it.
+    window_chrome: ChromeContext,
     /// Cold: the UI tasks handlers spawned, each owned by the node whose
     /// handler spawned it. Empty in the common tree, and then no free or frame
     /// touches it.
@@ -3239,6 +3244,10 @@ impl NodeStore {
     /// call within one build idempotent). The facade reads
     /// [`draggable_regions`](Self::draggable_regions) after layout.
     pub fn push_draggable_region(&mut self, id: NodeId) {
+        // Regions whose nodes were freed since go, so a view that mounts and
+        // unmounts its draggable band keeps a list of live ones.
+        let arena = &self.arena;
+        self.draggable_regions.retain(|&r| arena.is_live(r));
         if !self.arena.is_live(id) || self.draggable_regions.contains(&id) {
             return;
         }
@@ -3252,6 +3261,19 @@ impl NodeStore {
     #[inline]
     pub fn draggable_regions(&self) -> &[NodeId] {
         &self.draggable_regions
+    }
+
+    /// The window's chrome facts: who draws the chrome and the room the OS
+    /// window buttons take. `(Native, None)` until the facade sets them.
+    #[inline]
+    pub fn window_chrome(&self) -> ChromeContext {
+        self.window_chrome
+    }
+
+    /// Records the window's chrome facts, for the builds that read them.
+    #[inline]
+    pub fn set_window_chrome(&mut self, chrome: ChromeContext) {
+        self.window_chrome = chrome;
     }
 
     /// Note `id` as the maximize button a self-drawn caption drew.
@@ -8156,12 +8178,6 @@ pub struct BuildCx<'a> {
     /// the enclosing grid's tables (or `None`) on exit, so nested grids resolve
     /// against their own names. `None` outside any grid.
     grid_names: Option<Box<GridNames>>,
-    /// Per-window chrome facts for a caption widget, seeded only on the facade's
-    /// build path through [`with_chrome`](Self::with_chrome). Defaults to
-    /// `(Native, None)` for every other cx (node-only, child-body, tests), so a
-    /// caption authored outside a self-drawn-chrome window reads a sane default.
-    /// Cold and `Copy` — read once at build to choose the caption's structure.
-    chrome: ChromeContext,
     /// The tree root, set by the first declared node.
     root: Option<NodeId>,
 }
@@ -8200,7 +8216,6 @@ impl<'a> BuildCx<'a> {
             stack: Vec::new(),
             pending_placement: None,
             grid_names: None,
-            chrome: ChromeContext::default(),
             root: None,
         }
     }
@@ -8226,7 +8241,6 @@ impl<'a> BuildCx<'a> {
             stack: Vec::new(),
             pending_placement: None,
             grid_names: None,
-            chrome: ChromeContext::default(),
             root: None,
         }
     }
@@ -8256,7 +8270,6 @@ impl<'a> BuildCx<'a> {
             stack: vec![parent],
             pending_placement: None,
             grid_names: None,
-            chrome: ChromeContext::default(),
             root: None,
         }
     }
@@ -8279,24 +8292,22 @@ impl<'a> BuildCx<'a> {
 
     /// Seed the per-window chrome facts a caption widget reads at build time,
     /// returning the cx so the facade can chain it after
-    /// [`with_reactive`](Self::with_reactive). Only the facade calls this — it
-    /// holds the platform seam that resolves the [`ChromeContext`] — so every
-    /// other build path keeps the `(Native, None)` default. A builder-style
-    /// setter rather than a constructor parameter, so existing `with_reactive`
-    /// call sites (tests, docs, the node-only path) need no change.
+    /// [`with_reactive`](Self::with_reactive). They are the store's
+    /// ([`NodeStore::set_window_chrome`]), so every later build over it, a
+    /// widget a view mounts included, reads them too.
     #[inline]
-    pub fn with_chrome(mut self, chrome: ChromeContext) -> Self {
-        self.chrome = chrome;
+    pub fn with_chrome(self, chrome: ChromeContext) -> Self {
+        self.store.set_window_chrome(chrome);
         self
     }
 
-    /// The per-window chrome facts seeded for this build (default `(Native,
-    /// None)` when unseeded). A caption widget reads this to choose whether to
-    /// reserve a leading spacer for native OS buttons or to draw its own —
-    /// driven by the data contract, not `target_os`.
+    /// The window's chrome facts (default `(Native, None)` when the facade set
+    /// none). A caption widget reads this to choose whether to reserve a
+    /// leading spacer for native OS buttons or to draw its own — driven by the
+    /// data contract, not `target_os`.
     #[inline]
     pub fn chrome(&self) -> ChromeContext {
-        self.chrome
+        self.store.window_chrome()
     }
 
     /// Whether the cx holds the reactive stores: what it builds may allocate

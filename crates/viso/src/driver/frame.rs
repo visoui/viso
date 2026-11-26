@@ -1167,6 +1167,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         // no-op.
         if let Some(ws) = self.window_mut(window) {
             ws.chrome_buttons = Some(buttons_rect);
+            // Builds from here on, a widget a view mounts later included,
+            // read the box as it is now.
+            let chrome = super::window_state::chrome_context(ws.chrome, ws.chrome_buttons);
+            ws.store.set_window_chrome(chrome);
         }
     }
 

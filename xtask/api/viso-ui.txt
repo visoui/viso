@@ -867,6 +867,7 @@ impl NodeStore :: pub fn set_video_mirror(&mut self, id: NodeId, mirror: Option<
 impl NodeStore :: pub fn set_video_playing(&mut self, id: NodeId, playing: bool)
 impl NodeStore :: pub fn set_viewer(&mut self, id: NodeId, limits: Option<ViewerLimits>)
 impl NodeStore :: pub fn set_wheel_across(&mut self, id: NodeId, takes: bool)
+impl NodeStore :: pub fn set_window_chrome(&mut self, chrome: ChromeContext)
 impl NodeStore :: pub fn settle_frame_clients(&mut self, states: &mut StateStore)
 impl NodeStore :: pub fn shaders(&self) -> &ShaderSlots
 impl NodeStore :: pub fn shadow(&self, id: NodeId) -> Option<Shadow>
@@ -994,6 +995,7 @@ impl NodeStore :: pub fn watch_on( &mut self, id: NodeId, subject: NodeId, kinds
 impl NodeStore :: pub fn wears_focus_ring(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn wheel_across(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn wheel_sample(&self) -> Option<WheelSample>
+impl NodeStore :: pub fn window_chrome(&self) -> ChromeContext
 impl NodeStore :: pub fn window_fullscreen(&self) -> bool
 impl NodeStore :: pub fn window_fullscreen_changed(&mut self, on: bool)
 impl NodeStore :: pub fn with_fixed_capacity(capacity: u32) -> Self
@@ -1461,7 +1463,7 @@ impl<'a> BuildCx<'a> :: pub fn virtual_list( &mut self, style: VirtualListStyle,
 impl<'a> BuildCx<'a> :: pub fn virtual_list_keyed( &mut self, style: VirtualListStyle, item_count: usize, key_of: impl Fn(usize) -> crate::virtual_list::ItemKey + 'static, item: impl FnMut(usize, &mut BuildCx<'_>) + 'static, ) -> Handle
 impl<'a> BuildCx<'a> :: pub fn watch( &mut self, handle: Handle, kinds: crate::notice::NoticeKinds, handler: crate::notice::NoticeHandler, )
 impl<'a> BuildCx<'a> :: pub fn wheel_across(&mut self, handle: Handle, takes: bool) -> Handle
-impl<'a> BuildCx<'a> :: pub fn with_chrome(mut self, chrome: ChromeContext) -> Self
+impl<'a> BuildCx<'a> :: pub fn with_chrome(self, chrome: ChromeContext) -> Self
 impl<'a> BuildCx<'a> :: pub fn with_lists(mut self, lists: &'a mut crate::virtual_list::VirtualLists) -> Self
 impl<'a> BuildCx<'a> :: pub fn with_parent( store: &'a mut NodeStore, states: &'a mut StateStore, bindings: &'a mut BindingTable, parent: NodeId, ) -> Self
 impl<'a> BuildCx<'a> :: pub fn with_reactive( store: &'a mut NodeStore, states: &'a mut StateStore, bindings: &'a mut BindingTable, lists: &'a mut crate::virtual_list::VirtualLists, text_edits: &'a mut crate::text_edit::TextEdits, projectors: &'a mut SemanticProjector, ) -> Self

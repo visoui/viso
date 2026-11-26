@@ -72,6 +72,7 @@ impl WindowState {
             dpi: 1.0,
             chrome_buttons: None,
             draggable_cache: Vec::new(),
+            draggable_scratch: Vec::new(),
             maximize_cache: None,
             chrome: WindowChrome::Native,
             see_through: false,
@@ -250,20 +251,7 @@ impl WindowState {
                 &mut ws.text_edits,
                 &mut ws.projectors,
             )
-            .with_chrome(ChromeContext {
-                chrome: ws.chrome,
-                buttons_width: ws.chrome_buttons.map(|r| r.width as f32),
-                // Derive the caption height the OS traffic lights want from their
-                // measured box: `ceil(top_inset * 2 + box_height)` centers the
-                // fixed-size buttons vertically in the bar. The buttons don't zoom,
-                // so the bar must wrap *them* — not a self-chosen constant that may
-                // fall short of (or overshoot) the traffic-light region. `None`
-                // when no native box was reported, letting the caption keep its own
-                // fixed height for the self-drawn (Windows/Linux/headless) case.
-                buttons_height: ws
-                    .chrome_buttons
-                    .map(|r| (r.y * 2.0 + r.height).ceil() as f32),
-            });
+            .with_chrome(chrome_context(ws.chrome, ws.chrome_buttons));
             ws.root = build(&mut build_cx);
         }
 
@@ -1629,7 +1617,23 @@ impl WindowState {
     }
 
     pub(crate) fn draggable_regions_changed(&mut self) -> bool {
-        let regions = self.store.draggable_regions();
+        // A region whose node is gone or hidden drags nothing.
+        let store = &self.store;
+        let mut regions = std::mem::take(&mut self.draggable_scratch);
+        regions.clear();
+        regions.extend(
+            store
+                .draggable_regions()
+                .iter()
+                .copied()
+                .filter(|&id| store.arena().is_live(id) && store.shows(id)),
+        );
+        let changed = self.draggable_regions_differ(&regions);
+        self.draggable_scratch = regions;
+        changed
+    }
+
+    fn draggable_regions_differ(&mut self, regions: &[NodeId]) -> bool {
         // Fast exit shared by every window without a self-drawn caption: nothing
         // registered and nothing cached means no work and no push.
         if regions.is_empty() && self.draggable_cache.is_empty() {
@@ -1812,6 +1816,23 @@ fn cpu_frames() -> bool {
 ///
 /// Runs once per window build (the tree is never wholly rebuilt), so the wrap is
 /// a cold, build-time cost. Returns the window root.
+/// The chrome facts a build reads: who draws the chrome, and the room the
+/// OS window buttons in `buttons` take.
+pub(crate) fn chrome_context(chrome: WindowChrome, buttons: Option<LogicalRect>) -> ChromeContext {
+    ChromeContext {
+        chrome,
+        buttons_width: buttons.map(|r| r.width as f32),
+        // Derive the caption height the OS traffic lights want from their
+        // measured box: `ceil(top_inset * 2 + box_height)` centers the
+        // fixed-size buttons vertically in the bar. The buttons don't zoom,
+        // so the bar must wrap *them* — not a self-chosen constant that may
+        // fall short of (or overshoot) the traffic-light region. `None`
+        // when no native box was reported, letting the caption keep its own
+        // fixed height for the self-drawn (Windows/Linux/headless) case.
+        buttons_height: buttons.map(|r| (r.y * 2.0 + r.height).ceil() as f32),
+    }
+}
+
 pub(crate) fn wrap_root_with_caption(
     cx: &mut BuildCx<'_>,
     title: &str,
