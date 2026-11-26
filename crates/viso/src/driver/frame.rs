@@ -1567,6 +1567,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             }
             FramePhase::FlushStateTransactions => {
                 self.apply_scheme_asks(cx);
+                self.apply_material_asks(cx);
                 for ws in &mut self.windows {
                     // Flush this frame's one transaction — the handlers',
                     // continuations', dev patches' and animations' writes —

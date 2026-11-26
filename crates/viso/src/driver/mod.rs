@@ -852,4 +852,37 @@ impl<A: Application> AppDriver<A> {
             viso_ui::adaptive::ColorScheme::Dark => viso_platform::ColorScheme::Dark,
         }));
     }
+
+    /// Shows the window material the views asked for since the last frame
+    /// behind every window, each drawn whole again over what it shows now.
+    pub(crate) fn apply_material_asks(&mut self, cx: &mut viso_runtime::RuntimeCx<'_>) {
+        use viso_behavior::native::WindowMaterial as Asked;
+        use viso_platform::WindowMaterial as Shown;
+        let Some(asked) = self.appearance.take_material() else {
+            return;
+        };
+        let material = match asked {
+            Asked::None => Shown::None,
+            Asked::Mica => Shown::Mica,
+            Asked::MicaAlt => Shown::MicaAlt,
+            Asked::Acrylic => Shown::Acrylic,
+            Asked::Vibrancy => Shown::Vibrancy,
+            Asked::Blur => Shown::Blur,
+            Asked::Transparent => Shown::Transparent,
+        };
+        for ws in &mut self.windows {
+            let see_through = cx.set_window_material(ws.window, material) != Shown::None;
+            if see_through == ws.see_through {
+                continue;
+            }
+            // Frames clear to the material or to the theme's background now.
+            ws.see_through = see_through;
+            if let Some(gpu) = &mut ws.gpu {
+                gpu.renderer.damage_all();
+            }
+            if let Some(root) = ws.root {
+                ws.store.mark_dirty(root, viso_ui::DirtyClass::PAINT);
+            }
+        }
+    }
 }

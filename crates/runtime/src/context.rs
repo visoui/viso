@@ -283,6 +283,17 @@ impl<'a> RuntimeCx<'a> {
             .map_or(viso_platform::WindowMaterial::None, |w| w.material())
     }
 
+    /// Show `material` behind `window` from now on, answering the material
+    /// it shows after: see
+    /// [`PlatformApp::set_window_material`](viso_platform::PlatformApp::set_window_material).
+    pub fn set_window_material(
+        &mut self,
+        window: WindowId,
+        material: viso_platform::WindowMaterial,
+    ) -> viso_platform::WindowMaterial {
+        self.app.set_window_material(window, material)
+    }
+
     /// Replace what the system clipboard holds with `data`.
     pub fn set_clipboard(&mut self, data: viso_platform::ClipboardData) {
         self.app.set_clipboard(data);

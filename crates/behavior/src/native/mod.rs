@@ -62,7 +62,9 @@ pub use registry::{
     NativeEntry, NativeTraitEntry, NativeTypeEntry, NativeVariant, NativeWidgetEntry, Natives,
     SchemaConflict,
 };
-pub use standard::{Appearance, Clipboard, STANDARD, STANDARD_NAMES, Stopwatch, standard_name};
+pub use standard::{
+    Appearance, Clipboard, STANDARD, STANDARD_NAMES, Stopwatch, WindowMaterial, standard_name,
+};
 
 /// Each standard library by its Rust name ([`STANDARD_NAMES`]), for the code
 /// a view compiles into to name only the libraries its module calls.

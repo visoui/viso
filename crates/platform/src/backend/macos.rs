@@ -73,7 +73,7 @@ use objc2_app_kit::{
     NSScrollerStyle, NSSystemColorsDidChangeNotification, NSTextInputClient, NSTrackingArea,
     NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -727,31 +727,31 @@ impl PlatformApp for MacApp {
             Some(_) => WindowMaterial::None,
             None => config.material,
         };
-        match material_view(self.mtm, material, content_rect) {
-            // No material: the window is clear, and for a blur, once it is
-            // on screen the window server blurs what lies behind it.
-            None if matches!(material, WindowMaterial::Blur | WindowMaterial::Transparent) => {
+        // A window over a material is clear, its content view in a plain
+        // container that follows the window's size, over a visual effect
+        // view when the material is one. The window server blurs what lies
+        // behind a blurred one once it is on screen.
+        let (container, effect) = match material {
+            WindowMaterial::None => {
                 window.setContentView(Some(&view));
-                window.setOpaque(false);
-                window.setBackgroundColor(Some(&NSColor::clearColor()));
+                (None, None)
             }
-            // The material fills the window under the content view, both in
-            // a plain container that follows the window's size.
-            Some(effect) => {
+            _ => {
                 let container = NSView::initWithFrame(NSView::alloc(self.mtm), content_rect);
-                let fill = NSAutoresizingMaskOptions::ViewWidthSizable
-                    | NSAutoresizingMaskOptions::ViewHeightSizable;
-                effect.setAutoresizingMask(fill);
-                view.setAutoresizingMask(fill);
-                container.addSubview(&effect);
+                let effect =
+                    effect_material(material).map(|m| effect_view(self.mtm, m, content_rect));
+                if let Some(effect) = &effect {
+                    container.addSubview(effect);
+                }
+                view.setAutoresizingMask(FILL);
                 container.addSubview(&view);
                 window.setContentView(Some(&container));
                 // The Metal layer follows the window's opacity.
                 window.setOpaque(false);
                 window.setBackgroundColor(Some(&NSColor::clearColor()));
+                (Some(container), effect)
             }
-            None => window.setContentView(Some(&view)),
-        }
+        };
         if let (Some(e), Some(_)) = (&emulated, &pixels) {
             let (w, h) = panel_points(e.size, e.zoom, backing);
             window.setContentSize(NSSize::new(w, h));
@@ -761,7 +761,7 @@ impl PlatformApp for MacApp {
 
         window.makeKeyAndOrderFront(None);
         if material == WindowMaterial::Blur {
-            blur_behind(&window);
+            blur_behind(&window, BLUR_RADIUS);
         }
 
         // Self-drawn chrome: report the initial traffic-light geometry so the app
@@ -800,6 +800,8 @@ impl PlatformApp for MacApp {
             access,
             pixels,
             material,
+            container,
+            effect,
             link,
         });
         // The first frame is scheduled by the runtime after launch (paired with a
@@ -1073,6 +1075,49 @@ impl PlatformApp for MacApp {
         shell::set_badge(self.mtm, badge);
     }
 
+    fn set_window_material(
+        &mut self,
+        window: WindowId,
+        material: WindowMaterial,
+    ) -> WindowMaterial {
+        let mtm = self.mtm;
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == window) else {
+            return WindowMaterial::None;
+        };
+        // An opaque window has nothing to show a material through.
+        let Some(container) = &w.container else {
+            return w.material;
+        };
+        match effect_material(material) {
+            Some(kind) => {
+                let effect = w.effect.get_or_insert_with(|| {
+                    let effect = effect_view(mtm, kind, container.bounds());
+                    container.addSubview_positioned_relativeTo(
+                        &effect,
+                        NSWindowOrderingMode::Below,
+                        Some(&w.content_view),
+                    );
+                    effect
+                });
+                effect.setMaterial(kind);
+            }
+            None => {
+                if let Some(effect) = w.effect.take() {
+                    effect.removeFromSuperview();
+                }
+            }
+        }
+        let radius = match material {
+            WindowMaterial::Blur => BLUR_RADIUS,
+            _ => 0,
+        };
+        if radius > 0 || w.material == WindowMaterial::Blur {
+            blur_behind(&w.window, radius);
+        }
+        w.material = material;
+        material
+    }
+
     fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
         // SAFETY: the appearance names are immutable AppKit constants.
         let name = scheme.map(|scheme| unsafe {
@@ -1237,6 +1282,11 @@ pub struct MacWindow {
     chrome: WindowChrome,
     /// The material shown behind the content view.
     material: WindowMaterial,
+    /// What holds the content view of a window opened over a material, and
+    /// the visual effect view under it while the material is one; none for
+    /// an opaque window.
+    container: Option<Retained<NSView>>,
+    effect: Option<Retained<NSVisualEffectView>>,
     /// The content view's accessibility adapter.
     access: MacAccess,
     /// The frames of a CPU-drawn window.
@@ -2169,26 +2219,35 @@ fn traffic_lights_geom(window: &NSWindow) -> Option<LogicalRect> {
     traffic_lights_in(window, &content)
 }
 
-/// The visual effect view that draws `material` behind a window's content
-/// of `frame`, following the window's active state: none for no material
+/// How a window's content view and what holds it follow the window's size.
+const FILL: NSAutoresizingMaskOptions =
+    NSAutoresizingMaskOptions::ViewWidthSizable.union(NSAutoresizingMaskOptions::ViewHeightSizable);
+
+/// The visual effect material that draws `material`: none for no material
 /// or a clear window, which the window server shows as it is or blurred.
-fn material_view(
+fn effect_material(material: WindowMaterial) -> Option<NSVisualEffectMaterial> {
+    match material {
+        WindowMaterial::None | WindowMaterial::Blur | WindowMaterial::Transparent => None,
+        WindowMaterial::Mica => Some(NSVisualEffectMaterial::UnderWindowBackground),
+        WindowMaterial::MicaAlt => Some(NSVisualEffectMaterial::WindowBackground),
+        WindowMaterial::Acrylic => Some(NSVisualEffectMaterial::Popover),
+        WindowMaterial::Vibrancy => Some(NSVisualEffectMaterial::Sidebar),
+    }
+}
+
+/// A visual effect view of `material` filling `frame`, behind the window,
+/// following the window's active state.
+fn effect_view(
     mtm: MainThreadMarker,
-    material: WindowMaterial,
+    material: NSVisualEffectMaterial,
     frame: NSRect,
-) -> Option<Retained<NSVisualEffectView>> {
-    let material = match material {
-        WindowMaterial::None | WindowMaterial::Blur | WindowMaterial::Transparent => return None,
-        WindowMaterial::Mica => NSVisualEffectMaterial::UnderWindowBackground,
-        WindowMaterial::MicaAlt => NSVisualEffectMaterial::WindowBackground,
-        WindowMaterial::Acrylic => NSVisualEffectMaterial::Popover,
-        WindowMaterial::Vibrancy => NSVisualEffectMaterial::Sidebar,
-    };
+) -> Retained<NSVisualEffectView> {
     let effect = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
     effect.setMaterial(material);
     effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
     effect.setState(NSVisualEffectState::FollowsWindowActiveState);
-    Some(effect)
+    effect.setAutoresizingMask(FILL);
+    effect
 }
 
 /// The traffic lights' box in `content`'s (flipped, top-left) space.
@@ -3701,13 +3760,13 @@ impl VisoContentView {
 /// points.
 const BLUR_RADIUS: i64 = 80;
 
-/// Has the window server blur what lies behind `window`, which must be on
-/// screen to have a number.
-fn blur_behind(window: &NSWindow) {
+/// Has the window server blur what lies behind `window` by `radius`, or
+/// not at all with 0; the window must be on screen to have a number.
+fn blur_behind(window: &NSWindow, radius: i64) {
     // SAFETY: the connection is this process's own and the window number
     // names a live window of it; the call only sets a window attribute.
     unsafe {
-        CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), window.windowNumber(), BLUR_RADIUS);
+        CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), window.windowNumber(), radius);
     }
 }
 

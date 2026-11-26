@@ -794,6 +794,7 @@ impl PlatformApp for WinApp {
             state,
             access,
             material,
+            see_through: config.material != WindowMaterial::None,
         });
         Ok(id)
     }
@@ -963,6 +964,30 @@ impl PlatformApp for WinApp {
         }
     }
 
+    fn set_window_material(
+        &mut self,
+        window: WindowId,
+        material: WindowMaterial,
+    ) -> WindowMaterial {
+        let Some(w) = self.windows.iter_mut().find(|w| w.state.id == window) else {
+            return WindowMaterial::None;
+        };
+        if !w.see_through {
+            return w.material;
+        }
+        let hwnd = w.state.hwnd.get();
+        w.material = match material {
+            // No backdrop; the app's frames fill the window again.
+            WindowMaterial::None => {
+                system::set_material(hwnd, WindowMaterial::Transparent);
+                WindowMaterial::None
+            }
+            _ if system::set_material(hwnd, material) => material,
+            _ => WindowMaterial::None,
+        };
+        w.material
+    }
+
     fn set_badge(&mut self, badge: Option<&crate::AppBadge>) {
         let (shown, windows) = {
             let q = self.shared.borrow();
@@ -1098,6 +1123,9 @@ pub struct WinWindow {
     access: accesskit_windows::SubclassingAdapter,
     /// The material DWM shows behind it.
     material: WindowMaterial,
+    /// Whether it was opened over a material, with no redirection surface:
+    /// only such a window can show one later.
+    see_through: bool,
 }
 
 impl Window for WinWindow {

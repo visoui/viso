@@ -1,4 +1,5 @@
-//! The scheme the `viso::appearance` natives ask the app to draw in.
+//! The scheme the `viso::appearance` natives ask the app to draw in, and the
+//! material they ask it to show behind its windows.
 //!
 //! The app installs a [`HostAppearance`]; every view host built after gets
 //! an appearance service forwarding into it. An ask waits there until the
@@ -7,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use viso_behavior::native::Appearance;
+use viso_behavior::native::{Appearance, WindowMaterial};
 use viso_ui::adaptive::ColorScheme;
 
 thread_local! {
@@ -28,10 +29,12 @@ pub(crate) fn service() -> Option<Box<dyn Appearance>> {
     })
 }
 
-/// The scheme views asked for between the app's frames.
+/// The scheme and the window material views asked for between the app's
+/// frames.
 #[derive(Debug, Default)]
 pub struct HostAppearance {
     asked: Cell<Option<Option<ColorScheme>>>,
+    material: Cell<Option<WindowMaterial>>,
 }
 
 impl HostAppearance {
@@ -39,6 +42,11 @@ impl HostAppearance {
     /// `Some(None)` to follow the system again.
     pub fn take_asked(&self) -> Option<Option<ColorScheme>> {
         self.asked.take()
+    }
+
+    /// The window material asked since the last call, the last ask winning.
+    pub fn take_material(&self) -> Option<WindowMaterial> {
+        self.material.take()
     }
 }
 
@@ -48,5 +56,9 @@ struct Shared(Rc<HostAppearance>);
 impl Appearance for Shared {
     fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
         self.0.asked.set(Some(scheme));
+    }
+
+    fn set_window_material(&mut self, material: WindowMaterial) {
+        self.0.material.set(Some(material));
     }
 }

@@ -294,11 +294,26 @@ pub trait Appearance {
     /// Asks the app to draw every window in `scheme`, or with `None` in the
     /// system's scheme again.
     fn set_color_scheme(&mut self, scheme: Option<ColorScheme>);
+
+    /// Asks the app to show `material` behind its windows.
+    fn set_window_material(&mut self, material: WindowMaterial);
+}
+
+crate::schema_enum! {
+    /// What the system shows behind a window where the app draws nothing:
+    /// nothing but the app's background, one of the system's materials, or
+    /// the desktop behind, blurred or as it is. A window opened opaque stays
+    /// opaque, as it does where the platform draws no material.
+    WindowMaterial = "viso::appearance::WindowMaterial" {
+        None = "none", Mica = "mica", MicaAlt = "mica_alt", Acrylic = "acrylic",
+        Vibrancy = "vibrancy", Blur = "blur", Transparent = "transparent",
+    }
 }
 
 /// The scheme the app draws in: `prefer_light()` and `prefer_dark()` hold
 /// it whatever the system's, `follow_system()` lets it follow the system
 /// again. `env.color_scheme` reads the scheme in effect.
+/// `set_window_material(m)` shows `m` behind the app's windows.
 pub static APPEARANCE: NativeLibrary = NativeLibrary {
     path: "viso::appearance",
     version: 1,
@@ -315,8 +330,15 @@ pub static APPEARANCE: NativeLibrary = NativeLibrary {
             cx.service::<Box<dyn Appearance>>()?.set_color_scheme(None);
             Ok(())
         }),
+        crate::native!(action "set_window_material" |cx, material: WindowMaterial| -> () {
+            cx.service::<Box<dyn Appearance>>()?.set_window_material(material);
+            Ok(())
+        }),
     ],
-    types: &[],
+    types: &[NativeType::enumeration(
+        "WindowMaterial",
+        WindowMaterial::VARIANTS,
+    )],
     traits: &[],
     derives: &[],
     widgets: &[],

@@ -218,6 +218,20 @@ pub trait PlatformApp {
         let _ = scheme;
     }
 
+    /// Show `material` behind `window` from now on, and answer the material
+    /// it shows after: a window opened over a material takes any other, or
+    /// none and the app's own background; one opened opaque stays opaque,
+    /// as it does where the platform draws no material.
+    fn set_window_material(
+        &mut self,
+        window: WindowId,
+        material: WindowMaterial,
+    ) -> WindowMaterial {
+        let _ = material;
+        self.window(window)
+            .map_or(WindowMaterial::None, |w| w.material())
+    }
+
     /// Declare where `window`'s self-drawn caption draws its maximize
     /// button, in logical points, or that it draws none. A backend whose OS
     /// offers more over that button (Windows 11 shows its snap layouts on
