@@ -1254,6 +1254,7 @@ pub trait PlatformApp :: fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rum
 pub trait PlatformApp :: fn run(&mut self, handler: &mut dyn AppHandler)
 pub trait PlatformApp :: fn set_badge(&mut self, badge: Option<&AppBadge>)
 pub trait PlatformApp :: fn set_clipboard(&mut self, data: ClipboardData)
+pub trait PlatformApp :: fn set_color_scheme(&mut self, scheme: Option<ColorScheme>)
 pub trait PlatformApp :: fn set_cursor(&mut self, window: WindowId, icon: CursorIcon)
 pub trait PlatformApp :: fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect])
 pub trait PlatformApp :: fn set_edit_menu(&mut self, window: WindowId, menu: Option<EditMenu>)

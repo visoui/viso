@@ -179,6 +179,13 @@ impl<'a> RuntimeCx<'a> {
         self.app.set_draggable_regions(window, regions);
     }
 
+    /// Draw the system's parts of the app's windows in `scheme`, or as the
+    /// system is with `None` (see [`PlatformApp::set_color_scheme`]). Cold
+    /// path.
+    pub fn set_color_scheme(&mut self, scheme: Option<viso_platform::ColorScheme>) {
+        self.app.set_color_scheme(scheme);
+    }
+
     /// Declare where `window`'s self-drawn caption draws its maximize button
     /// (see [`PlatformApp::set_maximize_region`]). Cold path.
     pub fn set_maximize_region(&mut self, window: WindowId, region: Option<LogicalRect>) {

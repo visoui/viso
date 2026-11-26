@@ -829,7 +829,7 @@ impl<A: Application> AppDriver<A> {
     /// Applies the scheme the handlers and the views' appearance natives
     /// asked for since the last frame, the last ask winning, to every window
     /// and to those opened later.
-    pub(crate) fn apply_scheme_asks(&mut self) {
+    pub(crate) fn apply_scheme_asks(&mut self, cx: &mut viso_runtime::RuntimeCx<'_>) {
         let mut asked = None;
         for ws in &mut self.windows {
             if let Some(scheme) = ws.states.take_color_scheme_ask() {
@@ -846,5 +846,10 @@ impl<A: Application> AppDriver<A> {
         for ws in &mut self.windows {
             ws.choose_scheme(scheme);
         }
+        // The system draws the windows' materials and buttons in it too.
+        cx.set_color_scheme(scheme.map(|scheme| match scheme {
+            viso_ui::adaptive::ColorScheme::Light => viso_platform::ColorScheme::Light,
+            viso_ui::adaptive::ColorScheme::Dark => viso_platform::ColorScheme::Dark,
+        }));
     }
 }

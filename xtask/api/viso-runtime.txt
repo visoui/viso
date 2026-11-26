@@ -35,6 +35,7 @@ impl<'a> RuntimeCx<'a> :: pub fn rumble_gamepad(&mut self, id: GamepadId, rumble
 impl<'a> RuntimeCx<'a> :: pub fn scale_factor(&self, window: WindowId) -> Option<f64>
 impl<'a> RuntimeCx<'a> :: pub fn set_badge(&mut self, badge: Option<&viso_platform::AppBadge>)
 impl<'a> RuntimeCx<'a> :: pub fn set_clipboard(&mut self, data: viso_platform::ClipboardData)
+impl<'a> RuntimeCx<'a> :: pub fn set_color_scheme(&mut self, scheme: Option<viso_platform::ColorScheme>)
 impl<'a> RuntimeCx<'a> :: pub fn set_cursor(&mut self, window: WindowId, icon: CursorIcon)
 impl<'a> RuntimeCx<'a> :: pub fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect])
 impl<'a> RuntimeCx<'a> :: pub fn set_edit_menu(&mut self, window: WindowId, menu: Option<EditMenu>)

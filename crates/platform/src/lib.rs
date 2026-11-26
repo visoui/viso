@@ -211,6 +211,13 @@ pub trait PlatformApp {
         let _ = (window, regions);
     }
 
+    /// Draw the system's parts of the app's windows — their materials, title
+    /// bars and window buttons — in `scheme`, or as the system's appearance
+    /// is with `None`. A no-op where the system draws none of them.
+    fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
+        let _ = scheme;
+    }
+
     /// Declare where `window`'s self-drawn caption draws its maximize
     /// button, in logical points, or that it draws none. A backend whose OS
     /// offers more over that button (Windows 11 shows its snap layouts on

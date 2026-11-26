@@ -62,8 +62,8 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAllRomanInputSourcesLocaleIdentifier, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSAllRomanInputSourcesLocaleIdentifier, NSAppearance, NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSBitmapFormat,
     NSBitmapImageRep, NSColor, NSColorSpace, NSCursor, NSDeviceRGBColorSpace, NSDragOperation,
     NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession,
@@ -1061,6 +1061,18 @@ impl PlatformApp for MacApp {
 
     fn set_badge(&mut self, badge: Option<&crate::AppBadge>) {
         shell::set_badge(self.mtm, badge);
+    }
+
+    fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
+        // SAFETY: the appearance names are immutable AppKit constants.
+        let name = scheme.map(|scheme| unsafe {
+            match scheme {
+                ColorScheme::Light => NSAppearanceNameAqua,
+                ColorScheme::Dark => NSAppearanceNameDarkAqua,
+            }
+        });
+        let appearance = name.and_then(NSAppearance::appearanceNamed);
+        NSApplication::sharedApplication(self.mtm).setAppearance(appearance.as_deref());
     }
 
     fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect]) {
