@@ -429,7 +429,7 @@ export component TabsWindow {
     // The window: its tint, how much of it covers the desktop, light or
     // dark, the accent and the corners.
     state tint: Color = #1d2028
-    state glass: F32 = 0.72
+    state glass: F32 = 0.65
     state scheme: U32 = 0
     state accent: Color = #5b8cff
     state corners: F32 = 9.0
@@ -617,15 +617,14 @@ export component TabsWindow {
         tint = if to == 1 { #eef0f4 } else { #1d2028 }
     }
 
-    // The system draws the window's material and buttons in the scheme
-    // chosen too.
+    // The system draws the window's buttons in the scheme chosen too.
     effect appearance when (scheme) {
         transaction { if scheme == 1 { prefer_light() } else { prefer_dark() } }
     }
 
     action reset_window() {
         set_scheme(0)
-        glass = 0.72
+        glass = 0.65
         accent = #5b8cff
         corners = 9.0
     }
@@ -870,7 +869,7 @@ export component TabsWindow {
 
                             Card {
                                 title: "Window"
-                                caption: "The window is a tint over the system's material: the less of it there is, the more of the desktop shows through."
+                                caption: "The window is a tint over the blurred desktop: the less of it there is, the more of the desktop shows through."
                                 background: card; ink: ink; muted: muted; outline: outline
                                 radius: (corners + 4.0) as F32 * 1dp
                                 Setting {
