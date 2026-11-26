@@ -279,7 +279,7 @@ pub(super) fn set_material(hwnd: HWND, material: crate::WindowMaterial) -> bool 
         M::None => return false,
         M::Mica | M::Vibrancy => DWMSBT_MAINWINDOW,
         M::MicaAlt => DWMSBT_TABBEDWINDOW,
-        M::Acrylic => DWMSBT_TRANSIENTWINDOW,
+        M::Acrylic | M::Blur => DWMSBT_TRANSIENTWINDOW,
     };
     let sheet = |edge: i32| MARGINS {
         cxLeftWidth: edge,

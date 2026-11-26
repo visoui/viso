@@ -728,6 +728,13 @@ impl PlatformApp for MacApp {
             None => config.material,
         };
         match material_view(self.mtm, material, content_rect) {
+            // No material: the window is clear, and once it is on screen the
+            // window server blurs what lies behind it.
+            None if material == WindowMaterial::Blur => {
+                window.setContentView(Some(&view));
+                window.setOpaque(false);
+                window.setBackgroundColor(Some(&NSColor::clearColor()));
+            }
             // The material fills the window under the content view, both in
             // a plain container that follows the window's size.
             Some(effect) => {
@@ -753,6 +760,9 @@ impl PlatformApp for MacApp {
         let access = MacAccess::attach(&view, id, self.access_sink());
 
         window.makeKeyAndOrderFront(None);
+        if material == WindowMaterial::Blur {
+            blur_behind(&window);
+        }
 
         // Self-drawn chrome: report the initial traffic-light geometry so the app
         // can align its caption from the first frame, before any resize.
@@ -2160,14 +2170,15 @@ fn traffic_lights_geom(window: &NSWindow) -> Option<LogicalRect> {
 }
 
 /// The visual effect view that draws `material` behind a window's content
-/// of `frame`, following the window's active state: none for no material.
+/// of `frame`, following the window's active state: none for no material
+/// or a blur, which the window server draws.
 fn material_view(
     mtm: MainThreadMarker,
     material: WindowMaterial,
     frame: NSRect,
 ) -> Option<Retained<NSVisualEffectView>> {
     let material = match material {
-        WindowMaterial::None => return None,
+        WindowMaterial::None | WindowMaterial::Blur => return None,
         WindowMaterial::Mica => NSVisualEffectMaterial::UnderWindowBackground,
         WindowMaterial::MicaAlt => NSVisualEffectMaterial::WindowBackground,
         WindowMaterial::Acrylic => NSVisualEffectMaterial::Popover,
@@ -3686,8 +3697,30 @@ impl VisoContentView {
     }
 }
 
+/// How far the window server blurs what lies behind a clear window, in
+/// points.
+const BLUR_RADIUS: i64 = 80;
+
+/// Has the window server blur what lies behind `window`, which must be on
+/// screen to have a number.
+fn blur_behind(window: &NSWindow) {
+    // SAFETY: the connection is this process's own and the window number
+    // names a live window of it; the call only sets a window attribute.
+    unsafe {
+        CGSSetWindowBackgroundBlurRadius(CGSMainConnectionID(), window.windowNumber(), BLUR_RADIUS);
+    }
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
+    // The window server's own calls, without a public header; long stable,
+    // and how apps with a see-through window blur it.
+    fn CGSMainConnectionID() -> *mut std::ffi::c_void;
+    fn CGSSetWindowBackgroundBlurRadius(
+        connection: *mut std::ffi::c_void,
+        window: isize,
+        radius: i64,
+    ) -> i32;
     fn CGWarpMouseCursorPosition(point: NSPoint) -> i32;
     fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
     fn CGSetLocalEventsSuppressionInterval(seconds: f64) -> i32;

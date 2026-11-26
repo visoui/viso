@@ -2258,6 +2258,7 @@ pub enum WindowChrome :: Native
 pub enum WindowChrome :: SelfDrawn
 pub enum WindowMaterial
 pub enum WindowMaterial :: Acrylic
+pub enum WindowMaterial :: Blur
 pub enum WindowMaterial :: Mica
 pub enum WindowMaterial :: MicaAlt
 pub enum WindowMaterial :: None

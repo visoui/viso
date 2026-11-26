@@ -1775,6 +1775,7 @@ pub(crate) fn to_platform_config(cfg: &WindowConfig) -> viso_platform::WindowCon
             WindowMaterial::MicaAlt => viso_platform::WindowMaterial::MicaAlt,
             WindowMaterial::Acrylic => viso_platform::WindowMaterial::Acrylic,
             WindowMaterial::Vibrancy => viso_platform::WindowMaterial::Vibrancy,
+            WindowMaterial::Blur => viso_platform::WindowMaterial::Blur,
         },
     }
 }

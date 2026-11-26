@@ -311,6 +311,11 @@ pub enum WindowMaterial {
     Acrylic,
     /// macOS's sidebar vibrancy; Mica on Windows.
     Vibrancy,
+    /// What lies behind the window, blurred but not tinted: the app's own
+    /// background, drawn partly transparent, sets how much of it shows, as
+    /// editors and terminals with a see-through window do. macOS blurs the
+    /// window's backdrop itself; Windows draws Acrylic.
+    Blur,
 }
 
 impl Default for WindowConfig {
