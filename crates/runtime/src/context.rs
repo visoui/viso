@@ -294,6 +294,13 @@ impl<'a> RuntimeCx<'a> {
         self.app.set_window_material(window, material)
     }
 
+    /// Blur what lies behind `window` by `radius` points, or by the
+    /// system's radius with `None`: see
+    /// [`PlatformApp::set_window_blur`](viso_platform::PlatformApp::set_window_blur).
+    pub fn set_window_blur(&mut self, window: WindowId, radius: Option<f32>) {
+        self.app.set_window_blur(window, radius);
+    }
+
     /// Replace what the system clipboard holds with `data`.
     pub fn set_clipboard(&mut self, data: viso_platform::ClipboardData) {
         self.app.set_clipboard(data);

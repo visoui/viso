@@ -297,6 +297,11 @@ pub trait Appearance {
 
     /// Asks the app to show `material` behind its windows.
     fn set_window_material(&mut self, material: WindowMaterial);
+
+    /// Asks the app to blur what lies behind its windows by `radius` points
+    /// while they show [`WindowMaterial::Blur`], or by the system's radius
+    /// with `None`.
+    fn set_window_blur(&mut self, radius: Option<f32>);
 }
 
 crate::schema_enum! {
@@ -313,7 +318,9 @@ crate::schema_enum! {
 /// The scheme the app draws in: `prefer_light()` and `prefer_dark()` hold
 /// it whatever the system's, `follow_system()` lets it follow the system
 /// again. `env.color_scheme` reads the scheme in effect.
-/// `set_window_material(m)` shows `m` behind the app's windows.
+/// `set_window_material(m)` shows `m` behind the app's windows;
+/// `set_window_blur(r)` blurs the desktop behind them by `r` points, and
+/// `system_window_blur()` by the system's radius again.
 pub static APPEARANCE: NativeLibrary = NativeLibrary {
     path: "viso::appearance",
     version: 1,
@@ -332,6 +339,14 @@ pub static APPEARANCE: NativeLibrary = NativeLibrary {
         }),
         crate::native!(action "set_window_material" |cx, material: WindowMaterial| -> () {
             cx.service::<Box<dyn Appearance>>()?.set_window_material(material);
+            Ok(())
+        }),
+        crate::native!(action "set_window_blur" |cx, radius: f32| -> () {
+            cx.service::<Box<dyn Appearance>>()?.set_window_blur(Some(radius));
+            Ok(())
+        }),
+        crate::native!(action "system_window_blur" |cx| -> () {
+            cx.service::<Box<dyn Appearance>>()?.set_window_blur(None);
             Ok(())
         }),
     ],

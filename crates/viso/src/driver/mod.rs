@@ -853,11 +853,17 @@ impl<A: Application> AppDriver<A> {
         }));
     }
 
-    /// Shows the window material the views asked for since the last frame
-    /// behind every window, each drawn whole again over what it shows now.
+    /// Shows the window material and blur radius the views asked for since
+    /// the last frame behind every window, each drawn whole again over what
+    /// it shows now.
     pub(crate) fn apply_material_asks(&mut self, cx: &mut viso_runtime::RuntimeCx<'_>) {
         use viso_behavior::native::WindowMaterial as Asked;
         use viso_platform::WindowMaterial as Shown;
+        if let Some(radius) = self.appearance.take_blur() {
+            for ws in &self.windows {
+                cx.set_window_blur(ws.window, radius);
+            }
+        }
         let Some(asked) = self.appearance.take_material() else {
             return;
         };

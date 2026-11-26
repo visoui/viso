@@ -321,6 +321,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_desktop_s_blur_is_set_only_while_it_is_blurred() {
+        let mut app = launch();
+        assert!(shows(&app, Role::Slider, "Desktop blur"));
+        let clear = center(&app, Role::Radio, "Clear");
+        run(&mut app, click(clear));
+        assert!(
+            !shows(&app, Role::Slider, "Desktop blur"),
+            "a clear desktop has no blur to set"
+        );
+    }
+
     /// The window as `golden/tabs-<os>.png` holds it.
     #[test]
     fn the_window_matches_its_golden() {

@@ -232,6 +232,13 @@ pub trait PlatformApp {
             .map_or(WindowMaterial::None, |w| w.material())
     }
 
+    /// Blur what lies behind `window` by `radius` logical points while it
+    /// shows [`WindowMaterial::Blur`], or by the system's own radius again
+    /// with `None`. A platform whose blur has a fixed radius keeps it.
+    fn set_window_blur(&mut self, window: WindowId, radius: Option<f32>) {
+        let _ = (window, radius);
+    }
+
     /// Declare where `window`'s self-drawn caption draws its maximize
     /// button, in logical points, or that it draws none. A backend whose OS
     /// offers more over that button (Windows 11 shows its snap layouts on

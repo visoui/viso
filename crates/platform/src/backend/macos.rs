@@ -737,7 +737,7 @@ impl PlatformApp for MacApp {
             }
             _ => {
                 let container = NSView::initWithFrame(NSView::alloc(self.mtm), content_rect);
-                let effect = effect_view(self.mtm, material, content_rect);
+                let effect = effect_view(self.mtm, material, None, content_rect);
                 if let Some(effect) = &effect {
                     container.addSubview(effect);
                 }
@@ -797,6 +797,7 @@ impl PlatformApp for MacApp {
             material,
             container,
             effect,
+            blur: None,
             link,
         });
         // The first frame is scheduled by the runtime after launch (paired with a
@@ -1095,7 +1096,7 @@ impl PlatformApp for MacApp {
         match (&w.effect, wanted) {
             (Some(effect), Some(kind)) => effect.setMaterial(kind),
             (None, Some(_)) => {
-                w.effect = effect_view(mtm, material, container.bounds());
+                w.effect = effect_view(mtm, material, w.blur, container.bounds());
                 if let Some(effect) = &w.effect {
                     container.addSubview_positioned_relativeTo(
                         effect,
@@ -1108,6 +1109,43 @@ impl PlatformApp for MacApp {
         }
         w.material = material;
         material
+    }
+
+    fn set_window_blur(&mut self, window: WindowId, radius: Option<f32>) {
+        let Some(w) = self.windows.iter_mut().find(|w| w.id == window) else {
+            return;
+        };
+        let radius = radius.map(|r| f64::from(r.max(0.0)));
+        let was = std::mem::replace(&mut w.blur, radius);
+        if w.material != WindowMaterial::Blur || was == radius {
+            return;
+        }
+        let Some(blur) = w
+            .effect
+            .as_ref()
+            .and_then(|e| e.downcast_ref::<UntintedBlur>())
+        else {
+            return;
+        };
+        if radius.is_some() {
+            blur.ivars().set(radius);
+            // Lays its layers out again, through `updateLayer`.
+            blur.setNeedsDisplay(true);
+            return;
+        }
+        // Only a fresh view's layers blur by the system's radius again.
+        let (Some(container), Some(old)) = (&w.container, w.effect.take()) else {
+            return;
+        };
+        old.removeFromSuperview();
+        w.effect = effect_view(self.mtm, WindowMaterial::Blur, None, container.bounds());
+        if let Some(effect) = &w.effect {
+            container.addSubview_positioned_relativeTo(
+                effect,
+                NSWindowOrderingMode::Below,
+                Some(&w.content_view),
+            );
+        }
     }
 
     fn set_color_scheme(&mut self, scheme: Option<ColorScheme>) {
@@ -1279,6 +1317,8 @@ pub struct MacWindow {
     /// an opaque window.
     container: Option<Retained<NSView>>,
     effect: Option<Retained<NSVisualEffectView>>,
+    /// The radius, in points, the blur blurs by; `None` for the system's.
+    blur: Option<f64>,
     /// The content view's accessibility adapter.
     access: MacAccess,
     /// The frames of a CPU-drawn window.
@@ -2237,15 +2277,17 @@ fn effect_material(material: WindowMaterial) -> Option<NSVisualEffectMaterial> {
 fn effect_view(
     mtm: MainThreadMarker,
     material: WindowMaterial,
+    radius: Option<f64>,
     frame: NSRect,
 ) -> Option<Retained<NSVisualEffectView>> {
     let kind = effect_material(material)?;
     let (effect, state) = match material {
         WindowMaterial::Blur => {
-            // SAFETY: the subclass adds no state, so the superclass's
+            let blur = UntintedBlur::alloc(mtm).set_ivars(Cell::new(radius));
+            // SAFETY: the subclass's state is set above, so the superclass's
             // initializer makes it whole.
             let blur: Retained<UntintedBlur> =
-                unsafe { msg_send![UntintedBlur::alloc(mtm), initWithFrame: frame] };
+                unsafe { msg_send![super(blur), initWithFrame: frame] };
             (Retained::into_super(blur), NSVisualEffectState::Active)
         }
         _ => (
@@ -2263,12 +2305,14 @@ fn effect_view(
 define_class!(
     /// A visual effect view that draws only its blur of what lies behind the
     /// window: each time it lays out its layers it strips them of their
-    /// fills, the desktop tint and the raised saturation. Where the user
-    /// asked the system to reduce transparency it leaves them, and draws
-    /// opaque as the system does.
+    /// fills, the desktop tint and the raised saturation, and blurs by its
+    /// radius (points; `None` for the system's). Where the user asked the
+    /// system to reduce transparency it leaves them, and draws opaque as the
+    /// system does.
     #[unsafe(super(NSVisualEffectView, NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "VisoUntintedBlur"]
+    #[ivars = Cell<Option<f64>>]
     struct UntintedBlur;
 
     impl UntintedBlur {
@@ -2278,7 +2322,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), updateLayer] };
             let reduced = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency();
             if !reduced && let Some(layer) = self.layer() {
-                untint(&layer);
+                untint(&layer, self.ivars().get());
             }
         }
     }
@@ -2286,23 +2330,38 @@ define_class!(
 
 /// Strips `layer` and the layers under it of all but a blur: their fills,
 /// the layer that tints them with the desktop's colors, and the filter that
-/// raises their saturation. A layer the system adds that these miss only
-/// tints the blur again.
-fn untint(layer: &CALayer) {
+/// raises their saturation; and blurs by `radius` points where it is given.
+/// A layer the system adds that these miss only tints the blur again.
+fn untint(layer: &CALayer, radius: Option<f64>) {
     layer.setBackgroundColor(None);
     if layer.class().name().to_bytes() == b"CAChameleonLayer" {
         layer.setHidden(true);
         return;
     }
     if let Some(filters) = layer.filters() {
-        let saturates = |filter: &AnyObject| {
+        let describes = |filter: &AnyObject, what: &str| {
             // SAFETY: a filter is an object, and every object describes itself.
             let description: Retained<NSString> = unsafe { msg_send![filter, description] };
-            description.to_string().contains("Saturat")
+            description.to_string().contains(what)
         };
-        if filters.iter().any(|f| saturates(&f)) {
-            let kept: Vec<Retained<AnyObject>> = filters.iter().filter(|f| !saturates(f)).collect();
-            // SAFETY: what is kept is the layer's own filters.
+        let saturates = filters.iter().any(|f| describes(&f, "Saturat"));
+        let blurs = radius.is_some() && filters.iter().any(|f| describes(&f, "gaussianBlur"));
+        if saturates || blurs {
+            let kept: Vec<Retained<AnyObject>> = filters
+                .iter()
+                .filter(|f| !describes(f, "Saturat"))
+                .collect();
+            if let Some(radius) = radius {
+                let key = NSString::from_str("inputRadius");
+                let value = objc2_foundation::NSNumber::new_f64(radius);
+                for filter in kept.iter().filter(|f| describes(f, "gaussianBlur")) {
+                    // SAFETY: the backdrop's Gaussian blur takes its radius,
+                    // a number, through key-value coding.
+                    let _: () = unsafe { msg_send![&**filter, setValue: &*value, forKey: &*key] };
+                }
+            }
+            // SAFETY: what is kept is the layer's own filters; a filter's
+            // value takes effect as the layer is given its filters again.
             unsafe { layer.setFilters(Some(&NSArray::from_retained_slice(&kept))) };
         }
     }
@@ -2310,7 +2369,7 @@ fn untint(layer: &CALayer) {
     // draws them.
     if let Some(sublayers) = unsafe { layer.sublayers() } {
         for sublayer in sublayers.iter() {
-            untint(&sublayer);
+            untint(&sublayer, radius);
         }
     }
 }

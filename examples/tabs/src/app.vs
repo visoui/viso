@@ -1,4 +1,4 @@
-import viso::appearance::{prefer_light, prefer_dark, set_window_material, WindowMaterial}
+import viso::appearance::{prefer_light, prefer_dark, set_window_material, set_window_blur, WindowMaterial}
 
 // A window that draws its own title bar: tabs beside the system's window
 // buttons, a toolbar and a page under them, over a tint the desktop shows
@@ -434,6 +434,9 @@ export component TabsWindow {
     // What shows behind the window: the desktop blurred (0), as it is (1),
     // or nothing but the window's own color (2).
     state behind: U32 = 0
+    // How far the desktop behind is blurred, in points: the system's own 30
+    // at first.
+    state blur: F32 = 30.0
     state accent: Color = #5b8cff
     state corners: F32 = 9.0
     state close_always = false
@@ -635,9 +638,14 @@ export component TabsWindow {
         }
     }
 
+    effect blurring when (blur) {
+        transaction { set_window_blur(blur) }
+    }
+
     action reset_window() {
         set_scheme(0)
         behind = 0
+        blur = 30.0
         glass = 0.65
         accent = #5b8cff
         corners = 9.0
@@ -908,6 +916,13 @@ export component TabsWindow {
                                         Text("Blurred") { color: ink }
                                         Text("Clear") { color: ink }
                                         Text("Solid") { color: ink }
+                                    }
+                                }
+                                if behind == 0 {
+                                    Setting {
+                                        label: "Blur"; ink: ink
+                                        Slider { width: fill; min: 0.0; max: 80.0; semantics.label: "Desktop blur"; bind value <=> blur; tint: Option::Some(accent) }
+                                        Text(points(blur)) { width: 44dp; font_size: 13sp; color: muted }
                                     }
                                 }
                                 Setting {

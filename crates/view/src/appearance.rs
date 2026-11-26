@@ -35,6 +35,7 @@ pub(crate) fn service() -> Option<Box<dyn Appearance>> {
 pub struct HostAppearance {
     asked: Cell<Option<Option<ColorScheme>>>,
     material: Cell<Option<WindowMaterial>>,
+    blur: Cell<Option<Option<f32>>>,
 }
 
 impl HostAppearance {
@@ -48,6 +49,12 @@ impl HostAppearance {
     pub fn take_material(&self) -> Option<WindowMaterial> {
         self.material.take()
     }
+
+    /// The blur radius asked since the last call, the last ask winning:
+    /// `Some(None)` for the system's radius again.
+    pub fn take_blur(&self) -> Option<Option<f32>> {
+        self.blur.take()
+    }
 }
 
 /// A view host's appearance service.
@@ -60,5 +67,9 @@ impl Appearance for Shared {
 
     fn set_window_material(&mut self, material: WindowMaterial) {
         self.0.material.set(Some(material));
+    }
+
+    fn set_window_blur(&mut self, radius: Option<f32>) {
+        self.0.blur.set(Some(radius));
     }
 }

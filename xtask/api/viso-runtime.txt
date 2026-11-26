@@ -47,6 +47,7 @@ impl<'a> RuntimeCx<'a> :: pub fn set_pointer_lock(&mut self, window: WindowId, l
 impl<'a> RuntimeCx<'a> :: pub fn set_surrounding_text(&mut self, window: WindowId, text: Option<&SurroundingText>)
 impl<'a> RuntimeCx<'a> :: pub fn set_text_entry(&mut self, window: WindowId, entry: Option<TextEntry>)
 impl<'a> RuntimeCx<'a> :: pub fn set_tray(&mut self, tray: Option<&viso_platform::Tray>)
+impl<'a> RuntimeCx<'a> :: pub fn set_window_blur(&mut self, window: WindowId, radius: Option<f32>)
 impl<'a> RuntimeCx<'a> :: pub fn set_window_material( &mut self, window: WindowId, material: viso_platform::WindowMaterial, ) -> viso_platform::WindowMaterial
 impl<'a> RuntimeCx<'a> :: pub fn show_context_menu(&mut self, window: WindowId, menu: EditMenu, labels: EditLabels)
 impl<'a> RuntimeCx<'a> :: pub fn show_soft_keyboard(&mut self, window: WindowId, show: bool)

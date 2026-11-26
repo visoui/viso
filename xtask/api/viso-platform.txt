@@ -1268,6 +1268,7 @@ pub trait PlatformApp :: fn set_pointer_lock(&mut self, window: WindowId, lock: 
 pub trait PlatformApp :: fn set_surrounding_text(&mut self, window: WindowId, text: Option<&SurroundingText>)
 pub trait PlatformApp :: fn set_text_entry(&mut self, window: WindowId, entry: Option<TextEntry>)
 pub trait PlatformApp :: fn set_tray(&mut self, tray: Option<&Tray>)
+pub trait PlatformApp :: fn set_window_blur(&mut self, window: WindowId, radius: Option<f32>)
 pub trait PlatformApp :: fn set_window_material( &mut self, window: WindowId, material: WindowMaterial, ) -> WindowMaterial
 pub trait PlatformApp :: fn show_context_menu(&mut self, window: WindowId, menu: EditMenu, labels: EditLabels)
 pub trait PlatformApp :: fn show_soft_keyboard(&mut self, window: WindowId, show: bool)
