@@ -4963,7 +4963,10 @@ impl NodeStore {
     /// `viso-ui` cannot shape it; the request waits in a cold side column until
     /// an upper tier drains it via [`Self::take_text_requests`], shapes it, and
     /// writes the shaped [`Content`] back with [`Self::set_content_payload`]. A
-    /// live-guarded write — a stale handle is a no-op.
+    /// theme color stays a token in the request, as its spans' do, and
+    /// resolves as the shaped content lands: a run shaped again after a
+    /// palette swap draws in the new palette, not the one it was declared in.
+    /// A live-guarded write — a stale handle is a no-op.
     pub fn set_text_request(&mut self, id: NodeId, request: TextRequest) {
         if !self.arena.is_live(id) {
             return;
@@ -4980,8 +4983,6 @@ impl NodeStore {
                 .unzip();
             self.set_links(id, targets, labels);
         }
-        let mut request = request;
-        self.theme_color(self.arena.slot(id), ColorSlot::Text, &mut request.color);
         let slot = &mut self.text_request[self.arena.slot(id)];
         match slot {
             Some(pending) => **pending = request,
@@ -9777,9 +9778,6 @@ impl NodeStore {
                         self.content_payload[i].as_deref_mut()
                     {
                         set(color, token);
-                    }
-                    if let Some(request) = self.text_request[i].as_deref_mut() {
-                        set(&mut request.color, token);
                     }
                 }
                 ColorSlot::Content(n) => {

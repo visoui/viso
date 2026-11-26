@@ -1,7 +1,8 @@
 //! An app chooses the scheme it draws in, from Rust or from a view: a
 //! chosen dark scheme paints with the dark palette and holds against a light
 //! system, `env.color_scheme` reads it, and following the system again
-//! returns to whatever the system reports.
+//! returns to whatever the system reports. A text shaped again after a swap
+//! draws in the palette it is shaped in.
 #![cfg(feature = "headless")]
 
 use std::cell::Cell;
@@ -14,7 +15,9 @@ use viso::platform::{
 };
 use viso::prelude::*;
 use viso::ui::adaptive::ColorScheme;
-use viso::ui::{FlexStyle, Palette, Sizing, StateId, StateValue};
+use viso::ui::{
+    ColorToken, Content, FlexStyle, NodeId, NodeStore, Palette, Sizing, StateId, StateValue,
+};
 
 const STEP: Duration = Duration::from_millis(16);
 const WIN: WindowId = WindowId(1);
@@ -40,6 +43,14 @@ viso::component! {
     }
 }
 
+viso::component! {
+    Words {
+        view {
+            Text("A run long enough to wrap again when the window narrows under it") { width: fill; soft_wrap: true; }
+        }
+    }
+}
+
 thread_local! {
     static SEEN: Cell<Option<StateId>> = const { Cell::new(None) };
 }
@@ -49,7 +60,8 @@ thread_local! {
 struct Board;
 
 impl Application for Board {
-    fn new(_cx: &mut AppCx) -> Self {
+    fn new(cx: &mut AppCx) -> Self {
+        cx.use_packaged_fonts(viso::packaged_fonts!("../text/tests/fixtures"));
         Board
     }
 
@@ -70,6 +82,7 @@ impl Application for Board {
             |cx| {
                 let (Switch { seen }, _) = Switch::build(cx);
                 SEEN.with(|cell| cell.set(Some(seen)));
+                Words::build(cx);
             },
         );
     }
@@ -231,4 +244,37 @@ fn a_view_prefers_dark_reads_it_and_follows_the_system_again() {
         "following the light system again"
     );
     assert_eq!(*app.store().palette(), Palette::light());
+}
+
+/// The color the shown text under `id` draws in.
+fn ink(store: &NodeStore, id: NodeId) -> Option<viso::ui::Rgba> {
+    if let Some(Content::Text { color, natural, .. }) = store.content_payload(id)
+        && natural.x > 0.0
+    {
+        return Some(*color);
+    }
+    let kids: Vec<_> = store.arena().children(id).collect();
+    kids.into_iter().find_map(|kid| ink(store, kid))
+}
+
+#[test]
+fn a_text_wrapped_again_after_a_swap_draws_in_the_new_palette() {
+    let mut script = vec![system(SystemScheme::Light)];
+    script.extend(link("app://dark"));
+    script.extend([
+        RawEvent::Resized {
+            window: WIN,
+            width: 220,
+            height: 600,
+        },
+        redraw(),
+        redraw(),
+    ]);
+    let app = run(script);
+    let store = app.store();
+    assert_eq!(*store.palette(), Palette::dark());
+    assert_eq!(
+        ink(store, app.root().expect("mounted")),
+        Some(Palette::dark().get(ColorToken::Foreground))
+    );
 }

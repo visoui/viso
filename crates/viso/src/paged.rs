@@ -835,7 +835,9 @@ impl Painted {
             let color = ws
                 .text_sources
                 .get(&node)
-                .map_or(viso_render::Rgba::new(0.0, 0.0, 0.0, 1.0), |r| r.color);
+                .map_or(viso_render::Rgba::new(0.0, 0.0, 0.0, 1.0), |r| {
+                    ws.store.palette().resolve(r.color)
+                });
             let mut at = None;
             let mut shift = None;
             for i in range.clone() {

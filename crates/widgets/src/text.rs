@@ -405,7 +405,8 @@ mod tests {
             .expect("label declares a text request on its leaf");
         assert_eq!(request.text, "Hello");
         assert_eq!(request.font_size, FontSize::Fixed(DEFAULT_FONT_SIZE));
-        assert_eq!(request.color, store.palette().resolve(DEFAULT_COLOR));
+        // A theme color stays its token until the shaped run lands.
+        assert_eq!(request.color, DEFAULT_COLOR);
 
         let sem = store
             .semantics(root)
