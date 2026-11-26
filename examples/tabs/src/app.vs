@@ -453,9 +453,9 @@ export component TabsWindow {
     computed light: Bool = scheme == 1
     computed ink: Color = if light { #1b1f27 } else { #eef1f6 }
     computed muted: Color = if light { #5d6573 } else { #9aa3b2 }
-    computed surface: Color = if light { #ffffffc0 } else { #ffffff07 }
+    computed surface: Color = if light { #ffffff2e } else { #ffffff07 }
     computed hover: Color = if light { #0000000a } else { #ffffff06 }
-    computed card: Color = if light { #ffffffa0 } else { #ffffff05 }
+    computed card: Color = if light { #ffffff52 } else { #ffffff05 }
     computed outline: Color = if light { #00000014 } else { #ffffff0c }
     computed popup: Color = if light { #fbfbfdf2 } else { #262a33f2 }
     computed current: Tab = tab_of(tabs, active)
@@ -905,7 +905,7 @@ export component TabsWindow {
                                 }
                                 Setting {
                                     label: "Opacity"; ink: ink
-                                    Slider { width: fill; min: 0.15; max: 1.0; semantics.label: "Window opacity"; bind value <=> glass; tint: Option::Some(accent) }
+                                    Slider { width: fill; min: 0.0; max: 1.0; semantics.label: "Window opacity"; bind value <=> glass; tint: Option::Some(accent) }
                                     Text(percent(glass)) { width: 44dp; font_size: 13sp; color: muted }
                                 }
                                 Setting {
@@ -1019,7 +1019,7 @@ export component TabsWindow {
                                         Swatch { color: c; chosen: c == tint; ring: accent; size: 20dp; on picked { tint = c } }
                                     }
                                 }
-                                MenuLine { label: "More see-through"; ink: ink; muted: muted; enabled: glass > 0.2; on picked { glass = if glass - 0.15 < 0.15 { 0.15 } else { glass - 0.15 } } }
+                                MenuLine { label: "More see-through"; ink: ink; muted: muted; enabled: glass > 0.0; on picked { glass = if glass - 0.15 < 0.0 { 0.0 } else { glass - 0.15 } } }
                                 MenuLine { label: "Less see-through"; ink: ink; muted: muted; enabled: glass < 1.0; on picked { glass = if glass + 0.15 > 1.0 { 1.0 } else { glass + 0.15 } } }
                                 MenuLine { label: if light { "Dark appearance" } else { "Light appearance" }; ink: ink; muted: muted; on picked { set_scheme(if light { 0 } else { 1 }); hide() } }
                                 MenuRule { color: outline }
