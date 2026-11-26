@@ -2344,25 +2344,24 @@ fn untint(layer: &CALayer, radius: Option<f64>) {
             let description: Retained<NSString> = unsafe { msg_send![filter, description] };
             description.to_string().contains(what)
         };
-        let saturates = filters.iter().any(|f| describes(&f, "Saturat"));
-        let blurs = radius.is_some() && filters.iter().any(|f| describes(&f, "gaussianBlur"));
-        if saturates || blurs {
+        if filters.iter().any(|f| describes(&f, "Saturat")) {
             let kept: Vec<Retained<AnyObject>> = filters
                 .iter()
                 .filter(|f| !describes(f, "Saturat"))
                 .collect();
-            if let Some(radius) = radius {
-                let key = NSString::from_str("inputRadius");
-                let value = objc2_foundation::NSNumber::new_f64(radius);
-                for filter in kept.iter().filter(|f| describes(f, "gaussianBlur")) {
-                    // SAFETY: the backdrop's Gaussian blur takes its radius,
-                    // a number, through key-value coding.
-                    let _: () = unsafe { msg_send![&**filter, setValue: &*value, forKey: &*key] };
-                }
-            }
-            // SAFETY: what is kept is the layer's own filters; a filter's
-            // value takes effect as the layer is given its filters again.
+            // SAFETY: what is kept is the layer's own filters.
             unsafe { layer.setFilters(Some(&NSArray::from_retained_slice(&kept))) };
+        }
+        if let Some(radius) = radius
+            && filters.iter().any(|f| describes(&f, "gaussianBlur"))
+        {
+            // Through the layer, so the change reaches the render server: a
+            // filter changed in place is not sent again.
+            let path = NSString::from_str("filters.gaussianBlur.inputRadius");
+            let value = objc2_foundation::NSNumber::new_f64(radius);
+            // SAFETY: the layer holds a filter named `gaussianBlur`, whose
+            // radius is a number.
+            let _: () = unsafe { msg_send![layer, setValue: &*value, forKeyPath: &*path] };
         }
     }
     // SAFETY: a layer's sublayers are layers, read on the main thread that
