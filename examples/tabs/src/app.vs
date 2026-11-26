@@ -1,4 +1,4 @@
-import viso::appearance::{prefer_light, prefer_dark}
+import viso::appearance::{prefer_light, prefer_dark, set_window_material, WindowMaterial}
 
 // A window that draws its own title bar: tabs beside the system's window
 // buttons, a toolbar and a page under them, over a tint the desktop shows
@@ -431,6 +431,9 @@ export component TabsWindow {
     state tint: Color = #1d2028
     state glass: F32 = 0.65
     state scheme: U32 = 0
+    // What shows behind the window: the desktop blurred (0), as it is (1),
+    // or nothing but the window's own color (2).
+    state behind: U32 = 0
     state accent: Color = #5b8cff
     state corners: F32 = 9.0
     state close_always = false
@@ -622,8 +625,19 @@ export component TabsWindow {
         transaction { if scheme == 1 { prefer_light() } else { prefer_dark() } }
     }
 
+    effect material when (behind) {
+        transaction {
+            set_window_material(match behind {
+                1 => WindowMaterial::transparent,
+                2 => WindowMaterial::none,
+                _ => WindowMaterial::blur,
+            })
+        }
+    }
+
     action reset_window() {
         set_scheme(0)
+        behind = 0
         glass = 0.65
         accent = #5b8cff
         corners = 9.0
@@ -885,6 +899,18 @@ export component TabsWindow {
                                     }
                                 }
                                 Setting {
+                                    label: "Behind"; ink: ink
+                                    SegmentedControl {
+                                        width: 300dp
+                                        tint: Option::Some(ink)
+                                        semantics.label: "Behind the window"
+                                        bind selected <=> behind
+                                        Text("Blurred") { color: ink }
+                                        Text("Clear") { color: ink }
+                                        Text("Solid") { color: ink }
+                                    }
+                                }
+                                Setting {
                                     label: "Tint"; ink: ink
                                     Row {
                                         gap: 8dp
@@ -1021,6 +1047,7 @@ export component TabsWindow {
                                 }
                                 MenuLine { label: "More see-through"; ink: ink; muted: muted; enabled: glass > 0.0; on picked { glass = if glass - 0.15 < 0.0 { 0.0 } else { glass - 0.15 } } }
                                 MenuLine { label: "Less see-through"; ink: ink; muted: muted; enabled: glass < 1.0; on picked { glass = if glass + 0.15 > 1.0 { 1.0 } else { glass + 0.15 } } }
+                                MenuLine { label: if behind == 0 { "Stop blurring the desktop" } else { "Blur the desktop" }; ink: ink; muted: muted; on picked { behind = if behind == 0 { 1 } else { 0 }; hide() } }
                                 MenuLine { label: if light { "Dark appearance" } else { "Light appearance" }; ink: ink; muted: muted; on picked { set_scheme(if light { 0 } else { 1 }); hide() } }
                                 MenuRule { color: outline }
                                 MenuLine { label: "New tab"; shortcut: "Cmd T"; ink: ink; muted: muted; on picked { new_tab(); hide() } }

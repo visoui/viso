@@ -4,10 +4,10 @@
 //! system's window buttons float over its corner, and the tab strip sits
 //! beside them. Tabs open, close, pin, reorder by dragging and take a color
 //! of their own; the strip's empty band drags the window and a double click
-//! on it zooms it. The window is clear and the system blurs what lies behind
-//! it, or with `--clear` leaves it as it is; over that the window is a tint
-//! at an opacity the page sets, so the desktop shows through. Every menu is
-//! the app's own, drawn in `.vs`: on a tab, on the strip and on the page.
+//! on it zooms it. The window is clear, and the page picks what shows behind
+//! it as it runs: the desktop blurred, the desktop as it is, or nothing; over
+//! that the window is a tint at an opacity the page sets. Every menu is the
+//! app's own, drawn in `.vs`: on a tab, on the strip and on the page.
 //!
 //! The whole app is `app.vs`; the two title-bar pieces a view cannot make
 //! yet, the room the window buttons take and the band that drags the
@@ -32,11 +32,9 @@ impl Application for Tabs {
             // The app draws the title bar: no caption band of the framework's.
             chrome: WindowChrome::SelfDrawn,
             caption: false,
-            // The desktop behind, blurred, or with `--clear` as it is.
-            material: match std::env::args().any(|arg| arg == "--clear") {
-                true => viso::WindowMaterial::Transparent,
-                false => viso::WindowMaterial::Blur,
-            },
+            // Opened over the blurred desktop; the page may show it as it
+            // is, or not at all, later.
+            material: viso::WindowMaterial::Blur,
             ..WindowConfig::default()
         }
     }
@@ -305,6 +303,22 @@ mod tests {
         );
         assert!(shows(&app, Role::MenuItem, "Dark appearance"));
         assert_eq!(*app.store().palette(), Palette::light());
+    }
+
+    #[test]
+    fn the_window_s_card_stops_blurring_the_desktop() {
+        let mut app = launch();
+        let page = (640.0, 500.0);
+        run(&mut app, click_with(page, PointerButtons::SECONDARY));
+        assert!(shows(&app, Role::MenuItem, "Stop blurring the desktop"));
+        run(&mut app, click(page));
+        let clear = center(&app, Role::Radio, "Clear");
+        run(&mut app, click(clear));
+        run(&mut app, click_with(page, PointerButtons::SECONDARY));
+        assert!(
+            shows(&app, Role::MenuItem, "Blur the desktop"),
+            "the desktop shows as it is"
+        );
     }
 
     /// The window as `golden/tabs.png` holds it.
