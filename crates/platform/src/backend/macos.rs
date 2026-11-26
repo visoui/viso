@@ -81,6 +81,7 @@ use objc2_foundation::{
     NSCurrentLocaleDidChangeNotification, NSDate, NSDefaultRunLoopMode, NSLocale, NSNotification,
     NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange,
     NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSURL,
+    NSUserDefaults,
 };
 use objc2_quartz_core::CADisplayLink;
 
@@ -2109,6 +2110,20 @@ fn defang_titlebar_container(window: &NSWindow) {
     }
 }
 
+/// What a double click on a title bar does, as the user set it in the
+/// Desktop & Dock settings: zoom the window (the default), minimize it, or
+/// nothing.
+fn title_bar_double_click(window: &NSWindow) {
+    let action = NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+        .map(|a| a.to_string());
+    match action.as_deref() {
+        Some("Minimize") => window.performMiniaturize(None),
+        Some("None") => {}
+        _ => window.performZoom(None),
+    }
+}
+
 /// The bounding box of the window's three traffic-light buttons, in logical
 /// points relative to the content view (top-left origin), or `None` if the
 /// buttons are absent or the geometry is transiently bogus.
@@ -3254,8 +3269,12 @@ impl VisoContentView {
             return false;
         }
         if let Some(window) = self.window() {
-            // Hand the drag to AppKit; it tracks the mouse until release.
-            window.performWindowDragWithEvent(event);
+            if event.clickCount() == 2 {
+                title_bar_double_click(&window);
+            } else {
+                // Hand the drag to AppKit; it tracks the mouse until release.
+                window.performWindowDragWithEvent(event);
+            }
         }
         true
     }
