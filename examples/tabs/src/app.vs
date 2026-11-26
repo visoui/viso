@@ -869,7 +869,7 @@ export component TabsWindow {
 
                             Card {
                                 title: "Window"
-                                caption: "The window is a tint over the blurred desktop: the less of it there is, the more of the desktop shows through."
+                                caption: "The window is a tint over the desktop: the less of it there is, the more of the desktop shows through."
                                 background: card; ink: ink; muted: muted; outline: outline
                                 radius: (corners + 4.0) as F32 * 1dp
                                 Setting {

@@ -5,9 +5,9 @@
 //! beside them. Tabs open, close, pin, reorder by dragging and take a color
 //! of their own; the strip's empty band drags the window and a double click
 //! on it zooms it. The window is clear and the system blurs what lies behind
-//! it; over that the window is a tint at an opacity the page sets, so the
-//! desktop shows through. Every menu is the
-//! app's own, drawn in `.vs`: on a tab, on the strip and on the page.
+//! it, or with `--clear` leaves it as it is; over that the window is a tint
+//! at an opacity the page sets, so the desktop shows through. Every menu is
+//! the app's own, drawn in `.vs`: on a tab, on the strip and on the page.
 //!
 //! The whole app is `app.vs`; the two title-bar pieces a view cannot make
 //! yet, the room the window buttons take and the band that drags the
@@ -32,7 +32,11 @@ impl Application for Tabs {
             // The app draws the title bar: no caption band of the framework's.
             chrome: WindowChrome::SelfDrawn,
             caption: false,
-            material: viso::WindowMaterial::Blur,
+            // The desktop behind, blurred, or with `--clear` as it is.
+            material: match std::env::args().any(|arg| arg == "--clear") {
+                true => viso::WindowMaterial::Transparent,
+                false => viso::WindowMaterial::Blur,
+            },
             ..WindowConfig::default()
         }
     }
