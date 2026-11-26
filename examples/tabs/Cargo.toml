@@ -1,0 +1,20 @@
+[package]
+name = "viso-example-tabs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Tabs in the title bar beside the system's window buttons, over a window
+# the desktop shows through: add, close, pin, reorder and recolor tabs, a
+# page of controls that tints the window, and context menus of its own.
+[dependencies]
+viso = { workspace = true }
+viso-example-tabs-window = { path = "window" }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+viso-image = { workspace = true }
+
+[lints]
+workspace = true

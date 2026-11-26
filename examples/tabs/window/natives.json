@@ -1,0 +1,14 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"window","version":1,"derives":[],"session":null,
+      "functions": [],
+      "types": [],
+      "widgets": [
+        {"name":"SystemButtonsRoom","properties":[],"events":[],"interactive":false},
+        {"name":"WindowDragArea","properties":[],"events":[],"interactive":false}
+      ]
+    }
+  ]
+}

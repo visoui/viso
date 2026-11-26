@@ -2889,6 +2889,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-tabs"
+version = "0.0.0"
+dependencies = [
+ "viso",
+ "viso-example-tabs-window",
+ "viso-image",
+]
+
+[[package]]
+name = "viso-example-tabs-window"
+version = "0.0.0"
+dependencies = [
+ "viso",
+]
+
+[[package]]
 name = "viso-example-theme"
 version = "0.0.0"
 dependencies = [

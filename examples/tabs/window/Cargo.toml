@@ -1,0 +1,22 @@
+[package]
+name = "viso-example-tabs-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The two pieces of a self-drawn title bar a `.vs` view cannot make yet: the
+# room the system's window buttons take, and a band that drags the window.
+[dependencies]
+viso = { workspace = true, default-features = false }
+
+[dev-dependencies]
+viso = { workspace = true }
+
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"
+
+[lints]
+workspace = true
