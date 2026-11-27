@@ -3611,8 +3611,8 @@ impl SceneLane {
         let sprite = uniforms.shading() == Shading::Sprite;
         let glass = uniforms.shading() == Shading::Glass;
         // Glass reads the blurred levels under it through its own sampler,
-        // so filters it.
-        let sampler = if glass {
+        // so filters it; its maps keep their mips.
+        let sampler = if glass && sampler.filter == FilterMode::Nearest {
             SamplerDesc {
                 filter: FilterMode::Linear,
                 ..sampler

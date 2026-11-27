@@ -4179,7 +4179,11 @@ fn sampler_desc(desc: &SamplerDesc) -> D3D12_SAMPLER_DESC {
         ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
         BorderColor: [0.0; 4],
         MinLOD: 0.0,
-        MaxLOD: D3D12_FLOAT32_MAX,
+        // Only trilinear filtering reads past the base level.
+        MaxLOD: match desc.filter {
+            FilterMode::MipmapLinear => D3D12_FLOAT32_MAX,
+            FilterMode::Nearest | FilterMode::Linear => 0.0,
+        },
     }
 }
 

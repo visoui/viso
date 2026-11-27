@@ -2016,10 +2016,11 @@ fn program_texture_group(
 }
 
 fn sampler_descriptor(desc: &SamplerDesc) -> Object {
-    let (filter, mip) = match desc.filter {
-        FilterMode::Nearest => ("nearest", "nearest"),
-        FilterMode::Linear => ("linear", "nearest"),
-        FilterMode::MipmapLinear => ("linear", "linear"),
+    // Only trilinear filtering reads past the base level.
+    let (filter, mip, max_lod) = match desc.filter {
+        FilterMode::Nearest => ("nearest", "nearest", 0.0f64),
+        FilterMode::Linear => ("linear", "nearest", 0.0),
+        FilterMode::MipmapLinear => ("linear", "linear", 32.0),
     };
     let address = match desc.address {
         AddressMode::ClampToEdge => "clamp-to-edge",
@@ -2030,6 +2031,7 @@ fn sampler_descriptor(desc: &SamplerDesc) -> Object {
         ("magFilter", filter.into()),
         ("minFilter", filter.into()),
         ("mipmapFilter", mip.into()),
+        ("lodMaxClamp", max_lod.into()),
         ("addressModeU", address.into()),
         ("addressModeV", address.into()),
         ("addressModeW", address.into()),

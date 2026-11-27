@@ -3868,6 +3868,11 @@ impl GpuBackend for VulkanBackend {
             AddressMode::Repeat => vk::SamplerAddressMode::REPEAT,
             AddressMode::Mirror => vk::SamplerAddressMode::MIRRORED_REPEAT,
         };
+        // Only trilinear filtering reads past the base level.
+        let max_lod = match desc.filter {
+            FilterMode::MipmapLinear => vk::LOD_CLAMP_NONE,
+            FilterMode::Nearest | FilterMode::Linear => 0.0,
+        };
         let info = vk::SamplerCreateInfo::default()
             .mag_filter(filter)
             .min_filter(filter)
@@ -3875,7 +3880,7 @@ impl GpuBackend for VulkanBackend {
             .address_mode_u(address)
             .address_mode_v(address)
             .address_mode_w(address)
-            .max_lod(vk::LOD_CLAMP_NONE);
+            .max_lod(max_lod);
         // SAFETY: `info` is a plain sampler description with no extensions.
         let sampler = unsafe { self.device.create_sampler(&info, None) }
             .expect("failed to create a Vulkan sampler");

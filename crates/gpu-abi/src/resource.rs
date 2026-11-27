@@ -475,15 +475,12 @@ pub enum BlendMode {
 /// `MipmapLinear`, across mip levels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterMode {
-    /// Nearest-texel sampling.
+    /// Nearest-texel sampling of the base level.
     Nearest,
-    /// Bilinear sampling within one mip level.
+    /// Bilinear sampling of the base level.
     Linear,
     /// Trilinear sampling: bilinear within a mip level and linear between the
-    /// two straddling mip levels. Used for heavily minified images. The
-    /// headless raster has no mip chain, so it degrades to `Linear` on the base
-    /// level — the mip blend only takes effect on a device backend (Metal:
-    /// `minFilter = linear, mipFilter = linear`).
+    /// two straddling mip levels. Used for heavily minified images.
     MipmapLinear,
 }
 

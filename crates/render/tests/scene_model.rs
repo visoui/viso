@@ -591,6 +591,33 @@ fn a_map_reads_the_texture_coordinate_set_it_names() {
 }
 
 #[test]
+fn a_nearest_texture_seen_from_afar_reads_its_base_level_on_every_device() {
+    const S: [u32; 2] = [32, 32];
+    // Columns a texel wide, red and blue in turn: its smaller levels purple.
+    let n = 128u32;
+    let mut bgra = Vec::new();
+    for _ in 0..n {
+        for x in 0..n {
+            bgra.extend(if x % 2 == 0 {
+                [0, 0, 255, 255]
+            } else {
+                [255, 0, 0, 255]
+            });
+        }
+    }
+    let png = viso_image::snapshot::Image::from_bgra8(n, n, &bgra).to_png();
+    let asset =
+        ModelAsset::decode_embedded(&square([1.0; 4], None, Some((&png, 1)), false)).unwrap();
+    let px = front_views(&asset, S, Some(SQUARE), "model-nearest-far");
+    let [r, g, b] = rgb_at(&px, S[0], S[0] / 2, S[1] / 2);
+    assert!(
+        g == 0 && (r == 0) != (b == 0),
+        "a texel of its own, not a blend of them: {:?}",
+        [r, g, b]
+    );
+}
+
+#[test]
 fn a_converted_models_texture_draws_as_its_picture_does() {
     use viso_image::codec::Effort;
     use viso_image::convert::{Plan, Quality, Sampler};
