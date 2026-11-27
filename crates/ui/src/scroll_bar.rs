@@ -26,6 +26,7 @@ use crate::component::{AbsoluteStyle, BuildCx, LeafStyle, NodeStore};
 use crate::input::{PointerButtons, PointerPhase};
 use crate::layout::{AbsoluteInsets, Axis, Length, OnAxis, Placement, Sizing, Span, Vec2};
 use crate::node::NodeId;
+use crate::semantics::{Role, Semantics};
 use crate::style::BoxStyle;
 use crate::timer::TimerRequest;
 
@@ -324,6 +325,9 @@ impl BuildCx<'_> {
         store.set_chrome(track, true);
         store.set_hittable(thumb, false);
         store.set_hittable(track, false);
+        // The viewport offers its scroll to assistive technology itself: the
+        // track that drags it is no control of its own to announce.
+        store.set_semantics(track, Semantics::role(Role::Group));
         store.set_opacity(track, 0.0);
         if !style.overlay {
             store.set_scroll_gutter(viewport, axis, style.gutter());
@@ -949,6 +953,13 @@ mod tests {
     /// least 24 long. Over 1000 points the viewport shows a fifth: a thumb
     /// 196 / 5 long, travelling 196 - 39.2.
     const THIN: ScrollBarStyle = ScrollBarStyle::thin(false);
+
+    #[test]
+    fn the_track_is_no_control_to_assistive_technology() {
+        let p = page(THIN, 600.0, false);
+        let track = p.store.semantics_row(p.track(), false);
+        assert_eq!((track.role, track.label), (Role::Group, None));
+    }
 
     #[test]
     fn the_thumb_is_the_shown_share_and_moves_by_its_translate_alone() {
