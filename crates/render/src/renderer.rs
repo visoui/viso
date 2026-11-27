@@ -1334,7 +1334,7 @@ pub struct Renderer {
     /// What the surface pass draws and what the last frame presented.
     present: present::Presenter,
     /// Reused surface commands of a partial redraw.
-    partial_scratch: Vec<DrawCommand>,
+    partial_scratch: Vec<(DrawCommand, Option<Rect>)>,
     /// The AnalyticRRect built-in pipeline (registered once).
     analytic_rrect_pipeline: PipelineId,
     /// The AnalyticEllipse built-in pipeline (registered once).
@@ -6873,6 +6873,7 @@ impl Renderer {
                         let mut surface = std::mem::take(&mut self.partial_scratch);
                         surface.clear();
                         let mut skip = fill.is_some() && under.is_none();
+                        let partial = matches!(redraw, Region::Rects(_));
                         let surface_commands = self
                             .draws
                             .iter()
@@ -6881,7 +6882,12 @@ impl Renderer {
                                 seg.target == PassTarget::Main && under.is_none_or(|u| *at > u)
                             })
                             .filter_map(|(_, seg)| {
-                                let mut command = (self.command_for(seg, vp, density), seg.cover);
+                                // Where a partial redraw finds it on the
+                                // surface, to draw it only into the damaged
+                                // rects it reaches.
+                                let placed = partial.then(|| self.surface_reach(seg)).flatten();
+                                let mut command =
+                                    (self.command_for(seg, vp, density), seg.cover, placed);
                                 if std::mem::take(&mut skip) {
                                     // The background quad is the clear: draw the
                                     // rest of its run.
@@ -6898,7 +6904,7 @@ impl Renderer {
                                 Some(command)
                             });
                         let Region::Rects(rects) = redraw else {
-                            for (command, cover) in surface_commands {
+                            for (command, cover, _) in surface_commands {
                                 self.push_ordered(
                                     &mut commands,
                                     command,
@@ -6910,7 +6916,8 @@ impl Renderer {
                             self.partial_scratch = surface;
                             continue;
                         };
-                        surface.extend(surface_commands.map(|(command, _)| command));
+                        surface
+                            .extend(surface_commands.map(|(command, _, placed)| (command, placed)));
                         self.push_partial_surface(&mut commands, rects, vp, &surface);
                         self.partial_scratch = surface;
                     }
@@ -6967,6 +6974,22 @@ impl Renderer {
     /// has a depth of its own, as its opaque cores and then itself over them
     /// ([`QuadDepth`]), after the `order` quads ordered before it. A partial
     /// redraw draws its commands once a damaged rect, so it keeps them whole.
+    /// Where `seg` may draw on the surface, its run placed by its transform
+    /// root and cut by its clip; `None` when that is not known.
+    fn surface_reach(&self, seg: &Segment) -> Option<Rect> {
+        let cover = seg.cover?;
+        let place = self.transforms.place(seg.space.slot);
+        let cover = if place.is_identity() {
+            cover
+        } else {
+            cover.transform_bounds(&place)
+        };
+        Some(match self.transforms.clip(seg.space, seg.clip) {
+            Some(clip) => cover.intersect(clip),
+            None => cover,
+        })
+    }
+
     fn push_ordered(
         &self,
         commands: &mut Vec<DrawCommand>,

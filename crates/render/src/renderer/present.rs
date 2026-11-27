@@ -335,6 +335,10 @@ pub struct TopImage {
 /// How many rects splices stage before the next frame is redrawn whole.
 const STAGED: usize = 256;
 
+/// The most re-keyed draws held for the next present before it redraws
+/// whole instead.
+const RESTAGED: usize = 4096;
+
 /// Where surface draw `d` draws now, within `surface`, or `None` where it
 /// draws nothing.
 fn place_draw(transforms: &Transforms, d: &SurfaceDraw, surface: Rect) -> Option<Drawn> {
@@ -552,12 +556,18 @@ impl Renderer {
                 break Some(i);
             }
             p.draws[d].key = new;
-            if p.placed.is_some() {
+            if p.placed.is_some() && !p.full {
                 match p.drawn_of[d] {
                     NONE => {}
                     at => {
                         let place = keying.transforms.place(p.draws[d].space.slot);
                         p.restaged.push((at, placed_key(new, place)));
+                        // Frames that present nothing (a hidden window) keep
+                        // re-keying: past a bound the next one shown is whole.
+                        if p.restaged.len() > RESTAGED {
+                            p.restaged.clear();
+                            p.full = true;
+                        }
                     }
                 }
             }
@@ -1088,11 +1098,13 @@ impl Renderer {
         commands: &mut Vec<DrawCommand>,
         rects: &[Rect],
         viewport: [f32; 2],
-        surface: &[DrawCommand],
+        surface: &[(DrawCommand, Option<Rect>)],
     ) {
         let Some(buffer) = self.present.clear_buffer else {
             return;
         };
+        // A pixel of slack round a draw's reach, for its edge's antialiasing.
+        let slack = 1.0 / self.scale.max(1e-6);
         for (i, r) in rects.iter().enumerate() {
             let cut = clip_to_scissor(*r, viewport, self.scale);
             if cut.2 == 0 || cut.3 == 0 {
@@ -1112,7 +1124,11 @@ impl Renderer {
                 ),
                 scissor: Some(cut),
             });
-            for c in surface {
+            for (c, reach) in surface {
+                // A draw that reaches no pixel of this rect is not drawn into it.
+                if reach.is_some_and(|reach| !reach.inflate(slack).intersects(*r)) {
+                    continue;
+                }
                 let scissor = match c.scissor {
                     Some(s) => intersect_scissor(s, cut),
                     None => Some(cut),
