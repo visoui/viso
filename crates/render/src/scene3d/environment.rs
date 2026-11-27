@@ -262,7 +262,7 @@ impl Environment {
             texels: radiance[..w * h].to_vec(),
         };
         let dome = DomeMap::of(&map);
-        let mut env = prefilter(map);
+        let mut env = prefilter(map, false);
         env.dome = Some(dome);
         env
     }
@@ -307,7 +307,7 @@ impl Environment {
         };
         let dome = DomeMap::of(&map);
         let sun = take_sun(&mut map);
-        let mut env = prefilter(map);
+        let mut env = prefilter(map, false);
         env.sun = sun;
         env.dome = Some(dome);
         env
@@ -441,24 +441,7 @@ impl Environment {
     /// that darkens from `horizon` to `ground` beneath: the environment of a
     /// frame that names none, from its lighting's sky and ground colors.
     pub fn gradient(sky: [f32; 3], horizon: [f32; 3], ground: [f32; 3]) -> Environment {
-        let (w, h) = (64usize, 32usize);
-        let mut texels = Vec::with_capacity(w * h);
-        for y in 0..h {
-            let v = (y as f32 + 0.5) / h as f32;
-            let up = (v * PI).cos();
-            let (to, t) = if up >= 0.0 {
-                (sky, up.sqrt())
-            } else {
-                (ground, (-up).sqrt())
-            };
-            let c: [f32; 3] = core::array::from_fn(|i| horizon[i] + (to[i] - horizon[i]) * t);
-            texels.extend(core::iter::repeat_n(c, w));
-        }
-        prefilter(Equirect {
-            width: w,
-            height: h,
-            texels,
-        })
+        prefilter(gradient_map(sky, horizon, ground), true)
     }
 
     /// The prefiltered atlas the programs sample:
@@ -481,8 +464,33 @@ impl Environment {
     }
 }
 
-/// `source` prefiltered into the atlas, with its irradiance.
-fn prefilter(source: Equirect) -> Environment {
+/// The equirect map of [`Environment::gradient`]: each row one color.
+fn gradient_map(sky: [f32; 3], horizon: [f32; 3], ground: [f32; 3]) -> Equirect {
+    let (w, h) = (64usize, 32usize);
+    let mut texels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        let up = (v * PI).cos();
+        let (to, t) = if up >= 0.0 {
+            (sky, up.sqrt())
+        } else {
+            (ground, (-up).sqrt())
+        };
+        let c: [f32; 3] = core::array::from_fn(|i| horizon[i] + (to[i] - horizon[i]) * t);
+        texels.extend(core::iter::repeat_n(c, w));
+    }
+    Equirect {
+        width: w,
+        height: h,
+        texels,
+    }
+}
+
+/// `source` prefiltered into the atlas, with its irradiance. A source the
+/// same all along each of its rows (`rows_even`), turning only with
+/// elevation, prefilters to rows the same all along: the first texel of
+/// each is filtered and copied along it.
+fn prefilter(source: Equirect, rows_even: bool) -> Environment {
     // The source and its chain of halves, for sampling a direction at the
     // detail a sample's solid angle covers.
     let mut chain = vec![source];
@@ -542,8 +550,9 @@ fn prefilter(source: Equirect) -> Environment {
                 })
                 .collect()
         };
+        let filtered = if rows_even { 1 } else { lw };
         for y in 0..lh {
-            for x in 0..lw {
+            for x in 0..filtered {
                 let uv = [(x as f32 + 0.5) / lw as f32, (y as f32 + 0.5) / lh as f32];
                 let n = direction(uv);
                 let c = if level == 0 {
@@ -575,6 +584,13 @@ fn prefilter(source: Equirect) -> Environment {
                     texels[at + i] = f32_to_f16(c[i].max(0.0));
                 }
                 texels[at + 3] = f32_to_f16(1.0);
+            }
+            if rows_even {
+                let row = (row0 + y) * ENV_WIDTH as usize * 4;
+                let (first, rest) = texels[row..row + lw * 4].split_at_mut(4);
+                for texel in rest.chunks_exact_mut(4) {
+                    texel.copy_from_slice(first);
+                }
             }
         }
     }
@@ -850,6 +866,20 @@ mod tests {
                 .sun()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_gradient_filtered_a_texel_a_row_is_the_gradient_filtered_whole() {
+        let map = || gradient_map([0.6, 0.7, 1.0], [0.4, 0.3, 0.2], [0.1, 0.1, 0.1]);
+        let (rows, whole) = (prefilter(map(), true), prefilter(map(), false));
+        for (at, (a, b)) in rows.atlas().iter().zip(whole.atlas()).enumerate() {
+            let (a, b) = (f16_to_f32(*a), f16_to_f32(*b));
+            assert!(
+                (a - b).abs() <= 2e-3 * b.abs().max(0.1),
+                "texel {at}: {a} against {b}"
+            );
+        }
+        assert_eq!(rows.harmonics(), whole.harmonics());
     }
 
     #[test]
