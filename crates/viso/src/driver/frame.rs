@@ -1076,6 +1076,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         let shown = visible && ws.hidden;
         ws.hidden = !visible;
         if shown {
+            // A beat put off while it was hidden runs now.
+            ws.beat_due = None;
             // The surface shows whatever was last drawn into it.
             if let Some(gpu) = &mut ws.gpu {
                 gpu.renderer.damage_all();
@@ -2320,7 +2322,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         || viso_ui::work::inline_pending()
                         || ws.owes_frame()
                     {
-                        match unpaced_beat(presented_nothing(ws), cx.frame_now()) {
+                        match unpaced_beat(ws.hidden, presented_nothing(ws), cx.frame_now()) {
                             Some(due) => ws.beat_due = Some(due),
                             None => cx.request_redraw(ws.window),
                         }
@@ -2451,11 +2453,19 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
 /// The least time between beats of a window whose frames present nothing.
 const UNPRESENTED_BEAT: std::time::Duration = std::time::Duration::from_micros(8_333);
 
-/// When a window that keeps asking for frames beats next, given whether its
-/// frame at `now` presented nothing: presenting waits for the display, and
-/// a frame that skips it would otherwise run the next at once, round and
-/// round. `None` beats at once.
-fn unpaced_beat(presented_nothing: bool, now: Instant) -> Option<Instant> {
+/// The time between beats of a hidden window that keeps asking for frames:
+/// minimized, covered or on another space, its animations step on, a few
+/// times a second, rather than at the display's rate for no one to see.
+const HIDDEN_BEAT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// When a window that keeps asking for frames beats next, given whether it
+/// is hidden and whether its frame at `now` presented nothing: presenting
+/// waits for the display, and a frame that skips it would otherwise run the
+/// next at once, round and round. `None` beats at once.
+fn unpaced_beat(hidden: bool, presented_nothing: bool, now: Instant) -> Option<Instant> {
+    if hidden {
+        return Some(now + HIDDEN_BEAT);
+    }
     presented_nothing.then(|| now + UNPRESENTED_BEAT)
 }
 
@@ -2529,11 +2539,20 @@ mod tests {
     fn a_frame_that_presents_nothing_waits_out_a_refresh_for_the_next() {
         let now = Instant::now();
         assert_eq!(
-            unpaced_beat(false, now),
+            unpaced_beat(false, false, now),
             None,
             "a presented frame beats at once"
         );
-        let due = unpaced_beat(true, now).expect("a deferred beat");
+        let due = unpaced_beat(false, true, now).expect("a deferred beat");
         assert!(due > now && due <= now + std::time::Duration::from_millis(17));
+    }
+
+    #[test]
+    fn a_hidden_window_beats_a_few_times_a_second() {
+        let now = Instant::now();
+        for presented_nothing in [false, true] {
+            let due = unpaced_beat(true, presented_nothing, now).expect("a deferred beat");
+            assert_eq!(due, now + HIDDEN_BEAT);
+        }
     }
 }
