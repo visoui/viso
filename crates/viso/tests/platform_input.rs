@@ -129,12 +129,13 @@ fn select_all() -> RawEvent {
     })
 }
 
-/// Lay out, click into the field, and lay out again so focus is settled.
+/// Lay out, click into the field past the end of its text, and lay out
+/// again so focus is settled with the caret at the end.
 fn focused() -> Vec<RawEvent> {
     vec![
         redraw(),
-        mouse(20.0, 10.0, RawPhase::Down),
-        mouse(20.0, 10.0, RawPhase::Up),
+        mouse(150.0, 10.0, RawPhase::Down),
+        mouse(150.0, 10.0, RawPhase::Up),
         redraw(),
     ]
 }
@@ -245,14 +246,19 @@ fn focusing_a_field_pushes_its_box_as_the_text_entry_area() {
         "with nothing focused the area is pushed clear once"
     );
 
-    // A headless window shapes no text, so the area falls back to the box; the
-    // caret column is covered where a shaper exists.
+    // The area is the caret's column, after the text and inside the box.
     let app = drive_scripted::<FieldApp>(focused(), STEP);
     let entry = app
         .text_entry()
         .flatten()
         .expect("a focused field has an area");
-    assert_eq!((entry.caret.width, entry.caret.height), (160.0, 30.0));
+    let caret = entry.caret;
+    assert!(caret.width < 4.0, "a caret column, not the box: {caret:?}");
+    assert!(caret.height > 0.0 && caret.height < 30.0, "{caret:?}");
+    assert!(
+        caret.x > 20.0 && caret.x < 160.0,
+        "after the text: {caret:?}"
+    );
     assert!(!entry.secure, "a plain field takes no secret");
 }
 
