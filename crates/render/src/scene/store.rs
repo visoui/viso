@@ -740,7 +740,8 @@ impl AnalyticShadowStore {
                 || prev.radius.moved(&instance.radius)
                 || prev.sigma.moved(&instance.sigma)
                 || prev.spread.moved(&instance.spread)
-                || prev.shape.moved(&instance.shape),
+                || prev.shape.moved(&instance.shape)
+                || prev.inner.moved(&instance.inner),
             paint: prev.color.moved(&instance.color),
             resource: false,
             appended: false,
@@ -1631,9 +1632,39 @@ impl VectorPathStore {
             // scale hovering near a step.
             let bucket = quality_bucket(device_scale, prev.geom_key.quality_bucket);
             let fingerprint = path.geometry_fingerprint();
-            let geometry =
-                fingerprint != prev.geom_key.fingerprint || bucket != prev.geom_key.quality_bucket;
-            if geometry {
+            // The fingerprint is quantized: an outline that keeps it but is
+            // not the last one moved whole (reshaped under the quantum, or
+            // moved far out where the move is not one vector to within the
+            // tolerance) is tessellated anew, not drawn where it was.
+            let translation = (fingerprint == prev.geom_key.fingerprint
+                && bucket == prev.geom_key.quality_bucket)
+                .then(|| path.translation_from(&prev.path))
+                .flatten();
+            if let Some(d) = translation {
+                // Same shape: classify the cheap deltas. A pure translation
+                // folds into the transform (relative to the previous placement);
+                // color deltas fold into paint. Both reuse the cached geometry.
+                let paint = PathPaint::from_path(path);
+                let transform_moved = d != [0.0, 0.0];
+                let paint_moved = paint != prev.paint;
+                if transform_moved {
+                    let prev_xform = prev.xform;
+                    self.entries[index].xform = PathTransform {
+                        offset: [prev_xform.offset[0] + d[0], prev_xform.offset[1] + d[1]],
+                        scale: prev_xform.scale,
+                    };
+                }
+                if paint_moved {
+                    self.entries[index].paint = paint;
+                }
+                // Retain the current source outline for the next frame's diff.
+                copy_path(&mut self.entries[index].path, path);
+                DirtyPlanes {
+                    transform: transform_moved,
+                    paint: paint_moved,
+                    ..DirtyPlanes::default()
+                }
+            } else {
                 // The shape (or its quality) changed: re-tessellate at the
                 // current bucket. The new geometry defines a fresh local space,
                 // so the transform resets to identity and paint is re-read from
@@ -1654,32 +1685,6 @@ impl VectorPathStore {
                 copy_path(&mut entry.path, path);
                 DirtyPlanes {
                     geometry: true,
-                    ..DirtyPlanes::default()
-                }
-            } else {
-                // Same shape: classify the cheap deltas. A pure translation
-                // folds into the transform (relative to the previous placement);
-                // color deltas fold into paint. Both reuse the cached geometry.
-                let translation = path.translation_from(&prev.path);
-                let paint = PathPaint::from_path(path);
-                let transform_moved = matches!(translation, Some(d) if d != [0.0, 0.0]);
-                let paint_moved = paint != prev.paint;
-                if transform_moved {
-                    let d = translation.expect("translation present");
-                    let prev_xform = prev.xform;
-                    self.entries[index].xform = PathTransform {
-                        offset: [prev_xform.offset[0] + d[0], prev_xform.offset[1] + d[1]],
-                        scale: prev_xform.scale,
-                    };
-                }
-                if paint_moved {
-                    self.entries[index].paint = paint;
-                }
-                // Retain the current source outline for the next frame's diff.
-                copy_path(&mut self.entries[index].path, path);
-                DirtyPlanes {
-                    transform: transform_moved,
-                    paint: paint_moved,
                     ..DirtyPlanes::default()
                 }
             }
