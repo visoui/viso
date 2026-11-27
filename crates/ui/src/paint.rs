@@ -171,28 +171,35 @@ pub(crate) struct Span {
     /// at the top, and how deep in the paint it is.
     pub(crate) parent: u32,
     pub(crate) depth: u32,
-    pub(crate) flags: u8,
+    pub(crate) flags: u16,
 }
 
 impl Span {
     /// It fades through a `Layer` just before its own drawables.
-    pub(crate) const FADED: u8 = 1;
+    pub(crate) const FADED: u16 = 1;
     /// It is a scroll viewport: its content's `Transform` follows its clip.
-    pub(crate) const SCROLL: u8 = 2;
+    pub(crate) const SCROLL: u16 = 2;
     /// It is a transform root: a `Transform` opens its span.
-    pub(crate) const ROOT: u8 = 4;
+    pub(crate) const ROOT: u16 = 4;
     /// It clips its children: a `Layer` over its box follows its own
     /// drawables. Every scroll viewport does.
-    pub(crate) const CLIP: u8 = 8;
+    pub(crate) const CLIP: u16 = 8;
     /// Its clip is rounded: a `ClipCorners` follows the clip's `Layer`.
-    pub(crate) const CORNERS: u8 = 16;
+    pub(crate) const CORNERS: u16 = 16;
     /// It is glass: its surface follows its `Transform`, ahead of its fade.
-    pub(crate) const GLASS: u8 = 32;
+    pub(crate) const GLASS: u16 = 32;
     /// Its glass children melt: their surface follows its own drawables.
-    pub(crate) const MELTED: u8 = 64;
+    pub(crate) const MELTED: u16 = 64;
     /// It is a scene with a drawing over it, a transform root of its own
     /// among its own drawables.
-    pub(crate) const OVERLAY: u8 = 128;
+    pub(crate) const OVERLAY: u16 = 128;
+    /// It draws through a program: a `Layer` and its `LayerProgram` follow
+    /// its fade, just before its own drawables, and a `LayerEnd` follows its
+    /// clip's.
+    pub(crate) const PROGRAM: u16 = 256;
+    /// It wears the focus ring, drawn over its subtree after its layers end,
+    /// just before its transform's end.
+    pub(crate) const RING: u16 = 512;
 }
 
 /// A walk that records nothing; the calls compile away.
@@ -384,12 +391,7 @@ fn paint_subtree<S: PaintSpans>(
             blur_sigma: 0.0,
             backdrop_sigma: 0.0,
         }));
-        out.push(Primitive::LayerProgram(Box::new(ShaderDraw {
-            rect: Rect::ZERO,
-            program: p.program,
-            params: Arc::clone(&p.params),
-            textures: Default::default(),
-        })));
+        out.push(program_draw(p));
     }
     let own_start = out.len();
     paint_own(store, root, world, out);
@@ -481,13 +483,14 @@ fn paint_subtree<S: PaintSpans>(
     }
     // The focus ring goes round the node over its subtree, outside its own
     // clip, moving with it.
-    if let Some(progress) = store.focus_ring_on(root) {
+    let ring = store.focus_ring_on(root);
+    if let Some(progress) = ring {
         paint_focus_ring(store, root, world, progress, out);
     }
     if own {
         out.push(Primitive::TransformEnd);
     }
-    let flag = |on: bool, flag: u8| if on { flag } else { 0 };
+    let flag = |on: bool, flag: u16| if on { flag } else { 0 };
     spans.close(
         span,
         root,
@@ -505,7 +508,9 @@ fn paint_subtree<S: PaintSpans>(
                 | flag(corners.is_some(), Span::CORNERS)
                 | flag(glass.is_some(), Span::GLASS)
                 | flag(melted, Span::MELTED)
-                | flag(overlaid, Span::OVERLAY),
+                | flag(overlaid, Span::OVERLAY)
+                | flag(program.is_some(), Span::PROGRAM)
+                | flag(ring.is_some(), Span::RING),
         },
     );
 }
@@ -777,6 +782,17 @@ fn paint_ring(store: &NodeStore, rect: Rect, out: &mut Vec<Primitive>) {
 /// The focus ring round focused `node` at `world`, `progress` of the way in,
 /// rounded as its corners are.
 #[cold]
+/// The `LayerProgram` that paints a node drawn through `program` back over
+/// its box.
+fn program_draw(program: &crate::paint_program::PaintProgram) -> Primitive {
+    Primitive::LayerProgram(Box::new(ShaderDraw {
+        rect: Rect::ZERO,
+        program: program.program,
+        params: Arc::clone(&program.params),
+        textures: Default::default(),
+    }))
+}
+
 fn paint_focus_ring(
     store: &NodeStore,
     node: NodeId,

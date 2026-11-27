@@ -22,7 +22,10 @@
 
 use viso_render::{LayerClip, Primitive, Splice, TransformSlot};
 
-use super::{PaintSpans, Space, Span, clip_corners, corner_radius, paint_own, paint_subtree};
+use super::{
+    PaintSpans, Space, Span, clip_corners, corner_radius, paint_focus_ring, paint_own,
+    paint_subtree, program_draw,
+};
 use crate::component::NodeStore;
 use crate::layout::Vec2;
 use crate::node::{Logged, NodeId, NodeIndex};
@@ -32,7 +35,8 @@ use crate::transform::TransformTable;
 #[derive(Debug, Clone, Copy, Default)]
 struct Record {
     own: u32,
-    /// How many own drawables, with the node's [`Span`] flags in the top byte.
+    /// How many own drawables, with the node's [`Span`] flags in the top
+    /// bits.
     len: u32,
     end: u32,
     /// The transform root its own drawables are painted in, or `u32::MAX`.
@@ -45,7 +49,10 @@ struct Record {
     epoch: u32,
 }
 
-const LEN: u32 = 0x00ff_ffff;
+const LEN: u32 = (1 << FLAGS) - 1;
+
+/// Where a record's flags start in its `len`.
+const FLAGS: u32 = 20;
 
 impl Record {
     #[inline]
@@ -54,25 +61,42 @@ impl Record {
     }
 
     #[inline]
-    fn has(&self, flag: u8) -> bool {
-        (self.len >> 24) as u8 & flag != 0
+    fn has(&self, flag: u16) -> bool {
+        (self.len >> FLAGS) as u16 & flag != 0
     }
 
     /// Its first primitive: a transform root's `Transform`, a glass
-    /// surface and a fade's `Layer` open its span.
+    /// surface, a fade's `Layer` and a program's `Layer` and `LayerProgram`
+    /// open its span.
     #[inline]
     fn start(&self) -> u32 {
-        let flag = |flag: u8| u32::from(self.has(flag));
-        self.own - flag(Span::ROOT) - flag(Span::GLASS) - flag(Span::FADED)
+        let flag = |flag: u16| u32::from(self.has(flag));
+        self.own
+            - flag(Span::ROOT)
+            - flag(Span::GLASS)
+            - flag(Span::FADED)
+            - 2 * flag(Span::PROGRAM)
     }
 
-    /// The run its children painted into.
+    /// The run its children painted into, its focus ring, when it wears
+    /// one, drawing `ring` primitives.
     #[inline]
-    fn children(&self) -> (u32, u32) {
-        let flag = |flag: u8| u32::from(self.has(flag));
+    fn children(&self, ring: u32) -> (u32, u32) {
+        let flag = |flag: u16| u32::from(self.has(flag));
         let open = flag(Span::CLIP) + flag(Span::CORNERS) + flag(Span::SCROLL);
-        let close = flag(Span::SCROLL) + flag(Span::CLIP) + flag(Span::FADED) + flag(Span::ROOT);
+        let close = flag(Span::SCROLL)
+            + flag(Span::CLIP)
+            + flag(Span::PROGRAM)
+            + flag(Span::FADED)
+            + flag(Span::RING) * ring
+            + flag(Span::ROOT);
         (self.own + self.len() + open, self.end - close)
+    }
+
+    /// Where its focus ring's `ring` primitives start.
+    #[inline]
+    fn ring(&self, ring: u32) -> u32 {
+        self.end - u32::from(self.has(Span::ROOT)) - ring
     }
 
     #[inline]
@@ -313,7 +337,7 @@ impl PaintSpans for Stream {
         debug_assert!(len <= LEN, "a node's own drawables fit the record");
         self.records[i] = Record {
             own: at(span.own),
-            len: len | u32::from(span.flags) << 24,
+            len: len | u32::from(span.flags) << FLAGS,
             end: at(span.end),
             slot: span.slot.unwrap_or(u32::MAX),
             parent: span.parent,
@@ -330,11 +354,12 @@ fn child_parent(arena: &crate::node::NodeArena, child: NodeId) -> u32 {
     arena.parent_of(child.node_index()).get()
 }
 
-/// Whether `node` still opens its span as `record` says: it fades, scrolls,
-/// clips, rounds its clip and is a transform root as it did.
+/// Whether `node` still opens and closes its span as `record` says: it
+/// fades, scrolls, clips, rounds its clip, is a transform root, draws
+/// through a program and wears the focus ring as it did.
 #[inline]
 fn holds(store: &NodeStore, node: NodeId, record: &Record) -> bool {
-    let flag = |on: bool, flag: u8| on == record.has(flag);
+    let flag = |on: bool, flag: u16| on == record.has(flag);
     let clips = store.clips_children(node);
     flag(store.opacity(node) < 1.0, Span::FADED)
         && flag(store.is_scroll(node), Span::SCROLL)
@@ -344,6 +369,8 @@ fn holds(store: &NodeStore, node: NodeId, record: &Record) -> bool {
             clips && clip_corners(store, node, store.bounds(node)).is_some(),
             Span::CORNERS,
         )
+        && flag(store.paint_program(node).is_some(), Span::PROGRAM)
+        && flag(store.focus_ring_on(node).is_some(), Span::RING)
 }
 
 /// Whether `node` paints anything: it is neither hidden nor transparent.
@@ -773,6 +800,7 @@ impl Walk<'_> {
             if !paints(store, node)
                 || !holds(store, node, &record)
                 || self.own(node, &record).is_none()
+                || self.ring(node, &record).is_none()
                 || self.delta != 0
             {
                 return false;
@@ -800,7 +828,7 @@ impl Walk<'_> {
             {
                 return None;
             }
-            let (cursor, end) = record.children();
+            let (cursor, end) = record.children(store.focus_ring_style().primitives());
             let slot = if record.has(Span::SCROLL) {
                 match self.out.get(cursor.checked_sub(1)? as usize)? {
                     Primitive::Transform(TransformSlot(slot)) => Some(*slot),
@@ -858,6 +886,10 @@ impl Walk<'_> {
             }
         }
         let record = open.record;
+        // Its focus ring follows its children, so it is rewritten after them.
+        if self.s.marks[open.node.index() as usize] & OWN != 0 {
+            self.ring(open.node, &record)?;
+        }
         let end = self.moved(record.end);
         self.s.updates.push((
             open.node.index(),
@@ -907,8 +939,9 @@ impl Walk<'_> {
                 self.replace(at, surface)?;
             }
         }
+        let program = usize::from(record.has(Span::PROGRAM));
         if record.has(Span::FADED) {
-            let at = own.checked_sub(1)?;
+            let at = own.checked_sub(1 + 2 * program)?;
             let Primitive::Layer(old) = self.out.get(at)? else {
                 return None;
             };
@@ -919,6 +952,25 @@ impl Walk<'_> {
             };
             if layer != *old {
                 self.replace(at as u32, Primitive::Layer(layer))?;
+            }
+        }
+        // A program's layer covers the node's reach; its parameters change
+        // in place.
+        if let Some(p) = store.paint_program(node).filter(|_| program == 1) {
+            let at = own.checked_sub(2)?;
+            let Primitive::Layer(old) = self.out.get(at)? else {
+                return None;
+            };
+            let clip = store.reach(node).translate(shift);
+            if old.clip != clip {
+                let layer = LayerClip { clip, ..*old };
+                self.replace(at as u32, Primitive::Layer(layer))?;
+            }
+            let Primitive::LayerProgram(old) = self.out.get(at + 1)? else {
+                return None;
+            };
+            if old.program != p.program || old.params != p.params {
+                self.replace(at as u32 + 1, program_draw(p))?;
             }
         }
         let landed = self.moved(record.own);
@@ -956,6 +1008,31 @@ impl Walk<'_> {
             }
         }
         Some((landed, emitted as u32))
+    }
+
+    /// Re-emit the focus ring `node` wears over the run `record` gives it.
+    fn ring(&mut self, node: NodeId, record: &Record) -> Option<()> {
+        if !record.has(Span::RING) {
+            return Some(());
+        }
+        let store = self.store;
+        let progress = store.focus_ring_on(node)?;
+        let shift = self.painted(record.slot())?;
+        let world = store.snap_box(store.bounds(node).translate(shift));
+        let len = store.focus_ring_style().primitives();
+        let at = record.ring(len);
+        let from = self.s.fresh.len();
+        paint_focus_ring(store, node, world, progress, &mut self.s.fresh);
+        if self.s.fresh.len() - from != len as usize {
+            return None;
+        }
+        let old = self.out.get(at as usize..(at + len) as usize)?;
+        if self.s.fresh[from..] == *old {
+            self.s.fresh.truncate(from);
+            Some(())
+        } else {
+            self.edit(at, len, from)
+        }
     }
 
     /// Advance a children diff: up to the child `target` when given —

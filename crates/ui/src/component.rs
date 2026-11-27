@@ -6271,6 +6271,12 @@ impl NodeStore {
                 if moved {
                     self.interaction_states.moved();
                     self.focus_from.get_or_insert(self.focused);
+                    // The node the focus leaves takes its ring off.
+                    if let Some(left) = self.focused
+                        && self.focus_ring_on(left).is_some()
+                    {
+                        self.mark_dirty(left, DirtyClass::PAINT);
+                    }
                 }
                 self.focused = other;
                 if moved {

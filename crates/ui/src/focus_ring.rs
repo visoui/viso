@@ -162,6 +162,13 @@ impl FocusRingStyle {
         }
     }
 
+    /// How many primitives [`paint`](Self::paint) draws, however far the ring
+    /// has appeared.
+    pub(crate) fn primitives(&self) -> u32 {
+        let draws = |width: f32, color: Rgba| u32::from(width > 0.0 && color.a > 0.0);
+        draws(self.width, self.color) + self.inner.map_or(0, |(width, color)| draws(width, color))
+    }
+
     /// Draws the ring round `rect`, whose corners round by `radius`,
     /// `progress` of the way in.
     pub(crate) fn paint(&self, rect: Rect, radius: f32, progress: f32, out: &mut Vec<Primitive>) {
@@ -241,6 +248,9 @@ impl NodeStore {
         self.ring.style = style;
         if let Some(node) = self.focused() {
             self.mark_dirty(node, DirtyClass::PAINT);
+            // A ring of another look may draw another number of strokes,
+            // which the paint index does not splice.
+            self.request_repaint();
         }
     }
 
