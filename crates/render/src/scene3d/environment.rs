@@ -588,7 +588,7 @@ fn prefilter(source: Equirect, rows_even: bool) -> Environment {
             if rows_even {
                 let row = (row0 + y) * ENV_WIDTH as usize * 4;
                 let (first, rest) = texels[row..row + lw * 4].split_at_mut(4);
-                for texel in rest.chunks_exact_mut(4) {
+                for texel in rest.as_chunks_mut::<4>().0 {
                     texel.copy_from_slice(first);
                 }
             }
