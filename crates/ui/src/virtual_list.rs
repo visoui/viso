@@ -219,25 +219,23 @@ impl HeightTree {
     /// Re-apply a new estimate to every *unmeasured* row (measured rows keep their
     /// real heights). Used when the running average drifts far enough from the
     /// current estimate to be worth correcting the not-yet-seen rows. Returns
-    /// `true` if any row changed. O(n) worst case, but only touches unmeasured
-    /// rows and only fires on a meaningful drift.
+    /// `true` if any row changed. O(n): the rows are rewritten, then the tree
+    /// is rebuilt from them once, rather than updated row by row, which cost
+    /// O(n log n) and summed the same delta into each node over and over.
     pub fn update_default_height(&mut self, new_default: f32) -> bool {
         if (new_default - self.default_height).abs() < DRIFT_EPSILON {
             return false;
         }
         self.default_height = new_default;
         let mut changed = false;
-        for i in 0..self.count {
-            if !self.measured[i] && self.heights[i] != new_default {
-                let delta = new_default - self.heights[i];
-                self.heights[i] = new_default;
-                let mut idx = i + 1;
-                while idx <= self.count {
-                    self.tree[idx] += delta;
-                    idx += idx.isolate_lowest_one();
-                }
+        for (height, &measured) in self.heights.iter_mut().zip(&self.measured) {
+            if !measured && *height != new_default {
+                *height = new_default;
                 changed = true;
             }
+        }
+        if changed {
+            self.rebuild();
         }
         changed
     }
@@ -1674,14 +1672,17 @@ fn park(store: &mut NodeStore, pool: &mut Vec<NodeId>, host: NodeId) {
 }
 
 /// Whether a list's last window no longer fits its viewport: the layout
-/// since resized the viewport, as a list's first layout does, or measured
-/// rows that moved its rows. The frame reconciles again so the list shows
-/// the rows its viewport now covers.
+/// since resized the viewport, as a list's first layout does, moved its
+/// scroll (a scroll request it settled, the offset clamped to content that
+/// shrank, a tail it follows), or measured rows that moved its rows. The
+/// frame reconciles again so the list shows the rows its viewport now covers.
 pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool {
     lists.lists.iter().flatten().any(|(viewport, state)| {
         state.dirty_data
             || (store.arena().is_live(*viewport)
-                && store.bounds_main(*viewport, state.axis) != state.last_reconciled_extent)
+                && (store.bounds_main(*viewport, state.axis) != state.last_reconciled_extent
+                    || store.scroll_distance(*viewport, state.axis)
+                        != state.last_reconciled_scroll))
     })
 }
 
