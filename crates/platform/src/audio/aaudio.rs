@@ -1,7 +1,8 @@
 //! Audio output through AAudio (`libaaudio`, loaded at runtime, Android 8+):
 //! a shared low-latency float32 stereo stream at the device's rate, its
-//! data callback on AAudio's realtime thread. A start opens a fresh stream
-//! with the callback; a stop closes it, after which no callback runs.
+//! data callback on AAudio's realtime thread. The stream opened to learn the
+//! device's rate is the first start's; a later start opens a fresh one. A
+//! stop closes it, after which no callback runs.
 
 use std::ffi::{CStr, c_void};
 use std::ptr;
@@ -82,16 +83,12 @@ fn load() -> Option<AAudio> {
 }
 
 /// Opens a stream at `rate` (`0` for the device's), rendering through
-/// `renderer` when given.
-fn open_stream(
-    aaudio: &AAudio,
-    rate: i32,
-    renderer: Option<*mut Renderer>,
-) -> Result<Stream, AudioError> {
+/// `renderer` once started.
+fn open_stream(aaudio: &AAudio, rate: i32, renderer: *mut Renderer) -> Result<Stream, AudioError> {
     let mut builder: Builder = ptr::null_mut();
     // SAFETY: `builder` receives a new builder, configured, used once and
-    // deleted; `renderer`, when given, outlives the stream (`stop` closes the
-    // stream before dropping it).
+    // deleted; `renderer` outlives the stream (it is closed before the
+    // renderer is dropped).
     unsafe {
         let status = (aaudio.create_builder)(&mut builder);
         if status != 0 || builder.is_null() {
@@ -106,9 +103,7 @@ fn open_stream(
         }
         (aaudio.set_sharing_mode)(builder, SHARING_MODE_SHARED);
         (aaudio.set_performance_mode)(builder, PERFORMANCE_MODE_LOW_LATENCY);
-        if let Some(renderer) = renderer {
-            (aaudio.set_data_callback)(builder, Some(render_block), renderer.cast());
-        }
+        (aaudio.set_data_callback)(builder, Some(render_block), renderer.cast());
         let mut stream: Stream = ptr::null_mut();
         let status = (aaudio.open_stream)(builder, &mut stream);
         (aaudio.delete_builder)(builder);
@@ -129,6 +124,9 @@ struct Renderer {
 
 pub(super) struct Output {
     rate: i32,
+    /// The stream `open` learned the format from, its callback set, kept
+    /// for the first start: each open is a round trip to the audio server.
+    idle: Option<(Stream, Box<Renderer>)>,
     running: Option<(Stream, Box<Renderer>)>,
 }
 
@@ -139,22 +137,35 @@ unsafe impl Send for Output {}
 impl Output {
     pub(super) fn open() -> Result<(Output, AudioFormat), AudioError> {
         let aaudio = aaudio()?;
-        let probe = open_stream(aaudio, 0, None)?;
-        // SAFETY: the probe is open; it is closed right after.
-        let (rate, capacity) = unsafe {
-            let found = ((aaudio.sample_rate)(probe), (aaudio.capacity)(probe));
-            (aaudio.close)(probe);
-            found
-        };
+        let mut renderer = Box::new(Renderer {
+            render: Box::new(|block: &mut [f32]| block.fill(0.0)),
+            block: Box::default(),
+            max_frames: 0,
+            failed: false,
+        });
+        let stream = open_stream(aaudio, 0, &raw mut *renderer)?;
+        // SAFETY: the stream is open.
+        let (rate, capacity) = unsafe { ((aaudio.sample_rate)(stream), (aaudio.capacity)(stream)) };
+        let max_frames = usize::try_from(capacity).unwrap_or(0).max(256);
+        // Not started, so no callback reads the renderer yet.
+        renderer.block = vec![0.0; CHANNELS * max_frames].into();
+        renderer.max_frames = max_frames;
+        // A device that tells no rate is asked for 48 kHz from then on.
+        let idle = (rate > 0).then_some((stream, renderer));
+        if idle.is_none() {
+            // SAFETY: the stream is open and never started.
+            unsafe { (aaudio.close)(stream) };
+        }
         let rate = if rate > 0 { rate } else { 48_000 };
         let format = AudioFormat {
             sample_rate: f64::from(rate),
             channels: CHANNELS,
-            max_frames: usize::try_from(capacity).unwrap_or(0).max(256),
+            max_frames,
         };
         Ok((
             Output {
                 rate,
+                idle,
                 running: None,
             },
             format,
@@ -168,13 +179,23 @@ impl Output {
     ) -> Result<(), AudioError> {
         self.stop();
         let aaudio = aaudio()?;
-        let mut renderer = Box::new(Renderer {
-            render,
-            block: vec![0.0; format.channels * format.max_frames].into(),
-            max_frames: format.max_frames,
-            failed: false,
-        });
-        let stream = open_stream(aaudio, self.rate, Some(&raw mut *renderer))?;
+        let (stream, renderer) = match self.idle.take() {
+            Some((stream, mut renderer)) => {
+                // Never started, so its callback reads nothing yet.
+                renderer.render = render;
+                (stream, renderer)
+            }
+            None => {
+                let mut renderer = Box::new(Renderer {
+                    render,
+                    block: vec![0.0; format.channels * format.max_frames].into(),
+                    max_frames: format.max_frames,
+                    failed: false,
+                });
+                let stream = open_stream(aaudio, self.rate, &raw mut *renderer)?;
+                (stream, renderer)
+            }
+        };
         self.running = Some((stream, renderer));
         // SAFETY: the stream is open.
         let status = unsafe { (aaudio.request_start)(stream) };
@@ -202,6 +223,16 @@ impl Output {
 impl Drop for Output {
     fn drop(&mut self) {
         self.stop();
+        if let Some((stream, renderer)) = self.idle.take()
+            && let Ok(aaudio) = aaudio()
+        {
+            // SAFETY: the stream is open and was never started, so no
+            // callback reads the renderer.
+            unsafe {
+                (aaudio.close)(stream);
+            }
+            drop(renderer);
+        }
     }
 }
 
