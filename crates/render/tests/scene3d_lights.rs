@@ -5,14 +5,15 @@
 //! shadows the ground behind what stands in its light, a casting point
 //! light behind what stands around it, and a view that sees nothing move
 //! (still bodies too, however far behind a frame draws them) is kept and
-//! not drawn again; a blob shadow darkens the ground under
+//! not drawn again, while one over a caster the wind sways is drawn each
+//! frame it blows; a blob shadow darkens the ground under
 //! it, softly.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, Light, MAX_LIGHTS, MaterialId, SceneBodies, SceneFrame, Shadows, Shape, Silhouette,
-    StaticLights, instance,
+    Camera, Light, MAX_LIGHTS, Material, MaterialId, SceneBodies, SceneFrame, Shadows, Shape,
+    Silhouette, StaticLights, Sway, Wind, instance,
 };
 use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
 
@@ -364,6 +365,81 @@ fn a_view_that_sees_nothing_move_is_kept_and_one_that_does_is_drawn_again() {
     let mut fresh = Kit::new();
     let whole = fresh.draw_over(&[light], &cubes, Shadows::default());
     assert_eq!(moved, whole);
+}
+
+#[test]
+fn a_view_over_a_swaying_caster_is_drawn_again_while_the_wind_blows() {
+    let mut k = Kit::new();
+    let light = Light::point(vec3(0.0, 1.5, 0.0), [1.0, 1.0, 1.0], 24.0, 8.0).casting();
+    let tree = Material {
+        sway: Some(Sway::tree(1.0)),
+        ..Material::default()
+    };
+    let tree = k.r.create_scene_material(&mut k.gpu, &tree);
+    let gale = Wind {
+        direction: [1.0, 0.0],
+        strength: 1.0,
+        ..Wind::BREEZE
+    };
+    let drawn = |k: &mut Kit, wind: Wind, time: f64| {
+        let mut frame = SceneFrame::new();
+        frame.camera = Camera {
+            eye: vec3(0.0, 10.0, 0.01),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        frame.background = LinearStraight::new(0.0, 0.0, 0.0, 1.0);
+        frame.lighting.intensity = 0.0;
+        frame.lighting.ambient = 0.0;
+        frame.lighting.reflections = 0.0;
+        frame.lighting.occlusion = viso_render::scene3d::AmbientOcclusion::NONE;
+        frame.wind = Wind { time, ..wind };
+        frame.push_with(
+            Shape::Cube,
+            tree,
+            instance(
+                vec3(1.5, 0.5, 0.0),
+                Quat::IDENTITY,
+                vec3(0.3, 0.3, 0.3),
+                LinearStraight::new(0.5, 0.5, 0.5, 1.0),
+            ),
+        );
+        frame.push(
+            Shape::Plane,
+            instance(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                vec3(20.0, 1.0, 20.0),
+                LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+            ),
+        );
+        frame.push_light(light);
+        k.draw_frame(frame);
+        k.r.take_scene_stats()
+    };
+    // In still air the tree stands: its views are kept as time goes on.
+    drawn(&mut k, Wind::STILL, 0.0);
+    let still = drawn(&mut k, Wind::STILL, 1.0);
+    assert_eq!(
+        (still.shadow_views_kept, still.shadow_passes),
+        (6, 0),
+        "{still:?}"
+    );
+    // A material made for something else keeps them too.
+    k.r.create_scene_material(&mut k.gpu, &Material::default());
+    let made = drawn(&mut k, Wind::STILL, 1.0);
+    assert_eq!(
+        (made.shadow_views_kept, made.shadow_passes),
+        (6, 0),
+        "{made:?}"
+    );
+    // In a gale it sways: the views that see it are drawn every frame.
+    drawn(&mut k, gale, 1.0);
+    for time in [1.25, 1.5] {
+        let blown = drawn(&mut k, gale, time);
+        assert_eq!(blown.shadow_passes, 1, "{blown:?}");
+        assert!(blown.shadow_views_kept < 6, "{blown:?}");
+    }
 }
 
 /// The ground of [`Kit::draw_over`] by night, lit by `light`, and `bodies`

@@ -4660,7 +4660,7 @@ impl SceneLane {
                     .map(f32::to_bits)
                     .into_iter()
                     .chain(rect)
-                    .chain([tile, self.generation])
+                    .chain([tile])
                     .fold(local::SEEN, local::mix);
                 local[views] = Some(LocalView {
                     light: k,
@@ -6136,11 +6136,36 @@ impl SceneLane {
             };
             // A light's view is kept where the atlas holds it as drawn
             // before, seeing the same: its light and tile alike, and its
-            // casters each where they were, none posed by joints, fading or
-            // moving in a body set.
+            // casters each where they were, none posed by joints, fading,
+            // moving in a body set or moving with the clock.
             let same_atlas = slot
                 .shadow
                 .is_some_and(|t| t.tile == fit.tile && t.rows == fit.rows());
+            // What a view's key holds of the material a caster casts as: the
+            // generation it was made at and its cut's parameters, and whether
+            // it moves with the clock, swayed by a wind that blows or cut by a
+            // hook passed the time.
+            let calm = slot.frame.wind.uniforms()[0] == [0.0; 4];
+            let cast_as = |seen: u64, material: MaterialId| -> (u64, bool) {
+                let Some(Some(gpu)) = self.materials.get(material.index()) else {
+                    return (seen, false);
+                };
+                let sways = !calm && gpu.uniforms.flags() & MATERIAL_SWAY != 0;
+                if !gpu.cuts {
+                    return (local::mix(seen, gpu.generation), sways);
+                }
+                let ticks = gpu
+                    .hooks
+                    .and_then(|k| self.hooked.get(usize::from(k)))
+                    .is_some_and(|h| h.hooks.reads_time(viso_shader::program::Hook::Clip));
+                let seen = gpu
+                    .params
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits())
+                    .fold(local::mix(seen, gpu.generation), local::mix);
+                (seen, sways || ticks)
+            };
             casters.sort_unstable_by_key(|c| (c.skin, c.material.index(), c.mesh));
             for cascade in 0..SHADOW_TILES {
                 let view = cascade.checked_sub(SHADOW_CASCADES);
@@ -6169,6 +6194,9 @@ impl SceneLane {
                             .map(|v| v.to_bits())
                             .chain([c.mesh.index() as u32, c.material.index() as u32])
                             .fold(seen, local::mix);
+                        let (look, ticks) = cast_as(seen, c.material);
+                        seen = look;
+                        moving |= ticks;
                     }
                     push(&mut scratch, &c.instance);
                     match shadow_draws.last_mut() {
@@ -6208,6 +6236,9 @@ impl SceneLane {
                                 .chain([c.mesh.index() as u32, c.material.index() as u32])
                                 .chain(c.centre.iter().chain(&c.half).map(|v| v.to_bits()))
                                 .fold(seen, local::mix);
+                            let (look, ticks) = cast_as(seen, c.material);
+                            seen = look;
+                            moving |= ticks;
                         }
                         body_pages.extend(c.pages);
                         shadow_draws.push(ShadowDraw {
@@ -6244,6 +6275,7 @@ impl SceneLane {
                             .map(|v| v.to_bits())
                             .chain([c.cloud.index() as u32])
                             .fold(seen, local::mix);
+                        seen = cast_as(seen, c.cloud).0;
                     }
                     let cell = fit
                         .texel(cascade)

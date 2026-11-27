@@ -266,6 +266,14 @@ impl SurfaceHooks {
         self.function(hook).is_some()
     }
 
+    /// Whether `hook` is passed the clock, so what it computes changes as
+    /// time goes on.
+    pub fn reads_time(&self, hook: Hook) -> bool {
+        self.entries[hook as usize]
+            .as_ref()
+            .is_some_and(|(_, extras)| extras.iter().any(|e| matches!(e, Extra::Time)))
+    }
+
     /// A call of `hook` in the scene programs' language on its fixed
     /// arguments `fixed`, the rest read from the parameters `hook_p0` to
     /// `hook_p3` and the clock `hook_t`; `None` where it lacks it.
