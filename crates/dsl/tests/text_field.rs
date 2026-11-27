@@ -6,6 +6,7 @@ mod support;
 
 use support::Rt;
 use viso_ui::text_edit::reconcile;
+use viso_ui::theme::Palette;
 use viso_ui::{EditIntent, NodeId, Role, TextRequest};
 
 const LOGIN: &str = r#"
@@ -62,7 +63,11 @@ fn a_field_draws_its_placeholder_or_masks_and_a_check_its_caption_in_every_targe
         let [password, name, check] = nodes(&rt);
         let [p, n, c] = drawn(&mut rt, [password, name, check]).map(Option::unwrap);
         assert_eq!(p.text, "Password", "an empty field draws its placeholder");
-        assert!(p.color.a < n.color.a, "dimmed");
+        let palette = Palette::default();
+        assert!(
+            palette.resolve(p.color).a < palette.resolve(n.color).a,
+            "dimmed"
+        );
         assert_eq!(n.text, "ada");
         assert_eq!(c.text, "Show");
         assert_eq!(
