@@ -1133,6 +1133,7 @@ impl SemanticProjector :: pub fn free_for_node(&mut self, node: NodeId) -> u32
 impl SemanticProjector :: pub fn is_live(&self, id: ProjectId) -> bool
 impl SemanticProjector :: pub fn new() -> Self
 impl SemanticProjector :: pub fn project(&mut self, id: ProjectId, states: &StateStore, nodes: &mut NodeStore) -> bool
+impl SemanticProjector :: pub fn sweep(&mut self, nodes: &NodeStore)
 impl SemanticProjector :: pub fn wake(&mut self, changed: &[StateId], states: &StateStore, nodes: &mut NodeStore) -> u32
 impl Semantics :: pub fn role(role: Role) -> Self
 impl Semantics :: pub fn with_heading_level(mut self, level: u8) -> Self
