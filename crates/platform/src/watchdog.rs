@@ -194,7 +194,12 @@ fn report(target: &sample::Target, held: Duration, threshold: Duration) {
     eprint!("{text}");
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "linux",
+    target_os = "android"
+))]
 mod symbol {
     use std::ffi::CStr;
 
@@ -257,6 +262,7 @@ mod symbol {
 #[cfg(not(any(
     windows,
     target_os = "macos",
+    target_os = "ios",
     target_os = "linux",
     target_os = "android"
 )))]
@@ -274,6 +280,7 @@ mod symbol {
 /// `[low, high)` is readable memory (the thread's stack).
 #[cfg(any(
     target_os = "macos",
+    target_os = "ios",
     all(
         any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
@@ -281,11 +288,11 @@ mod symbol {
 ))]
 unsafe fn walk(pc: usize, mut fp: usize, low: usize, high: usize, out: &mut [usize]) -> usize {
     // The address bits of a user pointer, above them what pointer
-    // authentication signs into a return address: macOS gives a process 47
-    // bits, Linux 48.
-    #[cfg(target_os = "macos")]
+    // authentication signs into a return address: macOS and iOS give a
+    // process 47 bits, Linux 48.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     const MASK: usize = 0x0000_7fff_ffff_ffff;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const MASK: usize = 0x0000_ffff_ffff_ffff;
     let word = size_of::<usize>();
     let mut n = 0;
@@ -316,7 +323,7 @@ unsafe fn walk(pc: usize, mut fp: usize, low: usize, high: usize, out: &mut [usi
     n
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod sample {
     type Port = u32;
 
@@ -619,6 +626,7 @@ mod sample {
 #[cfg(not(any(
     windows,
     target_os = "macos",
+    target_os = "ios",
     all(
         any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
