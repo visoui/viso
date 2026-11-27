@@ -2535,8 +2535,11 @@ impl MetalBackend {
         } else {
             None
         };
+        // Every program winds its front faces one way.
+        encoder.setFrontFacingWinding(MTLWinding::CounterClockwise);
+        let mut bound = EncoderState::default();
         for c in commands {
-            self.encode_command(&encoder, c, width, height, ignored);
+            self.encode_command(&encoder, c, width, height, ignored, &mut bound);
         }
 
         encoder.endEncoding();
@@ -2556,6 +2559,7 @@ impl MetalBackend {
         surface_w: u32,
         surface_h: u32,
         ignored: Option<&ProtocolObject<dyn MTLDepthStencilState>>,
+        bound: &mut EncoderState,
     ) {
         // A scissor of `None` means "full surface"; set the whole surface so a
         // prior command's scissor never leaks into this one within the pass.
@@ -2570,24 +2574,37 @@ impl MetalBackend {
             }
             None => (0, 0, surface_w, surface_h),
         };
-        encoder.setScissorRect(MTLScissorRect {
-            x: sx as usize,
-            y: sy as usize,
-            width: sw as usize,
-            height: sh as usize,
-        });
+        // What the draw before left bound is not set again.
+        if bound.scissor != Some((sx, sy, sw, sh)) {
+            bound.scissor = Some((sx, sy, sw, sh));
+            encoder.setScissorRect(MTLScissorRect {
+                x: sx as usize,
+                y: sy as usize,
+                width: sw as usize,
+                height: sh as usize,
+            });
+        }
 
         let pipeline = self.pipeline(c.pipeline);
-        encoder.setRenderPipelineState(&pipeline.state);
-        if let Some(depth) = pipeline.depth.as_deref().or(ignored) {
-            encoder.setDepthStencilState(Some(depth));
+        if bound.pipeline != Some(c.pipeline) {
+            bound.pipeline = Some(c.pipeline);
+            encoder.setRenderPipelineState(&pipeline.state);
         }
-        encoder.setFrontFacingWinding(MTLWinding::CounterClockwise);
-        encoder.setCullMode(match pipeline.cull {
-            CullMode::None => MTLCullMode::None,
-            CullMode::Back => MTLCullMode::Back,
-            CullMode::Front => MTLCullMode::Front,
-        });
+        if let Some(depth) = pipeline.depth.as_deref().or(ignored) {
+            let at = core::ptr::from_ref(depth).addr();
+            if bound.depth != Some(at) {
+                bound.depth = Some(at);
+                encoder.setDepthStencilState(Some(depth));
+            }
+        }
+        if bound.cull != Some(pipeline.cull) {
+            bound.cull = Some(pipeline.cull);
+            encoder.setCullMode(match pipeline.cull {
+                CullMode::None => MTLCullMode::None,
+                CullMode::Back => MTLCullMode::Back,
+                CullMode::Front => MTLCullMode::Front,
+            });
+        }
         // An instanced mesh reads its vertices at 0 and its instances at 1,
         // so its uniform blocks take 2 on, in order.
         let mut uniform_index = match c.geometry {
@@ -2599,8 +2616,20 @@ impl MetalBackend {
         // its samplers at `sampler(0)`, `sampler(1)`, as the MSL declares them,
         // and a uniform buffer at `buffer(0)` of both stages.
         if let Some(bg) = c.bind_group {
+            let group = self.bind_group(bg);
+            // A group of textures and samplers alone, bound by the draw
+            // before for the same vertex stage, is still bound: nothing else
+            // sets those slots. One with uniform buffers binds again, as
+            // inline uniforms and vertex buffers share their slots.
+            let sampled = (bg, pipeline.vertex_slots);
+            let uniforms = group
+                .bindings
+                .iter()
+                .any(|b| matches!(b, Binding::Uniform(_)));
+            let skip = !uniforms && bound.sampled == Some(sampled);
+            bound.sampled = (!uniforms).then_some(sampled);
             let (mut texture_index, mut sampler_index) = (0, 0);
-            for binding in &self.bind_group(bg).bindings {
+            for binding in group.bindings.iter().filter(|_| !skip) {
                 match binding {
                     Binding::Texture(tid) => {
                         let t = self.texture(*tid);
@@ -2629,6 +2658,9 @@ impl MetalBackend {
                     }
                     Binding::Uniform(bid) => {
                         let b = self.bound(*bid);
+                        if uniform_index == 1 {
+                            bound.instances = None;
+                        }
                         // SAFETY: `b.buffer` is a live buffer; `uniform_index` is
                         // the uniform block of a program drawn with no inline
                         // uniforms, or of an instanced mesh.
@@ -2671,20 +2703,31 @@ impl MetalBackend {
                     c.instance_buffer,
                     instances_end(c.instance_offset, pipeline.stride, count),
                 );
-                // SAFETY: the offset is within the allocated buffer (renderer
-                // guarantees `instance_offset + count*stride <= len`); index 1
-                // matches the MSL.
-                unsafe {
-                    encoder.setVertexBuffer_offset_atIndex(
-                        Some(&inst.buffer),
-                        c.instance_offset,
-                        1,
-                    );
-                    encoder.setFragmentBuffer_offset_atIndex(
-                        Some(&inst.buffer),
-                        c.instance_offset,
-                        1,
-                    );
+                let at = (core::ptr::from_ref(&*inst.buffer).addr(), c.instance_offset);
+                if bound.instances != Some(at) {
+                    // A run of the same buffer moves its offset alone.
+                    let same = bound.instances.is_some_and(|(buffer, _)| buffer == at.0);
+                    bound.instances = Some(at);
+                    // SAFETY: the offset is within the allocated buffer (renderer
+                    // guarantees `instance_offset + count*stride <= len`); index 1
+                    // matches the MSL.
+                    unsafe {
+                        if same {
+                            encoder.setVertexBufferOffset_atIndex(c.instance_offset, 1);
+                            encoder.setFragmentBufferOffset_atIndex(c.instance_offset, 1);
+                        } else {
+                            encoder.setVertexBuffer_offset_atIndex(
+                                Some(&inst.buffer),
+                                c.instance_offset,
+                                1,
+                            );
+                            encoder.setFragmentBuffer_offset_atIndex(
+                                Some(&inst.buffer),
+                                c.instance_offset,
+                                1,
+                            );
+                        }
+                    }
                 }
 
                 // Two triangles over four corners per instance (six over
@@ -2729,6 +2772,7 @@ impl MetalBackend {
                         encoder.setVertexBytes_length_atIndex(ptr, uniforms.len(), 1);
                         encoder.setFragmentBytes_length_atIndex(ptr, uniforms.len(), 1);
                     }
+                    bound.instances = None;
                 }
 
                 // Real per-vertex geometry at vertex buffer index 0; the MSL
@@ -2785,6 +2829,7 @@ impl MetalBackend {
                     c.instance_buffer,
                     instances_end(c.instance_offset, pipeline.stride, count),
                 );
+                bound.instances = None;
                 // SAFETY: both buffers are live; indices 0 and 1 are the
                 // vertices and instances the scene MSL reads, and the instance
                 // offset is inside the buffer (the renderer sizes it).
@@ -2839,6 +2884,7 @@ impl MetalBackend {
                 // The instances the arguments count are read from the offset
                 // on: the whole buffer may be drawn.
                 let inst = self.bound(c.instance_buffer);
+                bound.instances = None;
                 // SAFETY: both buffers are live; indices 0 and 1 are the
                 // vertices and instances the scene MSL reads.
                 unsafe {
@@ -2872,6 +2918,23 @@ impl MetalBackend {
             }
         }
     }
+}
+
+/// What a render command encoder holds bound, so a draw sets only what
+/// changed since the draw before it.
+#[derive(Default)]
+struct EncoderState {
+    scissor: Option<(u32, u32, u32, u32)>,
+    pipeline: Option<PipelineId>,
+    /// The depth-stencil state, by address.
+    depth: Option<usize>,
+    cull: Option<CullMode>,
+    /// A bind group of textures and samplers alone, and the vertex slots of
+    /// the pipeline it was bound for.
+    sampled: Option<(BindGroupId, u32)>,
+    /// The buffer, by address, and offset of the instances at buffer 1 of
+    /// both stages.
+    instances: Option<(usize, usize)>,
 }
 
 /// The Metal compare function of `compare`.
