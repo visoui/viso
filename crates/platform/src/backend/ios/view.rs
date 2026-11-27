@@ -44,11 +44,11 @@ use objc2_ui_kit::{
     UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer, UIKeyInput,
     UIKeyboardType, UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress, UIPressesEvent,
     UIResponder, UIReturnKeyType, UIRotationGestureRecognizer, UIScrollTypeMask,
-    UITextAutocapitalizationType, UITextAutocorrectionType, UITextInput, UITextInputDelegate,
-    UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits, UITextPosition,
-    UITextRange, UITextSelectionRect, UITextSmartDashesType, UITextSmartInsertDeleteType,
-    UITextSmartQuotesType, UITextSpellCheckingType, UITouch, UITouchPhase, UITouchType,
-    UITraitCollection, UITraitEnvironment, UIView,
+    UITextAutocapitalizationType, UITextAutocorrectionType, UITextInput, UITextInputAssistantItem,
+    UITextInputDelegate, UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits,
+    UITextPosition, UITextRange, UITextSelectionRect, UITextSmartDashesType,
+    UITextSmartInsertDeleteType, UITextSmartQuotesType, UITextSpellCheckingType, UITouch,
+    UITouchPhase, UITouchType, UITraitCollection, UITraitEnvironment, UIView,
 };
 
 use super::{clipboard, drive, push, report_appearance};
@@ -97,6 +97,9 @@ pub(super) struct ViewIvars {
     /// The empty input view that stands in for the soft keyboard while it
     /// is hidden.
     no_keyboard: RefCell<Option<Retained<UIView>>>,
+    /// The shortcuts with nothing in them that stand in for the system's
+    /// while the soft keyboard is hidden.
+    no_shortcuts: RefCell<Option<Retained<UITextInputAssistantItem>>>,
     input_delegate: RefCell<Weak<ProtocolObject<dyn UITextInputDelegate>>>,
     tokenizer: RefCell<Option<Retained<UITextInputStringTokenizer>>>,
     /// The held key being repeated, with its timer and modifiers.
@@ -377,6 +380,22 @@ define_class!(
         #[unsafe(method_id(inputView))]
         fn input_view(&self) -> Option<Retained<UIView>> {
             self.keyboard_stand_in()
+        }
+
+        /// The system's shortcuts (undo, redo, paste) while the soft
+        /// keyboard is shown, none while it is hidden: the view is first
+        /// responder from launch, for the hardware keyboard, and building the
+        /// system's symbol images then held the first frame back by 0.4 to
+        /// 0.8 s.
+        #[unsafe(method_id(inputAssistantItem))]
+        fn input_assistant_item(&self) -> Retained<UITextInputAssistantItem> {
+            if self.ivars().soft_keyboard.get() {
+                // SAFETY: forwards to UIResponder's implementation.
+                return unsafe { msg_send![super(self), inputAssistantItem] };
+            }
+            let mut slot = self.ivars().no_shortcuts.borrow_mut();
+            slot.get_or_insert_with(|| UITextInputAssistantItem::new(self.mtm()))
+                .clone()
         }
     }
 
@@ -876,6 +895,7 @@ impl VisoView {
             multiline: Cell::new(false),
             soft_keyboard: Cell::new(false),
             no_keyboard: RefCell::new(None),
+            no_shortcuts: RefCell::new(None),
             input_delegate: RefCell::new(Weak::default()),
             tokenizer: RefCell::new(None),
             repeat: RefCell::new(None),
