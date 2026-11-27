@@ -916,6 +916,9 @@ pub(crate) struct TextShaper {
     ready: VecDeque<FromWorker>,
     /// Jobs sent that have not replied.
     in_flight: u32,
+    /// Of those, the distance fields and curves: they improve what already
+    /// draws, so a frame does not wait for them.
+    in_flight_later: u32,
     next_seq: u64,
     /// The recent dispatches, oldest first.
     batches: std::collections::VecDeque<Batch>,
@@ -1082,6 +1085,7 @@ impl TextShaper {
             outbox: Vec::new(),
             ready: VecDeque::new(),
             in_flight: 0,
+            in_flight_later: 0,
             next_seq: 0,
             batches: Default::default(),
             pumps: 0,
@@ -3037,6 +3041,7 @@ impl TextShaper {
                 keys: std::mem::take(&mut self.fields_wanted),
             });
             self.in_flight += 1;
+            self.in_flight_later += 1;
         }
         if !self.curves_wanted.is_empty() {
             self.next_raster += 1;
@@ -3045,6 +3050,7 @@ impl TextShaper {
                 keys: std::mem::take(&mut self.curves_wanted),
             });
             self.in_flight += 1;
+            self.in_flight_later += 1;
         }
         if !self.outbox.is_empty() {
             // The next batch is likely the size of this one.
@@ -3099,6 +3105,7 @@ impl TextShaper {
                 // The worker died: nothing more will reply.
                 Err(TryRecvError::Disconnected) => {
                     self.in_flight = 0;
+                    self.in_flight_later = 0;
                     break;
                 }
             }
@@ -3168,17 +3175,18 @@ impl TextShaper {
         shaping
     }
 
-    /// Send what is pending and wait, until `deadline`, for every job in
-    /// flight, keeping the results for [`Self::pump`] to commit this frame.
-    /// Whether anything came back. A worker running on this thread runs in
-    /// [`Self::pump`] instead.
+    /// Send what is pending and wait, until `deadline`, for the layouts and
+    /// glyphs in flight, keeping the results for [`Self::pump`] to commit
+    /// this frame. Distance fields and curves only sharpen what already
+    /// draws, so they land when they land. Whether anything came back. A
+    /// worker running on this thread runs in [`Self::pump`] instead.
     pub(crate) fn join(&mut self, deadline: Instant) -> bool {
         self.dispatch();
         if self.worker.is_inline() {
             return false;
         }
         let mut any = false;
-        while self.in_flight > 0 {
+        while self.in_flight > self.in_flight_later {
             let Some(message) = self.worker.recv_until(deadline) else {
                 break;
             };
@@ -3205,6 +3213,9 @@ impl TextShaper {
             FromWorker::Flushed => {}
             message => {
                 self.in_flight = self.in_flight.saturating_sub(1);
+                if matches!(message, FromWorker::Fields(_) | FromWorker::Curves(_)) {
+                    self.in_flight_later = self.in_flight_later.saturating_sub(1);
+                }
                 if let FromWorker::Laid(done) = &message
                     && let Some(batch) = self.batches.iter_mut().rev().find(|b| b.holds(done.seq))
                 {

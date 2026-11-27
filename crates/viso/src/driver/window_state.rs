@@ -427,12 +427,12 @@ impl WindowState {
         }
     }
 
-    /// Wait, within a quarter of the refresh interval, for the layouts and
-    /// glyphs this frame asked of the text worker and commit what came back,
-    /// so a run declared or edited this frame measures and draws in it. Two
-    /// rounds: the layouts, then the glyphs their placing found missing. A
-    /// worker on the loop thread runs in the commit instead, and a headless
-    /// build already finished it all where it was sent.
+    /// Wait, until half the refresh interval from the frame's start, for the
+    /// layouts and glyphs this frame asked of the text worker and commit what
+    /// came back, so a run declared or edited this frame measures and draws
+    /// in it. Two rounds: the layouts, then the glyphs their placing found
+    /// missing. A worker on the loop thread runs in the commit instead, and a
+    /// headless build already finished it all where it was sent.
     pub(crate) fn join_text_work(
         &mut self,
         pace: &mut super::pace::FramePace,

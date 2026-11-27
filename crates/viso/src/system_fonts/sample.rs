@@ -9,7 +9,7 @@
 use viso_text::fallback::FontFallback;
 use viso_text::{FontRole, SystemFontQuery};
 
-use crate::text_worker::is_emoji;
+use crate::text_worker::starts_emoji;
 
 /// Distinct sample scalars a coverage-driven query carries: enough to steer a
 /// match towards a face for the whole run, bounded so a long run never builds
@@ -28,8 +28,7 @@ pub enum CjkRegion {
 /// The role `query` actually needs: an emoji or CJK sample promotes a UI or
 /// CJK query to the face family that can draw it.
 pub fn effective_role(query: &SystemFontQuery) -> FontRole {
-    let first = query.sample.chars().next();
-    if query.role == FontRole::Emoji || first.is_some_and(is_emoji) {
+    if query.role == FontRole::Emoji || starts_emoji(&query.sample, 0) {
         return FontRole::Emoji;
     }
     if query.role == FontRole::Cjk || FontFallback::is_cjk(FontFallback::run_script(&query.sample))

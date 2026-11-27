@@ -262,7 +262,7 @@ pub(crate) enum ToWorker {
 }
 
 /// A grapheme no known face covers, for the main thread to resolve.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Need {
     pub(crate) key: FallbackPlanKey,
     pub(crate) cluster: String,
@@ -291,6 +291,10 @@ pub(crate) struct ContentWidths {
 /// The longest paragraph, in bytes, whose lines move to the owner instead of
 /// being copied; any paragraph of one line moves too.
 const SHORT_PARAGRAPH_BYTES: usize = 256;
+
+/// The glyphs a raster batch takes before it counts as a long job, one the
+/// replies already done go out ahead of.
+const LONG_RASTER: usize = 16;
 
 #[derive(Debug)]
 pub(crate) struct LayoutDone {
@@ -710,6 +714,12 @@ pub(crate) struct WorkerState {
     generator: MtsdfGenerator,
     /// Graphemes the current layout could not cover, deduplicated.
     needs: Vec<Need>,
+    /// The same, to tell a grapheme already needed at once.
+    needed: crate::slot_map::SlotSet<Need>,
+    /// The keys a grapheme's face is looked up by, rewritten for each one so
+    /// a lookup allocates nothing.
+    probe: ClusterKey,
+    route_probe: FallbackPlanKey,
     /// The style the current layout's fallback faces are chosen to match.
     style: FallbackStyle,
     /// Spans the current layout handed to the shaper.
@@ -745,6 +755,20 @@ impl WorkerState {
             curves: Default::default(),
             generator: MtsdfGenerator::default(),
             needs: Vec::new(),
+            needed: Default::default(),
+            probe: ClusterKey {
+                base: FontFaceId(0),
+                style: FallbackStyle::default(),
+                locale: String::new(),
+                cluster: String::new(),
+            },
+            route_probe: FallbackPlanKey {
+                base: FontFaceId(0),
+                script: FontFallback::run_script(""),
+                locale: String::new(),
+                style: FallbackStyle::default(),
+                source_revision: 0,
+            },
             style: FallbackStyle::default(),
             shaped: 0,
             #[cfg(test)]
@@ -783,7 +807,7 @@ impl WorkerState {
                     self.spans.shed_cold();
                     self.sent.clear();
                 }
-                ToWorker::Layout(job) => {
+                ToWorker::Layout(mut job) => {
                     self.work.submit(TextJob {
                         priority: job.priority,
                         kind: JobKind::Paragraph {
@@ -793,9 +817,13 @@ impl WorkerState {
                     // A newer layout of a paragraph still queued replaces it:
                     // the first of the two queued jobs runs the newer one and
                     // the second finds nothing, so the older never replies.
-                    if self.layouts.insert(job.slot, job).is_some() {
+                    // The newer lays out from the top if either asked to: the
+                    // older's runs a face now covers are reshaped by no other.
+                    if let Some(older) = self.layouts.remove(&job.slot) {
+                        job.full |= older.full;
                         out.push(FromWorker::Cancelled(1));
                     }
+                    self.layouts.insert(job.slot, job);
                 }
                 ToWorker::Raster { id, keys } => {
                     self.work.submit(TextJob {
@@ -833,22 +861,36 @@ impl WorkerState {
             }
             return false;
         };
+        // A long job holds the worker: the replies already done go out
+        // first, rather than waiting behind it while the frame waits on them.
         let reply = match job.kind {
             JobKind::Paragraph { paragraph } => match self.layouts.remove(&paragraph) {
-                Some(job) => FromWorker::Laid(Box::new(self.layout(job))),
+                Some(job) => {
+                    if job.text.len() > SHORT_PARAGRAPH_BYTES {
+                        out.flush();
+                    }
+                    FromWorker::Laid(Box::new(self.layout(job)))
+                }
                 // Cancelled by its slot's drop.
                 None => return true,
             },
             JobKind::Rasterize { glyph: id } => match self.fields.remove(&id) {
                 Some(keys) => {
+                    out.flush();
                     FromWorker::Fields(keys.into_iter().map(|key| self.field(key)).collect())
                 }
                 None => match self.curves.remove(&id) {
-                    Some(keys) => FromWorker::Curves(
-                        keys.into_iter().map(|key| self.curves_of(key)).collect(),
-                    ),
+                    Some(keys) => {
+                        out.flush();
+                        FromWorker::Curves(
+                            keys.into_iter().map(|key| self.curves_of(key)).collect(),
+                        )
+                    }
                     None => {
                         let keys = self.rasters.remove(&id).unwrap_or_default();
+                        if keys.len() > LONG_RASTER {
+                            out.flush();
+                        }
                         FromWorker::Rastered(keys.into_iter().map(|key| self.raster(key)).collect())
                     }
                 },
@@ -892,6 +934,7 @@ impl WorkerState {
         paragraph.set_tailoring(job.tailoring);
         paragraph.set_styles(rich.map_or(&[][..], |rich| &rich.runs[..]));
         self.needs.clear();
+        self.needed.clear();
         self.shaped = 0;
         paragraph.swap_scratch(&mut self.scratch);
         let own = FaceStyle {
@@ -1192,31 +1235,40 @@ impl WorkerState {
         if self.face_covers(base, cluster) {
             return Some(base);
         }
-        let assigned = ClusterKey {
-            base,
-            style: self.style,
-            locale: locale.to_owned(),
-            cluster: cluster.to_owned(),
-        };
-        if let Some(&face) = self.assigned.get(&assigned) {
+        let probe = &mut self.probe;
+        probe.base = base;
+        probe.style = self.style;
+        probe.locale.clear();
+        probe.locale.push_str(locale);
+        probe.cluster.clear();
+        probe.cluster.push_str(cluster);
+        if let Some(&face) = self.assigned.get(&self.probe) {
             return Some(face);
         }
-        let key = FallbackPlanKey {
-            base,
-            script: FontFallback::run_script(cluster),
-            locale: assigned.locale,
-            style: self.style,
-            source_revision: 0,
-        };
-        let routed = self.routes.get(&key).cloned().unwrap_or_default();
-        if let Some(face) = routed.into_iter().find(|&f| self.face_covers(f, cluster)) {
-            return Some(face);
+        let route = &mut self.route_probe;
+        route.base = base;
+        route.script = FontFallback::run_script(cluster);
+        route.locale.clear();
+        route.locale.push_str(locale);
+        route.style = self.style;
+        route.source_revision = 0;
+        if let Some(routed) = self.routes.get(&self.route_probe) {
+            for &face in routed {
+                if let Some(data) = self.faces.get(&face)
+                    && self
+                        .coverage
+                        .face_covers(face, &data.bytes, data.index, cluster)
+                {
+                    return Some(face);
+                }
+            }
         }
         let need = Need {
-            key,
-            cluster: assigned.cluster,
+            key: self.route_probe.clone(),
+            cluster: cluster.to_owned(),
         };
-        if !self.needs.contains(&need) {
+        if !self.needed.contains(&need) {
+            self.needed.insert(need.clone());
             self.needs.push(need);
         }
         None
@@ -1298,14 +1350,28 @@ pub(crate) fn is_emoji(ch: char) -> bool {
     matches!(
         ch as u32,
         0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D
+            // Emoji drawn as emoji by default outside those blocks: ⌚⌛,
+            // ⏩–⏬, ⏰, ⏳, ◽◾, ⬛⬜, ⭐, ⭕.
+            | 0x231A..=0x231B
+            | 0x23E9..=0x23EC
+            | 0x23F0
+            | 0x23F3
+            | 0x25FD..=0x25FE
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
     )
 }
 
-/// Whether the character that starts `cluster` in `text` is emoji.
+/// Whether the cluster that starts at `cluster` in `text` is emoji: its
+/// character is, or a character drawn as text by default is asked to draw
+/// as emoji, by the variation selector after it (`©️`, `↔️`, `▶️`) or as a
+/// keycap (`1⃣`).
 pub(crate) fn starts_emoji(text: &str, cluster: usize) -> bool {
-    text.get(cluster..)
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(is_emoji)
+    let mut chars = text.get(cluster..).unwrap_or_default().chars();
+    chars.next().is_some_and(|first| {
+        is_emoji(first) || matches!(chars.next(), Some('\u{FE0F}' | '\u{20E3}'))
+    })
 }
 
 /// Turn `paragraph`'s text into `text` as one range replacement: the span
