@@ -67,14 +67,14 @@ use objc2_app_kit::{
     NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSBitmapFormat,
     NSBitmapImageRep, NSColor, NSColorSpace, NSCursor, NSDeviceRGBColorSpace, NSDragOperation,
     NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase, NSImage, NSMenu,
-    NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
-    NSPasteboardTypeURL, NSPreferredScrollerStyleDidChangeNotification, NSScreen, NSScroller,
-    NSScrollerStyle, NSSystemColorsDidChangeNotification, NSTextInputClient, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
-    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventType,
+    NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL,
+    NSPasteboardTypeString, NSPasteboardTypeURL, NSPreferredScrollerStyleDidChangeNotification,
+    NSScreen, NSScroller, NSScrollerStyle, NSSystemColorsDidChangeNotification, NSTextInputClient,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey,
@@ -138,6 +138,10 @@ struct PumpQueue {
     /// drive, which the pump takes up after the turn: a timer armed there
     /// (a frame during a live resize, say) still wakes the loop.
     driven: Option<ControlFlow>,
+    /// Key-window changes a drive delivered, whose window-side part — the
+    /// view's key state, secure input, the accessibility focus, a pointer
+    /// lock let go — the pump applies after the turn.
+    focus_moves: Vec<(WindowId, bool)>,
     /// The appearance last reported, so the several AppKit sources that signal
     /// a change (every view's `viewDidChangeEffectiveAppearance`, the workspace
     /// accessibility notification) emit one `AppearanceChanged` per real change.
@@ -170,19 +174,24 @@ impl PumpQueue {
             .map(|window| RawEvent::RedrawRequested { window })
     }
 
-    /// [`pop`](Self::pop) for one drive: a wake only if none came yet, and a
-    /// redraw only of a window not in `drawn`, which it joins.
+    /// [`pop`](Self::pop) for one drive: a wake only if none came yet, the
+    /// queued events, then a redraw only of a window not in `drawn`, which it
+    /// joins. The events go first: a live resize queues the window's new size
+    /// with its redraw, and the frame drawn before the size arrives is drawn
+    /// at the old one, while the one the size asks for waits for the next
+    /// drive.
     fn pop_once(&mut self, drawn: &mut Vec<WindowId>, woke: &mut bool) -> Option<RawEvent> {
         if !*woke && self.woken.swap(false, Ordering::AcqRel) {
             *woke = true;
             return Some(RawEvent::Wakeup);
         }
-        if let Some(at) = self.redraws.iter().position(|w| !drawn.contains(w)) {
-            let window = self.redraws.remove(at)?;
-            drawn.push(window);
-            return Some(RawEvent::RedrawRequested { window });
+        if let Some(event) = self.events.pop_front() {
+            return Some(event);
         }
-        self.events.pop_front()
+        let at = self.redraws.iter().position(|w| !drawn.contains(w))?;
+        let window = self.redraws.remove(at)?;
+        drawn.push(window);
+        Some(RawEvent::RedrawRequested { window })
     }
 }
 
@@ -220,6 +229,26 @@ pub struct MacApp {
 }
 
 impl MacApp {
+    /// The window-side part of `window` becoming the key window or no
+    /// longer being it: its view's key state and the accessibility focus
+    /// follow, and a pointer lock goes back to the user with the focus.
+    fn focus_moved(&mut self, window: WindowId, focused: bool) {
+        let Some(win) = self.windows.iter_mut().find(|w| w.id == window) else {
+            return;
+        };
+        win.access.set_focused(focused);
+        win.content_view.set_key(focused);
+        if !focused && win.content_view.release_pointer_lock() {
+            self.shared
+                .borrow_mut()
+                .events
+                .push_front(RawEvent::PointerLockChanged {
+                    window,
+                    locked: false,
+                });
+        }
+    }
+
     /// Write a copy's promised image now: it dies with the app otherwise.
     fn settle_clipboard(&self) {
         if let Some(owned) = &self.shared.borrow().clipboard {
@@ -369,6 +398,9 @@ unsafe fn drain_and_drive(drive: Drive, shared: &Shared) {
     loop {
         let event = shared.borrow_mut().pop_once(&mut drawn, &mut woke);
         let Some(event) = event else { break };
+        if let RawEvent::WindowFocused { window, focused } = event {
+            shared.borrow_mut().focus_moves.push((window, focused));
+        }
         // SAFETY: per the function contract.
         let (app, handler) = unsafe { drive.get() };
         let flow = deliver(app, handler, shared, event);
@@ -659,6 +691,10 @@ impl PlatformApp for MacApp {
                 false,
             )
         };
+        // SAFETY: main-thread AppKit call on a window we own. The `Retained`
+        // holds the one reference: a window released when it closes would be
+        // released again when that drops.
+        unsafe { window.setReleasedWhenClosed(false) };
         match &emulated {
             Some(e) => window.setTitle(&NSString::from_str(&format!(
                 "{} — {}",
@@ -812,7 +848,7 @@ impl PlatformApp for MacApp {
             self.launched = true;
         }
 
-        if handler.handle(self, RawEvent::AppLaunched) == ControlFlow::Exit {
+        if autoreleasepool(|_| handler.handle(self, RawEvent::AppLaunched)) == ControlFlow::Exit {
             self.settle_clipboard();
             return;
         }
@@ -834,26 +870,19 @@ impl PlatformApp for MacApp {
             // Deliver any synthetic (delegate/view) events first — redraw beats,
             // resizes, closes, and the pointer/key/scroll/IME samples the view
             // enqueued while AppKit dispatched the last OS event.
+            let moves = std::mem::take(&mut self.shared.borrow_mut().focus_moves);
+            for (window, focused) in moves {
+                self.focus_moved(window, focused);
+            }
             if !drew && let Some(event) = self.next_synthetic() {
-                if let RawEvent::WindowFocused { window, focused } = event
-                    && let Some(win) = self.windows.iter_mut().find(|w| w.id == window)
-                {
-                    win.access.set_focused(focused);
-                    win.content_view.set_key(focused);
-                    // The pointer goes back to the user with the focus.
-                    if !focused && win.content_view.release_pointer_lock() {
-                        self.shared
-                            .borrow_mut()
-                            .events
-                            .push_front(RawEvent::PointerLockChanged {
-                                window,
-                                locked: false,
-                            });
-                    }
+                if let RawEvent::WindowFocused { window, focused } = event {
+                    self.focus_moved(window, focused);
                 }
                 drew = matches!(event, RawEvent::RedrawRequested { .. });
                 let shared = self.shared.clone();
-                flow = deliver(self, handler, &shared, event);
+                // A frame and an input sample each vend autoreleased objects
+                // (the drawable, cursors, strings); each drains its own.
+                flow = autoreleasepool(|_| deliver(self, handler, &shared, event));
                 if flow == ControlFlow::Exit {
                     break;
                 }
@@ -913,8 +942,16 @@ impl PlatformApp for MacApp {
                     Some(ev) => {
                         // Forward to AppKit so the responder chain fires our
                         // view's overrides (mouse/key/scroll) and the window
-                        // draws/interacts.
-                        nsapp.sendEvent(&ev);
+                        // draws/interacts. AppKit keeps a key's release
+                        // with Command held from the key window, so a key
+                        // let go under Command would stay down: it goes
+                        // straight to the window.
+                        let command_up = ev.r#type() == NSEventType::KeyUp
+                            && ev.modifierFlags().contains(NSEventModifierFlags::Command);
+                        match nsapp.keyWindow().filter(|_| command_up) {
+                            Some(window) => window.sendEvent(&ev),
+                            None => nsapp.sendEvent(&ev),
+                        }
                         true
                     }
                     None => false,
@@ -937,14 +974,14 @@ impl PlatformApp for MacApp {
                     // one frame and fires the due timer. The frame's own decision
                     // then re-arms the next deadline (or drops to `Wait`).
                     ControlFlow::WaitUntil(_) => {
-                        flow = handler.handle(self, RawEvent::Wakeup);
+                        flow = autoreleasepool(|_| handler.handle(self, RawEvent::Wakeup));
                         if flow == ControlFlow::Exit {
                             break;
                         }
                     }
                     // Timed out on a poll with nothing pending: block on the
                     // next turn, until whatever the handler still waits for.
-                    _ if !block => flow = handler.idle(self),
+                    _ if !block => flow = autoreleasepool(|_| handler.idle(self)),
                     _ => {}
                 }
             }
@@ -4471,7 +4508,7 @@ mod tests {
     }
 
     #[test]
-    fn drains_redraws_before_events_then_empties() {
+    fn drains_events_before_redraws_then_empties() {
         let shared: Shared = Rc::new(RefCell::new(PumpQueue::default()));
         {
             let mut q = shared.borrow_mut();
@@ -4489,11 +4526,11 @@ mod tests {
         // borrowed during it.
         unsafe { drain_and_drive(drive, &shared) };
 
-        // A drive draws first, so a live resize shows the new size before
-        // what was queued; nothing is left queued.
+        // A drive takes the queued events first, so a live resize draws at
+        // the size it queued with the redraw; nothing is left queued.
         assert_eq!(handler.seen.len(), 2);
-        assert!(is_redraw(&handler.seen[0], WindowId(7)));
-        assert!(matches!(handler.seen[1], RawEvent::Wakeup));
+        assert!(matches!(handler.seen[0], RawEvent::Wakeup));
+        assert!(is_redraw(&handler.seen[1], WindowId(7)));
         let q = shared.borrow();
         assert!(q.events.is_empty());
         assert!(q.redraws.is_empty());

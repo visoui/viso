@@ -144,20 +144,23 @@ impl PumpQueue {
     }
 
     /// [`next_synthetic`](Self::next_synthetic) for one drive: a wake only if
-    /// none came yet, and a redraw only of a window not in `drawn`, which it
-    /// joins.
+    /// none came yet, the queued events, then a redraw only of a window not
+    /// in `drawn`, which it joins. The events go first: a live resize queues
+    /// the window's new size with its redraw, and a frame drawn before the
+    /// size arrives is drawn at the old one.
     fn next_once(&mut self, drawn: &mut Vec<WindowId>, woke: &mut bool) -> Option<RawEvent> {
         if !*woke && self.woken.swap(false, Ordering::AcqRel) {
             *woke = true;
             return Some(RawEvent::Wakeup);
         }
-        if let Some(at) = self.redraws.iter().position(|w| !drawn.contains(w)) {
-            let window = self.redraws.remove(at)?;
-            drawn.push(window);
-            self.last_redraw = Some(window);
-            return Some(RawEvent::RedrawRequested { window });
+        if let Some(event) = self.events.pop_front() {
+            return Some(event);
         }
-        self.events.pop_front()
+        let at = self.redraws.iter().position(|w| !drawn.contains(w))?;
+        let window = self.redraws.remove(at)?;
+        drawn.push(window);
+        self.last_redraw = Some(window);
+        Some(RawEvent::RedrawRequested { window })
     }
 }
 
