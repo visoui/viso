@@ -29,8 +29,8 @@
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use block2::RcBlock;
 use objc2::msg_send;
@@ -215,10 +215,10 @@ struct MetalBindGroup {
     bindings: Vec<Binding>,
 }
 
-/// A registered pipeline: the compiled render pipeline state plus its built-in
-/// tag (unused by Metal beyond debugging — Metal runs the compiled MSL).
+/// A registered pipeline: its render pipeline state plus its built-in tag
+/// (unused by Metal beyond debugging — Metal runs the compiled MSL).
 struct MetalPipeline {
-    state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    state: PipelineState,
     #[allow(dead_code)]
     builtin: BuiltinShader,
     /// The bind group's texture slots (bits `0..16`) and sampler slots
@@ -231,6 +231,126 @@ struct MetalPipeline {
     /// draws are taken to read the whole instance buffer.
     stride: Option<usize>,
     octagon: bool,
+}
+
+impl MetalPipeline {
+    /// The render pipeline state its draws bind: a standard pipeline still
+    /// building is waited for, or built here if no worker has begun it.
+    ///
+    /// # Panics
+    ///
+    /// When the standard pipeline's MSL does not build.
+    fn state(&self) -> &ProtocolObject<dyn MTLRenderPipelineState> {
+        match &self.state {
+            PipelineState::Ready(state) => state,
+            PipelineState::Building(build) => build.state().as_ref().unwrap_or_else(|e| {
+                panic!(
+                    "the standard pipeline `{}` does not build: {e}",
+                    build.label
+                )
+            }),
+        }
+    }
+}
+
+/// A pipeline's render pipeline state: built already, or a standard
+/// pipeline building.
+enum PipelineState {
+    Ready(Retained<ProtocolObject<dyn MTLRenderPipelineState>>),
+    Building(Arc<PipelineBuild>),
+}
+
+/// MSL compiled once into a library, by the first build that needs it; the
+/// others wait for it.
+struct LibrarySlot {
+    msl: &'static str,
+    library: OnceLock<Result<Retained<ProtocolObject<dyn MTLLibrary>>, String>>,
+}
+
+impl LibrarySlot {
+    fn library(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+    ) -> &Result<Retained<ProtocolObject<dyn MTLLibrary>>, String> {
+        self.library
+            .get_or_init(|| compile_library(device, self.msl, &MTLCompileOptions::new()))
+    }
+}
+
+/// A standard pipeline's render pipeline state, built by whichever comes
+/// first: a compile worker, or the first draw that binds it.
+struct PipelineBuild {
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    library: Arc<LibrarySlot>,
+    label: &'static str,
+    entries: (&'static str, &'static str),
+    color_format: TextureFormat,
+    depth_format: Option<TextureFormat>,
+    blend: BlendMode,
+    views: usize,
+    state: OnceLock<Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String>>,
+}
+
+impl PipelineBuild {
+    fn state(&self) -> &Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
+        self.state.get_or_init(|| {
+            let library = self
+                .library
+                .library(&self.device)
+                .as_ref()
+                .map_err(Clone::clone)?;
+            state_of(
+                &self.device,
+                library,
+                self.entries,
+                self.color_format,
+                self.depth_format,
+                self.blend,
+                self.views,
+            )
+        })
+    }
+}
+
+/// Threads that build standard pipelines while the render thread goes on:
+/// each MSL compile is a round trip to the compiler service, which compiles
+/// several at once.
+struct PipelineWorkers {
+    builds: mpsc::Sender<Arc<PipelineBuild>>,
+}
+
+impl PipelineWorkers {
+    /// At most this many builds run at once.
+    const MAX: usize = 4;
+
+    fn new() -> Self {
+        let (builds, queue) = mpsc::channel::<Arc<PipelineBuild>>();
+        let queue = Arc::new(Mutex::new(queue));
+        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(Self::MAX));
+        for _ in 0..workers {
+            let queue = Arc::clone(&queue);
+            // A worker that does not start leaves its builds to the draws.
+            let _ = std::thread::Builder::new()
+                .name("viso-metal-pipelines".into())
+                .spawn(move || {
+                    loop {
+                        let next = queue.lock().ok().and_then(|queue| queue.recv().ok());
+                        let Some(build) = next else { return };
+                        // A build no pipeline holds any more is not worth its
+                        // compile.
+                        if Arc::strong_count(&build) > 1 {
+                            let _ = build.state();
+                        }
+                    }
+                });
+        }
+        Self { builds }
+    }
+
+    fn start(&self, build: &Arc<PipelineBuild>) {
+        // With no worker running, the first draw builds it.
+        let _ = self.builds.send(Arc::clone(build));
+    }
 }
 
 const OCTAGON_INDICES: [u16; 18] = [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7];
@@ -479,7 +599,9 @@ pub struct MetalBackend {
     pipelines: SlotMap<MetalPipeline>,
     /// The library compiled from each standard pipeline's MSL, by its text:
     /// a program's pipelines for other targets and blends reuse it.
-    libraries: std::collections::HashMap<&'static str, Retained<ProtocolObject<dyn MTLLibrary>>>,
+    libraries: std::collections::HashMap<&'static str, Arc<LibrarySlot>>,
+    /// Started at the first standard pipeline.
+    workers: Option<PipelineWorkers>,
     computes: SlotMap<MetalCompute>,
     surfaces: SlotMap<MetalSurface>,
     caps: Caps,
@@ -505,9 +627,9 @@ pub struct MetalBackend {
     /// IOSurfaces an imported texture sampled before its latest, let go once
     /// the frame of the epoch each was replaced in completes.
     let_go: Vec<(Epoch, Adopted)>,
-    /// How many times MSL has been compiled into a `MTLLibrary`. Every
-    /// standard pipeline is compiled once at device init; a well-formed frame
-    /// never adds to this. A test snapshots it after prewarm and asserts a paint
+    /// How many times MSL has been asked to compile into a `MTLLibrary`.
+    /// Every standard pipeline is asked for once at device init and built
+    /// off the render thread; a well-formed frame never adds to this. A test snapshots it after prewarm and asserts a paint
     /// leaves it unchanged — the "no runtime shader compilation" contract.
     library_compiles: Arc<AtomicU64>,
     /// The last command buffer committed for each epoch the GPU may not have
@@ -627,6 +749,7 @@ impl MetalBackend {
             bind_groups: SlotMap::new(),
             pipelines: SlotMap::new(),
             libraries: std::collections::HashMap::new(),
+            workers: None,
             computes: SlotMap::new(),
             surfaces: SlotMap::new(),
             caps: Caps {
@@ -1303,8 +1426,8 @@ impl MetalBackend {
         self.retire_queue.len()
     }
 
-    /// How many times MSL has been compiled into a `MTLLibrary` since this
-    /// backend was created. The standard pipelines account for one compile each
+    /// How many times MSL has been asked to compile into a `MTLLibrary` since
+    /// this backend was created. The standard pipelines account for one each
     /// at device init; a steady-state frame adds none. Instrumentation for
     /// the no-runtime-compile test — not a hot-path value.
     pub fn library_compiles(&self) -> u64 {
@@ -1474,7 +1597,7 @@ impl GpuBackend for MetalBackend {
     fn install_program(&mut self, program: MetalProgram) -> PipelineId {
         self.pipelines
             .insert(MetalPipeline {
-                state: program.state,
+                state: PipelineState::Ready(program.state),
                 builtin: BuiltinShader::Quad,
                 vertex_slots: if program.vertex_textures { u32::MAX } else { 0 },
                 depth: None,
@@ -1739,34 +1862,35 @@ impl GpuBackend for MetalBackend {
         };
         // A program's pipelines (its targets' formats, blends, depths)
         // share its library: compiled once, the first time.
-        let library = match self.libraries.get(msl) {
-            Some(library) => library.clone(),
-            None => {
-                let library = compile_library(&self.device, msl, &MTLCompileOptions::new())
-                    .unwrap_or_else(|e| {
-                        panic!("the standard pipeline `{}` does not build: {e}", desc.label)
-                    });
-                self.library_compiles.fetch_add(1, Ordering::Relaxed);
-                self.libraries.insert(msl, library.clone());
-                library
-            }
-        };
-        let state = state_of(
-            &self.device,
-            &library,
-            (desc.vertex_entry, desc.fragment_entry),
-            desc.color_format,
-            desc.depth.map(|depth| depth.format).or((self.caps.depth_2d
+        let library = Arc::clone(self.libraries.entry(msl).or_insert_with(|| {
+            self.library_compiles.fetch_add(1, Ordering::Relaxed);
+            Arc::new(LibrarySlot {
+                msl,
+                library: OnceLock::new(),
+            })
+        }));
+        // Built off this thread: device init asks for every standard
+        // pipeline, and a frame waits only for those it draws with.
+        let build = Arc::new(PipelineBuild {
+            device: self.device.clone(),
+            library,
+            label: desc.label,
+            entries: (desc.vertex_entry, desc.fragment_entry),
+            color_format: desc.color_format,
+            depth_format: desc.depth.map(|depth| depth.format).or((self.caps.depth_2d
                 && desc.variant & MULTIVIEW_VARIANT == 0)
                 .then_some(TextureFormat::Depth32Float)),
-            desc.blend,
-            if desc.variant & MULTIVIEW_VARIANT != 0 {
+            blend: desc.blend,
+            views: if desc.variant & MULTIVIEW_VARIANT != 0 {
                 2
             } else {
                 1
             },
-        )
-        .unwrap_or_else(|e| panic!("the standard pipeline `{}` does not build: {e}", desc.label));
+            state: OnceLock::new(),
+        });
+        self.workers
+            .get_or_insert_with(PipelineWorkers::new)
+            .start(&build);
         let depth = desc.depth.map(|depth| {
             let dd = MTLDepthStencilDescriptor::new();
             dd.setDepthCompareFunction(compare_function(depth.compare));
@@ -1779,7 +1903,7 @@ impl GpuBackend for MetalBackend {
         Ok(self
             .pipelines
             .insert(MetalPipeline {
-                state,
+                state: PipelineState::Building(build),
                 builtin: desc.builtin,
                 vertex_slots: vertex_slots(msl, desc.vertex_entry),
                 depth,
@@ -2616,7 +2740,7 @@ impl MetalBackend {
         let pipeline = self.pipeline(c.pipeline);
         if bound.pipeline != Some(c.pipeline) {
             bound.pipeline = Some(c.pipeline);
-            encoder.setRenderPipelineState(&pipeline.state);
+            encoder.setRenderPipelineState(pipeline.state());
         }
         if let Some(depth) = pipeline.depth.as_deref().or(ignored) {
             let at = core::ptr::from_ref(depth).addr();
