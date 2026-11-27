@@ -428,18 +428,87 @@ impl HotReloadSession {
                 viso_view::source_edit::open(true);
             }
         }
-        let Some(link) = &mut self.link else {
+        if self.link.is_none() {
             self.records.clear();
             self.allocated.clear();
             return;
-        };
+        }
         // A window opened after a font patch draws with the patched font too.
         for (file, bytes) in self.fonts.files() {
             ws.replace_packaged_font(file, Arc::clone(bytes), &mut self.scratch);
         }
         self.scratch.clear();
         let first = self.views.len();
+        let (mounted, _) = self.take_views(ws);
+        // The launch reports its mounts even when it has none: the host
+        // sends a restore once it has them.
+        if (!mounted.is_empty() || launch)
+            && let Some(link) = &mut self.link
+        {
+            link.send(RuntimeMessage::Mounts(mounted));
+        }
+        if std::mem::take(&mut self.awaiting_restore) {
+            // A page cannot wait for the restore: the rest of the adoption
+            // waits for it instead, and the first frame boundary after it
+            // arrives restores the window (`resume_restore`).
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.held = Some(HeldLaunch {
+                    window: ws.window,
+                    first,
+                    cells: std::mem::take(&mut self.allocated),
+                    deadline: Instant::now() + RESTORE_WAIT,
+                    restore: None,
+                    bytes: None,
+                });
+                return;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.await_restore();
+        }
+        if self.views.len() > first {
+            self.restore_window(ws, first);
+            self.windows_mounted += 1;
+        }
+        self.adopt_cells(ws, first);
+    }
+
+    /// Adopts the views `ws`'s settle just mounted (a page pushed, a branch
+    /// shown) and reports the files not mounted before, so an edit reaches
+    /// a view mounted after the window's build too. A virtual list's rows
+    /// come and go as it scrolls and stay untracked, as does a view built
+    /// outside the window's tree. Whether it rebuilt one from the view a
+    /// patch made its file run: the window settles that rebuild's writes.
+    pub(crate) fn track(&mut self, ws: &mut WindowState) -> bool {
+        take_mounts(&mut self.records);
+        if self.records.is_empty() {
+            return false;
+        }
+        if self.link.is_none() {
+            self.records.clear();
+            return false;
+        }
+        self.records
+            .retain(|record| in_window_tree(ws, record.root));
+        // The window's mounts its structure since let go of.
+        let arena = ws.store.arena();
+        self.views
+            .retain(|view| view.window != ws.window || arena.is_live(view.root));
+        let (mounted, rebuilt) = self.take_views(ws);
+        if !mounted.is_empty()
+            && let Some(link) = &mut self.link
+        {
+            link.send(RuntimeMessage::Mounts(mounted));
+        }
+        rebuilt
+    }
+
+    /// Takes the recorded mounts as views of `ws`, rebuilding each of a file
+    /// a patch already committed from the view the file runs: the entries of
+    /// the files not mounted before, and whether it rebuilt any.
+    fn take_views(&mut self, ws: &mut WindowState) -> (Vec<MountEntry>, bool) {
         let mut mounted = Vec::new();
+        let mut rebuilt = false;
         for record in self.records.drain(..) {
             let file = match self
                 .files
@@ -481,6 +550,7 @@ impl HotReloadSession {
                     None,
                     &mut self.scratch,
                 );
+                rebuilt = true;
             }
             // A session the build started before the dev session kept histories.
             if let Some(session) = view.host.as_ref().and_then(|h| h.borrow().session()) {
@@ -488,35 +558,7 @@ impl HotReloadSession {
             }
             self.views.push(view);
         }
-        // The launch reports its mounts even when it has none: the host
-        // sends a restore once it has them.
-        if !mounted.is_empty() || launch {
-            link.send(RuntimeMessage::Mounts(mounted));
-        }
-        if std::mem::take(&mut self.awaiting_restore) {
-            // A page cannot wait for the restore: the rest of the adoption
-            // waits for it instead, and the first frame boundary after it
-            // arrives restores the window (`resume_restore`).
-            #[cfg(target_arch = "wasm32")]
-            {
-                self.held = Some(HeldLaunch {
-                    window: ws.window,
-                    first,
-                    cells: std::mem::take(&mut self.allocated),
-                    deadline: Instant::now() + RESTORE_WAIT,
-                    restore: None,
-                    bytes: None,
-                });
-                return;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            self.await_restore();
-        }
-        if self.views.len() > first {
-            self.restore_window(ws, first);
-            self.windows_mounted += 1;
-        }
-        self.adopt_cells(ws, first);
+        (mounted, rebuilt)
     }
 
     /// Keeps the cells `ws`'s build allocated outside the views it mounted,
@@ -1272,8 +1314,8 @@ impl HotReloadSession {
     /// Commits the staged patches in revision order at the frame boundary
     /// before the windows flush, answering each, up to the first whose
     /// shaders still compile; shows the failures that changed, and answers the
-    /// host's questions about sessions. A mount recorded since the last adoption
-    /// is not a window's build (a list row) and is not tracked.
+    /// host's questions about sessions. A mount recorded since the last
+    /// settle (a virtual list's row, laid out) is not tracked.
     pub(crate) fn reload(&mut self, windows: &mut [WindowState], assets: &mut Assets) {
         #[cfg(target_arch = "wasm32")]
         self.resume_restore(windows);
@@ -1992,6 +2034,21 @@ fn replay(
     })
 }
 
+/// Whether `node` lies in `ws`'s tree outside any virtual list.
+fn in_window_tree(ws: &WindowState, node: NodeId) -> bool {
+    let mut at = Some(node);
+    while let Some(node) = at {
+        if ws.root == Some(node) {
+            return true;
+        }
+        if ws.virtual_lists.get(node).is_some() {
+            return false;
+        }
+        at = ws.store.parent(node);
+    }
+    false
+}
+
 /// The inventory entry of file `index`, as the build recorded it.
 fn entry(index: usize, record: &MountRecord) -> MountEntry {
     MountEntry {
@@ -2668,6 +2725,65 @@ mod tests {
             .unwrap()
             .send(RuntimeMessage::Dropped { count: 0 });
         assert_eq!(host.read(), Some(RuntimeMessage::Dropped { count: 0 }));
+    }
+
+    /// Builds `mount` as the last child of `parent`, the way a structure
+    /// hook mounts a page.
+    fn build_under(
+        ws: &mut WindowState,
+        parent: NodeId,
+        mount: impl FnOnce(&mut BuildCx<'_>) -> NodeId,
+    ) -> NodeId {
+        let mut cx = BuildCx::with_parent(&mut ws.store, &mut ws.states, &mut ws.bindings, parent)
+            .with_lists(&mut ws.virtual_lists);
+        mount(&mut cx)
+    }
+
+    #[test]
+    fn a_view_mounted_after_the_build_is_tracked_and_takes_the_edit_its_file_runs() {
+        // The window's build mounts no view: its page comes with a settle.
+        let mut ws = mounted(|cx| cx.leaf(viso_ui::LeafStyle::default()).id());
+        let (mut session, mut host, entries) = linked(Some(&mut ws));
+        assert!(entries.is_empty(), "{entries:?}");
+        let root = ws.root.unwrap();
+
+        // A view built outside the window's tree is not the window's.
+        build(&mut ws, mount_counter);
+        assert!(!session.track(&mut ws));
+        assert!(session.views.is_empty() && session.files.is_empty());
+
+        let page = build_under(&mut ws, root, mount_counter);
+        assert!(!session.track(&mut ws), "nothing to rebuild yet");
+        let [entry] = &match host.read() {
+            Some(RuntimeMessage::Mounts(mounts)) => mounts,
+            other => panic!("not an inventory: {other:?}"),
+        }[..] else {
+            panic!("one entry");
+        };
+        assert!(entry.path.ends_with("counter.vs"), "{}", entry.path);
+        assert_eq!(session.views[0].root, page);
+
+        let mut edits = Edits::new(entry, COUNTER);
+        let edited = COUNTER.edit(
+            "Text { visible: enabled }",
+            "Text { visible: enabled }\n            Text { }",
+        );
+        let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
+        assert_eq!(ack.files[0].counts.mounts, 1);
+        assert_eq!(children(&ws.store, session.views[0].root).len(), 3);
+
+        // The page let go of and pushed again is the edit, not the build.
+        let mut scratch = Vec::new();
+        ws.store
+            .free_tree(session.views[0].root, &mut ws.effects, &mut scratch);
+        let again = build_under(&mut ws, root, mount_counter);
+        assert_eq!(children(&ws.store, again).len(), 2, "as built");
+        assert!(session.track(&mut ws), "rebuilt from the edit");
+        let [view] = &session.views[..] else {
+            panic!("the freed mount is let go of: {}", session.views.len());
+        };
+        assert_eq!(children(&ws.store, view.root).len(), 3);
+        assert_eq!(ws.store.parent(view.root), Some(root));
     }
 
     #[test]

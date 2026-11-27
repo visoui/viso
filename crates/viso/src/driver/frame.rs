@@ -1590,22 +1590,17 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // with no writes touches nothing. A flush that never settles
                     // is a reactive cycle: it stops at a bound and drops the
                     // rest.
-                    if let Err(cycle) = viso_ui::settle_states(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &mut ws.bindings,
-                        &mut ws.computeds,
-                        &mut ws.projectors,
-                        &mut ws.effects,
-                        &mut ws.virtual_lists,
-                        &mut ws.changed,
-                    ) {
-                        report_cycle(
-                            #[cfg(feature = "hot-reload")]
-                            &mut self.hot_reload,
-                            &cycle,
-                            ws,
-                        );
+                    settle(
+                        #[cfg(feature = "hot-reload")]
+                        &mut self.hot_reload,
+                        ws,
+                    );
+                    // The views the structure hooks mounted join the dev
+                    // session; one of a file a patch changed is rebuilt from
+                    // the view the file runs, and settles once more.
+                    #[cfg(feature = "hot-reload")]
+                    if self.hot_reload.track(ws) {
+                        settle(&mut self.hot_reload, ws);
                     }
                 }
                 // Serve the assets the settle offered, before layout: what
@@ -2495,6 +2490,30 @@ fn presented_nothing(ws: &WindowState) -> bool {
     {
         let _ = ws;
         false
+    }
+}
+
+/// Settles `ws`'s transaction, reporting a reactive cycle it ends in.
+fn settle(
+    #[cfg(feature = "hot-reload")] session: &mut crate::hot_reload::HotReloadSession,
+    ws: &mut WindowState,
+) {
+    if let Err(cycle) = viso_ui::settle_states(
+        &mut ws.store,
+        &mut ws.states,
+        &mut ws.bindings,
+        &mut ws.computeds,
+        &mut ws.projectors,
+        &mut ws.effects,
+        &mut ws.virtual_lists,
+        &mut ws.changed,
+    ) {
+        report_cycle(
+            #[cfg(feature = "hot-reload")]
+            session,
+            &cycle,
+            ws,
+        );
     }
 }
 
