@@ -955,10 +955,12 @@ impl MetalBackend {
     }
 
     /// Note `cmd`, just committed, as the latest of the current frame's.
+    /// The epoch `completed` names stays: its present has finished, but work
+    /// committed after the present in the same epoch, between frames, may not.
     fn committed(&mut self, cmd: Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
         let epoch = self.current_epoch.0;
         let done = self.completed.load(Ordering::Acquire);
-        self.committed.retain(|(at, _)| *at > done && *at != epoch);
+        self.committed.retain(|(at, _)| *at >= done && *at != epoch);
         self.committed.push((epoch, cmd));
     }
 
