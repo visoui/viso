@@ -200,7 +200,12 @@ impl PointerContacts {
 
     /// The first captured pointer's captor, if any pointer is captured.
     pub fn any_captor(&self) -> Option<NodeId> {
-        self.slots.iter().find_map(|s| s.captor)
+        self.captors().next()
+    }
+
+    /// Every captured pointer's captor, in the order the pointers came.
+    pub(crate) fn captors(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.iter().filter_map(|s| s.captor)
     }
 
     /// Capture `id` to `node` (or release it with `None`), returning the node
@@ -509,7 +514,7 @@ pub fn route_contact(
                 if !store.drag_leads_at(pointer, [ev.x, ev.y], slop)
                     && !store.pinch_leads(pointer) =>
             {
-                if let Some(ran) = pan_step(store, states, bindings, pointer, &ev) {
+                if let Some(ran) = pan_step(store, states, bindings, root, pointer, &ev) {
                     store.drop_drag(pointer);
                     chain.clear();
                     return ran;
@@ -527,8 +532,9 @@ pub fn route_contact(
                     store.contacts_mut().end(pointer);
                     store.end_swallow(pointer);
                     // Lifted, not cancelled, the pan coasts on at its speed.
+                    let from = slot.captor.filter(|&n| store.arena().is_live(n));
                     if ev.phase == PointerPhase::Up
-                        && let (Some(from), Some(now)) = (slot.captor, store.input_time())
+                        && let (Some(from), Some(now)) = (from, store.input_time())
                     {
                         slot.track.push(now, [ev.x, ev.y]);
                         let velocity = slot.track.velocity();
@@ -859,6 +865,7 @@ fn pan_step(
     store: &mut NodeStore,
     states: &mut StateStore,
     bindings: &BindingTable,
+    root: NodeId,
     pointer: PointerId,
     ev: &PointerEvent,
 ) -> Option<bool> {
@@ -871,7 +878,22 @@ fn pan_step(
             s.track.push(now, at);
         }
     }
-    let from = slot.captor?;
+    let mut from = slot.captor?;
+    if !store.arena().is_live(from) {
+        // The node the contact landed on went (its row rebound, say): a tap
+        // or a pan the router holds goes on from what lies under it now.
+        if !slot.implicit {
+            return None;
+        }
+        let hit = HitTestTree::hit(store, root, at[0], at[1])?;
+        from = match slot.gesture {
+            Gesture::Pan => pan_anchor(store, hit, slot.pan_axis),
+            _ => hit,
+        };
+        if let Some(s) = store.contacts_mut().slot_mut(pointer) {
+            s.captor = Some(from);
+        }
+    }
     match slot.gesture {
         Gesture::Held => None,
         Gesture::Pan => {
@@ -912,10 +934,12 @@ fn pan_step(
             // The pan wins the contact: the node it landed on loses it with a
             // `Leave`, which clears its press without a click.
             let free = pans_free(store, from, axis, travel);
+            let anchor = pan_anchor(store, from, axis);
             if let Some(s) = store.contacts_mut().slot_mut(pointer) {
                 s.gesture = Gesture::Pan;
                 s.pan_axis = axis;
                 s.pan_free = free;
+                s.captor = Some(anchor);
             }
             store.set_pressed(None);
             hover_dispatch(
@@ -927,10 +951,26 @@ fn pan_step(
                 pointer,
                 ev,
             );
-            pan_by(store, from, axis_vec(axis, want));
+            pan_by(store, anchor, axis_vec(axis, want));
             Some(true)
         }
     }
+}
+
+/// The node a pan landed at `from` along `axis` scrolls from: the innermost
+/// viewport at or above it that scrolls that way, where its chain of
+/// viewports starts anyway. Held from there, the pan keeps its viewports
+/// when the row it landed on leaves the window, parked out of the tree, or
+/// is freed as its row rebinds.
+fn pan_anchor(store: &NodeStore, from: NodeId, axis: Axis) -> NodeId {
+    let mut node = Some(from);
+    while let Some(n) = node {
+        if store.scrolls_on(n, axis) {
+            return n;
+        }
+        node = store.arena().parent(n);
+    }
+    from
 }
 
 /// Whether a pan from `from` that began along `axis` with `travel` moves
@@ -5067,6 +5107,51 @@ mod contact_tests {
             vec![(0, PointerPhase::Down), (0, PointerPhase::Leave)]
         );
         assert_eq!(s.store.capture(), None);
+    }
+
+    #[test]
+    fn a_pan_goes_on_when_the_row_it_landed_on_leaves_the_tree() {
+        let mut s = scene(false);
+        let viewport = s.root;
+        let row = s.store.parent(s.a).expect("a row");
+        s.touch(1, 10.0, 30.0, PointerPhase::Down);
+        s.touch(1, 10.0, 10.0, PointerPhase::Move);
+        assert_eq!(s.store.scroll(viewport).y, 20.0);
+        // The row leaves the window, parked out of the tree, as a list
+        // parks a row scrolled past its window: the pan keeps scrolling.
+        assert!(s.store.arena_detach(row));
+        s.touch(1, 10.0, 5.0, PointerPhase::Move);
+        assert_eq!(s.store.scroll(viewport).y, 25.0, "the pan went on");
+        // It comes back and its body is freed, as a row rebinds: still.
+        s.store.arena_append_child(viewport, row);
+        let mut effects = crate::EffectStore::new();
+        s.store.free_subtree(row, &mut effects, &mut Vec::new());
+        assert!(!s.store.arena().is_live(s.a));
+        s.touch(1, 10.0, 2.0, PointerPhase::Move);
+        assert_eq!(s.store.scroll(viewport).y, 28.0, "the pan went on");
+        s.touch(1, 10.0, 2.0, PointerPhase::Up);
+        assert_eq!(s.store.capture(), None);
+    }
+
+    #[test]
+    fn a_freed_captor_holds_no_capture_and_a_tap_goes_on_from_what_is_under_it() {
+        let mut s = scene(false);
+        let row = s.store.parent(s.a).expect("a row");
+        s.touch(1, 10.0, 30.0, PointerPhase::Down);
+        assert_eq!(s.store.capture_of(PointerId(1)), Some(s.a));
+        let mut effects = crate::EffectStore::new();
+        s.store.free_subtree(row, &mut effects, &mut Vec::new());
+        assert_eq!(
+            s.store.capture_of(PointerId(1)),
+            None,
+            "a freed captor holds none"
+        );
+        assert_eq!(s.store.capture(), None);
+        // Past the slop the contact still pans the viewport, from the row
+        // that is under it now.
+        s.touch(1, 10.0, 10.0, PointerPhase::Move);
+        assert_eq!(s.store.scroll(s.root).y, 20.0);
+        s.touch(1, 10.0, 10.0, PointerPhase::Up);
     }
 
     #[test]

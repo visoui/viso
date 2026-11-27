@@ -3203,16 +3203,22 @@ impl NodeStore {
         }
     }
 
-    /// A node holding pointer capture, if any pointer is captured.
+    /// A node holding pointer capture, if any pointer is captured. A captor
+    /// freed since holds none.
     #[inline]
     pub fn capture(&self) -> Option<NodeId> {
-        self.contacts.any_captor()
+        self.contacts
+            .captors()
+            .find(|&node| self.arena.is_live(node))
     }
 
-    /// The node `pointer` is captured to, if any.
+    /// The node `pointer` is captured to, if any: none once that node is
+    /// freed, so a sample after it hit-tests again.
     #[inline]
     pub fn capture_of(&self, pointer: PointerId) -> Option<NodeId> {
-        self.contacts.captor(pointer)
+        self.contacts
+            .captor(pointer)
+            .filter(|&node| self.arena.is_live(node))
     }
 
     /// Capture `pointer` to a node (or release it with `None`), returning the
