@@ -12,12 +12,12 @@
 //! way, for the session's status of the runtime.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use viso_dev_protocol::wire::{
     BuildId, DEV_PROTOCOL_VERSION, DevSessionId, FrameError, HostExpect, HostHello, HostMessage,
@@ -136,21 +136,45 @@ impl DevStream for TcpStream {
     }
 }
 
+/// The connections a session accepted, each with the thread reading it.
+#[derive(Default)]
+pub struct Links(Vec<(JoinHandle<()>, TcpStream)>);
+
+impl Links {
+    /// Ends every connection: what the apps sent before they went is read
+    /// for up to `drain`, then the connections still open are closed, which
+    /// ends their readers, and the readers are joined. A device's tunnel
+    /// (`adb reverse`) can hold a connection open after its app is gone, so
+    /// waiting for its end alone never returns.
+    pub fn end(self, drain: Duration) {
+        let deadline = Instant::now() + drain;
+        while Instant::now() < deadline && self.0.iter().any(|(thread, _)| !thread.is_finished()) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        for (thread, stream) in self.0 {
+            if !thread.is_finished() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Accepts every connection waiting on `listener`, each read by its own
 /// thread.
-pub fn accept(
-    listener: &TcpListener,
-    expect: &Expect,
-    deliver: &Deliver,
-    threads: &mut Vec<JoinHandle<()>>,
-) {
+pub fn accept(listener: &TcpListener, expect: &Expect, deliver: &Deliver, links: &mut Links) {
+    links.0.retain(|(thread, _)| !thread.is_finished());
     while let Ok((stream, _)) = listener.accept() {
         if stream.set_nonblocking(false).is_err() {
             continue;
         }
+        let Ok(closer) = stream.try_clone() else {
+            continue;
+        };
         let expect = expect.clone();
         let deliver = Arc::clone(deliver);
-        threads.push(thread::spawn(move || serve(stream, &expect, &*deliver)));
+        let thread = thread::spawn(move || serve(stream, &expect, &*deliver));
+        links.0.push((thread, closer));
     }
 }
 
@@ -320,6 +344,38 @@ mod tests {
 
     fn hello_frame(hello: RuntimeHello) -> Vec<u8> {
         wire::encode(&RuntimeMessage::Hello(hello))
+    }
+
+    #[test]
+    fn the_end_closes_a_connection_its_app_left_open() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // A tunnel's end that stays open after the app behind it is gone.
+        let mut app = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        write_frame(&mut app, &RuntimeMessage::Hello(hello())).unwrap();
+        let deliver: Deliver = Arc::new(|_| true);
+        let mut links = Links::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while links.0.is_empty() {
+            accept(&listener, &expect(), &deliver, &mut links);
+            assert!(Instant::now() < deadline, "never accepted");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let mut buf = Vec::new();
+        let answer = read_frame::<HostMessage>(&mut app, &mut buf).unwrap();
+        assert!(matches!(answer, Some(HostMessage::Hello(_))), "{answer:?}");
+
+        let ending = Instant::now();
+        links.end(Duration::from_millis(50));
+        assert!(
+            ending.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            ending.elapsed()
+        );
+        assert!(!matches!(
+            read_frame::<HostMessage>(&mut app, &mut buf),
+            Ok(Some(_))
+        ));
     }
 
     #[test]

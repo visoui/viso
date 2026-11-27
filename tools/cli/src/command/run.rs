@@ -88,6 +88,10 @@ const CLOSE_WAIT: Duration = Duration::from_secs(3);
 /// lane lowers its page again: a save that writes several files lowers once.
 const PAGE_SETTLE: Duration = Duration::from_millis(80);
 
+/// How long the session's end reads what its apps sent last before it
+/// closes their connections.
+const LINK_DRAIN: Duration = Duration::from_secs(1);
+
 /// Where a warm restart onto `exe` is.
 enum Restart {
     /// The new executable runs once, from `since`, to exit as it starts: the
@@ -985,6 +989,7 @@ pub(super) fn session(
         Err(code) => return code,
     };
     let mut threads = Vec::new();
+    let mut links = dev::link::Links::default();
     let mut network_warned = false;
     let mut restoring = false;
     for ((lane, exe), channel_ip) in lanes.iter_mut().zip(&exes).zip(channels) {
@@ -1121,7 +1126,7 @@ pub(super) fn session(
     loop {
         for lane in &lanes {
             if let Some(listener) = &lane.listener {
-                dev::link::accept(listener, &expect, &deliver, &mut threads);
+                dev::link::accept(listener, &expect, &deliver, &mut links);
             }
         }
         if let Some(control) = &control {
@@ -1305,12 +1310,13 @@ pub(super) fn session(
         // listener's backlog or being read to its end, and its pipes are
         // at their end.
         if let Some(listener) = &lane.listener {
-            dev::link::accept(listener, &expect, &deliver, &mut threads);
+            dev::link::accept(listener, &expect, &deliver, &mut links);
         }
         lane.app = None;
     }
     drop(deliver);
     drop(tx);
+    links.end(LINK_DRAIN);
     for thread in threads {
         let _ = thread.join();
     }
