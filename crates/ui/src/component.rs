@@ -1663,17 +1663,23 @@ impl NodeStore {
         }
     }
 
-    /// Re-join the reach of every node in `id`'s subtree, children first.
-    pub(crate) fn rejoin_subtree(&mut self, id: NodeId) {
-        if !self.concealed(self.arena.slot(id)) {
-            let mut child = self.arena.first_child(id);
-            while let Some(c) = child {
-                self.rejoin_subtree(c);
-                child = self.arena.next_sibling(c);
-            }
+    /// Re-join the reach of every node in `id`'s subtree, children first,
+    /// and answer how many nodes the subtree holds, concealed ones included.
+    pub(crate) fn rejoin_subtree(&mut self, id: NodeId) -> u32 {
+        let mut count = 1;
+        let concealed = self.concealed(self.arena.slot(id));
+        let mut child = self.arena.first_child(id);
+        while let Some(c) = child {
+            count += if concealed {
+                self.subtree_len(c)
+            } else {
+                self.rejoin_subtree(c)
+            };
+            child = self.arena.next_sibling(c);
         }
         let reach = self.joined_reach(id);
         self.set_reach(id, reach);
+        count
     }
 
     /// Carry a change of `id`'s part in its parent's reach — `was` before —
@@ -7256,8 +7262,9 @@ impl NodeStore {
         for redo in redo_roots.iter().copied() {
             if redo != root && self.is_layer(redo) {
                 self.lay_layer(redo, surface, scratch);
-                measured += self.subtree_len(redo);
-                laid_out += self.subtree_len(redo);
+                let len = self.subtree_len(redo);
+                measured += len;
+                laid_out += len;
                 continue;
             }
             scratch.clear();
@@ -7304,9 +7311,8 @@ impl NodeStore {
             };
             layout::layout_on(self, redo.index(), bounds, basis, within, scratch);
             let was = self.reach_in_parent(redo.index() as usize);
-            self.rejoin_subtree(redo);
+            laid_out += self.rejoin_subtree(redo);
             self.lift_reach(redo, was);
-            laid_out += self.subtree_len(redo);
         }
         // A layout of the whole tree skipped its layers, and a new surface
         // moves them; a relayout may have moved an anchor or resized an
