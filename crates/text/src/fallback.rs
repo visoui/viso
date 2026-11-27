@@ -388,7 +388,7 @@ impl FontFallback {
         postscript_name: Option<String>,
         variations: Variations,
     ) -> FontFaceId {
-        let ident = (fnv1a(&bytes), index, variations);
+        let ident = (identity(&bytes), index, variations);
         if let Some(&id) = self.interned.get(&ident) {
             return id;
         }
@@ -439,7 +439,7 @@ impl FontFallback {
     /// startup subset replaced by its whole file, which maps and shapes the
     /// same. A later resolution of `bytes` finds the same faces. Returns them.
     pub fn refill(&mut self, old: &[u8], bytes: &Arc<[u8]>) -> Vec<FontFaceId> {
-        let (from, to) = (fnv1a(old), fnv1a(bytes));
+        let (from, to) = (identity(old), identity(bytes));
         let keys: Vec<_> = self
             .interned
             .keys()
@@ -462,7 +462,7 @@ impl FontFallback {
 
     /// The faces resolved from `bytes`, one per collection index.
     pub fn faces_of(&self, bytes: &[u8]) -> Vec<FontFaceId> {
-        let hash = fnv1a(bytes);
+        let hash = identity(bytes);
         self.interned
             .iter()
             .filter(|((h, ..), _)| *h == hash)
@@ -515,13 +515,27 @@ fn outcome(mapped_len: usize) -> FaceOutcome {
     }
 }
 
-/// A small FNV-1a hash over face bytes for candidate dedup identity. Only used
-/// on the cold intern path, not on any steady-state path.
-fn fnv1a(bytes: &[u8]) -> u64 {
+/// The identity faces are interned under: an FNV-1a hash of the bytes'
+/// length, their first 64 KiB and their last 4 KiB. A font file opens with
+/// its directories (each table's checksum, offset and length; a collection's
+/// offsets to its faces), so two files alike there and in length are one
+/// font, and a 30 MB collection costs no pass over all of it.
+fn identity(bytes: &[u8]) -> u64 {
+    const HEAD: usize = 64 * 1024;
+    const TAIL: usize = 4 * 1024;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut eat = |part: &[u8]| {
+        for &b in part {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    eat(&(bytes.len() as u64).to_le_bytes());
+    if bytes.len() <= HEAD + TAIL {
+        eat(bytes);
+    } else {
+        eat(&bytes[..HEAD]);
+        eat(&bytes[bytes.len() - TAIL..]);
     }
     hash
 }
@@ -534,6 +548,23 @@ mod tests {
 
     use super::*;
     use crate::inspect::{CacheKey, MissCause};
+
+    #[test]
+    fn a_face_is_told_apart_by_its_directories_and_its_length() {
+        let font: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(identity(&font), identity(&font.clone()));
+        // Another table checksum in the directory at its head.
+        let mut other = font.clone();
+        other[40] ^= 1;
+        assert_ne!(identity(&font), identity(&other));
+        // A subset of it: the same head, shorter.
+        assert_ne!(identity(&font), identity(&font[..150_000]));
+        // A small face is hashed whole.
+        let mut small = font[..1_000].to_vec();
+        let whole = identity(&small);
+        small[900] ^= 1;
+        assert_ne!(whole, identity(&small));
+    }
     use crate::system_fonts::SystemFontResult;
 
     /// A subset of DejaVu Sans: covers Latin, misses CJK / emoji / Cyrillic. Used
