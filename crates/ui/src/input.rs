@@ -887,7 +887,7 @@ fn pan_step(
         }
         let hit = HitTestTree::hit(store, root, at[0], at[1])?;
         from = match slot.gesture {
-            Gesture::Pan => pan_anchor(store, hit, slot.pan_axis),
+            Gesture::Pan => pan_anchor(store, hit),
             _ => hit,
         };
         if let Some(s) = store.contacts_mut().slot_mut(pointer) {
@@ -934,7 +934,7 @@ fn pan_step(
             // The pan wins the contact: the node it landed on loses it with a
             // `Leave`, which clears its press without a click.
             let free = pans_free(store, from, axis, travel);
-            let anchor = pan_anchor(store, from, axis);
+            let anchor = pan_anchor(store, from);
             if let Some(s) = store.contacts_mut().slot_mut(pointer) {
                 s.gesture = Gesture::Pan;
                 s.pan_axis = axis;
@@ -957,15 +957,19 @@ fn pan_step(
     }
 }
 
-/// The node a pan landed at `from` along `axis` scrolls from: the innermost
-/// viewport at or above it that scrolls that way, where its chain of
-/// viewports starts anyway. Held from there, the pan keeps its viewports
-/// when the row it landed on leaves the window, parked out of the tree, or
-/// is freed as its row rebinds.
-fn pan_anchor(store: &NodeStore, from: NodeId, axis: Axis) -> NodeId {
+/// The node a pan landed at `from` scrolls from: the innermost node at or
+/// above it that takes any part of a pan (a viewer, a text field, a scroll
+/// viewport on either axis), where its chain starts anyway. Held from there,
+/// the pan keeps its viewports when the row it landed on leaves the window,
+/// parked out of the tree, or is freed as its row rebinds.
+fn pan_anchor(store: &NodeStore, from: NodeId) -> NodeId {
     let mut node = Some(from);
     while let Some(n) = node {
-        if store.scrolls_on(n, axis) {
+        if store.is_viewer(n)
+            || store.field_marks(n).is_some()
+            || store.scrolls_on(n, Axis::Row)
+            || store.scrolls_on(n, Axis::Column)
+        {
             return n;
         }
         node = store.arena().parent(n);
