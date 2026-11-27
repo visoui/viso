@@ -1280,9 +1280,9 @@ struct PostTargets {
     /// Through froxels, their sum, the depth their passes draw against,
     /// and their atlas's size (the march's too).
     froxels: Option<(TextureId, TextureId, [u32; 2])>,
-    /// How many light and display passes it runs, and with them the
+    /// The frame's light and display passes it runs, by index, and the
     /// pictures through them, in turn.
-    passes: (usize, usize),
+    passes: (Vec<u8>, Vec<u8>),
     passed: Option<[TextureId; 2]>,
     shown: Option<[TextureId; 2]>,
     /// With a highlight, the depth of what the frame highlights, and
@@ -4575,7 +4575,17 @@ impl SceneLane {
         // device renders half floats, so the bloom is of the light and not
         // of its curve, and the history blends finer than a byte.
         let post = slot.frame.post;
-        // The frame's passes, by stage, as the chain runs them.
+        // The frame's passes, by stage, as the chain runs them: those whose
+        // pipeline builds, so one without code for the device, or which
+        // does not build, is left out of the chain rather than leaving its
+        // picture unwritten. A light pass draws past white where the device
+        // renders half floats, a display pass into the shown picture.
+        self.pass_pipelines.begin(backend);
+        let light_format = if backend.caps().renders_half_float {
+            HDR_FORMAT
+        } else {
+            COLOR_FORMAT
+        };
         let (mut light, mut display) = (Vec::new(), Vec::new());
         for (i, pass) in slot
             .frame
@@ -4584,9 +4594,16 @@ impl SceneLane {
             .enumerate()
             .take(usize::from(u8::MAX))
         {
-            match pass.stage {
-                PassStage::Light => light.push(i as u8),
-                PassStage::Display => display.push(i as u8),
+            let (stage, format) = match pass.stage {
+                PassStage::Light => (&mut light, light_format),
+                PassStage::Display => (&mut display, COLOR_FORMAT),
+            };
+            if self
+                .pass_pipelines
+                .get(backend, &pass.program, format)
+                .is_some()
+            {
+                stage.push(i as u8);
             }
         }
         let chained =
@@ -7486,7 +7503,8 @@ impl SceneLane {
         if slot.post.as_ref().is_some_and(|c| {
             !(chained || reads_depth)
                 || c.size != size
-                || c.passes != (light.len(), display.len())
+                || c.passes.0 != light
+                || c.passes.1 != display
                 || c.blooms != blooms
                 || c.hdr != hdr
                 || c.history.is_some() != post.resolves()
@@ -7542,7 +7560,6 @@ impl SceneLane {
             // With TAA the picture is past white, and the motion target
             // holds half floats, where the device renders them.
             let half = hdr;
-            self.pass_pipelines.begin(backend);
             slot.pass_ready.clear();
             slot.pass_ready.resize(slot.frame.passes.len(), None);
             if slot.pass_draws.len() > slot.frame.passes.len() {
@@ -9946,7 +9963,7 @@ fn make_post<B: GpuBackend>(
         shafted,
         shaft_atlas,
         froxels,
-        passes: (light.len(), display.len()),
+        passes: (light.to_vec(), display.to_vec()),
         passed,
         shown,
         highlighted,

@@ -132,7 +132,9 @@ pub(crate) struct PassPipelines {
 struct PassPipeline {
     program: Arc<BrushProgram>,
     format: TextureFormat,
-    pipeline: PipelineId,
+    /// `None` where the program has no code for the device or does not
+    /// build: it is not tried again while kept.
+    pipeline: Option<PipelineId>,
     samplers: Vec<SamplerId>,
     used: u64,
 }
@@ -148,7 +150,12 @@ impl PassPipelines {
         self.entries.retain(|e| {
             let keep = fill - e.used <= IDLE_FILLS;
             if !keep {
-                backend.destroy_pipeline(e.pipeline);
+                if let Some(pipeline) = e.pipeline {
+                    backend.destroy_pipeline(pipeline);
+                }
+                for &sampler in &e.samplers {
+                    backend.destroy_sampler(sampler);
+                }
             }
             keep
         });
@@ -156,7 +163,7 @@ impl PassPipelines {
 
     /// The pipeline of `program` into `format`, and its samplers, built the
     /// first time; `None` where it has no code in the backend's language or
-    /// does not build.
+    /// does not build, which is tried once.
     pub(crate) fn get<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -171,24 +178,28 @@ impl PassPipelines {
         {
             Some(at) => at,
             None => {
-                let code = program.code_for(backend.shader_lang())?;
-                let desc = ProgramDesc {
-                    label: &program.name,
-                    code,
-                    vertex_entry: VERTEX_ENTRY,
-                    fragment_entry: FRAGMENT_ENTRY,
-                    color_format: format,
-                    blend: BlendMode::Replace,
-                    abi: program.layout.abi(),
+                let compiled = program.code_for(backend.shader_lang()).and_then(|code| {
+                    let desc = ProgramDesc {
+                        label: &program.name,
+                        code,
+                        vertex_entry: VERTEX_ENTRY,
+                        fragment_entry: FRAGMENT_ENTRY,
+                        color_format: format,
+                        blend: BlendMode::Replace,
+                        abi: program.layout.abi(),
+                    };
+                    backend.program_compiler().compile(&desc).ok()
+                });
+                let pipeline = compiled.map(|c| backend.install_program(c));
+                let samplers = match pipeline {
+                    Some(_) => program
+                        .layout
+                        .samplers
+                        .iter()
+                        .map(|s| backend.create_sampler(s))
+                        .collect(),
+                    None => Vec::new(),
                 };
-                let compiled = backend.program_compiler().compile(&desc).ok()?;
-                let pipeline = backend.install_program(compiled);
-                let samplers = program
-                    .layout
-                    .samplers
-                    .iter()
-                    .map(|s| backend.create_sampler(s))
-                    .collect();
                 self.entries.push(PassPipeline {
                     program: program.clone(),
                     format,
@@ -201,7 +212,7 @@ impl PassPipelines {
         };
         let e = &mut self.entries[at];
         e.used = fill;
-        Some((e.pipeline, &e.samplers))
+        Some((e.pipeline?, &e.samplers))
     }
 }
 

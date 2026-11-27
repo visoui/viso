@@ -1641,6 +1641,16 @@ fn a_highlight_draws_alike_on_every_device_here() {
     }
 }
 
+/// Every language a test program carries code in, so each device draws it.
+const LANGS: [viso_gpu::ShaderLang; 6] = [
+    viso_gpu::ShaderLang::None,
+    viso_gpu::ShaderLang::Msl,
+    viso_gpu::ShaderLang::Wgsl,
+    viso_gpu::ShaderLang::Hlsl,
+    viso_gpu::ShaderLang::SpirV,
+    viso_gpu::ShaderLang::Glsl,
+];
+
 /// A pass multiplying the picture by `k`, as a `.vs` shader that samples
 /// its `picture` at `uv` and returns it times `k` compiles to.
 fn scaling(k: [f32; 4]) -> std::sync::Arc<viso_render::BrushProgram> {
@@ -1702,7 +1712,7 @@ fn scaling_through(texture: &str, k: [f32; 4]) -> std::sync::Arc<viso_render::Br
     program.validate().expect("a valid program");
     let interface = program.interface();
     let layout = BrushLayout::new(&program, &interface).expect("a brush");
-    let code = [viso_gpu::ShaderLang::None, viso_gpu::ShaderLang::Msl]
+    let code = LANGS
         .into_iter()
         .map(|lang| code(&program, &interface, lang).expect("its code"))
         .collect();
@@ -1773,6 +1783,42 @@ fn a_light_pass_takes_the_picture_before_the_curve() {
     let back = k.draw(passed(Post::NONE, &[]));
     assert_eq!(back, plain);
     assert_eq!(k.r.take_scene_stats().post_passes, 0);
+}
+
+#[test]
+fn a_pass_the_device_cannot_draw_is_left_out() {
+    let half = scaling([0.5, 0.5, 0.5, 1.0]);
+    // The same pass with no code for the CPU raster.
+    let elsewhere = std::sync::Arc::new(viso_render::BrushProgram {
+        name: half.name.clone(),
+        layout: half.layout.clone(),
+        code: half
+            .code
+            .iter()
+            .filter(|c| c.lang() != viso_gpu::ShaderLang::None)
+            .cloned()
+            .collect(),
+    });
+    let mut k = Kit::new();
+    let dim = k.draw(passed(Post::NONE, &[(&half, PassStage::Light)]));
+    for (post, stage) in [
+        (Post::NONE, PassStage::Light),
+        (Post::GLOW, PassStage::Display),
+    ] {
+        let plain = Kit::new().draw(passed(post, &[]));
+        let out = k.draw(passed(post, &[(&elsewhere, stage)]));
+        assert_eq!(out, plain, "{stage:?}");
+    }
+    // Beside one it can, that one still runs.
+    let out = k.draw(passed(
+        Post::NONE,
+        &[
+            (&elsewhere, PassStage::Light),
+            (&half, PassStage::Light),
+            (&elsewhere, PassStage::Display),
+        ],
+    ));
+    assert_eq!(out, dim);
 }
 
 #[test]
@@ -2070,7 +2116,7 @@ fn echo(keep: f32) -> std::sync::Arc<viso_render::BrushProgram> {
     program.validate().expect("a valid program");
     let interface = program.interface();
     let layout = BrushLayout::new(&program, &interface).expect("a brush");
-    let code = [viso_gpu::ShaderLang::None, viso_gpu::ShaderLang::Msl]
+    let code = LANGS
         .into_iter()
         .map(|lang| code(&program, &interface, lang).expect("its code"))
         .collect();
