@@ -639,15 +639,24 @@ mod sample {
 }
 
 mod memory {
+    // libSystem's on macOS and iOS both; `libc` declares it for macOS alone.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    unsafe extern "C" {
+        fn proc_pid_rusage(
+            pid: libc::c_int,
+            flavor: libc::c_int,
+            buffer: *mut libc::rusage_info_t,
+        ) -> libc::c_int;
+    }
+
     /// The process's memory as the OS counts it, in bytes.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(super) fn resident() -> Option<u64> {
         // SAFETY: `info` is plain data `proc_pid_rusage` fills for this
-        // process.
+        // process, the layout of the flavor asked for.
         unsafe {
             let mut info: libc::rusage_info_v4 = std::mem::zeroed();
-            let got =
-                libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast());
+            let got = proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast());
             (got == 0).then_some(info.ri_phys_footprint)
         }
     }
