@@ -7212,6 +7212,7 @@ impl NodeStore {
         // first, and one under an accepted root is subsumed by it — O(marked ×
         // depth), nothing on a frame with no layout dirt.
         let mut candidates = core::mem::take(&mut self.redo_candidates);
+        let mut tree = None;
         for class in [DirtyClass::MEASURE, DirtyClass::LAYOUT] {
             for &index in self.dirty_lists.of(class) {
                 let d = self.dirty[index as usize];
@@ -7233,11 +7234,17 @@ impl NodeStore {
                     && self.row_canvas(id).is_none()
                     && !self.placed_alone(id, root)
                 {
-                    self.arena.parent(id).unwrap_or(root)
+                    self.arena.parent(id).unwrap_or(id)
                 } else {
                     id
                 };
-                candidates.push((self.depth_of(redo_from), redo_from));
+                // A subtree out of the tree (a parked row) is laid out when it
+                // joins it again, not here.
+                let (depth, top) = self.depth_and_top(redo_from);
+                if top != *tree.get_or_insert_with(|| self.depth_and_top(root).1) {
+                    continue;
+                }
+                candidates.push((depth, redo_from));
             }
         }
         candidates.sort_unstable_by_key(|&(depth, id)| (depth, id.index()));
@@ -7402,6 +7409,20 @@ impl NodeStore {
             let parent = self.arena.parent_of(at);
             if parent.is_none() {
                 return depth;
+            }
+            depth += 1;
+            at = parent;
+        }
+    }
+
+    /// [`depth_of`](Self::depth_of) `id`, and the topmost node above it.
+    fn depth_and_top(&self, id: NodeId) -> (u32, NodeIndex) {
+        let mut depth = 0;
+        let mut at = id.node_index();
+        loop {
+            let parent = self.arena.parent_of(at);
+            if parent.is_none() {
+                return (depth, at);
             }
             depth += 1;
             at = parent;
@@ -10156,6 +10177,41 @@ mod tests {
         let mut want = vec![a, b];
         want.sort_by_key(|r| r.index());
         assert_eq!(roots, want);
+    }
+
+    #[test]
+    fn a_subtree_out_of_the_tree_marked_for_measure_redoes_nothing_in_it() {
+        let mut store = NodeStore::new();
+        let (root, parked, parked_leaf) = {
+            let mut cx = BuildCx::new(&mut store);
+            let mut ids = (None, None);
+            let root = cx
+                .flex(FlexStyle::default(), |cx| {
+                    cx.flex(FlexStyle::default(), |cx| {
+                        cx.leaf(LeafStyle::default());
+                    });
+                    let parked = cx.flex(FlexStyle::default(), |cx| {
+                        ids.1 = Some(cx.leaf(LeafStyle::default()).id());
+                    });
+                    ids.0 = Some(parked.id());
+                })
+                .id();
+            (root, ids.0.unwrap(), ids.1.unwrap())
+        };
+        let (mut scratch, mut roots) = (Vec::new(), Vec::new());
+        store.layout(root, surface(400.0, 300.0), &mut scratch);
+        store.arena_detach(parked);
+        store.relayout_dirty(root, surface(400.0, 300.0), &mut scratch, &mut roots);
+        store.clear_dirty();
+
+        // A row parked out of the tree, its content changed: the mark rises to
+        // the parked node, which has no parent, and the tree it left is not
+        // laid out again for it.
+        store.mark_dirty(parked_leaf, DirtyClass::MEASURE);
+        let (measured, laid_out) =
+            store.relayout_dirty(root, surface(400.0, 300.0), &mut scratch, &mut roots);
+        assert_eq!((measured, laid_out), (0, 0));
+        assert!(roots.is_empty(), "{roots:?}");
     }
 
     #[test]
