@@ -238,9 +238,11 @@ impl BidiInfo {
     /// The paragraph containing `[start, end)` — the paragraph a line belongs
     /// to. A line never spans paragraphs, so the paragraph of `start` governs.
     fn paragraph_of(&self, start: TextOffset) -> Option<&Paragraph> {
+        // The paragraphs are in order: a binary search, not a scan per line.
+        let at = self.paragraphs.partition_point(|p| p.end <= start);
         self.paragraphs
-            .iter()
-            .find(|p| start >= p.start && start < p.end)
+            .get(at)
+            .filter(|p| start >= p.start)
             .or_else(|| self.paragraphs.last())
     }
 
@@ -331,25 +333,30 @@ impl BidiInfo {
 
     /// The logical-order direction runs within one byte range (typically a
     /// line): maximal spans of equal embedding level, clipped to `[start, end)`.
+    ///
+    /// The levels are the line's, with rule L1 applied: a segment separator
+    /// and the whitespace before it or the line's end take the paragraph's
+    /// level, so a tab between two right-to-left words parts them into two
+    /// runs that draw in the order the line reorders them, not one run drawn
+    /// backwards.
     pub fn direction_runs_in(&self, start: TextOffset, end: TextOffset) -> Vec<DirectionRun> {
         let lo = start.0.min(self.levels.len());
         let hi = end.0.min(self.levels.len());
         let mut runs = Vec::new();
-        let mut i = lo;
-        while i < hi {
-            let level = self.levels[i];
-            let run_start = i;
-            i += 1;
-            while i < hi && self.levels[i] == level {
-                i += 1;
-            }
-            let level = BidiLevel(level.number());
-            runs.push(DirectionRun {
-                start: TextOffset(run_start),
-                end: TextOffset(i),
-                level,
-                direction: level.direction(),
-            });
+        if self.original_classes.is_empty() {
+            push_direction_runs(&mut runs, lo, &self.levels[lo..hi]);
+            return runs;
+        }
+        // Rule L1 resets to each paragraph's own level.
+        let mut at = lo;
+        while at < hi {
+            let to = self
+                .paragraph_of(TextOffset(at))
+                .map_or(hi, |p| p.end.0)
+                .clamp(at + 1, hi);
+            let levels = self.line_levels(TextOffset(at), TextOffset(to));
+            push_direction_runs(&mut runs, at, &levels);
+            at = to;
         }
         runs
     }
@@ -393,6 +400,27 @@ impl BidiInfo {
 /// line query never clones the whole document's level/class vectors (rule L1 is
 /// defined per line, and the paragraph base level is the only cross-line input).
 /// <https://www.unicode.org/reports/tr9/#L1>
+/// Push the maximal spans of equal level in `levels`, the levels of the
+/// bytes from `from` on, as direction runs.
+fn push_direction_runs(runs: &mut Vec<DirectionRun>, from: usize, levels: &[Level]) {
+    let mut i = 0;
+    while i < levels.len() {
+        let level = levels[i];
+        let run_start = i;
+        i += 1;
+        while i < levels.len() && levels[i] == level {
+            i += 1;
+        }
+        let level = BidiLevel(level.number());
+        runs.push(DirectionRun {
+            start: TextOffset(from + run_start),
+            end: TextOffset(from + i),
+            level,
+            direction: level.direction(),
+        });
+    }
+}
+
 fn reorder_line_levels_l1(
     line_classes: &[BidiClass],
     line_levels: &mut [Level],
