@@ -409,6 +409,11 @@ mod sample {
     // SAFETY: a `pthread_t` names the thread from any thread.
     unsafe impl Send for Target {}
 
+    // The kernel's arm64 `ucontext` keeps its registers after a 128-byte
+    // signal mask; a `libc` that lays it out otherwise reads other words.
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    const _: () = assert!(core::mem::offset_of!(libc::ucontext_t, uc_mcontext) == 176);
+
     extern "C" fn on_signal(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
         // SAFETY: the kernel hands the handler the interrupted context; the
         // walk reads only the stack within the bounds stored before.
