@@ -68,6 +68,7 @@ use crate::backend::{
     InlineUniforms, LoadOp, QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
+use crate::pipeline_workers::PipelineWorkers;
 use crate::program::{PROGRAM_TEXTURES, ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
@@ -174,9 +175,134 @@ struct Converted {
 
 /// A registered pipeline.
 struct VulkanPipeline {
-    pipeline: vk::Pipeline,
+    pipeline: PipelineHandle,
     /// A user program's own layout; `None` for the built-ins, which share one.
     program: Option<ProgramLayout>,
+}
+
+impl VulkanPipeline {
+    /// The pipeline its draws bind: a standard pipeline still building is
+    /// waited for, or built here if no worker has begun it.
+    ///
+    /// # Panics
+    ///
+    /// When the standard pipeline does not build.
+    fn handle(&self) -> vk::Pipeline {
+        match &self.pipeline {
+            PipelineHandle::Ready(pipeline) => *pipeline,
+            PipelineHandle::Building(build) => build.pipeline(),
+        }
+    }
+}
+
+/// A pipeline built already, or a standard pipeline building.
+enum PipelineHandle {
+    Ready(vk::Pipeline),
+    Building(std::sync::Arc<PipelineBuild>),
+}
+
+/// What became of a standard pipeline's build.
+enum Built {
+    Pipeline(vk::Pipeline),
+    Failed(vk::Result),
+    /// Given up before it began: its pipeline went first.
+    GivenUp,
+}
+
+/// A standard pipeline, built by whichever comes first: a build worker, or
+/// the first draw that binds it. Its shader module is made and destroyed
+/// with it.
+struct PipelineBuild {
+    device: ash::Device,
+    cache: vk::PipelineCache,
+    render_pass: vk::RenderPass,
+    layout: vk::PipelineLayout,
+    label: &'static str,
+    spirv: Vec<u32>,
+    entries: (&'static str, &'static str),
+    bindings: Vec<vk::VertexInputBindingDescription>,
+    attributes: Vec<vk::VertexInputAttributeDescription>,
+    blend: BlendMode,
+    depth: Option<DepthState>,
+    cull: CullMode,
+    built: std::sync::OnceLock<Built>,
+}
+
+impl crate::pipeline_workers::PipelineBuild for PipelineBuild {
+    fn build(&self) {
+        self.built.get_or_init(|| self.make());
+    }
+}
+
+impl PipelineBuild {
+    /// The pipeline, built here unless built already or building elsewhere.
+    ///
+    /// # Panics
+    ///
+    /// When it does not build, or after [`give_up`](Self::give_up).
+    fn pipeline(&self) -> vk::Pipeline {
+        match self.built.get_or_init(|| self.make()) {
+            Built::Pipeline(pipeline) => *pipeline,
+            Built::Failed(e) => {
+                panic!("the standard pipeline `{}` does not build: {e}", self.label)
+            }
+            Built::GivenUp => unreachable!("a pipeline is not used after it is destroyed"),
+        }
+    }
+
+    /// Ends the build: one under way is waited for, one not begun never
+    /// begins. The pipeline, when one was built.
+    fn give_up(&self) -> Option<vk::Pipeline> {
+        match self.built.get_or_init(|| Built::GivenUp) {
+            Built::Pipeline(pipeline) => Some(*pipeline),
+            Built::Failed(_) | Built::GivenUp => None,
+        }
+    }
+
+    fn make(&self) -> Built {
+        let module_info = vk::ShaderModuleCreateInfo::default().code(&self.spirv);
+        // SAFETY: `spirv` is a whole SPIR-V module (checked by the validator
+        // when the artifacts were frozen); module creation is free-threaded.
+        let module = match unsafe { self.device.create_shader_module(&module_info, None) } {
+            Ok(module) => module,
+            Err(e) => return Built::Failed(e),
+        };
+        let vertex_input = if self.attributes.is_empty() {
+            vk::PipelineVertexInputStateCreateInfo::default()
+        } else {
+            vk::PipelineVertexInputStateCreateInfo::default()
+                .vertex_binding_descriptions(&self.bindings)
+                .vertex_attribute_descriptions(&self.attributes)
+        };
+        // SAFETY: the module's entry points read the attributes, push
+        // constants and set-0 bindings the shared layout declares; the render
+        // pass, layout and cache outlive every build (the backend gives up or
+        // waits for each before destroying them), and the cache synchronizes
+        // itself.
+        let made = unsafe {
+            let made = graphics_pipeline(
+                &self.device,
+                self.cache,
+                self.render_pass,
+                module,
+                Stages {
+                    vertex_entry: self.entries.0,
+                    fragment_entry: self.entries.1,
+                    vertex_input: &vertex_input,
+                    blend: self.blend,
+                    depth: self.depth,
+                    cull: self.cull,
+                },
+                self.layout,
+            );
+            self.device.destroy_shader_module(module, None);
+            made
+        };
+        match made {
+            Ok(pipeline) => Built::Pipeline(pipeline),
+            Err(e) => Built::Failed(e),
+        }
+    }
 }
 
 /// The pipeline layout of one user program: set 0 the uniform block and the
@@ -359,6 +485,8 @@ pub struct VulkanBackend {
     pipeline_cache: vk::PipelineCache,
     /// Where the pipeline cache is kept between runs, if the app keeps one.
     disk_cache: Option<disk_cache::DiskCache>,
+    /// Started at the first standard pipeline.
+    workers: Option<PipelineWorkers<PipelineBuild>>,
     render_passes: Vec<RenderPassEntry>,
     /// Framebuffers replaced while a submitted frame may still use them, with
     /// the epoch they were replaced in.
@@ -1022,6 +1150,7 @@ impl VulkanBackend {
             pipeline_layout,
             pipeline_cache,
             disk_cache,
+            workers: None,
             render_passes: Vec::new(),
             dead_framebuffers: Vec::new(),
             descriptor_pools: Vec::new(),
@@ -2681,46 +2810,6 @@ impl VulkanBackend {
         self.allocate_set()
     }
 
-    /// A triangle-list graphics pipeline over `module`'s two entries, drawing
-    /// as `desc` says through `layout`.
-    ///
-    /// # Safety
-    ///
-    /// `module` and `layout` are live objects of this device, and the entries
-    /// read only what `layout` and `vertex_input` declare.
-    unsafe fn graphics_pipeline(
-        &mut self,
-        module: vk::ShaderModule,
-        desc: &PipelineDesc,
-        vertex_input: &vk::PipelineVertexInputStateCreateInfo<'_>,
-        layout: vk::PipelineLayout,
-    ) -> Result<vk::Pipeline, vk::Result> {
-        let render_pass = self.views_pass(
-            vk_format(desc.color_format),
-            true,
-            desc.depth.map(|d| vk_format(d.format)),
-            desc.variant & MULTIVIEW_VARIANT != 0,
-        );
-        // SAFETY: forwarded from the caller; the render pass is live.
-        unsafe {
-            graphics_pipeline(
-                &self.device,
-                self.pipeline_cache,
-                render_pass,
-                module,
-                Stages {
-                    vertex_entry: desc.vertex_entry,
-                    fragment_entry: desc.fragment_entry,
-                    vertex_input,
-                    blend: desc.blend,
-                    depth: desc.depth,
-                    cull: desc.cull,
-                },
-                layout,
-            )
-        }
-    }
-
     /// The descriptor sets of a program draw, written from its bind group and
     /// instance buffer; `None` for a built-in pipeline.
     fn program_sets(
@@ -3132,7 +3221,7 @@ impl VulkanBackend {
             let Some((pipeline, layout, set_layout)) = self
                 .pipelines
                 .get(d.pipeline.into())
-                .and_then(|p| Some((p.pipeline, p.program.as_ref()?)))
+                .and_then(|p| Some((p.handle(), p.program.as_ref()?)))
                 .map(|(p, l)| (p, l.layout, l.sets[0]))
             else {
                 continue;
@@ -3529,7 +3618,7 @@ impl VulkanBackend {
                     .get(c.pipeline.into())
                     .expect("pipeline handle does not resolve");
                 self.device
-                    .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, p.pipeline);
+                    .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, p.handle());
                 bound.pipeline = Some(c.pipeline);
             }
             if let Some((layout, sets)) = program {
@@ -3699,7 +3788,7 @@ impl GpuBackend for VulkanBackend {
             .expect("a compiled program is installed once");
         self.pipelines
             .insert(VulkanPipeline {
-                pipeline,
+                pipeline: PipelineHandle::Ready(pipeline),
                 program: Some(layout),
             })
             .into()
@@ -3899,12 +3988,6 @@ impl GpuBackend for VulkanBackend {
                 desc.code.lang()
             );
         };
-        let words = ash::util::read_spv(&mut Cursor::new(bytes)).expect("malformed SPIR-V module");
-        let module_info = vk::ShaderModuleCreateInfo::default().code(&words);
-        // SAFETY: `words` is a whole SPIR-V module (checked by the validator when
-        // the artifacts were frozen).
-        let module = unsafe { self.device.create_shader_module(&module_info, None) }
-            .expect("failed to create a Vulkan shader module");
         let input_rate = match desc.builtin {
             BuiltinShader::Path
             | BuiltinShader::Mesh
@@ -3946,25 +4029,36 @@ impl GpuBackend for VulkanBackend {
                 input_rate: *input_rate,
             });
         }
-        let vertex_input = if attributes.is_empty() {
-            vk::PipelineVertexInputStateCreateInfo::default()
-        } else {
-            vk::PipelineVertexInputStateCreateInfo::default()
-                .vertex_binding_descriptions(&bindings)
-                .vertex_attribute_descriptions(&attributes)
-        };
-        let pipeline_layout = self.pipeline_layout;
-        // SAFETY: the module's entry points read the attributes, push constants
-        // and set-0 bindings the shared layout declares.
-        let pipeline = unsafe {
-            let result = self.graphics_pipeline(module, desc, &vertex_input, pipeline_layout);
-            self.device.destroy_shader_module(module, None);
-            result.expect("failed to create a Vulkan pipeline")
-        };
+        let render_pass = self.views_pass(
+            vk_format(desc.color_format),
+            true,
+            desc.depth.map(|d| vk_format(d.format)),
+            desc.variant & MULTIVIEW_VARIANT != 0,
+        );
+        // Built off this thread: device init asks for every standard
+        // pipeline, and a frame waits only for those it draws with.
+        let build = std::sync::Arc::new(PipelineBuild {
+            device: self.device.clone(),
+            cache: self.pipeline_cache,
+            render_pass,
+            layout: self.pipeline_layout,
+            label: desc.label,
+            spirv: ash::util::read_spv(&mut Cursor::new(bytes)).expect("malformed SPIR-V module"),
+            entries: (desc.vertex_entry, desc.fragment_entry),
+            bindings,
+            attributes,
+            blend: desc.blend,
+            depth: desc.depth,
+            cull: desc.cull,
+            built: std::sync::OnceLock::new(),
+        });
+        self.workers
+            .get_or_insert_with(|| PipelineWorkers::new("viso-vulkan-pipelines"))
+            .start(&build);
         Ok(self
             .pipelines
             .insert(VulkanPipeline {
-                pipeline,
+                pipeline: PipelineHandle::Building(build),
                 program: None,
             })
             .into())
@@ -4134,7 +4228,7 @@ impl GpuBackend for VulkanBackend {
             Some(
                 self.pipelines
                     .insert(VulkanPipeline {
-                        pipeline,
+                        pipeline: PipelineHandle::Ready(pipeline),
                         program: Some(ProgramLayout {
                             layout,
                             sets: [set, vk::DescriptorSetLayout::null()],
@@ -5139,7 +5233,7 @@ impl Drop for VulkanProgram {
                 destroy_pipeline(
                     &self.device,
                     VulkanPipeline {
-                        pipeline,
+                        pipeline: PipelineHandle::Ready(pipeline),
                         program: Some(program),
                     },
                 );
@@ -5271,10 +5365,17 @@ impl ProgramCompiler for VulkanCompiler {
 ///
 /// Nothing pending or recorded may use the pipeline.
 unsafe fn destroy_pipeline(device: &ash::Device, p: VulkanPipeline) {
+    // A build under way ends first; one not begun never begins.
+    let pipeline = match p.pipeline {
+        PipelineHandle::Ready(pipeline) => Some(pipeline),
+        PipelineHandle::Building(build) => build.give_up(),
+    };
     // SAFETY: the caller guarantees the pipeline is unused; its layout and set
     // layouts belong to it alone.
     unsafe {
-        device.destroy_pipeline(p.pipeline, None);
+        if let Some(pipeline) = pipeline {
+            device.destroy_pipeline(pipeline, None);
+        }
         if let Some(program) = p.program {
             device.destroy_pipeline_layout(program.layout, None);
             for set in program.sets {

@@ -30,7 +30,7 @@ use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock};
 
 use block2::RcBlock;
 use objc2::msg_send;
@@ -59,6 +59,7 @@ use crate::backend::{
     QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::InstanceLayout;
+use crate::pipeline_workers::PipelineWorkers;
 use crate::program::{ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
@@ -291,6 +292,12 @@ struct PipelineBuild {
     state: OnceLock<Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String>>,
 }
 
+impl crate::pipeline_workers::PipelineBuild for PipelineBuild {
+    fn build(&self) {
+        let _ = self.state();
+    }
+}
+
 impl PipelineBuild {
     fn state(&self) -> &Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
         self.state.get_or_init(|| {
@@ -309,47 +316,6 @@ impl PipelineBuild {
                 self.views,
             )
         })
-    }
-}
-
-/// Threads that build standard pipelines while the render thread goes on:
-/// each MSL compile is a round trip to the compiler service, which compiles
-/// several at once.
-struct PipelineWorkers {
-    builds: mpsc::Sender<Arc<PipelineBuild>>,
-}
-
-impl PipelineWorkers {
-    /// At most this many builds run at once.
-    const MAX: usize = 4;
-
-    fn new() -> Self {
-        let (builds, queue) = mpsc::channel::<Arc<PipelineBuild>>();
-        let queue = Arc::new(Mutex::new(queue));
-        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(Self::MAX));
-        for _ in 0..workers {
-            let queue = Arc::clone(&queue);
-            // A worker that does not start leaves its builds to the draws.
-            let _ = std::thread::Builder::new()
-                .name("viso-metal-pipelines".into())
-                .spawn(move || {
-                    loop {
-                        let next = queue.lock().ok().and_then(|queue| queue.recv().ok());
-                        let Some(build) = next else { return };
-                        // A build no pipeline holds any more is not worth its
-                        // compile.
-                        if Arc::strong_count(&build) > 1 {
-                            let _ = build.state();
-                        }
-                    }
-                });
-        }
-        Self { builds }
-    }
-
-    fn start(&self, build: &Arc<PipelineBuild>) {
-        // With no worker running, the first draw builds it.
-        let _ = self.builds.send(Arc::clone(build));
     }
 }
 
@@ -601,7 +567,7 @@ pub struct MetalBackend {
     /// a program's pipelines for other targets and blends reuse it.
     libraries: std::collections::HashMap<&'static str, Arc<LibrarySlot>>,
     /// Started at the first standard pipeline.
-    workers: Option<PipelineWorkers>,
+    workers: Option<PipelineWorkers<PipelineBuild>>,
     computes: SlotMap<MetalCompute>,
     surfaces: SlotMap<MetalSurface>,
     caps: Caps,
@@ -1889,7 +1855,7 @@ impl GpuBackend for MetalBackend {
             state: OnceLock::new(),
         });
         self.workers
-            .get_or_insert_with(PipelineWorkers::new)
+            .get_or_insert_with(|| PipelineWorkers::new("viso-metal-pipelines"))
             .start(&build);
         let depth = desc.depth.map(|depth| {
             let dd = MTLDepthStencilDescriptor::new();

@@ -29,6 +29,15 @@ pub mod gles;
 /// The native Metal backend (compiled only on Apple targets; selected by cfg).
 #[cfg(target_vendor = "apple")]
 pub mod metal;
+#[cfg(any(
+    target_vendor = "apple",
+    feature = "vulkan",
+    all(
+        any(target_os = "linux", target_os = "android"),
+        feature = "native-vulkan"
+    )
+))]
+mod pipeline_workers;
 pub mod retire;
 pub mod slots;
 /// The Vulkan backend (Linux/Android with `native-vulkan`, or any target with
