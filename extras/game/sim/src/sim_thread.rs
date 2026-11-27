@@ -162,13 +162,12 @@ impl SimThread {
         make: MakeVm,
         start: impl FnOnce(Vm) -> Result<Scheduler, String> + Send + 'static,
     ) -> Result<SimThread, String> {
-        let presenter = Scheduler::presenter(make()?).map_err(|f| f.fault.to_string())?;
-        let clock = presenter.clock().clone();
         let (to_sim, inbox) = mpsc::channel::<ToSim>();
         let (outbox, from_sim) = mpsc::channel::<FromSim>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
-        let job = move || simulate(&make, start, &inbox, &outbox, &stopped);
+        let sim_make = Arc::clone(&make);
+        let job = move || simulate(&sim_make, start, &inbox, &outbox, &stopped);
         let thread = match SPAWNER.get() {
             Some(spawner) => {
                 spawner("viso-sim".into(), Box::new(job)).map_err(|e| e.to_string())?;
@@ -181,6 +180,12 @@ impl SimThread {
                     .map_err(|e| e.to_string())?,
             ),
         };
+        // Assembled while the simulation assembles its own: a start waits
+        // for the longer of the two, not for both.
+        let presenter = make()
+            .and_then(|vm| Scheduler::presenter(vm).map_err(|f| f.fault.to_string()))
+            .inspect_err(|_| stop.store(true, Ordering::Release))?;
+        let clock = presenter.clock().clone();
         let mut sim = SimThread {
             to_sim,
             from_sim,
