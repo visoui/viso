@@ -423,6 +423,9 @@ pub struct ComputedStore {
     /// Which slots `wake_scratch` holds, by slot index, so gathering dedups in
     /// constant time.
     wake_marks: Vec<bool>,
+    /// Reused dependency cursor for the derivation bodies' reads, so an eval
+    /// allocates nothing.
+    cursor: DepCursor,
 }
 
 impl ComputedStore {
@@ -534,21 +537,15 @@ impl ComputedStore {
             return false;
         }
 
-        let mut cursor = DepCursor::new();
+        let cursor = &mut self.cursor;
+        cursor.reset();
         let next = {
-            let mut cx = ComputeCx::new(states, &mut cursor);
+            let mut cx = ComputeCx::new(states, cursor);
             (slot.eval)(&mut cx)
         };
-
-        // Drop the derivation's old reverse-index entries, record the freshly
-        // observed dependency set, then reindex against it.
-        self.deindex(id);
-        {
-            let slot = &mut self.slots[id.index as usize];
-            slot.deps.clear();
-            slot.deps.extend_from_slice(cursor.deps());
-        }
-        self.reindex(id);
+        let cursor = core::mem::take(&mut self.cursor);
+        self.refresh_deps(id, cursor.deps());
+        self.cursor = cursor;
 
         let slot = &mut self.slots[id.index as usize];
         let changed = slot.value != Some(next);
@@ -650,6 +647,19 @@ impl ComputedStore {
         }
         self.slots[id.index as usize].deps = deps;
     }
+
+    /// Record `deps` as what derivation `id` read, refreshing its reverse-index
+    /// entries only when they differ from those of its last run.
+    fn refresh_deps(&mut self, id: ComputedId, deps: &[StateId]) {
+        if self.slots[id.index as usize].deps == deps {
+            return;
+        }
+        self.deindex(id);
+        let slot = &mut self.slots[id.index as usize];
+        slot.deps.clear();
+        slot.deps.extend_from_slice(deps);
+        self.reindex(id);
+    }
 }
 
 /// The store of side effects, keyed by generational [`EffectId`].
@@ -705,6 +715,9 @@ pub struct EffectStore {
     cycle_cells: Vec<StateId>,
     /// The tasks effect bodies spawned and cancelled, for the node store.
     tasks: TaskOps,
+    /// Reused dependency cursor for the effects' reads, so a run allocates
+    /// nothing for it.
+    cursor: DepCursor,
 }
 
 /// The end of a node's effect chain.
@@ -946,7 +959,9 @@ impl EffectStore {
             return false;
         }
 
-        let mut cursor = DepCursor::new();
+        let mut cursor = core::mem::take(&mut self.cursor);
+        cursor.reset();
+        let slot = &mut self.slots[id.index as usize];
         let go = match &mut slot.when {
             Some(when) => when(&mut ComputeCx::new(states, &mut cursor)),
             None => true,
@@ -973,15 +988,8 @@ impl EffectStore {
             self.slots[id.index as usize].cleanup = next_cleanup;
         }
 
-        // Drop the effect's old reverse-index entries, then record the freshly
-        // observed dependency set.
-        self.deindex(id);
-        {
-            let slot = &mut self.slots[id.index as usize];
-            slot.deps.clear();
-            slot.deps.extend_from_slice(cursor.deps());
-        }
-        self.reindex(id);
+        self.refresh_deps(id, cursor.deps());
+        self.cursor = cursor;
         true
     }
 
@@ -1161,6 +1169,19 @@ impl EffectStore {
             }
         }
         self.slots[id.index as usize].deps = deps;
+    }
+
+    /// Record `deps` as what effect `id` read, refreshing its reverse-index
+    /// entries only when they differ from those of its last run.
+    fn refresh_deps(&mut self, id: EffectId, deps: &[StateId]) {
+        if self.slots[id.index as usize].deps == deps {
+            return;
+        }
+        self.deindex(id);
+        let slot = &mut self.slots[id.index as usize];
+        slot.deps.clear();
+        slot.deps.extend_from_slice(deps);
+        self.reindex(id);
     }
 }
 
@@ -1356,15 +1377,7 @@ impl SemanticProjector {
         let node = slot.node;
         nodes.set_semantic_state(node, state);
 
-        // Drop the projection's old reverse-index entries, record the freshly
-        // observed dependency set, then reindex against it.
-        self.deindex(id);
-        {
-            let slot = &mut self.slots[id.index as usize];
-            slot.deps.clear();
-            slot.deps.extend_from_slice(cursor.deps());
-        }
-        self.reindex(id);
+        self.refresh_deps(id, cursor.deps());
         self.cursor = cursor;
         true
     }
@@ -1494,6 +1507,19 @@ impl SemanticProjector {
             }
         }
         self.slots[id.index as usize].deps = deps;
+    }
+
+    /// Record `deps` as what projection `id` read, refreshing its reverse-index
+    /// entries only when they differ from those of its last run.
+    fn refresh_deps(&mut self, id: ProjectId, deps: &[StateId]) {
+        if self.slots[id.index as usize].deps == deps {
+            return;
+        }
+        self.deindex(id);
+        let slot = &mut self.slots[id.index as usize];
+        slot.deps.clear();
+        slot.deps.extend_from_slice(deps);
+        self.reindex(id);
     }
 }
 

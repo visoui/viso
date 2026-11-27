@@ -1,9 +1,9 @@
 //! The "state invalidation" benchmark category end to end: one state write,
 //! then the frame's whole reactive flush (`settle_states`: derivations,
 //! bindings, structure hooks, projections, effects) until it settles, with 1
-//! or 1000 compiled bindings reading the written state. A thousand labels are
-//! mounted either way, so the two differ only in the bindings the write
-//! reaches.
+//! or 1000 compiled bindings reading the written state, or 1000 derivations
+//! reading it, each driving a label. A thousand labels are mounted either way,
+//! so the cases differ only in what the write reaches.
 //!
 //! Run release (`cargo bench -p viso-ui --bench state_update`); debug timing
 //! is not a performance result.
@@ -38,8 +38,8 @@ fn text_class() -> DirtyClass {
 }
 
 /// `LABELS` labels under one column, the first `bound` of them bound to one
-/// state.
-fn setup(bound: usize) -> Harness {
+/// state and the next `derived` driven by a derivation reading it.
+fn setup(bound: usize, derived: usize) -> Harness {
     let mut store = NodeStore::new();
     let mut states = StateStore::new();
     let mut bindings = BindingTable::new();
@@ -56,12 +56,19 @@ fn setup(bound: usize) -> Harness {
     for &label in &labels[..bound] {
         bindings.bind(source, label, text_class());
     }
+    let mut computeds = ComputedStore::new();
+    for &label in &labels[bound..bound + derived] {
+        let id = computeds.alloc(label, text_class(), move |cx| {
+            cx.get(source).unwrap_or(StateValue::Int(0))
+        });
+        computeds.eval(id, &states);
+    }
     store.clear_dirty();
     Harness {
         store,
         states,
         bindings,
-        computeds: ComputedStore::new(),
+        computeds,
         projectors: SemanticProjector::new(),
         effects: EffectStore::new(),
         lists: VirtualLists::new(),
@@ -89,11 +96,12 @@ fn update(h: &mut Harness, value: i32) -> u32 {
 }
 
 fn bench_state_update(c: &mut Criterion) {
-    for (name, bound) in [
-        ("state_update_1_binding", 1),
-        ("state_update_1k_bindings", 1000),
+    for (name, bound, derived) in [
+        ("state_update_1_binding", 1, 0),
+        ("state_update_1k_bindings", 1000, 0),
+        ("state_update_1k_computeds", 0, 1000),
     ] {
-        let mut h = setup(bound);
+        let mut h = setup(bound, derived);
         // Checked once: the write runs one round that walks exactly the bound
         // edges and marks each bound label.
         h.states.set(h.source, StateValue::Int(-1));
@@ -114,13 +122,14 @@ fn bench_state_update(c: &mut Criterion) {
         assert_eq!(rounds, 1, "{name}: one write settles in one round");
         assert_eq!(walked, bound as u64, "{name}: every bound edge is walked");
         assert!(
-            dirty > bound,
-            "{name}: every bound label and the root are marked"
+            dirty > bound + derived,
+            "{name}: every bound or derived label and the root are marked"
         );
         h.store.clear_dirty();
         eprintln!(
-            "{name}: {LABELS} labels, a write to a state {bound} read settles in {rounds} round, \
-             walking {walked} edges and marking {dirty} nodes"
+            "{name}: {LABELS} labels, a write to a state {bound} bindings and {derived} \
+             derivations read settles in {rounds} round, walking {walked} edges and marking \
+             {dirty} nodes"
         );
 
         let mut n = 0i32;
