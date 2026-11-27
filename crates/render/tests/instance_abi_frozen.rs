@@ -167,21 +167,17 @@ fn gradient_instance_layout_is_frozen() {
         "GradientInstance stride"
     );
     assert_eq!(align_of::<GradientInstance>(), 4, "GradientInstance align");
-    assert_eq!(offset_of!(GradientInstance, rect_pos), 0);
-    assert_eq!(offset_of!(GradientInstance, rect_size), 8);
+    assert_eq!(offset_of!(GradientInstance, rect), 0);
     assert_eq!(offset_of!(GradientInstance, kind), 16);
     assert_eq!(offset_of!(GradientInstance, extend), 20);
-    assert_eq!(offset_of!(GradientInstance, p0), 24);
-    assert_eq!(offset_of!(GradientInstance, p1), 32);
+    assert_eq!(offset_of!(GradientInstance, points), 24);
     assert_eq!(offset_of!(GradientInstance, lut_v), 40);
     assert_eq!(offset_of!(GradientInstance, use_lut), 44);
     assert_eq!(offset_of!(GradientInstance, color0), 48);
     assert_eq!(offset_of!(GradientInstance, color1), 64);
-    assert_eq!(offset_of!(GradientInstance, mask_pos), 80);
-    assert_eq!(offset_of!(GradientInstance, mask_size), 88);
+    assert_eq!(offset_of!(GradientInstance, mask), 80);
     assert_eq!(offset_of!(GradientInstance, mask_radius), 96);
-    assert_eq!(offset_of!(GradientInstance, cover_pos), 112);
-    assert_eq!(offset_of!(GradientInstance, cover_size), 120);
+    assert_eq!(offset_of!(GradientInstance, cover), 112);
 }
 
 #[test]

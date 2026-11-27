@@ -3040,7 +3040,8 @@ impl Renderer {
             return false;
         };
         let mut inst = self.gradient_instance(&paint.over(roi, alpha));
-        (inst.cover_pos, inst.cover_size) = self.slot_uv(slot);
+        let (pos, size) = self.slot_uv(slot);
+        inst.cover = [pos[0], pos[1], size[0], size[1]];
         let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
         let lut = self.gradient_lut.texture();
         let page = self.mask_pages.texture(slot.page);
@@ -3364,8 +3365,12 @@ impl Renderer {
             mask: None,
         });
         let size = self.mask_pages.edge(res.slot.page) as f32;
-        inst.cover_pos = [res.slot.x as f32 / size, res.slot.y as f32 / size];
-        inst.cover_size = [res.slot.w as f32 / size, res.slot.h as f32 / size];
+        inst.cover = [
+            res.slot.x as f32 / size,
+            res.slot.y as f32 / size,
+            res.slot.w as f32 / size,
+            res.slot.h as f32 / size,
+        ];
         let bounds = crate::scene::bounds::Bounds::from_world(at, 0.0, 0.0);
         let lut = self.gradient_lut.texture();
         let page = self.mask_pages.texture(res.slot.page);
@@ -3495,10 +3500,10 @@ impl Renderer {
                     let inst = self.gradient_instance(gradient);
                     let bounds = crate::scene::bounds::Bounds::from_world(
                         Rect {
-                            x: inst.rect_pos[0],
-                            y: inst.rect_pos[1],
-                            w: inst.rect_size[0],
-                            h: inst.rect_size[1],
+                            x: inst.rect[0],
+                            y: inst.rect[1],
+                            w: inst.rect[2],
+                            h: inst.rect[3],
                         },
                         0.0,
                         0.0,

@@ -1084,21 +1084,17 @@ mod tests {
         assert_eq!(
             ir_names,
             [
-                "rect_pos",
-                "rect_size",
+                "rect",
                 "kind",
                 "extend",
-                "p0",
-                "p1",
+                "points",
                 "lut_v",
                 "use_lut",
                 "color0",
                 "color1",
-                "mask_pos",
-                "mask_size",
+                "mask",
                 "mask_radius",
-                "cover_pos",
-                "cover_size"
+                "cover"
             ]
         );
         assert_three_legs_agree(GRADIENT_MSL(), &gradient_schema(), &ir_names);

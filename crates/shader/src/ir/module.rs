@@ -1325,21 +1325,17 @@ pub fn analytic_line_ir() -> ShaderIr {
 /// selects the clamp/repeat/mirror wrap of the gradient parameter `t`.
 pub fn gradient_ir() -> ShaderIr {
     static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
+        IrField::new("rect", IrType::F32X4),
         IrField::new("kind", IrType::U32),
         IrField::new("extend", IrType::U32),
-        IrField::new("p0", IrType::F32X2),
-        IrField::new("p1", IrType::F32X2),
+        IrField::new("points", IrType::F32X4),
         IrField::new("lut_v", IrType::F32),
         IrField::new("use_lut", IrType::U32),
         IrField::new("color0", IrType::F32X4),
         IrField::new("color1", IrType::F32X4),
-        IrField::new("mask_pos", IrType::F32X2),
-        IrField::new("mask_size", IrType::F32X2),
+        IrField::new("mask", IrType::F32X4),
         IrField::new("mask_radius", IrType::F32X4),
-        IrField::new("cover_pos", IrType::F32X2),
-        IrField::new("cover_size", IrType::F32X2),
+        IrField::new("cover", IrType::F32X4),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -12116,8 +12112,9 @@ InstanceIn inst = instances[iid];
 // Pad by 1px each side so the AA ramp at the rect edge is covered.
 float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
-float2 pos = float2(inst.rect_pos);
-float2 size = float2(inst.rect_size);
+float4 rect = float4(inst.rect);
+float2 pos = rect.xy;
+float2 size = rect.zw;
 float2 pad = float2(1.0, 1.0);
 float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
@@ -12134,18 +12131,20 @@ out.rect_min = pos;
 out.rect_max = pos + size;
 out.kind = inst.kind;
 out.extend = inst.extend;
-out.g0 = float2(inst.p0);
-out.g1 = float2(inst.p1);
+float4 points = float4(inst.points);
+out.g0 = points.xy;
+out.g1 = points.zw;
 out.lut_v = inst.lut_v;
 out.use_lut = inst.use_lut;
 out.color0 = float4(inst.color0);
 out.color1 = float4(inst.color1);
-out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
-out.mask_half = float2(inst.mask_size) * 0.5;
+float4 mask = float4(inst.mask);
+out.mask_center = mask.xy + mask.zw * 0.5;
+out.mask_half = mask.zw * 0.5;
 out.mask_radius = float4(inst.mask_radius);
-float2 cover_size = float2(inst.cover_size);
-out.cover_uv = float2(inst.cover_pos) + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover_size;
-out.covered = cover_size.x > 0.0 ? 1u : 0u;
+float4 cover = float4(inst.cover);
+out.cover_uv = cover.xy + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover.zw;
+out.covered = cover.z > 0.0 ? 1u : 0u;
 return out;";
 
 const GRADIENT_HELPERS: &str = concat!(

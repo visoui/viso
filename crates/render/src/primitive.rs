@@ -654,33 +654,28 @@ impl Gradient {
             let p1 = c1.premultiply();
             ([p0.r, p0.g, p0.b, p0.a], [p1.r, p1.g, p1.b, p1.a])
         };
-        let (mask_pos, mask_size, mask_radius) = match self.mask {
+        let (mask, mask_radius) = match self.mask {
             Some(mask) if !mask.radius.is_sharp() => {
                 let rect = mask.rect;
                 (
-                    [rect.x, rect.y],
-                    [rect.w, rect.h],
+                    [rect.x, rect.y, rect.w, rect.h],
                     mask.radius.normalized(rect.w, rect.h).to_array(),
                 )
             }
-            _ => ([0.0; 2], [0.0; 2], [0.0; 4]),
+            _ => ([0.0; 4], [0.0; 4]),
         };
         GradientInstance {
-            rect_pos: [self.rect.x, self.rect.y],
-            rect_size: [self.rect.w, self.rect.h],
+            rect: [self.rect.x, self.rect.y, self.rect.w, self.rect.h],
             kind: self.kind.as_u32(),
             extend: extend_as_u32(self.extend),
-            p0: [self.p0.x, self.p0.y],
-            p1: [self.p1.x, self.p1.y],
+            points: [self.p0.x, self.p0.y, self.p1.x, self.p1.y],
             lut_v,
             use_lut: use_lut as u32,
             color0,
             color1,
-            mask_pos,
-            mask_size,
+            mask,
             mask_radius,
-            cover_pos: [0.0; 2],
-            cover_size: [0.0; 2],
+            cover: [0.0; 4],
         }
     }
 }
@@ -2948,8 +2943,11 @@ pub struct ShadowInstance {
 /// Field names/formats match [`gradient_schema`] and the headless
 /// `fill_gradient` reader. `kind` is the [`GradientKind`] code (0=linear,
 /// 1=radial, 2=sweep) and `extend` the [`ExtendMode`] code (0=clamp, 1=repeat,
-/// 2=mirror). `p0`/`p1` are reused by kind — linear axis endpoints, radial
-/// `(center, (radius, _))`, sweep `(center, (start_angle, _))`.
+/// 2=mirror). `points` holds `p0` then `p1`, reused by kind — linear axis
+/// endpoints, radial `(center, (radius, _))`, sweep `(center, (start_angle,
+/// _))`. A position and a size go in one four-lane field (`rect`, `mask`,
+/// `cover`), so the instance is 11 attributes: a GLES driver that counts
+/// `gl_VertexID` and `gl_InstanceID` against its 16 still links it.
 ///
 /// The ramp is resolved during lowering: when `use_lut != 0` the fragment stage
 /// samples the LUT-atlas row at `(t, lut_v)`; when `use_lut == 0` it lerps the
@@ -2957,27 +2955,22 @@ pub struct ShadowInstance {
 /// straight-linear color — are stored **premultiplied** so the LUT and inline
 /// paths blend identically with no branch. `#[repr(C)]` with only 4-byte-aligned
 /// scalars/vectors, so the derive's `offset_of!`-based layout has no padding:
-/// `rect_pos`@0, `rect_size`@8, `kind`@16, `extend`@20, `p0`@24, `p1`@32,
-/// `lut_v`@40, `use_lut`@44, `color0`@48, `color1`@64, `mask_pos`@80,
-/// `mask_size`@88, `mask_radius`@96, `cover_pos`@112, `cover_size`@120, stride
+/// `rect`@0, `kind`@16, `extend`@20, `points`@24, `lut_v`@40, `use_lut`@44,
+/// `color0`@48, `color1`@64, `mask`@80, `mask_radius`@96, `cover`@112, stride
 /// 128.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
 pub struct GradientInstance {
-    /// Top-left corner of the filled rect in points.
-    pub rect_pos: [f32; 2],
-    /// Width/height of the filled rect in points.
-    pub rect_size: [f32; 2],
+    /// The filled rect in points: its top-left, then its width and height.
+    pub rect: [f32; 4],
     /// Kind code: 0=linear, 1=radial, 2=sweep.
     pub kind: u32,
     /// Extend code: 0=clamp, 1=repeat, 2=mirror.
     pub extend: u32,
-    /// Gradient origin (linear start / radial center / sweep center), in
-    /// points.
-    pub p0: [f32; 2],
-    /// Kind-dependent second parameter: linear end / `(radius, _)` /
+    /// The gradient origin (linear start / radial center / sweep center), in
+    /// points, then the kind's second parameter: linear end / `(radius, _)` /
     /// `(start_angle, _)`.
-    pub p1: [f32; 2],
+    pub points: [f32; 4],
     /// The LUT-atlas row's texture-`v` (used only when `use_lut != 0`).
     pub lut_v: f32,
     /// Whether the ramp is a baked LUT row (`1`) or the inline two-stop pair
@@ -2989,17 +2982,14 @@ pub struct GradientInstance {
     /// Last inline stop, **premultiplied** linear RGBA (used only when
     /// `use_lut == 0`).
     pub color1: [f32; 4],
-    /// The rounded mask's top-left corner, in points.
-    pub mask_pos: [f32; 2],
-    /// The rounded mask's size, in points.
-    pub mask_size: [f32; 2],
+    /// The rounded mask in points: its top-left, then its size.
+    pub mask: [f32; 4],
     /// The mask's corner radii (left-top, right-top, right-bottom,
     /// left-bottom); all zero leaves the fill unmasked.
     pub mask_radius: [f32; 4],
-    /// The top-left of the coverage-page slot spanning the rect, as uv.
-    pub cover_pos: [f32; 2],
-    /// The slot's size as uv; zero for a fill no coverage page shapes.
-    pub cover_size: [f32; 2],
+    /// The coverage-page slot spanning the rect, as uv: its top-left, then
+    /// its size, zero for a fill no coverage page shapes.
+    pub cover: [f32; 4],
 }
 
 impl GradientInstance {
@@ -3008,13 +2998,13 @@ impl GradientInstance {
     /// angle does not move.
     #[must_use]
     pub fn rebased(mut self, by: [f32; 2]) -> GradientInstance {
-        for pos in [&mut self.rect_pos, &mut self.p0, &mut self.mask_pos] {
+        for pos in [&mut self.rect, &mut self.points, &mut self.mask] {
             pos[0] -= by[0];
             pos[1] -= by[1];
         }
         if self.kind == GradientKind::Linear.as_u32() {
-            self.p1[0] -= by[0];
-            self.p1[1] -= by[1];
+            self.points[2] -= by[0];
+            self.points[3] -= by[1];
         }
         self
     }
@@ -5686,12 +5676,10 @@ mod tests {
         };
         // Inline two-stop path: use_lut == 0, colors carried premultiplied.
         let inst = g.to_instance(0.0, false);
-        assert_eq!(inst.rect_pos, [10.0, 20.0]);
-        assert_eq!(inst.rect_size, [30.0, 40.0]);
+        assert_eq!(inst.rect, [10.0, 20.0, 30.0, 40.0]);
         assert_eq!(inst.kind, 1); // radial
         assert_eq!(inst.extend, 1); // repeat
-        assert_eq!(inst.p0, [25.0, 40.0]);
-        assert_eq!(inst.p1, [15.0, 0.0]);
+        assert_eq!(inst.points, [25.0, 40.0, 15.0, 0.0]);
         assert_eq!(inst.use_lut, 0);
         // Premultiplied: opaque red stays, translucent blue scales rgb by a.
         assert_eq!(inst.color0, [1.0, 0.0, 0.0, 1.0]);

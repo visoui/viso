@@ -1001,8 +1001,7 @@ pub const SPLAT_DEGREE: u32 = 3
 pub const SURFACE_SLOT: u32 = u32::MAX
 pub const TRANSIENT_TARGET_IDLE_FRAMES: u32 = 60
 pub const UPLOAD_BUDGET: usize = 4 << 20
-pub cover_pos: [f32
-pub cover_size: [f32
+pub cover: [f32
 pub deep: [f32
 pub dir: [f32
 pub direction: [f32
@@ -1435,6 +1434,7 @@ pub joints: Vec<[u16
 pub layers: [TerrainLayer
 pub lens: [f32
 pub light: [f32
+pub mask: [f32
 pub mask_pos: [f32
 pub mask_radius: [f32
 pub mask_size: [f32
@@ -1489,6 +1489,7 @@ pub offset: [f32
 pub origin: [f32
 pub p0: [f32
 pub p1: [f32
+pub points: [f32
 pub pos: [f32
 pub positions: Vec<[f32
 pub radius: [f32

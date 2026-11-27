@@ -1342,21 +1342,17 @@ pub const GRADIENT_MSL_ORIGINAL: &str = r##"
 using namespace metal;
 
 struct InstanceIn {
-    packed_float2 rect_pos;
-    packed_float2 rect_size;
+    packed_float4 rect;
     uint kind;
     uint extend;
-    packed_float2 p0;
-    packed_float2 p1;
+    packed_float4 points;
     float lut_v;
     uint use_lut;
     packed_float4 color0;
     packed_float4 color1;
-    packed_float2 mask_pos;
-    packed_float2 mask_size;
+    packed_float4 mask;
     packed_float4 mask_radius;
-    packed_float2 cover_pos;
-    packed_float2 cover_size;
+    packed_float4 cover;
 };
 
 struct Uniforms {
@@ -1401,8 +1397,9 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     // Pad by 1px each side so the AA ramp at the rect edge is covered.
     float2 corner = float2(float(vid & 1u), float(vid >> 1u));
 
-    float2 pos = float2(inst.rect_pos);
-    float2 size = float2(inst.rect_size);
+    float4 rect = float4(inst.rect);
+    float2 pos = rect.xy;
+    float2 size = rect.zw;
     float2 pad = float2(1.0, 1.0);
     float2 pixel = pos - pad + corner * (size + 2.0 * pad);
 
@@ -1419,18 +1416,20 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.rect_max = pos + size;
     out.kind = inst.kind;
     out.extend = inst.extend;
-    out.g0 = float2(inst.p0);
-    out.g1 = float2(inst.p1);
+    float4 points = float4(inst.points);
+    out.g0 = points.xy;
+    out.g1 = points.zw;
     out.lut_v = inst.lut_v;
     out.use_lut = inst.use_lut;
     out.color0 = float4(inst.color0);
     out.color1 = float4(inst.color1);
-    out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
-    out.mask_half = float2(inst.mask_size) * 0.5;
+    float4 mask = float4(inst.mask);
+    out.mask_center = mask.xy + mask.zw * 0.5;
+    out.mask_half = mask.zw * 0.5;
     out.mask_radius = float4(inst.mask_radius);
-    float2 cover_size = float2(inst.cover_size);
-    out.cover_uv = float2(inst.cover_pos) + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover_size;
-    out.covered = cover_size.x > 0.0 ? 1u : 0u;
+    float4 cover = float4(inst.cover);
+    out.cover_uv = cover.xy + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover.zw;
+    out.covered = cover.z > 0.0 ? 1u : 0u;
     return out;
 }
 

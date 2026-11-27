@@ -140,21 +140,17 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("opacity", F1),
         ],
         BuiltinShader::Gradient => &[
-            RECT[0],
-            RECT[1],
+            ("rect", F4),
             ("kind", U1),
             ("extend", U1),
-            ("p0", F2),
-            ("p1", F2),
+            ("points", F4),
             ("lut_v", F1),
             ("use_lut", U1),
             ("color0", F4),
             ("color1", F4),
-            ("mask_pos", F2),
-            ("mask_size", F2),
+            ("mask", F4),
             ("mask_radius", F4),
-            ("cover_pos", F2),
-            ("cover_size", F2),
+            ("cover", F4),
         ],
         BuiltinShader::Path | BuiltinShader::Mesh => {
             &[("pos", F2), ("color", F4), ("edge", F1), ("extrude", F2)]
@@ -468,12 +464,11 @@ pub(super) fn bounds(
         BuiltinShader::Quad
         | BuiltinShader::AnalyticRRect
         | BuiltinShader::AnalyticEllipse
-        | BuiltinShader::AnalyticCapsule
-        | BuiltinShader::Gradient => {
+        | BuiltinShader::AnalyticCapsule => {
             let (min, max, _) = rect(i);
             padded(min, max, [0.0, 0.0], place, scale)
         }
-        BuiltinShader::Material => {
+        BuiltinShader::Material | BuiltinShader::Gradient => {
             let [x, y, w, h] = i.f4(0);
             padded([x, y], [x + w, y + h], [0.0, 0.0], place, scale)
         }
@@ -1390,16 +1385,19 @@ fn advanced_blend(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
 /// times the rect's edge coverage and its rounded mask's; dithered on a
 /// target that bands.
 fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
-    let (pos, size) = (i.f2(0), i.f2(1));
+    let rect = i.f4(0);
+    let (pos, size) = ([rect[0], rect[1]], [rect[2], rect[3]]);
     if size[0] <= 0.0 || size[1] <= 0.0 {
         return;
     }
-    let (kind, extend, g0, g1, lut_v, use_lut) =
-        (i.u1(2), i.u1(3), i.f2(4), i.f2(5), i.f1(6), i.u1(7));
-    let (color0, color1) = (i.f4(8), i.f4(9));
-    let (mask_pos, mask_size, radius) = (i.f2(10), i.f2(11), i.f4(12));
+    let (kind, extend, points, lut_v, use_lut) = (i.u1(1), i.u1(2), i.f4(3), i.f1(4), i.u1(5));
+    let (g0, g1) = ([points[0], points[1]], [points[2], points[3]]);
+    let (color0, color1) = (i.f4(6), i.f4(7));
+    let (mask, radius) = (i.f4(8), i.f4(9));
+    let (mask_pos, mask_size) = ([mask[0], mask[1]], [mask[2], mask[3]]);
     let masked = radius.iter().any(|&r| r > 0.0);
-    let (cover_pos, cover_size) = (i.f2(13), i.f2(14));
+    let slot = i.f4(10);
+    let (cover_pos, cover_size) = ([slot[0], slot[1]], [slot[2], slot[3]]);
     let cover = if cover_size[0] > 0.0 {
         let Some(page) = texture_bindings(cx, 1) else {
             return;

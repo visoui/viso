@@ -156,6 +156,18 @@ impl Moved for u32 {
     }
 }
 
+/// The position half of a `[x, y, w, h]` field.
+#[inline(always)]
+fn pos(rect: &[f32; 4]) -> [f32; 2] {
+    [rect[0], rect[1]]
+}
+
+/// The size half of a `[x, y, w, h]` field.
+#[inline(always)]
+fn size(rect: &[f32; 4]) -> [f32; 2] {
+    [rect[2], rect[3]]
+}
+
 impl<const N: usize> Moved for [f32; N] {
     #[inline(always)]
     fn moved(&self, other: &[f32; N]) -> bool {
@@ -843,19 +855,16 @@ impl GradientStore {
             let prev = &self.entries[index];
             let pi = &prev.instance;
             let dirty = DirtyPlanes {
-                transform: pi.rect_pos.moved(&instance.rect_pos),
-                geometry: pi.rect_size.moved(&instance.rect_size)
+                transform: pos(&pi.rect).moved(&pos(&instance.rect)),
+                geometry: size(&pi.rect).moved(&size(&instance.rect))
                     || pi.kind.moved(&instance.kind)
                     || pi.extend.moved(&instance.extend)
-                    || pi.p0.moved(&instance.p0)
-                    || pi.p1.moved(&instance.p1)
+                    || pi.points.moved(&instance.points)
                     || pi.lut_v.moved(&instance.lut_v)
                     || pi.use_lut.moved(&instance.use_lut)
-                    || pi.mask_pos.moved(&instance.mask_pos)
-                    || pi.mask_size.moved(&instance.mask_size)
+                    || pi.mask.moved(&instance.mask)
                     || pi.mask_radius.moved(&instance.mask_radius)
-                    || pi.cover_pos.moved(&instance.cover_pos)
-                    || pi.cover_size.moved(&instance.cover_size),
+                    || pi.cover.moved(&instance.cover),
                 paint: pi.color0.moved(&instance.color0) || pi.color1.moved(&instance.color1),
                 resource: prev.texture != texture || prev.cover != cover,
                 appended: false,
