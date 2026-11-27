@@ -62,7 +62,7 @@ export component ColorPage {
             Sample {
                 title: "Bound to the page"
                 caption: "The chosen color is a state like any other: here it fills the card below and the text on it."
-                ColorPicker { label: "Ink"; width: 320dp; bind value <=> ink }
+                ColorPicker { label: "Ink"; width: 320dp; max_width: 100%; bind value <=> ink }
                 Row {
                     width: fill
                     padding: 16dp

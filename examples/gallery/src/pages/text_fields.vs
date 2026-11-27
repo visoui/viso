@@ -39,8 +39,9 @@ export component TextFieldsPage {
                     bind value <=> name
                     on submitted { submitted_name = name }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "value"; value: if name == "" { "empty" } else { name } }
                     Readout { label: "characters"; value: "{name_count}" }
                     Readout { label: "submitted"; value: if submitted_name == "" { "not yet" } else { submitted_name } }
@@ -80,9 +81,10 @@ export component TextFieldsPage {
             Sample {
                 title: "What a field holds"
                 caption: "input names the kind of text: it picks the soft keyboard and filters what is typed or pasted. max_length counts characters, so a pasted run keeps what fits."
-                Row {
+                Wrap {
                     width: fill
                     gap: 12dp
+                    row_gap: 12dp
                     Labelled {
                         label: "Code (6 digits)"
                         TextInput {
@@ -158,8 +160,9 @@ export component TextFieldsPage {
                         }
                     }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "width"; value: one_place(width) }
                     Readout { label: "quantity"; value: "{quantity as I64}" }
                 }
@@ -169,6 +172,7 @@ export component TextFieldsPage {
                 caption: "A SearchField has a magnifier, a clear button and suggestions; debounce waits for a pause in typing before reporting the query. Enter or a suggestion reports submitted."
                 SearchField {
                     width: 360dp
+                    max_width: 100%
                     placeholder: "Search languages"
                     label: "Search languages"
                     debounce: 150ms
@@ -176,8 +180,9 @@ export component TextFieldsPage {
                     bind value <=> query
                     on submitted { searched = query }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "query"; value: if query == "" { "empty" } else { query } }
                     Readout { label: "searched"; value: if searched == "" { "not yet" } else { searched } }
                 }

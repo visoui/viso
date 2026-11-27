@@ -31,8 +31,9 @@ export component I18nPage {
             Sample {
                 title: "Messages"
                 caption: "tr(\"key\", name: value) finds the message in the catalog for the reader's locale (i18n/en.toml, de.toml, ar.toml here), falling back along the CLDR chain to the source. Plurals, ordinals and selects follow that language's rules; numbers, dates and times its formats."
-                Row {
+                Wrap {
                     gap: 10dp
+                    row_gap: 10dp
                     Readout { label: "env.locale"; value: env.locale.tag }
                     Readout { label: "env.layout_direction"; value: direction }
                 }

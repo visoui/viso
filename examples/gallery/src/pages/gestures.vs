@@ -170,8 +170,9 @@ export component GesturesPage {
                         }
                     }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "scale"; value: "{zoom}" }
                     Readout { label: "rotation"; value: "{turn}" }
                 }

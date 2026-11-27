@@ -71,8 +71,9 @@ export component TogglesPage {
                     Toggle("Wi-Fi") { bind checked <=> wifi; enabled: !airplane }
                     Toggle("Bluetooth") { bind checked <=> bluetooth; enabled: !airplane }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "Wi-Fi"; value: if wifi { "on" } else { "off" } }
                     Readout { label: "Bluetooth"; value: if bluetooth { "on" } else { "off" } }
                 }

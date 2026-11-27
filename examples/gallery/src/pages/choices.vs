@@ -95,8 +95,9 @@ export component ChoicesPage {
                         bind value <=> tag
                     }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "fruit"; value: if fruit == "" { "none" } else { fruit } }
                     Readout { label: "tag"; value: if tag == "" { "none" } else { tag } }
                 }

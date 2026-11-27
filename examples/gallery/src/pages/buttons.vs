@@ -62,8 +62,9 @@ export component ButtonsPage {
                     Button("Plain") { styles: [Plain]; on click { pressed("Plain") } }
                     Button("Default") { on click { pressed("Default") } }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "Last pressed"; value: last }
                     Readout { label: "Presses"; value: "{presses}" }
                 }
@@ -90,8 +91,9 @@ export component ButtonsPage {
                     Button("Save") { styles: [Filled]; access_key: "s"; on click { saved += 1 } }
                     Button("Discard") { styles: [Outlined]; access_key: "d"; on click { discarded += 1 } }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "Saved"; value: "{saved}" }
                     Readout { label: "Discarded"; value: "{discarded}" }
                 }

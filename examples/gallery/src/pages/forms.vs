@@ -221,8 +221,9 @@ export component FormsPage {
                         }
                     }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "complete"; value: if complete { "yes" } else { "no" } }
                     Readout { label: "valid"; value: if valid { "yes" } else { "no" } }
                 }

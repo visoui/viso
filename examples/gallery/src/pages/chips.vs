@@ -47,8 +47,9 @@ export component ChipsPage {
                         }
                     }
                 }
-                Row {
+                Wrap {
                     gap: 8dp
+                    row_gap: 8dp
                     Readout { label: "Filters"; value: picked_text }
                     Button("Clear") { styles: [Outlined]; enabled: !picked.is_empty(); on click { picked = [] } }
                 }
