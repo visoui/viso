@@ -5097,7 +5097,10 @@ impl SceneLane {
         morph_jobs.clear();
         let mut records = core::mem::take(&mut self.morph_bytes);
         records.clear();
-        for (k, (d, bytes, rows)) in slot.frame.morphed().enumerate() {
+        // The morph buffers are held by the morphs drawn, in order: one this
+        // frame skips takes none.
+        let mut drawn = 0;
+        for (d, bytes, rows) in slot.frame.morphed() {
             let at = match &d.deforms {
                 Some(mesh) => self.deformed_mesh(backend, mesh),
                 None => d.mesh,
@@ -5126,6 +5129,8 @@ impl SceneLane {
                 None => bytes.len(),
             }
             .max(4);
+            let k = drawn;
+            drawn += 1;
             if morphs
                 .get(k)
                 .is_none_or(|&(_, _, size, device)| size < len || device != on_device)
