@@ -1890,8 +1890,8 @@ impl KeyRouter {
             chain.clear();
             return false;
         };
-        dispatch_chain(store, root, target, chain, |s, n, _| {
-            key_dispatch(s, states, bindings, edits, n, &ev)
+        dispatch_chain(store, root, target, chain, |s, n, hop| {
+            key_dispatch(s, states, bindings, edits, n, hop, &ev)
         })
     }
 
@@ -1911,8 +1911,8 @@ impl KeyRouter {
     ) -> bool {
         let taken = match store.focused() {
             Some(target) => {
-                walk_chain(store, root, target, chain, |s, n, _| {
-                    key_dispatch(s, states, bindings, edits, n, &ev)
+                walk_chain(store, root, target, chain, |s, n, hop| {
+                    key_dispatch(s, states, bindings, edits, n, hop, &ev)
                 })
                 .stop
             }
@@ -1924,7 +1924,7 @@ impl KeyRouter {
         }
         store.shortcuts_for(root, ev.modifiers, chain);
         for &shortcut in chain.iter() {
-            if key_dispatch(store, states, bindings, edits, shortcut, &ev).stop {
+            if key_dispatch(store, states, bindings, edits, shortcut, Hop::TARGET, &ev).stop {
                 return true;
             }
         }
@@ -1947,8 +1947,8 @@ impl KeyRouter {
             chain.clear();
             return false;
         };
-        dispatch_chain(store, root, target, chain, |s, n, _| {
-            ime_dispatch(s, states, bindings, edits, n, &ev)
+        dispatch_chain(store, root, target, chain, |s, n, hop| {
+            ime_dispatch(s, states, bindings, edits, n, hop, &ev)
         })
     }
 
@@ -2164,8 +2164,8 @@ impl KeyRouter {
             chain.clear();
             return false;
         }
-        dispatch_chain(store, root, stack, chain, |s, n, _| {
-            key_dispatch(s, states, bindings, edits, n, &ev)
+        dispatch_chain(store, root, stack, chain, |s, n, hop| {
+            key_dispatch(s, states, bindings, edits, n, hop, &ev)
         })
     }
 
@@ -2427,7 +2427,7 @@ impl KeyRouter {
         if !store.arena().is_live(node) {
             return false;
         }
-        let asked = call_at(store, states, bindings, node, None, f);
+        let asked = call_at(store, states, bindings, node, Hop::TARGET, None, f);
         apply_asked(store, edits, node, asked).ran
     }
 }
@@ -2442,6 +2442,7 @@ fn key_dispatch(
     bindings: &BindingTable,
     edits: &mut TextEdits,
     node: NodeId,
+    hop: Hop,
     ev: &KeyEvent,
 ) -> Dispatched {
     let Some(mut handler) = store.take_key_handler(node) else {
@@ -2451,7 +2452,7 @@ fn key_dispatch(
         let mut cx = EventCx::__new_key(states, bindings, ev);
         cx.__set_focused(store.focused());
         cx.__set_services(store.__services());
-        cx.__set_place(store, node, DispatchPhase::Target, None);
+        cx.__set_place(store, node, hop.phase, hop.through);
         handler(&mut cx);
         (
             cx.__take_focus_request(),
@@ -2510,9 +2511,18 @@ fn ime_dispatch(
     bindings: &BindingTable,
     edits: &mut TextEdits,
     node: NodeId,
+    hop: Hop,
     ev: &ImeEvent,
 ) -> Dispatched {
-    key_handler_dispatch(store, states, bindings, edits, node, KeyPayload::Ime(ev))
+    key_handler_dispatch_on(
+        store,
+        states,
+        bindings,
+        edits,
+        node,
+        hop,
+        KeyPayload::Ime(ev),
+    )
 }
 
 /// What a key-handler dispatch other than a raw key hands the handler.
@@ -2546,10 +2556,23 @@ fn key_handler_dispatch(
     node: NodeId,
     payload: KeyPayload<'_>,
 ) -> Dispatched {
+    key_handler_dispatch_on(store, states, bindings, edits, node, Hop::TARGET, payload)
+}
+
+/// [`key_handler_dispatch`] at `hop` of a capture/target/bubble walk.
+fn key_handler_dispatch_on(
+    store: &mut NodeStore,
+    states: &mut StateStore,
+    bindings: &BindingTable,
+    edits: &mut TextEdits,
+    node: NodeId,
+    hop: Hop,
+    payload: KeyPayload<'_>,
+) -> Dispatched {
     let Some(mut handler) = store.take_key_handler(node) else {
         return Dispatched::default();
     };
-    let asked = call_at(store, states, bindings, node, Some(payload), |cx| {
+    let asked = call_at(store, states, bindings, node, hop, Some(payload), |cx| {
         handler(cx)
     });
     store.restore_key_handler(node, handler);
@@ -2578,6 +2601,7 @@ fn call_at(
     states: &mut StateStore,
     bindings: &BindingTable,
     node: NodeId,
+    hop: Hop,
     payload: Option<KeyPayload<'_>>,
     f: impl FnOnce(&mut EventCx<'_>),
 ) -> Asked {
@@ -2604,7 +2628,7 @@ fn call_at(
     };
     cx.__set_focused(store.focused());
     cx.__set_services(store.__services());
-    cx.__set_place(store, node, DispatchPhase::Target, None);
+    cx.__set_place(store, node, hop.phase, hop.through);
     f(&mut cx);
     Asked {
         focus: cx.__take_focus_request(),

@@ -683,17 +683,19 @@ impl<R: Clone + PartialEq + 'static> Component for RouterView<R> {
         });
 
         // A back action pops unless the handler keeps the page; at the root
-        // page it goes on to the host.
+        // page it goes on to the host. Escape and the system back action pop
+        // from anywhere in the stack; Backspace only on the stack itself, so
+        // one deleting in a field of the page stays an edit.
         let on_back = self.on_back.clone();
         cx.focusable(root, true);
         cx.on_key(root, move |ev| {
             let Some(key) = ev.key() else { return };
-            if !key.pressed
-                || key.repeat
-                || !matches!(key.key, Key::Escape | Key::Backspace | Key::Back)
-                || ev.phase() == DispatchPhase::Capture
-                || !navigator.can_pop(ev)
-            {
+            let backs = match key.key {
+                Key::Escape | Key::Back => ev.phase() != DispatchPhase::Capture,
+                Key::Backspace => ev.phase() == DispatchPhase::Target,
+                _ => false,
+            };
+            if !key.pressed || key.repeat || !backs || !navigator.can_pop(ev) {
                 return;
             }
             let mut request = BackRequest::default();
