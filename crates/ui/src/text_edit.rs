@@ -78,14 +78,30 @@ use viso_text::{Segmenter, TextOffset, TextPosition};
 /// The mark a secure field draws for each grapheme of its text.
 const MASK: char = '\u{2022}';
 
-/// The share of its text color's opacity a field's placeholder draws with.
+/// The share of its text color's opacity a field's placeholder draws with,
+/// in a color the theme does not name.
 const PLACEHOLDER_OPACITY: f32 = 0.5;
+
+/// The color a field's placeholder draws in, its text drawing in `color`:
+/// the theme's muted text for the theme's text colors, which reads at AA on
+/// the theme's grounds as a half-transparent ink blended in linear light
+/// does not; another color at [`PLACEHOLDER_OPACITY`].
+fn placeholder_color(color: Rgba) -> Rgba {
+    use crate::theme::ColorToken;
+    match ColorToken::of(color) {
+        Some((ColorToken::Foreground | ColorToken::OnSurface, alpha)) => {
+            ColorToken::Muted.alpha(alpha)
+        }
+        _ => crate::theme::fade(color, PLACEHOLDER_OPACITY),
+    }
+}
 
 /// How a text field shows what it holds beyond the style its text draws in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FieldLook {
-    /// What it draws while it holds no text, in its text color at half the
-    /// opacity; empty for nothing.
+    /// What it draws while it holds no text, dimmer than its text: the
+    /// theme's muted color for the theme's text colors, another color at half
+    /// its opacity; empty for nothing.
     pub placeholder: String,
     /// Whether it masks its text: it draws a bullet for each grapheme, gives
     /// no text to copy or cut, and an assistive technology never reads it.
@@ -703,10 +719,7 @@ impl Buffer {
         }
         let (text, color) = match self.drawn() {
             Drawn::Text => (self.text.clone(), self.color),
-            Drawn::Placeholder => (
-                self.look.placeholder.clone(),
-                crate::theme::fade(self.color, PLACEHOLDER_OPACITY),
-            ),
+            Drawn::Placeholder => (self.look.placeholder.clone(), placeholder_color(self.color)),
             Drawn::Mask => (
                 std::iter::repeat_n(MASK, graphemes(&self.text)).collect(),
                 self.color,
@@ -3742,13 +3755,19 @@ mod tests {
     }
 
     #[test]
-    fn a_placeholder_in_a_theme_color_draws_it_dimmed() {
+    fn a_placeholder_draws_in_the_muted_color_or_its_own_dimmed() {
+        use crate::theme::ColorToken;
         let mut b = field("", "Name", false);
-        b.color = crate::theme::ColorToken::Foreground.rgba();
         let palette = crate::theme::Palette::light();
+        for text in [ColorToken::Foreground, ColorToken::OnSurface] {
+            b.color = text.rgba();
+            let drawn = palette.resolve(b.request().color);
+            assert_eq!(drawn, palette.get(ColorToken::Muted), "{text:?}");
+        }
+        b.color = ColorToken::Primary.rgba();
         let drawn = palette.resolve(b.request().color);
-        let text = palette.get(crate::theme::ColorToken::Foreground);
-        assert_eq!(drawn.a, text.a * 0.5, "half the theme color's opacity");
+        let own = palette.get(ColorToken::Primary);
+        assert_eq!(drawn.a, own.a * 0.5, "half its own opacity");
     }
 
     #[test]
