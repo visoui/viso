@@ -1206,6 +1206,9 @@ pub struct NodeStore {
     /// The instance of each owned node freed since the binding table last
     /// collected, one entry per node.
     freed_owners: Vec<u32>,
+    /// How many nodes have been freed, ever: what a side store keyed by node
+    /// reads to tell whether it holds entries of freed nodes.
+    freed: u64,
     /// The grid layouts' working buffers, one set per grid nesting level
     /// seen, reused frame after frame.
     grid_scratch: Vec<crate::layout::GridScratch>,
@@ -4876,6 +4879,7 @@ impl NodeStore {
         if !self.arena.is_live(node) {
             return false;
         }
+        self.freed += 1;
         let index = node.index() as usize;
         // A trap the node holds lets go while its subtree is still linked,
         // so the focus can go back out of it.
@@ -7040,6 +7044,12 @@ impl NodeStore {
             *slot = NO_OWNER;
         }
         self.arena.release_block(base, len);
+    }
+
+    /// How many nodes have been freed since the store was made, a count
+    /// that only grows.
+    pub(crate) fn freed_count(&self) -> u64 {
+        self.freed
     }
 
     /// The instance of each owned node freed since the last call.

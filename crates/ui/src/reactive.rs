@@ -1227,6 +1227,9 @@ pub struct SemanticProjector {
     /// capacity across projections and wakes — the last piece that makes a
     /// steady-state wake allocate nothing.
     cursor: DepCursor,
+    /// The store's [`freed_count`](NodeStore::freed_count) at the last
+    /// [`sweep`](Self::sweep).
+    swept: u64,
 }
 
 /// A compact generational handle to a stored semantic-state projection.
@@ -1418,10 +1421,33 @@ impl SemanticProjector {
                 slot.occupied = false;
                 slot.generation = slot.generation.wrapping_add(1);
                 slot.deps.clear();
+                // What the body holds goes now, not when the slot is reused.
+                slot.project = Box::new(|_| SemanticState::default());
                 self.free.push(id.index);
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Free the projections of the nodes `nodes` freed since the last sweep:
+    /// one whose cells went with its node is never woken again to find out.
+    /// Nothing when no node was freed.
+    pub fn sweep(&mut self, nodes: &NodeStore) {
+        let freed = nodes.freed_count();
+        if freed == self.swept {
+            return;
+        }
+        self.swept = freed;
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            if !slot.occupied || nodes.arena().is_live(slot.node) {
+                continue;
+            }
+            self.free(ProjectId {
+                index: index as u32,
+                generation: slot.generation,
+            });
         }
     }
 
@@ -1433,16 +1459,10 @@ impl SemanticProjector {
             if !self.slots[index].occupied || self.slots[index].node != node {
                 continue;
             }
-            let id = ProjectId {
+            self.free(ProjectId {
                 index: index as u32,
                 generation: self.slots[index].generation,
-            };
-            self.deindex(id);
-            let slot = &mut self.slots[index];
-            slot.occupied = false;
-            slot.generation = slot.generation.wrapping_add(1);
-            slot.deps.clear();
-            self.free.push(index as u32);
+            });
             freed += 1;
         }
         freed

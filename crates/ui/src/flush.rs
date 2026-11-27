@@ -164,8 +164,10 @@ pub fn settle_states(
         effects.adopt(store);
         effects.wake(changed);
     }
-    // The instances whose last node the round freed release their blocks.
+    // The instances whose last node the round freed release their blocks,
+    // and the projections of the nodes it freed go.
     bindings.collect(store, states);
+    projectors.sweep(store);
     changed.clear();
     Ok(rounds)
 }
