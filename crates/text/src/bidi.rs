@@ -388,18 +388,6 @@ impl BidiInfo {
     }
 }
 
-/// UAX#9 rule L1 over a single line's byte slice, in place.
-///
-/// Resets to the paragraph level: (1) segment/paragraph separators, and (2) any
-/// sequence of whitespace and isolate-formatting characters preceding a
-/// separator or the end of the line. `line_classes`, `line_levels`, and
-/// `line_text` are all indexed by byte offset *within the line* (0-based); the
-/// caller has already sliced them to the line and cloned `line_levels`.
-///
-/// This mirrors `unicode-bidi`'s private `reorder_levels`, kept line-local so a
-/// line query never clones the whole document's level/class vectors (rule L1 is
-/// defined per line, and the paragraph base level is the only cross-line input).
-/// <https://www.unicode.org/reports/tr9/#L1>
 /// Push the maximal spans of equal level in `levels`, the levels of the
 /// bytes from `from` on, as direction runs.
 fn push_direction_runs(runs: &mut Vec<DirectionRun>, from: usize, levels: &[Level]) {
@@ -421,6 +409,18 @@ fn push_direction_runs(runs: &mut Vec<DirectionRun>, from: usize, levels: &[Leve
     }
 }
 
+/// UAX#9 rule L1 over a single line's byte slice, in place.
+///
+/// Resets to the paragraph level: (1) segment/paragraph separators, and (2) any
+/// sequence of whitespace and isolate-formatting characters preceding a
+/// separator or the end of the line. `line_classes`, `line_levels`, and
+/// `line_text` are all indexed by byte offset *within the line* (0-based); the
+/// caller has already sliced them to the line and cloned `line_levels`.
+///
+/// This mirrors `unicode-bidi`'s private `reorder_levels`, kept line-local so a
+/// line query never clones the whole document's level/class vectors (rule L1 is
+/// defined per line, and the paragraph base level is the only cross-line input).
+/// <https://www.unicode.org/reports/tr9/#L1>
 fn reorder_line_levels_l1(
     line_classes: &[BidiClass],
     line_levels: &mut [Level],

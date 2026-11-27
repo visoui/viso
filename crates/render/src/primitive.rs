@@ -3994,7 +3994,9 @@ impl Path {
                 return None;
             }
         }
-        delta.map(|(dx, dy)| [dx, dy])
+        // An outline with no points is every translation of itself: it stays.
+        let (dx, dy) = delta.unwrap_or((0.0, 0.0));
+        Some([dx, dy])
     }
 }
 
@@ -6879,6 +6881,21 @@ mod tests {
         assert_eq!(a.geometry_fingerprint(), b.geometry_fingerprint());
         // Identical geometry → zero translation reuse (not a rebuild).
         assert_eq!(a.translation_from(&b), Some([0.0, 0.0]));
+    }
+
+    #[test]
+    fn an_outline_without_points_is_its_own_translation() {
+        let outline = |cmds: Vec<PathCmd>| Path {
+            cmds,
+            fill: Some(Rgba::new(0.1, 0.2, 0.3, 1.0)),
+            stroke: None,
+            shadow: None,
+            paint: Default::default(),
+        };
+        let empty = outline(Vec::new());
+        assert_eq!(empty.translation_from(&empty.clone()), Some([0.0, 0.0]));
+        let closed = outline(vec![PathCmd::Close]);
+        assert_eq!(closed.translation_from(&closed.clone()), Some([0.0, 0.0]));
     }
 
     #[test]

@@ -6970,10 +6970,6 @@ impl Renderer {
         kept_depth
     }
 
-    /// Push `command` into a pass's `commands`: a run of quads, where the pass
-    /// has a depth of its own, as its opaque cores and then itself over them
-    /// ([`QuadDepth`]), after the `order` quads ordered before it. A partial
-    /// redraw draws its commands once a damaged rect, so it keeps them whole.
     /// Where `seg` may draw on the surface, its run placed by its transform
     /// root and cut by its clip; `None` when that is not known.
     fn surface_reach(&self, seg: &Segment) -> Option<Rect> {
@@ -6990,6 +6986,10 @@ impl Renderer {
         })
     }
 
+    /// Push `command` into a pass's `commands`: a run of quads, where the pass
+    /// has a depth of its own, as its opaque cores and then itself over them
+    /// ([`QuadDepth`]), after the `order` quads ordered before it. A partial
+    /// redraw draws its commands once a damaged rect, so it keeps them whole.
     fn push_ordered(
         &self,
         commands: &mut Vec<DrawCommand>,

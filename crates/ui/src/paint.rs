@@ -779,9 +779,6 @@ fn paint_ring(store: &NodeStore, rect: Rect, out: &mut Vec<Primitive>) {
     store.focus_ring_style().paint(rect, 0.0, 1.0, out);
 }
 
-/// The focus ring round focused `node` at `world`, `progress` of the way in,
-/// rounded as its corners are.
-#[cold]
 /// The `LayerProgram` that paints a node drawn through `program` back over
 /// its box.
 fn program_draw(program: &crate::paint_program::PaintProgram) -> Primitive {
@@ -793,6 +790,9 @@ fn program_draw(program: &crate::paint_program::PaintProgram) -> Primitive {
     }))
 }
 
+/// The focus ring round focused `node` at `world`, `progress` of the way in,
+/// rounded as its corners are.
+#[cold]
 fn paint_focus_ring(
     store: &NodeStore,
     node: NodeId,
