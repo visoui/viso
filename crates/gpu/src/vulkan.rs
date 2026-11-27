@@ -236,6 +236,9 @@ struct VulkanSurface {
     extent: vk::Extent2D,
     /// The swapchain must be rebuilt before the next acquire.
     stale: bool,
+    /// The presentation engine turns the swapchain's images to the display,
+    /// and so reports each acquire and present of them suboptimal.
+    compositor_turns: bool,
     /// Presents so far.
     presents: u64,
     /// The presents before the current swapchain: a present id is waited on
@@ -2915,8 +2918,25 @@ impl VulkanBackend {
             surface_fn.get_physical_device_surface_capabilities(self.physical, s.surface)
         }
         .expect("query Vulkan surface capabilities");
+        let window = vk::Extent2D {
+            width: s.width,
+            height: s.height,
+        };
+        let takes_window = (caps.min_image_extent.width..=caps.max_image_extent.width)
+            .contains(&window.width)
+            && (caps.min_image_extent.height..=caps.max_image_extent.height)
+                .contains(&window.height);
         let extent = if caps.current_extent.width != u32::MAX {
-            caps.current_extent
+            // Capabilities that lag a rotation (Android's, until a buffer is
+            // queued at the new orientation) report the window's size turned:
+            // the swapchain is built at the size its frames are laid out at.
+            let lagging = caps.current_extent.width == window.height
+                && caps.current_extent.height == window.width;
+            if lagging && takes_window {
+                window
+            } else {
+                caps.current_extent
+            }
         } else {
             vk::Extent2D {
                 width: s
@@ -2950,6 +2970,17 @@ impl VulkanBackend {
         {
             usage |= vk::ImageUsageFlags::TRANSFER_SRC;
         }
+        // Drawn as the window stands, an image is turned to the display by the
+        // presentation engine: a rotated phone needs no pre-rotation in every
+        // vertex stage, scissor and damage rect.
+        let transform = if caps
+            .supported_transforms
+            .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+        {
+            vk::SurfaceTransformFlagsKHR::IDENTITY
+        } else {
+            caps.current_transform
+        };
         let old = s.swapchain;
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(s.surface)
@@ -2960,7 +2991,7 @@ impl VulkanBackend {
             .image_array_layers(1)
             .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(caps.current_transform)
+            .pre_transform(transform)
             .composite_alpha(composite)
             .present_mode(vk::PresentModeKHR::FIFO)
             // Unclipped, so a presented image keeps every pixel, including
@@ -3019,6 +3050,12 @@ impl VulkanBackend {
         s.images = built;
         s.extent = extent;
         s.stale = false;
+        // Built at the window's size, a swapchain the compositor turns is
+        // suboptimal for that alone. One built from capabilities that lag a
+        // rotation is not: its next acquire or present rebuilds it.
+        s.compositor_turns = transform != caps.current_transform
+            && extent.width == s.width
+            && extent.height == s.height;
         true
     }
 
@@ -4278,6 +4315,7 @@ impl GpuBackend for VulkanBackend {
                 height,
                 extent: vk::Extent2D::default(),
                 stale: true,
+                compositor_turns: false,
                 presents: 0,
                 swapchain_from: 0,
             })
@@ -4370,8 +4408,9 @@ impl GpuBackend for VulkanBackend {
         };
         let image = match result {
             Ok((image, suboptimal)) => {
-                if suboptimal {
-                    self.surface_mut(surface).stale = true;
+                let s = self.surface_mut(surface);
+                if suboptimal && !s.compositor_turns {
+                    s.stale = true;
                 }
                 image
             }
@@ -4507,6 +4546,7 @@ impl GpuBackend for VulkanBackend {
         // just made signals `finished` once it is in PRESENT_SRC_KHR.
         match unsafe { self.swapchain_fn().queue_present(self.queue, &info) } {
             Ok(false) => {}
+            Ok(true) if self.surface(frame.surface).compositor_turns => {}
             Ok(true)
             | Err(vk::Result::ERROR_OUT_OF_DATE_KHR)
             | Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
