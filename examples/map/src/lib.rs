@@ -34,6 +34,7 @@ use viso::ui::{
     Alignment2D, Axis, BoxStyle, Component, Continuation, EventCx, FontSize, FontWeight,
     FrameClient, Inset, Key, Length, Sizing, StackStyle, StateStore, StateWriter, TextStyle,
 };
+use viso::widgets::SearchFieldStyle;
 use viso_map::style::builtin;
 use viso_map::{
     Camera, LngLat, LngLatBounds, MapHandle, Marker, MemorySource, Padding, Polyline, Puck,
@@ -405,6 +406,11 @@ fn card() -> BoxStyle {
     BoxStyle::solid(Rgba::new(1.0, 1.0, 1.0, 0.94)).with_radius(12.0)
 }
 
+/// A card under the pointer.
+fn card_hover() -> BoxStyle {
+    BoxStyle::solid(Rgba::new(0.9, 0.9, 0.92, 0.96)).with_radius(12.0)
+}
+
 /// What a search hit reads as in the suggestions.
 fn hit_text(hit: &SearchHit) -> String {
     if hit.address.is_empty() {
@@ -527,6 +533,13 @@ fn panels(cx: &mut BuildCx<'_>, nav: &Shared) -> [NodeId; 3] {
                 .placeholder("Search places in Luxembourg")
                 .label("Search places")
                 .max_suggestions(6)
+                // Over the map, a card as the banner is: the labels under a
+                // tinted field read through it.
+                .style(SearchFieldStyle {
+                    field: card(),
+                    field_hover: card_hover(),
+                    ..SearchFieldStyle::default()
+                })
                 .size(Sizing {
                     width: Length::Fixed(380.0),
                     height: Length::Fit,
