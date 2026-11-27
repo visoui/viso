@@ -1156,8 +1156,10 @@ pub struct NodeStore {
     validities: crate::semantics::Few<crate::semantics::Validity>,
     /// Cold: the tables, rows and cells that say where they stand.
     tables: crate::semantics::Few<crate::semantics::TableFacts>,
-    /// Cold: the parts of the controls each node roots, by slot, which the
-    /// node owns: they go when it is freed, and their handles go stale.
+    /// Cold: the parts of the controls each node roots, by slot, ascending,
+    /// which the node owns: they go when it is freed, and their handles go
+    /// stale. Ordered so freeing a node that roots none looks for them in
+    /// a binary search, not a scan.
     control_parts: Vec<(u32, Rc<dyn Any>)>,
     /// Where the focus was before it last moved, until the move is told.
     focus_from: Option<Option<NodeId>>,
@@ -4894,9 +4896,14 @@ impl NodeStore {
         self.handlers.remove(index);
         self.key_handlers.remove(index);
         self.native_views.free(node);
-        if !self.control_parts.is_empty() {
-            self.control_parts
-                .retain(|(slot, _)| *slot as usize != index);
+        let parts = &mut self.control_parts;
+        let at = parts.partition_point(|&(slot, _)| (slot as usize) < index);
+        let held = parts[at..]
+            .iter()
+            .take_while(|&&(slot, _)| slot as usize == index)
+            .count();
+        if held > 0 {
+            parts.drain(at..at + held);
         }
         let owner = self.owner[index];
         if owner == NO_OWNER {
@@ -4914,7 +4921,9 @@ impl NodeStore {
     /// freed. A live-guarded write.
     pub(crate) fn own_control_parts(&mut self, owner: NodeId, parts: Rc<dyn Any>) {
         if self.arena.is_live(owner) {
-            self.control_parts.push((owner.index(), parts));
+            let slot = owner.index();
+            let at = self.control_parts.partition_point(|&(s, _)| s <= slot);
+            self.control_parts.insert(at, (slot, parts));
         }
     }
 
