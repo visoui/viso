@@ -234,16 +234,26 @@ pub(crate) enum Owner {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Lowered {
     pub(crate) revision: u64,
-    pub(crate) words: [u32; 14],
+    pub(crate) words: [u32; Self::WORDS],
 }
 
 impl Lowered {
+    /// The most values a slot folds in: a path's fill and stroke colors, its
+    /// opacity, place, pass origin and device pixel.
+    const WORDS: usize = 16;
+
     /// `revision` with `values` folded in, by their bits.
     pub(crate) fn new(revision: u64, values: impl IntoIterator<Item = f32>) -> Self {
-        let mut words = [0; 14];
-        for (w, v) in words.iter_mut().zip(values) {
+        let mut words = [0; Self::WORDS];
+        let mut values = values.into_iter();
+        for (w, v) in words.iter_mut().zip(&mut values) {
             *w = v.to_bits();
         }
+        debug_assert!(
+            values.next().is_none(),
+            "a slot folds in more than {} values",
+            Self::WORDS
+        );
         Lowered { revision, words }
     }
 }
