@@ -2104,13 +2104,39 @@ impl VulkanBackend {
 
     /// The first memory type allowed by `bits` with every one of `flags`.
     fn find_memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
+        self.find_memory_type_without(bits, flags, vk::MemoryPropertyFlags::empty())
+    }
+
+    /// The first memory type allowed by `bits` with every one of `flags` and
+    /// none of `without`.
+    fn find_memory_type_without(
+        &self,
+        bits: u32,
+        flags: vk::MemoryPropertyFlags,
+        without: vk::MemoryPropertyFlags,
+    ) -> Option<u32> {
         let props = &self.memory_props;
         (0..props.memory_type_count).find(|&i| {
-            bits & (1 << i) != 0
-                && props.memory_types[i as usize]
-                    .property_flags
-                    .contains(flags)
+            let have = props.memory_types[i as usize].property_flags;
+            bits & (1 << i) != 0 && have.contains(flags) && !have.intersects(without)
         })
+    }
+
+    /// Whether buffers go in device-local memory the host maps: where its
+    /// heap holds all of video memory (resizable BAR) or the system's (an
+    /// integrated GPU), not the 256 MiB window a discrete GPU without
+    /// resizable BAR maps, which a scene's buffers would soon fill.
+    fn maps_device_memory(&self) -> bool {
+        /// The smallest such heap buffers go in.
+        const LARGE: u64 = 1 << 30;
+        let props = &self.memory_props;
+        let host = vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT
+            | vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        props.memory_types[..props.memory_type_count as usize]
+            .iter()
+            .filter(|t| t.property_flags.contains(host))
+            .any(|t| props.memory_heaps[t.heap_index as usize].size >= LARGE)
     }
 
     /// A host-visible, host-coherent buffer of `size` bytes, persistently mapped.
@@ -2156,18 +2182,30 @@ impl VulkanBackend {
                     )
                 })
                 .flatten();
-            let alloc = vk::MemoryAllocateInfo::default()
-                .allocation_size(req.size)
-                .memory_type_index(in_cache.unwrap_or_else(|| {
-                    self.memory_type(
+            let preferred = if self.maps_device_memory() {
+                vk::MemoryPropertyFlags::DEVICE_LOCAL
+            } else {
+                vk::MemoryPropertyFlags::empty()
+            };
+            let first =
+                in_cache.unwrap_or_else(|| self.memory_type(req.memory_type_bits, host, preferred));
+            let alloc = |index| {
+                let info = vk::MemoryAllocateInfo::default()
+                    .allocation_size(req.size)
+                    .memory_type_index(index);
+                self.device.allocate_memory(&info, None).map(|m| (m, index))
+            };
+            // A device-local heap that is full leaves the host's memory.
+            let (memory, index) = alloc(first)
+                .or_else(|error| {
+                    self.find_memory_type_without(
                         req.memory_type_bits,
                         host,
                         vk::MemoryPropertyFlags::DEVICE_LOCAL,
                     )
-                }));
-            let memory = self
-                .device
-                .allocate_memory(&alloc, None)
+                    .filter(|&other| other != first)
+                    .map_or(Err(error), alloc)
+                })
                 .expect("failed to allocate Vulkan buffer memory");
             self.device
                 .bind_buffer_memory(buffer, memory, 0)
@@ -2176,7 +2214,7 @@ impl VulkanBackend {
                 .device
                 .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
                 .expect("failed to map Vulkan buffer memory") as *mut u8;
-            (buffer, memory, ptr, in_cache.is_some())
+            (buffer, memory, ptr, in_cache == Some(index))
         }
     }
 
