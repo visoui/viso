@@ -379,3 +379,28 @@ fn a_stop_overtakes_what_is_queued() {
     );
     assert_eq!(ran.load(Ordering::Relaxed), 0, "nothing queued ran");
 }
+
+#[test]
+fn a_profile_begun_again_takes_none_of_the_last_ones_ticks() {
+    let bytes = module_bytes(GAME);
+    let mut game = threaded(&bytes);
+    game.set_profiling(true);
+    game.frame_caught_up(1.0 / 30.0);
+    assert!(!game.take_profile().ticks.is_empty());
+    // Ticks profiled and sent back, not yet received, as the profile stops
+    // and begins again.
+    for _ in 0..3 {
+        game.frame(1.0 / 30.0);
+    }
+    game.with(|_| ());
+    game.set_profiling(false);
+    game.set_profiling(true);
+    game.frame_caught_up(1.0 / 30.0);
+    let profile = game.take_profile();
+    assert!(!profile.ticks.is_empty());
+    for tick in &profile.ticks {
+        for span in &tick.spans {
+            assert!((span.name as usize) < profile.names.len(), "{span:?}");
+        }
+    }
+}

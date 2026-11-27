@@ -98,7 +98,12 @@ impl TickProfile {
             self.dropped += other.dropped;
             return;
         }
-        debug_assert_eq!(other.first_name, 0, "a profile of another series");
+        if other.first_name != 0 {
+            debug_assert!(false, "a profile of another series");
+            // Its names are not these: its ticks are dropped.
+            self.dropped += other.dropped + other.ticks.len() as u64;
+            return;
+        }
         let map: Vec<u32> = other
             .names
             .iter()

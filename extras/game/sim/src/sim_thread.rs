@@ -448,17 +448,22 @@ impl SimThread {
     /// recorded, after the ticks sent so far; returns when profiling began,
     /// while on.
     pub fn set_profiling(&mut self, on: bool) -> Option<std::time::Instant> {
-        if !on {
-            self.profile = TickProfile::default();
-        }
-        self.with(move |game| {
+        let origin = self.with(move |game| {
             game.set_profiling(on);
             // The web has no `Instant`: its profiles are untimed.
             #[cfg(target_arch = "wasm32")]
             return None;
             #[cfg(not(target_arch = "wasm32"))]
             game.profile_origin()
-        })
+        });
+        // The ticks run before the switch sent their profiles ahead of its
+        // answer: taken into the series they belong to before it goes, so
+        // none reaches the next.
+        self.receive(false);
+        if !on {
+            self.profile = TickProfile::default();
+        }
+        origin
     }
 
     /// The ticks the simulation profiled and the frames received since the
