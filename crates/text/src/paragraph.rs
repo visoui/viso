@@ -739,6 +739,12 @@ impl LayoutKey {
 /// after it, is unaffected and its old layout can be spliced back unchanged.
 /// The signature is exactly what makes "reflow only what changed" equal a full
 /// recompute — it never stops early on a line that would in fact differ.
+///
+/// The direction its paragraph runs and the order and levels of its runs are
+/// part of it: an edit that turns the paragraph's first strong character
+/// from left-to-right to right-to-left, or resolves a neutral differently,
+/// leaves the breaks and widths of the lines after it as they were, but not
+/// how they draw.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LineSignature {
     /// The line's logical start offset.
@@ -747,14 +753,24 @@ struct LineSignature {
     end: TextOffset,
     /// The line's inline width in em units, bit-compared.
     width_bits: u32,
+    /// Whether its paragraph runs right to left.
+    rtl: bool,
+    /// Its runs' starts and levels, in visual order, folded into a word.
+    order: u64,
 }
 
 impl LineSignature {
     fn of(line: &LineLayout) -> Self {
+        let order = line.runs.iter().fold(0u64, |hash, run| {
+            let word = (run.logical_range.0.0 as u64) << 8 | u64::from(run.level.0);
+            (hash.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        });
         Self {
             start: line.logical_range.0,
             end: line.logical_range.1,
             width_bits: line.width.to_bits(),
+            rtl: line.rtl,
+            order,
         }
     }
 }
@@ -827,9 +843,9 @@ pub type ShapeFn<'a> = dyn FnMut(&str, Direction, u16) -> ShapedSpan + 'a;
 /// `(byte range, direction)` at most once per layout pass.
 ///
 /// Within one layout the same substring is asked for repeatedly: `fit_line`
-/// measures every break candidate — re-shaping each direction run as the line
-/// grows — and then `build_line` shapes the winning line's runs again. Left to
-/// the raw callback that is quadratic re-shaping of identical inputs. This memo
+/// estimates a line from one shape of a window of it and then measures the
+/// lines it confirms, the window's end among them, and `build_line` shapes
+/// the winning line's runs again. This memo
 /// keys on the source byte range (a direction run's `[start, end)` uniquely
 /// identifies its substring within a fixed BiDi resolution, so `direction` is
 /// carried only to disambiguate defensively) and returns a retained
@@ -1382,38 +1398,105 @@ impl Paragraph {
                 .find(|(_, class)| *class == BreakOpportunity::Mandatory)
                 .map_or((TextOffset(text.len()), true), |&(at, _)| (at, true));
         }
-        let mut last_fit: Option<TextOffset> = None;
-        // `breaks` is sorted by offset; skip straight to the first opportunity
-        // past `line_start` instead of rescanning the whole document per line —
-        // otherwise a line near the middle of a huge paragraph scans every prior
-        // break every call, making incremental reflow O(document).
-        // `partition_point` is the sorted lower bound.
-        for &(at, class) in &breaks[first..] {
-            let candidate_w = self.measure(bidi, line_start, at, cache);
-            let fits = candidate_w <= width;
-            if class == BreakOpportunity::Mandatory {
-                // A mandatory break ends the line. If nothing fit before it and it
-                // overflows, the line still takes the whole segment (a single
-                // unbreakable run is never split to zero width).
-                if fits || last_fit.is_none() {
-                    return (at, true);
-                }
-                return (last_fit.unwrap(), false);
+        // `breaks` is sorted by offset; the candidates are the opportunities
+        // past `line_start`, through the first mandatory one: `partition_point`
+        // skips straight to them rather than rescanning the document per line.
+        let candidates = &breaks[first..];
+        let Some(last) = candidates.len().checked_sub(1) else {
+            // No break past the start: the rest of the text is one line.
+            return (TextOffset(text.len()), true);
+        };
+        let stop = candidates
+            .iter()
+            .position(|&(_, class)| class == BreakOpportunity::Mandatory)
+            .unwrap_or(last);
+        // The first candidate that overflows, estimated from one shape of the
+        // line through a window of the candidates, grown while all of them fit.
+        let mut window = stop.min(WINDOW - 1);
+        let estimate = loop {
+            match self.first_overflow(bidi, line_start, &candidates[..=window], width, cache) {
+                Some(over) => break over,
+                None if window == stop => break stop + 1,
+                None => window = (window * 2 + 1).min(stop),
             }
-            if fits {
-                last_fit = Some(at);
+        };
+        // Confirm by measuring the lines it ends exactly, as a walk measuring
+        // every candidate would: the first that does not fit, after the last
+        // that does. Two or three shapes a line instead of one per candidate.
+        let fits = |at: TextOffset, cache: &mut ShapeCache<'_, '_>| {
+            self.measure(bidi, line_start, at, cache) <= width
+        };
+        let mut over = estimate;
+        while over <= stop && fits(candidates[over].0, cache) {
+            over += 1;
+        }
+        while over > 0 && !fits(candidates[over - 1].0, cache) {
+            over -= 1;
+        }
+        if over > stop {
+            // Everything fits: the line ends at the mandatory break, or takes
+            // the rest of the text.
+            let (at, class) = candidates[stop];
+            return if class == BreakOpportunity::Mandatory {
+                (at, true)
             } else {
-                // This opportunity overflows: end at the last one that fit, or —
-                // if none did — take this first segment anyway to guarantee
-                // forward progress.
-                return match last_fit {
-                    Some(end) => (end, false),
-                    None => (at, false),
-                };
+                (TextOffset(text.len()), true)
+            };
+        }
+        let (at, class) = candidates[over];
+        match over.checked_sub(1) {
+            // The line ends at the last candidate that fit.
+            Some(fit) => (candidates[fit].0, false),
+            // Nothing fit: the first segment is taken anyway, for forward
+            // progress; a mandatory break still ends the line there.
+            None => (at, class == BreakOpportunity::Mandatory),
+        }
+    }
+
+    /// The index of the first of `candidates` whose line from `line_start`
+    /// overflows `width`, estimated from one shape of the line to the last of
+    /// them: a candidate's line is as wide as the advance of the glyphs
+    /// before it. `None` when all of them fit.
+    fn first_overflow(
+        &self,
+        bidi: &BidiInfo,
+        line_start: TextOffset,
+        candidates: &[(TextOffset, BreakOpportunity)],
+        width: f32,
+        cache: &mut ShapeCache<'_, '_>,
+    ) -> Option<usize> {
+        let text = &self.text;
+        let end = content_end(text, line_start, candidates.last()?.0);
+        let pieces = shaping_runs(bidi, &self.styles, line_start, end);
+        // The width of the pieces wholly before the candidate, and the next.
+        let (mut before, mut next) = (0.0f32, 0);
+        for (i, &(at, _)) in candidates.iter().enumerate() {
+            while let Some(piece) = pieces.get(next)
+                && piece.run.end <= at
+            {
+                before += cache.shape(text, piece).width_ems();
+                next += 1;
+            }
+            let mut w = before;
+            if let Some(piece) = pieces.get(next)
+                && piece.run.start < at
+            {
+                for segment in cache.shape(text, piece).segments.iter() {
+                    let from = piece.run.start.0 + segment.start as usize;
+                    w += segment
+                        .run
+                        .glyphs
+                        .iter()
+                        .filter(|g| from + (g.cluster.0 as usize) < at.0)
+                        .map(|g| g.x_advance)
+                        .sum::<f32>();
+                }
+            }
+            if w > width {
+                return Some(i);
             }
         }
-        // No break past the start: the rest of the text is one line.
-        (TextOffset(text.len()), true)
+        None
     }
 
     /// The inline width of `[start, end)` under the current style, summed over
@@ -1466,6 +1549,10 @@ fn is_hard_break(ch: char) -> bool {
 
 /// The end of `[start, end)` with any trailing hard-break characters removed:
 /// the part of a line that is shaped and measured.
+/// The break candidates a line's first estimate shapes through: about a line
+/// of Latin text; a line of more grows it.
+const WINDOW: usize = 16;
+
 pub(crate) fn content_end(text: &str, start: TextOffset, end: TextOffset) -> TextOffset {
     let trimmed = text[start.0..end.0].trim_end_matches(is_hard_break);
     TextOffset(start.0 + trimmed.len())
