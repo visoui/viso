@@ -100,6 +100,8 @@ struct Staging {
     /// The latest epoch whose copies read it; `None` once a wait saw every
     /// command before it complete.
     epoch: Cell<Option<u64>>,
+    /// The latest epoch that staged a write in it.
+    last: Cell<u64>,
 }
 
 impl Staging {
@@ -141,11 +143,21 @@ enum CopyTo {
 /// The smallest staging buffer made.
 const STAGING_MIN: usize = 256 * 1024;
 
-/// The largest staging buffer kept once no frame reads it.
+/// The largest staging buffer kept however long no frame writes it.
 const STAGING_KEEP: usize = 4 * 1024 * 1024;
 
-/// The most bytes of staging buffers kept once no frame reads them.
+/// The most bytes of staging buffers up to [`STAGING_KEEP`] kept once no
+/// frame reads them.
 const STAGING_IDLE: usize = 8 * 1024 * 1024;
+
+/// How many epochs a staging buffer larger than [`STAGING_KEEP`] is kept
+/// after the last write it staged, for the like write of the frames after:
+/// a large buffer rewritten while a frame reads it stages every frame.
+const STAGING_LINGER: u64 = 4;
+
+/// The most bytes of staging buffers larger than [`STAGING_KEEP`] kept once
+/// no frame reads them.
+const STAGING_LARGE_IDLE: usize = 64 * 1024 * 1024;
 
 /// The bytes of the zeroed buffer a fresh sampled texture is cleared from,
 /// a strip of rows at a time: two rows of the widest texture at least.
@@ -707,19 +719,28 @@ impl MetalBackend {
             _ => {
                 self.trim_staging();
                 let copies = self.copies.get_mut();
-                let free = (0..self.staging.len()).find(|&s| {
-                    let st = &self.staging[s];
-                    st.free(done) && fits(st, 0) && !copies.iter().any(|c| c.staging == s)
-                });
+                // The smallest that fits, so a small write leaves a large
+                // buffer to the large write it is kept for.
+                let free = (0..self.staging.len())
+                    .filter(|&s| {
+                        let st = &self.staging[s];
+                        st.free(done) && fits(st, 0) && !copies.iter().any(|c| c.staging == s)
+                    })
+                    .min_by_key(|&s| self.staging[s].len);
                 let s = match free {
                     Some(s) => s,
                     None => {
-                        // One larger than is kept is let go once read: it
-                        // holds this write alone.
+                        // Room for this write and as much again, up to the
+                        // size kept; one larger holds its write alone, its
+                        // size a power of two so a slightly larger write the
+                        // next frame takes it too.
                         let size = if len > STAGING_KEEP {
-                            len
+                            len.next_power_of_two()
                         } else {
-                            (len * 2).max(STAGING_MIN).next_power_of_two()
+                            (len * 2)
+                                .max(STAGING_MIN)
+                                .next_power_of_two()
+                                .min(STAGING_KEEP)
                         };
                         let buffer = self
                             .device
@@ -732,6 +753,7 @@ impl MetalBackend {
                             buffer,
                             len: size,
                             epoch: Cell::new(None),
+                            last: Cell::new(epoch),
                         });
                         self.staging.len() - 1
                     }
@@ -740,6 +762,7 @@ impl MetalBackend {
             }
         };
         self.staging[staging].epoch.set(Some(epoch));
+        self.staging[staging].last.set(epoch);
         self.staging_at
             .set(Some((staging, (from + len).next_multiple_of(16))));
         (staging, from)
@@ -762,21 +785,26 @@ impl MetalBackend {
     }
 
     /// Let go of the staging buffers no command reads past what is worth
-    /// keeping: each larger than [`STAGING_KEEP`], and the rest past
-    /// [`STAGING_IDLE`] bytes. Nothing goes while a staged write is pending:
-    /// its copy names its staging buffer by index.
+    /// keeping: each larger than [`STAGING_KEEP`] once no write staged in it
+    /// for [`STAGING_LINGER`] epochs or past [`STAGING_LARGE_IDLE`] bytes,
+    /// and the rest past [`STAGING_IDLE`] bytes. Nothing goes while a staged
+    /// write is pending: its copy names its staging buffer by index.
     fn trim_staging(&mut self) {
         if !self.copies.get_mut().is_empty() {
             return;
         }
+        let epoch = self.current_epoch.0;
         let done = self.completed.load(Ordering::Acquire);
-        let mut idle = 0;
+        let (mut idle, mut large) = (0, 0);
         self.staging.retain(|s| {
             if !s.free(done) {
                 return true;
             }
             if s.len > STAGING_KEEP {
-                return false;
+                let keep = epoch.saturating_sub(s.last.get()) <= STAGING_LINGER
+                    && large + s.len <= STAGING_LARGE_IDLE;
+                large += if keep { s.len } else { 0 };
+                return keep;
             }
             idle += s.len;
             idle <= STAGING_IDLE
@@ -2072,7 +2100,7 @@ impl GpuBackend for MetalBackend {
         // gated by the completion fence, not the epoch, so it is safe to do before
         // knowing whether this acquire succeeds.)
         self.reclaim_completed();
-        // A large staging buffer no frame reads is let go.
+        // The staging buffers no frame reads past what is kept are let go.
         self.trim_staging();
 
         let s = self.surface_mut(surface);
