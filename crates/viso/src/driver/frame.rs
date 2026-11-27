@@ -1208,9 +1208,19 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
 
     fn on_keyboard_inset(&mut self, window: WindowId, height: f64) {
         if let Some(ws) = self.window_mut(window) {
+            let rose = height > ws.keyboard_inset;
             ws.keyboard_inset = height;
             ws.apply_safe_area();
             ws.report_window();
+            // The field typed into stays in view above the keyboard that came
+            // up over it, once the next layout has made room.
+            if rose && let Some(field) = ws.focused_text_node() {
+                ws.store.request_scroll_with(
+                    field,
+                    viso_ui::ScrollRequest::Reveal,
+                    viso_ui::ScrollBehavior::Instant,
+                );
+            }
         }
     }
 

@@ -6,9 +6,13 @@
 use std::time::Duration;
 
 use viso::__test_support::{drive_scripted, drive_scripted_full_screen};
-use viso::platform::{LogicalInsets, RawEvent, WindowId};
+use viso::platform::{
+    LogicalInsets, Modifiers as RawModifiers, PointerButtons as RawButtons,
+    PointerPhase as RawPhase, RawEvent, RawPointer, WindowId,
+};
 use viso::prelude::*;
-use viso::ui::{NodeId, NodeStore, Sizing};
+use viso::ui::{Axis, FlexStyle, NodeId, NodeStore, ScrollStyle, Sizing};
+use viso::widgets::text_input;
 
 const STEP: Duration = Duration::from_millis(16);
 const WINDOW: WindowId = WindowId(1);
@@ -89,6 +93,91 @@ fn the_keyboard_raises_the_bottom_edge() {
     let body = store.world(only_child(store, root));
     assert_eq!(body.y, 47.0);
     assert_eq!(body.h, 800.0 - 47.0 - 300.0);
+}
+
+/// A page that scrolls, with a field below what the keyboard leaves of it.
+struct FormApp;
+
+impl Application for FormApp {
+    fn new(cx: &mut AppCx) -> Self {
+        cx.load_font(&include_bytes!("../../text/tests/fixtures/DejaVuSans-subset.ttf")[..]);
+        FormApp
+    }
+
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        let spacer = || FlexStyle {
+            size: Sizing::fixed(400.0, 600.0),
+            ..FlexStyle::default()
+        };
+        cx.scroll(
+            ScrollStyle {
+                size: Sizing::fill(),
+                ..ScrollStyle::default()
+            },
+            |cx| {
+                cx.flex(
+                    FlexStyle {
+                        axis: Axis::Column,
+                        ..FlexStyle::default()
+                    },
+                    |cx| {
+                        cx.flex(spacer(), |_| {});
+                        text_input("Name")
+                            .size(Sizing::fixed(160.0, 30.0))
+                            .build(cx);
+                        cx.flex(spacer(), |_| {});
+                    },
+                );
+            },
+        );
+    }
+}
+
+fn tap(x: f64, y: f64, phase: RawPhase) -> RawEvent {
+    let buttons = if phase == RawPhase::Down {
+        RawButtons::PRIMARY
+    } else {
+        RawButtons::NONE
+    };
+    RawEvent::Pointer(RawPointer::mouse(
+        WINDOW,
+        x,
+        y,
+        buttons,
+        RawModifiers::default(),
+        phase,
+    ))
+}
+
+#[test]
+fn the_field_typed_into_is_scrolled_above_the_keyboard() {
+    // The field sits 600 points into the page, under the safe area's 47:
+    // tapped there, then covered by a 300-point keyboard.
+    let keyboard = RawEvent::KeyboardInsetChanged {
+        window: WINDOW,
+        height: 300.0,
+    };
+    let app = drive_scripted_full_screen::<FormApp>(
+        vec![
+            resize(),
+            safe_area(),
+            redraw(),
+            tap(80.0, 47.0 + 615.0, RawPhase::Down),
+            tap(80.0, 47.0 + 615.0, RawPhase::Up),
+            redraw(),
+            keyboard,
+            redraw(),
+            redraw(),
+        ],
+        STEP,
+    );
+    let store = app.store();
+    let field = store.focused().expect("the tap focuses the field");
+    let at = store.world(field);
+    assert!(
+        at.y >= 47.0 && at.y + at.h <= 800.0 - 300.0,
+        "the field at {at:?} is out of the 47..500 band the keyboard leaves"
+    );
 }
 
 #[test]
