@@ -34,7 +34,7 @@ use crate::blend::Blend;
 use crate::clip::{ClipShape, plan_clip};
 use crate::color_effect::{ColorOp, fuse};
 use crate::effect_plan::{LayerPlan, LayerRequest, plan_layer};
-use crate::gradient_lut::{GradientLutAtlas, LUT_WIDTH, LutAlloc, LutKey};
+use crate::gradient_lut::{GradientLutAtlas, LUT_WIDTH, LutAlloc};
 use crate::graph::{PassLoad, PassWork, RenderGraph};
 use crate::mask::{MaskCache, MaskKey, MaskKind, MaskRequest, MaskSlot};
 use crate::mask_pages::MaskPages;
@@ -3165,13 +3165,13 @@ impl Renderer {
         // the renderer-internal atlas and samples it.
         let use_lut = gradient.stops.len() >= 3 || gradient.interp != InterpolationSpace::LinearRgb;
         let lut_v = if use_lut {
-            let key = LutKey::new(&gradient.stops, gradient.interp, gradient.extend);
-            match self.gradient_lut.alloc(key.clone()) {
+            let (stops, interp, extend) = (&gradient.stops, gradient.interp, gradient.extend);
+            match self.gradient_lut.alloc_ramp(stops, interp, extend) {
                 LutAlloc::Row { v, .. } => v,
                 LutAlloc::Overflow => {
                     // The atlas wiped and re-based on overflow; the
                     // retry lands in the freshly cleared atlas.
-                    match self.gradient_lut.alloc(key) {
+                    match self.gradient_lut.alloc_ramp(stops, interp, extend) {
                         LutAlloc::Row { v, .. } => v,
                         LutAlloc::Overflow => 0.0,
                     }

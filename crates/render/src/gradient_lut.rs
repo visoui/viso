@@ -60,25 +60,31 @@ impl LutKey {
     /// Build a key from a gradient's stops, interpolation space, and extend
     /// mode. The stops are captured by exact bit pattern.
     pub fn new(stops: &[GradientStop], interp: InterpolationSpace, extend: ExtendMode) -> Self {
-        let stops = stops
-            .iter()
-            .map(|s| {
-                (
-                    s.offset.to_bits(),
-                    [
-                        s.color.r.to_bits(),
-                        s.color.g.to_bits(),
-                        s.color.b.to_bits(),
-                        s.color.a.to_bits(),
-                    ],
-                )
-            })
-            .collect();
-        Self {
-            stops,
+        let mut key = Self {
+            stops: Vec::with_capacity(stops.len()),
             interp,
             extend,
-        }
+        };
+        key.refill(stops, interp, extend);
+        key
+    }
+
+    /// Make this the key of `stops`, `interp` and `extend`, in its own storage.
+    fn refill(&mut self, stops: &[GradientStop], interp: InterpolationSpace, extend: ExtendMode) {
+        self.stops.clear();
+        self.stops.extend(stops.iter().map(|s| {
+            (
+                s.offset.to_bits(),
+                [
+                    s.color.r.to_bits(),
+                    s.color.g.to_bits(),
+                    s.color.b.to_bits(),
+                    s.color.a.to_bits(),
+                ],
+            )
+        }));
+        self.interp = interp;
+        self.extend = extend;
     }
 }
 
@@ -128,6 +134,8 @@ pub struct GradientLutAtlas {
     /// Generational epoch; bumped on every overflow wipe so callers invalidate
     /// row caches keyed on it.
     epoch: u32,
+    /// The key a lookup builds in place, so a hit allocates nothing.
+    probe: LutKey,
 }
 
 impl GradientLutAtlas {
@@ -163,6 +171,7 @@ impl GradientLutAtlas {
             next_row: 0,
             dirty: None,
             epoch: 0,
+            probe: LutKey::new(&[], InterpolationSpace::LinearRgb, ExtendMode::Clamp),
         }
     }
 
@@ -207,7 +216,24 @@ impl GradientLutAtlas {
     /// generationally and returns [`LutAlloc::Overflow`]; the caller re-keys and
     /// retries.
     pub fn alloc(&mut self, key: LutKey) -> LutAlloc {
-        if let Some(&row) = self.cache.get(&key) {
+        self.probe = key;
+        self.alloc_probe()
+    }
+
+    /// [`alloc`](Self::alloc) of the ramp of `stops`, `interp` and `extend`,
+    /// keyed in place: a hit allocates nothing.
+    pub(crate) fn alloc_ramp(
+        &mut self,
+        stops: &[GradientStop],
+        interp: InterpolationSpace,
+        extend: ExtendMode,
+    ) -> LutAlloc {
+        self.probe.refill(stops, interp, extend);
+        self.alloc_probe()
+    }
+
+    fn alloc_probe(&mut self) -> LutAlloc {
+        if let Some(&row) = self.cache.get(&self.probe) {
             return LutAlloc::Row {
                 v: self.row_v(row),
                 epoch: self.epoch,
@@ -219,6 +245,7 @@ impl GradientLutAtlas {
         }
         let row = self.next_row;
         self.next_row += 1;
+        let key = self.probe.clone();
         self.bake(row, &key);
         self.cache.insert(key, row);
         self.grow_dirty(row);

@@ -288,6 +288,8 @@ struct Ringed {
 struct Behind {
     ranges: Vec<(usize, usize)>,
     all: bool,
+    /// The ranges a merge builds, kept for its capacity.
+    merged: Vec<(usize, usize)>,
 }
 
 impl Behind {
@@ -301,7 +303,8 @@ impl Behind {
         if self.all || changed.is_empty() {
             return;
         }
-        let mut merged = Vec::with_capacity(self.ranges.len() + changed.len());
+        let mut merged = core::mem::take(&mut self.merged);
+        merged.clear();
         let (mut a, mut b) = (self.ranges.iter().peekable(), changed.iter().peekable());
         loop {
             let next = match (a.peek(), b.peek()) {
@@ -327,8 +330,9 @@ impl Behind {
         if merged.len() > BEHIND_RANGES {
             self.all = true;
             self.ranges.clear();
+            self.merged = merged;
         } else {
-            self.ranges = merged;
+            self.merged = core::mem::replace(&mut self.ranges, merged);
         }
     }
 
@@ -531,8 +535,8 @@ impl<T: Copy + 'static> FamilyPool<T> {
                     cap,
                     len: 0,
                     behind: Behind {
-                        ranges: Vec::new(),
                         all: true,
+                        ..Behind::default()
                     },
                 })
             }
