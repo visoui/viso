@@ -1342,7 +1342,24 @@ impl VulkanBackend {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             );
             let range = [layer_range(aspect, (0, layers))];
-            if depth {
+            if desc.format.is_compressed() {
+                // A block-compressed image takes no clear: its blocks are
+                // copied in from zero bytes, which decode to black.
+                let (w, h) = (desc.width.max(1), desc.height.max(1));
+                let zeros = desc.format.data_size(w, h).min(ZEROS) as u64;
+                let (buffer, offset) = self.stage_zeros(zeros);
+                let regions = zero_regions(desc.format, (w, h), levels, layers, zeros);
+                self.device.cmd_copy_buffer_to_image(
+                    cmd,
+                    buffer,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &regions
+                        .into_iter()
+                        .map(|r| r.buffer_offset(offset))
+                        .collect::<Vec<_>>(),
+                );
+            } else if depth {
                 self.device.cmd_clear_depth_stencil_image(
                     cmd,
                     image,
@@ -2570,23 +2587,36 @@ impl VulkanBackend {
 
     /// [`stage`](Self::stage) at an offset that is a multiple of `align`.
     fn stage_aligned(&mut self, bytes: &[u8], align: u64) -> (vk::Buffer, u64) {
-        let size = bytes.len() as u64;
+        let (buffer, offset, at) = self.stage_room(bytes.len() as u64, align);
+        // SAFETY: `stage_room` returned `bytes.len()` bytes of the mapping at
+        // `at` that no command reads.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        (buffer, offset)
+    }
+
+    /// `len` zero bytes in the staging arena, as [`stage`](Self::stage)
+    /// stages bytes.
+    fn stage_zeros(&mut self, len: u64) -> (vk::Buffer, u64) {
+        let (buffer, offset, at) = self.stage_room(len, 16);
+        // SAFETY: `stage_room` returned `len` bytes of the mapping at `at`
+        // that no command reads.
+        unsafe { core::ptr::write_bytes(at, 0, len as usize) };
+        (buffer, offset)
+    }
+
+    /// Room for `size` bytes in the staging arena at a multiple of `align`:
+    /// the chunk, the offset in it and where the bytes go in its mapping.
+    fn stage_room(&mut self, size: u64, align: u64) -> (vk::Buffer, u64, *mut u8) {
         loop {
             let staging = &mut self.slots[self.slot].staging;
             if let Some(chunk) = staging.chunks.get(staging.current) {
                 let offset = staging.cursor.next_multiple_of(align);
                 if offset + size <= chunk.size {
+                    staging.cursor = offset + size;
                     // SAFETY: `offset + size` lies inside the chunk's mapping,
                     // and the slot's previous reader finished before it opened.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            bytes.as_ptr(),
-                            chunk.ptr.add(offset as usize),
-                            bytes.len(),
-                        );
-                    }
-                    staging.cursor = offset + size;
-                    return (chunk.buffer, offset);
+                    let at = unsafe { chunk.ptr.add(offset as usize) };
+                    return (chunk.buffer, offset, at);
                 }
                 staging.current += 1;
                 staging.cursor = 0;
@@ -5381,6 +5411,53 @@ fn layer_range(
         layer_count: count,
         ..subresource_range(aspect)
     }
+}
+
+/// The most zero bytes a block-compressed image is zeroed from, a strip of
+/// its block rows at a time.
+const ZEROS: usize = 1 << 20;
+
+/// The copies that zero every level and layer of a `width × height`
+/// image of block-compressed `format` from `zeros` zero bytes, at least a
+/// row of its widest level's blocks, a strip of block rows each; their
+/// buffer offset is left at zero for the caller to set.
+fn zero_regions(
+    format: TextureFormat,
+    (width, height): (u32, u32),
+    levels: u32,
+    layers: u32,
+    zeros: u64,
+) -> Vec<vk::BufferImageCopy> {
+    let block = format.block().height;
+    let mut regions = Vec::new();
+    for level in 0..levels.max(1) {
+        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        let strip = (zeros / format.row_bytes(w) as u64).max(1) as u32 * block;
+        for layer in 0..layers {
+            for y in (0..h).step_by(strip as usize) {
+                regions.push(
+                    vk::BufferImageCopy::default()
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: level,
+                            base_array_layer: layer,
+                            layer_count: 1,
+                        })
+                        .image_offset(vk::Offset3D {
+                            x: 0,
+                            y: y as i32,
+                            z: 0,
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: w,
+                            height: strip.min(h - y),
+                            depth: 1,
+                        }),
+                );
+            }
+        }
+    }
+    regions
 }
 
 fn subresource_layers(aspect: vk::ImageAspectFlags) -> vk::ImageSubresourceLayers {
