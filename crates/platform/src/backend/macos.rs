@@ -1624,6 +1624,10 @@ impl BeatTarget {
 /// `timing`: the frame the window waits on is queued, and drawn on the spot
 /// inside a live resize's modal loop, or the pump is woken to draw it.
 /// Whether the window waited on one; a link whose window did not pauses.
+///
+/// A frame draws every window, so the beat of another window's link on the
+/// same display, for the present the last frame was queued for, is spent:
+/// the window waits on its next beat rather than drawing them all again.
 fn window_beat(
     shared: &Shared,
     window: WindowId,
@@ -1635,11 +1639,15 @@ fn window_beat(
     let Some(at) = q.waiting.iter().position(|&w| w == window) else {
         return false;
     };
+    let timing = timing();
+    if q.timing.is_some_and(|last| same_present(last, timing)) {
+        return true;
+    }
     q.waiting.swap_remove(at);
     if !q.redraws.contains(&window) {
         q.redraws.push_back(window);
     }
-    q.timing = Some(timing());
+    q.timing = Some(timing);
     let drive = q.drive;
     let live = q.live_resize;
     drop(q);
@@ -1655,6 +1663,16 @@ fn window_beat(
         _ => wake_pump(),
     }
     true
+}
+
+/// Whether beats `a` and `b` show their frames at one present: nearer than
+/// half the display's interval.
+fn same_present(a: crate::FrameTiming, b: crate::FrameTiming) -> bool {
+    let apart = a
+        .target_present
+        .saturating_duration_since(b.target_present)
+        .max(b.target_present.saturating_duration_since(a.target_present));
+    apart < b.refresh_interval / 2
 }
 
 /// Count a beat nothing waited on in `idle`; whether the link should pause.
@@ -4456,6 +4474,39 @@ mod tests {
             }
             ControlFlow::Poll
         }
+    }
+
+    #[test]
+    fn a_second_window_s_beat_for_the_same_present_runs_no_second_frame() {
+        let shared: Shared = Rc::new(RefCell::new(PumpQueue::default()));
+        shared
+            .borrow_mut()
+            .waiting
+            .extend([WindowId(1), WindowId(2)]);
+        use std::time::Duration;
+        let interval = Duration::from_micros(8_333);
+        let at = Instant::now() + interval;
+        let timing = |target_present| {
+            move || crate::FrameTiming {
+                target_present,
+                refresh_interval: interval,
+            }
+        };
+        let redraws = |shared: &Shared| shared.borrow().redraws.iter().copied().collect::<Vec<_>>();
+
+        assert!(window_beat(&shared, WindowId(1), timing(at)));
+        assert!(window_beat(
+            &shared,
+            WindowId(2),
+            timing(at + Duration::from_micros(40))
+        ));
+        assert_eq!(redraws(&shared), [WindowId(1)], "one frame draws both");
+        assert_eq!(shared.borrow().waiting, [WindowId(2)]);
+
+        // Its beat a refresh on draws.
+        assert!(window_beat(&shared, WindowId(2), timing(at + interval)));
+        assert_eq!(redraws(&shared), [WindowId(1), WindowId(2)]);
+        assert!(shared.borrow().waiting.is_empty());
     }
 
     #[test]
