@@ -32,17 +32,18 @@
 //! layout width, so the caption reserves **no** leading room for them. The
 //! leading section stays empty on macOS, the title band spans the whole bar, and
 //! `Justify::Center` places the title at the window's center. On Windows/Linux
-//! the self-drawn buttons occupy the trailing section and the title centers in
-//! the room that remains — the platform convention.
+//! the self-drawn buttons occupy the trailing section, and a fill as wide as
+//! them at most leads the title in its band, so the title still centers on the
+//! window while there is room and slides toward the leading edge as it narrows.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use viso_ui::ColorToken;
 
 use viso_ui::{
-    Align, Axis, BoxStyle, BuildCx, ChromeContext, Component, EventCx, FlexStyle, Inset,
+    Align, Axis, BoxRules, BoxStyle, BuildCx, ChromeContext, Component, EventCx, FlexStyle, Inset,
     InteractionStyle, Justify, Key, LeafStyle, Length, PathCmd, Point, PointerButtons,
-    PointerPhase, Rgba, Role, Semantics, Sizing, StateValue, Stroke, Vec2, WindowChrome,
+    PointerPhase, Rgba, Role, Semantics, Sizing, Span, StateValue, Stroke, Vec2, WindowChrome,
 };
 
 use crate::label;
@@ -543,7 +544,44 @@ impl CaptionBar {
                         style: BoxStyle::NONE,
                     },
                     |cx| {
-                        label(title.clone()).color(title_color).build(cx);
+                        // Self-drawn buttons take the trailing room, so a fill
+                        // as wide as them at most leads the title: the title
+                        // centers on the whole bar while the window has room
+                        // for both, and gives way toward the leading edge as
+                        // it narrows.
+                        if self_draw_buttons {
+                            let balance = cx.leaf(LeafStyle {
+                                size: Sizing {
+                                    width: Length::fill(),
+                                    height: Length::Fixed(height),
+                                },
+                                style: BoxStyle::NONE,
+                            });
+                            cx.set_box_rules(
+                                balance,
+                                BoxRules {
+                                    max_width: Span::dp(BUTTON_WIDTH * 3.0),
+                                    ..BoxRules::NONE
+                                },
+                            );
+                        }
+                        cx.flex(
+                            FlexStyle {
+                                axis: Axis::Row,
+                                gap: 0.0,
+                                padding: Inset::default(),
+                                align: Align::Center,
+                                justify: Justify::Center,
+                                size: Sizing {
+                                    width: Length::fill(),
+                                    height: Length::Fixed(height),
+                                },
+                                style: BoxStyle::NONE,
+                            },
+                            |cx| {
+                                label(title.clone()).color(title_color).build(cx);
+                            },
+                        );
                     },
                 );
                 cx.register_draggable(title_band);
@@ -788,6 +826,29 @@ mod tests {
         }
     }
 
+    /// Self-drawn buttons leave the title centered on the whole bar while the
+    /// bar has room, and slide it toward the leading edge once it narrows.
+    #[test]
+    fn a_title_beside_self_drawn_buttons_centers_on_the_bar() {
+        let chrome = ChromeContext {
+            chrome: WindowChrome::SelfDrawn,
+            buttons_width: None,
+            ..Default::default()
+        };
+        let (mut store, root) = build_with(chrome, caption_bar("Untitled"));
+        let band = children(&store, root)[1];
+        let title = *children(&store, band).last().expect("the title's row");
+        let center = |store: &mut NodeStore, width: f32| {
+            store.layout(root, Rect::new(0.0, 0.0, width, 38.0), &mut Vec::new());
+            let b = store.bounds(title);
+            b.x + b.w * 0.5
+        };
+        let wide = center(&mut store, 800.0);
+        assert!((wide - 400.0).abs() < 0.5, "centered on the bar: {wide}");
+        let narrow = center(&mut store, 300.0);
+        assert!(narrow < 150.0, "toward the leading edge: {narrow}");
+    }
+
     /// A window that keeps native buttons — either `Native` chrome or `SelfDrawn`
     /// with a reported traffic-light box — draws no window buttons of its own: the
     /// OS renders them as an overlay outside the layout, so the trailing section
@@ -964,10 +1025,8 @@ mod tests {
     }
 
     /// On Windows/Linux the self-drawn buttons occupy trailing layout width, so the
-    /// title's `Fill` band spans only the room that remains and centers within it —
-    /// the platform convention (title centered in the space left of the buttons,
-    /// not at the raw window center). The band starts at the bar origin (empty
-    /// leading) and ends where the trailing buttons begin.
+    /// title's `Fill` band spans only the room that remains: it starts at the bar
+    /// origin (empty leading) and ends where the trailing buttons begin.
     #[test]
     fn title_band_centers_in_room_left_of_trailing_buttons() {
         let chrome = ChromeContext {
