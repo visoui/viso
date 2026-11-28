@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Rust-native, GPU-first, cross-platform application framework."
+repository.workspace = true
+homepage.workspace = true
 
 # The single public facade (AGENTS §3.1). Normal apps depend only on `viso`.
 # It implements essentially no hot-path logic; it aggregates features,
@@ -156,7 +158,7 @@ complex-line-break = ["viso-text/complex-line-break"]
 viso-dsl = { workspace = true }
 viso-dev-protocol = { workspace = true }
 # The dev runtime's tests reload a game a view runs, on the official session.
-viso-game-view = { workspace = true }
+viso-game-view = { path = "../../extras/game/view" }
 # The shader goldens draw a program on Vulkan from the SPIR-V its code writes.
 viso-shader = { workspace = true }
 # The CoreText provider's sfnt-reassembly tests parse their output to prove the

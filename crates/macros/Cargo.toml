@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Derives and compile-time code generation for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # Proc macros (§9 viso-macros): #[component], state/binding metadata, shader
 # instance layout (GpuInstance derive), .vs schema, static template

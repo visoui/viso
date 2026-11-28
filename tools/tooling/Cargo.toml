@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+description = "The services the Viso tools share."
+homepage.workspace = true
 
 # The services the `viso` command and Studio share: build orchestration, the
 # dev session and its control endpoint, the inspector client, simulator and

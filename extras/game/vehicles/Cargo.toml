@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "A vehicles kit for Viso games: roads and self-driving cars."
+repository.workspace = true
+homepage.workspace = true
 
 # A vehicles kit for a game: roads of waypoints and cars on wheels that drive
 # them, slowing for corners and keeping their gap.

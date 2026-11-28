@@ -101,11 +101,12 @@ members = [
 exclude = ["examples/map", "examples/osm-map", "examples/video-player"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.98"
 repository = "https://github.com/visoui/viso"
+homepage = "https://viso.im"
 
 # ---------------------------------------------------------------------------
 # Internal crates. Every dependency edge declared here is checked against the
@@ -118,62 +119,50 @@ repository = "https://github.com/visoui/viso"
 undocumented_unsafe_blocks = "warn"
 
 [workspace.dependencies]
-viso = { path = "crates/viso", version = "0.0.0" }
-viso-macros = { path = "crates/macros", version = "0.0.0" }
-viso-math = { path = "crates/math", version = "0.0.0", default-features = false }
-viso-ende = { path = "crates/ende", version = "0.0.0", default-features = false }
-viso-schema = { path = "crates/schema", version = "0.0.0" }
-viso-dev-protocol = { path = "crates/dev-protocol", version = "0.0.0" }
-viso-image = { path = "crates/image", version = "0.0.0" }
-viso-media = { path = "crates/media", version = "0.0.0" }
-viso-runtime = { path = "crates/runtime", version = "0.0.0" }
-viso-platform = { path = "crates/platform", version = "0.0.0", default-features = false }
-viso-handle = { path = "crates/handle", version = "0.0.0" }
-viso-gpu = { path = "crates/gpu", version = "0.0.0", default-features = false }
-viso-gpu-abi = { path = "crates/gpu-abi", version = "0.0.0" }
-viso-shader = { path = "crates/shader", version = "0.0.0" }
-viso-spirv = { path = "crates/spirv", version = "0.0.0" }
-viso-text = { path = "crates/text", version = "0.0.0", default-features = false }
-viso-glyph-a8 = { path = "crates/glyph-a8", version = "0.0.0", default-features = false }
-viso-render = { path = "crates/render", version = "0.0.0" }
-viso-rig = { path = "crates/rig", version = "0.0.0" }
-viso-svg = { path = "crates/svg", version = "0.0.0" }
-viso-ui = { path = "crates/ui", version = "0.0.0" }
-viso-ui-macros = { path = "crates/ui-macros", version = "0.0.0" }
-viso-widgets = { path = "crates/widgets", version = "0.0.0" }
-viso-charts = { path = "extras/charts", version = "0.0.0" }
-viso-latex = { path = "extras/math", version = "0.0.0" }
-viso-map = { path = "extras/map", version = "0.0.0" }
-viso-pdf = { path = "extras/pdf", version = "0.0.0" }
-viso-webview = { path = "extras/webview", version = "0.0.0" }
-viso-code-editor = { path = "extras/code-editor", version = "0.0.0" }
-viso-terminal = { path = "extras/terminal", version = "0.0.0" }
-viso-editors = { path = "extras/editors", version = "0.0.0" }
-viso-game = { path = "extras/game/sim", version = "0.0.0" }
-viso-game-view = { path = "extras/game/view", version = "0.0.0" }
-viso-game-brains = { path = "extras/game/brains", version = "0.0.0" }
-viso-game-multibody = { path = "extras/game/multibody", version = "0.0.0" }
-viso-game-race = { path = "extras/game/race", version = "0.0.0" }
-viso-game-server = { path = "extras/game/server", version = "0.0.0" }
-viso-game-rigid = { path = "extras/game/rigid", version = "0.0.0" }
-viso-game-vehicles = { path = "extras/game/vehicles", version = "0.0.0" }
-viso-game-weather = { path = "extras/game/weather", version = "0.0.0" }
+viso = { path = "crates/viso", version = "0.1.0" }
+viso-macros = { path = "crates/macros", version = "0.1.0" }
+viso-math = { path = "crates/math", version = "0.1.0", default-features = false }
+viso-ende = { path = "crates/ende", version = "0.1.0", default-features = false }
+viso-schema = { path = "crates/schema", version = "0.1.0" }
+viso-dev-protocol = { path = "crates/dev-protocol", version = "0.1.0" }
+viso-image = { path = "crates/image", version = "0.1.0" }
+viso-media = { path = "crates/media", version = "0.1.0" }
+viso-runtime = { path = "crates/runtime", version = "0.1.0" }
+viso-platform = { path = "crates/platform", version = "0.1.0", default-features = false }
+viso-handle = { path = "crates/handle", version = "0.1.0" }
+viso-gpu = { path = "crates/gpu", version = "0.1.0", default-features = false }
+viso-gpu-abi = { path = "crates/gpu-abi", version = "0.1.0" }
+viso-shader = { path = "crates/shader", version = "0.1.0" }
+viso-spirv = { path = "crates/spirv", version = "0.1.0" }
+viso-text = { path = "crates/text", version = "0.1.0", default-features = false }
+viso-glyph-a8 = { path = "crates/glyph-a8", version = "0.1.0", default-features = false }
+viso-render = { path = "crates/render", version = "0.1.0" }
+viso-rig = { path = "crates/rig", version = "0.1.0" }
+viso-svg = { path = "crates/svg", version = "0.1.0" }
+viso-ui = { path = "crates/ui", version = "0.1.0" }
+viso-ui-macros = { path = "crates/ui-macros", version = "0.1.0" }
+viso-widgets = { path = "crates/widgets", version = "0.1.0" }
+viso-webview = { path = "extras/webview", version = "0.1.0" }
+viso-code-editor = { path = "extras/code-editor", version = "0.1.0" }
+viso-game = { path = "extras/game/sim", version = "0.1.0" }
+viso-game-view = { path = "extras/game/view", version = "0.1.0" }
+viso-game-rigid = { path = "extras/game/rigid", version = "0.1.0" }
 viso-box3d = { path = "vendor/box3d", version = "0.1.0" }
-viso-behavior = { path = "crates/behavior", version = "0.0.0", default-features = false }
-viso-view = { path = "crates/view", version = "0.0.0", default-features = false }
-viso-dom = { path = "crates/dom", version = "0.0.0" }
-viso-dsl = { path = "crates/dsl", version = "0.0.0" }
-viso-lexer = { path = "crates/lexer", version = "0.0.0" }
-viso-diag = { path = "crates/diag", version = "0.0.0" }
-viso-lsp = { path = "crates/lsp", version = "0.0.0" }
-viso-services = { path = "crates/services", version = "0.0.0", default-features = false }
+viso-behavior = { path = "crates/behavior", version = "0.1.0", default-features = false }
+viso-view = { path = "crates/view", version = "0.1.0", default-features = false }
+viso-dom = { path = "crates/dom", version = "0.1.0" }
+viso-dsl = { path = "crates/dsl", version = "0.1.0" }
+viso-lexer = { path = "crates/lexer", version = "0.1.0" }
+viso-diag = { path = "crates/diag", version = "0.1.0" }
+viso-lsp = { path = "crates/lsp", version = "0.1.0" }
+viso-services = { path = "crates/services", version = "0.1.0", default-features = false }
 
 # Tooling crates. The dependency direction is one-way (architecture 41): a tools
 # crate may depend on a framework crate, never the reverse. `check-deps` enforces
 # both halves of that.
-viso-project = { path = "tools/project", version = "0.0.0" }
-viso-package = { path = "tools/package", version = "0.0.0" }
-viso-tooling = { path = "tools/tooling", version = "0.0.0" }
+viso-project = { path = "tools/project", version = "0.1.0" }
+viso-package = { path = "tools/package", version = "0.1.0" }
+viso-tooling = { path = "tools/tooling", version = "0.1.0" }
 
 # ---------------------------------------------------------------------------
 # Third-party crates. These are not viso* edges, so `cargo xtask check-deps`
@@ -268,7 +257,6 @@ brotli-decompressor = { version = "5.0", default-features = false, features = ["
 # prefer-proven-algorithms). NOT a core dependency: a developer with WOFF2 bytes
 # calls `viso_woff2::decompress` themselves, then passes the resulting sfnt to
 # `AppCx::load_font`. Kept a workspace member so it builds/tests/releases here.
-viso-woff2 = { path = "extras/woff2", version = "1.0.0" }
 
 # macOS system-font resolution. The facade binds CoreText through the objc2
 # family (same generation as viso-platform's objc2 0.6 stack), asking the OS for

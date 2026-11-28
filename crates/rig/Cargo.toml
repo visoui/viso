@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Model rigs for Viso: node hierarchies, skins, morphs and animations."
+repository.workspace = true
+homepage.workspace = true
 
 # A model's rig, poses and their sampling, and the inverse kinematics over
 # them: a leaf on `viso-math` alone, so what samples a pose without drawing

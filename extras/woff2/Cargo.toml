@@ -1,6 +1,6 @@
 [package]
 name = "viso-woff2"
-version = "1.0.0"
+version = "0.1.0"
 authors = ["Athan <info@viso.im>"]
 edition = "2024"
 description = "Minimal WOFF2 to sfnt font decompressor for VISO"

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The ui!, component! and view! macros of Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # The Rust-side Viso DSL entry points `ui!`, `component!` and `view!` (AGENTS
 # §21.5). A proc-macro crate is a compile-time dylib, so it MAY carry an ordinary

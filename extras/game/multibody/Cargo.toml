@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Articulated multibody dynamics for Viso games."
+repository.workspace = true
+homepage.workspace = true
 
 # Articulated multibody dynamics for a game: trees of links in reduced
 # coordinates, stepped beside the rigid server, with joint limits, drives,

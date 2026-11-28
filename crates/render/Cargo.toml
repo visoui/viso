@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Paint primitives, batching and the render graph of Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # Renderer (§16): paint primitive, retained paint cache, clip/layer, batch
 # builder, image/glyph atlas management, render graph, GPU upload plan,

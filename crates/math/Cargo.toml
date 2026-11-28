@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Allocation-free numeric and geometry types for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # LEAF, depends on no other viso-* crate. The allocation-free numeric and
 # geometry foundation shared by the ui / render / shader-interface / text /

@@ -2500,7 +2500,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viso"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "js-sys",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "viso-behavior"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",
@@ -2564,7 +2564,7 @@ version = "0.1.0"
 
 [[package]]
 name = "viso-charts"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-math",
@@ -2574,7 +2574,7 @@ dependencies = [
 
 [[package]]
 name = "viso-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "viso-code-editor"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "icu_properties",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "viso-dev-protocol"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-ende",
  "viso-gpu-abi",
@@ -2620,11 +2620,11 @@ dependencies = [
 
 [[package]]
 name = "viso-diag"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "viso-dom"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "js-sys",
  "viso-behavior",
@@ -2635,7 +2635,7 @@ dependencies = [
 
 [[package]]
 name = "viso-dsl"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "icu_locale_core",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "viso-editors"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "unicode-segmentation",
  "viso",
@@ -2670,21 +2670,21 @@ dependencies = [
 
 [[package]]
 name = "viso-ende"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
 ]
 
 [[package]]
 name = "viso-example-00-minimal"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-01-counter"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-image",
@@ -2692,56 +2692,56 @@ dependencies = [
 
 [[package]]
 name = "viso-example-02-layout"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-03-state"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-04-navigation"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-05-async"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-06-list"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-07-text-input"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-10-custom-shader"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-11-native-widget"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-example-gauge",
@@ -2749,14 +2749,14 @@ dependencies = [
 
 [[package]]
 name = "viso-example-animation"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-code-editor"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-code-editor",
@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "viso-example-gallery"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-example-gallery-samples",
@@ -2773,14 +2773,14 @@ dependencies = [
 
 [[package]]
 name = "viso-example-gallery-samples"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-game2d"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-game-rigid",
@@ -2790,7 +2790,7 @@ dependencies = [
 
 [[package]]
 name = "viso-example-game3d"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-dsl",
@@ -2801,35 +2801,35 @@ dependencies = [
 
 [[package]]
 name = "viso-example-gauge"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-hello-world"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-i18n"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-images"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-larder"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-image",
@@ -2837,14 +2837,14 @@ dependencies = [
 
 [[package]]
 name = "viso-example-links"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-materials"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-image",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "viso-example-persist"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-view",
@@ -2860,21 +2860,21 @@ dependencies = [
 
 [[package]]
 name = "viso-example-pointer"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-shell"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-spectra"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-example-spectra-kit",
@@ -2883,14 +2883,14 @@ dependencies = [
 
 [[package]]
 name = "viso-example-spectra-kit"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-tabs"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-example-tabs-window",
@@ -2899,21 +2899,21 @@ dependencies = [
 
 [[package]]
 name = "viso-example-tabs-window"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-theme"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-vale"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-dsl",
@@ -2923,7 +2923,7 @@ dependencies = [
 
 [[package]]
 name = "viso-example-vcall"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-image",
@@ -2931,14 +2931,14 @@ dependencies = [
 
 [[package]]
 name = "viso-example-video"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-example-webview"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-webview",
@@ -2946,14 +2946,14 @@ dependencies = [
 
 [[package]]
 name = "viso-footprint"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
 ]
 
 [[package]]
 name = "viso-game"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "libm",
@@ -2969,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-brains"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-behavior",
  "viso-dsl",
@@ -2978,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-multibody"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libm",
  "viso-behavior",
@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-race"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-behavior",
  "viso-dsl",
@@ -2998,7 +2998,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-rigid"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libm",
  "viso-behavior",
@@ -3011,7 +3011,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-server"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-behavior",
  "viso-dsl",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-vehicles"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-behavior",
  "viso-dsl",
@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-view"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso",
  "viso-behavior",
@@ -3048,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game-weather"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-behavior",
  "viso-dsl",
@@ -3058,7 +3058,7 @@ dependencies = [
 
 [[package]]
 name = "viso-glyph-a8"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "ttf-parser",
@@ -3066,7 +3066,7 @@ dependencies = [
 
 [[package]]
 name = "viso-gpu"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ash",
  "bitflags",
@@ -3092,18 +3092,18 @@ dependencies = [
 
 [[package]]
 name = "viso-gpu-abi"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bitflags",
 ]
 
 [[package]]
 name = "viso-handle"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "viso-image"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "gif",
@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "viso-latex"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ttf-parser",
  "viso",
@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "viso-lexer"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "icu_properties",
  "viso-diag",
@@ -3144,14 +3144,14 @@ dependencies = [
 
 [[package]]
 name = "viso-lsp"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-dsl",
 ]
 
 [[package]]
 name = "viso-macros"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "proc-macro2",
@@ -3164,7 +3164,7 @@ dependencies = [
 
 [[package]]
 name = "viso-map"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "miniz_oxide",
@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "viso-math"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "libm",
@@ -3189,7 +3189,7 @@ dependencies = [
 
 [[package]]
 name = "viso-media"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "jni-sys 0.4.1",
  "js-sys",
@@ -3209,7 +3209,7 @@ dependencies = [
 
 [[package]]
 name = "viso-package"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "sha2",
@@ -3217,7 +3217,7 @@ dependencies = [
 
 [[package]]
 name = "viso-pdf"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "miniz_oxide",
  "sha2",
@@ -3228,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "viso-platform"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -3265,7 +3265,7 @@ dependencies = [
 
 [[package]]
 name = "viso-project"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "toml_edit",
@@ -3274,7 +3274,7 @@ dependencies = [
 
 [[package]]
 name = "viso-render"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "criterion",
@@ -3298,14 +3298,14 @@ dependencies = [
 
 [[package]]
 name = "viso-rig"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-math",
 ]
 
 [[package]]
 name = "viso-runtime"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "viso-platform",
@@ -3313,14 +3313,14 @@ dependencies = [
 
 [[package]]
 name = "viso-schema"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-ende",
 ]
 
 [[package]]
 name = "viso-services"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
  "jni-sys 0.4.1",
@@ -3337,7 +3337,7 @@ dependencies = [
 
 [[package]]
 name = "viso-shader"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "naga",
  "viso-diag",
@@ -3348,11 +3348,11 @@ dependencies = [
 
 [[package]]
 name = "viso-spirv"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "viso-svg"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-ende",
  "viso-math",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "viso-terminal"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "viso",
@@ -3372,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "viso-text"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "criterion",
@@ -3391,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "viso-tooling"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "brotli",
  "flate2",
@@ -3414,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "viso-ui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "viso-ende",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "viso-ui-macros"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3439,7 +3439,7 @@ dependencies = [
 
 [[package]]
 name = "viso-view"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-behavior",
  "viso-dev-protocol",
@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "viso-webview"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "android-build",
  "block2 0.6.2",
@@ -3473,7 +3473,7 @@ dependencies = [
 
 [[package]]
 name = "viso-widgets"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "pulldown-cmark",
@@ -3483,7 +3483,7 @@ dependencies = [
 
 [[package]]
 name = "viso-woff2"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "brotli-decompressor",
  "rustybuzz",
@@ -3491,7 +3491,7 @@ dependencies = [
 
 [[package]]
 name = "viso-xr"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libloading",
  "viso-gpu",
@@ -4109,7 +4109,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "syn 2.0.119",

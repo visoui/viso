@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+description = "The viso command-line tool: create, run, check, test, package and deploy Viso apps."
+homepage.workspace = true
 
 # The `viso` command. Command handlers only orchestrate: the services come from
 # `viso-tooling`, the project model from `viso-project`, the compiler from

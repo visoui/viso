@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "A race kit for Viso games: tracks, gates, laps and standings."
+repository.workspace = true
+homepage.workspace = true
 
 # A race kit for a game: a track of gates in order, laps and the standings,
 # all in the world. A gameplay rule set, not an engine capability.

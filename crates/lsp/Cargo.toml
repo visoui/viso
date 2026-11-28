@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+description = "The formatter and language server for Viso .vs files."
+homepage.workspace = true
 
 [dependencies]
 viso-dsl = { workspace = true }

@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 include = ["src/**", "fonts/**", "tests/**", "Cargo.toml"]
+description = "LaTeX math layout and drawing for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # LaTeX math: a parser, a TeX layout driven by an OpenType MATH font, and
 # the formulas drawn as retained drawings, alone or inline in a text.

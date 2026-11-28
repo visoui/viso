@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The Viso .vs UI/DSL compiler."
+repository.workspace = true
+homepage.workspace = true
 
 # Viso DSL for `.vs` (section 9/Part XIV): tokenizer/CST/AST/HIR, type checker,
 # module graph, UI IR, hot-reload diff, state-migration metadata, source map,
@@ -39,13 +42,14 @@ icu_locale_fallback = { workspace = true }
 
 [dev-dependencies]
 # The runtime the integration tests mount, reload and drive compiled views in.
-viso-ui = { workspace = true }
-viso-view = { workspace = true, features = ["hot-reload", "vm"] }
+viso-ui = { path = "../ui" }
+viso-view = { path = "../view", default-features = false, features = ["hot-reload", "vm"] }
 viso-behavior = { workspace = true, features = ["dates"] }
 # The game the simulation-language checks and samples run, headless, and
-# the session a view reading a game runs.
-viso-game = { workspace = true }
-viso-game-view = { workspace = true }
+# the session a view reading a game runs. Both depend on this crate, so they
+# are named by path alone and left out of the published manifest.
+viso-game = { path = "../../extras/game/sim" }
+viso-game-view = { path = "../../extras/game/view" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = "0.7"

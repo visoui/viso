@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The Viso game runtime on a view: game sessions, viewport, 3D world and audio."
+repository.workspace = true
+homepage.workspace = true
 
 # The game runtime on a view: the session a view root runs, the
 # `GameViewport` widget, the World as a 3D scene, the audio on the app's

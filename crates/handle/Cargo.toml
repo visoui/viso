@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Native window and surface handle types shared across Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # LEAF, below viso-platform. A single shared vocabulary type: the OS-native
 # window handle, produced by viso-platform (`Window::raw_handle`) and consumed

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The runtime of a compiled Viso view."
+repository.workspace = true
+homepage.workspace = true
 
 # The runtime a compiled view's behavior runs in: a component instance on the
 # behavior VM, its states mirrored into the UI state store, and the node event

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Rigid-body physics for Viso games, backed by Box3D."
+repository.workspace = true
+homepage.workspace = true
 
 # Rigid-body physics for a game: Box3D as a server behind the game's
 # physics contract. A game that uses no rigid body never links it.

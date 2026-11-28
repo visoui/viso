@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "A weather kit for Viso games: rain, snow, fog and wind."
+repository.workspace = true
+homepage.workspace = true
 
 # A weather kit for a game: rain, snow, fog and wind easing to what the game
 # sets, or drawn from a seed, written to the stage's generic air inputs.

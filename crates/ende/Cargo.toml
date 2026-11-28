@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Viso's binary Encode/Decode infrastructure."
+repository.workspace = true
+homepage.workspace = true
 
 # LEAF, depends on no other viso-* crate. Viso-owned Encode/Decode
 # infrastructure: the binary wire format, a bounded decoder, a minimal JSON

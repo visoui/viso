@@ -1,10 +1,10 @@
 [package]
 name = "viso-box3d"
 version = "0.1.0"
-publish = false
 edition = "2021"
 license = "MIT"
 description = "Rust port of Box3D by Erin Catto (https://github.com/erincatto/box3d)"
+repository = "https://github.com/visoui/viso"
 
 [features]
 # C: BOX3D_DISABLE_SIMD — build the scalar fallback instead of SSE2/NEON.

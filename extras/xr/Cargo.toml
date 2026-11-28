@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "OpenXR headset support for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # OpenXR on the GLES or the Vulkan backend: a headset's session, a
 # swapchain per eye the renderer draws into (and its depth), each eye's

@@ -1,6 +1,8 @@
 //! Records the commit `viso` is built from, for `viso --version`:
 //! `VISO_GIT_COMMIT`, its first twelve hex digits, or `unknown` outside a git
-//! checkout.
+//! checkout. A published package names the commit it was packaged from in its
+//! `.cargo_vcs_info.json`, which wins over the git repository its unpacked
+//! source happens to sit in.
 
 use std::path::Path;
 use std::process::Command;
@@ -12,7 +14,12 @@ fn main() {
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
     };
-    let commit = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
+    let packaged = std::fs::read_to_string(".cargo_vcs_info.json")
+        .ok()
+        .and_then(|info| packaged_commit(&info));
+    let commit = packaged
+        .or_else(|| git(&["rev-parse", "--short=12", "HEAD"]))
+        .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=VISO_GIT_COMMIT={commit}");
 
     // Rebuilt when the checked-out commit moves.
@@ -26,4 +33,18 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+/// The first twelve hex digits of the `"sha1"` a `.cargo_vcs_info.json`
+/// records.
+fn packaged_commit(info: &str) -> Option<String> {
+    let at = info.find("\"sha1\"")?;
+    let rest = &info[at + 6..];
+    let start = rest.find('"')? + 1;
+    let sha: String = rest[start..]
+        .chars()
+        .take_while(char::is_ascii_hexdigit)
+        .take(12)
+        .collect();
+    (sha.len() == 12).then_some(sha)
 }

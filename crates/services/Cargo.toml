@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The OS services the Viso UI calls: launcher, haptics, app data and more."
+repository.workspace = true
+homepage.workspace = true
 
 # The core app services: opening URLs and haptic feedback, plus the app's
 # data directory. Cold paths, so trait objects are fine here; this OS logic

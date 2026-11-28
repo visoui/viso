@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The data contract between the Viso compiler and runtime."
+repository.workspace = true
+homepage.workspace = true
 
 # The data that crosses the compile boundary (ADR 0042): dirty classes, state
 # identity and values, roles, layout vocabulary, environment fields, resource

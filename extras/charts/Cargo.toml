@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Charts for Viso: line, area, bar, scatter, candlestick, pie, radar and more."
+repository.workspace = true
+homepage.workspace = true
 
 # Charts against axes (line, area, bar, scatter, candles, bubbles), round
 # charts, funnels, radars and sparklines, drawn by the UI's plot content.

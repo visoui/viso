@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Raster image decoding for Viso: PNG, JPEG, GIF, WebP, AVIF, BMP, ICO, QOI, EXR, HDR and KTX2."
+repository.workspace = true
+homepage.workspace = true
 
 # Raster images on the CPU: PNG/JPEG asset decode to premultiplied RGBA8, the
 # build-time conversion of an image to the texel format its target samples

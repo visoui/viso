@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The development link between the viso CLI and a running Viso app."
+repository.workspace = true
+homepage.workspace = true
 
 # The development link between `viso` (the CLI) and a dev runtime: the framed
 # host/runtime messages and the patch bundle they carry, the asset blobs, game

@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+description = "App packaging for the Viso tooling."
+homepage.workspace = true
 
 # The packager: wraps a built app for a target that
 # cannot run a bare executable — an iOS `.app`, an Android APK, a web bundle.

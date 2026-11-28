@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "A SPIR-V binary module writer."
+repository.workspace = true
+homepage.workspace = true
 
 # A SPIR-V module writer: instruction encoding, the module's sections in
 # their required order, interned types and constants, and function bodies

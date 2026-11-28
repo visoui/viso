@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "A small, statically specialized GPU RHI for Viso: Metal, Vulkan, D3D12, WebGPU and GLES."
+repository.workspace = true
+homepage.workspace = true
 
 # Thin GPU RHI (§17): device, queue, buffer, texture, sampler, pipeline,
 # bind group, command encoder, surface, fence. Backend is selected at

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The retained UI runtime of Viso: nodes, state, layout, input and semantics."
+repository.workspace = true
+homepage.workspace = true
 
 # UI runtime (§9/§14-16): NodeArena, component runtime, state slots, reactive
 # invalidation, layout, style, input/focus/gesture, semantics, animation,

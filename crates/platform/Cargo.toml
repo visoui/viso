@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The OS layer of Viso: windows, surfaces, input, lifecycle and native handles."
+repository.workspace = true
+homepage.workspace = true
 
 # BOTTOM OF DAG. viso-platform is a pure OS abstraction: window/surface,
 # raw pointer/keyboard/IME events, clipboard, cursor, system appearance,

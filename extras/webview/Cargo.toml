@@ -7,6 +7,8 @@ rust-version.workspace = true
 description = "A browser for Viso apps: the platform's web view shown over a node"
 keywords = ["viso", "webview", "browser", "web", "native"]
 readme = "README.md"
+repository.workspace = true
+homepage.workspace = true
 
 # Android: the Java half compiled into a dex the crate embeds.
 [build-dependencies]

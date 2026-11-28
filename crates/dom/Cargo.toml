@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The runtime of a Viso web-dom page."
+repository.workspace = true
+homepage.workspace = true
 
 # The `web-dom` runtime: a view's behavior on the behavior VM in the page the
 # browser lays out, which the page script keeps current. It knows no UI

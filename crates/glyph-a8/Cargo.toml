@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Exact A8 glyph coverage for Viso, rasterized or baked."
+repository.workspace = true
+homepage.workspace = true
 
 # LEAF, depends on no other viso-* crate. The exact A8 coverage of a glyph:
 # rasterized from its outline (`raster`), or read from a baked page that a build

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "UDP transports, a dedicated server and a relay for Viso game sessions."
+repository.workspace = true
+homepage.workspace = true
 
 # UDP transports for game sessions, a dedicated server and a relay: what
 # carries a session's packets, which `viso-game` makes and takes without

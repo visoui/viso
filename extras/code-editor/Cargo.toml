@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "A code editor widget for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # A code editor: a rope document edited with many cursors and an undo
 # history, highlighted through a token API (lexers for the common languages

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The text and font runtime of Viso: shaping, BiDi, line layout and glyph rasterization."
+repository.workspace = true
+homepage.workspace = true
 
 # Text/Font runtime: font manifest/resolve/format, fallback, shaping,
 # UAX-9/14/29 world-ready paragraph correctness, adaptive glyph representation

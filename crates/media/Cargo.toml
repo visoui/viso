@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Audio and video playback through the OS for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # Media through the OS: video played by each platform's own player, which
 # decodes in hardware, keeps sound and picture in step and drives the audio

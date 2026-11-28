@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
+description = "Project discovery, configuration and build identity for the Viso tooling."
+homepage.workspace = true
 
 # The project/config resolution model shared by the CLI, the language server and
 # any future Studio. It answers "what project am I in,

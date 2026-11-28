@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "An SVG parser producing a normalized vector document, for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # SVG input lane (§13): SVG bytes → parse → normalized vector document. SVG is
 # an input format, not a per-frame XML DOM renderer; parsing is a cold,

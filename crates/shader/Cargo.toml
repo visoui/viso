@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "The Viso shader compiler: .vs shaders to MSL, SPIR-V, HLSL, WGSL and GLSL."
+repository.workspace = true
+homepage.workspace = true
 
 # Shader compiler (§19): source -> parsed syntax -> typed IR -> validation ->
 # backend codegen. May share diagnostic/source infrastructure with the DSL

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "GPU formats and ABI types shared by the Viso GPU backends and shader compiler."
+repository.workspace = true
+homepage.workspace = true
 
 # The GPU ABI description (ADR 0042): instance layouts and schemas, the user
 # program ABI and code, resource descriptors, formats and typed handles. The

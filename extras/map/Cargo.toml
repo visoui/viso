@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "A vector map view for Viso."
+repository.workspace = true
+homepage.workspace = true
 
 # A vector map view: tiles of any source decoded and tessellated off the
 # loop thread into retained drawings, a camera that moves transform roots

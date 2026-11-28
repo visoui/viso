@@ -1256,7 +1256,7 @@ checksum = "7cc1186384beb7dd8eedea376413fd654937285ea6c9cfbb928dc3043ea4b606"
 
 [[package]]
 name = "viso-behavior"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "fixed_decimal",
  "icu_decimal",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "viso-dev-protocol"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-ende",
  "viso-gpu-abi",
@@ -1282,11 +1282,11 @@ dependencies = [
 
 [[package]]
 name = "viso-diag"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "viso-dsl"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "icu_locale_core",
  "icu_locale_fallback",
@@ -1304,11 +1304,11 @@ dependencies = [
 
 [[package]]
 name = "viso-ende"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "viso-fuzz"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
  "viso-behavior",
@@ -1326,7 +1326,7 @@ dependencies = [
 
 [[package]]
 name = "viso-game"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libm",
  "viso-behavior",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "viso-glyph-a8"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "ttf-parser",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "viso-gpu"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bitflags",
  "block2 0.6.2",
@@ -1367,18 +1367,18 @@ dependencies = [
 
 [[package]]
 name = "viso-gpu-abi"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bitflags",
 ]
 
 [[package]]
 name = "viso-handle"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "viso-image"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "gif",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "viso-lexer"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "icu_properties",
  "viso-diag",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "viso-macros"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1418,14 +1418,14 @@ dependencies = [
 
 [[package]]
 name = "viso-math"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "viso-platform"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "viso-render"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "miniz_oxide",
@@ -1473,28 +1473,28 @@ dependencies = [
 
 [[package]]
 name = "viso-rig"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-math",
 ]
 
 [[package]]
 name = "viso-runtime"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-platform",
 ]
 
 [[package]]
 name = "viso-schema"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-ende",
 ]
 
 [[package]]
 name = "viso-shader"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-diag",
  "viso-ende",
@@ -1504,11 +1504,11 @@ dependencies = [
 
 [[package]]
 name = "viso-spirv"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "viso-svg"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-ende",
  "viso-math",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "viso-text"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "icu_locale_core",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "viso-ui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-ende",
  "viso-math",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "viso-view"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "viso-behavior",
  "viso-dev-protocol",
