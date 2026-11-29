@@ -306,6 +306,12 @@ codes! {
         fix: "Fix the errors the Rust compiler reported; `rustc --explain <code>` explains a Rust error code.",
         commands: ["viso check"],
     }
+    BUILD_WEB_NO_FONTS = BUILD {
+        summary: "A web build packages no font, so its text does not draw.",
+        explanation: "A browser gives a WebGPU canvas no access to the system's fonts: `web-gpu` pages and `web-hybrid` islands draw text only in the faces the app packages, and `packaged_fonts!()` found none under `assets/`. The page loads and draws everything but its text. `web-dom` pages draw text in the browser's fonts and need none. The build still succeeds.",
+        fix: "Put the faces the app's text needs (with CJK and emoji ones if it shows them) under `assets/fonts/`, and call `cx.use_packaged_fonts(viso::packaged_fonts!())` in `Application::new`.",
+        commands: [],
+    }
     BUILD_PACKAGE = BUILD {
         summary: "The built app could not be packaged for its target.",
         explanation: "The executable was built, but wrapping it for its target (an app bundle, an APK, a web bundle) failed.",

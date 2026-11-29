@@ -283,6 +283,7 @@ ENV_IOS_HOST                  The iOS Simulator is on macOS only.
 ENV_XCODE                     Xcode is not installed or not the selected developer directory.
 ENV_XCODE_LICENSE             The Xcode license is not accepted.
 BUILD_FAILED                  `cargo build` failed.
+BUILD_WEB_NO_FONTS            A web build packages no font, so its text does not draw.
 BUILD_PACKAGE                 The built app could not be packaged for its target.
 PACKAGE_SIGNING               The package could not be signed as `--signing` asks.
 PACKAGE_UNSIGNED              The package is signed short of what its platform needs to install it elsewhere.

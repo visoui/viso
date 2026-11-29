@@ -30,9 +30,9 @@ use crate::delivery::{Plan, Platform, package};
 use crate::deploy;
 use crate::dev::cargo::RustScope;
 use crate::error::{
-    BUILD_FAILED, BUILD_PACKAGE, CLI_USAGE, ENV_BUILD_WRITE, ENV_CARGO, ENV_CARGO_MANIFEST,
-    ENV_DEVICE, ENV_LOCK_HELD, ENV_NO_EXECUTABLE, ENV_TOOL, INTERRUPTED, PACKAGE_ARCHIVE,
-    PACKAGE_SIGNING, SUCCESS,
+    BUILD_FAILED, BUILD_PACKAGE, BUILD_WEB_NO_FONTS, CLI_USAGE, ENV_BUILD_WRITE, ENV_CARGO,
+    ENV_CARGO_MANIFEST, ENV_DEVICE, ENV_LOCK_HELD, ENV_NO_EXECUTABLE, ENV_TOOL, INTERRUPTED,
+    PACKAGE_ARCHIVE, PACKAGE_SIGNING, SUCCESS,
 };
 use crate::interrupt;
 use crate::output::sayln;
@@ -324,6 +324,18 @@ pub(super) fn stage_loaded(
         &layout,
     ) {
         return Err(out.failure(ENV_BUILD_WRITE, &why, &[]));
+    }
+    if matches!(web_target, Target::WebGpu | Target::WebHybrid)
+        && build::fonts::whole_fonts(&project).is_ok_and(|fonts| fonts.is_empty())
+    {
+        out.warning(
+            BUILD_WEB_NO_FONTS,
+            &format!(
+                "`{}` packages no font under `assets/`, so its text will not draw in a browser",
+                web_target.as_str()
+            ),
+            &["a browser gives the page no system fonts: put the faces its text needs under `assets/fonts/`".to_owned()],
+        );
     }
     crate::delivery::metadata::add_schemes(&mut plan, &project);
     let image_target = delivery.as_ref().map_or(target, |delivery| delivery.target);
