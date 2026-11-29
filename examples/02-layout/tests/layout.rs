@@ -31,7 +31,10 @@ fn the_areas_sit_where_the_grid_puts_them() {
     );
     let (one, two) = (bounds(&app, "One"), bounds(&app, "Two"));
     assert!(header.y + header.height <= sidebar.y, "the header is above");
-    assert!(sidebar.x + sidebar.width <= one.x, "the content is right of the sidebar");
+    assert!(
+        sidebar.x + sidebar.width <= one.x,
+        "the content is right of the sidebar"
+    );
     assert!(footer.y >= one.y + one.height, "the footer is below");
     assert_eq!(one.y, two.y, "the cards share a line");
     assert!(two.x > one.x);

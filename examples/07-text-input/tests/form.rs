@@ -18,7 +18,10 @@ fn fill(app: &mut DrivenApp<App>, field: &str, text: &str) {
 }
 
 fn submit_disabled(app: &DrivenApp<App>) -> bool {
-    app.labelled("Create account").expect("the submit").state.disabled
+    app.labelled("Create account")
+        .expect("the submit")
+        .state
+        .disabled
 }
 
 #[test]

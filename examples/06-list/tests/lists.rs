@@ -29,7 +29,10 @@ fn a_row_is_added_and_removed_by_its_key() {
 fn the_virtual_list_mounts_only_the_rows_in_view() {
     let app = app();
     assert!(app.says("Row 0"));
-    assert!(!app.says("Row 9999"), "a row far out of view is not mounted");
+    assert!(
+        !app.says("Row 9999"),
+        "a row far out of view is not mounted"
+    );
     let rows = app
         .published()
         .expect("published")

@@ -14,7 +14,10 @@ fn a_fetch_lands_after_its_wait() {
     let mut app = app();
     assert!(app.says("Press Fetch."));
     assert!(app.click("Fetch"));
-    assert!(app.labelled("Fetching").is_some(), "the spinner shows while it waits");
+    assert!(
+        app.labelled("Fetching").is_some(),
+        "the spinner shows while it waits"
+    );
     app.settle(40);
     assert!(app.says("Simplicity is prerequisite for reliability."));
     assert!(app.says("1 fetched, 0 superseded"));
