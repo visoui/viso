@@ -663,15 +663,19 @@ impl SplatCloud {
         });
         // A large cloud's casters made off the frame's thread, cast once
         // they are done.
-        let mut casters = CastersMade::Done(None);
+        let made_here = |backend: &mut B| {
+            CastersMade::Done(casters::casters(&splats).map(|c| Casters::new(backend, c)))
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        if splats.len() > SORTED_IN_FRAME {
+        let casters = if splats.len() > SORTED_IN_FRAME {
             let of = splats.clone();
-            casters = CastersMade::Making(std::thread::spawn(move || casters::casters(&of)));
-        }
-        if let CastersMade::Done(made) = &mut casters {
-            *made = casters::casters(&splats).map(|c| Casters::new(backend, c));
-        }
+            CastersMade::Making(std::thread::spawn(move || casters::casters(&of)))
+        } else {
+            made_here(backend)
+        };
+        // A target with no threads makes them at once.
+        #[cfg(target_arch = "wasm32")]
+        let casters = made_here(backend);
         Some(SplatCloud {
             sorter: Sorter::new(splats.clone(), shading.clone()),
             splats,
@@ -693,6 +697,9 @@ impl SplatCloud {
     /// Its shadow casters, once they are made; `None` while they are
     /// made, or where none of its splats casts.
     pub(crate) fn casters<B: GpuBackend>(&mut self, backend: &mut B) -> Option<&Casters> {
+        // A target with no threads made them at once.
+        #[cfg(target_arch = "wasm32")]
+        let _ = backend;
         #[cfg(not(target_arch = "wasm32"))]
         if let CastersMade::Making(job) = &self.casters
             && job.is_finished()

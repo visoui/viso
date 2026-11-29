@@ -203,7 +203,8 @@ const SKY_HOLD: f32 = 0.999_85;
 /// How far a sky's sun may have turned from one the lane lit by, as the
 /// cosine of the angle, for that one's light to stand in while the turned
 /// sky's is made off the frame: about ten degrees. Past it the light is
-/// made at once.
+/// made at once. A target with no threads makes it at once.
+#[cfg(not(target_arch = "wasm32"))]
 const SKY_TURNING: f32 = 0.985;
 
 /// What names the environment of `sky` among the lane's kept ones.
