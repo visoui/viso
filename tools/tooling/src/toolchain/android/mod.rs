@@ -19,6 +19,7 @@
 
 pub mod catalog;
 pub mod components;
+pub mod mirror;
 
 use std::fs;
 use std::io;
@@ -202,25 +203,37 @@ pub enum InstallError {
 }
 
 /// Installs `component` into `home`'s SDK for `host`: its archive fetched
-/// by `transfer` and verified, unpacked into a staging directory, and moved
-/// into place. `progress` hears the bytes downloaded. The verified archive
-/// is deleted once installed.
+/// by `transfer` from the first of the repositories at `bases` that has it
+/// and verified, unpacked into a staging directory, and moved into place.
+/// `progress` hears the bytes downloaded. The verified archive is deleted
+/// once installed.
 pub fn install(
     home: &Home,
     component: &Component,
     host: Host,
+    bases: &[&str],
     transfer: &dyn Transfer,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(), InstallError> {
     let archive = component.archive(host).ok_or(InstallError::Host)?;
-    let url = component.url(archive);
-    let pinned = download::Pinned {
-        url: &url,
-        size: archive.size,
-        sha1: &archive.sha1,
-    };
     let cached = home.downloads().join(&*archive.file);
-    download::fetch(&pinned, &cached, transfer, progress).map_err(InstallError::Download)?;
+    let mut fetched = Err(Failure::Transfer(
+        "no repository to download from".to_owned(),
+    ));
+    for base in bases {
+        let url = component.url(base, archive);
+        let pinned = download::Pinned {
+            url: &url,
+            size: archive.size,
+            sha1: &archive.sha1,
+        };
+        fetched = download::fetch(&pinned, &cached, transfer, progress);
+        // Only a repository that could not be reached gives way to the next.
+        if !matches!(fetched, Err(Failure::Transfer(_))) {
+            break;
+        }
+    }
+    fetched.map_err(InstallError::Download)?;
     let unpack = |why: io::Error| InstallError::Unpack(format!("{}: {why}", archive.file));
     let sdk = home.sdk();
     let staging = sdk.join(".staging").join(format!(
@@ -442,7 +455,15 @@ mod tests {
         let home = Home::at(dir.join("home"));
         let local = Local::new(dir.join("remote"));
         assert!(!installed(&home.sdk(), &ndk));
-        install(&home, &ndk, Host::LinuxX64, &local, &mut |_| {}).unwrap();
+        install(
+            &home,
+            &ndk,
+            Host::LinuxX64,
+            &[mirror::GOOGLE],
+            &local,
+            &mut |_| {},
+        )
+        .unwrap();
         let root = home.sdk().join("ndk/1.0");
         assert!(
             root.join("toolchains/llvm/prebuilt/host/bin/clang")
@@ -570,7 +591,15 @@ mod tests {
         .unwrap();
         let home = Home::at(dir.join("home"));
         let local = Local::new(dir.join("remote"));
-        let error = install(&home, &ndk, Host::MacArm, &local, &mut |_| {}).unwrap_err();
+        let error = install(
+            &home,
+            &ndk,
+            Host::MacArm,
+            &[mirror::GOOGLE],
+            &local,
+            &mut |_| {},
+        )
+        .unwrap_err();
         assert!(
             matches!(error, InstallError::Download(Failure::Integrity(_))),
             "{error:?}"
@@ -588,10 +617,12 @@ mod tests {
         let home = Home::at(dir.join("home"));
         let host = Host::current().expect("a supported host");
         let tools = &super::components::SHARED[0];
+        // From the mirror, verified against the pins Google's manifest gives.
         install(
             &home,
             tools,
             host,
+            &[mirror::TENCENT],
             &crate::toolchain::download::Curl,
             &mut |_| {},
         )
@@ -605,7 +636,7 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stdout).contains("Android Debug Bridge"));
         let xml = crate::toolchain::download::text(
-            SDK_LICENSE.manifest,
+            &format!("{}{}", mirror::GOOGLE, SDK_LICENSE.manifest),
             &crate::toolchain::download::Curl,
         )
         .unwrap();

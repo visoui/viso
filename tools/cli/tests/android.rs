@@ -60,8 +60,8 @@ fn seed_catalog(home: &Path) {
             )
         })
         .collect();
-    fs::write(dir.join("repository2-3.xml"), repository).unwrap();
-    fs::write(dir.join("sys-img2-3.xml"), images).unwrap();
+    fs::write(dir.join("repository2-4.xml"), repository).unwrap();
+    fs::write(dir.join("sys-img2-4.xml"), images).unwrap();
     fs::write(
         dir.join("android.json"),
         r#"[{"cycle":"17","apiVersion":"37","eol":false},{"cycle":"16","apiVersion":"36","eol":false}]"#,

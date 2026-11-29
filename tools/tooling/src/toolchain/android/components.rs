@@ -10,10 +10,12 @@ use std::borrow::Cow;
 
 use viso_package::android::Abi;
 
-/// Where the SDK packages are published.
-pub const REPOSITORY: &str = "https://dl.google.com/android/repository/";
-/// Where the Google APIs system images are published.
-pub const GOOGLE_APIS: &str = "https://dl.google.com/android/repository/sys-img/google_apis/";
+/// Where the SDK packages are published, under a repository root
+/// ([`super::mirror`]).
+pub const REPOSITORY: &str = "";
+/// Where the Google APIs system images are published, under a repository
+/// root.
+pub const GOOGLE_APIS: &str = "sys-img/google_apis/";
 
 /// A host the SDK publishes tools for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +78,7 @@ pub struct Component {
     pub revision: Cow<'static, str>,
     /// What it is, for a reader.
     pub title: &'static str,
-    /// The repository its archives are under.
+    /// The directory its archives are under, relative to a repository root.
     pub repository: &'static str,
     /// The license its archives are under.
     pub license: License,
@@ -97,9 +99,9 @@ impl Component {
         self.path.replace(';', "/")
     }
 
-    /// The URL of `archive`.
-    pub fn url(&self, archive: &Archive) -> String {
-        format!("{}{}", self.repository, archive.file)
+    /// The URL of `archive` in the repository at `base`.
+    pub fn url(&self, base: &str, archive: &Archive) -> String {
+        format!("{base}{}{}", self.repository, archive.file)
     }
 
     /// Whether the archive's path `relative` (under its top directory) is
@@ -120,18 +122,19 @@ impl Component {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct License {
     pub id: &'static str,
+    /// The manifest, relative to a repository root.
     pub manifest: &'static str,
 }
 
 pub const SDK_LICENSE: License = License {
     id: "android-sdk-license",
-    manifest: "https://dl.google.com/android/repository/repository2-3.xml",
+    manifest: "repository2-4.xml",
 };
 
 /// The license of the Arm system images.
 pub const ARM_LICENSE: License = License {
     id: "android-sdk-arm-dbt-license",
-    manifest: "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml",
+    manifest: "sys-img/google_apis/sys-img2-4.xml",
 };
 
 /// A tested API level and what it adds to the shared components.
@@ -480,7 +483,7 @@ mod tests {
         );
         assert_eq!(image.license, ARM_LICENSE);
         assert_eq!(
-            image.url(&image.archives[0]),
+            image.url(super::super::mirror::GOOGLE, &image.archives[0]),
             "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-36_r07.zip"
         );
     }

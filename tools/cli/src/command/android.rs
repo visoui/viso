@@ -11,6 +11,7 @@
 //! a profile's running emulator when one is named, with its arguments as
 //! they are.
 
+use std::cell::OnceCell;
 use std::io::Write as _;
 use std::process::Command;
 use std::time::Duration;
@@ -33,6 +34,7 @@ use crate::output::{Output, human::size};
 use crate::process::Launch;
 use crate::toolchain::android::catalog::{self, Catalog, Level, Source};
 use crate::toolchain::android::components::{Component, Host, License};
+use crate::toolchain::android::mirror;
 use crate::toolchain::android::{self as toolchain, Home, InstallError, installed};
 use crate::toolchain::download::{self, Curl, Failure};
 
@@ -272,6 +274,11 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
                 Source::Cached(age) => w.uint(age.as_secs()),
                 Source::Tested => w.null(),
             }
+            w.name("repository");
+            match &catalog.repository {
+                Some(base) => w.string(base),
+                None => w.null(),
+            }
             w.name("failure");
             match &catalog.failure {
                 Some(why) => w.string(why),
@@ -359,13 +366,16 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
                 text.push_str(line.trim_end());
                 text.push('\n');
             }
+            let from = catalog
+                .repository
+                .as_deref()
+                .map_or_else(String::new, |base| format!(" ({})", mirror::host(base)));
             text.push_str(&match catalog.source {
-                Source::Fetched => {
-                    "\nfrom the Android repository, read now; `tested` levels are the sets Viso is tested with\n"
-                        .to_owned()
-                }
+                Source::Fetched => format!(
+                    "\nfrom the Android repository{from}, read now; `tested` levels are the sets Viso is tested with\n"
+                ),
                 Source::Cached(age) => format!(
-                    "\nfrom the Android repository, read {} ago; `tested` levels are the sets Viso is tested with\n",
+                    "\nfrom the Android repository{from}, read {} ago; `tested` levels are the sets Viso is tested with\n",
                     ago(age)
                 ),
                 Source::Tested => {
@@ -505,7 +515,11 @@ pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> 
                 licenses.push(component.license);
             }
         }
-        if let Err(code) = consent(out, &home, &licenses, args.accept_licenses) {
+        // The repositories to read, in order: asked once, and only when
+        // something is read.
+        let bases = OnceCell::new();
+        let bases = || *bases.get_or_init(|| mirror::bases(&Curl));
+        if let Err(code) = consent(out, &home, &licenses, args.accept_licenses, &bases) {
             return code;
         }
         // From here on the first Ctrl-C stops the download or unpack at
@@ -521,7 +535,7 @@ pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> 
             ),
         );
         for component in &missing {
-            if let Err(code) = install_one(out, &home, component, host) {
+            if let Err(code) = install_one(out, &home, component, host, &bases()) {
                 return code;
             }
             fresh.push(&*component.path);
@@ -720,7 +734,13 @@ pub fn remove(_: &Context<'_>, args: &AndroidRemoveArgs, out: &mut Output) -> u8
 
 /// Has each of `licenses` accepted: by `--accept-licenses`, or by the user
 /// at a terminal after reading it. Nothing is downloaded without.
-fn consent(out: &mut Output, home: &Home, licenses: &[License], accept: bool) -> Result<(), u8> {
+fn consent(
+    out: &mut Output,
+    home: &Home,
+    licenses: &[License],
+    accept: bool,
+    bases: &dyn Fn() -> [&'static str; 2],
+) -> Result<(), u8> {
     for license in licenses {
         if !accept && !crate::device::can_ask(out) {
             return Err(out.failure_next(
@@ -736,15 +756,20 @@ fn consent(out: &mut Output, home: &Home, licenses: &[License], accept: bool) ->
                 &[],
             ));
         }
-        let text = download::text(license.manifest, &Curl)
-            .ok()
-            .and_then(|xml| toolchain::license_text(&xml, license));
+        let text = bases().iter().find_map(|base| {
+            download::text(&format!("{base}{}", license.manifest), &Curl)
+                .ok()
+                .and_then(|xml| toolchain::license_text(&xml, license))
+        });
         let Some(text) = text else {
+            let hosts: Vec<&str> = bases().iter().map(|base| mirror::host(base)).collect();
             return Err(out.failure(
                 ENV_DOWNLOAD,
                 &format!(
-                    "cannot read the license `{}` from {}",
-                    license.id, license.manifest
+                    "cannot read the license `{}` from {} on {}",
+                    license.id,
+                    license.manifest,
+                    hosts.join(" or ")
                 ),
                 &[],
             ));
@@ -781,7 +806,13 @@ fn consent(out: &mut Output, home: &Home, licenses: &[License], accept: bool) ->
 
 /// Downloads and installs `component`, its progress on a live line at a
 /// terminal and as `progress` events at most once a second.
-fn install_one(out: &mut Output, home: &Home, component: &Component, host: Host) -> Result<(), u8> {
+fn install_one(
+    out: &mut Output,
+    home: &Home,
+    component: &Component,
+    host: Host,
+    bases: &[&str],
+) -> Result<(), u8> {
     let Some(archive) = component.archive(host) else {
         return Err(out.failure(
             ENV_ANDROID_SDK,
@@ -807,7 +838,7 @@ fn install_one(out: &mut Output, home: &Home, component: &Component, host: Host)
             ),
         );
     };
-    let result = toolchain::install(home, component, host, &Curl, &mut progress);
+    let result = toolchain::install(home, component, host, bases, &Curl, &mut progress);
     out.settle();
     match result {
         Ok(()) => {

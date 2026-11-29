@@ -6,6 +6,9 @@
 //! as one in it. endoflife.date names each level's Android release and when
 //! its support ended.
 //!
+//! The manifests (schema 2-4) are read from Google's repository or Tencent
+//! Cloud's mirror of it, whichever [`mirror`] puts first and answers.
+//!
 //! The manifests are kept under `~/.viso/android/catalog/`: a fetch that
 //! fails, or `--offline`, falls back to the last ones fetched, and with none
 //! the tested levels alone are listed.
@@ -18,18 +21,22 @@ use std::time::{Duration, SystemTime};
 use viso_ende::JsonValue;
 use viso_package::android::{Abi, MIN_API};
 
-use super::Home;
 use super::components::{
     APIS, ARM_LICENSE, Api, Archive, Component, GOOGLE_APIS, Host, Hosts, License, PLATFORM_KEEP,
     REPOSITORY, SDK_LICENSE, SHARED,
 };
+use super::{Home, mirror};
 use crate::toolchain::download::{self, Failure, Transfer};
 
-/// The SDK repository: platforms, tools and the emulator.
-pub const REPOSITORY_MANIFEST: &str = "https://dl.google.com/android/repository/repository2-3.xml";
-/// The Google APIs system images.
-pub const IMAGES_MANIFEST: &str =
-    "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml";
+/// The SDK repository's manifest: platforms, tools and the emulator,
+/// relative to a repository root ([`mirror`]).
+pub const REPOSITORY_MANIFEST: &str = "repository2-4.xml";
+/// The Google APIs system images' manifest.
+pub const IMAGES_MANIFEST: &str = "sys-img/google_apis/sys-img2-4.xml";
+/// The cache's note of the repository root the manifests came from.
+const SERVED: &str = "repository.txt";
+/// Cached manifests of an older schema, removed once newer ones are kept.
+const STALE: [&str; 2] = ["repository2-3.xml", "sys-img2-3.xml"];
 /// The Android releases and their support dates.
 pub const RELEASES: &str = "https://endoflife.date/api/android.json";
 
@@ -114,6 +121,8 @@ pub enum Source {
 pub struct Catalog {
     pub levels: Vec<Level>,
     pub source: Source,
+    /// The repository root its manifests came from.
+    pub repository: Option<String>,
     /// Why the repository was not read, when a fetch was asked for and failed.
     pub failure: Option<String>,
 }
@@ -124,6 +133,7 @@ impl Catalog {
         Catalog {
             levels: APIS.iter().map(|api| Level::tested(api, abi)).collect(),
             source: Source::Tested,
+            repository: None,
             failure: None,
         }
     }
@@ -142,7 +152,8 @@ impl Catalog {
 
 /// The catalog for this machine's `abi`: the manifests cached under `home`
 /// when younger than `fresh` or when `offline`, else fetched by `transfer`
-/// and cached, falling back to the cached ones when the fetch fails.
+/// from the first repository of [`mirror::bases`] that answers and cached,
+/// falling back to the cached ones when no repository does.
 pub fn load(
     home: &Home,
     abi: Abi,
@@ -171,35 +182,53 @@ pub fn load(
         Catalog {
             levels: parse(&repository, &images, releases.as_deref(), abi),
             source: Source::Cached(age),
+            repository: cached(SERVED).map(|base| base.trim().to_owned()),
             failure,
         }
     };
     if offline || age.is_some_and(|age| age < fresh) {
         return from_cache(None);
     }
-    let fetched = download::text(REPOSITORY_MANIFEST, transfer)
-        .and_then(|repository| Ok((repository, download::text(IMAGES_MANIFEST, transfer)?)));
-    let (repository, images) = match fetched {
-        Ok(both) => both,
-        Err(failure) => return from_cache(Some(describe(&failure))),
+    let mut failures = Vec::new();
+    let mut fetched = None;
+    for base in mirror::bases(transfer) {
+        let read = |manifest: &str| download::text(&format!("{base}{manifest}"), transfer);
+        match read(REPOSITORY_MANIFEST).and_then(|r| Ok((r, read(IMAGES_MANIFEST)?))) {
+            Ok(both) => {
+                fetched = Some((base, both));
+                break;
+            }
+            Err(failure) => {
+                failures.push(format!("{}: {}", mirror::host(base), describe(&failure)))
+            }
+        }
+    }
+    let Some((base, (repository, images))) = fetched else {
+        return from_cache(Some(failures.join("; ")));
     };
     // The release names are a nicety: without them the levels still list.
     let releases = download::text(RELEASES, transfer)
         .ok()
         .or_else(|| cached(file_name(RELEASES)));
     let _ = fs::create_dir_all(&dir);
-    for (url, text) in [
-        (REPOSITORY_MANIFEST, Some(&repository)),
-        (IMAGES_MANIFEST, Some(&images)),
-        (RELEASES, releases.as_ref()),
+    let served = base.to_owned();
+    for (name, text) in [
+        (file_name(REPOSITORY_MANIFEST), Some(&repository)),
+        (file_name(IMAGES_MANIFEST), Some(&images)),
+        (file_name(RELEASES), releases.as_ref()),
+        (SERVED, Some(&served)),
     ] {
         if let Some(text) = text {
-            let _ = crate::atomic::write(&dir.join(file_name(url)), text.as_bytes());
+            let _ = crate::atomic::write(&dir.join(name), text.as_bytes());
         }
+    }
+    for stale in STALE {
+        let _ = fs::remove_file(dir.join(stale));
     }
     Catalog {
         levels: parse(&repository, &images, releases.as_deref(), abi),
         source: Source::Fetched,
+        repository: Some(served),
         failure: None,
     }
 }
@@ -608,8 +637,8 @@ mod tests {
         assert_eq!(newest.android.as_deref(), Some("17"));
         assert!(!newest.tested && newest.emulator.is_none());
         assert_eq!(
-            newest.image.url(&newest.image.archives[0]),
-            "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-37.2_r02.zip"
+            newest.image.url(mirror::TENCENT, &newest.image.archives[0]),
+            "https://mirrors.cloud.tencent.com/AndroidSDK/sys-img/google_apis/arm64-v8a-37.2_r02.zip"
         );
         assert_eq!(newest.image.license, ARM_LICENSE);
         assert_eq!(newest.platform.dir(), "platforms/android-37.2");
@@ -640,6 +669,7 @@ mod tests {
         let catalog = Catalog {
             levels,
             source: Source::Fetched,
+            repository: None,
             failure: None,
         };
         assert_eq!(catalog.find("37").map(|l| l.api.as_str()), Some("37.0"));
@@ -690,8 +720,8 @@ mod tests {
         assert!(none.failure.is_some());
 
         let (repository, images) = manifests();
-        fs::write(dir.join("remote/repository2-3.xml"), &repository).unwrap();
-        fs::write(dir.join("remote/sys-img2-3.xml"), &images).unwrap();
+        fs::write(dir.join("remote/repository2-4.xml"), &repository).unwrap();
+        fs::write(dir.join("remote/sys-img2-4.xml"), &images).unwrap();
         fs::write(dir.join("remote/android.json"), RELEASES_JSON).unwrap();
         let fetched = load(&home, Abi::Arm64, &local, false, Duration::ZERO);
         assert_eq!(fetched.source, Source::Fetched);
@@ -713,6 +743,53 @@ mod tests {
         let offline = load(&home, Abi::Arm64, &local, true, Duration::ZERO);
         assert!(matches!(offline.source, Source::Cached(_)));
         assert_eq!(local.calls.get(), calls, "offline fetches nothing");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A network on which Google's repository cannot be reached.
+    struct NoGoogle(Local);
+
+    impl Transfer for NoGoogle {
+        fn fetch(
+            &self,
+            url: &str,
+            part: &std::path::Path,
+            limit: u64,
+            progress: &mut dyn FnMut(u64),
+        ) -> Result<(), Failure> {
+            if url.starts_with(mirror::GOOGLE) {
+                return Err(Failure::Transfer(format!("cannot reach `{url}`")));
+            }
+            self.0.fetch(url, part, limit, progress)
+        }
+
+        fn pause(&self, _: u32) {}
+    }
+
+    #[test]
+    fn an_unreachable_repository_gives_way_to_the_mirror() {
+        let dir = scratch("mirror");
+        let home = Home::at(dir.join("home"));
+        let (repository, images) = manifests();
+        fs::write(dir.join("remote/repository2-4.xml"), &repository).unwrap();
+        fs::write(dir.join("remote/sys-img2-4.xml"), &images).unwrap();
+        let catalog = load(
+            &home,
+            Abi::Arm64,
+            &NoGoogle(Local::new(dir.join("remote"))),
+            false,
+            Duration::ZERO,
+        );
+        assert_eq!(catalog.source, Source::Fetched, "{:?}", catalog.failure);
+        assert_eq!(catalog.repository.as_deref(), Some(mirror::TENCENT));
+        let cached = load(
+            &home,
+            Abi::Arm64,
+            &Local::new(dir.clone()),
+            true,
+            Duration::ZERO,
+        );
+        assert_eq!(cached.repository.as_deref(), Some(mirror::TENCENT), "kept");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -747,6 +824,7 @@ mod tests {
             &home,
             &untested.platform,
             host,
+            &mirror::bases(&download::Curl),
             &download::Curl,
             &mut |_| {},
         )
