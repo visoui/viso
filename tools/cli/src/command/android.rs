@@ -165,6 +165,10 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
     let host = Host::current();
     let default = home.default_api();
     let sdk = toolchain::sdk().ok();
+    let images = sdk
+        .as_ref()
+        .map(|sdk| emulator::system_images(sdk, abi))
+        .unwrap_or_default();
     let rows: Vec<(&Api, Status)> = APIS
         .iter()
         .map(|api| (api, status(&home, api, abi)))
@@ -215,14 +219,27 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
                 w.end_object();
             }
             w.end_array();
+            w.name("images");
+            w.begin_array();
+            for image in &images {
+                w.begin_object();
+                w.name("api");
+                w.string(&image.api);
+                w.name("system_image");
+                w.string(&format!("{}/{}", image.tag, abi.as_str()));
+                w.end_object();
+            }
+            w.end_array();
             w.end_object();
         },
         || {
-            if rows.is_empty() {
-                return "no Android API level is installed; `viso android list` shows those that can be\n"
-                    .to_owned();
-            }
-            let mut text = String::from("API   ANDROID   STATUS      SYSTEM IMAGE              DEFAULT\n");
+            let mut text = if rows.is_empty() {
+                String::from(
+                    "no Android API level is installed; `viso android list` shows those that can be\n",
+                )
+            } else {
+                String::from("API   ANDROID   STATUS      SYSTEM IMAGE              DEFAULT\n")
+            };
             for (api, status) in &rows {
                 let mark = if default == Some(api.level) { "*" } else { "" };
                 text.push_str(&format!(
@@ -233,13 +250,41 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
                     api.image_name(abi),
                 ));
             }
-            if let Some(sdk) = &sdk {
-                text.push_str(&format!(
-                    "\nSDK {} ({})\n",
-                    sdk.root.display(),
-                    sdk.origin.describe()
-                ));
+            let Some(sdk) = &sdk else {
+                return text;
+            };
+            text.push_str(&format!(
+                "\nSDK {} ({})\n",
+                sdk.root.display(),
+                sdk.origin.describe()
+            ));
+            if sdk.origin == SdkOrigin::Viso {
+                return text;
             }
+            // Another SDK is in use: the levels above are Viso's own, so name
+            // the images new emulator profiles can actually be made on.
+            if images.is_empty() {
+                text.push_str("no system image is installed in it\n");
+            } else {
+                text.push_str("API     SYSTEM IMAGE\n");
+                for image in &images {
+                    text.push_str(&format!(
+                        "{:<7} {}/{}\n",
+                        image.api,
+                        image.tag,
+                        abi.as_str()
+                    ));
+                }
+            }
+            let switch = match sdk.origin {
+                SdkOrigin::Variable(name) => format!("unset `{name}` to use Viso's"),
+                _ => "`viso android use <API>` switches to Viso's".to_owned(),
+            };
+            text.push_str(&format!(
+                "\nnote: the levels above are those `viso android use` installs into {}; \
+                 builds and new emulator profiles use the SDK above ({switch})\n",
+                home.sdk().display()
+            ));
             text
         },
     );

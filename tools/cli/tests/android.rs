@@ -58,6 +58,62 @@ fn a_fresh_machine_lists_every_level_available_and_none_default() {
 }
 
 #[test]
+fn another_sdk_in_use_lists_the_system_images_it_has() {
+    let home = home("list-other-sdk");
+    let sdk = home.join("other-sdk");
+    for dir in [
+        "ndk/28.0.0/toolchains/llvm/prebuilt/host/bin",
+        "build-tools/36.0.0",
+        "platforms/android-37.0",
+        "system-images/android-37.0/google_apis_playstore_ps16k/arm64-v8a",
+        "system-images/android-37.0/google_apis_playstore_ps16k/x86_64",
+        "system-images/android-35/google_apis/arm64-v8a",
+        "system-images/android-35/google_apis/x86_64",
+    ] {
+        fs::create_dir_all(sdk.join(dir)).unwrap();
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_viso"))
+            .args(args)
+            .current_dir(&home)
+            .env("VISO_HOME", &home)
+            .env("HOME", &home)
+            .env("ANDROID_HOME", &sdk)
+            .env_remove("ANDROID_SDK_ROOT")
+            .env_remove("ANDROID_NDK_HOME")
+            .env_remove("CI")
+            .output()
+            .unwrap()
+    };
+    let out = run(&["android", "list"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let shown = text(&out.stdout);
+    assert!(shown.contains("(from `ANDROID_HOME`)"), "{shown}");
+    let images: Vec<&str> = shown
+        .lines()
+        .skip_while(|l| !l.starts_with("API     SYSTEM IMAGE"))
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .collect();
+    assert_eq!(images.len(), 2, "{shown}");
+    assert!(
+        images[0].starts_with("37.0    google_apis_playstore_ps16k/"),
+        "{shown}"
+    );
+    assert!(images[1].starts_with("35      google_apis/"), "{shown}");
+    assert!(
+        shown.contains("unset `ANDROID_HOME` to use Viso's"),
+        "{shown}"
+    );
+
+    let json = text(&run(&["android", "list", "--json"]).stdout);
+    assert!(
+        json.contains(r#""images":[{"api":"37.0","system_image":"google_apis_playstore_ps16k/"#),
+        "{json}"
+    );
+}
+
+#[test]
 fn use_refuses_an_unsupported_level_offline_and_without_consent() {
     let home = home("use");
     let out = viso(&home, &["android", "use", "21"]);
