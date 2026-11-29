@@ -1,0 +1,12 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"tasks","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"clean_title","kind":"fn","params":[{"name":"raw","ty":"String"}],"ret":{"Option":"String"},"capabilities":[],"thread":"any","deterministic":true,"pure":true,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"cross_platform","presentation":false,"debug_draw":false}
+      ],
+      "types": []
+    }
+  ]
+}

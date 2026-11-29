@@ -77,7 +77,7 @@ Arguments:
   <PATH>  The directory to create the project in, made with its parents when missing; `.` for the current one
 
 Options:
-      --template <NAME>   What the project starts as [default: app] [possible values: app, game, web, library]
+      --template <NAME>   What the project starts as [default: app] [possible values: app, game, web, library, workspace]
       --name <NAME>       The package name; the directory's name when omitted
       --edition <YEAR>    The Rust edition the package is written in [default: 2024] [possible values: 2021, 2024]
       --no-git            Do not make the directory a Git repository

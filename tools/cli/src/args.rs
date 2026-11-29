@@ -429,6 +429,9 @@ pub enum Template {
     Web,
     /// Components for other apps to mount, with no binary.
     Library,
+    /// An app at the root of a Cargo workspace, with its domain in a crate
+    /// of its own that the views call.
+    Workspace,
 }
 
 impl Template {
@@ -439,6 +442,7 @@ impl Template {
             Template::Game => "game",
             Template::Web => "web",
             Template::Library => "library",
+            Template::Workspace => "workspace",
         }
     }
 }

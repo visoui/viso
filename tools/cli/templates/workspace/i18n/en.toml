@@ -1,0 +1,7 @@
+[app]
+title = "Tasks"
+new = "What needs doing?"
+field = "New task"
+add = "Add"
+empty = "A task needs a title."
+left = "{count, plural, =0 {All done} one {# task left} other {# tasks left}}"

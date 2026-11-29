@@ -1,0 +1,19 @@
+[package]
+name = "{name}-core"
+version = "0.1.0"
+edition = "{edition}"
+
+# The app's domain in plain Rust, and the native library its views call. The
+# facade comes without its default features, so the app alone picks them.
+[dependencies]
+viso = { workspace = true }
+
+# Its tests build the facade on their own, with the app's desktop features.
+[dev-dependencies]
+viso = { workspace = true, features = ["desktop", "native-vulkan", "rasterizer", "complex-line-break"] }
+
+# The views find the library through this table: `natives.json` describes it
+# to the tools that compile `.vs` without building Rust, `NATIVES` is it.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"

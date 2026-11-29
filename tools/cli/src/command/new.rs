@@ -136,6 +136,36 @@ const LIBRARY_FILES: &[File] = &[
     File::verbatim("i18n/en.toml", template!("library/i18n/en.toml")),
 ];
 
+const WORKSPACE_FILES: &[File] = &[
+    File::filled("Cargo.toml", template!("workspace/Cargo.toml.in")),
+    File::filled("Viso.toml", template!("app/Viso.toml")),
+    GITIGNORE,
+    MAIN,
+    APP,
+    File::verbatim("src/app.vs", template!("workspace/src/app.vs")),
+    File::verbatim("i18n/en.toml", template!("workspace/i18n/en.toml")),
+    File::verbatim(
+        "tests/ui/tasks.tape",
+        template!("workspace/tests/ui/tasks.tape"),
+    ),
+    File::filled(
+        "crates/core/Cargo.toml",
+        template!("workspace/crates/core/Cargo.toml.in"),
+    ),
+    File::verbatim(
+        "crates/core/natives.json",
+        template!("workspace/crates/core/natives.json"),
+    ),
+    File::verbatim(
+        "crates/core/src/lib.rs",
+        template!("workspace/crates/core/src/lib.rs"),
+    ),
+    File::verbatim(
+        "crates/core/src/tasks.rs",
+        template!("workspace/crates/core/src/tasks.rs"),
+    ),
+];
+
 /// The directories every project starts with, empty, parents first:
 /// `assets/fonts/` takes the faces the app packages, and while it holds none
 /// text draws in the platform's fonts.
@@ -147,6 +177,7 @@ fn files(template: Template) -> &'static [File] {
         Template::Game => GAME_FILES,
         Template::Web => WEB_FILES,
         Template::Library => LIBRARY_FILES,
+        Template::Workspace => WORKSPACE_FILES,
     }
 }
 
@@ -157,6 +188,7 @@ fn next(template: Template) -> &'static [&'static str] {
         Template::Game => &["viso run", "viso test game"],
         Template::Web => &["viso serve", "viso test"],
         Template::Library => &["viso check", "viso test"],
+        Template::Workspace => &["viso run", "viso test", "cargo test --workspace"],
     }
 }
 
@@ -296,6 +328,7 @@ fn article(template: Template) -> &'static str {
         Template::Game => "the game",
         Template::Web => "the web app",
         Template::Library => "the library",
+        Template::Workspace => "the app",
     }
 }
 
@@ -816,6 +849,7 @@ mod tests {
             Template::Game,
             Template::Web,
             Template::Library,
+            Template::Workspace,
         ] {
             let paths: Vec<&str> = files(template).iter().map(|f| f.path).collect();
             for needed in ["Cargo.toml", "Viso.toml", ".gitignore", "i18n/en.toml"] {

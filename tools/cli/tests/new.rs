@@ -56,7 +56,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-const TEMPLATES: [&str; 4] = ["app", "game", "web", "library"];
+const TEMPLATES: [&str; 5] = ["app", "game", "web", "library", "workspace"];
 
 #[test]
 fn an_app_has_its_files_and_says_what_to_run_next() {
@@ -381,5 +381,15 @@ fn every_template_builds_and_passes_its_tests() {
             _ => 1,
         };
         assert_eq!(passed, expected, "{template}: {json}");
+        if template == "workspace" {
+            // The domain crate's own tests: its rules and its schema.
+            let out = Command::new(env!("CARGO"))
+                .args(["test", "--offline", "-p", "workspace-core"])
+                .current_dir(&root)
+                .env("CARGO_TARGET_DIR", &target)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "core: {}", stderr(&out));
+        }
     }
 }

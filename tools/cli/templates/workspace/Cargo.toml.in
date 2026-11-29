@@ -1,0 +1,29 @@
+[package]
+name = "{name}"
+version = "0.1.0"
+edition = "{edition}"
+
+# `viso build <device-target>` turns the defaults off for an embedded board,
+# which keeps the facade's `kms` and its profile's backend, and adds back the
+# glyph rasterizer and the Thai/Lao/Khmer/Myanmar line breaking it needs.
+[features]
+default = ["viso/desktop", "viso/native-vulkan", "viso/rasterizer", "viso/complex-line-break"]
+
+[dependencies]
+viso = { workspace = true }
+# The app's domain: its views import the native library it carries.
+{name}-core = { path = "crates/core" }
+
+# The app is the workspace's root package; each crate under `crates/` is a
+# member. Add one with `cargo new --lib crates/<name>` and depend on it here.
+[workspace]
+members = ["crates/*"]
+
+# One version of each dependency for every crate of the workspace.
+[workspace.dependencies]
+viso = {viso}
+
+# Dependencies build optimized in debug too: decoding, text shaping and the
+# CPU raster run at speed, while the app's own code keeps full debug info.
+[profile.dev.package."*"]
+opt-level = 2
