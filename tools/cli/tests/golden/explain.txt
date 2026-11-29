@@ -322,6 +322,8 @@ DEVICE_EXISTS                 A profile of that ID exists already.
 DEVICE_SYSTEM                 No installed system image or runtime fits the profile.
 DUMP_INPUT                    The file `viso dump` is given is not a `.vs` source of the project.
 ANDROID_API_UNSUPPORTED       The Android API level is not one Viso can install.
+ANDROID_API_NOT_INSTALLED     The Android API level is not installed in Viso's SDK.
+ANDROID_API_IN_USE            An emulator profile runs the Android API level being removed.
 ANDROID_ADB_FAILED            `adb` reported a failure.
 IOS_RUNTIME_INVALID           The iOS runtime given is not a version.
 IOS_RUNTIME_MISSING           The iOS runtime is not installed, and installing it was not asked for.

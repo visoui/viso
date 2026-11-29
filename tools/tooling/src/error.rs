@@ -547,6 +547,18 @@ codes! {
         fix: "Pick a level `viso android list` shows.",
         commands: ["viso android list"],
     }
+    ANDROID_API_NOT_INSTALLED = USAGE {
+        summary: "The Android API level is not installed in Viso's SDK.",
+        explanation: "`viso android remove` deletes a level `viso android use` installed into `~/.viso/android/sdk`: its SDK platform and system images. The level named has neither there.",
+        fix: "Pick a level `viso android list` shows as `installed` or `partial`.",
+        commands: ["viso android list"],
+    }
+    ANDROID_API_IN_USE = USAGE {
+        summary: "An emulator profile runs the Android API level being removed.",
+        explanation: "A profile's virtual device boots the system image of its API level; with the image gone it no longer starts. `viso android remove` keeps the level while a profile runs it.",
+        fix: "Delete the profiles first with `viso android emulator delete`, or pass `--force` to remove the level anyway.",
+        commands: ["viso android emulator list"],
+    }
     ANDROID_ADB_FAILED = ENVIRONMENT {
         summary: "`adb` reported a failure.",
         explanation: "`viso android adb --json` ran the SDK's `adb`, which exited with a failure status: the device it addressed, or what it was asked, did not let it finish.",

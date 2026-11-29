@@ -283,6 +283,7 @@ Examples:
 Commands:
   list      List the API levels the Android repository offers, what each installs and which is the default
   use       Install an API level's component set and make it the default
+  remove    Delete an installed API level's platform and system images
   doctor    Check the Android SDK, emulator, acceleration and profiles
   adb       Run the SDK's `adb`, on a profile's running emulator
   emulator  The emulator profiles
@@ -364,6 +365,34 @@ Notes:
   The tested set is the platform, a Google APIs system image for this host, and the
   platform-tools, build-tools, NDK and emulator, each archive verified before it is
   unpacked into `~/.viso/android/sdk`. `ANDROID_HOME` still wins when it is set.
+
+$ viso android remove --help
+Delete an installed API level's platform and system images
+
+Usage: viso android remove [OPTIONS] <API>
+
+Examples:
+  viso android remove 35          # delete API 35's platform and system images
+  viso android remove 37 --force  # delete API 37.0 though emulator profiles run it
+
+Arguments:
+  <API>  The API level, as `viso android list` names it; `37` is `37.0`
+
+Options:
+      --force  Remove it even while emulator profiles run it
+  -h, --help   Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
 
 $ viso android doctor --help
 Check the Android SDK, emulator, acceleration and profiles

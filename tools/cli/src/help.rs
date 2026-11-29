@@ -86,6 +86,19 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "android remove",
+        &[
+            (
+                "viso android remove 35",
+                "delete API 35's platform and system images",
+            ),
+            (
+                "viso android remove 37 --force",
+                "delete API 37.0 though emulator profiles run it",
+            ),
+        ],
+    ),
+    (
         "android doctor",
         &[
             (

@@ -101,6 +101,15 @@ impl Home {
         crate::atomic::write(&self.config(), doc.to_string().as_bytes())
     }
 
+    /// Chooses no level, keeping the rest of the file.
+    pub fn clear_default_api(&self) -> io::Result<()> {
+        let mut doc = self.document();
+        if doc.remove("api").is_none() {
+            return Ok(());
+        }
+        crate::atomic::write(&self.config(), doc.to_string().as_bytes())
+    }
+
     fn license(&self, license: &License) -> PathBuf {
         self.root.join("licenses").join(license.id)
     }
@@ -250,6 +259,107 @@ pub fn install(
     Ok(())
 }
 
+/// The components of one level installed in Viso's SDK: its platform and
+/// every system image of it, each with its package path, its directory and
+/// the bytes it takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledLevel {
+    /// `36`, `37.0`.
+    pub api: String,
+    pub components: Vec<(String, PathBuf, u64)>,
+}
+
+impl InstalledLevel {
+    pub fn bytes(&self) -> u64 {
+        self.components.iter().map(|(_, _, bytes)| bytes).sum()
+    }
+}
+
+/// What of level `ask` is installed in `home`'s SDK; `37` names `37.0` when
+/// there is no `37`.
+pub fn installed_level(home: &Home, ask: &str) -> Option<InstalledLevel> {
+    let sdk = home.sdk();
+    let ask = ask.trim();
+    let found = |api: &str| {
+        let mut components = Vec::new();
+        let platform = sdk.join("platforms").join(format!("android-{api}"));
+        if platform.is_dir() {
+            let bytes = dir_bytes(&platform);
+            components.push((format!("platforms;android-{api}"), platform, bytes));
+        }
+        let images = sdk.join("system-images").join(format!("android-{api}"));
+        for tag in names(&images) {
+            for abi in names(&images.join(&tag)) {
+                let dir = images.join(&tag).join(&abi);
+                let bytes = dir_bytes(&dir);
+                components.push((
+                    format!("system-images;android-{api};{tag};{abi}"),
+                    dir,
+                    bytes,
+                ));
+            }
+        }
+        (!components.is_empty()).then(|| InstalledLevel {
+            api: api.to_owned(),
+            components,
+        })
+    };
+    found(ask).or_else(|| found(&format!("{ask}.0")))
+}
+
+/// Deletes `level`'s directories, and the system image directories left
+/// empty.
+pub fn remove_level(home: &Home, level: &InstalledLevel) -> io::Result<()> {
+    for (_, dir, _) in &level.components {
+        fs::remove_dir_all(dir)?;
+    }
+    let images = home
+        .sdk()
+        .join("system-images")
+        .join(format!("android-{}", level.api));
+    for tag in names(&images) {
+        let _ = fs::remove_dir(images.join(tag));
+    }
+    let _ = fs::remove_dir(images);
+    Ok(())
+}
+
+/// The newest level whose platform is installed in `home`'s SDK.
+pub fn newest_installed(home: &Home) -> Option<String> {
+    names(&home.sdk().join("platforms"))
+        .into_iter()
+        .filter_map(|name| name.strip_prefix("android-").map(str::to_owned))
+        .max_by(|a, b| catalog::version_cmp(a, b))
+}
+
+/// The directories in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The bytes of the files under `dir`, links not followed.
+fn dir_bytes(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| match entry.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&entry.path()),
+            Ok(t) if t.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The one directory every entry of `zip` is under, with its `/`.
 fn top_dir(zip: &Archive) -> Option<String> {
     let first = zip.entries().first()?.name.split('/').next()?.to_owned() + "/";
@@ -390,6 +500,58 @@ mod tests {
         )
         .unwrap();
         assert!(!installed(&sdk, platform), "only the emulator");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_level_is_removed_whole_and_its_whole_number_names_its_first_release() {
+        let dir = scratch("remove");
+        let home = Home::at(dir.join("home"));
+        let sdk = home.sdk();
+        for (path, bytes) in [
+            ("platforms/android-37.0/android.jar", 10),
+            (
+                "system-images/android-37.0/google_apis/arm64-v8a/system.img",
+                100,
+            ),
+            (
+                "system-images/android-37.0/google_apis_ps16k/arm64-v8a/system.img",
+                50,
+            ),
+            ("platforms/android-36/android.jar", 7),
+            ("emulator/emulator", 1),
+        ] {
+            fs::create_dir_all(sdk.join(path).parent().unwrap()).unwrap();
+            fs::write(sdk.join(path), vec![0; bytes]).unwrap();
+        }
+        assert!(installed_level(&home, "35").is_none());
+        let level = installed_level(&home, "37").unwrap();
+        assert_eq!(level.api, "37.0");
+        let paths: Vec<&str> = level
+            .components
+            .iter()
+            .map(|(p, _, _)| p.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "platforms;android-37.0",
+                "system-images;android-37.0;google_apis;arm64-v8a",
+                "system-images;android-37.0;google_apis_ps16k;arm64-v8a",
+            ]
+        );
+        assert_eq!(level.bytes(), 160);
+        assert_eq!(newest_installed(&home).as_deref(), Some("37.0"));
+        remove_level(&home, &level).unwrap();
+        assert!(!sdk.join("platforms/android-37.0").exists());
+        assert!(!sdk.join("system-images/android-37.0").exists());
+        assert!(sdk.join("platforms/android-36/android.jar").is_file());
+        assert!(sdk.join("emulator/emulator").is_file(), "shared ones stay");
+        assert_eq!(newest_installed(&home).as_deref(), Some("36"));
+
+        home.set_default_api("36").unwrap();
+        home.clear_default_api().unwrap();
+        assert_eq!(home.default_api(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 

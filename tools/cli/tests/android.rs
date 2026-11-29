@@ -225,6 +225,73 @@ fn use_refuses_an_unsupported_level_offline_and_without_consent() {
 }
 
 #[test]
+fn remove_deletes_a_levels_own_components_and_keeps_its_profiles_safe() {
+    let home = home("remove");
+    let sdk = home.join("android/sdk");
+    for (path, bytes) in [
+        ("platforms/android-37.0/android.jar", 2048),
+        (
+            "system-images/android-37.0/google_apis/arm64-v8a/system.img",
+            4096,
+        ),
+        ("platforms/android-36/android.jar", 16),
+        ("emulator/emulator", 8),
+    ] {
+        fs::create_dir_all(sdk.join(path).parent().unwrap()).unwrap();
+        fs::write(sdk.join(path), vec![0u8; bytes]).unwrap();
+    }
+    fs::write(home.join("android/config.toml"), "api = \"37.0\"\n").unwrap();
+    fs::create_dir_all(home.join("android/emulators")).unwrap();
+    fs::write(
+        home.join("android/emulators/pixel37.toml"),
+        "preset = \"phone\"\nsystem = \"37.0\"\ndevice = \"viso-pixel37\"\n",
+    )
+    .unwrap();
+
+    let out = viso(&home, &["android", "remove", "35"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("ANDROID_API_NOT_INSTALLED"));
+
+    // A profile runs it: kept, unless forced.
+    let out = viso(&home, &["android", "remove", "37"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("ANDROID_API_IN_USE") && err.contains("pixel37"),
+        "{err}"
+    );
+    assert!(sdk.join("platforms/android-37.0").is_dir());
+
+    let out = viso(&home, &["android", "remove", "37", "--force"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let shown = text(&out.stdout);
+    assert!(
+        shown.starts_with("removed API 37.0: platforms;android-37.0, system-images;android-37.0;google_apis;arm64-v8a (6.00 KiB freed)"),
+        "{shown}"
+    );
+    assert!(shown.contains("the default is API 36 now"), "{shown}");
+    assert!(shown.contains("pixel37 will not start"), "{shown}");
+    assert!(!sdk.join("platforms/android-37.0").exists());
+    assert!(!sdk.join("system-images").join("android-37.0").exists());
+    assert!(sdk.join("emulator/emulator").is_file(), "shared ones stay");
+    assert!(
+        fs::read_to_string(home.join("android/config.toml"))
+            .unwrap()
+            .contains("api = 36")
+    );
+
+    let out = viso(&home, &["android", "remove", "36", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let json = text(&out.stdout);
+    assert!(
+        json.contains(
+            r#""api":"36","removed":["platforms;android-36"],"freed_bytes":16,"default":null"#
+        ),
+        "{json}"
+    );
+}
+
+#[test]
 fn adb_needs_an_sdk_and_reports_it_as_events_under_json() {
     let home = home("adb");
     // Before the first argument for adb, `--json` is the CLI's.

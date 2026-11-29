@@ -65,6 +65,7 @@ fn dispatch(ctx: &Context<'_>, command: &Command, out: &mut Output) -> u8 {
     match command {
         Command::Android(AndroidCommand::List) => android::list(ctx, out),
         Command::Android(AndroidCommand::Use(args)) => android::use_level(ctx, args, out),
+        Command::Android(AndroidCommand::Remove(args)) => android::remove(ctx, args, out),
         Command::Android(AndroidCommand::Doctor(args)) => android::doctor(ctx, args, out),
         Command::Android(AndroidCommand::Adb(args)) => android::adb(ctx, args, out),
         Command::Android(AndroidCommand::Emulator(command)) => device::emulator(command, out),

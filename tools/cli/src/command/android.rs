@@ -1,13 +1,15 @@
-//! `viso android list|use|doctor|adb`: the Android development environment.
+//! `viso android list|use|remove|doctor|adb`: the Android development
+//! environment.
 //!
 //! `list` reads the Android repository for the API levels that can be
 //! installed (the ones Viso is tested with among them), and shows what each
 //! installs, what of it is here and which level this machine uses by
-//! default; `use` installs one
-//! (after its licenses are accepted) and makes it the default, downloading
-//! nothing that is installed already; `doctor` is `viso doctor android`;
-//! `adb` runs the SDK's `adb`, on a profile's running emulator when one is
-//! named, with its arguments as they are.
+//! default; `use` installs one (after its licenses are accepted) and makes it
+//! the default, downloading nothing that is installed already; `remove`
+//! deletes a level's platform and system images, keeping what every level
+//! shares; `doctor` is `viso doctor android`; `adb` runs the SDK's `adb`, on
+//! a profile's running emulator when one is named, with its arguments as
+//! they are.
 
 use std::io::Write as _;
 use std::process::Command;
@@ -17,13 +19,15 @@ use viso_ende::JsonWriter;
 use viso_package::android::{Abi, SdkOrigin};
 use viso_project::{DeviceStore, Platform};
 
-use crate::args::{AdbArgs, AndroidUseArgs, BuildTarget, DoctorArgs, PlatformDoctorArgs};
+use crate::args::{
+    AdbArgs, AndroidRemoveArgs, AndroidUseArgs, BuildTarget, DoctorArgs, PlatformDoctorArgs,
+};
 use crate::context::Context;
 use crate::device::emulator;
 use crate::error::{
-    ANDROID_ADB_FAILED, ANDROID_API_UNSUPPORTED, DEVICE_UNKNOWN, ENV_ANDROID_LICENSE,
-    ENV_ANDROID_SDK, ENV_DEVICE, ENV_DOWNLOAD, ENV_DOWNLOAD_INTEGRITY, ENV_INSTALL, ENV_OFFLINE,
-    INTERRUPTED, SUCCESS,
+    ANDROID_ADB_FAILED, ANDROID_API_IN_USE, ANDROID_API_NOT_INSTALLED, ANDROID_API_UNSUPPORTED,
+    DEVICE_UNKNOWN, ENV_ANDROID_LICENSE, ENV_ANDROID_SDK, ENV_DEVICE, ENV_DOWNLOAD,
+    ENV_DOWNLOAD_INTEGRITY, ENV_INSTALL, ENV_OFFLINE, INTERRUPTED, SUCCESS,
 };
 use crate::output::{Output, human::size};
 use crate::process::Launch;
@@ -585,6 +589,127 @@ pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> 
             if let Some((name, root)) = &shadowed {
                 text.push_str(&format!(
                     "note: `{name}` is set, so builds use the SDK at {root}; unset it to use this one\n"
+                ));
+            }
+            text
+        },
+    );
+    SUCCESS
+}
+
+pub fn remove(_: &Context<'_>, args: &AndroidRemoveArgs, out: &mut Output) -> u8 {
+    let Some(home) = Home::current() else {
+        return no_home(out);
+    };
+    let Some(level) = toolchain::installed_level(&home, &args.api) else {
+        return out.failure_next(
+            ANDROID_API_NOT_INSTALLED,
+            &format!(
+                "Android API `{}` is not installed in {}",
+                args.api,
+                home.sdk().display()
+            ),
+            &[],
+            &["viso android list".to_owned()],
+        );
+    };
+    // The profiles whose virtual device boots this level's image.
+    let users: Vec<String> = DeviceStore::home()
+        .map(|store| store.list(Platform::Android))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|profile| profile.system == level.api)
+        .map(|profile| profile.id)
+        .collect();
+    if !users.is_empty() && !args.force {
+        return out.failure_next(
+            ANDROID_API_IN_USE,
+            &format!(
+                "emulator profile{} {} run{} API {}",
+                if users.len() == 1 { "" } else { "s" },
+                users.join(", "),
+                if users.len() == 1 { "s" } else { "" },
+                level.api
+            ),
+            &["pass `--force` to remove it anyway; those profiles will not start".to_owned()],
+            &users
+                .iter()
+                .map(|id| format!("viso android emulator delete {id}"))
+                .collect::<Vec<_>>(),
+        );
+    }
+    if let Err(error) = toolchain::remove_level(&home, &level) {
+        return out.failure(
+            ENV_INSTALL,
+            &format!("cannot remove API {}: {error}", level.api),
+            &[],
+        );
+    }
+    // A removed default gives way to the newest level left.
+    let was_default = home.default_api().as_deref() == Some(level.api.as_str());
+    let default = if was_default {
+        let next = toolchain::newest_installed(&home);
+        let recorded = match &next {
+            Some(next) => home.set_default_api(next),
+            None => home.clear_default_api(),
+        };
+        if let Err(error) = recorded {
+            return out.failure(
+                ENV_INSTALL,
+                &format!("cannot record the default level: {error}"),
+                &[],
+            );
+        }
+        next
+    } else {
+        home.default_api()
+    };
+    out.result(
+        |w| {
+            w.begin_object();
+            w.name("api");
+            w.string(&level.api);
+            w.name("removed");
+            w.begin_array();
+            for (path, _, _) in &level.components {
+                w.string(path);
+            }
+            w.end_array();
+            w.name("freed_bytes");
+            w.uint(level.bytes());
+            w.name("default");
+            match &default {
+                Some(api) => w.string(api),
+                None => w.null(),
+            }
+            w.name("profiles");
+            w.begin_array();
+            for id in &users {
+                w.string(id);
+            }
+            w.end_array();
+            w.end_object();
+        },
+        || {
+            let paths: Vec<&str> = level.components.iter().map(|(p, _, _)| p.as_str()).collect();
+            let mut text = format!(
+                "removed API {}: {} ({} freed)\n",
+                level.api,
+                paths.join(", "),
+                size(level.bytes())
+            );
+            if was_default {
+                text.push_str(&match &default {
+                    Some(api) => format!("the default is API {api} now\n"),
+                    None => "no level is the default now; `viso android use <API>` chooses one\n"
+                        .to_owned(),
+                });
+            }
+            if !users.is_empty() {
+                text.push_str(&format!(
+                    "note: {} will not start until the level is installed again (`viso android use {}`)\n",
+                    users.join(", "),
+                    level.api
                 ));
             }
             text

@@ -563,6 +563,8 @@ pub enum AndroidCommand {
     List,
     /// Install an API level's component set and make it the default.
     Use(AndroidUseArgs),
+    /// Delete an installed API level's platform and system images.
+    Remove(AndroidRemoveArgs),
     /// Check the Android SDK, emulator, acceleration and profiles.
     Doctor(PlatformDoctorArgs),
     /// Run the SDK's `adb`, on a profile's running emulator.
@@ -581,6 +583,16 @@ pub struct AndroidUseArgs {
     /// Accept the licenses of what is downloaded without being asked.
     #[arg(long)]
     pub accept_licenses: bool,
+}
+
+/// What `viso android remove` deletes.
+#[derive(Debug, Args)]
+pub struct AndroidRemoveArgs {
+    /// The API level, as `viso android list` names it; `37` is `37.0`.
+    pub api: String,
+    /// Remove it even while emulator profiles run it.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// What `viso ios use` chooses.
@@ -1503,6 +1515,7 @@ impl Command {
         match self {
             Command::Android(AndroidCommand::List) => "android list",
             Command::Android(AndroidCommand::Use(_)) => "android use",
+            Command::Android(AndroidCommand::Remove(_)) => "android remove",
             Command::Android(AndroidCommand::Doctor(_)) => "android doctor",
             Command::Android(AndroidCommand::Adb(_)) => "android adb",
             Command::Android(AndroidCommand::Emulator(command)) => match command {
