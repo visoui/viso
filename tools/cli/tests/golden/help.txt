@@ -987,9 +987,9 @@ Build a dev artifact for a browser and serve it, hot reloading it
 Usage: viso serve [OPTIONS] [TARGETS]...
 
 Examples:
-  viso serve                            # the target `[web] default_target` names
-  viso serve web-gpu --open             # and open it in the browser
-  viso serve web-gpu --lan --port 9000  # to the other devices of the network
+  viso serve                             # the target `[web] default_target` names
+  viso serve web-gpu --open              # and open it in the browser
+  viso serve web-gpu --profile shipping  # the bundle `viso package` ships, and how much it downloads
 
 Arguments:
   [TARGETS]...  The web targets, each once and each served under its own path when there are several: `[web] default_target` when omitted [possible values: web-gpu, web-dom, web-hybrid]
@@ -1015,7 +1015,10 @@ Global options:
       --target-dir <PATH>  Put build output under PATH instead of `target/`
 
 Notes:
-  `viso run web-gpu` serves the same and opens a browser too.
+  `viso run web-gpu` serves the same and opens a browser too. `--profile release` or
+  `--profile shipping` builds that profile once and serves its bundle as a host would,
+  precompressed copies and all, with no dev session; it reports what the page
+  downloads. `--lan` serves the other devices of the network.
 
 $ viso fmt --help
 Lay out `.vs` sources in the one canonical format

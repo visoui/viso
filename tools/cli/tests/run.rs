@@ -87,6 +87,20 @@ fn an_option_the_target_does_not_take_is_a_usage_error() {
         (&["run", "web-gpu", "web-gpu"], "named twice"),
         (&["run", "ios", "android"], "one simulator or emulator"),
         (&["serve", "web-gpu", "web-gpu"], "named twice"),
+        (
+            &["serve", "web-gpu", "web-dom", "--profile", "release"],
+            "one web target at a time",
+        ),
+        (
+            &[
+                "serve",
+                "web-gpu",
+                "--profile",
+                "shipping",
+                "--no-hot-reload",
+            ],
+            "no hot reload",
+        ),
     ] {
         let out = viso(&root, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");

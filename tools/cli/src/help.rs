@@ -759,8 +759,8 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("viso serve", "the target `[web] default_target` names"),
             ("viso serve web-gpu --open", "and open it in the browser"),
             (
-                "viso serve web-gpu --lan --port 9000",
-                "to the other devices of the network",
+                "viso serve web-gpu --profile shipping",
+                "the bundle `viso package` ships, and how much it downloads",
             ),
         ],
     ),
@@ -1029,7 +1029,10 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "serve",
-        "`viso run web-gpu` serves the same and opens a browser too.",
+        "`viso run web-gpu` serves the same and opens a browser too. `--profile release` or\n\
+         `--profile shipping` builds that profile once and serves its bundle as a host would,\n\
+         precompressed copies and all, with no dev session; it reports what the page\n\
+         downloads. `--lan` serves the other devices of the network.",
     ),
     (
         "snapshot",

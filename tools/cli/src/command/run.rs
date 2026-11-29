@@ -740,11 +740,25 @@ pub(super) fn session(
                     server,
                     lane,
                     browser: args.browser.clone().filter(|b| b != "none"),
-                    open: open.unwrap_or_else(|| {
-                        args.open
-                            || (args.browser.as_deref() != Some("none")
-                                && (!ctx.global.json || args.browser.is_some()))
-                    }),
+                    // `viso serve` opens the page when asked or configured
+                    // to; `viso run` unless told not to.
+                    open: open.map_or_else(
+                        || {
+                            args.open
+                                || (args.browser.as_deref() != Some("none")
+                                    && (!ctx.global.json || args.browser.is_some()))
+                        },
+                        |asked| {
+                            asked
+                                || project
+                                    .manifest
+                                    .web
+                                    .serve
+                                    .open
+                                    .as_ref()
+                                    .is_some_and(|open| open.value)
+                        },
+                    ),
                     launched: false,
                     page,
                     bundle: None,
