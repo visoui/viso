@@ -21,16 +21,21 @@ pub const BINDGEN_INSTALL: &str = "cargo install wasm-bindgen-cli";
 pub fn bindgen(wasm: &Path, dir: &Path, bin: &str) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(dir);
     io(dir, std::fs::create_dir_all(dir))?;
-    run(&mut bindgen_command(wasm, dir, bin))
-        .map_err(|e| format!("{e} (install the CLI: {BINDGEN_INSTALL})"))?;
+    run(&mut bindgen_command(
+        Path::new("wasm-bindgen"),
+        wasm,
+        dir,
+        bin,
+    ))
+    .map_err(|e| format!("{e} (install the CLI: {BINDGEN_INSTALL})"))?;
     thread_glue(dir, bin)
 }
 
-/// The `wasm-bindgen` command that generates the glue of `wasm` into `dir`
-/// as `<bin>.js` and `<bin>_bg.wasm`, for a caller that adds its own options
-/// and runs it; `dir` is to exist.
-pub fn bindgen_command(wasm: &Path, dir: &Path, bin: &str) -> Command {
-    let mut command = Command::new("wasm-bindgen");
+/// The command running `program`, a `wasm-bindgen`, that generates the glue
+/// of `wasm` into `dir` as `<bin>.js` and `<bin>_bg.wasm`, for a caller that
+/// adds its own options and runs it; `dir` is to exist.
+pub fn bindgen_command(program: &Path, wasm: &Path, dir: &Path, bin: &str) -> Command {
+    let mut command = Command::new(program);
     command
         .args(["--target", "web", "--no-typescript", "--out-name", bin])
         .arg("--out-dir")

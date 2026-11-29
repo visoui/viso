@@ -43,6 +43,9 @@ pub struct Built<'a> {
     pub page: Option<&'a crate::build::web::WebPage>,
     /// The font files a web bundle carries whole.
     pub whole_fonts: &'a [crate::build::fonts::WholeFont],
+    /// The compile, whose lock pins the `wasm-bindgen` a web bundle's glue
+    /// is generated with; `None` takes the one on `PATH`.
+    pub cargo: Option<&'a crate::build::cargo::BuildCommand>,
 }
 
 /// Makes `plan`'s package of `built` in `out`, returning each artifact's
@@ -316,6 +319,7 @@ pub fn make(
             let site = path("site");
             let worker = viso_package::fragment::worker(&built.fragments.worker);
             crate::build::web::bundle(
+                built.cargo,
                 built.exe,
                 &site,
                 built.bin,
@@ -537,6 +541,7 @@ mod tests {
             fragments: &Fragments::default(),
             page: None,
             whole_fonts: &[],
+            cargo: None,
         };
         let out = dir.join("dist");
         std::fs::create_dir_all(&out).unwrap();

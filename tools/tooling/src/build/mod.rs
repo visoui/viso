@@ -573,6 +573,7 @@ pub fn produce(
                 fragments: &job.declared.fragments,
                 page: job.page.as_ref(),
                 whole_fonts: &job.whole_fonts,
+                cargo: Some(&job.cargo),
             };
             let artifacts = delivery::package::make(plan, &built, &out, cancelled, sink)?;
             stages.push(("package", started.elapsed()));
@@ -636,6 +637,7 @@ pub fn produce(
             Target::WebGpu | Target::WebDom | Target::WebHybrid => {
                 let worker = viso_package::fragment::worker(&job.declared.fragments.worker);
                 let files = web::bundle(
+                    Some(&job.cargo),
                     &exe,
                     &out,
                     bin,

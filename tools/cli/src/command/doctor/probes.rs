@@ -488,26 +488,43 @@ fn bindgen(machine: &Machine) -> Option<Found> {
     let pinned = machine
         .lock()
         .and_then(|lock| locked(&lock, "wasm-bindgen"));
+    // A web build installs the pinned version under the Viso home when the
+    // one on `PATH` is another.
+    let installed = pinned.as_deref().filter(|pinned| {
+        viso_project::DeviceStore::home().is_some_and(|home| {
+            let exe = if cfg!(windows) {
+                "wasm-bindgen.exe"
+            } else {
+                "wasm-bindgen"
+            };
+            let dir = home.root().join("tools/wasm-bindgen").join(pinned);
+            dir.join("bin").join(exe).is_file()
+        })
+    });
     let found = match tool("wasm-bindgen", &["--version"], TOOL_TIMEOUT) {
         Ok(text) => {
             let version = text.trim().rsplit(' ').next().unwrap_or("").to_owned();
-            match pinned {
-                Some(pinned) if pinned != version => Found::missing(
-                    crate::error::ENV_TOOL.name,
-                    format!("wasm-bindgen {version}; the project's `Cargo.lock` pins {pinned}"),
-                )
-                .suggest(format!("cargo install wasm-bindgen-cli --version {pinned}")),
+            match (&pinned, installed) {
+                (Some(pinned), None) if *pinned != version => Found::warn(format!(
+                    "wasm-bindgen {version}; the project's `Cargo.lock` pins {pinned}, which a web build installs under the Viso home"
+                )),
+                (_, Some(pinned)) if *pinned != version => {
+                    Found::ok(format!("wasm-bindgen {pinned}, under the Viso home"))
+                }
                 _ => Found::ok(format!("wasm-bindgen {version}")),
             }
         }
-        Err(why) => Found::missing(
-            crate::error::ENV_TOOL.name,
-            format!("{why}; a web build generates its glue with it"),
-        )
-        .suggest(match pinned {
-            Some(pinned) => format!("{} --version {pinned}", web::BINDGEN_INSTALL),
-            None => web::BINDGEN_INSTALL.to_owned(),
-        }),
+        Err(why) => match (installed, &pinned) {
+            (Some(pinned), _) => Found::ok(format!("wasm-bindgen {pinned}, under the Viso home")),
+            (None, Some(pinned)) => Found::warn(format!(
+                "{why}; a web build installs wasm-bindgen {pinned}, the version `Cargo.lock` pins, under the Viso home"
+            )),
+            (None, None) => Found::missing(
+                crate::error::ENV_TOOL.name,
+                format!("{why}; a web build generates its glue with it"),
+            )
+            .suggest(web::BINDGEN_INSTALL.to_owned()),
+        },
     };
     Some(found.required(required))
 }
