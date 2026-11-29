@@ -385,8 +385,10 @@ fn signal(child: &Child) {
 impl Deploy {
     /// How the dev artifact is built for this deploy, declaring what the
     /// app asks the user for and the URLs that open it, `declared`; a
-    /// board's build is its device target's.
-    pub fn plan(&self, declared: &Declared) -> BuildPlan {
+    /// board's build is its device target's. A browser's bundle is bound by
+    /// the `wasm-bindgen` the lock of the app at `manifest` pins, installed
+    /// first when it is missing, from the network unless `offline`.
+    pub fn plan(&self, declared: &Declared, manifest: &Path, offline: bool) -> BuildPlan {
         match self {
             Deploy::Board(_) => BuildPlan {
                 rust: RustPlan::default(),
@@ -445,6 +447,7 @@ impl Deploy {
                 let turn = std::sync::atomic::AtomicBool::new(false);
                 let worker = viso_package::fragment::worker(&declared.fragments.worker);
                 let page = page.clone();
+                let manifest = manifest.to_path_buf();
                 let target = match &page {
                     Some(page) if lock(page).page.page.island => Target::WebHybrid,
                     Some(_) => Target::WebDom,
@@ -459,7 +462,16 @@ impl Deploy {
                             "web-a"
                         };
                         let out = dir.join(slot).join(bin);
-                        bundle::bindgen(exe, &out, bin)?;
+                        let (_keep, never) = std::sync::mpsc::channel();
+                        let program = crate::build::web::pinned_bindgen_program(
+                            &manifest,
+                            &crate::build::cargo::program(),
+                            offline,
+                            &never,
+                            &|line| eprintln!("[viso] {line}"),
+                        )
+                        .map_err(|failure| failure.message())?;
+                        bundle::bindgen(&program, exe, &out, bin)?;
                         match &page {
                             Some(page) => write_page(&out, bin, &lock(page))?,
                             None => drop(bundle::write_index(&out, bin, worker.as_deref())?),

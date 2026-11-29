@@ -839,7 +839,7 @@ pub(super) fn session(
                 return diagnostic.code.exit_code();
             }
         }
-        let mut plan = deploy.plan(&declared);
+        let mut plan = deploy.plan(&declared, &manifest, ctx.global.offline);
         // A simulator app's entitlements are linked into its executable.
         if let Deploy::Simulator { .. } = deploy {
             match fragments::link_simulated(&declared, &layout.generated()) {

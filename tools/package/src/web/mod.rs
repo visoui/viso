@@ -16,17 +16,12 @@ pub const TRIPLE: &str = "wasm32-unknown-unknown";
 pub const BINDGEN_INSTALL: &str = "cargo install wasm-bindgen-cli";
 
 /// Generates the glue of the module `wasm` into `dir` as `<bin>.js` and
-/// `<bin>_bg.wasm`, replacing what was there; a threaded module's glue gets
-/// its threads part ([`thread_glue`]).
-pub fn bindgen(wasm: &Path, dir: &Path, bin: &str) -> Result<(), String> {
+/// `<bin>_bg.wasm` with `program`, a `wasm-bindgen`, replacing what was
+/// there; a threaded module's glue gets its threads part ([`thread_glue`]).
+pub fn bindgen(program: &Path, wasm: &Path, dir: &Path, bin: &str) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(dir);
     io(dir, std::fs::create_dir_all(dir))?;
-    run(&mut bindgen_command(
-        Path::new("wasm-bindgen"),
-        wasm,
-        dir,
-        bin,
-    ))
+    run(&mut bindgen_command(program, wasm, dir, bin))
     .map_err(|e| format!("{e} (install the CLI: {BINDGEN_INSTALL})"))?;
     thread_glue(dir, bin)
 }

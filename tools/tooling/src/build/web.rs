@@ -490,15 +490,35 @@ const BINDGEN_EXE: &str = if cfg!(windows) {
 };
 
 /// The `wasm-bindgen` to generate the glue of the app `cargo` builds with:
-/// see the [module docs](self). An app whose lock pins none takes the one on
-/// `PATH`.
+/// see the [module docs](self).
 fn bindgen_program(
     cargo: &BuildCommand,
     cancelled: &mpsc::Receiver<()>,
     sink: &Sink,
 ) -> Result<PathBuf, BuildFailure> {
+    let offline = cargo.cargo_args.iter().any(|arg| arg == "--offline");
+    let log = |line: String| {
+        sink(CargoEvent::Log {
+            level: "info",
+            line,
+        });
+    };
+    pinned_bindgen_program(&cargo.manifest, &cargo.cargo, offline, cancelled, &log)
+}
+
+/// The `wasm-bindgen` to generate the glue of the app whose manifest is
+/// `manifest` with: the version its `Cargo.lock` pins, from `PATH` or the
+/// Viso home, installed there with `cargo` first when it is in neither
+/// (`log` says so). An app whose lock pins none takes the one on `PATH`.
+pub fn pinned_bindgen_program(
+    manifest: &Path,
+    cargo: &Path,
+    offline: bool,
+    cancelled: &mpsc::Receiver<()>,
+    log: &dyn Fn(String),
+) -> Result<PathBuf, BuildFailure> {
     let on_path = PathBuf::from("wasm-bindgen");
-    let Some(pinned) = pinned_bindgen(&cargo.manifest) else {
+    let Some(pinned) = pinned_bindgen(manifest) else {
         return Ok(on_path);
     };
     if bindgen_version(&on_path).as_deref() == Some(pinned.as_str()) {
@@ -511,20 +531,17 @@ fn bindgen_program(
     if installed.is_file() {
         return Ok(installed);
     }
-    sink(CargoEvent::Log {
-        level: "info",
-        line: format!(
-            "installing wasm-bindgen {pinned}, the version `Cargo.lock` pins, into `{}`",
-            root.display()
-        ),
-    });
-    let mut install = Command::new(&cargo.cargo);
+    log(format!(
+        "installing wasm-bindgen {pinned}, the version `Cargo.lock` pins, into `{}`",
+        root.display()
+    ));
+    let mut install = Command::new(cargo);
     install
         .args(["install", "wasm-bindgen-cli", "--locked", "--version"])
         .arg(format!("={pinned}"))
         .arg("--root")
         .arg(&root);
-    if cargo.cargo_args.iter().any(|arg| arg == "--offline") {
+    if offline {
         install.arg("--offline");
     }
     let hint = format!("cargo install wasm-bindgen-cli --version {pinned}");
