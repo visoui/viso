@@ -609,7 +609,7 @@ fn lsp(_: &Machine) -> Option<Found> {
 fn android_use() -> String {
     let level = android::Home::current()
         .and_then(|home| home.default_api())
-        .unwrap_or(android::components::DEFAULT_API);
+        .unwrap_or_else(|| android::components::DEFAULT_API.to_string());
     format!("viso android use {level}")
 }
 
@@ -645,35 +645,37 @@ fn android_set(_: &Machine) -> Option<Found> {
             .suggest(android_use()),
         );
     };
-    let Some(api) = android::components::api(level) else {
+    // The catalog at hand: the doctor reads no network.
+    let catalog = android::catalog::load(
+        &home,
+        Abi::host(),
+        &crate::toolchain::download::Curl,
+        true,
+        Duration::ZERO,
+    );
+    let Some(chosen) = catalog.find(&level) else {
         return Some(
             Found::missing(
                 crate::error::ANDROID_API_UNSUPPORTED.name,
-                format!("the chosen API {level} has no tested component set any more"),
+                format!("the chosen API {level} is not one Viso can install any more"),
             )
-            .suggest(format!(
-                "viso android use {}",
-                android::components::DEFAULT_API
-            )),
+            .suggest("viso android list".to_owned()),
         );
     };
-    let missing: Vec<&str> = api
-        .components(Abi::host())
+    let missing: Vec<&str> = chosen
+        .components()
         .into_iter()
         .filter(|c| !android::installed(&home.sdk(), c))
-        .map(|c| c.path)
+        .map(|c| &*c.path)
         .collect();
     Some(if missing.is_empty() {
-        Found::ok(format!(
-            "API {level} (Android {}), every component installed",
-            api.android
-        ))
+        Found::ok(format!("{}, every component installed", chosen.title()))
     } else {
         Found::missing(
             crate::error::ENV_ANDROID_SDK.name,
-            format!("API {level} lacks {}", missing.join(", ")),
+            format!("{} lacks {}", chosen.title(), missing.join(", ")),
         )
-        .suggest(format!("viso android use {level}"))
+        .suggest(format!("viso android use {}", chosen.api))
     })
 }
 

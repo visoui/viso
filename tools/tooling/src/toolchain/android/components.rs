@@ -3,13 +3,17 @@
 //! platform-tools, build-tools, NDK and emulator every level shares. Each
 //! archive is pinned by the size and SHA-1 the Android repository publishes
 //! for it, so a download is the archive this table names or nothing.
+//! Levels outside the table come from the repository's own manifests
+//! ([`super::catalog`]), pinned the same way by what it publishes.
+
+use std::borrow::Cow;
 
 use viso_package::android::Abi;
 
 /// Where the SDK packages are published.
-const REPOSITORY: &str = "https://dl.google.com/android/repository/";
+pub const REPOSITORY: &str = "https://dl.google.com/android/repository/";
 /// Where the Google APIs system images are published.
-const GOOGLE_APIS: &str = "https://dl.google.com/android/repository/sys-img/google_apis/";
+pub const GOOGLE_APIS: &str = "https://dl.google.com/android/repository/sys-img/google_apis/";
 
 /// A host the SDK publishes tools for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,22 +58,22 @@ impl Hosts {
 }
 
 /// One archive of a component.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Archive {
     pub hosts: Hosts,
     /// Its file name in the component's repository.
-    pub file: &'static str,
+    pub file: Cow<'static, str>,
     pub size: u64,
-    pub sha1: &'static str,
+    pub sha1: Cow<'static, str>,
 }
 
 /// An SDK package, as the repository names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component {
     /// Its path: `build-tools;36.0.0`; the directory it installs to is the
     /// path with `/` for `;`.
-    pub path: &'static str,
-    pub revision: &'static str,
+    pub path: Cow<'static, str>,
+    pub revision: Cow<'static, str>,
     /// What it is, for a reader.
     pub title: &'static str,
     /// The repository its archives are under.
@@ -79,12 +83,12 @@ pub struct Component {
     /// The paths under the archive's top directory that are kept, each a
     /// file or a directory; empty keeps everything.
     pub keep: &'static [&'static str],
-    pub archives: &'static [Archive],
+    pub archives: Cow<'static, [Archive]>,
 }
 
 impl Component {
     /// Its archive for `host`.
-    pub fn archive(&self, host: Host) -> Option<&'static Archive> {
+    pub fn archive(&self, host: Host) -> Option<&Archive> {
         self.archives.iter().find(|a| a.hosts.include(host))
     }
 
@@ -130,8 +134,8 @@ pub const ARM_LICENSE: License = License {
     manifest: "https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml",
 };
 
-/// A supported API level and what it adds to the shared components.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A tested API level and what it adds to the shared components.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Api {
     pub level: u32,
     /// The Android release it is.
@@ -150,81 +154,59 @@ impl Api {
             Abi::X86_64 | Abi::X86 => &self.x86_64,
         }
     }
-
-    /// Every component its development set needs on a host running `abi`.
-    pub fn components(&self, abi: Abi) -> Vec<&Component> {
-        SHARED
-            .iter()
-            .chain([&self.platform, self.image(abi)])
-            .collect()
-    }
-
-    /// `google_apis/arm64-v8a`.
-    pub fn image_name(&self, abi: Abi) -> String {
-        format!("google_apis/{}", abi.as_str())
-    }
 }
 
 /// The level `viso android use` picks with none chosen yet.
 pub const DEFAULT_API: u32 = 36;
 
-/// The supported level `level`.
-pub fn api(level: u32) -> Option<&'static Api> {
-    APIS.iter().find(|api| api.level == level)
-}
-
-const fn sdk(
-    path: &'static str,
-    revision: &'static str,
-    title: &'static str,
-    keep: &'static [&'static str],
-    archives: &'static [Archive],
-) -> Component {
-    Component {
-        path,
-        revision,
-        title,
-        repository: REPOSITORY,
-        license: SDK_LICENSE,
-        keep,
-        archives,
-    }
+/// An SDK package of the repository, as a literal: its archives' slice is
+/// built in place, so it lives as long as the table.
+macro_rules! sdk {
+    ($path:expr, $revision:expr, $title:expr, $keep:expr, $archives:expr $(,)?) => {
+        Component {
+            path: Cow::Borrowed($path),
+            revision: Cow::Borrowed($revision),
+            title: $title,
+            repository: REPOSITORY,
+            license: SDK_LICENSE,
+            keep: $keep,
+            archives: Cow::Borrowed($archives),
+        }
+    };
 }
 
 const fn archive(hosts: Hosts, file: &'static str, size: u64, sha1: &'static str) -> Archive {
     Archive {
         hosts,
-        file,
+        file: Cow::Borrowed(file),
         size,
-        sha1,
+        sha1: Cow::Borrowed(sha1),
     }
 }
 
-const fn image(
-    path: &'static str,
-    revision: &'static str,
-    abi: Abi,
-    archives: &'static [Archive],
-) -> Component {
-    Component {
-        path,
-        revision,
-        title: "system image",
-        repository: GOOGLE_APIS,
-        license: match abi {
-            Abi::Arm64 | Abi::Armv7 => ARM_LICENSE,
-            Abi::X86_64 | Abi::X86 => SDK_LICENSE,
-        },
-        keep: &[],
-        archives,
-    }
+/// A Google APIs system image, as a literal.
+macro_rules! image {
+    ($path:expr, $revision:expr, $abi:expr, $archives:expr $(,)?) => {
+        Component {
+            path: Cow::Borrowed($path),
+            revision: Cow::Borrowed($revision),
+            title: "system image",
+            repository: GOOGLE_APIS,
+            license: match $abi {
+                Abi::Arm64 | Abi::Armv7 => ARM_LICENSE,
+                Abi::X86_64 | Abi::X86 => SDK_LICENSE,
+            },
+            keep: &[],
+            archives: Cow::Borrowed($archives),
+        }
+    };
 }
 
 use Host::{LinuxX64, MacArm, MacX64, WindowsX64};
 
 /// What every API level shares.
-pub const SHARED: [Component; 4] = [
-    sdk(
+pub static SHARED: [Component; 4] = [
+    sdk!(
         "platform-tools",
         "37.0.1",
         "platform-tools (adb)",
@@ -250,7 +232,7 @@ pub const SHARED: [Component; 4] = [
             ),
         ],
     ),
-    sdk(
+    sdk!(
         "build-tools;36.0.0",
         "36.0.0",
         "build-tools",
@@ -278,7 +260,7 @@ pub const SHARED: [Component; 4] = [
     ),
     // Only the LLVM toolchain a Rust build links with: its compilers, linker,
     // archiver and sysroot.
-    sdk(
+    sdk!(
         "ndk;28.2.13676358",
         "28.2.13676358",
         "NDK",
@@ -304,7 +286,7 @@ pub const SHARED: [Component; 4] = [
             ),
         ],
     ),
-    sdk(
+    sdk!(
         "emulator",
         "37.2.12",
         "emulator",
@@ -339,14 +321,14 @@ pub const SHARED: [Component; 4] = [
 ];
 
 /// The `android.jar` an APK compiles and links against.
-const PLATFORM_KEEP: &[&str] = &["source.properties", "android.jar"];
+pub const PLATFORM_KEEP: &[&str] = &["source.properties", "android.jar"];
 
-/// The supported API levels, newest first.
-pub const APIS: [Api; 3] = [
+/// The tested API levels, newest first.
+pub static APIS: [Api; 3] = [
     Api {
         level: 36,
         android: "16",
-        platform: sdk(
+        platform: sdk!(
             "platforms;android-36",
             "2",
             "platform",
@@ -358,7 +340,7 @@ pub const APIS: [Api; 3] = [
                 "2c1a80dd4d9f7d0e6dd336ec603d9b5c55a6f576",
             )],
         ),
-        arm64: image(
+        arm64: image!(
             "system-images;android-36;google_apis;arm64-v8a",
             "7",
             Abi::Arm64,
@@ -369,7 +351,7 @@ pub const APIS: [Api; 3] = [
                 "5a99183b6d924da606260e45fd41a3eb8eca6eb7",
             )],
         ),
-        x86_64: image(
+        x86_64: image!(
             "system-images;android-36;google_apis;x86_64",
             "7",
             Abi::X86_64,
@@ -384,7 +366,7 @@ pub const APIS: [Api; 3] = [
     Api {
         level: 35,
         android: "15",
-        platform: sdk(
+        platform: sdk!(
             "platforms;android-35",
             "2",
             "platform",
@@ -396,7 +378,7 @@ pub const APIS: [Api; 3] = [
                 "0bb560a90a7a2cbd0dd8348224d518b638fe7949",
             )],
         ),
-        arm64: image(
+        arm64: image!(
             "system-images;android-35;google_apis;arm64-v8a",
             "9",
             Abi::Arm64,
@@ -407,7 +389,7 @@ pub const APIS: [Api; 3] = [
                 "16f5bceca236b2737008977c4aaf826e46a8de7d",
             )],
         ),
-        x86_64: image(
+        x86_64: image!(
             "system-images;android-35;google_apis;x86_64",
             "9",
             Abi::X86_64,
@@ -422,7 +404,7 @@ pub const APIS: [Api; 3] = [
     Api {
         level: 34,
         android: "14",
-        platform: sdk(
+        platform: sdk!(
             "platforms;android-34",
             "3",
             "platform",
@@ -434,7 +416,7 @@ pub const APIS: [Api; 3] = [
                 "1f2e9478d6a7601425ceaa553311dc43191f103d",
             )],
         ),
-        arm64: image(
+        arm64: image!(
             "system-images;android-34;google_apis;arm64-v8a",
             "14",
             Abi::Arm64,
@@ -445,7 +427,7 @@ pub const APIS: [Api; 3] = [
                 "2fe8b46d419a3400e30f31b0152b241b50c8b99f",
             )],
         ),
-        x86_64: image(
+        x86_64: image!(
             "system-images;android-34;google_apis;x86_64",
             "14",
             Abi::X86_64,
@@ -468,7 +450,7 @@ mod tests {
         for host in [MacArm, MacX64, LinuxX64, WindowsX64] {
             for api in &APIS {
                 for abi in [Abi::Arm64, Abi::X86_64] {
-                    for component in api.components(abi) {
+                    for component in SHARED.iter().chain([&api.platform, api.image(abi)]) {
                         let archive = component
                             .archive(host)
                             .unwrap_or_else(|| panic!("{} on {host:?}", component.path));
@@ -478,7 +460,7 @@ mod tests {
                 }
             }
         }
-        assert!(api(DEFAULT_API).is_some());
+        assert!(APIS.iter().any(|api| api.level == DEFAULT_API));
         assert!(APIS.windows(2).all(|w| w[0].level > w[1].level));
     }
 

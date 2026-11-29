@@ -281,8 +281,8 @@ Examples:
   viso android emulator create pixel  # create a phone profile
 
 Commands:
-  list      List the supported API levels, what each installs and which is the default
-  use       Install an API level's tested component set and make it the default
+  list      List the API levels the Android repository offers, what each installs and which is the default
+  use       Install an API level's component set and make it the default
   doctor    Check the Android SDK, emulator, acceleration and profiles
   adb       Run the SDK's `adb`, on a profile's running emulator
   emulator  The emulator profiles
@@ -307,13 +307,14 @@ Notes:
   runs on one.
 
 $ viso android list --help
-List the supported API levels, what each installs and which is the default
+List the API levels the Android repository offers, what each installs and which is the default
 
 Usage: viso android list [OPTIONS]
 
 Examples:
-  viso android list         # the supported API levels and the default
-  viso android list --json  # with each level's components, as JSON events
+  viso android list            # every level that can be installed, read from the Android repository
+  viso android list --offline  # the levels the repository listed when last read
+  viso android list --json     # with each level's components, as JSON events
 
 Options:
   -h, --help  Print help
@@ -331,17 +332,17 @@ Global options:
       --target-dir <PATH>  Put build output under PATH instead of `target/`
 
 $ viso android use --help
-Install an API level's tested component set and make it the default
+Install an API level's component set and make it the default
 
 Usage: viso android use [OPTIONS] <API>
 
 Examples:
   viso android use 36                    # install API 36's tested set, asking for its licenses
-  viso android use 35 --accept-licenses  # accept the licenses without being asked
+  viso android use 37 --accept-licenses  # install API 37.0, accepting its licenses without being asked
   viso android use 36 --offline          # switch only if nothing needs downloading
 
 Arguments:
-  <API>  The API level
+  <API>  The API level, as `viso android list` names it: `36`, `36.1`; a whole level names its `.0` release, so `37` is `37.0`
 
 Options:
       --accept-licenses  Accept the licenses of what is downloaded without being asked

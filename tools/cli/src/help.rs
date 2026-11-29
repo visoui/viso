@@ -56,7 +56,11 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "viso android list",
-                "the supported API levels and the default",
+                "every level that can be installed, read from the Android repository",
+            ),
+            (
+                "viso android list --offline",
+                "the levels the repository listed when last read",
             ),
             (
                 "viso android list --json",
@@ -72,8 +76,8 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "install API 36's tested set, asking for its licenses",
             ),
             (
-                "viso android use 35 --accept-licenses",
-                "accept the licenses without being asked",
+                "viso android use 37 --accept-licenses",
+                "install API 37.0, accepting its licenses without being asked",
             ),
             (
                 "viso android use 36 --offline",

@@ -124,9 +124,7 @@ fn create_avd(
     let images = emulator::system_images(&sdk, abi);
     // With no level asked, the one `viso android use` chose, when its image
     // is here; else the newest.
-    let chosen = crate::toolchain::android::Home::current()
-        .and_then(|home| home.default_api())
-        .map(|level| level.to_string());
+    let chosen = crate::toolchain::android::Home::current().and_then(|home| home.default_api());
     let api = api.or_else(|| {
         chosen
             .as_deref()

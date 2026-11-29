@@ -1,7 +1,9 @@
 //! `viso android list|use|doctor|adb`: the Android development environment.
 //!
-//! `list` shows the API levels Viso has a tested component set for, what
-//! each installs and which this machine uses by default; `use` installs one
+//! `list` reads the Android repository for the API levels that can be
+//! installed (the ones Viso is tested with among them), and shows what each
+//! installs, what of it is here and which level this machine uses by
+//! default; `use` installs one
 //! (after its licenses are accepted) and makes it the default, downloading
 //! nothing that is installed already; `doctor` is `viso doctor android`;
 //! `adb` runs the SDK's `adb`, on a profile's running emulator when one is
@@ -25,7 +27,8 @@ use crate::error::{
 };
 use crate::output::{Output, human::size};
 use crate::process::Launch;
-use crate::toolchain::android::components::{self, APIS, Api, Component, Host, License};
+use crate::toolchain::android::catalog::{self, Catalog, Level, Source};
+use crate::toolchain::android::components::{Component, Host, License};
 use crate::toolchain::android::{self as toolchain, Home, InstallError, installed};
 use crate::toolchain::download::{self, Curl, Failure};
 
@@ -136,8 +139,8 @@ impl Status {
     }
 }
 
-fn status(home: &Home, api: &Api, abi: Abi) -> Status {
-    let components = api.components(abi);
+fn status(home: &Home, level: &Level) -> Status {
+    let components = level.components();
     let have = components
         .iter()
         .filter(|c| installed(&home.sdk(), c))
@@ -149,12 +152,60 @@ fn status(home: &Home, api: &Api, abi: Abi) -> Status {
     }
 }
 
+/// What installing `level` still downloads on `host`.
+fn to_download(home: &Home, level: &Level, host: Host) -> u64 {
+    level
+        .components()
+        .into_iter()
+        .filter(|c| !installed(&home.sdk(), c))
+        .filter_map(|c| c.archive(host))
+        .map(|a| a.size)
+        .sum()
+}
+
 fn no_home(out: &mut Output) -> u8 {
     out.failure(
         ENV_DEVICE,
         "no home directory for `~/.viso` (set `VISO_HOME`)",
         &[],
     )
+}
+
+/// How long manifests `viso android use` reads are trusted before it reads
+/// the repository again.
+const USE_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The catalog, read from the repository unless `--offline`, a failed read
+/// reported as a warning.
+fn load_catalog(ctx: &Context<'_>, out: &mut Output, home: &Home, fresh: Duration) -> Catalog {
+    if !ctx.global.offline {
+        out.advance("catalog", "reading the Android repository");
+    }
+    let catalog = catalog::load(home, Abi::host(), &Curl, ctx.global.offline, fresh);
+    out.settle();
+    if let Some(why) = &catalog.failure {
+        let fallback = match catalog.source {
+            Source::Cached(age) => format!("using the catalog read {} ago", ago(age)),
+            _ => "listing the levels Viso is tested with alone".to_owned(),
+        };
+        out.warning(
+            ENV_DOWNLOAD,
+            &format!("cannot read the Android repository ({why}); {fallback}"),
+            &[],
+        );
+    }
+    catalog
+}
+
+/// `5 min`, `3 h`, `2 days`.
+fn ago(age: Duration) -> String {
+    let minutes = age.as_secs() / 60;
+    match minutes {
+        0 => "under a minute".to_owned(),
+        1..60 => format!("{minutes} min"),
+        60..2880 => format!("{} h", minutes / 60),
+        _ => format!("{} days", minutes / 1440),
+    }
 }
 
 pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
@@ -169,10 +220,17 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
         .as_ref()
         .map(|sdk| emulator::system_images(sdk, abi))
         .unwrap_or_default();
-    let rows: Vec<(&Api, Status)> = APIS
+    let catalog = load_catalog(ctx, out, &home, Duration::ZERO);
+    let rows: Vec<(&Level, Status, Option<u64>)> = catalog
+        .levels
         .iter()
-        .map(|api| (api, status(&home, api, abi)))
-        .filter(|(_, status)| !ctx.global.offline || *status == Status::Installed)
+        .map(|level| {
+            (
+                level,
+                status(&home, level),
+                host.map(|host| to_download(&home, level, host)),
+            )
+        })
         .collect();
     out.result(
         |w| {
@@ -190,29 +248,64 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
                 None => w.null(),
             }
             w.name("default");
-            match default {
-                Some(level) => w.uint(u64::from(level)),
+            match &default {
+                Some(level) => w.string(level),
                 None => w.null(),
             }
             w.name("abi");
             w.string(abi.as_str());
+            w.name("catalog");
+            w.begin_object();
+            w.name("source");
+            w.string(match catalog.source {
+                Source::Fetched => "fetched",
+                Source::Cached(_) => "cached",
+                Source::Tested => "tested",
+            });
+            w.name("age_s");
+            match catalog.source {
+                Source::Fetched => w.uint(0),
+                Source::Cached(age) => w.uint(age.as_secs()),
+                Source::Tested => w.null(),
+            }
+            w.name("failure");
+            match &catalog.failure {
+                Some(why) => w.string(why),
+                None => w.null(),
+            }
+            w.end_object();
             w.name("apis");
             w.begin_array();
-            for (api, status) in &rows {
+            for (level, status, download) in &rows {
                 w.begin_object();
                 w.name("api");
-                w.uint(u64::from(api.level));
+                w.string(&level.api);
                 w.name("android");
-                w.string(api.android);
+                match &level.android {
+                    Some(android) => w.string(android),
+                    None => w.null(),
+                }
+                w.name("eol");
+                match &level.eol {
+                    Some(eol) => w.string(eol),
+                    None => w.null(),
+                }
+                w.name("tested");
+                w.bool(level.tested);
                 w.name("status");
                 w.string(status.as_str());
                 w.name("system_image");
-                w.string(&api.image_name(abi));
+                w.string(&level.image_name(abi));
                 w.name("default");
-                w.bool(default == Some(api.level));
+                w.bool(default.as_deref() == Some(level.api.as_str()));
+                w.name("download_bytes");
+                match download {
+                    Some(bytes) => w.uint(*bytes),
+                    None => w.null(),
+                }
                 w.name("components");
                 w.begin_array();
-                for component in api.components(abi) {
+                for component in level.components() {
                     write_component(w, &home, component, host);
                 }
                 w.end_array();
@@ -233,28 +326,54 @@ pub fn list(ctx: &Context<'_>, out: &mut Output) -> u8 {
             w.end_object();
         },
         || {
-            let mut text = if rows.is_empty() {
-                String::from(
-                    "no Android API level is installed; `viso android list` shows those that can be\n",
-                )
-            } else {
-                String::from("API   ANDROID   STATUS      SYSTEM IMAGE              DEFAULT\n")
-            };
-            for (api, status) in &rows {
-                let mark = if default == Some(api.level) { "*" } else { "" };
-                text.push_str(&format!(
-                    "{:<5} {:<9} {:<11} {:<25} {mark}\n",
-                    api.level,
-                    api.android,
+            let mut text = format!(
+                "{:<6} {:<8} {:<11} {:<10} {:<29} {:<11} NOTES\n",
+                "API", "ANDROID", "STATUS", "DOWNLOAD", "SYSTEM IMAGE", "EOL"
+            );
+            for (level, status, download) in &rows {
+                let mut notes = Vec::new();
+                if default.as_deref() == Some(level.api.as_str()) {
+                    notes.push("default");
+                }
+                if level.tested {
+                    notes.push("tested");
+                }
+                let download = match download {
+                    Some(0) | None => "-".to_owned(),
+                    Some(bytes) => size(*bytes),
+                };
+                let line = format!(
+                    "{:<6} {:<8} {:<11} {:<10} {:<29} {:<11} {}",
+                    level.api,
+                    level.android.as_deref().unwrap_or("-"),
                     status.as_str(),
-                    api.image_name(abi),
-                ));
+                    download,
+                    level.image_name(abi),
+                    level.eol.as_deref().unwrap_or("-"),
+                    notes.join(", "),
+                );
+                text.push_str(line.trim_end());
+                text.push('\n');
             }
+            text.push_str(&match catalog.source {
+                Source::Fetched => {
+                    "\nfrom the Android repository, read now; `tested` levels are the sets Viso is tested with\n"
+                        .to_owned()
+                }
+                Source::Cached(age) => format!(
+                    "\nfrom the Android repository, read {} ago; `tested` levels are the sets Viso is tested with\n",
+                    ago(age)
+                ),
+                Source::Tested => {
+                    "\nthe levels Viso is tested with alone: the Android repository was not read\n"
+                        .to_owned()
+                }
+            });
             let Some(sdk) = &sdk else {
                 return text;
             };
             text.push_str(&format!(
-                "\nSDK {} ({})\n",
+                "SDK {} ({})\n",
                 sdk.root.display(),
                 sdk.origin.describe()
             ));
@@ -302,9 +421,9 @@ fn origin_name(origin: SdkOrigin) -> &'static str {
 fn write_component(w: &mut JsonWriter, home: &Home, component: &Component, host: Option<Host>) {
     w.begin_object();
     w.name("path");
-    w.string(component.path);
+    w.string(&component.path);
     w.name("revision");
-    w.string(component.revision);
+    w.string(&component.revision);
     w.name("title");
     w.string(component.title);
     w.name("installed");
@@ -318,19 +437,6 @@ fn write_component(w: &mut JsonWriter, home: &Home, component: &Component, host:
 }
 
 pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> u8 {
-    let Some(api) = args.api.parse().ok().and_then(components::api) else {
-        let levels: Vec<String> = APIS.iter().map(|a| a.level.to_string()).collect();
-        return out.failure_next(
-            ANDROID_API_UNSUPPORTED,
-            &format!(
-                "Viso has no tested component set for Android API `{}`; it has {}",
-                args.api,
-                levels.join(", ")
-            ),
-            &[],
-            &["viso android list".to_owned()],
-        );
-    };
     let Some(home) = Home::current() else {
         return no_home(out);
     };
@@ -346,20 +452,39 @@ pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> 
         );
     };
     let abi = Abi::host();
-    let missing: Vec<&Component> = api
-        .components(abi)
+    // A tested level needs no catalog; any other is looked up in one.
+    let tested = Catalog::tested(abi);
+    let catalog = match tested.find(&args.api) {
+        Some(_) => tested,
+        None => load_catalog(ctx, out, &home, USE_FRESH),
+    };
+    let Some(level) = catalog.find(&args.api) else {
+        let levels: Vec<&str> = catalog.levels.iter().map(|l| l.api.as_str()).collect();
+        return out.failure_next(
+            ANDROID_API_UNSUPPORTED,
+            &format!(
+                "Android API `{}` is not one Viso can install; it can install {}",
+                args.api,
+                levels.join(", ")
+            ),
+            &[],
+            &["viso android list".to_owned()],
+        );
+    };
+    let missing: Vec<&Component> = level
+        .components()
         .into_iter()
         .filter(|c| !installed(&home.sdk(), c))
         .collect();
     let mut fresh = Vec::new();
     if !missing.is_empty() {
         if ctx.global.offline {
-            let paths: Vec<&str> = missing.iter().map(|c| c.path).collect();
+            let paths: Vec<&str> = missing.iter().map(|c| &*c.path).collect();
             return out.failure(
                 ENV_OFFLINE,
                 &format!(
-                    "API {} needs {} downloaded: {}",
-                    api.level,
+                    "{} needs {} downloaded: {}",
+                    level.title(),
                     if missing.len() == 1 {
                         "one component"
                     } else {
@@ -383,28 +508,22 @@ pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> 
         // hand: what arrived is kept to resume, a half-unpacked component
         // removed.
         crate::interrupt::catch();
-        let total: u64 = missing
-            .iter()
-            .filter_map(|c| c.archive(host))
-            .map(|a| a.size)
-            .sum();
         out.step(
             "download",
             &format!(
-                "installing Android API {} (Android {}): {} to download",
-                api.level,
-                api.android,
-                size(total)
+                "installing {}: {} to download",
+                level.title(),
+                size(to_download(&home, level, host))
             ),
         );
         for component in &missing {
             if let Err(code) = install_one(out, &home, component, host) {
                 return code;
             }
-            fresh.push(component.path);
+            fresh.push(&*component.path);
         }
     }
-    if let Err(error) = home.set_default_api(api.level) {
+    if let Err(error) = home.set_default_api(&level.api) {
         return out.failure(
             ENV_INSTALL,
             &format!("cannot record the default level: {error}"),
@@ -423,9 +542,14 @@ pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> 
         |w| {
             w.begin_object();
             w.name("api");
-            w.uint(u64::from(api.level));
+            w.string(&level.api);
             w.name("android");
-            w.string(api.android);
+            match &level.android {
+                Some(android) => w.string(android),
+                None => w.null(),
+            }
+            w.name("tested");
+            w.bool(level.tested);
             w.name("installed");
             w.begin_array();
             for path in &fresh {
@@ -443,17 +567,21 @@ pub fn use_level(ctx: &Context<'_>, args: &AndroidUseArgs, out: &mut Output) -> 
         || {
             let mut text = if fresh.is_empty() {
                 format!(
-                    "Android API {} (Android {}) is installed; it is the default now\n",
-                    api.level, api.android
+                    "{} is installed; it is the default now\n",
+                    level.title()
                 )
             } else {
                 format!(
-                    "installed Android API {} (Android {}): {}; it is the default now\n",
-                    api.level,
-                    api.android,
+                    "installed {}: {}; it is the default now\n",
+                    level.title(),
                     fresh.join(", ")
                 )
             };
+            if !level.tested {
+                text.push_str(
+                    "note: Viso is not tested with this level; the levels it is tested with are marked `tested` in `viso android list`\n",
+                );
+            }
             if let Some((name, root)) = &shadowed {
                 text.push_str(&format!(
                     "note: `{name}` is set, so builds use the SDK at {root}; unset it to use this one\n"

@@ -7,12 +7,17 @@
 //! one Viso installed once a level is chosen, then the default location; a
 //! build, a run and the doctor all ask [`sdk`].
 //!
+//! The levels outside that table come from the Android repository's
+//! manifests ([`catalog`]).
+//!
 //! A component installs whole: its archive verified, unpacked (only what a
 //! build needs, for the NDK and the platform) into a staging directory with a
 //! marker naming its path and revision, and renamed into place. A component
-//! is installed when its marker names the pinned revision, so switching to a
-//! level already installed downloads nothing.
+//! is installed when its marker names the pinned revision, or a newer one of
+//! the emulator, which every level shares, so switching to a level already
+//! installed downloads nothing.
 
+pub mod catalog;
 pub mod components;
 
 use std::fs;
@@ -53,6 +58,11 @@ impl Home {
         self.root.join("sdk")
     }
 
+    /// Where the repository's manifests are kept.
+    fn catalog(&self) -> PathBuf {
+        self.root.join("catalog")
+    }
+
     /// Where verified archives wait to be unpacked.
     fn downloads(&self) -> PathBuf {
         self.root.join("downloads")
@@ -69,16 +79,24 @@ impl Home {
             .unwrap_or_default()
     }
 
-    /// The API level chosen as this machine's default.
-    pub fn default_api(&self) -> Option<u32> {
-        let level = self.document().get("api")?.as_integer()?;
-        u32::try_from(level).ok()
+    /// The API level chosen as this machine's default: `36`, `37.0`.
+    pub fn default_api(&self) -> Option<String> {
+        let doc = self.document();
+        let level = doc.get("api")?;
+        level
+            .as_integer()
+            .map(|level| level.to_string())
+            .or_else(|| level.as_str().map(str::to_owned))
     }
 
-    /// Chooses `level` as the default, keeping the rest of the file.
-    pub fn set_default_api(&self, level: u32) -> io::Result<()> {
+    /// Chooses `level` as the default, keeping the rest of the file: a whole
+    /// level as a number, `37.0` as a string.
+    pub fn set_default_api(&self, level: &str) -> io::Result<()> {
         let mut doc = self.document();
-        doc["api"] = value(i64::from(level));
+        doc["api"] = match level.parse::<i64>() {
+            Ok(whole) => value(whole),
+            Err(_) => value(level),
+        };
         fs::create_dir_all(&self.root)?;
         crate::atomic::write(&self.config(), doc.to_string().as_bytes())
     }
@@ -129,7 +147,7 @@ pub fn sdk() -> Result<Sdk, String> {
 pub fn no_sdk(out: &mut dyn Reporter, why: &str) -> u8 {
     let level = Home::current()
         .and_then(|home| home.default_api())
-        .unwrap_or(DEFAULT_API);
+        .unwrap_or_else(|| DEFAULT_API.to_string());
     out.failure_next(
         ENV_ANDROID_SDK,
         why,
@@ -138,10 +156,23 @@ pub fn no_sdk(out: &mut dyn Reporter, why: &str) -> u8 {
     )
 }
 
-/// Whether `component` is installed in the SDK at `sdk`.
+/// Whether `component` is installed in the SDK at `sdk`: its revision, or
+/// for the emulator, which every level shares and a newer level may have
+/// updated, that or a newer one.
 pub fn installed(sdk: &Path, component: &Component) -> bool {
-    fs::read_to_string(sdk.join(component.dir()).join(MARKER))
-        .is_ok_and(|text| text == marker(component))
+    let Ok(text) = fs::read_to_string(sdk.join(component.dir()).join(MARKER)) else {
+        return false;
+    };
+    if text == marker(component) {
+        return true;
+    }
+    component.path == "emulator"
+        && text
+            .strip_prefix("path=emulator\nrevision=")
+            .and_then(|rest| rest.strip_suffix('\n'))
+            .is_some_and(|have| {
+                catalog::version_cmp(have, &component.revision) == std::cmp::Ordering::Greater
+            })
 }
 
 fn marker(component: &Component) -> String {
@@ -177,9 +208,9 @@ pub fn install(
     let pinned = download::Pinned {
         url: &url,
         size: archive.size,
-        sha1: archive.sha1,
+        sha1: &archive.sha1,
     };
-    let cached = home.downloads().join(archive.file);
+    let cached = home.downloads().join(&*archive.file);
     download::fetch(&pinned, &cached, transfer, progress).map_err(InstallError::Download)?;
     let unpack = |why: io::Error| InstallError::Unpack(format!("{}: {why}", archive.file));
     let sdk = home.sdk();
@@ -261,21 +292,20 @@ mod tests {
     /// A component of one archive, `bytes`, written to `remote`.
     fn component(remote: &Path, keep: &'static [&'static str], bytes: Vec<u8>) -> Component {
         fs::write(remote.join("ndk.zip"), &bytes).unwrap();
-        let sha1: &'static str = Box::leak(sha1_of(&bytes).into_boxed_str());
-        let archives: &'static [Pin] = Box::leak(Box::new([Pin {
-            hosts: Hosts::Any,
-            file: "ndk.zip",
-            size: bytes.len() as u64,
-            sha1,
-        }]));
         Component {
-            path: "ndk;1.0",
-            revision: "1.0",
+            path: "ndk;1.0".into(),
+            revision: "1.0".into(),
             title: "NDK",
             repository: "https://example.invalid/",
             license: SDK_LICENSE,
             keep,
-            archives,
+            archives: vec![Pin {
+                hosts: Hosts::Any,
+                file: "ndk.zip".into(),
+                size: bytes.len() as u64,
+                sha1: sha1_of(&bytes).into(),
+            }]
+            .into(),
         }
     }
 
@@ -322,13 +352,44 @@ mod tests {
             "nothing is left staged"
         );
         let newer = Component {
-            revision: "1.1",
-            ..ndk
+            revision: "1.1".into(),
+            ..ndk.clone()
         };
         assert!(
             !installed(&home.sdk(), &newer),
             "another revision is not installed"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_emulator_serves_a_level_pinned_to_an_older_one() {
+        let dir = scratch("emulator");
+        let sdk = dir.join("sdk");
+        let emulator = super::components::SHARED
+            .iter()
+            .find(|c| c.path == "emulator")
+            .unwrap();
+        let mark = |revision: &str| {
+            fs::create_dir_all(sdk.join("emulator")).unwrap();
+            fs::write(
+                sdk.join("emulator").join(MARKER),
+                format!("path=emulator\nrevision={revision}\n"),
+            )
+            .unwrap();
+        };
+        mark("999.0.0");
+        assert!(installed(&sdk, emulator));
+        mark("1.0.0");
+        assert!(!installed(&sdk, emulator));
+        let platform = &super::components::APIS[0].platform;
+        fs::create_dir_all(sdk.join(platform.dir())).unwrap();
+        fs::write(
+            sdk.join(platform.dir()).join(MARKER),
+            "path=platforms;android-36\nrevision=99\n",
+        )
+        .unwrap();
+        assert!(!installed(&sdk, platform), "only the emulator");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -401,13 +462,15 @@ mod tests {
         fs::write(home.config(), "device = \"pixel\"\n").unwrap();
         assert_eq!(home.default_api(), None);
         assert_eq!(home.chosen_sdk(), None);
-        home.set_default_api(35).unwrap();
-        assert_eq!(home.default_api(), Some(35));
+        home.set_default_api("35").unwrap();
+        assert_eq!(home.default_api().as_deref(), Some("35"));
         let text = fs::read_to_string(home.config()).unwrap();
         assert!(
             text.contains("device = \"pixel\"") && text.contains("api = 35"),
             "{text}"
         );
+        home.set_default_api("37.0").unwrap();
+        assert_eq!(home.default_api().as_deref(), Some("37.0"));
         assert!(!home.accepted(&SDK_LICENSE));
         home.accept(&SDK_LICENSE, "terms").unwrap();
         assert!(home.accepted(&SDK_LICENSE));

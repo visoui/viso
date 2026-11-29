@@ -542,8 +542,8 @@ codes! {
     }
 
     ANDROID_API_UNSUPPORTED = USAGE {
-        summary: "The Android API level is not one Viso supports.",
-        explanation: "`viso android use` installs a component set Viso is tested with, and has one for each supported API level only.",
+        summary: "The Android API level is not one Viso can install.",
+        explanation: "`viso android use` installs the levels `viso android list` shows: the ones Viso is tested with, and the stable ones the Android repository publishes an SDK platform and a Google APIs system image for, from the apps' minimum level up.",
         fix: "Pick a level `viso android list` shows.",
         commands: ["viso android list"],
     }

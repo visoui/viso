@@ -558,10 +558,10 @@ pub struct ConfigGetArgs {
 /// What `viso android` manages.
 #[derive(Debug, Subcommand)]
 pub enum AndroidCommand {
-    /// List the supported API levels, what each installs and which is the
-    /// default.
+    /// List the API levels the Android repository offers, what each installs
+    /// and which is the default.
     List,
-    /// Install an API level's tested component set and make it the default.
+    /// Install an API level's component set and make it the default.
     Use(AndroidUseArgs),
     /// Check the Android SDK, emulator, acceleration and profiles.
     Doctor(PlatformDoctorArgs),
@@ -575,7 +575,8 @@ pub enum AndroidCommand {
 /// What `viso android use` installs.
 #[derive(Debug, Args)]
 pub struct AndroidUseArgs {
-    /// The API level.
+    /// The API level, as `viso android list` names it: `36`, `36.1`; a
+    /// whole level names its `.0` release, so `37` is `37.0`.
     pub api: String,
     /// Accept the licenses of what is downloaded without being asked.
     #[arg(long)]
