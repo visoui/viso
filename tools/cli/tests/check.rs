@@ -552,6 +552,37 @@ fn a_native_packages_rust_widget_checks_from_its_schema() {
     assert!(stdout(&out).contains("no problems"), "{}", stdout(&out));
 }
 
+/// Every example app is a project: `viso run`, `viso serve` and the rest
+/// find its `Viso.toml`, and its sources check.
+#[test]
+fn every_example_app_is_a_project_that_checks() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut apps: Vec<PathBuf> = fs::read_dir(&examples)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join("Cargo.toml").is_file() && dir.join("src/main.rs").is_file())
+        .collect();
+    apps.sort();
+    assert!(apps.len() > 10, "{apps:?}");
+    let missing: Vec<&PathBuf> = apps
+        .iter()
+        .filter(|dir| !dir.join("Viso.toml").is_file())
+        .collect();
+    assert!(missing.is_empty(), "no `Viso.toml` in {missing:?}");
+    for app in &apps {
+        let out = viso(app, &["check"]);
+        assert_eq!(
+            code(&out),
+            0,
+            "{}: {}{}",
+            app.display(),
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+}
+
 #[test]
 fn cargo_checks_the_rust_code_too() {
     let root = stand_in::project("check-cargo");
