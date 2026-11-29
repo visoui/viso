@@ -38,6 +38,12 @@ pub const SPLIT_ARGS: &[&str] = &[
     "--placeholdermap",
 ];
 
+/// The largest lazy part a page can load: Chrome instantiates a module
+/// synchronously on a page's main thread only up to 8 MiB, and a lazy part
+/// is instantiated that way, when the compiled part comes in or when a call
+/// lands on a placeholder first.
+pub const MAX_MODULE: u64 = 8 << 20;
+
 /// How long a training run lets the app run before writing its profile.
 pub const TRAINING: Duration = Duration::from_secs(3);
 

@@ -191,6 +191,15 @@ fn train_and_split(
     });
     tool(&mut split, "wasm-split", WASM_SPLIT_INSTALL, cancelled)?;
 
+    let lazy_size = std::fs::metadata(&files.lazy).map_or(0, |meta| meta.len());
+    if lazy_size > lazy::MAX_MODULE {
+        let _ = std::fs::remove_file(&files.lazy);
+        return Err(BuildFailure::Package(format!(
+            "the lazy part would be {:.1} MiB, over the {} MiB a browser instantiates on a page's main thread",
+            lazy_size as f64 / f64::from(1 << 20),
+            lazy::MAX_MODULE >> 20
+        )));
+    }
     let read = |path: &Path| {
         std::fs::read(path).map_err(|error| {
             BuildFailure::Package(format!("cannot read `{}`: {error}", path.display()))
