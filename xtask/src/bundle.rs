@@ -278,7 +278,7 @@ fn web(o: &Options) -> Result<PathBuf, String> {
     let bin = o.bin.clone().unwrap_or_else(|| o.package.clone());
     let (built, target_dir) = cargo(o, &bin, web::TRIPLE, &[], &[])?;
     let out = target_dir.join("bundle/web").join(&bin);
-    web::bindgen(&built, &out, &bin)?;
+    web::bindgen(Path::new("wasm-bindgen"), &built, &out, &bin)?;
     let index = web::write_index(&out, &bin, None)?;
     if o.run {
         serve(&out)?;

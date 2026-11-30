@@ -251,7 +251,7 @@ rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "
 # touches WOFF2 (it only accepts sfnt), so this is only depended on by that
 # standalone library. Pure-Rust, builds for wasm32; `std` gives the reader that
 # wraps std::io::Read.
-brotli-decompressor = { version = "5.0", default-features = false, features = ["std"] }
+brotli-decompressor = { version = "6.4", default-features = false, features = ["std"] }
 
 # Standalone WOFF2 → sfnt decompression library (extras/woff2, vendored, §3.7
 # prefer-proven-algorithms). NOT a core dependency: a developer with WOFF2 bytes
