@@ -17,6 +17,13 @@
 //! - Otherwise (a drawable of unknown contents, damage over most of the
 //!   surface, a new size or clear color): the frame is redrawn whole.
 //!
+//! A drawable that never keeps a frame (`Caps::keeps_frames` false) is
+//! stood in for by a working target the renderer keeps: a frame damaged in
+//! part redraws what changed there and its last pass copies it into the
+//! drawable; a frame damaged whole draws straight into the drawable, the
+//! copy saved, and the working target holds nothing presented until a frame
+//! damaged in part redraws it whole.
+//!
 //! Either way the present names the damage
 //! ([`GpuBackend::present_with_damage`]), so a compositor that can update part
 //! of the screen updates only that.
@@ -26,12 +33,13 @@ use viso_gpu::{BufferDesc, BufferId, BufferUsage, Frame, GpuBackend, TextureId};
 use viso_math::Affine2;
 
 use super::{
-    BackdropCapture, MaterialRecord, OffscreenPass, QUAD_STRIDE, Renderer, clip_to_scissor,
-    view_uniforms,
+    ANALYTIC_CAPSULE_STRIDE, ANALYTIC_ELLIPSE_STRIDE, ANALYTIC_RRECT_STRIDE, BackdropCapture,
+    GLYPH_STRIDE, IMAGE_STRIDE, MaterialRecord, OffscreenPass, PassTarget, QUAD_STRIDE, Renderer,
+    SHADOW_STRIDE, Segment, SegmentKind, clip_to_scissor, view_uniforms,
 };
 use crate::damage::{Drawn, History, Key, MAX_RECTS, Merger, Region, diff};
 use crate::mask_pages::MaskPages;
-use crate::primitive::{QuadInstance, Rect};
+use crate::primitive::{GlyphInstance, ImageInstance, QuadInstance, Rect, ShadowInstance};
 use crate::program::ProgramTable;
 use crate::scene::Scene;
 use crate::scene::key::pod_bytes;
@@ -41,6 +49,164 @@ use crate::transform::{Space, Transforms};
 /// How far damage reaches past the bounds that caused it: the antialiased
 /// fringe every built-in shades just outside a shape's edge.
 const FRINGE: f32 = 1.0;
+
+/// The fewest instances a surface draw holds before a partial redraw cuts it
+/// to the run of them a damaged rect reaches: below it the scan saves less
+/// than it costs.
+const CULL_MIN: u32 = 64;
+
+/// How many shaded pixels one instance a frame draws counts as when a frame
+/// is weighed for the kept frame ([`Renderer::kept_frame_pays`]): its
+/// vertices and their binning. Measured on Metal (M4): 32 000 instances cost
+/// a frame about what 3.3 surfaces of 2560×1600 pixels shaded do.
+const INSTANCE_PIXELS: f32 = 64.0;
+
+/// A surface draw a partial redraw can cut to the run of its instances that
+/// reach a damaged rect, so the vertices of the rest are never shaded.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Cull {
+    family: CullFamily,
+    /// The draw's first instance in its family's array, and how many.
+    start: u32,
+    count: u32,
+    /// From the surface to where the instances are painted: the inverse of
+    /// the draw's place, `None` where it is unmoved.
+    unplace: Option<Affine2>,
+}
+
+/// Instances one box of [`CullBoxes`] covers.
+const BLOCK: usize = 64;
+
+/// Each cullable family's instance array boxed [`BLOCK`] instances at a
+/// time, so a partial redraw finds the run of a draw's instances that reach
+/// a damaged rect from the boxes, reading only the instances of the boxes
+/// at the run's ends. A box is made when a partial redraw first needs it,
+/// and forgotten when a frame lowers any of its instances again.
+#[derive(Debug, Default)]
+pub(super) struct CullBoxes {
+    boxes: [Vec<Option<Rect>>; CullFamily::COUNT],
+}
+
+impl CullBoxes {
+    /// A frame lowered every family whole.
+    pub(super) fn forget_all(&mut self) {
+        for b in &mut self.boxes {
+            b.clear();
+        }
+    }
+
+    /// A frame lowered `len` instances of `family` from `start` again.
+    pub(super) fn forget(&mut self, family: CullFamily, start: usize, len: usize) {
+        let b = &mut self.boxes[family as usize];
+        let (first, end) = (start / BLOCK, (start + len).div_ceil(BLOCK));
+        for slot in b.iter_mut().take(end).skip(first) {
+            *slot = None;
+        }
+    }
+
+    /// A frame lowered `family`'s instances from `at` on again.
+    pub(super) fn forget_from(&mut self, family: CullFamily, at: usize) {
+        self.boxes[family as usize].truncate(at / BLOCK);
+    }
+}
+
+/// The instance arrays whose instances say where they draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CullFamily {
+    Quad,
+    RRect,
+    Ellipse,
+    Capsule,
+    Shadow,
+    Image,
+    Glyph,
+}
+
+impl CullFamily {
+    const COUNT: usize = 7;
+
+    fn of(kind: SegmentKind) -> Option<CullFamily> {
+        Some(match kind {
+            SegmentKind::Quad => CullFamily::Quad,
+            SegmentKind::AnalyticRRect => CullFamily::RRect,
+            SegmentKind::AnalyticEllipse => CullFamily::Ellipse,
+            SegmentKind::AnalyticCapsule => CullFamily::Capsule,
+            SegmentKind::AnalyticShadow => CullFamily::Shadow,
+            SegmentKind::Image { .. } => CullFamily::Image,
+            SegmentKind::GlyphRun { .. }
+            | SegmentKind::MtsdfRun { .. }
+            | SegmentKind::CurveRun { .. } => CullFamily::Glyph,
+            _ => return None,
+        })
+    }
+
+    fn stride(self) -> usize {
+        match self {
+            CullFamily::Quad => QUAD_STRIDE,
+            CullFamily::RRect => ANALYTIC_RRECT_STRIDE,
+            CullFamily::Ellipse => ANALYTIC_ELLIPSE_STRIDE,
+            CullFamily::Capsule => ANALYTIC_CAPSULE_STRIDE,
+            CullFamily::Shadow => SHADOW_STRIDE,
+            CullFamily::Image => IMAGE_STRIDE,
+            CullFamily::Glyph => GLYPH_STRIDE,
+        }
+    }
+}
+
+/// The run of `items[range]` that reaches `area`, from the first whose box
+/// meets it to the last, as its start and length in `items`: found from
+/// `boxes`, the box of each [`BLOCK`] of `items` (`None` where unmade),
+/// reading the items of only the blocks that meet `area`.
+fn run_of<T>(
+    items: &[T],
+    range: core::ops::Range<usize>,
+    boxes: &[Option<Rect>],
+    area: Rect,
+    bounds: impl Fn(&T) -> Rect,
+) -> Option<(usize, usize)> {
+    let items = items.get(..range.end)?;
+    let hit = |t: &T| bounds(t).intersects(area);
+    let blocks = range.start / BLOCK..range.end.div_ceil(BLOCK);
+    let meets = |b: usize| {
+        boxes
+            .get(b)
+            .copied()
+            .flatten()
+            .is_none_or(|r| r.intersects(area))
+    };
+    let span = |b: usize| (b * BLOCK).max(range.start)..((b + 1) * BLOCK).min(range.end);
+    let first = blocks
+        .clone()
+        .filter(|&b| meets(b))
+        .find_map(|b| span(b).find(|&i| hit(&items[i])))?;
+    let last = blocks
+        .rev()
+        .filter(|&b| meets(b))
+        .find_map(|b| span(b).rev().find(|&i| hit(&items[i])))?;
+    Some((first, last + 1 - first))
+}
+
+/// The box of `items[block]`'s instances, by `bounds`.
+fn box_of<T>(items: &[T], block: usize, bounds: impl Fn(&T) -> Rect) -> Option<Rect> {
+    let span = block * BLOCK..((block + 1) * BLOCK).min(items.len());
+    items.get(span)?.iter().map(bounds).reduce(Rect::union)
+}
+
+fn boxed(pos: [f32; 2], size: [f32; 2]) -> Rect {
+    Rect::new(pos[0], pos[1], size[0], size[1])
+}
+
+fn quad_box(q: &QuadInstance) -> Rect {
+    boxed(q.rect_pos, q.rect_size)
+}
+
+/// Where a shadow draws: cast past its rect by its offset, its spread and
+/// its blur's three deviations; an inner one stays inside it.
+fn shadow_box(s: &ShadowInstance) -> Rect {
+    let rect = boxed(s.rect_pos, s.rect_size);
+    let cast = Rect::new(rect.x + s.offset[0], rect.y + s.offset[1], rect.w, rect.h);
+    rect.union(cast).inflate(3.0 * s.sigma + s.spread.abs())
+}
 
 /// What one surface-pass entry of the last upload draws, before its root
 /// moves.
@@ -94,6 +260,8 @@ pub(super) type Snapshot = (Vec<u64>, Vec<u32>, Vec<(u64, Rect)>, [Vec<u64>; 3])
 /// The damage state between uploads and presents.
 #[derive(Debug)]
 pub(super) struct Presenter {
+    /// The boxes a partial redraw cuts draws to their instances by.
+    pub(super) cull_boxes: CullBoxes,
     draws: Vec<SurfaceDraw>,
     /// Each paint-order entry's surface draw, or [`NONE`] for one drawn into
     /// an offscreen pass.
@@ -152,6 +320,7 @@ pub(super) struct Presenter {
 impl Default for Presenter {
     fn default() -> Presenter {
         Presenter {
+            cull_boxes: CullBoxes::default(),
             draws: Vec::new(),
             draw_of: Vec::new(),
             pass_sums: Vec::new(),
@@ -988,6 +1157,9 @@ impl Renderer {
             return;
         };
         let bounds = Rect::new(0.0, 0.0, viewport[0], viewport[1]);
+        let copies = self.output.as_ref().is_some_and(|o| !o.encodes());
+        self.keep_frame =
+            copies && !matches!(region, Region::Full) && self.kept_frame_pays(viewport);
         let redraw = match region {
             Region::Full => Region::Full,
             _ => self.present.history.redraw(
@@ -996,6 +1168,9 @@ impl Renderer {
                 bounds,
             ),
         };
+        if matches!(redraw, Region::Rects(_)) {
+            self.box_cull_draws();
+        }
         let stats = &mut self.present.stats;
         stats.damage_px = redraw.area(bounds) as u64;
         match &redraw {
@@ -1018,6 +1193,13 @@ impl Renderer {
             &redraw,
             None,
         );
+        if copies
+            && !self.keep_frame
+            && let Some(output) = &mut self.output
+        {
+            output.forget();
+        }
+        self.keep_frame = false;
         let mut damage = [(0, 0, 0, 0); MAX_RECTS];
         let shown = match &region {
             Region::Rects(rects) => {
@@ -1091,14 +1273,142 @@ impl Renderer {
         backend.write_buffer(buffer, 0, pod_bytes(&quads[..rects.len()]));
     }
 
+    /// Whether a frame damaged in part is cheaper redrawn into the kept frame
+    /// and copied in than drawn whole into the drawable: the copy reads and
+    /// writes every pixel once more, which pays once drawing the frame whole
+    /// shades at least half the surface's pixels over its clear, an instance
+    /// counted as [`INSTANCE_PIXELS`] of them. Measured on Metal (M4,
+    /// 2560×1600, GPU time a frame): an empty frame 0.47 ms whole, 0.69 ms
+    /// through the kept frame; 20 000 quads under 2 000 labels 3.02 ms whole,
+    /// 1.55 ms through it.
+    pub(super) fn kept_frame_pays(&self, viewport: [f32; 2]) -> bool {
+        let px = self.scale * self.scale;
+        let surface = viewport[0] * viewport[1] * px;
+        let mut work = 0.0;
+        for seg in self.draws.iter().filter(|s| s.target == PassTarget::Main) {
+            let area = seg
+                .cover
+                .map_or(surface, |c| c.w.max(0.0) * c.h.max(0.0) * px);
+            work += area.min(surface) + seg.count as f32 * INSTANCE_PIXELS;
+            if work >= 0.5 * surface + surface {
+                return true;
+            }
+        }
+        // The background quad is the clear, shaded by no one.
+        if self.background_fill(viewport).is_some() {
+            work -= surface;
+        }
+        work >= 0.5 * surface
+    }
+
+    /// How a partial redraw can cut the draw of `seg`, its first `skipped`
+    /// instances left out: where its family's instances say where they draw
+    /// and it holds enough of them to be worth the scan.
+    pub(super) fn cull_for(&self, seg: &Segment, skipped: u32) -> Option<Cull> {
+        let family = CullFamily::of(seg.kind)?;
+        let count = seg.count.checked_sub(skipped)?;
+        if count < CULL_MIN {
+            return None;
+        }
+        let place = self.transforms.place(seg.space.slot);
+        Some(Cull {
+            family,
+            start: seg.start + skipped,
+            count,
+            unplace: (!place.is_identity()).then(|| place.inverse()),
+        })
+    }
+
+    /// The run of `cull`'s instances that reach `area`, a damaged rect on the
+    /// surface: the offset of its first from the draw's first, and how many.
+    /// `None` when none does.
+    fn cull_run(&self, cull: &Cull, area: Rect) -> Option<(u32, u32)> {
+        let area = match &cull.unplace {
+            Some(m) => area.transform_bounds(m),
+            None => area,
+        };
+        let range = cull.start as usize..(cull.start + cull.count) as usize;
+        let boxes = &self.present.cull_boxes.boxes[cull.family as usize];
+        macro_rules! run {
+            ($scratch:ident, $bounds:expr) => {
+                run_of(&self.$scratch, range, boxes, area, $bounds)
+            };
+        }
+        let (first, count) = match cull.family {
+            CullFamily::Quad => run!(quad_scratch, quad_box),
+            CullFamily::RRect => run!(analytic_rrect_scratch, |q| boxed(q.rect_pos, q.rect_size)),
+            CullFamily::Ellipse => {
+                run!(analytic_ellipse_scratch, |q| boxed(q.rect_pos, q.rect_size))
+            }
+            CullFamily::Capsule => {
+                run!(analytic_capsule_scratch, |q| boxed(q.rect_pos, q.rect_size))
+            }
+            CullFamily::Shadow => run!(analytic_shadow_scratch, shadow_box),
+            CullFamily::Image => run!(image_scratch, ImageInstance::bounds),
+            CullFamily::Glyph => run!(glyph_scratch, GlyphInstance::bounds),
+        }?;
+        Some(((first - cull.start as usize) as u32, count as u32))
+    }
+
+    /// Box the blocks of every surface draw a partial redraw may cut, those
+    /// not boxed since their instances were last lowered.
+    pub(super) fn box_cull_draws(&mut self) {
+        let mut boxes = core::mem::take(&mut self.present.cull_boxes);
+        for seg in self.draws.iter().filter(|s| s.target == PassTarget::Main) {
+            let Some(cull) = self.cull_for(seg, 0) else {
+                continue;
+            };
+            let family = &mut boxes.boxes[cull.family as usize];
+            let (start, end) = (cull.start as usize, (cull.start + cull.count) as usize);
+            for block in start / BLOCK..end.div_ceil(BLOCK) {
+                if family.len() <= block {
+                    family.resize(block + 1, None);
+                }
+                // A box kept across frames must still be its block's: a
+                // lowering that rewrote the block and kept it is a bug.
+                if family[block].is_some() && !cfg!(debug_assertions) {
+                    continue;
+                }
+                macro_rules! make {
+                    ($scratch:ident, $bounds:expr) => {
+                        box_of(&self.$scratch, block, $bounds)
+                    };
+                }
+                let made = match cull.family {
+                    CullFamily::Quad => make!(quad_scratch, quad_box),
+                    CullFamily::RRect => {
+                        make!(analytic_rrect_scratch, |q| boxed(q.rect_pos, q.rect_size))
+                    }
+                    CullFamily::Ellipse => {
+                        make!(analytic_ellipse_scratch, |q| boxed(q.rect_pos, q.rect_size))
+                    }
+                    CullFamily::Capsule => {
+                        make!(analytic_capsule_scratch, |q| boxed(q.rect_pos, q.rect_size))
+                    }
+                    CullFamily::Shadow => make!(analytic_shadow_scratch, shadow_box),
+                    CullFamily::Image => make!(image_scratch, ImageInstance::bounds),
+                    CullFamily::Glyph => make!(glyph_scratch, GlyphInstance::bounds),
+                };
+                match family[block] {
+                    Some(kept) => {
+                        debug_assert_eq!(Some(kept), made, "{:?} block {block}", cull.family)
+                    }
+                    None => family[block] = made,
+                }
+            }
+        }
+        self.present.cull_boxes = boxes;
+    }
+
     /// The surface pass of a partial redraw: each damaged rect cleared, then
-    /// every surface draw scissored to it.
+    /// every surface draw scissored to it, a draw of many instances cut to
+    /// the run of them that reach it.
     pub(super) fn push_partial_surface(
         &self,
         commands: &mut Vec<DrawCommand>,
         rects: &[Rect],
         viewport: [f32; 2],
-        surface: &[(DrawCommand, Option<Rect>)],
+        surface: &[(DrawCommand, Option<Rect>, Option<Cull>)],
     ) {
         let Some(buffer) = self.present.clear_buffer else {
             return;
@@ -1124,7 +1434,7 @@ impl Renderer {
                 ),
                 scissor: Some(cut),
             });
-            for (c, reach) in surface {
+            for (c, reach, cull) in surface {
                 // A draw that reaches no pixel of this rect is not drawn into it.
                 if reach.is_some_and(|reach| !reach.inflate(slack).intersects(*r)) {
                     continue;
@@ -1136,10 +1446,20 @@ impl Renderer {
                 let Some(scissor) = scissor else {
                     continue;
                 };
-                commands.push(DrawCommand {
+                let mut command = DrawCommand {
                     scissor: Some(scissor),
                     ..*c
-                });
+                };
+                if let Some(cull) = cull {
+                    // Two pixels of slack: the fringe a shape shades past its
+                    // box.
+                    let Some((first, count)) = self.cull_run(cull, r.inflate(2.0 * slack)) else {
+                        continue;
+                    };
+                    command.instance_offset += first as usize * cull.family.stride();
+                    command.geometry = Geometry::Generated { count };
+                }
+                commands.push(command);
             }
         }
     }

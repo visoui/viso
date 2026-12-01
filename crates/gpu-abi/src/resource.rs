@@ -877,6 +877,12 @@ pub struct Caps {
     pub max_texture_size: u32,
     /// Whether the backend renders to a real display (false for headless).
     pub presents_to_display: bool,
+    /// Whether a frame's drawable can come back holding one presented before
+    /// (`GpuBackend::frame_age` nonzero), so a partial redraw draws into it.
+    /// Where it never does (a Metal drawable, a WebGPU canvas texture, EGL
+    /// without `EGL_EXT_buffer_age`), the renderer keeps the frame in a
+    /// texture of its own, redraws what changed there and copies it in.
+    pub keeps_frames: bool,
     /// Whether this backend can dispatch compute kernels.
     ///
     /// A device capability *and* an RHI one: `true` only where the backend

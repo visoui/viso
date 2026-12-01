@@ -249,22 +249,46 @@ impl Renderer {
     fn append_pools<B: GpuBackend>(&mut self, backend: &mut B, tails: Tails) {
         let mut writes = 0;
         let mut bytes = 0;
+        use super::present::CullFamily as C;
         macro_rules! append {
-            ($k:expr, $pool:ident, $scratch:ident) => {
+            ($k:expr, $cull:expr, $pool:ident, $scratch:ident) => {
                 if self.$scratch.len() > tails[$k] {
+                    if let Some(cull) = $cull {
+                        self.present.cull_boxes.forget_from(cull, tails[$k]);
+                    }
                     writes += self.$pool.append(backend, &mut self.$scratch);
                     bytes += self.$pool.last_upload_bytes();
                 }
             };
         }
-        append!(0, quad_pool, quad_scratch);
-        append!(1, analytic_rrect_pool, analytic_rrect_scratch);
-        append!(2, analytic_ellipse_pool, analytic_ellipse_scratch);
-        append!(3, analytic_capsule_pool, analytic_capsule_scratch);
-        append!(4, analytic_line_pool, analytic_line_scratch);
-        append!(5, analytic_shadow_pool, analytic_shadow_scratch);
-        append!(6, image_pool, image_scratch);
-        append!(7, glyph_pool, glyph_scratch);
+        append!(0, Some(C::Quad), quad_pool, quad_scratch);
+        append!(
+            1,
+            Some(C::RRect),
+            analytic_rrect_pool,
+            analytic_rrect_scratch
+        );
+        append!(
+            2,
+            Some(C::Ellipse),
+            analytic_ellipse_pool,
+            analytic_ellipse_scratch
+        );
+        append!(
+            3,
+            Some(C::Capsule),
+            analytic_capsule_pool,
+            analytic_capsule_scratch
+        );
+        append!(4, None, analytic_line_pool, analytic_line_scratch);
+        append!(
+            5,
+            Some(C::Shadow),
+            analytic_shadow_pool,
+            analytic_shadow_scratch
+        );
+        append!(6, Some(C::Image), image_pool, image_scratch);
+        append!(7, Some(C::Glyph), glyph_pool, glyph_scratch);
         self.uploaded_ranges = writes;
         self.gpu_upload_bytes = bytes;
     }

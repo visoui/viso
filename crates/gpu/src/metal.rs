@@ -721,6 +721,7 @@ impl MetalBackend {
             caps: Caps {
                 max_texture_size,
                 presents_to_display: true,
+                keeps_frames: false,
                 // The device has compute; this backend exposes no dispatch
                 // encoder, so nothing above it may plan one.
                 compute_dispatch: true,

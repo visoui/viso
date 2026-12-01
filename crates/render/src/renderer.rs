@@ -1334,7 +1334,7 @@ pub struct Renderer {
     /// What the surface pass draws and what the last frame presented.
     present: present::Presenter,
     /// Reused surface commands of a partial redraw.
-    partial_scratch: Vec<(DrawCommand, Option<Rect>)>,
+    partial_scratch: Vec<(DrawCommand, Option<Rect>, Option<present::Cull>)>,
     /// The AnalyticRRect built-in pipeline (registered once).
     analytic_rrect_pipeline: PipelineId,
     /// The AnalyticEllipse built-in pipeline (registered once).
@@ -1721,8 +1721,13 @@ pub struct Renderer {
     /// to its attachment format): the surface's, or for a surface that cannot
     /// encode the working format [`output`] draws in.
     target_format: TextureFormat,
-    /// The working target and last pass of a surface that cannot encode.
+    /// The working target and last pass of a surface that cannot encode, or
+    /// whose drawable keeps no frame.
     output: Option<output::OutputEncode>,
+    /// Whether the frame being encoded draws into a kept frame's working
+    /// target: set by [`submit`](Self::submit) around its encode, for a frame
+    /// damaged in part on a surface whose drawable keeps nothing.
+    keep_frame: bool,
     /// The color space the compositor reads the surface through, as the backend
     /// reported it. Orthogonal to the format: the same 8-bit texels mean
     /// different colors in sRGB and Display P3.
@@ -2171,7 +2176,9 @@ impl Renderer {
     pub fn for_surface<B: GpuBackend>(backend: &mut B, surface: SurfaceId) -> Self {
         let format = backend.surface_format(surface);
         let space = backend.surface_color_space(surface);
-        let working = output::working_format(format, space, backend.caps().encodes_packed);
+        let caps = backend.caps();
+        let working =
+            output::Working::for_surface(format, space, caps.encodes_packed, caps.keeps_frames);
         Self::for_target(backend, format, space, working)
     }
 
@@ -2182,9 +2189,9 @@ impl Renderer {
         backend: &mut B,
         surface_format: TextureFormat,
         color_space: ColorSpace,
-        working: Option<TextureFormat>,
+        working: Option<output::Working>,
     ) -> Self {
-        let target_format = working.unwrap_or(surface_format);
+        let target_format = working.map_or(surface_format, |w| w.format);
         // Every standard pipeline is created from its frozen manifest entry, not
         // from caller-assembled source. This is the device-init prewarm:
         // the fixed set is materialized once, so no draw ever triggers a runtime
@@ -2587,6 +2594,7 @@ impl Renderer {
             output: working.map(|working| {
                 output::OutputEncode::new(backend, surface_format, working, sampler)
             }),
+            keep_frame: false,
             color_space,
             intermediate_format: if target_format.has_alpha() {
                 target_format
@@ -4166,6 +4174,8 @@ impl Renderer {
     /// last frame — a local paint change is a local upload, an
     /// unchanged frame uploads nothing.
     fn sync_pools<B: GpuBackend>(&mut self, backend: &mut B) {
+        // The frame lowered every family whole.
+        self.present.cull_boxes.forget_all();
         // Each `sync` returns the number of `write_buffer` calls it issued (the
         // coalesced dirty-range count); summed, that is this frame's
         // `uploaded_ranges` counter. A steady frame syncs zero ranges.
@@ -6569,7 +6579,8 @@ impl Renderer {
             &Region::Full,
             None,
         );
-        if let Some(output) = &mut self.output {
+        // Only an encoding surface drew this frame through the working target.
+        if let Some(output) = self.output.as_mut().filter(|o| o.encodes()) {
             output.forget();
         }
     }
@@ -6603,7 +6614,8 @@ impl Renderer {
             &Region::Full,
             Some(depth),
         );
-        if let Some(output) = &mut self.output {
+        // Only an encoding surface drew this frame through the working target.
+        if let Some(output) = self.output.as_mut().filter(|o| o.encodes()) {
             output.forget();
         }
         kept
@@ -6725,14 +6737,16 @@ impl Renderer {
         dispatches.clear();
 
         // A surface that cannot encode is drawn into the working target, which
-        // the last pass encodes into it.
+        // the last pass encodes into it; so is a frame kept for a drawable that
+        // keeps nothing, which the last pass copies in.
         let into = main;
+        let keep_frame = self.keep_frame;
         let main = match &mut self.output {
-            Some(output) => {
+            Some(output) if output.encodes() || keep_frame => {
                 let size = physical_size(viewport, self.scale);
                 RenderTarget::Texture(output.target(backend, size))
             }
-            None => main,
+            _ => main,
         };
 
         // The scenes filled since they last rendered, ahead of the 2D passes
@@ -6893,6 +6907,7 @@ impl Renderer {
                                 let placed = partial.then(|| self.surface_reach(seg)).flatten();
                                 let mut command =
                                     (self.command_for(seg, vp, density), seg.cover, placed);
+                                let mut skipped = 0;
                                 if std::mem::take(&mut skip) {
                                     // The background quad is the clear: draw the
                                     // rest of its run.
@@ -6905,11 +6920,13 @@ impl Renderer {
                                     if *count == 0 {
                                         return None;
                                     }
+                                    skipped = 1;
                                 }
-                                Some(command)
+                                let cull = partial.then(|| self.cull_for(seg, skipped)).flatten();
+                                Some((command, cull))
                             });
                         let Region::Rects(rects) = redraw else {
-                            for (command, cover, _) in surface_commands {
+                            for ((command, cover, _), _) in surface_commands {
                                 self.push_ordered(
                                     &mut commands,
                                     command,
@@ -6921,8 +6938,10 @@ impl Renderer {
                             self.partial_scratch = surface;
                             continue;
                         };
-                        surface
-                            .extend(surface_commands.map(|(command, _, placed)| (command, placed)));
+                        surface.extend(
+                            surface_commands
+                                .map(|((command, _, placed), cull)| (command, placed, cull)),
+                        );
                         self.push_partial_surface(&mut commands, rects, vp, &surface);
                         self.partial_scratch = surface;
                     }
@@ -6951,7 +6970,7 @@ impl Renderer {
                 command_count: commands.len() as u32 - first_command,
             });
         }
-        if let Some(output) = &self.output {
+        if let Some(output) = self.output.as_ref().filter(|o| o.encodes() || keep_frame) {
             output.push(backend, &mut commands, &mut passes, into);
         }
 
@@ -9923,7 +9942,7 @@ mod tests {
     fn the_last_pass_encodes_on_a_device() {
         let mut gpu = viso_gpu::MetalBackend::new();
         let format = TextureFormat::Bgra8Unorm;
-        let working = output::working_format(format, ColorSpace::Srgb, false);
+        let working = output::Working::for_surface(format, ColorSpace::Srgb, false, true);
         let mut r = Renderer::for_target(&mut gpu, format, ColorSpace::Srgb, working);
         let target = gpu.create_texture(&TextureDesc {
             width: 32,
@@ -9944,6 +9963,48 @@ mod tests {
             "{:?}",
             &pixels[mid..mid + 4]
         );
+    }
+
+    /// A 20×20 grid of small quads, the `hot` one red: separate primitives,
+    /// one draw of 400 instances.
+    fn quad_grid(hot: Option<usize>) -> Vec<Primitive> {
+        (0..400)
+            .map(|i| {
+                let v = if hot == Some(i) { 0.9 } else { 0.4 };
+                Primitive::Quad(Quad {
+                    rect: Rect::new((i % 20) as f32 * 4.8, (i / 20) as f32 * 4.8, 3.0, 3.0),
+                    color: Rgba::new(v, 0.4, 0.4, 1.0),
+                    radius: 0.0,
+                    border: Border::NONE,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_partial_redraw_draws_only_the_run_of_instances_its_rect_reaches() {
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, 96, 96);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([96.0, 96.0], 1.0);
+        let clear = [0.0, 0.0, 0.0, 1.0];
+        r.upload(&mut gpu, &quad_grid(None));
+        r.submit(&mut gpu, surface, clear, [96.0, 96.0]);
+        r.upload(&mut gpu, &quad_grid(Some(210)));
+        r.submit(&mut gpu, surface, clear, [96.0, 96.0]);
+        assert!(matches!(r.last_damage(), Region::Rects(_)));
+        let drawn: u32 = r
+            .commands
+            .iter()
+            .filter(|c| c.pipeline == r.quad_pipeline)
+            .map(|c| match c.geometry {
+                Geometry::Generated { count } => count,
+                _ => 0,
+            })
+            .sum();
+        // Rows 9 to 11 around the red one, not all 400.
+        assert!(drawn > 0 && drawn <= 60, "{drawn} instances drawn");
     }
 
     /// Draws `scene` on a fresh 32×32 surface cleared to `clear`, returning the

@@ -14,6 +14,13 @@
 //! The working target always holds the last frame, so a partial redraw
 //! redraws into it only what changed; the encode pass then writes it whole,
 //! whatever the drawable held.
+//!
+//! A surface that encodes itself but whose drawable comes back with nothing
+//! (`Caps::keeps_frames` false: a Metal drawable, a WebGPU canvas texture)
+//! keeps a working target of its own format the same way, for the frames
+//! damaged in part: they redraw what changed there and the last pass copies
+//! it in as sampled. A frame damaged whole draws straight into the drawable
+//! and leaves the working target behind.
 
 use viso_gpu::backend::{DrawCommand, Geometry, LoadOp, RenderPass, RenderTarget};
 use viso_gpu::{
@@ -47,11 +54,46 @@ pub(super) fn working_format(
     }
 }
 
+/// What a renderer draws a frame into before its surface: the working
+/// target's format, and whether the last pass encodes it or copies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Working {
+    pub format: TextureFormat,
+    pub encode: bool,
+}
+
+impl Working {
+    /// The working target a surface of `format` in `space` needs: the one
+    /// [`working_format`] names, encoded by the last pass; else, where the
+    /// drawable keeps no frame (`keeps_frames` false), one of the surface's
+    /// own format, copied in.
+    pub(super) fn for_surface(
+        format: TextureFormat,
+        space: ColorSpace,
+        encodes_packed: bool,
+        keeps_frames: bool,
+    ) -> Option<Working> {
+        match working_format(format, space, encodes_packed) {
+            Some(format) => Some(Working {
+                format,
+                encode: true,
+            }),
+            None if !keeps_frames => Some(Working {
+                format,
+                encode: false,
+            }),
+            None => None,
+        }
+    }
+}
+
 /// The working target and the pass that encodes it into the surface.
 pub(super) struct OutputEncode {
     pipeline: PipelineId,
     sampler: SamplerId,
     format: TextureFormat,
+    /// Whether the last pass encodes (else it copies a kept frame).
+    encode: bool,
     dither: f32,
     instance: BufferId,
     work: Option<Work>,
@@ -67,12 +109,12 @@ struct Work {
 }
 
 impl OutputEncode {
-    /// The encode into a surface of `surface`, from a working target of
+    /// The last pass into a surface of `surface`, from a working target of
     /// `working`, sampled through `sampler`.
     pub(super) fn new<B: GpuBackend>(
         backend: &mut B,
         surface: TextureFormat,
-        working: TextureFormat,
+        working: Working,
         sampler: SamplerId,
     ) -> OutputEncode {
         let entry = standard_manifest()
@@ -104,7 +146,8 @@ impl OutputEncode {
         OutputEncode {
             pipeline,
             sampler,
-            format: working,
+            format: working.format,
+            encode: working.encode,
             // A 5-bit channel's step; an 8-bit surface's quantization is the
             // one an sRGB attachment would make.
             dither: if surface == TextureFormat::Rgb565Unorm {
@@ -117,8 +160,15 @@ impl OutputEncode {
         }
     }
 
+    /// Whether every frame draws into the working target and the last pass
+    /// encodes it; else only a frame damaged in part draws there, and the last
+    /// pass copies it.
+    pub(super) fn encodes(&self) -> bool {
+        self.encode
+    }
+
     /// Marks what the working target holds as not presented: a frame drawn
-    /// into it that went elsewhere.
+    /// into it that went elsewhere, or one drawn past it.
     pub(super) fn forget(&mut self) {
         if let Some(work) = &mut self.work {
             work.current = false;
@@ -190,6 +240,7 @@ impl OutputEncode {
             uv_pos: [0.0, 0.0],
             uv_size: [1.0, 1.0],
             dither: self.dither,
+            encode: if self.encode { 1.0 } else { 0.0 },
         };
         backend.write_buffer(self.instance, 0, pod_bytes(&[instance]));
         let first_command = commands.len() as u32;

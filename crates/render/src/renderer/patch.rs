@@ -83,6 +83,21 @@ pub(super) enum Family {
 }
 
 impl Family {
+    /// The boxes a partial redraw culls this family's instances by, if any.
+    fn cull(self) -> Option<super::present::CullFamily> {
+        use super::present::CullFamily as C;
+        Some(match self {
+            Family::Quad => C::Quad,
+            Family::AnalyticRRect => C::RRect,
+            Family::AnalyticEllipse => C::Ellipse,
+            Family::AnalyticCapsule => C::Capsule,
+            Family::AnalyticShadow => C::Shadow,
+            Family::Image => C::Image,
+            Family::Glyph => C::Glyph,
+            Family::AnalyticLine => return None,
+        })
+    }
+
     fn of(store: StoreRef) -> Option<Family> {
         Some(match store {
             StoreRef::Quad(_) | StoreRef::QuadBatch(_) => Family::Quad,
@@ -720,6 +735,13 @@ impl Renderer {
         family: Family,
         ranges: impl Iterator<Item = (usize, usize)>,
     ) -> (usize, usize) {
+        let boxes = &mut self.present.cull_boxes;
+        let cull = family.cull();
+        let ranges = ranges.inspect(|&(start, len)| {
+            if let Some(cull) = cull {
+                boxes.forget(cull, start, len);
+            }
+        });
         macro_rules! write {
             ($pool:ident, $scratch:ident) => {{
                 let writes = self.$pool.write_slots(backend, &mut self.$scratch, ranges);

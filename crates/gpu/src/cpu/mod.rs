@@ -294,6 +294,7 @@ impl CpuRaster {
             caps: Caps {
                 max_texture_size: 16384,
                 presents_to_display: false,
+                keeps_frames: true,
                 compute_dispatch: false,
                 bindless_texture_slots: 0,
                 indirect_draw: false,
@@ -378,6 +379,14 @@ impl CpuRaster {
     /// renderer when it is created.
     pub fn set_coverage_paths(&mut self, on: bool) {
         self.caps.coverage_paths = on;
+    }
+
+    /// Whether a surface's framebuffer keeps the frame presented last (the
+    /// default), or comes back to each frame cleared, as a drawable that keeps
+    /// nothing does (a Metal drawable, a WebGPU canvas texture) — for a test
+    /// of the renderer's kept frame. Read by a renderer when it is created.
+    pub fn set_keeps_frames(&mut self, on: bool) {
+        self.caps.keeps_frames = on;
     }
 
     /// Resources still parked awaiting reclamation. A steady frame that grows
@@ -1047,6 +1056,12 @@ impl GpuBackend for CpuRaster {
         // out of date, so acquisition always succeeds.
         self.reclaim_completed();
         self.current_epoch = self.current_epoch.next();
+        if !self.caps.keeps_frames {
+            // A drawable that keeps nothing: what it held is gone.
+            let s = self.surfaces.get_mut(surface.into())?;
+            s.pixels = Pixels::zeroed(s.format, s.len());
+            s.presented = false;
+        }
         Some(Frame {
             surface,
             drawable: 0,

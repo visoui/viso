@@ -332,3 +332,108 @@ fn partial_redraw_off_draws_every_frame_whole() {
     assert_eq!(k.r.last_damage(), &Region::Full);
     assert_eq!(k.r.damage_stats().skipped_frames, 0);
 }
+
+/// A renderer on a surface whose drawable comes back to every frame with
+/// nothing in it, as a Metal drawable or a WebGPU canvas texture does.
+fn forgetful() -> Kept {
+    let mut gpu = CpuRaster::new();
+    gpu.set_keeps_frames(false);
+    let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+    let mut r = Renderer::for_surface(&mut gpu, surface);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    Kept { gpu, surface, r }
+}
+
+#[test]
+fn a_drawable_that_keeps_nothing_is_redrawn_in_part_from_a_kept_frame() {
+    let mut k = forgetful();
+    k.upload(&rows(10, None));
+    same(&k.present(), &fresh(&rows(10, None)));
+    // The first frame, damaged whole, went straight to the drawable: the
+    // first one damaged in part draws whole into the kept frame.
+    k.upload(&rows(10, Some(2)));
+    same(&k.present(), &fresh(&rows(10, Some(2))));
+    assert_eq!(k.r.last_damage(), &Region::Full);
+    let changed = rows(10, Some(4));
+    k.upload(&changed);
+    let partial = k.present();
+    assert!(
+        matches!(k.r.last_damage(), Region::Rects(_)),
+        "one row redraws in part: {:?}",
+        k.r.last_damage()
+    );
+    assert_eq!(k.r.damage_stats().partial_frames, 1);
+    same(&partial, &fresh(&changed));
+}
+
+#[test]
+fn a_frame_drawn_whole_past_the_kept_frame_leaves_it_stale() {
+    let mut k = forgetful();
+    k.upload(&rows(10, None));
+    k.present();
+    // Every row changes: damaged whole, drawn straight into the drawable.
+    let all: Vec<Primitive> = (0..10).map(|i| rows(10, Some(i)).remove(i)).collect();
+    k.upload(&all);
+    same(&k.present(), &fresh(&all));
+    assert_eq!(k.r.last_damage(), &Region::Full);
+    // The kept frame missed that one, so the next damaged in part draws whole
+    // into it, and the one after in part again.
+    let mut one = all.clone();
+    one[2] = rows(10, None).remove(2);
+    k.upload(&one);
+    same(&k.present(), &fresh(&one));
+    assert_eq!(k.r.last_damage(), &Region::Full);
+    let mut two = one.clone();
+    two[7] = rows(10, None).remove(7);
+    k.upload(&two);
+    same(&k.present(), &fresh(&two));
+    assert!(matches!(k.r.last_damage(), Region::Rects(_)));
+}
+
+/// A 24×24 grid of small quads, the `hot` one brighter: one draw of many
+/// instances, which a partial redraw cuts to the run its rect reaches.
+fn grid(hot: Option<usize>) -> Vec<Primitive> {
+    (0..576)
+        .map(|i| {
+            let a = if hot == Some(i) { 0.95 } else { 0.6 };
+            quad(
+                rect((i % 24) as f32 * 4.0, (i / 24) as f32 * 4.0, 3.5, 3.5),
+                Rgba::new(0.2, 0.7, 0.9, a),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_draw_cut_to_the_instances_a_rect_reaches_matches_a_whole_frame() {
+    for keeps in [true, false] {
+        let mut k = if keeps { Kept::new() } else { forgetful() };
+        for hot in [None, Some(3), Some(300), Some(301), Some(575)] {
+            let scene = grid(hot);
+            k.upload(&scene);
+            same(&k.present(), &fresh(&scene));
+        }
+        assert!(
+            k.r.damage_stats().partial_frames >= 3,
+            "{:?}",
+            k.r.damage_stats()
+        );
+    }
+}
+
+#[test]
+fn a_frame_too_light_to_pay_for_the_copy_is_drawn_whole() {
+    let mut k = forgetful();
+    let spot = |a: f32| {
+        vec![quad(
+            rect(40.0, 40.0, 8.0, 8.0),
+            Rgba::new(0.9, 0.3, 0.2, a),
+        )]
+    };
+    for a in [0.5, 0.7, 0.9] {
+        k.upload(&spot(a));
+        same(&k.present(), &fresh(&spot(a)));
+        assert_eq!(k.r.last_damage(), &Region::Full);
+    }
+    assert_eq!(k.r.damage_stats().partial_frames, 0);
+}

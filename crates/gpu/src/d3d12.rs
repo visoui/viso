@@ -853,6 +853,7 @@ impl D3D12Backend {
             caps: Caps {
                 max_texture_size: D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
                 presents_to_display: true,
+                keeps_frames: true,
                 compute_dispatch: true,
                 bindless_texture_slots: 0,
                 indirect_draw: true,

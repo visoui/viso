@@ -1108,6 +1108,7 @@ impl WebGpuBackend {
         let caps = Caps {
             max_texture_size: limits.max_texture_dimension_2d(),
             presents_to_display: true,
+            keeps_frames: false,
             compute_dispatch: true,
             bindless_texture_slots: 0,
             indirect_draw: true,

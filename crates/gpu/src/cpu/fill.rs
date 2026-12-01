@@ -112,6 +112,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("uv_pos", F2),
             ("uv_size", F2),
             ("dither", F1),
+            ("encode", F1),
         ],
         BuiltinShader::Material => &[
             ("rect", F4),
@@ -793,12 +794,16 @@ pub(super) fn draw(
             };
             let map = UvMap::of(i, 2, 3);
             let (pos, size, dither) = (i.f2(0), i.f2(1), i.f1(4));
+            let encode = i.f1(5) != 0.0;
             shade(cx, out, clip, |p| {
                 if !cx.covers(p, pos, size) {
                     return [0.0; 4];
                 }
                 let [u, v] = map.at(p);
                 let texel = sample(&tex, &samp, u, v);
+                if !encode {
+                    return texel;
+                }
                 let d = dither * grain(p);
                 let enc = |c: f32| (f32::from(crate::srgb::encode(c)) / 255.0 + d).clamp(0.0, 1.0);
                 [enc(texel[0]), enc(texel[1]), enc(texel[2]), texel[3]]

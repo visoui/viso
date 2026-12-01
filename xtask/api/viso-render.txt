@@ -2255,6 +2255,7 @@ pub struct Outline :: pub silhouette: f32
 pub struct Outline :: pub width: f32
 pub struct OutputEncodeInstance
 pub struct OutputEncodeInstance :: pub dither: f32
+pub struct OutputEncodeInstance :: pub encode: f32
 pub struct PaintEntry
 pub struct PaintEntry :: pub bounds: Bounds
 pub struct PaintEntry :: pub context: EmitContext

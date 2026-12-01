@@ -1168,6 +1168,7 @@ impl VulkanBackend {
             caps: Caps {
                 max_texture_size: limits.max_image_dimension2_d,
                 presents_to_display: has_swapchain,
+                keeps_frames: true,
                 compute_dispatch: true,
                 bindless_texture_slots: 0,
                 indirect_draw: true,

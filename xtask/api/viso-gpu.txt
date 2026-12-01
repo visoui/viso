@@ -19,6 +19,7 @@ impl CpuRaster :: pub fn retired_count(&self) -> usize
 impl CpuRaster :: pub fn scratch_bytes(&self) -> usize
 impl CpuRaster :: pub fn set_blitter(&mut self, blitter: Option<Box<dyn Blitter>>)
 impl CpuRaster :: pub fn set_coverage_paths(&mut self, on: bool)
+impl CpuRaster :: pub fn set_keeps_frames(&mut self, on: bool)
 impl CpuRaster :: pub fn set_layer_deferral(&mut self, on: bool)
 impl CpuRaster :: pub fn set_surface_color_target( &mut self, surface: SurfaceId, format: TextureFormat, color_space: ColorSpace, )
 impl CpuRaster :: pub fn surface_texel(&self, surface: SurfaceId, x: u32, y: u32) -> [f32

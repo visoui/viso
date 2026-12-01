@@ -277,6 +277,8 @@ impl Gles3Backend {
             caps: Caps {
                 max_texture_size: 2048,
                 presents_to_display: true,
+                // Read from the display once it opens: `EGL_EXT_buffer_age`.
+                keeps_frames: true,
                 compute_dispatch: false,
                 bindless_texture_slots: 0,
                 indirect_draw: false,
@@ -480,6 +482,7 @@ impl Gles3Backend {
             partial_update: has("EGL_KHR_partial_update"),
             srgb_colorspace: has("EGL_KHR_gl_colorspace"),
         });
+        self.caps.keeps_frames = has("EGL_EXT_buffer_age");
         if !shared.is_null() {
             *self.compile.lock().expect("compile context lock") = Some(CompileContext {
                 libs: Arc::clone(&self.libs),

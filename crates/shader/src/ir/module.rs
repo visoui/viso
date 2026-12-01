@@ -637,12 +637,14 @@ pub fn color_transform_ir() -> ShaderIr {
 }
 
 /// Output-encode built-in: the last pass of a frame drawn into a working
-/// target, for a surface whose format cannot encode (a unorm window, an
-/// `Rgb565Unorm` panel). One quad samples the working target, whose texels are
-/// premultiplied linear light, and writes them through the sRGB transfer
-/// function, the encode the surface itself would otherwise have done; an
-/// ordered dither of `dither` (one output step, `0` = none) keeps a narrow
-/// panel's ramps from banding.
+/// target. One quad samples the working target, whose texels are
+/// premultiplied linear light. With `encode` at `1` (a surface whose format
+/// cannot encode: a unorm window, an `Rgb565Unorm` panel) it writes them
+/// through the sRGB transfer function, the encode the surface itself would
+/// otherwise have done, and an ordered dither of `dither` (one output step,
+/// `0` = none) keeps a narrow panel's ramps from banding. With `encode` at
+/// `0` it writes them as sampled, into a surface that encodes itself: the
+/// copy of a frame kept for a drawable that comes back with nothing.
 pub fn output_encode_ir() -> ShaderIr {
     static ATTRS: &[IrField] = &[
         IrField::new("rect_pos", IrType::F32X2),
@@ -650,6 +652,7 @@ pub fn output_encode_ir() -> ShaderIr {
         IrField::new("uv_pos", IrType::F32X2),
         IrField::new("uv_size", IrType::F32X2),
         IrField::new("dither", IrType::F32),
+        IrField::new("encode", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -657,6 +660,12 @@ pub fn output_encode_ir() -> ShaderIr {
         Varying::new("uv", IrType::F32X2, "", ""),
         Varying::new("local", IrType::F32X2, "", "pixel-space sample position"),
         Varying::new("dither", IrType::F32, "", "one output step, 0 = none"),
+        Varying::new(
+            "encode",
+            IrType::F32,
+            "",
+            "1 = sRGB transfer, 0 = as sampled",
+        ),
     ];
     ShaderIr {
         kind: PrimitiveKind::OutputEncode,
@@ -4646,6 +4655,7 @@ out.position = float4(ndc, 0.0, 1.0);
 out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.local = pixel;
 out.dither = float(inst.dither);
+out.encode = float(inst.encode);
 return out;";
 
 const OUTPUT_ENCODE_HELPERS: &str = "\
@@ -4665,9 +4675,13 @@ static inline float lattice(float2 p) {
 }";
 
 const OUTPUT_ENCODE_FRAGMENT_BODY: &str = "\
-// The working texel is premultiplied linear light; the surface stores the sRGB
-// encoding of it, `enc(dec(c) * a)`, as an `*Srgb` target would have.
+// The working texel is premultiplied linear light; a surface that cannot
+// encode stores the sRGB encoding of it, `enc(dec(c) * a)`, as an `*Srgb`
+// target would have, and one that encodes itself takes it as it is.
 float4 texel = tex.sample(samp, in.uv);
+if (in.encode == 0.0) {
+    return texel;
+}
 float3 c = clamp(texel.rgb, 0.0, 1.0);
 float3 lo = c * 12.92;
 float3 hi = 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055;
