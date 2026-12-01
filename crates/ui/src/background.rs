@@ -14,10 +14,11 @@ use crate::asset::{AssetDraw, AssetFit};
 use crate::component::NodeStore;
 use crate::layout::{Inset, Vec2};
 use crate::node::NodeId;
+use std::sync::Arc;
 use viso_render::asset::ResourceId;
 use viso_render::{
     Corners, ExtendMode, Gradient, GradientKind, GradientStop, InterpolationSpace, LayerClip,
-    Point, Primitive, Quad, Rect, Rgba, RoundMask,
+    MeshGradient, Point, Primitive, Quad, Rect, Rgba, RoundMask,
 };
 
 /// One layer of a box's background.
@@ -46,6 +47,19 @@ pub enum FillLayer {
         opacity: f32,
         inset: Inset,
     },
+    /// A grid of `columns` × `rows` colored points over the area, each at a
+    /// fraction of it, row by row from the top-left, the colors blending
+    /// smoothly between them in OkLab, or straight between neighbours when
+    /// not `smooth`. Nothing draws unless there is a point and a color for
+    /// each place of the grid.
+    Mesh {
+        columns: u16,
+        rows: u16,
+        points: Arc<[Point]>,
+        colors: Arc<[Rgba]>,
+        smooth: bool,
+        inset: Inset,
+    },
 }
 
 impl FillLayer {
@@ -66,6 +80,22 @@ impl FillLayer {
             .collect();
         stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
         stops.into()
+    }
+
+    /// The points of an even `columns` × `rows` grid over an area, as
+    /// fractions of it, row by row from the top-left.
+    pub fn even_points(columns: u16, rows: u16) -> Arc<[Point]> {
+        let (c, r) = (columns.max(2), rows.max(2));
+        (0..r)
+            .flat_map(|j| {
+                (0..c).map(move |i| {
+                    Point::new(
+                        f32::from(i) / f32::from(c - 1),
+                        f32::from(j) / f32::from(r - 1),
+                    )
+                })
+            })
+            .collect()
     }
 
     fn resource(&self) -> Option<ResourceId> {
@@ -161,7 +191,8 @@ pub(crate) fn paint_layers(
             FillLayer::Color(_) => (world, round(world, radius, Inset::default())),
             FillLayer::Linear { inset, .. }
             | FillLayer::Radial { inset, .. }
-            | FillLayer::Image { inset, .. } => (
+            | FillLayer::Image { inset, .. }
+            | FillLayer::Mesh { inset, .. } => (
                 crate::content_inset::inset_rect(world, *inset),
                 round(world, radius, *inset),
             ),
@@ -260,6 +291,42 @@ pub(crate) fn paint_layers(
                         out.push(Primitive::LayerEnd);
                     }
                     AssetDraw::Nothing | AssetDraw::Failed => {}
+                }
+            }
+            FillLayer::Mesh {
+                columns,
+                rows,
+                points,
+                colors,
+                smooth,
+                ..
+            } => {
+                let gradient = MeshGradient {
+                    rect: world,
+                    columns: *columns,
+                    rows: *rows,
+                    points: points.clone(),
+                    colors: colors.clone(),
+                    smooth: *smooth,
+                    interp: InterpolationSpace::OkLab,
+                };
+                if !gradient.is_valid() {
+                    continue;
+                }
+                // A mesh keeps to the box's corners through a clip.
+                match mask {
+                    Some(mask) => {
+                        out.push(Primitive::Layer(LayerClip {
+                            clip: world,
+                            opacity: 1.0,
+                            blur_sigma: 0.0,
+                            backdrop_sigma: 0.0,
+                        }));
+                        out.push(Primitive::ClipCorners(mask.radius));
+                        out.push(Primitive::MeshGradient(gradient));
+                        out.push(Primitive::LayerEnd);
+                    }
+                    None => out.push(Primitive::MeshGradient(gradient)),
                 }
             }
         }

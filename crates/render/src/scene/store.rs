@@ -1806,6 +1806,8 @@ pub struct MeshEntry {
     pub indices: Arc<[u32]>,
     /// Where the vertices' positions go.
     pub place: crate::primitive::MeshPlace,
+    /// Whether its colors take the target's ordered dither.
+    pub dither: bool,
     /// Which buffers the entry holds: a new revision, never an earlier one's,
     /// each time it takes others.
     pub revision: u64,
@@ -1851,7 +1853,7 @@ impl MeshStore {
             let structural =
                 !same && (prev.indices[..] != *indices || prev.vertices.len() != vertices.len());
             let mut geometry = structural || prev.place != mesh.place;
-            let mut paint = false;
+            let mut paint = prev.dither != mesh.dither;
             if !structural && !same {
                 for (a, b) in prev.vertices.iter().zip(vertices) {
                     if a.pos != b.pos || a.edge != b.edge || a.extrude != b.extrude {
@@ -1873,6 +1875,7 @@ impl MeshStore {
                     vertices: Arc::clone(&mesh.vertices),
                     indices: Arc::clone(&mesh.indices),
                     place: mesh.place,
+                    dither: mesh.dither,
                     revision,
                 };
             }
@@ -1889,6 +1892,7 @@ impl MeshStore {
                 vertices: Arc::clone(&mesh.vertices),
                 indices: Arc::clone(&mesh.indices),
                 place: mesh.place,
+                dither: mesh.dither,
                 revision: self.revisions,
             });
             DirtyPlanes::APPENDED

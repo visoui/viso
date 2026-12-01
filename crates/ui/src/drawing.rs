@@ -242,6 +242,30 @@ impl Map {
                 shadow: path.shadow,
                 paint: Default::default(),
             })),
+            // The points sit in the box: placing the box places them, a
+            // mirror turning them over within it.
+            Primitive::MeshGradient(g) => {
+                let r = self.rect(g.rect);
+                let (flip_x, flip_y) = (r.w < 0.0, r.h < 0.0);
+                let points = if flip_x || flip_y {
+                    g.points
+                        .iter()
+                        .map(|p| {
+                            Point::new(
+                                if flip_x { 1.0 - p.x } else { p.x },
+                                if flip_y { 1.0 - p.y } else { p.y },
+                            )
+                        })
+                        .collect()
+                } else {
+                    g.points.clone()
+                };
+                Primitive::MeshGradient(viso_render::MeshGradient {
+                    rect: Rect::new(r.x.min(r.x + r.w), r.y.min(r.y + r.h), r.w.abs(), r.h.abs()),
+                    points,
+                    ..g.clone()
+                })
+            }
             // The shared buffers, placed: no vertex is copied.
             Primitive::Mesh(mesh) => Primitive::Mesh(mesh.clone().placed(MeshPlace {
                 scale: [self.sx, self.sy],

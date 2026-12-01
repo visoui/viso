@@ -1668,6 +1668,8 @@ pub struct Renderer {
     plan_runs: Vec<Run>,
     plan_out: Vec<Draw>,
     plan_covers: Covers,
+    /// The mesh gradients' cuts, kept while their gradients stay.
+    mesh_gradients: crate::mesh_gradient::MeshGradientCuts,
     /// The paint-order entry each segment opens at, in step with `segments`:
     /// a segment draws the entries from its own up to the next one's. Empty
     /// when segments were added or dropped outside the paint-order walk — a
@@ -2638,6 +2640,7 @@ impl Renderer {
             plan_runs: Vec::new(),
             plan_out: Vec::new(),
             plan_covers: Covers::default(),
+            mesh_gradients: Default::default(),
             segment_entries: Vec::new(),
             holes: 0,
             fragments: 0,
@@ -3525,6 +3528,7 @@ impl Renderer {
         self.graph.begin_frame();
         self.transient.begin_frame();
         self.scene.begin_frame();
+        self.mesh_gradients.begin_upload();
         self.prepare_paths(primitives);
         // Reclaim the masks the last walk left unreferenced before this one
         // resolves any: a repack moves the survivors' slots and may give back
@@ -3641,6 +3645,11 @@ impl Renderer {
                 Primitive::Mesh(mesh) => {
                     self.scene
                         .ingest_mesh(mesh, ctx, crate::scene::bounds::Bounds::default());
+                }
+                Primitive::MeshGradient(gradient) => {
+                    let mesh = self.mesh_gradients.mesh(gradient, self.scale);
+                    self.scene
+                        .ingest_mesh(&mesh, ctx, crate::scene::bounds::Bounds::default());
                 }
                 Primitive::Lines(lines) => {
                     self.scene
@@ -4984,9 +4993,22 @@ impl Renderer {
             StoreRef::Mesh(id) => {
                 let e = self.scene.meshes.get(id).expect("mesh slot");
                 let place = e.place;
+                // A dithered mesh's straight alphas carry how the target
+                // stores color in their whole part, two per code, the alpha
+                // the fraction above: no valid alpha is past one.
+                let lift = if e.dither {
+                    2.0 * dither_store(self.target_format) as f32
+                } else {
+                    0.0
+                };
                 let lowered = Lowered::new(
                     e.revision,
-                    place.scale.into_iter().chain(place.offset).chain(origin),
+                    place
+                        .scale
+                        .into_iter()
+                        .chain(place.offset)
+                        .chain(origin)
+                        .chain([lift]),
                 );
                 let (start, count) = self.meshes.place(
                     backend,
@@ -4998,8 +5020,13 @@ impl Renderer {
                         let identity = place.is_identity();
                         for (o, v) in out.iter_mut().zip(e.vertices.iter()) {
                             let pos = if identity { v.pos } else { place.apply(v.pos) };
+                            let mut color = v.color;
+                            if lift > 0.0 {
+                                color[3] = color[3].clamp(0.0, 1.0) + lift;
+                            }
                             *o = MeshVertex {
                                 pos: [pos[0] - origin[0], pos[1] - origin[1]],
+                                color,
                                 ..*v
                             };
                         }

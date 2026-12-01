@@ -106,3 +106,94 @@ fn a_button_and_a_field_keep_their_text_from_their_edges() {
         assert_eq!(rt.store.content_inset(field).left, 4.0);
     }
 }
+
+const MESHES: &str = r##"
+export component Meshes {
+    view {
+        Column {
+            Row {
+                width: 120dp; height: 80dp; corner_radius: 12dp
+                background: Fill::mesh {
+                    columns: 3, rows: 2
+                    colors: [#ff0000, #00ff00, #0000ff, #ffff00, #00ffff, #ff00ff]
+                }
+            }
+            Row {
+                width: 120dp; height: 80dp
+                background: Fill::mesh {
+                    points: [UnitPoint { x: 0.0, y: 0.0 }, UnitPoint { x: 1.0, y: 0.0 },
+                             UnitPoint { x: 0.0, y: 1.0 }, UnitPoint { x: 0.8, y: 1.0 }]
+                    colors: [#000000, #ffffff, #ffffff, #000000]
+                    smooth: false
+                }
+            }
+            Row {
+                width: 120dp; height: 80dp
+                background: Fill::mesh { colors: [#000000, #ffffff] }
+            }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_mesh_layer_places_its_grid_and_keeps_to_rounded_corners_in_every_target() {
+    for mut rt in [Rt::mount(MESHES), Rt::packaged(MESHES)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let rows = rows(&rt);
+        // No points: an even grid of the size asked for.
+        let [
+            FillLayer::Mesh {
+                columns,
+                rows: down,
+                points,
+                colors,
+                smooth,
+                ..
+            },
+        ] = rt.store.background_layers(rows[0])
+        else {
+            panic!("{:?}", rt.store.background_layers(rows[0]));
+        };
+        assert_eq!((*columns, *down, colors.len(), *smooth), (3, 2, 6, true));
+        assert_eq!(points[1], viso_ui::Point::new(0.5, 0.0));
+        assert_eq!(points[5], viso_ui::Point::new(1.0, 1.0));
+        // Rounded: drawn through a clip of the box's corners.
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, rows[0], &mut out);
+        let kinds: Vec<&str> = out
+            .iter()
+            .map(|p| match p {
+                Primitive::Layer(_) => "layer",
+                Primitive::ClipCorners(_) => "corners",
+                Primitive::MeshGradient(_) => "mesh",
+                Primitive::LayerEnd => "end",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["layer", "corners", "mesh", "end"], "{out:?}");
+
+        // Points given: where they say; square corners need no clip.
+        let [FillLayer::Mesh { points, smooth, .. }] = rt.store.background_layers(rows[1]) else {
+            panic!("{:?}", rt.store.background_layers(rows[1]));
+        };
+        assert_eq!(points[3], viso_ui::Point::new(0.8, 1.0));
+        assert!(!smooth);
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, rows[1], &mut out);
+        let [Primitive::MeshGradient(g)] = &out[..] else {
+            panic!("{out:?}");
+        };
+        assert!(g.is_valid());
+        assert_eq!((g.rect.w, g.rect.h), (120.0, 80.0));
+
+        // Too few colors for the grid: nothing draws.
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, rows[2], &mut out);
+        assert!(
+            !out.iter().any(|p| matches!(p, Primitive::MeshGradient(_))),
+            "{out:?}"
+        );
+    }
+}

@@ -1515,35 +1515,25 @@ impl Triangle {
     /// top-left rule, color and edge weight interpolated barycentrically, the
     /// weight scaling alpha.
     pub(super) fn draw(&self, out: &mut dyn Rows, clip: PxRect) {
-        let [p0, p1, p2] = self.pos;
-        let area = edge_fn(p0, p1, p2);
-        if area == 0.0 {
+        let Some(edges) = Edges::new(self.pos) else {
             return;
-        }
-        let inv_area = 1.0 / area;
-        // A sample exactly on an edge belongs to the triangle only on a left or
-        // horizontal top edge, so abutting triangles never double-cover.
-        let owns = [
-            owns_boundary(p1, p2, area),
-            owns_boundary(p2, p0, area),
-            owns_boundary(p0, p1, area),
-        ];
-        let inside = |w: f32, owns: bool| w > 0.0 || (w == 0.0 && owns);
+        };
         let [c0, c1, c2] = self.color;
         let [e0, e1, e2] = self.edge;
+        // A dithered mesh's straight alphas carry how the target stores
+        // color in their whole part, two per code; the alpha is the fraction
+        // above. The target's own format says how it dithers.
+        let lift = 2.0 * (c0[3].max(c1[3]).max(c2[3]) * 0.5 + 0.25).floor();
         let mut row = [[0.0f32; 4]; TILE as usize];
         for y in clip[1]..clip[3] {
             let (mut first, mut last) = (u32::MAX, 0);
             for x in clip[0]..clip[2] {
                 let p = [x as f32 + 0.5, y as f32 + 0.5];
-                let w0 = edge_fn(p1, p2, p) * inv_area;
-                let w1 = edge_fn(p2, p0, p) * inv_area;
-                let w2 = edge_fn(p0, p1, p) * inv_area;
                 let k = (x - clip[0]) as usize;
                 row[k] = [0.0; 4];
-                if !(inside(w0, owns[0]) && inside(w1, owns[1]) && inside(w2, owns[2])) {
+                let Some([w0, w1, w2]) = edges.weights(x, y) else {
                     continue;
-                }
+                };
                 let mut cov = (w0 * e0 + w1 * e1 + w2 * e2).clamp(0.0, 1.0);
                 if let Some(round) = &self.clip {
                     cov *= round.cover(p);
@@ -1552,7 +1542,7 @@ impl Triangle {
                     continue;
                 }
                 let col: [f32; 4] = std::array::from_fn(|c| w0 * c0[c] + w1 * c1[c] + w2 * c2[c]);
-                let a = col[3] * cov;
+                let a = (col[3] - lift) * cov;
                 if a <= 0.0 {
                     continue;
                 }
@@ -1563,7 +1553,11 @@ impl Triangle {
             if first < last {
                 let from = (first - clip[0]) as usize;
                 let to = (last - clip[0]) as usize;
-                out.blend(y, first, &row[from..to]);
+                if lift > 0.0 {
+                    out.blend_dithered(y, first, &row[from..to]);
+                } else {
+                    out.blend(y, first, &row[from..to]);
+                }
             }
         }
     }
@@ -1625,25 +1619,10 @@ impl LineTriangle {
     /// antialiased from the offset across, its dashes cut from the distance
     /// along, that distance's step a pixel the triangle's own slope.
     pub(super) fn draw(&self, out: &mut dyn Rows, clip: PxRect) {
-        let [p0, p1, p2] = self.pos;
-        let area = edge_fn(p0, p1, p2);
-        if area == 0.0 {
+        let Some(edges) = Edges::new(self.pos) else {
             return;
-        }
-        let inv_area = 1.0 / area;
-        let owns = [
-            owns_boundary(p1, p2, area),
-            owns_boundary(p2, p0, area),
-            owns_boundary(p0, p1, area),
-        ];
-        let inside = |w: f32, owns: bool| w > 0.0 || (w == 0.0 && owns);
-        let weights = |p: [f32; 2]| {
-            [
-                edge_fn(p1, p2, p) * inv_area,
-                edge_fn(p2, p0, p) * inv_area,
-                edge_fn(p0, p1, p) * inv_area,
-            ]
         };
+        let weights = |p: [f32; 2]| edges.at([f64::from(p[0]), f64::from(p[1])]);
         let along = |w: [f32; 3]| w[0] * self.dist[0] + w[1] * self.dist[1] + w[2] * self.dist[2];
         // The distance's change a pixel right and a pixel down: the
         // derivatives a device takes.
@@ -1657,12 +1636,11 @@ impl LineTriangle {
             let (mut first, mut last) = (u32::MAX, 0);
             for x in clip[0]..clip[2] {
                 let p = [x as f32 + 0.5, y as f32 + 0.5];
-                let w = weights(p);
                 let k = (x - clip[0]) as usize;
                 row[k] = [0.0; 4];
-                if !(inside(w[0], owns[0]) && inside(w[1], owns[1]) && inside(w[2], owns[2])) {
+                let Some(w) = edges.weights(x, y) else {
                     continue;
-                }
+                };
                 let across =
                     (w[0] * self.across[0] + w[1] * self.across[1] + w[2] * self.across[2]).abs()
                         * self.px;
@@ -1732,18 +1710,75 @@ fn gradient_extend(mode: u32, t: f32) -> f32 {
     t.clamp(0.0, 1.0)
 }
 
-/// Twice the signed area of `(a, b, c)`.
-pub(super) fn edge_fn(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+/// A triangle's edge functions over its corners snapped to 1/256 of a
+/// pixel, as a device snaps them, and taken in `f64`, where they are exact:
+/// a sample on an edge or a corner two triangles share reads zero from both,
+/// so the top-left rule gives it to exactly one of them.
+pub(super) struct Edges {
+    p: [[f64; 2]; 3],
+    inv_area: f64,
+    owns: [bool; 3],
 }
 
-/// Whether edge `a → b` of a triangle of signed doubled area `area` is a top
-/// or left edge (y down): its inward normal points right, or straight down.
-pub(super) fn owns_boundary(a: [f32; 2], b: [f32; 2], area: f32) -> bool {
-    let s = area.signum();
-    let nx = -(b[1] - a[1]) * s;
-    let ny = (b[0] - a[0]) * s;
-    nx > 0.0 || (nx == 0.0 && ny > 0.0)
+impl Edges {
+    /// The edges of the triangle `pos`, `None` when it has no area.
+    pub(super) fn new(pos: [[f32; 2]; 3]) -> Option<Edges> {
+        let snap = |v: f32| (f64::from(v) * 256.0).round() / 256.0;
+        let p = pos.map(|[x, y]| [snap(x), snap(y)]);
+        let area = edge_fn64(p[0], p[1], p[2]);
+        if area == 0.0 || !area.is_finite() {
+            return None;
+        }
+        // A sample exactly on an edge belongs to the triangle only on a left
+        // or horizontal top edge, so abutting triangles never double-cover.
+        let owns = |a: [f64; 2], b: [f64; 2]| {
+            let s = area.signum();
+            let nx = -(b[1] - a[1]) * s;
+            let ny = (b[0] - a[0]) * s;
+            nx > 0.0 || (nx == 0.0 && ny > 0.0)
+        };
+        Some(Edges {
+            p,
+            inv_area: 1.0 / area,
+            owns: [owns(p[1], p[2]), owns(p[2], p[0]), owns(p[0], p[1])],
+        })
+    }
+
+    /// The barycentric weights at `q`.
+    #[inline]
+    pub(super) fn at(&self, q: [f64; 2]) -> [f32; 3] {
+        let [p0, p1, p2] = self.p;
+        [
+            (edge_fn64(p1, p2, q) * self.inv_area) as f32,
+            (edge_fn64(p2, p0, q) * self.inv_area) as f32,
+            (edge_fn64(p0, p1, q) * self.inv_area) as f32,
+        ]
+    }
+
+    /// The barycentric weights at pixel `(x, y)`'s center when the triangle
+    /// covers it.
+    #[inline]
+    pub(super) fn weights(&self, x: u32, y: u32) -> Option<[f32; 3]> {
+        let [p0, p1, p2] = self.p;
+        let q = [f64::from(x) + 0.5, f64::from(y) + 0.5];
+        let e = [
+            edge_fn64(p1, p2, q),
+            edge_fn64(p2, p0, q),
+            edge_fn64(p0, p1, q),
+        ];
+        // The edge functions share the area's sign inside.
+        let inside = |k: usize| {
+            let w = e[k] * self.inv_area;
+            w > 0.0 || (w == 0.0 && self.owns[k])
+        };
+        (inside(0) && inside(1) && inside(2)).then(|| e.map(|v| (v * self.inv_area) as f32))
+    }
+}
+
+/// Twice the signed area of `(a, b, c)`.
+#[inline(always)]
+fn edge_fn64(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
 /// Signed distance to a rounded box (IQ), negative inside; `k` is the
@@ -2076,16 +2111,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn left_and_top_edges_own_their_boundary_in_either_winding() {
-        let (tl, tr, bl) = ([0.0, 0.0], [4.0, 0.0], [0.0, 4.0]);
+    fn a_sample_on_a_shared_edge_or_corner_belongs_to_one_triangle() {
+        // A fan about a corner a hair off a pixel center, as a fringe's
+        // corner lands, in either winding: every center in the square is
+        // covered exactly once, none outside it.
+        let hub = [10.5, 10.499_999];
+        let ring = [[4.0, 4.0], [17.0, 4.0], [17.0, 17.0], [4.0, 17.0]];
         for flip in [false, true] {
-            let (a, b, c) = if flip { (tl, bl, tr) } else { (tl, tr, bl) };
-            let area = edge_fn(a, b, c);
-            let edge = |p: [f32; 2], q: [f32; 2]| owns_boundary(p, q, area);
-            assert!(edge(tl, tr) || edge(tr, tl));
-            assert!(edge(tl, bl) || edge(bl, tl));
-            let diag = if flip { edge(bl, tr) } else { edge(tr, bl) };
-            assert!(!diag, "the bottom-right diagonal must not own its samples");
+            let fan: Vec<Edges> = (0..4)
+                .filter_map(|k| {
+                    let (a, b) = (ring[k], ring[(k + 1) % 4]);
+                    Edges::new(if flip { [hub, b, a] } else { [hub, a, b] })
+                })
+                .collect();
+            for y in 0..20 {
+                for x in 0..20 {
+                    let owners = fan.iter().filter(|e| e.weights(x, y).is_some()).count();
+                    let inside = (4..17).contains(&x) && (4..17).contains(&y);
+                    assert_eq!(owners, usize::from(inside), "({x}, {y}), flip {flip}");
+                }
+            }
         }
     }
 

@@ -4,6 +4,9 @@
 // A module's own declarations and its imports shadow these names.
 
 export record Point { x: Dp; y: Dp }
+// A point of a box as fractions of it: `(0, 0)` its top-left corner,
+// `(1, 1)` its bottom-right.
+export record UnitPoint { x: F32 = 0.5; y: F32 = 0.5 }
 export record Offset { x: MixedLength = 0dp; y: MixedLength = 0dp }
 impl Offset {
     fn zero() -> Offset { Offset {} }
@@ -291,8 +294,11 @@ export record Shadow {
 // One layer of a box's background, painted bottom-up under its border: a
 // color, a gradient (a linear one along a CSS angle, a radial one from a
 // point of its area out to the farthest corner; its `stops` place the
-// colors, evenly spread when empty), or an image. A layer covers the box
-// less its `inset`, its corners rounded inside the box's.
+// colors, evenly spread when empty), an image, or a mesh gradient (a grid of
+// `columns` × `rows` colored points, row by row from the top-left, placed by
+// `points` or evenly when empty, the colors blending smoothly between them).
+// A layer covers the box less its `inset`, its corners rounded inside the
+// box's.
 export enum Fill {
     color(Color)
     linear {
@@ -312,6 +318,14 @@ export enum Fill {
         asset: ImageAsset
         fit: ImageFit = ImageFit::cover
         opacity: F32 = 1.0
+        inset: EdgeInsets = 0dp
+    }
+    mesh {
+        columns: U32 = 2
+        rows: U32 = 2
+        points: List<UnitPoint> = []
+        colors: List<Color>
+        smooth: Bool = true
         inset: EdgeInsets = 0dp
     }
 }

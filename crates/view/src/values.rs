@@ -2934,6 +2934,7 @@ fn fill_layer(value: &Value) -> Option<FillLayer> {
     const LINEAR: u32 = 1;
     const RADIAL: u32 = 2;
     const IMAGE: u32 = 3;
+    const MESH: u32 = 4;
     let Value::Agg(fill) = value else {
         return value.as_int().map(|_| FillLayer::Color(color(value)));
     };
@@ -2967,6 +2968,38 @@ fn fill_layer(value: &Value) -> Option<FillLayer> {
             opacity: float(opacity, 1.0),
             inset: edge_insets(inset),
         },
+        (MESH, [columns, rows, points, colors, smooth, inset]) => {
+            let count = |v: &Value| v.as_int().unwrap_or(2).clamp(2, i64::from(u16::MAX)) as u16;
+            let (columns, rows) = (count(columns), count(rows));
+            let list = |v: &Value| match v {
+                Value::List(list) => list.to_vec(),
+                _ => Vec::new(),
+            };
+            // An even grid unless every place has its point.
+            let given: Vec<viso_ui::Point> = list(points)
+                .iter()
+                .filter_map(|p| match p {
+                    Value::Agg(p) => match &p.fields[..] {
+                        [x, y] => Some(viso_ui::Point::new(float(x, 0.5), float(y, 0.5))),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let points = if given.len() == usize::from(columns) * usize::from(rows) {
+                given.into()
+            } else {
+                FillLayer::even_points(columns, rows)
+            };
+            FillLayer::Mesh {
+                columns,
+                rows,
+                points,
+                colors: list(colors).iter().map(color).collect(),
+                smooth: smooth.as_int().is_none_or(|b| b != 0),
+                inset: edge_insets(inset),
+            }
+        }
         _ => return None,
     })
 }

@@ -447,8 +447,12 @@ impl MaterialLane :: pub fn select(needs: MaterialLaneNeeds) -> Self
 impl Merger :: pub fn add(&mut self, r: Rect)
 impl Merger :: pub fn finish(self) -> Region
 impl Merger :: pub fn new(margin: f32, surface: Rect) -> Merger
+impl Mesh :: pub fn dithered(mut self) -> Self
 impl Mesh :: pub fn new(vertices: impl Into<Arc<[MeshVertex]>>, indices: impl Into<Arc<[u32]>>) -> Self
 impl Mesh :: pub fn placed(mut self, place: MeshPlace) -> Self
+impl MeshGradient :: pub fn grid(rect: Rect, columns: u16, rows: u16, colors: impl Into<Arc<[Rgba]>>) -> Self
+impl MeshGradient :: pub fn is_valid(&self) -> bool
+impl MeshGradient :: pub fn mesh(&self, scale: f32) -> Mesh
 impl MeshId :: pub const fn index(self) -> usize
 impl MeshPlace :: pub const IDENTITY: MeshPlace = MeshPlace
 impl MeshPlace :: pub fn apply(self, p: [f32
@@ -981,6 +985,7 @@ pub color1: [f32
 pub color: [f32
 pub colors: Vec<[f32
 pub const BODY_PAGE: usize = 32
+pub const CELL_PX: f32 = 16.0
 pub const CLUSTER_MESH_TRIANGLES: usize = 65536
 pub const CLUSTER_ROWS: u32 = 4
 pub const DASH_SEGMENTS_MAX: usize = 8
@@ -1300,6 +1305,7 @@ pub enum Primitive :: LayerEnd
 pub enum Primitive :: LayerProgram(Box<ShaderDraw>)
 pub enum Primitive :: Lines(LineMesh)
 pub enum Primitive :: Mesh(Mesh)
+pub enum Primitive :: MeshGradient(crate::mesh_gradient::MeshGradient)
 pub enum Primitive :: Path(Box<Path>)
 pub enum Primitive :: Quad(Quad)
 pub enum Primitive :: Quads(QuadBatch)
@@ -1469,6 +1475,7 @@ pub mod ingest
 pub mod inspect
 pub mod mask
 pub mod mask_pages
+pub mod mesh_gradient
 pub mod model
 pub mod mtsdf_atlas
 pub mod opacity
@@ -2179,14 +2186,24 @@ pub struct MaterialMaps :: pub normal: Option<model::ModelImage>
 pub struct MaterialMaps :: pub occlusion: Option<model::ModelImage>
 pub struct Merger
 pub struct Mesh
+pub struct Mesh :: pub dither: bool
 pub struct Mesh :: pub indices: Arc<[u32]>
 pub struct Mesh :: pub place: MeshPlace
 pub struct Mesh :: pub vertices: Arc<[MeshVertex]>
 pub struct MeshEntry
+pub struct MeshEntry :: pub dither: bool
 pub struct MeshEntry :: pub indices: Arc<[u32]>
 pub struct MeshEntry :: pub place: crate::primitive::MeshPlace
 pub struct MeshEntry :: pub revision: u64
 pub struct MeshEntry :: pub vertices: Arc<[MeshVertex]>
+pub struct MeshGradient
+pub struct MeshGradient :: pub colors: Arc<[Rgba]>
+pub struct MeshGradient :: pub columns: u16
+pub struct MeshGradient :: pub interp: InterpolationSpace
+pub struct MeshGradient :: pub points: Arc<[Point]>
+pub struct MeshGradient :: pub rect: Rect
+pub struct MeshGradient :: pub rows: u16
+pub struct MeshGradient :: pub smooth: bool
 pub struct MeshId(u32)
 pub struct MeshPlace
 pub struct MeshStore
@@ -2832,6 +2849,7 @@ pub use lowered::
 pub use lut::
 pub use mask::
 pub use mask_pages::MaskPages
+pub use mesh_gradient::MeshGradient
 pub use model::AlphaMode
 pub use mtsdf_atlas::
 pub use occlusion::

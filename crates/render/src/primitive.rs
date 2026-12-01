@@ -2380,6 +2380,9 @@ pub struct Mesh {
     pub indices: Arc<[u32]>,
     /// Where the vertices' positions go when drawn.
     pub place: MeshPlace,
+    /// Whether its colors take the target's ordered dither, as a gradient's
+    /// do, so a slow blend across a byte target does not band.
+    pub dither: bool,
 }
 
 impl Mesh {
@@ -2390,12 +2393,19 @@ impl Mesh {
             vertices: vertices.into(),
             indices: indices.into(),
             place: MeshPlace::IDENTITY,
+            dither: false,
         }
     }
 
     /// The mesh drawn with its positions mapped by `place` after its own.
     pub fn placed(mut self, place: MeshPlace) -> Self {
         self.place = self.place.then(place);
+        self
+    }
+
+    /// The mesh drawn through the target's ordered dither.
+    pub fn dithered(mut self) -> Self {
+        self.dither = true;
         self
     }
 }
@@ -2637,6 +2647,9 @@ pub enum Primitive {
     Path(Box<Path>),
     /// A colored triangle mesh.
     Mesh(Mesh),
+    /// A grid of colored points over a box, the colors running smoothly
+    /// between them.
+    MeshGradient(crate::mesh_gradient::MeshGradient),
     /// A stroked line's strip of packed vertices, dashed per fragment.
     Lines(LineMesh),
     /// A box painted by a user program.
@@ -2761,6 +2774,7 @@ impl Primitive {
             Primitive::Frosted(_) => "material",
             Primitive::Path(_) => "path",
             Primitive::Mesh(_) => "mesh",
+            Primitive::MeshGradient(_) => "mesh gradient",
             Primitive::Lines(_) => "lines",
             Primitive::Quads(_) => "quads",
             Primitive::Shader(_) => "shader",

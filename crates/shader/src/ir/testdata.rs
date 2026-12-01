@@ -695,11 +695,39 @@ static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 
     return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
 }
 
+// The premultiplied color `c` drawn at pixel `p`, moved by under half a level
+// of a target that stores `store` (1 sRGB bytes, 2 linear bytes, 3 sRGB
+// 5:6:5), in the space it stores in, by the 4x4 ordered threshold of the
+// pixel: the target's rounding then mixes the two levels about the color in
+// the pattern the CPU raster dithers with. In linear light a level of an sRGB
+// target is the encode's slope, `2.4 / 1.055 * v^(7/12)` past the linear toe.
+static inline float4 dither(float4 c, float2 p, uint store) {
+    uint x = uint(p.x) & 3u;
+    uint y = uint(p.y) & 3u;
+    uint v = x ^ y;
+    uint m = ((v & 1u) << 3u) | ((y & 1u) << 2u) | (v & 2u) | ((y >> 1u) & 1u);
+    float d = float(m * 16u + 8u) * (1.0 / 255.0) - 0.5;
+    float3 level = store == 3u ? float3(d * (1.0 / 31.0), d * (1.0 / 63.0), d * (1.0 / 31.0)) : float3(d * (1.0 / 255.0));
+    if (store == 2u) {
+        return float4(c.xyz + level, c.w);
+    }
+    float3 lin = max(c.xyz, float3(0.0));
+    float3 slope = mix(float3(1.0 / 12.92), (2.4 / 1.055) * exp2(log2(lin) * (7.0 / 12.0)), step(0.0031308, lin));
+    return float4(lin + slope * level, c.w);
+}
+
 fragment float4 fragment_main(VOut in [[stage_in]],
                               constant Uniforms& u [[buffer(1)]]) {
+    // A dithered mesh's straight alpha carries how the target stores color in
+    // its whole part, two per code; the alpha is the fraction above it.
+    float store = floor(in.color.a * 0.5 + 0.25);
     float cov = clamp(in.edge, 0.0, 1.0);
-    float a = in.color.a * cov;
-    return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    float a = (in.color.a - 2.0 * store) * cov;
+    float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    if (store > 0.5) {
+        color = dither(color, in.position.xy, uint(store));
+    }
+    return color;
 }
 "##;
 
@@ -1504,6 +1532,8 @@ static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 r
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+
+
 // The premultiplied color `c` drawn at pixel `p`, moved by under half a level
 // of a target that stores `store` (1 sRGB bytes, 2 linear bytes, 3 sRGB
 // 5:6:5), in the space it stores in, by the 4x4 ordered threshold of the
@@ -1524,7 +1554,6 @@ static inline float4 dither(float4 c, float2 p, uint store) {
     float3 slope = mix(float3(1.0 / 12.92), (2.4 / 1.055) * exp2(log2(lin) * (7.0 / 12.0)), step(0.0031308, lin));
     return float4(lin + slope * level, c.w);
 }
-
 
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the

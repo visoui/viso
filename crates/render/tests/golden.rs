@@ -47,3 +47,8 @@ fn stroke_scene_matches_golden() {
 fn analytic_scene_matches_golden() {
     check(GoldenScene::Analytic);
 }
+
+#[test]
+fn gradient_scene_matches_golden() {
+    check(GoldenScene::Gradients);
+}

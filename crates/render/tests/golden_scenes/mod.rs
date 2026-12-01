@@ -33,16 +33,18 @@ pub enum GoldenScene {
     Stroke,
     Analytic,
     Lines,
+    Gradients,
 }
 
 impl GoldenScene {
-    pub const ALL: [GoldenScene; 6] = [
+    pub const ALL: [GoldenScene; 7] = [
         Self::Quad,
         Self::ImageFamily,
         Self::Path,
         Self::Stroke,
         Self::Analytic,
         Self::Lines,
+        Self::Gradients,
     ];
 
     /// The baseline: a PNG under `tests/golden/`.
@@ -54,6 +56,7 @@ impl GoldenScene {
             Self::Stroke => "stroke_scene",
             Self::Analytic => "analytic_scene",
             Self::Lines => "lines_scene",
+            Self::Gradients => "gradient_scene",
         };
         viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), file)
     }
@@ -67,6 +70,7 @@ impl GoldenScene {
             Self::Stroke => stroke(),
             Self::Analytic => analytic(),
             Self::Lines => lines(),
+            Self::Gradients => gradients(),
         }
     }
 }
@@ -414,6 +418,62 @@ fn stroke() -> Vec<Primitive> {
 /// The analytic line family: a butt, a square and a round cap, a bordered
 /// diagonal and a translucent square-capped one crossing it, and a bordered
 /// capsule.
+/// A dark ramp across the top half, slow enough to band undithered, and a
+/// mesh gradient in a rounded box below it.
+fn gradients() -> Vec<Primitive> {
+    use viso_render::{
+        Corners, ExtendMode, Gradient, GradientKind, GradientStop, InterpolationSpace, LayerClip,
+        MeshGradient,
+    };
+    let grey = |b: u8, offset: f32| {
+        let v = viso_gpu::srgb::decode(b);
+        GradientStop {
+            offset,
+            color: Rgba::new(v, v * 1.05, v * 1.2, 1.0),
+        }
+    };
+    let ramp = Primitive::Gradient(Gradient {
+        rect: Rect::new(0.0, 0.0, W as f32, 44.0),
+        kind: GradientKind::Linear,
+        extend: ExtendMode::Clamp,
+        p0: Point::new(0.0, 0.0),
+        p1: Point::new(W as f32, 44.0),
+        stops: vec![grey(14, 0.0), grey(30, 1.0)],
+        interp: InterpolationSpace::LinearRgb,
+        mask: None,
+    });
+    let card = Rect::new(8.0, 50.0, W as f32 - 16.0, 40.0);
+    let mut mesh = MeshGradient::grid(
+        card,
+        3,
+        2,
+        vec![
+            Rgba::new(0.9, 0.2, 0.3, 1.0),
+            Rgba::new(0.95, 0.7, 0.2, 1.0),
+            Rgba::new(0.2, 0.5, 0.9, 1.0),
+            Rgba::new(0.3, 0.1, 0.6, 1.0),
+            Rgba::new(0.1, 0.8, 0.6, 1.0),
+            Rgba::new(0.9, 0.9, 0.95, 1.0),
+        ],
+    );
+    let mut points: Vec<Point> = mesh.points.iter().copied().collect();
+    points[1].x = 0.35;
+    points[4].x = 0.7;
+    mesh.points = points.into();
+    vec![
+        ramp,
+        Primitive::Layer(LayerClip {
+            clip: card,
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }),
+        Primitive::ClipCorners(Corners::uniform(6.0)),
+        Primitive::MeshGradient(mesh),
+        Primitive::LayerEnd,
+    ]
+}
+
 fn analytic() -> Vec<Primitive> {
     let line = |p0: Point, p1: Point, width: f32, color: Rgba, cap: LineCap| AnalyticLine {
         p0,

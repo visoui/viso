@@ -234,6 +234,7 @@ impl ElevationToken :: pub fn of(shadow: &Shadow) -> Option<ElevationToken>
 impl Environment :: pub fn content_constraints(&self) -> LocalConstraints
 impl Environment :: pub fn orientation(&self) -> Orientation
 impl FieldMarks :: pub fn clamped(&self, scroll: Vec2, view: Vec2) -> Vec2
+impl FillLayer :: pub fn even_points(columns: u16, rows: u16) -> Arc<[Point]>
 impl FillLayer :: pub fn stops(colors: &[Rgba], at: &[f32]) -> Box<[GradientStop]>
 impl FocusRingStyle :: pub fn adwaita(accent: Option<Rgba>, dark: bool) -> Self
 impl FocusRingStyle :: pub fn apple(accent: Option<Rgba>) -> Self
@@ -1855,6 +1856,7 @@ pub enum FillLayer
 pub enum FillLayer :: Color(Rgba)
 pub enum FillLayer :: Image
 pub enum FillLayer :: Linear
+pub enum FillLayer :: Mesh
 pub enum FillLayer :: Radial
 pub enum FlingCurve
 pub enum FlingCurve :: Decay

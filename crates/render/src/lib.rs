@@ -28,6 +28,7 @@ pub mod graph;
 pub mod inspect;
 pub mod mask;
 pub mod mask_pages;
+pub mod mesh_gradient;
 pub mod mtsdf_atlas;
 pub mod opacity;
 pub mod path;
@@ -78,6 +79,7 @@ pub use inspect::{
 pub use curve_atlas::{CurveAtlas, CurveBlock, CurvePlaced};
 pub use mask::{MaskCache, MaskFormat, MaskKey, MaskKind, MaskRequest, MaskResolution, MaskSlot};
 pub use mask_pages::MaskPages;
+pub use mesh_gradient::MeshGradient;
 pub use mtsdf_atlas::{MtsdfAlloc, MtsdfAtlas};
 pub use raster_mask::{path_bounds, rasterize_path_coverage};
 // The opacity planner: fold group opacity into children for free, or pay
