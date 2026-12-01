@@ -624,6 +624,9 @@ impl WindowState {
         // default in place. An app that loaded no font gets an empty chain the
         // first shape seeds from the system.
         let mut shaper = TextShaper::new();
+        // A headless window's images are the same on every host.
+        let headless = matches!(raw, RawWindowHandle::Headless);
+        shaper.set_font_smoothing(!headless && crate::system_fonts::font_smoothing());
         shaper.use_packaged_fonts(fonts.packaged);
         for face in &fonts.loaded {
             // Each window gets its own shaper, so hand it a fresh copy of the

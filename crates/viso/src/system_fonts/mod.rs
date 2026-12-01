@@ -83,6 +83,37 @@ pub use android::AndroidFontProvider as PlatformFontProvider;
 #[cfg(any(not(any(target_os = "windows", unix)), viso_no_system_fonts))]
 pub use no_system::NoSystemFonts as PlatformFontProvider;
 
+/// Whether the platform's own text is drawn smoothed, so text drawn here is
+/// grown to match: on macOS unless the user turned `AppleFontSmoothing` to
+/// `0` (for this app or every app), as AppKit reads it; never elsewhere, and
+/// never in a headless build, whose images are the same on every host.
+pub(crate) fn font_smoothing() -> bool {
+    #[cfg(all(target_os = "macos", not(feature = "headless")))]
+    {
+        use objc2_core_foundation::{
+            CFNumber, CFPreferencesCopyAppValue, CFString, kCFPreferencesCurrentApplication,
+        };
+        // SAFETY: a constant CoreFoundation exports, valid for the life of the
+        // process.
+        let app = unsafe { kCFPreferencesCurrentApplication };
+        let key = CFString::from_static_str("AppleFontSmoothing");
+        let Some(value) = CFPreferencesCopyAppValue(&key, app) else {
+            return true;
+        };
+        // A string counts as its number, as `NSUserDefaults` reads one.
+        let level = match value.downcast::<CFNumber>() {
+            Ok(number) => number.as_i64(),
+            Err(value) => (value.downcast::<CFString>().ok())
+                .and_then(|text| text.to_string().trim().parse::<i64>().ok()),
+        };
+        level != Some(0)
+    }
+    #[cfg(not(all(target_os = "macos", not(feature = "headless"))))]
+    {
+        false
+    }
+}
+
 /// The shared pieces for targets whose platform raster has nothing to add:
 /// no live font handles to share, and a color raster that always declines so
 /// color glyphs come from the portable raster alone.
@@ -125,6 +156,7 @@ mod declining {
             _face: viso_text::FontFaceId,
             _glyph: viso_text::GlyphId,
             _pixels_per_em: u16,
+            _ink: u8,
         ) -> Option<viso_text::CoverageBitmap> {
             None
         }

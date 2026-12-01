@@ -24,6 +24,8 @@ mod bitmap;
 mod raster;
 mod resample;
 mod rle;
+#[cfg(feature = "raster")]
+mod smooth;
 
 #[cfg(feature = "raster")]
 pub use baked::{BakeError, bake_face};
@@ -31,3 +33,5 @@ pub use baked::{BakedFace, BakedGlyph, BakedStrike, EncodeError, Lookup};
 pub use bitmap::CoverageBitmap;
 #[cfg(feature = "raster")]
 pub use raster::{rasterize_coverage, rasterize_coverage_at, rasterize_coverage_phased};
+#[cfg(feature = "raster")]
+pub use smooth::rasterize_coverage_smoothed;

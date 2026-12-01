@@ -1,7 +1,7 @@
 impl AndroidFontProvider :: pub fn new(live: LiveFontRegistry) -> Self
 impl CoreTextColorRaster :: pub fn forget_face(&self, face: FontFaceId)
 impl CoreTextColorRaster :: pub fn new(live: super::LiveFontRegistry) -> Self
-impl CoreTextColorRaster :: pub fn rasterize_coverage_glyph( &self, face: FontFaceId, glyph: GlyphId, pixels_per_em: u16, ) -> Option<viso_text::CoverageBitmap>
+impl CoreTextColorRaster :: pub fn rasterize_coverage_glyph( &self, face: FontFaceId, glyph: GlyphId, pixels_per_em: u16, ink: u8, ) -> Option<viso_text::CoverageBitmap>
 impl CoreTextColorRaster :: pub fn register_face(&self, face: FontFaceId, ps_name: &str, _expected_glyph_count: u16)
 impl CoreTextProvider :: pub fn new(live: super::LiveFontRegistry) -> Self
 impl Counting<System> :: pub const fn system() -> Counting<System>
@@ -25,7 +25,7 @@ impl Margins :: pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -
 impl MemoryBudget :: pub const fn of_build() -> MemoryBudget
 impl NoColorRaster :: pub fn forget_face(&self, _face: viso_text::FontFaceId)
 impl NoColorRaster :: pub fn new(_live: LiveFontRegistry) -> Self
-impl NoColorRaster :: pub fn rasterize_coverage_glyph( &self, _face: viso_text::FontFaceId, _glyph: viso_text::GlyphId, _pixels_per_em: u16, ) -> Option<viso_text::CoverageBitmap>
+impl NoColorRaster :: pub fn rasterize_coverage_glyph( &self, _face: viso_text::FontFaceId, _glyph: viso_text::GlyphId, _pixels_per_em: u16, _ink: u8, ) -> Option<viso_text::CoverageBitmap>
 impl NoColorRaster :: pub fn register_face( &self, _face: viso_text::FontFaceId, _ps_name: &str, _expected_glyph_count: u16, )
 impl NoSystemFonts :: pub fn new(_live: LiveFontRegistry) -> Self
 impl PageSize :: pub const A3: PageSize = PageSize::new(841.89, 1190.55)
@@ -50,6 +50,7 @@ impl TextHarness :: pub fn inspect(&self) -> TextInspection
 impl TextHarness :: pub fn line_structure(&self, paragraph: u32) -> Vec<LineShape>
 impl TextHarness :: pub fn pending(&self) -> bool
 impl TextHarness :: pub fn retain(&mut self, mut live: impl FnMut(u32) -> bool)
+impl TextHarness :: pub fn set_font_smoothing(&mut self, on: bool)
 impl TextHarness :: pub fn settle(&mut self)
 impl TextHarness :: pub fn shape_calls(&self, paragraph: u32) -> u64
 impl TextHarness :: pub fn stats(&self) -> TextStats

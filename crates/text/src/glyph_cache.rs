@@ -77,6 +77,10 @@ pub struct GlyphKey {
     /// pixel ([`SUBPIXEL_PHASES`]); `0` for a glyph drawn on whole pixels and
     /// for every representation but A8 coverage.
     pub phase: u8,
+    /// The font smoothing its coverage is grown by: `0` for the bare outline,
+    /// otherwise [`crate::smoothed_ink`] of the ink it draws in. Only A8
+    /// coverage is smoothed.
+    pub ink: u8,
 }
 
 /// The horizontal subpixel phases an A8 coverage glyph is rasterized at.
@@ -993,6 +997,7 @@ mod tests {
             kind,
             bucket,
             phase: 0,
+            ink: 0,
         }
     }
 

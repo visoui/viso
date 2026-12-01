@@ -31,7 +31,7 @@ use viso_text::paragraph::{
     LineLayout, LineScratch, Paragraph, ShapedSegment, ShapedSpan, StyleRun,
 };
 #[cfg(feature = "rasterizer")]
-use viso_text::rasterize_coverage_phased;
+use viso_text::rasterize_coverage_smoothed;
 use viso_text::text_work::{JobKind, Priority, TextJob, TextWork};
 use viso_text::{
     BakedFace, BaseDirection, Coverage, CoverageBitmap, Direction, FontFaceId, FontRevision,
@@ -176,6 +176,39 @@ pub(crate) fn pen_step(x: f32, phases: u8) -> (f32, u8) {
     (whole, phase)
 }
 
+/// The inks a paragraph's coverage is smoothed for: its text's and each
+/// stretch painted another color's, as `1 +` their
+/// [`viso_text::smoothing_ink`] step; `0` throughout when its text is not
+/// smoothed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Inks {
+    pub(crate) base: u8,
+    /// The byte stretches inked otherwise, in order: start, end and ink.
+    pub(crate) spans: Option<Arc<[(u32, u32, u8)]>>,
+}
+
+impl Inks {
+    /// The ink of a glyph whose cluster starts at byte `at`.
+    pub(crate) fn at(&self, at: usize) -> u8 {
+        let Some(spans) = &self.spans else {
+            return self.base;
+        };
+        let i = spans.partition_point(|&(start, ..)| start as usize <= at);
+        match i.checked_sub(1).map(|i| spans[i]) {
+            Some((_, end, ink)) if at < end as usize => ink,
+            _ => self.base,
+        }
+    }
+
+    /// The [`GlyphKey::ink`] of ink `ink` at `px_per_em`.
+    pub(crate) fn key(ink: u8, px_per_em: u16) -> u8 {
+        match ink {
+            0 => 0,
+            ink => viso_text::smoothed_ink(px_per_em, ink - 1),
+        }
+    }
+}
+
 /// Lay a paragraph out to a width.
 #[derive(Debug)]
 pub(crate) struct LayoutJob {
@@ -207,6 +240,8 @@ pub(crate) struct LayoutJob {
     pub(crate) px: f32,
     /// The device pixels per logical pixel, which choose the phases.
     pub(crate) dpi: f32,
+    /// The inks its coverage is smoothed for.
+    pub(crate) inks: Inks,
     pub(crate) priority: Priority,
 }
 
@@ -988,6 +1023,8 @@ impl WorkerState {
             let px = bucket(job.px, scale);
             let phases = subpixel_phases(job.dpi, px);
             let mut pen = run.visual_inline_range.0;
+            // A run's glyphs mostly share an ink: its key is found once.
+            let mut ink = (u8::MAX, 0);
             for glyph in &run.glyphs {
                 // The pen as the lines are placed: from a line start on a
                 // whole device pixel.
@@ -996,8 +1033,19 @@ impl WorkerState {
                 // Color glyphs rasterize on the main thread as they draw; an
                 // ellipsis, a run of no text of its own, never is one.
                 let cluster = glyph.cluster.from_run(run.logical_range.0).0;
-                if run.logical_range.0 < run.logical_range.1 && starts_emoji(&job.text, cluster) {
+                let own_text = run.logical_range.0 < run.logical_range.1;
+                if own_text && starts_emoji(&job.text, cluster) {
                     continue;
+                }
+                // An ellipsis is inked like the text it follows.
+                let painted = if own_text {
+                    cluster
+                } else {
+                    run.logical_range.0.0.saturating_sub(1)
+                };
+                let raw = job.inks.at(painted);
+                if raw != ink.0 {
+                    ink = (raw, Inks::key(raw, px));
                 }
                 let key = GlyphKey {
                     face: run.face,
@@ -1005,6 +1053,7 @@ impl WorkerState {
                     bucket: px,
                     kind: GlyphImageKind::MaskA8,
                     phase: pen_step(x, phases).1,
+                    ink: ink.1,
                 };
                 if self.sent.insert(key) {
                     glyphs.push(self.raster(key));
@@ -1048,8 +1097,8 @@ impl WorkerState {
     /// The coverage of `key`: decoded from the face's baked pages when it
     /// baked the size, otherwise rasterized from the outline.
     fn raster(&mut self, key: GlyphKey) -> Rastered {
-        // Pages bake the glyph on whole pixels only.
-        let baked = self.baked.get(&key.face).filter(|_| key.phase == 0);
+        // Pages bake the bare glyph on whole pixels only.
+        let baked = (self.baked.get(&key.face)).filter(|_| key.phase == 0 && key.ink == 0);
         if let Some(bitmap) = baked.and_then(|baked| baked.coverage(key.glyph.0, key.bucket)) {
             return (key, Some(bitmap));
         }
@@ -1089,13 +1138,15 @@ impl WorkerState {
     #[cfg(feature = "rasterizer")]
     fn unbaked(&mut self, key: GlyphKey) -> Option<CoverageBitmap> {
         let face = self.faces.get(&key.face)?;
-        rasterize_coverage_phased(
+        let px = f32::from(key.bucket);
+        rasterize_coverage_smoothed(
             &face.bytes,
             face.index,
             face.variations.as_slice(),
             key.glyph.0,
-            f32::from(key.bucket),
+            px,
             f32::from(key.phase) / f32::from(viso_text::SUBPIXEL_PHASES),
+            viso_text::smoothing_radius(px, key.ink),
         )
     }
 

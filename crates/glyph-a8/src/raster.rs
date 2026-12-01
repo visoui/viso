@@ -79,7 +79,7 @@ impl OutlineBuilder for OutlineSink<'_> {
 
 /// The empty pixels drawn around a glyph's box, so its outline keeps clear
 /// of the rasterizer grid's edges.
-const MARGIN: u32 = 1;
+pub(crate) const MARGIN: u32 = 1;
 
 /// Rasterize one glyph of a face to exact A8 coverage at `px_per_em`.
 ///
@@ -122,25 +122,7 @@ pub fn rasterize_coverage_phased(
     px_per_em: f32,
     x_offset: f32,
 ) -> Option<CoverageBitmap> {
-    let mut face = Face::parse(sfnt, index).ok()?;
-    for &(tag, value) in variations {
-        face.set_variation(ttf_parser::Tag::from_bytes(&tag), value);
-    }
-
-    // CFF2 is a *variable* outline format: its charstrings carry only the default
-    // master, and the true glyph shape is that master plus per-axis `blend`
-    // deltas driven by the variation tables (`fvar`/`avar`/`CFF2` item-variation
-    // store). A system face reassembled from CoreText tables at a fixed instance
-    // has those deltas baked into the live handle, not into the sfnt bytes, and a
-    // generic parser drawing the bare default master produces a *wrong* shape (a
-    // different glyph, not the shaped one) — the Devanagari `.SFDevanagari`
-    // regression, where the default master rendered as tofu-like ink. This static
-    // fast path only faithfully serves non-variable outlines (`glyf`/`CFF`);
-    // refuse a CFF2 face so the caller falls through to the authoritative
-    // platform rasterizer, which honours the instance.
-    if face.tables().cff2.is_some() {
-        return None;
-    }
+    let face = open_face(sfnt, index, variations)?;
 
     let upem = face.units_per_em() as f32;
     let scale = px_per_em / upem;
@@ -206,6 +188,35 @@ pub fn rasterize_coverage_phased(
         top,
         coverage,
     })
+}
+
+/// The face `index` of `sfnt` at `variations`, when its outlines can be read
+/// faithfully here.
+pub(crate) fn open_face<'a>(
+    sfnt: &'a [u8],
+    index: u32,
+    variations: &[([u8; 4], f32)],
+) -> Option<Face<'a>> {
+    let mut face = Face::parse(sfnt, index).ok()?;
+    for &(tag, value) in variations {
+        face.set_variation(ttf_parser::Tag::from_bytes(&tag), value);
+    }
+
+    // CFF2 is a *variable* outline format: its charstrings carry only the default
+    // master, and the true glyph shape is that master plus per-axis `blend`
+    // deltas driven by the variation tables (`fvar`/`avar`/`CFF2` item-variation
+    // store). A system face reassembled from CoreText tables at a fixed instance
+    // has those deltas baked into the live handle, not into the sfnt bytes, and a
+    // generic parser drawing the bare default master produces a *wrong* shape (a
+    // different glyph, not the shaped one) — the Devanagari `.SFDevanagari`
+    // regression, where the default master rendered as tofu-like ink. This static
+    // fast path only faithfully serves non-variable outlines (`glyf`/`CFF`);
+    // refuse a CFF2 face so the caller falls through to the authoritative
+    // platform rasterizer, which honours the instance.
+    if face.tables().cff2.is_some() {
+        return None;
+    }
+    Some(face)
 }
 
 /// A first-pass sink that only accumulates the design-unit bounding box of an

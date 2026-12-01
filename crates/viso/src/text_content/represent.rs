@@ -110,7 +110,7 @@ pub(super) fn representation_key(
         _ => bucket(f32::from(representation.bucket), ratio),
     };
     // Coverage at the glyph's own bucket draws texel for pixel, at the phase
-    // its pen lands on.
+    // its pen lands on; coverage at another is smoothed as at its own.
     let own = representation.kind == GlyphImageKind::MaskA8 && bucket == glyph.bucket;
     GlyphKey {
         face: glyph.face,
@@ -118,6 +118,11 @@ pub(super) fn representation_key(
         bucket,
         kind: representation.kind,
         phase: if own { glyph.phase } else { 0 },
+        ink: if representation.kind == GlyphImageKind::MaskA8 {
+            glyph.ink
+        } else {
+            0
+        },
     }
 }
 

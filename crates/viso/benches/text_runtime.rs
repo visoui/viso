@@ -152,7 +152,8 @@ fn assert_steady_frames_do_no_text_work() {
 /// thread, and the main thread's frame stays under the tier's budget.
 fn assert_edit_cadence_holds_each_tier() {
     for tier in &TIERS {
-        let budget = text_commit_budget(frame_interval(tier.hz));
+        let interval = frame_interval(tier.hz);
+        let budget = text_commit_budget(interval);
         assert_eq!(
             budget.as_micros() as u64,
             tier.budget_us,
@@ -180,6 +181,10 @@ fn assert_edit_cadence_holds_each_tier() {
             );
             commits += stats.commits;
             text.end_frame();
+            // Frames are paced as a display paces them: the worker lays an
+            // edit out between two, and a layout sent this frame commits
+            // from the next.
+            std::thread::sleep(interval.saturating_sub(start.elapsed()));
         }
         text.settle();
         assert!(commits > 0, "{}Hz edits committed nothing", tier.hz);
@@ -441,14 +446,19 @@ fn assert_text_input_and_caret_rows() {
 const LINES: usize = 10_000;
 const VISIBLE: usize = 48;
 
+/// The lines scrolled by when every glyph the lines draw has landed at each
+/// subpixel phase its pen takes.
+const PHASES_LANDED: usize = 1_000;
+
 fn code_line(at: usize) -> String {
     format!("let value{at:05} be the sum of line {at} and more")
 }
 
 /// Code editor scroll: a 10k-line document scrolled a line a frame, each
 /// line a paragraph, mounted only while visible. Every line is laid out once
-/// as it enters, the glyph set stays resident so nothing uploads after the
-/// first screen, and the main thread never shapes.
+/// as it enters, the glyph set stays resident so nothing uploads once each
+/// glyph has landed at each of its subpixel phases, and the main thread never
+/// shapes.
 fn assert_code_editor_scroll() {
     let mut text = TextHarness::with_font(DEJAVU);
     let lines: Vec<String> = (0..LINES).map(code_line).collect();
@@ -477,7 +487,9 @@ fn assert_code_editor_scroll() {
             "scroll frame {top} shaped on main"
         );
         reshapes += stats.reshapes;
-        uploaded += stats.atlas_upload_bytes;
+        if top > PHASES_LANDED {
+            uploaded += stats.atlas_upload_bytes;
+        }
         text.end_frame();
     }
     text.settle();

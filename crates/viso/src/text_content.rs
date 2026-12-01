@@ -49,7 +49,7 @@ mod represent;
 mod startup;
 
 use crate::text_worker::{
-    BoxEm, ClusterKey, ContentWidths, FaceStyle, FromWorker, LayoutDone, LayoutJob, Rastered,
+    BoxEm, ClusterKey, ContentWidths, FaceStyle, FromWorker, Inks, LayoutDone, LayoutJob, Rastered,
     RichShape, SpanStats, TextWorker, ToWorker, bucket, pen_step, starts_emoji, subpixel_phases,
 };
 use represent::{FieldPlacement, RunLook, representation_key};
@@ -305,7 +305,24 @@ struct PositionedGlyph {
     /// The subpixel phase its coverage is rastered at at its own bucket, in
     /// [`viso_text::SUBPIXEL_PHASES`] steps.
     phase: u8,
+    /// The font smoothing of its coverage at its own bucket
+    /// ([`GlyphKey::ink`]).
+    ink: u8,
     origin: [f32; 2],
+}
+
+impl PositionedGlyph {
+    /// The key of its coverage at its own bucket.
+    fn coverage_key(&self) -> GlyphKey {
+        GlyphKey {
+            face: self.face,
+            glyph: self.glyph,
+            bucket: self.bucket,
+            kind: GlyphImageKind::MaskA8,
+            phase: self.phase,
+            ink: self.ink,
+        }
+    }
 }
 
 /// A glyph as a document draws it: its face at its exact size, and the
@@ -397,6 +414,9 @@ struct DrawnQuads {
     representation: viso_text::glyph_representation::Representation,
     dpi: u32,
     glyphs: viso_render::GlyphQuads,
+    /// The coverage pages the quads sample, told they are in use each time
+    /// the quads draw again.
+    pages: Box<[usize]>,
 }
 
 /// A glyph in no painted span.
@@ -469,6 +489,8 @@ struct Placing {
     paint: Option<Arc<[PaintSpan]>>,
     /// The boxes its spans draw in place of their text, in order.
     boxes: Option<Arc<[BoxSpan]>>,
+    /// The inks its coverage is smoothed for.
+    inks: Inks,
 }
 
 impl Placing {
@@ -896,6 +918,8 @@ pub(crate) struct TextShaper {
     last_faces: Arc<[FontFaceId]>,
     /// The quads of the run drawn last, kept for the next to build in.
     quad_scratch: Vec<GlyphInstanceData>,
+    /// The coverage pages the run drawn last sampled, kept likewise.
+    page_scratch: Vec<usize>,
     /// Every mounted text node by its slot, pruned with the tree. Boxed: a
     /// slot is taken out and put back each time it is shaped or committed.
     slots: crate::slot_map::SlotTable<ParagraphSlot, Box<TextSlot>>,
@@ -1013,7 +1037,13 @@ pub(crate) struct TextShaper {
     /// Each sent layout's sequence, target, whether it was sent to show a
     /// node drawing nothing yet, and the next with the same text.
     leading: Vec<(u64, LayoutTarget, bool, u32)>,
+    /// Whether coverage is grown by font smoothing, as macOS grows the text
+    /// it smooths.
+    smoothing: bool,
 }
+
+/// The largest [`GlyphKey::ink`]: `1 +` the brightest ink step.
+const SMOOTHING_KEYS: u8 = 5;
 
 /// The end of a chain in [`TextShaper::leading`].
 const NO_LEAD: u32 = u32::MAX;
@@ -1075,6 +1105,7 @@ impl TextShaper {
             round: 0,
             last_faces: Arc::new([]),
             quad_scratch: Vec::new(),
+            page_scratch: Vec::new(),
             next_asset: 0,
             slots: Default::default(),
             last_locale: Arc::from(""),
@@ -1139,6 +1170,31 @@ impl TextShaper {
             quads: Default::default(),
             last_tailoring: (Arc::from(""), LineBreakTailoring::for_locale("")),
             leading: Vec::new(),
+            smoothing: false,
+        }
+    }
+
+    /// Grow coverage the way the platform's font smoothing does, or draw the
+    /// bare outlines. Only a build that rasterizes can grow them.
+    pub(crate) fn set_font_smoothing(&mut self, on: bool) {
+        self.smoothing = on && cfg!(feature = "rasterizer");
+    }
+
+    /// The inks `request`'s coverage is smoothed for, its spans painted
+    /// `paint`.
+    fn inks(&self, request: &TextRequest, paint: Option<&[PaintSpan]>) -> Inks {
+        if !self.smoothing {
+            return Inks::default();
+        }
+        let step = |c: Rgba| 1 + viso_text::smoothing_ink([c.r, c.g, c.b]);
+        let base = step(request.color);
+        let spans: Vec<(u32, u32, u8)> = (paint.unwrap_or(&[]).iter())
+            .filter_map(|span| Some((span.start, span.end, step(span.color?))))
+            .filter(|&(.., ink)| ink != base)
+            .collect();
+        Inks {
+            base,
+            spans: (!spans.is_empty()).then(|| spans.into()),
         }
     }
 
@@ -1283,7 +1339,7 @@ impl TextShaper {
         pixels_per_em: u16,
     ) -> Option<viso_text::CoverageBitmap> {
         self.color_raster
-            .rasterize_coverage_glyph(face, glyph, pixels_per_em)
+            .rasterize_coverage_glyph(face, glyph, pixels_per_em, 0)
             .filter(|bitmap| !bitmap.is_empty())
     }
 
@@ -1468,13 +1524,7 @@ impl TextShaper {
         for entry in self.slots.values() {
             for committed in [&entry.drawn, &entry.staged].into_iter().flatten() {
                 for glyph in &committed.placed.glyphs {
-                    let mut key = GlyphKey {
-                        face: glyph.face,
-                        glyph: glyph.glyph,
-                        bucket: glyph.bucket,
-                        kind: GlyphImageKind::MaskA8,
-                        phase: glyph.phase,
-                    };
+                    let mut key = glyph.coverage_key();
                     // A color glyph the color plane refused draws from coverage,
                     // so both planes are asked.
                     if let Some(placement) = self.coverage_uv.get(&key) {
@@ -1482,6 +1532,7 @@ impl TextShaper {
                     }
                     key.kind = GlyphImageKind::ColorRgba8;
                     key.phase = 0;
+                    key.ink = 0;
                     if let Some(placement) = self.color_uv.get(&key) {
                         color_pages.insert(placement.page);
                     }
@@ -1803,6 +1854,8 @@ impl TextShaper {
                 }
                 let mut pen = run.visual_inline_range.0;
                 let phases = subpixel_phases(placing.dpi, look.bucket);
+                // A run's glyphs mostly share an ink: its key is found once.
+                let mut ink = (u8::MAX, 0);
                 let (from, to) = run.logical_range;
                 let own_text = from < to;
                 let printed = print.as_deref().map_or(0, Vec::len);
@@ -1814,6 +1867,10 @@ impl TextShaper {
                     } else {
                         from.0.saturating_sub(1)
                     };
+                    let raw = placing.inks.at(painted);
+                    if raw != ink.0 {
+                        ink = (raw, Inks::key(raw, look.bucket));
+                    }
                     let placed = PositionedGlyph {
                         face: run.face,
                         glyph: glyph.glyph_id,
@@ -1821,6 +1878,7 @@ impl TextShaper {
                         paint: paint_at(paint, painted),
                         emoji: own_text && starts_emoji(&target.text, cluster),
                         phase: pen_step((pen + glyph.x_offset) * device, phases).1,
+                        ink: ink.1,
                         origin: [
                             offset + (pen + glyph.x_offset) * size,
                             ground - glyph.y_offset * size,
@@ -2242,6 +2300,7 @@ impl TextShaper {
             line_height: sizing.line_height,
             align: request.style.align,
             width: bound,
+            inks: self.inks(request, paint.as_deref()),
             paint,
             boxes,
         };
@@ -2327,6 +2386,9 @@ impl TextShaper {
             && quads.dpi == dpi_factor.to_bits()
         {
             let glyphs = quads.glyphs.clone();
+            for &page in &quads.pages {
+                self.residency.touch_page(GlyphImageKind::MaskA8, page);
+            }
             return self.text_content(entry, request, glyphs, Vec::new(), None, lane);
         }
         let mut whole = true;
@@ -2337,6 +2399,8 @@ impl TextShaper {
         let mut inks: Vec<InkRun> = Vec::new();
         let mut ink: Option<Rgba> = None;
         let mut touched = usize::MAX;
+        let mut pages = std::mem::take(&mut self.page_scratch);
+        pages.clear();
         for &glyph in &layout.glyphs {
             if glyph.emoji {
                 let key = GlyphKey {
@@ -2345,6 +2409,7 @@ impl TextShaper {
                     bucket: glyph.bucket,
                     kind: GlyphImageKind::ColorRgba8,
                     phase: 0,
+                    ink: 0,
                 };
                 let packed = match self.color_uv.get(&key) {
                     Some(&placement) => {
@@ -2438,10 +2503,20 @@ impl TextShaper {
                             touched = cached.page;
                             self.residency
                                 .touch_page(GlyphImageKind::MaskA8, cached.page);
+                            pages.push(cached.page);
                         }
                         Some(cached)
                     }
-                    None => self.coverage_miss(backend, at, key),
+                    None => {
+                        let packed = self.coverage_miss(backend, at, key);
+                        // Until its own ink lands, another's draws in its
+                        // place: a color crossing an ink step never blinks.
+                        let stand_in = packed.is_none().then(|| self.other_ink(key)).flatten();
+                        if stand_in.is_some() {
+                            whole = false;
+                        }
+                        packed.or(stand_in)
+                    }
                 };
                 packed.map(
                     |Placement {
@@ -2479,7 +2554,10 @@ impl TextShaper {
                 )
             };
             let Some(quad) = quad else {
-                whole = false;
+                // A glyph with no ink draws nothing for good; any other is
+                // still on its way.
+                let blank = !curves && !fields && matches!(self.fate.get(&key), Some(Fate::Blank));
+                whole &= blank;
                 continue;
             };
             let color = paint
@@ -2532,9 +2610,15 @@ impl TextShaper {
                     representation,
                     dpi: dpi_factor.to_bits(),
                     glyphs: glyphs.clone(),
+                    pages: {
+                        pages.sort_unstable();
+                        pages.dedup();
+                        pages[..].into()
+                    },
                 },
             );
         }
+        self.page_scratch = pages;
         self.text_content(entry, request, glyphs, color_glyphs, ink, lane)
     }
 
@@ -2737,6 +2821,18 @@ impl TextShaper {
         }
     }
 
+    /// The coverage of `key`'s glyph resident in the ink nearest its own.
+    fn other_ink(&mut self, key: GlyphKey) -> Option<Placement> {
+        let placed = (1..=SMOOTHING_KEYS)
+            .flat_map(|d| [key.ink.checked_sub(d), key.ink.checked_add(d)])
+            .flatten()
+            .filter(|&ink| ink <= SMOOTHING_KEYS)
+            .find_map(|ink| self.coverage_uv.get(&GlyphKey { ink, ..key }).copied())?;
+        self.residency
+            .touch_page(GlyphImageKind::MaskA8, placed.page);
+        Some(placed)
+    }
+
     /// Recover a glyph the parser reads no outline for (Apple's proprietary
     /// `hvgl`, e.g. PingFang, or a CFF2 variable outline) as grayscale A8
     /// through CoreText, the same path emoji uses for color.
@@ -2747,7 +2843,7 @@ impl TextShaper {
     ) -> Option<Placement> {
         let bitmap = self
             .color_raster
-            .rasterize_coverage_glyph(key.face, key.glyph, key.bucket)
+            .rasterize_coverage_glyph(key.face, key.glyph, key.bucket, key.ink)
             .filter(|bitmap| !bitmap.is_empty());
         let Some(bitmap) = bitmap else {
             self.fate.insert(key, Fate::Blank);
@@ -2796,13 +2892,7 @@ impl TextShaper {
             if glyph.emoji {
                 continue;
             }
-            let key = GlyphKey {
-                face: glyph.face,
-                glyph: glyph.glyph,
-                bucket: glyph.bucket,
-                kind: GlyphImageKind::MaskA8,
-                phase: glyph.phase,
-            };
+            let key = glyph.coverage_key();
             if self.coverage_uv.contains_key(&key) {
                 continue;
             }
@@ -3002,6 +3092,7 @@ impl TextShaper {
                 full: std::mem::take(&mut entry.full),
                 px: entry.placing.font_size * entry.placing.dpi,
                 dpi: entry.placing.dpi,
+                inks: entry.placing.inks.clone(),
                 // A node with nothing drawn yet shows a hole until it lands.
                 priority: if blank {
                     Priority::CriticalVisible
@@ -4107,13 +4198,7 @@ mod tests {
             .placed
             .glyphs
             .iter()
-            .map(|glyph| GlyphKey {
-                face: glyph.face,
-                glyph: glyph.glyph,
-                bucket: glyph.bucket,
-                kind: GlyphImageKind::MaskA8,
-                phase: glyph.phase,
-            })
+            .map(PositionedGlyph::coverage_key)
             .collect()
     }
 
@@ -4553,6 +4638,7 @@ mod tests {
                 bucket: 30,
                 kind: GlyphImageKind::MaskA8,
                 phase: 0,
+                ink: 0,
             };
             let bitmap = rasterize_coverage(TEST_FONT, 0, glyph.0, 30.0).expect("outline");
             assert!(shaper.admit_coverage(&mut gpu, key, &bitmap).is_some());
@@ -5070,6 +5156,7 @@ mod tests {
             bucket,
             kind: GlyphImageKind::MaskA8,
             phase: 0,
+            ink: 0,
         };
         assert_eq!(
             shaper.coverage_uv[&key(b, 30)].size,
@@ -5113,6 +5200,7 @@ mod tests {
             bucket,
             kind: GlyphImageKind::MaskA8,
             phase: 0,
+            ink: 0,
         };
         assert_eq!(worker.coverage_of(key(30)).unwrap().coverage, [77; 9]);
         let other = worker.coverage_of(key(15)).unwrap();
@@ -5760,7 +5848,7 @@ mod tests {
             // ...and the authoritative live path must render real ink for it.
             let live = shaper
                 .color_raster
-                .rasterize_coverage_glyph(g.face, g.glyph, 48)
+                .rasterize_coverage_glyph(g.face, g.glyph, 48, 0)
                 .expect("live CoreText coverage for CFF2 glyph");
             assert!(
                 live.coverage.iter().any(|&v| v > 0),
@@ -6573,6 +6661,65 @@ mod tests {
             1,
             "carets read the drawn lines"
         );
+    }
+
+    /// Smoothed coverage is keyed by the ink it draws in, a span's rastered
+    /// with the layout; a color past an ink step draws the inks it has until
+    /// its own lands.
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn smoothed_coverage_is_rastered_per_ink_and_a_new_ink_never_blinks() {
+        let mut gpu = headless();
+        let black = Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let light = viso_ui::SpanStyle {
+            color: Some(WHITE),
+            ..Default::default()
+        };
+        let text = TextRequest {
+            color: black,
+            ..spanned("bdb", vec![span(1..2, light)])
+        };
+        let mut bare = shaper();
+        settle(&mut bare, &mut gpu, slot(0), &text, None);
+        let thin = drawn_keys(&bare, slot(0));
+        assert!(
+            thin.iter().all(|k| k.ink == 0),
+            "unsmoothed, the bare outline"
+        );
+
+        let mut shaper = shaper();
+        shaper.set_font_smoothing(true);
+        let content = settle(&mut shaper, &mut gpu, slot(0), &text, None);
+        assert_eq!(glyph_count(&content), 3);
+        let keys = drawn_keys(&shaper, slot(0));
+        let white = viso_text::smoothed_ink(20, 4);
+        assert_eq!(
+            keys.iter().map(|k| k.ink).collect::<Vec<_>>(),
+            [1, white, 1]
+        );
+        assert!(
+            keys.iter().all(|k| shaper.coverage_uv.contains_key(k)),
+            "the span's ink came with the layout"
+        );
+        let (grown, bare_b) = (shaper.coverage_uv[&keys[0]], bare.coverage_uv[&thin[0]]);
+        assert!(grown.size[0] >= bare_b.size[0] && grown.size[1] >= bare_b.size[1]);
+
+        let turned = TextRequest {
+            color: WHITE,
+            ..text.clone()
+        };
+        let content = shaper.shape_at(&mut gpu, slot(0), &turned, 1.0, None);
+        assert_eq!(glyph_count(&content), 3, "no glyph blinks out");
+        let content = settle(&mut shaper, &mut gpu, slot(0), &turned, None);
+        assert_eq!(glyph_count(&content), 3);
+        let keys = drawn_keys(&shaper, slot(0));
+        assert!(keys.iter().all(|k| k.ink == white));
+        assert!(keys.iter().all(|k| shaper.coverage_uv.contains_key(k)));
     }
 
     fn spanned(text: &str, spans: Vec<viso_ui::TextSpan>) -> TextRequest {

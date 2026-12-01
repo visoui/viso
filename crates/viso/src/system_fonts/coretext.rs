@@ -216,16 +216,18 @@ mod color {
         /// `glyf`/`CFF`, so `ttf-parser` produces an empty bitmap and the glyph
         /// silently vanishes. Drawing through CoreText into an alpha-only context
         /// recovers the coverage the A8 atlas expects. The face must have been
-        /// [`register_face`](Self::register_face)d first.
+        /// [`register_face`](Self::register_face)d first. `ink` is the key's
+        /// font smoothing ([`viso_text::GlyphKey::ink`]).
         pub fn rasterize_coverage_glyph(
             &self,
             face: FontFaceId,
             glyph: GlyphId,
             pixels_per_em: u16,
+            ink: u8,
         ) -> Option<viso_text::CoverageBitmap> {
             let ppem = clamp_ppem(pixels_per_em);
             let font = self.font_for(face, ppem)?;
-            rasterize_coverage_glyph(&font, glyph.0)
+            rasterize_coverage_glyph(&font, glyph.0, ink)
         }
     }
 
@@ -329,7 +331,16 @@ mod color {
     /// This is the recovery path for Apple proprietary-outline faces (`hvgl`,
     /// e.g. PingFang) that carry no parser-readable outline: `ttf-parser` returns
     /// an empty bitmap for them, so without this the glyph draws nothing.
-    fn rasterize_coverage_glyph(font: &CTFont, glyph_id: u16) -> Option<viso_text::CoverageBitmap> {
+    ///
+    /// With `ink` (a [`viso_text::GlyphKey::ink`]) other than `0`, CoreText
+    /// smooths the glyph as it smooths text in that ink: smoothing keys its
+    /// growth to the fill's luminance, which an alpha-only context reads as
+    /// the encoded gray it is given.
+    fn rasterize_coverage_glyph(
+        font: &CTFont,
+        glyph_id: u16,
+        ink: u8,
+    ) -> Option<viso_text::CoverageBitmap> {
         let glyph = glyph_id;
         let mut bbox = CGRect::default();
         // SAFETY: CoreText FFI. Single-element glyph/bbox buffers matching count 1.
@@ -348,11 +359,13 @@ mod color {
         {
             return None;
         }
-        let x0 = bbox.origin.x.floor();
+        // Smoothing grows the glyph sideways and up by under a pixel.
+        let grow = if ink > 0 { 1.0 } else { 0.0 };
+        let x0 = bbox.origin.x.floor() - grow;
         let y0 = bbox.origin.y.floor();
-        let w = ((bbox.origin.x + bbox.size.width).ceil() - x0) as i32;
-        let h = ((bbox.origin.y + bbox.size.height).ceil() - y0) as i32;
-        if w <= 0 || h <= 0 {
+        let w = ((bbox.origin.x + bbox.size.width).ceil() + grow - x0) as i32;
+        let h = ((bbox.origin.y + bbox.size.height).ceil() + grow - y0) as i32;
+        if w <= 0 || h <= 0 || bbox.size.width <= 0.0 || bbox.size.height <= 0.0 {
             return None;
         }
         let (w, h) = (w as usize, h as usize);
@@ -364,12 +377,20 @@ mod color {
             unsafe { CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, 0, None, ALPHA_ONLY) }?;
 
         // CoreText smooths fonts in a fresh context, which in grayscale grows
-        // every stem: off, the glyph keeps the weight its outline has, as the
-        // faces drawn from their own outlines do.
-        CGContext::set_allows_font_smoothing(Some(&ctx), false);
-        CGContext::set_should_smooth_fonts(Some(&ctx), false);
-        // Draw the glyph fully opaque so each alpha byte is its ink coverage.
-        CGContext::set_gray_fill_color(Some(&ctx), 1.0, 1.0);
+        // every stem: only as the key asks, so the glyph has the weight the
+        // faces drawn from their own outlines have.
+        let smooth = ink > 0;
+        CGContext::set_allows_font_smoothing(Some(&ctx), smooth);
+        CGContext::set_should_smooth_fonts(Some(&ctx), smooth);
+        // Drawn fully opaque, each alpha byte is its ink coverage; the gray
+        // is the ink's luminance step, sRGB-encoded.
+        let luminance = f64::from(ink.saturating_sub(1)) / 4.0;
+        let gray = if luminance <= 0.003_130_8 {
+            12.92 * luminance
+        } else {
+            1.055 * luminance.powf(1.0 / 2.4) - 0.055
+        };
+        CGContext::set_gray_fill_color(Some(&ctx), if smooth { gray } else { 1.0 }, 1.0);
         let pos = CGPoint {
             x: -x0 as CGFloat,
             y: -y0 as CGFloat,
@@ -544,7 +565,7 @@ mod color {
                 font.glyphs_for_characters(NonNull::from(&ch), NonNull::from(&mut glyph), 1)
             });
             let ink = |cov: &[u8]| cov.iter().map(|&v| u32::from(v)).sum::<u32>();
-            let drawn = rasterize_coverage_glyph(&font, glyph).expect("a coverage glyph");
+            let drawn = rasterize_coverage_glyph(&font, glyph, 0).expect("a coverage glyph");
 
             // The same glyph drawn into a context left to smooth it.
             let (w, h) = (drawn.width as usize, drawn.height as usize);
@@ -566,6 +587,22 @@ mod color {
             assert!(
                 thin * 10 < thick * 9,
                 "smoothing grows the stems ({thick}); the glyph must not ({thin})"
+            );
+
+            // Asked to smooth, it grows, the more for a lighter ink.
+            let smoothed = |key| {
+                ink(&rasterize_coverage_glyph(&font, glyph, key)
+                    .unwrap()
+                    .coverage)
+            };
+            let (dark, light) = (smoothed(1), smoothed(5));
+            assert!(
+                thin * 10 < dark * 9,
+                "a dark ink grows it ({dark} from {thin})"
+            );
+            assert!(
+                dark < light,
+                "a light ink grows it more ({light} from {dark})"
             );
         }
     }

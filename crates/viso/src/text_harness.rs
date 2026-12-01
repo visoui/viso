@@ -126,6 +126,11 @@ impl TextHarness {
         Self::over(shaper)
     }
 
+    /// Grow coverage as the platform's font smoothing does, or not.
+    pub fn set_font_smoothing(&mut self, on: bool) {
+        self.shaper.set_font_smoothing(on);
+    }
+
     fn over(shaper: TextShaper) -> Self {
         let mut gpu = CpuRaster::new();
         let _ = gpu.create_surface(RawWindowHandle::Headless, 128, 128);
