@@ -1250,7 +1250,8 @@ impl MetalBackend {
     }
 
     /// The IOSurface `image` names, retained, and a texture sampling it as
-    /// sRGB-encoded BGRA: the one made for it lately, else a new one.
+    /// sRGB-encoded BGRA, or as half floats for a surface of them: the one
+    /// made for it lately, else a new one.
     fn surface_texture(&mut self, image: &ExternalImage) -> Option<SurfaceTexture> {
         let ExternalImage::IoSurface {
             surface,
@@ -1277,9 +1278,16 @@ impl MetalBackend {
             }
             self.surface_textures.pop();
         }
+        // Half floats ('RGhA') hold linear light past sRGB, an HDR video's;
+        // anything else is sRGB-encoded BGRA.
+        let format = if surface.pixel_format() == 0x5247_6841 {
+            MTLPixelFormat::RGBA16Float
+        } else {
+            MTLPixelFormat::BGRA8Unorm_sRGB
+        };
         let td = MTLTextureDescriptor::new();
         td.setTextureType(objc2_metal::MTLTextureType::Type2D);
-        td.setPixelFormat(MTLPixelFormat::BGRA8Unorm_sRGB);
+        td.setPixelFormat(format);
         td.setUsage(MTLTextureUsage::ShaderRead);
         td.setStorageMode(if self.device.hasUnifiedMemory() {
             objc2_metal::MTLStorageMode::Shared

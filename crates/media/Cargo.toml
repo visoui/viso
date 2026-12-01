@@ -76,6 +76,7 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = [
     "AVPlayerItem",
     "AVPlayerItemOutput",
     "AVPlayerItemTrack",
+    "AVVideoSettings",
 ] }
 
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]

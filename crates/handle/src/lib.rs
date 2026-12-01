@@ -163,7 +163,9 @@ impl PresentFeedback {
 #[derive(Debug, Clone, Copy)]
 pub enum ExternalImage {
     /// Apple: an `IOSurfaceRef` of one plane of four-byte texels — blue,
-    /// green, red, alpha — sRGB-encoded and opaque.
+    /// green, red, alpha — sRGB-encoded and opaque; or of eight-byte ones
+    /// (`'RGhA'`), red, green, blue, alpha half floats of linear light in
+    /// sRGB's primaries, unbounded, an HDR video's.
     IoSurface {
         /// `IOSurfaceRef`.
         surface: *mut c_void,

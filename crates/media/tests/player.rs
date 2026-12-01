@@ -248,7 +248,44 @@ mod player {
         }
     }
 
+    /// An HDR10 clip (BT.2020, PQ) comes as half floats of linear light
+    /// with its peak told, which a copy shows rolled off into SDR.
+    #[cfg(target_vendor = "apple")]
+    fn an_hdr_video_comes_as_linear_light() {
+        let pq =
+            VideoSource::File(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pq.mp4").into());
+        let mut player = VideoPlayer::open(&pq).unwrap();
+        until(&mut player, Duration::from_secs(5), |e| {
+            matches!(e, VideoEvent::Ready(_))
+        });
+        let start = Instant::now();
+        loop {
+            if let Some(frame) = player.frame() {
+                assert_eq!(frame.layout(), viso_media::PixelLayout::Rgba16Float);
+                assert!(frame.peak().is_some_and(|p| p > 1.0));
+                let mut rgba = Vec::new();
+                assert!(frame.copy_rgba(&mut rgba));
+                let at = (32 * 64 + 32) * 4;
+                let [r, g, b] = [rgba[at], rgba[at + 1], rgba[at + 2]];
+                // A gray, a little tinted: the clip's colours were made with
+                // BT.709's matrix and are read with BT.2020's.
+                assert!(
+                    r.abs_diff(g) <= 10 && g.abs_diff(b) <= 10 && (40..250).contains(&g),
+                    "{r} {g} {b}"
+                );
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3), "no picture");
+            turn(0.005);
+        }
+    }
+
     pub fn run() {
+        #[cfg(target_vendor = "apple")]
+        {
+            an_hdr_video_comes_as_linear_light();
+            println!("test an_hdr_video_comes_as_linear_light ... ok");
+        }
         #[cfg(not(any(target_vendor = "apple", target_os = "windows")))]
         {
             pictures_come_as_planes_until_one_is_copied_then_as_rows();

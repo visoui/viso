@@ -183,6 +183,10 @@ pub enum PixelLayout {
     /// Four bytes a texel — red, green, blue, alpha — sRGB-encoded and
     /// opaque.
     Rgba8,
+    /// Eight bytes a texel — red, green, blue, alpha half floats — linear
+    /// light in sRGB's primaries relative to SDR white, unbounded: an HDR
+    /// video's, its colors past sRGB and its highlights past white kept.
+    Rgba16Float,
 }
 
 /// A picture to show, valid until the player's next: texels at hand, or
@@ -362,6 +366,16 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// The brightest its light reaches relative to SDR white, for a picture
+    /// of [`PixelLayout::Rgba16Float`] texels: a display shows what reaches
+    /// past its own headroom rolled off. `None` for an SDR picture.
+    pub fn peak(&self) -> Option<f32> {
+        match self.texels {
+            Texels::Native(picture) => picture.peak(),
+            _ => None,
+        }
+    }
+
     /// The memory it lies in, for a GPU to sample in place; `None` for one
     /// only a copy shows.
     pub fn native(&self) -> Option<viso_handle::ExternalImage> {
@@ -406,16 +420,28 @@ impl<'a> Frame<'a> {
 
     fn write_rgba(&self, out: &mut Vec<u8>, tell: bool) -> bool {
         let (w, h) = (self.width as usize, self.height as usize);
+        let peak = self.peak().unwrap_or(1.0);
         let copy = |layout: PixelLayout, rows: &[u8], stride: usize, out: &mut Vec<u8>| {
             out.clear();
             out.reserve(w * h * 4);
             for row in rows.chunks(stride).take(h) {
-                let row = &row[..w * 4];
                 match layout {
-                    PixelLayout::Rgba8 => out.extend_from_slice(row),
+                    PixelLayout::Rgba8 => out.extend_from_slice(&row[..w * 4]),
                     PixelLayout::Bgra8 => {
-                        for texel in row.as_chunks::<4>().0 {
+                        for texel in row[..w * 4].as_chunks::<4>().0 {
                             out.extend_from_slice(&[texel[2], texel[1], texel[0], texel[3]]);
+                        }
+                    }
+                    // A copy is shown as SDR: the highlights roll off into
+                    // white, the colors past sRGB clip.
+                    PixelLayout::Rgba16Float => {
+                        for texel in row[..w * 8].as_chunks::<8>().0 {
+                            let h = |k: usize| {
+                                half(u16::from_le_bytes([texel[2 * k], texel[2 * k + 1]]))
+                            };
+                            let shown = viso_handle::hdr::tone_map([h(0), h(1), h(2)], peak, 1.0);
+                            let [r, g, b] = shown.map(|v| yuv::encode_srgb(v.clamp(0.0, 1.0)));
+                            out.extend_from_slice(&[r, g, b, 255]);
                         }
                     }
                 }
@@ -729,6 +755,18 @@ fn extension(bytes: &[u8]) -> &'static str {
         return "mov";
     }
     "mp4"
+}
+
+/// The value of half float `bits`.
+fn half(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let mantissa = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => mantissa * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + mantissa / 1024.0) * 2f32.powi(e - 15),
+    }
 }
 
 #[cfg(test)]

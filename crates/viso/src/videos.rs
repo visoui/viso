@@ -471,12 +471,16 @@ impl<P: Play> Videos<P> {
                 if let Some(t) = shown_as.filter(|t| t.adopted)
                     && backend.adopt_external(t.texture, &image)
                 {
+                    renderer.set_texture_light(t.texture, frame.peak());
                     store.repaint_asset(p.resource);
                     renderer.texture_rewritten(t.texture);
                     self.frames += 1;
                     continue;
                 }
                 if let Some(texture) = backend.import_external(&image) {
+                    // An HDR picture's light past sRGB asks for a surface
+                    // that shows it.
+                    renderer.set_texture_light(texture, frame.peak());
                     if let Some(old) = store.show_video_frame(p.resource, texture, size) {
                         renderer.release_texture(*backend, old);
                     }

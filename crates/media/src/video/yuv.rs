@@ -190,6 +190,11 @@ struct Tables {
     hlg_tone: Table,
 }
 
+/// Linear light `l` in `[0, 1]` as its 8-bit sRGB code.
+pub(crate) fn encode_srgb(l: f32) -> u8 {
+    (tables().srgb.at(l) * 255.0 + 0.5) as u8
+}
+
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(|| {

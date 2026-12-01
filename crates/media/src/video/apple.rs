@@ -11,8 +11,11 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_av_foundation::{
-    AVMediaTypeAudio, AVPlayer, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput,
-    AVPlayerTimeControlStatus,
+    AVMediaCharacteristicContainsHDRVideo, AVMediaTypeAudio, AVPlayer, AVPlayerItem,
+    AVPlayerItemStatus, AVPlayerItemVideoOutput, AVPlayerTimeControlStatus,
+    AVVideoAllowWideColorKey, AVVideoColorPrimaries_ITU_R_709_2, AVVideoColorPrimariesKey,
+    AVVideoColorPropertiesKey, AVVideoTransferFunction_Linear, AVVideoTransferFunctionKey,
+    AVVideoYCbCrMatrix_ITU_R_709_2, AVVideoYCbCrMatrixKey,
 };
 use objc2_core_foundation::CFString;
 use objc2_core_media::{CMTime, CMTimeFlags, kCMTimeZero};
@@ -22,7 +25,7 @@ use objc2_core_video::{
     CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
     CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
     kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey,
-    kCVPixelFormatType_32BGRA,
+    kCVPixelFormatType_32BGRA, kCVPixelFormatType_64RGBAHalf,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
@@ -79,11 +82,26 @@ impl Picture<'_> {
         }
     }
 
-    /// The buffer's texels are BGRA, as the output was asked for.
+    /// The buffer's texels: BGRA, or half floats of linear light for an HDR
+    /// video, as the output was asked for.
     pub(crate) fn layout(&self) -> super::PixelLayout {
-        super::PixelLayout::Bgra8
+        if CVPixelBufferGetPixelFormatType(self.0) == kCVPixelFormatType_64RGBAHalf {
+            super::PixelLayout::Rgba16Float
+        } else {
+            super::PixelLayout::Bgra8
+        }
+    }
+
+    /// The brightest an HDR video's light reaches, relative to SDR white.
+    pub(crate) fn peak(&self) -> Option<f32> {
+        (self.layout() == super::PixelLayout::Rgba16Float).then_some(HDR_PEAK)
     }
 }
+
+/// The light an HDR video's half floats reach: AVFoundation's linear output
+/// stands 1 for HDR's reference white, as SDR white does, and content is
+/// taken to reach its usual peak.
+const HDR_PEAK: f32 = viso_handle::hdr::HDR_PEAK_NITS / viso_handle::hdr::SDR_WHITE_NITS;
 
 /// Where the player is in opening.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +186,7 @@ impl Movie {
                 Status::Loading => match self.item.status() {
                     AVPlayerItemStatus::ReadyToPlay => {
                         self.status = Status::Ready;
+                        self.show_hdr();
                         if self.wants_play {
                             self.player.setRate(self.rate);
                         } else {
@@ -221,6 +240,35 @@ impl Movie {
         }
     }
 
+    /// An HDR video's pictures come as half floats of linear light, its
+    /// highlights and wide colors kept, for a surface that shows them: its
+    /// output is swapped for one that converts to that.
+    fn show_hdr(&mut self) {
+        // SAFETY: reads of the ready item's tracks and a swap of its output,
+        // on the thread that made them; the dictionaries' keys are the
+        // AVFoundation and CoreVideo names they stand for.
+        unsafe {
+            let Some(hdr) = AVMediaCharacteristicContainsHDRVideo else {
+                return;
+            };
+            let tracks = self.item.tracks();
+            let is_hdr = tracks
+                .iter()
+                .filter_map(|t| t.assetTrack())
+                .any(|t| t.hasMediaCharacteristic(hdr));
+            let Some(settings) = is_hdr.then(linear_settings).flatten() else {
+                return;
+            };
+            let output = AVPlayerItemVideoOutput::initWithOutputSettings(
+                AVPlayerItemVideoOutput::alloc(),
+                Some(&settings),
+            );
+            self.item.removeOutput(&self.output);
+            self.item.addOutput(&output);
+            self.output = output;
+        }
+    }
+
     pub(crate) fn frame(&mut self) -> Option<Frame<'_>> {
         if self.status != Status::Ready {
             return None;
@@ -238,7 +286,8 @@ impl Movie {
             let buffer = self
                 .output
                 .copyPixelBufferForItemTime_itemTimeForDisplay(now, &mut shown)?;
-            if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA {
+            let format = CVPixelBufferGetPixelFormatType(&buffer);
+            if format != kCVPixelFormatType_32BGRA && format != kCVPixelFormatType_64RGBAHalf {
                 return None;
             }
             self.held_time = seconds(shown).unwrap_or(self.held_time);
@@ -443,6 +492,48 @@ fn bgra_attributes() -> Retained<NSDictionary<NSString, AnyObject>> {
     };
     let values: [&AnyObject; 3] = [&format, &metal, &surface];
     NSDictionary::from_slices(&keys, &values)
+}
+
+/// Pixel buffers of half floats, linear light in sRGB's primaries past
+/// `[0, 1]` (AVFoundation's extended linear), backed by IOSurfaces Metal can
+/// sample; `None` where the system has no linear transfer to convert to.
+fn linear_settings() -> Option<Retained<NSDictionary<NSString, AnyObject>>> {
+    let key = |name: &'static CFString| -> &'static NSString {
+        // SAFETY: CoreVideo's attribute names are constant `CFString`s,
+        // toll-free bridged to `NSString`.
+        unsafe { &*(name as *const CFString).cast::<NSString>() }
+    };
+    // SAFETY: the statics are AVFoundation's, alive for the program; each
+    // is `None` on a system without it.
+    let (linear, primaries, matrix, keys) = unsafe {
+        (
+            AVVideoTransferFunction_Linear?,
+            AVVideoColorPrimaries_ITU_R_709_2?,
+            AVVideoYCbCrMatrix_ITU_R_709_2?,
+            [
+                AVVideoColorPrimariesKey?,
+                AVVideoTransferFunctionKey?,
+                AVVideoYCbCrMatrixKey?,
+            ],
+        )
+    };
+    let values: [&AnyObject; 3] = [primaries, linear, matrix];
+    let color = NSDictionary::from_slices(&keys, &values);
+    let format = NSNumber::new_u32(kCVPixelFormatType_64RGBAHalf);
+    let yes = NSNumber::new_bool(true);
+    let surface = NSDictionary::<NSString, AnyObject>::new();
+    // SAFETY: as above.
+    let keys = unsafe {
+        [
+            key(kCVPixelBufferPixelFormatTypeKey),
+            key(kCVPixelBufferMetalCompatibilityKey),
+            key(kCVPixelBufferIOSurfacePropertiesKey),
+            AVVideoAllowWideColorKey?,
+            AVVideoColorPropertiesKey?,
+        ]
+    };
+    let values: [&AnyObject; 5] = [&format, &yes, &surface, &yes, &color];
+    Some(NSDictionary::from_slices(&keys, &values))
 }
 
 impl<'a> Frame<'a> {
