@@ -813,6 +813,7 @@ impl Assets {
     fn texture_of<B: GpuBackend>(
         &mut self,
         backend: &mut B,
+        renderer: &mut Renderer,
         image: &RasterImage,
         sampled: SampledFormats,
         id: ResourceId,
@@ -857,6 +858,11 @@ impl Assets {
         };
         self.counters.uploads += 1;
         self.counters.upload_bytes += image.texels.len() as u64;
+        // Half floats hold light past sRGB: the renderer asks for a surface
+        // that shows it, and rolls off what reaches past the display.
+        if image.format == viso_gpu::TextureFormat::Rgba16Float {
+            renderer.set_texture_light(texture, Some(image.peak));
+        }
         Some(texture)
     }
 
@@ -877,7 +883,8 @@ impl Assets {
         );
         let sampled = backend.caps().sampled;
         for (id, revision, image) in std::mem::take(&mut self.rasters).drain(..) {
-            let Some(texture) = self.texture_of(backend, &image, sampled, id, revision) else {
+            let Some(texture) = self.texture_of(backend, renderer, &image, sampled, id, revision)
+            else {
                 continue;
             };
             if let Some(released) = store.attach_texture(id, revision, texture) {
@@ -895,7 +902,7 @@ impl Assets {
         for (id, revision, scene) in std::mem::take(&mut self.vectors).drain(..) {
             let mut textures = Vec::with_capacity(scene.rasters.len());
             for image in scene.rasters.iter() {
-                match self.texture_of(backend, image, sampled, id, revision) {
+                match self.texture_of(backend, renderer, image, sampled, id, revision) {
                     Some(t) => textures.push(t),
                     None => break,
                 }

@@ -16,7 +16,7 @@
 //! | 16 | 4 | natural width in pixels, `f32` LE |
 //! | 20 | 4 | natural height in pixels, `f32` LE |
 //! | 24 | 4 | texel bytes, `u32` LE |
-//! | 28 | 4 | zero |
+//! | 28 | 4 | peak, `f32` LE ([`RasterImage::peak`]); zero for `1` |
 //! | 32 | … | texels: rows of texels, or of blocks, top first |
 //!
 //! The texels start [`TEXEL_OFFSET`] bytes in, a multiple of
@@ -49,12 +49,13 @@ pub fn is_texture(bytes: &[u8]) -> bool {
 }
 
 /// The formats a converted image may hold, by their stable code.
-const CODES: [(u8, TextureFormat); 16] = [
+const CODES: [(u8, TextureFormat); 17] = [
     (1, TextureFormat::Rgba8Unorm),
     (2, TextureFormat::Bgra8Unorm),
     (3, TextureFormat::Rgb565Unorm),
     (4, TextureFormat::Rgba4444Unorm),
     (5, TextureFormat::Rgba5551Unorm),
+    (6, TextureFormat::Rgba16Float),
     (16, TextureFormat::Bc1RgbaUnorm),
     (17, TextureFormat::Bc3RgbaUnorm),
     (18, TextureFormat::Bc7RgbaUnorm),
@@ -104,7 +105,8 @@ pub fn write(image: &RasterImage) -> Vec<u8> {
     out.extend_from_slice(&image.natural[0].to_le_bytes());
     out.extend_from_slice(&image.natural[1].to_le_bytes());
     out.extend_from_slice(&(len as u32).to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
+    let peak = if image.peak > 1.0 { image.peak } else { 0.0 };
+    out.extend_from_slice(&peak.to_le_bytes());
     out.extend_from_slice(&image.texels);
     out
 }
@@ -128,9 +130,14 @@ pub fn read(bytes: &AssetBytes) -> Result<RasterImage, AssetError> {
     let u32_at = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().expect("4 bytes"));
     let f32_at = |at: usize| f32::from_le_bytes(header[at..at + 4].try_into().expect("4 bytes"));
     let format = format_of(header[4]).ok_or_else(|| fail("names an unknown format"))?;
-    if header[5..8] != [0; 3] || header[28..32] != [0; 4] {
+    if header[5..8] != [0; 3] {
         return Err(fail("has non-zero reserved bytes"));
     }
+    let peak = match f32_at(28) {
+        0.0 => 1.0,
+        p if p.is_finite() && p > 1.0 => p,
+        _ => return Err(fail("has no peak")),
+    };
     let (width, height) = (u32_at(8), u32_at(12));
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
         return Err(AssetError::TooLarge { width, height });
@@ -153,6 +160,7 @@ pub fn read(bytes: &AssetBytes) -> Result<RasterImage, AssetError> {
         natural,
         format,
         texels: Texels::slice(bytes.clone(), TEXEL_OFFSET, TEXEL_OFFSET + len),
+        peak,
     })
 }
 
@@ -307,6 +315,7 @@ mod tests {
             natural: [2.0, 2.0],
             format: TextureFormat::Bc1RgbaUnorm,
             texels: Texels::owned((0..8).collect()),
+            peak: 1.0,
         }
     }
 

@@ -3329,6 +3329,9 @@ pub struct ImageInstance {
     pub turn: [f32; 2],
     /// The mask's corners' [`CornerShape`] parameter.
     pub mask_shape: f32,
+    /// An HDR texture's peak and the light it is rolled off into, both
+    /// relative to SDR white; `[0, 0]` shows the texels as they are.
+    pub tone: [f32; 2],
 }
 
 impl ImageInstance {
@@ -3355,6 +3358,7 @@ impl ImageInstance {
         mask_radius: [0.0; 4],
         turn: [1.0, 0.0],
         mask_shape: 1.0,
+        tone: [0.0; 2],
     };
 
     /// The axis-aligned box the draw covers, in points: its rect, or where it

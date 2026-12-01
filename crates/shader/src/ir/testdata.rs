@@ -224,6 +224,7 @@ struct InstanceIn {
     packed_float4 mask_radius;
     packed_float2 turn;
     float mask_shape;
+    packed_float2 tone;
 };
 
 struct Uniforms {
@@ -248,6 +249,7 @@ struct VOut {
     float2 mask_half;
     float4 mask_radius;    // lt, rt, rb, lb; all 0 = unmasked
     float mask_shape [[flat]];      // the mask's corner shape
+    float2 tone [[flat]];           // an HDR texture's peak and the light it rolls off into
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -283,6 +285,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_half = float2(inst.mask_size) * 0.5;
     out.mask_radius = float4(inst.mask_radius);
     out.mask_shape = inst.mask_shape;
+    out.tone = float2(inst.tone);
     return out;
 }
 
@@ -365,6 +368,34 @@ static inline float clip_cover(float2 frag, float2 density, float2 shapes, float
     return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
+// Light relative to SDR white (203 nits) as its PQ code, and back.
+static inline float pq_of(float l) {
+    float y = pow(max(l * 0.0203, 0.0), 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
+}
+
+static inline float light_of_pq(float e) {
+    float p = pow(max(e, 0.0), 0.0126833135);
+    return pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 6.277394636) * 49.26108374;
+}
+
+// Light `v` of a texture reaching `peak` brought within `shown`: unchanged
+// below the knee, rolled off above it so `peak` lands on `shown`, in PQ's
+// perceptual space.
+static inline float tone_curve(float v, float peak, float shown) {
+    float top = pq_of(peak);
+    float e = pq_of(min(v, peak)) / top;
+    float most = pq_of(shown) / top;
+    float knee = 1.5 * most - 0.5;
+    if (e > knee) {
+        float t = (e - knee) / (1.0 - knee);
+        float t2 = t * t;
+        float t3 = t2 * t;
+        e = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) + (3.0 * t2 - 2.0 * t3) * most;
+    }
+    return light_of_pq(e * top);
+}
+
 fragment float4 fragment_main(VOut in [[stage_in]],
                               constant Uniforms& u [[buffer(0)]],
                               texture2d<float> tex [[texture(0)]],
@@ -373,6 +404,14 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     // straight tint's premultiplied form: rgb by (tint.rgb * tint.a), a by
     // tint.a — keeping the result premultiplied.
     float4 texel = tex.sample(samp, in.uv);
+    // An HDR texture's highlights past what the display shows roll off into
+    // it, by each texel's brightest channel so its hue holds.
+    if (in.tone.x > 0.0) {
+        float m = max(max(texel.r, texel.g), texel.b) / max(texel.a, 0.000001);
+        if (m > 0.0) {
+            texel = float4(texel.rgb * (tone_curve(m, in.tone.x, in.tone.y) / m), texel.a);
+        }
+    }
     float4 t = float4(in.tint.rgb * in.tint.a, in.tint.a);
     // A rounded mask (a clip's composite, a rounded box's image) covers what lies
     // inside it, antialiased over one device pixel; without one every sample is in.

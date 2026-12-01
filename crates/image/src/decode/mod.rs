@@ -11,6 +11,7 @@ mod bmp;
 mod exif;
 mod gif;
 mod png;
+mod profile;
 mod webp;
 
 #[cfg(all(
@@ -83,8 +84,45 @@ fn avif_still(_: &[u8]) -> Result<RasterImage, AssetError> {
 }
 
 fn jpeg(bytes: &[u8]) -> Result<RasterImage, AssetError> {
-    let (raw, orientation) = jpeg_raw(bytes)?;
-    Ok(Orientation::of(orientation).apply(premultiplied(&raw.pixels, 3, raw.width, raw.height)?))
+    let Jpeg {
+        raw,
+        orientation,
+        icc,
+    } = jpeg_decode(bytes)?;
+    let image = in_working_space(
+        icc_profile(icc.as_deref()),
+        &raw.pixels,
+        3,
+        raw.width,
+        raw.height,
+    )?;
+    Ok(Orientation::of(orientation).apply(image))
+}
+
+/// The ICC profile a still's colors are encoded in, as an encoding it can
+/// be converted from; `None` for sRGB or one not read.
+pub(crate) fn icc_profile(icc: Option<&[u8]>) -> Option<profile::Profile> {
+    icc.and_then(profile::Profile::from_icc)
+        .filter(|p| !p.is_srgb())
+}
+
+/// `pixels` in `profile`'s encoding (or sRGB's, without one) as the
+/// texture convention holds them.
+pub(crate) fn in_working_space(
+    profile: Option<profile::Profile>,
+    pixels: &[u8],
+    channels: usize,
+    w: u32,
+    h: u32,
+) -> Result<RasterImage, AssetError> {
+    match profile {
+        Some(profile) => profile
+            .convert(profile::Samples::Eight(pixels), channels, w, h)
+            .ok_or_else(|| {
+                AssetError::Decode("the decoder gave pixels of an unexpected shape".to_owned())
+            }),
+        None => premultiplied(pixels, channels, w, h),
+    }
 }
 
 /// A decoder's pixels as it gave them: `channels` (gray, gray-alpha, RGB or
@@ -97,6 +135,17 @@ pub(crate) struct Raw {
 }
 
 fn jpeg_raw(bytes: &[u8]) -> Result<(Raw, Option<u16>), AssetError> {
+    jpeg_decode(bytes).map(|j| (j.raw, j.orientation))
+}
+
+/// A JPEG's pixels, its EXIF orientation and its ICC profile.
+struct Jpeg {
+    raw: Raw,
+    orientation: Option<u16>,
+    icc: Option<Vec<u8>>,
+}
+
+fn jpeg_decode(bytes: &[u8]) -> Result<Jpeg, AssetError> {
     let options = options().jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGB);
     let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().map_err(|e| error(&e))?;
@@ -106,13 +155,18 @@ fn jpeg_raw(bytes: &[u8]) -> Result<(Raw, Option<u16>), AssetError> {
     let (width, height) = check_size(w, h)?;
     let pixels = decoder.decode().map_err(|e| error(&e))?;
     let orientation = decoder.exif().and_then(|e| exif::orientation(e));
+    let icc = decoder.icc_profile();
     let raw = Raw {
         width,
         height,
         channels: 3,
         pixels,
     };
-    Ok((raw, orientation))
+    Ok(Jpeg {
+        raw,
+        orientation,
+        icc,
+    })
 }
 
 /// Decodes a PNG, JPEG or WebP to straight-alpha RGBA8 as stored: no
@@ -202,13 +256,15 @@ impl Orientation {
         self.0 >= 5
     }
 
-    /// `image`'s premultiplied RGBA8 texels turned as it says.
+    /// `image`'s uncompressed texels turned as it says.
     pub(crate) fn apply(self, image: RasterImage) -> RasterImage {
         if self == Orientation::UPRIGHT {
             return image;
         }
         let (w, h) = (image.width as usize, image.height as usize);
         let src = &image.texels;
+        // Four bytes a texel, or eight for half floats.
+        let n = src.len() / (w * h).max(1);
         let (ow, oh) = if self.transposes() { (h, w) } else { (w, h) };
         let mut out = vec![0u8; src.len()];
         for y in 0..oh {
@@ -224,12 +280,18 @@ impl Orientation {
                     8 => (w - 1 - y, x),
                     _ => (x, y),
                 };
-                let s = (sy * w + sx) * 4;
-                let d = (y * ow + x) * 4;
-                out[d..d + 4].copy_from_slice(&src[s..s + 4]);
+                let s = (sy * w + sx) * n;
+                let d = (y * ow + x) * n;
+                out[d..d + n].copy_from_slice(&src[s..s + n]);
             }
         }
-        RasterImage::rgba8(ow as u32, oh as u32, out)
+        RasterImage {
+            width: ow as u32,
+            height: oh as u32,
+            natural: [ow as f32, oh as f32],
+            texels: crate::raster::Texels::owned(out),
+            ..image
+        }
     }
 }
 

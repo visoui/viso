@@ -1874,6 +1874,13 @@ pub struct Renderer {
     gpu_upload_bytes: usize,
     /// Whether the last upload drew a color past sRGB's range.
     extended: bool,
+    /// The textures whose texels reach past sRGB, each with the brightest
+    /// its straight channels reach relative to SDR white (`1` for one that
+    /// is only wider). Few: a scan finds one.
+    lights: Vec<(TextureId, f32)>,
+    /// How far above SDR white the display shows, while the surface is
+    /// extended: an HDR texture's highlights past it roll off.
+    headroom: f32,
     /// Contiguous upload ranges the last [`upload`](Self::upload) wrote across
     /// every pool — the sum of each pool's [`sync`](InstancePool::sync) return,
     /// which is the number of `write_buffer` calls the dirty-range coalescer
@@ -2788,6 +2795,8 @@ impl Renderer {
             },
             gpu_upload_bytes: 0,
             extended: false,
+            lights: Vec::new(),
+            headroom: 1.0,
             uploaded_ranges: 0,
             surface_size: [Rect::INFINITE.w, Rect::INFINITE.h],
             scale: 1.0,
@@ -3016,6 +3025,76 @@ impl Renderer {
     /// do.
     pub fn wants_extended_range(&self) -> bool {
         self.extended
+    }
+
+    /// Records that `texture`'s texels reach past sRGB, `peak` the brightest
+    /// its straight channels reach relative to SDR white (`1` for a wide
+    /// gamut alone, above it for HDR highlights); `None` forgets it. An image
+    /// drawing such a texture asks for an extended surface, and a peak past
+    /// what the display shows is rolled off into it. Kept until the texture
+    /// is released.
+    pub fn set_texture_light(&mut self, texture: TextureId, peak: Option<f32>) {
+        self.lights.retain(|(t, _)| *t != texture);
+        if let Some(peak) = peak {
+            self.lights.push((texture, peak.max(1.0)));
+        }
+    }
+
+    /// The textures [`set_texture_light`](Self::set_texture_light) recorded,
+    /// for a renderer built in this one's place to keep.
+    pub fn texture_lights(&self) -> &[(TextureId, f32)] {
+        &self.lights
+    }
+
+    /// Sets how far above SDR white the display shows (`1` for SDR, more on
+    /// an HDR or EDR display), which an HDR texture's highlights are rolled
+    /// off into while the surface is extended. Returns whether that changes
+    /// what a drawn texture shows: the caller then uploads its primitives
+    /// whole again.
+    pub fn set_headroom(&mut self, headroom: f32) -> bool {
+        let headroom = headroom.max(1.0);
+        if (headroom - self.headroom).abs() <= self.headroom * 0.01 {
+            return false;
+        }
+        let shown = |h: f32| {
+            self.lights
+                .iter()
+                .map(|&(_, p)| p.min(h))
+                .fold(1.0, f32::max)
+        };
+        let changes = shown(headroom) != shown(self.headroom);
+        self.headroom = headroom;
+        changes && self.color_domain().requires_extended_range()
+    }
+
+    /// The brightest `prim`'s texture reaches, where it draws one past sRGB.
+    #[inline]
+    pub(crate) fn light_of(&self, prim: &Primitive) -> Option<f32> {
+        if self.lights.is_empty() {
+            return None;
+        }
+        let Primitive::Image(image) = prim else {
+            return None;
+        };
+        self.lights
+            .iter()
+            .find(|(t, _)| *t == image.texture)
+            .map(|&(_, peak)| peak)
+    }
+
+    /// The tone an image of a texture reaching `peak` is drawn with: its
+    /// peak and the light it is rolled off into, or none where it fits.
+    pub(crate) fn tone(&self, peak: f32) -> [f32; 2] {
+        let shown = if self.color_domain().requires_extended_range() {
+            self.headroom
+        } else {
+            1.0
+        };
+        if peak > shown {
+            [peak, shown]
+        } else {
+            [0.0; 2]
+        }
     }
 
     /// The color space the compositor reads this renderer's surface through.
@@ -3690,6 +3769,9 @@ impl Renderer {
             self.scene.source = prim_index as u32;
             // A color past sRGB drawn into an sRGB surface is mapped into it,
             // its hue kept, not clipped channel by channel.
+            if self.light_of(prim).is_some() {
+                self.extended = true;
+            }
             let prim = if prim.extends_range() {
                 self.extended = true;
                 if narrow {
@@ -3725,7 +3807,7 @@ impl Renderer {
                     // Diff the world-space instance (origin not yet subtracted)
                     // into its retained store, bumping only the moved planes, and
                     // record its paint-order slot.
-                    if let Some((inst, bounds)) = Instance::of(prim, fold) {
+                    if let Some((inst, bounds)) = self.leaf_instance(prim, fold) {
                         self.scene.ingest_instance(inst, ctx, bounds);
                     }
                 }
@@ -5452,6 +5534,7 @@ impl Renderer {
     /// still names it. The next paint that samples a replacement texture binds
     /// it afresh.
     pub fn release_texture<B: GpuBackend>(&mut self, backend: &mut B, texture: TextureId) {
+        self.set_texture_light(texture, None);
         self.present.forget_texture(texture);
         self.programs.release_texture(backend, texture);
         self.texture_bindings.retain(|tb| {

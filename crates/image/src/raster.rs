@@ -120,6 +120,10 @@ pub struct RasterImage {
     pub format: TextureFormat,
     /// [`TextureFormat::data_size`] bytes.
     pub texels: Texels,
+    /// The brightest its straight channels reach, relative to SDR white: `1`
+    /// for an SDR image, above it for an HDR one's highlights, which a
+    /// display without the headroom shows rolled off.
+    pub peak: f32,
 }
 
 impl std::fmt::Debug for RasterImage {
@@ -143,6 +147,7 @@ impl RasterImage {
             natural: [width as f32, height as f32],
             format: TextureFormat::Rgba8Unorm,
             texels: Texels::owned(pixels),
+            peak: 1.0,
         }
     }
 
@@ -178,6 +183,7 @@ impl RasterImage {
         Some(RasterImage {
             format: TextureFormat::Rgba8Unorm,
             texels: Texels::owned(texels.into_flattened()),
+            peak: 1.0,
             ..self.clone()
         })
     }
@@ -415,6 +421,12 @@ mod tests {
 
     /// A PNG of `w × h` RGBA pixels, stored uncompressed.
     fn png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        png_with(w, h, 8, rgba, &[])
+    }
+
+    /// A PNG of `w × h` RGBA samples of `depth` bits (big-endian at 16),
+    /// stored uncompressed, with `extra` chunks before its pixels.
+    fn png_with(w: u32, h: u32, depth: u8, rgba: &[u8], extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         fn crc(bytes: &[u8]) -> u32 {
             let mut c = 0xffff_ffffu32;
             for &b in bytes {
@@ -438,7 +450,7 @@ mod tests {
             out.extend_from_slice(&sum.to_be_bytes());
         }
         let mut raw = Vec::new();
-        for row in rgba.chunks_exact(w as usize * 4) {
+        for row in rgba.chunks_exact(w as usize * 4 * usize::from(depth / 8)) {
             raw.push(0);
             raw.extend_from_slice(row);
         }
@@ -462,11 +474,69 @@ mod tests {
         let mut ihdr = Vec::new();
         ihdr.extend_from_slice(&w.to_be_bytes());
         ihdr.extend_from_slice(&h.to_be_bytes());
-        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        ihdr.extend_from_slice(&[depth, 6, 0, 0, 0]);
         chunk(&mut out, b"IHDR", &ihdr);
+        for (kind, data) in extra {
+            chunk(&mut out, kind, data);
+        }
         chunk(&mut out, b"IDAT", &z);
         chunk(&mut out, b"IEND", &[]);
         out
+    }
+
+    /// Half floats `texels` holds, four a texel.
+    fn halves(texels: &[u8]) -> Vec<f32> {
+        texels
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| viso_gpu_abi::f16_to_f32(u16::from_le_bytes(b)))
+            .collect()
+    }
+
+    #[test]
+    fn a_png_in_display_p3_keeps_the_colors_past_srgb() {
+        // cICP: Display P3 primaries, sRGB's curve, RGB, full range.
+        let p3 = [12, 13, 0, 1];
+        let pixels = [255, 0, 0, 255, 128, 128, 128, 255];
+        let image = decode_raster(&png_with(2, 1, 8, &pixels, &[(b"cICP", &p3)])).unwrap();
+        assert_eq!(image.format, TextureFormat::Rgba16Float);
+        assert_eq!(image.peak, 1.0);
+        let t = halves(&image.texels);
+        // P3's red is redder than sRGB's: past 1, its green below 0.
+        assert!((t[0] - 1.2249).abs() < 0.01 && t[1] < -0.03, "{t:?}");
+        // A gray is the same gray in either.
+        let gray = viso_math::srgb_to_linear(128.0 / 255.0);
+        assert!((4..7).all(|i| (t[i] - gray).abs() < 0.002), "{t:?}");
+        // Grays alone fall within sRGB: eight bits, as an sRGB image.
+        let grays = [128, 128, 128, 255, 10, 10, 10, 255];
+        let image = decode_raster(&png_with(2, 1, 8, &grays, &[(b"cICP", &p3)])).unwrap();
+        assert_eq!(image.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(*image.texels, grays);
+    }
+
+    #[test]
+    fn a_pq_png_keeps_its_highlights_at_sixteen_bits() {
+        // cICP: BT.2020 primaries, PQ.
+        let pq = [9, 16, 0, 1];
+        // A gray at PQ's code for 1000 nits and one at 203 (SDR white).
+        let code = |nits: f32| {
+            let (m1, m2, c1, c2, c3) = (0.159_301_76, 78.843_75, 0.835_937_5, 18.851_563, 18.687_5);
+            let y = (nits / 10_000.0f32).powf(m1);
+            (((c1 + c2 * y) / (1.0 + c3 * y)).powf(m2) * 65_535.0).round() as u16
+        };
+        let mut samples = Vec::new();
+        for v in [code(1000.0), code(203.0)] {
+            for s in [v, v, v, 65_535] {
+                samples.extend_from_slice(&s.to_be_bytes());
+            }
+        }
+        let image = decode_raster(&png_with(2, 1, 16, &samples, &[(b"cICP", &pq)])).unwrap();
+        assert_eq!(image.format, TextureFormat::Rgba16Float);
+        let t = halves(&image.texels);
+        assert!((t[0] - 1000.0 / 203.0).abs() < 0.03, "{t:?}");
+        assert!((t[4] - 1.0).abs() < 0.01, "{t:?}");
+        assert!((image.peak - 1000.0 / 203.0).abs() < 0.03, "{}", image.peak);
     }
 
     #[test]

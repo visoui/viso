@@ -128,3 +128,80 @@ fn an_srgb_surface_shows_a_color_past_it_mapped_into_it() {
         "{at:?} {expect:?}"
     );
 }
+
+/// A 2 × 1 half-float texture: a white four times SDR white's, and a gray
+/// at a quarter of it, both opaque.
+fn hdr_texture(gpu: &mut CpuRaster) -> viso_gpu::TextureId {
+    let texture = gpu.create_texture(&viso_gpu::TextureDesc {
+        width: 2,
+        height: 1,
+        format: TextureFormat::Rgba16Float,
+        render_target: false,
+        label: "hdr",
+    });
+    let mut bytes = Vec::new();
+    for v in [4.0, 4.0, 4.0, 1.0, 0.25, 0.25, 0.25, 1.0] {
+        bytes.extend_from_slice(&viso_gpu::f32_to_f16(v).to_le_bytes());
+    }
+    gpu.write_texture(texture, 0, 0, 2, 1, &bytes);
+    texture
+}
+
+fn hdr_image(texture: viso_gpu::TextureId) -> Primitive {
+    Primitive::Image(viso_render::ImageDraw {
+        sampler: viso_gpu::SamplerDesc {
+            filter: viso_gpu::FilterMode::Nearest,
+            address: viso_gpu::AddressMode::ClampToEdge,
+        },
+        ..viso_render::ImageDraw::new(Rect::new(0.0, 0.0, W as f32, H as f32), texture)
+    })
+}
+
+#[test]
+fn an_hdr_image_rolls_its_highlights_off_into_what_the_display_shows() {
+    let (left, right) = (8 * W as usize + 8, 8 * W as usize + W as usize - 8);
+    // An sRGB surface: the highlight lands on white, the gray below the
+    // knee is kept.
+    let mut gpu = CpuRaster::new();
+    let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+    let mut r = Renderer::for_surface(&mut gpu, surface);
+    let texture = hdr_texture(&mut gpu);
+    r.set_texture_light(texture, Some(4.0));
+    let frame = [hdr_image(texture)];
+    r.upload(&mut gpu, &frame);
+    assert!(r.wants_extended_range(), "an HDR image asks for the range");
+    r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
+    let px = gpu.read_pixels_bgra8(surface);
+    assert!(px[left * 4] >= 254, "{:?}", &px[left * 4..][..4]);
+    let gray = viso_gpu::srgb::encode(0.25);
+    assert!(
+        px[right * 4].abs_diff(gray) <= 1,
+        "{} {gray}",
+        px[right * 4]
+    );
+
+    // An extended surface on a display reaching eight times SDR white
+    // shows the highlight as it is.
+    let mut gpu = CpuRaster::new();
+    let surface = extended(&mut gpu);
+    let mut r = Renderer::for_surface(&mut gpu, surface);
+    let texture = hdr_texture(&mut gpu);
+    r.set_texture_light(texture, Some(4.0));
+    let frame = [hdr_image(texture)];
+    r.upload(&mut gpu, &frame);
+    r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
+    // Without headroom told, it shows SDR's.
+    let sdr = halves(&gpu, surface);
+    assert!((sdr[left][0] - 1.0).abs() < 0.01, "{:?}", sdr[left]);
+    assert!(r.set_headroom(8.0), "the highlight now shows brighter");
+    assert!(!r.set_headroom(8.02), "a step too small to show");
+    r.damage_all();
+    r.upload(&mut gpu, &frame);
+    r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
+    let shown = halves(&gpu, surface);
+    assert!((shown[left][0] - 4.0).abs() < 0.01, "{:?}", shown[left]);
+    assert!((shown[right][0] - 0.25).abs() < 0.002, "{:?}", shown[right]);
+    // Released, the texture is forgotten.
+    r.release_texture(&mut gpu, texture);
+    assert!(r.texture_lights().is_empty());
+}

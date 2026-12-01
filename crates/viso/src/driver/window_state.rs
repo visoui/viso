@@ -1114,6 +1114,21 @@ impl WindowState {
         };
         let extended = gpu.renderer.color_space() == viso_gpu::ColorSpace::ExtendedLinearSrgb;
         let wants = gpu.renderer.wants_extended_range();
+        // An HDR image's highlights roll off into what the display shows
+        // above SDR white, which follows its brightness.
+        if extended
+            && wants
+            && !gpu.renderer.texture_lights().is_empty()
+            && gpu
+                .renderer
+                .set_headroom(gpu.backend.surface_headroom(surface))
+        {
+            gpu.renderer.damage_all();
+            if let Some(root) = self.root {
+                self.store.mark_dirty(root, DirtyClass::PAINT);
+            }
+            return true;
+        }
         if wants || !extended {
             gpu.narrow = 0;
         } else if self.uploaded {
@@ -1129,7 +1144,15 @@ impl WindowState {
             gpu.range_refused = true;
             return false;
         }
+        let lights = gpu.renderer.texture_lights().to_vec();
         gpu.renderer = footprint::renderer(&mut gpu.backend, surface);
+        for (texture, peak) in lights {
+            gpu.renderer.set_texture_light(texture, Some(peak));
+        }
+        if to == viso_gpu::ColorSpace::ExtendedLinearSrgb {
+            gpu.renderer
+                .set_headroom(gpu.backend.surface_headroom(surface));
+        }
         gpu.renderer.damage_all();
         self.shaders = shaders::InstalledShaders::default();
         self.store.scenes_mut().forget_renderer();

@@ -207,6 +207,7 @@ impl Plan {
             natural,
             format,
             texels: Texels::owned(codec::encode(format, tw, th, texels, self.effort)),
+            peak: 1.0,
         }
     }
 
@@ -229,6 +230,14 @@ impl Plan {
             return Ok(self.convert(&texels, w, h, natural));
         }
         let image = crate::raster::decode_raster(bytes)?;
+        // An image past sRGB keeps its half floats where the target shows
+        // range: compressing it to eight bits would clip what it holds.
+        if image.format == TextureFormat::Rgba16Float
+            && self.format.is_none()
+            && !matches!(self.sampler, Sampler::Cpu { .. })
+        {
+            return Ok(image);
+        }
         let texels = image
             .rgba8_texels()
             .ok_or_else(|| AssetError::Decode("the image holds no texels".to_owned()))?;

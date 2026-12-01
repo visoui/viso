@@ -861,6 +861,7 @@ fn decode_image(
         natural: [width as f32, height as f32],
         format,
         texels,
+        peak: 1.0,
     };
     if !premultiplies
         && file.content == Ktx2Content::Texels(format)

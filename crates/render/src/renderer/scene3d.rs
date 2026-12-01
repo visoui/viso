@@ -458,7 +458,15 @@ impl Renderer {
                 let (image, key) = self.scene3d.image(draw)?;
                 Some(Instance::image(&image, key, fold))
             }
-            _ => Instance::of(prim, fold),
+            _ => {
+                let (mut instance, bounds) = Instance::of(prim, fold)?;
+                if let (Instance::Image(image, _), Some(peak)) =
+                    (&mut instance, self.light_of(prim))
+                {
+                    image.tone = self.tone(peak);
+                }
+                Some((instance, bounds))
+            }
         }
     }
 }

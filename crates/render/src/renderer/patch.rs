@@ -147,16 +147,13 @@ impl Renderer {
         }
         // A rewrite may bring in a color past sRGB; one leaving it out is
         // seen at the next whole upload.
-        let extends = changed.iter().any(|&i| {
-            primitives
-                .get(i as usize)
-                .is_some_and(Primitive::extends_range)
-        });
+        let rewritten = || changed.iter().filter_map(|&i| primitives.get(i as usize));
+        let extends = rewritten().any(Primitive::extends_range);
         // An sRGB surface maps such a color into it, which a whole upload does.
         if extends && !self.color_domain().requires_extended_range() {
             return false;
         }
-        self.extended |= extends;
+        self.extended |= extends || rewritten().any(|p| self.light_of(p).is_some());
         for &i in changed {
             if let Some(prim @ Primitive::Scene(_)) = primitives.get(i as usize) {
                 self.place_scenes(backend, std::slice::from_ref(prim));

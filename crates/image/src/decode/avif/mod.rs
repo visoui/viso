@@ -87,6 +87,28 @@ fn picture(
     data: &[u8],
     alpha: Option<&[u8]>,
 ) -> Result<(Vec<u8>, usize, usize), AssetError> {
+    let (pixels, w, h) = picture_as(parser, data, alpha, false)?;
+    match pixels {
+        Pixels::Rgba(rgba) => Ok((rgba, w, h)),
+        Pixels::Light(..) => unreachable!("an SDR picture is asked for"),
+    }
+}
+
+/// A picture's texels: straight sRGB RGBA8, or premultiplied linear light
+/// past sRGB as `Rgba16Float` bytes with the brightest its channels reach.
+enum Pixels {
+    Rgba(Vec<u8>),
+    Light(Vec<u8>, f32),
+}
+
+/// The picture `data` holds, kept as light past sRGB where `wide` and its
+/// signal reaches there.
+fn picture_as(
+    parser: &AvifParser<'_>,
+    data: &[u8],
+    alpha: Option<&[u8]>,
+    wide: bool,
+) -> Result<(Pixels, usize, usize), AssetError> {
     let meta = zenavif_parse::AV1Metadata::parse_av1_bitstream(data).map_err(error)?;
     let (mw, mh) = (meta.max_frame_width.get(), meta.max_frame_height.get());
     check_size(mw as usize, mh as usize)?;
@@ -102,21 +124,25 @@ fn picture(
     let color = decoder.decode(data)?;
     let (w, h) = color.size();
     let signal = signal(parser, color.signal());
-    let rgba = color::to_rgba(
-        &color,
-        alpha.as_deref(),
-        signal,
-        parser.premultiplied_alpha(),
-        peak(parser),
-    )?;
-    Ok((rgba, w, h))
+    let (premultiplied, peak) = (parser.premultiplied_alpha(), peak(parser));
+    if wide
+        && let Some((light, top)) =
+            color::to_light(&color, alpha.as_deref(), signal, premultiplied, peak)?
+    {
+        return Ok((Pixels::Light(light, top), w, h));
+    }
+    let rgba = color::to_rgba(&color, alpha.as_deref(), signal, premultiplied, peak)?;
+    Ok((Pixels::Rgba(rgba), w, h))
 }
 
 pub(crate) fn still(bytes: &[u8]) -> Result<RasterImage, AssetError> {
     let parser =
         AvifParser::from_bytes_with_config(bytes, &config(), &Unstoppable).map_err(error)?;
-    let (rgba, w, h) = match parser.grid_config() {
-        Some(_) => grid(&parser)?,
+    let (pixels, w, h) = match parser.grid_config() {
+        Some(_) => {
+            let (rgba, w, h) = grid(&parser)?;
+            (Pixels::Rgba(rgba), w, h)
+        }
         None => {
             let primary = match parser.primary_data() {
                 Ok(data) => data,
@@ -127,12 +153,28 @@ pub(crate) fn still(bytes: &[u8]) -> Result<RasterImage, AssetError> {
                 },
             };
             let alpha = parser.alpha_data().transpose().map_err(error)?;
-            picture(&parser, &primary, alpha.as_deref())?
+            picture_as(&parser, &primary, alpha.as_deref(), true)?
         }
     };
-    let (rgba, w, h) = crop(&parser, rgba, w, h);
-    let (w, h) = check_size(w, h)?;
-    let mut image = premultiplied(&rgba, 4, w, h)?;
+    let mut image = match pixels {
+        Pixels::Rgba(rgba) => {
+            let (rgba, w, h) = crop(&parser, rgba, w, h);
+            let (w, h) = check_size(w, h)?;
+            premultiplied(&rgba, 4, w, h)?
+        }
+        Pixels::Light(light, peak) => {
+            let (light, w, h) = crop(&parser, light, w, h);
+            let (w, h) = check_size(w, h)?;
+            RasterImage {
+                width: w,
+                height: h,
+                natural: [w as f32, h as f32],
+                format: viso_gpu_abi::TextureFormat::Rgba16Float,
+                texels: crate::raster::Texels::owned(light),
+                peak,
+            }
+        }
+    };
     if let Some(turn) = parser.rotation() {
         image = match turn.angle {
             90 => Orientation::ANTICLOCKWISE,
@@ -205,7 +247,7 @@ fn grid(parser: &AvifParser<'_>) -> Result<(Vec<u8>, usize, usize), AssetError> 
     Ok((canvas, w, h))
 }
 
-/// The image cropped to its clean aperture, centred where it says; an
+/// The image's texels cropped to its clean aperture, centred where it says; an
 /// aperture outside the image is ignored.
 fn crop(parser: &AvifParser<'_>, rgba: Vec<u8>, w: usize, h: usize) -> (Vec<u8>, usize, usize) {
     let Some(clap) = parser.clean_aperture() else {
@@ -230,9 +272,11 @@ fn crop(parser: &AvifParser<'_>, rgba: Vec<u8>, w: usize, h: usize) -> (Vec<u8>,
     if (x0, y0, cw, ch) == (0, 0, w, h) {
         return (rgba, w, h);
     }
-    let mut out = Vec::with_capacity(cw * ch * 4);
+    // Four bytes a texel, or eight for half floats.
+    let n = rgba.len() / (w * h);
+    let mut out = Vec::with_capacity(cw * ch * n);
     for y in y0..y0 + ch {
-        out.extend_from_slice(&rgba[(y * w + x0) * 4..(y * w + x0 + cw) * 4]);
+        out.extend_from_slice(&rgba[(y * w + x0) * n..(y * w + x0 + cw) * n]);
     }
     (out, cw, ch)
 }

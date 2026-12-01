@@ -80,6 +80,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask_radius", F4),
             ("turn", F2),
             ("mask_shape", F1),
+            ("tone", F2),
         ],
         BuiltinShader::GlyphRun | BuiltinShader::Mtsdf | BuiltinShader::GlyphCurves => &[
             RECT[0],
@@ -715,6 +716,7 @@ pub(super) fn draw(
                 tint[3],
             ];
             let (mask_pos, mask_size, radius, shape) = (i.f2(5), i.f2(6), i.f4(7), i.f1(9));
+            let [peak, shown] = i.f2(10);
             let masked = radius.iter().any(|&r| r > 0.0);
             let half = [mask_size[0] * 0.5, mask_size[1] * 0.5];
             let center = [mask_pos[0] + half[0], mask_pos[1] + half[1]];
@@ -745,7 +747,14 @@ pub(super) fn draw(
                     return [0.0; 4];
                 }
                 let [u, v] = map.at(p);
-                let t = sample(&tex, &samp, u, v);
+                let mut t = sample(&tex, &samp, u, v);
+                // An HDR texture's highlights roll off into what is shown.
+                if peak > 0.0 {
+                    let a = t[3].max(1e-6);
+                    let straight = [t[0] / a, t[1] / a, t[2] / a];
+                    let toned = viso_handle::hdr::tone_map(straight, peak, shown);
+                    t = [toned[0] * a, toned[1] * a, toned[2] * a, t[3]];
+                }
                 std::array::from_fn(|c| t[c] * tint[c] * cov)
             });
         }

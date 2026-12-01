@@ -1003,7 +1003,11 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         if gpu.backend.surface_format(surface) != gpu.renderer.surface_format()
             || gpu.backend.surface_color_space(surface) != gpu.renderer.color_space()
         {
+            let lights = gpu.renderer.texture_lights().to_vec();
             gpu.renderer = footprint::renderer(&mut gpu.backend, surface);
+            for (texture, peak) in lights {
+                gpu.renderer.set_texture_light(texture, Some(peak));
+            }
             ws.shaders = crate::shaders::InstalledShaders::default();
             ws.store.scenes_mut().forget_renderer();
         }

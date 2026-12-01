@@ -577,6 +577,7 @@ pub fn image_ir() -> ShaderIr {
         IrField::new("mask_radius", IrType::F32X4),
         IrField::new("turn", IrType::F32X2),
         IrField::new("mask_shape", IrType::F32),
+        IrField::new("tone", IrType::F32X2),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -597,6 +598,12 @@ pub fn image_ir() -> ShaderIr {
             IrType::F32,
             " [[flat]]",
             "the mask's corner shape",
+        ),
+        Varying::new(
+            "tone",
+            IrType::F32X2,
+            " [[flat]]",
+            "an HDR texture's peak and the light it rolls off into",
         ),
     ];
     ShaderIr {
@@ -841,7 +848,12 @@ pub fn projected_ir() -> ShaderIr {
         Varying::new("rect", IrType::F32X4, "", "box center, half extent"),
         Varying::new("mask", IrType::F32X4, "", "mask center, half extent"),
         Varying::new("mask_radius", IrType::F32X4, "", "lt, rt, rb, lb"),
-        Varying::new("mask_shape", IrType::F32, " [[flat]]", "the mask's corner shape"),
+        Varying::new(
+            "mask_shape",
+            IrType::F32,
+            " [[flat]]",
+            "the mask's corner shape",
+        ),
         Varying::new("opacity", IrType::F32, "", "layer opacity"),
     ];
     ShaderIr {
@@ -4620,15 +4632,57 @@ out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
 out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
 out.mask_shape = inst.mask_shape;
+out.tone = float2(inst.tone);
 return out;";
 
-const IMAGE_HELPERS: &str = concat!(view_aa_helper!(), "\n\n", clip_helper!());
+const IMAGE_HELPERS: &str = concat!(
+    view_aa_helper!(),
+    "\n\n",
+    clip_helper!(),
+    "\n\n",
+    "\
+// Light relative to SDR white (203 nits) as its PQ code, and back.
+static inline float pq_of(float l) {
+    float y = pow(max(l * 0.0203, 0.0), 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
+}
+
+static inline float light_of_pq(float e) {
+    float p = pow(max(e, 0.0), 0.0126833135);
+    return pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 6.277394636) * 49.26108374;
+}
+
+// Light `v` of a texture reaching `peak` brought within `shown`: unchanged
+// below the knee, rolled off above it so `peak` lands on `shown`, in PQ's
+// perceptual space.
+static inline float tone_curve(float v, float peak, float shown) {
+    float top = pq_of(peak);
+    float e = pq_of(min(v, peak)) / top;
+    float most = pq_of(shown) / top;
+    float knee = 1.5 * most - 0.5;
+    if (e > knee) {
+        float t = (e - knee) / (1.0 - knee);
+        float t2 = t * t;
+        float t3 = t2 * t;
+        e = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) + (3.0 * t2 - 2.0 * t3) * most;
+    }
+    return light_of_pq(e * top);
+}"
+);
 
 const IMAGE_FRAGMENT_BODY: &str = "\
 // Texel is premultiplied linear (Viso texture convention). Scale it by the
 // straight tint's premultiplied form: rgb by (tint.rgb * tint.a), a by
 // tint.a — keeping the result premultiplied.
 float4 texel = tex.sample(samp, in.uv);
+// An HDR texture's highlights past what the display shows roll off into
+// it, by each texel's brightest channel so its hue holds.
+if (in.tone.x > 0.0) {
+    float m = max(max(texel.r, texel.g), texel.b) / max(texel.a, 0.000001);
+    if (m > 0.0) {
+        texel = float4(texel.rgb * (tone_curve(m, in.tone.x, in.tone.y) / m), texel.a);
+    }
+}
 float4 t = float4(in.tint.rgb * in.tint.a, in.tint.a);
 // A rounded mask (a clip's composite, a rounded box's image) covers what lies
 // inside it, antialiased over one device pixel; without one every sample is in.

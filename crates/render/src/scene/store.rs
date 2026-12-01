@@ -1022,9 +1022,9 @@ impl ImageStore {
 
     /// Diff an image against the retained entry at the cursor and advance,
     /// appending on cold growth. `rect_pos`/`mask_pos` → transform;
-    /// `rect_size`/`uv_pos`/`uv_size`/`mask_size`/`mask_radius`/`turn` →
+    /// `rect_size`/`uv_pos`/`uv_size`/`mask_size`/`mask_radius`/`mask_shape`/`turn` →
     /// geometry;
-    /// `color` (tint) → paint; `texture`/`sampler` →
+    /// `color` (tint) and `tone` → paint; `texture`/`sampler` →
     /// resource (a sampler change rebinds the bind group, like a texture swap).
     pub fn ingest(
         &mut self,
@@ -1060,8 +1060,9 @@ impl ImageStore {
                 || pi.uv_size.moved(&instance.uv_size)
                 || pi.mask_size.moved(&instance.mask_size)
                 || pi.mask_radius.moved(&instance.mask_radius)
+                || pi.mask_shape.to_bits() != instance.mask_shape.to_bits()
                 || pi.turn.moved(&instance.turn),
-            paint: pi.color.moved(&instance.color),
+            paint: pi.color.moved(&instance.color) || pi.tone.moved(&instance.tone),
             resource: entry.source() != source,
             appended: false,
         };

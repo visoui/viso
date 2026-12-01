@@ -11,7 +11,7 @@ use viso_schema::resource::AssetBytes;
 
 use super::{Orientation, Raw, exif};
 use crate::animation::{Header, Loops, Piece};
-use crate::raster::{AssetError, MAX_PIXELS, RasterImage, check_size, premultiplied};
+use crate::raster::{AssetError, MAX_PIXELS, RasterImage, check_size};
 
 fn error(e: DecodingError) -> AssetError {
     AssetError::Decode(e.to_string())
@@ -63,7 +63,8 @@ pub(crate) fn still(bytes: &[u8]) -> Result<RasterImage, AssetError> {
         .ok()
         .flatten()
         .and_then(|e| exif::orientation(&e));
-    let image = premultiplied(&pixels, channels, w as u32, h as u32)?;
+    let profile = super::icc_profile(decoder.icc_profile().ok().flatten().as_deref());
+    let image = super::in_working_space(profile, &pixels, channels, w as u32, h as u32)?;
     Ok(Orientation::of(orientation).apply(image))
 }
 

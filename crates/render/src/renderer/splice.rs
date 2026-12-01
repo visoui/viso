@@ -138,16 +138,17 @@ impl Renderer {
         if self.surface_moved || !self.splices(primitives, splices) {
             return false;
         }
-        let extends = splices.iter().any(|s| {
-            primitives[s.at as usize..(s.at + s.inserted) as usize]
+        let inserted = || {
+            splices
                 .iter()
-                .any(Primitive::extends_range)
-        });
+                .flat_map(|s| &primitives[s.at as usize..(s.at + s.inserted) as usize])
+        };
+        let extends = inserted().any(Primitive::extends_range);
         // An sRGB surface maps such a color into it, which a whole upload does.
         if extends && !self.color_domain().requires_extended_range() {
             return false;
         }
-        self.extended |= extends;
+        self.extended |= extends || inserted().any(|p| self.light_of(p).is_some());
         // Entries move: keys left stale cannot be found again after.
         self.refresh_keys();
         for s in splices {

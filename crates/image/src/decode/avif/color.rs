@@ -154,17 +154,16 @@ pub(crate) fn alpha_bytes(alpha: &Picture<'_>) -> Result<Vec<u8>, AssetError> {
     Ok(out)
 }
 
-/// Converts `color`, with `alpha` — one byte a texel — when the image has
-/// an alpha plane, by `signal`, to `width × height` straight RGBA8.
-/// `premultiplied` color is divided by its alpha first; `peak` is the
-/// brightest the content reaches, in nits, when it records it.
-pub(crate) fn to_rgba(
+/// Calls `f` with each texel's index, its straight R'G'B' values and its
+/// alpha byte, `color` read by `signal` and, where `premultiplied`, divided
+/// by its alpha.
+fn each_texel(
     color: &Picture<'_>,
     alpha: Option<&[u8]>,
     signal: Signal,
     premultiplied: bool,
-    peak: Option<f32>,
-) -> Result<Vec<u8>, AssetError> {
+    mut f: impl FnMut(usize, [f32; 3], u8),
+) -> Result<(), AssetError> {
     let (w, h) = color.size();
     let depth = color.depth();
     let layout = color.layout()?;
@@ -198,14 +197,6 @@ pub(crate) fn to_rgba(
     };
     let range = Range::new(depth, signal.full);
     let alpha = alpha.filter(|a| a.len() == w * h);
-    let curve = Curve::of(signal.transfer);
-    let gamut = gamut(signal.primaries);
-    let hdr = matches!(curve, Curve::Pq | Curve::Hlg);
-    let table = (curve != Curve::Srgb || gamut.is_some()).then(|| Table::new(curve));
-    let white = match curve {
-        Curve::Pq => peak.unwrap_or(HDR_PEAK).clamp(SDR_WHITE, 10_000.0),
-        _ => HDR_PEAK,
-    } / SDR_WHITE;
     // Where each output column's chroma lies: the site at or before it and
     // the share of the one after.
     let sites = |n: usize, half: bool| -> Vec<(usize, f32)> {
@@ -226,9 +217,7 @@ pub(crate) fn to_rgba(
     };
     let columns = sites(w, across);
     let rows = sites(h, down);
-    let mut out = vec![0u8; w * h * 4];
     for (y, &(cy, ty)) in rows.iter().enumerate() {
-        let row = &mut out[y * w * 4..(y + 1) * w * 4];
         for (x, &(cx, tx)) in columns.iter().enumerate() {
             let yv = range.luma(luma.at(x, y));
             let [mut r, mut g, mut b] = match (matrix, &chroma) {
@@ -258,37 +247,135 @@ pub(crate) fn to_rgba(
                 let k = 255.0 / f32::from(a);
                 (r, g, b) = (r * k, g * k, b * k);
             }
-            let px = &mut row[x * 4..x * 4 + 4];
-            px[3] = a;
-            let Some(table) = &table else {
-                let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                px[..3].copy_from_slice(&[byte(r), byte(g), byte(b)]);
-                continue;
-            };
-            let mut lin = [table.at(r), table.at(g), table.at(b)];
-            if curve == Curve::Hlg {
-                // The display renders scene light at its peak, with the
-                // system gamma on luminance.
-                let ys = 0.2627 * lin[0] + 0.6780 * lin[1] + 0.0593 * lin[2];
-                let scale = ys.max(1e-6).powf(0.2) * white;
-                lin = lin.map(|c| c * scale);
-            }
-            if let Some(m) = &gamut {
-                lin = [0, 1, 2].map(|i| m[i][0] * lin[0] + m[i][1] * lin[1] + m[i][2] * lin[2]);
-            }
-            if hdr {
-                // An extended Reinhard on the brightest channel: white at
-                // the peak, the hue kept.
-                let top = lin[0].max(lin[1]).max(lin[2]);
-                if top > 0.0 {
-                    let mapped = top * (1.0 + top / (white * white)) / (1.0 + top);
-                    lin = lin.map(|c| c * mapped / top);
-                }
-            }
-            px[..3].copy_from_slice(&lin.map(srgb::encode));
+            f(y * w + x, [r, g, b], a);
         }
     }
+    Ok(())
+}
+
+/// How `signal` reads as light: its curve's table (none for sRGB's, whose
+/// values are kept), its gamut matrix, and the light its peak stands for
+/// relative to SDR white.
+struct Light {
+    curve: Curve,
+    table: Option<Table>,
+    gamut: Option<[[f32; 3]; 3]>,
+    white: f32,
+}
+
+impl Light {
+    fn new(signal: Signal, peak: Option<f32>) -> Light {
+        let curve = Curve::of(signal.transfer);
+        let gamut = gamut(signal.primaries);
+        let table = (curve != Curve::Srgb || gamut.is_some()).then(|| Table::new(curve));
+        let white = match curve {
+            Curve::Pq => peak.unwrap_or(HDR_PEAK).clamp(SDR_WHITE, 10_000.0),
+            _ => HDR_PEAK,
+        } / SDR_WHITE;
+        Light {
+            curve,
+            table,
+            gamut,
+            white,
+        }
+    }
+
+    fn is_hdr(&self) -> bool {
+        matches!(self.curve, Curve::Pq | Curve::Hlg)
+    }
+
+    /// R'G'B' as linear sRGB light, unbounded; `table` must be set.
+    #[inline(always)]
+    fn of(&self, table: &Table, [r, g, b]: [f32; 3]) -> [f32; 3] {
+        let mut lin = [table.at(r), table.at(g), table.at(b)];
+        if self.curve == Curve::Hlg {
+            // The display renders scene light at its peak, with the
+            // system gamma on luminance.
+            let ys = 0.2627 * lin[0] + 0.6780 * lin[1] + 0.0593 * lin[2];
+            let scale = ys.max(1e-6).powf(0.2) * self.white;
+            lin = lin.map(|c| c * scale);
+        }
+        if let Some(m) = &self.gamut {
+            lin = [0, 1, 2].map(|i| m[i][0] * lin[0] + m[i][1] * lin[1] + m[i][2] * lin[2]);
+        }
+        lin
+    }
+}
+
+/// Converts `color`, with `alpha` — one byte a texel — when the image has
+/// an alpha plane, by `signal`, to `width × height` straight RGBA8.
+/// `premultiplied` color is divided by its alpha first; `peak` is the
+/// brightest the content reaches, in nits, when it records it.
+pub(crate) fn to_rgba(
+    color: &Picture<'_>,
+    alpha: Option<&[u8]>,
+    signal: Signal,
+    premultiplied: bool,
+    peak: Option<f32>,
+) -> Result<Vec<u8>, AssetError> {
+    let (w, h) = color.size();
+    let light = Light::new(signal, peak);
+    let (hdr, white) = (light.is_hdr(), light.white);
+    let mut out = vec![0u8; w * h * 4];
+    each_texel(color, alpha, signal, premultiplied, |i, rgb, a| {
+        let px = &mut out[i * 4..i * 4 + 4];
+        px[3] = a;
+        let Some(table) = &light.table else {
+            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            px[..3].copy_from_slice(&rgb.map(byte));
+            return;
+        };
+        let mut lin = light.of(table, rgb);
+        if hdr {
+            // An extended Reinhard on the brightest channel: white at
+            // the peak, the hue kept.
+            let top = lin[0].max(lin[1]).max(lin[2]);
+            if top > 0.0 {
+                let mapped = top * (1.0 + top / (white * white)) / (1.0 + top);
+                lin = lin.map(|c| c * mapped / top);
+            }
+        }
+        px[..3].copy_from_slice(&lin.map(srgb::encode));
+    })?;
     Ok(out)
+}
+
+/// `color` and `alpha` read by `signal` as [`to_rgba`] reads them, kept
+/// as light where its gamut or its curve reaches past sRGB: premultiplied
+/// linear light as `Rgba16Float` bytes, unclipped and HDR's highlights not
+/// rolled off, with the brightest its straight channels reach. `None` for a
+/// signal sRGB shows, or one whose every color falls within sRGB.
+pub(crate) fn to_light(
+    color: &Picture<'_>,
+    alpha: Option<&[u8]>,
+    signal: Signal,
+    premultiplied: bool,
+    peak: Option<f32>,
+) -> Result<Option<(Vec<u8>, f32)>, AssetError> {
+    let light = Light::new(signal, peak);
+    let Some(table) = &light.table else {
+        return Ok(None);
+    };
+    let (w, h) = color.size();
+    let mut out = vec![0u8; w * h * 8];
+    let (mut wide, mut top) = (false, 1.0f32);
+    each_texel(color, alpha, signal, premultiplied, |i, rgb, a| {
+        let lin = light.of(table, rgb);
+        wide |= lin.iter().any(|&v| !(-0.000_5..=1.000_5).contains(&v));
+        if a > 0 {
+            top = top.max(lin[0].max(lin[1]).max(lin[2]));
+        }
+        let a = f32::from(a) / 255.0;
+        let px = &mut out[i * 8..i * 8 + 8];
+        for (k, v) in [lin[0] * a, lin[1] * a, lin[2] * a, a]
+            .into_iter()
+            .enumerate()
+        {
+            px[k * 2..k * 2 + 2].copy_from_slice(&viso_gpu_abi::f32_to_f16(v).to_le_bytes());
+        }
+    })?;
+    let peak = if light.is_hdr() { top } else { 1.0 };
+    Ok(wide.then_some((out, peak)))
 }
 
 /// The chroma at site `x, y` and `tx`, `ty` of the way to the next.

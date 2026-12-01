@@ -6,9 +6,11 @@
 use std::time::Duration;
 
 use viso_schema::resource::AssetBytes;
+use zune_core::bit_depth::{BitDepth, ByteEndian};
 use zune_core::bytestream::ZCursor;
 use zune_png::{BlendOp, DisposeOp, PngDecoder};
 
+use super::profile::{self, Profile, Samples};
 use super::{Orientation, Raw, error, exif, options};
 use crate::animation::{Blend, Dispose, Header, Loops, Piece};
 use crate::raster::{AssetError, RasterImage, check_size, premultiplied};
@@ -21,8 +23,56 @@ fn png_options() -> zune_core::options::DecoderOptions {
 }
 
 pub(crate) fn still(bytes: &[u8]) -> Result<RasterImage, AssetError> {
-    let (raw, orientation) = decode(bytes)?;
-    let image = premultiplied(&raw.pixels, raw.channels, raw.width, raw.height)?;
+    let mut decoder = PngDecoder::new_with_options(ZCursor::new(bytes), png_options());
+    decoder.decode_headers().map_err(|e| error(&e))?;
+    let (w, h) = decoder
+        .dimensions()
+        .ok_or_else(|| AssetError::Decode("the PNG has no header".to_owned()))?;
+    let (width, height) = check_size(w, h)?;
+    frames_fit(bytes, w, h)?;
+    let info = decoder.info();
+    let orientation = info
+        .and_then(|info| info.exif.as_deref())
+        .and_then(exif::orientation);
+    // A `cICP` chunk overrides an ICC profile, as PNG says.
+    let profile = profile::png_cicp(bytes)
+        .and_then(|(primaries, transfer)| Profile::from_cicp(primaries, transfer))
+        .or_else(|| {
+            info.and_then(|info| info.icc_profile.as_deref())
+                .and_then(Profile::from_icc)
+        })
+        .filter(|p| !p.is_srgb());
+    let image = match profile {
+        None => {
+            let pixels = decoder.decode_raw().map_err(|e| error(&e))?;
+            let channels = pixels.len() / (width as usize * height as usize);
+            premultiplied(&pixels, channels, width, height)?
+        }
+        Some(profile) => {
+            // A 16-bit image in another encoding keeps its sixteen bits: an
+            // HDR image's curve needs them.
+            let sixteen = decoder.depth() == Some(BitDepth::Sixteen);
+            if sixteen {
+                decoder.set_options(png_options().png_set_strip_to_8bit(false));
+            }
+            let bytes = decoder.decode_raw().map_err(|e| error(&e))?;
+            let count = width as usize * height as usize;
+            let converted = if sixteen {
+                let from = match decoder.byte_endian() {
+                    ByteEndian::BE => u16::from_be_bytes,
+                    ByteEndian::LE => u16::from_le_bytes,
+                };
+                let samples: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&b| from(b)).collect();
+                let channels = samples.len() / count;
+                profile.convert(Samples::Sixteen(&samples), channels, width, height)
+            } else {
+                profile.convert(Samples::Eight(&bytes), bytes.len() / count, width, height)
+            };
+            converted.ok_or_else(|| {
+                AssetError::Decode("the decoder gave pixels of an unexpected shape".to_owned())
+            })?
+        }
+    };
     Ok(Orientation::of(orientation).apply(image))
 }
 

@@ -691,6 +691,7 @@ impl Renderer :: pub fn render_views_to_texture_with_depth<B: GpuBackend>( &mut 
 impl Renderer :: pub fn resources(&self) -> crate::RenderResources
 impl Renderer :: pub fn scene_revisions(&self) -> crate::scene::revision::Revisions
 impl Renderer :: pub fn set_first_mask_page(&mut self, edge: u32)
+impl Renderer :: pub fn set_headroom(&mut self, headroom: f32) -> bool
 impl Renderer :: pub fn set_partial_redraw(&mut self, on: bool)
 impl Renderer :: pub fn set_program<B: GpuBackend>( &mut self, backend: &mut B, slot: ProgramSlot, pipeline: PipelineId, layout: BrushLayout, ) -> Result<(), ProgramError>
 impl Renderer :: pub fn set_scene_material_params<B: GpuBackend>( &mut self, backend: &mut B, material: MaterialId, hooks: &crate::scene3d::MaterialHooks, ) -> bool
@@ -699,6 +700,7 @@ impl Renderer :: pub fn set_scene_mesh_lods<B: GpuBackend>( &mut self, backend: 
 impl Renderer :: pub fn set_scene_mesh_occluder( &mut self, mesh: MeshId, occluder: Option<(&[[f32; 3]], &[u32])>, ) -> bool
 impl Renderer :: pub fn set_scene_upload_budget(&mut self, bytes: usize)
 impl Renderer :: pub fn set_surface_size(&mut self, size: [f32; 2], scale: f32)
+impl Renderer :: pub fn set_texture_light(&mut self, texture: TextureId, peak: Option<f32>)
 impl Renderer :: pub fn set_time(&mut self, seconds: f32)
 impl Renderer :: pub fn set_transforms(&mut self, current: &[Affine2]) -> TransformUpdate
 impl Renderer :: pub fn splice<B: GpuBackend>( &mut self, backend: &mut B, primitives: &[Primitive], splices: &[Splice], ) -> bool
@@ -707,6 +709,7 @@ impl Renderer :: pub fn surface_format(&self) -> TextureFormat
 impl Renderer :: pub fn swap_scene(&mut self, slot: SceneSlot, frame: &mut SceneFrame)
 impl Renderer :: pub fn take_scene_stats(&mut self) -> SceneStats
 impl Renderer :: pub fn target_format(&self) -> TextureFormat
+impl Renderer :: pub fn texture_lights(&self) -> &[(TextureId, f32)]
 impl Renderer :: pub fn texture_rewritten(&mut self, texture: TextureId)
 impl Renderer :: pub fn topmost_image(&self, texture: TextureId, viewport: [f32; 2]) -> Option<TopImage>
 impl Renderer :: pub fn trim_caches<B: GpuBackend>(&mut self, backend: &mut B) -> usize
@@ -2033,6 +2036,7 @@ pub struct ImageInstance :: pub mask_shape: f32
 pub struct ImageInstance :: pub mask_size: [f32; 2]
 pub struct ImageInstance :: pub rect_pos: [f32; 2]
 pub struct ImageInstance :: pub rect_size: [f32; 2]
+pub struct ImageInstance :: pub tone: [f32; 2]
 pub struct ImageInstance :: pub turn: [f32; 2]
 pub struct ImageInstance :: pub uv_pos: [f32; 2]
 pub struct ImageInstance :: pub uv_size: [f32; 2]
