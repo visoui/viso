@@ -161,7 +161,7 @@ impl Stepper {
                     b.h - inset * 2.0,
                 ),
                 color: faded(self.ink, 0.14),
-                radius: (radius - inset).max(0.0),
+                radius: crate::corner_shape::concentric(radius, inset),
                 border: Border::NONE,
             }));
         }

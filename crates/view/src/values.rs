@@ -56,10 +56,10 @@ use viso_ui::{
 };
 use viso_ui::{
     AssetFit, Border, BorderAlign, BorderLook, BorderStyle, BuildCx, CheckMark, CheckShape,
-    CursorIcon, Easing, FieldLook, FieldSeed, FontSize, InputKind, LiveRegion, LookValue, NodeId,
-    NodeStore, NumberFormat, PageTransition, ProgressShape, QrCode, QrEcc, Rgba, Role,
-    SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, Srgb, StateId, StructureCx,
-    TextRequest, TextSpan, Timing, Vec2, focus_node, number_kind,
+    CornerShape, CursorIcon, Easing, FieldLook, FieldSeed, FontSize, InputKind, LiveRegion,
+    LookValue, NodeId, NodeStore, NumberFormat, PageTransition, ProgressShape, QrCode, QrEcc, Rgba,
+    Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, Srgb, StateId,
+    StructureCx, TextRequest, TextSpan, Timing, Vec2, focus_node, number_kind,
 };
 use viso_ui::{AssetOrigin, AssetSource};
 
@@ -248,6 +248,7 @@ pub(crate) fn control_cells(
         look.ripple,
         look.text_shadow,
         look.glass_merge,
+        look.corner_shape,
         semantics.label,
         semantics.hint,
         semantics.value,
@@ -350,8 +351,8 @@ pub(crate) fn control_cells(
 /// and `fullscreen`, a camera view's `mirror`, its `backdrop` and
 /// `ripple`, its text's `text_shadow`, a field's `invalid`, a level meter's
 /// `segments` or a needle meter's `ticks`, a QR code's `ecc`, `quiet` and
-/// `themed`, and its `paint`.
-const SHOWN: usize = 87;
+/// `themed`, its `glass_merge` and `corner_shape`, and its `paint`.
+const SHOWN: usize = 88;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -436,6 +437,7 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::Ripple,
     ControlInput::TextShadow,
     ControlInput::GlassMerge,
+    ControlInput::CornerShape,
     ControlInput::Invalid,
     ControlInput::Ticks,
     ControlInput::Ecc,
@@ -474,6 +476,9 @@ const TEXT_SHADOW: usize = at(ControlInput::TextShadow);
 
 /// Where its `glass_merge` sits among the values a node shows.
 const GLASS_MERGE: usize = at(ControlInput::GlassMerge);
+
+/// Where its `corner_shape` sits among the values a node shows.
+const CORNER_SHAPE: usize = at(ControlInput::CornerShape);
 
 /// Where its `paint` sits among the values a node shows: the last, so the
 /// values its kind shows end before it.
@@ -809,6 +814,7 @@ impl Shown {
             ripple,
             text_shadow,
             glass_merge,
+            corner_shape,
         ] = shown!(
             showing,
             Value,
@@ -853,6 +859,7 @@ impl Shown {
             Ripple,
             TextShadow,
             GlassMerge,
+            CornerShape,
         );
         let access_key = access_key.as_str().and_then(|key| key.chars().next());
         let spanned = crate::text_style::spans(pieces);
@@ -1136,6 +1143,9 @@ impl Shown {
         }
         if shown(GLASS_MERGE) && (first || changed(GLASS_MERGE)) {
             store.set_glass_merge(self.node, dp(glass_merge).max(0.0));
+        }
+        if shown(CORNER_SHAPE) && (first || changed(CORNER_SHAPE)) {
+            store.set_corner_shape(self.node, curve(corner_shape));
         }
         // A press ripples a button or a chip the platform's way, unless its
         // `ripple` says otherwise.
@@ -2866,6 +2876,22 @@ fn stroke(value: &Value) -> Border {
             color: color(paint),
         },
         _ => Border::NONE,
+    }
+}
+
+/// A `CornerShape`: round, unless it names another.
+fn curve(value: &Value) -> CornerShape {
+    match value {
+        Value::Int(1) => CornerShape::SQUIRCLE,
+        Value::Int(2) => CornerShape::BEVEL,
+        Value::Int(3) => CornerShape::SCOOP,
+        Value::Int(4) => CornerShape::SQUARE,
+        Value::Int(5) => CornerShape::NOTCH,
+        // `superellipse(k)`.
+        Value::Agg(shape) if shape.tag == 6 => {
+            CornerShape::superellipse(shape.fields.first().map_or(1.0, |k| float(k, 1.0)))
+        }
+        _ => CornerShape::ROUND,
     }
 }
 

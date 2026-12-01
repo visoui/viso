@@ -11,7 +11,7 @@ use viso::render::{
     PathCmd, Primitive, Rect, Rgba, Stroke, StrokeAlign,
 };
 
-use crate::content::{Content, inset, shrink};
+use crate::content::{Content, inset};
 use crate::object::{Ref, num};
 use crate::shading::{self, Geometry};
 use crate::tag::{Marked, StructId};
@@ -771,11 +771,10 @@ impl<'a> Painter<'a> {
         let bw = border.width;
         if bw > 0.0 {
             let inner = inset(rect, bw);
-            let inner_corners = shrink(corners, bw);
             self.fill(border.color, true, |c| {
                 c.rrect(rect, corners);
                 if inner.w > 0.0 && inner.h > 0.0 {
-                    c.rrect(inner, inner_corners);
+                    c.rrect_inside(rect, corners, bw);
                 }
             });
         }

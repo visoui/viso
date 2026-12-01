@@ -23,7 +23,7 @@
 use viso_render::{LayerClip, Primitive, Splice, TransformSlot};
 
 use super::{
-    PaintSpans, Space, Span, clip_corners, corner_radius, fade_clip, paint_focus_ring, paint_own,
+    PaintSpans, Space, Span, clip_corners, fade_clip, glass_radius, paint_focus_ring, paint_own,
     paint_subtree, program_draw,
 };
 use crate::component::NodeStore;
@@ -932,7 +932,7 @@ impl Walk<'_> {
         }
         if let Some((glass, amount)) = glass {
             let at = record.start() + u32::from(record.has(Span::ROOT));
-            let radius = corner_radius(&store.style(node), world);
+            let radius = glass_radius(store, node, world);
             let opacity = store.opacity(node);
             let surface = store.paint_glass(node, glass, amount, world, radius, opacity);
             if *self.out.get(at as usize)? != surface {

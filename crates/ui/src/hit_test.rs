@@ -31,7 +31,7 @@
 use crate::component::NodeStore;
 use crate::layout::Vec2;
 use crate::node::NodeId;
-use viso_render::{Affine2, Rect};
+use viso_render::Affine2;
 
 /// A stateless hit-test query over a [`NodeStore`].
 ///
@@ -122,7 +122,7 @@ impl HitTestTree {
         let passes = !clips
             || (inside
                 && crate::paint::clip_corners(store, root, bounds)
-                    .is_none_or(|corners| rounded_contains(bounds, corners.left_top, p.x, p.y)));
+                    .is_none_or(|corners| corners.contains(bounds, p.x, p.y)));
         let inner = if store.is_scroll(root) {
             store.content_transform(root).then(&own)
         } else {
@@ -207,20 +207,6 @@ impl HitTestTree {
         }
         None
     }
-}
-
-/// Whether `(px, py)` lies inside `rect` rounded by `radius` at every corner,
-/// in the shape the Quad paints: each corner a quarter circle of twice the
-/// radius, no larger than half the shorter side.
-fn rounded_contains(rect: Rect, radius: f32, px: f32, py: f32) -> bool {
-    if !rect.contains(px, py) {
-        return false;
-    }
-    let (hx, hy) = (rect.w * 0.5, rect.h * 0.5);
-    let k = (2.0 * radius).min(hx.min(hy));
-    let qx = (px - (rect.x + hx)).abs() - (hx - k);
-    let qy = (py - (rect.y + hy)).abs() - (hy - k);
-    qx <= 0.0 || qy <= 0.0 || qx * qx + qy * qy <= k * k
 }
 
 /// The topmost hittable node whose rect contains `(px, py)`, or `None`. A free
@@ -612,6 +598,12 @@ mod tests {
             Some(top),
             "on the corner's arc"
         );
+        // Within the round corner, past a bevel's cut.
+        assert_eq!(hit_test(&store, root, 8.0, 8.0), Some(top));
+        store.set_corner_shape(card, viso_render::CornerShape::BEVEL);
+        assert_eq!(hit_test(&store, root, 8.0, 8.0), Some(card), "past the cut");
+        assert_eq!(hit_test(&store, root, 11.0, 11.0), Some(top));
+        store.set_corner_shape(card, viso_render::CornerShape::ROUND);
 
         store.set_clip(card, false);
         assert_eq!(hit_test(&store, root, 50.0, 60.0), Some(below));

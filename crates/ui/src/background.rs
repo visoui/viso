@@ -18,7 +18,7 @@ use std::sync::Arc;
 use viso_render::asset::ResourceId;
 use viso_render::{
     Corners, ExtendMode, Gradient, GradientKind, GradientStop, InterpolationSpace, LayerClip,
-    MeshGradient, Point, Primitive, Quad, Rect, Rgba, RoundMask,
+    MeshGradient, Point, Primitive, Rect, Rgba, RoundMask,
 };
 
 /// One layer of a box's background.
@@ -234,13 +234,14 @@ impl NodeStore {
     }
 }
 
-/// The layers of a box at `world` rounded by `radius`, bottom to top.
+/// The layers of a box at `world` with corners `corners`, all rounded
+/// alike, bottom to top.
 #[cold]
 pub(crate) fn paint_layers(
     store: &NodeStore,
     layers: &[FillLayer],
     world: Rect,
-    radius: f32,
+    corners: Corners,
     out: &mut Vec<Primitive>,
 ) {
     if world.w <= 0.0 || world.h <= 0.0 {
@@ -250,26 +251,26 @@ pub(crate) fn paint_layers(
         // A layer covers the box less its inset, its corners the box's
         // drawn inside it.
         let (world, mask) = match layer {
-            FillLayer::Color(_) => (world, round(world, radius, Inset::default())),
+            FillLayer::Color(_) => (world, round(world, corners, Inset::default())),
             FillLayer::Linear { inset, .. }
             | FillLayer::Radial { inset, .. }
             | FillLayer::Conic { inset, .. }
             | FillLayer::Image { inset, .. }
             | FillLayer::Mesh { inset, .. } => (
                 crate::content_inset::inset_rect(world, *inset),
-                round(world, radius, *inset),
+                round(world, corners, *inset),
             ),
         };
         if world.w <= 0.0 || world.h <= 0.0 {
             continue;
         }
         match layer {
-            FillLayer::Color(color) => out.push(Primitive::Quad(Quad {
-                rect: world,
-                color: *color,
-                radius,
-                border: viso_render::Border::NONE,
-            })),
+            FillLayer::Color(color) => out.push(crate::paint::box_fill(
+                world,
+                *color,
+                corners,
+                viso_render::Border::NONE,
+            )),
             FillLayer::Linear { .. } | FillLayer::Radial { .. } | FillLayer::Conic { .. } => {
                 if let Some((kind, p0, p1, stops)) = layer.gradient_line(world) {
                     gradient(out, world, kind, p0, p1, stops, mask);
@@ -366,18 +367,19 @@ pub(crate) fn paint_layers(
     }
 }
 
-/// The corners of a box at `world` rounded by `radius`, drawn inside it by
-/// `inset`: none when they are sharp.
-fn round(world: Rect, radius: f32, inset: Inset) -> Option<RoundMask> {
-    let corner = |a: f32, b: f32| (radius - a.max(b)).max(0.0);
+/// The corners `corners` of a box at `world`, all rounded alike, drawn
+/// inside it by `inset`: none when they are sharp.
+fn round(world: Rect, corners: Corners, inset: Inset) -> Option<RoundMask> {
+    let radius = corners.left_top;
+    let corner = |a: f32, b: f32| crate::corner_shape::concentric(radius, a.max(b));
     let corners = Corners {
         left_top: corner(inset.left, inset.top),
         right_top: corner(inset.right, inset.top),
         right_bottom: corner(inset.right, inset.bottom),
         left_bottom: corner(inset.left, inset.bottom),
-        ..Corners::SHARP
+        shape: corners.shape,
     };
-    (corners != Corners::uniform(0.0)).then_some(RoundMask {
+    (!corners.is_sharp()).then_some(RoundMask {
         rect: crate::content_inset::inset_rect(world, inset),
         radius: corners,
     })
@@ -396,12 +398,12 @@ fn gradient(
     match stops {
         [] => {}
         // One color is that color flat.
-        [only] => out.push(Primitive::Quad(Quad {
+        [only] => out.push(crate::paint::box_fill(
             rect,
-            color: only.color,
-            radius: mask.map_or(0.0, |m| m.radius.left_top),
-            border: viso_render::Border::NONE,
-        })),
+            only.color,
+            mask.map_or(Corners::SHARP, |m| m.radius),
+            viso_render::Border::NONE,
+        )),
         stops => out.push(Primitive::Gradient(Gradient {
             rect,
             kind,
@@ -551,7 +553,8 @@ mod tests {
         assert_eq!(g.rect, Rect::new(2.0, 2.0, 96.0, 18.0));
         let mask = g.mask.unwrap();
         assert_eq!(mask.rect, g.rect);
-        assert_eq!(mask.radius.left_top, 6.0);
+        // The box drawn 16 round, its curve 2 in is drawn 14 round.
+        assert_eq!(mask.radius.left_top, 7.0);
         assert_eq!(mask.radius.left_bottom, 0.0, "20 in from the bottom: sharp");
         // The line runs top to bottom across the layer, not the box.
         assert!((g.p0.y - 2.0).abs() < 1e-3 && (g.p1.y - 20.0).abs() < 1e-3);

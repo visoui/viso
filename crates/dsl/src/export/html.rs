@@ -244,6 +244,8 @@ pub(super) enum VarToken {
     Opacity,
     /// A `MixedLength` corner radius, as `border-radius`.
     Radius,
+    /// A `CornerShape`, as `corner-shape`.
+    CornerShape,
     /// An `Option<Border>`, as an inset `box-shadow` in `--vx-border`: it
     /// strokes inside the box without moving its content.
     Border,
@@ -3135,6 +3137,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             VarToken::TextShadow => "the text shadow",
             VarToken::Opacity => "the opacity",
             VarToken::Radius => "the corner radius",
+            VarToken::CornerShape => "the corner shape",
             VarToken::Border => "the border",
             VarToken::Shadow => "the shadow",
             VarToken::Backdrop => "the backdrop",
@@ -3161,6 +3164,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     .map_or("transparent".to_owned(), |c| css::color(c as u32)),
                 VarToken::Opacity => css::number(v.as_float().unwrap_or(1.0).clamp(0.0, 1.0)),
                 VarToken::Radius => radius(&v),
+                VarToken::CornerShape => css::corner_shape(&v),
                 VarToken::Border => stroke(&v),
                 VarToken::Shadow => cast(&v),
                 VarToken::Background => self.background(&v, at),
@@ -3289,6 +3293,13 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 VarToken::Radius,
             ),
             (
+                look.corner_shape,
+                viso_schema::view::ControlInput::CornerShape,
+                "corner-shape",
+                "corner-shape",
+                VarToken::CornerShape,
+            ),
+            (
                 look.border,
                 viso_schema::view::ControlInput::Border,
                 "--vx-border",
@@ -3374,11 +3385,12 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 .rule(None, format!(".{own}{selector}"), &[("color", value)]);
             el.own_class = true;
         }
-        const LOOKS: [viso_schema::view::ControlInput; 10] = [
+        const LOOKS: [viso_schema::view::ControlInput; 11] = [
             viso_schema::view::ControlInput::Background,
             viso_schema::view::ControlInput::TextShadow,
             viso_schema::view::ControlInput::Opacity,
             viso_schema::view::ControlInput::CornerRadius,
+            viso_schema::view::ControlInput::CornerShape,
             viso_schema::view::ControlInput::Border,
             viso_schema::view::ControlInput::Shadow,
             viso_schema::view::ControlInput::Translate,
@@ -3393,7 +3405,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 Need::Unsupported,
                 at,
                 "a style's `when` switches a value the export does not switch yet: \
-                 `background`, `opacity`, `corner_radius`, `border`, `shadow`, `translate`, \
+                 `background`, `opacity`, `corner_radius`, `corner_shape`, `border`, `shadow`, \
+                 `translate`, \
                  `scale`, `rotation` and a text's `color` and `text_shadow` do",
                 Vec::new(),
             );

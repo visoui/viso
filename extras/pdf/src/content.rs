@@ -1,6 +1,8 @@
 //! A content stream: the operators that draw a page, a form or a glyph.
 
-use viso::render::{Corners, PathCmd, Point, Rect};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, LN_2, SQRT_2};
+
+use viso::render::{CornerShape, Corners, PathCmd, Point, Rect};
 
 use crate::object::num;
 
@@ -66,38 +68,129 @@ impl Content {
         self.op(&[r.x, r.y, r.w, r.h], "re");
     }
 
-    /// Adds `r` rounded by `corners` (normalized against it) as a closed
-    /// subpath, clockwise on screen.
+    /// Adds `r` with corners `corners` (normalized against it) as a closed
+    /// subpath, clockwise on screen: each corner as far round as twice its
+    /// radius, up to half the shorter side, as the screen draws it.
     pub(crate) fn rrect(&mut self, r: Rect, corners: Corners) {
+        self.edge(r, corners, 0.0);
+    }
+
+    /// Adds the edge `by` in from that of `r` with corners `corners`
+    /// (normalized against `r`), as a closed subpath, clockwise on screen:
+    /// the inner edge of a border `by` wide.
+    pub(crate) fn rrect_inside(&mut self, r: Rect, corners: Corners, by: f32) {
+        self.edge(r, corners, by);
+    }
+
+    fn edge(&mut self, r: Rect, corners: Corners, by: f32) {
         let c = corners.normalized(r.w, r.h);
-        if c.is_sharp() {
-            self.rect(r);
+        let cap = 0.5 * r.w.min(r.h);
+        let b = inset(r, by);
+        let curve = |radius: f32| Curve::of((2.0 * radius).min(cap), c.shape, by);
+        let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.w, b.y + b.h);
+        // Each corner: the box's corner, the way back along the side the
+        // path comes in on, the way out along the side it leaves on, and
+        // its curve.
+        let all = [
+            ([x1, y0], [-1.0, 0.0], [0.0, 1.0], curve(c.right_top)),
+            ([x1, y1], [0.0, -1.0], [-1.0, 0.0], curve(c.right_bottom)),
+            ([x0, y1], [1.0, 0.0], [0.0, -1.0], curve(c.left_bottom)),
+            ([x0, y0], [0.0, 1.0], [1.0, 0.0], curve(c.left_top)),
+        ];
+        if all.iter().all(|corner| matches!(corner.3, Curve::Sharp)) {
+            self.rect(b);
             return;
         }
-        let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
-        let k = 1.0 - KAPPA;
-        self.op(&[x0 + c.left_top, y0], "m");
-        self.op(&[x1 - c.right_top, y0], "l");
-        let t = c.right_top;
-        if t > 0.0 {
-            self.op(&[x1 - t * k, y0, x1, y0 + t * k, x1, y0 + t], "c");
-        }
-        self.op(&[x1, y1 - c.right_bottom], "l");
-        let t = c.right_bottom;
-        if t > 0.0 {
-            self.op(&[x1, y1 - t * k, x1 - t * k, y1, x1 - t, y1], "c");
-        }
-        self.op(&[x0 + c.left_bottom, y1], "l");
-        let t = c.left_bottom;
-        if t > 0.0 {
-            self.op(&[x0 + t * k, y1, x0, y1 - t * k, x0, y1 - t], "c");
-        }
-        self.op(&[x0, y0 + c.left_top], "l");
-        let t = c.left_top;
-        if t > 0.0 {
-            self.op(&[x0, y0 + t * k, x0 + t * k, y0, x0 + t, y0], "c");
+        let (corner, _, out, last) = all[3];
+        let reach = last.reach();
+        self.op(
+            &[corner[0] + out[0] * reach, corner[1] + out[1] * reach],
+            "m",
+        );
+        for (corner, back, out, curve) in all {
+            let at = |s: f32, t: f32| {
+                [
+                    corner[0] + back[0] * s + out[0] * t,
+                    corner[1] + back[1] * s + out[1] * t,
+                ]
+            };
+            self.op(&at(curve.reach(), 0.0), "l");
+            self.corner(&at, curve);
         }
         self.op(&[], "h");
+    }
+
+    /// Adds `curve` on to its end, `at` placing a point `s` back along the
+    /// side the path comes in on and `t` out along the side it leaves on.
+    fn corner(&mut self, at: &dyn Fn(f32, f32) -> [f32; 2], curve: Curve) {
+        let reach = curve.reach();
+        let end = at(0.0, reach);
+        let cubic = |c: &mut Self, p1: [f32; 2], p2: [f32; 2], p3: [f32; 2]| {
+            let (p1, p2, p3) = (at(p1[0], p1[1]), at(p2[0], p2[1]), at(p3[0], p3[1]));
+            c.op(&[p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]], "c");
+        };
+        match curve {
+            Curve::Sharp => {}
+            Curve::Convex { n, .. } if n <= 1.0 + 1e-4 => self.op(&end, "l"),
+            Curve::Convex { r, n: 2.0 } => {
+                let q = (1.0 - KAPPA) * r;
+                cubic(self, [q, 0.0], [0.0, q], [0.0, r]);
+            }
+            Curve::Concave { r, g, n } if n >= NOTCH_N => {
+                let k = r - g;
+                self.op(&at(k, k), "l");
+                self.op(&end, "l");
+            }
+            Curve::Concave { r, g: 0.0, n: 2.0 } => {
+                let q = KAPPA * r;
+                cubic(self, [r, q], [q, r], [0.0, r]);
+            }
+            Curve::Convex { r, n } => {
+                // About its inner corner, from its start on the side it comes
+                // in on, at a right angle, to its end.
+                let place = |phi: f32| {
+                    let ([x, y], [dx, dy]) = superellipse(phi, n);
+                    ([r * (1.0 - x), r * (1.0 - y)], [-r * dx, -r * dy])
+                };
+                self.hermite(cubic, place, FRAC_PI_2, 0.0, n);
+            }
+            Curve::Concave { r, g, n } => {
+                // About a point `g` out past the box's corner each way,
+                // between where it crosses the two sides.
+                let y = g / r;
+                let x = (1.0 - y.powf(n)).max(0.0).powf(1.0 / n);
+                let from = y.atan2(x);
+                let place = |phi: f32| {
+                    let ([x, y], [dx, dy]) = superellipse(phi, n);
+                    ([r * x - g, r * y - g], [r * dx, r * dy])
+                };
+                self.hermite(cubic, place, from, FRAC_PI_2 - from, n);
+            }
+        }
+    }
+
+    /// Adds the curve `place` gives over its angle from `from` to `to`,
+    /// each piece a cubic meeting it, and its direction, at both ends; a
+    /// squarer curve, `n` larger, bends harder at its middle and takes more.
+    fn hermite(
+        &mut self,
+        cubic: impl Fn(&mut Self, [f32; 2], [f32; 2], [f32; 2]),
+        place: impl Fn(f32) -> ([f32; 2], [f32; 2]),
+        from: f32,
+        to: f32,
+        n: f32,
+    ) {
+        let pieces = if n > 4.0 { 8 } else { 4 };
+        let step = (to - from) / pieces as f32;
+        let (mut p0, mut d0) = place(from);
+        for i in 1..=pieces {
+            let (p3, d3) = place(from + step * i as f32);
+            let third = step / 3.0;
+            let p1 = [p0[0] + d0[0] * third, p0[1] + d0[1] * third];
+            let p2 = [p3[0] - d3[0] * third, p3[1] - d3[1] * third];
+            cubic(self, p1, p2, p3);
+            (p0, d0) = (p3, d3);
+        }
     }
 
     /// Adds the ellipse inscribed in `r` as a closed subpath.
@@ -162,13 +255,235 @@ pub(crate) fn inset(r: Rect, by: f32) -> Rect {
     Rect::new(r.x + by.min(r.w * 0.5), r.y + by.min(r.h * 0.5), w, h)
 }
 
-/// `corners` shrunk by `by`, never below sharp.
-pub(crate) fn shrink(corners: Corners, by: f32) -> Corners {
-    Corners {
-        left_top: (corners.left_top - by).max(0.0),
-        right_top: (corners.right_top - by).max(0.0),
-        right_bottom: (corners.right_bottom - by).max(0.0),
-        left_bottom: (corners.left_bottom - by).max(0.0),
-        ..corners
+/// The exponent past which a concave corner draws as a square notch.
+const NOTCH_N: f32 = 200.0;
+
+/// How a corner's curve runs, in the corner's own frame: `s` back along
+/// the side the path comes in on, `t` out along the side it leaves on,
+/// from the box's corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Curve {
+    /// None: the sides meet at the corner.
+    Sharp,
+    /// A quarter of `|x|^n + |y|^n = 1`, `r` across, about `(r, r)`,
+    /// bulging toward the corner.
+    Convex { r: f32, n: f32 },
+    /// One `r` across about `(-g, -g)`, bowed away from the corner, between
+    /// where it crosses the sides.
+    Concave { r: f32, g: f32, n: f32 },
+}
+
+impl Curve {
+    /// The curve of a corner `k` round, of shape `shape`, as it lies `by`
+    /// in from the box's edge: the inner edge of a border `by` wide, as far
+    /// in from the outer all along.
+    fn of(k: f32, shape: CornerShape, by: f32) -> Curve {
+        let s = shape.k();
+        if k <= 0.0 || shape == CornerShape::SQUARE {
+            return Curve::Sharp;
+        }
+        let n = s.abs().exp2();
+        if s < 0.0 {
+            // A concave curve keeps to its centre past the corner, larger
+            // by as much as the edge comes in.
+            return Curve::Concave {
+                r: k + by,
+                g: by,
+                n,
+            };
+        }
+        if by <= 0.0 {
+            return Curve::Convex { r: k, n };
+        }
+        if s == 0.0 {
+            // A bevel's cut, `by` in from it, meets the sides `by` in.
+            let r = k - (2.0 - SQRT_2) * by;
+            return if r > 0.0 {
+                Curve::Convex { r, n: 1.0 }
+            } else {
+                Curve::Sharp
+            };
+        }
+        let r = k - by;
+        if r <= 0.0 {
+            return Curve::Sharp;
+        }
+        if n == 2.0 {
+            return Curve::Convex { r, n };
+        }
+        // The curve meeting the sides `by` in and crossing the diagonal `by`
+        // in from the outer: as near the outer's inside as one shape comes.
+        let gap = k * (1.0 - 0.5f32.powf(1.0 / n)) - (1.0 - FRAC_1_SQRT_2) * by;
+        let d = (1.0 - gap / r).clamp(0.5, 0.999);
+        let n = (-LN_2 / d.ln()).clamp(1.0, 128.0);
+        Curve::Convex { r, n }
+    }
+
+    /// How far from the box's corner it meets each side.
+    fn reach(self) -> f32 {
+        match self {
+            Curve::Sharp => 0.0,
+            Curve::Convex { r, .. } => r,
+            Curve::Concave { r, g, .. } if g <= 0.0 => r,
+            Curve::Concave { r, g, n } => (r.powf(n) - g.powf(n)).max(0.0).powf(1.0 / n) - g,
+        }
+    }
+}
+
+/// The point on `|x|^n + |y|^n = 1` at polar angle `phi` in the first
+/// quadrant, and how fast it moves with the angle.
+fn superellipse(phi: f32, n: f32) -> ([f32; 2], [f32; 2]) {
+    let (sin, cos) = phi.sin_cos();
+    let (sin, cos) = (sin.max(0.0), cos.max(0.0));
+    let f = cos.powf(n) + sin.powf(n);
+    let rho = f.powf(-1.0 / n);
+    let drho = -rho * (sin.powf(n - 1.0) * cos - cos.powf(n - 1.0) * sin) / f;
+    (
+        [rho * cos, rho * sin],
+        [drho * cos - rho * sin, drho * sin + rho * cos],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Op = (Vec<f32>, String);
+
+    /// The path `edge` writes for `r` with `corners`, `by` in, as numbers
+    /// and operators.
+    fn path(r: Rect, corners: Corners, by: f32) -> Vec<Op> {
+        let mut c = Content::default();
+        c.edge(r, corners, by);
+        std::str::from_utf8(&c.buf)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let mut words: Vec<&str> = line.split(' ').collect();
+                let op = words.pop().unwrap().to_owned();
+                (words.iter().map(|w| w.parse().unwrap()).collect(), op)
+            })
+            .collect()
+    }
+
+    /// Points along each cubic of `ops`, its start the point before it.
+    fn along(ops: &[Op]) -> Vec<[f32; 2]> {
+        let mut at = [0.0; 2];
+        let mut points = Vec::new();
+        for (v, op) in ops {
+            if op == "c" {
+                for t in [0.125, 0.25, 0.5, 0.75, 0.875] {
+                    let u = 1.0 - t;
+                    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                    let pick =
+                        |i: usize| w[0] * at[i] + w[1] * v[i] + w[2] * v[2 + i] + w[3] * v[4 + i];
+                    points.push([pick(0), pick(1)]);
+                }
+            }
+            if v.len() >= 2 {
+                at = [v[v.len() - 2], v[v.len() - 1]];
+            }
+        }
+        points
+    }
+
+    const BOX: Rect = Rect::new(0.0, 0.0, 100.0, 60.0);
+
+    #[test]
+    fn a_corner_draws_as_far_round_as_on_screen() {
+        let round = path(BOX, Corners::uniform(5.0), 0.0);
+        assert_eq!(round[0], (vec![10.0, 0.0], "m".to_owned()));
+        assert_eq!(round[1], (vec![90.0, 0.0], "l".to_owned()));
+        // No further round than half the shorter side.
+        let pill = path(BOX, Corners::uniform(40.0), 0.0);
+        assert_eq!(pill[0].0, vec![30.0, 0.0]);
+        assert_eq!(path(BOX, Corners::SHARP, 0.0)[0].1, "re");
+        let square = Corners::uniform(5.0).shaped(CornerShape::SQUARE);
+        assert_eq!(path(BOX, square, 0.0)[0].1, "re");
+    }
+
+    #[test]
+    fn a_squircle_keeps_to_its_curve() {
+        let ops = path(
+            BOX,
+            Corners::uniform(10.0).shaped(CornerShape::SQUIRCLE),
+            0.0,
+        );
+        assert_eq!(ops.iter().filter(|o| o.1 == "c").count(), 16);
+        // Its middle on the diagonal where the screen's is.
+        let d = 20.0 * (1.0 - 0.5f32.powf(0.25));
+        assert!(
+            ops.iter()
+                .any(|(v, op)| op == "c" && (v[4] - d).abs() < 2e-3 && (v[5] - d).abs() < 2e-3),
+            "{ops:?}"
+        );
+        // Along the top-left corner's cubics, within 0.4% of its curve.
+        let mut checked = 0;
+        for [x, y] in along(&ops) {
+            // A cubic strays at most a hundredth of a point past a side.
+            assert!(
+                (-0.01..=100.01).contains(&x) && (-0.01..=60.01).contains(&y),
+                "({x}, {y})"
+            );
+            if x < 20.0 && y < 20.0 {
+                let (a, b) = (1.0 - x / 20.0, 1.0 - y / 20.0);
+                let on = (a.powi(4) + b.powi(4)).powf(0.25);
+                assert!((on - 1.0).abs() < 4e-3, "({x}, {y}): {on}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 20);
+    }
+
+    #[test]
+    fn a_bevel_is_a_cut_and_a_scoop_and_a_notch_cut_in() {
+        let bevel = path(BOX, Corners::uniform(10.0).shaped(CornerShape::BEVEL), 0.0);
+        assert!(bevel.iter().all(|o| o.1 != "c"));
+        assert!(bevel.contains(&(vec![100.0, 20.0], "l".to_owned())));
+        // A scoop is a quarter circle about the box's corner.
+        let scoop = path(BOX, Corners::uniform(10.0).shaped(CornerShape::SCOOP), 0.0);
+        assert_eq!(scoop.iter().filter(|o| o.1 == "c").count(), 4);
+        for [x, y] in along(&scoop)
+            .into_iter()
+            .filter(|p| p[0] < 20.0 && p[1] < 20.0)
+        {
+            assert!((x.hypot(y) - 20.0).abs() < 0.02, "({x}, {y})");
+        }
+        let notch = path(BOX, Corners::uniform(10.0).shaped(CornerShape::NOTCH), 0.0);
+        assert!(notch.contains(&(vec![20.0, 20.0], "l".to_owned())));
+    }
+
+    #[test]
+    fn a_borders_inner_edge_lies_as_far_in_all_along() {
+        let round = path(BOX, Corners::uniform(10.0), 4.0);
+        assert_eq!(round[0].0, vec![20.0, 4.0]);
+        // A bevel's cut 4 in from the outer one.
+        let bevel = path(BOX, Corners::uniform(10.0).shaped(CornerShape::BEVEL), 4.0);
+        let cut = |x: f32, y: f32| (x + y - 20.0) / 2f32.sqrt();
+        let (v, _) = &bevel[0];
+        assert!((cut(v[0], v[1]) - 4.0).abs() < 2e-3, "{bevel:?}");
+        // A scoop's on the circle 4 wider about the box's corner.
+        let scoop = path(BOX, Corners::uniform(10.0).shaped(CornerShape::SCOOP), 4.0);
+        assert!((scoop[0].0[0] - (24f32 * 24.0 - 16.0).sqrt()).abs() < 2e-3);
+        for [x, y] in along(&scoop)
+            .into_iter()
+            .filter(|p| p[0] < 24.0 && p[1] < 24.0)
+        {
+            assert!((x.hypot(y) - 24.0).abs() < 0.05, "({x}, {y})");
+        }
+        // A squircle's meets the sides 4 in and crosses the diagonal 4 in.
+        let squircle = path(
+            BOX,
+            Corners::uniform(10.0).shaped(CornerShape::SQUIRCLE),
+            4.0,
+        );
+        assert_eq!(squircle[0].0, vec![20.0, 4.0]);
+        let d = 20.0 * (1.0 - 0.5f32.powf(0.25)) + 4.0 / 2f32.sqrt();
+        assert!(
+            squircle
+                .iter()
+                .any(|(v, op)| op == "c" && (v[4] - d).abs() < 2e-3 && (v[5] - d).abs() < 2e-3),
+            "{squircle:?}"
+        );
     }
 }

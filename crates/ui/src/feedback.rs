@@ -266,13 +266,13 @@ impl NodeStore {
         self.feedback.haptic.take()
     }
 
-    /// Appends node `node`'s ripples over its box `world` rounded by
-    /// `radius`, over its fill `fill`.
+    /// Appends node `node`'s ripples over its box `world` with corners
+    /// `corners`, over its fill `fill`.
     pub(crate) fn paint_ripples(
         &self,
         node: NodeId,
         world: Rect,
-        radius: f32,
+        corners: Corners,
         fill: Rgba,
         out: &mut Vec<Primitive>,
     ) {
@@ -287,8 +287,8 @@ impl NodeStore {
             blur_sigma: 0.0,
             backdrop_sigma: 0.0,
         }));
-        if radius > 0.0 {
-            out.push(Primitive::ClipCorners(Corners::uniform(radius)));
+        if !corners.is_sharp() {
+            out.push(Primitive::ClipCorners(corners));
         }
         let ink = ink(fill);
         for ripple in showing.iter().filter(|r| r.node == node) {

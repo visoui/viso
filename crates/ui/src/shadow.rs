@@ -295,6 +295,8 @@ mod tests {
             viso_render::Rect::new(world.x + 2.0, world.y + 2.0, world.w - 4.0, world.h - 4.0),
             "within the border"
         );
-        assert_eq!(s.radius, viso_render::Corners::uniform(6.0));
+        // Drawn as far in from the box's curve all along: 2 in from one
+        // drawn 16 round is drawn 14 round.
+        assert_eq!(s.radius, viso_render::Corners::uniform(7.0));
     }
 }

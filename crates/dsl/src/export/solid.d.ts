@@ -126,6 +126,7 @@ export declare const show: {
   mask(href: string): string;
   opacity(v: Value): string;
   radius(v: Value): string;
+  corner(v: Value): string;
   stroke(v: Value): string;
   shadow(v: Value): string;
   backdrop(v: Value): string;

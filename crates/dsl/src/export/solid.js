@@ -325,6 +325,7 @@ export const show = {
   mask: (href) => (href ? 'url("' + href + '")' : "none"),
   opacity: (v) => String(Math.min(Math.max(v ?? 1, 0), 1)),
   radius,
+  corner,
   stroke,
   shadow,
   fill,

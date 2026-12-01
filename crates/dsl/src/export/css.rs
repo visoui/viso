@@ -383,6 +383,27 @@ pub(super) fn backdrop(value: &Value) -> (String, String) {
     )
 }
 
+/// A `CornerShape` as a `corner-shape`: its keyword, or its superellipse.
+pub(super) fn corner_shape(value: &Value) -> String {
+    const NAMES: [&str; 6] = ["round", "squircle", "bevel", "scoop", "square", "notch"];
+    match value {
+        Value::Int(tag) => NAMES
+            .get(*tag as usize)
+            .copied()
+            .unwrap_or("round")
+            .to_owned(),
+        Value::Agg(shape) => {
+            let k = shape
+                .fields
+                .first()
+                .and_then(Value::as_float)
+                .unwrap_or(1.0);
+            format!("superellipse({})", number(k))
+        }
+        _ => "round".to_owned(),
+    }
+}
+
 /// A `Dp` value in dp, zero for none.
 pub(super) fn dp(value: &Value) -> f64 {
     match value {

@@ -256,3 +256,37 @@ fn a_border_draws_its_style_sides_and_paint_in_every_target() {
         assert!(rt.store.border_look(rows[3]).is_none());
     }
 }
+
+const SHAPED: &str = r##"
+export component Shaped {
+    view {
+        Column {
+            Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::squircle; background: #ffffff }
+            Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::superellipse(3.0); background: #ffffff }
+            Row { width: 100dp; height: 40dp; corner_radius: 8dp; background: #ffffff }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_box_draws_its_corners_in_their_shape_in_every_target() {
+    use viso_ui::CornerShape;
+    for mut rt in [Rt::mount(SHAPED), Rt::packaged(SHAPED)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let rows = rows(&rt);
+        assert_eq!(rt.store.corner_shape(rows[0]), CornerShape::SQUIRCLE);
+        assert_eq!(rt.store.corner_shape(rows[1]).k(), 3.0);
+        assert!(rt.store.corner_shape(rows[2]).is_round());
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, rows[0], &mut out);
+        assert!(
+            matches!(&out[..], [Primitive::AnalyticRRect(r)] if r.radius.shape == CornerShape::SQUIRCLE),
+            "{out:?}"
+        );
+        out.clear();
+        viso_ui::paint::paint_tree(&rt.store, rows[2], &mut out);
+        assert!(matches!(&out[..], [Primitive::Quad(_)]), "{out:?}");
+    }
+}

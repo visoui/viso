@@ -463,6 +463,9 @@ fn mount(
                                 format!("P.vopacity({el}, {value}, \"{name}\")")
                             }
                             VarToken::Radius => format!("P.vradius({el}, {value}, \"{name}\")"),
+                            VarToken::CornerShape => {
+                                format!("P.vcorner({el}, {value}, \"{name}\")")
+                            }
                             VarToken::Border => format!("P.vborder({el}, {value}, \"{name}\")"),
                             VarToken::Shadow => format!("P.vshadow({el}, {value}, \"{name}\")"),
                             VarToken::Backdrop => {

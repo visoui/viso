@@ -166,6 +166,29 @@ fn a_box_s_corner_radius_border_and_shadow_export_as_rounded_corners_an_inner_st
     assert!(script.contains("P.vshadow("), "{script}");
 }
 
+const CORNERS: &str = r##"
+export component Corners {
+    state scooped = false;
+    view {
+        Column {
+            Column { width: 40dp; height: 20dp; corner_radius: 4dp; corner_shape: CornerShape::squircle; }
+            Column { width: 40dp; height: 20dp; corner_radius: 4dp; corner_shape: CornerShape::superellipse(-0.5); }
+            Column { width: 40dp; height: 20dp; corner_radius: 4dp; corner_shape: if scooped { CornerShape::scoop } else { CornerShape::round }; }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_box_s_corner_shape_exports_as_its_css_corner_shape() {
+    let page = export(CORNERS, false).unwrap();
+    let css = &page.styles;
+    assert!(css.contains("corner-shape: squircle;"), "{css}");
+    assert!(css.contains("corner-shape: superellipse(-0.5);"), "{css}");
+    let script = page.script.as_deref().unwrap();
+    assert!(script.contains("P.vcorner("), "{script}");
+}
+
 const GLASS: &str = r##"
 export component Glass {
     state deep = false;

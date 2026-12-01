@@ -820,6 +820,7 @@ impl Jsx<'_> {
                                 VarToken::TextShadow => format!("show.textShadow({v})"),
                                 VarToken::Opacity => format!("show.opacity({v})"),
                                 VarToken::Radius => format!("show.radius({v})"),
+                                VarToken::CornerShape => format!("show.corner({v})"),
                                 VarToken::Border => format!("show.stroke({v})"),
                                 VarToken::Shadow => format!("show.shadow({v})"),
                                 VarToken::Translate => format!("show.offset({v})"),

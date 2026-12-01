@@ -12,6 +12,11 @@ const radius = (v) => {
   else if (t(4) > 0) parts.push(t(4) + "%");
   return parts.length ? "calc(" + parts.join(" + ") + ")" : "0";
 };
+// A `CornerShape` as a CSS `corner-shape`: its keyword, or its superellipse.
+const corner = (v) => {
+  if (v !== null && typeof v === "object") return "superellipse(" + Number(v.f[0] ?? 1) + ")";
+  return ["round", "squircle", "bevel", "scoop", "square", "notch"][Number(v ?? 0n)] || "round";
+};
 // A `MixedLength` as a CSS length.
 const length = (v) => {
   const f = v === null ? [] : v.f;
@@ -811,6 +816,7 @@ const P = {
   vcolor: (el, v, name) => el.style.setProperty(name, color(v)),
   vopacity: (el, v, name) => el.style.setProperty(name, String(Math.min(Math.max(v ?? 1, 0), 1))),
   vradius: (el, v, name) => el.style.setProperty(name, radius(v)),
+  vcorner: (el, v, name) => el.style.setProperty(name, corner(v)),
   vborder: (el, v, name) => el.style.setProperty(name, stroke(v)),
   vshadow: (el, v, name) => el.style.setProperty(name, shadow(v)),
   vfill: (el, v, name) => el.style.setProperty(name, fill(v)),

@@ -48,7 +48,7 @@ impl BorderLook {
         *self == BorderLook::default()
     }
 
-    /// The border it draws round `world` rounded by `radius`, `border`
+    /// The border it draws round `world` with corners `corners`, `border`
     /// giving the sides with none of their own their width and color, its
     /// theme colors in `palette`.
     pub(crate) fn primitive(
@@ -56,7 +56,7 @@ impl BorderLook {
         palette: &Palette,
         border: Border,
         world: Rect,
-        radius: f32,
+        corners: Corners,
     ) -> Primitive {
         let w = border.width;
         let widths = self.widths.unwrap_or(Inset {
@@ -90,7 +90,7 @@ impl BorderLook {
             });
         Primitive::Border(Box::new(BoxBorder {
             rect: world,
-            radius: Corners::uniform(radius),
+            radius: corners,
             widths: viso_math::Insets {
                 top: widths.top,
                 right: widths.right,

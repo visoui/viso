@@ -176,6 +176,7 @@ impl CornerShape :: pub fn superellipse(k: f32) -> CornerShape
 impl Corners :: pub const SHARP: Corners = Corners
 impl Corners :: pub const fn shaped(self, shape: CornerShape) -> Corners
 impl Corners :: pub const fn uniform(r: f32) -> Corners
+impl Corners :: pub fn contains(self, rect: Rect, x: f32, y: f32) -> bool
 impl Corners :: pub fn is_sharp(self) -> bool
 impl Corners :: pub fn normalized(self, width: f32, height: f32) -> Corners
 impl Corners :: pub fn rounded(self) -> Corners

@@ -28,6 +28,7 @@ use crate::asset::{AssetDraw, AssetFit};
 use crate::check_mark::CheckMark;
 use crate::component::NodeStore;
 use crate::content::Content;
+use crate::corner_shape::concentric;
 use crate::field_marks::{FieldMarks, HANDLE, HandleShape};
 use crate::layout::Vec2;
 use crate::node::NodeId;
@@ -366,7 +367,7 @@ fn paint_subtree<S: PaintSpans>(
     // its fade, which would drop the blur: it fades by its own opacity.
     let glass = store.drawn_glass(root).filter(|_| !store.melts(root));
     if let Some((glass, amount)) = glass {
-        let radius = corner_radius(&store.style(root), world);
+        let radius = glass_radius(store, root, world);
         out.push(store.paint_glass(root, glass, amount, world, radius, opacity));
     }
     // A translucent node composites itself and its subtree as one layer over
@@ -560,7 +561,7 @@ fn paint_melted(
         .filter_map(|c| {
             let (glass, amount) = store.drawn_glass(c)?;
             let world = store.snap_box(store.bounds(c).translate(space.snapped));
-            let radius = corner_radius(&store.style(c), world);
+            let radius = glass_radius(store, c, world);
             Some((c, glass, amount, world, radius))
         })
         .collect();
@@ -607,7 +608,38 @@ fn corner_radius(style: &BoxStyle, rect: Rect) -> f32 {
 #[inline]
 pub(crate) fn clip_corners(store: &NodeStore, node: NodeId, world: Rect) -> Option<Corners> {
     let radius = corner_radius(&store.style(node), world);
-    (radius > 0.0).then_some(Corners::uniform(radius))
+    (radius > 0.0).then(|| store.box_corners(node, radius))
+}
+
+/// The round radius glass over `node` at `world` draws its surface with:
+/// as near its corners as round ones come.
+pub(crate) fn glass_radius(store: &NodeStore, node: NodeId, world: Rect) -> f32 {
+    let radius = corner_radius(&store.style(node), world);
+    store.box_corners(node, radius).rounded().left_top
+}
+
+/// A box at `world` filled with `color` and stroked by `border`, its
+/// corners `corners`: a quad, unless they differ or their curves are not
+/// round.
+#[inline]
+pub(crate) fn box_fill(world: Rect, color: Rgba, corners: Corners, border: Border) -> Primitive {
+    let r = corners.left_top;
+    let alike = corners.right_top == r && corners.right_bottom == r && corners.left_bottom == r;
+    if alike && corners.shape.is_round() {
+        Primitive::Quad(Quad {
+            rect: world,
+            color,
+            radius: corners.left_top,
+            border,
+        })
+    } else {
+        Primitive::AnalyticRRect(AnalyticRRect {
+            rect: world,
+            color,
+            radius: corners,
+            border,
+        })
+    }
 }
 
 /// The width of the border a refused text field draws when it has none.
@@ -629,49 +661,32 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
         };
     }
     let radius = corner_radius(&style, world);
+    let corners = store.box_corners(node, radius);
     let shadows = store.shadows(node);
     for &shadow in shadows.iter().filter(|s| !s.inset) {
-        paint_shadow(shadow, world, radius, out);
+        paint_shadow(shadow, world, corners, out);
     }
     if let Some(backing) = store.page_backing(node) {
-        out.push(Primitive::Quad(Quad {
-            rect: world,
-            color: backing,
-            radius,
-            border: Border::NONE,
-        }));
+        out.push(box_fill(world, backing, corners, Border::NONE));
     }
     let layers = store.background_layers(node);
     // A border with a look draws apart from the box, over its layers.
     let look = store.border_look(node);
     if layers.is_empty() && look.is_none() {
         if style.is_visible() {
-            out.push(Primitive::Quad(Quad {
-                rect: world,
-                color: style.fill,
-                radius,
-                border: style.border,
-            }));
+            out.push(box_fill(world, style.fill, corners, style.border));
         }
     } else {
         // The layers lie between the fill and the border.
         if style.fill.a > 0.0 {
-            out.push(Primitive::Quad(Quad {
-                rect: world,
-                color: style.fill,
-                radius,
-                border: Border::NONE,
-            }));
+            out.push(box_fill(world, style.fill, corners, Border::NONE));
         }
-        crate::background::paint_layers(store, layers, world, radius, out);
+        crate::background::paint_layers(store, layers, world, corners, out);
         match look {
-            Some(look) => out.push(look.primitive(store.palette(), style.border, world, radius)),
-            None if style.border.width > 0.0 => out.push(Primitive::Quad(Quad {
-                rect: world,
-                color: Rgba::TRANSPARENT,
-                radius,
-                border: style.border,
-            })),
+            Some(look) => out.push(look.primitive(store.palette(), style.border, world, corners)),
+            None if style.border.width > 0.0 => {
+                out.push(box_fill(world, Rgba::TRANSPARENT, corners, style.border));
+            }
             None => {}
         }
     }
@@ -688,13 +703,15 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
         };
         let inner = crate::content_inset::inset_rect(world, inset);
         let reach = inset.left.max(inset.top).max(inset.right).max(inset.bottom);
+        let inner_corners = Corners::uniform(concentric(radius, reach)).shaped(corners.shape);
         for &shadow in shadows.iter().filter(|s| s.inset) {
-            paint_shadow(shadow, inner, (radius - reach).max(0.0), out);
+            paint_shadow(shadow, inner, inner_corners, out);
         }
     }
     if store.shows_ripples() {
         let body = store.check_mark(node).and_then(|m| m.body_radius(world));
-        store.paint_ripples(node, world, body.unwrap_or(radius), style.fill, out);
+        let clip = body.map_or(corners, Corners::uniform);
+        store.paint_ripples(node, world, clip, style.fill, out);
     }
     // Drawable content (text/image/path) paints over the node's background. Its
     // coordinates are node-local, so shift them by the node's world origin — a
@@ -758,7 +775,7 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
             } else {
                 let mask = (radius > 0.0).then_some(RoundMask {
                     rect: world,
-                    radius: Corners::uniform(radius),
+                    radius: corners,
                 });
                 let warped = store
                     .text_warp(node)
@@ -790,14 +807,19 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
     }
 }
 
-/// The shadow a box of `world` rounded by `radius` casts under itself, or
-/// within itself when the shadow is inset.
+/// The shadow a box of `world` with corners `corners` casts under itself,
+/// or within itself when the shadow is inset.
 #[cold]
-fn paint_shadow(shadow: crate::shadow::Shadow, world: Rect, radius: f32, out: &mut Vec<Primitive>) {
+fn paint_shadow(
+    shadow: crate::shadow::Shadow,
+    world: Rect,
+    corners: Corners,
+    out: &mut Vec<Primitive>,
+) {
     out.push(Primitive::AnalyticShadow(AnalyticShadow {
         rect: world,
         color: shadow.color,
-        radius: Corners::uniform(radius),
+        radius: corners,
         offset: [shadow.offset.x, shadow.offset.y],
         sigma: shadow.blur * 0.5,
         spread: shadow.spread,
@@ -810,7 +832,9 @@ fn paint_shadow(shadow: crate::shadow::Shadow, world: Rect, radius: f32, out: &m
 /// line boxes) or a read-only field while the keyboard moved the focus.
 #[cold]
 fn paint_ring(store: &NodeStore, rect: Rect, out: &mut Vec<Primitive>) {
-    store.focus_ring_style().paint(rect, 0.0, 1.0, out);
+    store
+        .focus_ring_style()
+        .paint(rect, Corners::SHARP, 1.0, out);
 }
 
 /// The `LayerProgram` that paints a node drawn through `program` back over
@@ -835,7 +859,10 @@ fn paint_focus_ring(
     out: &mut Vec<Primitive>,
 ) {
     let radius = corner_radius(&store.style(node), world);
-    store.focus_ring_style().paint(world, radius, progress, out);
+    let corners = store.box_corners(node, radius);
+    store
+        .focus_ring_style()
+        .paint(world, corners, progress, out);
 }
 
 /// A text field at `world`, clipped to it: its selection, its text `content`,
@@ -1470,6 +1497,17 @@ mod tests {
         assert_eq!(out.len(), 4, "a sharp clip needs no corners");
         assert!(matches!(out[1], Primitive::Layer(_)));
         assert!(matches!(out[2], Primitive::Quad(_)));
+
+        // A shaped box draws its fill, its shadow and its clip in its shape.
+        let squircle = Corners::uniform(8.0).shaped(viso_render::CornerShape::SQUIRCLE);
+        store.write_corner_radius(root, 8.0, 0.0);
+        store.set_corner_shape(root, squircle.shape);
+        store.set_shadows(root, &[crate::shadow::Shadow::FLOATING]);
+        out.clear();
+        paint_tree(&store, root, &mut out);
+        assert!(matches!(&out[0], Primitive::AnalyticShadow(s) if s.radius == squircle));
+        assert!(matches!(&out[1], Primitive::AnalyticRRect(r) if r.radius == squircle));
+        assert!(matches!(out[3], Primitive::ClipCorners(c) if c == squircle));
     }
 
     #[test]

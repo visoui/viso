@@ -16,7 +16,7 @@
 
 use core::time::Duration;
 
-use viso_render::{Border, Primitive, Quad, Rect, Rgba, Srgb};
+use viso_render::{Border, Corners, Primitive, Rect, Rgba, Srgb};
 
 use crate::component::NodeStore;
 use crate::dirty::DirtyClass;
@@ -169,9 +169,16 @@ impl FocusRingStyle {
         draws(self.width, self.color) + self.inner.map_or(0, |(width, color)| draws(width, color))
     }
 
-    /// Draws the ring round `rect`, whose corners round by `radius`,
-    /// `progress` of the way in.
-    pub(crate) fn paint(&self, rect: Rect, radius: f32, progress: f32, out: &mut Vec<Primitive>) {
+    /// Draws the ring round `rect`, whose corners are `corners`, all
+    /// rounded alike, `progress` of the way in: each the same way round,
+    /// as far out all along.
+    pub(crate) fn paint(
+        &self,
+        rect: Rect,
+        corners: Corners,
+        progress: f32,
+        out: &mut Vec<Primitive>,
+    ) {
         let settled = 1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3);
         let out_by = self.offset + self.grow * (1.0 - settled);
         let mut stroke = |inset: f32, width: f32, color: Rgba| {
@@ -179,15 +186,16 @@ impl FocusRingStyle {
             if width <= 0.0 || color.a <= 0.0 {
                 return;
             }
-            out.push(Primitive::Quad(Quad {
-                rect: rect.inflate(at),
-                color: Rgba::TRANSPARENT,
-                radius: (radius + at).max(0.0),
-                border: Border {
+            let radius = crate::corner_shape::concentric(corners.left_top, -at);
+            out.push(crate::paint::box_fill(
+                rect.inflate(at),
+                Rgba::TRANSPARENT,
+                Corners::uniform(radius).shaped(corners.shape),
+                Border {
                     width,
                     color: faded(color, settled),
                 },
-            }));
+            ));
         };
         let inner = self.inner.map_or(0.0, |(width, _)| width);
         stroke(inner, self.width, self.color);
@@ -332,7 +340,7 @@ mod tests {
         let rect = Rect::new(10.0, 10.0, 40.0, 20.0);
         let ring = |p| {
             let mut out = Vec::new();
-            style.paint(rect, 4.0, p, &mut out);
+            style.paint(rect, Corners::uniform(4.0), p, &mut out);
             match out[..] {
                 [Primitive::Quad(q)] => q,
                 _ => panic!("{out:?}"),
@@ -340,7 +348,8 @@ mod tests {
         };
         let settled = ring(1.0);
         assert_eq!(settled.rect, rect.inflate(3.0));
-        assert_eq!(settled.radius, 7.0);
+        // The box drawn 8 round, the ring 3 out of it is drawn 11 round.
+        assert_eq!(settled.radius, 5.5);
         assert_eq!(settled.border.width, 3.0);
         let start = ring(0.0);
         assert_eq!(start.rect, rect.inflate(9.0));
@@ -398,7 +407,7 @@ mod tests {
         assert!(!store.is_transitioning());
         let world = store.world(leaf);
         assert_eq!(rings(&store)[0].rect, world.inflate(3.0));
-        assert_eq!(rings(&store)[0].radius, 7.0);
+        assert_eq!(rings(&store)[0].radius, 5.5);
 
         store.set_focus_ring(leaf, false);
         assert!(
@@ -420,12 +429,24 @@ mod tests {
     fn a_two_tone_ring_strokes_its_inner_line_inside_the_outer() {
         let mut out = Vec::new();
         let rect = Rect::new(0.0, 0.0, 10.0, 10.0);
-        FocusRingStyle::windows(false).paint(rect, 0.0, 1.0, &mut out);
+        FocusRingStyle::windows(false).paint(rect, Corners::SHARP, 1.0, &mut out);
         let [Primitive::Quad(outer), Primitive::Quad(inner)] = out[..] else {
             panic!("{out:?}");
         };
         assert_eq!(outer.rect, rect.inflate(3.0));
         assert_eq!(inner.rect, rect.inflate(1.0));
         assert_eq!((outer.border.width, inner.border.width), (2.0, 1.0));
+    }
+
+    #[test]
+    fn a_ring_round_a_shaped_box_takes_its_shape() {
+        let mut out = Vec::new();
+        let rect = Rect::new(0.0, 0.0, 40.0, 20.0);
+        let corners = Corners::uniform(4.0).shaped(viso_render::CornerShape::SQUIRCLE);
+        FocusRingStyle::apple(None).paint(rect, corners, 1.0, &mut out);
+        let [Primitive::AnalyticRRect(ring)] = &out[..] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(ring.radius, Corners::uniform(5.5).shaped(corners.shape));
     }
 }

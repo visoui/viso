@@ -450,6 +450,7 @@ impl NodeStore :: pub fn content_transform(&self, id: NodeId) -> Affine2
 impl NodeStore :: pub fn control_timeline(&mut self, id: TimelineId, control: TimelineControl)
 impl NodeStore :: pub fn copy(&mut self, data: ClipboardData)
 impl NodeStore :: pub fn copy_text(&mut self, text: String)
+impl NodeStore :: pub fn corner_shape(&self, id: NodeId) -> CornerShape
 impl NodeStore :: pub fn count_clicks(&mut self, id: NodeId)
 impl NodeStore :: pub fn cursor(&self, id: NodeId) -> Option<CursorIcon>
 impl NodeStore :: pub fn days(&self, id: NodeId) -> Option<&Days>
@@ -740,6 +741,7 @@ impl NodeStore :: pub fn set_clip(&mut self, id: NodeId, clip: bool)
 impl NodeStore :: pub fn set_color_plane(&mut self, id: NodeId, mut plane: ColorPlane)
 impl NodeStore :: pub fn set_content_payload(&mut self, id: NodeId, content: Content)
 impl NodeStore :: pub fn set_corner_radius(&mut self, id: NodeId, radius: LengthTerms)
+impl NodeStore :: pub fn set_corner_shape(&mut self, id: NodeId, shape: CornerShape)
 impl NodeStore :: pub fn set_cursor(&mut self, id: NodeId, cursor: Option<CursorIcon>)
 impl NodeStore :: pub fn set_days(&mut self, id: NodeId, mut days: Days)
 impl NodeStore :: pub fn set_dirty_cause(&mut self, cause: DirtyCause) -> DirtyCause

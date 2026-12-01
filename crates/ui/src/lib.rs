@@ -31,6 +31,7 @@ pub mod content;
 pub mod content_inset;
 pub mod context;
 pub mod control;
+mod corner_shape;
 pub mod cursor;
 pub mod dirty;
 pub mod drag;
@@ -302,8 +303,8 @@ pub use viso_render::asset as resource;
 /// The 3D scene vocabulary a `Content::Scene` node's frame is written in.
 pub use viso_render::scene3d;
 pub use viso_render::{
-    Border, BorderAlign, BorderStyle, LineCap, LineJoin, PathCmd, Point, Primitive, Rect, Rgba,
-    Srgb, Stroke, TextureId,
+    Border, BorderAlign, BorderStyle, CornerShape, LineCap, LineJoin, PathCmd, Point, Primitive,
+    Rect, Rgba, Srgb, Stroke, TextureId,
 };
 pub use viso_text::selection::Selection;
 pub use viso_text::{CaretAffinity, TextOffset, TextPosition};

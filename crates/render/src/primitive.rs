@@ -355,6 +355,43 @@ impl Corners {
             && self.left_bottom <= 0.0
     }
 
+    /// Whether the point `(x, y)` lies in `rect` with these corners, as
+    /// they are drawn: each as far round as twice its radius, up to half
+    /// the shorter side.
+    pub fn contains(self, rect: Rect, x: f32, y: f32) -> bool {
+        if !rect.contains(x, y) {
+            return false;
+        }
+        let (hx, hy) = (rect.w * 0.5, rect.h * 0.5);
+        let (dx, dy) = (x - (rect.x + hx), y - (rect.y + hy));
+        let r = match (dx < 0.0, dy < 0.0) {
+            (true, true) => self.left_top,
+            (false, true) => self.right_top,
+            (false, false) => self.right_bottom,
+            (true, false) => self.left_bottom,
+        };
+        let k = (2.0 * r).min(hx.min(hy));
+        if k <= 0.0 {
+            return true;
+        }
+        // How far into the corner's square, in its sides, from its inner
+        // corner.
+        let qx = (dx.abs() - (hx - k)) / k;
+        let qy = (dy.abs() - (hy - k)) / k;
+        if qx <= 0.0 || qy <= 0.0 {
+            return true;
+        }
+        let s = self.shape.k();
+        let n = s.abs().exp2();
+        if s < 0.0 {
+            // A concave corner keeps what lies outside the convex curve
+            // about the box's corner.
+            (1.0 - qx).powf(n) + (1.0 - qy).powf(n) >= 1.0
+        } else {
+            qx.powf(n) + qy.powf(n) <= 1.0
+        }
+    }
+
     /// The radii in shader order: left-top, right-top, right-bottom,
     /// left-bottom.
     pub fn to_array(self) -> [f32; 4] {
@@ -1090,7 +1127,7 @@ impl FrostedMaterial {
         (self.border.width > 0.0 && self.border.color.a > 0.0).then_some(AnalyticRRect {
             rect: self.rect,
             color: Rgba::TRANSPARENT,
-            radius: self.radius,
+            radius: self.radius.rounded(),
             border: self.border,
         })
     }
@@ -5846,6 +5883,28 @@ mod tests {
         assert_eq!(lut.lut_v, 0.375);
         assert_eq!(lut.color0, [0.0; 4]);
         assert_eq!(lut.color1, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_point_lies_in_the_box_as_its_corners_are_drawn() {
+        let rect = Rect::new(0.0, 0.0, 100.0, 60.0);
+        // Drawn 20 round: the corner's square is (0, 0) to (20, 20).
+        let c = Corners::uniform(10.0);
+        let at = |shape, x, y| c.shaped(shape).contains(rect, x, y);
+        assert!(at(CornerShape::ROUND, 50.0, 1.0) && at(CornerShape::ROUND, 1.0, 30.0));
+        assert!(!at(CornerShape::ROUND, 101.0, 30.0));
+        // Off the round curve's diagonal, (5.86, 5.86), on each side.
+        assert!(!at(CornerShape::ROUND, 5.0, 5.0) && at(CornerShape::ROUND, 7.0, 7.0));
+        // A bevel cuts the diagonal at (10, 10); a squircle bulges past the
+        // round curve; a square keeps almost all of the corner.
+        assert!(!at(CornerShape::BEVEL, 9.0, 9.0) && at(CornerShape::BEVEL, 11.0, 11.0));
+        assert!(at(CornerShape::SQUIRCLE, 4.5, 4.5));
+        assert!(at(CornerShape::SQUARE, 0.5, 0.5));
+        // A scoop gives up the middle of its square, a notch all of it.
+        assert!(!at(CornerShape::SCOOP, 12.0, 12.0) && at(CornerShape::SCOOP, 18.0, 18.0));
+        assert!(!at(CornerShape::NOTCH, 19.0, 19.0) && at(CornerShape::NOTCH, 21.0, 1.0));
+        // The other corners mirror it.
+        assert!(!at(CornerShape::BEVEL, 91.0, 51.0) && at(CornerShape::BEVEL, 89.0, 49.0));
     }
 
     #[test]
