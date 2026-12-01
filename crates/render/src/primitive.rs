@@ -2971,7 +2971,10 @@ pub struct GradientInstance {
     pub rect: [f32; 4],
     /// Kind code: 0=linear, 1=radial, 2=sweep.
     pub kind: u32,
-    /// Extend code: 0=clamp, 1=repeat, 2=mirror.
+    /// Extend code in the low byte: 0=clamp, 1=repeat, 2=mirror. Above it,
+    /// how the target stores color, for the ordered dither that keeps a ramp
+    /// from banding: 0 a float target (no dither), 1 sRGB bytes, 2 linear
+    /// bytes, 3 sRGB 5:6:5.
     pub extend: u32,
     /// The gradient origin (linear start / radial center / sweep center), in
     /// points, then the kind's second parameter: linear end / `(radius, _)` /

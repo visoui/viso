@@ -1418,7 +1418,8 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     if size[0] <= 0.0 || size[1] <= 0.0 {
         return;
     }
-    let (kind, extend, points, lut_v, use_lut) = (i.u1(1), i.u1(2), i.f4(3), i.f1(4), i.u1(5));
+    let (kind, extend, points, lut_v, use_lut) =
+        (i.u1(1), i.u1(2) & 0xff, i.f4(3), i.f1(4), i.u1(5));
     let (g0, g1) = ([points[0], points[1]], [points[2], points[3]]);
     let (color0, color1) = (i.f4(6), i.f4(7));
     let (mask, radius) = (i.f4(8), i.f4(9));

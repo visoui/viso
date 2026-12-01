@@ -237,6 +237,9 @@ fn paste_replaces_the_selection_on_one_line() {
     assert_eq!(CHANGES.with(|c| c.borrow().clone()), ["two lines"]);
 }
 
+// The caret is read from the shaped text, which a headless window has only
+// in a headless build: elsewhere it has no device to shape on.
+#[cfg(feature = "headless")]
 #[test]
 fn focusing_a_field_pushes_its_box_as_the_text_entry_area() {
     let app = drive_scripted::<FieldApp>(vec![redraw()], STEP);

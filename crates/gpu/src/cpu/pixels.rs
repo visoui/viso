@@ -8,6 +8,9 @@
 //! - Their sRGB variants (`Bgra8UnormSrgb`, `Rgba8UnormSrgb`): the same bytes,
 //!   color sRGB-encoded. A write decodes the destination, composites in
 //!   linear light and encodes; a sample decodes.
+//! - A draw that dithers (gradients) stores each byte through a 4×4 ordered
+//!   threshold rather than rounding it, in the space the bytes hold, so a
+//!   slow ramp mixes neighbouring levels instead of banding.
 //! - `Rgb565Unorm`: two bytes per pixel, opaque, sRGB-encoded. A write widens
 //!   the destination to bytes, decodes, composites, encodes and narrows back
 //!   — rounded, or through a 4×4 ordered dither for the draws that ask for it
@@ -277,7 +280,10 @@ pub(super) trait Px: Copy + Send + Sync + 'static {
 
 impl Px for [u8; 4] {
     #[inline]
-    fn blend(dst: &mut [[u8; 4]], src: &[[f32; 4]], fmt: Fmt, _: Option<(u32, u32)>) {
+    fn blend(dst: &mut [[u8; 4]], src: &[[f32; 4]], fmt: Fmt, dither: Option<(u32, u32)>) {
+        if let Some((x0, y)) = dither {
+            return dithered_bytes(dst, src, fmt, x0, y);
+        }
         if fmt.srgb {
             return span::over_srgb_row(dst, src, fmt.bgra);
         }
@@ -316,6 +322,99 @@ impl Px for [u8; 4] {
             span::pack(color, fmt.bgra)
         }
     }
+}
+
+/// `src` composited over the bytes `dst`, the row's first pixel at
+/// `(x0, y)`, each color channel stored through its pixel's ordered
+/// threshold: one level up from the one below the value once the value is
+/// past that threshold of the way to the next. Alpha rounds.
+fn dithered_bytes(dst: &mut [[u8; 4]], src: &[[f32; 4]], fmt: Fmt, x0: u32, y: u32) {
+    match (fmt.srgb, fmt.bgra) {
+        (true, true) => dithered_row::<true, true>(dst, src, x0, y),
+        (true, false) => dithered_row::<true, false>(dst, src, x0, y),
+        (false, true) => dithered_row::<false, true>(dst, src, x0, y),
+        (false, false) => dithered_row::<false, false>(dst, src, x0, y),
+    }
+}
+
+/// [`dithered_bytes`] for bytes sRGB-encoded or not, in BGRA order or RGBA.
+#[inline(always)]
+fn dithered_row<const SRGB: bool, const BGRA: bool>(
+    dst: &mut [[u8; 4]],
+    src: &[[f32; 4]],
+    x0: u32,
+    y: u32,
+) {
+    let thresholds = &BAYER[y as usize & 3];
+    let levels = srgb_levels();
+    for (i, (d, &s)) in dst.iter_mut().zip(src).enumerate() {
+        if span::clear(s) {
+            continue;
+        }
+        let lin = if s[3] >= 1.0 {
+            s
+        } else {
+            let under = if SRGB {
+                span::decode(*d, BGRA)
+            } else {
+                let [r, g, b, a] = if BGRA { [d[2], d[1], d[0], d[3]] } else { *d };
+                [r, g, b, a].map(|c| f32::from(c) / 255.0)
+            };
+            span::over_linear(under, s)
+        };
+        let t = u32::from(thresholds[(x0 as usize + i) & 3]);
+        let level = |c: f32| {
+            if SRGB {
+                srgb_level(levels, c, t)
+            } else {
+                linear_level(c, t)
+            }
+        };
+        let (r, g, b, a) = (
+            level(lin[0]),
+            level(lin[1]),
+            level(lin[2]),
+            span::pack1(lin[3]),
+        );
+        *d = if BGRA { [b, g, r, a] } else { [r, g, b, a] };
+    }
+}
+
+/// The sRGB encode, in levels of `0..=255`, at each of 4096 steps of linear
+/// light across `[0, 1]`: between two steps it is near enough a line to read
+/// a color's level to a few thousandths.
+fn srgb_levels() -> &'static [f32; 4097] {
+    static LEVELS: std::sync::OnceLock<Box<[f32; 4097]>> = std::sync::OnceLock::new();
+    LEVELS.get_or_init(|| {
+        let mut levels = Box::new([0.0; 4097]);
+        for (i, level) in levels.iter_mut().enumerate() {
+            let v = i.min(4095) as f32 / 4095.0;
+            let e = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            *level = e * 255.0;
+        }
+        levels
+    })
+}
+
+/// Linear light `v` as an sRGB byte through threshold `t` of `0..255`: the
+/// level below `v`'s, or the one above once `v`'s is past `1 - t / 255` of
+/// the way to it. NaN is 0.
+#[inline(always)]
+fn srgb_level(levels: &[f32; 4097], v: f32, t: u32) -> u8 {
+    let x = v.clamp(0.0, 1.0) * 4095.0;
+    let i = (x as usize).min(4095);
+    let at = levels[i] + (levels[i + 1] - levels[i]) * (x - i as f32);
+    (at + t as f32 / 255.0) as u8
+}
+
+/// Linear `v` as a byte through threshold `t` of `0..255`.
+#[inline(always)]
+fn linear_level(v: f32, t: u32) -> u8 {
+    ((v.clamp(0.0, 1.0) * 255.0 + t as f32 / 255.0) as u32).min(255) as u8
 }
 
 /// A byte channel narrowed to `bits` bits, rounding at threshold `t` of
@@ -466,5 +565,36 @@ mod tests {
         let mut row = [0u16; 4];
         <u16 as Px>::blend(&mut row, &src, fmt, None);
         assert!(row.iter().all(|&v| v == row[0]));
+    }
+
+    /// Bytes take the dither too: a color a quarter of the way from one sRGB
+    /// level to the next lands on the upper one at a quarter of the cell's
+    /// pixels, on the lower everywhere else; one on a level stays on it.
+    #[test]
+    fn dithered_bytes_mix_the_levels_about_a_color_in_proportion() {
+        for srgb in [true, false] {
+            let fmt = Fmt { bgra: true, srgb };
+            let (lo, hi) = if srgb {
+                (crate::srgb::decode(100), crate::srgb::decode(101))
+            } else {
+                (100.0 / 255.0, 101.0 / 255.0)
+            };
+            let level = lo + (hi - lo) * 0.25;
+            let cell = |v: f32| {
+                let src = [[v, v, v, 1.0]; 4];
+                let mut seen = Vec::new();
+                for y in 0..4 {
+                    let mut row = [[0u8; 4]; 4];
+                    <[u8; 4] as Px>::blend(&mut row, &src, fmt, Some((0, y)));
+                    seen.extend(row.iter().map(|p| p[0]));
+                }
+                seen
+            };
+            let mixed = cell(level);
+            let up = mixed.iter().filter(|&&b| b == 101).count();
+            assert_eq!(up + mixed.iter().filter(|&&b| b == 100).count(), 16);
+            assert_eq!(up, 4, "srgb {srgb}: {mixed:?}");
+            assert!(cell(lo).iter().all(|&b| b == 100), "srgb {srgb}");
+        }
     }
 }

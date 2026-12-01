@@ -3272,7 +3272,9 @@ impl Renderer {
         } else {
             0.0
         };
-        gradient.to_instance(lut_v, use_lut)
+        let mut instance = gradient.to_instance(lut_v, use_lut);
+        instance.extend |= dither_store(self.target_format) << 8;
+        instance
     }
 
     /// Lower a solid-fill-only [`Primitive::Path`] as a self-masked solid fill:
@@ -7573,6 +7575,18 @@ impl QuadDepth {
                 ..command
             }),
         ]
+    }
+}
+
+/// How `format` stores color, as a gradient instance's dither code: 0 a
+/// float target, which does not band, 1 sRGB bytes, 2 linear bytes, 3 sRGB
+/// 5:6:5.
+fn dither_store(format: TextureFormat) -> u32 {
+    match format {
+        TextureFormat::Bgra8UnormSrgb | TextureFormat::Rgba8UnormSrgb => 1,
+        TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm => 2,
+        TextureFormat::Rgb565Unorm => 3,
+        _ => 0,
     }
 }
 
