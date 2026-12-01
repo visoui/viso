@@ -223,8 +223,8 @@ fn a_declaration_is_written_in_schema_types() {
     };
     e6101("native fn f(p: P) -> I64;", "`P` is no native schema type");
     e6101(
-        "native fn f() -> Color;",
-        "`Color` is no native schema type",
+        "native fn f() -> Angle;",
+        "`Angle` is no native schema type",
     );
     e6101("native fn f<T>(x: I64) -> I64;", "not generic");
     e6101("native fn f(x: I64 = 1) -> I64;", "no default");

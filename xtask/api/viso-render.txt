@@ -567,6 +567,7 @@ impl Post :: pub const NONE: Post = Post
 impl Post :: pub const TEMPORAL: Post = Post
 impl Post :: pub fn on(&self) -> bool
 impl Primitive :: pub fn extends_range(&self) -> bool
+impl Primitive :: pub fn gamut_mapped(&self) -> Primitive
 impl Primitive :: pub fn label(&self) -> &'static str
 impl ProbeLight :: pub fn of(lighting: &super::Lighting, environment: &super::Environment) -> ProbeLight
 impl Probes :: pub fn counts(&self) -> [u32; 3]

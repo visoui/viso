@@ -2197,7 +2197,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             }
             if !tinted {
                 let rgb = viso_schema::plate::avatar_rgb(name);
-                decls.push(("background-color", css::color((rgb << 8) | 0xff)));
+                decls.push(("background-color", css::color(i64::from((rgb << 8) | 0xff))));
             }
             if control.semantics.label.is_none() && !name.is_empty() {
                 el.attr("role", "img");
@@ -3162,9 +3162,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 format!("var({var})")
             }
             Fixed::Value(v) => match token {
-                VarToken::Color => v
-                    .as_int()
-                    .map_or("transparent".to_owned(), |c| css::color(c as u32)),
+                VarToken::Color => v.as_int().map_or("transparent".to_owned(), css::color),
                 VarToken::Opacity => css::number(v.as_float().unwrap_or(1.0).clamp(0.0, 1.0)),
                 VarToken::Radius => radius(&v),
                 VarToken::CornerShape => css::corner_shape(&v),
@@ -3860,9 +3858,7 @@ impl Fixed {
 
     fn color(&self) -> String {
         match self {
-            Fixed::Value(v) => v
-                .as_int()
-                .map_or("transparent".to_owned(), |c| css::color(c as u32)),
+            Fixed::Value(v) => v.as_int().map_or("transparent".to_owned(), css::color),
             Fixed::Theme(name) => format!("var({name})"),
             Fixed::Changes => String::new(),
         }
@@ -3986,10 +3982,10 @@ fn spans_markup(pieces: &Value) -> Option<String> {
         let link = link.as_str();
         let mut style: Vec<String> = Vec::new();
         if let Some(c) = color.as_int() {
-            style.push(format!("color: {}", css::color(c as u32)));
+            style.push(format!("color: {}", css::color(c)));
         }
         if let Some(c) = background.as_int() {
-            style.push(format!("background-color: {}", css::color(c as u32)));
+            style.push(format!("background-color: {}", css::color(c)));
         }
         if let Some(w) = weight.as_int().and_then(css_weight) {
             style.push(format!("font-weight: {w}"));
@@ -4641,9 +4637,7 @@ fn stroke(value: &Value) -> String {
     let [width, paint, ..] = &agg.fields[..] else {
         return NO_SHADOW.to_owned();
     };
-    let color = paint
-        .as_int()
-        .map_or("transparent".to_owned(), |c| css::color(c as u32));
+    let color = paint.as_int().map_or("transparent".to_owned(), css::color);
     format!("inset 0 0 0 {} {color}", css::px(css::dp(width).max(0.0)))
 }
 

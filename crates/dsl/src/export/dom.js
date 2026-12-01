@@ -1,5 +1,16 @@
+// One binary16 as a number.
+const half = (h) => {
+  const e = (h >> 10) & 31, m = h & 1023, s = h & 32768 ? -1 : 1;
+  return s * (e === 0 ? m * 2 ** -24 : e === 31 ? Infinity : (1 + m / 1024) * 2 ** (e - 15));
+};
 const color = (v) => {
   if (v === null) return "transparent";
+  // Past sRGB: linear channels as binary16 under the wide bit.
+  if (BigInt.asUintN(64, v) & (1n << 62n)) {
+    const at = (s) => half(Number(BigInt.asUintN(16, v >> s)));
+    const a = Number(BigInt.asUintN(8, v >> 48n)) / 255;
+    return "color(srgb-linear " + at(0n) + " " + at(16n) + " " + at(32n) + " / " + a + ")";
+  }
   const n = Number(BigInt.asUintN(32, v));
   return "rgba(" + (n >>> 24) + "," + ((n >>> 16) & 255) + "," + ((n >>> 8) & 255) + "," + ((n & 255) / 255) + ")";
 };

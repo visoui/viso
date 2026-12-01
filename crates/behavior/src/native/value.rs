@@ -91,6 +91,35 @@ impl NativeValue for core::time::Duration {
     }
 }
 
+/// A `Color`, packed as `.vs` values carry it
+/// ([`LinearStraight::to_packed`](viso_math::LinearStraight::to_packed)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PackedColor(pub i64);
+
+impl PackedColor {
+    /// The packed `color`.
+    pub fn of(color: viso_math::LinearStraight) -> PackedColor {
+        PackedColor(color.to_packed())
+    }
+
+    /// The color it holds.
+    pub fn color(self) -> viso_math::LinearStraight {
+        viso_math::LinearStraight::from_packed(self.0)
+    }
+}
+
+impl NativeValue for PackedColor {
+    const TY: SchemaTy = SchemaTy::Color;
+
+    fn from_value(value: &Value) -> Option<PackedColor> {
+        value.as_int().map(PackedColor)
+    }
+
+    fn into_value(self) -> Value {
+        Value::Int(self.0)
+    }
+}
+
 /// A whole number of fixed-step ticks the compiler converted a constant
 /// `Duration` argument to ([`SchemaTy::Ticks`]); never negative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

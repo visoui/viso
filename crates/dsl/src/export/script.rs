@@ -1597,6 +1597,12 @@ fn native(path: &str, a: &[String]) -> Option<String> {
             .contains(&name)
             .then(|| format!("$.m.{name}({})", a.join(", ")));
     }
+    if let Some(name) = path.strip_prefix("viso::color::") {
+        let known = ["p3", "oklch", "linear", "alpha", "brightness"];
+        return known
+            .contains(&name)
+            .then(|| format!("$.c.{name}({})", a.join(", ")));
+    }
     Some(match path {
         "viso::time::now" => "(performance.now() / 1000)".to_owned(),
         "viso::text::upper" => format!("{}.toUpperCase()", arg(0)),

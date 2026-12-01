@@ -188,6 +188,66 @@ const $ = {
     sin: Math.sin, cos: Math.cos, tan: Math.tan, atan: Math.atan, atan2: Math.atan2,
     exp: Math.exp, log: Math.log, pow: Math.pow, hypot: Math.hypot,
   },
+  // `viso::color`: a `Color` packed as the native packs it, an sRGB one as
+  // its hex and one past sRGB as binary16 linear channels under bit 62.
+  c: {
+    pack(r, g, b, a) {
+      const A = BigInt(Math.round(Math.min(Math.max(a, 0), 1) * 255));
+      const within = (c) => c >= -0.0005 && c <= 1.0005;
+      if (within(r) && within(g) && within(b)) {
+        const enc = (c) => {
+          c = Math.min(Math.max(c, 0), 1);
+          return BigInt(Math.round((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255));
+        };
+        return (enc(r) << 24n) | (enc(g) << 16n) | (enc(b) << 8n) | A;
+      }
+      const f = new Float32Array(1), u = new Uint32Array(f.buffer);
+      const half = (v) => {
+        f[0] = v;
+        const bits = u[0], sign = (bits >>> 16) & 0x8000, e = ((bits >>> 23) & 255) - 112, m = bits & 0x7fffff;
+        if (Number.isNaN(v)) return 0x7e00n;
+        if (e >= 31) return BigInt(sign | 0x7bff);
+        if (e <= 0) {
+          if (e < -10) return BigInt(sign);
+          const shift = 14 - e;
+          return BigInt(sign | (((m | 0x800000) + (1 << (shift - 1))) >>> shift));
+        }
+        return BigInt(sign | Math.min(((e << 10) | (m >>> 13)) + ((m >>> 12) & 1), 0x7bff));
+      };
+      return (1n << 62n) | (A << 48n) | (half(b) << 32n) | (half(g) << 16n) | half(r);
+    },
+    // The linear channels and alpha a packed color holds.
+    open(v) {
+      if (BigInt.asUintN(64, v) & (1n << 62n)) {
+        const h = (s) => {
+          const x = Number(BigInt.asUintN(16, v >> s)), e = (x >> 10) & 31, m = x & 1023;
+          return (x & 32768 ? -1 : 1) * (e === 0 ? m * 2 ** -24 : (1 + m / 1024) * 2 ** (e - 15));
+        };
+        return [h(0n), h(16n), h(32n), Number(BigInt.asUintN(8, v >> 48n)) / 255];
+      }
+      const n = Number(BigInt.asUintN(32, v));
+      const dec = (b) => { const c = b / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+      return [dec(n >>> 24), dec((n >>> 16) & 255), dec((n >>> 8) & 255), (n & 255) / 255];
+    },
+    p3(r, g, b) {
+      const l = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      const [R, G, B] = [l(r), l(g), l(b)];
+      return $.c.pack(1.2249402 * R - 0.22494018 * G, -0.042056955 * R + 1.042057 * G,
+        -0.019637555 * R - 0.07863604 * G + 1.0982736 * B, 1);
+    },
+    oklch(L, C, H) {
+      const h = (H * Math.PI) / 180, a = C * Math.cos(h), b = C * Math.sin(h);
+      const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+      const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+      const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+      return $.c.pack(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s, 1);
+    },
+    linear: (r, g, b) => $.c.pack(r, g, b, 1),
+    alpha(c, a) { const [r, g, b] = $.c.open(c); return $.c.pack(r, g, b, a); },
+    brightness(c) { const [r, g, b] = $.c.open(c); return Math.max(r, g, b, 0); },
+  },
 };
 
 const number = (T, v) => {

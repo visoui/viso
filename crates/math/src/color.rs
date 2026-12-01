@@ -30,7 +30,7 @@
 //! `into_linear_premul()`; there is no implicit conversion and no ambiguous
 //! "just a float4" that could skip the transfer function.
 
-use crate::float::powf;
+use crate::float::{powf, round, sin_cos, sqrt};
 /// Linear-light, **premultiplied**-alpha RGBA — the canonical blend
 /// representation. RGB channels are already scaled by alpha, so channel values
 /// satisfy `0 <= rgb <= a` for in-gamut opaque-or-translucent colors (extended
@@ -90,6 +90,153 @@ impl LinearStraight {
             a: self.a,
         }
     }
+}
+
+/// The bit a [packed](LinearStraight::to_packed) color past sRGB carries.
+pub const PACKED_WIDE: i64 = 1 << 62;
+
+impl LinearStraight {
+    /// Whether every channel lies within sRGB's `[0, 1]`, give or take what
+    /// an 8-bit encoding rounds away.
+    #[inline]
+    pub fn in_srgb(self) -> bool {
+        let within = |c: f32| (-0.000_5..=1.000_5).contains(&c);
+        within(self.r) && within(self.g) && within(self.b)
+    }
+
+    /// The color as `.vs` values carry a `Color`, in an `I64`: one within
+    /// sRGB as its 8-bit encoding `0xRRGGBBAA`, the value a hex literal of it
+    /// is; one past sRGB (outside its gamut, or past SDR white) as
+    /// [`PACKED_WIDE`] over its alpha byte and its linear channels as
+    /// binary16, red lowest.
+    pub fn to_packed(self) -> i64 {
+        let alpha = round(self.a.clamp(0.0, 1.0) * 255.0) as i64;
+        if self.in_srgb() {
+            let byte = |c: f32| round(linear_to_srgb(c.clamp(0.0, 1.0)) * 255.0) as i64;
+            return byte(self.r) << 24 | byte(self.g) << 16 | byte(self.b) << 8 | alpha;
+        }
+        let half = |c: f32| i64::from(f32_to_f16(c));
+        PACKED_WIDE | alpha << 48 | half(self.b) << 32 | half(self.g) << 16 | half(self.r)
+    }
+
+    /// The color a [`to_packed`](Self::to_packed) value carries.
+    pub fn from_packed(v: i64) -> LinearStraight {
+        if v & PACKED_WIDE == 0 {
+            return Srgb::from_rgba32(v as u32).into_linear_straight();
+        }
+        let half = |at: u32| f16_to_f32((v >> at) as u16);
+        LinearStraight {
+            r: half(0),
+            g: half(16),
+            b: half(32),
+            a: ((v >> 48) & 0xff) as f32 / 255.0,
+        }
+    }
+
+    /// The color of OkLCh lightness `l` (`0` black to `1` white), chroma `c`
+    /// and hue `h` degrees, as CSS's `oklch()` names it; past sRGB where its
+    /// chroma reaches out of it.
+    pub fn oklch(l: f32, c: f32, h: f32, a: f32) -> LinearStraight {
+        let (sin, cos) = sin_cos(h.to_radians());
+        let [r, g, b] = oklab_to_linear_srgb([l, c * cos, c * sin]);
+        LinearStraight { r, g, b, a }
+    }
+
+    /// The color an sRGB display shows for it, mapped into sRGB as CSS Color 4
+    /// maps a color into a gamut: light past SDR white scaled down to it, then
+    /// its OkLCh chroma reduced, at its lightness and hue, until it is in
+    /// sRGB or clipping it moves it less than a just noticeable difference.
+    pub fn gamut_mapped(self) -> LinearStraight {
+        if self.in_srgb() {
+            return self;
+        }
+        let a = self.a;
+        let peak = self.r.max(self.g).max(self.b);
+        let scale = if peak > 1.0 { 1.0 / peak } else { 1.0 };
+        let rgb = [self.r * scale, self.g * scale, self.b * scale];
+        let clip = |c: [f32; 3]| c.map(|v| v.clamp(0.0, 1.0));
+        let [l, oa, ob] = linear_srgb_to_oklab(rgb);
+        if l >= 1.0 {
+            return LinearStraight::new(1.0, 1.0, 1.0, a);
+        }
+        if l <= 0.0 {
+            return LinearStraight::new(0.0, 0.0, 0.0, a);
+        }
+        let chroma = sqrt(oa * oa + ob * ob);
+        let at = |c: f32| {
+            let k = if chroma > 0.0 { c / chroma } else { 0.0 };
+            oklab_to_linear_srgb([l, oa * k, ob * k])
+        };
+        // How far clipping `c` moves it, in OkLab.
+        let off = |c: [f32; 3]| {
+            let [l1, a1, b1] = linear_srgb_to_oklab(c);
+            let [l2, a2, b2] = linear_srgb_to_oklab(clip(c));
+            sqrt((l1 - l2) * (l1 - l2) + (a1 - a2) * (a1 - a2) + (b1 - b2) * (b1 - b2))
+        };
+        const JND: f32 = 0.02;
+        let (mut lo, mut hi) = (0.0, chroma);
+        let mut best = clip(at(0.0));
+        for _ in 0..16 {
+            let mid = (lo + hi) * 0.5;
+            let c = at(mid);
+            if LinearStraight::new(c[0], c[1], c[2], a).in_srgb() {
+                lo = mid;
+                best = c;
+            } else if off(c) < JND {
+                lo = mid;
+                best = clip(c);
+            } else {
+                hi = mid;
+            }
+        }
+        let [r, g, b] = clip(best);
+        LinearStraight { r, g, b, a }
+    }
+}
+
+/// One `f32` as binary16, rounding to nearest and saturating to its largest
+/// finite value.
+fn f32_to_f16(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    let mantissa = bits & 0x7f_ffff;
+    if v.is_nan() {
+        return 0x7e00;
+    }
+    if exp >= 0x1f {
+        return sign | 0x7bff;
+    }
+    if exp <= 0 {
+        if exp < -10 {
+            return sign;
+        }
+        let m = mantissa | 0x80_0000;
+        let shift = (14 - exp) as u32;
+        let rounded = (m + (1 << (shift - 1))) >> shift;
+        return sign | rounded as u16;
+    }
+    let rounded = ((exp as u32) << 10 | mantissa >> 13) + ((mantissa >> 12) & 1);
+    sign | (rounded.min(0x7bff) as u16)
+}
+
+/// One binary16 as an `f32`.
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = u32::from(h & 0x8000) << 16;
+    let exp = u32::from(h >> 10) & 0x1f;
+    let mantissa = u32::from(h & 0x3ff);
+    let bits = match exp {
+        0 if mantissa == 0 => sign,
+        0 => {
+            // Subnormal: normalize it.
+            let shift = mantissa.leading_zeros() - 21;
+            let m = (mantissa << shift) & 0x3ff;
+            sign | ((113 - shift) << 23) | (m << 13)
+        }
+        0x1f => sign | 0x7f80_0000 | (mantissa << 13),
+        _ => sign | ((exp + 112) << 23) | (mantissa << 13),
+    };
+    f32::from_bits(bits)
 }
 
 impl LinearPremul {
@@ -418,6 +565,69 @@ pub enum ExtendMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packed_color_within_srgb_is_its_hex_and_one_past_it_keeps_its_channels() {
+        let red = Srgb::from_rgba32(0xff3366cc).into_linear_straight();
+        assert_eq!(red.to_packed(), 0xff3366cc);
+        let green = DisplayP3 {
+            r: 0.0,
+            g: 1.0,
+            b: 0.0,
+            a: 1.0,
+        }
+        .into_linear_straight();
+        let packed = green.to_packed();
+        assert_ne!(packed & PACKED_WIDE, 0);
+        let back = LinearStraight::from_packed(packed);
+        for (a, b) in [(back.r, green.r), (back.g, green.g), (back.b, green.b)] {
+            assert!((a - b).abs() < 1e-3, "{back:?} {green:?}");
+        }
+        let bright = LinearStraight::new(4.0, 2.0, 0.5, 0.5);
+        assert_eq!(
+            LinearStraight::from_packed(bright.to_packed()),
+            LinearStraight::new(4.0, 2.0, 0.5, 128.0 / 255.0)
+        );
+        for h in [0x0000, 0x0001, 0x03ff, 0x3c00, 0xbc00, 0x7bff, 0x3555] {
+            assert_eq!(f32_to_f16(f16_to_f32(h)), h, "{h:#x}");
+        }
+    }
+
+    #[test]
+    fn oklch_names_the_color_css_does_and_maps_into_srgb_keeping_its_hue() {
+        // `oklch(0.628 0.2577 29.23)` is sRGB's red.
+        let red = LinearStraight::oklch(0.627_955, 0.257_683, 29.233_885, 1.0);
+        assert!(
+            (red.r - 1.0).abs() < 2e-3 && red.g.abs() < 2e-3 && red.b.abs() < 2e-3,
+            "{red:?}"
+        );
+        // P3's green on an sRGB display: in it, still green, and lighter
+        // than black.
+        let green = DisplayP3 {
+            r: 0.0,
+            g: 1.0,
+            b: 0.0,
+            a: 1.0,
+        }
+        .into_linear_straight();
+        let mapped = green.gamut_mapped();
+        assert!(
+            mapped.in_srgb() && mapped.g > 0.8 && mapped.r < 0.3 && mapped.b < 0.3,
+            "{mapped:?}"
+        );
+        let hue = |c: LinearStraight| {
+            let [_, a, b] = linear_srgb_to_oklab([c.r, c.g, c.b]);
+            libm::atan2f(b, a)
+        };
+        assert!((hue(mapped) - hue(green)).abs() < 0.05);
+        // Twice SDR white is white; a color within sRGB is itself.
+        assert_eq!(
+            LinearStraight::new(2.0, 2.0, 2.0, 1.0).gamut_mapped(),
+            LinearStraight::new(1.0, 1.0, 1.0, 1.0)
+        );
+        let within = LinearStraight::new(0.2, 0.4, 0.6, 1.0);
+        assert_eq!(within.gamut_mapped(), within);
+    }
 
     #[test]
     fn oklab_holds_the_reference_values_and_comes_back() {

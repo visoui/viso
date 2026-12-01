@@ -2980,6 +2980,41 @@ impl Primitive {
         }
     }
 
+    /// It drawn as an sRGB display can show it: each color
+    /// [`extends_range`](Self::extends_range) looks at mapped into sRGB
+    /// ([`Rgba::gamut_mapped`]).
+    pub fn gamut_mapped(&self) -> Primitive {
+        let map = |c: &mut Rgba| *c = c.gamut_mapped();
+        let quad = |q: &mut Quad| {
+            map(&mut q.color);
+            map(&mut q.border.color);
+        };
+        let mut out = self.clone();
+        match &mut out {
+            Primitive::Quad(q) => quad(q),
+            Primitive::Quads(b) => {
+                let mut quads = b.quads.to_vec();
+                quads.iter_mut().for_each(quad);
+                b.quads = quads.into();
+            }
+            Primitive::AnalyticRRect(r) => map(&mut r.color),
+            Primitive::AnalyticEllipse(e) => map(&mut e.color),
+            Primitive::AnalyticCapsule(c) => map(&mut c.color),
+            Primitive::AnalyticLine(l) => map(&mut l.color),
+            Primitive::AnalyticShadow(s) => map(&mut s.color),
+            Primitive::GlyphRun(g) => map(&mut g.color),
+            Primitive::Gradient(g) => g.stops.iter_mut().for_each(|s| map(&mut s.color)),
+            Primitive::Path(p) => {
+                let p = &mut **p;
+                p.fill.iter_mut().for_each(map);
+                p.stroke.iter_mut().for_each(|s| map(&mut s.color));
+            }
+            Primitive::Border(b) => b.colors.iter_mut().for_each(map),
+            _ => {}
+        }
+        out
+    }
+
     /// What it draws, lowercase, for an inspector's readout.
     pub fn label(&self) -> &'static str {
         match self {

@@ -353,6 +353,34 @@ fn a_turn_out_of_the_screen_exports_as_a_3d_transform() {
     assert!(script.contains("P.vrotate("), "{script}");
 }
 
+const WIDE: &str = r#"
+import viso::color;
+
+export component Wide {
+    state bright = false;
+    view {
+        Column {
+            Text { width: 40dp; height: 20dp; background: color::p3(0.0, 1.0, 0.0); }
+            Text {
+                width: 40dp; height: 20dp
+                background: if bright { color::linear(2.0, 2.0, 2.0) } else { #ff0000 }
+                on click { bright = !bright; }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_color_past_srgb_exports_as_linear_srgb() {
+    let page = export(WIDE, false).unwrap();
+    assert!(
+        page.styles.contains("color(srgb-linear -0.2"),
+        "{}",
+        page.styles
+    );
+}
+
 const SHAKEN: &str = r#"
 export component Shaken {
     state ended = false;

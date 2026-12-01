@@ -497,6 +497,7 @@ impl Ty {
             SchemaTy::U64 => Ty::U64,
             SchemaTy::F32 => Ty::F32,
             SchemaTy::F64 => Ty::F64,
+            SchemaTy::Color => Ty::Color,
             SchemaTy::Duration | SchemaTy::Ticks => Ty::Duration,
             SchemaTy::String => Ty::String,
             SchemaTy::List(t) => Ty::List(inner(t)),

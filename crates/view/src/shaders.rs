@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use viso_behavior::Value;
 use viso_ende::{Decode, DecodeError, content_hash};
 use viso_ui::AssetBytes;
-use viso_ui::Srgb;
 use viso_ui::resource::ResourceId;
 use viso_ui::shader::{
     BrushLayout, BrushProgram, NativeKernel, PackedBrush, ParamKind, ParamValue,
@@ -209,7 +208,7 @@ fn param_value(kind: ParamKind, value: &Value) -> Option<ParamValue> {
         ParamKind::Vec2F32 => ParamValue::Vec2F32(lanes(value)?.try_into().ok()?),
         ParamKind::Vec3F32 => ParamValue::Vec3F32(lanes(value)?.try_into().ok()?),
         ParamKind::ColorLinear => {
-            let color = Srgb::from_rgba32(value.as_int()? as u32).into_linear_straight();
+            let color = viso_ui::Rgba::from_packed(value.as_int()?);
             ParamValue::ColorLinear([color.r, color.g, color.b, color.a])
         }
     })

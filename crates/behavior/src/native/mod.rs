@@ -81,7 +81,7 @@ pub use timers::Timers;
 pub use timers::sleep;
 pub use value::{
     Applied, Generic, ImageRef, KernelFn, LookRef, ModelRef, NativeData, NativeHandle,
-    NativeObject, NativeValue, Obj, SoundRef, Ticks, TypeArg, TypeKey, TypeKeys,
+    NativeObject, NativeValue, Obj, PackedColor, SoundRef, Ticks, TypeArg, TypeKey, TypeKeys,
 };
 pub use vector::{
     QUAT_PATH, Quat, VEC2_PATH, VEC3_PATH, VEC4_PATH, Vec2, Vec3, Vec4, axis_angle, compose, rotate,
@@ -202,6 +202,9 @@ pub enum SchemaTy {
     F32,
     /// `F64`.
     F64,
+    /// A `Color`: an `Int` holding a packed color
+    /// ([`LinearStraight::to_packed`](viso_math::LinearStraight::to_packed)).
+    Color,
     /// A `Duration`, in seconds.
     Duration,
     /// A `Duration` the compiler converts to whole ticks of the game's fixed
@@ -287,6 +290,7 @@ impl fmt::Display for SchemaTy {
             SchemaTy::U64 => f.write_str("U64"),
             SchemaTy::F32 => f.write_str("F32"),
             SchemaTy::F64 => f.write_str("F64"),
+            SchemaTy::Color => f.write_str("Color"),
             SchemaTy::Duration | SchemaTy::Ticks => f.write_str("Duration"),
             SchemaTy::String => f.write_str("String"),
             SchemaTy::List(t) => write!(f, "List<{t}>"),

@@ -133,7 +133,7 @@ fn field(value: &Value, at: usize) -> Option<&Value> {
 /// A theme field's value as CSS.
 fn token_value(value: &Value, token: Token) -> Option<String> {
     Some(match token {
-        Token::Color => color(value.as_int()? as u32),
+        Token::Color => color(value.as_int()?),
         Token::Dp => px(value.as_float()?),
         Token::Sp => sp(value.as_float()?),
         Token::Em => format!("{}em", number(value.as_float()?)),
@@ -157,9 +157,7 @@ pub(super) fn shadow(value: &Value) -> Option<String> {
     } else {
         ""
     };
-    let tint = tint
-        .as_int()
-        .map_or("transparent".to_owned(), |c| color(c as u32));
+    let tint = tint.as_int().map_or("transparent".to_owned(), color);
     Some(format!(
         "{inset}{} {} {} {} {tint}",
         px(dp(x)),
@@ -180,10 +178,7 @@ pub(super) fn background(value: &Value, asset: &mut dyn FnMut(u64, f64) -> Strin
         Value::List(list) => &list[..],
         _ => one,
     };
-    let paint = |v: &Value| {
-        v.as_int()
-            .map_or("transparent".to_owned(), |c| color(c as u32))
-    };
+    let paint = |v: &Value| v.as_int().map_or("transparent".to_owned(), color);
     let stops = |colors: &Value, at: &Value| {
         let list = |v: &Value| match v {
             Value::List(list) => list.to_vec(),
@@ -214,11 +209,11 @@ pub(super) fn background(value: &Value, asset: &mut dyn FnMut(u64, f64) -> Strin
     for (at, fill) in all.iter().enumerate() {
         let layer = match fill {
             Value::Int(c) if at == 0 => {
-                base = Some(color(*c as u32));
+                base = Some(color(*c));
                 continue;
             }
             Value::Int(c) => {
-                let c = color(*c as u32);
+                let c = color(*c);
                 format!("linear-gradient({c}, {c})")
             }
             Value::Agg(fill) => match (fill.tag, &fill.fields[..]) {
@@ -324,9 +319,7 @@ pub(super) fn text_shadow(value: &Value) -> String {
             let [x, y, blur, tint, _] = f else {
                 return None;
             };
-            let tint = tint
-                .as_int()
-                .map_or("transparent".to_owned(), |c| color(c as u32));
+            let tint = tint.as_int().map_or("transparent".to_owned(), color);
             Some(format!(
                 "{} {} {} {tint}",
                 px(dp(x)),
@@ -369,9 +362,7 @@ pub(super) fn backdrop(value: &Value) -> (String, String) {
     let [blur, saturation, tint, ..] = &agg.fields[..] else {
         return ("none".to_owned(), "transparent".to_owned());
     };
-    let tint = tint
-        .as_int()
-        .map_or("transparent".to_owned(), |c| color(c as u32));
+    let tint = tint.as_int().map_or("transparent".to_owned(), color);
     let saturation = saturation.as_float().unwrap_or(1.0).max(0.0);
     (
         format!(
@@ -463,7 +454,23 @@ pub(super) fn seconds(v: f64) -> String {
 }
 
 /// A packed sRGB `0xRRGGBBAA` color.
-pub(super) fn color(rgba: u32) -> String {
+pub(super) fn color(packed: i64) -> String {
+    if packed & viso_math::PACKED_WIDE != 0 {
+        // Past sRGB: its linear channels as they are, which a wide display
+        // shows and an sRGB one maps into its gamut.
+        let c = viso_math::LinearStraight::from_packed(packed);
+        let alpha = match c.a {
+            1.0 => String::new(),
+            a => format!(" / {}", number(f64::from(a))),
+        };
+        return format!(
+            "color(srgb-linear {} {} {}{alpha})",
+            number(f64::from(c.r)),
+            number(f64::from(c.g)),
+            number(f64::from(c.b))
+        );
+    }
+    let rgba = packed as u32;
     if rgba & 0xff == 0xff {
         format!("#{:06x}", rgba >> 8)
     } else {

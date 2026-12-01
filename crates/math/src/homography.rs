@@ -59,7 +59,11 @@ impl Homography {
             0.0
         };
         let turn = Homography {
-            cols: [[cb, 0.0, sb * k], [sb * sa, ca, -cb * sa * k], [0.0, 0.0, 1.0]],
+            cols: [
+                [cb, 0.0, sb * k],
+                [sb * sa, ca, -cb * sa * k],
+                [0.0, 0.0, 1.0],
+            ],
         };
         Homography::from_affine(&Affine2::translate(-origin.x, -origin.y))
             .then(&turn)
@@ -209,7 +213,11 @@ mod tests {
         let h = Homography::tilt(Vec2::new(40.0, 30.0), 0.4, -0.7, 250.0)
             .then(&Homography::from_affine(&Affine2::translate(5.0, -3.0)));
         let inv = h.invert().unwrap();
-        for p in [Vec2::new(0.0, 0.0), Vec2::new(80.0, 10.0), Vec2::new(33.0, 61.0)] {
+        for p in [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(80.0, 10.0),
+            Vec2::new(33.0, 61.0),
+        ] {
             assert!(near(inv.apply(h.apply(p).unwrap()).unwrap(), p));
         }
         let by = Vec2::new(7.0, 9.0);

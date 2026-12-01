@@ -102,3 +102,29 @@ fn a_color_past_srgb_is_kept_and_asks_for_the_range() {
     r.upload(&mut gpu, &frame[..0]);
     assert!(!r.wants_extended_range());
 }
+
+#[test]
+fn an_srgb_surface_shows_a_color_past_it_mapped_into_it() {
+    let green = Rgba::new(-0.2253, 1.0420, -0.0786, 1.0);
+    let frame = [Primitive::Quad(Quad {
+        rect: Rect::new(0.0, 0.0, W as f32, H as f32),
+        color: green,
+        radius: 0.0,
+        border: Border::NONE,
+    })];
+    let mut gpu = CpuRaster::new();
+    let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+    let mut r = Renderer::for_surface(&mut gpu, surface);
+    r.upload(&mut gpu, &frame);
+    assert!(r.wants_extended_range(), "it still asks for the range");
+    r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
+    let px = gpu.read_pixels_bgra8(surface);
+    let want = green.gamut_mapped();
+    let e = viso_gpu::srgb::encode;
+    let at = &px[(8 * W as usize + 8) * 4..][..3];
+    let expect = [e(want.b), e(want.g), e(want.r)];
+    assert!(
+        at.iter().zip(expect).all(|(a, b)| a.abs_diff(b) <= 1),
+        "{at:?} {expect:?}"
+    );
+}

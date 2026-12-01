@@ -3684,9 +3684,23 @@ impl Renderer {
         self.marks.clear();
         self.root_context = self.emit_context();
         self.extended = false;
+        let narrow = !self.color_domain().requires_extended_range();
+        let mut mapped;
         for (prim_index, prim) in primitives.iter().enumerate() {
             self.scene.source = prim_index as u32;
-            self.extended |= prim.extends_range();
+            // A color past sRGB drawn into an sRGB surface is mapped into it,
+            // its hue kept, not clipped channel by channel.
+            let prim = if prim.extends_range() {
+                self.extended = true;
+                if narrow {
+                    mapped = prim.gamut_mapped();
+                    &mapped
+                } else {
+                    prim
+                }
+            } else {
+                prim
+            };
             let (clip, target, origin) = self.active();
             // The group opacity the Effect Planner pushed into this primitive's
             // ancestors. `1.0` — the steady state everywhere outside a

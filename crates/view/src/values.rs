@@ -58,8 +58,8 @@ use viso_ui::{
     AssetFit, Border, BorderAlign, BorderLook, BorderStyle, BuildCx, CheckMark, CheckShape,
     CornerShape, CursorIcon, Easing, FieldLook, FieldSeed, FontSize, InputKind, LiveRegion,
     LookValue, NodeId, NodeStore, NumberFormat, PageTransition, ProgressShape, QrCode, QrEcc, Rgba,
-    Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, Srgb, StateId,
-    StructureCx, TextRequest, TextSpan, Timing, Vec2, focus_node, number_kind,
+    Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, StateId, StructureCx,
+    TextRequest, TextSpan, Timing, Vec2, focus_node, number_kind,
 };
 use viso_ui::{AssetOrigin, AssetSource};
 
@@ -2458,8 +2458,8 @@ fn show_picker(
     alpha: bool,
     wheel: bool,
 ) {
-    let held = value.as_int().map(|c| c as u32);
-    let at = |c: u32| Srgb::from_rgba32(c).into_linear_straight();
+    let held = value.as_int();
+    let at = Rgba::from_packed;
     let built = match parts.as_ref().filter(|p| p.live(node, cx.store)) {
         Some(Parts::Picker(built)) => {
             built.configure(cx, alpha, wheel);
@@ -2502,7 +2502,7 @@ fn show_picker(
         }
     };
     if let Some(held) = held
-        && rgba32(built.color(cx)) != held
+        && built.color(cx).to_packed() != held
     {
         built.show_color(cx, at(held));
     }
@@ -3240,10 +3240,11 @@ fn dp(value: &Value) -> f32 {
         .map_or(0.0, |v| v as f32)
 }
 
-/// A `Color` value (sRGB `0xRRGGBBAA`) as a fill, transparent for `None`.
+/// A `Color` value (sRGB `0xRRGGBBAA`, or one past sRGB packed wide) as a
+/// fill, transparent for `None`.
 pub(crate) fn color(value: &Value) -> Rgba {
     match value.as_int() {
-        Some(rgba) => Srgb::from_rgba32(rgba as u32).into_linear_straight(),
+        Some(packed) => Rgba::from_packed(packed),
         None => Rgba::TRANSPARENT,
     }
 }

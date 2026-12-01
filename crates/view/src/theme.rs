@@ -124,11 +124,11 @@ pub fn palette(theme: &Value) -> Option<Palette> {
     let Value::Agg(colors) = theme.fields.first()? else {
         return None;
     };
-    let mut srgb = [0u32; 14];
-    for (at, color) in srgb.iter_mut().zip(colors.fields.iter()) {
-        *at = u32::try_from(color.as_int()?).ok()?;
+    let mut base = [viso_ui::Rgba::TRANSPARENT; 14];
+    for (at, color) in base.iter_mut().zip(colors.fields.iter()) {
+        *at = viso_ui::Rgba::from_packed(color.as_int()?);
     }
-    (colors.fields.len() == 14).then(|| Palette::from_srgb(srgb))
+    (colors.fields.len() == 14).then(|| Palette::from_base(base))
 }
 
 /// A theme's `typography.base_size` and `typography.family`; a value of the

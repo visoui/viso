@@ -27,6 +27,7 @@ use crate::float::FloatMath as _;
 pub const STANDARD_NAMES: &[(&str, &str)] = &[
     ("viso::text", "TEXT"),
     ("viso::math", "MATH"),
+    ("viso::color", "COLOR"),
     ("viso::time", "TIME"),
     ("viso::clipboard", "CLIPBOARD"),
     ("viso::appearance", "APPEARANCE"),
@@ -54,6 +55,7 @@ pub fn standard_name(path: &str) -> Option<&'static str> {
 pub static STANDARD: &[&NativeLibrary] = &[
     &TEXT,
     &MATH,
+    &COLOR,
     &TIME,
     &CLIPBOARD,
     &APPEARANCE,
@@ -81,6 +83,63 @@ pub static TEXT: NativeLibrary = NativeLibrary {
             Ok(text.contains(&part))
         })
         .pure(),
+    ],
+    types: &[],
+    traits: &[],
+    derives: &[],
+    widgets: &[],
+    session: None,
+};
+
+/// Colors past what a hex literal names: Display P3's wider gamut and light
+/// past SDR white. Each is an ordinary `Color`; a display that cannot show
+/// it maps it into what it can, its hue kept, and a window showing one draws
+/// into an extended-range surface while it does.
+pub static COLOR: NativeLibrary = NativeLibrary {
+    path: "viso::color",
+    version: 1,
+    functions: &[
+        // Display P3 channels in `[0, 1]`, sRGB-encoded, as CSS's
+        // `color(display-p3 r g b)`.
+        crate::native!(fn "p3" |_cx, r: f32, g: f32, b: f32| -> super::PackedColor {
+            Ok(super::PackedColor::of(
+                viso_math::DisplayP3 { r, g, b, a: 1.0 }.into_linear_straight(),
+            ))
+        })
+        .pure()
+        .realtime_safe(),
+        // OkLCh lightness `[0, 1]`, chroma and hue in degrees, as CSS's
+        // `oklch(l c h)`.
+        crate::native!(fn "oklch" |_cx, l: f32, c: f32, h: f32| -> super::PackedColor {
+            Ok(super::PackedColor::of(viso_math::LinearStraight::oklch(l, c, h, 1.0)))
+        })
+        .pure()
+        .realtime_safe(),
+        // Linear sRGB channels, unbounded: `1` is SDR white, `2` twice as
+        // bright, a negative one outside sRGB's gamut.
+        crate::native!(fn "linear" |_cx, r: f32, g: f32, b: f32| -> super::PackedColor {
+            Ok(super::PackedColor::of(viso_math::LinearStraight::new(r, g, b, 1.0)))
+        })
+        .pure()
+        .realtime_safe(),
+        // `color` at opacity `a`, `[0, 1]`.
+        crate::native!(fn "alpha" |_cx, color: super::PackedColor, a: f32| -> super::PackedColor {
+            let c = color.color();
+            Ok(super::PackedColor::of(viso_math::LinearStraight {
+                a: a.clamp(0.0, 1.0),
+                ..c
+            }))
+        })
+        .pure()
+        .realtime_safe(),
+        // How much brighter than SDR white its brightest channel is: `1` for
+        // every color a hex literal names.
+        crate::native!(fn "brightness" |_cx, color: super::PackedColor| -> f32 {
+            let c = color.color();
+            Ok(c.r.max(c.g).max(c.b).max(0.0))
+        })
+        .pure()
+        .realtime_safe(),
     ],
     types: &[],
     traits: &[],

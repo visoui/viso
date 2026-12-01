@@ -141,3 +141,59 @@ fn an_sp_radius_follows_the_text_scale_and_a_reload_reshapes_the_box() {
     assert_eq!(card_again, card, "kept");
     assert_eq!(shape(&rt, card).0, 8.0);
 }
+
+const WIDE: &str = r##"
+import viso::color;
+
+export component Wide {
+    state bright = false;
+    view {
+        Column {
+            Column { width: 10dp; height: 10dp; background: color::p3(0.0, 1.0, 0.0); }
+            Column {
+                width: 10dp; height: 10dp
+                background: if bright { color::linear(2.0, 2.0, 2.0) } else { color::oklch(0.627955, 0.257683, 29.233885) }
+                on click { bright = !bright; }
+            }
+            Column { width: 10dp; height: 10dp; background: color::alpha(#ff0000, 0.5); }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_color_past_srgb_reaches_its_box_in_every_target() {
+    let p3 = viso_math::DisplayP3 {
+        r: 0.0,
+        g: 1.0,
+        b: 0.0,
+        a: 1.0,
+    }
+    .into_linear_straight();
+    let near = |a: Rgba, b: Rgba| {
+        [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+            .iter()
+            .all(|(x, y)| (x - y).abs() < 2e-3)
+    };
+    for mut rt in [Rt::mount(WIDE), Rt::packaged(WIDE)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let root = rt.root.expect("mounted");
+        let [green, red, half] = rt.children(root)[..] else {
+            panic!("three boxes");
+        };
+        let fill = |rt: &Rt, n| rt.store.style(n).fill;
+        assert!(near(fill(&rt, green), p3), "{:?}", fill(&rt, green));
+        assert!(fill(&rt, green).r < -0.2, "outside sRGB");
+        // `oklch` names sRGB's red, which packs as its hex does.
+        assert_eq!(fill(&rt, red), rgba(0xff0000ff));
+        assert_eq!(fill(&rt, half), rgba(0xff000080));
+        rt.click_at(5.0, 15.0);
+        rt.frame();
+        assert_eq!(
+            fill(&rt, red),
+            Rgba::new(2.0, 2.0, 2.0, 1.0),
+            "twice SDR white"
+        );
+    }
+}

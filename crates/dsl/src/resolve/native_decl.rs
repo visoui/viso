@@ -459,6 +459,7 @@ impl ModuleCx<'_> {
             "U64" => simple(SchemaTy::U64),
             "F32" => simple(SchemaTy::F32),
             "F64" => simple(SchemaTy::F64),
+            "Color" => simple(SchemaTy::Color),
             "Duration" => simple(SchemaTy::Duration),
             "String" => simple(SchemaTy::String),
             "Unit" => simple(SchemaTy::Unit),
