@@ -66,7 +66,7 @@ use crate::text_position::GlyphId;
 /// representation, and the resolution / size bucket it was resolved into. Color
 /// glyphs quantize to a size bucket; scalable representations carry their
 /// resolution bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlyphKey {
     pub face: FontFaceId,
     pub glyph: GlyphId,
@@ -85,6 +85,22 @@ pub struct GlyphKey {
     /// ([`crate::HintedSize`]). Only A8 coverage drawn texel for pixel is
     /// fitted.
     pub hint: bool,
+}
+
+impl core::hash::Hash for GlyphKey {
+    /// Two words, the fields packed: the glyph it names, then how it is
+    /// drawn. A hasher that folds a word at a time does it twice, where a
+    /// field at a time would be seven.
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        let glyph =
+            u64::from(self.face.0) << 32 | u64::from(self.glyph.0) << 16 | u64::from(self.bucket);
+        let look = (self.kind as u64) << 24
+            | u64::from(self.phase) << 16
+            | u64::from(self.ink) << 8
+            | u64::from(self.hint);
+        state.write_u64(glyph);
+        state.write_u64(look);
+    }
 }
 
 /// The horizontal subpixel phases an A8 coverage glyph is rasterized at.

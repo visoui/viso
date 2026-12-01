@@ -154,14 +154,18 @@ pub(crate) fn bucket(px: f32, scale: f32) -> u16 {
 }
 
 /// The subpixel phases a coverage glyph of `ppem` device pixels steps its
-/// pen by: a quarter pixel on a low-density display at a small size, where a
-/// whole-pixel step shows in the spacing; whole pixels on a dense one. Only
-/// a build that rasterizes can make a phase its pages did not bake.
-pub(crate) fn subpixel_phases(dpi: f32, ppem: u16) -> u8 {
-    if cfg!(feature = "rasterizer") && dpi < 2.0 && ppem < 20 {
-        viso_text::SUBPIXEL_PHASES
-    } else {
-        1
+/// pen by: enough that two glyphs' spacing is off by at most 1/64 em — a
+/// quarter pixel under 32 px, a half under 64, whole pixels from there — so
+/// spacing is as even at every size on every density. Only a build that
+/// rasterizes can make a phase its pages did not bake.
+pub(crate) fn subpixel_phases(ppem: u16) -> u8 {
+    if !cfg!(feature = "rasterizer") {
+        return 1;
+    }
+    match ppem {
+        0..32 => viso_text::SUBPIXEL_PHASES,
+        32..64 => 2,
+        _ => 1,
     }
 }
 
@@ -342,8 +346,6 @@ pub(crate) struct LayoutJob {
     /// every glyph not yet rasterized at its bucket, at the phase its pen
     /// lands on, comes back with the lines.
     pub(crate) px: f32,
-    /// The device pixels per logical pixel, which choose the phases.
-    pub(crate) dpi: f32,
     /// The inks its coverage is smoothed for.
     pub(crate) inks: Inks,
     /// Its coverage is fitted to the pixel grid ([`hinted`]).
@@ -1131,7 +1133,7 @@ impl WorkerState {
             }
             let scale = style.scale;
             let px = bucket(job.px, scale);
-            let phases = subpixel_phases(job.dpi, px);
+            let phases = subpixel_phases(px);
             let mut pen = run.visual_inline_range.0;
             // A run's glyphs mostly share an ink: its key is found once.
             let mut ink = (u8::MAX, 0);

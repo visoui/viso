@@ -1869,7 +1869,7 @@ impl TextShaper {
                     continue;
                 }
                 let mut pen = run.visual_inline_range.0;
-                let phases = subpixel_phases(placing.dpi, look.bucket);
+                let phases = subpixel_phases(look.bucket);
                 // A run's glyphs mostly share an ink: its key is found once.
                 let mut ink = (u8::MAX, 0);
                 let (from, to) = run.logical_range;
@@ -3126,7 +3126,6 @@ impl TextShaper {
                 direction: target.direction,
                 full: std::mem::take(&mut entry.full),
                 px: entry.placing.font_size * entry.placing.dpi,
-                dpi: entry.placing.dpi,
                 inks: entry.placing.inks.clone(),
                 hint: entry.placing.hint,
                 // A node with nothing drawn yet shows a hole until it lands.
@@ -6800,6 +6799,23 @@ mod tests {
         drain(&mut shaper, &mut gpu);
         dense(&mut shaper, &mut gpu);
         assert!(drawn_keys(&shaper, slot(1)).iter().all(|k| !k.hint));
+    }
+
+    /// A pen steps finely enough that two glyphs' spacing is off by at most
+    /// 1/64 em at every size, quarter pixels at the finest, and no finer
+    /// than that takes.
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn subpixel_phases_keep_spacing_within_a_64th_of_an_em() {
+        for ppem in 1..=256u16 {
+            let n = u32::from(subpixel_phases(ppem));
+            let ppem = u32::from(ppem);
+            assert!(
+                n == u32::from(viso_text::SUBPIXEL_PHASES) || n * ppem >= 64,
+                "{ppem} px steps by 1/{n}"
+            );
+            assert!(n == 1 || n / 2 * ppem < 64, "{ppem} px steps by 1/{n}");
+        }
     }
 
     fn spanned(text: &str, spans: Vec<viso_ui::TextSpan>) -> TextRequest {
