@@ -1465,6 +1465,7 @@ mod tests {
                     rect: rect(i as f32 * 5.0, 4.0),
                     uv: rect(0.0, 0.5),
                     turn: 0.0,
+                    grow: 0.0,
                 })
                 .collect(),
             atlas: TextureId::new(1),

@@ -287,6 +287,7 @@ mod tests {
             rect: viso_render::Rect::new(x, y, 8.0, 10.0),
             uv: viso_render::Rect::new(0.0, 0.0, 1.0, 1.0),
             turn: 0.0,
+            grow: 0.0,
         }
     }
 

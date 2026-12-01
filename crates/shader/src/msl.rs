@@ -969,7 +969,8 @@ mod tests {
                 "uv_pos",
                 "uv_size",
                 "color",
-                "turn"
+                "turn",
+                "grow"
             ]
         );
         assert_three_legs_agree(GLYPHRUN_MSL(), &glyphrun_schema(), &ir_names);

@@ -1841,6 +1841,11 @@ pub struct GlyphInstanceData {
     /// clockwise on screen; `0` draws it upright. Text set along a path or
     /// moved glyph by glyph turns each one.
     pub turn: f32,
+    /// The font smoothing a field glyph grows by, in points at its layout's
+    /// size: on screen it grows by this, scaled as the glyph is, at most
+    /// 0.3 device pixels, and moves up as far. `0` draws the bare glyph;
+    /// coverage is grown as it is rasterized, and curves draw bare.
+    pub grow: f32,
 }
 
 /// Which representation a [`GlyphRunDraw`]'s atlas holds, and therefore which
@@ -1960,6 +1965,7 @@ impl GlyphRunDraw {
             uv_size: [glyph.uv.w, glyph.uv.h],
             color: [self.color.r, self.color.g, self.color.b, self.color.a],
             turn: turn_of(glyph.turn),
+            grow: glyph.grow,
         }
     }
 
@@ -3294,7 +3300,7 @@ pub struct AdvancedBlendInstance {
 /// exact per-pixel coverage (the single-channel A8 atlas's R channel), which the
 /// shader multiplies the run color by directly — no decode factor. `color` is a
 /// **straight** (non-premultiplied) linear RGBA; the shader premultiplies.
-/// `#[repr(C)]` with only 8-byte `[f32; 2]`/`[f32; 4]` fields, so the derive's
+/// `#[repr(C)]` with `f32` arrays and one trailing `f32`, so the derive's
 /// `offset_of!`-based layout has no padding surprises.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
@@ -3312,6 +3318,9 @@ pub struct GlyphInstance {
     /// The glyph's turn about its rect's centre, `(cos, sin)`; `(1, 0)`
     /// upright.
     pub turn: [f32; 2],
+    /// The font smoothing a field glyph grows by
+    /// ([`GlyphInstanceData::grow`]).
+    pub grow: f32,
 }
 
 impl GlyphInstance {
@@ -5836,6 +5845,7 @@ mod tests {
                 h: 0.4,
             },
             turn: 0.0,
+            grow: 0.0,
         };
         let inst = run.instance(&glyph);
         assert_eq!(inst.rect_pos, [5.0, 6.0]);

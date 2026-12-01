@@ -1124,6 +1124,7 @@ mod tests {
                     h: 0.1,
                 },
                 turn: 0.0,
+                grow: 0.0,
             }]
             .into(),
             origin: crate::Point::ZERO,

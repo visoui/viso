@@ -1613,6 +1613,7 @@ mod tests {
                     rect: Rect::new(60.0, 3.0, 8.0, 10.0),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                     turn: 0.0,
+                    grow: 0.0,
                 }]
                 .into(),
                 atlas: TextureId::new(7),
@@ -1713,6 +1714,7 @@ mod tests {
                         h: 1.0,
                     },
                     turn: 0.0,
+                    grow: 0.0,
                 }]
                 .into(),
                 atlas: TextureId::new(7),
@@ -1844,6 +1846,7 @@ mod tests {
                         h: 1.0,
                     },
                     turn: 0.0,
+                    grow: 0.0,
                 }]
                 .into(),
                 atlas: TextureId::new(7),
@@ -2001,6 +2004,7 @@ mod tests {
                         h: 0.1,
                     },
                     turn: 0.0,
+                    grow: 0.0,
                 }]
                 .into(),
                 atlas: TextureId::new(3),
@@ -2019,6 +2023,7 @@ mod tests {
                         h: 0.125,
                     },
                     turn: 0.0,
+                    grow: 0.0,
                 }],
                 color_atlas: Some(TextureId::new(5)),
                 color: RED,
@@ -2124,6 +2129,7 @@ mod tests {
                         h: 0.1,
                     },
                     turn: 0.0,
+                    grow: 0.0,
                 }]
                 .into(),
                 atlas: TextureId::new(3),

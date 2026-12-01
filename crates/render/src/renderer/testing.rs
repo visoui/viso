@@ -156,6 +156,7 @@ pub(super) fn kinds(texture: viso_gpu::TextureId, t: f32) -> Vec<Primitive> {
                     rect: rect(30.0 + i as f32 * 6.0, 50.0, 5.0, 8.0),
                     uv: rect(0.0, 0.0, 0.5, 0.5),
                     turn: 0.0,
+                    grow: 0.0,
                 })
                 .collect(),
             origin: crate::Point::ZERO,

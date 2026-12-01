@@ -59,6 +59,7 @@ fn curve_run(gpu: &mut CpuRaster, text: &str, px_per_em: f32, origin: [f32; 2]) 
                 h: 0.0,
             },
             turn: 0.0,
+            grow: 0.0,
         }]
         .into(),
         atlas: atlas.texture(),

@@ -233,6 +233,7 @@ mod tests {
                     rect: Rect::new(2.0, 3.0, 8.0, 10.0),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                     turn: 0.0,
+                    grow: 0.0,
                 }]
                 .into(),
                 atlas: TextureId::new(7),

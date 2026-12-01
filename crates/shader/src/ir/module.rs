@@ -855,6 +855,7 @@ pub fn glyphrun_ir() -> ShaderIr {
         IrField::new("uv_size", IrType::F32X2),
         IrField::new("color", IrType::F32X4),
         IrField::new("turn", IrType::F32X2),
+        IrField::new("grow", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -893,12 +894,14 @@ pub fn mtsdf_ir() -> ShaderIr {
         IrField::new("uv_size", IrType::F32X2),
         IrField::new("color", IrType::F32X4),
         IrField::new("turn", IrType::F32X2),
+        IrField::new("grow", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
         Varying::new("uv", IrType::F32X2, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
+        Varying::new("grow", IrType::F32, " [[flat]]", ""),
     ];
     ShaderIr {
         kind: PrimitiveKind::Mtsdf,
@@ -929,6 +932,7 @@ pub fn curves_ir() -> ShaderIr {
         IrField::new("uv_size", IrType::F32X2),
         IrField::new("color", IrType::F32X4),
         IrField::new("turn", IrType::F32X2),
+        IrField::new("grow", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -5164,6 +5168,19 @@ float2 turned = pixel + float2(off.x * (turn.x - 1.0) - off.y * turn.y,
 
 float2 vp = float2(u.viewport);
 float2 at = float2(u.axis_x) * turned.x + float2(u.axis_y) * turned.y + float2(u.shift);
+
+// Font smoothing grows the glyph by its radius on screen, at most 0.3 device
+// pixels, and moves it up as far: the bottom edge stays where it was. Device
+// pixels a point spans: the root mean square of the place's reach, as
+// `view_aa` reads it.
+float2 ax = float2(u.axis_x);
+float2 ay = float2(u.axis_y);
+float4 dn = float4(u.density);
+float2 gx = float2(ay.y, -ax.y) * dn.z;
+float2 gy = float2(-ay.x, ax.x) * dn.w;
+float px_per_pt = abs(ax.x * ay.y - ax.y * ay.x) * rsqrt(0.5 * (dot(gx, gx) + dot(gy, gy)));
+float grow = min(inst.grow * px_per_pt, 0.3);
+at.y = at.y - grow * dn.w;
 float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
                     1.0 - at.y / vp.y * 2.0);
 
@@ -5171,6 +5188,7 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.color = float4(inst.color);
+out.grow = grow;
 return out;";
 
 const MTSDF_FRAGMENT_BODY: &str = "\
@@ -5190,7 +5208,15 @@ float distance_range = 4.0;
 float2 texels = float2(float(tex.get_width()), float(tex.get_height()));
 float per_px = 0.5 * (length(dfdx(in.uv) * texels) + length(dfdy(in.uv) * texels));
 float px_range = distance_range / max(per_px, 1e-6);
-float cov = ink_coverage(clamp((sd - 0.5) * px_range + 0.5, 0.0, 1.0), in.color.rgb);
+float d = (sd - 0.5) * px_range;
+
+// Smoothing moves each piece of the outline to a corner of a square the
+// radius across, so an edge reaches out by the square's extent along its
+// normal, read off the field's screen derivatives: the radius across an
+// upright or level edge, 1.41 of it across a diagonal.
+float2 g = float2(dfdx(sd), dfdy(sd));
+float reach = (abs(g.x) + abs(g.y)) * rsqrt(max(dot(g, g), 1e-20));
+float cov = ink_coverage(clamp(d + 0.5 + in.grow * reach, 0.0, 1.0), in.color.rgb);
 float a = in.color.a * cov;
 return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 

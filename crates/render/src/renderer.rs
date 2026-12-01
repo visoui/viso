@@ -3244,6 +3244,7 @@ impl Renderer {
             uv_size,
             color: [fill.r, fill.g, fill.b, fill.a],
             turn: [1.0, 0.0],
+            grow: 0.0,
         };
         let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
         self.scene.ingest_glyph_run(
@@ -8514,6 +8515,7 @@ mod tests {
                             rect: Rect::new(2.0 + g as f32 * 5.0, y + 1.0, 4.0, 5.0),
                             uv,
                             turn: 0.0,
+                            grow: 0.0,
                         })
                         .collect(),
                     origin: crate::Point::ZERO,
@@ -8601,6 +8603,7 @@ mod tests {
                             rect: Rect::new(2.0 + g as f32 * 5.0, y + 1.0, 4.0, 5.0),
                             uv,
                             turn: 0.0,
+                            grow: 0.0,
                         })
                         .collect(),
                     atlas,

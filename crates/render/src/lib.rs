@@ -259,6 +259,7 @@ pub fn test_glyphs(origin: [f32; 2], font_size: f32) -> TestGlyphs {
                     },
                     uv,
                     turn: 0.0,
+                    grow: 0.0,
                 });
             }
             pen_x += g.x_advance * font_size;

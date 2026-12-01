@@ -46,7 +46,15 @@ pub fn smoothing_radius(px_per_em: f32, ink: u8) -> f32 {
 /// macOS's smoothing radius: `px_per_em · (0.0058 + 0.0025 · step)`, at most
 /// `0.3` px.
 fn step_radius(px_per_em: f32, step: u8) -> f32 {
-    (px_per_em * (0.0058 + 0.0025 * f32::from(step.min(4)))).min(0.3)
+    (px_per_em * smoothing_growth(step)).min(0.3)
+}
+
+/// The radius font smoothing grows a glyph by in ink step `step`, in em
+/// before the cap: a glyph drawn at a size the radius is not fixed for (a
+/// distance field scaled on screen) grows by this times its size on screen,
+/// at most 0.3 device pixels.
+pub fn smoothing_growth(step: u8) -> f32 {
+    0.0058 + 0.0025 * f32::from(step.min(4))
 }
 
 #[cfg(test)]

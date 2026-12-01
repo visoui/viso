@@ -2440,12 +2440,16 @@ impl TextShaper {
                         },
                         uv,
                         turn: 0.0,
+                        grow: 0.0,
                     });
                     continue;
                 }
             }
 
             let key = representation_key(&glyph, representation, base);
+            let color = paint
+                .and_then(|spans| spans.get(usize::from(glyph.paint)))
+                .and_then(|span| span.color);
             let quad = if curves {
                 // The glyph's ink box, an em the glyph's size in logical px,
                 // reached past by the margin; the quad names the block's row.
@@ -2468,13 +2472,25 @@ impl TextShaper {
                             h: 0.0,
                         },
                         turn: 0.0,
+                        grow: 0.0,
                     }
                 })
             } else if fields {
                 // The field spans its texels at the size it was generated
                 // for; the glyph's em, in logical px, scales it to its own.
+                let em = f32::from(glyph.bucket) / dpi_factor;
+                // Smoothed as its coverage would be: by its ink, scaled with
+                // it on screen.
+                let grow = if self.smoothing {
+                    let ink = color.unwrap_or(request.color);
+                    em * viso_text::smoothing_growth(viso_text::smoothing_ink([
+                        ink.r, ink.g, ink.b,
+                    ]))
+                } else {
+                    0.0
+                };
                 self.field_uv.get(&key).map(|placement| {
-                    let t = f32::from(glyph.bucket) / dpi_factor / placement.px_per_em;
+                    let t = em / placement.px_per_em;
                     GlyphInstanceData {
                         rect: Rect {
                             x: glyph.origin[0] + placement.left * t,
@@ -2484,6 +2500,7 @@ impl TextShaper {
                         },
                         uv: placement.uv,
                         turn: 0.0,
+                        grow,
                     }
                 })
             } else {
@@ -2533,6 +2550,7 @@ impl TextShaper {
                                 },
                                 uv,
                                 turn: 0.0,
+                                grow: 0.0,
                             }
                         }
                         None => {
@@ -2548,6 +2566,7 @@ impl TextShaper {
                                 },
                                 uv,
                                 turn: 0.0,
+                                grow: 0.0,
                             }
                         }
                     },
@@ -2560,9 +2579,6 @@ impl TextShaper {
                 whole &= blank;
                 continue;
             };
-            let color = paint
-                .and_then(|spans| spans.get(usize::from(glyph.paint)))
-                .and_then(|span| span.color);
             if color != ink {
                 if !glyphs.is_empty() {
                     inks.push(InkRun {

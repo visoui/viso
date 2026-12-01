@@ -95,6 +95,7 @@ fn glyph_run(atlas: TextureId, glyphs: u32, y: f32) -> Primitive {
                     h: 0.125,
                 },
                 turn: 0.0,
+                grow: 0.0,
             })
             .collect(),
         atlas,

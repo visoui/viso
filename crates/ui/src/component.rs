@@ -11821,6 +11821,7 @@ mod tests {
                         h: 1.0,
                     },
                     turn: 0.0,
+                    grow: 0.0,
                 }]
                 .into(),
                 atlas: TextureId::new(1),

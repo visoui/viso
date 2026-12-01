@@ -35,7 +35,7 @@ use viso_render::{
 };
 use viso_text::{
     Direction, FontFaceId, FontRevision, MtsdfGenerator, MtsdfGlyph, MtsdfRequest, Shaper,
-    rasterize_coverage,
+    rasterize_coverage_smoothed, smoothing_growth,
 };
 
 /// The same embedded ASCII-subset face the A8 golden scene uses, so the two
@@ -69,7 +69,7 @@ fn glyph_id() -> viso_text::GlyphId {
 
 /// Generate the MTSDF field for [`GLYPH`] at [`BUCKET`], pack it into a fresh
 /// atlas, and upload that atlas as a `Rgba8Data` texture.
-fn mtsdf_run(gpu: &mut CpuRaster, at_px_per_em: f32, origin: [f32; 2]) -> GlyphRunDraw {
+fn mtsdf_run<B: GpuBackend>(gpu: &mut B, at_px_per_em: f32, origin: [f32; 2]) -> GlyphRunDraw {
     let mut generator = MtsdfGenerator::default();
     let mut field = Vec::new();
     let meta: MtsdfGlyph = generator
@@ -115,6 +115,7 @@ fn mtsdf_run(gpu: &mut CpuRaster, at_px_per_em: f32, origin: [f32; 2]) -> GlyphR
             },
             uv,
             turn: 0.0,
+            grow: 0.0,
         }]
         .into(),
         atlas: texture,
@@ -132,8 +133,21 @@ fn coverage_run(
     at_px_per_em: f32,
     origin: [f32; 2],
 ) -> GlyphRunDraw {
-    let bitmap = rasterize_coverage(FONT, 0, glyph_id().0, raster_px_per_em)
-        .expect("the subset face rasterizes");
+    smoothed_coverage_run(gpu, raster_px_per_em, at_px_per_em, origin, 0.0)
+}
+
+/// [`coverage_run`] of the glyph grown by `radius` device pixels as font
+/// smoothing grows it.
+fn smoothed_coverage_run(
+    gpu: &mut CpuRaster,
+    raster_px_per_em: f32,
+    at_px_per_em: f32,
+    origin: [f32; 2],
+    radius: f32,
+) -> GlyphRunDraw {
+    let bitmap =
+        rasterize_coverage_smoothed(FONT, 0, &[], glyph_id().0, raster_px_per_em, 0.0, radius)
+            .expect("the subset face rasterizes");
     let texture = gpu.create_texture(&TextureDesc {
         width: ATLAS,
         height: ATLAS,
@@ -159,6 +173,7 @@ fn coverage_run(
             },
             uv,
             turn: 0.0,
+            grow: 0.0,
         }]
         .into(),
         atlas: texture,
@@ -352,6 +367,107 @@ fn the_edge_band_tracks_the_quad_scale() {
         (n4 / n1) < 8.0,
         "a 4x quad grew its edge band {}x — the range is not tracking the scale",
         n4 / n1
+    );
+}
+
+/// Smoothed, a field grows as the smoothed coverage it stands in for: by
+/// about the same ink, sideways and up, its bottom where it was.
+#[test]
+fn a_smoothed_field_grows_as_its_smoothed_coverage_does() {
+    let origin = [40.0, 120.0];
+    // A white ink at the bucket, one device pixel a point: past the cap.
+    let grow = BUCKET * smoothing_growth(4);
+    let radius = grow.min(0.3);
+    let draw = |run: &dyn Fn(&mut CpuRaster) -> GlyphRunDraw| {
+        let mut gpu = CpuRaster::new();
+        coverage_of(&mut gpu, |g| vec![Primitive::GlyphRun(run(g))])
+    };
+    let bare = draw(&|g| coverage_run(g, BUCKET, BUCKET, origin));
+    let smoothed = draw(&|g| smoothed_coverage_run(g, BUCKET, BUCKET, origin, radius));
+    let field = draw(&|g| mtsdf_run(g, BUCKET, origin));
+    let grown = draw(&|g| grown(mtsdf_run(g, BUCKET, origin), grow));
+
+    let coverage_gain = ink(&smoothed) - ink(&bare);
+    let field_gain = ink(&grown) - ink(&field);
+    assert!(
+        coverage_gain > 10.0,
+        "smoothing inks more ({coverage_gain} px)"
+    );
+    assert!(
+        (field_gain - coverage_gain).abs() < 0.1 * coverage_gain,
+        "the field gains {field_gain} px of ink, the coverage {coverage_gain}"
+    );
+    let ([.., bottom], [.., grown_bottom]) = (inked_box(&field), inked_box(&grown));
+    assert_eq!(bottom, grown_bottom, "the bottom stays");
+}
+
+/// `run` grown by `grow` points of font smoothing.
+fn grown(run: GlyphRunDraw, grow: f32) -> GlyphRunDraw {
+    let glyphs = run.glyphs.iter().map(|&q| GlyphInstanceData { grow, ..q });
+    GlyphRunDraw {
+        glyphs: glyphs.collect(),
+        ..run
+    }
+}
+
+/// On Metal a smoothed field grows as the headless raster grows it.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_smoothed_field_grows_on_metal_as_on_the_headless_raster() {
+    use viso_gpu::{MetalBackend, TextureFormat};
+    let origin = [40.0, 120.0];
+    let grow = BUCKET * smoothing_growth(4);
+    let metal = |grow: f32| {
+        let mut gpu = MetalBackend::new();
+        let prims = vec![Primitive::GlyphRun(grown(
+            mtsdf_run(&mut gpu, BUCKET, origin),
+            grow,
+        ))];
+        let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
+        r.upload(&mut gpu, &prims);
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "mtsdf-lane-metal-target",
+        });
+        r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [W as f32, H as f32]);
+        let pixels = gpu.read_texture(target);
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0] as f32 / 255.0)
+            .collect::<Vec<_>>()
+    };
+    let headless = |grow: f32| {
+        let mut gpu = CpuRaster::new();
+        coverage_of(&mut gpu, |g| {
+            vec![Primitive::GlyphRun(grown(
+                mtsdf_run(g, BUCKET, origin),
+                grow,
+            ))]
+        })
+    };
+    let (bare, smoothed) = (metal(0.0), metal(grow));
+    let (cpu_bare, cpu_smoothed) = (headless(0.0), headless(grow));
+    let (gain, cpu_gain) = (
+        ink(&smoothed) - ink(&bare),
+        ink(&cpu_smoothed) - ink(&cpu_bare),
+    );
+    assert!(
+        (gain - cpu_gain).abs() < 0.1 * cpu_gain,
+        "Metal gains {gain} px of ink, the headless raster {cpu_gain}"
+    );
+    assert_eq!(
+        inked_box(&smoothed)[3],
+        inked_box(&bare)[3],
+        "the bottom stays"
+    );
+    assert!(
+        inked_box(&smoothed)[1] <= inked_box(&bare)[1],
+        "the top rises"
     );
 }
 

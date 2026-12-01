@@ -84,6 +84,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("uv_size", F2),
             ("color", F4),
             ("turn", F2),
+            ("grow", F1),
         ],
         BuiltinShader::Blur => &[
             RECT[0],
@@ -725,15 +726,37 @@ pub(super) fn draw(
             let px_range = MTSDF_DISTANCE_RANGE * span / (tex.width as f32).max(1.0);
             let (pos, size) = (i.f2(0), i.f2(1));
             let turn = Turn::of(builtin, i);
-            shade(cx, out, clip, |p| {
-                let Some(p) = upright(cx, &turn, p, pos, size) else {
-                    return [0.0; 4];
-                };
+            // The signed distance at `p`, in device pixels, inside positive.
+            let field = |p: [f32; 2]| {
+                let p = upright(cx, &turn, p, pos, size)?;
                 let [u, v] = map.at(p);
                 let s = sample(&tex, &samp, u, v);
                 let md = s[0].min(s[1]).max(s[2].min(s[0].max(s[1])));
                 let sd = if (md > 0.5) != (s[3] > 0.5) { s[3] } else { md };
-                let a = color[3] * ink.coverage(((sd - 0.5) * px_range + 0.5).clamp(0.0, 1.0));
+                Some((sd - 0.5) * px_range)
+            };
+            // Font smoothing: grown by its radius, at most 0.3 device pixels,
+            // and moved up as far, as the vertex stage moves it; each edge
+            // reaches out by the radius through a square, as the fragment
+            // reads its normal off the distance's screen derivatives.
+            let grow = (i.f1(6) * cx.pixels()).min(0.3);
+            let o = cx.at(0, 0);
+            let by = |q: [f32; 2]| [q[0] - o[0], q[1] - o[1]];
+            let (right, down) = (by(cx.at(1, 0)), by(cx.at(0, 1)));
+            let off = |p: [f32; 2], d: [f32; 2], k: f32| [p[0] + d[0] * k, p[1] + d[1] * k];
+            shade(cx, out, clip, |p| {
+                let p = off(p, down, grow);
+                let Some(d) = field(p) else {
+                    return [0.0; 4];
+                };
+                let reach = if grow > 0.0 {
+                    let gx = field(off(p, right, 1.0)).map_or(0.0, |e| e - d);
+                    let gy = field(off(p, down, 1.0)).map_or(0.0, |e| e - d);
+                    (gx.abs() + gy.abs()) / (gx * gx + gy * gy).max(1e-20).sqrt()
+                } else {
+                    1.0
+                };
+                let a = color[3] * ink.coverage((d + 0.5 + grow * reach).clamp(0.0, 1.0));
                 [color[0] * a, color[1] * a, color[2] * a, a]
             });
         }

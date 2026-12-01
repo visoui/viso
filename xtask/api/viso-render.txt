@@ -1848,7 +1848,9 @@ pub struct Glow :: pub radius: f32
 pub struct Glow :: pub strength: f32
 pub struct GlyphAtlas
 pub struct GlyphInstance
+pub struct GlyphInstance :: pub grow: f32
 pub struct GlyphInstanceData
+pub struct GlyphInstanceData :: pub grow: f32
 pub struct GlyphInstanceData :: pub rect: Rect
 pub struct GlyphInstanceData :: pub turn: f32
 pub struct GlyphInstanceData :: pub uv: Rect

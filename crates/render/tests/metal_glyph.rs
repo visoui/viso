@@ -117,6 +117,7 @@ fn glyph_a8_coverage_direct_sample_on_metal() {
         uv_size: [1.0, 1.0],
         color,
         turn: [1.0, 0.0],
+        grow: 0.0,
     };
     let ibytes = instance_bytes(&inst);
     let instance_buffer = gpu.create_buffer(&BufferDesc {
