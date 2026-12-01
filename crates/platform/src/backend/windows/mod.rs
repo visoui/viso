@@ -170,6 +170,10 @@ struct Restore {
     placement: ::windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT,
 }
 
+/// A touch or pen contact down: its Win32 id, its kind, and where it last
+/// was in logical points.
+type Contact = (u32, PointerKind, (f64, f64));
+
 /// The per-window state the window procedure reads and writes. Owned by an
 /// `Rc`: one strong count sits in the window's `GWLP_USERDATA` from
 /// `WM_NCCREATE` to `WM_NCDESTROY`, one in the app's window list, and the
@@ -193,9 +197,8 @@ struct WindowState {
     minimized: Cell<bool>,
     buttons: Cell<PointerButtons>,
     tracking_leave: Cell<bool>,
-    /// The touch and pen contacts currently down, with where each last was
-    /// in logical points, for capture-loss cancels.
-    contacts: RefCell<Vec<(u32, PointerKind, (f64, f64))>>,
+    /// The touch and pen contacts currently down, for capture-loss cancels.
+    contacts: RefCell<Vec<Contact>>,
     cursor: Cell<CursorIcon>,
     /// The mouse's pointer is locked to the window.
     locked: Cell<bool>,
