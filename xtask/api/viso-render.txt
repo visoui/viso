@@ -566,6 +566,7 @@ impl Post :: pub const HALATION: Post = Post
 impl Post :: pub const NONE: Post = Post
 impl Post :: pub const TEMPORAL: Post = Post
 impl Post :: pub fn on(&self) -> bool
+impl Primitive :: pub fn extends_range(&self) -> bool
 impl Primitive :: pub fn label(&self) -> &'static str
 impl ProbeLight :: pub fn of(lighting: &super::Lighting, environment: &super::Environment) -> ProbeLight
 impl Probes :: pub fn counts(&self) -> [u32; 3]
@@ -710,6 +711,7 @@ impl Renderer :: pub fn topmost_image(&self, texture: TextureId, viewport: [f32;
 impl Renderer :: pub fn trim_caches<B: GpuBackend>(&mut self, backend: &mut B) -> usize
 impl Renderer :: pub fn upload<B: GpuBackend>(&mut self, backend: &mut B, primitives: &[Primitive])
 impl Renderer :: pub fn upload_with_transforms<B: GpuBackend>( &mut self, backend: &mut B, primitives: &[Primitive], places: &[Affine2], )
+impl Renderer :: pub fn wants_extended_range(&self) -> bool
 impl ResourcePolicy :: pub const DEFAULT: ResourcePolicy = ResourcePolicy::AtlasCandidate
 impl ResourcePolicy :: pub fn resolve(self) -> Result<ResourceRoute, ResourceRouteError>
 impl Revisions :: pub const fn new() -> Revisions

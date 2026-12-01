@@ -370,6 +370,14 @@ impl GpuBackend for AndroidBackend {
         each!(self, b => b.surface_color_space(surface))
     }
 
+    fn set_surface_color_space(&mut self, surface: SurfaceId, space: ColorSpace) -> bool {
+        each!(self, b => b.set_surface_color_space(surface, space))
+    }
+
+    fn surface_headroom(&self, surface: SurfaceId) -> f32 {
+        each!(self, b => b.surface_headroom(surface))
+    }
+
     fn time_frames(&mut self, on: bool) {
         each!(self, b => b.time_frames(on))
     }

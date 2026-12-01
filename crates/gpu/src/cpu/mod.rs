@@ -1225,6 +1225,22 @@ impl GpuBackend for CpuRaster {
     fn surface_color_space(&self, surface: SurfaceId) -> ColorSpace {
         self.surface(surface).color_space
     }
+
+    /// An offscreen surface takes extended linear sRGB, stored
+    /// `Rgba16Float`; one that goes to a display keeps the format it shows.
+    fn set_surface_color_space(&mut self, surface: SurfaceId, space: ColorSpace) -> bool {
+        let s = self.surface(surface);
+        if s.color_space == space {
+            return true;
+        }
+        let format = match space {
+            ColorSpace::Srgb => TextureFormat::Bgra8UnormSrgb,
+            ColorSpace::ExtendedLinearSrgb if s.scanout.is_none() => TextureFormat::Rgba16Float,
+            _ => return false,
+        };
+        self.set_surface_color_target(surface, format, space);
+        true
+    }
 }
 
 /// Which texture passes of `list` become [`Layer`]s: a pass that clears a

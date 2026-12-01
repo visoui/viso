@@ -141,6 +141,10 @@ impl Renderer {
         // Entries move: keys left stale cannot be found again after.
         self.refresh_keys();
         for s in splices {
+            let run = &primitives[s.at as usize..(s.at + s.inserted) as usize];
+            self.extended |= run.iter().any(Primitive::extends_range);
+        }
+        for s in splices {
             self.place_scenes(
                 backend,
                 &primitives[s.at as usize..(s.at + s.inserted) as usize],

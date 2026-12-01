@@ -726,6 +726,27 @@ pub trait GpuBackend {
         crate::ColorSpace::Srgb
     }
 
+    /// Asks the compositor to read `surface` through `space`, which may
+    /// change the surface's format (an extended-range space stores
+    /// `Rgba16Float`). Whether the surface now stands in `space`: a backend
+    /// or display that cannot leaves it as it was and answers `false`. A
+    /// renderer drawing into it is rebuilt for the new
+    /// [`surface_format`](Self::surface_format) and color space.
+    fn set_surface_color_space(&mut self, surface: SurfaceId, space: crate::ColorSpace) -> bool {
+        let _ = surface;
+        space == crate::ColorSpace::Srgb
+    }
+
+    /// How far past SDR white the display showing `surface` can light a
+    /// pixel now, as a multiple of it: `1.0` for an SDR display or a backend
+    /// that cannot tell. It moves as the window changes screen and as the
+    /// display's brightness leaves room; read it each frame an HDR picture is
+    /// tone mapped for it.
+    fn surface_headroom(&self, surface: SurfaceId) -> f32 {
+        let _ = surface;
+        1.0
+    }
+
     /// Starts or stops timing the GPU's work on each frame, for a profiler.
     /// A backend that cannot time it leaves it off, and costs nothing either
     /// way while it is off.

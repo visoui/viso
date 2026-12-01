@@ -996,6 +996,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         };
         let (w, h) = gpu.size;
         let surface = gpu.backend.create_surface(raw, w, h);
+        gpu.range_refused = false;
+        gpu.narrow = 0;
         // A new native window may composite differently from the old one;
         // the pipelines are rebuilt only then.
         if gpu.backend.surface_format(surface) != gpu.renderer.surface_format()
@@ -2276,6 +2278,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     self.count_frame();
                 }
                 for ws in &mut self.windows {
+                    if ws.follow_range() {
+                        cx.request_redraw(ws.window);
+                    }
                     // The nodes a full store refused this frame are not in the
                     // tree: said once a frame that refused any.
                     if let Some((full, refused)) = ws.store.take_refused() {

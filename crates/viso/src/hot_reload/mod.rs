@@ -3201,6 +3201,8 @@ mod tests {
             renderer,
             surface: None,
             size: (200, 100),
+            narrow: 0,
+            range_refused: false,
         });
         install(&mut ws);
         ws

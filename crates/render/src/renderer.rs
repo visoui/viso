@@ -41,11 +41,11 @@ use crate::mask_pages::MaskPages;
 use crate::opacity::ChildOverlap;
 use crate::pool::{FamilyPool, InstancePool, Lowered, LoweredArray, Owner, ResidentMeshes};
 use crate::primitive::{
-    AdvancedBlendInstance, ProjectedInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
+    AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
     ImageInstance, LineVertex, MaterialInstance, MaterialLane, MeshPlace, MeshVertex,
-    NativeMaterialRegion, PathCmd, Primitive, ProgramSlot, ProgramTextures, QuadInstance, Rect,
-    RoundMask, ShadowInstance, rgba_array,
+    NativeMaterialRegion, PathCmd, Primitive, ProgramSlot, ProgramTextures, ProjectedInstance,
+    QuadInstance, Rect, RoundMask, ShadowInstance, rgba_array,
 };
 use crate::program::{BrushProgram, ProgramError, ProgramTable};
 use crate::raster_mask::{path_bounds, rasterize_path_coverage};
@@ -788,7 +788,7 @@ fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFa
             | Primitive::ClipCorners(_)
             | Primitive::Isolate
             | Primitive::Snapshot
-                | Primitive::Project(_)
+            | Primitive::Project(_)
             | Primitive::LayerProgram(_) => continue,
             _ if depth > 0 => continue,
             Primitive::Quad(quad) => Some(quad.rect),
@@ -1143,7 +1143,9 @@ fn edge_room(h: &viso_math::Homography, rect: Rect, scale: f32) -> f32 {
         let d = |c: [f32; 3]| [(c[0] - q[0] * c[2]) / w, (c[1] - q[1] * c[2]) / w];
         let (a, b) = (d(h.cols[0]), d(h.cols[1]));
         let area = (a[0] * b[1] - a[1] * b[0]).abs();
-        let long = (a[0] * a[0] + a[1] * a[1]).max(b[0] * b[0] + b[1] * b[1]).sqrt();
+        let long = (a[0] * a[0] + a[1] * a[1])
+            .max(b[0] * b[0] + b[1] * b[1])
+            .sqrt();
         least = least.min(area / long.max(1e-6));
     }
     let room = (1.0 / (least * scale).max(1e-3)).min(4.0);
@@ -1870,6 +1872,8 @@ pub struct Renderer {
     /// frame that changed nothing. Read by [`frame_stats`](Self::frame_stats)
     /// into `FrameStats::gpu_upload_bytes`; a plain counter, no alloc.
     gpu_upload_bytes: usize,
+    /// Whether the last upload drew a color past sRGB's range.
+    extended: bool,
     /// Contiguous upload ranges the last [`upload`](Self::upload) wrote across
     /// every pool — the sum of each pool's [`sync`](InstancePool::sync) return,
     /// which is the number of `write_buffer` calls the dirty-range coalescer
@@ -2783,6 +2787,7 @@ impl Renderer {
                 lane
             },
             gpu_upload_bytes: 0,
+            extended: false,
             uploaded_ranges: 0,
             surface_size: [Rect::INFINITE.w, Rect::INFINITE.h],
             scale: 1.0,
@@ -3003,6 +3008,14 @@ impl Renderer {
     /// cannot encode is drawn in before its last pass encodes it.
     pub fn target_format(&self) -> TextureFormat {
         self.target_format
+    }
+
+    /// Whether the last upload drew a color an sRGB surface cannot show (see
+    /// [`Primitive::extends_range`]): a window then asks its backend for an
+    /// extended-range surface, and may let it go once its frames no longer
+    /// do.
+    pub fn wants_extended_range(&self) -> bool {
+        self.extended
     }
 
     /// The color space the compositor reads this renderer's surface through.
@@ -3670,8 +3683,10 @@ impl Renderer {
 
         self.marks.clear();
         self.root_context = self.emit_context();
+        self.extended = false;
         for (prim_index, prim) in primitives.iter().enumerate() {
             self.scene.source = prim_index as u32;
+            self.extended |= prim.extends_range();
             let (clip, target, origin) = self.active();
             // The group opacity the Effect Planner pushed into this primitive's
             // ancestors. `1.0` — the steady state everywhere outside a
@@ -3939,7 +3954,7 @@ impl Renderer {
                                 | Primitive::ClipCorners(_)
                                 | Primitive::Isolate
                                 | Primitive::Snapshot
-                | Primitive::Project(_)
+                                | Primitive::Project(_)
                                 | Primitive::LayerProgram(_)
                         )
                     });
@@ -6520,7 +6535,9 @@ impl Renderer {
         let mut kept = std::mem::take(&mut self.kept_textures);
         kept.retain(|&texture| {
             let pinned = self.offscreen_passes.iter().any(|p| {
-                p.pinned && p.sample.is_some_and(|s| self.transient.texture(s) == texture)
+                p.pinned
+                    && p.sample
+                        .is_some_and(|s| self.transient.texture(s) == texture)
             });
             if !pinned {
                 backend.keep_contents(texture, false);
@@ -6679,7 +6696,8 @@ impl Renderer {
         self.build_color_chain(idx, entry);
 
         let ops = entry.color_start as usize..(entry.color_start + entry.color_len) as usize;
-        let content = self.layer_content_key(idx, entry.blur_sigma, entry.fold_opacity, ops.clone());
+        let content =
+            self.layer_content_key(idx, entry.blur_sigma, entry.fold_opacity, ops.clone());
         let key = self.pass_key(idx, entry.blur_sigma, entry.fold_opacity, ops);
         let pass = &mut self.offscreen_passes[idx];
         pass.key = key;
@@ -6996,7 +7014,9 @@ impl Renderer {
                 .homography
                 .bounds(pass.rect)
                 .filter(|_| p.shows(pass.rect))
-                .map_or(Rect::new(pass.rect.x, pass.rect.y, 0.0, 0.0), |r| r.inflate(2.0)),
+                .map_or(Rect::new(pass.rect.x, pass.rect.y, 0.0, 0.0), |r| {
+                    r.inflate(2.0)
+                }),
             None => pass.rect,
         };
         let bounds = crate::scene::bounds::Bounds::from_world(reach, 0.0, 0.0);
@@ -10573,6 +10593,67 @@ mod tests {
             "{:?}",
             &pixels[mid..mid + 4]
         );
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn an_extended_target_keeps_a_color_past_srgb_on_a_device() {
+        let mut gpu = viso_gpu::MetalBackend::new();
+        let (format, space) = (TextureFormat::Rgba16Float, ColorSpace::ExtendedLinearSrgb);
+        let working = output::Working::for_surface(format, space, false, true);
+        let mut r = Renderer::for_target(&mut gpu, format, space, working);
+        assert_eq!(r.intermediate_format(), format);
+        let target = gpu.create_texture(&TextureDesc {
+            width: 32,
+            height: 32,
+            format,
+            render_target: true,
+            label: "extended",
+        });
+        r.set_surface_size([32.0, 32.0], 1.0);
+        let green = Rgba::new(-0.2253, 1.042, -0.0786, 1.0);
+        let full = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let half = Rect::new(0.0, 16.0, 32.0, 16.0);
+        r.upload(
+            &mut gpu,
+            &[
+                Primitive::Quad(Quad {
+                    rect: full,
+                    color: green,
+                    radius: 0.0,
+                    border: Border::NONE,
+                }),
+                // Through an offscreen layer, its intermediate as wide.
+                Primitive::Layer(LayerClip {
+                    clip: half,
+                    opacity: 0.5,
+                    blur_sigma: 0.0,
+                    backdrop_sigma: 0.0,
+                }),
+                grey(half, 3.0),
+                Primitive::LayerEnd,
+            ],
+        );
+        assert!(r.wants_extended_range());
+        r.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [32.0, 32.0]);
+        let pixels = gpu.read_texture(target);
+        let at = |x: usize, y: usize| {
+            let i = (y * 32 + x) * 8;
+            [0, 1, 2].map(|c| {
+                viso_gpu::f16_to_f32(u16::from_le_bytes([
+                    pixels[i + 2 * c],
+                    pixels[i + 2 * c + 1],
+                ]))
+            })
+        };
+        let top = at(4, 4);
+        assert!(
+            (top[0] + 0.2253).abs() < 3e-3 && (top[1] - 1.042).abs() < 3e-3,
+            "{top:?}"
+        );
+        // Half of three times SDR white over the green.
+        let low = at(4, 28);
+        assert!((low[1] - (1.5 + 0.521)).abs() < 1e-2, "{low:?}");
     }
 
     /// A 20×20 grid of small quads, the `hot` one red: separate primitives,

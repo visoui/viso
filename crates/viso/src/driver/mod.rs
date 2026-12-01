@@ -504,6 +504,12 @@ pub(crate) struct GpuState {
     pub(crate) surface: Option<SurfaceId>,
     /// Current surface size in physical pixels `(width, height)`.
     pub(crate) size: (u32, u32),
+    /// Uploads in a row, on an extended-range surface, that drew nothing
+    /// past sRGB.
+    pub(crate) narrow: u32,
+    /// The backend would not give the surface an extended range: it is not
+    /// asked again until the surface is made anew.
+    pub(crate) range_refused: bool,
 }
 
 /// A window waiting for a device to replace the one it lost.

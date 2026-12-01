@@ -612,6 +612,8 @@ impl WindowState {
             renderer,
             surface: Some(surface),
             size: (w, h),
+            narrow: 0,
+            range_refused: false,
         });
         // Stand up the font stack now that a backend exists to allocate the
         // atlas, then register the app's own faces (from `AppCx::load_font`)
@@ -1094,6 +1096,47 @@ impl WindowState {
             // frame; one culled or gone stops the beat.
             self.draws_clock = gpu.renderer.reads_time();
         }
+    }
+
+    /// Brings the surface's range to what the window draws: an extended
+    /// linear sRGB surface once a frame draws a color sRGB cannot show (a
+    /// Display P3 color outside it, light past SDR white), and back to sRGB
+    /// after [`NARROW_UPLOADS`] uploads in a row draw none, so a window
+    /// showing such a color pays for float storage only while it does. The
+    /// renderer is built anew for the surface and the tree painted again
+    /// whole; whether it was, so the caller draws the frame again.
+    pub(crate) fn follow_range(&mut self) -> bool {
+        let Some(gpu) = &mut self.gpu else {
+            return false;
+        };
+        let Some(surface) = gpu.surface.filter(|_| !gpu.range_refused) else {
+            return false;
+        };
+        let extended = gpu.renderer.color_space() == viso_gpu::ColorSpace::ExtendedLinearSrgb;
+        let wants = gpu.renderer.wants_extended_range();
+        if wants || !extended {
+            gpu.narrow = 0;
+        } else if self.uploaded {
+            gpu.narrow += 1;
+        }
+        let to = match (extended, wants) {
+            (false, true) => viso_gpu::ColorSpace::ExtendedLinearSrgb,
+            (true, false) if gpu.narrow >= NARROW_UPLOADS => viso_gpu::ColorSpace::Srgb,
+            _ => return false,
+        };
+        gpu.narrow = 0;
+        if !gpu.backend.set_surface_color_space(surface, to) {
+            gpu.range_refused = true;
+            return false;
+        }
+        gpu.renderer = footprint::renderer(&mut gpu.backend, surface);
+        gpu.renderer.damage_all();
+        self.shaders = shaders::InstalledShaders::default();
+        self.store.scenes_mut().forget_renderer();
+        if let Some(root) = self.root {
+            self.store.mark_dirty(root, DirtyClass::PAINT);
+        }
+        true
     }
 
     /// Recompute the caption's draggable regions from the just-laid-out tree and,
@@ -1978,6 +2021,11 @@ pub(crate) fn caret_area(world: Rect, caret: Option<Rect>) -> LogicalRect {
         },
     }
 }
+
+/// Uploads in a row drawing nothing past sRGB after which an extended-range
+/// surface goes back to sRGB: a few seconds of frames, so a color shown now
+/// and then does not rebuild the renderer each time.
+const NARROW_UPLOADS: u32 = 300;
 
 /// Text-entry `area` of node `id` as the tilts above it show it on screen.
 fn tilted_area(store: &viso_ui::NodeStore, id: NodeId, area: LogicalRect) -> LogicalRect {

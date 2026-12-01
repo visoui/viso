@@ -2950,6 +2950,36 @@ impl From<ColorEffect> for Primitive {
 }
 
 impl Primitive {
+    /// Whether it draws a color an sRGB surface cannot show: a channel
+    /// below 0 (a color outside sRGB's gamut, as linear sRGB holds a Display
+    /// P3 one) or past 1 (light past SDR white). A frame holding one asks for
+    /// an extended-range surface.
+    pub fn extends_range(&self) -> bool {
+        // A sign bit set, or the largest channel past 1: one test each.
+        let wide = |c: &Rgba| {
+            (c.r.to_bits() | c.g.to_bits() | c.b.to_bits()) >> 31 != 0
+                || c.r.max(c.g).max(c.b) > 1.0
+        };
+        let quad = |q: &Quad| wide(&q.color) || (q.border.width > 0.0 && wide(&q.border.color));
+        match self {
+            Primitive::Quad(q) => quad(q),
+            Primitive::Quads(b) => b.quads.iter().any(quad),
+            Primitive::AnalyticRRect(r) => wide(&r.color),
+            Primitive::AnalyticEllipse(e) => wide(&e.color),
+            Primitive::AnalyticCapsule(c) => wide(&c.color),
+            Primitive::AnalyticLine(l) => wide(&l.color),
+            Primitive::AnalyticShadow(s) => wide(&s.color),
+            Primitive::GlyphRun(g) => wide(&g.color),
+            Primitive::Gradient(g) => g.stops.iter().any(|s| wide(&s.color)),
+            Primitive::Path(p) => {
+                p.fill.as_ref().is_some_and(wide)
+                    || p.stroke.as_ref().is_some_and(|s| wide(&s.color))
+            }
+            Primitive::Border(b) => b.colors.iter().any(wide),
+            _ => false,
+        }
+    }
+
     /// What it draws, lowercase, for an inspector's readout.
     pub fn label(&self) -> &'static str {
         match self {

@@ -145,6 +145,13 @@ impl Renderer {
         if !self.backdrop_captures.is_empty() {
             return false;
         }
+        // A rewrite may bring in a color past sRGB; one leaving it out is
+        // seen at the next whole upload.
+        self.extended |= changed.iter().any(|&i| {
+            primitives
+                .get(i as usize)
+                .is_some_and(Primitive::extends_range)
+        });
         for &i in changed {
             if let Some(prim @ Primitive::Scene(_)) = primitives.get(i as usize) {
                 self.place_scenes(backend, std::slice::from_ref(prim));

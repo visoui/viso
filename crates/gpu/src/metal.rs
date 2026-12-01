@@ -529,6 +529,8 @@ struct MetalSurface {
     width: u32,
     height: u32,
     format: TextureFormat,
+    /// The space the compositor reads its drawables through.
+    space: crate::ColorSpace,
     /// The drawable acquired by `begin_frame`, consumed by `present`. Metal's
     /// `nextDrawable` is per-frame; we hold it across encode.
     current: Option<Retained<ProtocolObject<dyn objc2_quartz_core::CAMetalDrawable>>>,
@@ -1452,25 +1454,75 @@ unsafe impl objc2::encode::RefEncode for CGColorSpace {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     static kCGColorSpaceSRGB: *const c_void;
+    static kCGColorSpaceExtendedLinearSRGB: *const c_void;
     fn CGColorSpaceCreateWithName(name: *const c_void) -> *mut CGColorSpace;
     fn CGColorSpaceRelease(space: *mut CGColorSpace);
 }
 
-/// Tag the frames of `layer` as sRGB, what its `BGRA8Unorm_sRGB` drawables
-/// hold: the compositor then converts them to the display's color space
-/// rather than showing their values in it unconverted, too saturated on a
-/// wide-gamut display.
-fn tag_srgb(layer: &CAMetalLayer) {
-    // SAFETY: `kCGColorSpaceSRGB` is CoreGraphics' name of a color space it
-    // always has; the space is created at +1 and released once the layer,
-    // which retains what it is given, holds it.
+/// Tag the frames of `layer` as what its drawables hold: sRGB for
+/// `BGRA8Unorm_sRGB`, extended linear sRGB for `RGBA16Float`, its values past
+/// `[0, 1]` the colors outside sRGB and the light past SDR white. The
+/// compositor then converts them to the display's color space rather than
+/// showing their values in it unconverted, too saturated on a wide-gamut
+/// display; an extended layer also asks for the display's headroom.
+fn tag(layer: &CAMetalLayer, space: crate::ColorSpace) {
+    let extended = space == crate::ColorSpace::ExtendedLinearSrgb;
+    // SAFETY: both names are CoreGraphics' names of color spaces it always
+    // has; the space is created at +1 and released once the layer, which
+    // retains what it is given, holds it. `wantsExtendedDynamicRangeContent`
+    // is a `BOOL` property of `CAMetalLayer` (macOS 10.11, iOS 16), asked
+    // after `respondsToSelector:`.
     unsafe {
-        let space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        let name = if extended {
+            kCGColorSpaceExtendedLinearSRGB
+        } else {
+            kCGColorSpaceSRGB
+        };
+        let space = CGColorSpaceCreateWithName(name);
         if space.is_null() {
             return;
         }
         let _: () = msg_send![layer, setColorspace: space.cast_const()];
         CGColorSpaceRelease(space);
+        let wants = objc2::sel!(setWantsExtendedDynamicRangeContent:);
+        let responds: bool = msg_send![layer, respondsToSelector: wants];
+        if responds {
+            let _: () = msg_send![layer, setWantsExtendedDynamicRangeContent: extended];
+        }
+    }
+}
+
+/// How far past SDR white the screen showing `view` can light a pixel now:
+/// `maximumExtendedDynamicRangeColorComponentValue` on macOS,
+/// `currentEDRHeadroom` on iOS 16 and later, `1.0` off screen or before.
+fn headroom(view: *mut c_void) -> f32 {
+    #[cfg(target_os = "macos")]
+    let asked = objc2::sel!(maximumExtendedDynamicRangeColorComponentValue);
+    #[cfg(not(target_os = "macos"))]
+    let asked = objc2::sel!(currentEDRHeadroom);
+    // SAFETY: `view` is the live content view the surface was made on (an
+    // `NSView` or a `UIView`); `window` and `screen` are properties of the
+    // view and of its window, each checked for nil, and the headroom getter
+    // returns a `CGFloat`, asked after `respondsToSelector:`.
+    unsafe {
+        let view = &*(view as *const AnyObject);
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return 1.0;
+        }
+        let screen: *mut AnyObject = msg_send![&*window, screen];
+        if screen.is_null() {
+            return 1.0;
+        }
+        let responds: bool = msg_send![&*screen, respondsToSelector: asked];
+        if !responds {
+            return 1.0;
+        }
+        #[cfg(target_os = "macos")]
+        let value: f64 = msg_send![&*screen, maximumExtendedDynamicRangeColorComponentValue];
+        #[cfg(not(target_os = "macos"))]
+        let value: f64 = msg_send![&*screen, currentEDRHeadroom];
+        (value as f32).max(1.0)
     }
 }
 
@@ -2087,7 +2139,7 @@ impl GpuBackend for MetalBackend {
         let layer = CAMetalLayer::new();
         layer.setDevice(Some(&self.device));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm_sRGB);
-        tag_srgb(&layer);
+        tag(&layer, crate::ColorSpace::Srgb);
         layer.setPresentsWithTransaction(false);
         layer.setMaximumDrawableCount(3);
         #[cfg(target_os = "macos")]
@@ -2130,6 +2182,7 @@ impl GpuBackend for MetalBackend {
                 width,
                 height,
                 format: TextureFormat::Bgra8UnormSrgb,
+                space: crate::ColorSpace::Srgb,
                 current: None,
                 drawables: 3,
                 on_time: 0,
@@ -2337,6 +2390,34 @@ impl GpuBackend for MetalBackend {
 
     fn surface_format(&self, surface: SurfaceId) -> TextureFormat {
         self.surface(surface).format
+    }
+
+    fn surface_color_space(&self, surface: SurfaceId) -> crate::ColorSpace {
+        self.surface(surface).space
+    }
+
+    fn set_surface_color_space(&mut self, surface: SurfaceId, space: crate::ColorSpace) -> bool {
+        let format = match space {
+            crate::ColorSpace::Srgb => TextureFormat::Bgra8UnormSrgb,
+            crate::ColorSpace::ExtendedLinearSrgb => TextureFormat::Rgba16Float,
+            crate::ColorSpace::DisplayP3 | crate::ColorSpace::ExtendedLinearDisplayP3 => {
+                return false;
+            }
+        };
+        let s = self.surface_mut(surface);
+        if s.space != space {
+            // A drawable in hand was made in the old format.
+            s.current = None;
+            s.layer.setPixelFormat(pixel_format(format));
+            tag(&s.layer, space);
+            s.format = format;
+            s.space = space;
+        }
+        true
+    }
+
+    fn surface_headroom(&self, surface: SurfaceId) -> f32 {
+        headroom(self.surface(surface).view)
     }
 
     fn time_frames(&mut self, on: bool) {

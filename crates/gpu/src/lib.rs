@@ -50,6 +50,14 @@ pub mod slots;
     )
 ))]
 pub mod vulkan;
+// `native-vulkan` is on by default everywhere, its backend only built on
+// Linux and Android: elsewhere its bindings link and do nothing.
+#[cfg(all(
+    feature = "native-vulkan",
+    not(feature = "vulkan"),
+    not(any(target_os = "linux", target_os = "android", target_arch = "wasm32"))
+))]
+use {ash as _, viso_spirv as _};
 /// The web's backend: WebGPU, or the CPU raster where the browser has none.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub mod web;
