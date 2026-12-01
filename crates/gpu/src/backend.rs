@@ -747,6 +747,16 @@ pub trait GpuBackend {
         1.0
     }
 
+    /// The value SDR white is stored as in `surface`'s extended range: `1.0`
+    /// where 1 stands for it (EDR, extended linear sRGB), more where the
+    /// range's 1 is a fixed luminance below it (scRGB's 80 nits, under a
+    /// display's SDR white level). A renderer scales its linear light by it
+    /// on the way into the surface. Read when the surface turns extended.
+    fn surface_white(&self, surface: SurfaceId) -> f32 {
+        let _ = surface;
+        1.0
+    }
+
     /// Starts or stops timing the GPU's work on each frame, for a profiler.
     /// A backend that cannot time it leaves it off, and costs nothing either
     /// way while it is off.

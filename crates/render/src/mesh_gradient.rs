@@ -145,16 +145,37 @@ fn to_space(c: Rgba, space: InterpolationSpace) -> [f32; 4] {
     [rgb[0], rgb[1], rgb[2], c.a]
 }
 
-/// Coordinates in `space` back as a straight linear color, clamped.
-fn from_space(v: [f32; 4], space: InterpolationSpace) -> [f32; 4] {
+/// Coordinates in `space` back as a straight linear color, clamped to
+/// `reach`: each channel's `[0, 1]`, or as far past it as the mesh's own
+/// colors reach (a Display P3 or HDR one), so a blend's overshoot between
+/// them adds no light.
+fn from_space(v: [f32; 4], space: InterpolationSpace, reach: &[[f32; 2]; 3]) -> [f32; 4] {
     let rgb = [v[0], v[1], v[2]];
     let rgb = match space {
         InterpolationSpace::LinearRgb => rgb,
-        InterpolationSpace::Srgb => rgb.map(|c| srgb_to_linear(c.clamp(0.0, 1.0))),
+        // The inverse of `to_space`'s encoding, past `[0, 1]` too.
+        InterpolationSpace::Srgb => rgb.map(srgb_to_linear),
         InterpolationSpace::OkLab => oklab_to_linear_srgb(rgb),
     };
-    let unit = |c: f32| if c.is_nan() { 0.0 } else { c.clamp(0.0, 1.0) };
-    [unit(rgb[0]), unit(rgb[1]), unit(rgb[2]), unit(v[3])]
+    let within = |c: f32, [lo, hi]: [f32; 2]| if c.is_nan() { 0.0 } else { c.clamp(lo, hi) };
+    [
+        within(rgb[0], reach[0]),
+        within(rgb[1], reach[1]),
+        within(rgb[2], reach[2]),
+        within(v[3], [0.0, 1.0]),
+    ]
+}
+
+/// How far each channel of `g`'s colors reaches: `[0, 1]`, widened to them.
+fn reach_of(g: &MeshGradient) -> [[f32; 2]; 3] {
+    let mut reach = [[0.0f32, 1.0f32]; 3];
+    for c in g.colors.iter() {
+        for (r, v) in reach.iter_mut().zip([c.r, c.g, c.b]) {
+            r[0] = r[0].min(v);
+            r[1] = r[1].max(v);
+        }
+    }
+    reach
 }
 
 /// The grid's points (in the box's points) and colors (in the blend
@@ -243,6 +264,7 @@ fn cut(g: &MeshGradient, scale: f32) -> (Vec<MeshVertex>, Vec<u32>) {
     }
     let (nx, ny) = ((c - 1) * sx as usize + 1, (r - 1) * sy as usize + 1);
     let grid = Grid::new(g);
+    let reach = reach_of(g);
     // Each column of the cut: its patch, and the weights there.
     let axis = |n: usize, s: u32, patches: usize| -> Vec<(usize, [f32; 4], [f32; 4])> {
         (0..n)
@@ -262,7 +284,7 @@ fn cut(g: &MeshGradient, scale: f32) -> (Vec<MeshVertex>, Vec<u32>) {
         grid.down(j, sv, if g.smooth { sv } else { lv }, &mut row);
         for &(i, su, lu) in &columns {
             let (pos, col) = across(&row, i, su, if g.smooth { su } else { lu });
-            vertices.push(MeshVertex::new(pos, from_space(col, g.interp), 1.0));
+            vertices.push(MeshVertex::new(pos, from_space(col, g.interp, &reach), 1.0));
         }
     }
     let mut indices = Vec::with_capacity((nx - 1) * (ny - 1) * 6 + boundary * 6);

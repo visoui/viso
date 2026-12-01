@@ -409,6 +409,10 @@ pub enum ColorSpace {
     DisplayP3,
     /// sRGB primaries, linear transfer, unbounded. HDR in the sRGB gamut.
     ExtendedLinearSrgb,
+    /// sRGB primaries, sRGB's transfer extended past `[0, 1]` (sign kept),
+    /// unbounded: CSS's extended sRGB, what a web page's half-float canvas
+    /// holds. A renderer draws linear light and its last pass encodes it.
+    ExtendedSrgb,
     /// Display P3 primaries, linear transfer, unbounded. Wide gamut *and* HDR.
     ExtendedLinearDisplayP3,
 }
@@ -419,9 +423,9 @@ impl ColorSpace {
         match self {
             ColorSpace::Srgb => ColorDomain::Sdr,
             ColorSpace::DisplayP3 => ColorDomain::WideGamut,
-            ColorSpace::ExtendedLinearSrgb | ColorSpace::ExtendedLinearDisplayP3 => {
-                ColorDomain::Hdr
-            }
+            ColorSpace::ExtendedLinearSrgb
+            | ColorSpace::ExtendedSrgb
+            | ColorSpace::ExtendedLinearDisplayP3 => ColorDomain::Hdr,
         }
     }
 }

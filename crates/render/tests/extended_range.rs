@@ -205,3 +205,69 @@ fn an_hdr_image_rolls_its_highlights_off_into_what_the_display_shows() {
     r.release_texture(&mut gpu, texture);
     assert!(r.texture_lights().is_empty());
 }
+
+#[test]
+fn a_surface_storing_sdr_white_above_one_takes_light_scaled_to_it() {
+    // scRGB: 1 is 80 nits, under a display whose SDR white is 200.
+    let white = 2.5;
+    for scene in [GoldenScene::ALL[0], GoldenScene::ALL[3]] {
+        let srgb = golden_scenes::reference(scene);
+        let mut gpu = CpuRaster::new();
+        let surface = extended(&mut gpu);
+        gpu.set_surface_white(surface, white);
+        let mut r = Renderer::for_surface(&mut gpu, surface);
+        let primitives = scene.build(&mut gpu);
+        r.upload(&mut gpu, &primitives);
+        r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
+        let unscaled: Vec<[f32; 4]> = halves(&gpu, surface)
+            .iter()
+            .map(|&[r, g, b, a]| [r / white, g / white, b / white, a])
+            .collect();
+        let d = diff(&encoded(&unscaled), &srgb, 2);
+        assert_eq!(d.pixels_over, 0, "{scene:?}: {d:?}");
+    }
+}
+
+#[test]
+fn an_extended_srgb_surface_stores_the_transfer_of_light_past_one() {
+    // Display P3's green and a white twice SDR white's, as a half-float web
+    // canvas holds them: sRGB's transfer carried past `[0, 1]`, sign kept.
+    let green = Rgba::new(-0.2253, 1.0420, -0.0786, 1.0);
+    let bright = Rgba::new(2.0, 2.0, 2.0, 1.0);
+    let quad = |color, y: f32| {
+        Primitive::Quad(Quad {
+            rect: Rect::new(0.0, y, W as f32, H as f32 * 0.5),
+            color,
+            radius: 0.0,
+            border: Border::NONE,
+        })
+    };
+    let frame = [quad(green, 0.0), quad(bright, H as f32 * 0.5)];
+    let mut gpu = CpuRaster::new();
+    let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+    assert!(gpu.set_surface_color_space(surface, ColorSpace::ExtendedSrgb));
+    let mut r = Renderer::for_surface(&mut gpu, surface);
+    assert!(r.color_domain().requires_extended_range());
+    r.upload(&mut gpu, &frame);
+    r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
+    let px = halves(&gpu, surface);
+    let enc = |v: f32| {
+        let m = v.abs();
+        let e = if m <= 0.003_130_8 {
+            m * 12.92
+        } else {
+            1.055 * m.powf(1.0 / 2.4) - 0.055
+        };
+        e.copysign(v)
+    };
+    for (at, want) in [
+        (px[(4 * W + 4) as usize], green),
+        (px[((H - 4) * W + 4) as usize], bright),
+    ] {
+        let expect = [enc(want.r), enc(want.g), enc(want.b)];
+        assert!(
+            at.iter().zip(expect).all(|(a, b)| (a - b).abs() < 4e-3),
+            "{at:?} {expect:?}"
+        );
+    }
+}

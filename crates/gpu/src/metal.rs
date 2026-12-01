@@ -2408,7 +2408,9 @@ impl GpuBackend for MetalBackend {
         let format = match space {
             crate::ColorSpace::Srgb => TextureFormat::Bgra8UnormSrgb,
             crate::ColorSpace::ExtendedLinearSrgb => TextureFormat::Rgba16Float,
-            crate::ColorSpace::DisplayP3 | crate::ColorSpace::ExtendedLinearDisplayP3 => {
+            crate::ColorSpace::DisplayP3
+            | crate::ColorSpace::ExtendedSrgb
+            | crate::ColorSpace::ExtendedLinearDisplayP3 => {
                 return false;
             }
         };

@@ -3430,7 +3430,7 @@ pub struct BlurInstance {
 /// GPU instance for the OutputEncode built-in shader: the quad covering the
 /// surface, the sub-rect of the working target it samples, the dither step
 /// (`0` for an 8-bit surface) and whether it encodes. Field names/formats
-/// match `output_encode_schema` and the headless reader; stride 40.
+/// match `output_encode_schema` and the headless reader; stride 44.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
 pub struct OutputEncodeInstance {
@@ -3445,8 +3445,12 @@ pub struct OutputEncodeInstance {
     /// One output step of ordered dither; `0` is none.
     pub dither: f32,
     /// `1` writes the sRGB encoding of each texel, into a surface that
-    /// cannot encode; `0` writes it as sampled, into one that does.
+    /// cannot encode; `2` extended sRGB's, unclamped, into a surface that
+    /// holds it; `0` writes it as sampled, into one that encodes.
     pub encode: f32,
+    /// What a texel written as sampled is scaled by: `1`, or for an extended
+    /// surface whose SDR white is stored above 1 (scRGB), that value.
+    pub gain: f32,
 }
 
 /// GPU instance for the ColorTransform built-in shader.
@@ -3749,6 +3753,14 @@ impl LineVertex {
     ) -> Self {
         let halves = |a: f32, b: f32| {
             u32::from(viso_gpu::f32_to_f16(a)) | (u32::from(viso_gpu::f32_to_f16(b)) << 16)
+        };
+        // Eight bits a channel hold sRGB alone: a color past it is mapped
+        // into it, its hue kept, rather than clipped channel by channel.
+        let color = if color[..3].iter().any(|c| !(0.0..=1.0).contains(c)) {
+            let m = Rgba::new(color[0], color[1], color[2], color[3]).gamut_mapped();
+            [m.r, m.g, m.b, m.a]
+        } else {
+            color
         };
         let alpha = (color[3].clamp(0.0, 1.0) * 255.0).round() as u32;
         let rgb = |c: f32| u32::from(viso_gpu::srgb::encode(c));

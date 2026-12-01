@@ -218,6 +218,9 @@ struct Surface {
     /// raster itself is space-agnostic; a test sets it to stand in for a
     /// wide-gamut or HDR swapchain and observe what the renderer plans.
     color_space: ColorSpace,
+    /// The value SDR white stands as in its extended range, as a test sets
+    /// it to stand in for scRGB.
+    white: f32,
     pixels: Pixels,
     /// The framebuffer holds the last presented frame.
     presented: bool,
@@ -496,6 +499,16 @@ impl CpuRaster {
             s.presented = false;
         }
         s.color_space = color_space;
+    }
+
+    /// Reports SDR white as stored at `white` in `surface`'s extended range,
+    /// as a scRGB swapchain stores it at the display's white level over 80
+    /// nits ([`GpuBackend::surface_white`]).
+    pub fn set_surface_white(&mut self, surface: SurfaceId, white: f32) {
+        self.surfaces
+            .get_mut(surface.into())
+            .expect("surface handle does not resolve")
+            .white = white;
     }
 
     /// One texel of `surface` at `(x, y)`, premultiplied linear, as stored.
@@ -1040,6 +1053,7 @@ impl GpuBackend for CpuRaster {
                 height,
                 format,
                 color_space: ColorSpace::Srgb,
+                white: 1.0,
                 pixels: Pixels::zeroed(format, width as usize * height as usize),
                 presented: false,
                 scanout,
@@ -1226,8 +1240,12 @@ impl GpuBackend for CpuRaster {
         self.surface(surface).color_space
     }
 
-    /// An offscreen surface takes extended linear sRGB, stored
-    /// `Rgba16Float`; one that goes to a display keeps the format it shows.
+    fn surface_white(&self, surface: SurfaceId) -> f32 {
+        self.surface(surface).white
+    }
+
+    /// An offscreen surface takes extended linear sRGB or extended sRGB,
+    /// stored `Rgba16Float`; one that goes to a display keeps the format it shows.
     fn set_surface_color_space(&mut self, surface: SurfaceId, space: ColorSpace) -> bool {
         let s = self.surface(surface);
         if s.color_space == space {
@@ -1235,7 +1253,9 @@ impl GpuBackend for CpuRaster {
         }
         let format = match space {
             ColorSpace::Srgb => TextureFormat::Bgra8UnormSrgb,
-            ColorSpace::ExtendedLinearSrgb if s.scanout.is_none() => TextureFormat::Rgba16Float,
+            ColorSpace::ExtendedLinearSrgb | ColorSpace::ExtendedSrgb if s.scanout.is_none() => {
+                TextureFormat::Rgba16Float
+            }
             _ => return false,
         };
         self.set_surface_color_target(surface, format, space);

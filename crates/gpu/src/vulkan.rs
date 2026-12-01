@@ -78,7 +78,7 @@ use crate::resource::{
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::scene::{self, SceneInstance};
 use crate::slots::SlotMap;
-use crate::{BindGroupId, BufferId, Nv12, PipelineId, SamplerId, SurfaceId, TextureId};
+use crate::{BindGroupId, BufferId, ColorSpace, Nv12, PipelineId, SamplerId, SurfaceId, TextureId};
 
 /// Frames the CPU may record ahead of the GPU.
 const FRAMES_IN_FLIGHT: usize = 2;
@@ -355,6 +355,12 @@ struct VulkanSurface {
     format: TextureFormat,
     vk_format: vk::Format,
     color_space: vk::ColorSpaceKHR,
+    /// The space the compositor reads the images through.
+    space: ColorSpace,
+    /// The format chosen for sRGB, and the extended linear sRGB one the
+    /// surface offers (half floats), to switch between.
+    sdr: (TextureFormat, vk::SurfaceFormatKHR),
+    extended: Option<vk::SurfaceFormatKHR>,
     /// The size the platform last asked for, in physical pixels.
     width: u32,
     height: u32,
@@ -820,6 +826,8 @@ impl VulkanBackend {
                 khr::wayland_surface::NAME,
                 khr::android_surface::NAME,
                 khr::win32_surface::NAME,
+                // Surface formats in color spaces past sRGB (extended linear).
+                ext::swapchain_colorspace::NAME,
             ] {
                 if has_ext(name) {
                     enabled.push(name.as_ptr());
@@ -4402,6 +4410,10 @@ impl GpuBackend for VulkanBackend {
                 color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
             },
         ));
+        let extended = formats.iter().copied().find(|f| {
+            f.format == vk::Format::R16G16B16A16_SFLOAT
+                && f.color_space == vk::ColorSpaceKHR::EXTENDED_SRGB_LINEAR_EXT
+        });
         self.surfaces
             .insert(VulkanSurface {
                 surface,
@@ -4411,6 +4423,9 @@ impl GpuBackend for VulkanBackend {
                 format,
                 vk_format: chosen.format,
                 color_space: chosen.color_space,
+                space: ColorSpace::Srgb,
+                sdr: (format, chosen),
+                extended,
                 width,
                 height,
                 extent: vk::Extent2D::default(),
@@ -4706,6 +4721,34 @@ impl GpuBackend for VulkanBackend {
 
     fn surface_format(&self, surface: SurfaceId) -> TextureFormat {
         self.surface(surface).format
+    }
+
+    fn surface_color_space(&self, surface: SurfaceId) -> ColorSpace {
+        self.surface(surface).space
+    }
+
+    /// Extended linear sRGB where the surface offers it
+    /// (`VK_EXT_swapchain_colorspace`'s `EXTENDED_SRGB_LINEAR` in half
+    /// floats): the swapchain is built again in it before the next frame.
+    fn set_surface_color_space(&mut self, surface: SurfaceId, space: ColorSpace) -> bool {
+        let s = self.surface_mut(surface);
+        if s.space == space {
+            return true;
+        }
+        let (format, chosen) = match space {
+            ColorSpace::Srgb => s.sdr,
+            ColorSpace::ExtendedLinearSrgb => match s.extended {
+                Some(f) => (TextureFormat::Rgba16Float, f),
+                None => return false,
+            },
+            _ => return false,
+        };
+        s.format = format;
+        s.vk_format = chosen.format;
+        s.color_space = chosen.color_space;
+        s.space = space;
+        s.stale = true;
+        true
     }
 
     fn time_frames(&mut self, on: bool) {

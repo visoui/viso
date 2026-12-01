@@ -2402,6 +2402,7 @@ pub struct Outline :: pub width: f32
 pub struct OutputEncodeInstance
 pub struct OutputEncodeInstance :: pub dither: f32
 pub struct OutputEncodeInstance :: pub encode: f32
+pub struct OutputEncodeInstance :: pub gain: f32
 pub struct OutputEncodeInstance :: pub rect_pos: [f32; 2]
 pub struct OutputEncodeInstance :: pub rect_size: [f32; 2]
 pub struct OutputEncodeInstance :: pub uv_pos: [f32; 2]

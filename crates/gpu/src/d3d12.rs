@@ -101,7 +101,7 @@ use crate::resource::{
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::scene::{self, SceneInstance};
 use crate::slots::SlotMap;
-use crate::{BindGroupId, BufferId, PipelineId, SamplerId, SurfaceId, TextureId};
+use crate::{BindGroupId, BufferId, ColorSpace, PipelineId, SamplerId, SurfaceId, TextureId};
 
 /// Frames the CPU may record ahead of the GPU.
 const FRAMES_IN_FLIGHT: usize = 2;
@@ -159,6 +159,97 @@ const TEXTURE_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_ALL_SHADER_RESO
 const SWAP_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 /// The format a surface reports and its buffers' render-target views take.
 const SURFACE_FORMAT: TextureFormat = TextureFormat::Bgra8UnormSrgb;
+/// An extended surface's buffers: scRGB, half floats of linear light in
+/// sRGB's primaries, 1 standing for 80 nits.
+const EXTENDED_SWAP_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+/// The luminance scRGB's 1 stands for, in nits.
+const SCRGB_WHITE_NITS: f32 = 80.0;
+/// How often an extended surface reads its display's white level and peak
+/// again: they follow the window across screens and the user's slider.
+const DISPLAY_LIGHT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The buffers' format for a surface in `space`, and the format its views
+/// and pipelines take.
+fn swap_formats(space: ColorSpace) -> (DXGI_FORMAT, TextureFormat) {
+    match space {
+        ColorSpace::ExtendedLinearSrgb => (EXTENDED_SWAP_FORMAT, TextureFormat::Rgba16Float),
+        _ => (SWAP_FORMAT, SURFACE_FORMAT),
+    }
+}
+
+/// The SDR white level, in nits, Windows shows SDR content at on the HDR
+/// display whose GDI name is `device`; `None` where it cannot be read.
+fn sdr_white_nits(device: &[u16; 32]) -> Option<f32> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+        QueryDisplayConfig,
+    };
+    let (mut paths, mut modes) = (0u32, 0u32);
+    // SAFETY: the counts are written into locals, then the arrays are made
+    // that long for the query to fill; each device-info packet is a header
+    // of its own size, as the API asks.
+    unsafe {
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes)
+            .ok()
+            .ok()?;
+        let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+        let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut paths,
+            path.as_mut_ptr(),
+            &mut modes,
+            mode.as_mut_ptr(),
+            None,
+        )
+        .ok()
+        .ok()?;
+        path.truncate(paths as usize);
+        for p in &path {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: p.sourceInfo.adapterId,
+                    id: p.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            if DisplayConfigGetDeviceInfo(&mut source.header) != 0
+                || source.viewGdiDeviceName != *device
+            {
+                continue;
+            }
+            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                    size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                    adapterId: p.targetInfo.adapterId,
+                    id: p.targetInfo.id,
+                },
+                SDRWhiteLevel: 0,
+            };
+            if DisplayConfigGetDeviceInfo(&mut white.header) != 0 {
+                return None;
+            }
+            // In thousandths of scRGB's 80 nits.
+            return Some(white.SDRWhiteLevel as f32 / 1000.0 * SCRGB_WHITE_NITS);
+        }
+    }
+    None
+}
+
+/// What the display showing a surface does with light: its SDR white and
+/// its peak, in nits, as last read.
+#[derive(Clone, Copy)]
+struct DisplayLight {
+    white: f32,
+    peak: f32,
+    read: std::time::Instant,
+}
 const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 /// How long `begin_frame` waits for the swapchain before skipping the frame.
 const FRAME_WAIT_MS: u32 = 1000;
@@ -326,6 +417,10 @@ struct D3D12Surface {
     _composition: Option<Composition>,
     /// When the swapchain expects its next frame on screen, for the window.
     timing: PresentTiming,
+    /// The space the compositor reads the buffers through.
+    space: ColorSpace,
+    /// The display's light, while the surface is extended.
+    light: std::cell::Cell<Option<DisplayLight>>,
 }
 
 /// Reads a swapchain's frame statistics after each present and reports to
@@ -1827,11 +1922,13 @@ impl D3D12Backend {
         &self,
         swapchain: &IDXGISwapChain3,
         rtvs: &[D3D12_CPU_DESCRIPTOR_HANDLE; SWAP_BUFFERS as usize],
+        space: ColorSpace,
     ) -> Vec<ID3D12Resource> {
+        let format = swap_formats(space).1;
         (0..SWAP_BUFFERS)
             .map(|i| {
                 let view = D3D12_RENDER_TARGET_VIEW_DESC {
-                    Format: dxgi_format(SURFACE_FORMAT),
+                    Format: dxgi_format(format),
                     ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D,
                     Anonymous: D3D12_RENDER_TARGET_VIEW_DESC_0 {
                         Texture2D: D3D12_TEX2D_RTV {
@@ -1842,7 +1939,7 @@ impl D3D12Backend {
                 };
                 // SAFETY: `i` is below the swapchain's buffer count, each view
                 // is written into a handle the surface owns, and `view` names
-                // the sRGB twin of the buffers' format, which a flip-model
+                // the buffers' format or its sRGB twin, which a flip-model
                 // buffer's render-target view may take.
                 unsafe {
                     let buffer: ID3D12Resource =
@@ -1853,6 +1950,45 @@ impl D3D12Backend {
                 }
             })
             .collect()
+    }
+
+    /// The light of the display an extended surface shows on — its SDR
+    /// white level and peak, in nits — read again at most every
+    /// [`DISPLAY_LIGHT_EVERY`]; `None` for an sRGB surface or a display
+    /// that is not in HDR.
+    fn display_light(&self, id: SurfaceId) -> Option<DisplayLight> {
+        let s = self.surface(id);
+        if s.space != ColorSpace::ExtendedLinearSrgb {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        if let Some(light) = s.light.get()
+            && now.duration_since(light.read) < DISPLAY_LIGHT_EVERY
+        {
+            return Some(light).filter(|l| l.peak > 0.0);
+        }
+        // SAFETY: queries of the swapchain's output and its description.
+        let desc = unsafe {
+            s.swapchain
+                .GetContainingOutput()
+                .and_then(|o| o.cast::<IDXGIOutput6>())
+                .and_then(|o| o.GetDesc1())
+        };
+        let light = match desc {
+            Ok(d) if d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 => DisplayLight {
+                white: sdr_white_nits(&d.DeviceName).unwrap_or(SCRGB_WHITE_NITS),
+                peak: d.MaxLuminance,
+                read: now,
+            },
+            // An SDR display shows scRGB's 1 as its white.
+            _ => DisplayLight {
+                white: SCRGB_WHITE_NITS,
+                peak: 0.0,
+                read: now,
+            },
+        };
+        s.light.set(Some(light));
+        Some(light).filter(|l| l.peak > 0.0)
     }
 
     /// Rebuild `id`'s buffers at its requested size. Returns `false` when the
@@ -1868,16 +2004,15 @@ impl D3D12Backend {
         self.wait_idle();
         let s = self.surface_mut(id);
         s.buffers.clear();
-        let swapchain = s.swapchain.clone();
-        let rtvs = s.rtvs;
+        let (swapchain, rtvs, space) = (s.swapchain.clone(), s.rtvs, s.space);
         // SAFETY: the device is idle and the surface held the only references to
-        // the buffers; the format and flags match the swapchain's creation.
+        // the buffers; the flags match the swapchain's creation.
         unsafe {
             swapchain
-                .ResizeBuffers(SWAP_BUFFERS, w, h, SWAP_FORMAT, SWAP_FLAGS)
+                .ResizeBuffers(SWAP_BUFFERS, w, h, swap_formats(space).0, SWAP_FLAGS)
                 .expect("resize the swapchain buffers");
         }
-        let buffers = self.fetch_buffers(&swapchain, &rtvs);
+        let buffers = self.fetch_buffers(&swapchain, &rtvs, space);
         let s = self.surface_mut(id);
         s.buffers = buffers;
         s.extent = (w, h);
@@ -3139,7 +3274,7 @@ impl GpuBackend for D3D12Backend {
             (swapchain, waitable, composition)
         };
         let rtvs = std::array::from_fn(|_| self.allocate_rtv());
-        let buffers = self.fetch_buffers(&swapchain, &rtvs);
+        let buffers = self.fetch_buffers(&swapchain, &rtvs, ColorSpace::Srgb);
         let extent = (desc.Width, desc.Height);
         self.surfaces
             .insert(D3D12Surface {
@@ -3156,6 +3291,8 @@ impl GpuBackend for D3D12Backend {
                 presented: [0; SWAP_BUFFERS as usize],
                 _composition: composition,
                 timing: PresentTiming::new(present),
+                space: ColorSpace::Srgb,
+                light: std::cell::Cell::new(None),
             })
             .into()
     }
@@ -3388,8 +3525,78 @@ impl GpuBackend for D3D12Backend {
         &self.caps
     }
 
-    fn surface_format(&self, _surface: SurfaceId) -> TextureFormat {
-        SURFACE_FORMAT
+    fn surface_format(&self, surface: SurfaceId) -> TextureFormat {
+        swap_formats(self.surface(surface).space).1
+    }
+
+    fn surface_color_space(&self, surface: SurfaceId) -> ColorSpace {
+        self.surface(surface).space
+    }
+
+    /// Extended linear sRGB is scRGB: half-float buffers read through
+    /// `RGB_FULL_G10_NONE_P709`, where the swapchain presents it.
+    fn set_surface_color_space(&mut self, id: SurfaceId, space: ColorSpace) -> bool {
+        let s = self.surface(id);
+        if s.space == space {
+            return true;
+        }
+        let dxgi_space = match space {
+            ColorSpace::Srgb => DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            ColorSpace::ExtendedLinearSrgb => DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+            _ => return false,
+        };
+        let swapchain = s.swapchain.clone();
+        let (w, h) = (s.extent.0.max(1), s.extent.1.max(1));
+        // SAFETY: a query of the live swapchain.
+        let presents = unsafe { swapchain.CheckColorSpaceSupport(dxgi_space) }
+            .is_ok_and(|f| f & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT.0 as u32 != 0);
+        if !presents {
+            return false;
+        }
+        // Every reference to the old buffers must be gone before they are
+        // made again in the other format.
+        self.wait_idle();
+        let s = self.surface_mut(id);
+        s.buffers.clear();
+        let rtvs = s.rtvs;
+        // SAFETY: the device is idle and the surface held the only references
+        // to the buffers; the flags match the swapchain's creation, and the
+        // color space was checked to present.
+        let made = unsafe {
+            swapchain
+                .ResizeBuffers(SWAP_BUFFERS, w, h, swap_formats(space).0, SWAP_FLAGS)
+                .and_then(|()| swapchain.SetColorSpace1(dxgi_space))
+        };
+        let space = if made.is_ok() {
+            space
+        } else {
+            // Back to the buffers it had, which presented before.
+            // SAFETY: as above.
+            unsafe {
+                swapchain
+                    .ResizeBuffers(SWAP_BUFFERS, w, h, SWAP_FORMAT, SWAP_FLAGS)
+                    .expect("resize the swapchain buffers");
+            }
+            ColorSpace::Srgb
+        };
+        let buffers = self.fetch_buffers(&swapchain, &rtvs, space);
+        let s = self.surface_mut(id);
+        s.buffers = buffers;
+        s.extent = (w, h);
+        s.presented = [0; SWAP_BUFFERS as usize];
+        s.space = space;
+        s.light.set(None);
+        made.is_ok()
+    }
+
+    fn surface_headroom(&self, surface: SurfaceId) -> f32 {
+        self.display_light(surface)
+            .map_or(1.0, |l| (l.peak / l.white).max(1.0))
+    }
+
+    fn surface_white(&self, surface: SurfaceId) -> f32 {
+        self.display_light(surface)
+            .map_or(1.0, |l| l.white / SCRGB_WHITE_NITS)
     }
 
     fn time_frames(&mut self, on: bool) {

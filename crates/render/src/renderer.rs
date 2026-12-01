@@ -2370,8 +2370,9 @@ impl Renderer {
         let format = backend.surface_format(surface);
         let space = backend.surface_color_space(surface);
         let caps = backend.caps();
-        let working =
-            output::Working::for_surface(format, space, caps.encodes_packed, caps.keeps_frames);
+        let (packed, keeps) = (caps.encodes_packed, caps.keeps_frames);
+        let white = backend.surface_white(surface);
+        let working = output::Working::for_surface(format, space, packed, keeps, white);
         Self::for_target(backend, format, space, working)
     }
 
@@ -10669,7 +10670,7 @@ mod tests {
     fn the_last_pass_encodes_on_a_device() {
         let mut gpu = viso_gpu::MetalBackend::new();
         let format = TextureFormat::Bgra8Unorm;
-        let working = output::Working::for_surface(format, ColorSpace::Srgb, false, true);
+        let working = output::Working::for_surface(format, ColorSpace::Srgb, false, true, 1.0);
         let mut r = Renderer::for_target(&mut gpu, format, ColorSpace::Srgb, working);
         let target = gpu.create_texture(&TextureDesc {
             width: 32,
@@ -10697,7 +10698,7 @@ mod tests {
     fn an_extended_target_keeps_a_color_past_srgb_on_a_device() {
         let mut gpu = viso_gpu::MetalBackend::new();
         let (format, space) = (TextureFormat::Rgba16Float, ColorSpace::ExtendedLinearSrgb);
-        let working = output::Working::for_surface(format, space, false, true);
+        let working = output::Working::for_surface(format, space, false, true, 1.0);
         let mut r = Renderer::for_target(&mut gpu, format, space, working);
         assert_eq!(r.intermediate_format(), format);
         let target = gpu.create_texture(&TextureDesc {

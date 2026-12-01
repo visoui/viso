@@ -119,6 +119,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("uv_size", F2),
             ("dither", F1),
             ("encode", F1),
+            ("gain", F1),
         ],
         BuiltinShader::Material => &[
             ("rect", F4),
@@ -881,7 +882,8 @@ pub(super) fn draw(
             };
             let map = UvMap::of(i, 2, 3);
             let (pos, size, dither) = (i.f2(0), i.f2(1), i.f1(4));
-            let encode = i.f1(5) != 0.0;
+            let (mode, gain) = (i.f1(5), i.f1(6));
+            let encode = mode != 0.0;
             shade(cx, out, clip, |p| {
                 if !cx.covers(p, pos, size) {
                     return [0.0; 4];
@@ -889,7 +891,21 @@ pub(super) fn draw(
                 let [u, v] = map.at(p);
                 let texel = sample(&tex, &samp, u, v);
                 if !encode {
-                    return texel;
+                    return [texel[0] * gain, texel[1] * gain, texel[2] * gain, texel[3]];
+                }
+                if mode > 1.5 {
+                    // Extended sRGB: the transfer past `[0, 1]`, sign kept.
+                    let e = |c: f32| {
+                        let v = c * gain;
+                        let m = v.abs();
+                        let e = if m <= 0.003_130_8 {
+                            m * 12.92
+                        } else {
+                            1.055 * m.powf(1.0 / 2.4) - 0.055
+                        };
+                        e.copysign(v)
+                    };
+                    return [e(texel[0]), e(texel[1]), e(texel[2]), texel[3]];
                 }
                 let d = dither * grain(p);
                 let enc = |c: f32| (f32::from(crate::srgb::encode(c)) / 255.0 + d).clamp(0.0, 1.0);

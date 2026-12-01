@@ -74,7 +74,7 @@ use crate::resource::{
 use crate::retire::{Epoch, Fence, ResourceKind, RetireQueue, Retired};
 use crate::scene::{self, SAMPLER_SLOTS, SceneInstance, TEXTURE_SLOTS, UNIFORM_SLOTS};
 use crate::slots::SlotMap;
-use crate::{BindGroupId, BufferId, PipelineId, SamplerId, SurfaceId, TextureId};
+use crate::{BindGroupId, BufferId, ColorSpace, PipelineId, SamplerId, SurfaceId, TextureId};
 
 /// Uniform-ring slots allocated up front.
 const INITIAL_UNIFORM_SLOTS: usize = 256;
@@ -577,6 +577,8 @@ struct WebGpuSurface {
     format: TextureFormat,
     width: u32,
     height: u32,
+    /// The space the page composites the canvas through.
+    space: ColorSpace,
 }
 
 /// The frame between `begin_frame` and `present`.
@@ -881,6 +883,38 @@ impl Default for WebGpuBackend {
 }
 
 impl WebGpuBackend {
+    /// Configures `context` for `space`: opaque in the adapter's preferred
+    /// format drawn through its `-srgb` view, or for extended sRGB a
+    /// half-float canvas the page shows past SDR white. Returns the format
+    /// frames are drawn in.
+    fn configure(&self, context: &GpuCanvasContext, space: ColorSpace) -> TextureFormat {
+        let (format, view, extended) = match space {
+            ColorSpace::ExtendedSrgb => {
+                (TextureFormat::Rgba16Float, TextureFormat::Rgba16Float, true)
+            }
+            _ => (
+                self.preferred,
+                self.preferred.srgb().unwrap_or(self.preferred),
+                false,
+            ),
+        };
+        let mut desc = vec![
+            ("device", self.device.clone()),
+            ("format", gpu_format(format).into()),
+            ("viewFormats", arr(&[gpu_format(view).into()]).into()),
+            ("usage", TEXTURE_RENDER_ATTACHMENT.into()),
+            ("alphaMode", "opaque".into()),
+        ];
+        if extended {
+            desc.push(("colorSpace", "srgb".into()));
+            desc.push(("toneMapping", obj(&[("mode", "extended".into())]).into()));
+        }
+        context
+            .configure(&obj(&desc))
+            .expect("failed to configure the WebGPU canvas context");
+        view
+    }
+
     /// Take the device [`prepare`] opened.
     ///
     /// # Panics
@@ -2671,16 +2705,7 @@ impl GpuBackend for WebGpuBackend {
         let context = canvas.get_context("webgpu");
         assert!(!context.is_null(), "the canvas has no WebGPU context");
         let context: GpuCanvasContext = context.unchecked_into();
-        let view = self.preferred.srgb().unwrap_or(self.preferred);
-        context
-            .configure(&obj(&[
-                ("device", self.device.clone()),
-                ("format", gpu_format(self.preferred).into()),
-                ("viewFormats", arr(&[gpu_format(view).into()]).into()),
-                ("usage", TEXTURE_RENDER_ATTACHMENT.into()),
-                ("alphaMode", "opaque".into()),
-            ]))
-            .expect("failed to configure the WebGPU canvas context");
+        let view = self.configure(&context, ColorSpace::Srgb);
         self.surfaces
             .insert(WebGpuSurface {
                 canvas,
@@ -2688,8 +2713,59 @@ impl GpuBackend for WebGpuBackend {
                 format: view,
                 width: width.max(1),
                 height: height.max(1),
+                space: ColorSpace::Srgb,
             })
             .into()
+    }
+
+    fn surface_color_space(&self, surface: SurfaceId) -> ColorSpace {
+        self.surface(surface).space
+    }
+
+    /// Extended range is a half-float canvas the page shows past SDR white
+    /// (`toneMapping: extended`), in extended sRGB: its values sRGB-encoded,
+    /// sign kept, unbounded, which the renderer's last pass writes.
+    fn set_surface_color_space(&mut self, surface: SurfaceId, space: ColorSpace) -> bool {
+        let space = match space {
+            ColorSpace::ExtendedLinearSrgb | ColorSpace::ExtendedSrgb => ColorSpace::ExtendedSrgb,
+            ColorSpace::Srgb => ColorSpace::Srgb,
+            _ => return false,
+        };
+        if self.surface(surface).space == space {
+            return true;
+        }
+        if self.acquired.as_ref().is_some_and(|a| a.surface == surface) {
+            self.acquired = None;
+        }
+        let context = &self.surface(surface).context;
+        context.unconfigure();
+        let format = self.configure(context, space);
+        let s = self
+            .surfaces
+            .get_mut(surface.into())
+            .expect("surface handle does not resolve");
+        s.format = format;
+        s.space = space;
+        true
+    }
+
+    /// How far past SDR white the screen shows: unknown to a page beyond
+    /// whether it is a high dynamic range one, which is taken to reach a
+    /// typical HDR laptop's three times.
+    fn surface_headroom(&self, surface: SurfaceId) -> f32 {
+        if self.surface(surface).space != ColorSpace::ExtendedSrgb {
+            return 1.0;
+        }
+        let high = Reflect::get(&js_sys::global(), &"matchMedia".into())
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+            .and_then(|f| {
+                f.call1(&js_sys::global(), &"(dynamic-range: high)".into())
+                    .ok()
+            })
+            .and_then(|m| Reflect::get(&m, &"matches".into()).ok())
+            .is_some_and(|m| m.is_truthy());
+        if high { 3.0 } else { 1.0 }
     }
 
     fn resize_surface(&mut self, id: SurfaceId, width: u32, height: u32) {

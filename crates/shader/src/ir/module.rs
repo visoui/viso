@@ -732,6 +732,7 @@ pub fn output_encode_ir() -> ShaderIr {
         IrField::new("uv_size", IrType::F32X2),
         IrField::new("dither", IrType::F32),
         IrField::new("encode", IrType::F32),
+        IrField::new("gain", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -743,7 +744,13 @@ pub fn output_encode_ir() -> ShaderIr {
             "encode",
             IrType::F32,
             "",
-            "1 = sRGB transfer, 0 = as sampled",
+            "1 = sRGB transfer, 2 = extended sRGB, 0 = as sampled",
+        ),
+        Varying::new(
+            "gain",
+            IrType::F32,
+            " [[flat]]",
+            "what linear light is scaled by into the surface",
         ),
     ];
     ShaderIr {
@@ -4812,6 +4819,7 @@ out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.local = pixel;
 out.dither = float(inst.dither);
 out.encode = float(inst.encode);
+out.gain = float(inst.gain);
 return out;";
 
 const OUTPUT_ENCODE_HELPERS: &str = "\
@@ -4833,10 +4841,20 @@ static inline float lattice(float2 p) {
 const OUTPUT_ENCODE_FRAGMENT_BODY: &str = "\
 // The working texel is premultiplied linear light; a surface that cannot
 // encode stores the sRGB encoding of it, `enc(dec(c) * a)`, as an `*Srgb`
-// target would have, and one that encodes itself takes it as it is.
+// target would have, and one that encodes itself takes it as it is, scaled
+// by the gain.
 float4 texel = tex.sample(samp, in.uv);
 if (in.encode == 0.0) {
-    return texel;
+    // An extended surface whose SDR white is not 1 (scRGB's 80 nits) takes
+    // linear light scaled to it.
+    return float4(texel.rgb * in.gain, texel.a);
+}
+if (in.encode > 1.5) {
+    // Extended sRGB: the transfer past `[0, 1]` as well, its sign kept.
+    float3 v = texel.rgb * in.gain;
+    float3 m = abs(v);
+    float3 e = mix(1.055 * pow(m, float3(1.0 / 2.4)) - 0.055, m * 12.92, step(m, float3(0.0031308)));
+    return float4(sign(v) * e, texel.a);
 }
 float3 c = clamp(texel.rgb, 0.0, 1.0);
 float3 lo = c * 12.92;

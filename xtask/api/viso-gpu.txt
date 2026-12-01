@@ -22,6 +22,7 @@ impl CpuRaster :: pub fn set_coverage_paths(&mut self, on: bool)
 impl CpuRaster :: pub fn set_keeps_frames(&mut self, on: bool)
 impl CpuRaster :: pub fn set_layer_deferral(&mut self, on: bool)
 impl CpuRaster :: pub fn set_surface_color_target( &mut self, surface: SurfaceId, format: TextureFormat, color_space: ColorSpace, )
+impl CpuRaster :: pub fn set_surface_white(&mut self, surface: SurfaceId, white: f32)
 impl CpuRaster :: pub fn surface_texel(&self, surface: SurfaceId, x: u32, y: u32) -> [f32; 4]
 impl CpuRaster :: pub fn texture_count(&self) -> usize
 impl CpuRaster :: pub fn try_new() -> Option<Self>
@@ -476,6 +477,7 @@ pub trait GpuBackend :: fn shader_lang(&self) -> crate::ShaderLang
 pub trait GpuBackend :: fn surface_color_space(&self, surface: SurfaceId) -> crate::ColorSpace
 pub trait GpuBackend :: fn surface_format(&self, surface: SurfaceId) -> TextureFormat
 pub trait GpuBackend :: fn surface_headroom(&self, surface: SurfaceId) -> f32
+pub trait GpuBackend :: fn surface_white(&self, surface: SurfaceId) -> f32
 pub trait GpuBackend :: fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId
 pub trait GpuBackend :: fn time_frames(&mut self, on: bool)
 pub trait GpuBackend :: fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8])

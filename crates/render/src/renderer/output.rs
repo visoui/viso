@@ -58,10 +58,16 @@ pub(super) fn working_format(
 
 /// What a renderer draws a frame into before its surface: the working
 /// target's format, and whether the last pass encodes it or copies it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Working {
     pub format: TextureFormat,
     pub encode: bool,
+    /// What the last pass scales linear light by: `1`, or an extended
+    /// surface's SDR white where it is stored above 1. Every frame draws
+    /// into the working target when it is not `1`.
+    pub gain: f32,
+    /// Whether the last pass writes extended sRGB's encoding, unclamped.
+    pub extended: bool,
 }
 
 impl Working {
@@ -69,20 +75,45 @@ impl Working {
     /// [`working_format`] names, encoded by the last pass; else, where the
     /// drawable keeps no frame (`keeps_frames` false), one of the surface's
     /// own format, copied in.
+    ///
+    /// An extended surface whose SDR white is stored at `white` above 1
+    /// (scRGB) draws every frame there, and the last pass scales it.
     pub(super) fn for_surface(
         format: TextureFormat,
         space: ColorSpace,
         encodes_packed: bool,
         keeps_frames: bool,
+        white: f32,
     ) -> Option<Working> {
+        let extended = space.domain() == viso_gpu::ColorDomain::Hdr;
+        // Extended sRGB stores the encoding: every frame is drawn linear and
+        // the last pass encodes it, past `[0, 1]` too.
+        if space == ColorSpace::ExtendedSrgb {
+            return Some(Working {
+                format,
+                encode: true,
+                gain: white,
+                extended: true,
+            });
+        }
         match working_format(format, space, encodes_packed) {
             Some(format) => Some(Working {
                 format,
                 encode: true,
+                gain: 1.0,
+                extended: false,
+            }),
+            None if extended && white != 1.0 => Some(Working {
+                format,
+                encode: false,
+                gain: white,
+                extended: false,
             }),
             None if !keeps_frames => Some(Working {
                 format,
                 encode: false,
+                gain: 1.0,
+                extended: false,
             }),
             None => None,
         }
@@ -101,6 +132,10 @@ pub(super) struct OutputEncode {
     format: TextureFormat,
     /// Whether the last pass encodes (else it copies a kept frame).
     encode: bool,
+    /// What the last pass scales linear light by.
+    gain: f32,
+    /// Whether the encoding is extended sRGB's, unclamped.
+    extended: bool,
     dither: f32,
     instance: BufferId,
     work: Option<Work>,
@@ -158,6 +193,8 @@ impl OutputEncode {
             sampler,
             format: working.format,
             encode: working.encode,
+            gain: working.gain,
+            extended: working.extended,
             // A 5-bit channel's step; an 8-bit surface's quantization is the
             // one an sRGB attachment would make.
             dither: if surface == TextureFormat::Rgb565Unorm {
@@ -175,7 +212,7 @@ impl OutputEncode {
     /// encodes it; else only a frame damaged in part draws there, and the last
     /// pass copies it.
     pub(super) fn encodes(&self) -> bool {
-        self.encode
+        self.encode || self.gain != 1.0
     }
 
     /// Marks what the working target holds as not presented: a frame drawn
@@ -190,7 +227,7 @@ impl OutputEncode {
     /// copied in is let go after [`KEPT_IDLE_FRAMES`] frames in a row
     /// without it.
     pub(super) fn presented<B: GpuBackend>(&mut self, backend: &mut B, kept: bool) {
-        if self.encode || kept {
+        if self.encodes() || kept {
             self.idle = 0;
             return;
         }
@@ -203,7 +240,7 @@ impl OutputEncode {
     /// Lets a working target that is copied in go, returning the bytes it
     /// held; one every frame encodes through is kept.
     pub(super) fn release<B: GpuBackend>(&mut self, backend: &mut B) -> usize {
-        if self.encode {
+        if self.encodes() {
             return 0;
         }
         let Some(work) = self.work.take() else {
@@ -279,7 +316,12 @@ impl OutputEncode {
             uv_pos: [0.0, 0.0],
             uv_size: [1.0, 1.0],
             dither: self.dither,
-            encode: if self.encode { 1.0 } else { 0.0 },
+            encode: match (self.encode, self.extended) {
+                (false, _) => 0.0,
+                (true, false) => 1.0,
+                (true, true) => 2.0,
+            },
+            gain: self.gain,
         };
         backend.write_buffer(self.instance, 0, pod_bytes(&[instance]));
         let first_command = commands.len() as u32;

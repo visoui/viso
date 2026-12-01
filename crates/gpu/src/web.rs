@@ -280,6 +280,10 @@ impl GpuBackend for WebBackend {
         each!(self, b => b.surface_headroom(surface))
     }
 
+    fn surface_white(&self, surface: SurfaceId) -> f32 {
+        each!(self, b => b.surface_white(surface))
+    }
+
     fn time_frames(&mut self, on: bool) {
         each!(self, b => b.time_frames(on))
     }

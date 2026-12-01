@@ -1112,7 +1112,9 @@ impl WindowState {
         let Some(surface) = gpu.surface.filter(|_| !gpu.range_refused) else {
             return false;
         };
-        let extended = gpu.renderer.color_space() == viso_gpu::ColorSpace::ExtendedLinearSrgb;
+        // A web canvas holds extended sRGB rather than its linear light:
+        // either is the extended range.
+        let extended = gpu.renderer.color_domain().requires_extended_range();
         let wants = gpu.renderer.wants_extended_range();
         // An HDR image's highlights roll off into what the display shows
         // above SDR white, which follows its brightness.
@@ -1149,7 +1151,7 @@ impl WindowState {
         for (texture, peak) in lights {
             gpu.renderer.set_texture_light(texture, Some(peak));
         }
-        if to == viso_gpu::ColorSpace::ExtendedLinearSrgb {
+        if gpu.renderer.color_domain().requires_extended_range() {
             gpu.renderer
                 .set_headroom(gpu.backend.surface_headroom(surface));
         }
