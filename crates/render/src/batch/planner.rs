@@ -116,6 +116,9 @@ pub enum BatchFamily {
     /// buffer. It stands alone: its frame and place are the draw's own
     /// uniforms, so two line meshes are two draws.
     Lines,
+    /// One offscreen layer seen in perspective, drawn from the shared
+    /// projected buffer through its homography, binding the layer's texture.
+    Projected,
 }
 
 impl BatchFamily {
@@ -141,6 +144,7 @@ impl BatchFamily {
             BatchFamily::Erase => 15,
             BatchFamily::Lines => 16,
             BatchFamily::CurveRun => 17,
+            BatchFamily::Projected => 18,
         }
     }
 
@@ -165,6 +169,7 @@ impl BatchFamily {
             15 => Some(BatchFamily::Erase),
             16 => Some(BatchFamily::Lines),
             17 => Some(BatchFamily::CurveRun),
+            18 => Some(BatchFamily::Projected),
             _ => None,
         }
     }
@@ -653,6 +658,7 @@ mod tests {
             BatchFamily::AdvancedBlend,
             BatchFamily::Program,
             BatchFamily::Erase,
+            BatchFamily::Projected,
         ] {
             let key = BatchKey::pack(family, BatchTarget::Main, None);
             assert_eq!(key.family(), family);

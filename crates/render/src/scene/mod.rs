@@ -190,6 +190,9 @@ pub struct Scene {
     pub(crate) source: u32,
     /// This frame's layer composite instances, by [`StoreRef::Composite`] slot.
     pub(crate) composites: Vec<crate::primitive::ImageInstance>,
+    /// The homography each composite draws its layer through, if it does, by
+    /// the same slot.
+    pub(crate) projections: Vec<Option<crate::primitive::Projection>>,
     /// This frame's backdrop composites' destination rect and opacity, by
     /// [`StoreRef::BackdropComposite`] slot.
     pub(crate) backdrops: Vec<(Rect, f32)>,
@@ -225,6 +228,7 @@ impl Scene {
         self.transforms.begin_frame();
         self.paint_order.clear();
         self.composites.clear();
+        self.projections.clear();
         self.backdrops.clear();
         self.source = 0;
         self.begin_ingest();

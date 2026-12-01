@@ -14,7 +14,9 @@ use crate::instance::AttrFormat;
 use crate::resource::{BuiltinShader, SamplerDesc};
 use crate::{DrawCommand, TextureId};
 
-use AttrFormat::{Float1 as F1, Float2 as F2, Float4 as F4, Uint1 as U1, Uint4 as U4};
+use AttrFormat::{
+    Float1 as F1, Float2 as F2, Float3 as F3, Float4 as F4, Uint1 as U1, Uint4 as U4,
+};
 
 /// The most fields a built-in reads.
 pub(super) const MAX_FIELDS: usize = 24;
@@ -143,6 +145,21 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mode", U1),
             ("opacity", F1),
         ],
+        BuiltinShader::Projected => &[
+            RECT[0],
+            RECT[1],
+            ("uv_pos", F2),
+            ("uv_size", F2),
+            ("hx", F3),
+            ("hy", F3),
+            ("ho", F3),
+            ("mask_pos", F2),
+            ("mask_size", F2),
+            ("mask_radius", F4),
+            ("mask_shape", F1),
+            ("opacity", F1),
+            ("pad", F1),
+        ],
         BuiltinShader::Gradient => &[
             ("rect", F4),
             ("kind", U1),
@@ -199,6 +216,11 @@ impl Inst<'_> {
 
     #[inline]
     pub(super) fn f2(&self, field: usize) -> [f32; 2] {
+        std::array::from_fn(|i| f32::from_le_bytes(self.word(field, i)))
+    }
+
+    #[inline]
+    pub(super) fn f3(&self, field: usize) -> [f32; 3] {
         std::array::from_fn(|i| f32::from_le_bytes(self.word(field, i)))
     }
 
@@ -528,6 +550,35 @@ pub(super) fn bounds(
             }
             centers(pos, size, place, scale)
         }
+        BuiltinShader::Projected => {
+            let (pos, size, pad) = (i.f2(0), i.f2(1), i.f1(12));
+            if size[0] <= 0.0 || size[1] <= 0.0 {
+                return None;
+            }
+            let cols = [i.f3(4), i.f3(5), i.f3(6)];
+            let (x0, y0, x1, y1) = (
+                pos[0] - pad,
+                pos[1] - pad,
+                pos[0] + size[0] + pad,
+                pos[1] + size[1] + pad,
+            );
+            let mut lo = [f32::INFINITY; 2];
+            let mut hi = [f32::NEG_INFINITY; 2];
+            for [x, y] in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
+                let h: [f32; 3] =
+                    std::array::from_fn(|k| cols[0][k] * x + cols[1][k] * y + cols[2][k]);
+                // A corner at or behind the eye: the plane reaches past the
+                // horizon, which a composite never asks to draw.
+                if h[2] <= 1e-4 {
+                    return None;
+                }
+                for k in 0..2 {
+                    lo[k] = lo[k].min(h[k] / h[2]);
+                    hi[k] = hi[k].max(h[k] / h[2]);
+                }
+            }
+            padded(lo, hi, [0.0; 2], place, scale)
+        }
         BuiltinShader::Path
         | BuiltinShader::Mesh
         | BuiltinShader::LineMesh
@@ -838,6 +889,7 @@ pub(super) fn draw(
         }
         BuiltinShader::Material => material(cx, i, out, clip),
         BuiltinShader::AdvancedBlend => advanced_blend(cx, i, out, clip),
+        BuiltinShader::Projected => projected(cx, i, out, clip),
         BuiltinShader::Gradient => gradient(cx, i, out, clip),
         BuiltinShader::Path
         | BuiltinShader::Mesh
@@ -1409,6 +1461,133 @@ fn advanced_blend(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             *px = blend_composite(mode, s, sample(&dst, &samp, u, v));
         }
         out.replace(y, clip[0], &row[..n]);
+    }
+}
+
+/// A layer composited through a homography (texture 0): each pixel taken back
+/// to the plane by the inverse, sampled there half a texel inside what the
+/// layer drew, and covered by the box and its rounded mask over one device
+/// pixel, the distance to their edge over its slope across the screen.
+fn projected(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
+    let Some((tex, samp)) = texture_bindings(cx, 0) else {
+        return;
+    };
+    let (pos, size, uv_pos, uv_size) = (i.f2(0), i.f2(1), i.f2(2), i.f2(3));
+    if size[0] <= 0.0 || size[1] <= 0.0 {
+        return;
+    }
+    let Some(back) = Plane::of([i.f3(4), i.f3(5), i.f3(6)]) else {
+        return;
+    };
+    let (mask_pos, mask_size, radius, shape) = (i.f2(7), i.f2(8), i.f4(9), i.f1(10));
+    let opacity = i.f1(11);
+    let half = [size[0] * 0.5, size[1] * 0.5];
+    let center = [pos[0] + half[0], pos[1] + half[1]];
+    let mask_half = [mask_size[0] * 0.5, mask_size[1] * 0.5];
+    let mask_center = [mask_pos[0] + mask_half[0], mask_pos[1] + mask_half[1]];
+    let masked = radius.iter().any(|&r| r > 0.0);
+    let mask = |p: [f32; 2]| shaped_sdf(p, mask_center, mask_half, radius, shape);
+    let lo = [
+        uv_pos[0] + 0.5 / tex.width as f32,
+        uv_pos[1] + 0.5 / tex.height as f32,
+    ];
+    let hi = [
+        (uv_pos[0] + uv_size[0] - 0.5 / tex.width as f32).max(lo[0]),
+        (uv_pos[1] + uv_size[1] - 0.5 / tex.height as f32).max(lo[1]),
+    ];
+    let mut row = [[0.0f32; 4]; TILE as usize];
+    let n = (clip[2] - clip[0]) as usize;
+    // Where each pixel of a row and the one past its end land on the plane,
+    // and their distance outside the mask: a pixel's slope is the step to
+    // its right neighbour and to the one below, each landed once.
+    type Landed = Option<([f32; 2], f32)>;
+    let land = |y: u32, into: &mut [Landed]| {
+        for (k, at) in into[..=n].iter_mut().enumerate() {
+            *at = back
+                .apply(cx.at(clip[0] + k as u32, y))
+                .map(|p| (p, if masked { mask(p) } else { 0.0 }));
+        }
+    };
+    let (mut here, mut below) = ([None; TILE as usize + 1], [None; TILE as usize + 1]);
+    land(clip[1], &mut here);
+    for y in clip[1]..clip[3] {
+        land(y + 1, &mut below);
+        for (k, px) in row[..n].iter_mut().enumerate() {
+            let x = clip[0] + k as u32;
+            *px = [0.0; 4];
+            let Some((p, d)) = here[k] else {
+                continue;
+            };
+            // How far the plane moves a pixel on, as a fragment's
+            // derivatives take it.
+            let (ex, ey) = (here[k + 1], below[k]);
+            let step = |q: Landed, i: usize| q.map_or(0.0, |(q, _)| q[i] - p[i]);
+            let slope = |i: usize| step(ex, i).hypot(step(ey, i)).max(1e-6);
+            // Device pixels outside the box, each axis over its own slope,
+            // and outside the rounded mask over the mask's.
+            let q = [
+                ((p[0] - center[0]).abs() - half[0]) / slope(0),
+                ((p[1] - center[1]).abs() - half[1]) / slope(1),
+            ];
+            let mut out_px = q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0);
+            if masked {
+                let rise = |q: Landed| q.map_or(0.0, |(_, e)| e - d);
+                out_px = out_px.max(d / rise(ex).hypot(rise(ey)).max(1e-6));
+            }
+            let cov = (0.5 - out_px).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let u = (uv_pos[0] + (p[0] - pos[0]) / size[0] * uv_size[0]).clamp(lo[0], hi[0]);
+            let v = (uv_pos[1] + (p[1] - pos[1]) / size[1] * uv_size[1]).clamp(lo[1], hi[1]);
+            let t = sample(&tex, &samp, u, v);
+            let k = cov * opacity;
+            *px = [t[0] * k, t[1] * k, t[2] * k, t[3] * k];
+            if let Some(round) = &cx.clip {
+                let keep = round.cover([x as f32 + 0.5, y as f32 + 0.5]);
+                *px = px.map(|c| c * keep);
+            }
+        }
+        out.blend(y, clip[0], &row[..n]);
+        std::mem::swap(&mut here, &mut below);
+    }
+}
+
+/// A homography's inverse: where a point of the target lies on the plane it
+/// was turned from.
+struct Plane([[f64; 3]; 3]);
+
+impl Plane {
+    /// The inverse of the homography with columns `cols`, or `None` when it
+    /// collapses the plane.
+    fn of(cols: [[f32; 3]; 3]) -> Option<Plane> {
+        let [a, b, c] = cols.map(|c| c.map(f64::from));
+        let cross = |u: [f64; 3], v: [f64; 3]| {
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        // The inverse's rows, up to the determinant, which the divide by w
+        // cancels.
+        let rows = [cross(b, c), cross(c, a), cross(a, b)];
+        let det = rows[0][0] * a[0] + rows[0][1] * a[1] + rows[0][2] * a[2];
+        (det.is_finite() && det.abs() > 1e-14).then(|| Plane(rows.map(|r| r.map(|v| v / det))))
+    }
+
+    /// Where target point `p` came from, or `None` when no point of the plane
+    /// lands there (the eye looks past the plane's horizon).
+    fn apply(&self, p: [f32; 2]) -> Option<[f32; 2]> {
+        let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+        let [r0, r1, r2] = self.0;
+        let w = r2[0] * x + r2[1] * y + r2[2];
+        (w > 1e-9).then(|| {
+            [
+                ((r0[0] * x + r0[1] * y + r0[2]) / w) as f32,
+                ((r1[0] * x + r1[1] * y + r1[2]) / w) as f32,
+            ]
+        })
     }
 }
 

@@ -803,6 +803,7 @@ impl NodeStore :: pub fn set_paint_program_params(&mut self, id: NodeId, params:
 impl NodeStore :: pub fn set_painted_content(&mut self, id: NodeId, mut content: Content)
 impl NodeStore :: pub fn set_palette(&mut self, palette: Palette)
 impl NodeStore :: pub fn set_paste_target(&mut self, id: NodeId, kinds: Option<ClipboardKinds>)
+impl NodeStore :: pub fn set_perspective(&mut self, id: NodeId, perspective: f32, hide_back: bool)
 impl NodeStore :: pub fn set_pinchable(&mut self, id: NodeId, takes: bool)
 impl NodeStore :: pub fn set_placement(&mut self, id: NodeId, placement: Placement)
 impl NodeStore :: pub fn set_playback(&mut self, id: NodeId, playback: crate::video::Playback)
@@ -863,6 +864,7 @@ impl NodeStore :: pub fn set_text_request(&mut self, id: NodeId, request: TextRe
 impl NodeStore :: pub fn set_text_shadows(&mut self, id: NodeId, shadows: &[TextShadow])
 impl NodeStore :: pub fn set_text_warp(&mut self, id: NodeId, warp: Option<TextWarp>)
 impl NodeStore :: pub fn set_theme(&mut self, theme: &Theme)
+impl NodeStore :: pub fn set_tilt(&mut self, id: NodeId, tilt: Tilt)
 impl NodeStore :: pub fn set_touch_long_pressable(&mut self, id: NodeId, takes: bool)
 impl NodeStore :: pub fn set_transform_origin(&mut self, id: NodeId, origin: crate::layout::Alignment2D)
 impl NodeStore :: pub fn set_translate(&mut self, id: NodeId, offset: Vec2)
@@ -969,6 +971,8 @@ impl NodeStore :: pub fn tick_shimmers(&mut self, delta: Duration)
 impl NodeStore :: pub fn tick_sliders(&mut self, delta: Duration)
 impl NodeStore :: pub fn tick_spinners(&mut self, delta: Duration)
 impl NodeStore :: pub fn tick_transitions(&mut self, delta: Duration)
+impl NodeStore :: pub fn tilt(&self, id: NodeId) -> Tilt
+impl NodeStore :: pub fn tilt_rect(&self, id: NodeId, rect: viso_render::Rect) -> viso_render::Rect
 impl NodeStore :: pub fn timeline_progress(&self, id: TimelineId) -> Option<f32>
 impl NodeStore :: pub fn timeline_time(&self, id: TimelineId) -> Option<Duration>
 impl NodeStore :: pub fn to_local(&self, id: NodeId, x: f32, y: f32) -> Vec2
@@ -1265,6 +1269,9 @@ impl TextRequest :: pub fn cue(&mut self, key: char)
 impl TextStyle :: pub fn width_use(&self, soft_wrap: bool, rtl: bool) -> WidthUse
 impl Theme :: pub fn dark() -> Theme
 impl Theme :: pub fn light() -> Theme
+impl Tilt :: pub const NONE: Tilt = Tilt
+impl Tilt :: pub fn homography(&self, origin: Vec2) -> Homography
+impl Tilt :: pub fn turns(&self) -> bool
 impl Time :: pub const MIDNIGHT: Time = Time
 impl Time :: pub fn from_seconds(seconds: i32) -> Time
 impl Time :: pub fn hour(self) -> u32
@@ -1966,6 +1973,8 @@ pub enum LookValue :: Height(f32)
 pub enum LookValue :: Opacity(f32)
 pub enum LookValue :: Radius
 pub enum LookValue :: Rotation(f32)
+pub enum LookValue :: RotationX(f32)
+pub enum LookValue :: RotationY(f32)
 pub enum LookValue :: Scale(f32)
 pub enum LookValue :: TextColor(Rgba)
 pub enum LookValue :: Thumb(f32)
@@ -3444,6 +3453,11 @@ pub struct Theme :: pub radius: RadiusScale
 pub struct Theme :: pub spacing: SpacingScale
 pub struct Theme :: pub typography: TypographyScale
 pub struct ThemeValue(pub Rc<dyn Any>)
+pub struct Tilt
+pub struct Tilt :: pub hide_back: bool
+pub struct Tilt :: pub perspective: f32
+pub struct Tilt :: pub x: f32
+pub struct Tilt :: pub y: f32
 pub struct Time
 pub struct Timeline
 pub struct TimelineId(u64)
@@ -3748,6 +3762,7 @@ pub use text_entry::TextEntryRequest
 pub use text_lines::
 pub use text_style::
 pub use theme::
+pub use tilt::Tilt
 pub use timeline::
 pub use timer::
 pub use transform::

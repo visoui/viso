@@ -105,7 +105,7 @@ pub use primitive::{
     GradientStop, ImageDraw, ImageInstance, ImageRect, LayerClip, Lens, LineCap, LineDash,
     LineJoin, LineMesh, LineVertex, Luminosity, MaterialLane, MaterialLaneNeeds, Mesh, MeshPlace,
     MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathPaint, PathShadow, Point,
-    Primitive, ProgramSlot, ProgramTextures, Quad, QuadBatch, QuadInstance, Rect, ResourcePolicy,
+    Primitive, ProgramSlot, ProgramTextures, ProjectedInstance, Projection, Quad, QuadBatch, QuadInstance, Rect, ResourcePolicy,
     ResourceRoute, ResourceRouteError, Rgba, RoundMask, SceneDraw, SceneSlot, ShaderDraw,
     ShadowInstance, ShadowShape, SpriteRegion, Stroke, StrokeAlign, TiledImage, TransformSlot,
     analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema, analytic_rrect_schema,
@@ -152,7 +152,7 @@ pub use batch::{BatchFamily, BatchItem, BatchKey, BatchTarget, RenderChunk, Rend
 // keyed so an unchanged chain skips re-resolution. Consumed by the render walk
 // and the widget layer, not by normal apps (not in the prelude).
 pub use scene::store::{ClipChainDescriptor, ClipComposition, ClipFillRule, ClipMaskKey};
-pub use viso_math::{Affine2, ExtendMode, InterpolationSpace, Srgb};
+pub use viso_math::{Affine2, ExtendMode, Homography, InterpolationSpace, Srgb};
 
 /// The Image test texture: a 4×4 red/blue checkerboard, BGRA8, top-left origin,
 /// premultiplied (opaque, so premultiplied == straight).

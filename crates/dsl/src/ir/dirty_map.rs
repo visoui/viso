@@ -66,6 +66,10 @@ pub fn property_dirty_class(name: &str) -> DirtyClass {
             D::PAINT
         }
 
+        // A turn out of the screen's plane composites what the node drew
+        // through another homography: a paint of its layer marker alone.
+        "rotation_x" | "rotation_y" | "perspective" | "backface_visible" => D::PAINT,
+
         // Clipping cuts what the children paint and where they are hit to
         // the node's box, rounded by its corner radius.
         "clip" => D::PAINT | D::HIT_TEST,

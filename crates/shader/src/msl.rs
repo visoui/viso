@@ -38,7 +38,7 @@ use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, curves_ir, glyphrun_ir,
     gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir,
-    quad_core_ir, quad_edge_ir, quad_ir, quad_octagon_core_ir, scene_ir,
+    projected_ir, quad_core_ir, quad_edge_ir, quad_ir, quad_octagon_core_ir, scene_ir,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -107,6 +107,9 @@ pub enum PrimitiveKind {
     /// A run of glyphs drawn from their quadratic curves: exact coverage for
     /// type past every distance field.
     GlyphCurves,
+    /// The composite of an offscreen layer through a homography: the plane it
+    /// drew seen in perspective.
+    Projected,
 }
 
 /// The MSL source for `kind`, or `None` if that primitive has no shader.
@@ -127,6 +130,7 @@ pub fn shader_source(kind: PrimitiveKind) -> Option<&'static str> {
         PrimitiveKind::ColorTransform => Some(COLOR_TRANSFORM_MSL()),
         PrimitiveKind::Material => Some(MATERIAL_MSL()),
         PrimitiveKind::AdvancedBlend => Some(ADVANCED_BLEND_MSL()),
+        PrimitiveKind::Projected => Some(PROJECTED_MSL()),
         // Path and Mesh share the general per-vertex mesh pipeline.
         PrimitiveKind::Path | PrimitiveKind::Mesh => Some(MESH_MSL()),
         PrimitiveKind::Scene => Some(SCENE_MSL()),
@@ -156,6 +160,7 @@ pub fn instance_schema(kind: PrimitiveKind) -> Option<InstanceSchema> {
         PrimitiveKind::ColorTransform => Some(color_transform_schema()),
         PrimitiveKind::Material => Some(material_schema()),
         PrimitiveKind::AdvancedBlend => Some(advanced_blend_schema()),
+        PrimitiveKind::Projected => Some(projected_schema()),
         // Path and Mesh validate their per-vertex layout against `mesh_schema`.
         PrimitiveKind::Path | PrimitiveKind::Mesh => Some(mesh_schema()),
         PrimitiveKind::Scene => Some(scene_schema()),
@@ -245,6 +250,14 @@ pub fn material_schema() -> InstanceSchema {
 pub fn advanced_blend_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
     cached_schema(&CELL, &advanced_blend_ir())
+}
+
+/// The instance schema the Projected shader declares — projected from
+/// [`projected_ir`]: the Image-style quad fields, the homography's three
+/// columns, the rounded mask, the layer opacity and the edge's room.
+pub fn projected_schema() -> InstanceSchema {
+    static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
+    cached_schema(&CELL, &projected_ir())
 }
 
 /// The instance schema the GlyphRun shader declares — projected from
@@ -535,6 +548,14 @@ pub fn MATERIAL_MSL() -> &'static str {
 pub fn ADVANCED_BLEND_MSL() -> &'static str {
     static CELL: OnceLock<String> = OnceLock::new();
     cached_msl(&CELL, || emit_msl(&advanced_blend_ir()))
+}
+
+/// Inline MSL for the Projected built-in (Metal backend), derived from
+/// [`projected_ir`]: the layer at `[[texture(0)]]`, composited source-over.
+#[allow(non_snake_case)]
+pub fn PROJECTED_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&projected_ir()))
 }
 
 /// Inline MSL for the GlyphRun built-in (Metal backend), derived from

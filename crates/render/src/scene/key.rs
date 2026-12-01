@@ -171,10 +171,17 @@ impl Scene {
                 key.word(e.revision)
                     .f32s(&[p.scale[0], p.scale[1], p.offset[0], p.offset[1]])
             }),
-            StoreRef::Composite { pass, slot } => self
-                .composites
-                .get(slot as usize)
-                .map(|instance| pod(key, instance).word(u64::from(pass))),
+            StoreRef::Composite { pass, slot } => {
+                self.composites.get(slot as usize).map(|instance| {
+                    let key = pod(key, instance).word(u64::from(pass));
+                    match self.projections.get(slot as usize).copied().flatten() {
+                        Some(p) => key
+                            .f32s(p.homography.cols.as_flattened())
+                            .word(u64::from(p.hide_back)),
+                        None => key,
+                    }
+                })
+            }
             StoreRef::BackdropComposite { capture, slot } => self
                 .backdrops
                 .get(slot as usize)

@@ -205,6 +205,9 @@ impl Span {
     /// It draws as a picture of itself: a `Snapshot` follows its fade's
     /// `Layer`.
     pub(crate) const RASTER: u16 = 1024;
+    /// It is turned out of the screen's plane: a `Project` follows its
+    /// fade's `Layer` and `Snapshot`.
+    pub(crate) const TILT: u16 = 2048;
 }
 
 /// A walk that records nothing; the calls compile away.
@@ -379,7 +382,11 @@ fn paint_subtree<S: PaintSpans>(
     // itself, kept while it holds still.
     let faded = opacity < 1.0;
     let rasterized = store.rasterized(root);
-    let layered = faded || rasterized;
+    // A node turned out of the screen's plane composites as its plane seen
+    // in perspective.
+    let tilt = tilt_marker(store, root, world);
+    let tilted = tilt.is_some();
+    let layered = faded || rasterized || tilted;
     if layered {
         out.push(Primitive::Layer(LayerClip {
             clip: fade_clip(store, root, space.snapped, world),
@@ -389,6 +396,9 @@ fn paint_subtree<S: PaintSpans>(
         }));
         if rasterized {
             out.push(Primitive::Snapshot);
+        }
+        if let Some(project) = tilt {
+            out.push(project);
         }
     }
     // A node drawn through a program draws offscreen in a layer of its own,
@@ -514,6 +524,7 @@ fn paint_subtree<S: PaintSpans>(
             depth: space.depth,
             flags: flag(layered, Span::FADED)
                 | flag(rasterized, Span::RASTER)
+                | flag(tilted, Span::TILT)
                 | flag(scroll, Span::SCROLL)
                 | flag(own, Span::ROOT)
                 | flag(clips, Span::CLIP)
@@ -525,6 +536,19 @@ fn paint_subtree<S: PaintSpans>(
                 | flag(ring.is_some(), Span::RING),
         },
     );
+}
+
+/// The `Project` node `node`, laid at `world` as painted, composites its
+/// layer through, if it is turned out of the screen's plane.
+pub(crate) fn tilt_marker(store: &NodeStore, node: NodeId, world: Rect) -> Option<Primitive> {
+    if !store.tilts_any() {
+        return None;
+    }
+    let (homography, hide_back) = store.tilted(node, world)?;
+    Some(Primitive::Project(viso_render::Projection {
+        homography,
+        hide_back,
+    }))
 }
 
 /// The drawing over the scene `node` drawn into its box `world`, if it

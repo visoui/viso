@@ -311,6 +311,48 @@ fn a_scale_rotation_and_origin_export_as_css_and_the_origin_follows_the_directio
     assert!(script.contains("P.vorigin("), "{script}");
 }
 
+const FLIPPED: &str = r#"
+export component Flipped {
+    state over = false;
+    view {
+        Column {
+            Text {
+                width: 40dp;
+                height: 20dp;
+                rotation_x: 10deg;
+                perspective: 400dp;
+                backface_visible: false;
+            }
+            Text {
+                width: 40dp;
+                height: 20dp;
+                rotation_y: if over { 180deg } else { 0deg };
+                backface_visible: !over;
+                transition.rotation_y: Transition { duration: 100ms };
+                on click { over = !over; }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_turn_out_of_the_screen_exports_as_a_3d_transform() {
+    let page = export(FLIPPED, false).unwrap();
+    let css = &page.styles;
+    for want in [
+        "transform: perspective(400px) rotateX(10deg);",
+        "backface-visibility: hidden;",
+        "backface-visibility: visible;",
+        "transform: rotateY(var(--v",
+        "transform 0.1s",
+    ] {
+        assert!(css.contains(want), "{want}: {css}");
+    }
+    let script = page.script.as_deref().unwrap();
+    assert!(script.contains("P.vrotate("), "{script}");
+}
+
 const SHAKEN: &str = r#"
 export component Shaken {
     state ended = false;

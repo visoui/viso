@@ -62,3 +62,8 @@ fn border_scene_matches_golden() {
 fn corner_scene_matches_golden() {
     check(GoldenScene::Corners);
 }
+
+#[test]
+fn projected_scene_matches_golden() {
+    check(GoldenScene::Projected);
+}

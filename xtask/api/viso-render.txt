@@ -578,6 +578,7 @@ impl Probes :: pub fn settled(&self) -> bool
 impl Probes :: pub fn touch(&mut self, lo: [f32; 3], hi: [f32; 3])
 impl Probes :: pub fn trace<W: ProbeWorld>(&mut self, world: &W, light: &ProbeLight, budget: usize) -> usize
 impl Probes :: pub fn trace_on_device( &mut self, world: &Arc<TracedWorld>, light: &ProbeLight, budget: usize, ) -> usize
+impl Projection :: pub fn shows(&self, rect: Rect) -> bool
 impl Quad :: pub fn to_instance(&self) -> QuadInstance
 impl QuadBatch :: pub fn bounds(&self) -> Option<Rect>
 impl QuadBatch :: pub fn new(quads: impl Into<Arc<[Quad]>>) -> QuadBatch
@@ -733,7 +734,7 @@ impl Scene :: pub fn ingest_analytic_rrect( &mut self, instance: AnalyticRRectIn
 impl Scene :: pub fn ingest_analytic_shadow( &mut self, instance: ShadowInstance, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_backdrop_composite( &mut self, capture: usize, rect: Rect, opacity: f32, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_clip(&mut self, rect: Option<Rect>) -> bool
-impl Scene :: pub fn ingest_composite( &mut self, instance: ImageInstance, pass: usize, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
+impl Scene :: pub fn ingest_composite( &mut self, instance: ImageInstance, projection: Option<crate::primitive::Projection>, pass: usize, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_glyph_run( &mut self, glyphs: impl Iterator<Item = GlyphInstance>, atlas: TextureId, lane: crate::primitive::GlyphLane, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_gradient( &mut self, instance: GradientInstance, lut_texture: TextureId, cover: TextureId, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_image( &mut self, instance: ImageInstance, source: ImageSource, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
@@ -1050,6 +1051,7 @@ pub enum BatchFamily :: Material
 pub enum BatchFamily :: Mesh
 pub enum BatchFamily :: MtsdfRun
 pub enum BatchFamily :: Program
+pub enum BatchFamily :: Projected
 pub enum BatchFamily :: Quad
 pub enum BatchPipeline
 pub enum BatchPipeline :: AdvancedBlend
@@ -1069,6 +1071,7 @@ pub enum BatchPipeline :: Material
 pub enum BatchPipeline :: Mesh
 pub enum BatchPipeline :: MtsdfRun
 pub enum BatchPipeline :: Program
+pub enum BatchPipeline :: Projected
 pub enum BatchPipeline :: Quad
 pub enum BatchTarget
 pub enum BatchTarget :: Backdrop(usize)
@@ -1311,6 +1314,7 @@ pub enum Primitive :: Lines(LineMesh)
 pub enum Primitive :: Mesh(Mesh)
 pub enum Primitive :: MeshGradient(crate::mesh_gradient::MeshGradient)
 pub enum Primitive :: Path(Box<Path>)
+pub enum Primitive :: Project(Projection)
 pub enum Primitive :: Quad(Quad)
 pub enum Primitive :: Quads(QuadBatch)
 pub enum Primitive :: Scene(SceneDraw)
@@ -2511,6 +2515,23 @@ pub struct ProbeLight :: pub sun: [f32; 3]
 pub struct ProbeLight :: pub toward: [f32; 3]
 pub struct Probes
 pub struct ProgramSlot(pub u32)
+pub struct ProjectedInstance
+pub struct ProjectedInstance :: pub ho: [f32; 3]
+pub struct ProjectedInstance :: pub hx: [f32; 3]
+pub struct ProjectedInstance :: pub hy: [f32; 3]
+pub struct ProjectedInstance :: pub mask_pos: [f32; 2]
+pub struct ProjectedInstance :: pub mask_radius: [f32; 4]
+pub struct ProjectedInstance :: pub mask_shape: f32
+pub struct ProjectedInstance :: pub mask_size: [f32; 2]
+pub struct ProjectedInstance :: pub opacity: f32
+pub struct ProjectedInstance :: pub pad: f32
+pub struct ProjectedInstance :: pub rect_pos: [f32; 2]
+pub struct ProjectedInstance :: pub rect_size: [f32; 2]
+pub struct ProjectedInstance :: pub uv_pos: [f32; 2]
+pub struct ProjectedInstance :: pub uv_size: [f32; 2]
+pub struct Projection
+pub struct Projection :: pub hide_back: bool
+pub struct Projection :: pub homography: viso_math::Homography
 pub struct Quad
 pub struct Quad :: pub border: Border
 pub struct Quad :: pub color: Rgba

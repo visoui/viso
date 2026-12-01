@@ -702,7 +702,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
                     {
                         self.unmount((
                             at,
-                            format!("`{name}` does not play yet; the transitions of `translate`, `scale`, `rotation`, `opacity`, `background`, `color`, `corner_radius`, `width` and `height` do"),
+                            format!("`{name}` does not play yet; the transitions of `translate`, `scale`, `rotation`, `rotation_x`, `rotation_y`, `opacity`, `background`, `color`, `corner_radius`, `width` and `height` do"),
                         ));
                     }
                     match fold_property(

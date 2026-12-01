@@ -76,6 +76,7 @@ impl Record {
             - flag(Span::GLASS)
             - flag(Span::FADED)
             - flag(Span::RASTER)
+            - flag(Span::TILT)
             - 2 * flag(Span::PROGRAM)
     }
 
@@ -363,8 +364,12 @@ fn holds(store: &NodeStore, node: NodeId, record: &Record) -> bool {
     let flag = |on: bool, flag: u16| on == record.has(flag);
     let clips = store.clips_children(node);
     let rasterized = store.rasterized(node);
-    flag(store.opacity(node) < 1.0 || rasterized, Span::FADED)
-        && flag(rasterized, Span::RASTER)
+    let tilted = store.tilt(node).turns();
+    flag(
+        store.opacity(node) < 1.0 || rasterized || tilted,
+        Span::FADED,
+    ) && flag(rasterized, Span::RASTER)
+        && flag(tilted, Span::TILT)
         && flag(store.is_scroll(node), Span::SCROLL)
         && flag(store.is_transform_root(node), Span::ROOT)
         && flag(clips, Span::CLIP)
@@ -945,7 +950,8 @@ impl Walk<'_> {
         let program = usize::from(record.has(Span::PROGRAM));
         if record.has(Span::FADED) {
             let raster = usize::from(record.has(Span::RASTER));
-            let at = own.checked_sub(1 + raster + 2 * program)?;
+            let tilt = usize::from(record.has(Span::TILT));
+            let at = own.checked_sub(1 + raster + tilt + 2 * program)?;
             let Primitive::Layer(old) = self.out.get(at)? else {
                 return None;
             };
@@ -956,6 +962,14 @@ impl Walk<'_> {
             };
             if layer != *old {
                 self.replace(at as u32, Primitive::Layer(layer))?;
+            }
+            // A turn moves its plane in place.
+            if tilt == 1 {
+                let at = at + 1 + raster;
+                let project = super::tilt_marker(store, node, world)?;
+                if *self.out.get(at)? != project {
+                    self.replace(at as u32, project)?;
+                }
             }
         }
         // A program's layer covers the node's reach; its parameters change
@@ -1612,11 +1626,11 @@ mod tests {
             changes(seed, FRAMES);
             BLIND.set(false);
         }
-        // The rest start or stop a fade, or move a transform root or an
-        // overlay in or out; a frame that set what was there paints nothing.
+        // The rest start or stop a fade or a turn, or move a transform root
+        // or an overlay in or out; a frame that set what was there paints nothing.
         let whole = SEEDS as u32 * FRAMES - spliced - patched - idle;
         assert!(
-            spliced > 3000 && patched > 2000 && whole < 1000,
+            spliced > 2800 && patched > 2000 && whole < 1100,
             "{spliced} spliced, {patched} patched, {whole} whole"
         );
     }
@@ -1730,6 +1744,14 @@ mod tests {
                     ),
                     8 if rng.below(4) == 0 => store.set_clip(card, !store.clips(card)),
                     8 if rng.below(3) == 0 => store.set_rasterized(card, !store.rasterized(card)),
+                    8 if rng.below(3) == 0 => store.set_tilt(
+                        card,
+                        crate::tilt::Tilt {
+                            y: [0.0, 0.3, -0.6, 0.45][rng.below(4) as usize],
+                            perspective: 400.0,
+                            ..crate::tilt::Tilt::NONE
+                        },
+                    ),
                     9 => {
                         let (radius, pct) =
                             [(0.0, 0.0), (4.0, 0.0), (0.0, 0.5)][rng.below(3) as usize];

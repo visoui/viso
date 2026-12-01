@@ -41,6 +41,7 @@ mod coverage;
 mod easing;
 mod float;
 mod geom;
+mod homography;
 mod legality;
 mod mat;
 mod quat;
@@ -60,6 +61,7 @@ pub use color::{
 pub use coverage::{Coverage, composite};
 pub use easing::{CubicBezier, Curve, Easing};
 pub use geom::{Aabb, Plane, Ray};
+pub use homography::Homography;
 pub use legality::{GeometryLegality, classify_extent, classify_rect, classify_transform};
 pub use mat::{Mat2, Mat3, Mat4};
 pub use quat::Quat;

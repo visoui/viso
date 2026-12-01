@@ -94,6 +94,15 @@ impl HitTestTree {
             return None;
         }
         let own = store.self_transform(root).then(&above);
+        // A node turned out of the screen's plane takes the point back to
+        // where it lies on its plane, for itself and its subtree; a point
+        // past its horizon, or on the back it hides, misses it.
+        let (px, py) = if store.tilts_any() && store.tilt(root).turns() {
+            let p = store.untilt(root, &own, px, py)?;
+            (p.x, p.y)
+        } else {
+            (px, py)
+        };
         // The point in `root`'s layout space: moved back by the snapped
         // displacement while nothing turns, as paint snaps it. A transform
         // that collapses the node (a zero scale) leaves no point of the

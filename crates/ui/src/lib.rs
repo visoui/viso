@@ -78,6 +78,7 @@ pub mod pointer_lock;
 pub mod progress;
 pub mod qr;
 mod rasterize;
+mod tilt;
 pub mod reactive;
 pub mod refresh;
 pub mod router;
@@ -220,6 +221,7 @@ pub use text_style::{
     FontFamily, FontSize, FontSlant, FontWeight, InlineBox, SpanStyle, TextAlign, TextFit,
     TextOverflow, TextSizing, TextSpan, TextStyle, WidthUse,
 };
+pub use tilt::Tilt;
 pub use transform::{TransformTable, Turn};
 pub use video::{
     Camera, CameraChoice, CameraFacing, CameraInfo, Playback, VideoEntry, VideoSource, VideoStatus,

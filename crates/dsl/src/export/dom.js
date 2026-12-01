@@ -207,6 +207,8 @@ const offset = (v) => (v === null ? "none" : length(v.f[0]) + " " + length(v.f[1
 // An `F32` as a CSS `scale`, an `Angle` as a `rotate`.
 const scaling = (v) => String(v ?? 1);
 const turning = (v) => (v ?? 0) + "deg";
+// A `Dp` as the distance a CSS `perspective()` sees from, `none` at zero.
+const distance = (v) => (v > 0 ? v + "px" : "none");
 // An `Alignment2D` as a CSS `transform-origin`, laid out right to left when `rtl`.
 const pivot = (v, rtl) => {
   const t = Math.min(Math.max(Number(v ?? 4n), 0), 8);
@@ -828,6 +830,7 @@ const P = {
   vtranslate: (el, v, name) => el.style.setProperty(name, offset(v)),
   vscale: (el, v, name) => el.style.setProperty(name, scaling(v)),
   vrotate: (el, v, name) => el.style.setProperty(name, turning(v)),
+  vdistance: (el, v, name) => el.style.setProperty(name, distance(v)),
   vorigin(el, v, name) {
     el.style.setProperty(name, pivot(v, false));
     el.style.setProperty(name + "-rtl", pivot(v, true));

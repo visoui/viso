@@ -803,6 +803,62 @@ pub fn advanced_blend_ir() -> ShaderIr {
     }
 }
 
+/// Projected-composite built-in: an offscreen layer composited through a
+/// homography, the plane it drew seen in perspective. Per-instance data,
+/// uniforms at buffer 0, one texture (the layer).
+///
+/// The vertex stage takes each corner of the layer's box, grown by `pad`
+/// units so its antialiased edge has room, through the homography `hx`, `hy`,
+/// `ho` (the images of the x axis, the y axis and the origin) and hands the
+/// rasterizer its homogeneous `w`: every varying then interpolates
+/// perspective-correct, exactly, with no subdivision. The fragment stage
+/// samples the layer at that point, clamped half a texel inside what it drew,
+/// and covers it by the box and its rounded mask, the distance to their edge
+/// over its screen-space slope: an edge one device pixel soft however the
+/// plane is turned.
+pub fn projected_ir() -> ShaderIr {
+    static ATTRS: &[IrField] = &[
+        IrField::new("rect_pos", IrType::F32X2),
+        IrField::new("rect_size", IrType::F32X2),
+        IrField::new("uv_pos", IrType::F32X2),
+        IrField::new("uv_size", IrType::F32X2),
+        IrField::new("hx", IrType::F32X3),
+        IrField::new("hy", IrType::F32X3),
+        IrField::new("ho", IrType::F32X3),
+        IrField::new("mask_pos", IrType::F32X2),
+        IrField::new("mask_size", IrType::F32X2),
+        IrField::new("mask_radius", IrType::F32X4),
+        IrField::new("mask_shape", IrType::F32),
+        IrField::new("opacity", IrType::F32),
+        IrField::new("pad", IrType::F32),
+    ];
+    static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
+    static VARYINGS: &[Varying] = &[
+        Varying::new("position", IrType::F32X4, " [[position]]", ""),
+        Varying::new("uv", IrType::F32X2, "", "layer uv, perspective-correct"),
+        Varying::new("local", IrType::F32X2, "", "point on the unturned plane"),
+        Varying::new("uv_bounds", IrType::F32X4, "", "uv the layer drew"),
+        Varying::new("rect", IrType::F32X4, "", "box center, half extent"),
+        Varying::new("mask", IrType::F32X4, "", "mask center, half extent"),
+        Varying::new("mask_radius", IrType::F32X4, "", "lt, rt, rb, lb"),
+        Varying::new("mask_shape", IrType::F32, " [[flat]]", "the mask's corner shape"),
+        Varying::new("opacity", IrType::F32, "", "layer opacity"),
+    ];
+    ShaderIr {
+        kind: PrimitiveKind::Projected,
+        vertex_source: VertexSource::PerInstance,
+        attributes: ATTRS,
+        instance_attributes: &[],
+        uniforms: UNIFORMS,
+        varyings: VARYINGS,
+        texture_count: 1,
+        bindings: None,
+        vertex_body: PROJECTED_VERTEX_BODY,
+        helpers: PROJECTED_HELPERS,
+        fragment_body: PROJECTED_FRAGMENT_BODY,
+    }
+}
+
 /// Material-composite built-in: the one draw a frosted surface costs.
 ///
 /// A frosted panel is `backdrop → blur → saturation/tint → optional noise →
@@ -3867,7 +3923,7 @@ pub fn every_ir() -> Vec<ShaderIr> {
 }
 
 /// Every built-in's IR, in [`PrimitiveKind`] declaration order.
-pub fn builtin_irs() -> [ShaderIr; 19] {
+pub fn builtin_irs() -> [ShaderIr; 20] {
     [
         quad_ir(),
         image_ir(),
@@ -3888,6 +3944,7 @@ pub fn builtin_irs() -> [ShaderIr; 19] {
         output_encode_ir(),
         line_mesh_ir(),
         curves_ir(),
+        projected_ir(),
     ]
 }
 
@@ -5138,6 +5195,60 @@ if (in.mode <= 12u) {
     result = float4(co, ao);
 }
 return clamp(result, 0.0, 1.0);";
+
+const PROJECTED_VERTEX_BODY: &str = "\
+InstanceIn inst = instances[iid];
+
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
+
+float2 pos = float2(inst.rect_pos);
+float2 size = float2(inst.rect_size);
+float pad = float(inst.pad);
+float2 pixel = pos - float2(pad) + corner * (size + float2(2.0 * pad));
+
+// The corner on the turned plane, homogeneous, then placed: the place is
+// affine, so it moves the homogeneous point whole and keeps its w.
+float3 h = float3(inst.hx) * pixel.x + float3(inst.hy) * pixel.y + float3(inst.ho);
+float2 vp = float2(u.viewport);
+float2 at = float2(u.axis_x) * h.x + float2(u.axis_y) * h.y + float2(u.shift) * h.z;
+
+VOut out;
+out.position = float4(at.x / vp.x * 2.0 - h.z, h.z - at.y / vp.y * 2.0, 0.0, h.z);
+out.uv = float2(inst.uv_pos) + (pixel - pos) / size * float2(inst.uv_size);
+out.local = pixel;
+out.uv_bounds = float4(float2(inst.uv_pos), float2(inst.uv_pos) + float2(inst.uv_size));
+out.rect = float4(pos + size * 0.5, size * 0.5);
+out.mask = float4(float2(inst.mask_pos) + float2(inst.mask_size) * 0.5, float2(inst.mask_size) * 0.5);
+out.mask_radius = float4(inst.mask_radius);
+out.mask_shape = inst.mask_shape;
+out.opacity = float(inst.opacity);
+return out;";
+
+const PROJECTED_HELPERS: &str = clip_helper!();
+
+const PROJECTED_FRAGMENT_BODY: &str = "\
+// Held half a texel inside what the layer drew: a pooled target is larger
+// than its content, and the grown edge reaches past it.
+float2 half_texel = 0.5 / float2(float(tex.get_width()), float(tex.get_height()));
+float2 lo = in.uv_bounds.xy + half_texel;
+float2 hi = max(in.uv_bounds.zw - half_texel, lo);
+float4 texel = tex.sample(samp, clamp(in.uv, lo, hi));
+// Device pixels outside the box: each axis's distance to its edges over how
+// fast that coordinate changes across the screen, so a corner stays a sharp
+// corner however the plane is turned. A rounded mask's distance goes over its
+// own slope.
+float2 gx = float2(dfdx(in.local.x), dfdy(in.local.x));
+float2 gy = float2(dfdx(in.local.y), dfdy(in.local.y));
+float2 q = (abs(in.local - in.rect.xy) - in.rect.zw) / max(float2(length(gx), length(gy)), float2(1e-6));
+float px = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0);
+float dm = rounded_sdf(in.local, in.mask.xy, in.mask.zw, in.mask_radius, in.mask_shape);
+float gm = length(float2(dfdx(dm), dfdy(dm)));
+float4 r = in.mask_radius;
+if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
+    px = max(px, dm / max(gm, 1e-6));
+}
+float cov = clamp(0.5 - px, 0.0, 1.0);
+return texel * (in.opacity * cov * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));";
 
 const GLYPHRUN_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];

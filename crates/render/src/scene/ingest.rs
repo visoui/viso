@@ -526,12 +526,14 @@ impl Scene {
     pub fn ingest_composite(
         &mut self,
         instance: ImageInstance,
+        projection: Option<crate::primitive::Projection>,
         pass: usize,
         context: EmitContext,
         bounds: Bounds,
     ) -> PrimitiveId {
         let slot = self.composites.len() as u32;
         self.composites.push(instance);
+        self.projections.push(projection);
         let pass = pass as u32;
         self.record(StoreRef::Composite { pass, slot }, context, bounds)
     }

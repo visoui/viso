@@ -1441,7 +1441,7 @@ impl WindowState {
                     .map(|b| (b.look.secure, b.look.kind, b.holds_lines()));
                 let (secure, kind, multiline) = look.unwrap_or_default();
                 TextEntry {
-                    caret: caret_area(r, caret),
+                    caret: tilted_area(&self.store, id, caret_area(r, caret)),
                     secure,
                     kind,
                     multiline,
@@ -1452,7 +1452,7 @@ impl WindowState {
             let (id, own) = self.store.text_entry_from(self.store.focused()?)?;
             let r = self.store.world(id);
             Some(TextEntry {
-                caret: caret_area(r, Some(own.caret)),
+                caret: tilted_area(&self.store, id, caret_area(r, Some(own.caret))),
                 secure: false,
                 kind: own.kind,
                 multiline: own.multiline,
@@ -1976,6 +1976,26 @@ pub(crate) fn caret_area(world: Rect, caret: Option<Rect>) -> LogicalRect {
             width: world.w as f64,
             height: world.h as f64,
         },
+    }
+}
+
+/// Text-entry `area` of node `id` as the tilts above it show it on screen.
+fn tilted_area(store: &viso_ui::NodeStore, id: NodeId, area: LogicalRect) -> LogicalRect {
+    let rect = Rect::new(
+        area.x as f32,
+        area.y as f32,
+        area.width as f32,
+        area.height as f32,
+    );
+    let shown = store.tilt_rect(id, rect);
+    if shown == rect {
+        return area;
+    }
+    LogicalRect {
+        x: f64::from(shown.x),
+        y: f64::from(shown.y),
+        width: f64::from(shown.w),
+        height: f64::from(shown.h),
     }
 }
 

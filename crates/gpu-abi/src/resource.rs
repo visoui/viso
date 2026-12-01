@@ -673,6 +673,10 @@ pub enum BuiltinShader {
     /// ([`crate::glyph_curves`]): exact coverage at any size, the lane for type
     /// past every distance field.
     GlyphCurves,
+    /// An offscreen layer composited through a homography: the plane it drew
+    /// seen in perspective, sampled perspective-correct, its edge antialiased
+    /// over one device pixel however it is turned.
+    Projected,
 }
 
 /// Descriptor for a render pipeline (`GpuBackend::create_pipeline`).

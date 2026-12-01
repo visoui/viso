@@ -147,6 +147,9 @@ pub enum BatchPipeline {
     /// One isolated advanced-blend composite (the advanced-blend pipeline, binding
     /// the isolated layer and the bounded destination snapshot it blends against).
     AdvancedBlend,
+    /// One offscreen layer seen in perspective (the projected pipeline, binding
+    /// the layer it draws through its homography).
+    Projected,
     /// One frosted material surface (the material pipeline, binding the shared
     /// blurred backdrop capture it samples).
     Material,
@@ -176,6 +179,7 @@ impl BatchPipeline {
             BatchPipeline::AnalyticShadow => "analytic-shadow",
             BatchPipeline::ColorTransform => "color-transform",
             BatchPipeline::AdvancedBlend => "advanced-blend",
+            BatchPipeline::Projected => "projected",
             BatchPipeline::Material => "material",
             BatchPipeline::Program => "program",
             BatchPipeline::Lines => "lines",
@@ -202,6 +206,7 @@ impl BatchPipeline {
             BatchPipeline::AnalyticShadow => BatchFamily::AnalyticShadow,
             BatchPipeline::ColorTransform => BatchFamily::ColorTransform,
             BatchPipeline::AdvancedBlend => BatchFamily::AdvancedBlend,
+            BatchPipeline::Projected => BatchFamily::Projected,
             BatchPipeline::Material => BatchFamily::Material,
             BatchPipeline::Program => BatchFamily::Program,
             BatchPipeline::Lines => BatchFamily::Lines,
@@ -500,6 +505,11 @@ impl Renderer {
                 self.advanced_blend_pipeline_id(),
                 Some(bind_group),
             ),
+            SegmentKind::Projected { bind_group } => (
+                BatchPipeline::Projected,
+                self.projected_pipeline_id(),
+                Some(bind_group),
+            ),
             SegmentKind::Material { bind_group } => (
                 BatchPipeline::Material,
                 self.material_pipeline_id(),
@@ -563,6 +573,7 @@ impl Renderer {
         let mut material_cursor: u32 = 0;
         let mut color_transform_cursor: u32 = 0;
         let mut advanced_blend_cursor: u32 = 0;
+        let mut projected_cursor: u32 = 0;
         let mut line_cursor: u32 = 0;
         // Where the last path or mesh's indices end in the resident buffer:
         // one joins it only over the indices that follow.
@@ -660,6 +671,11 @@ impl Renderer {
                         (BatchPipeline::Erase, start, 1)
                     }
                     CompositeLowering::Program => (BatchPipeline::Program, 0, 1),
+                    CompositeLowering::Projected => {
+                        let start = projected_cursor;
+                        projected_cursor += 1;
+                        (BatchPipeline::Projected, start, 1)
+                    }
                 },
                 StoreRef::MaterialComposite { .. } => {
                     let start = material_cursor;
@@ -897,6 +913,7 @@ impl Renderer {
                 // through its own pipeline, and those families stand alone.
                 StoreRef::Composite { pass, .. } => match self.composite_lowering(pass as usize) {
                     CompositeLowering::AdvancedBlend => (BatchFamily::AdvancedBlend, true),
+                    CompositeLowering::Projected => (BatchFamily::Projected, true),
                     CompositeLowering::ColorTransform => (BatchFamily::ColorTransform, true),
                     CompositeLowering::Image => (BatchFamily::Image, true),
                     CompositeLowering::Erase => (BatchFamily::Erase, true),

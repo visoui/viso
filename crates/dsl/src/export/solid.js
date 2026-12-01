@@ -335,6 +335,7 @@ export const show = {
   offset,
   scale: scaling,
   rotate: turning,
+  distance,
   origin: pivot,
   focusable: P.focusable,
   layer: P.layer,

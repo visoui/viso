@@ -826,6 +826,7 @@ impl Jsx<'_> {
                                 VarToken::Translate => format!("show.offset({v})"),
                                 VarToken::Scale => format!("show.scale({v})"),
                                 VarToken::Rotation => format!("show.rotate({v})"),
+                                VarToken::Distance => format!("show.distance({v})"),
                                 VarToken::Origin => unreachable!("an origin sets two variables"),
                                 VarToken::Backdrop => unreachable!("a backdrop sets two variables"),
                                 VarToken::Transition(property) => {

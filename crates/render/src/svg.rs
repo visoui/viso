@@ -1548,6 +1548,7 @@ fn rasterizable(prim: &Primitive) -> bool {
             | Primitive::ColorEffect(_)
             | Primitive::Isolate
             | Primitive::Snapshot
+            | Primitive::Project(_)
             | Primitive::ClipCorners(_)
     )
 }

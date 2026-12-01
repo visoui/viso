@@ -51,6 +51,17 @@ impl GeometryLegality :: pub fn is_illegal(self) -> bool
 impl Hairline :: pub const ONE: Hairline = Hairline
 impl Hairline :: pub fn geometric_width(self, sx: f32, sy: f32) -> f32
 impl Hairline :: pub fn logical_width(self, device_scale: f32) -> f32
+impl Homography :: pub const IDENTITY: Homography = Homography
+impl Homography :: pub const fn from_affine(t: &Affine2) -> Homography
+impl Homography :: pub fn apply(&self, p: Vec2) -> Option<Vec2>
+impl Homography :: pub fn bounds(&self, r: Rect) -> Option<Rect>
+impl Homography :: pub fn determinant(&self) -> f32
+impl Homography :: pub fn homogeneous(&self, p: Vec2) -> [f32; 3]
+impl Homography :: pub fn invert(&self) -> Option<Homography>
+impl Homography :: pub fn is_affine(&self) -> bool
+impl Homography :: pub fn rebased(&self, by: Vec2) -> Homography
+impl Homography :: pub fn then(&self, rhs: &Homography) -> Homography
+impl Homography :: pub fn tilt(origin: Vec2, rotate_x: f32, rotate_y: f32, perspective: f32) -> Homography
 impl Insets :: pub const ZERO: Insets = Insets
 impl Insets :: pub const fn all(v: f32) -> Insets
 impl Insets :: pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -> Insets
@@ -304,6 +315,8 @@ pub struct ExtendedLinear :: pub g: f32
 pub struct ExtendedLinear :: pub r: f32
 pub struct Hairline
 pub struct Hairline :: pub device_px: f32
+pub struct Homography
+pub struct Homography :: pub cols: [[f32; 3]; 3]
 pub struct Insets
 pub struct Insets :: pub bottom: f32
 pub struct Insets :: pub left: f32
@@ -381,6 +394,7 @@ pub use color::
 pub use coverage::
 pub use easing::
 pub use geom::
+pub use homography::Homography
 pub use legality::
 pub use mat::
 pub use quat::Quat

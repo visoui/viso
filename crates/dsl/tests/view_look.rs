@@ -413,6 +413,10 @@ fn a_transition_names_an_animatable_property_and_takes_a_transition() {
     assert_eq!(codes("transition.rotation", spec), Vec::<String>::new());
     assert_eq!(codes("scale", "2.0f32"), Vec::<String>::new());
     assert_eq!(codes("rotation", "90deg"), Vec::<String>::new());
+    assert_eq!(codes("rotation_y", "30deg"), Vec::<String>::new());
+    assert_eq!(codes("transition.rotation_x", spec), Vec::<String>::new());
+    assert_eq!(codes("perspective", "400dp"), Vec::<String>::new());
+    assert_eq!(codes("backface_visible", "false"), Vec::<String>::new());
     assert_eq!(
         codes("transform_origin", "Alignment2D::top_start"),
         Vec::<String>::new()
@@ -480,6 +484,57 @@ fn a_scale_moves_in_over_its_transition_and_a_rotation_turns_at_once_about_the_o
             landed.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
             "turned half about its top start, twice as large: {landed:?}"
         );
+    }
+}
+
+const FLIP: &str = r#"
+component Flip {
+    state over = false;
+    view {
+        Column {
+            width: 400dp;
+            height: 300dp;
+            Text("a") {
+                width: 40dp;
+                height: 20dp;
+                rotation_x: 10deg;
+                rotation_y: if over { 180deg } else { 0deg };
+                perspective: 400dp;
+                backface_visible: false;
+                transition.rotation_y: Transition { duration: 100ms, easing: linear };
+                on click { over = !over; }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_card_turns_over_its_transition_seen_in_perspective_its_back_hidden() {
+    let ms = Duration::from_millis;
+    for mut rt in [Rt::reload(FLIP), Rt::package(FLIP)] {
+        let root = rt.root.expect("mounted");
+        let [text] = rt.children(root)[..] else {
+            panic!("the text");
+        };
+        let tilt = rt.store.tilt(text);
+        assert!((tilt.x - 10f32.to_radians()).abs() < 1e-6, "{tilt:?}");
+        assert_eq!(
+            (tilt.y, tilt.perspective, tilt.hide_back),
+            (0.0, 400.0, true)
+        );
+
+        rt.click(5.0, 5.0);
+        rt.layout();
+        assert_eq!(rt.store.tilt(text).y, 0.0, "a changed turn moves in");
+        rt.store.tick_transitions(ms(50));
+        let half = rt.store.tilt(text).y;
+        assert!((half - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{half}");
+        rt.store.tick_transitions(ms(50));
+        assert!((rt.store.tilt(text).y - std::f32::consts::PI).abs() < 1e-5);
+        assert!(!rt.store.is_transitioning());
+        let tilt = rt.store.tilt(text);
+        assert_eq!((tilt.perspective, tilt.hide_back), (400.0, true), "kept");
     }
 }
 

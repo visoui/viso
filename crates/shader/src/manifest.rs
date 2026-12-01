@@ -31,7 +31,7 @@ use viso_gpu_abi::{BlendMode, BuiltinShader, InstanceSchema, ShaderCode, ShaderL
 
 use crate::code::shader_code;
 use crate::msl::{
-    PrimitiveKind, advanced_blend_schema, analytic_capsule_schema, analytic_ellipse_schema,
+    PrimitiveKind, advanced_blend_schema, projected_schema, analytic_capsule_schema, analytic_ellipse_schema,
     analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, blur_schema,
     color_transform_schema, curves_schema, glyphrun_schema, gradient_schema, image_schema,
     line_mesh_schema, material_schema, mesh_schema, mtsdf_schema, output_encode_schema,
@@ -123,6 +123,10 @@ pub enum PipelineFamily {
     /// Type past every distance field — the GlyphCurves built-in reads each
     /// glyph's quadratic curves and covers each pixel exactly.
     CurveText,
+    /// An offscreen layer seen in perspective — the Projected built-in draws
+    /// the layer's box through a homography, sampling it perspective-correct
+    /// and antialiasing its edge however it is turned.
+    Projected,
 }
 
 /// The color-target class a pipeline renders into. Part of [`VariantKey`]
@@ -439,6 +443,16 @@ pub fn standard_manifest() -> &'static PipelineManifest {
                 fragment_entry: "fragment_main",
             },
             PipelineEntry {
+                family: PipelineFamily::Projected,
+                variant: VariantKey::standard(PipelineFamily::Projected),
+                builtin: BuiltinShader::Projected,
+                kind: PrimitiveKind::Projected,
+                schema: projected_schema(),
+                blend: BlendMode::PremultipliedOver,
+                vertex_entry: "vertex_main",
+                fragment_entry: "fragment_main",
+            },
+            PipelineEntry {
                 family: PipelineFamily::OutputEncode,
                 variant: VariantKey::standard(PipelineFamily::OutputEncode),
                 builtin: BuiltinShader::OutputEncode,
@@ -465,7 +479,7 @@ mod tests {
     #[test]
     fn manifest_enumerates_the_standard_builtins() {
         let m = standard_manifest();
-        assert_eq!(m.entries().len(), 18);
+        assert_eq!(m.entries().len(), 19);
         assert!(m.entry(PipelineFamily::SolidRect).is_some());
         assert!(m.entry(PipelineFamily::Image).is_some());
         assert!(m.entry(PipelineFamily::MaskComposite).is_some());
@@ -484,6 +498,7 @@ mod tests {
         assert!(m.entry(PipelineFamily::OutputEncode).is_some());
         assert!(m.entry(PipelineFamily::LineMesh).is_some());
         assert!(m.entry(PipelineFamily::CurveText).is_some());
+        assert!(m.entry(PipelineFamily::Projected).is_some());
     }
 
     /// The rule that default UI does not globally enable MSAA, stated as the

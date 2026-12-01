@@ -146,6 +146,12 @@ pub enum LookValue {
     /// How far it and its subtree turn clockwise about its origin, in
     /// radians.
     Rotation(f32),
+    /// How far it and its subtree turn about the horizontal axis through its
+    /// origin, its top edge going away, in radians.
+    RotationX(f32),
+    /// How far it and its subtree turn about the vertical axis through its
+    /// origin, its right edge going away, in radians.
+    RotationY(f32),
     /// How far a check's mark has moved toward checked: `0` unchecked, `1`
     /// checked.
     Check(f32),
@@ -181,6 +187,8 @@ impl LookValue {
             | LookValue::Height(v)
             | LookValue::Scale(v)
             | LookValue::Rotation(v)
+            | LookValue::RotationX(v)
+            | LookValue::RotationY(v)
             | LookValue::Check(v)
             | LookValue::Thumb(v)
             | LookValue::FontWeight(v) => [v, 0.0, 0.0, 0.0],
@@ -212,6 +220,8 @@ impl LookValue {
             LookValue::Height(_) => LookValue::Height(size(p[0])),
             LookValue::Scale(_) => LookValue::Scale(size(p[0])),
             LookValue::Rotation(_) => LookValue::Rotation(p[0]),
+            LookValue::RotationX(_) => LookValue::RotationX(p[0]),
+            LookValue::RotationY(_) => LookValue::RotationY(p[0]),
             LookValue::Check(_) => LookValue::Check(unit(p[0])),
             LookValue::Thumb(_) => LookValue::Thumb(unit(p[0])),
             LookValue::FontWeight(_) => LookValue::FontWeight(p[0].clamp(1.0, 1000.0)),

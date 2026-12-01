@@ -44,6 +44,7 @@ fn pipeline_family(pipeline: BatchPipeline) -> BatchFamily {
         BatchPipeline::AdvancedBlend => BatchFamily::AdvancedBlend,
         BatchPipeline::Material => BatchFamily::Material,
         BatchPipeline::Program => BatchFamily::Program,
+        BatchPipeline::Projected => BatchFamily::Projected,
     }
 }
 

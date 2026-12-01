@@ -250,6 +250,10 @@ pub(crate) fn control_cells(
         look.glass_merge,
         look.corner_shape,
         look.rasterize,
+        look.rotation_x,
+        look.rotation_y,
+        look.perspective,
+        look.backface_visible,
         semantics.label,
         semantics.hint,
         semantics.value,
@@ -352,9 +356,10 @@ pub(crate) fn control_cells(
 /// and `fullscreen`, a camera view's `mirror`, its `backdrop` and
 /// `ripple`, its text's `text_shadow`, a field's `invalid`, a level meter's
 /// `segments` or a needle meter's `ticks`, a QR code's `ecc`, `quiet` and
-/// `themed`, its `glass_merge`, `corner_shape` and `rasterize`, and its
+/// `themed`, its `glass_merge`, `corner_shape` and `rasterize`, its
+/// `rotation_x`, `rotation_y`, `perspective` and `backface_visible`, and its
 /// `paint`.
-const SHOWN: usize = 89;
+const SHOWN: usize = 93;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -446,6 +451,10 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::Ecc,
     ControlInput::Quiet,
     ControlInput::Themed,
+    ControlInput::RotationX,
+    ControlInput::RotationY,
+    ControlInput::Perspective,
+    ControlInput::BackfaceVisible,
     ControlInput::Paint,
 ];
 
@@ -485,6 +494,11 @@ const CORNER_SHAPE: usize = at(ControlInput::CornerShape);
 
 /// Where its `rasterize` sits among the values a node shows.
 const RASTERIZE: usize = at(ControlInput::Rasterize);
+
+/// Where its `rotation_x`, `rotation_y`, `perspective` and
+/// `backface_visible` sit among the values a node shows.
+const TILT: usize = at(ControlInput::RotationX);
+const _: () = assert!(at(ControlInput::BackfaceVisible) == TILT + 3);
 
 /// Where its `paint` sits among the values a node shows: the last, so the
 /// values its kind shows end before it.
@@ -822,6 +836,10 @@ impl Shown {
             glass_merge,
             corner_shape,
             rasterize,
+            rotation_x,
+            rotation_y,
+            perspective,
+            backface_visible,
         ] = shown!(
             showing,
             Value,
@@ -868,6 +886,10 @@ impl Shown {
             GlassMerge,
             CornerShape,
             Rasterize,
+            RotationX,
+            RotationY,
+            Perspective,
+            BackfaceVisible,
         );
         let access_key = access_key.as_str().and_then(|key| key.chars().next());
         let spanned = crate::text_style::spans(pieces);
@@ -975,6 +997,10 @@ impl Shown {
         let turn_moves = [
             move_of(TURN, look.scale_transition),
             move_of(TURN + 1, look.rotation_transition),
+        ];
+        let tilt_moves = [
+            move_of(TILT, look.rotation_x_transition),
+            move_of(TILT + 1, look.rotation_y_transition),
         ];
         let color_move = match control.kind {
             ControlKind::Label
@@ -1109,6 +1135,30 @@ impl Shown {
                 continue;
             }
             match turn_moves[at - TURN] {
+                Some(timing) => store.transition(self.node, value, timing),
+                None if first => store.present(self.node, value),
+                None => store.transition(self.node, value, Timing::default()),
+            }
+        }
+        if (shown(TILT + 2) || shown(TILT + 3)) && (first || changed(TILT + 2) || changed(TILT + 3))
+        {
+            let back = truth(backface_visible, true);
+            store.set_perspective(self.node, dp(perspective).max(0.0), !back);
+        }
+        for (at, value) in [
+            (
+                TILT,
+                LookValue::RotationX(float(rotation_x, 0.0).to_radians()),
+            ),
+            (
+                TILT + 1,
+                LookValue::RotationY(float(rotation_y, 0.0).to_radians()),
+            ),
+        ] {
+            if !shown(at) || !changed(at) {
+                continue;
+            }
+            match tilt_moves[at - TILT] {
                 Some(timing) => store.transition(self.node, value, timing),
                 None if first => store.present(self.node, value),
                 None => store.transition(self.node, value, Timing::default()),

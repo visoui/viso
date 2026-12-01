@@ -36,10 +36,11 @@ pub enum GoldenScene {
     Gradients,
     Borders,
     Corners,
+    Projected,
 }
 
 impl GoldenScene {
-    pub const ALL: [GoldenScene; 9] = [
+    pub const ALL: [GoldenScene; 10] = [
         Self::Quad,
         Self::ImageFamily,
         Self::Path,
@@ -49,6 +50,7 @@ impl GoldenScene {
         Self::Gradients,
         Self::Borders,
         Self::Corners,
+        Self::Projected,
     ];
 
     /// The baseline: a PNG under `tests/golden/`.
@@ -63,6 +65,7 @@ impl GoldenScene {
             Self::Gradients => "gradient_scene",
             Self::Borders => "border_scene",
             Self::Corners => "corner_scene",
+            Self::Projected => "projected_scene",
         };
         viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), file)
     }
@@ -79,6 +82,7 @@ impl GoldenScene {
             Self::Gradients => gradients(),
             Self::Borders => borders(),
             Self::Corners => corners(),
+            Self::Projected => projected(),
         }
     }
 }
@@ -775,4 +779,50 @@ fn lines() -> Vec<Primitive> {
         offset: [0.0, 0.0],
     });
     vec![Primitive::Lines(main), Primitive::Lines(placed)]
+}
+
+/// Three keyframes of a card flipping: upright, turned about its upright,
+/// and turned past a quarter about both axes to show its back; the last one
+/// rounded by its layer's clip.
+fn projected() -> Vec<Primitive> {
+    use viso_math::{Homography, Vec2};
+    use viso_render::{AnalyticRRect, Corners, LayerClip, Projection, Quad};
+    let card = |x: f32, turn: (f32, f32), rounded: bool| {
+        let rect = Rect::new(x, 20.0, 34.0, 56.0);
+        let center = Vec2::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        let mut out = vec![Primitive::Layer(LayerClip {
+            clip: rect,
+            opacity: 0.9,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        })];
+        out.push(Primitive::Project(Projection {
+            homography: Homography::tilt(center, turn.0, turn.1, 120.0),
+            hide_back: false,
+        }));
+        if rounded {
+            out.push(Primitive::ClipCorners(Corners::uniform(8.0)));
+        }
+        out.push(Primitive::AnalyticRRect(AnalyticRRect {
+            rect,
+            color: Rgba::new(0.85, 0.55, 0.25, 1.0),
+            radius: Corners::uniform(if rounded { 0.0 } else { 6.0 }),
+            border: Border {
+                width: 2.0,
+                color: Rgba::new(0.95, 0.95, 0.95, 1.0),
+            },
+        }));
+        out.push(Primitive::Quad(Quad {
+            rect: Rect::new(x + 4.0, 38.0, 26.0, 8.0),
+            color: Rgba::new(0.2, 0.5, 0.9, 1.0),
+            radius: 0.0,
+            border: Border::NONE,
+        }));
+        out.push(Primitive::LayerEnd);
+        out
+    };
+    let mut out = card(6.0, (0.0, 0.0), false);
+    out.extend(card(47.0, (0.0, 0.8), false));
+    out.extend(card(88.0, (0.5, 2.4), true));
+    out
 }

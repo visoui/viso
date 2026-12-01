@@ -438,6 +438,12 @@ impl ControlKind {
             (_, "transition.scale") => ControlInput::ScaleTransition,
             (_, "rotation") => ControlInput::Rotation,
             (_, "transition.rotation") => ControlInput::RotationTransition,
+            (_, "rotation_x") => ControlInput::RotationX,
+            (_, "transition.rotation_x") => ControlInput::RotationXTransition,
+            (_, "rotation_y") => ControlInput::RotationY,
+            (_, "transition.rotation_y") => ControlInput::RotationYTransition,
+            (_, "perspective") => ControlInput::Perspective,
+            (_, "backface_visible") => ControlInput::BackfaceVisible,
             (_, "transform_origin") => ControlInput::TransformOrigin,
             (_, "transition.corner_radius") => ControlInput::CornerRadiusTransition,
             (_, "transition.width") => ControlInput::WidthTransition,
@@ -1140,6 +1146,23 @@ pub enum ControlInput {
     Rotation,
     /// The node's `transition.rotation`.
     RotationTransition,
+    /// The node's `rotation_x`: how far it turns about the horizontal axis
+    /// through its `transform_origin`, its top edge going away.
+    RotationX,
+    /// The node's `transition.rotation_x`.
+    RotationXTransition,
+    /// The node's `rotation_y`: how far it turns about the vertical axis
+    /// through its `transform_origin`, after `rotation_x`, its right edge
+    /// going away.
+    RotationY,
+    /// The node's `transition.rotation_y`.
+    RotationYTransition,
+    /// The node's `perspective`: how far in front of its `transform_origin`
+    /// its turn out of the screen is seen from.
+    Perspective,
+    /// The node's `backface_visible`: whether it shows while turned to show
+    /// its back.
+    BackfaceVisible,
     /// The node's `transform_origin`: where in its box it scales and rotates
     /// about.
     TransformOrigin,
@@ -1627,7 +1650,7 @@ pub enum Switched {
 
 impl ControlInput {
     /// Every input, by wire tag.
-    pub const ALL: [ControlInput; 99] = [
+    pub const ALL: [ControlInput; 105] = [
         ControlInput::Value,
         ControlInput::Min,
         ControlInput::Max,
@@ -1727,6 +1750,12 @@ impl ControlInput {
         ControlInput::Quiet,
         ControlInput::Themed,
         ControlInput::Paint,
+        ControlInput::RotationX,
+        ControlInput::RotationXTransition,
+        ControlInput::RotationY,
+        ControlInput::RotationYTransition,
+        ControlInput::Perspective,
+        ControlInput::BackfaceVisible,
     ];
 
     /// Its wire tag: its place in [`ControlInput::ALL`].
@@ -1802,6 +1831,18 @@ pub struct Look {
     pub rotation: Option<u32>,
     /// Its `transition.rotation`.
     pub rotation_transition: Option<u32>,
+    /// Its `rotation_x`: an `Angle`.
+    pub rotation_x: Option<u32>,
+    /// Its `transition.rotation_x`.
+    pub rotation_x_transition: Option<u32>,
+    /// Its `rotation_y`: an `Angle`.
+    pub rotation_y: Option<u32>,
+    /// Its `transition.rotation_y`.
+    pub rotation_y_transition: Option<u32>,
+    /// Its `perspective`: a `Dp`, none when absent.
+    pub perspective: Option<u32>,
+    /// Its `backface_visible`: a `Bool`, true when absent.
+    pub backface_visible: Option<u32>,
     /// Its `transform_origin`: an `Alignment2D`.
     pub transform_origin: Option<u32>,
 }
@@ -1906,6 +1947,12 @@ impl Control {
             ControlInput::ScaleTransition => self.look.scale_transition,
             ControlInput::Rotation => self.look.rotation,
             ControlInput::RotationTransition => self.look.rotation_transition,
+            ControlInput::RotationX => self.look.rotation_x,
+            ControlInput::RotationXTransition => self.look.rotation_x_transition,
+            ControlInput::RotationY => self.look.rotation_y,
+            ControlInput::RotationYTransition => self.look.rotation_y_transition,
+            ControlInput::Perspective => self.look.perspective,
+            ControlInput::BackfaceVisible => self.look.backface_visible,
             ControlInput::TransformOrigin => self.look.transform_origin,
             ControlInput::CornerRadiusTransition => self.look.corner_radius_transition,
             ControlInput::ColorTransition => self.look.color_transition,
@@ -2021,6 +2068,12 @@ impl Control {
             ControlInput::ScaleTransition => &mut self.look.scale_transition,
             ControlInput::Rotation => &mut self.look.rotation,
             ControlInput::RotationTransition => &mut self.look.rotation_transition,
+            ControlInput::RotationX => &mut self.look.rotation_x,
+            ControlInput::RotationXTransition => &mut self.look.rotation_x_transition,
+            ControlInput::RotationY => &mut self.look.rotation_y,
+            ControlInput::RotationYTransition => &mut self.look.rotation_y_transition,
+            ControlInput::Perspective => &mut self.look.perspective,
+            ControlInput::BackfaceVisible => &mut self.look.backface_visible,
             ControlInput::TransformOrigin => &mut self.look.transform_origin,
             ControlInput::CornerRadiusTransition => &mut self.look.corner_radius_transition,
             ControlInput::ColorTransition => &mut self.look.color_transition,
@@ -2176,6 +2229,12 @@ impl Encode for Control {
             look.glass_merge,
             look.corner_shape,
             look.rasterize,
+            look.rotation_x,
+            look.rotation_x_transition,
+            look.rotation_y,
+            look.rotation_y_transition,
+            look.perspective,
+            look.backface_visible,
             semantics.label,
             semantics.hint,
             semantics.value,
@@ -2353,6 +2412,12 @@ impl Decode for Control {
                 glass_merge: entry()?,
                 corner_shape: entry()?,
                 rasterize: entry()?,
+                rotation_x: entry()?,
+                rotation_x_transition: entry()?,
+                rotation_y: entry()?,
+                rotation_y_transition: entry()?,
+                perspective: entry()?,
+                backface_visible: entry()?,
             },
             arms: Box::new([]),
             semantics: SemanticEntries {
@@ -2708,6 +2773,12 @@ mod tests {
                 glass_merge: None,
                 corner_shape: None,
                 rasterize: None,
+                rotation_x: None,
+                rotation_x_transition: None,
+                rotation_y: None,
+                rotation_y_transition: None,
+                perspective: None,
+                backface_visible: None,
             },
             arms: Box::new([LookArm {
                 target: Switched::Input(ControlInput::Border),

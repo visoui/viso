@@ -478,6 +478,9 @@ fn mount(
                             VarToken::Rotation => {
                                 format!("P.vrotate({el}, {value}, \"{name}\")")
                             }
+                            VarToken::Distance => {
+                                format!("P.vdistance({el}, {value}, \"{name}\")")
+                            }
                             VarToken::Origin => format!("P.vorigin({el}, {value}, \"{name}\")"),
                             VarToken::Transition(property) => {
                                 format!("P.vmove({el}, {value}, \"{name}\", \"{property}\")")

@@ -27,7 +27,7 @@ use viso_math::{ExtendMode, InterpolationSpace};
 pub use viso_shader::{
     advanced_blend_schema, analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema,
     analytic_rrect_schema, analytic_shadow_schema, color_transform_schema, glyphrun_schema,
-    gradient_schema, image_schema, mesh_schema, quad_schema,
+    gradient_schema, image_schema, mesh_schema, projected_schema, quad_schema,
 };
 
 /// Geometry is owned by `viso-math`: a [`Rect`] is an axis-aligned rectangle
@@ -827,6 +827,26 @@ const fn extend_as_u32(mode: ExtendMode) -> u32 {
         ExtendMode::Clamp => 0,
         ExtendMode::Repeat => 1,
         ExtendMode::Mirror => 2,
+    }
+}
+
+/// How a layer's plane is seen ([`Primitive::Project`]): where the
+/// homography takes each point of what the layer drew, in the coordinates
+/// its content is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Projection {
+    /// Where each point of the layer lands.
+    pub homography: viso_math::Homography,
+    /// Whether the plane shows nothing while turned to show its back.
+    pub hide_back: bool,
+}
+
+impl Projection {
+    /// Whether the plane shows anything: every corner of `rect` in front of
+    /// the eye, and its face, unless it shows its back too, turned toward it.
+    pub fn shows(&self, rect: Rect) -> bool {
+        self.homography.bounds(rect).is_some()
+            && !(self.hide_back && self.homography.determinant() < 0.0)
     }
 }
 
@@ -2861,6 +2881,17 @@ pub enum Primitive {
     /// else.
     Snapshot,
     /// Draw the layer just opened offscreen and composite it through a
+    /// homography: the plane it drew seen in perspective, a card turned
+    /// about an axis in its own plane.
+    ///
+    /// Same placement rule as [`Primitive::ColorEffect`]: valid only in the
+    /// marker run immediately after [`Primitive::Layer`], ignored anywhere
+    /// else, the last one in the run winning. A projected layer composites
+    /// source-over at its opacity, through its rounded clip; a blend mode, an
+    /// erase or a program it asks for besides is not drawn. A projected layer
+    /// in another flattens into it: there is no shared depth between planes.
+    Project(Projection),
+    /// Draw the layer just opened offscreen and composite it through a
     /// program: `draw`'s brush paints over the layer's content box, its
     /// first texture left `None` bound to what the layer drew (sampled with
     /// the `uv` the box gives it). A paint hook for any content (text, paths,
@@ -2946,6 +2977,7 @@ impl Primitive {
             Primitive::ClipCorners(_) => "clip_corners",
             Primitive::Isolate => "isolate",
             Primitive::Snapshot => "snapshot",
+            Primitive::Project(_) => "project",
             Primitive::LayerEnd => "layer_end",
             Primitive::Transform(_) => "transform",
             Primitive::TransformEnd => "transform_end",
@@ -3479,6 +3511,49 @@ pub struct AdvancedBlendInstance {
     pub mode: u32,
     /// Layer opacity folded into the source before blending.
     pub opacity: f32,
+}
+
+/// GPU instance for the Projected built-in shader.
+///
+/// Field names/formats match [`projected_schema`] and the headless
+/// `projected` reader: an offscreen layer's box and the sub-rect of its target
+/// it drew into, taken through a homography (`hx`, `hy`, `ho`: where the x
+/// axis, the y axis and the origin go, homogeneous) to where its plane is
+/// seen, through its rounded mask (the box itself, with no radius, for
+/// none), at the layer's opacity. `pad` grows the drawn box so the edge's
+/// one-pixel ramp has room. `#[repr(C)]` with only 4-byte-aligned fields, so
+/// the derive's `offset_of!`-based layout has no padding.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
+pub struct ProjectedInstance {
+    /// The layer's box, top-left, in the coordinates its content is drawn in.
+    pub rect_pos: [f32; 2],
+    /// The layer's box, width/height.
+    pub rect_size: [f32; 2],
+    /// The sub-rect of the target it drew into, origin, in normalized texture
+    /// coords.
+    pub uv_pos: [f32; 2],
+    /// That sub-rect's size.
+    pub uv_size: [f32; 2],
+    /// Where the homography takes the x axis.
+    pub hx: [f32; 3],
+    /// Where it takes the y axis.
+    pub hy: [f32; 3],
+    /// Where it takes the origin.
+    pub ho: [f32; 3],
+    /// Top-left of the rounded rect the layer is masked to, on its plane.
+    pub mask_pos: [f32; 2],
+    /// Width/height of the mask.
+    pub mask_size: [f32; 2],
+    /// The mask's corner radii (left-top, right-top, right-bottom,
+    /// left-bottom).
+    pub mask_radius: [f32; 4],
+    /// The mask's corners' [`CornerShape`] parameter.
+    pub mask_shape: f32,
+    /// The layer's opacity.
+    pub opacity: f32,
+    /// How far the drawn box reaches past the layer's, on its plane.
+    pub pad: f32,
 }
 
 /// GPU instance for the GlyphRun built-in shader.
@@ -5988,6 +6063,14 @@ mod tests {
     fn color_transform_instance_layout_matches_schema() {
         assert_eq!(
             ColorTransformInstance::LAYOUT.validate_against(&color_transform_schema()),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn projected_instance_layout_matches_schema() {
+        assert_eq!(
+            ProjectedInstance::LAYOUT.validate_against(&projected_schema()),
             Ok(())
         );
     }

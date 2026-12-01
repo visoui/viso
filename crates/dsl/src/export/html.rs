@@ -260,6 +260,8 @@ pub(super) enum VarToken {
     Scale,
     /// An `Angle` in degrees, as `rotate`.
     Rotation,
+    /// A `Dp`, as the distance `perspective()` sees from: `none` at zero.
+    Distance,
     /// An `Alignment2D`, as `transform-origin`: the variable named and its
     /// `-rtl` twin, which the right-to-left rule reads.
     Origin,
@@ -3144,6 +3146,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             VarToken::Translate => "the translate",
             VarToken::Scale => "the scale",
             VarToken::Rotation => "the rotation",
+            VarToken::Distance => "the perspective",
             VarToken::Origin => "the transform origin",
             VarToken::Transition(_) => "the transition",
         };
@@ -3183,10 +3186,71 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 VarToken::Translate => offset(&v),
                 VarToken::Scale => css::number(v.as_float().unwrap_or(1.0)),
                 VarToken::Rotation => format!("{}deg", css::number(v.as_float().unwrap_or(0.0))),
+                VarToken::Distance => match v.as_float().unwrap_or(0.0) {
+                    d if d > 0.0 => format!("{}px", css::number(d)),
+                    _ => "none".to_owned(),
+                },
                 VarToken::Origin => origin(&v, false),
                 VarToken::Transition(_) => String::new(),
             },
             Fixed::Theme(name) => format!("var({name})"),
+        }
+    }
+
+    /// A turn out of the screen's plane as a 3D `transform`: its
+    /// `perspective()`, then its turn about the upright after the one about
+    /// the horizontal, as the node turns; and a back it hides as
+    /// `backface-visibility`, a class showing it while it changes.
+    fn tilt(
+        &mut self,
+        look: &viso_schema::view::Look,
+        (key, own, at): (u32, &str, TextRange),
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+    ) {
+        if look.rotation_x.is_none() && look.rotation_y.is_none() {
+            return;
+        }
+        let mut parts = Vec::new();
+        if let Some(entry) = look.perspective {
+            let var = format!("--v{key}-perspective");
+            let value = self.look_value(wires, entry, var, VarToken::Distance, at);
+            parts.push(format!("perspective({value})"));
+        }
+        for (entry, name, turn) in [
+            (look.rotation_y, "rotation_y", "rotateY"),
+            (look.rotation_x, "rotation_x", "rotateX"),
+        ] {
+            if let Some(entry) = entry {
+                let var = format!("--v{key}-{name}");
+                let value = self.look_value(wires, entry, var, VarToken::Rotation, at);
+                parts.push(format!("{turn}({value})"));
+            }
+        }
+        decls.push(("transform", parts.join(" ")));
+        let Some(entry) = look.backface_visible else {
+            return;
+        };
+        match self.fixed(entry, "whether it shows its back", at) {
+            Fixed::Value(v) if v.as_int() == Some(0) => {
+                decls.push(("backface-visibility", "hidden".to_owned()));
+            }
+            Fixed::Value(_) | Fixed::Theme(_) => {}
+            Fixed::Changes => {
+                let class = format!("v{key}-back");
+                wires.push(Wire::Prop {
+                    entry,
+                    prop: Prop::Class(class.clone()),
+                });
+                decls.push(("backface-visibility", "hidden".to_owned()));
+                self.out.sheet.rule(
+                    None,
+                    format!(".{own}.{class}"),
+                    &[("backface-visibility", "visible".to_owned())],
+                );
+                el.own_class = true;
+            }
         }
     }
 
@@ -3438,6 +3502,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             }
             decls.push(("transform-origin", ltr));
         }
+        self.tilt(&look, (key, own, at), el, decls, wires);
         let mut moves = Vec::new();
         let mut reduce = false;
         for (entry, property) in [
@@ -3446,6 +3511,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             (look.translate_transition, "translate"),
             (look.scale_transition, "scale"),
             (look.rotation_transition, "rotate"),
+            (look.rotation_x_transition, "transform"),
+            (look.rotation_y_transition, "transform"),
             (look.corner_radius_transition, "border-radius"),
             (look.color_transition, "color"),
             (look.width_transition, "width"),

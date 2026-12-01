@@ -254,6 +254,7 @@ impl<'a> Painter<'a> {
                         | Primitive::ClipCorners(_)
                         | Primitive::Isolate
                         | Primitive::Snapshot
+                        | Primitive::Project(_)
                 )
             );
             if structural {
@@ -275,6 +276,7 @@ impl<'a> Painter<'a> {
                                     | Primitive::ClipCorners(_)
                                     | Primitive::Isolate
                                     | Primitive::Snapshot
+                                    | Primitive::Project(_)
                             ))
                         ) {
                             j += 1;
@@ -312,7 +314,8 @@ impl<'a> Painter<'a> {
                     | Primitive::Blend(_)
                     | Primitive::ClipCorners(_)
                     | Primitive::Isolate
-                    | Primitive::Snapshot => {}
+                    | Primitive::Snapshot
+                    | Primitive::Project(_) => {}
                     other => self.primitive(other),
                 },
             }
@@ -760,7 +763,8 @@ impl<'a> Painter<'a> {
             | Primitive::Blend(_)
             | Primitive::ClipCorners(_)
             | Primitive::Isolate
-            | Primitive::Snapshot => {}
+            | Primitive::Snapshot
+            | Primitive::Project(_) => {}
         }
     }
 

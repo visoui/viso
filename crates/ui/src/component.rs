@@ -1114,6 +1114,8 @@ pub struct NodeStore {
     pub(crate) corner_shapes: crate::corner_shape::CornerShapes,
     /// Cold: the nodes drawn as a picture of themselves.
     pub(crate) rasterized: crate::rasterize::Rasterized,
+    /// Cold: the nodes turned out of the screen's plane.
+    pub(crate) tilts: crate::tilt::Tilts,
     /// Cold: the nodes drawn through a program.
     pub(crate) paint_programs: crate::paint_program::PaintPrograms,
     /// Cold: the nodes whose text casts shadows.
@@ -1368,6 +1370,7 @@ impl NodeStore {
         self.border_looks.clear();
         self.corner_shapes.clear();
         self.rasterized.clear();
+        self.tilts.clear();
         self.paint_programs.clear();
         self.text_shadows.clear();
         self.text_warps.clear();
@@ -1546,6 +1549,9 @@ impl NodeStore {
     /// [`to_local`](Self::to_local), or `None` when `id` is scaled to
     /// nothing: no point of the screen falls in its box then.
     pub fn try_to_local(&self, id: NodeId, x: f32, y: f32) -> Option<Vec2> {
+        // A point on a tilted plane lies where it would were the plane not
+        // turned.
+        let Vec2 { x, y } = self.untilt_above(id, x, y)?;
         let bounds = self.bounds[self.arena.slot(id)];
         let at = self.world_transform(id);
         let p = if at.is_translation() {
@@ -1788,18 +1794,24 @@ impl NodeStore {
         if !turn.turns() {
             return Affine2::translate(t.x, t.y);
         }
-        let b = self.bounds[i];
-        let (fx, fy) = turn.origin.fractions();
+        let (ox, oy) = self.origin_in(id, self.bounds[i]);
+        Affine2::translate(-ox, -oy)
+            .then(&Affine2::scale(turn.scale, turn.scale))
+            .then(&Affine2::from_rotation(turn.rotation))
+            .then(&Affine2::translate(ox + t.x, oy + t.y))
+    }
+
+    /// Where in `rect`, a box of node `id`'s, its transform origin lies: the
+    /// point it scales, rotates and tilts about, mirrored in a right-to-left
+    /// layout.
+    pub(crate) fn origin_in(&self, id: NodeId, rect: Rect) -> (f32, f32) {
+        let (fx, fy) = self.motion(self.arena.slot(id)).turn.origin.fractions();
         let fx = if self.direction_at(id.index()) == crate::adaptive::LayoutDirection::Rtl {
             1.0 - fx
         } else {
             fx
         };
-        let (ox, oy) = (b.x + fx * b.w, b.y + fy * b.h);
-        Affine2::translate(-ox, -oy)
-            .then(&Affine2::scale(turn.scale, turn.scale))
-            .then(&Affine2::from_rotation(turn.rotation))
-            .then(&Affine2::translate(ox + t.x, oy + t.y))
+        (rect.x + fx * rect.w, rect.y + fy * rect.h)
     }
 
     /// What a node applies to its child `child`: its own transform, then, for
@@ -4912,6 +4924,7 @@ impl NodeStore {
         self.leave_border_look(node);
         self.leave_corner_shape(node);
         self.leave_rasterized(node);
+        self.leave_tilt(node);
         self.leave_paint_program(node);
         self.content_payload[index] = None;
         self.estimated.set(index, false);
@@ -5607,6 +5620,8 @@ impl NodeStore {
             },
             LookValue::Scale(_) => LookValue::Scale(self.motion(i).turn.scale),
             LookValue::Rotation(_) => LookValue::Rotation(self.motion(i).turn.rotation),
+            LookValue::RotationX(_) => LookValue::RotationX(self.tilt(id).x),
+            LookValue::RotationY(_) => LookValue::RotationY(self.tilt(id).y),
             LookValue::Check(_) => match self.check_marks.copied(i) {
                 Some((_, shown)) => LookValue::Check(shown),
                 None => *of,
@@ -5655,6 +5670,8 @@ impl NodeStore {
             LookValue::Rotation(rotation) => {
                 self.write_turn(id, |turn| crate::transform::Turn { rotation, ..turn })
             }
+            LookValue::RotationX(x) => self.write_tilt(id, crate::tilt::Tilt { x, ..self.tilt(id) }),
+            LookValue::RotationY(y) => self.write_tilt(id, crate::tilt::Tilt { y, ..self.tilt(id) }),
             LookValue::Width(v) | LookValue::Height(v) => {
                 let width = matches!(value, LookValue::Width(_));
                 let size = self.layout_input_mut(id).size_mut();

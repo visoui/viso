@@ -41,7 +41,7 @@ use crate::mask_pages::MaskPages;
 use crate::opacity::ChildOverlap;
 use crate::pool::{FamilyPool, InstancePool, Lowered, LoweredArray, Owner, ResidentMeshes};
 use crate::primitive::{
-    AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
+    AdvancedBlendInstance, ProjectedInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
     ImageInstance, LineVertex, MaterialInstance, MaterialLane, MeshPlace, MeshVertex,
     NativeMaterialRegion, PathCmd, Primitive, ProgramSlot, ProgramTextures, QuadInstance, Rect,
@@ -94,6 +94,7 @@ const BLUR_STRIDE: usize = core::mem::size_of::<BlurInstance>();
 const COLOR_TRANSFORM_STRIDE: usize = core::mem::size_of::<ColorTransformInstance>();
 /// Bytes of one isolated advanced-blend composite instance.
 const ADVANCED_BLEND_STRIDE: usize = core::mem::size_of::<AdvancedBlendInstance>();
+const PROJECTED_STRIDE: usize = core::mem::size_of::<ProjectedInstance>();
 /// Bytes of one frosted material composite instance.
 const MATERIAL_STRIDE: usize = core::mem::size_of::<MaterialInstance>();
 /// Rows in the renderer-owned 1D gradient LUT atlas: each row is one baked ramp
@@ -365,6 +366,9 @@ pub(crate) enum SegmentKind {
     /// finished composite, so this is the one kind whose pipeline writes with
     /// [`BlendMode::Replace`](viso_gpu::BlendMode::Replace).
     AdvancedBlend { bind_group: BindGroupId },
+    /// One offscreen layer seen in perspective, in the projected buffer,
+    /// sampling `bind_group`'s layer through its homography.
+    Projected { bind_group: BindGroupId },
     /// One frosted material surface, in the material buffer, sampling
     /// `bind_group`'s blurred backdrop. `start`/`count` count instances in that
     /// buffer.
@@ -400,6 +404,7 @@ impl SegmentKind {
             SegmentKind::Lines { .. } => BatchFamily::Lines,
             SegmentKind::ColorTransform { .. } => BatchFamily::ColorTransform,
             SegmentKind::AdvancedBlend { .. } => BatchFamily::AdvancedBlend,
+            SegmentKind::Projected { .. } => BatchFamily::Projected,
             SegmentKind::Material { .. } => BatchFamily::Material,
             SegmentKind::Program { .. } => BatchFamily::Program,
         }
@@ -426,6 +431,7 @@ impl SegmentKind {
             | SegmentKind::Gradient { bind_group }
             | SegmentKind::ColorTransform { bind_group }
             | SegmentKind::AdvancedBlend { bind_group }
+            | SegmentKind::Projected { bind_group }
             | SegmentKind::Material { bind_group } => Some(bind_group),
             SegmentKind::Program { bind_group, .. } => bind_group,
             SegmentKind::Quad
@@ -637,6 +643,9 @@ struct OffscreenPass {
     colors: [u32; 2],
     /// Whether its sampled target is pinned, kept from frame to frame.
     pinned: bool,
+    /// The homography the composite draws the layer through, if it is seen
+    /// in perspective.
+    projection: Option<crate::primitive::Projection>,
 }
 
 /// What an offscreen layer's pinned target last held, kept across frames by
@@ -779,6 +788,7 @@ fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFa
             | Primitive::ClipCorners(_)
             | Primitive::Isolate
             | Primitive::Snapshot
+                | Primitive::Project(_)
             | Primitive::LayerProgram(_) => continue,
             _ if depth > 0 => continue,
             Primitive::Quad(quad) => Some(quad.rect),
@@ -1053,6 +1063,8 @@ pub(crate) enum CompositeLowering {
     Erase,
     /// A program paints the layer's content box, sampling what it drew.
     Program,
+    /// The layer's plane seen in perspective: one projected draw.
+    Projected,
 }
 
 /// How an erasing layer's composite cuts its parent target.
@@ -1103,10 +1115,43 @@ impl SamplerCache {
 /// AnalyticShadow, ContentBlur (blur), ColorTransform (fused color effects),
 /// AdvancedBlend (isolated destination-read blends), MaterialComposite
 /// (frosted material surfaces), ScalableText (the MTSDF glyph lane), and
-/// LineMesh (packed, shader-dashed lines).
+/// LineMesh (packed, shader-dashed lines), and Projected (layers seen in
+/// perspective).
 /// Reported as `FrameStats::shader_pipeline_creations` — a construction-time
 /// constant, since no draw ever triggers a runtime shader compile.
-const SHADER_PIPELINE_PREWARM_COUNT: u32 = 16;
+const SHADER_PIPELINE_PREWARM_COUNT: u32 = 17;
+
+/// How far past `rect`, on its plane, a projected layer's drawn box reaches so
+/// the one-pixel ramp of its edge fits: a device pixel (`scale` to a unit)
+/// where the plane is seen smallest, held to a few units for a plane seen
+/// edge-on, and none where the grown box would reach past the eye.
+fn edge_room(h: &viso_math::Homography, rect: Rect, scale: f32) -> f32 {
+    let corners = |grow: f32| {
+        [
+            (rect.x - grow, rect.y - grow),
+            (rect.x + rect.w + grow, rect.y - grow),
+            (rect.x - grow, rect.y + rect.h + grow),
+            (rect.x + rect.w + grow, rect.y + rect.h + grow),
+        ]
+    };
+    let mut least = f32::INFINITY;
+    for (x, y) in corners(0.0) {
+        let [px, py, w] = h.homogeneous(viso_math::Vec2::new(x, y));
+        let q = [px / w, py / w];
+        // The two columns of the projection's derivative there, and the
+        // smallest stretch they give a unit: their area over the longer.
+        let d = |c: [f32; 3]| [(c[0] - q[0] * c[2]) / w, (c[1] - q[1] * c[2]) / w];
+        let (a, b) = (d(h.cols[0]), d(h.cols[1]));
+        let area = (a[0] * b[1] - a[1] * b[0]).abs();
+        let long = (a[0] * a[0] + a[1] * a[1]).max(b[0] * b[0] + b[1] * b[1]).sqrt();
+        least = least.min(area / long.max(1e-6));
+    }
+    let room = (1.0 / (least * scale).max(1e-3)).min(4.0);
+    let behind = corners(room)
+        .iter()
+        .any(|&(x, y)| h.apply(viso_math::Vec2::new(x, y)).is_none());
+    if behind { 0.0 } else { room }
+}
 
 /// Draw-call and instance counts for the frame the renderer has just lowered.
 ///
@@ -1486,6 +1531,9 @@ pub struct Renderer {
     /// it, evaluates a mode the fixed-function blender cannot express, and writes
     /// with [`BlendMode::Replace`].
     advanced_blend_pipeline: PipelineId,
+    /// The Projected built-in pipeline (registered once): an offscreen layer
+    /// composited through a homography, its plane seen in perspective.
+    projected_pipeline: PipelineId,
     /// The MaterialComposite built-in pipeline (registered once): one frosted
     /// material surface — the shared blurred backdrop, a fused color op,
     /// deterministic grain, and a per-corner rounded mask — in a single draw.
@@ -1532,6 +1580,9 @@ pub struct Renderer {
     /// `quad_pool`): one [`AdvancedBlendInstance`] per isolated non-`SrcOver`
     /// layer composited this frame. Empty for every ordinary frame.
     advanced_blend_pool: InstancePool<AdvancedBlendInstance>,
+    /// Persistent projected instance pool: one [`ProjectedInstance`] per layer
+    /// seen in perspective this frame. Empty for every ordinary frame.
+    projected_pool: InstancePool<ProjectedInstance>,
     /// Persistent material instance pool (same slot-diff upload as `quad_pool`):
     /// one [`MaterialInstance`] per frosted surface composited this frame.
     material_pool: InstancePool<MaterialInstance>,
@@ -1669,6 +1720,10 @@ pub struct Renderer {
     /// [`AdvancedBlendInstance`] per isolated non-`SrcOver` layer, filled where
     /// the layer's composite draw is lowered.
     advanced_blend_scratch: Vec<AdvancedBlendInstance>,
+    /// Scratch projected instance data, reused each frame: one
+    /// [`ProjectedInstance`] per layer seen in perspective, filled where its
+    /// composite draw is lowered.
+    projected_scratch: Vec<ProjectedInstance>,
     /// Scratch material instance data, reused each frame: one
     /// [`MaterialInstance`] per frosted surface, filled where its composite draw
     /// is lowered.
@@ -2518,6 +2573,13 @@ impl Renderer {
             )
             .expect("AdvancedBlendInstance layout matches the advanced-blend shader schema");
 
+        let projected_pipeline = backend
+            .create_pipeline(
+                &desc(entry(PipelineFamily::Projected), "projected"),
+                &ProjectedInstance::LAYOUT,
+            )
+            .expect("ProjectedInstance layout matches the projected shader schema");
+
         let material_pipeline = backend
             .create_pipeline(
                 &desc(entry(PipelineFamily::MaterialComposite), "material"),
@@ -2580,6 +2642,7 @@ impl Renderer {
             blur_pipeline,
             color_transform_pipeline,
             advanced_blend_pipeline,
+            projected_pipeline,
             material_pipeline,
             sampler,
             sampler_cache,
@@ -2610,6 +2673,7 @@ impl Renderer {
                 BufferUsage::INSTANCE,
                 "advanced-blend-instances",
             ),
+            projected_pool: InstancePool::new(BufferUsage::INSTANCE, "projected-instances"),
             material_pool: InstancePool::new(BufferUsage::INSTANCE, "material-instances"),
             gradient_lut: GradientLutAtlas::new(
                 GRADIENT_LUT_ROWS,
@@ -2669,6 +2733,7 @@ impl Renderer {
             blur_scratch: Vec::with_capacity(8),
             color_transform_scratch: Vec::with_capacity(8),
             advanced_blend_scratch: Vec::with_capacity(4),
+            projected_scratch: Vec::new(),
             material_scratch: Vec::with_capacity(8),
             material_records: Vec::with_capacity(8),
             native_material_regions: Vec::new(),
@@ -3572,6 +3637,7 @@ impl Renderer {
         self.blur_scratch.clear();
         self.color_transform_scratch.clear();
         self.advanced_blend_scratch.clear();
+        self.projected_scratch.clear();
         self.graph.begin_frame();
         self.transient.begin_frame();
         self.scene.begin_frame();
@@ -3873,6 +3939,7 @@ impl Renderer {
                                 | Primitive::ClipCorners(_)
                                 | Primitive::Isolate
                                 | Primitive::Snapshot
+                | Primitive::Project(_)
                                 | Primitive::LayerProgram(_)
                         )
                     });
@@ -3897,7 +3964,17 @@ impl Renderer {
                                 input,
                             })
                         });
+                    // The last projection marker sees the layer's plane in
+                    // perspective; it composites only through one.
+                    let projection = markers
+                        .clone()
+                        .filter_map(|p| match p {
+                            Primitive::Project(projection) => Some(*projection),
+                            _ => None,
+                        })
+                        .last();
                     let isolated = program.is_some()
+                        || projection.is_some()
                         || markers.clone().any(|p| matches!(p, Primitive::Isolate));
                     let snapshot = markers.clone().any(|p| matches!(p, Primitive::Snapshot));
                     // The last corners marker rounds the clip; sharp corners
@@ -4080,6 +4157,7 @@ impl Renderer {
                         // nested one still isolates, but composites `SrcOver`.
                         let mut isolate = None;
                         let erase = match blend {
+                            _ if projection.is_some() => None,
                             Blend::DstOut => Some(Erase::Out),
                             Blend::DstIn => Some(Erase::In),
                             _ => None,
@@ -4087,6 +4165,7 @@ impl Renderer {
                         if blend != Blend::SrcOver
                             && erase.is_none()
                             && program.is_none()
+                            && projection.is_none()
                             && matches!(target, PassTarget::Main)
                             && let Some(roi) = self.backdrop_roi(world_clip, 0.0)
                         {
@@ -4096,6 +4175,7 @@ impl Renderer {
                         }
                         let idx =
                             self.open_offscreen(world_clip, layer.opacity, isolate, erase, mask);
+                        self.offscreen_passes[idx].projection = projection;
                         if let Some(program) = program {
                             self.offscreen_passes[idx].program =
                                 Some(self.layer_programs.len() as u32);
@@ -4135,6 +4215,7 @@ impl Renderer {
                 | Primitive::ClipCorners(_)
                 | Primitive::Isolate
                 | Primitive::Snapshot
+                | Primitive::Project(_)
                 | Primitive::LayerProgram(_) => {}
                 Primitive::Transform(slot) => {
                     self.transforms
@@ -4367,6 +4448,7 @@ impl Renderer {
             + self
                 .advanced_blend_pool
                 .sync(backend, &self.advanced_blend_scratch)
+            + self.projected_pool.sync(backend, &self.projected_scratch)
             + self.material_pool.sync(backend, &self.material_scratch)
             // The paths and meshes write only the ranges they rewrote. Lines
             // are lowered anew each frame, so their arrays hand their contents
@@ -4399,6 +4481,7 @@ impl Renderer {
             + self.blur_pool.last_upload_bytes()
             + self.color_transform_pool.last_upload_bytes()
             + self.advanced_blend_pool.last_upload_bytes()
+            + self.projected_pool.last_upload_bytes()
             + self.material_pool.last_upload_bytes()
             + self.meshes.last_upload_bytes()
             + self.line_vertex_pool.last_upload_bytes()
@@ -4821,6 +4904,64 @@ impl Renderer {
                     .expect("offscreen pass finalized before its composite lowers");
                 let bind_group = self.transient.bind_group(sample);
                 instance = instance.rebased(origin);
+                // A layer seen in perspective: its box through the homography,
+                // the pass's place applied after it, so each corner keeps its
+                // homogeneous w and what it samples interpolates
+                // perspective-correct.
+                if let Some(projection) = self.scene.projections[slot as usize] {
+                    let rect = Rect::new(
+                        instance.rect_pos[0],
+                        instance.rect_pos[1],
+                        instance.rect_size[0],
+                        instance.rect_size[1],
+                    );
+                    let h = projection
+                        .homography
+                        .rebased(viso_math::Vec2::new(origin[0], origin[1]));
+                    let shows = crate::primitive::Projection {
+                        homography: h,
+                        ..projection
+                    }
+                    .shows(rect);
+                    // A plane that shows nothing draws a box of no extent.
+                    let cols = if shows { h.cols } else { [[0.0; 3]; 3] };
+                    let masked = instance.mask_radius.iter().any(|&r| r > 0.0);
+                    let (mask_pos, mask_size) = if masked {
+                        (instance.mask_pos, instance.mask_size)
+                    } else {
+                        (instance.rect_pos, instance.rect_size)
+                    };
+                    let start = self.projected_scratch.len() as u32;
+                    self.projected_scratch.push(ProjectedInstance {
+                        rect_pos: instance.rect_pos,
+                        rect_size: instance.rect_size,
+                        uv_pos: instance.uv_pos,
+                        uv_size: instance.uv_size,
+                        hx: cols[0],
+                        hy: cols[1],
+                        ho: cols[2],
+                        mask_pos,
+                        mask_size,
+                        mask_radius: instance.mask_radius,
+                        mask_shape: instance.mask_shape,
+                        opacity: instance.color[3],
+                        pad: if shows {
+                            edge_room(&h, rect, self.scale)
+                        } else {
+                            0.0
+                        },
+                    });
+                    self.merge_or_push(Segment {
+                        kind: SegmentKind::Projected { bind_group },
+                        start,
+                        count: 1,
+                        clip,
+                        target,
+                        space,
+                        cover: region,
+                    });
+                    return;
+                }
                 // A layer through a program: its brush paints the content box
                 // over the whole pooled target, so the `uv` it is handed reads
                 // the target as it lies, and is cut to the box.
@@ -5317,6 +5458,7 @@ impl Renderer {
             self.blur_pool.bytes(),
             self.color_transform_pool.bytes(),
             self.advanced_blend_pool.bytes(),
+            self.projected_pool.bytes(),
             self.material_pool.bytes(),
             self.meshes.bytes(),
             self.line_vertex_pool.bytes(),
@@ -5591,7 +5733,9 @@ impl Renderer {
     /// every composite is a plain image draw would misattribute both.
     pub(crate) fn composite_lowering(&self, pass: usize) -> CompositeLowering {
         let p = &self.offscreen_passes[pass];
-        if p.program.is_some() {
+        if p.projection.is_some() {
+            CompositeLowering::Projected
+        } else if p.program.is_some() {
             CompositeLowering::Program
         } else if p.blend.is_some() {
             CompositeLowering::AdvancedBlend
@@ -5687,6 +5831,11 @@ impl Renderer {
     /// The AdvancedBlend pipeline handle, for batch introspection.
     pub(crate) fn advanced_blend_pipeline_id(&self) -> PipelineId {
         self.advanced_blend_pipeline
+    }
+
+    /// The Projected pipeline handle, for batch introspection.
+    pub(crate) fn projected_pipeline_id(&self) -> PipelineId {
+        self.projected_pipeline
     }
 
     /// The MaterialComposite pipeline handle, for batch introspection.
@@ -6431,6 +6580,7 @@ impl Renderer {
             blurs: [0; 2],
             colors: [0; 2],
             pinned: false,
+            projection: None,
         });
         idx
     }
@@ -6739,8 +6889,8 @@ impl Renderer {
                     .expect("offscreen pass target declared before its color chain is built"),
                 pass.opacity,
                 // An erasing composite is a plain quad through its own blend
-                // state, with no color matrix either.
-                pass.blend.is_some() || pass.erase.is_some(),
+                // state, with no color matrix either, and so is a projected one.
+                pass.blend.is_some() || pass.erase.is_some() || pass.projection.is_some(),
             )
         };
         let mut used = self.transient.used_extent(source);
@@ -6838,13 +6988,25 @@ impl Renderer {
             ..ImageInstance::UNMASKED
         }
         .masked(pass.mask);
-        let bounds = crate::scene::bounds::Bounds::from_world(pass.rect, 0.0, 0.0);
+        let projection = pass.projection;
+        // A plane seen in perspective reaches where its corners land, and a
+        // plane that shows nothing covers nothing.
+        let reach = match projection {
+            Some(p) => p
+                .homography
+                .bounds(pass.rect)
+                .filter(|_| p.shows(pass.rect))
+                .map_or(Rect::new(pass.rect.x, pass.rect.y, 0.0, 0.0), |r| r.inflate(2.0)),
+            None => pass.rect,
+        };
+        let bounds = crate::scene::bounds::Bounds::from_world(reach, 0.0, 0.0);
         // The composite draws into the parent target: the surface, or the
         // enclosing offscreen layer it is nested in, at that layer's origin,
         // under the parent's clip: a turned root carries it past its box.
         let parent = self.emit_context();
         self.scene.ingest_composite(
             composite,
+            projection,
             idx,
             EmitContext {
                 clip: parent.clip,
@@ -7563,6 +7725,19 @@ impl Renderer {
                     "advanced-blend pool buffer exists when a blend segment references it",
                 ),
                 instance_offset: seg.start as usize * ADVANCED_BLEND_STRIDE,
+                uniforms,
+                scissor,
+            },
+            // A layer seen in perspective: the layer's box through its
+            // homography, sampling the layer.
+            SegmentKind::Projected { bind_group } => DrawCommand {
+                pipeline: self.projected_pipeline,
+                bind_group: Some(bind_group),
+                geometry: Geometry::Generated { count: seg.count },
+                instance_buffer: self.projected_pool.buffer().expect(
+                    "projected pool buffer exists when a projected segment references it",
+                ),
+                instance_offset: seg.start as usize * PROJECTED_STRIDE,
                 uniforms,
                 scissor,
             },
