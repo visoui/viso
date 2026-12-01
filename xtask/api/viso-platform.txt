@@ -4,7 +4,7 @@ impl AcceptCell :: pub fn accept(&self)
 impl AcceptCell :: pub fn deny(&self)
 impl AcceptCell :: pub fn is_accepted(&self) -> bool
 impl AcceptCell :: pub fn new() -> Self
-impl AccessAction :: pub const ALL: [AccessAction
+impl AccessAction :: pub const ALL: [AccessAction; 11] = [ AccessAction::Focus, AccessAction::Click, AccessAction::Increment, AccessAction::Decrement, AccessAction::Refresh, AccessAction::Remove, AccessAction::ScrollUp, AccessAction::ScrollDown, AccessAction::ScrollLeft, AccessAction::ScrollRight, AccessAction::ScrollIntoView, ]
 impl AccessActions :: pub const NONE: Self = Self(0)
 impl AccessActions :: pub const fn contains(self, action: AccessAction) -> bool
 impl AccessActions :: pub const fn is_empty(self) -> bool
@@ -24,7 +24,7 @@ impl Caps :: pub fn any(&self) -> bool
 impl Caps :: pub fn libinput(&self) -> bool
 impl Caps :: pub fn pointer(&self) -> bool
 impl Card :: pub fn add_fb( &self, width: u32, height: u32, format: u32, handle: u32, pitch: u32, ) -> io::Result<u32>
-impl Card :: pub fn add_fb_planes( &self, (width, height): (u32, u32), format: u32, handles: [u32
+impl Card :: pub fn add_fb_planes( &self, (width, height): (u32, u32), format: u32, handles: [u32; 4], pitches: [u32; 4], offsets: [u32; 4], ) -> io::Result<u32>
 impl Card :: pub fn close_handle(&self, handle: u32)
 impl Card :: pub fn commit(&self, req: &Request, flags: u32) -> io::Result<()>
 impl Card :: pub fn connector(&self, id: u32) -> io::Result<Connector>
@@ -87,8 +87,8 @@ impl Connection :: pub fn unique_name(&self) -> String
 impl Connection :: pub fn unserve(&self, path: &str)
 impl CursorImage :: pub fn at_scale(&self, scale: f64) -> ScaledCursor<'_>
 impl CursorImage :: pub fn height(&self) -> u32
-impl CursorImage :: pub fn hotspot(&self) -> [u32
-impl CursorImage :: pub fn new( width: u32, height: u32, rgba: impl Into<Box<[u8]>>, hotspot: [u32
+impl CursorImage :: pub fn hotspot(&self) -> [u32; 2]
+impl CursorImage :: pub fn new( width: u32, height: u32, rgba: impl Into<Box<[u8]>>, hotspot: [u32; 2], ) -> Result<CursorImage, CursorError>
 impl CursorImage :: pub fn rgba(&self) -> &[u8]
 impl CursorImage :: pub fn scale(&self) -> f32
 impl CursorImage :: pub fn width(&self) -> u32
@@ -112,7 +112,7 @@ impl Fault :: pub fn invalid_args(text: impl Into<String>) -> Fault
 impl Fault :: pub fn unknown_method(text: impl Into<String>) -> Fault
 impl FrameTiming :: pub fn ahead(ahead_secs: f64, interval_secs: f64) -> FrameTiming
 impl GamepadAxis :: pub const COUNT: usize = 8
-impl GamepadButton :: pub const ALL: [GamepadButton
+impl GamepadButton :: pub const ALL: [GamepadButton; 17] = [ GamepadButton::South, GamepadButton::East, GamepadButton::West, GamepadButton::North, GamepadButton::LeftShoulder, GamepadButton::RightShoulder, GamepadButton::LeftTrigger, GamepadButton::RightTrigger, GamepadButton::Select, GamepadButton::Start, GamepadButton::Home, GamepadButton::LeftThumb, GamepadButton::RightThumb, GamepadButton::DpadUp, GamepadButton::DpadDown, GamepadButton::DpadLeft, GamepadButton::DpadRight, ]
 impl GamepadButton :: pub const fn bit(self) -> u32
 impl GamepadState :: pub fn axis(&self, axis: GamepadAxis) -> f32
 impl GamepadState :: pub fn held(&self, button: GamepadButton) -> bool
@@ -183,7 +183,7 @@ impl Instant :: pub fn elapsed(&self) -> Duration
 impl Instant :: pub fn now() -> Self
 impl Instant :: pub fn saturating_duration_since(&self, earlier: Self) -> Duration
 impl IosApp :: pub fn new() -> Result<Self, PlatformError>
-impl KeyCode :: pub const NAMED: [KeyCode
+impl KeyCode :: pub const NAMED: [KeyCode; 134] = [ KeyCode::Escape, KeyCode::Enter, KeyCode::Space, KeyCode::Tab, KeyCode::Backspace, KeyCode::Left, KeyCode::Right, KeyCode::Up, KeyCode::Down, KeyCode::Delete, KeyCode::Home, KeyCode::End, KeyCode::PageUp, KeyCode::PageDown, KeyCode::Insert, KeyCode::A, KeyCode::B, KeyCode::C, KeyCode::D, KeyCode::E, KeyCode::F, KeyCode::G, KeyCode::H, KeyCode::I, KeyCode::J, KeyCode::K, KeyCode::L, KeyCode::M, KeyCode::N, KeyCode::O, KeyCode::P, KeyCode::Q, KeyCode::R, KeyCode::S, KeyCode::T, KeyCode::U, KeyCode::V, KeyCode::W, KeyCode::X, KeyCode::Y, KeyCode::Z, KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9, KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6, KeyCode::F7, KeyCode::F8, KeyCode::F9, KeyCode::F10, KeyCode::F11, KeyCode::F12, KeyCode::F13, KeyCode::F14, KeyCode::F15, KeyCode::F16, KeyCode::F17, KeyCode::F18, KeyCode::F19, KeyCode::F20, KeyCode::F21, KeyCode::F22, KeyCode::F23, KeyCode::F24, KeyCode::ShiftLeft, KeyCode::ShiftRight, KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::LogoLeft, KeyCode::LogoRight, KeyCode::CapsLock, KeyCode::Fn, KeyCode::Backquote, KeyCode::Minus, KeyCode::Equal, KeyCode::BracketLeft, KeyCode::BracketRight, KeyCode::Backslash, KeyCode::Semicolon, KeyCode::Quote, KeyCode::Comma, KeyCode::Period, KeyCode::Slash, KeyCode::IntlBackslash, KeyCode::IntlRo, KeyCode::IntlYen, KeyCode::NumLock, KeyCode::Numpad0, KeyCode::Numpad1, KeyCode::Numpad2, KeyCode::Numpad3, KeyCode::Numpad4, KeyCode::Numpad5, KeyCode::Numpad6, KeyCode::Numpad7, KeyCode::Numpad8, KeyCode::Numpad9, KeyCode::NumpadAdd, KeyCode::NumpadSubtract, KeyCode::NumpadMultiply, KeyCode::NumpadDivide, KeyCode::NumpadDecimal, KeyCode::NumpadEqual, KeyCode::NumpadComma, KeyCode::PrintScreen, KeyCode::ScrollLock, KeyCode::Pause, KeyCode::ContextMenu, KeyCode::Lang1, KeyCode::Lang2, KeyCode::Convert, KeyCode::NonConvert, KeyCode::VolumeUp, KeyCode::VolumeDown, KeyCode::VolumeMute, KeyCode::MediaPlayPause, KeyCode::MediaStop, KeyCode::MediaTrackNext, KeyCode::MediaTrackPrevious, KeyCode::Back, KeyCode::Forward, ]
 impl KeyCode :: pub fn named_index(self) -> Option<u16>
 impl KeyCode :: pub fn shortcut(self, logical: Option<char>) -> KeyCode
 impl KeyCode :: pub fn us_char(self) -> Option<char>
@@ -212,7 +212,7 @@ impl Message :: pub fn call( destination: Option<&str>, path: &str, interface: O
 impl Message :: pub fn decode(bytes: &[u8]) -> Result<Message, Malformed>
 impl Message :: pub fn encode(&self, serial: u32) -> Vec<u8>
 impl Message :: pub fn error_to(call: &Message, name: &str, text: &str) -> Message
-impl Message :: pub fn length(head: &[u8
+impl Message :: pub fn length(head: &[u8; 16]) -> Result<usize, Malformed>
 impl Message :: pub fn reply_to(call: &Message, body: Vec<Value>) -> Message
 impl Message :: pub fn signal(path: &str, interface: &str, member: &str, body: Vec<Value>) -> Message
 impl Modifiers :: pub fn is_primary(self) -> bool
@@ -295,11 +295,9 @@ impl<'a> Reader<'a> :: pub fn new(buf: &'a [u8], at: usize) -> Reader<'a>
 impl<'a> Reader<'a> :: pub fn u32(&mut self) -> Result<u32, Malformed>
 impl<'a> Reader<'a> :: pub fn value(&mut self, sig: &str) -> Result<Value, Malformed>
 impl<'a> Reader<'a> :: pub fn values(&mut self, signature: &str) -> Result<Vec<Value>, Malformed>
-pub accent: Option<[f32
 pub async fn decode_image(bytes: &[u8], mime: &str) -> Result<DecodedImage, String>
 pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String>
 pub async fn sleep(millis: i32)
-pub axes: [f32
 pub const ACTIVE: u32 = 1
 pub const ANNOUNCED: &[(u32, &str)] = &[ (CHECKED, "checked"), (EXPANDED, "expanded"), (SELECTED, "selected"), (ENABLED, "enabled"), (SENSITIVE, "sensitive"), (PRESSED, "pressed"), (INDETERMINATE, "indeterminate"), (REQUIRED, "required"), (INVALID_ENTRY, "invalid-entry"), ]
 pub const APPLICATION: u32 = 75
@@ -877,8 +875,6 @@ pub fn uri_list(list: &str) -> (Vec<PathBuf>, Option<String>)
 pub fn watch(waker: LoopWaker)
 pub fn with_activity<R>(f: impl FnOnce(*mut JNIEnv, jobject) -> R) -> Option<R>
 pub fn write(stream: Stream, args: fmt::Arguments<'_>)
-pub hotspot: [u32
-pub left_stick: [f32
 pub mod accessibility
 pub mod android
 pub mod audio
@@ -907,7 +903,6 @@ pub mod wake
 pub mod watchdog
 pub mod web
 pub mod windows
-pub right_stick: [f32
 pub struct Accel
 pub struct Accel :: pub alt: bool
 pub struct Accel :: pub control: bool
@@ -936,6 +931,7 @@ pub struct AccessNode :: pub value: Option<String>
 pub struct AndroidApp
 pub struct AndroidWindow
 pub struct Appearance
+pub struct Appearance :: pub accent: Option<[f32; 3]>
 pub struct Appearance :: pub color_scheme: ColorScheme
 pub struct Appearance :: pub double_click: Option<core::time::Duration>
 pub struct Appearance :: pub high_contrast: bool
@@ -1014,9 +1010,12 @@ pub struct GamepadInfo :: pub kind: GamepadKind
 pub struct GamepadInfo :: pub name: String
 pub struct GamepadInfo :: pub rumble: bool
 pub struct GamepadState
+pub struct GamepadState :: pub axes: [f32; GamepadAxis::COUNT]
 pub struct GamepadState :: pub buttons: u32
+pub struct GamepadState :: pub left_stick: [f32; 2]
 pub struct GamepadState :: pub left_trigger: f32
 pub struct GamepadState :: pub numbered: u64
+pub struct GamepadState :: pub right_stick: [f32; 2]
 pub struct GamepadState :: pub right_trigger: f32
 pub struct Haptic
 pub struct Haptic :: pub duration: Duration
@@ -1157,6 +1156,7 @@ pub struct Rumble :: pub strong: f32
 pub struct Rumble :: pub weak: f32
 pub struct ScaledCursor<'a>
 pub struct ScaledCursor<'a> :: pub height: u32
+pub struct ScaledCursor<'a> :: pub hotspot: [u32; 2]
 pub struct ScaledCursor<'a> :: pub rgba: Cow<'a, [u8]>
 pub struct ScaledCursor<'a> :: pub width: u32
 pub struct SemanticsDelta

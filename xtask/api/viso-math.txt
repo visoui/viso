@@ -34,7 +34,7 @@ impl Coverage :: pub fn get(self) -> f32
 impl Coverage :: pub fn new(v: f32) -> Coverage
 impl CubicBezier :: pub fn at(&self, t: f32) -> f32
 impl CubicBezier :: pub fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self
-impl Curve :: pub const ALL: [Curve
+impl Curve :: pub const ALL: [Curve; 10] = [ Curve::Quad, Curve::Cubic, Curve::Quart, Curve::Quint, Curve::Sine, Curve::Expo, Curve::Circ, Curve::Back, Curve::Elastic, Curve::Bounce, ]
 impl DisplayP3 :: pub fn into_linear_premul(self) -> LinearPremul
 impl DisplayP3 :: pub fn into_linear_straight(self) -> LinearStraight
 impl Easing :: pub const EASE_IN: Easing = Easing::In(Curve::Cubic)
@@ -67,7 +67,7 @@ impl LinearStraight :: pub const TRANSPARENT: LinearStraight = LinearStraight
 impl LinearStraight :: pub const fn new(r: f32, g: f32, b: f32, a: f32) -> LinearStraight
 impl LinearStraight :: pub fn premultiply(self) -> LinearPremul
 impl Mat2 :: pub const IDENTITY: Mat2 = Mat2
-impl Mat2 :: pub const fn from_cols_array(v: [f32
+impl Mat2 :: pub const fn from_cols_array(v: [f32; 4]) -> Mat2
 impl Mat2 :: pub const fn from_scale(s: Vec2) -> Mat2
 impl Mat2 :: pub const fn transpose(&self) -> Mat2
 impl Mat2 :: pub fn determinant(&self) -> f32
@@ -75,13 +75,13 @@ impl Mat2 :: pub fn from_angle(angle: f32) -> Mat2
 impl Mat2 :: pub fn mul(&self, rhs: &Mat2) -> Mat2
 impl Mat2 :: pub fn transform_vec2(&self, v: Vec2) -> Vec2
 impl Mat3 :: pub const IDENTITY: Mat3 = Mat3
-impl Mat3 :: pub const fn from_cols_array(v: [f32
+impl Mat3 :: pub const fn from_cols_array(v: [f32; 9]) -> Mat3
 impl Mat3 :: pub const fn transpose(&self) -> Mat3
 impl Mat3 :: pub fn determinant(&self) -> f32
 impl Mat3 :: pub fn mul(&self, rhs: &Mat3) -> Mat3
 impl Mat3 :: pub fn transform_vec3(&self, v: Vec3) -> Vec3
 impl Mat4 :: pub const IDENTITY: Mat4 = Mat4
-impl Mat4 :: pub const fn from_cols_array(v: [f32
+impl Mat4 :: pub const fn from_cols_array(v: [f32; 16]) -> Mat4
 impl Mat4 :: pub const fn from_scale(s: Vec3) -> Mat4
 impl Mat4 :: pub const fn from_translation(t: Vec3) -> Mat4
 impl Mat4 :: pub const fn transpose(&self) -> Mat4
@@ -190,10 +190,10 @@ impl Vec3 :: pub const Y: Vec3 = Vec3
 impl Vec3 :: pub const Z: Vec3 = Vec3
 impl Vec3 :: pub const ZERO: Vec3 = Vec3
 impl Vec3 :: pub const fn extend(self, w: f32) -> Vec4
-impl Vec3 :: pub const fn from_array([x, y, z]: [f32
+impl Vec3 :: pub const fn from_array([x, y, z]: [f32; 3]) -> Vec3
 impl Vec3 :: pub const fn new(x: f32, y: f32, z: f32) -> Vec3
 impl Vec3 :: pub const fn splat(v: f32) -> Vec3
-impl Vec3 :: pub const fn to_array(self) -> [f32
+impl Vec3 :: pub const fn to_array(self) -> [f32; 3]
 impl Vec3 :: pub const fn truncate(self) -> Vec2
 impl Vec3 :: pub fn cross(self, other: Vec3) -> Vec3
 impl Vec3 :: pub fn distance(self, other: Vec3) -> f32
@@ -260,9 +260,9 @@ pub fn classify_rect(x: f32, y: f32, w: f32, h: f32) -> GeometryLegality
 pub fn classify_transform(t: &Affine2) -> GeometryLegality
 pub fn composite(premul: LinearPremul, coverage: Coverage) -> LinearPremul
 pub fn exp(x: f32) -> f32
-pub fn linear_srgb_to_oklab(rgb: [f32
+pub fn linear_srgb_to_oklab(rgb: [f32; 3]) -> [f32; 3]
 pub fn linear_to_srgb(c: f32) -> f32
-pub fn oklab_to_linear_srgb(lab: [f32
+pub fn oklab_to_linear_srgb(lab: [f32; 3]) -> [f32; 3]
 pub fn point_bounds(points: &[Point]) -> Rect
 pub fn powf(x: f32, y: f32) -> f32
 pub fn round(x: f32) -> f32
@@ -325,8 +325,11 @@ pub struct LinearStraight :: pub b: f32
 pub struct LinearStraight :: pub g: f32
 pub struct LinearStraight :: pub r: f32
 pub struct Mat2
+pub struct Mat2 :: pub v: [f32; 4]
 pub struct Mat3
+pub struct Mat3 :: pub v: [f32; 9]
 pub struct Mat4
+pub struct Mat4 :: pub v: [f32; 16]
 pub struct Plane
 pub struct Plane :: pub distance: f32
 pub struct Plane :: pub normal: Vec3
@@ -386,4 +389,3 @@ pub use snap::
 pub use spring::Spring
 pub use transform::
 pub use vec::
-pub v: [f32

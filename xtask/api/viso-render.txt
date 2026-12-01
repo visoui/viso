@@ -58,13 +58,13 @@ impl AutoExposure :: pub const EYE: AutoExposure = AutoExposure
 impl AutoExposure :: pub const OFF: AutoExposure = AutoExposure
 impl AutoExposure :: pub fn meters(&self) -> bool
 impl Axes :: pub fn push(&self, frame: &mut SceneFrame)
-impl BakeScene :: pub fn blocked(&self, from: [f32
-impl BakeScene :: pub fn hit(&self, from: [f32
-impl BakeScene :: pub fn lamps( &self, mesh: &SceneMesh, at: Mat4, size: [u32
-impl BakeScene :: pub fn lightmap( &self, mesh: &SceneMesh, at: Mat4, size: [u32
+impl BakeScene :: pub fn blocked(&self, from: [f32; 3], dir: [f32; 3], far: f32) -> bool
+impl BakeScene :: pub fn hit(&self, from: [f32; 3], dir: [f32; 3], far: f32) -> Option<f32>
+impl BakeScene :: pub fn lamps( &self, mesh: &SceneMesh, at: Mat4, size: [u32; 2], lamps: &[Light], bake: LampBake, ) -> Option<Vec<[u8; 4]>>
+impl BakeScene :: pub fn lightmap( &self, mesh: &SceneMesh, at: Mat4, size: [u32; 2], sun: Option<SunBake>, sky: Option<OcclusionBake>, ) -> Option<Lightmap>
 impl BakeScene :: pub fn new<'a>(meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4)>) -> BakeScene
-impl BakeScene :: pub fn shaded<'a>( meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32
-impl BakeScene :: pub fn tinted<'a>( meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32
+impl BakeScene :: pub fn shaded<'a>( meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32; 3])>, ) -> BakeScene
+impl BakeScene :: pub fn tinted<'a>( meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32; 3])>, ) -> BakeScene
 impl BakeScene :: pub fn triangles(&self) -> usize
 impl BakeScene :: pub fn vertex_occlusion(&self, mesh: &SceneMesh, at: Mat4, bake: OcclusionBake) -> Vec<f32>
 impl BatchBreaks :: pub fn total(&self) -> u32
@@ -139,14 +139,14 @@ impl ColorAtlas :: pub fn texture(&self) -> TextureId
 impl ColorLut :: pub const LEAST: u32 = 2
 impl ColorLut :: pub const MOST: u32 = 64
 impl ColorLut :: pub fn from_cube(text: &str) -> Result<ColorLut, CubeError>
-impl ColorLut :: pub fn from_fn(size: u32, f: impl Fn([f32
+impl ColorLut :: pub fn from_fn(size: u32, f: impl Fn([f32; 3]) -> [f32; 3]) -> ColorLut
 impl ColorLut :: pub fn from_ktx2(bytes: &[u8]) -> Result<ColorLut, viso_image::AssetError>
 impl ColorLut :: pub fn identity(size: u32) -> ColorLut
-impl ColorLut :: pub fn points(&self) -> &[[f32
-impl ColorLut :: pub fn sample(&self, rgb: [f32
+impl ColorLut :: pub fn points(&self) -> &[[f32; 3]]
+impl ColorLut :: pub fn sample(&self, rgb: [f32; 3]) -> [f32; 3]
 impl ColorLut :: pub fn size(&self) -> u32
 impl ColorMatrix :: pub const IDENTITY: ColorMatrix = ColorMatrix
-impl ColorMatrix :: pub fn apply(&self, src: [f32
+impl ColorMatrix :: pub fn apply(&self, src: [f32; 4]) -> [f32; 4]
 impl ColorMatrix :: pub fn brightness(amount: f32) -> ColorMatrix
 impl ColorMatrix :: pub fn contrast(amount: f32) -> ColorMatrix
 impl ColorMatrix :: pub fn grayscale(amount: f32) -> ColorMatrix
@@ -156,9 +156,9 @@ impl ColorMatrix :: pub fn is_identity(&self) -> bool
 impl ColorMatrix :: pub fn saturation(amount: f32) -> ColorMatrix
 impl ColorMatrix :: pub fn sepia(amount: f32) -> ColorMatrix
 impl ColorMatrix :: pub fn then(&self, next: &ColorMatrix) -> ColorMatrix
-impl ColorMatrix :: pub fn tint(color: [f32
+impl ColorMatrix :: pub fn tint(color: [f32; 3], amount: f32) -> ColorMatrix
 impl ColorOp :: pub const IDENTITY: ColorOp = ColorOp
-impl ColorOp :: pub fn apply(&self, src: [f32
+impl ColorOp :: pub fn apply(&self, src: [f32; 4]) -> [f32; 4]
 impl ColorOp :: pub fn is_identity(&self) -> bool
 impl ColorOp :: pub fn with_opacity(mut self, opacity: f32) -> ColorOp
 impl CompiledPass :: pub const fn load(&self) -> PassLoad
@@ -167,7 +167,7 @@ impl Corners :: pub const SHARP: Corners = Corners
 impl Corners :: pub const fn uniform(r: f32) -> Corners
 impl Corners :: pub fn is_sharp(self) -> bool
 impl Corners :: pub fn normalized(self, width: f32, height: f32) -> Corners
-impl Corners :: pub fn to_array(self) -> [f32
+impl Corners :: pub fn to_array(self) -> [f32; 4]
 impl CullPlan :: pub fn dispatches_compute(self) -> bool
 impl CullPlan :: pub fn select(workload: CullWorkload) -> CullPlan
 impl CullWorkload :: pub fn culling_is_the_bottleneck(&self) -> bool
@@ -181,7 +181,7 @@ impl CurveAtlas :: pub fn advance(&mut self)
 impl CurveAtlas :: pub fn bytes(&self) -> u64
 impl CurveAtlas :: pub fn clear(&mut self)
 impl CurveAtlas :: pub fn filled(&self) -> f32
-impl CurveAtlas :: pub fn insert<B: GpuBackend>( &mut self, backend: &mut B, curves: &[[[f32
+impl CurveAtlas :: pub fn insert<B: GpuBackend>( &mut self, backend: &mut B, curves: &[[[f32; 2]; 3]], ) -> Option<CurvePlaced>
 impl CurveAtlas :: pub fn new<B: GpuBackend>(backend: &mut B, width: u32, height: u32) -> CurveAtlas
 impl CurveAtlas :: pub fn page_of(&self, row: u32) -> usize
 impl CurveAtlas :: pub fn texture(&self) -> TextureId
@@ -195,7 +195,7 @@ impl DirtyPlanes :: pub fn any(&self) -> bool
 impl Dither :: pub const ALL: Dither = Dither
 impl Dither :: pub fn crossfade(share: f32) -> (Dither, Dither)
 impl Dither :: pub fn is_empty(self) -> bool
-impl Earcut :: pub fn triangulate( &mut self, points: &[[f32
+impl Earcut :: pub fn triangulate( &mut self, points: &[[f32; 2]], holes: &[u32], base: u32, out: &mut Vec<u32>, )
 impl EffectCost :: pub fn dominating(chain: impl IntoIterator<Item = EffectCost>) -> EffectCost
 impl EffectCost :: pub fn is_local(self) -> bool
 impl EffectCost :: pub fn label(self) -> &'static str
@@ -214,17 +214,17 @@ impl EliminationSet :: pub fn iter(self) -> impl Iterator<Item = LayerEliminatio
 impl EliminationSet :: pub fn len(self) -> u32
 impl EliminationSet :: pub fn remove(&mut self, elimination: LayerElimination)
 impl Environment :: pub fn atlas(&self) -> &[u16]
-impl Environment :: pub fn from_equirect(width: u32, height: u32, radiance: &[[f32
-impl Environment :: pub fn from_equirect_sunlit(width: u32, height: u32, radiance: &[[f32
+impl Environment :: pub fn from_equirect(width: u32, height: u32, radiance: &[[f32; 3]]) -> Environment
+impl Environment :: pub fn from_equirect_sunlit(width: u32, height: u32, radiance: &[[f32; 3]]) -> Environment
 impl Environment :: pub fn from_hdr(bytes: &[u8]) -> Result<Environment, viso_image::AssetError>
 impl Environment :: pub fn from_hdr_sunlit(bytes: &[u8]) -> Result<Environment, viso_image::AssetError>
 impl Environment :: pub fn from_image(bytes: &[u8], strength: f32) -> Result<Environment, viso_image::AssetError>
 impl Environment :: pub fn from_ktx2(bytes: &[u8]) -> Result<Environment, viso_image::AssetError>
 impl Environment :: pub fn from_sky(sky: &Sky) -> Environment
-impl Environment :: pub fn gradient(sky: [f32
-impl Environment :: pub fn harmonics(&self) -> &[[f32
-impl Environment :: pub fn horizon(&self) -> [f32
-impl Environment :: pub fn irradiance(&self, n: [f32
+impl Environment :: pub fn gradient(sky: [f32; 3], horizon: [f32; 3], ground: [f32; 3]) -> Environment
+impl Environment :: pub fn harmonics(&self) -> &[[f32; 4]; 9]
+impl Environment :: pub fn horizon(&self) -> [f32; 3]
+impl Environment :: pub fn irradiance(&self, n: [f32; 3]) -> [f32; 3]
 impl Environment :: pub fn sun(&self) -> Option<EnvironmentSun>
 impl Firework :: pub const GRAVITY: f32 = 9.8
 impl Firework :: pub fn push(&self, frame: &mut SceneFrame, looks: &FireworkLooks, now: f64)
@@ -243,7 +243,7 @@ impl FrameArena :: pub fn used(&self) -> usize
 impl FrostedMaterial :: pub fn backdrop_sigma(&self, least: f32) -> f32
 impl FrostedMaterial :: pub fn border_rrect(&self) -> Option<AnalyticRRect>
 impl FrostedMaterial :: pub fn new(rect: Rect, radius: Corners, backdrop_sigma: f32) -> Self
-impl FrostedMaterial :: pub fn radii(&self) -> [f32
+impl FrostedMaterial :: pub fn radii(&self) -> [f32; 4]
 impl Gi :: pub const NEAR: Gi = Gi
 impl Gi :: pub const NONE: Gi = Gi
 impl GlassUnion :: pub const MAX: usize = 4
@@ -278,10 +278,10 @@ impl GlyphRunStore :: pub fn len(&self) -> usize
 impl GlyphRunStore :: pub fn run(&self, run: u32) -> Option<&GlyphRunEntry>
 impl GlyphRunStore :: pub fn set(&mut self, run: u32, glyphs: impl Iterator<Item = GlyphInstance>) -> DirtyPlanes
 impl Grade :: pub const NONE: Grade = Grade
-impl Grade :: pub fn balance(&self) -> [f32
+impl Grade :: pub fn balance(&self) -> [f32; 3]
 impl Grade :: pub fn grades(&self) -> bool
 impl Gradient :: pub fn to_instance(&self, lut_v: f32, use_lut: bool) -> GradientInstance
-impl GradientInstance :: pub fn rebased(mut self, by: [f32
+impl GradientInstance :: pub fn rebased(mut self, by: [f32; 2]) -> GradientInstance
 impl GradientLutAtlas :: pub const fn format_for(domain: ColorDomain) -> TextureFormat
 impl GradientLutAtlas :: pub fn alloc(&mut self, key: LutKey) -> LutAlloc
 impl GradientLutAtlas :: pub fn epoch(&self) -> u32
@@ -304,7 +304,7 @@ impl GradientStore :: pub fn is_empty(&self) -> bool
 impl GradientStore :: pub fn len(&self) -> usize
 impl Grass :: pub fn new(field: Arc<GrassField>) -> Grass
 impl GrassField :: pub fn at(&self, x: f32, z: f32) -> (f32, f32, f32)
-impl GrassField :: pub fn meadow(origin: [f32
+impl GrassField :: pub fn meadow(origin: [f32; 2], size: [f32; 2], ground: f32) -> GrassField
 impl Highlight :: pub const OFF: Highlight = Highlight
 impl Highlight :: pub const SELECTED: Highlight = Highlight
 impl Highlight :: pub fn on(&self) -> bool
@@ -318,8 +318,8 @@ impl ImageEntry :: pub fn source(&self) -> ImageSource
 impl ImageInstance :: pub const UNMASKED: ImageInstance = ImageInstance
 impl ImageInstance :: pub fn bounds(&self) -> Rect
 impl ImageInstance :: pub fn masked(mut self, mask: Option<RoundMask>) -> ImageInstance
-impl ImageInstance :: pub fn rebased(mut self, by: [f32
-impl ImageRect :: pub fn new(dest: Rect, texture: TextureId, tex_size: [u32
+impl ImageInstance :: pub fn rebased(mut self, by: [f32; 2]) -> ImageInstance
+impl ImageRect :: pub fn new(dest: Rect, texture: TextureId, tex_size: [u32; 2]) -> Self
 impl ImageRect :: pub fn to_image_draw(&self) -> ImageDraw
 impl ImageStore :: pub fn begin_frame(&mut self)
 impl ImageStore :: pub fn finish_frame(&mut self) -> bool
@@ -351,7 +351,7 @@ impl Key :: pub fn finish(self) -> u64
 impl Key :: pub fn rect(self, r: Rect) -> Key
 impl Key :: pub fn word(self, v: u64) -> Key
 impl LampBake :: pub const DEFAULT: LampBake = LampBake
-impl LayerElimination :: pub const ALL: [LayerElimination
+impl LayerElimination :: pub const ALL: [LayerElimination; 6] = [ LayerElimination::OpacityPushedIntoChildren, LayerElimination::FusedColorMatrix, LayerElimination::ScissorInsteadOfClipLayer, LayerElimination::AnalyticShadow, LayerElimination::SharedBackdrop, LayerElimination::CollapsedAdjacentEffects, ]
 impl LayerElimination :: pub fn index(self) -> u32
 impl LayerElimination :: pub fn label(self) -> &'static str
 impl LayerPlan :: pub fn cost(&self) -> EffectCost
@@ -359,14 +359,14 @@ impl LayerPlan :: pub fn dominating_reason(&self) -> Option<LayerReason>
 impl LayerPlan :: pub fn folds_opacity(&self) -> bool
 impl LayerPlan :: pub fn locality(&self) -> EffectLocality
 impl LayerPlan :: pub fn needs_offscreen(&self) -> bool
-impl LayerReason :: pub const ALL: [LayerReason
+impl LayerReason :: pub const ALL: [LayerReason; 8] = [ LayerReason::GroupOpacity, LayerReason::ImageFilter, LayerReason::BackdropFilter, LayerReason::AdvancedBlend, LayerReason::Isolation, LayerReason::ComplexMask, LayerReason::SnapshotCache, LayerReason::NativeMaterialBoundary, ]
 impl LayerReason :: pub fn cost(self) -> EffectCost
 impl LayerReason :: pub fn index(self) -> u32
 impl LayerReason :: pub fn label(self) -> &'static str
 impl Lens :: pub const NONE: Lens = Lens
 impl Lens :: pub fn is_on(&self) -> bool
 impl Light :: pub fn casting(mut self) -> Light
-impl Light :: pub fn point(position: Vec3, color: [f32
+impl Light :: pub fn point(position: Vec3, color: [f32; 3], intensity: f32, range: f32) -> Light
 impl Light :: pub fn rect(mut self, across: Vec3, up: Vec3) -> Light
 impl Light :: pub fn spot(mut self, direction: Vec3, inner: f32, outer: f32) -> Light
 impl LightShafts :: pub const HAZE: LightShafts = LightShafts
@@ -375,25 +375,25 @@ impl LightShafts :: pub fn on(&self) -> bool
 impl Lighting :: pub fn from_environment(env: &Environment) -> Lighting
 impl Lighting :: pub fn sky_environment(&self) -> Environment
 impl Lighting :: pub fn sunlit(sky: &Sky) -> Lighting
-impl Lightmap :: pub fn lamps(&self) -> Option<&[[u8
+impl Lightmap :: pub fn lamps(&self) -> Option<&[[u8; 4]]>
 impl Lightmap :: pub fn new(width: u32, height: u32, sun: Vec<u8>) -> Option<Lightmap>
-impl Lightmap :: pub fn size(&self) -> [u32
+impl Lightmap :: pub fn size(&self) -> [u32; 2]
 impl Lightmap :: pub fn sky(&self) -> Option<&[u8]>
 impl Lightmap :: pub fn sun(&self) -> &[u8]
 impl Lightmap :: pub fn with_device_lamps(mut self, lamps: &[Light], bake: LampBake) -> Lightmap
-impl Lightmap :: pub fn with_lamps(mut self, lamps: Vec<[u8
+impl Lightmap :: pub fn with_lamps(mut self, lamps: Vec<[u8; 4]>) -> Lightmap
 impl Lightmap :: pub fn with_sky(mut self, sky: Vec<u8>) -> Lightmap
 impl LineDash :: pub const SOLID: LineDash = LineDash(0)
 impl LineDash :: pub fn dots(gap: f32) -> LineDash
 impl LineDash :: pub fn is_solid(self) -> bool
-impl LineDash :: pub fn lengths(self) -> [f32
+impl LineDash :: pub fn lengths(self) -> [f32; 4]
 impl LineDash :: pub fn new(lengths: &[f32]) -> LineDash
 impl LineEntry :: pub fn mapping(&self) -> crate::primitive::MeshPlace
-impl LineMesh :: pub fn frame_over(lo: [f32
+impl LineMesh :: pub fn frame_over(lo: [f32; 2], hi: [f32; 2]) -> MeshPlace
 impl LineMesh :: pub fn new( vertices: impl Into<Arc<[LineVertex]>>, indices: impl Into<Arc<[u32]>>, frame: MeshPlace, ) -> Self
 impl LineMesh :: pub fn placed(mut self, place: MeshPlace) -> Self
-impl LineMesh :: pub fn position(&self, v: &LineVertex) -> [f32
-impl LineMesh :: pub fn quantize(frame: MeshPlace, p: [f32
+impl LineMesh :: pub fn position(&self, v: &LineVertex) -> [f32; 2]
+impl LineMesh :: pub fn quantize(frame: MeshPlace, p: [f32; 2]) -> [u16; 2]
 impl LineStore :: pub fn begin_frame(&mut self)
 impl LineStore :: pub fn finish_frame(&mut self) -> bool
 impl LineStore :: pub fn get(&self, id: MeshId) -> Option<&LineEntry>
@@ -401,12 +401,12 @@ impl LineStore :: pub fn ingest(&mut self, lines: &crate::primitive::LineMesh) -
 impl LineStore :: pub fn is_empty(&self) -> bool
 impl LineStore :: pub fn len(&self) -> usize
 impl LineVertex :: pub fn across(&self) -> f32
-impl LineVertex :: pub fn at(&self) -> [u16
-impl LineVertex :: pub fn color(&self) -> [f32
+impl LineVertex :: pub fn at(&self) -> [u16; 2]
+impl LineVertex :: pub fn color(&self) -> [f32; 4]
 impl LineVertex :: pub fn dash(&self) -> LineDash
-impl LineVertex :: pub fn extrude(&self) -> [f32
+impl LineVertex :: pub fn extrude(&self) -> [f32; 2]
 impl LineVertex :: pub fn half_width(&self) -> f32
-impl LineVertex :: pub fn new( at: [u16
+impl LineVertex :: pub fn new( at: [u16; 2], extrude: [f32; 2], color: [f32; 4], dist: f32, half_width: f32, across: f32, dash: LineDash, round: bool, ) -> Self
 impl LineVertex :: pub fn round_ends(&self) -> bool
 impl Luminosity :: pub const NONE: Luminosity = Luminosity
 impl Luminosity :: pub fn is_on(&self) -> bool
@@ -437,8 +437,8 @@ impl MaskPages :: pub fn take_released(&mut self) -> Vec<TextureId>
 impl MaskPages :: pub fn texture(&self, page: u16) -> TextureId
 impl MaskRequest :: pub fn format(&self) -> MaskFormat
 impl Material :: pub const MATTE: Material = Material
-impl Material :: pub fn car_paint(color: [f32
-impl Material :: pub fn glass(tint: [f32
+impl Material :: pub fn car_paint(color: [f32; 3]) -> Material
+impl Material :: pub fn glass(tint: [f32; 3]) -> Material
 impl MaterialHooks :: pub fn hooks(&self) -> &Arc<SurfaceHooks>
 impl MaterialHooks :: pub fn new(hooks: Arc<SurfaceHooks>) -> MaterialHooks
 impl MaterialHooks :: pub fn set(&mut self, name: &str, value: &[f32]) -> bool
@@ -460,7 +460,7 @@ impl MeshGradient :: pub fn is_valid(&self) -> bool
 impl MeshGradient :: pub fn mesh(&self, scale: f32) -> Mesh
 impl MeshId :: pub const fn index(self) -> usize
 impl MeshPlace :: pub const IDENTITY: MeshPlace = MeshPlace
-impl MeshPlace :: pub fn apply(self, p: [f32
+impl MeshPlace :: pub fn apply(self, p: [f32; 2]) -> [f32; 2]
 impl MeshPlace :: pub fn is_identity(self) -> bool
 impl MeshPlace :: pub fn then(self, next: MeshPlace) -> MeshPlace
 impl MeshStore :: pub fn begin_frame(&mut self)
@@ -469,7 +469,7 @@ impl MeshStore :: pub fn get(&self, id: MeshId) -> Option<&MeshEntry>
 impl MeshStore :: pub fn ingest(&mut self, mesh: &crate::primitive::Mesh) -> (MeshId, DirtyPlanes)
 impl MeshStore :: pub fn is_empty(&self) -> bool
 impl MeshStore :: pub fn len(&self) -> usize
-impl MeshVertex :: pub const fn new(pos: [f32
+impl MeshVertex :: pub const fn new(pos: [f32; 2], color: [f32; 4], edge: f32) -> Self
 impl ModelAsset :: pub fn bytes(&self) -> u64
 impl ModelAsset :: pub fn decode( bytes: &[u8], resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>, ) -> Result<ModelAsset, ModelError>
 impl ModelAsset :: pub fn decode_embedded(bytes: &[u8]) -> Result<ModelAsset, ModelError>
@@ -496,7 +496,7 @@ impl MtsdfAtlas :: pub fn size(&self) -> u32
 impl MtsdfAtlas :: pub fn take_dirty(&mut self) -> Option<(u32, u32, u32, u32, Vec<u8>)>
 impl MtsdfAtlas :: pub fn texels(&self) -> &[u8]
 impl MtsdfAtlas :: pub fn texture(&self) -> TextureId
-impl NineSlice :: pub fn new(texture: TextureId, tex_size: [u32
+impl NineSlice :: pub fn new(texture: TextureId, tex_size: [u32; 2], dest: Rect, inset: f32) -> Self
 impl NineSlice :: pub fn to_image_draws(&self) -> Vec<ImageDraw>
 impl OcclusionBake :: pub const DEFAULT: OcclusionBake = OcclusionBake
 impl OpacityPlan :: pub fn cost(&self) -> EffectCost
@@ -519,7 +519,7 @@ impl Path :: pub fn tessellate(&self, verts: &mut Vec<MeshVertex>, indices: &mut
 impl Path :: pub fn tessellate_geometry(&self) -> PathGeometry
 impl Path :: pub fn tessellate_geometry_at(&self, bucket: u16) -> PathGeometry
 impl Path :: pub fn tessellate_geometry_into(&self, bucket: u16, out: &mut PathGeometry)
-impl Path :: pub fn translation_from(&self, other: &Path) -> Option<[f32
+impl Path :: pub fn translation_from(&self, other: &Path) -> Option<[f32; 2]>
 impl PathArena :: pub fn arc(&mut self, center: Point, radius: f32, start_rad: f32, sweep_rad: f32)
 impl PathArena :: pub fn close(&mut self)
 impl PathArena :: pub fn cmds(&self) -> impl Iterator<Item = PathCmd> + '_
@@ -537,12 +537,12 @@ impl PathArena :: pub fn set_fill_rule(&mut self, rule: FillRule)
 impl PathArena :: pub fn to_cmds(&self) -> Vec<PathCmd>
 impl PathArena :: pub fn with_capacity(segments: usize) -> PathArena
 impl PathPaint :: pub fn is_solid(&self) -> bool
-impl PathTracer :: pub fn denoised(&self, denoise: &Denoise) -> Vec<[f32
-impl PathTracer :: pub fn image(&self) -> Vec<[f32
+impl PathTracer :: pub fn denoised(&self, denoise: &Denoise) -> Vec<[f32; 3]>
+impl PathTracer :: pub fn image(&self) -> Vec<[f32; 3]>
 impl PathTracer :: pub fn new(width: u32, height: u32) -> PathTracer
 impl PathTracer :: pub fn reset(&mut self)
 impl PathTracer :: pub fn samples(&self) -> u32
-impl PathTracer :: pub fn size(&self) -> [u32
+impl PathTracer :: pub fn size(&self) -> [u32; 2]
 impl PathTracer :: pub fn trace( &mut self, world: &BakeScene, light: &ProbeLight, camera: &Camera, trace: &Trace, samples: u32, )
 impl Pixmap :: pub fn from_straight_rgba8(width: u32, height: u32, bytes: &[u8]) -> Pixmap
 impl Pixmap :: pub fn is_clear(&self) -> bool
@@ -555,14 +555,14 @@ impl Post :: pub const TEMPORAL: Post = Post
 impl Post :: pub fn on(&self) -> bool
 impl Primitive :: pub fn label(&self) -> &'static str
 impl ProbeLight :: pub fn of(lighting: &super::Lighting, environment: &super::Environment) -> ProbeLight
-impl Probes :: pub fn counts(&self) -> [u32
-impl Probes :: pub fn follow(&mut self, eye: [f32
+impl Probes :: pub fn counts(&self) -> [u32; 3]
+impl Probes :: pub fn follow(&mut self, eye: [f32; 3])
 impl Probes :: pub fn grid(&mut self) -> Arc<ProbeGrid>
-impl Probes :: pub fn irradiance(&self, p: [f32
-impl Probes :: pub fn new(counts: [u32
+impl Probes :: pub fn irradiance(&self, p: [f32; 3], n: [f32; 3]) -> Option<[f32; 3]>
+impl Probes :: pub fn new(counts: [u32; 3], spacing: f32, cascades: usize) -> Probes
 impl Probes :: pub fn set_rays(&mut self, rays: u32, settle: u32)
 impl Probes :: pub fn settled(&self) -> bool
-impl Probes :: pub fn touch(&mut self, lo: [f32
+impl Probes :: pub fn touch(&mut self, lo: [f32; 3], hi: [f32; 3])
 impl Probes :: pub fn trace<W: ProbeWorld>(&mut self, world: &W, light: &ProbeLight, budget: usize) -> usize
 impl Probes :: pub fn trace_on_device( &mut self, world: &Arc<TracedWorld>, light: &ProbeLight, budget: usize, ) -> usize
 impl Quad :: pub fn to_instance(&self) -> QuadInstance
@@ -577,7 +577,7 @@ impl QuadBatchStore :: pub fn ingest(&mut self, batch: &crate::primitive::QuadBa
 impl QuadBatchStore :: pub fn is_empty(&self) -> bool
 impl QuadBatchStore :: pub fn len(&self) -> usize
 impl QuadBatchStore :: pub fn set(&mut self, id: GeometryId, batch: &crate::primitive::QuadBatch) -> DirtyPlanes
-impl Quality :: pub const ALL: [Quality
+impl Quality :: pub const ALL: [Quality; 4] = [Quality::Low, Quality::Medium, Quality::High, Quality::Ultra]
 impl Quality :: pub fn apply(self, frame: &mut SceneFrame)
 impl Quality :: pub fn higher(self) -> Option<Quality>
 impl Quality :: pub fn lower(self) -> Option<Quality>
@@ -668,10 +668,10 @@ impl Renderer :: pub fn release_scene_model<B: GpuBackend>(&mut self, backend: &
 impl Renderer :: pub fn release_texture<B: GpuBackend>(&mut self, backend: &mut B, texture: TextureId)
 impl Renderer :: pub fn render_chunk(&self, id: RenderChunkId) -> Option<RenderChunk>
 impl Renderer :: pub fn render_chunks(&self) -> Vec<RenderChunk>
-impl Renderer :: pub fn render_to_texture<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, clear: [f32
-impl Renderer :: pub fn render_to_texture_with_depth<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, depth: TextureId, clear: [f32
-impl Renderer :: pub fn render_views_to_texture<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, clear: [f32
-impl Renderer :: pub fn render_views_to_texture_with_depth<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, depth: TextureId, clear: [f32
+impl Renderer :: pub fn render_to_texture<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, clear: [f32; 4], viewport: [f32; 2], )
+impl Renderer :: pub fn render_to_texture_with_depth<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, depth: TextureId, clear: [f32; 4], viewport: [f32; 2], ) -> bool
+impl Renderer :: pub fn render_views_to_texture<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, clear: [f32; 4], viewport: [f32; 2], ) -> bool
+impl Renderer :: pub fn render_views_to_texture_with_depth<B: GpuBackend>( &mut self, backend: &mut B, target: TextureId, depth: TextureId, clear: [f32; 4], viewport: [f32; 2], ) -> Option<bool>
 impl Renderer :: pub fn resources(&self) -> crate::RenderResources
 impl Renderer :: pub fn scene_revisions(&self) -> crate::scene::revision::Revisions
 impl Renderer :: pub fn set_first_mask_page(&mut self, edge: u32)
@@ -680,19 +680,19 @@ impl Renderer :: pub fn set_program<B: GpuBackend>( &mut self, backend: &mut B, 
 impl Renderer :: pub fn set_scene_material_params<B: GpuBackend>( &mut self, backend: &mut B, material: MaterialId, hooks: &crate::scene3d::MaterialHooks, ) -> bool
 impl Renderer :: pub fn set_scene_mesh_impostor(&mut self, mesh: MeshId, impostor: Option<MeshId>) -> bool
 impl Renderer :: pub fn set_scene_mesh_lods<B: GpuBackend>( &mut self, backend: &mut B, mesh: MeshId, levels: &[crate::scene3d::Simplified], ) -> bool
-impl Renderer :: pub fn set_scene_mesh_occluder( &mut self, mesh: MeshId, occluder: Option<(&[[f32
+impl Renderer :: pub fn set_scene_mesh_occluder( &mut self, mesh: MeshId, occluder: Option<(&[[f32; 3]], &[u32])>, ) -> bool
 impl Renderer :: pub fn set_scene_upload_budget(&mut self, bytes: usize)
-impl Renderer :: pub fn set_surface_size(&mut self, size: [f32
+impl Renderer :: pub fn set_surface_size(&mut self, size: [f32; 2], scale: f32)
 impl Renderer :: pub fn set_time(&mut self, seconds: f32)
 impl Renderer :: pub fn set_transforms(&mut self, current: &[Affine2]) -> TransformUpdate
 impl Renderer :: pub fn splice<B: GpuBackend>( &mut self, backend: &mut B, primitives: &[Primitive], splices: &[Splice], ) -> bool
-impl Renderer :: pub fn submit<B: GpuBackend>( &mut self, backend: &mut B, surface: viso_gpu::SurfaceId, clear: [f32
+impl Renderer :: pub fn submit<B: GpuBackend>( &mut self, backend: &mut B, surface: viso_gpu::SurfaceId, clear: [f32; 4], viewport: [f32; 2], )
 impl Renderer :: pub fn surface_format(&self) -> TextureFormat
 impl Renderer :: pub fn swap_scene(&mut self, slot: SceneSlot, frame: &mut SceneFrame)
 impl Renderer :: pub fn take_scene_stats(&mut self) -> SceneStats
 impl Renderer :: pub fn target_format(&self) -> TextureFormat
 impl Renderer :: pub fn texture_rewritten(&mut self, texture: TextureId)
-impl Renderer :: pub fn topmost_image(&self, texture: TextureId, viewport: [f32
+impl Renderer :: pub fn topmost_image(&self, texture: TextureId, viewport: [f32; 2]) -> Option<TopImage>
 impl Renderer :: pub fn trim_caches<B: GpuBackend>(&mut self, backend: &mut B) -> usize
 impl Renderer :: pub fn upload<B: GpuBackend>(&mut self, backend: &mut B, primitives: &[Primitive])
 impl Renderer :: pub fn upload_with_transforms<B: GpuBackend>( &mut self, backend: &mut B, primitives: &[Primitive], places: &[Affine2], )
@@ -731,7 +731,7 @@ impl Scene :: pub fn ingest_path( &mut self, path: &Path, context: EmitContext, 
 impl Scene :: pub fn ingest_quad( &mut self, instance: QuadInstance, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_quad_batch( &mut self, batch: &crate::primitive::QuadBatch, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_shader( &mut self, draw: &ShaderDraw, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
-impl Scene :: pub fn ingest_transform(&mut self, origin: [f32
+impl Scene :: pub fn ingest_transform(&mut self, origin: [f32; 2]) -> bool
 impl Scene :: pub fn new() -> Scene
 impl Scene :: pub fn record(&mut self, store: StoreRef, context: EmitContext, bounds: Bounds) -> PrimitiveId
 impl Scene :: pub fn resolve_clip_chain( &mut self, rects: &[Rect], mask: Option<ClipMaskKey>, input: u64, ) -> (ClipChainId, ClipChainDescriptor)
@@ -774,10 +774,10 @@ impl SceneFrame :: pub fn push_particles(&mut self, emitter: ParticleEmitter)
 impl SceneFrame :: pub fn push_point(&mut self, at: Vec3, color: LinearStraight, size: f32)
 impl SceneFrame :: pub fn push_point_over(&mut self, at: Vec3, color: LinearStraight, size: f32)
 impl SceneFrame :: pub fn push_projected_shadow( &mut self, mesh: impl Into<MeshId>, instance: &SceneInstance, ground: f32, darkness: f32, )
-impl SceneFrame :: pub fn push_screen_line( &mut self, anchor: [f32
-impl SceneFrame :: pub fn push_screen_quad( &mut self, anchor: [f32
+impl SceneFrame :: pub fn push_screen_line( &mut self, anchor: [f32; 2], from: [f32; 2], to: [f32; 2], color: LinearStraight, width: f32, )
+impl SceneFrame :: pub fn push_screen_quad( &mut self, anchor: [f32; 2], corners: [[f32; 2]; 4], color: LinearStraight, )
 impl SceneFrame :: pub fn push_silhouette_shadow( &mut self, silhouette: MaterialId, place: &SilhouettePlace, instance: &SceneInstance, ground: f32, darkness: f32, )
-impl SceneFrame :: pub fn push_skinned( &mut self, mesh: MeshId, material: MaterialId, instance: SceneInstance, joints: &[Mat4], bounds: ([f32
+impl SceneFrame :: pub fn push_skinned( &mut self, mesh: MeshId, material: MaterialId, instance: SceneInstance, joints: &[Mat4], bounds: ([f32; 3], [f32; 3]), )
 impl SceneFrame :: pub fn push_splats(&mut self, splats: MaterialId, place: SceneInstance)
 impl SceneFrame :: pub fn push_splats_casting(&mut self, splats: MaterialId, place: SceneInstance)
 impl SceneFrame :: pub fn push_sprite(&mut self, sprite: SceneSprite)
@@ -806,18 +806,18 @@ impl SceneGroup :: pub fn stand_in(&self) -> Option<&Arc<SceneGroup>>
 impl SceneId :: pub const fn new(index: u32) -> SceneId
 impl SceneMesh :: pub fn boolean(&self, op: Boolean, other: &SceneMesh, place: Mat4) -> SceneMesh
 impl SceneMesh :: pub fn bytes(&self) -> usize
-impl SceneMesh :: pub fn extruded(contours: &[Vec<[f32
+impl SceneMesh :: pub fn extruded(contours: &[Vec<[f32; 2]>], depth: f32, bevel: f32) -> SceneMesh
 impl SceneMesh :: pub fn indices(&self) -> &[u32]
 impl SceneMesh :: pub fn lightmap(&self) -> Option<&Lightmap>
-impl SceneMesh :: pub fn lit_by(mut self, lightmap: Lightmap, uv1: &[[f32
+impl SceneMesh :: pub fn lit_by(mut self, lightmap: Lightmap, uv1: &[[f32; 2]]) -> SceneMesh
 impl SceneMesh :: pub fn merged<'a>(parts: impl IntoIterator<Item = (&'a SceneMesh, Mat4)>) -> SceneMesh
-impl SceneMesh :: pub fn new(vertices: Vec<SceneVertex>, colors: &[[f32
+impl SceneMesh :: pub fn new(vertices: Vec<SceneVertex>, colors: &[[f32; 4]], indices: &[u32]) -> SceneMesh
 impl SceneMesh :: pub fn occluded(mut self, occlusion: &[f32]) -> SceneMesh
 impl SceneMesh :: pub fn text( sfnt: &std::sync::Arc<[u8]>, index: u32, variations: viso_text::Variations, text: &str, depth: f32, bevel: f32, ) -> Option<SceneMesh>
 impl SceneMesh :: pub fn unwrap(&self, texel: f32, most: u32) -> Unwrapped
 impl SceneMesh :: pub fn vertices(&self) -> &[SceneVertex]
 impl SceneMesh :: pub fn with_lightmap(mut self, lightmap: Lightmap) -> SceneMesh
-impl SceneModel :: pub fn bounds(&self, pose: &Pose) -> Option<([f32
+impl SceneModel :: pub fn bounds(&self, pose: &Pose) -> Option<([f32; 3], [f32; 3])>
 impl SceneModel :: pub fn bytes(&self) -> u64
 impl SceneModel :: pub fn lights(&self) -> &[ModelLight]
 impl SceneModel :: pub fn rig(&self) -> &Arc<ModelRig>
@@ -833,13 +833,13 @@ impl ShaderStore :: pub fn ingest(&mut self, draw: &ShaderDraw) -> (GeometryId, 
 impl ShaderStore :: pub fn is_empty(&self) -> bool
 impl ShaderStore :: pub fn len(&self) -> usize
 impl Shadows :: pub const NONE: Shadows = Shadows
-impl Shape :: pub const ALL: [Shape
+impl Shape :: pub const ALL: [Shape; 7] = [ Shape::Cube, Shape::Sphere, Shape::Capsule, Shape::Cylinder, Shape::Cone, Shape::Wedge, Shape::Plane, ]
 impl Shape :: pub fn geometry(self) -> (Vec<SceneVertex>, Vec<u16>)
-impl Silhouette :: pub fn bake( positions: &[[f32
+impl Silhouette :: pub fn bake( positions: &[[f32; 3]], indices: &[u32], toward: Vec3, size: u32, soft: f32, ) -> Option<Silhouette>
 impl Silhouette :: pub fn of_mesh(mesh: &SceneMesh, toward: Vec3, size: u32, soft: f32) -> Option<Silhouette>
 impl Silhouette :: pub fn of_shape(shape: Shape, toward: Vec3, size: u32, soft: f32) -> Option<Silhouette>
-impl Sky :: pub fn radiance(&self, direction: Vec3) -> [f32
-impl Sky :: pub fn sunlight(&self) -> [f32
+impl Sky :: pub fn radiance(&self, direction: Vec3) -> [f32; 3]
+impl Sky :: pub fn sunlight(&self) -> [f32; 3]
 impl Sky :: pub fn uniforms(&self) -> SkyUniforms
 impl SolidQuadStore :: pub fn begin_frame(&mut self)
 impl SolidQuadStore :: pub fn finish_frame(&mut self) -> bool
@@ -849,14 +849,14 @@ impl SolidQuadStore :: pub fn is_empty(&self) -> bool
 impl SolidQuadStore :: pub fn len(&self) -> usize
 impl SolidQuadStore :: pub fn set(&mut self, id: GeometryId, instance: QuadInstance) -> DirtyPlanes
 impl Space :: pub const STATIC: Space = Space
-impl SplatHarmonics :: pub fn coefficient(&self, i: usize, k: usize) -> [f32
+impl SplatHarmonics :: pub fn coefficient(&self, i: usize, k: usize) -> [f32; 3]
 impl SplatHarmonics :: pub fn degree(&self) -> u32
 impl SplatHarmonics :: pub fn is_empty(&self) -> bool
 impl SplatHarmonics :: pub fn len(&self) -> usize
-impl SplatHarmonics :: pub fn new(degree: u32, coefficients: &[[f32
+impl SplatHarmonics :: pub fn new(degree: u32, coefficients: &[[f32; 3]]) -> Option<SplatHarmonics>
 impl SplatHarmonics :: pub fn per_splat(&self) -> usize
-impl SplatHarmonics :: pub fn shade(&self, i: usize, d: [f32
-impl SpriteRegion :: pub fn new(atlas: TextureId, tex_size: [u32
+impl SplatHarmonics :: pub fn shade(&self, i: usize, d: [f32; 3]) -> [f32; 3]
+impl SpriteRegion :: pub fn new(atlas: TextureId, tex_size: [u32; 2], region: Rect, dest: Rect) -> Self
 impl SpriteRegion :: pub fn to_image_draw(&self) -> ImageDraw
 impl SpriteRegion :: pub fn to_image_rect(&self) -> ImageRect
 impl StaticLights :: pub fn is_empty(&self) -> bool
@@ -864,7 +864,7 @@ impl StaticLights :: pub fn len(&self) -> usize
 impl StaticLights :: pub fn lights(&self) -> &[Light]
 impl StaticLights :: pub fn new(lights: Vec<Light>) -> StaticLights
 impl Stroke :: pub fn new(width: f32, color: Rgba) -> Self
-impl SunBake :: pub fn new(toward: [f32
+impl SunBake :: pub fn new(toward: [f32; 3]) -> SunBake
 impl SvgAnimation :: pub fn duration(&self) -> Option<f32>
 impl SvgAnimation :: pub fn is_animated(&self) -> bool
 impl SvgAnimation :: pub fn parse(bytes: &[u8]) -> Result<SvgAnimation, SvgError>
@@ -887,18 +887,18 @@ impl TexelRect :: pub fn max_y(self) -> u32
 impl TextureWorkload :: pub fn binding_costs_draws(&self) -> bool
 impl TextureWorkload :: pub fn fits_in_the_table(&self) -> bool
 impl TextureWorkload :: pub fn resource_set_is_large(&self) -> bool
-impl TiledImage :: pub fn new(texture: TextureId, tex_size: [u32
+impl TiledImage :: pub fn new(texture: TextureId, tex_size: [u32; 2], dest: Rect) -> Self
 impl TiledImage :: pub fn to_image_draws(&self) -> Vec<ImageDraw>
 impl Trace :: pub const DEFAULT: Trace = Trace
 impl TracedView :: pub fn new(world: Arc<TracedWorld>) -> TracedView
 impl TracedWorld :: pub fn bytes(&self) -> usize
-impl TracedWorld :: pub fn lightmap( self: &Arc<Self>, mesh: &SceneMesh, at: Mat4, size: [u32
+impl TracedWorld :: pub fn lightmap( self: &Arc<Self>, mesh: &SceneMesh, at: Mat4, size: [u32; 2], sun: Option<SunBake>, sky: Option<OcclusionBake>, ) -> Option<Lightmap>
 impl TracedWorld :: pub fn new(world: &BakeScene) -> Option<TracedWorld>
 impl TracedWorld :: pub fn occluded( self: &Arc<Self>, mut mesh: SceneMesh, at: Mat4, bake: OcclusionBake, ) -> SceneMesh
 impl TransformStore :: pub fn begin_frame(&mut self)
 impl TransformStore :: pub fn finish_frame(&mut self) -> bool
 impl TransformStore :: pub fn get(&self, id: TransformId) -> Option<&TransformEntry>
-impl TransformStore :: pub fn ingest(&mut self, origin: [f32
+impl TransformStore :: pub fn ingest(&mut self, origin: [f32; 2]) -> (TransformId, bool)
 impl TransformStore :: pub fn is_empty(&self) -> bool
 impl TransformStore :: pub fn len(&self) -> usize
 impl TransientTargets :: pub fn assign<B: GpuBackend>( &mut self, backend: &mut B, sampler: SamplerId, timeline_len: u32, )
@@ -907,14 +907,14 @@ impl TransientTargets :: pub fn bind_group(&self, id: TargetId) -> BindGroupId
 impl TransientTargets :: pub fn declare(&mut self, desc: TargetDesc, first_write: u32) -> TargetId
 impl TransientTargets :: pub fn kept(&self, id: TargetId) -> bool
 impl TransientTargets :: pub fn new() -> Self
-impl TransientTargets :: pub fn phys_extent(&self, id: TargetId) -> [u32
+impl TransientTargets :: pub fn phys_extent(&self, id: TargetId) -> [u32; 2]
 impl TransientTargets :: pub fn pin(&mut self, id: TargetId, owner: u32)
 impl TransientTargets :: pub fn read_at(&mut self, id: TargetId, slot: u32)
 impl TransientTargets :: pub fn stats(&self) -> TransientStats
 impl TransientTargets :: pub fn take_retired(&mut self) -> Vec<TextureId>
 impl TransientTargets :: pub fn texture(&self, id: TargetId) -> TextureId
 impl TransientTargets :: pub fn trim_idle<B: GpuBackend>(&mut self, backend: &mut B) -> usize
-impl TransientTargets :: pub fn used_extent(&self, id: TargetId) -> [u32
+impl TransientTargets :: pub fn used_extent(&self, id: TargetId) -> [u32; 2]
 impl VectorLane :: pub fn select(workload: VectorWorkload) -> VectorLane
 impl VectorPathStore :: pub fn begin_frame(&mut self)
 impl VectorPathStore :: pub fn finish_frame(&mut self) -> bool
@@ -925,19 +925,19 @@ impl VectorPathStore :: pub fn len(&self) -> usize
 impl VectorPathStore :: pub fn prepare<'a>( &mut self, paths: impl Iterator<Item = &'a Path>, join: impl FnOnce(&mut [&mut (dyn FnMut() + Send)]), ) -> u32
 impl VectorPathStore :: pub fn worth_preparing(&self, commands: usize) -> bool
 impl VectorScene :: pub fn bytes(&self) -> u64
-impl VectorScene :: pub fn new(paths: impl Into<Arc<[Path]>>, size: [f32
-impl VectorScene :: pub fn of_primitives(prims: Vec<Primitive>, size: [f32
+impl VectorScene :: pub fn new(paths: impl Into<Arc<[Path]>>, size: [f32; 2]) -> VectorScene
+impl VectorScene :: pub fn of_primitives(prims: Vec<Primitive>, size: [f32; 2]) -> VectorScene
 impl VectorScene :: pub fn place<'s>(&'s self, rect: Rect, tint: Option<Rgba>) -> impl Iterator<Item = Path> + 's
 impl VectorScene :: pub fn place_into(&self, rect: Rect, tint: Option<Rgba>, out: &mut Vec<Primitive>)
 impl VectorScene :: pub fn place_with( &self, rect: Rect, tint: Option<Rgba>, textures: &[TextureId], out: &mut Vec<Primitive>, )
 impl VectorScene :: pub fn with_rasters(mut self, rasters: Vec<Arc<RasterImage>>) -> VectorScene
 impl VectorWorkload :: pub fn is_large_and_dynamic(&self) -> bool
 impl VectorWorkload :: pub fn tessellation_is_the_bottleneck(&self) -> bool
-impl ViewCube :: pub fn pick(&self, camera: &Camera, size: [f32
+impl ViewCube :: pub fn pick(&self, camera: &Camera, size: [f32; 2], pointer: [f32; 2]) -> Option<Vec3>
 impl ViewCube :: pub fn push(&self, frame: &mut SceneFrame)
 impl VoxelScene :: pub fn bricks_voxelized(&self) -> usize
 impl VoxelScene :: pub fn new(voxel: f32, dims: u32, levels: usize) -> VoxelScene
-impl VoxelScene :: pub fn update<'a>( &mut self, eye: [f32
+impl VoxelScene :: pub fn update<'a>( &mut self, eye: [f32; 3], meshes: impl IntoIterator<Item = (u64, &'a SceneMesh, Mat4, [f32; 3])>, ) -> &[([f32; 3], [f32; 3])]
 impl Water :: pub const CALM: Water = Water
 impl Water :: pub const OCEAN: Water = Water
 impl Water :: pub fn surface_at(&self, x: f32, z: f32) -> (f32, Vec3)
@@ -974,22 +974,6 @@ impl<T: Copy> LoweredArray<T> :: pub fn grow_to(&mut self, len: usize, value: T)
 impl<T: Copy> LoweredArray<T> :: pub fn push(&mut self, value: T)
 impl<T: Copy> LoweredArray<T> :: pub fn truncate(&mut self, at: usize)
 impl<T: Copy> LoweredArray<T> :: pub fn with_capacity(cap: usize) -> Self
-pub absorption: [f32
-pub across: [f32
-pub adapt: [f32
-pub albedo: [f32
-pub anchor: [f32
-pub base_color: [f32
-pub bloom_tint: [f32
-pub blue: [f32
-pub border_color: [f32
-pub bounds: ([f32
-pub clear: [f32
-pub color0: [f32
-pub color1: [f32
-pub color: [f32
-pub colors: Vec<[f32
-pub colors: [Rgba
 pub const BODY_PAGE: usize = 32
 pub const CELL_PX: f32 = 16.0
 pub const CLUSTER_MESH_TRIANGLES: usize = 65536
@@ -1017,15 +1001,6 @@ pub const SPLAT_DEGREE: u32 = 3
 pub const SURFACE_SLOT: u32 = u32::MAX
 pub const TRANSIENT_TARGET_IDLE_FRAMES: u32 = 60
 pub const UPLOAD_BUDGET: usize = 4 << 20
-pub cover: [f32
-pub dash: Option<[f32
-pub deep: [f32
-pub dir: [f32
-pub direction: [f32
-pub dry: [f32
-pub dst_uv_pos: [f32
-pub dst_uv_size: [f32
-pub emissive: [f32
 pub enum Align
 pub enum Align :: Center
 pub enum Align :: End
@@ -1413,10 +1388,7 @@ pub enum Wrap
 pub enum Wrap :: Clamp
 pub enum Wrap :: Mirror
 pub enum Wrap :: Repeat
-pub extrude: [f32
-pub fade: [f32
-pub flower: [f32
-pub fn affine( linear: &[[f32
+pub fn affine( linear: &[[f32; 3]; 3], translation: [f32; 3], color: LinearStraight, ) -> SceneInstance
 pub fn bake_impostor( vertices: &[SceneVertex], indices: &[u32], look: &ImpostorLook<'_>, views: u32, tile: u32, ) -> Option<Impostor>
 pub fn blob_under(half: f32, height: f32) -> (f32, f32)
 pub fn boolean( a: &[PathCmd], a_rule: FillRule, b: &[PathCmd], b_rule: FillRule, op: BoolOp, tolerance: f32, ) -> Vec<PathCmd>
@@ -1429,7 +1401,7 @@ pub fn fuse(effects: impl IntoIterator<Item = ColorEffect>, out: &mut Vec<ColorO
 pub fn install(fork: &'static dyn Fork)
 pub fn instance( position: Vec3, rotation: Quat, scale: Vec3, color: LinearStraight, ) -> SceneInstance
 pub fn joins(prev: &BatchItem, next: &BatchItem) -> bool
-pub fn lods(positions: &[[f32
+pub fn lods(positions: &[[f32; 3]], indices: &[u32], levels: usize) -> Vec<Simplified>
 pub fn offset( path: &[PathCmd], rule: FillRule, distance: f32, join: OffsetJoin, tolerance: f32, ) -> Vec<PathCmd>
 pub fn parse_svg(bytes: &[u8]) -> Result<SvgScene, SvgError>
 pub fn path_bounds(cmds: impl IntoIterator<Item = PathCmd>) -> Rect
@@ -1444,28 +1416,13 @@ pub fn rasterize_path_coverage( cmds: impl IntoIterator<Item = PathCmd>, roi: Re
 pub fn read_ply(bytes: &[u8]) -> Result<Splats, PlyError>
 pub fn read_sog(bytes: &[u8]) -> Result<Splats, SogError>
 pub fn read_sog_with(mut file: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<Splats, SogError>
-pub fn simplify( positions: &[[f32
+pub fn simplify( positions: &[[f32; 3]], indices: &[u32], target: usize, max_error: f32, ) -> Simplified
 pub fn size_class(n: u32) -> u32
 pub fn stroke_outline( path: &[PathCmd], width: f32, cap: LineCap, join: OffsetJoin, tolerance: f32, ) -> Vec<PathCmd>
-pub fn test_glyphs(origin: [f32
+pub fn test_glyphs(origin: [f32; 2], font_size: f32) -> TestGlyphs
 pub fn test_scene(texture: TextureId, glyphs: GlyphRunDraw) -> Vec<Primitive>
 pub fn test_texture() -> (u32, u32, Vec<u8>)
-pub fn trace_srgb8(image: &[[f32
-pub fog: [f32
-pub glint: [f32
-pub glow: [f32
-pub green: [f32
-pub ground: [f32
-pub insets: [f32
-pub joints: Vec<[u16
-pub layers: [TerrainLayer
-pub lens: [f32
-pub light: [f32
-pub mask: [f32
-pub mask_pos: [f32
-pub mask_radius: [f32
-pub mask_size: [f32
-pub merge: [f32
+pub fn trace_srgb8(image: &[[f32; 3]], exposure: f32) -> Vec<[u8; 4]>
 pub mod asset
 pub mod atlas_plane
 pub mod batch
@@ -1512,41 +1469,15 @@ pub mod svg
 pub mod transform
 pub mod transient
 pub mod vector_lane
-pub normal: [f32
-pub normals: Vec<[f32
-pub offset: [f32
-pub origin: [f32
-pub p0: [f32
-pub p1: [f32
-pub points: [f32
-pub pos: [f32
-pub positions: Vec<[f32
-pub radius: [f32
-pub rect: [f32
-pub rect_pos: [f32
-pub rect_size: [f32
-pub red: [f32
-pub root: [f32
-pub row0: [f32
-pub row1: [f32
-pub row2: [f32
-pub row3: [f32
-pub rows: [[f32
-pub scale: [f32
-pub scatter: [f32
-pub segments: [f32
-pub shake: [f32
-pub shapes01: [u32
-pub shapes23: [u32
-pub shapes: [(Rect, f32)
-pub sheen: [f32
-pub size: [f32
-pub size: [u32
-pub sky: [[f32
-pub sky: [f32
 pub struct AdvancedBlendInstance
+pub struct AdvancedBlendInstance :: pub dst_uv_pos: [f32; 2]
+pub struct AdvancedBlendInstance :: pub dst_uv_size: [f32; 2]
 pub struct AdvancedBlendInstance :: pub mode: u32
 pub struct AdvancedBlendInstance :: pub opacity: f32
+pub struct AdvancedBlendInstance :: pub rect_pos: [f32; 2]
+pub struct AdvancedBlendInstance :: pub rect_size: [f32; 2]
+pub struct AdvancedBlendInstance :: pub uv_pos: [f32; 2]
+pub struct AdvancedBlendInstance :: pub uv_size: [f32; 2]
 pub struct Align2
 pub struct Align2 :: pub x: Align
 pub struct Align2 :: pub y: Align
@@ -1562,7 +1493,11 @@ pub struct AnalyticCapsule :: pub rect: Rect
 pub struct AnalyticCapsuleEntry
 pub struct AnalyticCapsuleEntry :: pub instance: AnalyticCapsuleInstance
 pub struct AnalyticCapsuleInstance
+pub struct AnalyticCapsuleInstance :: pub border_color: [f32; 4]
 pub struct AnalyticCapsuleInstance :: pub border_width: f32
+pub struct AnalyticCapsuleInstance :: pub color: [f32; 4]
+pub struct AnalyticCapsuleInstance :: pub rect_pos: [f32; 2]
+pub struct AnalyticCapsuleInstance :: pub rect_size: [f32; 2]
 pub struct AnalyticCapsuleStore
 pub struct AnalyticEllipse
 pub struct AnalyticEllipse :: pub border: Border
@@ -1571,7 +1506,11 @@ pub struct AnalyticEllipse :: pub rect: Rect
 pub struct AnalyticEllipseEntry
 pub struct AnalyticEllipseEntry :: pub instance: AnalyticEllipseInstance
 pub struct AnalyticEllipseInstance
+pub struct AnalyticEllipseInstance :: pub border_color: [f32; 4]
 pub struct AnalyticEllipseInstance :: pub border_width: f32
+pub struct AnalyticEllipseInstance :: pub color: [f32; 4]
+pub struct AnalyticEllipseInstance :: pub rect_pos: [f32; 2]
+pub struct AnalyticEllipseInstance :: pub rect_size: [f32; 2]
 pub struct AnalyticEllipseStore
 pub struct AnalyticLine
 pub struct AnalyticLine :: pub border: Border
@@ -1585,10 +1524,14 @@ pub struct AnalyticLine :: pub width: f32
 pub struct AnalyticLineEntry
 pub struct AnalyticLineEntry :: pub instance: AnalyticLineInstance
 pub struct AnalyticLineInstance
+pub struct AnalyticLineInstance :: pub border_color: [f32; 4]
 pub struct AnalyticLineInstance :: pub border_width: f32
 pub struct AnalyticLineInstance :: pub cap: u32
+pub struct AnalyticLineInstance :: pub color: [f32; 4]
 pub struct AnalyticLineInstance :: pub join: u32
 pub struct AnalyticLineInstance :: pub miter_limit: f32
+pub struct AnalyticLineInstance :: pub p0: [f32; 2]
+pub struct AnalyticLineInstance :: pub p1: [f32; 2]
 pub struct AnalyticLineInstance :: pub width: f32
 pub struct AnalyticLineStore
 pub struct AnalyticRRect
@@ -1599,11 +1542,17 @@ pub struct AnalyticRRect :: pub rect: Rect
 pub struct AnalyticRRectEntry
 pub struct AnalyticRRectEntry :: pub instance: AnalyticRRectInstance
 pub struct AnalyticRRectInstance
+pub struct AnalyticRRectInstance :: pub border_color: [f32; 4]
 pub struct AnalyticRRectInstance :: pub border_width: f32
+pub struct AnalyticRRectInstance :: pub color: [f32; 4]
+pub struct AnalyticRRectInstance :: pub radius: [f32; 4]
+pub struct AnalyticRRectInstance :: pub rect_pos: [f32; 2]
+pub struct AnalyticRRectInstance :: pub rect_size: [f32; 2]
 pub struct AnalyticRRectStore
 pub struct AnalyticShadow
 pub struct AnalyticShadow :: pub color: Rgba
 pub struct AnalyticShadow :: pub inner: bool
+pub struct AnalyticShadow :: pub offset: [f32; 2]
 pub struct AnalyticShadow :: pub radius: Corners
 pub struct AnalyticShadow :: pub rect: Rect
 pub struct AnalyticShadow :: pub shape: ShadowShape
@@ -1622,6 +1571,8 @@ pub struct AutoExposure :: pub compensation: f32
 pub struct AutoExposure :: pub darkest: f32
 pub struct AutoExposure :: pub speed: f32
 pub struct Axes
+pub struct Axes :: pub anchor: [f32; 2]
+pub struct Axes :: pub offset: [f32; 2]
 pub struct Axes :: pub radius: f32
 pub struct BackdropDependency
 pub struct BackdropDependency :: pub dirty: bool
@@ -1648,8 +1599,13 @@ pub struct BlendPlan :: pub cost: EffectCost
 pub struct BlendPlan :: pub mode: Blend
 pub struct BlendPlan :: pub reason: Option<LayerReason>
 pub struct BlurInstance
+pub struct BlurInstance :: pub dir: [f32; 2]
 pub struct BlurInstance :: pub radius: f32
+pub struct BlurInstance :: pub rect_pos: [f32; 2]
+pub struct BlurInstance :: pub rect_size: [f32; 2]
 pub struct BlurInstance :: pub sigma: f32
+pub struct BlurInstance :: pub uv_pos: [f32; 2]
+pub struct BlurInstance :: pub uv_size: [f32; 2]
 pub struct BodySet
 pub struct Border
 pub struct Border :: pub color: Rgba
@@ -1659,6 +1615,8 @@ pub struct Bounds :: pub paint: Rect
 pub struct Bounds :: pub world: Rect
 pub struct BoxBorder
 pub struct BoxBorder :: pub align: BorderAlign
+pub struct BoxBorder :: pub colors: [Rgba; 4]
+pub struct BoxBorder :: pub dash: Option<[f32; 2]>
 pub struct BoxBorder :: pub paint: Option<Arc<GradientPaint>>
 pub struct BoxBorder :: pub phase: f32
 pub struct BoxBorder :: pub radius: Corners
@@ -1701,11 +1659,21 @@ pub struct ClipStore
 pub struct ColorAtlas
 pub struct ColorLut
 pub struct ColorMatrix
+pub struct ColorMatrix :: pub rows: [[f32; 5]; 4]
 pub struct ColorOp
 pub struct ColorOp :: pub gamma: f32
 pub struct ColorOp :: pub matrix: ColorMatrix
 pub struct ColorTransformInstance
 pub struct ColorTransformInstance :: pub gamma: f32
+pub struct ColorTransformInstance :: pub offset: [f32; 4]
+pub struct ColorTransformInstance :: pub rect_pos: [f32; 2]
+pub struct ColorTransformInstance :: pub rect_size: [f32; 2]
+pub struct ColorTransformInstance :: pub row0: [f32; 4]
+pub struct ColorTransformInstance :: pub row1: [f32; 4]
+pub struct ColorTransformInstance :: pub row2: [f32; 4]
+pub struct ColorTransformInstance :: pub row3: [f32; 4]
+pub struct ColorTransformInstance :: pub uv_pos: [f32; 2]
+pub struct ColorTransformInstance :: pub uv_size: [f32; 2]
 pub struct CompiledPass
 pub struct Corners
 pub struct Corners :: pub left_bottom: f32
@@ -1739,6 +1707,7 @@ pub struct DamageStats :: pub skipped_frames: u64
 pub struct DashPattern
 pub struct DashPattern :: pub len: u8
 pub struct DashPattern :: pub offset: f32
+pub struct DashPattern :: pub segments: [f32; DASH_SEGMENTS_MAX]
 pub struct Decal
 pub struct Decal :: pub color: LinearStraight
 pub struct Decal :: pub full_within: f32
@@ -1778,12 +1747,15 @@ pub struct EmitContext
 pub struct EmitContext :: pub clip: Option<Rect>
 pub struct EmitContext :: pub fold: f32
 pub struct EmitContext :: pub offscreen: Option<u32>
+pub struct EmitContext :: pub origin: [f32; 2]
 pub struct EmitContext :: pub space: Space
 pub struct EncodedImage
 pub struct EncodedImage :: pub format: viso_gpu::TextureFormat
 pub struct EncodedImage :: pub levels: Vec<Vec<u8>>
 pub struct Environment
 pub struct EnvironmentSun
+pub struct EnvironmentSun :: pub direction: [f32; 3]
+pub struct EnvironmentSun :: pub light: [f32; 3]
 pub struct FamilyPool<T: Copy + 'static>
 pub struct Firework
 pub struct Firework :: pub color: LinearStraight
@@ -1804,6 +1776,7 @@ pub struct Flipbook :: pub image: ModelImage
 pub struct Flipbook :: pub rows: u32
 pub struct FogVolume
 pub struct FogVolume :: pub centre: Vec3
+pub struct FogVolume :: pub color: [f32; 3]
 pub struct FogVolume :: pub density: f32
 pub struct FogVolume :: pub edge: f32
 pub struct FogVolume :: pub half: Vec3
@@ -1878,7 +1851,9 @@ pub struct FrostedMaterial :: pub opacity: f32
 pub struct FrostedMaterial :: pub radius: Corners
 pub struct FrostedMaterial :: pub rect: Rect
 pub struct GeoVertex
+pub struct GeoVertex :: pub dir: [f32; 2]
 pub struct GeoVertex :: pub edge: f32
+pub struct GeoVertex :: pub pos: [f32; 2]
 pub struct GeometryKey
 pub struct GeometryKey :: pub fingerprint: u64
 pub struct GeometryKey :: pub quality_bucket: u16
@@ -1887,6 +1862,7 @@ pub struct Gi :: pub radius: f32
 pub struct Gi :: pub strength: f32
 pub struct GlassUnion
 pub struct GlassUnion :: pub count: u8
+pub struct GlassUnion :: pub shapes: [(Rect, f32); GlassUnion::MAX]
 pub struct GlassUnion :: pub spacing: f32
 pub struct Glint
 pub struct Glint :: pub light: f32
@@ -1898,7 +1874,13 @@ pub struct Glow :: pub radius: f32
 pub struct Glow :: pub strength: f32
 pub struct GlyphAtlas
 pub struct GlyphInstance
+pub struct GlyphInstance :: pub color: [f32; 4]
 pub struct GlyphInstance :: pub grow: f32
+pub struct GlyphInstance :: pub rect_pos: [f32; 2]
+pub struct GlyphInstance :: pub rect_size: [f32; 2]
+pub struct GlyphInstance :: pub turn: [f32; 2]
+pub struct GlyphInstance :: pub uv_pos: [f32; 2]
+pub struct GlyphInstance :: pub uv_size: [f32; 2]
 pub struct GlyphInstanceData
 pub struct GlyphInstanceData :: pub grow: f32
 pub struct GlyphInstanceData :: pub rect: Rect
@@ -1923,11 +1905,13 @@ pub struct Grade :: pub bars: f32
 pub struct Grade :: pub contrast: f32
 pub struct Grade :: pub curve: ToneCurve
 pub struct Grade :: pub exposure: f32
+pub struct Grade :: pub fade: [f32; 3]
 pub struct Grade :: pub fade_amount: f32
 pub struct Grade :: pub grain: f32
 pub struct Grade :: pub grain_seed: f32
 pub struct Grade :: pub lut_amount: f32
 pub struct Grade :: pub saturation: f32
+pub struct Grade :: pub shake: [f32; 2]
 pub struct Grade :: pub temperature: f32
 pub struct Grade :: pub tint: f32
 pub struct Grade :: pub vignette: f32
@@ -1947,9 +1931,16 @@ pub struct GradientEntry :: pub cover: viso_gpu::TextureId
 pub struct GradientEntry :: pub instance: GradientInstance
 pub struct GradientEntry :: pub texture: viso_gpu::TextureId
 pub struct GradientInstance
+pub struct GradientInstance :: pub color0: [f32; 4]
+pub struct GradientInstance :: pub color1: [f32; 4]
+pub struct GradientInstance :: pub cover: [f32; 4]
 pub struct GradientInstance :: pub extend: u32
 pub struct GradientInstance :: pub kind: u32
 pub struct GradientInstance :: pub lut_v: f32
+pub struct GradientInstance :: pub mask: [f32; 4]
+pub struct GradientInstance :: pub mask_radius: [f32; 4]
+pub struct GradientInstance :: pub points: [f32; 4]
+pub struct GradientInstance :: pub rect: [f32; 4]
 pub struct GradientInstance :: pub use_lut: u32
 pub struct GradientLutAtlas
 pub struct GradientPaint
@@ -1970,10 +1961,15 @@ pub struct GraphStats :: pub merges: u32
 pub struct GraphStats :: pub passes: u32
 pub struct Grass
 pub struct Grass :: pub density: f32
+pub struct Grass :: pub dry: [f32; 3]
 pub struct Grass :: pub field: Arc<GrassField>
+pub struct Grass :: pub flower: [f32; 3]
 pub struct Grass :: pub height: f32
 pub struct Grass :: pub near: f32
 pub struct Grass :: pub reach: f32
+pub struct Grass :: pub root: [f32; 3]
+pub struct Grass :: pub tip: [f32; 3]
+pub struct Grass :: pub trample: [[f32; 4]; GRASS_TRAMPLERS]
 pub struct Grass :: pub translucency: f32
 pub struct Grass :: pub variation: f32
 pub struct Grass :: pub width: f32
@@ -1983,6 +1979,7 @@ pub struct GrassField :: pub columns: u32
 pub struct GrassField :: pub cover: Vec<u8>
 pub struct GrassField :: pub flowers: Vec<u8>
 pub struct GrassField :: pub ground: Vec<f32>
+pub struct GrassField :: pub origin: [f32; 2]
 pub struct GrassField :: pub rows: u32
 pub struct Highlight
 pub struct Highlight :: pub color: LinearStraight
@@ -2003,6 +2000,15 @@ pub struct ImageEntry :: pub revision: u64
 pub struct ImageEntry :: pub sampler: viso_gpu::SamplerDesc
 pub struct ImageEntry :: pub texture: viso_gpu::TextureId
 pub struct ImageInstance
+pub struct ImageInstance :: pub color: [f32; 4]
+pub struct ImageInstance :: pub mask_pos: [f32; 2]
+pub struct ImageInstance :: pub mask_radius: [f32; 4]
+pub struct ImageInstance :: pub mask_size: [f32; 2]
+pub struct ImageInstance :: pub rect_pos: [f32; 2]
+pub struct ImageInstance :: pub rect_size: [f32; 2]
+pub struct ImageInstance :: pub turn: [f32; 2]
+pub struct ImageInstance :: pub uv_pos: [f32; 2]
+pub struct ImageInstance :: pub uv_size: [f32; 2]
 pub struct ImageRect
 pub struct ImageRect :: pub align: Align2
 pub struct ImageRect :: pub dest: Rect
@@ -2010,6 +2016,7 @@ pub struct ImageRect :: pub fit: Fit
 pub struct ImageRect :: pub opacity: f32
 pub struct ImageRect :: pub sampler: SamplerDesc
 pub struct ImageRect :: pub src: Option<Rect>
+pub struct ImageRect :: pub tex_size: [u32; 2]
 pub struct ImageRect :: pub texture: TextureId
 pub struct ImageSource
 pub struct ImageSource :: pub revision: u64
@@ -2056,6 +2063,7 @@ pub struct InspectPrimitives
 pub struct InspectPrimitives :: pub primitives: Vec<PrimitiveRange>
 pub struct InstancePool<T>
 pub struct Interior
+pub struct Interior :: pub across: [f32; 2]
 pub struct Interior :: pub back: f32
 pub struct Interior :: pub curtain: Option<ModelImage>
 pub struct Interior :: pub curtained: f32
@@ -2063,6 +2071,7 @@ pub struct Interior :: pub dark: f32
 pub struct Interior :: pub facade: Option<ModelImage>
 pub struct Interior :: pub furniture: Option<ModelImage>
 pub struct Interior :: pub furniture_depth: f32
+pub struct Interior :: pub light: [f32; 3]
 pub struct Interior :: pub lit: f32
 pub struct Interior :: pub pictures: u32
 pub struct Interior :: pub rooms: ModelImage
@@ -2101,6 +2110,7 @@ pub struct Lens :: pub dispersion: f32
 pub struct Lens :: pub refraction: f32
 pub struct Light
 pub struct Light :: pub area: Option<Area>
+pub struct Light :: pub color: [f32; 3]
 pub struct Light :: pub intensity: f32
 pub struct Light :: pub position: Vec3
 pub struct Light :: pub range: f32
@@ -2115,18 +2125,22 @@ pub struct LightShafts :: pub steps: u32
 pub struct LightShafts :: pub strength: f32
 pub struct Lighting
 pub struct Lighting :: pub ambient: f32
+pub struct Lighting :: pub color: [f32; 3]
 pub struct Lighting :: pub direction: Vec3
 pub struct Lighting :: pub exposure: f32
+pub struct Lighting :: pub fog: [f32; 3]
 pub struct Lighting :: pub fog_density: f32
 pub struct Lighting :: pub fog_falloff: f32
 pub struct Lighting :: pub fog_height: f32
 pub struct Lighting :: pub fog_start: f32
 pub struct Lighting :: pub gi: Gi
+pub struct Lighting :: pub ground: [f32; 3]
 pub struct Lighting :: pub intensity: f32
 pub struct Lighting :: pub occlusion: AmbientOcclusion
 pub struct Lighting :: pub reflections: f32
 pub struct Lighting :: pub screen_reflections: ScreenReflections
 pub struct Lighting :: pub shadows: Shadows
+pub struct Lighting :: pub sky: [f32; 3]
 pub struct Lightmap
 pub struct LineDash(pub u32)
 pub struct LineEntry
@@ -2181,6 +2195,7 @@ pub struct Material :: pub base_color: LinearStraight
 pub struct Material :: pub clearcoat: f32
 pub struct Material :: pub clearcoat_roughness: f32
 pub struct Material :: pub double_sided: bool
+pub struct Material :: pub emissive: [f32; 3]
 pub struct Material :: pub flake_density: f32
 pub struct Material :: pub flakes: f32
 pub struct Material :: pub ior: f32
@@ -2188,6 +2203,7 @@ pub struct Material :: pub metallic: f32
 pub struct Material :: pub parallax: f32
 pub struct Material :: pub reveal: bool
 pub struct Material :: pub roughness: f32
+pub struct Material :: pub sheen: [f32; 3]
 pub struct Material :: pub sheen_roughness: f32
 pub struct Material :: pub specular: f32
 pub struct Material :: pub sway: Option<Sway>
@@ -2197,6 +2213,20 @@ pub struct Material :: pub unlit: bool
 pub struct MaterialHooks
 pub struct MaterialId(pub(crate) u32)
 pub struct MaterialInstance
+pub struct MaterialInstance :: pub adapt: [f32; 4]
+pub struct MaterialInstance :: pub blue: [f32; 4]
+pub struct MaterialInstance :: pub glint: [f32; 4]
+pub struct MaterialInstance :: pub glow: [f32; 4]
+pub struct MaterialInstance :: pub green: [f32; 4]
+pub struct MaterialInstance :: pub lens: [f32; 4]
+pub struct MaterialInstance :: pub merge: [f32; 2]
+pub struct MaterialInstance :: pub radius: [f32; 4]
+pub struct MaterialInstance :: pub rect: [f32; 4]
+pub struct MaterialInstance :: pub red: [f32; 4]
+pub struct MaterialInstance :: pub shapes01: [u32; 4]
+pub struct MaterialInstance :: pub shapes23: [u32; 4]
+pub struct MaterialInstance :: pub tone: [f32; 4]
+pub struct MaterialInstance :: pub uv: [f32; 4]
 pub struct MaterialLaneNeeds
 pub struct MaterialLaneNeeds :: pub animated: bool
 pub struct MaterialLaneNeeds :: pub composability: bool
@@ -2231,9 +2261,14 @@ pub struct MeshGradient :: pub rows: u16
 pub struct MeshGradient :: pub smooth: bool
 pub struct MeshId(u32)
 pub struct MeshPlace
+pub struct MeshPlace :: pub offset: [f32; 2]
+pub struct MeshPlace :: pub scale: [f32; 2]
 pub struct MeshStore
 pub struct MeshVertex
+pub struct MeshVertex :: pub color: [f32; 4]
 pub struct MeshVertex :: pub edge: f32
+pub struct MeshVertex :: pub extrude: [f32; 2]
+pub struct MeshVertex :: pub pos: [f32; 2]
 pub struct ModelAsset
 pub struct ModelAsset :: pub far: Option<Arc<crate::scene3d::SceneMesh>>
 pub struct ModelAsset :: pub images: Vec<ModelImage>
@@ -2251,6 +2286,7 @@ pub struct ModelImage :: pub mips: Vec<Vec<u8>>
 pub struct ModelImage :: pub rgba: Vec<u8>
 pub struct ModelImage :: pub width: u32
 pub struct ModelLight
+pub struct ModelLight :: pub color: [f32; 3]
 pub struct ModelLight :: pub intensity: f32
 pub struct ModelLight :: pub kind: ModelLightKind
 pub struct ModelLight :: pub node: u32
@@ -2260,10 +2296,12 @@ pub struct ModelLod :: pub error: f32
 pub struct ModelLod :: pub indices: Vec<u32>
 pub struct ModelMaterial
 pub struct ModelMaterial :: pub alpha: AlphaMode
+pub struct ModelMaterial :: pub base_color: [f32; 4]
 pub struct ModelMaterial :: pub base_color_texture: Option<TextureRef>
 pub struct ModelMaterial :: pub clearcoat: f32
 pub struct ModelMaterial :: pub clearcoat_roughness: f32
 pub struct ModelMaterial :: pub double_sided: bool
+pub struct ModelMaterial :: pub emissive: [f32; 3]
 pub struct ModelMaterial :: pub emissive_texture: Option<TextureRef>
 pub struct ModelMaterial :: pub ior: f32
 pub struct ModelMaterial :: pub metallic: f32
@@ -2274,6 +2312,7 @@ pub struct ModelMaterial :: pub normal_texture: Option<TextureRef>
 pub struct ModelMaterial :: pub occlusion_strength: f32
 pub struct ModelMaterial :: pub occlusion_texture: Option<TextureRef>
 pub struct ModelMaterial :: pub roughness: f32
+pub struct ModelMaterial :: pub sheen: [f32; 3]
 pub struct ModelMaterial :: pub sheen_roughness: f32
 pub struct ModelMaterial :: pub specular: f32
 pub struct ModelMaterial :: pub thickness: f32
@@ -2283,15 +2322,26 @@ pub struct ModelMesh
 pub struct ModelMesh :: pub name: String
 pub struct ModelMesh :: pub primitives: Vec<ModelPrimitive>
 pub struct ModelPrimitive
+pub struct ModelPrimitive :: pub bounds: ([f32; 3], [f32; 3])
+pub struct ModelPrimitive :: pub colors: Vec<[f32; 4]>
 pub struct ModelPrimitive :: pub indices: Vec<u32>
+pub struct ModelPrimitive :: pub joints: Vec<[u16; 4]>
 pub struct ModelPrimitive :: pub lods: Vec<ModelLod>
 pub struct ModelPrimitive :: pub material: Option<u32>
+pub struct ModelPrimitive :: pub normals: Vec<[f32; 3]>
+pub struct ModelPrimitive :: pub positions: Vec<[f32; 3]>
+pub struct ModelPrimitive :: pub tangents: Vec<[f32; 4]>
 pub struct ModelPrimitive :: pub targets: Vec<MorphTarget>
+pub struct ModelPrimitive :: pub uvs1: Vec<[f32; 2]>
+pub struct ModelPrimitive :: pub uvs: Vec<[f32; 2]>
+pub struct ModelPrimitive :: pub weights: Vec<[f32; 4]>
 pub struct ModelTexture
 pub struct ModelTexture :: pub image: Option<u32>
 pub struct ModelTexture :: pub nearest: bool
 pub struct ModelTexture :: pub wrap: Wrap
 pub struct MorphTarget
+pub struct MorphTarget :: pub normals: Vec<[f32; 3]>
+pub struct MorphTarget :: pub positions: Vec<[f32; 3]>
 pub struct MotionBlur
 pub struct MotionBlur :: pub most: f32
 pub struct MotionBlur :: pub shutter: f32
@@ -2300,12 +2350,15 @@ pub struct NativeMaterialRegion
 pub struct NativeMaterialRegion :: pub color: ColorOp
 pub struct NativeMaterialRegion :: pub noise: f32
 pub struct NativeMaterialRegion :: pub opacity: f32
+pub struct NativeMaterialRegion :: pub radius: [f32; 4]
 pub struct NativeMaterialRegion :: pub rect: Rect
 pub struct NativeMaterialRegion :: pub sigma: f32
 pub struct NineSlice
 pub struct NineSlice :: pub dest: Rect
+pub struct NineSlice :: pub insets: [f32; 4]
 pub struct NineSlice :: pub region: Rect
 pub struct NineSlice :: pub sampler: SamplerDesc
+pub struct NineSlice :: pub tex_size: [u32; 2]
 pub struct NineSlice :: pub texture: TextureId
 pub struct OcclusionBake
 pub struct OcclusionBake :: pub rays: u32
@@ -2318,6 +2371,10 @@ pub struct Outline :: pub width: f32
 pub struct OutputEncodeInstance
 pub struct OutputEncodeInstance :: pub dither: f32
 pub struct OutputEncodeInstance :: pub encode: f32
+pub struct OutputEncodeInstance :: pub rect_pos: [f32; 2]
+pub struct OutputEncodeInstance :: pub rect_size: [f32; 2]
+pub struct OutputEncodeInstance :: pub uv_pos: [f32; 2]
+pub struct OutputEncodeInstance :: pub uv_size: [f32; 2]
 pub struct PaintEntry
 pub struct PaintEntry :: pub bounds: Bounds
 pub struct PaintEntry :: pub context: EmitContext
@@ -2348,6 +2405,7 @@ pub struct Particles :: pub life: f32
 pub struct Particles :: pub life_spread: f32
 pub struct Particles :: pub lit: f32
 pub struct Particles :: pub rate: f32
+pub struct Particles :: pub size: [f32; 2]
 pub struct Particles :: pub size_spread: f32
 pub struct Particles :: pub soft: f32
 pub struct Particles :: pub speed: f32
@@ -2391,15 +2449,18 @@ pub struct PathPaint :: pub stroke_color: Option<Rgba>
 pub struct PathShadow
 pub struct PathShadow :: pub color: Rgba
 pub struct PathShadow :: pub inner: bool
+pub struct PathShadow :: pub offset: [f32; 2]
 pub struct PathShadow :: pub sigma: f32
 pub struct PathShadow :: pub spread: f32
 pub struct PathTracer
 pub struct PathTransform
+pub struct PathTransform :: pub offset: [f32; 2]
 pub struct PathTransform :: pub scale: f32
 pub struct Post
 pub struct Post :: pub accumulate: Option<u32>
 pub struct Post :: pub bloom: f32
 pub struct Post :: pub bloom_scatter: f32
+pub struct Post :: pub bloom_tint: [f32; 3]
 pub struct Post :: pub exposure: AutoExposure
 pub struct Post :: pub focus: DepthOfField
 pub struct Post :: pub fxaa: bool
@@ -2419,10 +2480,15 @@ pub struct PrimitiveRange :: pub range: (u32, u32)
 pub struct PrimitiveRange :: pub source: u32
 pub struct ProbeGrid
 pub struct ProbeHit
+pub struct ProbeHit :: pub albedo: [f32; 3]
 pub struct ProbeHit :: pub back: bool
 pub struct ProbeHit :: pub distance: f32
+pub struct ProbeHit :: pub normal: [f32; 3]
 pub struct ProbeLight
 pub struct ProbeLight :: pub ambient: f32
+pub struct ProbeLight :: pub sky: [[f32; 4]; 9]
+pub struct ProbeLight :: pub sun: [f32; 3]
+pub struct ProbeLight :: pub toward: [f32; 3]
 pub struct Probes
 pub struct ProgramSlot(pub u32)
 pub struct Quad
@@ -2441,8 +2507,12 @@ pub struct QuadBatchStore
 pub struct QuadEntry
 pub struct QuadEntry :: pub instance: QuadInstance
 pub struct QuadInstance
+pub struct QuadInstance :: pub border_color: [f32; 4]
 pub struct QuadInstance :: pub border_width: f32
+pub struct QuadInstance :: pub color: [f32; 4]
 pub struct QuadInstance :: pub radius: f32
+pub struct QuadInstance :: pub rect_pos: [f32; 2]
+pub struct QuadInstance :: pub rect_size: [f32; 2]
 pub struct QualityGovernor
 pub struct Range
 pub struct Range :: pub len: usize
@@ -2484,6 +2554,8 @@ pub struct Revisions :: pub transform: u64
 pub struct Revisions :: pub visibility: u64
 pub struct River
 pub struct River :: pub bend: f32
+pub struct River :: pub clear: [f32; 3]
+pub struct River :: pub deep: [f32; 3]
 pub struct River :: pub flow: Option<ModelImage>
 pub struct River :: pub foam: f32
 pub struct River :: pub ripple_height: f32
@@ -2616,10 +2688,17 @@ pub struct ShaderDraw :: pub textures: ProgramTextures
 pub struct ShaderEntry
 pub struct ShaderEntry :: pub params: Arc<[u8]>
 pub struct ShaderEntry :: pub program: ProgramSlot
+pub struct ShaderEntry :: pub rect_pos: [f32; 2]
+pub struct ShaderEntry :: pub rect_size: [f32; 2]
 pub struct ShaderEntry :: pub textures: ProgramTextures
 pub struct ShaderStore
 pub struct ShadowInstance
+pub struct ShadowInstance :: pub color: [f32; 4]
 pub struct ShadowInstance :: pub inner: u32
+pub struct ShadowInstance :: pub offset: [f32; 2]
+pub struct ShadowInstance :: pub radius: [f32; 4]
+pub struct ShadowInstance :: pub rect_pos: [f32; 2]
+pub struct ShadowInstance :: pub rect_size: [f32; 2]
 pub struct ShadowInstance :: pub shape: u32
 pub struct ShadowInstance :: pub sigma: f32
 pub struct ShadowInstance :: pub spread: f32
@@ -2677,6 +2756,7 @@ pub struct SpriteRegion :: pub fit: Fit
 pub struct SpriteRegion :: pub opacity: f32
 pub struct SpriteRegion :: pub region: Rect
 pub struct SpriteRegion :: pub sampler: SamplerDesc
+pub struct SpriteRegion :: pub tex_size: [u32; 2]
 pub struct StaticLights
 pub struct Stroke
 pub struct Stroke :: pub align: StrokeAlign
@@ -2691,6 +2771,7 @@ pub struct SunBake
 pub struct SunBake :: pub field: bool
 pub struct SunBake :: pub rays: u32
 pub struct SunBake :: pub spread: f32
+pub struct SunBake :: pub toward: [f32; 3]
 pub struct SvgAnimation
 pub struct SvgScene
 pub struct SvgScene :: pub images: Vec<Arc<RasterImage>>
@@ -2719,6 +2800,7 @@ pub struct TargetUsage(u8)
 pub struct Terrain
 pub struct Terrain :: pub blend: f32
 pub struct Terrain :: pub cliffs: bool
+pub struct Terrain :: pub layers: [TerrainLayer; 4]
 pub struct Terrain :: pub relief: f32
 pub struct Terrain :: pub splat: ModelImage
 pub struct Terrain :: pub tile: f32
@@ -2745,6 +2827,7 @@ pub struct TextureWorkload :: pub texture_batch_breaks: u32
 pub struct TiledImage
 pub struct TiledImage :: pub dest: Rect
 pub struct TiledImage :: pub sampler: SamplerDesc
+pub struct TiledImage :: pub tex_size: [u32; 2]
 pub struct TiledImage :: pub texture: TextureId
 pub struct TiledImage :: pub tile: Rect
 pub struct TopImage
@@ -2761,6 +2844,7 @@ pub struct TracedView :: pub trace: Trace
 pub struct TracedView :: pub world: Arc<TracedWorld>
 pub struct TracedWorld
 pub struct TransformEntry
+pub struct TransformEntry :: pub origin: [f32; 2]
 pub struct TransformSlot(pub u32)
 pub struct TransformStore
 pub struct TransientStats
@@ -2772,6 +2856,7 @@ pub struct TransientTargets
 pub struct Unwrapped
 pub struct Unwrapped :: pub charts: usize
 pub struct Unwrapped :: pub mesh: SceneMesh
+pub struct Unwrapped :: pub size: [u32; 2]
 pub struct VectorImage
 pub struct VectorImage :: pub at: u32
 pub struct VectorImage :: pub draw: ImageDraw
@@ -2790,6 +2875,7 @@ pub struct VectorScene :: pub images: Arc<[VectorImage]>
 pub struct VectorScene :: pub layers: Arc<[VectorLayer]>
 pub struct VectorScene :: pub paths: Arc<[Path]>
 pub struct VectorScene :: pub rasters: Arc<[Arc<RasterImage>]>
+pub struct VectorScene :: pub size: [f32; 2]
 pub struct VectorWorkload
 pub struct VectorWorkload :: pub clip_composite_ops: u32
 pub struct VectorWorkload :: pub compute_available: bool
@@ -2797,10 +2883,13 @@ pub struct VectorWorkload :: pub remeshed_segments_per_frame: u32
 pub struct VectorWorkload :: pub segments: u32
 pub struct VectorWorkload :: pub tessellation_share: f32
 pub struct ViewCube
+pub struct ViewCube :: pub anchor: [f32; 2]
 pub struct ViewCube :: pub hovered: Option<Vec3>
+pub struct ViewCube :: pub offset: [f32; 2]
 pub struct ViewCube :: pub size: f32
 pub struct VoxelScene
 pub struct Water
+pub struct Water :: pub absorption: [f32; 3]
 pub struct Water :: pub caustics: f32
 pub struct Water :: pub foam: f32
 pub struct Water :: pub level: f32
@@ -2809,32 +2898,27 @@ pub struct Water :: pub reflection_reach: f32
 pub struct Water :: pub reflection_steps: u32
 pub struct Water :: pub ripple_length: f32
 pub struct Water :: pub ripples: f32
+pub struct Water :: pub scatter: [f32; 3]
+pub struct Water :: pub swell: [Wave; WATER_SWELLS]
 pub struct Water :: pub time: f64
 pub struct Wave
+pub struct Wave :: pub direction: [f32; 2]
 pub struct Wave :: pub height: f32
 pub struct Wave :: pub length: f32
 pub struct Wave :: pub sharpness: f32
 pub struct Wind
+pub struct Wind :: pub direction: [f32; 2]
 pub struct Wind :: pub gust_length: f32
 pub struct Wind :: pub gust_speed: f32
 pub struct Wind :: pub strength: f32
 pub struct Wind :: pub time: f64
-pub sun: [f32
-pub swell: [Wave
-pub tangents: Vec<[f32
-pub tex_size: [u32
-pub tip: [f32
-pub tone: [f32
-pub toward: [f32
 pub trait Fork: Sync
 pub trait Fork: Sync :: fn join(&self, jobs: &mut [&mut (dyn FnMut() + Send)])
 pub trait Fork: Sync :: fn parallel(&self) -> bool
 pub trait ProbeWorld: Sync
-pub trait ProbeWorld: Sync :: fn hit(&self, from: [f32
-pub trait ProbeWorld: Sync :: fn open(&self, at: [f32
-pub trample: [[f32
-pub turn: [f32
-pub type ProgramTextures = [Option<TextureId>
+pub trait ProbeWorld: Sync :: fn hit(&self, from: [f32; 3], dir: [f32; 3]) -> Option<ProbeHit>
+pub trait ProbeWorld: Sync :: fn open(&self, at: [f32; 3], normal: [f32; 3], dir: [f32; 3]) -> bool
+pub type ProgramTextures = [Option<TextureId>; PROGRAM_TEXTURES as usize]
 pub use arena::FrameArena
 pub use atlas_plane::AtlasPlane
 pub use bake::
@@ -2927,9 +3011,3 @@ pub use viso_svg::
 pub use voxels::VoxelScene
 pub use water::
 pub use wind::Wind
-pub uv: [f32
-pub uv_pos: [f32
-pub uv_size: [f32
-pub uvs1: Vec<[f32
-pub uvs: Vec<[f32
-pub weights: Vec<[f32

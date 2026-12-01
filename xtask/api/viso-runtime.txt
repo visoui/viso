@@ -1,6 +1,6 @@
 impl FixedStepClock :: pub fn new(base: Instant, step: Duration) -> Self
 impl FrameDecision :: pub fn to_control_flow(self) -> ControlFlow
-impl FramePhase :: pub const ORDER: [FramePhase
+impl FramePhase :: pub const ORDER: [FramePhase; 17] = [ FramePhase::CollectInput, FramePhase::DispatchInput, FramePhase::RunContinuations, FramePhase::ApplyDevPatches, FramePhase::AdvanceAnimations, FramePhase::FlushStateTransactions, FramePhase::ResolveStyle, FramePhase::Measure, FramePhase::Layout, FramePhase::UpdateTransforms, FramePhase::BuildPaintChanges, FramePhase::BuildRenderBatches, FramePhase::UploadGpuChanges, FramePhase::Submit, FramePhase::RunEffects, FramePhase::UpdateSemantics, FramePhase::PostFrameCleanup, ]
 impl InputSample :: pub fn window(&self) -> WindowId
 impl KeySample :: pub fn shortcut_key(&self) -> Key
 impl ManualClock :: pub fn advance(&mut self, delta: std::time::Duration)

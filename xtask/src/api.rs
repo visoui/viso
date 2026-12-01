@@ -246,8 +246,8 @@ fn strip(text: &str) -> String {
             }
             i = j;
         } else if c == b'"' {
-            // A short one-line string without braces or semicolons is kept, so
-            // `extern "C"` and a constant's text stay in the list.
+            // A short one-line string without brackets or semicolons is kept,
+            // so `extern "C"` and a constant's text stay in the list.
             let start = i;
             i += 1;
             let mut lines = 0;
@@ -262,7 +262,7 @@ fn strip(text: &str) -> String {
             }
             i += 1;
             let literal = &text[start..i.min(text.len())];
-            if lines == 0 && literal.len() <= 42 && !literal.contains(['{', '}', ';']) {
+            if lines == 0 && literal.len() <= 42 && !literal.contains(['{', '}', '[', ']', ';']) {
                 out.push_str(literal);
             } else {
                 out.push_str("\"\"");
@@ -321,8 +321,21 @@ fn scan(text: &str) -> Vec<String> {
     let mut pending = String::new();
     // Bracket depth inside a field list, so `HashMap<K, V>` is one field.
     let mut nest = 0i32;
+    // Square-bracket depth, so the `;` of an array type `[T; N]` does not
+    // end the statement.
+    let mut square = 0u32;
     let mut prev = ' ';
     for ch in text.chars() {
+        match ch {
+            '[' => square += 1,
+            ']' => square = square.saturating_sub(1),
+            ';' if square > 0 => {
+                pending.push(ch);
+                prev = ch;
+                continue;
+            }
+            _ => {}
+        }
         let in_fields = matches!(stack.last(), Some(Scope::Fields { .. }));
         if in_fields {
             match ch {
@@ -565,7 +578,7 @@ mod tests {
     fn lists_public_items_under_their_blocks() {
         let src = r#"
             //! doc { not a brace
-            pub struct A { pub x: u8, y: HashMap<K, V>, pub z: Vec<(u8, u8)> }
+            pub struct A { pub x: u8, y: HashMap<K, V>, pub z: Vec<(u8, u8)>, pub c: [u8; 4] }
             pub enum E { One, Two { a: u8 }, Three(u8) = 3 }
             struct Private;
             pub(crate) fn hidden_crate() {}
@@ -576,8 +589,8 @@ mod tests {
                 fn private(&self) {}
             }
             impl Clone for A { fn clone(&self) -> A { todo!() } }
-            pub trait T { fn t(&self) -> u8; type Out; }
-            pub mod m { pub const C: u8 = b'{'; }
+            pub trait T { fn t(&self) -> u8; fn a(&self, p: [f32; 2]) -> [u8; 4]; type Out; }
+            pub mod m { pub const C: u8 = b'{'; pub const S: &str = "[["; }
             #[cfg(test)]
             mod tests { pub fn t() {} }
             pub use crate::m::C;
@@ -589,6 +602,7 @@ mod tests {
                 "pub struct A",
                 "pub struct A :: pub x: u8",
                 "pub struct A :: pub z: Vec<(u8, u8)>",
+                "pub struct A :: pub c: [u8; 4]",
                 "pub enum E",
                 "pub enum E :: One",
                 "pub enum E :: Two",
@@ -596,9 +610,11 @@ mod tests {
                 "impl A :: pub fn new(s: &str) -> A",
                 "pub trait T",
                 "pub trait T :: fn t(&self) -> u8",
+                "pub trait T :: fn a(&self, p: [f32; 2]) -> [u8; 4]",
                 "pub trait T :: type Out",
                 "pub mod m",
                 "pub const C: u8 = b' '",
+                "pub const S: &str = \"\"",
                 "pub use crate::m::C",
             ]
         );

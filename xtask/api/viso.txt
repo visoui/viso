@@ -42,7 +42,7 @@ impl Paged :: pub fn margins(mut self, margins: Margins) -> Paged
 impl Paged :: pub fn new(view: impl FnOnce(&mut BuildCx<'_>) + 'static) -> Paged
 impl Paged :: pub fn scale(mut self, points_per_pixel: f32) -> Paged
 impl Paged :: pub fn size(mut self, size: PageSize) -> Paged
-impl TextHarness :: pub fn caret( &self, paragraph: u32, text: &str, font_size: f32, offset: usize, ) -> Option<[f32
+impl TextHarness :: pub fn caret( &self, paragraph: u32, text: &str, font_size: f32, offset: usize, ) -> Option<[f32; 4]>
 impl TextHarness :: pub fn commit(&mut self, budget: Duration) -> usize
 impl TextHarness :: pub fn draw( &mut self, paragraph: u32, text: &str, font_size: f32, wrap: Option<f32>, ) -> TextDraw
 impl TextHarness :: pub fn end_frame(&mut self)
@@ -96,7 +96,7 @@ pub fn badge_supported() -> bool
 pub fn cameras() -> Vec<viso_ui::CameraInfo>
 pub fn capture<T: 'static>( paged: Paged, take: impl FnOnce(&mut Capture<'_>) -> T + 'static, ) -> Reply<T>
 pub fn cjk_region(lang: &str, sample: &str) -> CjkRegion
-pub fn decode(bytes: &[u8], hotspot: [u32
+pub fn decode(bytes: &[u8], hotspot: [u32; 2]) -> Result<CursorImage, DecodeError>
 pub fn distinct_scalars(sample: &str) -> Vec<char>
 pub fn effective_role(query: &SystemFontQuery) -> FontRole
 pub fn heap() -> Option<Heap>
@@ -126,9 +126,6 @@ pub mod shell
 pub mod system_fonts
 pub mod ui
 pub mod widgets
-pub natural: [f32
-pub origin: [f32
-pub size: [f32
 pub struct Alias
 pub struct Alias :: pub name: String
 pub struct Alias :: pub to: String
@@ -188,12 +185,14 @@ pub struct NoColorRaster
 pub struct NoSystemFonts
 pub struct Page<'a>
 pub struct Page<'a> :: pub parts: Vec<PagePart<'a>>
+pub struct Page<'a> :: pub size: [f32; 2]
 pub struct PageNumber
 pub struct PageNumber :: pub count: usize
 pub struct PageNumber :: pub number: usize
 pub struct PagePart<'a>
 pub struct PagePart<'a> :: pub area: Rect
 pub struct PagePart<'a> :: pub draws: &'a [Draw<'a>]
+pub struct PagePart<'a> :: pub origin: [f32; 2]
 pub struct PagePart<'a> :: pub places: &'a [Affine2]
 pub struct PagePart<'a> :: pub scale: f32
 pub struct PageSize
@@ -207,8 +206,10 @@ pub struct Raster :: pub width: u32
 pub struct TextDraw
 pub struct TextDraw :: pub color_glyphs: usize
 pub struct TextDraw :: pub glyphs: usize
+pub struct TextDraw :: pub natural: [f32; 2]
 pub struct TextGlyph
 pub struct TextGlyph :: pub glyph: u16
+pub struct TextGlyph :: pub origin: [f32; 2]
 pub struct TextGlyph :: pub text: Box<str>
 pub struct TextHarness
 pub struct TextRun

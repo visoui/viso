@@ -1031,7 +1031,6 @@ pub fn virtual_list(style: VirtualListViewStyle) -> VirtualList
 pub fn voice_wave(level: f32) -> VoiceWave
 pub fn waveform(peaks: Arc<WavePeaks>) -> Waveform
 pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> WheelPicker
-pub layouts: [NavigationLayout
 pub mod avatar
 pub mod badge
 pub mod camera_view
@@ -1057,9 +1056,6 @@ pub mod skeleton
 pub mod swipe_row
 pub mod text
 pub mod video
-pub months: [String
-pub short_months: [String
-pub short_weekdays: [String
 pub struct Accordion
 pub struct AccordionStyle
 pub struct AccordionStyle :: pub body_padding: Inset
@@ -1076,6 +1072,7 @@ pub struct AdaptiveNavigationStyle :: pub deselected: BoxStyle
 pub struct AdaptiveNavigationStyle :: pub gap: f32
 pub struct AdaptiveNavigationStyle :: pub hover: BoxStyle
 pub struct AdaptiveNavigationStyle :: pub item_padding: Inset
+pub struct AdaptiveNavigationStyle :: pub layouts: [NavigationLayout; 3]
 pub struct AdaptiveNavigationStyle :: pub padding: Inset
 pub struct AdaptiveNavigationStyle :: pub rail_width: f32
 pub struct AdaptiveNavigationStyle :: pub selected: BoxStyle
@@ -1191,13 +1188,17 @@ pub struct DataGridStyle :: pub stripe: Rgba
 pub struct DataGridStyle :: pub text: Rgba
 pub struct DateNames
 pub struct DateNames :: pub long: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub months: [String; 12]
 pub struct DateNames :: pub next: String
 pub struct DateNames :: pub previous: String
 pub struct DateNames :: pub short: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub short_months: [String; 12]
+pub struct DateNames :: pub short_weekdays: [String; 7]
 pub struct DateNames :: pub title: fn(&DateNames, Date) -> String
 pub struct DateNames :: pub today: String
 pub struct DateNames :: pub unavailable: String
 pub struct DateNames :: pub week: String
+pub struct DateNames :: pub weekdays: [String; 7]
 pub struct DatePicker
 pub struct DatePickerStyle
 pub struct DatePickerStyle :: pub calendar: CalendarStyle
@@ -1730,4 +1731,3 @@ pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
 pub use viso_ui::search_field::SearchFieldStyle
 pub use wheel_picker::
-pub weekdays: [String
