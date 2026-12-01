@@ -20,7 +20,9 @@
 //! keeps a working target of its own format the same way, for the frames
 //! damaged in part: they redraw what changed there and the last pass copies
 //! it in as sampled. A frame damaged whole draws straight into the drawable
-//! and leaves the working target behind.
+//! and leaves the working target behind; after [`KEPT_IDLE_FRAMES`] such
+//! frames in a row, or on a memory warning, the target is let go, and the
+//! next frame damaged in part makes it again and draws it whole.
 
 use viso_gpu::backend::{DrawCommand, Geometry, LoadOp, RenderPass, RenderTarget};
 use viso_gpu::{
@@ -87,6 +89,11 @@ impl Working {
     }
 }
 
+/// Frames in a row presented straight into the drawable after which a
+/// working target that is copied in is let go: a window no longer redrawn in
+/// part holds no surface-sized texture for it.
+pub(super) const KEPT_IDLE_FRAMES: u32 = 240;
+
 /// The working target and the pass that encodes it into the surface.
 pub(super) struct OutputEncode {
     pipeline: PipelineId,
@@ -97,6 +104,9 @@ pub(super) struct OutputEncode {
     dither: f32,
     instance: BufferId,
     work: Option<Work>,
+    /// Frames presented in a row without the working target, when it is
+    /// copied in.
+    idle: u32,
 }
 
 /// The working target at one size.
@@ -157,6 +167,7 @@ impl OutputEncode {
             },
             instance,
             work: None,
+            idle: 0,
         }
     }
 
@@ -173,6 +184,34 @@ impl OutputEncode {
         if let Some(work) = &mut self.work {
             work.current = false;
         }
+    }
+
+    /// A frame was presented, through the working target when `kept`; one
+    /// copied in is let go after [`KEPT_IDLE_FRAMES`] frames in a row
+    /// without it.
+    pub(super) fn presented<B: GpuBackend>(&mut self, backend: &mut B, kept: bool) {
+        if self.encode || kept {
+            self.idle = 0;
+            return;
+        }
+        self.idle = self.idle.saturating_add(1);
+        if self.idle >= KEPT_IDLE_FRAMES {
+            self.release(backend);
+        }
+    }
+
+    /// Lets a working target that is copied in go, returning the bytes it
+    /// held; one every frame encodes through is kept.
+    pub(super) fn release<B: GpuBackend>(&mut self, backend: &mut B) -> usize {
+        if self.encode {
+            return 0;
+        }
+        let Some(work) = self.work.take() else {
+            return 0;
+        };
+        backend.destroy_bind_group(work.bind_group);
+        backend.destroy_texture(work.texture);
+        work.size[0] as usize * work.size[1] as usize * self.format.bytes_per_texel()
     }
 
     /// How many presents ago the frame the working target holds at `size`

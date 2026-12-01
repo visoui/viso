@@ -390,6 +390,49 @@ fn a_frame_drawn_whole_past_the_kept_frame_leaves_it_stale() {
     assert!(matches!(k.r.last_damage(), Region::Rects(_)));
 }
 
+/// The kept frame is let go after a run of frames drawn whole, and on a
+/// memory warning; the next frame damaged in part makes it again, drawing it
+/// whole, and the one after redraws in part.
+#[test]
+fn a_kept_frame_unused_for_a_while_is_let_go_and_made_again() {
+    let kept_bytes = (W * H * 4) as usize;
+    let mut k = forgetful();
+    let base = rows(10, None);
+    let all: Vec<Primitive> = (0..10).map(|i| rows(10, Some(i)).remove(i)).collect();
+    let mut one = base.clone();
+    one[3] = all[3].clone();
+    for scene in [&base, &one, &base] {
+        k.upload(scene);
+        same(&k.present(), &fresh(scene));
+    }
+    assert!(matches!(k.r.last_damage(), Region::Rects(_)));
+    assert!(
+        k.r.trim_caches(&mut k.gpu) >= kept_bytes,
+        "held, then let go"
+    );
+    for scene in [&one, &base] {
+        k.upload(scene);
+        same(&k.present(), &fresh(scene));
+    }
+    assert!(matches!(k.r.last_damage(), Region::Rects(_)));
+
+    // Every row changes every frame: each is drawn whole, past the kept
+    // frame, until it is let go.
+    for i in 0..300 {
+        let scene = if i % 2 == 0 { &all } else { &base };
+        k.upload(scene);
+        k.present();
+        assert_eq!(k.r.last_damage(), &Region::Full);
+    }
+    assert!(k.r.trim_caches(&mut k.gpu) < kept_bytes, "already let go");
+    k.upload(&one);
+    same(&k.present(), &fresh(&one));
+    assert_eq!(k.r.last_damage(), &Region::Full, "made again, drawn whole");
+    k.upload(&base);
+    same(&k.present(), &fresh(&base));
+    assert!(matches!(k.r.last_damage(), Region::Rects(_)));
+}
+
 /// A 24×24 grid of small quads, the `hot` one brighter: one draw of many
 /// instances, which a partial redraw cuts to the run its rect reaches.
 fn grid(hot: Option<usize>) -> Vec<Primitive> {

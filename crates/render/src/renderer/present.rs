@@ -1193,11 +1193,11 @@ impl Renderer {
             &redraw,
             None,
         );
-        if copies
-            && !self.keep_frame
-            && let Some(output) = &mut self.output
-        {
-            output.forget();
+        if copies && let Some(output) = &mut self.output {
+            if !self.keep_frame {
+                output.forget();
+            }
+            output.presented(backend, self.keep_frame);
         }
         self.keep_frame = false;
         let mut damage = [(0, 0, 0, 0); MAX_RECTS];

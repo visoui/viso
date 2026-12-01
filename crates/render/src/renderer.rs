@@ -5082,11 +5082,15 @@ impl Renderer {
     }
 
     /// Release rebuildable GPU memory the current scene does not use: pooled
-    /// offscreen targets the last frame left unclaimed. Called on an OS memory
-    /// warning; the next frame recreates whatever it needs. Returns the bytes
-    /// released.
+    /// offscreen targets the last frame left unclaimed, and the frame kept
+    /// for a drawable that keeps none. Called on an OS memory warning; the
+    /// next frame recreates whatever it needs. Returns the bytes released.
     pub fn trim_caches<B: GpuBackend>(&mut self, backend: &mut B) -> usize {
-        self.transient.trim_idle(backend)
+        let kept = self
+            .output
+            .as_mut()
+            .map_or(0, |output| output.release(backend));
+        self.transient.trim_idle(backend) + kept
     }
 
     /// Destroy a texture the caller owns together with every bind group this
