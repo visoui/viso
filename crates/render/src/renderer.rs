@@ -3986,7 +3986,9 @@ impl Renderer {
                                     ..mask.rect
                                 };
                                 let radii = mask.radius.normalized(rect.w, rect.h).to_array();
-                                self.transforms.open_round(self.active_round(), rect, radii)
+                                let shape = mask.radius.shape.k();
+                                self.transforms
+                                    .open_round(self.active_round(), rect, radii, shape)
                             }
                             None => self.active_round(),
                         };
@@ -6448,7 +6450,10 @@ impl Renderer {
             key = key.word(blend as u64).word(capture as u64);
         }
         if let Some(mask) = pass.mask {
-            key = key.rect(mask.rect).f32s(&mask.radius.to_array());
+            key = key
+                .rect(mask.rect)
+                .f32s(&mask.radius.to_array())
+                .f32s(&[mask.radius.shape.k()]);
         }
         if let Some(p) = pass
             .program
@@ -7641,10 +7646,10 @@ pub(crate) fn view_uniforms(
     viewport: [f32; 2],
     density: [f32; 2],
     place: Affine2,
-    rounds: [Option<(Rect, [f32; 4])>; 2],
+    rounds: [Option<crate::transform::Round>; 2],
 ) -> InlineUniforms {
-    let [(rect, radii), (outer, outer_radii)] =
-        rounds.map(|round| round.unwrap_or((Rect::ZERO, [0.0; 4])));
+    let [(rect, radii, shape), (outer, outer_radii, outer_shape)] =
+        rounds.map(|round| round.unwrap_or((Rect::ZERO, [0.0; 4], 1.0)));
     let words = [
         viewport[0],
         viewport[1],
@@ -7672,8 +7677,8 @@ pub(crate) fn view_uniforms(
         outer_radii[3],
         density[0],
         density[1],
-        1.0 / density[0],
-        1.0 / density[1],
+        shape,
+        outer_shape,
     ];
     let mut bytes = [0u8; 112];
     for (i, v) in words.into_iter().enumerate() {

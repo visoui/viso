@@ -306,7 +306,11 @@ fn uniform_clip(cmd: &DrawCommand, scale: f32) -> Option<RoundClip> {
     }
     let at = |i: usize| f32::from_ne_bytes(bytes[i..i + 4].try_into().expect("four bytes"));
     let quad = |i: usize| [at(i), at(i + 4), at(i + 8), at(i + 12)];
-    let clips = [(quad(32), quad(48)), (quad(64), quad(80))];
+    let shape = |i: usize| if bytes.len() >= i + 4 { at(i) } else { 1.0 };
+    let clips = [
+        (quad(32), quad(48), shape(104)),
+        (quad(64), quad(80), shape(108)),
+    ];
     (clips[0].0[2] > 0.0 || clips[1].0[2] > 0.0).then_some(RoundClip { clips, scale })
 }
 

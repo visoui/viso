@@ -84,6 +84,7 @@ fn analytic_shadow_lowering_is_frozen() {
             right_top: 6.0,
             right_bottom: 8.0,
             left_bottom: 2.0,
+            ..Corners::SHARP
         },
         offset: [1.5, -2.5],
         sigma: 3.0,

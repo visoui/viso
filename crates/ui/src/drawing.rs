@@ -293,6 +293,7 @@ impl Map {
                         right_top: c.right_top * k,
                         right_bottom: c.right_bottom * k,
                         left_bottom: c.left_bottom * k,
+                        ..c
                     },
                     b.widths,
                     b.colors,

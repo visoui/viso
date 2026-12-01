@@ -38,6 +38,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("radius", F4),
             ("border_width", F1),
             ("border_color", F4),
+            ("shape", F1),
         ],
         BuiltinShader::AnalyticEllipse | BuiltinShader::AnalyticCapsule => &[
             RECT[0],
@@ -76,6 +77,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask_size", F2),
             ("mask_radius", F4),
             ("turn", F2),
+            ("mask_shape", F1),
         ],
         BuiltinShader::GlyphRun | BuiltinShader::Mtsdf | BuiltinShader::GlyphCurves => &[
             RECT[0],
@@ -153,6 +155,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask", F4),
             ("mask_radius", F4),
             ("cover", F4),
+            ("mask_shape", F1),
         ],
         BuiltinShader::Path | BuiltinShader::Mesh => {
             &[("pos", F2), ("color", F4), ("edge", F1), ("extrude", F2)]
@@ -342,7 +345,8 @@ pub(super) struct Cx<'a> {
 /// convention, innermost first, `scale` target pixels a unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct RoundClip {
-    pub clips: [([f32; 4], [f32; 4]); 2],
+    /// Each clip's box, corner radii and corner shape.
+    pub clips: [([f32; 4], [f32; 4], f32); 2],
     pub scale: f32,
 }
 
@@ -352,13 +356,13 @@ impl RoundClip {
     #[inline]
     pub(super) fn cover(&self, px: [f32; 2]) -> f32 {
         let p = [px[0] / self.scale, px[1] / self.scale];
-        let keep = |(rect, radii): &([f32; 4], [f32; 4])| {
+        let keep = |&(rect, radii, shape): &([f32; 4], [f32; 4], f32)| {
             if rect[2] <= 0.0 {
                 return 1.0;
             }
             let half = [rect[2] * 0.5, rect[3] * 0.5];
             let center = [rect[0] + half[0], rect[1] + half[1]];
-            (0.5 - rrect_sdf(p, center, half, *radii) * self.scale).clamp(0.0, 1.0)
+            (0.5 - shaped_sdf(p, center, half, radii, shape) * self.scale).clamp(0.0, 1.0)
         };
         keep(&self.clips[0]).min(keep(&self.clips[1]))
     }
@@ -612,12 +616,12 @@ pub(super) fn draw(
             shade(cx, out, clip, |p| paint.at(box_sdf(p, center, half, k)));
         }
         BuiltinShader::AnalyticRRect => {
-            let (pos, size, radii) = (i.f2(0), i.f2(1), i.f4(3));
+            let (pos, size, radii, shape) = (i.f2(0), i.f2(1), i.f4(3), i.f1(6));
             let half = [size[0] * 0.5, size[1] * 0.5];
             let center = [pos[0] + half[0], pos[1] + half[1]];
             let paint = Paint::of(i.f4(2), i.f1(4), i.f4(5), cx.aa());
             shade(cx, out, clip, |p| {
-                paint.at(rrect_sdf(p, center, half, radii))
+                paint.at(shaped_sdf(p, center, half, radii, shape))
             });
         }
         BuiltinShader::AnalyticEllipse => {
@@ -659,7 +663,7 @@ pub(super) fn draw(
                 tint[2] * tint[3],
                 tint[3],
             ];
-            let (mask_pos, mask_size, radius) = (i.f2(5), i.f2(6), i.f4(7));
+            let (mask_pos, mask_size, radius, shape) = (i.f2(5), i.f2(6), i.f4(7), i.f1(9));
             let masked = radius.iter().any(|&r| r > 0.0);
             let half = [mask_size[0] * 0.5, mask_size[1] * 0.5];
             let center = [mask_pos[0] + half[0], mask_pos[1] + half[1]];
@@ -682,7 +686,7 @@ pub(super) fn draw(
                 };
                 // The mask's AA ramp is the shader's `aa_factor`.
                 let cov = if masked {
-                    (0.5 - rrect_sdf(p, center, half, radius) * ramp).clamp(0.0, 1.0)
+                    (0.5 - shaped_sdf(p, center, half, radius, shape) * ramp).clamp(0.0, 1.0)
                 } else {
                     1.0
                 };
@@ -1422,7 +1426,7 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
         (i.u1(1), i.u1(2) & 0xff, i.f4(3), i.f1(4), i.u1(5));
     let (g0, g1) = ([points[0], points[1]], [points[2], points[3]]);
     let (color0, color1) = (i.f4(6), i.f4(7));
-    let (mask, radius) = (i.f4(8), i.f4(9));
+    let (mask, radius, shape) = (i.f4(8), i.f4(9), i.f1(11));
     let (mask_pos, mask_size) = ([mask[0], mask[1]], [mask[2], mask[3]]);
     let masked = radius.iter().any(|&r| r > 0.0);
     let slot = i.f4(10);
@@ -1462,7 +1466,8 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             let d = (m[0] * m[0] + m[1] * m[1]).sqrt() + q[0].max(q[1]).min(0.0);
             let mut cov = (0.5 - d * aa).clamp(0.0, 1.0);
             if masked {
-                cov *= (0.5 - rrect_sdf(p, mask_center, mask_half, radius) * aa).clamp(0.0, 1.0);
+                cov *= (0.5 - shaped_sdf(p, mask_center, mask_half, radius, shape) * aa)
+                    .clamp(0.0, 1.0);
             }
             if let Some(round) = &cx.clip {
                 cov *= round.cover([x as f32 + 0.5, y as f32 + 0.5]);
@@ -1795,6 +1800,14 @@ fn box_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], k: f32) -> f32 {
 /// Signed distance to a rounded box with a radius per corner (left-top,
 /// right-top, right-bottom, left-bottom), picked by the sample's quadrant.
 fn rrect_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], radii: [f32; 4]) -> f32 {
+    shaped_sdf(p, center, half, radii, 1.0)
+}
+
+/// Signed distance to a box with a radius per corner (left-top, right-top,
+/// right-bottom, left-bottom), picked by the sample's quadrant, its corners
+/// curving to the corner shape parameter `shape`: the
+/// shader's `box_sdf`.
+fn shaped_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], radii: [f32; 4], shape: f32) -> f32 {
     let d = [p[0] - center[0], p[1] - center[1]];
     let r = if d[0] < 0.0 {
         if d[1] < 0.0 { radii[0] } else { radii[3] }
@@ -1803,7 +1816,40 @@ fn rrect_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], radii: [f32; 4]) -> 
     } else {
         radii[2]
     };
-    box_sdf(p, center, half, (2.0 * r).min(half[0].min(half[1])))
+    let k = (2.0 * r).min(half[0].min(half[1]));
+    if shape != 1.0 && k > 0.0 {
+        let q = [d[0].abs() - (half[0] - k), d[1].abs() - (half[1] - k)];
+        if shape < 0.0 {
+            let o = [q[0] - k, q[1] - k];
+            let past = [o[0].max(0.0), o[1].max(0.0)];
+            let sharp = (past[0] * past[0] + past[1] * past[1]).sqrt() + o[0].max(o[1]).min(0.0);
+            let a = [(1.0 - q[0] / k).max(0.0), (1.0 - q[1] / k).max(0.0)];
+            return sharp.max(-corner_curve(a, -shape) * k);
+        }
+        if q[0] > 0.0 && q[1] > 0.0 {
+            return corner_curve([q[0] / k, q[1] / k], shape) * k;
+        }
+    }
+    box_sdf(p, center, half, k)
+}
+
+/// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+/// (the superellipse `x^n + y^n = 1`, `n = 2^k`), `a` from the curve's
+/// center in radii, neither part negative; negative inside: the shader's
+/// `corner_curve`, its curve's value over its slope.
+fn corner_curve(a: [f32; 2], k: f32) -> f32 {
+    let n = k.min(8.0).exp2();
+    let m = a[0].max(a[1]).max(0.000_001);
+    let lb = [
+        (a[0] / m).max(0.000_001).log2(),
+        (a[1] / m).max(0.000_001).log2(),
+    ];
+    let lr = ((n * lb[0]).exp2() + (n * lb[1]).exp2()).log2() / n;
+    let g = [
+        ((n - 1.0) * (lb[0] - lr)).exp2(),
+        ((n - 1.0) * (lb[1] - lr)).exp2(),
+    ];
+    (m * lr.exp2() - 1.0) / (g[0] * g[0] + g[1] * g[1]).sqrt().max(0.000_001)
 }
 
 /// The polynomial smooth minimum of `a` and `b`, blending within `k`.

@@ -133,6 +133,7 @@ fn every_shape_has_its_own_primitive() {
                 right_top: 2.0,
                 right_bottom: 8.0,
                 left_bottom: 2.0,
+                ..Corners::SHARP
             },
             border: Border::NONE,
         }),

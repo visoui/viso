@@ -99,6 +99,7 @@ pub(crate) fn handle_shape(end: SelectionEnd, stem: Rect, view: Rect) -> Option<
                     right_top: 0.0,
                     right_bottom: round,
                     left_bottom: round,
+                    ..Corners::SHARP
                 },
             ),
             SelectionEnd::End => (
@@ -108,6 +109,7 @@ pub(crate) fn handle_shape(end: SelectionEnd, stem: Rect, view: Rect) -> Option<
                     right_top: round,
                     right_bottom: round,
                     left_bottom: round,
+                    ..Corners::SHARP
                 },
             ),
         };

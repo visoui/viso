@@ -41,7 +41,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -105,44 +106,81 @@ static inline float box_sdf(float2 p, float2 center, float2 half_ext, float k) {
 
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
     float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
     return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -165,7 +203,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
         float4 border = float4(border_color.rgb * border_color.a, border_color.a);
         src = fill * inner + (border + fill * (1.0 - border_color.a)) * (fill_cov - inner);
     }
-    return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -185,6 +223,7 @@ struct InstanceIn {
     packed_float2 mask_size;
     packed_float4 mask_radius;
     packed_float2 turn;
+    float mask_shape;
 };
 
 struct Uniforms {
@@ -196,7 +235,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -207,6 +247,7 @@ struct VOut {
     float2 mask_center;
     float2 mask_half;
     float4 mask_radius;    // lt, rt, rb, lb; all 0 = unmasked
+    float mask_shape [[flat]];      // the mask's corner shape
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -241,63 +282,87 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
     out.mask_half = float2(inst.mask_size) * 0.5;
     out.mask_radius = float4(inst.mask_radius);
+    out.mask_shape = inst.mask_shape;
     return out;
 }
 
-// Signed distance to a rounded box with an independent radius per corner
-// (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
-// inside; the radius convention is the Quad's.
-static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 radii) {
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+}
+
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-
-// Device pixels one unit of the draw's own coordinates spans across the
-// target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
-    float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
-    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}
-
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
     if (rect.z <= 0.0) {
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
-    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
-                        : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
-    float2 q = abs(d) - (half_ext - k);
-    float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -316,10 +381,10 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float4 r = in.mask_radius;
     float cov = 1.0;
     if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
-        float d = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
+        float d = rounded_sdf(in.local, in.mask_center, in.mask_half, r, in.mask_shape);
         cov = clamp(0.5 - d * aa, 0.0, 1.0);
     }
-    return texel * (t * (cov * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));
+    return texel * (t * (cov * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));
 }
 "##;
 
@@ -352,7 +417,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -405,35 +471,71 @@ static inline float ink_coverage(float cov, float3 ink) {
     return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -444,7 +546,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     // is exact per-pixel coverage. Modulate the run color by it, premultiplied.
     float cov = ink_coverage(tex.sample(samp, in.uv).r, in.color.rgb);
     float a = in.color.a * cov;
-    return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -479,7 +581,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -517,12 +620,12 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     // `view_aa` reads it.
     float2 ax = float2(u.axis_x);
     float2 ay = float2(u.axis_y);
-    float4 dn = float4(u.density);
-    float2 gx = float2(ay.y, -ax.y) * dn.z;
-    float2 gy = float2(-ay.x, ax.x) * dn.w;
+    float2 dn = 1.0 / float2(u.density);
+    float2 gx = float2(ay.y, -ax.y) * dn.x;
+    float2 gy = float2(-ay.x, ax.x) * dn.y;
     float px_per_pt = abs(ax.x * ay.y - ax.y * ay.x) * rsqrt(0.5 * (dot(gx, gx) + dot(gy, gy)));
     float grow = min(inst.grow * px_per_pt, 0.3);
-    at.y = at.y - grow * dn.w;
+    at.y = at.y - grow * dn.y;
     float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
                         1.0 - at.y / vp.y * 2.0);
 
@@ -547,35 +650,71 @@ static inline float ink_coverage(float cov, float3 ink) {
     return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -608,7 +747,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float reach = (abs(g.x) + abs(g.y)) * rsqrt(max(dot(g, g), 1e-20));
     float cov = ink_coverage(clamp(d + 0.5 + in.grow * reach, 0.0, 1.0), in.color.rgb);
     float a = in.color.a * cov;
-    return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -633,7 +772,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -664,35 +804,71 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     return out;
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 // The premultiplied color `c` drawn at pixel `p`, moved by under half a level
@@ -723,7 +899,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float store = floor(in.color.a * 0.5 + 0.25);
     float cov = clamp(in.edge, 0.0, 1.0);
     float a = (in.color.a - 2.0 * store) * cov;
-    float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
     if (store > 0.5) {
         color = dither(color, in.position.xy, uint(store));
     }
@@ -749,6 +925,7 @@ struct InstanceIn {
     packed_float4 radius;
     float border_width;
     packed_float4 border_color;
+    float shape;
 };
 
 struct Uniforms {
@@ -760,7 +937,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -772,6 +950,7 @@ struct VOut {
     float border_width;
     float4 color;
     float4 border_color;
+    float shape [[flat]];         // the corners' shape
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -807,72 +986,92 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.border_width = inst.border_width;
     out.color = float4(inst.color);
     out.border_color = float4(inst.border_color);
+    out.shape = inst.shape;
     return out;
 }
 
-// Signed distance to a rounded box with an independent radius per corner
-// (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
-// inside. The active corner's radius is selected by the sample's quadrant, then
-// clamped to the box (a radius cannot exceed the smaller full extent).
-// `half_ext` is the box's half-extents. (Do not name it `half` — that is a
-// reserved MSL type name, the 16-bit float.)
-static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 radii) {
+// Device pixels one unit of the draw's own coordinates spans across the
+// target: the root mean square of how far a unit moves per pixel, which the
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
+    float det = ax.x * ay.y - ax.y * ay.x;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
+    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
+}
+
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
-    // Quadrant select: x<0 picks a left corner, y<0 picks a top corner.
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
-
-// Device pixels one unit of the draw's own coordinates spans across the
-// target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
-    float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
-    return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
-}
-
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
     if (rect.z <= 0.0) {
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
-    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
-                        : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
-    float2 q = abs(d) - (half_ext - k);
-    float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
                               constant Uniforms& u [[buffer(0)]]) {
-    float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
+    float d = rounded_sdf(in.local, in.center, in.half_size, in.radius, in.shape);
 
     // Coverage: a ramp one device pixel wide, centred on the edge.
     float aa = view_aa(u.axis_x, u.axis_y, u.density);
@@ -887,7 +1086,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
         float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
         src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
     }
-    return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -914,7 +1113,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -974,44 +1174,81 @@ static inline float ellipse_sdf(float2 p, float2 center, float2 radii) {
 
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
     float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
     return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -1031,7 +1268,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
         float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
         src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
     }
-    return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -1060,7 +1297,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -1123,44 +1361,81 @@ static inline float capsule_sdf(float2 p, float2 center, float2 half_ext) {
 
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
     float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
     return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -1180,7 +1455,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
         float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
         src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
     }
-    return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -1216,7 +1491,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -1313,44 +1589,81 @@ static inline float capped_segment_sdf(float2 p, float2 a, float2 b, float hw, f
 
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
     float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
     return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -1378,7 +1691,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
         float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
         src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
     }
-    return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;
 
@@ -1406,6 +1719,7 @@ struct InstanceIn {
     packed_float4 mask;
     packed_float4 mask_radius;
     packed_float4 cover;
+    float mask_shape;
 };
 
 struct Uniforms {
@@ -1417,7 +1731,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -1438,6 +1753,7 @@ struct VOut {
     float2 mask_center;
     float2 mask_half;
     float4 mask_radius;    // lt, rt, rb, lb; all 0 = unmasked
+    float mask_shape [[flat]];      // the mask's corner shape
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -1480,6 +1796,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_center = mask.xy + mask.zw * 0.5;
     out.mask_half = mask.zw * 0.5;
     out.mask_radius = float4(inst.mask_radius);
+    out.mask_shape = inst.mask_shape;
     float4 cover = float4(inst.cover);
     out.cover_uv = cover.xy + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover.zw;
     out.covered = cover.z > 0.0 ? 1u : 0u;
@@ -1519,19 +1836,6 @@ static inline float gradient_extend(uint mode, float t) {
     return clamp(t, 0.0, 1.0);
 }
 
-// Signed distance to a rounded box with an independent radius per corner
-// (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
-// inside; the radius convention is the Quad's.
-static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 radii) {
-    float2 d = p - center;
-    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
-                        : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
-    float2 q = abs(d) - (half_ext - k);
-    float2 mx = max(q, float2(0.0));
-    return length(mx) + min(max(q.x, q.y), 0.0) - k;
-}
-
 
 
 // The premultiplied color `c` drawn at pixel `p`, moved by under half a level
@@ -1557,44 +1861,81 @@ static inline float4 dither(float4 c, float2 p, uint store) {
 
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
     float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
     return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -1614,7 +1955,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     // antialiased over one device pixel; without one every sample is in.
     float4 r = in.mask_radius;
     if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
-        float md = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
+        float md = rounded_sdf(in.local, in.mask_center, in.mask_half, r, in.mask_shape);
         cov = cov * clamp(0.5 - md * aa, 0.0, 1.0);
     }
     // A path's coverage, from its slot of the coverage page.
@@ -1633,7 +1974,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
 
     // Modulate the premultiplied gradient color by the edge coverage, then
     // dither it for a target that bands.
-    float4 color = grad * (cov * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
+    float4 color = grad * (cov * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
     uint store = in.extend >> 8u;
     if (store != 0u) {
         color = dither(color, in.position.xy, store);
@@ -1671,7 +2012,8 @@ struct Uniforms {
     packed_float4 clip_radii;
     packed_float4 outer_rect;
     packed_float4 outer_radii;
-    packed_float4 density;
+    packed_float2 density;
+    packed_float2 clip_shapes;
 };
 
 struct VOut {
@@ -1781,44 +2123,81 @@ static inline float erf_approx(float x) {
 
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
     float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
     return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }
 
 fragment float4 fragment_main(VOut in [[stage_in]],
@@ -1860,6 +2239,6 @@ fragment float4 fragment_main(VOut in [[stage_in]],
 
     // Premultiplied source-over.
     float fa = in.color.a * cov;
-    return float4(in.color.rgb * fa, fa) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+    return float4(in.color.rgb * fa, fa) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 }
 "##;

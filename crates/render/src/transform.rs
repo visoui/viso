@@ -70,19 +70,25 @@ impl Space {
 }
 
 /// A rounded clip draws keep to in their pass: its box and corner radii as
-/// painted, in the pass's space, the root it was opened in, and the rounded
-/// clip around it in the same pass or `NO_ROUND`.
+/// painted, in the pass's space, the shape of its corners, the root it was
+/// opened in, and the rounded clip around it in the same pass or
+/// `NO_ROUND`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RoundLink {
     parent: u32,
     slot: u32,
     rect: Rect,
     radii: [f32; 4],
+    shape: f32,
 }
 
+/// A rounded clip as draws keep to it: its box, its corner radii and the
+/// [`CornerShape`](crate::CornerShape) parameter of its corners.
+pub(crate) type Round = (Rect, [f32; 4], f32);
+
 /// A rounded clip's interning key: its parent, its root and the bits of its
-/// box and radii.
-type RoundKey = (u32, u32, [u32; 4], [u32; 4]);
+/// box, radii and corner shape.
+type RoundKey = (u32, u32, [u32; 4], [u32; 4], u32);
 
 /// What [`Renderer::set_transforms`](crate::Renderer::set_transforms) did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,10 +287,22 @@ impl Transforms {
     /// `radii`, opened inside rounded clip `parent` in the innermost open
     /// root. Interned, so siblings under equal clips share one and their
     /// draws still batch.
-    pub(crate) fn open_round(&mut self, parent: u32, rect: Rect, radii: [f32; 4]) -> u32 {
+    pub(crate) fn open_round(
+        &mut self,
+        parent: u32,
+        rect: Rect,
+        radii: [f32; 4],
+        shape: f32,
+    ) -> u32 {
         debug_assert!(self.can_open_round(parent));
         let slot = self.slot();
-        let key = (parent, slot, rect_bits(rect), radii.map(f32::to_bits));
+        let key = (
+            parent,
+            slot,
+            rect_bits(rect),
+            radii.map(f32::to_bits),
+            shape.to_bits(),
+        );
         if let Some(&round) = self.rounds_interned.get(&key) {
             return round;
         }
@@ -294,6 +312,7 @@ impl Transforms {
             slot,
             rect,
             radii,
+            shape,
         });
         self.rounds_interned.insert(key, round);
         round
@@ -312,23 +331,23 @@ impl Transforms {
     /// The rounded clips draws in `space` keep to, innermost first: each
     /// one's box where its root's place puts it now when `moves`, else as
     /// painted, and its radii.
-    pub(crate) fn rounds(&self, space: Space, moves: bool) -> [Option<(Rect, [f32; 4])>; 2] {
+    pub(crate) fn rounds(&self, space: Space, moves: bool) -> [Option<Round>; 2] {
         let at = |round: u32| {
             let link = self.rounds.get(round as usize)?;
             if !(moves && self.displaced) {
-                return Some((link, link.rect, link.radii));
+                return Some((link, (link.rect, link.radii, link.shape)));
             }
             let place = self.place(link.slot);
             let radii = link.radii.map(|r| r * place.a);
-            Some((link, link.rect.transform_bounds(&place), radii))
+            Some((
+                link,
+                (link.rect.transform_bounds(&place), radii, link.shape),
+            ))
         };
-        let Some((inner, rect, radii)) = at(space.round) else {
+        let Some((inner, round)) = at(space.round) else {
             return [None; 2];
         };
-        [
-            Some((rect, radii)),
-            at(inner.parent).map(|(_, rect, radii)| (rect, radii)),
-        ]
+        [Some(round), at(inner.parent).map(|(_, round)| round)]
     }
 
     /// Take the roots' places now.
@@ -462,7 +481,7 @@ mod tests {
         t.push(0, false);
         t.scissor();
         let chain = t.open_clip(NO_CHAIN, Some(viewport), rect(10.0, 10.0, 20.0, 20.0));
-        let round = t.open_round(NO_ROUND, rect(10.0, 10.0, 20.0, 20.0), [4.0; 4]);
+        let round = t.open_round(NO_ROUND, rect(10.0, 10.0, 20.0, 20.0), [4.0; 4], 1.0);
         let space = t.space(chain, round);
         t.pop();
         t.finish_frame(false);
@@ -470,7 +489,7 @@ mod tests {
         assert_eq!(t.set(&[zoom]), TransformUpdate::Moved, "no upload");
         let rect_now = rect(10.0, 10.0, 20.0, 20.0).transform_bounds(&zoom);
         assert_eq!(t.clip(space, None), Some(rect_now.intersect(viewport)));
-        assert_eq!(t.rounds(space, true)[0], Some((rect_now, [12.0; 4])));
+        assert_eq!(t.rounds(space, true)[0], Some((rect_now, [12.0; 4], 1.0)));
 
         // Stretched, a round corner is no longer round.
         let stretched = Affine2::scale(3.0, 2.0);

@@ -123,6 +123,7 @@ fn scaled(prims: &[Primitive], s: f32) -> Vec<Primitive> {
         right_top: c.right_top * s,
         right_bottom: c.right_bottom * s,
         left_bottom: c.left_bottom * s,
+        ..c
     };
     prims
         .iter()

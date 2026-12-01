@@ -20,8 +20,8 @@ use viso_math::Insets;
 use crate::cuts::{CutBytes, CutKey, Cuts, Fold};
 use crate::gradient_lut::LutKey;
 use crate::primitive::{
-    AnalyticRRect, Border, Corners, GradientKind, GradientPaint, LineDash, LineMesh, LineVertex,
-    MeshPlace, Rect, Rgba,
+    AnalyticRRect, Border, CornerShape, Corners, GradientKind, GradientPaint, LineDash, LineMesh,
+    LineVertex, MeshPlace, Rect, Rgba,
 };
 
 /// How far a corner's chords may stray from its curve, in device pixels;
@@ -235,6 +235,8 @@ struct Corner {
     split: f32,
     /// How many chords a quarter turn of its curve is cut into.
     steps: f32,
+    /// The shape its curves take.
+    shape: CornerShape,
     /// How far out, as a share of a curve's radius, its stations sit from
     /// the curve: half a chord's sagitta.
     bulge: f32,
@@ -338,27 +340,21 @@ impl Corner {
                 h: half,
             };
         }
-        let (sin, cos) = theta.sin_cos();
+        let (u, g) = self.curve(theta);
         let [rx, ry] = self.r;
-        // The curve's ends meet the straight sides where they lie.
-        let out = if theta <= 0.0 || theta >= FRAC_PI_2 {
-            1.0
-        } else {
-            1.0 + self.bulge
-        };
         let o = [
-            self.c[0] - sx * rx * (1.0 - out * cos),
-            self.c[1] - sy * ry * (1.0 - out * sin),
+            self.c[0] - sx * rx * (1.0 - u[0]),
+            self.c[1] - sy * ry * (1.0 - u[1]),
         ];
-        let mut no = unit([sx * cos / rx, sy * sin / ry]);
+        let mut no = unit([sx * g[0] / rx, sy * g[1] / ry]);
         let [irx, iry] = self.ir;
         let (i, mut ni) = if irx > 0.0 {
             (
                 [
-                    self.c[0] - sx * (wx + irx * (1.0 - out * cos)),
-                    self.c[1] - sy * (wy + iry * (1.0 - out * sin)),
+                    self.c[0] - sx * (wx + irx * (1.0 - u[0])),
+                    self.c[1] - sy * (wy + iry * (1.0 - u[1])),
                 ],
-                unit([sx * cos / irx, sy * sin / iry]),
+                unit([sx * g[0] / irx, sy * g[1] / iry]),
             )
         } else {
             ([self.c[0] - sx * wx, self.c[1] - sy * wy], [sx, sy])
@@ -381,6 +377,36 @@ impl Corner {
             mo: [no[0] * ext, no[1] * ext],
             mi: [-ni[0] * ext, -ni[1] * ext],
             h,
+        }
+    }
+
+    /// Where turn `theta` lies on the corner's curve, from the curve's
+    /// center in radii, and the way out of the box there before the radii
+    /// scale it. A round curve's stations sit half a chord's sagitta out
+    /// but for its ends, which meet the straight sides where they lie; a
+    /// shaped one is the superellipse of its parameter, turned inside out
+    /// about the corner's square when concave.
+    fn curve(&self, theta: f32) -> ([f32; 2], [f32; 2]) {
+        let (sin, cos) = theta.sin_cos();
+        let (sin, cos) = (sin.max(0.0), cos.max(0.0));
+        let k = self.shape.k();
+        if self.shape.is_round() {
+            let out = if theta <= 0.0 || theta >= FRAC_PI_2 {
+                1.0
+            } else {
+                1.0 + self.bulge
+            };
+            return ([out * cos, out * sin], [cos, sin]);
+        }
+        let n = k.abs().exp2();
+        let e = 2.0 / n;
+        let slope = |v: f32| v.powf(n - 1.0);
+        if k < 0.0 {
+            let v = [sin.powf(e), cos.powf(e)];
+            ([1.0 - v[0], 1.0 - v[1]], [slope(v[0]), slope(v[1])])
+        } else {
+            let u = [cos.powf(e), sin.powf(e)];
+            (u, [slope(u[0]), slope(u[1])])
         }
     }
 
@@ -421,9 +447,17 @@ fn corners(b: &BoxBorder, w: Insets, scale: f32, painted: bool) -> [Corner; 4] {
     let (x0, y0) = (-f * w.left, -f * w.top);
     let (x1, y1) = (b.rect.w + f * w.right, b.rect.h + f * w.bottom);
     let n = b.radius.normalized(b.rect.w, b.rect.h);
-    // A corner rounds as the box's fill does.
+    // A corner rounds as the box's fill does; a square one is sharp.
     let cap = 0.5 * b.rect.w.min(b.rect.h);
-    let rounded = |r: f32| (2.0 * r).min(cap).max(0.0);
+    let shape = n.shape;
+    let square = shape == CornerShape::SQUARE;
+    let rounded = |r: f32| {
+        if square {
+            0.0
+        } else {
+            (2.0 * r).min(cap).max(0.0)
+        }
+    };
     [
         ([x0, y0], [-1.0, -1.0], n.left_top, [w.left, w.top]),
         ([x1, y0], [1.0, -1.0], n.right_top, [w.right, w.top]),
@@ -454,7 +488,10 @@ fn corners(b: &BoxBorder, w: Insets, scale: f32, painted: bool) -> [Corner; 4] {
             } else {
                 0.0
             };
-            arc_steps(r[0].max(r[1]) * scale, painted, half)
+            // A shaped curve bends harder than a round one somewhere along
+            // it: twice the chords.
+            let more = if shape.is_round() { 1.0 } else { 2.0 };
+            (arc_steps(r[0].max(r[1]) * scale, painted, half) * more).min(MAX_ARC_STEPS)
         } else {
             0.0
         };
@@ -471,6 +508,7 @@ fn corners(b: &BoxBorder, w: Insets, scale: f32, painted: bool) -> [Corner; 4] {
             w: wd,
             split,
             steps,
+            shape,
             bulge,
         }
     })
@@ -737,6 +775,7 @@ impl CutKey for StripKey {
         h.add(b.style as u32 | (b.align as u32) << 4 | u32::from(b.dash.is_some()) << 8);
         h.floats(&[b.rect.x, b.rect.y, b.rect.w, b.rect.h]);
         h.floats(&b.radius.to_array());
+        h.floats(&[b.radius.shape.k()]);
         h.floats(&[b.widths.top, b.widths.right, b.widths.bottom, b.widths.left]);
         for c in &b.colors {
             h.floats(&[c.r, c.g, c.b, c.a]);

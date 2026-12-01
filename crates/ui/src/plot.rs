@@ -950,6 +950,7 @@ fn paint_bar(
             right_top: r,
             right_bottom: 0.0,
             left_bottom: 0.0,
+            ..Corners::SHARP
         }
     } else {
         Corners {
@@ -957,6 +958,7 @@ fn paint_bar(
             right_top: 0.0,
             right_bottom: r,
             left_bottom: r,
+            ..Corners::SHARP
         }
     };
     out.push(Primitive::AnalyticRRect(AnalyticRRect {

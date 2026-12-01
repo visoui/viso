@@ -291,7 +291,8 @@ pub const VIEW_UNIFORMS: &[IrField] = &[
     IrField::new("clip_radii", IrType::F32X4),
     IrField::new("outer_rect", IrType::F32X4),
     IrField::new("outer_radii", IrType::F32X4),
-    IrField::new("density", IrType::F32X4),
+    IrField::new("density", IrType::F32X2),
+    IrField::new("clip_shapes", IrType::F32X2),
 ];
 
 /// The helper the built-ins that antialias their own edges read their AA
@@ -301,12 +302,13 @@ macro_rules! view_aa_helper {
         "\
 // Device pixels one unit of the draw's own coordinates spans across the
 // target: the root mean square of how far a unit moves per pixel, which the
-// place (`ax`, `ay`) and the target's `density` fix for the whole draw. A
-// sample at signed distance `d` is covered `0.5 - d * aa`.
-static inline float view_aa(float2 ax, float2 ay, float4 density) {
+// place (`ax`, `ay`) and the target's `density` (pixels a unit on each
+// axis) fix for the whole draw. A sample at signed distance `d` is covered
+// `0.5 - d * aa`.
+static inline float view_aa(float2 ax, float2 ay, float2 density) {
     float det = ax.x * ay.y - ax.y * ay.x;
-    float2 dx = float2(ay.y, -ax.y) * density.z;
-    float2 dy = float2(-ay.x, ax.x) * density.w;
+    float2 dx = float2(ay.y, -ax.y) / density.x;
+    float2 dy = float2(-ay.x, ax.x) / density.y;
     return abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }"
     };
@@ -344,35 +346,71 @@ static inline float4 dither(float4 c, float2 p, uint store) {
 macro_rules! clip_helper {
     () => {
         "\
-// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
-// with corner `radii` keeps, antialiased over `aa` samples a unit; a clip of
-// no width keeps all of it. The radius convention is the Quad's.
-static inline float clip_keep(float2 p, float4 rect, float4 radii, float aa) {
-    if (rect.z <= 0.0) {
-        return 1.0;
-    }
-    float2 half_ext = rect.zw * 0.5;
-    float2 d = p - (rect.xy + half_ext);
+// How far, in radii, `a` lies outside the convex corner curve of shape `k`
+// (the superellipse x^n + y^n = 1, n = 2^k), `a` from the curve's center in
+// radii, neither part negative; negative inside. The curve's own value over
+// its slope, so it is a distance near the curve; worked on the larger part,
+// so no power underflows.
+static inline float corner_curve(float2 a, float k) {
+    float n = exp2(min(k, 8.0));
+    float m = max(max(a.x, a.y), 0.000001);
+    float2 lb = log2(max(a / m, float2(0.000001)));
+    float lr = log2(exp2(n * lb.x) + exp2(n * lb.y)) / n;
+    float2 g = exp2((n - 1.0) * (lb - lr));
+    return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
+}
+
+// Signed distance to a box at `center`, `half_ext` from it each way, its
+// corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
+// to curves of shape `shape`; negative inside. A corner draws as far round
+// as twice its radius, up to half the shorter side. (Do not name the half
+// extents `half`: that is a reserved MSL type name, the 16-bit float.)
+static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
     float k = min(2.0 * r, min(half_ext.x, half_ext.y));
     float2 q = abs(d) - (half_ext - k);
+    if (shape != 1.0 && k > 0.0) {
+        // A concave corner is the sharp box less the convex curve's inside
+        // about the box's corner, which reaches past the corner's square to
+        // the sides it meets.
+        if (shape < 0.0) {
+            float2 o = q - k;
+            float sharp = length(max(o, float2(0.0))) + min(max(o.x, o.y), 0.0);
+            return max(sharp, -corner_curve(max(1.0 - q / k, float2(0.0)), -shape) * k);
+        }
+        if (q.x > 0.0 && q.y > 0.0) {
+            return corner_curve(q / k, shape) * k;
+        }
+    }
     float2 mx = max(q, float2(0.0));
-    float sd = length(mx) + min(max(q.x, q.y), 0.0) - k;
-    return clamp(0.5 - sd * aa, 0.0, 1.0);
+    return length(mx) + min(max(q.x, q.y), 0.0) - k;
+}
+
+// How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
+// with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
+// a unit; a clip of no width keeps all of it.
+static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, float aa) {
+    if (rect.z <= 0.0) {
+        return 1.0;
+    }
+    float2 half_ext = rect.zw * 0.5;
+    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
-// antialiased over one device pixel: `density` (pixels per unit, then units
-// per pixel) takes it to the clips' units. A draw with neither keeps every
-// sample.
-static inline float clip_cover(float2 frag, float4 density, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
+// antialiased over one device pixel: `density` (pixels a unit on each axis)
+// takes it to the clips' units, `shapes` their corners' shapes. A draw with
+// neither keeps every sample.
+static inline float clip_cover(float2 frag, float2 density, float2 shapes, float4 rect, float4 radii, float4 outer, float4 outer_radii) {
     if (rect.z <= 0.0 && outer.z <= 0.0) {
         return 1.0;
     }
-    float2 p = frag * density.zw;
-    float aa = rsqrt(0.5 * dot(density.zw, density.zw));
-    return min(clip_keep(p, rect, radii, aa), clip_keep(p, outer, outer_radii, aa));
+    float2 units = 1.0 / density;
+    float2 p = frag * units;
+    float aa = rsqrt(0.5 * dot(units, units));
+    return min(clip_keep(p, rect, radii, shapes.x, aa), clip_keep(p, outer, outer_radii, shapes.y, aa));
 }"
     };
 }
@@ -538,6 +576,7 @@ pub fn image_ir() -> ShaderIr {
         IrField::new("mask_size", IrType::F32X2),
         IrField::new("mask_radius", IrType::F32X4),
         IrField::new("turn", IrType::F32X2),
+        IrField::new("mask_shape", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -552,6 +591,12 @@ pub fn image_ir() -> ShaderIr {
             IrType::F32X4,
             "",
             "lt, rt, rb, lb; all 0 = unmasked",
+        ),
+        Varying::new(
+            "mask_shape",
+            IrType::F32,
+            " [[flat]]",
+            "the mask's corner shape",
         ),
     ];
     ShaderIr {
@@ -1077,6 +1122,7 @@ pub fn analytic_rrect_ir() -> ShaderIr {
         IrField::new("radius", IrType::F32X4),
         IrField::new("border_width", IrType::F32),
         IrField::new("border_color", IrType::F32X4),
+        IrField::new("shape", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -1103,6 +1149,7 @@ pub fn analytic_rrect_ir() -> ShaderIr {
         Varying::new("border_width", IrType::F32, "", ""),
         Varying::new("color", IrType::F32X4, "", ""),
         Varying::new("border_color", IrType::F32X4, "", ""),
+        Varying::new("shape", IrType::F32, " [[flat]]", "the corners' shape"),
     ];
     ShaderIr {
         kind: PrimitiveKind::AnalyticRRect,
@@ -1376,6 +1423,7 @@ pub fn gradient_ir() -> ShaderIr {
         IrField::new("mask", IrType::F32X4),
         IrField::new("mask_radius", IrType::F32X4),
         IrField::new("cover", IrType::F32X4),
+        IrField::new("mask_shape", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -1420,6 +1468,12 @@ pub fn gradient_ir() -> ShaderIr {
             IrType::F32X4,
             "",
             "lt, rt, rb, lb; all 0 = unmasked",
+        ),
+        Varying::new(
+            "mask_shape",
+            IrType::F32,
+            " [[flat]]",
+            "the mask's corner shape",
         ),
     ];
     ShaderIr {
@@ -3917,7 +3971,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(border_color.rgb * border_color.a, border_color.a);
     src = fill * inner + (border + fill * (1.0 - border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 /// The device pixels a unit of the draw spans (`view_aa`, inlined: helpers
 /// follow the vertex entry) and the depth of the draw's quad `iid`: exact,
@@ -3939,8 +3993,8 @@ float k = min(2.0 * inst.radius, min(half_size.x, half_size.y));
 float2 ax = float2(u.axis_x);
 float2 ay = float2(u.axis_y);
 float det = ax.x * ay.y - ax.y * ay.x;
-float2 dx = float2(ay.y, -ax.y) * u.density.z;
-float2 dy = float2(-ay.x, ax.x) * u.density.w;
+float2 dx = float2(ay.y, -ax.y) / u.density.x;
+float2 dy = float2(-ay.x, ax.x) / u.density.y;
 float aa = abs(det) * rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 
 // Its depth: whole numbers below 2^24 are exact, so the core and the edge
@@ -4080,35 +4134,13 @@ out.radius = float4(inst.radius);
 out.border_width = inst.border_width;
 out.color = float4(inst.color);
 out.border_color = float4(inst.border_color);
+out.shape = inst.shape;
 return out;";
 
-const ANALYTIC_RRECT_HELPERS: &str = concat!(
-    "\
-// Signed distance to a rounded box with an independent radius per corner
-// (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
-// inside. The active corner's radius is selected by the sample's quadrant, then
-// clamped to the box (a radius cannot exceed the smaller full extent).
-// `half_ext` is the box's half-extents. (Do not name it `half` — that is a
-// reserved MSL type name, the 16-bit float.)
-static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 radii) {
-    float2 d = p - center;
-    // Quadrant select: x<0 picks a left corner, y<0 picks a top corner.
-    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
-                        : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
-    float2 q = abs(d) - (half_ext - k);
-    float2 mx = max(q, float2(0.0));
-    return length(mx) + min(max(q.x, q.y), 0.0) - k;
-}
-",
-    "\n\n",
-    view_aa_helper!(),
-    "\n\n",
-    clip_helper!()
-);
+const ANALYTIC_RRECT_HELPERS: &str = concat!(view_aa_helper!(), "\n\n", clip_helper!());
 
 const ANALYTIC_RRECT_FRAGMENT_BODY: &str = "\
-float d = rrect_sdf(in.local, in.center, in.half_size, in.radius);
+float d = rounded_sdf(in.local, in.center, in.half_size, in.radius, in.shape);
 
 // Coverage: a ramp one device pixel wide, centred on the edge.
 float aa = view_aa(u.axis_x, u.axis_y, u.density);
@@ -4123,7 +4155,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_SHADOW_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -4257,7 +4289,7 @@ cov = clamp(cov, 0.0, 1.0);
 
 // Premultiplied source-over.
 float fa = in.color.a * cov;
-return float4(in.color.rgb * fa, fa) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * fa, fa) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_ELLIPSE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -4323,7 +4355,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_CAPSULE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -4392,7 +4424,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const ANALYTIC_LINE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -4499,7 +4531,7 @@ if (in.border_width > 0.0) {
     float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
     src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
 }
-return src * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return src * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const IMAGE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -4530,28 +4562,10 @@ out.local = pixel;
 out.mask_center = float2(inst.mask_pos) + float2(inst.mask_size) * 0.5;
 out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
+out.mask_shape = inst.mask_shape;
 return out;";
 
-const IMAGE_HELPERS: &str = concat!(
-    "\
-// Signed distance to a rounded box with an independent radius per corner
-// (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
-// inside; the radius convention is the Quad's.
-static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 radii) {
-    float2 d = p - center;
-    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
-                        : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
-    float2 q = abs(d) - (half_ext - k);
-    float2 mx = max(q, float2(0.0));
-    return length(mx) + min(max(q.x, q.y), 0.0) - k;
-}
-",
-    "\n\n",
-    view_aa_helper!(),
-    "\n\n",
-    clip_helper!()
-);
+const IMAGE_HELPERS: &str = concat!(view_aa_helper!(), "\n\n", clip_helper!());
 
 const IMAGE_FRAGMENT_BODY: &str = "\
 // Texel is premultiplied linear (Viso texture convention). Scale it by the
@@ -4566,10 +4580,10 @@ float aa = view_aa(u.axis_x, u.axis_y, u.density);
 float4 r = in.mask_radius;
 float cov = 1.0;
 if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
-    float d = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
+    float d = rounded_sdf(in.local, in.mask_center, in.mask_half, r, in.mask_shape);
     cov = clamp(0.5 - d * aa, 0.0, 1.0);
 }
-return texel * (t * (cov * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));";
+return texel * (t * (cov * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));";
 
 const BLUR_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -5175,7 +5189,7 @@ const GLYPHRUN_FRAGMENT_BODY: &str = "\
 // is exact per-pixel coverage. Modulate the run color by it, premultiplied.
 float cov = ink_coverage(tex.sample(samp, in.uv).r, in.color.rgb);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const MTSDF_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -5202,12 +5216,12 @@ float2 at = float2(u.axis_x) * turned.x + float2(u.axis_y) * turned.y + float2(u
 // `view_aa` reads it.
 float2 ax = float2(u.axis_x);
 float2 ay = float2(u.axis_y);
-float4 dn = float4(u.density);
-float2 gx = float2(ay.y, -ax.y) * dn.z;
-float2 gy = float2(-ay.x, ax.x) * dn.w;
+float2 dn = 1.0 / float2(u.density);
+float2 gx = float2(ay.y, -ax.y) * dn.x;
+float2 gy = float2(-ay.x, ax.x) * dn.y;
 float px_per_pt = abs(ax.x * ay.y - ax.y * ay.x) * rsqrt(0.5 * (dot(gx, gx) + dot(gy, gy)));
 float grow = min(inst.grow * px_per_pt, 0.3);
-at.y = at.y - grow * dn.w;
+at.y = at.y - grow * dn.y;
 float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
                     1.0 - at.y / vp.y * 2.0);
 
@@ -5245,7 +5259,7 @@ float2 g = float2(dfdx(sd), dfdy(sd));
 float reach = (abs(g.x) + abs(g.y)) * rsqrt(max(dot(g, g), 1e-20));
 float cov = ink_coverage(clamp(d + 0.5 + in.grow * reach, 0.0, 1.0), in.color.rgb);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const CURVES_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];
@@ -5417,7 +5431,7 @@ float mixed = abs(cov_x * wgt_x + cov_y * wgt_y) / max(wgt_x + wgt_y, 1.0 / 6553
 float covered = clamp(max(mixed, min(abs(cov_x), abs(cov_y))), 0.0, 1.0);
 float cov = ink_coverage(covered, in.color.rgb);
 float a = in.color.a * cov;
-return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 const MESH_HELPERS: &str = concat!(clip_helper!(), "\n\n", dither_helper!());
 
@@ -5446,7 +5460,7 @@ const MESH_FRAGMENT_BODY: &str = "\
 float store = floor(in.color.a * 0.5 + 0.25);
 float cov = clamp(in.edge, 0.0, 1.0);
 float a = (in.color.a - 2.0 * store) * cov;
-float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
+float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 if (store > 0.5) {
     color = dither(color, in.position.xy, uint(store));
 }
@@ -5520,7 +5534,7 @@ if (in.dash != 0u) {
     }
 }
 float a = in.color.a * cov * thin;
-return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
+return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
 /// The opening of a mesh's vertex body: its vertex and instance, and the
 /// vertex's position, normal and tangent in the mesh's space.
@@ -12216,6 +12230,7 @@ float4 mask = float4(inst.mask);
 out.mask_center = mask.xy + mask.zw * 0.5;
 out.mask_half = mask.zw * 0.5;
 out.mask_radius = float4(inst.mask_radius);
+out.mask_shape = inst.mask_shape;
 float4 cover = float4(inst.cover);
 out.cover_uv = cover.xy + (pixel - pos) / max(size, float2(1e-6, 1e-6)) * cover.zw;
 out.covered = cover.z > 0.0 ? 1u : 0u;
@@ -12256,19 +12271,6 @@ static inline float gradient_extend(uint mode, float t) {
     return clamp(t, 0.0, 1.0);
 }
 
-// Signed distance to a rounded box with an independent radius per corner
-// (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
-// inside; the radius convention is the Quad's.
-static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 radii) {
-    float2 d = p - center;
-    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
-                        : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
-    float2 q = abs(d) - (half_ext - k);
-    float2 mx = max(q, float2(0.0));
-    return length(mx) + min(max(q.x, q.y), 0.0) - k;
-}
-
 ",
     "\n\n",
     dither_helper!(),
@@ -12291,7 +12293,7 @@ float cov = clamp(0.5 - d * aa, 0.0, 1.0);
 // antialiased over one device pixel; without one every sample is in.
 float4 r = in.mask_radius;
 if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
-    float md = rrect_sdf(in.local, in.mask_center, in.mask_half, r);
+    float md = rounded_sdf(in.local, in.mask_center, in.mask_half, r, in.mask_shape);
     cov = cov * clamp(0.5 - md * aa, 0.0, 1.0);
 }
 // A path's coverage, from its slot of the coverage page.
@@ -12310,7 +12312,7 @@ float4 grad = in.use_lut != 0u
 
 // Modulate the premultiplied gradient color by the edge coverage, then
 // dither it for a target that bands.
-float4 color = grad * (cov * clip_cover(in.position.xy, u.density, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
+float4 color = grad * (cov * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
 uint store = in.extend >> 8u;
 if (store != 0u) {
     color = dither(color, in.position.xy, store);

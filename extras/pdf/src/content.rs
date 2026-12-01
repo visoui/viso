@@ -169,5 +169,6 @@ pub(crate) fn shrink(corners: Corners, by: f32) -> Corners {
         right_top: (corners.right_top - by).max(0.0),
         right_bottom: (corners.right_bottom - by).max(0.0),
         left_bottom: (corners.left_bottom - by).max(0.0),
+        ..corners
     }
 }

@@ -57,3 +57,8 @@ fn gradient_scene_matches_golden() {
 fn border_scene_matches_golden() {
     check(GoldenScene::Borders);
 }
+
+#[test]
+fn corner_scene_matches_golden() {
+    check(GoldenScene::Corners);
+}

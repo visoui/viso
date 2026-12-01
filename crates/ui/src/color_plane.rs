@@ -464,6 +464,7 @@ fn paint_swatch(rect: Rect, color: Rgba, out: &mut Vec<Primitive>) {
             right_top: 0.0,
             right_bottom: 0.0,
             left_bottom: radius,
+            ..Corners::SHARP
         };
         let half = Rect::new(rect.x, rect.y, rect.w * 0.5, rect.h);
         out.push(rrect(half, Rgba { a: 1.0, ..color }, left, Border::NONE));

@@ -797,7 +797,8 @@ mod tests {
                 "mask_pos",
                 "mask_size",
                 "mask_radius",
-                "turn"
+                "turn",
+                "mask_shape"
             ]
         );
         assert_three_legs_agree(IMAGE_MSL(), &image_schema(), &ir_names);
@@ -935,7 +936,8 @@ mod tests {
                 "clip_radii",
                 "outer_rect",
                 "outer_radii",
-                "density"
+                "density",
+                "clip_shapes"
             ]
         );
         // An integer-lattice hash, not `fract(sin(...))`: exactly reproducible on
@@ -993,7 +995,8 @@ mod tests {
                 "color",
                 "radius",
                 "border_width",
-                "border_color"
+                "border_color",
+                "shape"
             ]
         );
         assert_three_legs_agree(ANALYTIC_RRECT_MSL(), &analytic_rrect_schema(), &ir_names);
@@ -1095,7 +1098,8 @@ mod tests {
                 "color1",
                 "mask",
                 "mask_radius",
-                "cover"
+                "cover",
+                "mask_shape"
             ]
         );
         assert_three_legs_agree(GRADIENT_MSL(), &gradient_schema(), &ir_names);

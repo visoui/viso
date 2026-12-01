@@ -99,9 +99,9 @@ pub use path::{
 pub use primitive::{
     Align, Align2, AnalyticCapsule, AnalyticCapsuleInstance, AnalyticEllipse,
     AnalyticEllipseInstance, AnalyticLine, AnalyticLineInstance, AnalyticRRect,
-    AnalyticRRectInstance, AnalyticShadow, Border, ColorTransformInstance, Corners, DashPattern,
-    Fit, FrostedMaterial, GlassUnion, Glint, Glow, GlyphInstance, GlyphInstanceData, GlyphLane,
-    GlyphQuads, GlyphRunDraw, Gradient, GradientInstance, GradientKind, GradientPaint,
+    AnalyticRRectInstance, AnalyticShadow, Border, ColorTransformInstance, CornerShape, Corners,
+    DashPattern, Fit, FrostedMaterial, GlassUnion, Glint, Glow, GlyphInstance, GlyphInstanceData,
+    GlyphLane, GlyphQuads, GlyphRunDraw, Gradient, GradientInstance, GradientKind, GradientPaint,
     GradientStop, ImageDraw, ImageInstance, ImageRect, LayerClip, Lens, LineCap, LineDash,
     LineJoin, LineMesh, LineVertex, Luminosity, MaterialLane, MaterialLaneNeeds, Mesh, MeshPlace,
     MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathPaint, PathShadow, Point,
@@ -501,6 +501,7 @@ pub fn test_scene(texture: TextureId, glyphs: GlyphRunDraw) -> Vec<Primitive> {
                 right_top: 8.0,
                 right_bottom: 12.0,
                 left_bottom: 4.0,
+                ..Corners::SHARP
             },
             border: Border {
                 width: 2.0,

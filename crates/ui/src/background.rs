@@ -375,6 +375,7 @@ fn round(world: Rect, radius: f32, inset: Inset) -> Option<RoundMask> {
         right_top: corner(inset.right, inset.top),
         right_bottom: corner(inset.right, inset.bottom),
         left_bottom: corner(inset.left, inset.bottom),
+        ..Corners::SHARP
     };
     (corners != Corners::uniform(0.0)).then_some(RoundMask {
         rect: crate::content_inset::inset_rect(world, inset),

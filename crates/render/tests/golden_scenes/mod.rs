@@ -35,10 +35,11 @@ pub enum GoldenScene {
     Lines,
     Gradients,
     Borders,
+    Corners,
 }
 
 impl GoldenScene {
-    pub const ALL: [GoldenScene; 8] = [
+    pub const ALL: [GoldenScene; 9] = [
         Self::Quad,
         Self::ImageFamily,
         Self::Path,
@@ -47,6 +48,7 @@ impl GoldenScene {
         Self::Lines,
         Self::Gradients,
         Self::Borders,
+        Self::Corners,
     ];
 
     /// The baseline: a PNG under `tests/golden/`.
@@ -60,6 +62,7 @@ impl GoldenScene {
             Self::Lines => "lines_scene",
             Self::Gradients => "gradient_scene",
             Self::Borders => "border_scene",
+            Self::Corners => "corner_scene",
         };
         viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), file)
     }
@@ -75,6 +78,7 @@ impl GoldenScene {
             Self::Lines => lines(),
             Self::Gradients => gradients(),
             Self::Borders => borders(),
+            Self::Corners => corners(),
         }
     }
 }
@@ -491,6 +495,81 @@ fn borders() -> Vec<Primitive> {
     all.into_iter()
         .map(|b| Primitive::Border(Box::new(b)))
         .collect()
+}
+
+/// Corners of every shape: a squircle, a bevel, a scoop and a notch filled
+/// with a border; a squircle clip holding a bar that runs past it; a
+/// gradient masked to a squircle; a dashed border round a squircle.
+fn corners() -> Vec<Primitive> {
+    use viso_render::{
+        AnalyticRRect, BorderStyle, BoxBorder, CornerShape, Corners, ExtendMode, Gradient,
+        GradientKind, GradientStop, InterpolationSpace, LayerClip, Quad, RoundMask,
+    };
+    let fill = Rgba::new(0.85, 0.55, 0.25, 1.0);
+    let line = Rgba::new(0.95, 0.95, 0.95, 1.0);
+    let shaped = |rect: Rect, radius: f32, shape: CornerShape| {
+        Primitive::AnalyticRRect(AnalyticRRect {
+            rect,
+            color: fill,
+            radius: Corners::uniform(radius).shaped(shape),
+            border: Border {
+                width: 2.0,
+                color: line,
+            },
+        })
+    };
+    let squircle = Corners::uniform(12.0).shaped(CornerShape::SQUIRCLE);
+    let clip = Rect::new(4.0, 52.0, 38.0, 40.0);
+    let masked = Rect::new(46.0, 52.0, 38.0, 40.0);
+    let stop = |offset: f32, color: Rgba| GradientStop { offset, color };
+    let gradient = Gradient {
+        rect: masked,
+        kind: GradientKind::Linear,
+        extend: ExtendMode::Clamp,
+        p0: Point::new(masked.x, masked.y),
+        p1: Point::new(masked.x + masked.w, masked.y + masked.h),
+        stops: vec![
+            stop(0.0, Rgba::new(0.3, 0.5, 0.95, 1.0)),
+            stop(1.0, Rgba::new(0.9, 0.3, 0.6, 1.0)),
+        ],
+        interp: InterpolationSpace::LinearRgb,
+        mask: Some(RoundMask {
+            rect: masked,
+            radius: squircle,
+        }),
+    };
+    vec![
+        shaped(Rect::new(4.0, 4.0, 28.0, 40.0), 9.0, CornerShape::SQUIRCLE),
+        shaped(Rect::new(36.0, 4.0, 28.0, 40.0), 7.0, CornerShape::BEVEL),
+        shaped(Rect::new(68.0, 4.0, 28.0, 40.0), 7.0, CornerShape::SCOOP),
+        shaped(Rect::new(100.0, 4.0, 24.0, 40.0), 6.0, CornerShape::NOTCH),
+        Primitive::Layer(LayerClip {
+            clip,
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }),
+        Primitive::ClipCorners(squircle),
+        Primitive::Quad(Quad {
+            rect: Rect::new(0.0, 60.0, 50.0, 30.0),
+            color: Rgba::new(0.35, 0.75, 0.45, 1.0),
+            radius: 0.0,
+            border: Border::NONE,
+        }),
+        Primitive::LayerEnd,
+        Primitive::Gradient(gradient),
+        Primitive::Border(Box::new(BoxBorder {
+            style: BorderStyle::Dashed,
+            ..BoxBorder::new(
+                Rect::new(90.0, 54.0, 34.0, 36.0),
+                squircle,
+                Border {
+                    width: 3.0,
+                    color: line,
+                },
+            )
+        })),
+    ]
 }
 
 fn gradients() -> Vec<Primitive> {

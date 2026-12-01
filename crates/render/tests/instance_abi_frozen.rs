@@ -37,7 +37,7 @@ fn quad_instance_layout_is_frozen() {
 fn analytic_rrect_instance_layout_is_frozen() {
     assert_eq!(
         size_of::<AnalyticRRectInstance>(),
-        68,
+        72,
         "AnalyticRRectInstance stride"
     );
     assert_eq!(
@@ -51,6 +51,7 @@ fn analytic_rrect_instance_layout_is_frozen() {
     assert_eq!(offset_of!(AnalyticRRectInstance, radius), 32);
     assert_eq!(offset_of!(AnalyticRRectInstance, border_width), 48);
     assert_eq!(offset_of!(AnalyticRRectInstance, border_color), 52);
+    assert_eq!(offset_of!(AnalyticRRectInstance, shape), 68);
 }
 
 #[test]
@@ -131,7 +132,7 @@ fn shadow_instance_layout_is_frozen() {
 
 #[test]
 fn image_instance_layout_is_frozen() {
-    assert_eq!(size_of::<ImageInstance>(), 88, "ImageInstance stride");
+    assert_eq!(size_of::<ImageInstance>(), 92, "ImageInstance stride");
     assert_eq!(align_of::<ImageInstance>(), 4, "ImageInstance align");
     assert_eq!(offset_of!(ImageInstance, rect_pos), 0);
     assert_eq!(offset_of!(ImageInstance, rect_size), 8);
@@ -142,6 +143,7 @@ fn image_instance_layout_is_frozen() {
     assert_eq!(offset_of!(ImageInstance, mask_size), 56);
     assert_eq!(offset_of!(ImageInstance, mask_radius), 64);
     assert_eq!(offset_of!(ImageInstance, turn), 80);
+    assert_eq!(offset_of!(ImageInstance, mask_shape), 88);
 }
 
 #[test]
@@ -164,7 +166,7 @@ fn glyph_instance_layout_is_frozen() {
 fn gradient_instance_layout_is_frozen() {
     assert_eq!(
         size_of::<GradientInstance>(),
-        128,
+        132,
         "GradientInstance stride"
     );
     assert_eq!(align_of::<GradientInstance>(), 4, "GradientInstance align");
@@ -179,6 +181,7 @@ fn gradient_instance_layout_is_frozen() {
     assert_eq!(offset_of!(GradientInstance, mask), 80);
     assert_eq!(offset_of!(GradientInstance, mask_radius), 96);
     assert_eq!(offset_of!(GradientInstance, cover), 112);
+    assert_eq!(offset_of!(GradientInstance, mask_shape), 128);
 }
 
 #[test]

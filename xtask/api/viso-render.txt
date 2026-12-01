@@ -163,10 +163,22 @@ impl ColorOp :: pub fn is_identity(&self) -> bool
 impl ColorOp :: pub fn with_opacity(mut self, opacity: f32) -> ColorOp
 impl CompiledPass :: pub const fn load(&self) -> PassLoad
 impl CompiledPass :: pub const fn writes(&self) -> Option<TargetId>
+impl CornerShape :: pub const BEVEL: CornerShape = CornerShape(0.0)
+impl CornerShape :: pub const NOTCH: CornerShape = CornerShape(-8.0)
+impl CornerShape :: pub const ROUND: CornerShape = CornerShape(1.0)
+impl CornerShape :: pub const SCOOP: CornerShape = CornerShape(-1.0)
+impl CornerShape :: pub const SQUARE: CornerShape = CornerShape(8.0)
+impl CornerShape :: pub const SQUIRCLE: CornerShape = CornerShape(2.0)
+impl CornerShape :: pub fn is_round(self) -> bool
+impl CornerShape :: pub fn k(self) -> f32
+impl CornerShape :: pub fn round_equivalent(self) -> f32
+impl CornerShape :: pub fn superellipse(k: f32) -> CornerShape
 impl Corners :: pub const SHARP: Corners = Corners
+impl Corners :: pub const fn shaped(self, shape: CornerShape) -> Corners
 impl Corners :: pub const fn uniform(r: f32) -> Corners
 impl Corners :: pub fn is_sharp(self) -> bool
 impl Corners :: pub fn normalized(self, width: f32, height: f32) -> Corners
+impl Corners :: pub fn rounded(self) -> Corners
 impl Corners :: pub fn to_array(self) -> [f32; 4]
 impl CullPlan :: pub fn dispatches_compute(self) -> bool
 impl CullPlan :: pub fn select(workload: CullWorkload) -> CullPlan
@@ -1548,6 +1560,7 @@ pub struct AnalyticRRectInstance :: pub color: [f32; 4]
 pub struct AnalyticRRectInstance :: pub radius: [f32; 4]
 pub struct AnalyticRRectInstance :: pub rect_pos: [f32; 2]
 pub struct AnalyticRRectInstance :: pub rect_size: [f32; 2]
+pub struct AnalyticRRectInstance :: pub shape: f32
 pub struct AnalyticRRectStore
 pub struct AnalyticShadow
 pub struct AnalyticShadow :: pub color: Rgba
@@ -1675,11 +1688,13 @@ pub struct ColorTransformInstance :: pub row3: [f32; 4]
 pub struct ColorTransformInstance :: pub uv_pos: [f32; 2]
 pub struct ColorTransformInstance :: pub uv_size: [f32; 2]
 pub struct CompiledPass
+pub struct CornerShape(f32)
 pub struct Corners
 pub struct Corners :: pub left_bottom: f32
 pub struct Corners :: pub left_top: f32
 pub struct Corners :: pub right_bottom: f32
 pub struct Corners :: pub right_top: f32
+pub struct Corners :: pub shape: CornerShape
 pub struct Covers
 pub struct CullOutcome
 pub struct CullOutcome :: pub chunks_rejected: u32
@@ -1939,6 +1954,7 @@ pub struct GradientInstance :: pub kind: u32
 pub struct GradientInstance :: pub lut_v: f32
 pub struct GradientInstance :: pub mask: [f32; 4]
 pub struct GradientInstance :: pub mask_radius: [f32; 4]
+pub struct GradientInstance :: pub mask_shape: f32
 pub struct GradientInstance :: pub points: [f32; 4]
 pub struct GradientInstance :: pub rect: [f32; 4]
 pub struct GradientInstance :: pub use_lut: u32
@@ -2003,6 +2019,7 @@ pub struct ImageInstance
 pub struct ImageInstance :: pub color: [f32; 4]
 pub struct ImageInstance :: pub mask_pos: [f32; 2]
 pub struct ImageInstance :: pub mask_radius: [f32; 4]
+pub struct ImageInstance :: pub mask_shape: f32
 pub struct ImageInstance :: pub mask_size: [f32; 2]
 pub struct ImageInstance :: pub rect_pos: [f32; 2]
 pub struct ImageInstance :: pub rect_size: [f32; 2]

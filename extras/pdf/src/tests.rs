@@ -95,6 +95,7 @@ fn sample() -> Vec<Primitive> {
                 right_top: 0.0,
                 right_bottom: 10.0,
                 left_bottom: 0.0,
+                ..Corners::SHARP
             },
             border: Border::NONE,
         }),

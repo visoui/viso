@@ -185,11 +185,81 @@ impl PartialEq for QuadBatch {
     }
 }
 
-/// Per-corner radii for an [`AnalyticRRect`], in points. Order follows
-/// the fill's quadrant test: `left_top`, `right_top`, `right_bottom`,
-/// `left_bottom`. A corner radius of `0` is a sharp corner. Oversized radii are
-/// scaled to fit by [`Corners::normalized`] during lowering; the SDF
-/// additionally clamps each corner as a final safety net.
+/// How a box's corners curve within their radius: the superellipse
+/// `x^n + y^n = 1` with `n = 2^|k|` from the corner's two ends, a negative
+/// `k` turning it inside out to the concave curve. Its value is `k`, held to
+/// `-8..=8`, where the curve is within a hair of a square corner or notch.
+///
+/// `ROUND` is a quarter ellipse, `SQUIRCLE` the continuous corner of a
+/// squircle, `BEVEL` a straight cut, `SCOOP` a concave quarter ellipse; a
+/// shape's curve meets the sides where a round corner's would.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CornerShape(f32);
+
+impl CornerShape {
+    /// The most `k` holds: the curve is then within 0.3% of the radius of a
+    /// square corner.
+    const MOST: f32 = 8.0;
+
+    /// A quarter ellipse.
+    pub const ROUND: CornerShape = CornerShape(1.0);
+    /// A curve flatter at its ends than a round corner's, its curvature
+    /// continuous where it meets the sides.
+    pub const SQUIRCLE: CornerShape = CornerShape(2.0);
+    /// A straight cut across the corner.
+    pub const BEVEL: CornerShape = CornerShape(0.0);
+    /// A concave quarter ellipse.
+    pub const SCOOP: CornerShape = CornerShape(-1.0);
+    /// A square corner, its radius ignored.
+    pub const SQUARE: CornerShape = CornerShape(8.0);
+    /// A square notch cut out of the corner.
+    pub const NOTCH: CornerShape = CornerShape(-8.0);
+
+    /// The superellipse of parameter `k`: 1 is round, larger squarer, 0 a
+    /// bevel, negative concave; infinite values are the square and the
+    /// notch, a NaN round.
+    pub fn superellipse(k: f32) -> CornerShape {
+        if k.is_nan() {
+            return CornerShape::ROUND;
+        }
+        CornerShape(k.clamp(-Self::MOST, Self::MOST))
+    }
+
+    /// Its parameter `k`.
+    pub fn k(self) -> f32 {
+        self.0
+    }
+
+    /// Whether it is a quarter ellipse, the shape the fast paths draw.
+    pub fn is_round(self) -> bool {
+        self.0 == 1.0
+    }
+
+    /// The radius, as a share of a corner's, of the round corner coming as
+    /// close to the box's corner along its diagonal: what a blurred shadow
+    /// of it draws as.
+    pub fn round_equivalent(self) -> f32 {
+        let n = self.0.abs().exp2();
+        let half = 0.5f32.powf(1.0 / n);
+        // Where the curve crosses the diagonal, as a share of the radius in
+        // from the box's corner on each axis.
+        let gap = if self.0 < 0.0 { half } else { 1.0 - half };
+        gap / (1.0 - std::f32::consts::FRAC_1_SQRT_2)
+    }
+}
+
+impl Default for CornerShape {
+    fn default() -> Self {
+        CornerShape::ROUND
+    }
+}
+
+/// Per-corner radii for an [`AnalyticRRect`], in points, and the shape
+/// their curves take. Order follows the fill's quadrant test: `left_top`,
+/// `right_top`, `right_bottom`, `left_bottom`. A corner radius of `0` is a
+/// sharp corner. Oversized radii are scaled to fit by
+/// [`Corners::normalized`] during lowering; the SDF additionally clamps each
+/// corner as a final safety net.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Corners {
     /// Top-left corner radius.
@@ -200,6 +270,8 @@ pub struct Corners {
     pub right_bottom: f32,
     /// Bottom-left corner radius.
     pub left_bottom: f32,
+    /// The curve every corner takes.
+    pub shape: CornerShape,
 }
 
 impl Corners {
@@ -209,16 +281,23 @@ impl Corners {
         right_top: 0.0,
         right_bottom: 0.0,
         left_bottom: 0.0,
+        shape: CornerShape::ROUND,
     };
 
-    /// The same radius on every corner.
+    /// The same round radius on every corner.
     pub const fn uniform(r: f32) -> Corners {
         Corners {
             left_top: r,
             right_top: r,
             right_bottom: r,
             left_bottom: r,
+            shape: CornerShape::ROUND,
         }
+    }
+
+    /// The same radii, their curves `shape`.
+    pub const fn shaped(self, shape: CornerShape) -> Corners {
+        Corners { shape, ..self }
     }
 
     /// Scale these radii to fit a `width`×`height` box, following the
@@ -246,6 +325,25 @@ impl Corners {
             right_top: r[1] * scale,
             right_bottom: r[2] * scale,
             left_bottom: r[3] * scale,
+            shape: self.shape,
+        }
+    }
+
+    /// The round corners coming as close to the box's corners as these do,
+    /// each radius scaled by its shape's
+    /// [`round_equivalent`](CornerShape::round_equivalent): what a shape
+    /// drawn blurred, or by a surface that only rounds, draws with.
+    pub fn rounded(self) -> Corners {
+        if self.shape.is_round() {
+            return self;
+        }
+        let k = self.shape.round_equivalent();
+        Corners {
+            left_top: self.left_top * k,
+            right_top: self.right_top * k,
+            right_bottom: self.right_bottom * k,
+            left_bottom: self.left_bottom * k,
+            shape: CornerShape::ROUND,
         }
     }
 
@@ -319,6 +417,7 @@ impl AnalyticRRect {
                 self.border.color.b,
                 self.border.color.a,
             ],
+            shape: radius.shape.k(),
         }
     }
 }
@@ -456,7 +555,9 @@ impl AnalyticShadow {
     /// authored radii scale down proportionally; `offset`/`sigma`/`spread`/`shape`
     /// pass through unchanged.
     pub fn to_instance(&self) -> ShadowInstance {
-        let radius = self.radius.normalized(self.rect.w, self.rect.h);
+        // A blur hides a shape's curve: a round corner as close to the box's
+        // corner stands in for it.
+        let radius = self.radius.rounded().normalized(self.rect.w, self.rect.h);
         ShadowInstance {
             rect_pos: [self.rect.x, self.rect.y],
             rect_size: [self.rect.w, self.rect.h],
@@ -654,15 +755,16 @@ impl Gradient {
             let p1 = c1.premultiply();
             ([p0.r, p0.g, p0.b, p0.a], [p1.r, p1.g, p1.b, p1.a])
         };
-        let (mask, mask_radius) = match self.mask {
+        let (mask, mask_radius, mask_shape) = match self.mask {
             Some(mask) if !mask.radius.is_sharp() => {
                 let rect = mask.rect;
                 (
                     [rect.x, rect.y, rect.w, rect.h],
                     mask.radius.normalized(rect.w, rect.h).to_array(),
+                    mask.radius.shape.k(),
                 )
             }
-            _ => ([0.0; 4], [0.0; 4]),
+            _ => ([0.0; 4], [0.0; 4], 1.0),
         };
         GradientInstance {
             rect: [self.rect.x, self.rect.y, self.rect.w, self.rect.h],
@@ -676,6 +778,7 @@ impl Gradient {
             mask,
             mask_radius,
             cover: [0.0; 4],
+            mask_shape,
         }
     }
 }
@@ -964,9 +1067,10 @@ impl FrostedMaterial {
 
     /// The surface's mask radii, normalized against the rect exactly as
     /// [`AnalyticRRect::to_instance`] does, so the mask and the border ring round
-    /// identically.
+    /// identically. A surface only rounds: a shaped corner takes the round
+    /// one coming as close to the box's corner.
     pub fn radii(&self) -> [f32; 4] {
-        let radius = self.radius.normalized(self.rect.w, self.rect.h);
+        let radius = self.radius.rounded().normalized(self.rect.w, self.rect.h);
         [
             radius.left_top,
             radius.right_top,
@@ -2852,6 +2956,8 @@ pub struct AnalyticRRectInstance {
     pub border_width: f32,
     /// Straight linear RGBA border color.
     pub border_color: [f32; 4],
+    /// The corners' [`CornerShape`] parameter.
+    pub shape: f32,
 }
 
 /// GPU instance for the AnalyticEllipse built-in shader.
@@ -3025,6 +3131,8 @@ pub struct GradientInstance {
     /// The coverage-page slot spanning the rect, as uv: its top-left, then
     /// its size, zero for a fill no coverage page shapes.
     pub cover: [f32; 4],
+    /// The mask's corners' [`CornerShape`] parameter.
+    pub mask_shape: f32,
 }
 
 impl GradientInstance {
@@ -3076,6 +3184,8 @@ pub struct ImageInstance {
     /// for a positive sine; `[1, 0]` draws it upright. The mask sits in the
     /// rect's unturned frame.
     pub turn: [f32; 2],
+    /// The mask's corners' [`CornerShape`] parameter.
+    pub mask_shape: f32,
 }
 
 impl ImageInstance {
@@ -3101,6 +3211,7 @@ impl ImageInstance {
         mask_size: [0.0; 2],
         mask_radius: [0.0; 4],
         turn: [1.0, 0.0],
+        mask_shape: 1.0,
     };
 
     /// The axis-aligned box the draw covers, in points: its rect, or where it
@@ -3126,11 +3237,13 @@ impl ImageInstance {
                 self.mask_pos = [rect.x, rect.y];
                 self.mask_size = [rect.w, rect.h];
                 self.mask_radius = mask.radius.normalized(rect.w, rect.h).to_array();
+                self.mask_shape = mask.radius.shape.k();
             }
             _ => {
                 self.mask_pos = [0.0; 2];
                 self.mask_size = [0.0; 2];
                 self.mask_radius = [0.0; 4];
+                self.mask_shape = 1.0;
             }
         }
         self
@@ -5490,6 +5603,7 @@ mod tests {
                 right_top: 2.0,
                 right_bottom: 3.0,
                 left_bottom: 4.0,
+                ..Corners::SHARP
             },
             border: Border {
                 width: 2.0,
@@ -5741,6 +5855,7 @@ mod tests {
             right_top: 4.0,
             right_bottom: 4.0,
             left_bottom: 4.0,
+            ..Corners::SHARP
         };
         // Every edge sum (8) fits within 20 → no scaling.
         assert_eq!(c.normalized(20.0, 20.0), c);
@@ -5756,6 +5871,7 @@ mod tests {
             right_top: 10.0,
             right_bottom: 10.0,
             left_bottom: 30.0,
+            ..Corners::SHARP
         };
         let n = c.normalized(20.0, 100.0);
         assert_eq!(
@@ -5765,6 +5881,7 @@ mod tests {
                 right_top: 5.0,
                 right_bottom: 5.0,
                 left_bottom: 15.0,
+                ..Corners::SHARP
             }
         );
     }
@@ -5776,6 +5893,7 @@ mod tests {
             right_top: 2.0,
             right_bottom: 0.0,
             left_bottom: -1.0,
+            ..Corners::SHARP
         };
         let n = c.normalized(100.0, 100.0);
         assert_eq!(
@@ -5785,6 +5903,7 @@ mod tests {
                 right_top: 2.0,
                 right_bottom: 0.0,
                 left_bottom: 0.0,
+                ..Corners::SHARP
             }
         );
     }
