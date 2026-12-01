@@ -75,7 +75,7 @@ pub use inspect::{
 // tight (R8, ROI-sized, page-allocated), keyed so a stable mask is built once.
 // Consumed by the render walk and the widget layer, not by normal apps (not in the
 // prelude).
-pub use curve_atlas::{CurveAtlas, CurveBlock};
+pub use curve_atlas::{CurveAtlas, CurveBlock, CurvePlaced};
 pub use mask::{MaskCache, MaskFormat, MaskKey, MaskKind, MaskRequest, MaskResolution, MaskSlot};
 pub use mask_pages::MaskPages;
 pub use mtsdf_atlas::{MtsdfAlloc, MtsdfAtlas};

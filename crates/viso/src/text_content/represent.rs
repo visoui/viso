@@ -64,7 +64,8 @@ pub(super) struct RunLook {
     rotated: bool,
     /// The frame that last saw it turned.
     seen: u64,
-    /// The MTSDF pages its drawn fields sit on, touched each frame it draws.
+    /// The MTSDF pages its drawn fields sit on, or the curve pages its drawn
+    /// curves do, touched each frame it draws.
     pages: Vec<usize>,
 }
 
@@ -202,6 +203,7 @@ impl TextShaper {
         looks.retain(|&slot| self.resolve_look(slot, now, frame, updated));
         self.looks = looks;
         self.fields_reclaimed = false;
+        self.curves_reclaimed = false;
     }
 
     /// Resolve `slot`'s look for this frame; `false` once it no longer needs
@@ -248,8 +250,12 @@ impl TextShaper {
             look.rotated = false;
         }
         let base = entry.base_bucket();
-        if self.fields_reclaimed
-            && look.drawn.kind == GlyphImageKind::ScalableMtsdf
+        let reclaimed = match look.drawn.kind {
+            GlyphImageKind::ScalableMtsdf => self.fields_reclaimed,
+            GlyphImageKind::OutlineVector => self.curves_reclaimed,
+            _ => false,
+        };
+        if reclaimed
             && !matches!(
                 self.readiness(entry, look.drawn, base, false),
                 Readiness::Ready
@@ -284,8 +290,14 @@ impl TextShaper {
             self.counters.record_switch(look.drawn, resolution.draw);
             look.drawn = resolution.draw;
             look.pages.clear();
-            if look.drawn.kind == GlyphImageKind::ScalableMtsdf {
-                self.field_pages(entry, look.drawn, base, &mut look.pages);
+            match look.drawn.kind {
+                GlyphImageKind::ScalableMtsdf => {
+                    self.field_pages(entry, look.drawn, base, &mut look.pages);
+                }
+                GlyphImageKind::OutlineVector => {
+                    self.curve_pages(entry, look.drawn, base, &mut look.pages);
+                }
+                _ => {}
             }
             if !updated.contains(&slot) {
                 updated.push(slot);
@@ -302,9 +314,17 @@ impl TextShaper {
             None if look.state.pending().is_none() => look.waiting = None,
             None => {}
         }
-        for &page in &look.pages {
-            self.residency
-                .touch_page(GlyphImageKind::ScalableMtsdf, page);
+        if look.drawn.kind == GlyphImageKind::OutlineVector {
+            if let Some(atlas) = &mut self.curve_atlas {
+                for &page in &look.pages {
+                    atlas.touch_page(page);
+                }
+            }
+        } else {
+            for &page in &look.pages {
+                self.residency
+                    .touch_page(GlyphImageKind::ScalableMtsdf, page);
+            }
         }
         // Back at rest: it draws its own coverage, nothing is pending and no
         // threshold is armed.
@@ -386,6 +406,28 @@ impl TextShaper {
                 && !pages.contains(&placement.page)
             {
                 pages.push(placement.page);
+            }
+        }
+    }
+
+    /// The curve pages `entry`'s curves sit on, each once.
+    fn curve_pages(
+        &self,
+        entry: &TextSlot,
+        representation: Representation,
+        base: u16,
+        pages: &mut Vec<usize>,
+    ) {
+        let (Some(drawn), Some(atlas)) = (&entry.drawn, &self.curve_atlas) else {
+            return;
+        };
+        for glyph in &drawn.placed.glyphs {
+            let key = representation_key(glyph, representation, base);
+            if let Some(placement) = self.curve_uv.get(&key) {
+                let page = atlas.page_of(placement.row);
+                if !pages.contains(&page) {
+                    pages.push(page);
+                }
             }
         }
     }
@@ -512,11 +554,18 @@ impl TextShaper {
                         CurveAtlas::new(backend, CURVE_ATLAS_EDGE, CURVE_ATLAS_EDGE)
                     });
                     match atlas.insert(backend, &glyph.curves) {
-                        Some(block) => {
+                        Some(placed) => {
+                            // The blocks of a page reclaimed for it are gone:
+                            // the runs drawing them ask for them again.
+                            if let Some(rows) = placed.reclaimed {
+                                self.curve_uv.retain(|_, p| !rows.contains(&p.row));
+                                self.quads.clear();
+                                self.curves_reclaimed = true;
+                            }
                             self.curve_uv.insert(
                                 key,
                                 CurvePlacement {
-                                    row: block.row,
+                                    row: placed.block.row,
                                     bbox: glyph.bbox,
                                 },
                             );
@@ -524,6 +573,7 @@ impl TextShaper {
                         }
                         None => {
                             self.fate.insert(key, Fate::Refused);
+                            self.curves_refused = true;
                         }
                     }
                 }

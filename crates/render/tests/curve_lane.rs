@@ -40,7 +40,7 @@ fn curve_run(gpu: &mut CpuRaster, text: &str, px_per_em: f32, origin: [f32; 2]) 
     let curves = viso_text::glyph_curves(FONT, 0, viso_text::Variations::DEFAULT, glyph_id(text))
         .expect("the subset face has outlines");
     let mut atlas = CurveAtlas::new(gpu, 256, 64);
-    let block = atlas.insert(gpu, &curves.curves).expect("one glyph fits");
+    let block = atlas.insert(gpu, &curves.curves).expect("one glyph fits").block;
     let [left, bottom, right, top] = curves.bbox;
     let (w, h) = ((right - left) * px_per_em, (top - bottom) * px_per_em);
     GlyphRunDraw {

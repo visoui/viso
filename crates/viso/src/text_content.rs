@@ -999,6 +999,11 @@ pub(crate) struct TextShaper {
     curve_uv: crate::slot_map::SlotMap<GlyphKey, represent::CurvePlacement>,
     /// A field page was reclaimed since the last [`Self::represent`].
     fields_reclaimed: bool,
+    /// A curve page was reclaimed since the last [`Self::represent`].
+    curves_reclaimed: bool,
+    /// The curve atlas refused a glyph this frame: it is tried again next
+    /// frame, when pages drawn now may be reclaimed.
+    curves_refused: bool,
     /// Slots whose drawn text sampled a coverage or color page reclaimed
     /// since the last pump: redrawn so they ask for their glyphs again rather
     /// than sample the page's new residents.
@@ -1152,6 +1157,8 @@ impl TextShaper {
             curve_atlas: None,
             curve_uv: Default::default(),
             fields_reclaimed: false,
+            curves_reclaimed: false,
+            curves_refused: false,
             lost: Vec::new(),
             lost_glyphs: Default::default(),
             looks: Vec::new(),
@@ -1391,6 +1398,14 @@ impl TextShaper {
     pub(crate) fn end_frame(&mut self) {
         self.settle_priors();
         self.residency.advance_epoch();
+        if let Some(atlas) = &mut self.curve_atlas {
+            atlas.advance();
+        }
+        if std::mem::take(&mut self.curves_refused) {
+            self.fate.retain(|key, fate| {
+                !(key.kind == GlyphImageKind::OutlineVector && *fate == Fate::Refused)
+            });
+        }
         self.faces.advance_epoch();
         self.drop_evicted_faces();
         self.drop_retired_faces();

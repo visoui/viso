@@ -171,12 +171,16 @@ impl CullWorkload :: pub fn mostly_offscreen(&self) -> bool
 impl CullWorkload :: pub fn scene_is_huge(&self) -> bool
 impl CullWorkload :: pub fn scene_is_large(&self) -> bool
 impl CurveAtlas :: pub const FORMAT: TextureFormat = TextureFormat::Rgba8Data
+impl CurveAtlas :: pub const PAGES: u32 = 16
+impl CurveAtlas :: pub fn advance(&mut self)
 impl CurveAtlas :: pub fn bytes(&self) -> u64
 impl CurveAtlas :: pub fn clear(&mut self)
 impl CurveAtlas :: pub fn filled(&self) -> f32
 impl CurveAtlas :: pub fn insert<B: GpuBackend>( &mut self, backend: &mut B, curves: &[[[f32
 impl CurveAtlas :: pub fn new<B: GpuBackend>(backend: &mut B, width: u32, height: u32) -> CurveAtlas
+impl CurveAtlas :: pub fn page_of(&self, row: u32) -> usize
 impl CurveAtlas :: pub fn texture(&self) -> TextureId
+impl CurveAtlas :: pub fn touch_page(&mut self, page: usize)
 impl DashPattern :: pub fn new(lengths: &[f32], offset: f32) -> Self
 impl Denoise :: pub const DEFAULT: Denoise = Denoise
 impl DepthOfField :: pub const MOST: f32 = 0.04
@@ -1680,6 +1684,9 @@ pub struct CullWorkload :: pub primitives: u32
 pub struct CurveAtlas
 pub struct CurveBlock
 pub struct CurveBlock :: pub row: u32
+pub struct CurvePlaced
+pub struct CurvePlaced :: pub block: CurveBlock
+pub struct CurvePlaced :: pub reclaimed: Option<Range<u32>>
 pub struct DamageStats
 pub struct DamageStats :: pub captures_kept: u64
 pub struct DamageStats :: pub damage_px: u64
