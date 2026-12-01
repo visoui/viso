@@ -464,6 +464,7 @@ pub trait GpuBackend :: fn frame_epoch(&self) -> u64
 pub trait GpuBackend :: fn import_external(&mut self, image: &ExternalImage) -> Option<TextureId>
 pub trait GpuBackend :: fn install_program(&mut self, program: ProgramOf<Self>) -> PipelineId
 pub trait GpuBackend :: fn is_lost(&self) -> bool
+pub trait GpuBackend :: fn keep_contents(&mut self, texture: TextureId, keep: bool)
 pub trait GpuBackend :: fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>>
 pub trait GpuBackend :: fn present(&mut self, frame: Frame)
 pub trait GpuBackend :: fn present_with_damage(&mut self, frame: Frame, damage: &[(u32, u32, u32, u32)])

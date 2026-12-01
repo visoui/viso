@@ -1315,6 +1315,7 @@ pub enum Primitive :: Quad(Quad)
 pub enum Primitive :: Quads(QuadBatch)
 pub enum Primitive :: Scene(SceneDraw)
 pub enum Primitive :: Shader(Box<ShaderDraw>)
+pub enum Primitive :: Snapshot
 pub enum Primitive :: Transform(TransformSlot)
 pub enum Primitive :: TransformEnd
 pub enum ProgramError
@@ -1718,6 +1719,7 @@ pub struct DamageStats :: pub captures_kept: u64
 pub struct DamageStats :: pub damage_px: u64
 pub struct DamageStats :: pub damage_rects: u32
 pub struct DamageStats :: pub full_frame_fallbacks: u64
+pub struct DamageStats :: pub layers_kept: u64
 pub struct DamageStats :: pub partial_frames: u64
 pub struct DamageStats :: pub skipped_frames: u64
 pub struct DashPattern

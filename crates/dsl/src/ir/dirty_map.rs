@@ -62,7 +62,9 @@ pub fn property_dirty_class(name: &str) -> DirtyClass {
 
         // Corner radius and border affect the painted shape only: a border
         // strokes inside the box.
-        "radius" | "corner_radius" | "corner_shape" | "border" | "border_width" => D::PAINT,
+        "radius" | "corner_radius" | "corner_shape" | "border" | "border_width" | "rasterize" => {
+            D::PAINT
+        }
 
         // Clipping cuts what the children paint and where they are hit to
         // the node's box, rounded by its corner radius.

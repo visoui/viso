@@ -176,7 +176,8 @@ pub(crate) struct Span {
 }
 
 impl Span {
-    /// It fades through a `Layer` just before its own drawables.
+    /// It fades, or draws as a picture of itself, through a `Layer` just
+    /// before its own drawables.
     pub(crate) const FADED: u16 = 1;
     /// It is a scroll viewport: its content's `Transform` follows its clip.
     pub(crate) const SCROLL: u16 = 2;
@@ -201,6 +202,9 @@ impl Span {
     /// It wears the focus ring, drawn over its subtree after its layers end,
     /// just before its transform's end.
     pub(crate) const RING: u16 = 512;
+    /// It draws as a picture of itself: a `Snapshot` follows its fade's
+    /// `Layer`.
+    pub(crate) const RASTER: u16 = 1024;
 }
 
 /// A walk that records nothing; the calls compile away.
@@ -371,15 +375,21 @@ fn paint_subtree<S: PaintSpans>(
         out.push(store.paint_glass(root, glass, amount, world, radius, opacity));
     }
     // A translucent node composites itself and its subtree as one layer over
-    // all its subtree draws: its reach.
+    // all its subtree draws: its reach. So does one drawn as a picture of
+    // itself, kept while it holds still.
     let faded = opacity < 1.0;
-    if faded {
+    let rasterized = store.rasterized(root);
+    let layered = faded || rasterized;
+    if layered {
         out.push(Primitive::Layer(LayerClip {
             clip: fade_clip(store, root, space.snapped, world),
             opacity,
             blur_sigma: 0.0,
             backdrop_sigma: 0.0,
         }));
+        if rasterized {
+            out.push(Primitive::Snapshot);
+        }
     }
     // A node drawn through a program draws offscreen in a layer of its own,
     // the program painting its box back (inside its fade, which a program's
@@ -479,7 +489,7 @@ fn paint_subtree<S: PaintSpans>(
     if program.is_some() {
         out.push(Primitive::LayerEnd);
     }
-    if faded {
+    if layered {
         out.push(Primitive::LayerEnd);
     }
     // The focus ring goes round the node over its subtree, outside its own
@@ -502,7 +512,8 @@ fn paint_subtree<S: PaintSpans>(
             slot: space.slot,
             parent: arena.parent_of(root.node_index()).get(),
             depth: space.depth,
-            flags: flag(faded, Span::FADED)
+            flags: flag(layered, Span::FADED)
+                | flag(rasterized, Span::RASTER)
                 | flag(scroll, Span::SCROLL)
                 | flag(own, Span::ROOT)
                 | flag(clips, Span::CLIP)

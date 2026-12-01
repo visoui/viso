@@ -249,6 +249,7 @@ pub(crate) fn control_cells(
         look.text_shadow,
         look.glass_merge,
         look.corner_shape,
+        look.rasterize,
         semantics.label,
         semantics.hint,
         semantics.value,
@@ -351,8 +352,9 @@ pub(crate) fn control_cells(
 /// and `fullscreen`, a camera view's `mirror`, its `backdrop` and
 /// `ripple`, its text's `text_shadow`, a field's `invalid`, a level meter's
 /// `segments` or a needle meter's `ticks`, a QR code's `ecc`, `quiet` and
-/// `themed`, its `glass_merge` and `corner_shape`, and its `paint`.
-const SHOWN: usize = 88;
+/// `themed`, its `glass_merge`, `corner_shape` and `rasterize`, and its
+/// `paint`.
+const SHOWN: usize = 89;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -438,6 +440,7 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::TextShadow,
     ControlInput::GlassMerge,
     ControlInput::CornerShape,
+    ControlInput::Rasterize,
     ControlInput::Invalid,
     ControlInput::Ticks,
     ControlInput::Ecc,
@@ -479,6 +482,9 @@ const GLASS_MERGE: usize = at(ControlInput::GlassMerge);
 
 /// Where its `corner_shape` sits among the values a node shows.
 const CORNER_SHAPE: usize = at(ControlInput::CornerShape);
+
+/// Where its `rasterize` sits among the values a node shows.
+const RASTERIZE: usize = at(ControlInput::Rasterize);
 
 /// Where its `paint` sits among the values a node shows: the last, so the
 /// values its kind shows end before it.
@@ -815,6 +821,7 @@ impl Shown {
             text_shadow,
             glass_merge,
             corner_shape,
+            rasterize,
         ] = shown!(
             showing,
             Value,
@@ -860,6 +867,7 @@ impl Shown {
             TextShadow,
             GlassMerge,
             CornerShape,
+            Rasterize,
         );
         let access_key = access_key.as_str().and_then(|key| key.chars().next());
         let spanned = crate::text_style::spans(pieces);
@@ -1146,6 +1154,9 @@ impl Shown {
         }
         if shown(CORNER_SHAPE) && (first || changed(CORNER_SHAPE)) {
             store.set_corner_shape(self.node, curve(corner_shape));
+        }
+        if shown(RASTERIZE) && (first || changed(RASTERIZE)) {
+            store.set_rasterized(self.node, truth(rasterize, false));
         }
         // A press ripples a button or a chip the platform's way, unless its
         // `ripple` says otherwise.

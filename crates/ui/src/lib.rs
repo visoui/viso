@@ -77,6 +77,7 @@ pub mod plot;
 pub mod pointer_lock;
 pub mod progress;
 pub mod qr;
+mod rasterize;
 pub mod reactive;
 pub mod refresh;
 pub mod router;

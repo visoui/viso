@@ -66,8 +66,8 @@ impl Record {
     }
 
     /// Its first primitive: a transform root's `Transform`, a glass
-    /// surface, a fade's `Layer` and a program's `Layer` and `LayerProgram`
-    /// open its span.
+    /// surface, a fade's `Layer` and `Snapshot` and a program's `Layer` and
+    /// `LayerProgram` open its span.
     #[inline]
     fn start(&self) -> u32 {
         let flag = |flag: u16| u32::from(self.has(flag));
@@ -75,6 +75,7 @@ impl Record {
             - flag(Span::ROOT)
             - flag(Span::GLASS)
             - flag(Span::FADED)
+            - flag(Span::RASTER)
             - 2 * flag(Span::PROGRAM)
     }
 
@@ -361,7 +362,9 @@ fn child_parent(arena: &crate::node::NodeArena, child: NodeId) -> u32 {
 fn holds(store: &NodeStore, node: NodeId, record: &Record) -> bool {
     let flag = |on: bool, flag: u16| on == record.has(flag);
     let clips = store.clips_children(node);
-    flag(store.opacity(node) < 1.0, Span::FADED)
+    let rasterized = store.rasterized(node);
+    flag(store.opacity(node) < 1.0 || rasterized, Span::FADED)
+        && flag(rasterized, Span::RASTER)
         && flag(store.is_scroll(node), Span::SCROLL)
         && flag(store.is_transform_root(node), Span::ROOT)
         && flag(clips, Span::CLIP)
@@ -941,7 +944,8 @@ impl Walk<'_> {
         }
         let program = usize::from(record.has(Span::PROGRAM));
         if record.has(Span::FADED) {
-            let at = own.checked_sub(1 + 2 * program)?;
+            let raster = usize::from(record.has(Span::RASTER));
+            let at = own.checked_sub(1 + raster + 2 * program)?;
             let Primitive::Layer(old) = self.out.get(at)? else {
                 return None;
             };
@@ -1725,6 +1729,7 @@ mod tests {
                         Sizing::fixed(200.0, 10.0 + rng.below(4) as f32 * 3.0),
                     ),
                     8 if rng.below(4) == 0 => store.set_clip(card, !store.clips(card)),
+                    8 if rng.below(3) == 0 => store.set_rasterized(card, !store.rasterized(card)),
                     9 => {
                         let (radius, pct) =
                             [(0.0, 0.0), (4.0, 0.0), (0.0, 0.5)][rng.below(3) as usize];

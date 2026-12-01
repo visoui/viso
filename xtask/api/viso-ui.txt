@@ -646,6 +646,7 @@ impl NodeStore :: pub fn queue_timer(&mut self, req: TimerRequest)
 impl NodeStore :: pub fn queue_wake(&mut self, node: NodeId, token: u32)
 impl NodeStore :: pub fn queue_window_close(&mut self, window: u32)
 impl NodeStore :: pub fn queue_window_open(&mut self, req: WindowOpenRequest)
+impl NodeStore :: pub fn rasterized(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn reach(&self, id: NodeId) -> Rect
 impl NodeStore :: pub fn read_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_
 impl NodeStore :: pub fn recycle_text_request(&mut self, request: Box<TextRequest>)
@@ -811,6 +812,7 @@ impl NodeStore :: pub fn set_plot_view( &mut self, id: NodeId, view: PlotView, g
 impl NodeStore :: pub fn set_pointer_handler(&mut self, id: NodeId, handler: PointerHandler)
 impl NodeStore :: pub fn set_pressed(&mut self, node: Option<NodeId>)
 impl NodeStore :: pub fn set_progress( &mut self, id: NodeId, shape: ProgressShape, natural: Vec2, color: Rgba, value: Option<f32>, )
+impl NodeStore :: pub fn set_rasterized(&mut self, id: NodeId, on: bool)
 impl NodeStore :: pub fn set_reduced_motion(&mut self, on: bool)
 impl NodeStore :: pub fn set_reflowed_content(&mut self, id: NodeId, mut content: Content)
 impl NodeStore :: pub fn set_refresh_controlled(&mut self, id: NodeId, on: bool)

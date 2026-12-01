@@ -290,3 +290,35 @@ fn a_box_draws_its_corners_in_their_shape_in_every_target() {
         assert!(matches!(&out[..], [Primitive::Quad(_)]), "{out:?}");
     }
 }
+
+const RASTERIZED: &str = r##"
+export component Rasterized {
+    state still: Bool = true
+    view {
+        Column {
+            Row { width: 100dp; height: 40dp; rasterize: still; background: #ffffff }
+            Row { width: 100dp; height: 40dp; background: #ffffff }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_rasterized_box_draws_as_a_picture_of_itself_in_every_target() {
+    for mut rt in [Rt::mount(RASTERIZED), Rt::packaged(RASTERIZED)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let rows = rows(&rt);
+        assert!(rt.store.rasterized(rows[0]));
+        assert!(!rt.store.rasterized(rows[1]));
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, rows[0], &mut out);
+        assert!(
+            matches!(
+                &out[..],
+                [Primitive::Layer(_), Primitive::Snapshot, Primitive::Quad(_), Primitive::LayerEnd]
+            ),
+            "{out:?}"
+        );
+    }
+}

@@ -253,6 +253,7 @@ impl<'a> Painter<'a> {
                         | Primitive::Blend(_)
                         | Primitive::ClipCorners(_)
                         | Primitive::Isolate
+                        | Primitive::Snapshot
                 )
             );
             if structural {
@@ -273,6 +274,7 @@ impl<'a> Painter<'a> {
                                     | Primitive::Blend(_)
                                     | Primitive::ClipCorners(_)
                                     | Primitive::Isolate
+                                    | Primitive::Snapshot
                             ))
                         ) {
                             j += 1;
@@ -309,7 +311,8 @@ impl<'a> Painter<'a> {
                     | Primitive::LayerProgram(_)
                     | Primitive::Blend(_)
                     | Primitive::ClipCorners(_)
-                    | Primitive::Isolate => {}
+                    | Primitive::Isolate
+                    | Primitive::Snapshot => {}
                     other => self.primitive(other),
                 },
             }
@@ -756,7 +759,8 @@ impl<'a> Painter<'a> {
             | Primitive::LayerProgram(_)
             | Primitive::Blend(_)
             | Primitive::ClipCorners(_)
-            | Primitive::Isolate => {}
+            | Primitive::Isolate
+            | Primitive::Snapshot => {}
         }
     }
 

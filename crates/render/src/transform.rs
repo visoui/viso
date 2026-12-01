@@ -393,6 +393,11 @@ impl Transforms {
         }
     }
 
+    /// Whether any root is placed apart from where it was painted.
+    pub(crate) fn displaced(&self) -> bool {
+        self.displaced
+    }
+
     /// Where root `slot`'s content draws now: the affine from where it was
     /// painted.
     pub(crate) fn place(&self, slot: u32) -> Affine2 {

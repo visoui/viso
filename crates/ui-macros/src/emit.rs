@@ -865,6 +865,7 @@ fn control_tokens(control: Control) -> TokenStream {
     let text_shadow = entry(look.text_shadow);
     let glass_merge = entry(look.glass_merge);
     let corner_shape = entry(look.corner_shape);
+    let rasterize = entry(look.rasterize);
     let rust = match control.rust.as_deref() {
         Some(rust) => {
             let widget = &*rust.widget;
@@ -1006,6 +1007,7 @@ fn control_tokens(control: Control) -> TokenStream {
                 text_shadow: #text_shadow,
                 glass_merge: #glass_merge,
                 corner_shape: #corner_shape,
+                rasterize: #rasterize,
             },
             arms: ::std::boxed::Box::new([#(#arms),*]),
             node: ::viso::__private::viso_view::NodeEntries {

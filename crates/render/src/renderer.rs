@@ -625,6 +625,30 @@ struct OffscreenPass {
     /// The program it composites through, if a [`Primitive::LayerProgram`]
     /// names one: its index in the frame's layer programs.
     program: Option<u32>,
+    /// The offscreen pass it is drawn into, when it is nested in one.
+    parent: Option<u32>,
+    /// What decides its pixels beyond its entries: its region, blur, the
+    /// opacity folded into its children and the color ops drawn before the
+    /// composite, as a damage key.
+    content: u64,
+    /// The blur passes and color passes that draw its sampled target from
+    /// its base, as ranges into the frame's.
+    blurs: [u32; 2],
+    colors: [u32; 2],
+    /// Whether its sampled target is pinned, kept from frame to frame.
+    pinned: bool,
+}
+
+/// What an offscreen layer's pinned target last held, kept across frames by
+/// pass index.
+#[derive(Debug, Clone, Copy, Default)]
+struct LayerHeld {
+    /// The layer's content key at its last encode.
+    key: u64,
+    /// Whether that key matched the one before: content that holds still.
+    still: bool,
+    /// The content its pinned target holds, if it is pinned and drawn.
+    drawn: Option<u64>,
 }
 
 /// A layer's composite through a program: the draw, and which of its
@@ -634,6 +658,12 @@ struct LayerProgramDraw {
     draw: crate::ShaderDraw,
     input: usize,
 }
+
+/// How many surfaces of texels the layers held from frame to frame may pin.
+const LAYER_HOLD_SURFACES: u64 = 2;
+
+/// The pin owners of layer targets, apart from the backdrop captures'.
+const LAYER_OWNER: u32 = 1 << 31;
 
 /// How much empty area a backdrop group may absorb before a joining layer opens
 /// its own capture instead: the union is accepted while its area stays within
@@ -748,6 +778,7 @@ fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFa
             | Primitive::Blend(_)
             | Primitive::ClipCorners(_)
             | Primitive::Isolate
+            | Primitive::Snapshot
             | Primitive::LayerProgram(_) => continue,
             _ if depth > 0 => continue,
             Primitive::Quad(quad) => Some(quad.rect),
@@ -1589,6 +1620,16 @@ pub struct Renderer {
     /// Each capture's content key this encode, and whether its texture
     /// already holds it.
     capture_reuse: Vec<(u64, bool)>,
+    /// What each offscreen layer's target last held, by pass index: a layer
+    /// whose content held still keeps its target pinned, and one whose
+    /// pinned target still holds its content draws and blurs nothing.
+    layers_held: Vec<LayerHeld>,
+    /// Each layer's content key this encode, and whether its target already
+    /// holds it.
+    layer_reuse: Vec<(u64, bool)>,
+    /// The textures of the pinned layer targets, whose pixels the backend is
+    /// told to keep.
+    kept_textures: Vec<TextureId>,
     /// Scratch quad instance data, reused each frame.
     quad_scratch: LoweredArray<QuadInstance>,
     /// Scratch analytic rounded-rectangle instance data, reused each frame.
@@ -2608,6 +2649,9 @@ impl Renderer {
             pass_revisions: Vec::new(),
             captures_drawn: Vec::new(),
             capture_reuse: Vec::new(),
+            layers_held: Vec::new(),
+            layer_reuse: Vec::new(),
+            kept_textures: Vec::new(),
             quad_scratch: LoweredArray::with_capacity(256),
             analytic_rrect_scratch: LoweredArray::with_capacity(256),
             analytic_ellipse_scratch: LoweredArray::with_capacity(256),
@@ -3828,6 +3872,7 @@ impl Renderer {
                                 | Primitive::Blend(_)
                                 | Primitive::ClipCorners(_)
                                 | Primitive::Isolate
+                                | Primitive::Snapshot
                                 | Primitive::LayerProgram(_)
                         )
                     });
@@ -3854,6 +3899,7 @@ impl Renderer {
                         });
                     let isolated = program.is_some()
                         || markers.clone().any(|p| matches!(p, Primitive::Isolate));
+                    let snapshot = markers.clone().any(|p| matches!(p, Primitive::Snapshot));
                     // The last corners marker rounds the clip; sharp corners
                     // leave it to the scissor.
                     let mask = markers
@@ -3923,6 +3969,7 @@ impl Renderer {
                             && blend == Blend::SrcOver
                             && color_effects == 0
                             && !isolated
+                            && !snapshot
                             && !self.transforms.turned()
                             && self.transforms.can_open_round(self.active_round())
                             && keeps_to_a_round_clip(primitives, prim_index)
@@ -3944,6 +3991,7 @@ impl Renderer {
                         complex_mask: (mask.is_some() && round.is_none())
                             || self.transforms.turned(),
                         isolated,
+                        snapshot_cached: snapshot,
                         ..LayerRequest::default()
                     };
                     let plan = plan_layer(&request);
@@ -4086,6 +4134,7 @@ impl Renderer {
                 | Primitive::Blend(_)
                 | Primitive::ClipCorners(_)
                 | Primitive::Isolate
+                | Primitive::Snapshot
                 | Primitive::LayerProgram(_) => {}
                 Primitive::Transform(slot) => {
                     self.transforms
@@ -4210,6 +4259,7 @@ impl Renderer {
         // none is free. Both must run before lowering, since the composites
         // resolve their sampled bind groups from the assignment.
         self.graph.apply_lifetimes(&mut self.transient);
+        self.pin_still_layers();
         self.transient
             .assign(backend, self.sampler, self.graph.surface_slot());
         // A layer program's bind groups name the pooled textures they read:
@@ -6287,6 +6337,60 @@ impl Renderer {
             .map_or(0, |d| d.revision)
     }
 
+    /// Pin the sampled target of each layer whose content held still last
+    /// frame, so what it draws is there the next: outermost first, up to
+    /// [`LAYER_HOLD_SURFACES`] surfaces of texels. A layer inside a pinned
+    /// one is drawn only when that one is.
+    fn pin_still_layers(&mut self) {
+        let [w, h] = self.texels(self.surface_rect());
+        let budget = (u64::from(w) * u64::from(h)).saturating_mul(LAYER_HOLD_SURFACES);
+        let mut held = 0u64;
+        for i in 0..self.offscreen_passes.len() {
+            let pass = &self.offscreen_passes[i];
+            let Some(sample) = pass.sample else {
+                continue;
+            };
+            let still = self.layers_held.get(i).is_some_and(|h| h.still);
+            let inside = pass
+                .parent
+                .is_some_and(|p| self.offscreen_passes[p as usize].pinned);
+            let [tw, th] = self.transient.phys_extent(sample);
+            let texels = u64::from(tw) * u64::from(th);
+            if !still || inside || held + texels > budget {
+                continue;
+            }
+            held += texels;
+            self.transient.pin(sample, LAYER_OWNER | i as u32);
+            self.offscreen_passes[i].pinned = true;
+        }
+    }
+
+    /// Tell `backend` to keep the pixels of the pinned layer targets, and to
+    /// let go of those no longer pinned.
+    fn keep_layer_textures<B: GpuBackend>(&mut self, backend: &mut B) {
+        let mut kept = std::mem::take(&mut self.kept_textures);
+        kept.retain(|&texture| {
+            let pinned = self.offscreen_passes.iter().any(|p| {
+                p.pinned && p.sample.is_some_and(|s| self.transient.texture(s) == texture)
+            });
+            if !pinned {
+                backend.keep_contents(texture, false);
+            }
+            pinned
+        });
+        for pass in self.offscreen_passes.iter().filter(|p| p.pinned) {
+            let Some(sample) = pass.sample else {
+                continue;
+            };
+            let texture = self.transient.texture(sample);
+            if !kept.contains(&texture) {
+                backend.keep_contents(texture, true);
+                kept.push(texture);
+            }
+        }
+        self.kept_textures = kept;
+    }
+
     /// Open an offscreen pass for a translucent layer whose world-space clip is
     /// `world_clip`, returning its index in `offscreen_passes`. No GPU work and no
     /// target declaration here: the ROI is only known at
@@ -6319,6 +6423,14 @@ impl Renderer {
             key: 0,
             slot: self.transforms.slot(),
             program: None,
+            parent: match self.active().1 {
+                PassTarget::Offscreen(parent) => Some(parent as u32),
+                _ => None,
+            },
+            content: 0,
+            blurs: [0; 2],
+            colors: [0; 2],
+            pinned: false,
         });
         idx
     }
@@ -6407,21 +6519,58 @@ impl Renderer {
         // render and its composite. The plan is a pure function of the sigma and
         // the ROI extent; a sub-pixel blur plans no steps and leaves the pass
         // sampling its base texture unchanged.
+        let blurs = self.blur_passes.len() as u32;
         self.build_blur(idx, entry.blur_sigma);
 
         // Then the layer's fused color ops, which read what the blur
         // ladder left. A chain that fused to one op adds no pass at all — that op
         // rides the composite draw.
+        let colors = self.color_passes.len() as u32;
         self.build_color_chain(idx, entry);
 
         let ops = entry.color_start as usize..(entry.color_start + entry.color_len) as usize;
-        self.offscreen_passes[idx].key =
-            self.pass_key(idx, entry.blur_sigma, entry.fold_opacity, ops);
+        let content = self.layer_content_key(idx, entry.blur_sigma, entry.fold_opacity, ops.clone());
+        let key = self.pass_key(idx, entry.blur_sigma, entry.fold_opacity, ops);
+        let pass = &mut self.offscreen_passes[idx];
+        pass.key = key;
+        pass.content = content;
+        pass.blurs = [blurs, self.blur_passes.len() as u32];
+        pass.colors = [colors, self.color_passes.len() as u32];
 
         debug_assert!(
             self.offscreen_passes[idx].sample.is_some(),
             "offscreen pass declares its base target before finalize returns"
         );
+    }
+
+    /// What decides the pixels of offscreen pass `idx`'s sampled target beyond
+    /// its entries: its region, blur, the opacity `fold` its children draw
+    /// with, and the color ops `ops` drawn before its composite. Its own
+    /// opacity, mask and blend are the composite's.
+    fn layer_content_key(
+        &self,
+        idx: usize,
+        blur_sigma: f32,
+        fold: f32,
+        ops: std::ops::Range<usize>,
+    ) -> u64 {
+        let pass = &self.offscreen_passes[idx];
+        let mut key = crate::damage::Key::new(0)
+            .rect(pass.rect)
+            .f32s(&[blur_sigma, fold, self.scale]);
+        let ops = self.color_ops.get(ops).unwrap_or(&[]);
+        // The last op rides the composite when it can.
+        let drawn = match pass.color {
+            Some(_) => &ops[..ops.len().saturating_sub(1)],
+            None => ops,
+        };
+        for op in drawn {
+            for row in &op.matrix.rows {
+                key = key.f32s(row);
+            }
+            key = key.f32s(&[op.gamma]);
+        }
+        key.finish()
     }
 
     /// The damage key of offscreen pass `idx`'s content beyond its entries:
@@ -6923,16 +7072,43 @@ impl Renderer {
             let key = self.capture_content(i);
             reuse.push((key, self.captures_drawn.get(i) == Some(&Some(key))));
         }
+        // So does a layer whose target still holds its content, and every
+        // layer drawn into it.
+        let mut layers = std::mem::take(&mut self.layer_reuse);
+        layers.clear();
+        for i in 0..self.offscreen_passes.len() {
+            let key = self.layer_content(i);
+            let pass = &self.offscreen_passes[i];
+            let kept = pass.parent.is_some_and(|p| layers[p as usize].1)
+                || (pass.pinned
+                    && pass.sample.is_some_and(|s| self.transient.kept(s))
+                    && self.layers_held.get(i).and_then(|h| h.drawn) == Some(key));
+            layers.push((key, kept));
+        }
+        self.keep_layer_textures(backend);
         let captures = &self.backdrop_captures;
+        let offscreen = &self.offscreen_passes;
+        let layer_kept = |range: fn(&OffscreenPass) -> [u32; 2], j: u32| {
+            offscreen.iter().zip(&layers).any(|(p, &(_, kept))| {
+                let [from, to] = range(p);
+                kept && (from..to).contains(&j)
+            })
+        };
         let kept = |work: &PassWork| match *work {
             PassWork::BackdropCapture(i) => reuse[i as usize].1,
-            PassWork::Blur(j) => captures
-                .iter()
-                .zip(&reuse)
-                .any(|(c, &(_, kept))| kept && (c.blurs[0]..c.blurs[1]).contains(&j)),
-            _ => false,
+            PassWork::Offscreen(i) => layers[i as usize].1,
+            PassWork::Blur(j) => {
+                captures
+                    .iter()
+                    .zip(&reuse)
+                    .any(|(c, &(_, kept))| kept && (c.blurs[0]..c.blurs[1]).contains(&j))
+                    || layer_kept(|p| p.blurs, j)
+            }
+            PassWork::ColorTransform(j) => layer_kept(|p| p.colors, j),
+            PassWork::Surface => false,
         };
         let mut skipped = 0;
+        let mut layers_skipped = 0;
 
         for pass in self.graph.passes() {
             let works = self.graph.works(pass);
@@ -6940,6 +7116,10 @@ impl Renderer {
                 skipped += works
                     .iter()
                     .filter(|w| matches!(w, PassWork::BackdropCapture(_)))
+                    .count() as u64;
+                layers_skipped += works
+                    .iter()
+                    .filter(|w| matches!(w, PassWork::Offscreen(_)))
                     .count() as u64;
                 continue;
             }
@@ -7130,12 +7310,27 @@ impl Renderer {
             dispatches: &dispatches,
         });
         self.present.stats.captures_kept += skipped;
+        self.present.stats.layers_kept += layers_skipped;
         // Every capture the graph holds was drawn or kept: the surface reads
         // them all.
         for (drawn, &(key, _)) in self.captures_drawn.iter_mut().zip(&reuse) {
             *drawn = Some(key);
         }
         self.capture_reuse = reuse;
+        // So is every layer: a pinned one holds its content now.
+        self.layers_held
+            .resize(self.offscreen_passes.len(), LayerHeld::default());
+        for ((held, pass), &(key, _)) in self
+            .layers_held
+            .iter_mut()
+            .zip(&self.offscreen_passes)
+            .zip(&layers)
+        {
+            held.still = held.key == key;
+            held.key = key;
+            held.drawn = pass.pinned.then_some(key);
+        }
+        self.layer_reuse = layers;
 
         // Return the buffers so their capacity is reused next frame.
         self.commands = commands;

@@ -543,6 +543,14 @@ impl FontResolver {
                     result.index,
                     variations,
                 );
+                // The platform's name for the face it resolved, not the one
+                // its bytes carry: a variable family's sfnt names its default
+                // instance, so the bold of `.SFNS` would bind as its regular.
+                if let Some(name) = result.postscript_name
+                    && let Some(metrics) = &mut self.faces[id.0 as usize].metrics
+                {
+                    metrics.postscript_name = Some(name);
+                }
                 return Resolved::Face(id);
             }
             if !named {
@@ -779,6 +787,33 @@ mod tests {
         assert!(m.line_height_em >= m.ascender_em - m.descender_em);
         assert!(m.units_per_em > 0);
         assert!(m.glyph_count > 0);
+    }
+
+    #[test]
+    fn a_system_face_binds_by_the_name_the_platform_gave_it() {
+        const DEJAVU: &[u8] = include_bytes!("../tests/fixtures/DejaVuSans-subset.ttf");
+        struct Named;
+        impl SystemFontProvider for Named {
+            fn resolve_system_face(&self, _: &SystemFontQuery) -> Option<SystemFontResult> {
+                Some(SystemFontResult {
+                    bytes: DEJAVU.to_vec(),
+                    index: 0,
+                    postscript_name: Some("DejaVuSans-Bold".to_owned()),
+                    variations: None,
+                })
+            }
+        }
+        let mut resolver = FontResolver::new();
+        let request = FontRequest {
+            weight: FontWeight::BOLD,
+            ..FontRequest::role(FontRole::Ui)
+        };
+        let Resolved::Face(id) = resolver.resolve(&request, &FontManifest::default(), &Named, "")
+        else {
+            panic!("the platform answers");
+        };
+        let metrics = resolver.face_metrics(id).expect("real face parses");
+        assert_eq!(metrics.postscript_name.as_deref(), Some("DejaVuSans-Bold"));
     }
 
     #[test]

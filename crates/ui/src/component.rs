@@ -1112,6 +1112,8 @@ pub struct NodeStore {
     pub(crate) border_looks: crate::border::BorderLooks,
     /// Cold: the nodes whose corners are not round.
     pub(crate) corner_shapes: crate::corner_shape::CornerShapes,
+    /// Cold: the nodes drawn as a picture of themselves.
+    pub(crate) rasterized: crate::rasterize::Rasterized,
     /// Cold: the nodes drawn through a program.
     pub(crate) paint_programs: crate::paint_program::PaintPrograms,
     /// Cold: the nodes whose text casts shadows.
@@ -1365,6 +1367,7 @@ impl NodeStore {
         self.backgrounds.clear();
         self.border_looks.clear();
         self.corner_shapes.clear();
+        self.rasterized.clear();
         self.paint_programs.clear();
         self.text_shadows.clear();
         self.text_warps.clear();
@@ -4908,6 +4911,7 @@ impl NodeStore {
         self.leave_background(node);
         self.leave_border_look(node);
         self.leave_corner_shape(node);
+        self.leave_rasterized(node);
         self.leave_paint_program(node);
         self.content_payload[index] = None;
         self.estimated.set(index, false);

@@ -273,6 +273,8 @@ pub struct CpuRaster {
     pass_layer: Vec<u16>,
     blitter: Option<Box<dyn Blitter>>,
     defer_layers: bool,
+    /// The targets later frames read as passes leave them, never deferred.
+    kept: Vec<TextureId>,
     /// Set by [`lose_device`](Self::lose_device).
     lost: bool,
     /// Set by [`map_buffers`](Self::map_buffers).
@@ -325,6 +327,7 @@ impl CpuRaster {
             pass_layer: Vec::new(),
             blitter: None,
             defer_layers: true,
+            kept: Vec::new(),
             lost: false,
             maps_buffers: false,
         }
@@ -771,6 +774,17 @@ impl GpuBackend for CpuRaster {
     const SHADER_LANG: crate::ShaderLang = crate::ShaderLang::None;
     const TIMES_FRAMES: bool = !cfg!(target_arch = "wasm32");
 
+    fn keep_contents(&mut self, texture: TextureId, keep: bool) {
+        let at = self.kept.iter().position(|&t| t == texture);
+        match (at, keep) {
+            (None, true) => self.kept.push(texture),
+            (Some(at), false) => {
+                self.kept.swap_remove(at);
+            }
+            _ => {}
+        }
+    }
+
     fn set_cpu_workers(&mut self, threads: usize) {
         let current = self.pool.as_ref().map_or(0, |p| p.width() - 1);
         if threads != current {
@@ -946,6 +960,7 @@ impl GpuBackend for CpuRaster {
     }
 
     fn destroy_texture(&mut self, id: TextureId) {
+        self.kept.retain(|&t| t != id);
         if let Some(t) = self.res.textures.get(id.into()) {
             for &layer in &t.layers {
                 self.retire_queue
@@ -1078,6 +1093,7 @@ impl GpuBackend for CpuRaster {
             &self.res,
             list,
             self.defer_layers,
+            &self.kept,
             &mut self.layers,
             &mut self.layer_of,
             &mut self.pass_layer,
@@ -1215,12 +1231,14 @@ impl GpuBackend for CpuRaster {
 /// color texture which every later read — up to the texture's next write —
 /// composites by region ([`fill::composites_by_region`], clamp-to-edge) from
 /// a pass that is itself drawn, and whose own inputs no pass rewrites before
-/// its last composite. Deciding from the last pass back lets a layer's
-/// composite sit in a pass that is decided first.
+/// its last composite, and which no later frame reads (`kept`). Deciding
+/// from the last pass back lets a layer's composite sit in a pass that is
+/// decided first.
 fn plan_layers(
     res: &Resources,
     list: &DrawList<'_>,
     defer: bool,
+    kept: &[TextureId],
     layers: &mut Vec<Layer>,
     layer_of: &mut Vec<u16>,
     pass_layer: &mut Vec<u16>,
@@ -1243,8 +1261,9 @@ fn plan_layers(
         else {
             continue;
         };
-        // A scene pass draws whole, against its depth.
-        if pass.depth.is_some() {
+        // A scene pass draws whole, against its depth, and so does one a
+        // later frame reads.
+        if pass.depth.is_some() || kept.contains(&texture) {
             continue;
         }
         let Some(t) = res.textures.get(texture.into()) else {

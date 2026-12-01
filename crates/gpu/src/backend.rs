@@ -409,6 +409,15 @@ pub trait GpuBackend {
         let _ = threads;
     }
 
+    /// Keeps what passes draw into render target `texture` for later frames
+    /// to read (`keep`), or lets it go (`!keep`). A backend that would fold a
+    /// pass only composited into the pass compositing it, leaving its target
+    /// without pixels, draws such a target whole. A device keeps every
+    /// target's pixels and ignores it.
+    fn keep_contents(&mut self, texture: TextureId, keep: bool) {
+        let _ = (texture, keep);
+    }
+
     /// Create a GPU buffer.
     fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId;
     /// Create a texture.

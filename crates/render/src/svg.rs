@@ -1547,6 +1547,7 @@ fn rasterizable(prim: &Primitive) -> bool {
             | Primitive::Blend(_)
             | Primitive::ColorEffect(_)
             | Primitive::Isolate
+            | Primitive::Snapshot
             | Primitive::ClipCorners(_)
     )
 }

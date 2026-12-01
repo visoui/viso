@@ -2852,6 +2852,14 @@ pub enum Primitive {
     /// marker run immediately after [`Primitive::Layer`], ignored anywhere
     /// else.
     Isolate,
+    /// Draw the layer just opened offscreen, whatever else it asks for, and
+    /// keep what it draws from frame to frame while its content holds still:
+    /// a subtree costly to draw composites as the image it drew.
+    ///
+    /// Same placement rule as [`Primitive::ColorEffect`]: valid only in the
+    /// marker run immediately after [`Primitive::Layer`], ignored anywhere
+    /// else.
+    Snapshot,
     /// Draw the layer just opened offscreen and composite it through a
     /// program: `draw`'s brush paints over the layer's content box, its
     /// first texture left `None` bound to what the layer drew (sampled with
@@ -2937,6 +2945,7 @@ impl Primitive {
             Primitive::Blend(_) => "blend",
             Primitive::ClipCorners(_) => "clip_corners",
             Primitive::Isolate => "isolate",
+            Primitive::Snapshot => "snapshot",
             Primitive::LayerEnd => "layer_end",
             Primitive::Transform(_) => "transform",
             Primitive::TransformEnd => "transform_end",

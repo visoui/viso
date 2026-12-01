@@ -249,6 +249,9 @@ pub struct DamageStats {
     /// Backdrop captures encoded from the texture they were last drawn
     /// into, what lies behind them unchanged: neither drawn nor blurred.
     pub captures_kept: u64,
+    /// Offscreen layers encoded from the target they were last drawn into,
+    /// their content unchanged: neither drawn, blurred nor filtered.
+    pub layers_kept: u64,
 }
 
 /// What a presenter keys a frame by, for comparing two: entry keys and
@@ -965,6 +968,29 @@ impl Renderer {
         Key::new(keying.capture_key(p, capture))
             .f32s(&[sigma, scale])
             .finish()
+    }
+
+    /// What offscreen layer `pass` draws: its entries, where the roots
+    /// inside it are placed from its own, and what else its pixels take.
+    pub(super) fn layer_content(&mut self, pass: usize) -> u64 {
+        let (keying, p) = self.keying();
+        let Some(layer) = keying.offscreen_passes.get(pass) else {
+            return 0;
+        };
+        let mut key = Key::new(layer.content).word(p.pass_sums.get(pass).copied().unwrap_or(0));
+        let first = p.pass_firsts.get(pass).copied().unwrap_or(NONE);
+        let end = p.composite_of.get(pass).copied().unwrap_or(NONE);
+        if keying.transforms.displaced() && first != NONE && end != NONE {
+            let base = keying.transforms.place(layer.slot).inverse();
+            for entry in &keying.scene.paint_order[first as usize..end as usize] {
+                let slot = entry.context.space.slot;
+                if slot != layer.slot {
+                    let m = keying.transforms.place(slot).then(&base);
+                    key = key.f32s(&[m.a, m.b, m.c, m.d, m.e, m.f]);
+                }
+            }
+        }
+        key.finish()
     }
 
     /// The clock moved on, so every draw of a program reading it is drawn

@@ -43,6 +43,7 @@ const LAYOUT: &[WidgetProperty] = &[
     based_look("margin", "EdgeInsets"),
     based_look("corner_radius", "MixedLength"),
     look("corner_shape", "CornerShape"),
+    look("rasterize", "Bool"),
     look("background", "List<Fill>"),
     look("border", "Option<Border>"),
     look("shadow", "List<Shadow>"),

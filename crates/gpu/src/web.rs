@@ -116,6 +116,10 @@ impl GpuBackend for WebBackend {
         each!(self, b => b.set_cpu_workers(threads))
     }
 
+    fn keep_contents(&mut self, texture: crate::TextureId, keep: bool) {
+        each!(self, b => b.keep_contents(texture, keep))
+    }
+
     fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId {
         each!(self, b => b.create_buffer(desc))
     }
