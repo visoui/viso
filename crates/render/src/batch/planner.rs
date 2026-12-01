@@ -452,6 +452,65 @@ pub struct Draw {
     pub first: u32,
     /// The draw as one run: its item, instance range and cover.
     pub run: Run,
+    /// Its list of regions in the plan's [`Covers`], or [`Draw::BOXED`] while
+    /// it holds one run.
+    list: u32,
+}
+
+impl Draw {
+    const BOXED: u32 = u32::MAX;
+}
+
+/// The regions each draw's runs touch, one apiece, kept beside the draws
+/// [`plan`] makes: a run walks back past a draw when it misses every run the
+/// draw took in, though it may meet the box around them all. A draw of one
+/// run is its own box, so only a draw that took in a second run keeps a list.
+/// Kept between plans so a plan allocates nothing once its lists have grown.
+#[derive(Debug, Default)]
+pub struct Covers {
+    /// Regions as `[x0, y0, x1, y1]`, the first `used` lists live.
+    lists: Vec<Vec<[f32; 4]>>,
+    used: usize,
+}
+
+impl Covers {
+    fn clear(&mut self) {
+        self.used = 0;
+    }
+
+    /// Adds `run`'s region to `draw`, as it stands before taking the run in.
+    fn add(&mut self, draw: &mut Draw, run: &Run) {
+        if draw.list == Draw::BOXED {
+            if self.used == self.lists.len() {
+                self.lists.push(Vec::new());
+            }
+            let list = &mut self.lists[self.used];
+            list.clear();
+            list.extend(draw.run.touched().map(corners));
+            draw.list = self.used as u32;
+            self.used += 1;
+        }
+        self.lists[draw.list as usize].extend(run.touched().map(corners));
+    }
+
+    /// Whether `region`, which meets `draw`'s box, meets none of the regions
+    /// of its runs. Every region is tested, without a branch, so the loop
+    /// vectorizes.
+    fn apart(&self, draw: &Draw, region: Rect) -> bool {
+        if draw.list == Draw::BOXED {
+            return false;
+        }
+        let [x0, y0, x1, y1] = corners(region);
+        !self.lists[draw.list as usize].iter().fold(false, |hit, r| {
+            hit | (r[0] < x1 && x0 < r[2] && r[1] < y1 && y0 < r[3])
+        })
+    }
+}
+
+/// `rect` as `[x0, y0, x1, y1]`, meeting another exactly where
+/// [`Rect::intersects`] says.
+fn corners(rect: Rect) -> [f32; 4] {
+    [rect.x, rect.y, rect.max_x(), rect.max_y()]
 }
 
 /// Fold `runs`, in paint order, into `draws`: `of[i]` is the draw run `i`
@@ -459,21 +518,23 @@ pub struct Draw {
 ///
 /// A run extends the last draw when the two [`joins`] and its instances follow
 /// the draw's, or precede them and the two cover regions apart, so the order
-/// they paint in within the draw changes no pixel. Otherwise it walks back: past each draw of another pass, and
-/// past each draw of its own pass that lies in its space and covers a known
-/// region apart from its own, until a draw it joins whose instances it
-/// follows. A draw it can neither pass nor join ends the walk, and the run
-/// opens a draw of its own. Program runs never move: their instances are laid
-/// out by the run that precedes them.
-pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>) -> u32 {
+/// they paint in within the draw changes no pixel. Otherwise it walks back:
+/// past each draw of another pass, and past each draw of its own pass that
+/// lies in its space and whose runs each cover a known region apart from its
+/// own, until a draw it joins whose instances it follows. A draw it can
+/// neither pass nor join ends the walk, and the run opens a draw of its own.
+/// Program runs never move: their instances are laid out by the run that
+/// precedes them.
+pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>, covers: &mut Covers) -> u32 {
     draws.clear();
     of.clear();
+    covers.clear();
     let mut moved = 0;
     for (i, run) in runs.iter().enumerate() {
         let at = match draws.last() {
             Some(last) if grows(&last.run, run) => Some(draws.len() - 1),
             Some(_) if run.item.key.family() != BatchFamily::Program => {
-                let found = hoist(draws, run);
+                let found = hoist(draws, covers, run);
                 moved += u32::from(found.is_some());
                 found
             }
@@ -481,6 +542,7 @@ pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>) -> u32 {
         };
         match at {
             Some(d) => {
+                covers.add(&mut draws[d], run);
                 let draw = &mut draws[d].run;
                 draw.start = draw.start.min(run.start);
                 draw.count += run.count;
@@ -495,6 +557,7 @@ pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>) -> u32 {
                 draws.push(Draw {
                     first: i as u32,
                     run: *run,
+                    list: Draw::BOXED,
                 });
             }
         }
@@ -516,11 +579,13 @@ fn grows(draw: &Run, run: &Run) -> bool {
                 }))
 }
 
-/// The earlier draw `run` may join without changing a pixel, if any.
-fn hoist(draws: &[Draw], run: &Run) -> Option<usize> {
+/// The earlier draw `run` may join without changing a pixel, if any. A
+/// draw whose box meets the run's region is passed still when none of its
+/// runs' regions does.
+fn hoist(draws: &[Draw], covers: &Covers, run: &Run) -> Option<usize> {
     let touched = run.touched()?;
-    for (d, draw) in draws.iter().enumerate().rev().take(REACH) {
-        let draw = &draw.run;
+    for (d, planned) in draws.iter().enumerate().rev().take(REACH) {
+        let draw = &planned.run;
         if !draw.same_pass(run) {
             continue;
         }
@@ -528,7 +593,9 @@ fn hoist(draws: &[Draw], run: &Run) -> Option<usize> {
             return Some(d);
         }
         let apart = draw.item.space == run.item.space
-            && draw.touched().is_some_and(|t| !t.intersects(touched));
+            && draw
+                .touched()
+                .is_some_and(|t| !t.intersects(touched) || covers.apart(planned, touched));
         if !apart {
             return None;
         }
@@ -758,7 +825,7 @@ mod tests {
 
     fn planned(runs: &[Run]) -> (Vec<Draw>, Vec<u32>, u32) {
         let (mut draws, mut of) = (Vec::new(), Vec::new());
-        let moved = plan(runs, &mut draws, &mut of);
+        let moved = plan(runs, &mut draws, &mut of, &mut Covers::default());
         (draws, of, moved)
     }
 
@@ -803,6 +870,86 @@ mod tests {
         assert_eq!(moved, 0);
         assert_eq!(of, [0, 1, 2, 3]);
         assert_eq!(draws.len(), 4);
+    }
+
+    /// Cards with a label at the top and one at the bottom, painted before
+    /// a panel between them: the labels' draw boxes the panel in, but no
+    /// label meets it, so every panel joins the first.
+    #[test]
+    fn a_run_passes_a_draw_whose_runs_it_misses_inside_their_box() {
+        let runs: Vec<Run> = (0..4)
+            .flat_map(|i| {
+                let y = i as f32 * 120.0;
+                [
+                    run(
+                        BatchFamily::Quad,
+                        0,
+                        i * 2,
+                        1,
+                        Some(rect(0.0, y, 400.0, 110.0)),
+                    ),
+                    run(
+                        BatchFamily::GlyphRun,
+                        1,
+                        i * 10,
+                        5,
+                        Some(rect(8.0, y + 8.0, 200.0, 20.0)),
+                    ),
+                    run(
+                        BatchFamily::GlyphRun,
+                        1,
+                        i * 10 + 5,
+                        5,
+                        Some(rect(8.0, y + 80.0, 200.0, 20.0)),
+                    ),
+                    run(
+                        BatchFamily::Quad,
+                        0,
+                        i * 2 + 1,
+                        1,
+                        Some(rect(8.0, y + 32.0, 300.0, 40.0)),
+                    ),
+                ]
+            })
+            .collect();
+        let (draws, _, _) = planned(&runs);
+        assert_eq!(draws.len(), 2);
+        assert_eq!((draws[0].run.start, draws[0].run.count), (0, 8));
+        assert_eq!((draws[1].run.start, draws[1].run.count), (0, 40));
+        // A panel over a label waits for it, and opens a quad draw the later
+        // cards join, then a glyph draw after it for their labels.
+        let mut over = runs.clone();
+        over[3].cover = Some(rect(8.0, 20.0, 300.0, 40.0));
+        assert_eq!(planned(&over).0.len(), 4);
+    }
+
+    /// A grid of cells, each a quad with a label inside, folds into one quad
+    /// draw and one glyph draw: no later cell meets an earlier cell's label,
+    /// though the labels' box spans the rows.
+    #[test]
+    fn a_grid_of_labelled_cells_folds_into_two_draws() {
+        let runs: Vec<Run> = (0..40u32)
+            .flat_map(|i| {
+                let (c, r) = ((i % 8) as f32, (i / 8) as f32);
+                [
+                    run(
+                        BatchFamily::Quad,
+                        0,
+                        i,
+                        1,
+                        Some(rect(c * 60.0, r * 28.0, 56.0, 24.0)),
+                    ),
+                    run(
+                        BatchFamily::GlyphRun,
+                        1,
+                        i * 3,
+                        3,
+                        Some(rect(c * 60.0 + 4.0, r * 28.0 + 4.0, 30.0, 16.0)),
+                    ),
+                ]
+            })
+            .collect();
+        assert_eq!(planned(&runs).0.len(), 2);
     }
 
     #[test]

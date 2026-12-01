@@ -15,4 +15,4 @@ pub mod chunk;
 pub mod planner;
 
 pub use chunk::{RenderChunk, RenderChunkId};
-pub use planner::{BatchFamily, BatchItem, BatchKey, BatchTarget, Draw, Run, joins, plan};
+pub use planner::{BatchFamily, BatchItem, BatchKey, BatchTarget, Covers, Draw, Run, joins, plan};

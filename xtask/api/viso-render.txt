@@ -67,6 +67,7 @@ impl BakeScene :: pub fn shaded<'a>( meshes: impl IntoIterator<Item = (&'a Scene
 impl BakeScene :: pub fn tinted<'a>( meshes: impl IntoIterator<Item = (&'a SceneMesh, Mat4, [f32
 impl BakeScene :: pub fn triangles(&self) -> usize
 impl BakeScene :: pub fn vertex_occlusion(&self, mesh: &SceneMesh, at: Mat4, bake: OcclusionBake) -> Vec<f32>
+impl BatchBreaks :: pub fn total(&self) -> u32
 impl BatchFamily :: pub const fn mergeable(self) -> bool
 impl BatchKey :: pub const PROGRAM_SLOTS: u32 = Self::PROGRAM_MASK as u32 + 1
 impl BatchKey :: pub fn bits(self) -> u64
@@ -1410,7 +1411,7 @@ pub fn lods(positions: &[[f32
 pub fn offset( path: &[PathCmd], rule: FillRule, distance: f32, join: OffsetJoin, tolerance: f32, ) -> Vec<PathCmd>
 pub fn parse_svg(bytes: &[u8]) -> Result<SvgScene, SvgError>
 pub fn path_bounds(cmds: impl IntoIterator<Item = PathCmd>) -> Rect
-pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>) -> u32
+pub fn plan(runs: &[Run], draws: &mut Vec<Draw>, of: &mut Vec<u32>, covers: &mut Covers) -> u32
 pub fn plan_blend(mode: Blend) -> BlendPlan
 pub fn plan_clip(shape: ClipShape, stable: bool) -> ClipPlan
 pub fn plan_group_opacity(opacity: f32, overlap: ChildOverlap) -> OpacityPlan
@@ -1603,6 +1604,14 @@ pub struct BackdropDependency :: pub dirty: bool
 pub struct BackdropDependency :: pub revision: u64
 pub struct BackdropDependency :: pub roi: Rect
 pub struct BakeScene
+pub struct BatchBreaks
+pub struct BatchBreaks :: pub analytic: u32
+pub struct BatchBreaks :: pub clip: u32
+pub struct BatchBreaks :: pub family: u32
+pub struct BatchBreaks :: pub program: u32
+pub struct BatchBreaks :: pub space: u32
+pub struct BatchBreaks :: pub texture: u32
+pub struct BatchBreaks :: pub unmergeable: u32
 pub struct BatchId(pub u32)
 pub struct BatchItem
 pub struct BatchItem :: pub clip: Option<Rect>
@@ -1671,6 +1680,7 @@ pub struct Corners :: pub left_bottom: f32
 pub struct Corners :: pub left_top: f32
 pub struct Corners :: pub right_bottom: f32
 pub struct Corners :: pub right_top: f32
+pub struct Covers
 pub struct CullOutcome
 pub struct CullOutcome :: pub chunks_rejected: u32
 pub struct CullOutcome :: pub primitives_tested: u32
@@ -1774,6 +1784,7 @@ pub struct FrameStats
 pub struct FrameStats :: pub backdrop_capture_pixels: usize
 pub struct FrameStats :: pub backdrop_captures: u32
 pub struct FrameStats :: pub backdrop_dirty_rois: u32
+pub struct FrameStats :: pub batch_breaks: BatchBreaks
 pub struct FrameStats :: pub batches: usize
 pub struct FrameStats :: pub blend_isolations: u32
 pub struct FrameStats :: pub blur_passes: u32

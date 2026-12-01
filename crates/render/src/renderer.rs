@@ -29,7 +29,7 @@ use viso_math::Affine2;
 use viso_shader::program::BrushLayout;
 use viso_shader::{PipelineEntry, PipelineFamily, standard_manifest};
 
-use crate::batch::{BatchFamily, BatchItem, BatchKey, BatchTarget, Draw, Run, joins, plan};
+use crate::batch::{BatchFamily, BatchItem, BatchKey, BatchTarget, Covers, Draw, Run, joins, plan};
 use crate::blend::Blend;
 use crate::clip::{ClipShape, plan_clip};
 use crate::color_effect::{ColorOp, fuse};
@@ -463,7 +463,7 @@ impl PassTarget {
 /// How many segments the draw planner folds together. A segment joins only
 /// draws of its own chunk, so a splice folds again the chunks it touched and
 /// no others.
-const PLAN_CHUNK: usize = 64;
+const PLAN_CHUNK: usize = 256;
 
 /// One run of segments planned on its own: how many segments, and how many
 /// draws they made. A stale chunk's segments changed since; its draws are the
@@ -1140,6 +1140,8 @@ pub struct FrameStats {
     /// execution order. Untextured (solid-rect) draws carry no binding, so
     /// a pure-quad frame reports 0.
     pub texture_binding_switches: u32,
+    /// Why each draw of a pass is not part of the draw before it.
+    pub batch_breaks: BatchBreaks,
     /// Contiguous upload ranges written to GPU buffers this frame, summed over
     /// every pool: the number of `write_buffer` calls the dirty-range
     /// coalescer produced. Zero on a steady frame; a single local change is one
@@ -1317,6 +1319,85 @@ pub struct FrameStats {
     /// to assert, and together the two fields say a frame decided its own visibility
     /// on the CPU, which is what makes that rule arithmetic rather than editorial.
     pub indirect_draws: u32,
+}
+
+/// Why adjacent draws of one pass stay two draws, one count per draw that
+/// does not continue the draw before it. The first draw of each pass is not
+/// counted, so the sum is the draws a pass could at best fold away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BatchBreaks {
+    /// One of the two draws is of a family that never grows
+    /// ([`BatchFamily::mergeable`]): a composite, an advanced blend, a
+    /// material.
+    pub unmergeable: u32,
+    /// Two analytic shape families: quad, rounded rect, ellipse, capsule,
+    /// line.
+    pub analytic: u32,
+    /// Two families otherwise.
+    pub family: u32,
+    /// Two user programs.
+    pub program: u32,
+    /// One family, two textures.
+    pub texture: u32,
+    /// One family and texture, two clips.
+    pub clip: u32,
+    /// One family, texture and clip, two transform spaces.
+    pub space: u32,
+}
+
+impl BatchBreaks {
+    fn of(draws: &[Segment]) -> BatchBreaks {
+        const fn analytic(family: BatchFamily) -> bool {
+            matches!(
+                family,
+                BatchFamily::Quad
+                    | BatchFamily::AnalyticRRect
+                    | BatchFamily::AnalyticEllipse
+                    | BatchFamily::AnalyticCapsule
+                    | BatchFamily::AnalyticLine
+            )
+        }
+        let mut breaks = BatchBreaks::default();
+        for pair in draws.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if a.target != b.target {
+                continue;
+            }
+            let (fa, fb) = (a.kind.family(), b.kind.family());
+            let count = if !fa.mergeable() || !fb.mergeable() {
+                &mut breaks.unmergeable
+            } else if fa != fb {
+                if analytic(fa) && analytic(fb) {
+                    &mut breaks.analytic
+                } else {
+                    &mut breaks.family
+                }
+            } else if a.kind.program() != b.kind.program() {
+                &mut breaks.program
+            } else if a.kind.resource() != b.kind.resource() {
+                &mut breaks.texture
+            } else if a.clip != b.clip {
+                &mut breaks.clip
+            } else if a.space != b.space {
+                &mut breaks.space
+            } else {
+                continue;
+            };
+            *count += 1;
+        }
+        breaks
+    }
+
+    /// Every break counted.
+    pub fn total(&self) -> u32 {
+        self.unmergeable
+            + self.analytic
+            + self.family
+            + self.program
+            + self.texture
+            + self.clip
+            + self.space
+    }
 }
 
 /// Turns per-frame primitives into GPU draw commands for one surface.
@@ -1586,6 +1667,7 @@ pub struct Renderer {
     /// Planner scratch, kept across frames.
     plan_runs: Vec<Run>,
     plan_out: Vec<Draw>,
+    plan_covers: Covers,
     /// The paint-order entry each segment opens at, in step with `segments`:
     /// a segment draws the entries from its own up to the next one's. Empty
     /// when segments were added or dropped outside the paint-order walk — a
@@ -2555,6 +2637,7 @@ impl Renderer {
             plan_of: Vec::new(),
             plan_runs: Vec::new(),
             plan_out: Vec::new(),
+            plan_covers: Covers::default(),
             segment_entries: Vec::new(),
             holes: 0,
             fragments: 0,
@@ -5193,6 +5276,7 @@ impl Renderer {
             }
             prev = Some((family, binding));
         }
+        let batch_breaks = BatchBreaks::of(&self.draws);
 
         // Bytes each kind of pass addresses: the pooled target's physical extent
         // (its size class), summed per pass. Aliasing means these sums are not an
@@ -5233,6 +5317,7 @@ impl Renderer {
             render_chunks: self.draws.len(),
             pipeline_switches,
             texture_binding_switches,
+            batch_breaks,
             uploaded_ranges: self.uploaded_ranges,
             offscreen_passes: self.offscreen_passes.len(),
             transient_target_bytes,
@@ -5686,7 +5771,12 @@ impl Renderer {
         self.plan_runs.clear();
         self.plan_runs
             .extend(self.segments[range].iter().map(Segment::run));
-        plan(&self.plan_runs, &mut self.plan_out, &mut self.plan_of);
+        plan(
+            &self.plan_runs,
+            &mut self.plan_out,
+            &mut self.plan_of,
+            &mut self.plan_covers,
+        );
         let segments = &self.segments;
         out.extend(self.plan_out.iter().map(|d| Segment {
             start: d.run.start,
@@ -5701,13 +5791,14 @@ impl Renderer {
     /// encoder's draws were. Cold: for introspection.
     pub(crate) fn segment_draws(&self) -> Vec<u32> {
         let (mut runs, mut draws, mut of) = (Vec::new(), Vec::new(), Vec::new());
+        let mut covers = Covers::default();
         let mut out = Vec::with_capacity(self.segments.len());
         let (mut seg, mut base) = (0, 0);
         for c in &self.plan_chunks {
             let end = seg + c.segments as usize;
             runs.clear();
             runs.extend(self.segments[seg..end].iter().map(Segment::run));
-            plan(&runs, &mut draws, &mut of);
+            plan(&runs, &mut draws, &mut of, &mut covers);
             out.extend(of.iter().map(|d| base + d));
             seg = end;
             base += c.draws;
@@ -8492,13 +8583,85 @@ mod tests {
         assert!(patched == fresh_gpu.read_pixels_bgra8(fresh_surface));
     }
 
+    /// Each draw that does not continue the one before it is counted once,
+    /// by why: a rounded rect over a quad is two analytic families, a label
+    /// over it another family, and a quad clipped apart a clip.
+    #[test]
+    fn a_frame_counts_why_its_draws_break() {
+        let tg = crate::test_glyphs([4.0, 2.0], 9.0);
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, 32, 32);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        let atlas = gpu.create_texture(&viso_gpu::TextureDesc {
+            width: tg.atlas_size,
+            height: tg.atlas_size,
+            format: TextureFormat::R8Unorm,
+            render_target: false,
+            label: "glyph-atlas",
+        });
+        let card = Rect::new(2.0, 2.0, 20.0, 20.0);
+        let quad = Primitive::Quad(Quad {
+            rect: card,
+            color: Rgba::new(0.2, 0.3, 0.6, 1.0),
+            radius: 0.0,
+            border: Border::NONE,
+        });
+        r.upload(
+            &mut gpu,
+            &[
+                quad.clone(),
+                Primitive::AnalyticRRect(crate::AnalyticRRect {
+                    rect: card,
+                    color: Rgba::new(0.6, 0.3, 0.2, 1.0),
+                    radius: crate::Corners::uniform(3.0),
+                    border: Border::NONE,
+                }),
+                Primitive::GlyphRun(crate::GlyphRunDraw {
+                    glyphs: [crate::GlyphInstanceData {
+                        rect: Rect::new(4.0, 4.0, 4.0, 5.0),
+                        uv: tg.glyphs[0].uv,
+                        turn: 0.0,
+                        grow: 0.0,
+                    }]
+                    .into_iter()
+                    .collect(),
+                    origin: crate::Point::ZERO,
+                    atlas,
+                    color: tg.color,
+                    lane: crate::GlyphLane::CoverageA8,
+                }),
+                quad.clone(),
+                Primitive::Layer(LayerClip {
+                    clip: Rect::new(0.0, 0.0, 8.0, 8.0),
+                    opacity: 1.0,
+                    blur_sigma: 0.0,
+                    backdrop_sigma: 0.0,
+                }),
+                quad,
+                Primitive::LayerEnd,
+            ],
+        );
+        let stats = r.frame_stats();
+        assert_eq!(
+            stats.batch_breaks,
+            BatchBreaks {
+                analytic: 1,
+                family: 2,
+                clip: 1,
+                ..BatchBreaks::default()
+            }
+        );
+        assert_eq!(stats.batch_breaks.total() as usize + 1, stats.draw_calls);
+    }
+
     /// A long column of labelled cards, a label growing by a glyph mid-page:
     /// the splice folds again only the chunk it touched, the draws stay few,
     /// and they composite what a fresh frame composites.
     #[test]
     fn a_spliced_label_replans_its_chunk_and_draws_what_a_fresh_frame_draws() {
         const W: u32 = 64;
-        const ROWS: usize = 100;
+        const ROWS: usize = 300;
         const H: u32 = (ROWS * 8) as u32;
         let tg = crate::test_glyphs([4.0, 2.0], 9.0);
         let uv = tg.glyphs[0].uv;
@@ -8552,9 +8715,13 @@ mod tests {
         r.upload(&mut gpu, &frame(atlas, usize::MAX));
         assert_eq!(r.segments.len(), 2 * ROWS);
         let whole = r.draws.len();
-        assert_eq!(whole, 8, "two draws for each chunk of 64 segments");
+        assert_eq!(
+            whole,
+            2 * (2 * ROWS).div_ceil(PLAN_CHUNK),
+            "two draws for each chunk of segments"
+        );
         r.submit(&mut gpu, surface, clear, size);
-        let grown = 70;
+        let grown = 270;
         let at = (2 * grown + 1) as u32;
         let spliced = r.splice(
             &mut gpu,

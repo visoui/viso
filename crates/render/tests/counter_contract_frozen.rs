@@ -18,7 +18,7 @@
 //!   2. the cost *classification* — the seven classes, their cheapest-first
 //!      order, their labels, and the "dominating = max link" rule.
 
-use viso_render::{EffectCost, FrameStats};
+use viso_render::{BatchBreaks, EffectCost, FrameStats};
 
 /// The counter roster is frozen: `FrameStats` carries exactly these
 /// fields, each an integer counter that defaults to zero. Naming every field in
@@ -39,6 +39,15 @@ fn frame_stats_roster_is_frozen() {
         render_chunks: 4,
         pipeline_switches: 5,
         texture_binding_switches: 6,
+        batch_breaks: BatchBreaks {
+            unmergeable: 1,
+            analytic: 2,
+            family: 3,
+            program: 4,
+            texture: 5,
+            clip: 6,
+            space: 7,
+        },
         // Retained-scene ingest tallies.
         visible_primitives: 7,
         culled_primitives: 8,
@@ -99,6 +108,7 @@ fn frame_stats_roster_is_frozen() {
     assert_eq!(s.render_chunks, 4);
     assert_eq!(s.pipeline_switches, 5);
     assert_eq!(s.texture_binding_switches, 6);
+    assert_eq!(s.batch_breaks.total(), 28);
     assert_eq!(s.visible_primitives, 7);
     assert_eq!(s.culled_primitives, 8);
     assert_eq!(s.dirty_primitives, 9);
@@ -151,6 +161,7 @@ fn frame_stats_roster_is_frozen() {
     assert_eq!(z.render_chunks, 0);
     assert_eq!(z.pipeline_switches, 0);
     assert_eq!(z.texture_binding_switches, 0);
+    assert_eq!(z.batch_breaks, BatchBreaks::default());
     assert_eq!(z.visible_primitives, 0);
     assert_eq!(z.culled_primitives, 0);
     assert_eq!(z.dirty_primitives, 0);
