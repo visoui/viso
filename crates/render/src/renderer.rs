@@ -1025,6 +1025,61 @@ struct TextureBinding {
     bind_group: BindGroupId,
 }
 
+/// The cached [`TextureBinding`]s, found by the texture's slot index: a frame
+/// of a thousand distinct images finds each in one step, not by scanning
+/// every binding before it.
+#[derive(Default)]
+struct TextureBindings {
+    /// Per texture slot index, the bindings of the texture holding it (one
+    /// per sampler it is drawn with).
+    by_slot: Vec<Vec<TextureBinding>>,
+    len: usize,
+}
+
+impl TextureBindings {
+    fn get(&self, texture: TextureId, sampler: SamplerId) -> Option<BindGroupId> {
+        self.by_slot
+            .get(texture.index as usize)?
+            .iter()
+            .find(|tb| tb.texture == texture && tb.sampler == sampler)
+            .map(|tb| tb.bind_group)
+    }
+
+    fn insert(&mut self, binding: TextureBinding) {
+        let at = binding.texture.index as usize;
+        if self.by_slot.len() <= at {
+            self.by_slot.resize_with(at + 1, Vec::new);
+        }
+        self.by_slot[at].push(binding);
+        self.len += 1;
+    }
+
+    /// Drop `texture`'s bindings, handing each bind group to `destroy`.
+    fn release(&mut self, texture: TextureId, mut destroy: impl FnMut(BindGroupId)) {
+        let Some(slot) = self.by_slot.get_mut(texture.index as usize) else {
+            return;
+        };
+        let before = slot.len();
+        slot.retain(|tb| {
+            if tb.texture != texture {
+                return true;
+            }
+            destroy(tb.bind_group);
+            false
+        });
+        self.len -= before - slot.len();
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &TextureBinding> {
+        self.by_slot.iter().flatten()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
 /// What a recorded paint-order entry samples, compared by value.
 ///
 /// A bind group is one texture plus one sampler, and the sampler cache interns per
@@ -1623,7 +1678,7 @@ pub struct Renderer {
     /// Persistent line index pool (slot-diff upload of the `u32` index stream).
     line_index_pool: InstancePool<u32>,
     /// Cached per-texture bind groups, reused across frames.
-    texture_bindings: Vec<TextureBinding>,
+    texture_bindings: TextureBindings,
     /// Cached two-texture bind groups for isolated advanced-blend composites,
     /// reused across frames. Separate from `texture_bindings` because the key is a
     /// pair, not a (texture, sampler): folding both into one scanned `Vec` would
@@ -2701,7 +2756,7 @@ impl Renderer {
             line_pipeline,
             line_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "line-vertices"),
             line_index_pool: InstancePool::new(BufferUsage::INDEX, "line-indices"),
-            texture_bindings: Vec::with_capacity(8),
+            texture_bindings: TextureBindings::default(),
             blend_bindings: Vec::with_capacity(4),
             blend_isolations: 0,
             layer_plans: Vec::new(),
@@ -3146,18 +3201,14 @@ impl Renderer {
         texture: TextureId,
         sampler: SamplerId,
     ) -> BindGroupId {
-        if let Some(tb) = self
-            .texture_bindings
-            .iter()
-            .find(|tb| tb.texture == texture && tb.sampler == sampler)
-        {
-            return tb.bind_group;
+        if let Some(bind_group) = self.texture_bindings.get(texture, sampler) {
+            return bind_group;
         }
         let bind_group = backend.create_bind_group(&BindGroupDesc {
             label: "image",
             bindings: vec![Binding::Texture(texture), Binding::Sampler(sampler)],
         });
-        self.texture_bindings.push(TextureBinding {
+        self.texture_bindings.insert(TextureBinding {
             texture,
             sampler,
             bind_group,
@@ -5543,13 +5594,8 @@ impl Renderer {
         self.set_texture_light(texture, None);
         self.present.forget_texture(texture);
         self.programs.release_texture(backend, texture);
-        self.texture_bindings.retain(|tb| {
-            if tb.texture != texture {
-                return true;
-            }
-            backend.destroy_bind_group(tb.bind_group);
-            false
-        });
+        self.texture_bindings
+            .release(texture, |bind_group| backend.destroy_bind_group(bind_group));
         self.blend_bindings.retain(|bb| {
             if bb.source != texture && bb.destination != texture {
                 return true;
@@ -8934,7 +8980,7 @@ mod tests {
 
         r.release_texture(&mut gpu, retired);
         assert_eq!(r.texture_bindings.len(), 1);
-        assert_eq!(r.texture_bindings[0].texture, kept);
+        assert_eq!(r.texture_bindings.iter().next().unwrap().texture, kept);
     }
 
     #[test]
