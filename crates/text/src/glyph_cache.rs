@@ -81,6 +81,10 @@ pub struct GlyphKey {
     /// otherwise [`crate::smoothed_ink`] of the ink it draws in. Only A8
     /// coverage is smoothed.
     pub ink: u8,
+    /// Its outline was fitted to the pixel grid before it was rasterized
+    /// ([`crate::HintedSize`]). Only A8 coverage drawn texel for pixel is
+    /// fitted.
+    pub hint: bool,
 }
 
 /// The horizontal subpixel phases an A8 coverage glyph is rasterized at.
@@ -998,6 +1002,7 @@ mod tests {
             bucket,
             phase: 0,
             ink: 0,
+            hint: false,
         }
     }
 

@@ -30,14 +30,14 @@ use viso_text::inspect::{self, BudgetState, CacheKey, MissLedger};
 use viso_text::paragraph::{
     LineLayout, LineScratch, Paragraph, ShapedSegment, ShapedSpan, StyleRun,
 };
-#[cfg(feature = "rasterizer")]
-use viso_text::rasterize_coverage_smoothed;
 use viso_text::text_work::{JobKind, Priority, TextJob, TextWork};
 use viso_text::{
     BakedFace, BaseDirection, Coverage, CoverageBitmap, Direction, FontFaceId, FontRevision,
     GlyphId, GlyphImageKind, GlyphKey, LineBreakTailoring, LineLimit, MtsdfGenerator, MtsdfGlyph,
     MtsdfRequest, RunOffset, Segmenter, ShapedGlyph, ShapedRun, Shaper, TextOffset,
 };
+#[cfg(feature = "rasterizer")]
+use viso_text::{HintedSize, rasterize_coverage_smoothed};
 
 use crate::slot_map::SlotMap;
 
@@ -165,6 +165,110 @@ pub(crate) fn subpixel_phases(dpi: f32, ppem: u16) -> u8 {
     }
 }
 
+/// Whether coverage drawn at `dpi` device pixels per logical pixel is fitted
+/// to the grid, where the platform fits its text (`hinting`): only on a
+/// low-density display, where a fitted edge shows. Only a build that
+/// rasterizes can fit it.
+pub(crate) fn hinted(hinting: bool, dpi: f32) -> bool {
+    cfg!(feature = "rasterizer") && hinting && dpi < 2.0
+}
+
+/// The faces and sizes the worker fits to the grid, on a platform that fits
+/// its own text: Windows and Linux. Elsewhere it holds nothing and fits
+/// nothing, so the fitting code links out.
+#[cfg(any(
+    test,
+    target_os = "windows",
+    all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )
+))]
+#[derive(Debug, Default)]
+struct Fitting {
+    /// Each face fitted to the grid, `None` for one that reads as no face.
+    faces: crate::slot_map::SlotMap<FontFaceId, Option<viso_text::HintedFace>>,
+    /// Each face fitted at a size, `None` where it is not fitted there.
+    sizes: crate::slot_map::SlotMap<(FontFaceId, u16), Option<HintedSize>>,
+}
+
+#[cfg(any(
+    test,
+    target_os = "windows",
+    all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )
+))]
+impl Fitting {
+    /// The most sizes fitted at once; past it the fitted sizes are dropped
+    /// and set up again as they are drawn.
+    const SIZES: usize = 64;
+
+    /// `face` fitted at `px` pixels per em, set up the first time it is
+    /// asked for; `None` where the face is not fitted at the size.
+    #[cfg(feature = "rasterizer")]
+    fn size(
+        &mut self,
+        faces: &crate::slot_map::SlotMap<FontFaceId, FaceData>,
+        face: FontFaceId,
+        px: u16,
+    ) -> Option<&HintedSize> {
+        if !self.sizes.contains_key(&(face, px)) {
+            if self.sizes.len() >= Self::SIZES {
+                self.sizes.clear();
+            }
+            let data = faces.get(&face)?;
+            let hinted = self.faces.entry(face).or_insert_with(|| {
+                let bytes: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data.bytes.clone());
+                viso_text::HintedFace::new(bytes, data.index, data.variations.as_slice())
+            });
+            let size = hinted.as_ref().and_then(|hinted| hinted.at(f32::from(px)));
+            self.sizes.insert((face, px), size);
+        }
+        self.sizes.get(&(face, px))?.as_ref()
+    }
+
+    /// Drop what was fitted from `face`.
+    fn forget(&mut self, face: FontFaceId) {
+        self.faces.remove(&face);
+        self.sizes.retain(|&(f, _), _| f != face);
+    }
+}
+
+#[cfg(not(any(
+    test,
+    target_os = "windows",
+    all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )
+)))]
+#[derive(Debug, Default)]
+struct Fitting;
+
+#[cfg(not(any(
+    test,
+    target_os = "windows",
+    all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )
+)))]
+impl Fitting {
+    #[cfg(feature = "rasterizer")]
+    fn size(
+        &mut self,
+        _: &crate::slot_map::SlotMap<FontFaceId, FaceData>,
+        _: FontFaceId,
+        _: u16,
+    ) -> Option<&HintedSize> {
+        None
+    }
+
+    fn forget(&mut self, _: FontFaceId) {}
+}
+
 /// The pen `x` device pixels from a line's whole-pixel start, stepped to
 /// `phases` per pixel: the whole pixel it lands on and its phase, in
 /// [`viso_text::SUBPIXEL_PHASES`] steps, the coverage is rastered at.
@@ -242,6 +346,8 @@ pub(crate) struct LayoutJob {
     pub(crate) dpi: f32,
     /// The inks its coverage is smoothed for.
     pub(crate) inks: Inks,
+    /// Its coverage is fitted to the pixel grid ([`hinted`]).
+    pub(crate) hint: bool,
     pub(crate) priority: Priority,
 }
 
@@ -747,6 +853,7 @@ pub(crate) struct WorkerState {
     /// Curve jobs' glyphs, by job id.
     curves: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     generator: MtsdfGenerator,
+    fitting: Fitting,
     /// Graphemes the current layout could not cover, deduplicated.
     needs: Vec<Need>,
     /// The same, to tell a grapheme already needed at once.
@@ -789,6 +896,7 @@ impl WorkerState {
             fields: Default::default(),
             curves: Default::default(),
             generator: MtsdfGenerator::default(),
+            fitting: Default::default(),
             needs: Vec::new(),
             needed: Default::default(),
             probe: ClusterKey {
@@ -817,6 +925,8 @@ impl WorkerState {
             match message {
                 ToWorker::Face { face, data, baked } => {
                     self.faces.insert(face, data);
+                    // Fitted from the bytes it had.
+                    self.fitting.forget(face);
                     match baked {
                         Some(baked) => self.baked.insert(face, baked),
                         None => self.baked.remove(&face),
@@ -1054,6 +1164,7 @@ impl WorkerState {
                     kind: GlyphImageKind::MaskA8,
                     phase: pen_step(x, phases).1,
                     ink: ink.1,
+                    hint: job.hint,
                 };
                 if self.sent.insert(key) {
                     glyphs.push(self.raster(key));
@@ -1098,7 +1209,8 @@ impl WorkerState {
     /// baked the size, otherwise rasterized from the outline.
     fn raster(&mut self, key: GlyphKey) -> Rastered {
         // Pages bake the bare glyph on whole pixels only.
-        let baked = (self.baked.get(&key.face)).filter(|_| key.phase == 0 && key.ink == 0);
+        let bare = key.phase == 0 && key.ink == 0 && !key.hint;
+        let baked = (self.baked.get(&key.face)).filter(|_| bare);
         if let Some(bitmap) = baked.and_then(|baked| baked.coverage(key.glyph.0, key.bucket)) {
             return (key, Some(bitmap));
         }
@@ -1137,16 +1249,26 @@ impl WorkerState {
 
     #[cfg(feature = "rasterizer")]
     fn unbaked(&mut self, key: GlyphKey) -> Option<CoverageBitmap> {
-        let face = self.faces.get(&key.face)?;
         let px = f32::from(key.bucket);
+        let x_offset = f32::from(key.phase) / f32::from(viso_text::SUBPIXEL_PHASES);
+        let radius = viso_text::smoothing_radius(px, key.ink);
+        // A size the face asks not to fit, or a glyph fitting fails on,
+        // draws bare.
+        if key.hint
+            && let Some(bitmap) = (self.fitting.size(&self.faces, key.face, key.bucket))
+                .and_then(|size| size.rasterize(key.glyph.0, x_offset, radius))
+        {
+            return Some(bitmap);
+        }
+        let face = self.faces.get(&key.face)?;
         rasterize_coverage_smoothed(
             &face.bytes,
             face.index,
             face.variations.as_slice(),
             key.glyph.0,
             px,
-            f32::from(key.phase) / f32::from(viso_text::SUBPIXEL_PHASES),
-            viso_text::smoothing_radius(px, key.ink),
+            x_offset,
+            radius,
         )
     }
 
@@ -1173,6 +1295,7 @@ impl WorkerState {
     fn forget_face(&mut self, face: FontFaceId) {
         self.faces.remove(&face);
         self.baked.remove(&face);
+        self.fitting.forget(face);
         self.coverage.forget(face);
         self.coverage_changed = true;
         self.spans.forget_face(face);

@@ -20,12 +20,16 @@ homepage.workspace = true
 [dependencies]
 ttf-parser = { workspace = true, optional = true }
 ab_glyph_rasterizer = { workspace = true, optional = true }
+skrifa = { workspace = true, optional = true }
 
 [features]
 default = ["raster"]
 # Rasterize a glyph outline (`ttf-parser` outlines, `ab_glyph_rasterizer`
 # accumulation) and bake a face's glyphs into pages.
 raster = ["dep:ttf-parser", "dep:ab_glyph_rasterizer"]
+# Fit outlines to the pixel grid vertically before they are rasterized, as
+# FreeType's light hinting does (`skrifa`).
+hint = ["raster", "dep:skrifa"]
 
 [lints]
 workspace = true

@@ -50,7 +50,8 @@ mod startup;
 
 use crate::text_worker::{
     BoxEm, ClusterKey, ContentWidths, FaceStyle, FromWorker, Inks, LayoutDone, LayoutJob, Rastered,
-    RichShape, SpanStats, TextWorker, ToWorker, bucket, pen_step, starts_emoji, subpixel_phases,
+    RichShape, SpanStats, TextWorker, ToWorker, bucket, hinted, pen_step, starts_emoji,
+    subpixel_phases,
 };
 use represent::{FieldPlacement, RunLook, representation_key};
 use startup::StartupFiles;
@@ -308,6 +309,8 @@ struct PositionedGlyph {
     /// The font smoothing of its coverage at its own bucket
     /// ([`GlyphKey::ink`]).
     ink: u8,
+    /// Its coverage at its own bucket is fitted to the pixel grid.
+    hint: bool,
     origin: [f32; 2],
 }
 
@@ -321,6 +324,7 @@ impl PositionedGlyph {
             kind: GlyphImageKind::MaskA8,
             phase: self.phase,
             ink: self.ink,
+            hint: self.hint,
         }
     }
 }
@@ -491,6 +495,8 @@ struct Placing {
     boxes: Option<Arc<[BoxSpan]>>,
     /// The inks its coverage is smoothed for.
     inks: Inks,
+    /// Its coverage is fitted to the pixel grid ([`hinted`]).
+    hint: bool,
 }
 
 impl Placing {
@@ -1040,6 +1046,9 @@ pub(crate) struct TextShaper {
     /// Whether coverage is grown by font smoothing, as macOS grows the text
     /// it smooths.
     smoothing: bool,
+    /// Whether coverage on a low-density display is fitted to the pixel
+    /// grid, as Windows and Linux fit their text.
+    hinting: bool,
 }
 
 /// The largest [`GlyphKey::ink`]: `1 +` the brightest ink step.
@@ -1171,6 +1180,7 @@ impl TextShaper {
             last_tailoring: (Arc::from(""), LineBreakTailoring::for_locale("")),
             leading: Vec::new(),
             smoothing: false,
+            hinting: false,
         }
     }
 
@@ -1178,6 +1188,12 @@ impl TextShaper {
     /// bare outlines. Only a build that rasterizes can grow them.
     pub(crate) fn set_font_smoothing(&mut self, on: bool) {
         self.smoothing = on && cfg!(feature = "rasterizer");
+    }
+
+    /// Fit coverage on a low-density display to the pixel grid, as the
+    /// platform fits its own text, or draw the bare outlines.
+    pub(crate) fn set_font_hinting(&mut self, on: bool) {
+        self.hinting = on;
     }
 
     /// The inks `request`'s coverage is smoothed for, its spans painted
@@ -1879,6 +1895,7 @@ impl TextShaper {
                         emoji: own_text && starts_emoji(&target.text, cluster),
                         phase: pen_step((pen + glyph.x_offset) * device, phases).1,
                         ink: ink.1,
+                        hint: placing.hint,
                         origin: [
                             offset + (pen + glyph.x_offset) * size,
                             ground - glyph.y_offset * size,
@@ -2301,6 +2318,7 @@ impl TextShaper {
             align: request.style.align,
             width: bound,
             inks: self.inks(request, paint.as_deref()),
+            hint: hinted(self.hinting, dpi_factor),
             paint,
             boxes,
         };
@@ -2410,6 +2428,7 @@ impl TextShaper {
                     kind: GlyphImageKind::ColorRgba8,
                     phase: 0,
                     ink: 0,
+                    hint: false,
                 };
                 let packed = match self.color_uv.get(&key) {
                     Some(&placement) => {
@@ -3109,6 +3128,7 @@ impl TextShaper {
                 px: entry.placing.font_size * entry.placing.dpi,
                 dpi: entry.placing.dpi,
                 inks: entry.placing.inks.clone(),
+                hint: entry.placing.hint,
                 // A node with nothing drawn yet shows a hole until it lands.
                 priority: if blank {
                     Priority::CriticalVisible
@@ -4655,6 +4675,7 @@ mod tests {
                 kind: GlyphImageKind::MaskA8,
                 phase: 0,
                 ink: 0,
+                hint: false,
             };
             let bitmap = rasterize_coverage(TEST_FONT, 0, glyph.0, 30.0).expect("outline");
             assert!(shaper.admit_coverage(&mut gpu, key, &bitmap).is_some());
@@ -5173,6 +5194,7 @@ mod tests {
             kind: GlyphImageKind::MaskA8,
             phase: 0,
             ink: 0,
+            hint: false,
         };
         assert_eq!(
             shaper.coverage_uv[&key(b, 30)].size,
@@ -5217,6 +5239,7 @@ mod tests {
             kind: GlyphImageKind::MaskA8,
             phase: 0,
             ink: 0,
+            hint: false,
         };
         assert_eq!(worker.coverage_of(key(30)).unwrap().coverage, [77; 9]);
         let other = worker.coverage_of(key(15)).unwrap();
@@ -6736,6 +6759,47 @@ mod tests {
         let keys = drawn_keys(&shaper, slot(0));
         assert!(keys.iter().all(|k| k.ink == white));
         assert!(keys.iter().all(|k| shaper.coverage_uv.contains_key(k)));
+    }
+
+    /// Hinted, coverage on a low-density display is keyed apart and fitted
+    /// to the grid with the layout; a dense display draws the bare outline.
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn coverage_is_fitted_to_the_grid_only_on_a_low_density_display() {
+        let mut gpu = headless();
+        let text = request("zx", 12.0);
+        let mut bare = shaper();
+        settle(&mut bare, &mut gpu, slot(0), &text, None);
+        assert!(drawn_keys(&bare, slot(0)).iter().all(|k| !k.hint));
+
+        let mut shaper = shaper();
+        shaper.set_font_hinting(true);
+        let content = settle(&mut shaper, &mut gpu, slot(0), &text, None);
+        assert_eq!(glyph_count(&content), 2);
+        let keys = drawn_keys(&shaper, slot(0));
+        assert!(keys.iter().all(|k| k.hint));
+        assert!(
+            keys.iter().all(|k| shaper.coverage_uv.contains_key(k)),
+            "fitted with the layout"
+        );
+        // The `z` is the fitted raster, which the bare one is not.
+        let z = keys[0];
+        let face = viso_text::HintedFace::new(Arc::new(TEST_FONT), 0, &[]).unwrap();
+        let fitted = (face.at(12.0).unwrap())
+            .rasterize(z.glyph.0, 0.0, 0.0)
+            .unwrap();
+        let unfitted =
+            viso_text::rasterize_coverage_phased(TEST_FONT, 0, &[], z.glyph.0, 12.0, 0.0).unwrap();
+        assert_ne!(fitted, unfitted);
+        assert_eq!(shaper.coverage_uv[&z].size, [fitted.width, fitted.height]);
+
+        let dense = |shaper: &mut TextShaper, gpu: &mut CpuRaster| {
+            shaper.shape_at(gpu, slot(1), &text, 2.0, None);
+        };
+        dense(&mut shaper, &mut gpu);
+        drain(&mut shaper, &mut gpu);
+        dense(&mut shaper, &mut gpu);
+        assert!(drawn_keys(&shaper, slot(1)).iter().all(|k| !k.hint));
     }
 
     fn spanned(text: &str, spans: Vec<viso_ui::TextSpan>) -> TextRequest {

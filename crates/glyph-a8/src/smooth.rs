@@ -8,7 +8,9 @@
 //! top up by twice it, the bottom not at all — and straight bevels join the
 //! moved pieces. The glyph keeps its baseline and grows up and sideways.
 //!
-//! Coordinates here are device pixels, y up, pen at the origin.
+//! Coordinates here are device pixels, y up, pen at the origin. A hinted
+//! outline is collected and drawn by the same code, its points already fitted
+//! to the grid.
 
 use ab_glyph_rasterizer::{Rasterizer, point};
 use ttf_parser::{GlyphId, OutlineBuilder};
@@ -34,61 +36,11 @@ pub fn rasterize_coverage_smoothed(
         );
     }
     let face = open_face(sfnt, index, variations)?;
-    let mut outline = Outline {
-        scale: px_per_em / f32::from(face.units_per_em()),
-        x_offset,
-        ..Outline::default()
-    };
+    let mut outline = Outline::new(px_per_em / f32::from(face.units_per_em()), x_offset);
     if face.outline_glyph(GlyphId(glyph), &mut outline).is_none() {
         return Some(CoverageBitmap::empty(0.0, 0.0));
     }
-    outline.finish();
-    if outline.pieces.is_empty() {
-        return Some(CoverageBitmap::empty(0.0, 0.0));
-    }
-
-    let mut bounds = Bounds::default();
-    outline.dilate(radius, &mut bounds);
-    let Some([x_min, y_min, x_max, y_max]) = bounds.0 else {
-        return Some(CoverageBitmap::empty(0.0, 0.0));
-    };
-    let (left, right) = (x_min.floor(), x_max.ceil());
-    let (top, bottom) = (y_max.ceil(), y_min.floor());
-    let width = (right - left).max(0.0) as u32;
-    let height = (top - bottom).max(0.0) as u32;
-    if width == 0 || height == 0 {
-        return Some(CoverageBitmap::empty(left, top));
-    }
-
-    // Drawn a pixel in from every edge of a grid a pixel bigger all round,
-    // as the bare outline is, and cut back out.
-    let (grid_w, grid_h) = (width + 2 * MARGIN, height + 2 * MARGIN);
-    let mut rasterizer = Rasterizer::new(grid_w as usize, grid_h as usize);
-    let margin = MARGIN as f32;
-    outline.dilate(
-        radius,
-        &mut Raster {
-            rasterizer: &mut rasterizer,
-            origin: [left - margin, top + margin],
-            last: point(0.0, 0.0),
-        },
-    );
-    let mut coverage = vec![0u8; (width * height) as usize];
-    rasterizer.for_each_pixel_2d(|x, y, cov| {
-        let (Some(x), Some(y)) = (x.checked_sub(MARGIN), y.checked_sub(MARGIN)) else {
-            return;
-        };
-        if x < width && y < height {
-            coverage[(y * width + x) as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
-        }
-    });
-    Some(CoverageBitmap {
-        width,
-        height,
-        left,
-        top,
-        coverage,
-    })
+    Some(outline.rasterize(radius))
 }
 
 /// A device-pixel point, y up.
@@ -121,7 +73,7 @@ impl Piece {
 
 /// A glyph outline in device pixels, every contour closed.
 #[derive(Default)]
-struct Outline {
+pub(crate) struct Outline {
     /// Design units to device pixels.
     scale: f32,
     x_offset: f32,
@@ -135,6 +87,90 @@ struct Outline {
 }
 
 impl Outline {
+    /// An outline read in units `scale` device pixels across, its pen
+    /// `x_offset` device pixels right of the grid.
+    pub(crate) fn new(scale: f32, x_offset: f32) -> Self {
+        Self {
+            scale,
+            x_offset,
+            ..Self::default()
+        }
+    }
+
+    /// The coverage of the outline grown by `radius` device pixels, on a box
+    /// of whole pixels.
+    pub(crate) fn rasterize(mut self, radius: f32) -> CoverageBitmap {
+        self.finish();
+        let mut bounds = Bounds::default();
+        self.walk(radius, &mut bounds);
+        let Some([x_min, y_min, x_max, y_max]) = bounds.0 else {
+            return CoverageBitmap::empty(0.0, 0.0);
+        };
+        let (left, right) = (x_min.floor(), x_max.ceil());
+        let (top, bottom) = (y_max.ceil(), y_min.floor());
+        let width = (right - left).max(0.0) as u32;
+        let height = (top - bottom).max(0.0) as u32;
+        if width == 0 || height == 0 {
+            return CoverageBitmap::empty(left, top);
+        }
+
+        // Drawn a pixel in from every edge of a grid a pixel bigger all
+        // round, as the bare outline is, and cut back out.
+        let (grid_w, grid_h) = (width + 2 * MARGIN, height + 2 * MARGIN);
+        let mut rasterizer = Rasterizer::new(grid_w as usize, grid_h as usize);
+        let margin = MARGIN as f32;
+        self.walk(
+            radius,
+            &mut Raster {
+                rasterizer: &mut rasterizer,
+                origin: [left - margin, top + margin],
+                last: point(0.0, 0.0),
+            },
+        );
+        let mut coverage = vec![0u8; (width * height) as usize];
+        rasterizer.for_each_pixel_2d(|x, y, cov| {
+            let (Some(x), Some(y)) = (x.checked_sub(MARGIN), y.checked_sub(MARGIN)) else {
+                return;
+            };
+            if x < width && y < height {
+                coverage[(y * width + x) as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        });
+        CoverageBitmap {
+            width,
+            height,
+            left,
+            top,
+            coverage,
+        }
+    }
+
+    /// Walks the outline grown by `radius` into `sink`, or as it is when the
+    /// radius is zero.
+    fn walk(&self, radius: f32, sink: &mut impl Sink) {
+        if radius > 0.0 {
+            self.dilate(radius, sink);
+        } else {
+            self.trace(sink);
+        }
+    }
+
+    /// Walks the outline as it is into `sink`.
+    fn trace(&self, sink: &mut impl Sink) {
+        let mut from = 0;
+        for &(start, end) in &self.contours {
+            sink.start(start);
+            for &piece in &self.pieces[from..end] {
+                match piece {
+                    Piece::Line(p) => sink.line(p),
+                    Piece::Quad(c, p) => sink.quad(c, p),
+                    Piece::Cubic(c0, c1, p) => sink.cubic(c0, c1, p),
+                }
+            }
+            from = end;
+        }
+    }
+
     fn map(&self, x: f32, y: f32) -> P {
         [x * self.scale + self.x_offset, y * self.scale]
     }
@@ -238,6 +274,29 @@ impl OutlineBuilder for Outline {
 
     fn close(&mut self) {
         self.close_contour();
+    }
+}
+
+#[cfg(feature = "hint")]
+impl skrifa::PathSink for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        OutlineBuilder::move_to(self, x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        OutlineBuilder::line_to(self, x, y);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        OutlineBuilder::quad_to(self, cx0, cy0, x, y);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        OutlineBuilder::curve_to(self, cx0, cy0, cx1, cy1, x, y);
+    }
+
+    fn close(&mut self) {
+        OutlineBuilder::close(self);
     }
 }
 

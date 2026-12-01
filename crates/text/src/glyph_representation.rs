@@ -651,6 +651,7 @@ mod tests {
                 bucket: representation.bucket,
                 phase: 0,
                 ink: 0,
+                hint: false,
             };
             self.residency.get_or_admit(key, bytes);
         }

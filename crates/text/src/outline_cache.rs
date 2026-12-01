@@ -178,6 +178,7 @@ impl OutlineCache {
                         bucket: 0,
                         phase: 0,
                         ink: 0,
+                        hint: false,
                     },
                     outline.byte_len(),
                 );

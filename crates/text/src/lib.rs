@@ -115,7 +115,7 @@ pub use outline_cache::{
 pub use packaged::{PackagedFace, PackagedFirst, PackagedFonts, PackagedSource, ReplacedFiles};
 pub use progressive::{FontRevision, ParagraphId, Progressive, ReflowScope, RevisionEffect, RunId};
 pub use raster_a8::{
-    BakedFace, CoverageBitmap, rasterize_coverage, rasterize_coverage_at,
+    BakedFace, CoverageBitmap, HintedFace, HintedSize, rasterize_coverage, rasterize_coverage_at,
     rasterize_coverage_phased, rasterize_coverage_smoothed, smoothed_ink, smoothing_growth,
     smoothing_ink, smoothing_radius,
 };

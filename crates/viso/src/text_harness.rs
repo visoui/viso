@@ -131,6 +131,12 @@ impl TextHarness {
         self.shaper.set_font_smoothing(on);
     }
 
+    /// Fit coverage on a low-density display to the pixel grid as Windows
+    /// and Linux fit their text, or not.
+    pub fn set_font_hinting(&mut self, on: bool) {
+        self.shaper.set_font_hinting(on);
+    }
+
     fn over(shaper: TextShaper) -> Self {
         let mut gpu = CpuRaster::new();
         let _ = gpu.create_surface(RawWindowHandle::Headless, 128, 128);

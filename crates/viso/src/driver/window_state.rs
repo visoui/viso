@@ -627,6 +627,7 @@ impl WindowState {
         // A headless window's images are the same on every host.
         let headless = matches!(raw, RawWindowHandle::Headless);
         shaper.set_font_smoothing(!headless && crate::system_fonts::font_smoothing());
+        shaper.set_font_hinting(!headless && crate::system_fonts::font_hinting());
         shaper.use_packaged_fonts(fonts.packaged);
         for face in &fonts.loaded {
             // Each window gets its own shaper, so hand it a fresh copy of the

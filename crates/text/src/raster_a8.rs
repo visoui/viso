@@ -11,8 +11,9 @@
 //! lifecycles; the latter belongs to the caller and to `viso-render`.
 
 pub use viso_glyph_a8::{
-    BakedFace, BakedGlyph, BakedStrike, CoverageBitmap, Lookup, rasterize_coverage,
-    rasterize_coverage_at, rasterize_coverage_phased, rasterize_coverage_smoothed,
+    BakedFace, BakedGlyph, BakedStrike, CoverageBitmap, HintedFace, HintedSize, Lookup,
+    rasterize_coverage, rasterize_coverage_at, rasterize_coverage_phased,
+    rasterize_coverage_smoothed,
 };
 
 /// The ink step of a linear-sRGB color for font smoothing: its Rec. 709

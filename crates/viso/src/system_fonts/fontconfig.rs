@@ -35,6 +35,8 @@ type FcLangSet = c_void;
 const FC_RESULT_MATCH: c_int = 0;
 const FC_MATCH_PATTERN: c_int = 0;
 const FC_MONO: c_int = 100;
+const FC_HINT_NONE: c_int = 0;
+const FC_HINT_FULL: c_int = 3;
 
 /// The low 16 bits of a face's `index` are the collection index; the high
 /// bits select a named instance of a variable face.
@@ -55,6 +57,8 @@ struct Fontconfig {
         unsafe extern "C" fn(*const FcPattern, *const c_char, c_int, *mut *mut u8) -> c_int,
     pattern_get_integer:
         unsafe extern "C" fn(*const FcPattern, *const c_char, c_int, *mut c_int) -> c_int,
+    pattern_get_bool:
+        unsafe extern "C" fn(*const FcPattern, *const c_char, c_int, *mut FcBool) -> c_int,
     pattern_get_char_set:
         unsafe extern "C" fn(*const FcPattern, *const c_char, c_int, *mut *mut FcCharSet) -> c_int,
     char_set_create: unsafe extern "C" fn() -> *mut FcCharSet,
@@ -102,6 +106,7 @@ impl Fontconfig {
                 pattern_add_lang_set: dylib::symbol(library, c"FcPatternAddLangSet")?,
                 pattern_get_string: dylib::symbol(library, c"FcPatternGetString")?,
                 pattern_get_integer: dylib::symbol(library, c"FcPatternGetInteger")?,
+                pattern_get_bool: dylib::symbol(library, c"FcPatternGetBool")?,
                 pattern_get_char_set: dylib::symbol(library, c"FcPatternGetCharSet")?,
                 char_set_create: dylib::symbol(library, c"FcCharSetCreate")?,
                 char_set_destroy: dylib::symbol(library, c"FcCharSetDestroy")?,
@@ -114,6 +119,35 @@ impl Fontconfig {
                 default_substitute: dylib::symbol(library, c"FcDefaultSubstitute")?,
                 font_match: dylib::symbol(library, c"FcFontMatch")?,
             })
+        }
+    }
+
+    /// Whether the face `sans-serif` matches is drawn hinted: its `hinting`
+    /// on, as it is unless configured off, and its `hintstyle` other than
+    /// `hintnone`.
+    fn hints(&self) -> bool {
+        // SAFETY: both patterns are owned by this call and destroyed before
+        // it returns; the values read from `matched` are copied out.
+        unsafe {
+            let pattern = (self.pattern_create)();
+            if pattern.is_null() {
+                return true;
+            }
+            (self.pattern_add_string)(pattern, c"family".as_ptr(), c"sans-serif".as_ptr().cast());
+            (self.config_substitute)(self.config, pattern, FC_MATCH_PATTERN);
+            (self.default_substitute)(pattern);
+            let mut result = 0;
+            let matched = (self.font_match)(self.config, pattern, &mut result);
+            (self.pattern_destroy)(pattern);
+            if matched.is_null() {
+                return true;
+            }
+            let mut hinting: FcBool = 1;
+            let mut style: c_int = FC_HINT_FULL;
+            (self.pattern_get_bool)(matched, c"hinting".as_ptr(), 0, &mut hinting);
+            (self.pattern_get_integer)(matched, c"hintstyle".as_ptr(), 0, &mut style);
+            (self.pattern_destroy)(matched);
+            hinting != 0 && style != FC_HINT_NONE
         }
     }
 
@@ -329,6 +363,12 @@ impl FontconfigProvider {
     pub fn new(live: LiveFontRegistry) -> Self {
         Self { _live: live }
     }
+}
+
+/// Whether fontconfig draws text hinted ([`Fontconfig::hints`]); with no
+/// fontconfig, as it would by default.
+pub(super) fn hints() -> bool {
+    fontconfig().is_none_or(Fontconfig::hints)
 }
 
 fn fontconfig() -> Option<&'static Fontconfig> {

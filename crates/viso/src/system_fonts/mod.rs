@@ -114,6 +114,34 @@ pub(crate) fn font_smoothing() -> bool {
     }
 }
 
+/// Whether the platform's own text is fitted to the pixel grid, so text drawn
+/// here on a low-density display is fitted to match: on Windows always, as
+/// DirectWrite fits glyphs vertically; on Linux and the BSDs unless
+/// fontconfig turns `hinting` off or asks for `hintnone`; never elsewhere,
+/// and never in a headless build.
+pub(crate) fn font_hinting() -> bool {
+    #[cfg(all(target_os = "windows", not(feature = "headless")))]
+    let hints = true;
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android")),
+        not(viso_no_system_fonts),
+        not(feature = "headless")
+    ))]
+    let hints = fontconfig::hints();
+    #[cfg(not(any(
+        all(target_os = "windows", not(feature = "headless")),
+        all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android")),
+            not(viso_no_system_fonts),
+            not(feature = "headless")
+        )
+    )))]
+    let hints = false;
+    hints
+}
+
 /// The shared pieces for targets whose platform raster has nothing to add:
 /// no live font handles to share, and a color raster that always declines so
 /// color glyphs come from the portable raster alone.

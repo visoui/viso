@@ -50,6 +50,7 @@ impl TextHarness :: pub fn inspect(&self) -> TextInspection
 impl TextHarness :: pub fn line_structure(&self, paragraph: u32) -> Vec<LineShape>
 impl TextHarness :: pub fn pending(&self) -> bool
 impl TextHarness :: pub fn retain(&mut self, mut live: impl FnMut(u32) -> bool)
+impl TextHarness :: pub fn set_font_hinting(&mut self, on: bool)
 impl TextHarness :: pub fn set_font_smoothing(&mut self, on: bool)
 impl TextHarness :: pub fn settle(&mut self)
 impl TextHarness :: pub fn shape_calls(&self, paragraph: u32) -> u64
