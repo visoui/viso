@@ -3235,6 +3235,7 @@ impl Renderer {
         }
         self.path_jobs = self.scene.paths.prepare(
             primitives.iter().filter_map(|p| tessellated(p, coverage)),
+            self.scale,
             crate::fork::join,
         );
     }
@@ -3261,8 +3262,12 @@ impl Renderer {
                 && self.mask_solid_fill(backend, path, fill, ctx)
         });
         if !masked {
-            self.scene
-                .ingest_path(path, ctx, crate::scene::bounds::Bounds::default());
+            self.scene.ingest_path(
+                path,
+                self.scale,
+                ctx,
+                crate::scene::bounds::Bounds::default(),
+            );
         }
     }
 

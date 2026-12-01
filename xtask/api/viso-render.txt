@@ -747,7 +747,7 @@ impl Scene :: pub fn ingest_image( &mut self, instance: ImageInstance, source: I
 impl Scene :: pub fn ingest_lines( &mut self, lines: &crate::primitive::LineMesh, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_material_composite( &mut self, capture: usize, material: usize, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_mesh( &mut self, mesh: &crate::primitive::Mesh, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
-impl Scene :: pub fn ingest_path( &mut self, path: &Path, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
+impl Scene :: pub fn ingest_path( &mut self, path: &Path, device_scale: f32, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_quad( &mut self, instance: QuadInstance, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_quad_batch( &mut self, batch: &crate::primitive::QuadBatch, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_shader( &mut self, draw: &ShaderDraw, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
@@ -942,7 +942,7 @@ impl VectorPathStore :: pub fn get(&self, id: PathId) -> Option<&PathEntry>
 impl VectorPathStore :: pub fn ingest(&mut self, path: &Path, device_scale: f32) -> (PathId, DirtyPlanes)
 impl VectorPathStore :: pub fn is_empty(&self) -> bool
 impl VectorPathStore :: pub fn len(&self) -> usize
-impl VectorPathStore :: pub fn prepare<'a>( &mut self, paths: impl Iterator<Item = &'a Path>, join: impl FnOnce(&mut [&mut (dyn FnMut() + Send)]), ) -> u32
+impl VectorPathStore :: pub fn prepare<'a>( &mut self, paths: impl Iterator<Item = &'a Path>, device_scale: f32, join: impl FnOnce(&mut [&mut (dyn FnMut() + Send)]), ) -> u32
 impl VectorPathStore :: pub fn worth_preparing(&self, commands: usize) -> bool
 impl VectorScene :: pub fn bytes(&self) -> u64
 impl VectorScene :: pub fn new(paths: impl Into<Arc<[Path]>>, size: [f32; 2]) -> VectorScene

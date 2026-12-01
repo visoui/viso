@@ -461,17 +461,16 @@ impl Scene {
     /// only on a geometry change (a transform-only, paint-only, or fully-equal
     /// revisit re-uses the cached tessellation), bump the moved planes,
     /// record its slot.
+    /// `device_scale` (pixels a point) picks the quality it tessellates at:
+    /// a finer flattening and a fringe a pixel wide.
     pub fn ingest_path(
         &mut self,
         path: &Path,
+        device_scale: f32,
         context: EmitContext,
         bounds: Bounds,
     ) -> PrimitiveId {
-        // The device scale drives the tessellation quality bucket. Surface/layer
-        // DPI is not yet threaded to lowering, so this round tessellates at the
-        // identity scale (bucket 0); the hysteresis machinery is exercised by the
-        // store's unit tests. DPI wiring lands with the surface/layer scale.
-        let (slot, dirty) = self.paths.ingest(path, 1.0);
+        let (slot, dirty) = self.paths.ingest(path, device_scale);
         // The tessellator runs only on a geometry rebuild (or a cold append);
         // transform-only and paint-only reuse the cached geometry.
         if dirty.geometry || dirty.appended {

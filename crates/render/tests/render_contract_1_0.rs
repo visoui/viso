@@ -446,6 +446,17 @@ fn a_stable_path_is_tessellated_once_not_once_per_frame() {
     );
     assert_eq!(steady.dirty_primitives, 0);
     assert_eq!(steady.visible_primitives, 1, "and it is still drawn");
+
+    // A denser display needs a finer outline and a fringe a pixel wide: the
+    // same path is tessellated again once, then held.
+    r.set_surface_size([W as f32, H as f32], 2.0);
+    let denser = upload(&mut r, &mut gpu, &scene);
+    assert_eq!(
+        denser.path_tessellations, 1,
+        "the device scale picks the quality"
+    );
+    let steady = upload(&mut r, &mut gpu, &scene);
+    assert_eq!(steady.path_tessellations, 0);
 }
 
 /// The compute lane is entered on measured benefit over a large dynamic workload,

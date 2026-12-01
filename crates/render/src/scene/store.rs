@@ -1484,14 +1484,15 @@ impl VectorPathStore {
     }
 
     /// Tessellate ahead, through `join`, every path of `paths` whose geometry
-    /// no entry holds. Returns the jobs it forked.
+    /// no entry holds at `device_scale`'s quality. Returns the jobs it forked.
     pub fn prepare<'a>(
         &mut self,
         paths: impl Iterator<Item = &'a Path>,
+        device_scale: f32,
         join: impl FnOnce(&mut [&mut (dyn FnMut() + Send)]),
     ) -> u32 {
         self.prepared.clear();
-        let bucket = quality_bucket(1.0, DEFAULT_QUALITY);
+        let bucket = quality_bucket(device_scale, DEFAULT_QUALITY);
         let mut held: Vec<u64> = self
             .entries
             .iter()
@@ -2644,7 +2645,7 @@ mod tests {
         let commands = paths.iter().map(|p| p.cmds.len()).sum();
         assert!(ahead.worth_preparing(commands));
         let mut ran = 0;
-        let jobs = ahead.prepare(paths.iter(), |jobs| {
+        let jobs = ahead.prepare(paths.iter(), 1.0, |jobs| {
             for job in jobs.iter_mut() {
                 ran += 1;
                 job();
@@ -2695,7 +2696,12 @@ mod tests {
         ahead.begin_frame();
         let commands = paths.iter().map(|p| p.cmds.len()).sum();
         assert!(ahead.worth_preparing(commands));
-        assert!(ahead.prepare(paths.iter(), |jobs| jobs.iter_mut().for_each(|job| job())) >= 2);
+        assert!(
+            ahead.prepare(paths.iter(), 1.0, |jobs| jobs
+                .iter_mut()
+                .for_each(|job| job()))
+                >= 2
+        );
         for path in &paths {
             ahead.ingest(path, 1.0);
         }
