@@ -298,9 +298,10 @@ opt-level = 2
 opt-level = 2
 
 # The examples whose brushes the CPU raster runs in their tests: their
-# generated shader kernels live in the example crate itself.
+# generated shader kernels live in the example crate itself. Spectra's shade
+# whole pages each frame, and at level 1 its tests take minutes.
 [profile.dev.package.viso-example-spectra]
-opt-level = 1
+opt-level = 2
 
 [profile.dev.package.viso-example-10-custom-shader]
 opt-level = 1
