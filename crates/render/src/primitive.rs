@@ -2506,6 +2506,13 @@ impl LineDash {
         LineDash(q[0] | (q[1] << 8) | (q[2] << 16) | (q[3] << 24))
     }
 
+    /// Points `gap` units apart, drawn as round dots when the line rounds
+    /// its dash ends; solid when `gap` is under a quarter.
+    pub fn dots(gap: f32) -> LineDash {
+        let quarters = (gap * 4.0).round().clamp(0.0, 255.0) as u32;
+        LineDash(quarters << 8)
+    }
+
     /// Its lengths, in pattern units.
     pub fn lengths(self) -> [f32; 4] {
         std::array::from_fn(|i| ((self.0 >> (i * 8)) & 255) as f32 * 0.25)
@@ -2650,6 +2657,10 @@ pub enum Primitive {
     /// A grid of colored points over a box, the colors running smoothly
     /// between them.
     MeshGradient(crate::mesh_gradient::MeshGradient),
+    /// A box's border beyond one width and one color: each side its own,
+    /// dashed or dotted, laid inside, astride or outside the edge, painted
+    /// with a gradient. A plain one draws as an [`AnalyticRRect`]'s border.
+    Border(Box<crate::border::BoxBorder>),
     /// A stroked line's strip of packed vertices, dashed per fragment.
     Lines(LineMesh),
     /// A box painted by a user program.
@@ -2775,6 +2786,7 @@ impl Primitive {
             Primitive::Path(_) => "path",
             Primitive::Mesh(_) => "mesh",
             Primitive::MeshGradient(_) => "mesh gradient",
+            Primitive::Border(_) => "border",
             Primitive::Lines(_) => "lines",
             Primitive::Quads(_) => "quads",
             Primitive::Shader(_) => "shader",

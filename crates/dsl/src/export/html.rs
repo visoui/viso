@@ -4556,7 +4556,9 @@ fn stroke(value: &Value) -> String {
     let Value::Agg(agg) = value else {
         return NO_SHADOW.to_owned();
     };
-    let [width, paint] = &agg.fields[..] else {
+    // Its width and color; a page draws a dashed, many-sided or painted
+    // border as a plain one.
+    let [width, paint, ..] = &agg.fields[..] else {
         return NO_SHADOW.to_owned();
     };
     let color = paint

@@ -197,3 +197,62 @@ fn a_mesh_layer_places_its_grid_and_keeps_to_rounded_corners_in_every_target() {
         );
     }
 }
+
+const BORDERS: &str = r##"
+export component Borders {
+    view {
+        Column {
+            Row {
+                width: 100dp; height: 40dp; corner_radius: 6dp
+                border: Border { width: 2dp, color: #ffffff, style: BorderStyle::dashed, align: BorderAlign::outside, dash: [6dp, 3dp], phase: 2dp }
+            }
+            Row {
+                width: 100dp; height: 40dp
+                border: Border { color: #ffffff, widths: EdgeInsets { bottom: 3dp }, colors: [#ff0000, #00ff00] }
+            }
+            Row {
+                width: 100dp; height: 40dp
+                border: Border { width: 4dp, color: #ffffff, paint: Fill::conic { angle: 90deg, colors: [#ff0000, #0000ff] } }
+            }
+            Row { width: 100dp; height: 40dp; border: Border { width: 1dp, color: #ffffff } }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_border_draws_its_style_sides_and_paint_in_every_target() {
+    use viso_ui::{BorderAlign, BorderStyle};
+    for mut rt in [Rt::mount(BORDERS), Rt::packaged(BORDERS)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let rows = rows(&rt);
+        let drawn = |rt: &Rt, row: NodeId| {
+            let mut out = Vec::new();
+            viso_ui::paint::paint_tree(&rt.store, row, &mut out);
+            out.into_iter().find_map(|p| match p {
+                Primitive::Border(b) => Some(b),
+                _ => None,
+            })
+        };
+        let dashed = drawn(&rt, rows[0]).expect("a dashed border");
+        assert_eq!(dashed.style, BorderStyle::Dashed);
+        assert_eq!(dashed.align, BorderAlign::Outside);
+        assert_eq!(dashed.dash, Some([6.0, 3.0]));
+        assert_eq!(dashed.phase, 2.0);
+        assert_eq!(dashed.widths.left, 2.0);
+        // Two colors stand for the block sides and the inline ones; a side
+        // with no width of its own takes none.
+        let sides = drawn(&rt, rows[1]).expect("a border of its own sides");
+        assert_eq!((sides.widths.bottom, sides.widths.top), (3.0, 0.0));
+        assert_eq!(sides.colors[0], sides.colors[2]);
+        assert_ne!(sides.colors[0], sides.colors[1]);
+        let painted = drawn(&rt, rows[2]).expect("a painted border");
+        let paint = painted.paint.as_deref().expect("its gradient");
+        assert_eq!(format!("{:?}", paint.kind), "Sweep");
+        assert!(paint.p1.x.abs() < 1e-5, "a quarter turn from up is +x");
+        // A plain border stays the box's own.
+        assert!(drawn(&rt, rows[3]).is_none());
+        assert!(rt.store.border_look(rows[3]).is_none());
+    }
+}

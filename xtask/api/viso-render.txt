@@ -93,6 +93,10 @@ impl BodySet :: pub fn len(&self) -> usize
 impl Border :: pub const NONE: Border = Border
 impl Bounds :: pub fn clipped(&self, clip: Option<Rect>) -> Rect
 impl Bounds :: pub fn from_world(world: Rect, stroke: f32, filter: f32) -> Bounds
+impl BoxBorder :: pub fn bounds(&self) -> Rect
+impl BoxBorder :: pub fn lines(&self, scale: f32) -> LineMesh
+impl BoxBorder :: pub fn new(rect: Rect, radius: Corners, border: Border) -> BoxBorder
+impl BoxBorder :: pub fn plain(&self) -> Option<AnalyticRRect>
 impl BrushProgram :: pub fn code_for(&self, lang: ShaderLang) -> Option<&ProgramCode>
 impl BrushProgram :: pub fn desc( &self, lang: ShaderLang, format: TextureFormat, ) -> Result<ProgramDesc<'_>, ProgramError>
 impl BrushProgram :: pub fn unpacked(packed: PackedBrush, native: Option<&'static NativeKernel>) -> BrushProgram
@@ -380,6 +384,7 @@ impl Lightmap :: pub fn with_device_lamps(mut self, lamps: &[Light], bake: LampB
 impl Lightmap :: pub fn with_lamps(mut self, lamps: Vec<[u8
 impl Lightmap :: pub fn with_sky(mut self, sky: Vec<u8>) -> Lightmap
 impl LineDash :: pub const SOLID: LineDash = LineDash(0)
+impl LineDash :: pub fn dots(gap: f32) -> LineDash
 impl LineDash :: pub fn is_solid(self) -> bool
 impl LineDash :: pub fn lengths(self) -> [f32
 impl LineDash :: pub fn new(lengths: &[f32]) -> LineDash
@@ -984,6 +989,7 @@ pub color0: [f32
 pub color1: [f32
 pub color: [f32
 pub colors: Vec<[f32
+pub colors: [Rgba
 pub const BODY_PAGE: usize = 32
 pub const CELL_PX: f32 = 16.0
 pub const CLUSTER_MESH_TRIANGLES: usize = 65536
@@ -1012,6 +1018,7 @@ pub const SURFACE_SLOT: u32 = u32::MAX
 pub const TRANSIENT_TARGET_IDLE_FRAMES: u32 = 60
 pub const UPLOAD_BUDGET: usize = 4 << 20
 pub cover: [f32
+pub dash: Option<[f32
 pub deep: [f32
 pub dir: [f32
 pub direction: [f32
@@ -1124,6 +1131,14 @@ pub enum Boolean
 pub enum Boolean :: Intersect
 pub enum Boolean :: Subtract
 pub enum Boolean :: Union
+pub enum BorderAlign
+pub enum BorderAlign :: Center
+pub enum BorderAlign :: Inside
+pub enum BorderAlign :: Outside
+pub enum BorderStyle
+pub enum BorderStyle :: Dashed
+pub enum BorderStyle :: Dotted
+pub enum BorderStyle :: Solid
 pub enum ChildOverlap
 pub enum ChildOverlap :: Disjoint
 pub enum ChildOverlap :: Overlapping
@@ -1293,6 +1308,7 @@ pub enum Primitive :: AnalyticLine(AnalyticLine)
 pub enum Primitive :: AnalyticRRect(AnalyticRRect)
 pub enum Primitive :: AnalyticShadow(AnalyticShadow)
 pub enum Primitive :: Blend(Blend)
+pub enum Primitive :: Border(Box<crate::border::BoxBorder>)
 pub enum Primitive :: ClipCorners(Corners)
 pub enum Primitive :: ColorEffect(Box<ColorEffect>)
 pub enum Primitive :: Frosted(Box<FrostedMaterial>)
@@ -1455,6 +1471,7 @@ pub mod atlas_plane
 pub mod batch
 pub mod binding_model
 pub mod blend
+pub mod border
 pub mod bounds
 pub mod chunk
 pub mod clip
@@ -1640,6 +1657,14 @@ pub struct Border :: pub width: f32
 pub struct Bounds
 pub struct Bounds :: pub paint: Rect
 pub struct Bounds :: pub world: Rect
+pub struct BoxBorder
+pub struct BoxBorder :: pub align: BorderAlign
+pub struct BoxBorder :: pub paint: Option<Arc<GradientPaint>>
+pub struct BoxBorder :: pub phase: f32
+pub struct BoxBorder :: pub radius: Corners
+pub struct BoxBorder :: pub rect: Rect
+pub struct BoxBorder :: pub style: BorderStyle
+pub struct BoxBorder :: pub widths: Insets
 pub struct BrushProgram
 pub struct BrushProgram :: pub code: Vec<ProgramCode>
 pub struct BrushProgram :: pub layout: BrushLayout
@@ -2819,6 +2844,7 @@ pub use blend::
 pub use bodies::
 pub use boolean::
 pub use boolean::Boolean
+pub use border::
 pub use chunk::
 pub use clip::
 pub use coalescer::

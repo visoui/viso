@@ -23,8 +23,8 @@
 use std::sync::Arc;
 
 use viso_render::{
-    Gradient, GradientKind, ImageDraw, LayerClip, MeshPlace, Path, PathCmd, Point, Primitive, Quad,
-    Rect, Stroke,
+    BoxBorder, Corners, Gradient, GradientKind, GradientPaint, ImageDraw, LayerClip, MeshPlace,
+    Path, PathCmd, Point, Primitive, Quad, Rect, Stroke,
 };
 
 use crate::component::{BuildCx, Handle, LeafStyle, NodeStore};
@@ -201,6 +201,21 @@ impl Map {
         stroke
     }
 
+    /// A gradient paint placed: its points mapped, a radial ramp's radius
+    /// and a sweep's start as they are.
+    fn paint(self, p: &GradientPaint) -> GradientPaint {
+        let p1 = match p.kind {
+            GradientKind::Linear => self.point(p.p1),
+            GradientKind::Radial => Point::new(p.p1.x * self.sx.abs(), p.p1.y),
+            GradientKind::Sweep => p.p1,
+        };
+        GradientPaint {
+            p0: self.point(p.p0),
+            p1,
+            ..p.clone()
+        }
+    }
+
     fn primitive(self, p: &Primitive) -> Option<Primitive> {
         Some(match p {
             Primitive::Quad(q) => Primitive::Quad(Quad {
@@ -265,6 +280,53 @@ impl Map {
                     points,
                     ..g.clone()
                 })
+            }
+            // Its widths are strokes; a mirror turns its sides and corners
+            // over.
+            Primitive::Border(b) => {
+                let r = self.rect(b.rect);
+                let k = self.sx.abs().min(self.sy.abs());
+                let c = b.radius;
+                let (mut radius, mut widths, mut colors) = (
+                    Corners {
+                        left_top: c.left_top * k,
+                        right_top: c.right_top * k,
+                        right_bottom: c.right_bottom * k,
+                        left_bottom: c.left_bottom * k,
+                    },
+                    b.widths,
+                    b.colors,
+                );
+                for w in [
+                    &mut widths.top,
+                    &mut widths.right,
+                    &mut widths.bottom,
+                    &mut widths.left,
+                ] {
+                    *w *= self.stroke;
+                }
+                if r.w < 0.0 {
+                    std::mem::swap(&mut widths.left, &mut widths.right);
+                    colors.swap(1, 3);
+                    std::mem::swap(&mut radius.left_top, &mut radius.right_top);
+                    std::mem::swap(&mut radius.left_bottom, &mut radius.right_bottom);
+                }
+                if r.h < 0.0 {
+                    std::mem::swap(&mut widths.top, &mut widths.bottom);
+                    colors.swap(0, 2);
+                    std::mem::swap(&mut radius.left_top, &mut radius.left_bottom);
+                    std::mem::swap(&mut radius.right_top, &mut radius.right_bottom);
+                }
+                Primitive::Border(Box::new(BoxBorder {
+                    rect: Rect::new(r.x.min(r.x + r.w), r.y.min(r.y + r.h), r.w.abs(), r.h.abs()),
+                    radius,
+                    widths,
+                    colors,
+                    dash: b.dash.map(|d| d.map(|v| v * self.stroke)),
+                    phase: b.phase * self.stroke,
+                    paint: b.paint.as_deref().map(|p| Arc::new(self.paint(p))),
+                    ..**b
+                }))
             }
             // The shared buffers, placed: no vertex is copied.
             Primitive::Mesh(mesh) => Primitive::Mesh(mesh.clone().placed(MeshPlace {

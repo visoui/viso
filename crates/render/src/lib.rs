@@ -12,11 +12,13 @@ pub mod atlas_plane;
 pub mod batch;
 pub mod binding_model;
 pub mod blend;
+pub mod border;
 pub mod clip;
 pub mod color_atlas;
 pub mod color_effect;
 pub mod cull;
 pub mod curve_atlas;
+mod cuts;
 pub mod damage;
 pub mod effect_cost;
 pub mod effect_plan;
@@ -51,6 +53,7 @@ pub mod vector_lane;
 // Effect Planner. Cold-path classifier, not in the prelude.
 pub use atlas_plane::AtlasPlane;
 pub use blend::{Blend, BlendPlan, BlendRealization, plan_blend};
+pub use border::{BorderAlign, BorderStyle, BoxBorder};
 pub use clip::{ClipPlan, ClipShape, ClipTier, clips_children, plan_clip};
 pub use color_atlas::{ColorAlloc, ColorAtlas};
 // Per-pixel color effects and their fusion: a run of affine effects

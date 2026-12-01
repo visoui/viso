@@ -1108,6 +1108,8 @@ pub struct NodeStore {
     pub(crate) shadows: crate::shadow::Shadows,
     /// Cold: the nodes whose boxes paint background layers.
     pub(crate) backgrounds: crate::background::Backgrounds,
+    /// Cold: the nodes whose borders draw more than one width and color.
+    pub(crate) border_looks: crate::border::BorderLooks,
     /// Cold: the nodes drawn through a program.
     pub(crate) paint_programs: crate::paint_program::PaintPrograms,
     /// Cold: the nodes whose text casts shadows.
@@ -1359,6 +1361,7 @@ impl NodeStore {
         self.wakes.clear();
         self.shadows.clear();
         self.backgrounds.clear();
+        self.border_looks.clear();
         self.paint_programs.clear();
         self.text_shadows.clear();
         self.text_warps.clear();
@@ -4900,6 +4903,7 @@ impl NodeStore {
         self.release_trap_of_freed(node);
         self.leave_content(node);
         self.leave_background(node);
+        self.leave_border_look(node);
         self.leave_paint_program(node);
         self.content_payload[index] = None;
         self.estimated.set(index, false);
@@ -9782,9 +9786,11 @@ impl NodeStore {
             self.repaint_themed(node[0].0 as usize, &of_node);
         }
         self.theme_refs = refs;
-        // A field's marks keep the tokens they name and paint them resolved.
-        let fields: Vec<NodeId> = self.fields.nodes().collect();
-        for id in fields {
+        // A field's marks and a border's look keep the tokens they name
+        // and paint them resolved.
+        let mut kept: Vec<NodeId> = self.fields.nodes().collect();
+        kept.extend(self.border_look_nodes());
+        for id in kept {
             self.mark_dirty(id, DirtyClass::PAINT);
         }
     }

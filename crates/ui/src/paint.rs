@@ -374,7 +374,7 @@ fn paint_subtree<S: PaintSpans>(
     let faded = opacity < 1.0;
     if faded {
         out.push(Primitive::Layer(LayerClip {
-            clip: store.reach(root).translate(space.snapped),
+            clip: fade_clip(store, root, space.snapped, world),
             opacity,
             blur_sigma: 0.0,
             backdrop_sigma: 0.0,
@@ -567,6 +567,31 @@ fn paint_melted(
     store.paint_melted(&members, opacity, out);
 }
 
+/// The layer a translucent `node` at `world` fades in: all its subtree
+/// reaches, shifted by `shift`, and its own drawables past its box.
+fn fade_clip(store: &NodeStore, node: NodeId, shift: Vec2, world: Rect) -> Rect {
+    store
+        .reach(node)
+        .translate(shift)
+        .union(own_ink(store, node, world))
+}
+
+/// Where `node`'s own drawables at `world` reach: its box, its drop
+/// shadows and a border laid past its edge, so a fade's layer holds them.
+#[cold]
+fn own_ink(store: &NodeStore, node: NodeId, world: Rect) -> Rect {
+    let mut ink = world;
+    for s in store.shadows(node).iter().filter(|s| !s.inset) {
+        // A blur fades over three of its sigmas, half its CSS radius each.
+        let reach = 1.5 * s.blur.max(0.0) + s.spread.max(0.0);
+        ink = ink.union(world.translate(s.offset).inflate(reach));
+    }
+    if let Some(look) = store.border_look(node) {
+        ink = ink.union(look.outer(store.style(node).border, world));
+    }
+    ink
+}
+
 /// The corner radius `style` rounds a box of `rect` with: its fixed part and
 /// its share of the shorter side, no further than half that side (a pill).
 #[inline]
@@ -617,7 +642,9 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
         }));
     }
     let layers = store.background_layers(node);
-    if layers.is_empty() {
+    // A border with a look draws apart from the box, over its layers.
+    let look = store.border_look(node);
+    if layers.is_empty() && look.is_none() {
         if style.is_visible() {
             out.push(Primitive::Quad(Quad {
                 rect: world,
@@ -637,25 +664,32 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
             }));
         }
         crate::background::paint_layers(store, layers, world, radius, out);
-        if style.border.width > 0.0 {
-            out.push(Primitive::Quad(Quad {
+        match look {
+            Some(look) => out.push(look.primitive(store.palette(), style.border, world, radius)),
+            None if style.border.width > 0.0 => out.push(Primitive::Quad(Quad {
                 rect: world,
                 color: Rgba::TRANSPARENT,
                 radius,
                 border: style.border,
-            }));
+            })),
+            None => {}
         }
     }
     if shadows.iter().any(|s| s.inset) {
         let width = style.border.width.max(0.0);
-        let inner = Rect {
-            x: world.x + width,
-            y: world.y + width,
-            w: (world.w - 2.0 * width).max(0.0),
-            h: (world.h - 2.0 * width).max(0.0),
+        let inset = match look {
+            Some(look) => look.inside(style.border),
+            None => crate::layout::Inset {
+                left: width,
+                top: width,
+                right: width,
+                bottom: width,
+            },
         };
+        let inner = crate::content_inset::inset_rect(world, inset);
+        let reach = inset.left.max(inset.top).max(inset.right).max(inset.bottom);
         for &shadow in shadows.iter().filter(|s| s.inset) {
-            paint_shadow(shadow, inner, (radius - width).max(0.0), out);
+            paint_shadow(shadow, inner, (radius - reach).max(0.0), out);
         }
     }
     if store.shows_ripples() {

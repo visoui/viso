@@ -34,10 +34,11 @@ pub enum GoldenScene {
     Analytic,
     Lines,
     Gradients,
+    Borders,
 }
 
 impl GoldenScene {
-    pub const ALL: [GoldenScene; 7] = [
+    pub const ALL: [GoldenScene; 8] = [
         Self::Quad,
         Self::ImageFamily,
         Self::Path,
@@ -45,6 +46,7 @@ impl GoldenScene {
         Self::Analytic,
         Self::Lines,
         Self::Gradients,
+        Self::Borders,
     ];
 
     /// The baseline: a PNG under `tests/golden/`.
@@ -57,6 +59,7 @@ impl GoldenScene {
             Self::Analytic => "analytic_scene",
             Self::Lines => "lines_scene",
             Self::Gradients => "gradient_scene",
+            Self::Borders => "border_scene",
         };
         viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), file)
     }
@@ -71,6 +74,7 @@ impl GoldenScene {
             Self::Analytic => analytic(),
             Self::Lines => lines(),
             Self::Gradients => gradients(),
+            Self::Borders => borders(),
         }
     }
 }
@@ -420,6 +424,75 @@ fn stroke() -> Vec<Primitive> {
 /// capsule.
 /// A dark ramp across the top half, slow enough to band undithered, and a
 /// mesh gradient in a rounded box below it.
+/// Borders past one width and one color: four sides in four colors round
+/// a rounded card, a dashed one and a dotted one laid outside a box, a
+/// sweep painting a thick one, and sides of four widths astride the edge.
+fn borders() -> Vec<Primitive> {
+    use std::sync::Arc;
+    use viso_math::Insets;
+    use viso_render::{BorderAlign, BorderStyle, BoxBorder, Corners, GradientPaint, GradientStop};
+    let white = Rgba::new(0.95, 0.95, 0.95, 1.0);
+    let plain = |rect: Rect, radius: f32, width: f32| {
+        BoxBorder::new(
+            rect,
+            Corners::uniform(radius),
+            Border {
+                width,
+                color: white,
+            },
+        )
+    };
+    let stop = |offset: f32, color: Rgba| GradientStop { offset, color };
+    let swept = Rect::new(70.0, 6.0, 50.0, 36.0);
+    let all = [
+        BoxBorder {
+            colors: [
+                Rgba::new(0.9, 0.25, 0.3, 1.0),
+                Rgba::new(0.3, 0.8, 0.4, 1.0),
+                Rgba::new(0.25, 0.45, 0.95, 1.0),
+                Rgba::new(0.95, 0.8, 0.3, 1.0),
+            ],
+            ..plain(Rect::new(6.0, 6.0, 54.5, 36.0), 7.0, 4.0)
+        },
+        BoxBorder {
+            paint: Some(Arc::new(GradientPaint::sweep(
+                Point::new(swept.x + swept.w * 0.5, swept.y + swept.h * 0.5),
+                0.3,
+                vec![
+                    stop(0.0, Rgba::new(0.95, 0.3, 0.5, 1.0)),
+                    stop(0.5, Rgba::new(0.3, 0.6, 0.95, 1.0)),
+                    stop(1.0, Rgba::new(0.95, 0.3, 0.5, 1.0)),
+                ],
+            ))),
+            ..plain(swept, 9.0, 5.0)
+        },
+        BoxBorder {
+            style: BorderStyle::Dashed,
+            align: BorderAlign::Outside,
+            phase: 1.5,
+            ..plain(Rect::new(10.0, 56.0, 30.0, 28.0), 5.0, 2.0)
+        },
+        BoxBorder {
+            style: BorderStyle::Dotted,
+            align: BorderAlign::Outside,
+            ..plain(Rect::new(54.0, 57.0, 26.0, 26.0), 13.0, 3.0)
+        },
+        BoxBorder {
+            widths: Insets {
+                top: 2.0,
+                right: 6.0,
+                bottom: 4.0,
+                left: 1.0,
+            },
+            align: BorderAlign::Center,
+            ..plain(Rect::new(94.0, 56.0, 26.0, 30.0), 6.0, 1.0)
+        },
+    ];
+    all.into_iter()
+        .map(|b| Primitive::Border(Box::new(b)))
+        .collect()
+}
+
 fn gradients() -> Vec<Primitive> {
     use viso_render::{
         Corners, ExtendMode, Gradient, GradientKind, GradientStop, InterpolationSpace, LayerClip,

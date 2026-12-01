@@ -66,6 +66,7 @@ impl BindingTable :: pub fn new() -> Self
 impl BindingTable :: pub fn rebuild_static(&mut self, edges: impl IntoIterator<Item = (StateId, Binding)>)
 impl BindingTable :: pub fn retain_static(&mut self, mut keep: impl FnMut(NodeId) -> bool)
 impl BindingTable :: pub fn template_bindings(&self, template: &Template) -> Option<Vec<TemplateBinding>>
+impl BorderLook :: pub fn is_plain(&self) -> bool
 impl BoxStyle :: pub const NONE: BoxStyle = BoxStyle
 impl BoxStyle :: pub const fn solid(fill: Rgba) -> Self
 impl BoxStyle :: pub const fn with_radius(mut self, radius: f32) -> Self
@@ -412,6 +413,7 @@ impl NodeStore :: pub fn backdrop(&self, id: NodeId) -> Option<Backdrop>
 impl NodeStore :: pub fn background_layers(&self, id: NodeId) -> &[FillLayer]
 impl NodeStore :: pub fn begin_refresh(&mut self, id: NodeId) -> bool
 impl NodeStore :: pub fn bind_lengths(&mut self, id: NodeId, lengths: NodeLengths)
+impl NodeStore :: pub fn border_look(&self, id: NodeId) -> Option<&BorderLook>
 impl NodeStore :: pub fn bound_lengths(&self, id: NodeId) -> Option<NodeLengths>
 impl NodeStore :: pub fn bounds(&self, id: NodeId) -> Rect
 impl NodeStore :: pub fn bounds_main(&self, id: NodeId, axis: Axis) -> f32
@@ -729,6 +731,7 @@ impl NodeStore :: pub fn set_asset_still(&mut self, id: NodeId, still: bool)
 impl NodeStore :: pub fn set_backdrop(&mut self, id: NodeId, backdrop: Option<Backdrop>)
 impl NodeStore :: pub fn set_background_layers(&mut self, id: NodeId, layers: Vec<FillLayer>)
 impl NodeStore :: pub fn set_border(&mut self, id: NodeId, border: Border)
+impl NodeStore :: pub fn set_border_look(&mut self, id: NodeId, look: Option<BorderLook>)
 impl NodeStore :: pub fn set_box_rules(&mut self, id: NodeId, rules: BoxRules)
 impl NodeStore :: pub fn set_capture(&mut self, pointer: PointerId, id: Option<NodeId>) -> Option<NodeId>
 impl NodeStore :: pub fn set_check_mark(&mut self, id: NodeId, mark: Option<CheckMark>)
@@ -1624,6 +1627,7 @@ impl<T> Work<T> :: pub fn promote(&self)
 impl<W: ?Sized> Handle<W> :: pub fn any(self) -> Handle
 impl<W: ?Sized> Handle<W> :: pub fn id(self) -> NodeId
 pub at: [f32
+pub colors: Option<[Rgba
 pub const ADAPTIVE_ROUNDS: u32 = 8
 pub const BADGE_FILL: Rgba = Rgba
 pub const BADGE_INK: Rgba = Rgba
@@ -1667,6 +1671,7 @@ pub const WHEEL_PINCH_REST: Duration = Duration::from_millis(150)
 pub const WHEEL_PX: f32 = 16.0
 pub const WHEEL_SIZE: Vec2 = Vec2
 pub const fn fade(color: Rgba, factor: f32) -> Rgba
+pub dash: Option<[f32
 pub enum Access
 pub enum Access :: Cues(bool)
 pub enum Access :: Key
@@ -1854,6 +1859,7 @@ pub enum FieldKey :: Edit(EditIntent)
 pub enum FieldKey :: Submit
 pub enum FillLayer
 pub enum FillLayer :: Color(Rgba)
+pub enum FillLayer :: Conic
 pub enum FillLayer :: Image
 pub enum FillLayer :: Linear
 pub enum FillLayer :: Mesh
@@ -2378,6 +2384,7 @@ pub mod asset
 pub mod backdrop
 pub mod background
 pub mod binding
+pub mod border
 pub mod calendar
 pub mod check_mark
 pub mod clicks
@@ -2553,6 +2560,12 @@ pub struct BindingFootprint :: pub instances: usize
 pub struct BindingFootprint :: pub template_edges: usize
 pub struct BindingFootprint :: pub templates: usize
 pub struct BindingTable
+pub struct BorderLook
+pub struct BorderLook :: pub align: BorderAlign
+pub struct BorderLook :: pub paint: Option<FillLayer>
+pub struct BorderLook :: pub phase: f32
+pub struct BorderLook :: pub style: BorderStyle
+pub struct BorderLook :: pub widths: Option<Inset>
 pub struct BoxStyle
 pub struct BoxStyle :: pub border: Border
 pub struct BoxStyle :: pub fill: Rgba
@@ -3661,6 +3674,7 @@ pub use animation::
 pub use asset::
 pub use backdrop::
 pub use binding::
+pub use border::BorderLook
 pub use check_mark::
 pub use clipboard::
 pub use component::

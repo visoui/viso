@@ -248,6 +248,20 @@ pub(super) fn background(value: &Value, asset: &mut dyn FnMut(u64, f64) -> Strin
                     );
                     placed(layer, inset)
                 }
+                (5, [x, y, angle, colors, at, inset]) => {
+                    let Some(stops) = stops(colors, at) else {
+                        continue;
+                    };
+                    let (x, y) = (
+                        number(x.as_float().unwrap_or(0.5) * 100.0),
+                        number(y.as_float().unwrap_or(0.5) * 100.0),
+                    );
+                    let angle = number(angle.as_float().unwrap_or(0.0));
+                    let layer = format!(
+                        "conic-gradient(in srgb-linear from {angle}deg at {x}% {y}%, {stops})"
+                    );
+                    placed(layer, inset)
+                }
                 (3, [image, fit, opacity, _]) => {
                     let Value::Agg(image) = image else { continue };
                     let Some(id) = image.fields.first().and_then(Value::as_int) else {

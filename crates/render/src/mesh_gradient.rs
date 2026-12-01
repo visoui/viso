@@ -9,13 +9,13 @@
 //! cell per [`CELL_PX`] device pixels, keeps the cut for as long as the
 //! gradient and its size stay, and draws it dithered on a byte target.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use viso_math::{
     InterpolationSpace, linear_srgb_to_oklab, linear_to_srgb, oklab_to_linear_srgb, srgb_to_linear,
 };
 
+use crate::cuts::{CutBytes, CutKey, Cuts, Fold};
 use crate::primitive::{Mesh, MeshPlace, MeshVertex, Point, Rect, Rgba};
 
 /// About how many device pixels one cell of the cut spans.
@@ -344,7 +344,7 @@ fn fringe(vertices: &mut Vec<MeshVertex>, indices: &mut Vec<u32>, nx: usize, ny:
 /// What a cut is cut from: the gradient's shape and colors at a size and a
 /// scale, its place left out.
 #[derive(Debug, Clone)]
-struct CutKey {
+struct GridKey {
     columns: u16,
     rows: u16,
     points: Arc<[Point]>,
@@ -355,9 +355,9 @@ struct CutKey {
     scale: u32,
 }
 
-impl CutKey {
-    fn of(g: &MeshGradient, scale: f32) -> CutKey {
-        CutKey {
+impl GridKey {
+    fn of(g: &MeshGradient, scale: f32) -> GridKey {
+        GridKey {
             columns: g.columns,
             rows: g.rows,
             points: g.points.clone(),
@@ -368,7 +368,9 @@ impl CutKey {
             scale: scale.to_bits(),
         }
     }
+}
 
+impl CutKey for GridKey {
     /// A hash of the key, its colors and points by their bits.
     fn hash(&self) -> u64 {
         let mut h = Fold::default();
@@ -378,18 +380,15 @@ impl CutKey {
         h.add(self.size[1]);
         h.add(self.scale);
         for p in self.points.iter() {
-            h.add(p.x.to_bits());
-            h.add(p.y.to_bits());
+            h.floats(&[p.x, p.y]);
         }
         for c in self.colors.iter() {
-            for v in [c.r, c.g, c.b, c.a] {
-                h.add(v.to_bits());
-            }
+            h.floats(&[c.r, c.g, c.b, c.a]);
         }
         h.0
     }
 
-    fn matches(&self, other: &CutKey) -> bool {
+    fn matches(&self, other: &GridKey) -> bool {
         let same_points =
             Arc::ptr_eq(&self.points, &other.points) || self.points[..] == other.points[..];
         let same_colors =
@@ -405,69 +404,30 @@ impl CutKey {
     }
 }
 
-/// A multiply-rotate fold of 32-bit words.
-#[derive(Default)]
-struct Fold(u64);
-
-impl Fold {
-    fn add(&mut self, v: u32) {
-        self.0 = (self.0 ^ u64::from(v))
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .rotate_left(29);
-    }
-}
-
-/// A cut the cache holds, and the upload that last used it.
-#[derive(Debug)]
-struct Cut {
-    key: CutKey,
+/// A cut: its triangles, in the box's points.
+#[derive(Debug, Clone)]
+struct GridCut {
     vertices: Arc<[MeshVertex]>,
     indices: Arc<[u32]>,
-    used: u64,
 }
 
-impl Cut {
+impl CutBytes for GridCut {
     fn bytes(&self) -> usize {
         std::mem::size_of_val(&*self.vertices) + std::mem::size_of_val(&*self.indices)
     }
 }
 
-/// How many uploads a cut no upload used is kept for.
-const KEEP_UPLOADS: u64 = 120;
-
-/// The bytes of cuts kept past those the last upload used: an animated
-/// gradient makes a new cut each frame, and its old ones go.
-const KEEP_BYTES: usize = 8 << 20;
-
 /// The renderer's cuts of the mesh gradients it draws, by what they are
 /// cut from, so a gradient that stays (or only moves) is cut once.
 #[derive(Debug, Default)]
 pub(crate) struct MeshGradientCuts {
-    cuts: HashMap<u64, Cut>,
-    /// The bytes the cuts hold.
-    bytes: usize,
-    upload: u64,
-    made: u64,
+    cuts: Cuts<GridKey, GridCut>,
 }
 
 impl MeshGradientCuts {
-    /// Start an upload: cuts the last [`KEEP_UPLOADS`] uploads did not use go.
-    /// Past [`KEEP_BYTES`], only the cuts the last upload used stay.
+    /// Start an upload, letting go of the cuts no recent upload used.
     pub(crate) fn begin_upload(&mut self) {
-        self.upload += 1;
-        let over = self.bytes > KEEP_BYTES;
-        if over || self.cuts.len() > 8 {
-            let upload = self.upload;
-            let keep = if over { 1 } else { KEEP_UPLOADS };
-            let bytes = &mut self.bytes;
-            self.cuts.retain(|_, cut| {
-                let kept = upload.saturating_sub(cut.used) <= keep;
-                if !kept {
-                    *bytes -= cut.bytes();
-                }
-                kept
-            });
-        }
+        self.cuts.begin_upload();
     }
 
     /// The mesh drawing `g` at `scale`, cut now or before.
@@ -475,42 +435,27 @@ impl MeshGradientCuts {
         if !g.is_valid() {
             return g.mesh(scale);
         }
-        let key = CutKey::of(g, scale);
-        let hash = key.hash();
-        let upload = self.upload;
-        if let Some(cut) = self.cuts.get_mut(&hash)
-            && cut.key.matches(&key)
-        {
-            cut.used = upload;
-            return g.placed(cut.vertices.clone(), cut.indices.clone());
-        }
-        let (vertices, indices) = cut(g, scale);
-        let (vertices, indices): (Arc<[MeshVertex]>, Arc<[u32]>) =
-            (vertices.into(), indices.into());
-        self.made += 1;
-        let cut = Cut {
-            key,
-            vertices: vertices.clone(),
-            indices: indices.clone(),
-            used: upload,
-        };
-        self.bytes += cut.bytes();
-        if let Some(old) = self.cuts.insert(hash, cut) {
-            self.bytes -= old.bytes();
-        }
-        g.placed(vertices, indices)
+        let made = self.cuts.get(GridKey::of(g, scale), || {
+            let (vertices, indices) = cut(g, scale);
+            GridCut {
+                vertices: vertices.into(),
+                indices: indices.into(),
+            }
+        });
+        g.placed(made.vertices, made.indices)
     }
 
     /// How many cuts it has made.
     #[cfg(test)]
     pub(crate) fn made(&self) -> u64 {
-        self.made
+        self.cuts.made()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cuts::{KEEP_BYTES, KEEP_UPLOADS};
 
     fn rgba(r: f32, g: f32, b: f32) -> Rgba {
         Rgba::new(r, g, b, 1.0)
@@ -761,7 +706,8 @@ mod tests {
                 },
                 2.0,
             );
-            assert!(cuts.bytes <= KEEP_BYTES + KEEP_BYTES / 2, "{}", cuts.bytes);
+            let bytes = cuts.cuts.bytes();
+            assert!(bytes <= KEEP_BYTES + KEEP_BYTES / 2, "{bytes}");
         }
         assert_eq!(cuts.made(), 200);
     }

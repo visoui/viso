@@ -23,7 +23,7 @@
 use viso_render::{LayerClip, Primitive, Splice, TransformSlot};
 
 use super::{
-    PaintSpans, Space, Span, clip_corners, corner_radius, paint_focus_ring, paint_own,
+    PaintSpans, Space, Span, clip_corners, corner_radius, fade_clip, paint_focus_ring, paint_own,
     paint_subtree, program_draw,
 };
 use crate::component::NodeStore;
@@ -946,7 +946,7 @@ impl Walk<'_> {
                 return None;
             };
             let layer = LayerClip {
-                clip: store.reach(node).translate(shift),
+                clip: fade_clip(store, node, shift, world),
                 opacity: store.opacity(node),
                 ..*old
             };

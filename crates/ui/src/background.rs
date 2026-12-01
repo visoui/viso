@@ -40,6 +40,15 @@ pub enum FillLayer {
         stops: Box<[GradientStop]>,
         inset: Inset,
     },
+    /// A gradient turning about `center` (a fraction of its area on each
+    /// axis), from `angle` (radians, CSS: zero up, clockwise) round a full
+    /// turn.
+    Conic {
+        center: Vec2,
+        angle: f32,
+        stops: Box<[GradientStop]>,
+        inset: Inset,
+    },
     /// An image placed by `fit` and faded by `opacity`.
     Image {
         resource: ResourceId,
@@ -80,6 +89,59 @@ impl FillLayer {
             .collect();
         stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
         stops.into()
+    }
+
+    /// The gradient a gradient layer paints over `world`: its kind, its
+    /// line's two points (a radial one's second its radius, a conic one's
+    /// its start turn) and its stops. `None` for a layer that is not a
+    /// gradient.
+    pub(crate) fn gradient_line(
+        &self,
+        world: Rect,
+    ) -> Option<(GradientKind, Point, Point, &[GradientStop])> {
+        let at = |c: Vec2| Point::new(world.x + world.w * c.x, world.y + world.h * c.y);
+        Some(match self {
+            FillLayer::Linear { angle, stops, .. } => {
+                // The CSS gradient line: through the center along the angle,
+                // as long as the box's extent along it, so the corners take
+                // the end colors.
+                let center = at(Vec2::new(0.5, 0.5));
+                let (sin, cos) = angle.sin_cos();
+                let half = (world.w * sin.abs() + world.h * cos.abs()) * 0.5;
+                let (dx, dy) = (sin * half, -cos * half);
+                (
+                    GradientKind::Linear,
+                    Point::new(center.x - dx, center.y - dy),
+                    Point::new(center.x + dx, center.y + dy),
+                    stops,
+                )
+            }
+            FillLayer::Radial { center, stops, .. } => {
+                let origin = at(*center);
+                let reach_x = (origin.x - world.x).max(world.x + world.w - origin.x);
+                let reach_y = (origin.y - world.y).max(world.y + world.h - origin.y);
+                (
+                    GradientKind::Radial,
+                    origin,
+                    Point::new(reach_x.hypot(reach_y), 0.0),
+                    stops,
+                )
+            }
+            // A sweep starts along +x and turns clockwise on screen; CSS's
+            // zero is up.
+            FillLayer::Conic {
+                center,
+                angle,
+                stops,
+                ..
+            } => (
+                GradientKind::Sweep,
+                at(*center),
+                Point::new(angle - std::f32::consts::FRAC_PI_2, 0.0),
+                stops,
+            ),
+            _ => return None,
+        })
     }
 
     /// The points of an even `columns` × `rows` grid over an area, as
@@ -191,6 +253,7 @@ pub(crate) fn paint_layers(
             FillLayer::Color(_) => (world, round(world, radius, Inset::default())),
             FillLayer::Linear { inset, .. }
             | FillLayer::Radial { inset, .. }
+            | FillLayer::Conic { inset, .. }
             | FillLayer::Image { inset, .. }
             | FillLayer::Mesh { inset, .. } => (
                 crate::content_inset::inset_rect(world, *inset),
@@ -200,7 +263,6 @@ pub(crate) fn paint_layers(
         if world.w <= 0.0 || world.h <= 0.0 {
             continue;
         }
-        let center = Point::new(world.x + world.w * 0.5, world.y + world.h * 0.5);
         match layer {
             FillLayer::Color(color) => out.push(Primitive::Quad(Quad {
                 rect: world,
@@ -208,39 +270,10 @@ pub(crate) fn paint_layers(
                 radius,
                 border: viso_render::Border::NONE,
             })),
-            FillLayer::Linear { angle, stops, .. } => {
-                // The CSS gradient line: through the center along the angle,
-                // as long as the box's extent along it, so the corners take
-                // the end colors.
-                let (sin, cos) = angle.sin_cos();
-                let half = (world.w * sin.abs() + world.h * cos.abs()) * 0.5;
-                let (dx, dy) = (sin * half, -cos * half);
-                gradient(
-                    out,
-                    world,
-                    GradientKind::Linear,
-                    Point::new(center.x - dx, center.y - dy),
-                    Point::new(center.x + dx, center.y + dy),
-                    stops,
-                    mask,
-                );
-            }
-            FillLayer::Radial {
-                center: at, stops, ..
-            } => {
-                let origin = Point::new(world.x + world.w * at.x, world.y + world.h * at.y);
-                let reach_x = (origin.x - world.x).max(world.x + world.w - origin.x);
-                let reach_y = (origin.y - world.y).max(world.y + world.h - origin.y);
-                let reach = reach_x.hypot(reach_y);
-                gradient(
-                    out,
-                    world,
-                    GradientKind::Radial,
-                    origin,
-                    Point::new(reach, 0.0),
-                    stops,
-                    mask,
-                );
+            FillLayer::Linear { .. } | FillLayer::Radial { .. } | FillLayer::Conic { .. } => {
+                if let Some((kind, p0, p1, stops)) = layer.gradient_line(world) {
+                    gradient(out, world, kind, p0, p1, stops, mask);
+                }
             }
             FillLayer::Image {
                 resource,

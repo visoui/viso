@@ -55,11 +55,11 @@ use viso_ui::{
     VideoSource,
 };
 use viso_ui::{
-    AssetFit, Border, BuildCx, CheckMark, CheckShape, CursorIcon, Easing, FieldLook, FieldSeed,
-    FontSize, InputKind, LiveRegion, LookValue, NodeId, NodeStore, NumberFormat, PageTransition,
-    ProgressShape, QrCode, QrEcc, Rgba, Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner,
-    SpinnerLook, Srgb, StateId, StructureCx, TextRequest, TextSpan, Timing, Vec2, focus_node,
-    number_kind,
+    AssetFit, Border, BorderAlign, BorderLook, BorderStyle, BuildCx, CheckMark, CheckShape,
+    CursorIcon, Easing, FieldLook, FieldSeed, FontSize, InputKind, LiveRegion, LookValue, NodeId,
+    NodeStore, NumberFormat, PageTransition, ProgressShape, QrCode, QrEcc, Rgba, Role,
+    SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, Srgb, StateId, StructureCx,
+    TextRequest, TextSpan, Timing, Vec2, focus_node, number_kind,
 };
 use viso_ui::{AssetOrigin, AssetSource};
 
@@ -1104,6 +1104,7 @@ impl Shown {
         }
         if shown_border && changed(LOOK + 3) {
             store.set_border(self.node, stroke(border));
+            store.set_border_look(self.node, border_look(border));
         }
         if shown(SHADOW) && changed(SHADOW) {
             store.set_shadows(self.node, &casts(shadow));
@@ -2860,12 +2861,67 @@ fn stroke(value: &Value) -> Border {
         return Border::NONE;
     };
     match &border.fields[..] {
-        [width, paint] => Border {
+        [width, paint, ..] => Border {
             width: dp(width).max(0.0),
             color: color(paint),
         },
         _ => Border::NONE,
     }
+}
+
+/// What a `Border` value draws past its width and color: its style, its
+/// alignment, its sides' own widths and colors (top, end, bottom, start;
+/// fewer repeat as CSS's do), its dashes and their phase, and the gradient
+/// painting it. Plain for `None`.
+fn border_look(value: &Value) -> Option<BorderLook> {
+    let Value::Agg(border) = value else {
+        return None;
+    };
+    let at = |i: usize| border.fields.get(i).unwrap_or(&Value::Nil);
+    let list = |v: &Value| match v {
+        Value::List(list) => list.to_vec(),
+        _ => Vec::new(),
+    };
+    let colors: Vec<Rgba> = list(at(5)).iter().map(color).collect();
+    let dash: Vec<f32> = list(at(6)).iter().map(|v| dp(v).max(0.0)).collect();
+    Some(BorderLook {
+        style: match at(2).as_int() {
+            Some(1) => BorderStyle::Dashed,
+            Some(2) => BorderStyle::Dotted,
+            _ => BorderStyle::Solid,
+        },
+        align: match at(3).as_int() {
+            Some(1) => BorderAlign::Center,
+            Some(2) => BorderAlign::Outside,
+            _ => BorderAlign::Inside,
+        },
+        widths: match at(4) {
+            Value::Nil => None,
+            given => {
+                let w = edge_insets(given);
+                Some(viso_ui::Inset {
+                    left: w.left.max(0.0),
+                    top: w.top.max(0.0),
+                    right: w.right.max(0.0),
+                    bottom: w.bottom.max(0.0),
+                })
+            }
+        },
+        colors: match colors[..] {
+            [] => None,
+            [all] => Some([all; 4]),
+            [block, inline] => Some([block, inline, block, inline]),
+            [top, inline, bottom] => Some([top, inline, bottom, inline]),
+            [top, end, bottom, start, ..] => Some([top, end, bottom, start]),
+        },
+        dash: match dash[..] {
+            [] => None,
+            [both] => Some([both, both]),
+            [on, off, ..] => Some([on, off]),
+        },
+        phase: dp(at(7)),
+        paint: fill_layer(at(8)),
+    })
 }
 
 /// A `List<Shadow>` value (or one `Shadow`) as the shadows a node casts.
@@ -2935,6 +2991,7 @@ fn fill_layer(value: &Value) -> Option<FillLayer> {
     const RADIAL: u32 = 2;
     const IMAGE: u32 = 3;
     const MESH: u32 = 4;
+    const CONIC: u32 = 5;
     let Value::Agg(fill) = value else {
         return value.as_int().map(|_| FillLayer::Color(color(value)));
     };
@@ -2959,6 +3016,15 @@ fn fill_layer(value: &Value) -> Option<FillLayer> {
                 x: float(x, 0.5),
                 y: float(y, 0.5),
             },
+            stops: stops(colors, at),
+            inset: edge_insets(inset),
+        },
+        (CONIC, [x, y, angle, colors, at, inset]) => FillLayer::Conic {
+            center: Vec2 {
+                x: float(x, 0.5),
+                y: float(y, 0.5),
+            },
+            angle: float(angle, 0.0).to_radians(),
             stops: stops(colors, at),
             inset: edge_insets(inset),
         },

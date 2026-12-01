@@ -18,6 +18,7 @@ pub mod asset;
 pub mod backdrop;
 pub mod background;
 pub mod binding;
+pub mod border;
 pub mod calendar;
 pub mod check_mark;
 pub mod clicks;
@@ -237,6 +238,7 @@ pub use asset::{
     AssetTable,
 };
 pub use backdrop::{Backdrop, GlassAccess};
+pub use border::BorderLook;
 pub use cursor::{CursorError, CursorIcon, CursorImage, CustomCursor};
 pub use feedback::Haptic;
 pub use field_input::{FieldEvent, FieldKey, field_input, field_key, number_input};
@@ -300,7 +302,8 @@ pub use viso_render::asset as resource;
 /// The 3D scene vocabulary a `Content::Scene` node's frame is written in.
 pub use viso_render::scene3d;
 pub use viso_render::{
-    Border, LineCap, LineJoin, PathCmd, Point, Primitive, Rect, Rgba, Srgb, Stroke, TextureId,
+    Border, BorderAlign, BorderStyle, LineCap, LineJoin, PathCmd, Point, Primitive, Rect, Rgba,
+    Srgb, Stroke, TextureId,
 };
 pub use viso_text::selection::Selection;
 pub use viso_text::{CaretAffinity, TextOffset, TextPosition};

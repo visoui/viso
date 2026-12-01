@@ -282,7 +282,30 @@ export record AdaptiveColumns {
     min: MixedLength
     max: TrackMax = TrackMax::fr(1.0)
 }
-export record Border { width: Dp = 1dp; color: Color }
+// How a border's line runs: unbroken, in dashes with one on each corner, or
+// in round dots as wide as the line.
+export enum BorderStyle { solid; dashed; dotted }
+// Where a border lies against its box's edge: inside it, astride it, or
+// outside it, taking nothing from the box (an outline).
+export enum BorderAlign { inside; center; outside }
+// A box's border: `width` and `color` on every side, or each side's own from
+// `widths` and `colors` (top, end, bottom, start; fewer repeat as CSS's
+// do), two colors parting on a corner's diagonal; its line unbroken, in
+// dashes (`dash` the dash and gap lengths, fitted to each side) or in dots
+// (`dash`'s sum apart), `phase` how far they have moved clockwise; laid
+// inside, astride or outside the edge; painted by a gradient `paint` laid
+// over the box in place of its colors.
+export record Border {
+    width: Dp = 1dp
+    color: Color
+    style: BorderStyle = BorderStyle::solid
+    align: BorderAlign = BorderAlign::inside
+    widths: Option<EdgeInsets> = None
+    colors: List<Color> = []
+    dash: List<Dp> = []
+    phase: Dp = 0dp
+    paint: Option<Fill> = None
+}
 export record Shadow {
     x: Dp = 0dp
     y: Dp = 2dp
@@ -293,12 +316,12 @@ export record Shadow {
 }
 // One layer of a box's background, painted bottom-up under its border: a
 // color, a gradient (a linear one along a CSS angle, a radial one from a
-// point of its area out to the farthest corner; its `stops` place the
-// colors, evenly spread when empty), an image, or a mesh gradient (a grid of
-// `columns` × `rows` colored points, row by row from the top-left, placed by
-// `points` or evenly when empty, the colors blending smoothly between them).
-// A layer covers the box less its `inset`, its corners rounded inside the
-// box's.
+// point of its area out to the farthest corner, a conic one turning about a
+// point from a CSS angle; its `stops` place the colors, evenly spread when
+// empty), an image, or a mesh gradient (a grid of `columns` × `rows`
+// colored points, row by row from the top-left, placed by `points` or
+// evenly when empty, the colors blending smoothly between them). A layer
+// covers the box less its `inset`, its corners rounded inside the box's.
 export enum Fill {
     color(Color)
     linear {
@@ -326,6 +349,14 @@ export enum Fill {
         points: List<UnitPoint> = []
         colors: List<Color>
         smooth: Bool = true
+        inset: EdgeInsets = 0dp
+    }
+    conic {
+        x: F32 = 0.5
+        y: F32 = 0.5
+        angle: Angle = 0deg
+        colors: List<Color>
+        stops: List<F32> = []
         inset: EdgeInsets = 0dp
     }
 }

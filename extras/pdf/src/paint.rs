@@ -688,6 +688,15 @@ impl<'a> Painter<'a> {
             Primitive::Mesh(mesh) => self.mesh(mesh),
             // A page draws at one scale; its cut is as fine as a 2x screen's.
             Primitive::MeshGradient(g) => self.mesh(&g.mesh(2.0)),
+            Primitive::Border(border) => match border.plain() {
+                Some(r) => self.rounded(r.rect, r.radius, Rgba::TRANSPARENT, r.border),
+                // A dashed, many-colored or painted border draws as the
+                // screen does.
+                None => {
+                    let bounds = border.bounds().inflate(1.0);
+                    self.raster(p, bounds);
+                }
+            },
             Primitive::Frosted(glass) => {
                 // The blur has nothing behind it to read on paper; its ring
                 // still draws.

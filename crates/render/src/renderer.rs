@@ -1670,6 +1670,8 @@ pub struct Renderer {
     plan_covers: Covers,
     /// The mesh gradients' cuts, kept while their gradients stay.
     mesh_gradients: crate::mesh_gradient::MeshGradientCuts,
+    /// The strips of the borders drawn, kept while they stay.
+    borders: crate::border::BorderStrips,
     /// The paint-order entry each segment opens at, in step with `segments`:
     /// a segment draws the entries from its own up to the next one's. Empty
     /// when segments were added or dropped outside the paint-order walk — a
@@ -2641,6 +2643,7 @@ impl Renderer {
             plan_out: Vec::new(),
             plan_covers: Covers::default(),
             mesh_gradients: Default::default(),
+            borders: Default::default(),
             segment_entries: Vec::new(),
             holes: 0,
             fragments: 0,
@@ -3529,6 +3532,7 @@ impl Renderer {
         self.transient.begin_frame();
         self.scene.begin_frame();
         self.mesh_gradients.begin_upload();
+        self.borders.begin_upload();
         self.prepare_paths(primitives);
         // Reclaim the masks the last walk left unreferenced before this one
         // resolves any: a repack moves the survivors' slots and may give back
@@ -3655,6 +3659,22 @@ impl Renderer {
                     self.scene
                         .ingest_lines(lines, ctx, crate::scene::bounds::Bounds::default());
                 }
+                Primitive::Border(border) => match border.plain() {
+                    Some(rrect) => {
+                        let prim = Primitive::AnalyticRRect(rrect);
+                        if let Some((inst, bounds)) = Instance::of(&prim, fold) {
+                            self.scene.ingest_instance(inst, ctx, bounds);
+                        }
+                    }
+                    None => {
+                        let lines = self.borders.lines(border, self.scale);
+                        self.scene.ingest_lines(
+                            &lines,
+                            ctx,
+                            crate::scene::bounds::Bounds::default(),
+                        );
+                    }
+                },
                 Primitive::Quads(batch) => {
                     if let Some(world) = batch.bounds() {
                         let bounds = crate::scene::bounds::Bounds::from_world(world, 0.0, 0.0);
