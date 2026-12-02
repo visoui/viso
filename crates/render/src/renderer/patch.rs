@@ -702,7 +702,12 @@ impl Renderer {
             }
             StoreRef::Image(id) => {
                 let inst = self.scene.images.get(id)?.instance.rebased([ox, oy]);
-                *self.image_scratch.get_mut(at)? = inst;
+                let held = self.image_scratch.get_mut(at)?;
+                // The texture is the one drawn before: its table entry holds.
+                *held = crate::ImageInstance {
+                    slot: held.slot,
+                    ..inst
+                };
                 1
             }
             StoreRef::Composite { slot, .. } => {

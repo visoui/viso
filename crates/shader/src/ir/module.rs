@@ -578,6 +578,7 @@ pub fn image_ir() -> ShaderIr {
         IrField::new("turn", IrType::F32X2),
         IrField::new("mask_shape", IrType::F32),
         IrField::new("tone", IrType::F32X2),
+        IrField::new("slot", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -604,6 +605,12 @@ pub fn image_ir() -> ShaderIr {
             IrType::F32X2,
             " [[flat]]",
             "an HDR texture's peak and the light it rolls off into",
+        ),
+        Varying::new(
+            "slot",
+            IrType::F32,
+            " [[flat]]",
+            "the texture's entry in a texture table",
         ),
     ];
     ShaderIr {
@@ -4640,6 +4647,7 @@ out.mask_half = float2(inst.mask_size) * 0.5;
 out.mask_radius = float4(inst.mask_radius);
 out.mask_shape = inst.mask_shape;
 out.tone = float2(inst.tone);
+out.slot = inst.slot;
 return out;";
 
 const IMAGE_HELPERS: &str = concat!(

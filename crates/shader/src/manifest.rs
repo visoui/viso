@@ -31,11 +31,11 @@ use viso_gpu_abi::{BlendMode, BuiltinShader, InstanceSchema, ShaderCode, ShaderL
 
 use crate::code::shader_code;
 use crate::msl::{
-    PrimitiveKind, advanced_blend_schema, projected_schema, analytic_capsule_schema, analytic_ellipse_schema,
+    PrimitiveKind, advanced_blend_schema, analytic_capsule_schema, analytic_ellipse_schema,
     analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, blur_schema,
     color_transform_schema, curves_schema, glyphrun_schema, gradient_schema, image_schema,
     line_mesh_schema, material_schema, mesh_schema, mtsdf_schema, output_encode_schema,
-    quad_schema,
+    projected_schema, quad_schema,
 };
 use std::sync::OnceLock;
 

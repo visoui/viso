@@ -3332,6 +3332,9 @@ pub struct ImageInstance {
     /// An HDR texture's peak and the light it is rolled off into, both
     /// relative to SDR white; `[0, 0]` shows the texels as they are.
     pub tone: [f32; 2],
+    /// The texture's entry in the texture table the draw binds, where it
+    /// binds one; unread by a draw that binds the texture itself.
+    pub slot: f32,
 }
 
 impl ImageInstance {
@@ -3359,6 +3362,7 @@ impl ImageInstance {
         turn: [1.0, 0.0],
         mask_shape: 1.0,
         tone: [0.0; 2],
+        slot: 0.0,
     };
 
     /// The axis-aligned box the draw covers, in points: its rect, or where it

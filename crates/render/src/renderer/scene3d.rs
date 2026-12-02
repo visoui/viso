@@ -410,11 +410,22 @@ impl Renderer {
                 .find(|tb| tb.bind_group == bind_group)
                 .map(|tb| tb.texture)
         };
-        let images = self.draws.iter().filter_map(|seg| match seg.kind {
-            SegmentKind::Image { bind_group }
-            | SegmentKind::Erase { bind_group, .. }
-            | SegmentKind::ColorTransform { bind_group } => texture_of(bind_group),
-            _ => None,
+        // A draw through a texture table samples each instance's entry.
+        let image_of = |bind_group, at: usize| match self.texture_tables.is_table(bind_group) {
+            true => self
+                .texture_tables
+                .texture(bind_group, self.image_scratch.get(at)?.slot as u32),
+            false => texture_of(bind_group),
+        };
+        let images = self.draws.iter().flat_map(|seg| {
+            let (bind_group, count) = match seg.kind {
+                SegmentKind::Image { bind_group } | SegmentKind::Erase { bind_group, .. } => {
+                    (Some(bind_group), seg.count)
+                }
+                SegmentKind::ColorTransform { bind_group } => (Some(bind_group), 1),
+                _ => (None, 0),
+            };
+            (seg.start..seg.start + count).filter_map(move |at| image_of(bind_group?, at as usize))
         });
         self.draws
             .iter()
@@ -438,7 +449,7 @@ impl Renderer {
                     && q.color == [1.0; 4]
                     && q.mask_radius == [0.0; 4]
                     && q.turn == [1.0, 0.0];
-                let texture = texture_of(bind_group).filter(|_| whole)?;
+                let texture = image_of(bind_group, seg.start as usize).filter(|_| whole)?;
                 if images.clone().filter(|&t| t == texture).count() != 1 {
                     return None;
                 }

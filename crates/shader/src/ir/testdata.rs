@@ -225,6 +225,7 @@ struct InstanceIn {
     packed_float2 turn;
     float mask_shape;
     packed_float2 tone;
+    float slot;
 };
 
 struct Uniforms {
@@ -250,6 +251,7 @@ struct VOut {
     float4 mask_radius;    // lt, rt, rb, lb; all 0 = unmasked
     float mask_shape [[flat]];      // the mask's corner shape
     float2 tone [[flat]];           // an HDR texture's peak and the light it rolls off into
+    float slot [[flat]];            // the texture's entry in a texture table
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -286,6 +288,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_radius = float4(inst.mask_radius);
     out.mask_shape = inst.mask_shape;
     out.tone = float2(inst.tone);
+    out.slot = inst.slot;
     return out;
 }
 

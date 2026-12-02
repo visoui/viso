@@ -46,7 +46,8 @@ use objc2_metal::{
     MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLCullMode, MTLDepthStencilDescriptor,
     MTLDepthStencilState, MTLDevice, MTLGPUFamily, MTLIndexType, MTLLibrary, MTLLoadAction,
     MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLSamplerAddressMode,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLRenderStages, MTLResource,
+    MTLResourceID, MTLResourceOptions, MTLResourceUsage, MTLSamplerAddressMode,
     MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
     MTLScissorRect, MTLSize, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
     MTLViewport, MTLWinding,
@@ -211,9 +212,22 @@ struct MetalSampler {
 }
 
 /// A bind group: the resolved bindings (texture/sampler ids), consulted at
-/// encode time to bind the fragment texture @0 and sampler @0.
+/// encode time to bind the fragment texture @0 and sampler @0; a texture
+/// table's also its table.
 struct MetalBindGroup {
     bindings: Vec<Binding>,
+    table: Option<MetalTable>,
+}
+
+/// A texture table: an argument buffer of one `MTLResourceID` an entry, the
+/// textures it names (held, so an entry never outlives its texture), and
+/// those as the resources a draw through it makes resident.
+struct MetalTable {
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    textures: Vec<Option<Retained<ProtocolObject<dyn MTLTexture>>>>,
+    /// The filled entries' textures, rebuilt when an entry changes.
+    resident: Vec<Retained<ProtocolObject<dyn MTLTexture>>>,
+    stale: bool,
 }
 
 /// A registered pipeline: its render pipeline state plus its built-in tag
@@ -562,6 +576,8 @@ pub struct MetalBackend {
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     buffers: SlotMap<MetalBuffer>,
     textures: SlotMap<MetalTexture>,
+    /// Texture tables whose entries changed since a frame last encoded.
+    stale_tables: Vec<BindGroupId>,
     samplers: SlotMap<MetalSampler>,
     bind_groups: SlotMap<MetalBindGroup>,
     pipelines: SlotMap<MetalPipeline>,
@@ -708,11 +724,19 @@ impl MetalBackend {
                 OCTAGON_INDICES.len(),
             );
         };
+        // A Metal 3 device reads an argument buffer of resource IDs written
+        // straight from the CPU: texture tables.
+        let bindless_texture_slots = if device.supportsFamily(MTLGPUFamily::Metal3) {
+            viso_gpu_abi::TEXTURE_TABLE_SLOTS
+        } else {
+            0
+        };
         Some(Self {
             device,
             queue,
             buffers: SlotMap::new(),
             textures: SlotMap::new(),
+            stale_tables: Vec::new(),
             samplers: SlotMap::new(),
             bind_groups: SlotMap::new(),
             pipelines: SlotMap::new(),
@@ -727,10 +751,7 @@ impl MetalBackend {
                 // The device has compute; this backend exposes no dispatch
                 // encoder, so nothing above it may plan one.
                 compute_dispatch: true,
-                // Metal has argument tables; this backend's bind groups bind one
-                // texture per slot at creation, so there is no table to index.
-                // Atlas + bind-group batching is the path that exists.
-                bindless_texture_slots: 0,
+                bindless_texture_slots,
                 indirect_draw: true,
                 program_instance_align: 4,
                 coverage_paths: false,
@@ -1945,8 +1966,62 @@ impl GpuBackend for MetalBackend {
         self.bind_groups
             .insert(MetalBindGroup {
                 bindings: desc.bindings.clone(),
+                table: None,
             })
             .into()
+    }
+
+    fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId> {
+        if self.caps.bindless_texture_slots == 0 {
+            return None;
+        }
+        let slots = viso_gpu_abi::TEXTURE_TABLE_SLOTS as usize;
+        let buffer = self.device.newBufferWithLength_options(
+            slots * core::mem::size_of::<MTLResourceID>(),
+            MTLResourceOptions::StorageModeShared,
+        )?;
+        Some(
+            self.bind_groups
+                .insert(MetalBindGroup {
+                    bindings: vec![Binding::Sampler(sampler)],
+                    table: Some(MetalTable {
+                        buffer,
+                        textures: vec![None; slots],
+                        resident: Vec::new(),
+                        stale: false,
+                    }),
+                })
+                .into(),
+        )
+    }
+
+    fn set_table_texture(&mut self, table: BindGroupId, slot: u32, texture: Option<TextureId>) {
+        let texture = texture.map(|t| self.texture(t).texture.clone());
+        let group = self
+            .bind_groups
+            .get_mut(table.into())
+            .expect("bind group handle does not resolve");
+        let t = group.table.as_mut().expect("a texture table");
+        let slot = slot as usize;
+        assert!(slot < t.textures.len(), "table entry {slot} out of range");
+        if let Some(texture) = &texture {
+            let id = texture.gpuResourceID();
+            // SAFETY: the buffer is shared storage of one `MTLResourceID` an
+            // entry and `slot` is one of them; the caller changes only an entry
+            // no frame in flight reads.
+            unsafe {
+                t.buffer
+                    .contents()
+                    .as_ptr()
+                    .cast::<MTLResourceID>()
+                    .add(slot)
+                    .write(id);
+            }
+        }
+        t.textures[slot] = texture;
+        if !std::mem::replace(&mut t.stale, true) {
+            self.stale_tables.push(table);
+        }
     }
 
     fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId> {
@@ -2308,6 +2383,18 @@ impl GpuBackend for MetalBackend {
     fn encode(&mut self, list: &DrawList<'_>) {
         if self.is_lost() {
             return;
+        }
+        // A table changed since its last frame makes its filled entries
+        // resident anew.
+        for table in std::mem::take(&mut self.stale_tables) {
+            if let Some(t) = self
+                .bind_groups
+                .get_mut(table.into())
+                .and_then(|g| g.table.as_mut())
+            {
+                t.resident = t.textures.iter().flatten().cloned().collect();
+                t.stale = false;
+            }
         }
         autoreleasepool(|_| {
             for (i, pass) in list.passes.iter().enumerate() {
@@ -2838,6 +2925,35 @@ impl MetalBackend {
                 .any(|b| matches!(b, Binding::Uniform(_)));
             let skip = !uniforms && bound.sampled == Some(sampled);
             bound.sampled = (!uniforms).then_some(sampled);
+            if let Some(table) = &group.table
+                && bound.table != Some(bg)
+            {
+                bound.table = Some(bg);
+                let resident: Vec<NonNull<ProtocolObject<dyn MTLResource>>> = table
+                    .resident
+                    .iter()
+                    .map(|t| NonNull::from(ProtocolObject::<dyn MTLResource>::from_ref(&**t)))
+                    .collect();
+                // SAFETY: the table buffer is live and fragment buffer
+                // `TEXTURE_TABLE_BUFFER` is the one the table program reads;
+                // `resident` points at `resident.len()` live textures the table
+                // holds, each read by the fragment stage.
+                unsafe {
+                    encoder.setFragmentBuffer_offset_atIndex(
+                        Some(&table.buffer),
+                        0,
+                        viso_gpu_abi::TEXTURE_TABLE_BUFFER as usize,
+                    );
+                    if let Some(first) = NonNull::new(resident.as_ptr().cast_mut()) {
+                        encoder.useResources_count_usage_stages(
+                            first,
+                            resident.len(),
+                            MTLResourceUsage::Read,
+                            MTLRenderStages::Fragment,
+                        );
+                    }
+                }
+            }
             let (mut texture_index, mut sampler_index) = (0, 0);
             for binding in group.bindings.iter().filter(|_| !skip) {
                 match binding {
@@ -3142,6 +3258,8 @@ struct EncoderState {
     /// A bind group of textures and samplers alone, and the vertex slots of
     /// the pipeline it was bound for.
     sampled: Option<(BindGroupId, u32)>,
+    /// The texture table bound, its textures made resident.
+    table: Option<BindGroupId>,
     /// The buffer, by address, and offset of the instances at buffer 1 of
     /// both stages.
     instances: Option<(usize, usize)>,

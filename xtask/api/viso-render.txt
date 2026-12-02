@@ -2036,6 +2036,7 @@ pub struct ImageInstance :: pub mask_shape: f32
 pub struct ImageInstance :: pub mask_size: [f32; 2]
 pub struct ImageInstance :: pub rect_pos: [f32; 2]
 pub struct ImageInstance :: pub rect_size: [f32; 2]
+pub struct ImageInstance :: pub slot: f32
 pub struct ImageInstance :: pub tone: [f32; 2]
 pub struct ImageInstance :: pub turn: [f32; 2]
 pub struct ImageInstance :: pub uv_pos: [f32; 2]

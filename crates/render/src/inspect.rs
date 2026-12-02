@@ -457,7 +457,7 @@ impl Renderer {
             ),
             SegmentKind::Image { bind_group } => (
                 BatchPipeline::Image,
-                self.image_pipeline_id(),
+                self.image_pipeline_for(bind_group),
                 Some(bind_group),
             ),
             SegmentKind::Erase { bind_group, by } => (
@@ -1202,8 +1202,10 @@ mod tests {
 
         let im = batches.get(BatchId(2)).unwrap();
         assert_eq!(im.pipeline, BatchPipeline::Image);
-        assert_eq!(im.pipeline_id, r.image_pipeline_id());
-        assert!(im.bind_group.is_some());
+        assert_eq!(
+            im.pipeline_id,
+            r.image_pipeline_for(im.bind_group.expect("an image binds its texture"))
+        );
     }
 
     #[test]

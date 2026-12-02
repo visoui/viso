@@ -61,6 +61,7 @@ mod output;
 mod patch;
 mod scene3d;
 mod splice;
+mod texture_table;
 pub use splice::Splice;
 mod present;
 #[cfg(test)]
@@ -1679,6 +1680,8 @@ pub struct Renderer {
     line_index_pool: InstancePool<u32>,
     /// Cached per-texture bind groups, reused across frames.
     texture_bindings: TextureBindings,
+    /// Texture tables images draw through where the backend makes them.
+    texture_tables: texture_table::TextureTables,
     /// Cached two-texture bind groups for isolated advanced-blend composites,
     /// reused across frames. Separate from `texture_bindings` because the key is a
     /// pair, not a (texture, sampler): folding both into one scanned `Vec` would
@@ -2565,6 +2568,24 @@ impl Renderer {
                 &ImageInstance::LAYOUT,
             )
             .expect("ImageInstance layout matches the image shader schema");
+        // Where the backend makes texture tables, images draw through them:
+        // the image program reading its texture out of one.
+        let texture_tables = texture_table::TextureTables::new(
+            (backend.caps().bindless_texture_slots > 0)
+                .then(|| viso_shader::texture_table_image_code(lang))
+                .flatten()
+                .and_then(|code| {
+                    backend
+                        .create_pipeline(
+                            &PipelineDesc {
+                                code,
+                                ..desc(entry(PipelineFamily::Image), "image-table")
+                            },
+                            &ImageInstance::LAYOUT,
+                        )
+                        .ok()
+                }),
+        );
         let erase_pipeline = backend
             .create_pipeline(
                 &PipelineDesc {
@@ -2757,6 +2778,7 @@ impl Renderer {
             line_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "line-vertices"),
             line_index_pool: InstancePool::new(BufferUsage::INDEX, "line-indices"),
             texture_bindings: TextureBindings::default(),
+            texture_tables,
             blend_bindings: Vec::with_capacity(4),
             blend_isolations: 0,
             layer_plans: Vec::new(),
@@ -4974,7 +4996,15 @@ impl Renderer {
                 let texture = e.texture;
                 let sampler_desc = e.sampler;
                 let sampler = self.sampler_cache.intern(backend, sampler_desc);
-                let bind_group = self.bind_group_for(backend, texture, sampler);
+                let mut inst = inst;
+                // Through a table, images of different textures join one draw.
+                let bind_group = match self.texture_tables.entry(backend, texture, sampler) {
+                    Some((table, entry)) => {
+                        inst.slot = entry as f32;
+                        table
+                    }
+                    None => self.bind_group_for(backend, texture, sampler),
+                };
                 let start = self.image_scratch.len() as u32;
                 self.image_scratch.push(inst);
                 // Adjacent images sampling the same texture join one instanced
@@ -5596,6 +5626,7 @@ impl Renderer {
         self.programs.release_texture(backend, texture);
         self.texture_bindings
             .release(texture, |bind_group| backend.destroy_bind_group(bind_group));
+        self.texture_tables.release(backend, texture);
         self.blend_bindings.retain(|bb| {
             if bb.source != texture && bb.destination != texture {
                 return true;
@@ -5937,9 +5968,12 @@ impl Renderer {
         self.analytic_line_pipeline
     }
 
-    /// The Image pipeline handle, for batch introspection.
-    pub(crate) fn image_pipeline_id(&self) -> PipelineId {
-        self.image_pipeline
+    /// The pipeline an image draw binding `bind_group` runs: the table
+    /// program where it is a texture table.
+    pub(crate) fn image_pipeline_for(&self, bind_group: BindGroupId) -> PipelineId {
+        self.texture_tables
+            .pipeline_for(bind_group)
+            .unwrap_or(self.image_pipeline)
     }
 
     /// The erasing image pipeline handle, for batch introspection.
@@ -7640,6 +7674,7 @@ impl Renderer {
             passes: &passes,
             dispatches: &dispatches,
         });
+        self.texture_tables.encoded();
         self.present.stats.captures_kept += skipped;
         self.present.stats.layers_kept += layers_skipped;
         // Every capture the graph holds was drawn or kept: the surface reads
@@ -7857,7 +7892,7 @@ impl Renderer {
                 pipeline: match seg.kind {
                     SegmentKind::Erase { by: Erase::In, .. } => self.keep_pipeline,
                     SegmentKind::Erase { .. } => self.erase_pipeline,
-                    _ => self.image_pipeline,
+                    _ => self.image_pipeline_for(bind_group),
                 },
                 bind_group: Some(bind_group),
                 geometry: Geometry::Generated { count: seg.count },

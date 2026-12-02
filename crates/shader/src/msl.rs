@@ -820,7 +820,8 @@ mod tests {
                 "mask_radius",
                 "turn",
                 "mask_shape",
-                "tone"
+                "tone",
+                "slot"
             ]
         );
         assert_three_legs_agree(IMAGE_MSL(), &image_schema(), &ir_names);

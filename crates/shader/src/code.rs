@@ -208,6 +208,22 @@ pub fn shader_code(kind: PrimitiveKind, lang: ShaderLang) -> Option<ShaderCode> 
     ))
 }
 
+/// The image program sampling its texture out of a table of
+/// [`viso_gpu_abi::TEXTURE_TABLE_SLOTS`], each instance's `slot` naming its entry, in
+/// `lang`; `None` for a language whose backend binds no table.
+pub fn texture_table_image_code(lang: ShaderLang) -> Option<ShaderCode> {
+    static MSL: OnceLock<String> = OnceLock::new();
+    match lang {
+        ShaderLang::Msl => Some(ShaderCode::Msl(MSL.get_or_init(|| {
+            crate::ir::codegen_msl::emit_msl_texture_table(
+                &crate::ir::module::image_ir(),
+                viso_gpu_abi::TEXTURE_TABLE_SLOTS,
+            )
+        }))),
+        _ => None,
+    }
+}
+
 /// Scene lane program `program` in `lang`: the [`PrimitiveKind::Scene`]
 /// built-in for the mesh program, every other one from its own table.
 pub fn scene_program_code(program: SceneProgram, lang: ShaderLang) -> ShaderCode {

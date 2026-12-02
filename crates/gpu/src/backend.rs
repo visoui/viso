@@ -460,6 +460,25 @@ pub trait GpuBackend {
     /// Create a bind group.
     fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId;
 
+    /// Create a texture table: a bind group of
+    /// [`TEXTURE_TABLE_SLOTS`](viso_gpu_abi::TEXTURE_TABLE_SLOTS) texture
+    /// entries sampled through `sampler`, which a draw binds once while each
+    /// instance names its entry, so draws of different textures are one
+    /// draw. `None` where [`Caps::bindless_texture_slots`] is `0`. Its entries
+    /// start empty; [`set_table_texture`](Self::set_table_texture) fills them.
+    /// Retire it with [`destroy_bind_group`](Self::destroy_bind_group).
+    fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId> {
+        let _ = sampler;
+        None
+    }
+
+    /// Point entry `slot` of `table` at `texture`, or empty it. An entry a
+    /// frame still in flight draws from must not change: change only one no
+    /// submitted frame reads.
+    fn set_table_texture(&mut self, table: BindGroupId, slot: u32, texture: Option<TextureId>) {
+        let _ = (table, slot, texture);
+    }
+
     /// Create a compute pipeline from a kernel in [`SHADER_LANG`](Self::SHADER_LANG):
     /// `None` where [`Caps::compute_dispatch`] is `false`, or the kernel does
     /// not build. Retire it with

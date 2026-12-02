@@ -28,5 +28,6 @@ pub use resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BufferUsage, BuiltinShader, Caps,
     ColorDomain, ColorSpace, CompareFunction, ComputePipelineDesc, CullMode, DepthState,
     FilterMode, FormatBlock, MULTIVIEW_VARIANT, OCTAGON_VARIANT, PipelineDesc, SampledFormats,
-    SamplerDesc, ShaderCode, ShaderLang, TextureDesc, TextureFormat, f16_to_f32, f32_to_f16,
+    SamplerDesc, ShaderCode, ShaderLang, TEXTURE_TABLE_BUFFER, TEXTURE_TABLE_SLOTS, TextureDesc,
+    TextureFormat, f16_to_f32, f32_to_f16,
 };

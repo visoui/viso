@@ -29,7 +29,7 @@ mod spirv_lower;
 
 pub use code::{
     hooked_multiview_scene_program_code, hooked_scene_program_code, multiview_scene_program_code,
-    scene_program_code, shader_code,
+    scene_program_code, shader_code, texture_table_image_code,
 };
 pub use manifest::{
     ColorTargetClass, PipelineEntry, PipelineFamily, PipelineManifest, VariantKey,
@@ -41,8 +41,8 @@ pub use msl::{
     IMAGE_MSL, MESH_MSL, OUTPUT_ENCODE_MSL, PROJECTED_MSL, PrimitiveKind, QUAD_MSL, SCENE_MSL,
     advanced_blend_schema, analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema,
     analytic_rrect_schema, analytic_shadow_schema, color_transform_schema, glyphrun_schema,
-    gradient_schema, image_schema, instance_schema, mesh_schema, output_encode_schema, projected_schema, quad_schema,
-    scene_schema, shader_source,
+    gradient_schema, image_schema, instance_schema, mesh_schema, output_encode_schema,
+    projected_schema, quad_schema, scene_schema, shader_source,
 };
 pub use reload::{CompiledShader, ShaderPipeline, describe_layout_error};
 

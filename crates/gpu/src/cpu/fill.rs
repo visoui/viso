@@ -81,6 +81,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("turn", F2),
             ("mask_shape", F1),
             ("tone", F2),
+            ("slot", F1),
         ],
         BuiltinShader::GlyphRun | BuiltinShader::Mtsdf | BuiltinShader::GlyphCurves => &[
             RECT[0],

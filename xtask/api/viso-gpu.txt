@@ -451,6 +451,7 @@ pub trait GpuBackend :: fn create_texture(&mut self, desc: &TextureDesc) -> Text
 pub trait GpuBackend :: fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId
 pub trait GpuBackend :: fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId
 pub trait GpuBackend :: fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId
+pub trait GpuBackend :: fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId>
 pub trait GpuBackend :: fn destroy_bind_group(&mut self, id: BindGroupId)
 pub trait GpuBackend :: fn destroy_buffer(&mut self, id: BufferId)
 pub trait GpuBackend :: fn destroy_compute_pipeline(&mut self, id: PipelineId)
@@ -473,6 +474,7 @@ pub trait GpuBackend :: fn program_compiler(&self) -> Self::Compiler
 pub trait GpuBackend :: fn resize_surface(&mut self, id: SurfaceId, width: u32, height: u32)
 pub trait GpuBackend :: fn set_cpu_workers(&mut self, threads: usize)
 pub trait GpuBackend :: fn set_surface_color_space(&mut self, surface: SurfaceId, space: crate::ColorSpace) -> bool
+pub trait GpuBackend :: fn set_table_texture(&mut self, table: BindGroupId, slot: u32, texture: Option<TextureId>)
 pub trait GpuBackend :: fn shader_lang(&self) -> crate::ShaderLang
 pub trait GpuBackend :: fn surface_color_space(&self, surface: SurfaceId) -> crate::ColorSpace
 pub trait GpuBackend :: fn surface_format(&self, surface: SurfaceId) -> TextureFormat

@@ -50,6 +50,33 @@ pub fn emit_msl(ir: &ShaderIr) -> String {
     emit(ir, false)
 }
 
+/// Emit the MSL program for `ir`, an image program, sampling its texture out
+/// of a table of `capacity` the draw binds at fragment buffer
+/// [`viso_gpu_abi::TEXTURE_TABLE_BUFFER`], the entry each instance's `slot` names: draws of
+/// different textures share one draw.
+pub fn emit_msl_texture_table(ir: &ShaderIr, capacity: u32) -> String {
+    assert_eq!(ir.texture_count, 1, "a table stands for one texture");
+    let mut out = emit(ir, false);
+    let open = "fragment float4 fragment_main(VOut in [[stage_in]],\n";
+    let at = out
+        .find(open)
+        .expect("an image program has a fragment entry");
+    out.insert_str(
+        at,
+        &format!("struct TextureTable {{\n    array<texture2d<float>, {capacity}> t;\n}};\n\n"),
+    );
+    let texture = "                              texture2d<float> tex [[texture(0)]],\n";
+    let table = format!(
+        "                              constant TextureTable& table [[buffer({})]],\n",
+        viso_gpu_abi::TEXTURE_TABLE_BUFFER
+    );
+    out = out.replacen(texture, &table, 1);
+    let body = "sampler samp [[sampler(0)]]) {\n";
+    let at = out.rfind(body).expect("the fragment binds its sampler") + body.len();
+    out.insert_str(at, "    texture2d<float> tex = table.t[uint(in.slot)];\n");
+    out
+}
+
 /// Emit the MSL program for `ir`, a scene mesh program
 /// ([`VertexSource::PerVertexInstanced`]), drawn in a two-view pass by
 /// vertex amplification: its uniform block one a view, end to end, the

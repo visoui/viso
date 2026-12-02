@@ -869,6 +869,14 @@ pub enum Binding {
     Uniform(crate::BufferId),
 }
 
+/// The entries one texture table holds: the most distinct textures a draw
+/// through it samples, each instance naming one.
+pub const TEXTURE_TABLE_SLOTS: u32 = 4096;
+
+/// The Metal fragment buffer a texture table binds at: the last, clear of
+/// the uniforms, the instances and a program's blocks.
+pub const TEXTURE_TABLE_BUFFER: u32 = 30;
+
 /// Descriptor for `GpuBackend::create_bind_group`.
 #[derive(Debug, Clone)]
 pub struct BindGroupDesc {
@@ -913,11 +921,10 @@ pub struct Caps {
     /// exist here, not that images cost more — the fallback is atlasing, a small
     /// texture set, and bind-group batching, which is what this renderer does.
     ///
-    /// Reported honestly, like [`compute_dispatch`](Self::compute_dispatch): both
-    /// backends answer `0` because this RHI's [`BindGroupDesc`] binds one texture
-    /// per slot at creation and has no table to index. The public paint API does
-    /// not change with the answer — only how many draws a frame of images
-    /// costs.
+    /// Nonzero, it is [`TEXTURE_TABLE_SLOTS`]: the backend makes texture
+    /// tables (`GpuBackend::create_texture_table`). Metal answers it on a Metal 3
+    /// device; the others bind per draw. The public paint API does not change
+    /// with the answer — only how many draws a frame of images costs.
     pub bindless_texture_slots: u32,
     /// Whether a draw can read its vertex/instance counts from a buffer the GPU
     /// wrote, rather than from arguments the CPU passed.

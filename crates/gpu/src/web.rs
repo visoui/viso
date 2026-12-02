@@ -151,6 +151,14 @@ impl GpuBackend for WebBackend {
         each!(self, b => b.create_compute_pipeline(desc))
     }
 
+    fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId> {
+        each!(self, b => b.create_texture_table(sampler))
+    }
+
+    fn set_table_texture(&mut self, table: BindGroupId, slot: u32, texture: Option<TextureId>) {
+        each!(self, b => b.set_table_texture(table, slot, texture))
+    }
+
     fn destroy_compute_pipeline(&mut self, id: PipelineId) {
         each!(self, b => b.destroy_compute_pipeline(id))
     }

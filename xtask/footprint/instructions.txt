@@ -1,7 +1,7 @@
 # The instructions the reference app's UI thread retires in each scenario of
 # `cargo xtask check-work`, per host: `host scenario instructions`. Held within a
 # few percent, or 150000 for a small one; `--bless` rewrites the host's lines.
-aarch64-macos click 7948091
-aarch64-macos scroll 114825998
-aarch64-macos tint 6253557
-aarch64-macos type 1459482
+aarch64-macos click 7942177
+aarch64-macos scroll 114833553
+aarch64-macos tint 6255155
+aarch64-macos type 1461942
