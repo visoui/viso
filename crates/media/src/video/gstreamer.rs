@@ -485,6 +485,11 @@ impl<'a> Picture<'a> {
         true
     }
 
+    /// No picture here reaches past SDR white.
+    pub(crate) fn peak(&self) -> Option<f32> {
+        None
+    }
+
     pub(crate) fn layout(&self) -> PixelLayout {
         PixelLayout::Rgba8
     }

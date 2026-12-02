@@ -26,4 +26,8 @@ impl Picture<'_> {
     pub(crate) fn layout(&self) -> super::PixelLayout {
         match self.never {}
     }
+
+    pub(crate) fn peak(&self) -> Option<f32> {
+        match self.never {}
+    }
 }
