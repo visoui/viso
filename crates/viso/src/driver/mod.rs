@@ -353,8 +353,8 @@ pub(crate) struct WindowState {
     pub(crate) caret_due: Option<Instant>,
     /// When the next frame of an animated image playing in the window is due.
     pub(crate) animation_due: Option<Instant>,
-    /// When the display's headroom is next read, while an HDR picture is
-    /// rolled off into it.
+    /// When the display's headroom is next read, while the window shows
+    /// light past SDR white.
     pub(crate) headroom_due: Option<Instant>,
     /// When the window beats next, while it asks for frames and its last
     /// frame was not paced by the display: it presented nothing, or it lets a

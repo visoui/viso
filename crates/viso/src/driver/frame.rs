@@ -2295,7 +2295,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 }
                 for ws in &mut self.windows {
                     // The headroom moves without a frame: it is read
-                    // again a while on, while an HDR picture is shown.
+                    // again a while on, while light past SDR white is shown.
                     ws.headroom_due = ws.shows_light().then(|| Instant::now() + HEADROOM_POLL);
                     if ws.follow_range() {
                         cx.request_redraw(ws.window);
@@ -2490,7 +2490,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
 /// on a display that does not report its refresh.
 const UNPRESENTED_BEAT: std::time::Duration = std::time::Duration::from_micros(8_333);
 
-/// How often the display's headroom is read while an HDR picture is shown.
+/// How often the display's headroom is read while light past SDR white is
+/// shown.
 const HEADROOM_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The time between beats of a hidden window that keeps asking for frames:

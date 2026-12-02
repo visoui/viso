@@ -1101,23 +1101,23 @@ impl WindowState {
         }
     }
 
-    /// Whether an HDR picture the window draws is rolled off into the
-    /// display's headroom: its surface is extended and the frame drew light
-    /// past SDR white from a picture.
+    /// Whether the window draws light past SDR white, from a color or an
+    /// HDR picture, into an extended surface: what it shows then follows
+    /// the display's headroom.
     pub(crate) fn shows_light(&self) -> bool {
         self.gpu.as_ref().is_some_and(|gpu| {
             gpu.surface.is_some()
                 && gpu.renderer.color_domain().requires_extended_range()
                 && gpu.renderer.wants_extended_range()
-                && !gpu.renderer.texture_lights().is_empty()
+                && gpu.renderer.light_peak() > 1.0
         })
     }
 
-    /// Rolls the window's HDR pictures off into the display's headroom as
-    /// it stands now: it follows the display's brightness, and on macOS it
-    /// rises only once the window shows light past SDR white, after the
-    /// frame that first did. Whether it moved, so the tree is painted again
-    /// and the caller draws the frame.
+    /// Fits the window's light past SDR white into the display's headroom
+    /// as it stands now: it follows the display's brightness, and on macOS
+    /// it rises only once the window's surface is extended, after the frame
+    /// that first was. Whether it moved, so the tree is painted again and
+    /// the caller draws the frame.
     pub(crate) fn follow_headroom(&mut self) -> bool {
         if self.hidden || !self.shows_light() {
             return false;

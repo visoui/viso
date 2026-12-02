@@ -135,7 +135,7 @@ impl Renderer {
         primitives: &[Primitive],
         splices: &[Splice],
     ) -> bool {
-        if self.surface_moved || !self.splices(primitives, splices) {
+        if self.stream_stale || !self.splices(primitives, splices) {
             return false;
         }
         let inserted = || {

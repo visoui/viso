@@ -571,6 +571,8 @@ impl Post :: pub fn on(&self) -> bool
 impl Primitive :: pub fn extends_range(&self) -> bool
 impl Primitive :: pub fn gamut_mapped(&self) -> Primitive
 impl Primitive :: pub fn label(&self) -> &'static str
+impl Primitive :: pub fn light_mapped(&self, headroom: f32) -> Primitive
+impl Primitive :: pub fn peak(&self) -> f32
 impl ProbeLight :: pub fn of(lighting: &super::Lighting, environment: &super::Environment) -> ProbeLight
 impl Probes :: pub fn counts(&self) -> [u32; 3]
 impl Probes :: pub fn follow(&mut self, eye: [f32; 3])
@@ -673,6 +675,7 @@ impl Renderer :: pub fn install_program<B: GpuBackend>( &mut self, backend: &mut
 impl Renderer :: pub fn intermediate_format(&self) -> TextureFormat
 impl Renderer :: pub fn last_damage(&self) -> &Region
 impl Renderer :: pub fn layer_plans(&self) -> &[LayerPlan]
+impl Renderer :: pub fn light_peak(&self) -> f32
 impl Renderer :: pub fn native_material_regions(&self) -> &[NativeMaterialRegion]
 impl Renderer :: pub fn new<B: GpuBackend>(backend: &mut B, surface_format: TextureFormat) -> Self
 impl Renderer :: pub fn patch<B: GpuBackend>( &mut self, backend: &mut B, primitives: &[Primitive], changed: &[u32], ) -> bool

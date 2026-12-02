@@ -79,7 +79,9 @@ impl LinearStraight :: pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Linea
 impl LinearStraight :: pub fn from_packed(v: i64) -> LinearStraight
 impl LinearStraight :: pub fn gamut_mapped(self) -> LinearStraight
 impl LinearStraight :: pub fn in_srgb(self) -> bool
+impl LinearStraight :: pub fn light_mapped(self, headroom: f32) -> LinearStraight
 impl LinearStraight :: pub fn oklch(l: f32, c: f32, h: f32, a: f32) -> LinearStraight
+impl LinearStraight :: pub fn peak(self) -> f32
 impl LinearStraight :: pub fn premultiply(self) -> LinearPremul
 impl LinearStraight :: pub fn to_packed(self) -> i64
 impl Mat2 :: pub const IDENTITY: Mat2 = Mat2
@@ -231,6 +233,7 @@ impl Vec4 :: pub fn length_squared(self) -> f32
 impl Vec4 :: pub fn lerp(self, other: Vec4, t: f32) -> Vec4
 impl Vec4 :: pub fn normalize(self) -> Vec4
 pub const PACKED_WIDE: i64 = 1 << 62
+pub const PEAK_SLACK: f32 = 1.000_5
 pub const fn vec2(x: f32, y: f32) -> Vec2
 pub const fn vec3(x: f32, y: f32, z: f32) -> Vec3
 pub const fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4

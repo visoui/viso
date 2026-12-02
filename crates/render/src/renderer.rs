@@ -2049,8 +2049,12 @@ pub struct Renderer {
     /// is only wider). Few: a scan finds one.
     lights: Vec<(TextureId, f32)>,
     /// How far above SDR white the display shows, while the surface is
-    /// extended: an HDR texture's highlights past it roll off.
+    /// extended: an HDR texture's highlights past it roll off, and a color's
+    /// light past it is scaled down to it.
     headroom: f32,
+    /// The brightest color the last upload drew into an extended surface,
+    /// relative to SDR white; `1` where none passed it.
+    color_peak: f32,
     /// Contiguous upload ranges the last [`upload`](Self::upload) wrote across
     /// every pool — the sum of each pool's [`sync`](InstancePool::sync) return,
     /// which is the number of `write_buffer` calls the dirty-range coalescer
@@ -2065,10 +2069,10 @@ pub struct Renderer {
     /// Physical pixels per logical point: what a scissor, a target's texels
     /// and a blur's reach in texels are scaled by.
     scale: f32,
-    /// The surface's size or scale changed since the last whole upload, so
-    /// what that upload clamped and sized is stale: the next frame uploads
-    /// whole.
-    surface_moved: bool,
+    /// The surface's size, scale or headroom changed since the last whole
+    /// upload, so what that upload clamped, sized and fitted into the
+    /// headroom is stale: the next frame uploads whole.
+    stream_stale: bool,
     /// Offscreen-pass children lowered this frame whose paint bounds fell fully
     /// outside their pass's tight ROI (the clip excluded them), so their draw
     /// was skipped. Read into `FrameStats::culled_primitives`.
@@ -3037,10 +3041,11 @@ impl Renderer {
             extended: false,
             lights: Vec::new(),
             headroom: 1.0,
+            color_peak: 1.0,
             uploaded_ranges: 0,
             surface_size: [Rect::INFINITE.w, Rect::INFINITE.h],
             scale: 1.0,
-            surface_moved: false,
+            stream_stale: false,
             surface_format,
             target_format,
             output: working.map(|working| {
@@ -3073,7 +3078,7 @@ impl Renderer {
         };
         let logical = [size[0] / scale, size[1] / scale];
         if scale != self.scale || logical != self.surface_size {
-            self.surface_moved = true;
+            self.stream_stale = true;
         }
         self.scale = scale;
         self.surface_size = logical;
@@ -3286,11 +3291,22 @@ impl Renderer {
         &self.lights
     }
 
+    /// The brightest the last upload drew, relative to SDR white: its
+    /// colors and the textures it may draw; `1` where nothing passes SDR
+    /// white. Past `1`, what it shows follows the display's headroom.
+    pub fn light_peak(&self) -> f32 {
+        self.lights
+            .iter()
+            .map(|&(_, p)| p)
+            .fold(self.color_peak, f32::max)
+    }
+
     /// Sets how far above SDR white the display shows (`1` for SDR, more on
     /// an HDR or EDR display), which an HDR texture's highlights are rolled
-    /// off into while the surface is extended. Returns whether that changes
-    /// what a drawn texture shows: the caller then uploads its primitives
-    /// whole again.
+    /// off into, and a color's light past it scaled down to, while the
+    /// surface is extended. Returns whether that changes what a drawn
+    /// texture or color shows: the next frame then uploads its primitives
+    /// whole again, and the caller draws one.
     pub fn set_headroom(&mut self, headroom: f32) -> bool {
         let headroom = headroom.max(1.0);
         if (headroom - self.headroom).abs() <= self.headroom * 0.01 {
@@ -3300,11 +3316,13 @@ impl Renderer {
             self.lights
                 .iter()
                 .map(|&(_, p)| p.min(h))
-                .fold(1.0, f32::max)
+                .fold(self.color_peak.min(h), f32::max)
         };
-        let changes = shown(headroom) != shown(self.headroom);
+        let changes = shown(headroom) != shown(self.headroom)
+            && self.color_domain().requires_extended_range();
         self.headroom = headroom;
-        changes && self.color_domain().requires_extended_range()
+        self.stream_stale |= changes;
+        changes
     }
 
     /// The brightest `prim`'s texture reaches, where it draws one past sRGB.
@@ -3959,7 +3977,7 @@ impl Renderer {
         self.refresh_keys();
         self.transforms.begin_frame(places);
         self.stream_len = primitives.len();
-        self.surface_moved = false;
+        self.stream_stale = false;
         self.layer_stack.clear();
         self.offscreen_passes.clear();
         self.layer_programs.clear();
@@ -4009,19 +4027,28 @@ impl Renderer {
         self.marks.clear();
         self.root_context = self.emit_context();
         self.extended = false;
+        self.color_peak = 1.0;
         let narrow = !self.color_domain().requires_extended_range();
         let mut mapped;
         for (prim_index, prim) in primitives.iter().enumerate() {
             self.scene.source = prim_index as u32;
             // A color past sRGB drawn into an sRGB surface is mapped into it,
-            // its hue kept, not clipped channel by channel.
+            // and one past the display's headroom into an extended surface is
+            // scaled down to it, its hue kept, not clipped channel by channel.
             if self.light_of(prim).is_some() {
                 self.extended = true;
             }
             let prim = if prim.extends_range() {
                 self.extended = true;
+                let peak = if narrow { 0.0 } else { prim.peak() };
+                if peak > viso_math::PEAK_SLACK {
+                    self.color_peak = self.color_peak.max(peak);
+                }
                 if narrow {
                     mapped = prim.gamut_mapped();
+                    &mapped
+                } else if peak > self.headroom * viso_math::PEAK_SLACK {
+                    mapped = prim.light_mapped(self.headroom);
                     &mapped
                 } else {
                     prim
@@ -11214,6 +11241,8 @@ mod tests {
         let working = output::Working::for_surface(format, space, false, true, 1.0);
         let mut r = Renderer::for_target(&mut gpu, format, space, working);
         assert_eq!(r.intermediate_format(), format);
+        // A display that shows four times SDR white.
+        r.set_headroom(4.0);
         let target = gpu.create_texture(&TextureDesc {
             width: 32,
             height: 32,

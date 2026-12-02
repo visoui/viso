@@ -3208,11 +3208,55 @@ impl Primitive {
         }
     }
 
+    /// The brightest any color [`extends_range`](Self::extends_range) looks
+    /// at reaches, relative to SDR white; `0` where it draws none.
+    pub fn peak(&self) -> f32 {
+        let quad = |q: &Quad| {
+            let border = match q.border.width > 0.0 {
+                true => q.border.color.peak(),
+                false => 0.0,
+            };
+            q.color.peak().max(border)
+        };
+        let most = |colors: &mut dyn Iterator<Item = f32>| colors.fold(0.0, f32::max);
+        match self {
+            Primitive::Quad(q) => quad(q),
+            Primitive::Quads(b) => most(&mut b.quads.iter().map(quad)),
+            Primitive::AnalyticRRect(r) => r.color.peak(),
+            Primitive::AnalyticEllipse(e) => e.color.peak(),
+            Primitive::AnalyticCapsule(c) => c.color.peak(),
+            Primitive::AnalyticLine(l) => l.color.peak(),
+            Primitive::AnalyticShadow(s) => s.color.peak(),
+            Primitive::GlyphRun(g) => g.color.peak(),
+            Primitive::Gradient(g) => most(&mut g.stops.iter().map(|s| s.color.peak())),
+            Primitive::Path(p) => {
+                let fill = p.fill.as_ref().map_or(0.0, |c| c.peak());
+                fill.max(p.stroke.as_ref().map_or(0.0, |s| s.color.peak()))
+            }
+            Primitive::Border(b) => most(&mut b.colors.iter().map(|c| c.peak())),
+            _ => 0.0,
+        }
+    }
+
     /// It drawn as an sRGB display can show it: each color
     /// [`extends_range`](Self::extends_range) looks at mapped into sRGB
     /// ([`Rgba::gamut_mapped`]).
     pub fn gamut_mapped(&self) -> Primitive {
-        let map = |c: &mut Rgba| *c = c.gamut_mapped();
+        self.colors_mapped(Rgba::gamut_mapped)
+    }
+
+    /// It drawn as a display lighting at most `headroom` times SDR white
+    /// can show it: each color [`extends_range`](Self::extends_range) looks
+    /// at with its light past that scaled down to it
+    /// ([`Rgba::light_mapped`]).
+    pub fn light_mapped(&self, headroom: f32) -> Primitive {
+        self.colors_mapped(|c| c.light_mapped(headroom))
+    }
+
+    /// It with each color [`extends_range`](Self::extends_range) looks at
+    /// mapped by `f`.
+    fn colors_mapped(&self, f: impl Fn(Rgba) -> Rgba) -> Primitive {
+        let map = |c: &mut Rgba| *c = f(*c);
         let quad = |q: &mut Quad| {
             map(&mut q.color);
             map(&mut q.border.color);

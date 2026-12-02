@@ -87,6 +87,8 @@ fn a_color_past_srgb_is_kept_and_asks_for_the_range() {
     let mut gpu = CpuRaster::new();
     let surface = extended(&mut gpu);
     let mut r = Renderer::for_surface(&mut gpu, surface);
+    // A display that shows its light past SDR white whole.
+    r.set_headroom(8.0);
     r.upload(&mut gpu, &frame);
     assert!(r.wants_extended_range());
     r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
@@ -248,6 +250,7 @@ fn an_extended_srgb_surface_stores_the_transfer_of_light_past_one() {
     assert!(gpu.set_surface_color_space(surface, ColorSpace::ExtendedSrgb));
     let mut r = Renderer::for_surface(&mut gpu, surface);
     assert!(r.color_domain().requires_extended_range());
+    r.set_headroom(8.0);
     r.upload(&mut gpu, &frame);
     r.submit(&mut gpu, surface, CLEAR, [W as f32, H as f32]);
     let px = halves(&gpu, surface);

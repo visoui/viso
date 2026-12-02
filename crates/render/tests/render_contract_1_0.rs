@@ -875,6 +875,8 @@ fn an_hdr_highlight_is_not_narrowed_mid_pipeline() {
         gpu.set_surface_color_target(surface, format, space);
         let mut r = Renderer::for_surface(&mut gpu, surface);
         r.set_surface_size([W as f32, H as f32], 1.0);
+        // On a display that shows it whole.
+        r.set_headroom(8.0);
         // Through a translucent blurred layer, so the value crosses every kind
         // of intermediate the frame has.
         let scene = vec![

@@ -222,6 +222,8 @@ fn an_out_of_range_highlight_survives_the_whole_chain() {
         TextureFormat::Rgba16Float,
         ColorSpace::ExtendedLinearDisplayP3,
     );
+    // A display lighting up to eight times SDR white shows it all.
+    r.set_headroom(8.0);
 
     r.upload(
         &mut gpu,
@@ -237,6 +239,63 @@ fn an_out_of_range_highlight_survives_the_whole_chain() {
         red > 1.5,
         "an HDR highlight must survive the intermediate chain; got {red}"
     );
+}
+
+/// Light past what the display shows is scaled down to it on an extended
+/// surface, its hue kept: amber stays amber where clipping each channel
+/// would turn it yellow. A display that shows it all gets it as authored,
+/// and one whose headroom then moves is told so.
+#[test]
+fn light_past_the_headroom_is_scaled_into_it_keeping_its_hue() {
+    let amber = Rgba::new(4.0, 1.6, 0.4, 1.0);
+    let quad = |color| {
+        vec![Primitive::Quad(Quad {
+            rect: rect(0.0, 0.0, W as f32, H as f32),
+            color,
+            radius: 0.0,
+            border: Border::NONE,
+        })]
+    };
+    let center = |gpu: &CpuRaster, surface| {
+        let px = gpu.read_pixels_rgba16f(surface);
+        let i = ((H / 2) * W + W / 2) as usize * 8;
+        let at = |c: usize| f16_to_f32(u16::from_le_bytes([px[i + 2 * c], px[i + 2 * c + 1]]));
+        Rgba::new(at(0), at(1), at(2), 1.0)
+    };
+    let peak = amber.peak();
+    for headroom in [1.0, 2.0, 8.0] {
+        let (mut gpu, surface, mut r) =
+            renderer(TextureFormat::Rgba16Float, ColorSpace::ExtendedLinearSrgb);
+        r.set_headroom(headroom);
+        let scene = quad(amber);
+        r.upload(&mut gpu, &scene);
+        r.submit(&mut gpu, surface, [0.0; 4], [W as f32, H as f32]);
+        let got = center(&gpu, surface);
+        // Scaled whole, so red, green and blue keep their ratios.
+        let k = headroom.min(peak) / peak;
+        let shown = [amber.r * k, amber.g * k, amber.b * k];
+        assert!(
+            [got.r, got.g, got.b]
+                .iter()
+                .zip(shown)
+                .all(|(g, s)| (g - s).abs() <= s * 0.01),
+            "headroom {headroom}: {got:?}, not {shown:?}"
+        );
+        assert_eq!(r.light_peak(), peak);
+        // The headroom moving changes what it shows until it shows it all,
+        // and then what was uploaded is fitted again: a patch will not do.
+        let moves = headroom < peak;
+        assert_eq!(r.set_headroom(headroom * 1.5), moves, "headroom {headroom}");
+        assert_eq!(r.patch(&mut gpu, &scene, &[]), !moves);
+    }
+    // P3's red is no light past SDR white, and follows no headroom.
+    let (mut gpu, _, mut r) = renderer(TextureFormat::Rgba16Float, ColorSpace::ExtendedLinearSrgb);
+    r.upload(
+        &mut gpu,
+        &quad(Rgba::new(1.224_940_2, -0.042_056_955, -0.019_637_555, 1.0)),
+    );
+    assert_eq!(r.light_peak(), 1.0);
+    assert!(!r.set_headroom(3.0));
 }
 
 /// The same scene on an SDR surface clips, and that is correct: the loss is the

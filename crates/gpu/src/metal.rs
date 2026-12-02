@@ -1530,15 +1530,26 @@ fn tag(layer: &CAMetalLayer, space: crate::ColorSpace) {
 /// How far past SDR white the screen showing `view` can light a pixel now:
 /// `maximumExtendedDynamicRangeColorComponentValue` on macOS,
 /// `currentEDRHeadroom` on iOS 16 and later, `1.0` off screen or before.
+/// Either reads `1.0` until the screen shows light past SDR white, and
+/// rises a moment after; drawing into `1.0` would never show any, so until
+/// it rises the screen's potential headroom stands in
+/// (`maximumPotentialExtendedDynamicRangeColorComponentValue`,
+/// `potentialEDRHeadroom`), what it reaches at most.
 fn headroom(view: *mut c_void) -> f32 {
     #[cfg(target_os = "macos")]
-    let asked = objc2::sel!(maximumExtendedDynamicRangeColorComponentValue);
+    let (now, potential) = (
+        objc2::sel!(maximumExtendedDynamicRangeColorComponentValue),
+        objc2::sel!(maximumPotentialExtendedDynamicRangeColorComponentValue),
+    );
     #[cfg(not(target_os = "macos"))]
-    let asked = objc2::sel!(currentEDRHeadroom);
+    let (now, potential) = (
+        objc2::sel!(currentEDRHeadroom),
+        objc2::sel!(potentialEDRHeadroom),
+    );
     // SAFETY: `view` is the live content view the surface was made on (an
     // `NSView` or a `UIView`); `window` and `screen` are properties of the
-    // view and of its window, each checked for nil, and the headroom getter
-    // returns a `CGFloat`, asked after `respondsToSelector:`.
+    // view and of its window, each checked for nil, and each headroom getter
+    // is a `CGFloat` property of the screen, sent after `respondsToSelector:`.
     unsafe {
         let view = &*(view as *const AnyObject);
         let window: *mut AnyObject = msg_send![view, window];
@@ -1549,14 +1560,29 @@ fn headroom(view: *mut c_void) -> f32 {
         if screen.is_null() {
             return 1.0;
         }
-        let responds: bool = msg_send![&*screen, respondsToSelector: asked];
+        let screen = &*screen;
+        let responds: bool = msg_send![screen, respondsToSelector: now];
         if !responds {
             return 1.0;
         }
         #[cfg(target_os = "macos")]
-        let value: f64 = msg_send![&*screen, maximumExtendedDynamicRangeColorComponentValue];
+        let current: f64 = msg_send![screen, maximumExtendedDynamicRangeColorComponentValue];
         #[cfg(not(target_os = "macos"))]
-        let value: f64 = msg_send![&*screen, currentEDRHeadroom];
+        let current: f64 = msg_send![screen, currentEDRHeadroom];
+        if current > 1.0 {
+            return current as f32;
+        }
+        let responds: bool = msg_send![screen, respondsToSelector: potential];
+        if !responds {
+            return 1.0;
+        }
+        #[cfg(target_os = "macos")]
+        let value: f64 = msg_send![
+            screen,
+            maximumPotentialExtendedDynamicRangeColorComponentValue
+        ];
+        #[cfg(not(target_os = "macos"))]
+        let value: f64 = msg_send![screen, potentialEDRHeadroom];
         (value as f32).max(1.0)
     }
 }

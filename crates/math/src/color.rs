@@ -92,6 +92,11 @@ impl LinearStraight {
     }
 }
 
+/// How far past a headroom a [`LinearStraight::peak`] may reach and still
+/// count as within it: what the primaries' matrix and an 8-bit encoding
+/// round away.
+pub const PEAK_SLACK: f32 = 1.000_5;
+
 /// The bit a [packed](LinearStraight::to_packed) color past sRGB carries.
 pub const PACKED_WIDE: i64 = 1 << 62;
 
@@ -140,6 +145,40 @@ impl LinearStraight {
         let (sin, cos) = sin_cos(h.to_radians());
         let [r, g, b] = oklab_to_linear_srgb([l, c * cos, c * sin]);
         LinearStraight { r, g, b, a }
+    }
+
+    /// How bright it is relative to SDR white: the largest of its channels
+    /// in Display P3's primaries, which hold the colors a wide-gamut display
+    /// shows. A color within P3, sRGB's included, reaches at most `1`, so a
+    /// saturated P3 red past sRGB is not taken for light past white.
+    #[inline]
+    pub fn peak(self) -> f32 {
+        let [r, g, b] = [self.r, self.g, self.b];
+        let p3 = [
+            0.822_462_1 * r + 0.177_538 * g,
+            0.033_194_2 * r + 0.966_805_8 * g,
+            0.017_082_7 * r + 0.072_397_4 * g + 0.910_519_9 * b,
+        ];
+        p3[0].max(p3[1]).max(p3[2])
+    }
+
+    /// The color a display lighting at most `headroom` times SDR white shows
+    /// for it: light past that ([`peak`](Self::peak)) scaled down to it, its
+    /// hue and saturation kept, where clipping each channel would turn it
+    /// towards yellow, cyan or white. Its gamut is kept, for a surface wider
+    /// than sRGB.
+    pub fn light_mapped(self, headroom: f32) -> LinearStraight {
+        let peak = self.peak();
+        if peak <= headroom * PEAK_SLACK {
+            return self;
+        }
+        let k = headroom / peak;
+        LinearStraight {
+            r: self.r * k,
+            g: self.g * k,
+            b: self.b * k,
+            a: self.a,
+        }
     }
 
     /// The color an sRGB display shows for it, mapped into sRGB as CSS Color 4
@@ -627,6 +666,40 @@ mod tests {
         );
         let within = LinearStraight::new(0.2, 0.4, 0.6, 1.0);
         assert_eq!(within.gamut_mapped(), within);
+    }
+
+    #[test]
+    fn light_past_a_headroom_is_scaled_into_it_keeping_its_hue_and_gamut() {
+        let amber = LinearStraight::new(4.0, 1.6, 0.4, 0.5);
+        let lit = amber.light_mapped(2.0);
+        let k = lit.r / amber.r;
+        assert!(
+            (lit.peak() - 2.0).abs() < 1e-4
+                && (lit.g - amber.g * k).abs() < 1e-5
+                && (lit.b - amber.b * k).abs() < 1e-5
+                && lit.a == amber.a,
+            "{lit:?}"
+        );
+        assert_eq!(amber.light_mapped(4.0), amber);
+        // P3's red is no brighter than SDR white, though sRGB's red channel
+        // passes 1 to reach it; twice as bright, it keeps the channels below
+        // zero its gamut reaches with.
+        let red = DisplayP3 {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        }
+        .into_linear_straight();
+        assert!(red.r > 1.2 && (red.peak() - 1.0).abs() < 1e-4, "{red:?}");
+        assert_eq!(red.light_mapped(1.0), red);
+        let bright = LinearStraight::new(red.r * 2.0, red.g * 2.0, red.b * 2.0, 1.0);
+        let lit = bright.light_mapped(1.5);
+        assert!(
+            (lit.peak() - 1.5).abs() < 1e-4 && lit.g < 0.0 && lit.b < 0.0,
+            "{lit:?}"
+        );
+        assert!((LinearStraight::new(1.0, 1.0, 1.0, 1.0).peak() - 1.0).abs() < 1e-6);
     }
 
     #[test]

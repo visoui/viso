@@ -134,7 +134,7 @@ impl Renderer {
         primitives: &[Primitive],
         changed: &[u32],
     ) -> bool {
-        if self.surface_moved || primitives.len() != self.stream_len {
+        if self.stream_stale || primitives.len() != self.stream_len {
             return false;
         }
         if changed.is_empty() {
@@ -149,9 +149,23 @@ impl Renderer {
         // seen at the next whole upload.
         let rewritten = || changed.iter().filter_map(|&i| primitives.get(i as usize));
         let extends = rewritten().any(Primitive::extends_range);
-        // An sRGB surface maps such a color into it, which a whole upload does.
-        if extends && !self.color_domain().requires_extended_range() {
-            return false;
+        // An sRGB surface maps such a color into it, and an extended one
+        // scales light past the display's headroom down to it, which a whole
+        // upload does.
+        if extends {
+            if !self.color_domain().requires_extended_range() {
+                return false;
+            }
+            let peak = rewritten()
+                .filter(|p| p.extends_range())
+                .map(Primitive::peak)
+                .fold(1.0, f32::max);
+            if peak > self.headroom * viso_math::PEAK_SLACK {
+                return false;
+            }
+            if peak > viso_math::PEAK_SLACK {
+                self.color_peak = self.color_peak.max(peak);
+            }
         }
         self.extended |= extends || rewritten().any(|p| self.light_of(p).is_some());
         for &i in changed {
