@@ -85,7 +85,11 @@ fn painted(fill: Option<Arc<GradientPaint>>, stroke: Option<Arc<GradientPaint>>)
             .as_ref()
             .map(|_| Stroke::new(4.0, Rgba::new(1.0, 1.0, 1.0, 1.0))),
         shadow: None,
-        paint: PathPaint { fill, stroke },
+        paint: PathPaint {
+            fill,
+            stroke,
+            text: false,
+        },
     }))
 }
 
@@ -118,7 +122,7 @@ impl Draw for Painted {
             shadow: None,
             paint: PathPaint {
                 fill: Some(radial),
-                stroke: None,
+                ..PathPaint::default()
             },
         }));
         let scene = [
@@ -236,7 +240,7 @@ fn a_painted_fill_under_a_solid_stroke_keeps_both() {
         shadow: None,
         paint: PathPaint {
             fill: Some(red_to_blue()),
-            stroke: None,
+            ..PathPaint::default()
         },
     };
     let pixels = kit.draw(&[Primitive::Path(Box::new(path.clone()))]);

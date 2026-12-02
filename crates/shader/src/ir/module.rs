@@ -5642,8 +5642,10 @@ out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.color = float4(inst.color);
 return out;";
 
-const INK_HELPERS: &str = concat!(
-    "\
+/// The weight a glyph's coverage is given by its ink.
+macro_rules! ink_helper {
+    () => {
+        "\
 // An sRGB-encoded value in linear light.
 static inline float srgb_decode(float v) {
     return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
@@ -5655,10 +5657,11 @@ static inline float srgb_decode(float v) {
 static inline float ink_coverage(float cov, float3 ink) {
     float l = clamp(dot(ink, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
     return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
-}",
-    "\n\n",
-    clip_helper!()
-);
+}"
+    };
+}
+
+const INK_HELPERS: &str = concat!(ink_helper!(), "\n\n", clip_helper!());
 
 const GLYPHRUN_FRAGMENT_BODY: &str = "\
 // Single-channel A8 coverage sampled directly: the atlas texel's red channel
@@ -5828,16 +5831,7 @@ static inline float2 curve_ray(float2 p1, float2 p2, float2 p3) {
     return float2(cov, wgt);
 }",
     "\n\n",
-    "\
-// An sRGB-encoded value in linear light.
-static inline float srgb_decode(float v) {
-    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
-}
-
-static inline float ink_coverage(float cov, float3 ink) {
-    float l = clamp(dot(ink, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
-}",
+    ink_helper!(),
     "\n\n",
     clip_helper!()
 );
@@ -5909,7 +5903,13 @@ float cov = ink_coverage(covered, in.color.rgb);
 float a = in.color.a * cov;
 return float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);";
 
-const MESH_HELPERS: &str = concat!(clip_helper!(), "\n\n", dither_helper!());
+const MESH_HELPERS: &str = concat!(
+    clip_helper!(),
+    "\n\n",
+    dither_helper!(),
+    "\n\n",
+    ink_helper!()
+);
 
 const MESH_VERTEX_BODY: &str = "\
 VertexIn v = verts[vid];
@@ -5934,7 +5934,13 @@ const MESH_FRAGMENT_BODY: &str = "\
 // A dithered mesh's straight alpha carries how the target stores color in
 // its whole part, two per code; the alpha is the fraction above it.
 float store = floor(in.color.a * 0.5 + 0.25);
-float cov = clamp(in.edge, 0.0, 1.0);
+// A text fill's edge weights run below zero, one less their weight: its
+// coverage weighs as a glyph's does, by its ink.
+float edge = in.edge;
+float cov = clamp(edge < -0.5 ? -1.0 - edge : edge, 0.0, 1.0);
+if (edge < -0.5) {
+    cov = ink_coverage(cov, in.color.rgb);
+}
 float a = (in.color.a - 2.0 * store) * cov;
 float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 if (store > 0.5) {

@@ -2049,7 +2049,13 @@ impl Triangle {
             return;
         };
         let [c0, c1, c2] = self.color;
-        let [e0, e1, e2] = self.edge;
+        // A text fill's edge weights run below zero, one less their weight:
+        // its coverage weighs as a glyph's does, by its ink.
+        let ink = (self.edge[0] < -0.5).then(|| Ink::of(c0));
+        let [e0, e1, e2] = match ink {
+            Some(_) => self.edge.map(|e| -1.0 - e),
+            None => self.edge,
+        };
         // A dithered mesh's straight alphas carry how the target stores
         // color in their whole part, two per code; the alpha is the fraction
         // above. The target's own format says how it dithers.
@@ -2065,6 +2071,9 @@ impl Triangle {
                     continue;
                 };
                 let mut cov = (w0 * e0 + w1 * e1 + w2 * e2).clamp(0.0, 1.0);
+                if let Some(ink) = ink {
+                    cov = ink.coverage(cov);
+                }
                 if let Some(round) = &self.clip {
                     cov *= round.cover(p);
                 }

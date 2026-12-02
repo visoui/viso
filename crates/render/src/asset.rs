@@ -443,6 +443,7 @@ impl VectorScene {
                 PathPaint {
                     fill: path.paint.fill.as_ref().map(place),
                     stroke: path.paint.stroke.as_ref().map(place),
+                    text: path.paint.text,
                 }
             },
         })

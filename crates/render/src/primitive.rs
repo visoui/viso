@@ -2403,6 +2403,10 @@ pub struct PathPaint {
     /// The stroke's gradient, the stroke color's alpha scaling it; `None`
     /// strokes with the color.
     pub stroke: Option<Arc<GradientPaint>>,
+    /// Whether the fill is text, glyph outlines drawn as a path: its edge is
+    /// weighed by its ink as a glyph's is, so dark text on a light ground
+    /// keeps the weight it has blended in encoded space. A solid fill only.
+    pub text: bool,
 }
 
 impl PathPaint {

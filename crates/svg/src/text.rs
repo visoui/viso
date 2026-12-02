@@ -187,6 +187,7 @@ impl Converter<'_> {
                         }),
                         stroke: None,
                         anti_alias: st.style.anti_alias,
+                        text: true,
                     })));
                 }
                 continue;
@@ -211,6 +212,7 @@ impl Converter<'_> {
                     fill,
                     stroke,
                     anti_alias: st.style.anti_alias,
+                    text: true,
                 }))
             };
             let order = st.style.paint_order;

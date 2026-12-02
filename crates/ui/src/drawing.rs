@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use viso_render::{
     BoxBorder, Corners, Gradient, GradientKind, GradientPaint, ImageDraw, LayerClip, MeshPlace,
-    Path, PathCmd, Point, Primitive, Quad, Rect, Stroke,
+    Path, PathCmd, PathPaint, Point, Primitive, Quad, Rect, Stroke,
 };
 
 use crate::component::{BuildCx, Handle, LeafStyle, NodeStore};
@@ -258,7 +258,15 @@ impl Map {
                 fill: path.fill,
                 stroke: path.stroke.map(|s| self.stroke(s)),
                 shadow: path.shadow,
-                paint: Default::default(),
+                paint: PathPaint {
+                    fill: path.paint.fill.as_deref().map(|p| Arc::new(self.paint(p))),
+                    stroke: path
+                        .paint
+                        .stroke
+                        .as_deref()
+                        .map(|p| Arc::new(self.paint(p))),
+                    text: path.paint.text,
+                },
             })),
             // The points sit in the box: placing the box places them, a
             // mirror turning them over within it.

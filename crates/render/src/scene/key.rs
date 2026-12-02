@@ -109,7 +109,9 @@ impl Scene {
                 let [ox, oy] = e.xform.offset;
                 let s = e.xform.scale;
                 extent = Some(Rect::new(b.x * s + ox, b.y * s + oy, b.w * s, b.h * s));
-                let mut key = hashed(key, &e.geom_key).f32s(&[ox, oy, s, e.paint.opacity]);
+                let mut key = hashed(key, &e.geom_key)
+                    .f32s(&[ox, oy, s, e.paint.opacity])
+                    .word(u64::from(e.paint.text));
                 for color in [e.paint.fill, e.paint.stroke_color] {
                     key = match color {
                         Some(c) => key.f32s(&[c.r, c.g, c.b, c.a]),

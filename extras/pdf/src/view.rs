@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use viso::render::{Border, Path, Primitive, Quad};
+use viso::render::{Border, Path, PathPaint, Primitive, Quad};
 use viso::ui::adaptive::{AnchorId, EnvField, LayoutDirection};
 use viso::ui::{
     AbsoluteInsets, AbsoluteStyle, Align, Asset, AssetFit, Axis, BoxStyle, BuildCx, Component,
@@ -595,11 +595,14 @@ fn make_shown(page: Page) -> Shown {
         }
     };
     for mark in page.marks {
-        let (path, fill, stroke, clip) = match mark {
+        let (path, fill, stroke, text, clip) = match mark {
             Mark::Fill {
-                path, color, clip, ..
-            } => (path, Some(color), None, clip),
-            Mark::Stroke { path, stroke, clip } => (path, None, Some(stroke), clip),
+                path,
+                color,
+                text,
+                clip,
+            } => (path, Some(color), None, text, clip),
+            Mark::Stroke { path, stroke, clip } => (path, None, Some(stroke), false, clip),
             Mark::Image {
                 image,
                 transform,
@@ -627,7 +630,10 @@ fn make_shown(page: Page) -> Shown {
             fill,
             stroke,
             shadow: None,
-            paint: Default::default(),
+            paint: PathPaint {
+                text,
+                ..PathPaint::default()
+            },
         })));
     }
     flush(&mut prims, &mut layers, within);

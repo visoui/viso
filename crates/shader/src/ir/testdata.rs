@@ -934,12 +934,31 @@ static inline float4 dither(float4 c, float2 p, uint store) {
     return float4(lin + slope * level, c.w);
 }
 
+// An sRGB-encoded value in linear light.
+static inline float srgb_decode(float v) {
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+// Glyph coverage `cov` adjusted by the luminance of the linear `ink`, so a
+// glyph blended in linear light keeps the weight it has blended in encoded
+// space: exactly so for a black ink on white and a white one on black.
+static inline float ink_coverage(float cov, float3 ink) {
+    float l = clamp(dot(ink, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    return (1.0 - l) * (1.0 - srgb_decode(1.0 - cov)) + l * srgb_decode(cov);
+}
+
 fragment float4 fragment_main(VOut in [[stage_in]],
                               constant Uniforms& u [[buffer(1)]]) {
     // A dithered mesh's straight alpha carries how the target stores color in
     // its whole part, two per code; the alpha is the fraction above it.
     float store = floor(in.color.a * 0.5 + 0.25);
-    float cov = clamp(in.edge, 0.0, 1.0);
+    // A text fill's edge weights run below zero, one less their weight: its
+    // coverage weighs as a glyph's does, by its ink.
+    float edge = in.edge;
+    float cov = clamp(edge < -0.5 ? -1.0 - edge : edge, 0.0, 1.0);
+    if (edge < -0.5) {
+        cov = ink_coverage(cov, in.color.rgb);
+    }
     float a = (in.color.a - 2.0 * store) * cov;
     float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
     if (store > 0.5) {

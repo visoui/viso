@@ -1346,6 +1346,8 @@ pub struct PathPaint {
     pub stroke_color: Option<Rgba>,
     /// Whole-path opacity multiplier applied at lowering.
     pub opacity: f32,
+    /// Whether the fill weighs its edge as text ([`crate::PathPaint::text`]).
+    pub text: bool,
 }
 
 impl PathPaint {
@@ -1355,6 +1357,7 @@ impl PathPaint {
             fill: path.fill,
             stroke_color: path.stroke.map(|s| s.color),
             opacity: 1.0,
+            text: path.paint.text,
         }
     }
 }

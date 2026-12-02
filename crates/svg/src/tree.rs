@@ -291,6 +291,8 @@ pub struct Path {
     pub stroke: Option<Stroke>,
     /// `shape-rendering: crispEdges`/`optimizeSpeed` → aliased coverage.
     pub anti_alias: bool,
+    /// Whether it is a `<text>`'s glyph outlines, drawn as text is.
+    pub text: bool,
 }
 
 /// An embedded raster image (`<image>` with a `data:` URL). SVG images are

@@ -1000,7 +1000,12 @@ fn bounds_of(content: &[Primitive]) -> Option<Rect> {
 
 /// The box `region` (a lowered rect) spans.
 fn region_box(region: &Region) -> Option<Rect> {
-    bounds_of(&[filled(region.clone(), Rgba::new(0.0, 0.0, 0.0, 1.0), None)])
+    bounds_of(&[filled(
+        region.clone(),
+        Rgba::new(0.0, 0.0, 0.0, 1.0),
+        None,
+        false,
+    )])
 }
 
 /// `content` in a layer over `clip`: composited at `opacity` by `blend`,
@@ -1119,7 +1124,7 @@ fn masked(
         out.push(Primitive::ColorEffect(Box::new(ColorEffect::ColorMatrix(
             LUMINANCE_TO_ALPHA,
         ))));
-        out.push(filled(rect, Rgba::new(0.0, 0.0, 0.0, 1.0), None));
+        out.push(filled(rect, Rgba::new(0.0, 0.0, 0.0, 1.0), None, false));
     }
     out.extend(coverage);
     out.push(Primitive::LayerEnd);
@@ -1802,7 +1807,7 @@ fn filtered(
                         if area.is_empty() {
                             continue;
                         }
-                        vec![filled(area, Rgba::new(1.0, 1.0, 1.0, 1.0), None)]
+                        vec![filled(area, Rgba::new(1.0, 1.0, 1.0, 1.0), None, false)]
                     }
                 };
                 let mut items = if d.x == 0.0 && d.y == 0.0 {
@@ -1826,7 +1831,7 @@ fn filtered(
                 }
                 (
                     blend,
-                    vec![filled(area, color, None)],
+                    vec![filled(area, color, None, false)],
                     0.0,
                     Vec::new(),
                     Vec::new(),
@@ -2232,8 +2237,14 @@ fn raster_filtered(
     })])
 }
 
-/// A filled region painted `color`, or by `paint` in its place.
-fn filled(cmds: Vec<PathCmd>, color: Rgba, paint: Option<Arc<GradientPaint>>) -> Primitive {
+/// A filled region painted `color`, or by `paint` in its place; as text,
+/// its edge weighed by its ink, when `text`.
+fn filled(
+    cmds: Vec<PathCmd>,
+    color: Rgba,
+    paint: Option<Arc<GradientPaint>>,
+    text: bool,
+) -> Primitive {
     Primitive::Path(Box::new(Path {
         cmds,
         fill: Some(color),
@@ -2242,6 +2253,7 @@ fn filled(cmds: Vec<PathCmd>, color: Rgba, paint: Option<Arc<GradientPaint>>) ->
         paint: PathPaint {
             fill: paint,
             stroke: None,
+            text,
         },
     }))
 }
@@ -2310,6 +2322,7 @@ fn lower_path(
             paint: PathPaint {
                 fill: fill_paint.flatten(),
                 stroke: stroke_paint.flatten(),
+                text: path.text,
             },
         })));
         return;
@@ -2335,7 +2348,7 @@ fn lower_path(
         } else if let Some((color, paint)) = fill {
             let area = area();
             if !area.is_empty() {
-                cx.out.push(filled(area, color, paint));
+                cx.out.push(filled(area, color, paint, path.text));
             }
         }
     }
@@ -2348,8 +2361,8 @@ fn lower_path(
                 stroke: Some(stroke),
                 shadow: None,
                 paint: PathPaint {
-                    fill: None,
                     stroke: paint,
+                    ..PathPaint::default()
                 },
             }))),
             stroke => {
@@ -2383,7 +2396,7 @@ fn lower_path(
                 } else if let Some((stroke, paint)) = stroke
                     && !outline.is_empty()
                 {
-                    cx.out.push(filled(outline, stroke.color, paint));
+                    cx.out.push(filled(outline, stroke.color, paint, false));
                 }
             }
         }

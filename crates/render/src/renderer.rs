@@ -3685,9 +3685,30 @@ impl Renderer {
             return false;
         };
         // Through the gradient lane's cover, which weighs the color by the
-        // coverage as it is, as a mesh's fringe does: the glyph lane would
-        // reshape it as text ink.
+        // coverage as it is, as a mesh's fringe does; text through the glyph
+        // lane, which weighs it by its ink.
         let (uv_pos, uv_size) = self.slot_uv(slot);
+        if path.paint.text {
+            let inst = GlyphInstance {
+                rect_pos: [roi.x, roi.y],
+                rect_size: [roi.w, roi.h],
+                uv_pos,
+                uv_size,
+                color: [fill.r, fill.g, fill.b, fill.a],
+                turn: [1.0, 0.0],
+                grow: 0.0,
+            };
+            let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
+            let page = self.mask_pages.texture(slot.page);
+            self.scene.ingest_glyph_run(
+                std::iter::once(inst),
+                page,
+                crate::GlyphLane::CoverageA8,
+                ctx,
+                bounds,
+            );
+            return true;
+        }
         let mut inst = GradientInstance::flat(roi, fill);
         inst.cover = [uv_pos[0], uv_pos[1], uv_size[0], uv_size[1]];
         let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
@@ -5457,12 +5478,21 @@ impl Renderer {
                 // A fill's fringe moves its vertices by device pixels, so the
                 // ramp is a pixel wide at this scale whatever bucket built it.
                 let px = 1.0 / self.scale.max(1e-6);
+                // Text's fill weights run below zero, one less their weight,
+                // for the fragment to weigh its coverage by its ink.
+                let text = e.paint.text;
                 let lowered = Lowered::new(
                     e.revision,
-                    fill_col
-                        .into_iter()
-                        .chain(stroke_col)
-                        .chain([opacity, ox, oy, scale, origin[0], origin[1], px]),
+                    fill_col.into_iter().chain(stroke_col).chain([
+                        opacity,
+                        ox,
+                        oy,
+                        scale,
+                        origin[0],
+                        origin[1],
+                        px,
+                        f32::from(u8::from(text)),
+                    ]),
                 );
                 let (start, count) = self.meshes.place(
                     backend,
@@ -5473,9 +5503,10 @@ impl Renderer {
                     |out| {
                         // The fill's vertices, then the stroke's.
                         let split = (geo.fill_vert_end as usize).min(geo.verts.len());
-                        for (range, mut col) in
-                            [(0..split, fill_col), (split..geo.verts.len(), stroke_col)]
-                        {
+                        for (range, mut col, ink) in [
+                            (0..split, fill_col, text),
+                            (split..geo.verts.len(), stroke_col, false),
+                        ] {
                             col[3] *= opacity;
                             for (o, v) in out[range.clone()].iter_mut().zip(&geo.verts[range]) {
                                 *o = MeshVertex {
@@ -5486,7 +5517,7 @@ impl Renderer {
                                             (v.pos[1] * scale + oy) - origin[1],
                                         ],
                                         col,
-                                        v.edge,
+                                        if ink { -1.0 - v.edge } else { v.edge },
                                     )
                                 };
                             }
@@ -8912,8 +8943,8 @@ mod tests {
                 stroke: Some(Stroke::new(width, Rgba::new(1.0, 1.0, 1.0, 1.0))),
                 shadow: None,
                 paint: PathPaint {
-                    fill: None,
                     stroke: Some(ramp.clone()),
+                    ..PathPaint::default()
                 },
             }))
         };

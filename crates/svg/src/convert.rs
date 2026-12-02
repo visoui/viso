@@ -1077,6 +1077,7 @@ impl<'a> Converter<'a> {
                     }),
                     stroke: None,
                     anti_alias: st.style.anti_alias,
+                    text: false,
                 })));
             }
             return;
@@ -1115,6 +1116,7 @@ impl<'a> Converter<'a> {
                 fill,
                 stroke,
                 anti_alias: st.style.anti_alias,
+                text: false,
             }))
         };
         let order = st.style.paint_order;
@@ -1369,6 +1371,7 @@ pub(crate) fn rect_clip(r: Rect) -> ClipPath {
                 }),
                 stroke: None,
                 anti_alias: true,
+                text: false,
             }))],
             ..Group::default()
         },
