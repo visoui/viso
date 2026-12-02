@@ -564,6 +564,8 @@ pub enum ParseError {
     NotSvg,
     /// The root size is zero, negative or not finite.
     InvalidSize,
+    /// An SVGZ whose gzip stream is cut short or corrupt.
+    Gzip,
 }
 
 impl std::fmt::Display for ParseError {
@@ -573,6 +575,7 @@ impl std::fmt::Display for ParseError {
             ParseError::Xml(e) => write!(f, "{e}"),
             ParseError::NotSvg => f.write_str("root element is not <svg>"),
             ParseError::InvalidSize => f.write_str("invalid document size"),
+            ParseError::Gzip => f.write_str("corrupt SVGZ gzip stream"),
         }
     }
 }
@@ -593,8 +596,16 @@ impl Tree {
         crate::convert::convert_doc(&sd)
     }
 
-    /// [`parse`](Self::parse) over UTF-8 bytes (a leading BOM is skipped).
+    /// [`parse`](Self::parse) over UTF-8 bytes (a leading BOM is skipped),
+    /// or over an SVGZ's gzip stream of them.
     pub fn from_data(data: &[u8]) -> Result<Tree, ParseError> {
+        let inflated;
+        let data = if crate::gzip::is_gzip(data) {
+            inflated = crate::gzip::inflate(data).ok_or(ParseError::Gzip)?;
+            &inflated[..]
+        } else {
+            data
+        };
         let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
         Tree::parse(std::str::from_utf8(data).map_err(|_| ParseError::NotUtf8)?)
     }
@@ -605,6 +616,13 @@ impl Tree {
         data: &[u8],
         budget: &mut crate::convert::Budget,
     ) -> Result<Tree, ParseError> {
+        let inflated;
+        let data = if crate::gzip::is_gzip(data) {
+            inflated = crate::gzip::inflate(data).ok_or(ParseError::Gzip)?;
+            &inflated[..]
+        } else {
+            data
+        };
         let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
         let text = std::str::from_utf8(data).map_err(|_| ParseError::NotUtf8)?;
         let sd = crate::style::StyledDoc::new(crate::xml::parse(text)?);

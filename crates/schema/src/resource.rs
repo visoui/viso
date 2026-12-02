@@ -114,8 +114,9 @@ pub enum AssetKind {
 impl AssetFormat {
     /// The format `bytes` are in, read from their signature: each raster
     /// format's magic number — an AVIF's `ftyp` brand, a BMP's header size, an
-    /// icon's directory — a binary glTF's magic, or an SVG root element or a
-    /// glTF document's top-level keys within the document's head.
+    /// icon's directory — a binary glTF's magic, a gzip stream (an SVGZ), or
+    /// an SVG root element or a glTF document's top-level keys within the
+    /// document's head.
     pub fn sniff(bytes: &[u8]) -> Option<AssetFormat> {
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Some(AssetFormat::Png);
@@ -174,6 +175,10 @@ impl AssetFormat {
         // An icon's directory: reserved zero, type one, at least one image.
         if bytes.len() >= 22 && bytes.starts_with(&[0, 0, 1, 0]) && (bytes[4] | bytes[5]) != 0 {
             return Some(AssetFormat::Ico);
+        }
+        // A gzip stream: an SVGZ, the one asset format that comes gzipped.
+        if bytes.starts_with(&[0x1f, 0x8b, 0x08]) {
+            return Some(AssetFormat::Svg);
         }
         let head = &bytes[..bytes.len().min(4096)];
         let text = match core::str::from_utf8(head) {
@@ -385,6 +390,8 @@ mod tests {
         );
         assert_eq!(sniff(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic"), None);
         assert_eq!(sniff(b"qoif\0\0\0\x01"), Some(AssetFormat::Qoi));
+        // A gzip stream is an SVGZ.
+        assert_eq!(sniff(b"\x1f\x8b\x08\0\0\0\0\0"), Some(AssetFormat::Svg));
         let mut bmp = alloc::vec::Vec::from(&b"BM"[..]);
         bmp.extend_from_slice(&[0; 12]);
         bmp.extend_from_slice(&40u32.to_le_bytes());

@@ -10,13 +10,15 @@ homepage.workspace = true
 
 # SVG input lane (§13): SVG bytes → parse → normalized vector document. SVG is
 # an input format, not a per-frame XML DOM renderer; parsing is a cold,
-# cacheable step implemented here on std alone (no third-party dependencies).
+# cacheable step implemented here on std, an SVGZ inflated by miniz_oxide.
 # The renderer lowers the document (`viso_render::svg`); tooling checks an
 # asset with this crate alone.
 [dependencies]
 viso-math = { workspace = true, features = ["std"] }
 # A data URL's base64 payload.
 viso-ende = { workspace = true }
+# An SVGZ's deflate stream: the inflater viso-image already links.
+miniz_oxide = { workspace = true }
 
 [lints]
 workspace = true

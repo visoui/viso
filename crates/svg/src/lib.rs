@@ -3,7 +3,7 @@
 //! linking one. The renderer lowers the document to its primitives
 //! (`viso_render::svg`).
 //!
-//! The crate owns the whole parse, dependency-free (std only):
+//! The crate owns the whole parse, on std (an SVGZ inflated by `miniz_oxide`):
 //!
 //! ```text
 //! bytes ─► xml ─► css cascade ─► convert ─► tree::Tree
@@ -12,8 +12,8 @@
 //! [`tree::Tree`] is fully normalized — shapes are paths, `<use>`/`<symbol>`/
 //! `<switch>` are expanded, units and percentages are resolved, and paint
 //! servers, clip paths, masks, markers and filters are in the referencing
-//! element's user space. Not supported: `<text>`, external (non-`data:`)
-//! resources, SVGZ.
+//! element's user space. An SVGZ (the document gzipped) is inflated first.
+//! Not supported: `<text>`, external (non-`data:`) resources.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
@@ -24,6 +24,7 @@ mod css;
 mod data_url;
 mod filter;
 mod geom;
+mod gzip;
 mod marker;
 mod paint;
 mod path_data;

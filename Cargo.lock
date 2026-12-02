@@ -3416,6 +3416,7 @@ version = "0.1.0"
 name = "viso-svg"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide",
  "viso-ende",
  "viso-math",
 ]
