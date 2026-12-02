@@ -3684,24 +3684,16 @@ impl Renderer {
         else {
             return false;
         };
+        // Through the gradient lane's cover, which weighs the color by the
+        // coverage as it is, as a mesh's fringe does: the glyph lane would
+        // reshape it as text ink.
         let (uv_pos, uv_size) = self.slot_uv(slot);
-        let inst = GlyphInstance {
-            rect_pos: [roi.x, roi.y],
-            rect_size: [roi.w, roi.h],
-            uv_pos,
-            uv_size,
-            color: [fill.r, fill.g, fill.b, fill.a],
-            turn: [1.0, 0.0],
-            grow: 0.0,
-        };
+        let mut inst = GradientInstance::flat(roi, fill);
+        inst.cover = [uv_pos[0], uv_pos[1], uv_size[0], uv_size[1]];
         let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
-        self.scene.ingest_glyph_run(
-            std::iter::once(inst),
-            self.mask_pages.texture(slot.page),
-            crate::GlyphLane::CoverageA8,
-            ctx,
-            bounds,
-        );
+        let lut = self.gradient_lut.texture();
+        let page = self.mask_pages.texture(slot.page);
+        self.scene.ingest_gradient(inst, lut, page, ctx, bounds);
         true
     }
 
@@ -3806,21 +3798,9 @@ impl Renderer {
         };
         // Through the gradient lane's cover, one color at both ends: it
         // weighs the shade by the mask's coverage as it is, where the glyph
-        // lane would reshape it as text ink.
-        let stop = |offset| crate::primitive::GradientStop {
-            offset,
-            color: shadow.color,
-        };
-        let mut inst = self.gradient_instance(&crate::primitive::Gradient {
-            rect: at,
-            kind: crate::primitive::GradientKind::Linear,
-            extend: viso_math::ExtendMode::Clamp,
-            p0: crate::primitive::Point::new(at.x, at.y),
-            p1: crate::primitive::Point::new(at.x + at.w, at.y),
-            stops: vec![stop(0.0), stop(1.0)],
-            interp: InterpolationSpace::LinearRgb,
-            mask: None,
-        });
+        // lane would reshape it as text ink. Dithered, as a soft ramp bands.
+        let mut inst = GradientInstance::flat(at, shadow.color);
+        inst.extend |= dither_store(self.target_format) << 8;
         let size = self.mask_pages.edge(res.slot.page) as f32;
         inst.cover = [
             res.slot.x as f32 / size,
@@ -8865,7 +8845,7 @@ mod tests {
     }
 
     /// A cold masked solid fill rasterizes its coverage once: exactly one mask
-    /// build, and it lowers through the reused glyph-coverage pipeline.
+    /// build, and it lowers through the gradient lane's cover.
     #[test]
     fn cold_masked_solid_fill_builds_one_mask() {
         let mut gpu = CpuRaster::new();
@@ -8877,8 +8857,8 @@ mod tests {
         assert!(
             r.segments
                 .iter()
-                .any(|s| matches!(s.kind, SegmentKind::GlyphRun { .. })),
-            "masked solid fill lowers as a glyph-coverage draw"
+                .any(|s| matches!(s.kind, SegmentKind::Gradient { .. })),
+            "masked solid fill lowers as a gradient-cover draw"
         );
     }
 
@@ -8979,7 +8959,7 @@ mod tests {
         assert!(
             r.segments
                 .iter()
-                .any(|s| matches!(s.kind, SegmentKind::GlyphRun { .. })),
+                .any(|s| matches!(s.kind, SegmentKind::Gradient { .. })),
             "an oversize fill lowers as a masked draw"
         );
     }
@@ -9016,27 +8996,30 @@ mod tests {
         // one is dropped, it moves to the first page and the second goes.
         for _ in 0..3 {
             r.upload(&mut gpu, &[solid_path(4.0, 4.0)]);
+            let mut drawn = 0;
             for seg in &r.segments {
-                let SegmentKind::GlyphRun { bind_group } = seg.kind else {
+                let SegmentKind::Gradient { bind_group } = seg.kind else {
                     continue;
                 };
-                let texture = r
-                    .texture_bindings
+                let page = r
+                    .blend_bindings
                     .iter()
-                    .find(|tb| tb.bind_group == bind_group)
-                    .map(|tb| tb.texture)
-                    .expect("a glyph draw binds a cached texture");
-                assert!(
-                    r.mask_pages.contains(texture),
-                    "the draw samples a live page"
-                );
+                    .find(|bb| bb.bind_group == bind_group)
+                    .map(|bb| bb.destination)
+                    .expect("a masked draw binds a cached page");
+                assert!(r.mask_pages.contains(page), "the draw samples a live page");
+                drawn += 1;
             }
+            assert_eq!(drawn, 1, "the fill draws through its page");
         }
         assert_eq!(r.mask_cache.page_edges().len(), 1);
         assert!(
             r.texture_bindings
                 .iter()
-                .all(|tb| r.mask_pages.contains(tb.texture)),
+                .all(|tb| r.mask_pages.contains(tb.texture))
+                && r.blend_bindings
+                    .iter()
+                    .all(|bb| r.mask_pages.contains(bb.destination)),
             "no binding outlives its page"
         );
     }
@@ -9075,22 +9058,20 @@ mod tests {
         }))
     }
 
-    /// The kinds of `r`'s segments, in submission order, as family names.
-    fn segment_families(r: &Renderer) -> Vec<&'static str> {
+    /// What `r`'s masked draws are, in submission order: a shadow (its
+    /// cover dithered, as a soft ramp bands) or a fill.
+    fn masked_draws(r: &Renderer) -> Vec<&'static str> {
         r.segments
             .iter()
-            .filter_map(|s| match s.kind {
-                SegmentKind::GlyphRun { .. } => Some("glyph"),
-                SegmentKind::Gradient { .. } => Some("gradient"),
-                _ => None,
-            })
+            .filter(|s| matches!(s.kind, SegmentKind::Gradient { .. }))
+            .flat_map(|s| &r.gradient_scratch[s.start as usize..(s.start + s.count) as usize])
+            .map(|i| if i.extend >> 8 != 0 { "shadow" } else { "fill" })
             .collect()
     }
 
     /// An outer path shadow builds a second mask (distinct from the fill mask, so
     /// keyed apart by sigma) and draws it, offset by the drop, under the fill:
-    /// through the gradient lane's linear cover, the fill through the glyph
-    /// coverage lane.
+    /// both through the gradient lane's linear cover, in one draw.
     #[test]
     fn outer_path_shadow_builds_a_second_offset_mask() {
         let mut gpu = CpuRaster::new();
@@ -9101,7 +9082,7 @@ mod tests {
         // One build for the shadow silhouette, one for the fill: the sigma-folded
         // key keeps them from colliding on the same slot.
         assert_eq!(r.frame_stats().clip_mask_builds, 2);
-        assert_eq!(segment_families(&r), ["gradient", "glyph"]);
+        assert_eq!(masked_draws(&r), ["shadow", "fill"]);
     }
 
     /// An inner path shadow builds its own mask too, and draws over the fill.
@@ -9113,7 +9094,7 @@ mod tests {
         let mut r = Renderer::new(&mut gpu, format);
         r.upload(&mut gpu, &[shadowed_path(true)]);
         assert_eq!(r.frame_stats().clip_mask_builds, 2);
-        assert_eq!(segment_families(&r), ["glyph", "gradient"]);
+        assert_eq!(masked_draws(&r), ["fill", "shadow"]);
     }
 
     /// A stable shadowed path re-resolves both slots with no re-raster.

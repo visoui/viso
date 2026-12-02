@@ -3512,6 +3512,26 @@ pub struct GradientInstance {
 }
 
 impl GradientInstance {
+    /// One color over `rect`: a ramp whose two ends are `color`.
+    pub(crate) fn flat(rect: Rect, color: Rgba) -> GradientInstance {
+        let c = color.premultiply();
+        GradientInstance {
+            rect: [rect.x, rect.y, rect.w, rect.h],
+            kind: GradientKind::Linear.as_u32(),
+            extend: extend_as_u32(ExtendMode::Clamp),
+            points: [rect.x, rect.y, rect.x + rect.w, rect.y],
+            lut_v: 0.0,
+            use_lut: 0,
+            color0: [c.r, c.g, c.b, c.a],
+            color1: [c.r, c.g, c.b, c.a],
+            mask: [0.0; 4],
+            mask_radius: [0.0; 4],
+            cover: [0.0; 4],
+            mask_shape: 1.0,
+            frame: [0.0; 4],
+        }
+    }
+
     /// The same fill, its ramp and its mask, `by` points further up and
     /// left: where it lands in a pass whose origin is `by`. A radius or an
     /// angle does not move.
@@ -4334,9 +4354,23 @@ fn fringe_at(bucket: u16) -> f32 {
     AA_FRINGE / scale
 }
 
-/// The longest a fill's fringe reaches past a corner, as a multiple of the
-/// fringe width; a sharper corner bevels its fringe.
+/// The longest a fill's fringe reaches past a concave corner, as a multiple
+/// of the fringe width; a sharper one bevels its fringe.
 const FILL_FRINGE_MITER: f32 = 4.0;
+
+/// The longest a fill's fringe reaches past a convex corner, as a multiple of
+/// the fringe width: past it the corner bevels, which keeps the pixels about
+/// its tip near their exact share rather than miters' far point.
+const BEVEL_AT: f32 = 1.1;
+
+/// The furthest a corner's covered side moves in, as a multiple of its
+/// fringe inset: a sharper corner moves in no further, as a cusp's edges
+/// would carry it across the shape.
+const INNER_MITER: f32 = 8.0;
+
+/// How many times a corner whose moved-in side folds a triangle over halves
+/// its inset before it gives the inset up.
+const HALVINGS: usize = 4;
 
 /// The default miter limit for [`Stroke::new`]: the bevel-fallback threshold
 /// for miter joins, as a multiple of the stroke's half-width. Corners sharper
@@ -4414,7 +4448,14 @@ impl Path {
                 let mut emit = Emit { verts, indices };
                 if fans(subpaths, line) {
                     for sub in subpaths {
-                        fill_subpath(&sub.points, fringe, line, segs, &mut emit);
+                        fill_subpath(
+                            &sub.points,
+                            fringe,
+                            line,
+                            segs,
+                            &mut general.insets,
+                            &mut emit,
+                        );
                     }
                 } else {
                     fill_general(subpaths, fringe, general, &mut emit);
@@ -4951,14 +4992,18 @@ fn fans(subpaths: &[Subpath], ring: &mut Vec<Point>) -> bool {
 /// (coverage `0.5` on it). The fan assumes an outline every point of which
 /// the centroid sees (convex, or star-shaped about it). The fringe is one ring
 /// between the outline moved in and out by half a pixel when drawn, each
-/// corner where the edges' moved lines meet; a corner sharper than
-/// [`FILL_FRINGE_MITER`] bevels its outer side. No-op for degenerate outlines
-/// (< 3 points).
+/// corner where the edges' moved lines meet; a convex corner sharper than
+/// [`BEVEL_AT`] and a concave one sharper than [`FILL_FRINGE_MITER`] bevel
+/// their outer side. A shape thinner than a pixel ramps from its outline to
+/// its thickness that far in, a trapezoid whose area is its own; a corner
+/// whose moved-in side folds a triangle over moves in less. No-op for
+/// degenerate outlines (< 3 points).
 fn fill_subpath(
     points: &[Point],
     fringe: f32,
     ring: &mut Vec<Point>,
     normals: &mut Vec<Seg>,
+    insets: &mut Vec<f32>,
     out: &mut Emit,
 ) {
     distinct_into(points, true, ring);
@@ -4968,8 +5013,8 @@ fn fill_subpath(
     }
     let cx = ring.iter().map(|p| p.x).sum::<f32>() / n as f32;
     let cy = ring.iter().map(|p| p.y).sum::<f32>() / n as f32;
-    let center = out.vert(Point::new(cx, cy), 1.0);
     if fringe <= 0.0 {
+        let center = out.vert(Point::new(cx, cy), 1.0);
         let inner = out.verts.len() as u32;
         for &p in ring.iter() {
             out.vert(p, 1.0);
@@ -4989,6 +5034,16 @@ fn fill_subpath(
         })
         .sum();
     let outward = if area > 0.0 { -1.0 } else { 1.0 };
+    // A shape thinner than a pixel covers a pixel by its width at most, as
+    // far as half a pixel less half its width from its middle: its covered
+    // vertices sit there, `0.5 - w` out of its outline.
+    let thick = (thickness(ring, area.abs() * 0.5) / fringe).max(0.0);
+    let (inset, full) = if thick < 1.0 {
+        (thick - 0.5, thick)
+    } else {
+        (0.5, 1.0)
+    };
+    let center = Point::new(cx, cy);
     // The outward unit normal of each edge `i` (ring[i] -> ring[i + 1]).
     normals.clear();
     normals.extend((0..n).map(|i| {
@@ -5000,14 +5055,41 @@ fn fill_subpath(
         }
     }));
     let normal = |i: usize| normals[i % n].dir;
+    // A corner moves in no further than leaves its slice of the fan turning
+    // as it did, as a general fill's corners do.
+    insets.clear();
+    insets.resize(n, inset);
+    let moved = |i: usize, insets: &[f32]| {
+        fringe_inner(ring[i], [normal(i + n - 1), normal(i)], fringe * insets[i])
+    };
+    let turns =
+        |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if inset > 0.0 {
+        let slices = (0..n as u32).map(|i| [i, (i + 1) % n as u32, 0]);
+        settle(insets, slices, |[i, j, _], insets| {
+            let was = turns(center, ring[i], ring[j]);
+            let (a, b) = (moved(i, insets), moved(j, insets));
+            let now = turns(center, a, b);
+            (was != 0.0 && was * now <= 0.0).then(|| {
+                let far = |p: Point, q: Point| (q.x - p.x).hypot(q.y - p.y);
+                if far(ring[i], a) >= far(ring[j], b) {
+                    i
+                } else {
+                    j
+                }
+            })
+        });
+    }
+    let center = out.vert(center, full);
 
-    // Per corner: its fully covered vertex half a fringe in, and its outer
-    // fringe vertices half a fringe out.
+    // Per corner: its covered vertex half a fringe in, and its outer fringe
+    // vertices half a fringe out.
     let corner = |i: usize, out: &mut Emit| {
         fringe_corner(
             ring[i],
             [normal(i + n - 1), normal(i)],
-            [0.5, 0.5],
+            [insets[i], 0.5],
+            full,
             area,
             out,
         )
@@ -5022,6 +5104,70 @@ fn fill_subpath(
         out.tri(a, b_end, b);
         prev = next;
     }
+}
+
+/// Shrinks `insets` until none of `tris` turns over: `turned` names the
+/// corner of a triangle that has to move in less, `None` when it turns as
+/// it did. That corner moves half as far, and after a few halvings not at
+/// all; past a bound of rounds every corner a turned triangle names stays.
+fn settle(
+    insets: &mut [f32],
+    tris: impl Iterator<Item = [u32; 3]> + Clone,
+    mut turned: impl FnMut([usize; 3], &[f32]) -> Option<usize>,
+) {
+    for round in 0..64 {
+        let mut any = false;
+        for t in tris.clone() {
+            if let Some(i) = turned(t.map(|i| i as usize), insets) {
+                any = true;
+                insets[i] = if round < HALVINGS && insets[i] > 0.05 {
+                    insets[i] * 0.5
+                } else {
+                    0.0
+                };
+            }
+        }
+        if !any {
+            return;
+        }
+    }
+    for t in tris {
+        if turned(t.map(|i| i as usize), insets).is_some() {
+            for i in t {
+                insets[i as usize] = 0.0;
+            }
+        }
+    }
+}
+
+/// How thin the outline `ring` of `area` is, in its points: the least
+/// reach of its points from the line of any one of its edges, its width
+/// when it is convex; past `area` over its span, which no outline thinner
+/// than that can hold, it is not looked for.
+fn thickness(ring: &[Point], area: f32) -> f32 {
+    let (mut lo, mut hi) = (ring[0], ring[0]);
+    for p in ring {
+        lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    let span = (hi.x - lo.x).hypot(hi.y - lo.y);
+    if area >= span {
+        return area / span.max(1e-6);
+    }
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let len = dx.hypot(dy);
+            if len <= 1e-6 {
+                return f32::INFINITY;
+            }
+            ring.iter()
+                .map(|p| ((p.x - a.x) * dy - (p.y - a.y) * dx).abs() / len)
+                .fold(0.0f32, f32::max)
+        })
+        .fold(f32::INFINITY, f32::min)
 }
 
 /// Where a fill's fringe moves corner `p`, between edges whose outward unit
@@ -5041,9 +5187,7 @@ fn fringe_miter(u0: (f32, f32), u1: (f32, f32)) -> Option<((f32, f32), f32)> {
 /// unit of fringe: along its miter, clamped.
 fn fringe_inward([u0, u1]: [(f32, f32); 2]) -> (f32, f32) {
     match fringe_miter(u0, u1) {
-        Some((m, len)) if len > FILL_FRINGE_MITER => {
-            (m.0 * FILL_FRINGE_MITER / len, m.1 * FILL_FRINGE_MITER / len)
-        }
+        Some((m, len)) if len > INNER_MITER => (m.0 * INNER_MITER / len, m.1 * INNER_MITER / len),
         Some((m, _)) => m,
         None => (0.0, 0.0),
     }
@@ -5066,14 +5210,17 @@ fn fringe_corner(
     p: Point,
     normals: [(f32, f32); 2],
     [inset, outset]: [f32; 2],
+    full: f32,
     orient: f32,
     out: &mut Emit,
 ) -> (u32, u32, u32) {
     let [u0, u1] = normals;
     let inward = fringe_inward(normals);
-    let inner = out.fringe(p, (-inward.0 * inset, -inward.1 * inset), 1.0);
+    let inner = out.fringe(p, (-inward.0 * inset, -inward.1 * inset), full);
+    let convex = (u0.0 * u1.1 - u0.1 * u1.0) * orient > 0.0;
+    let limit = if convex { BEVEL_AT } else { FILL_FRINGE_MITER };
     if let Some((m, len)) = fringe_miter(u0, u1)
-        && len <= FILL_FRINGE_MITER
+        && len <= limit
     {
         let at = out.fringe(p, (m.0 * outset, m.1 * outset), 0.0);
         return (inner, at, at);
@@ -5081,7 +5228,7 @@ fn fringe_corner(
     let end = out.fringe(p, (u0.0 * outset, u0.1 * outset), 0.0);
     let start = out.fringe(p, (u1.0 * outset, u1.1 * outset), 0.0);
     // A convex corner's bevel closes the fringe across its tip.
-    if (u0.0 * u1.1 - u0.1 * u1.0) * orient > 0.0 {
+    if convex {
         out.tri(inner, end, start);
     }
     (inner, end, start)
@@ -5140,6 +5287,7 @@ struct GeneralFill {
     normals: Vec<(f32, f32)>,
     prev_of: Vec<usize>,
     corners: Vec<(u32, u32, u32)>,
+    insets: Vec<f32>,
 }
 
 /// Fan the closed outline `ring` (no point repeated) from the mean of its
@@ -5197,10 +5345,10 @@ fn star_fan(ring: &mut Vec<Point>, tris: &mut Vec<[u32; 3]>) -> bool {
 /// them ([`boolean`](crate::path::boolean)), and cut
 /// into monotone pieces by a sweep ([`Monotone`](crate::path::Monotone)).
 /// The fringe (none where `fringe` is zero) is a device pixel wide and
-/// centered on every loop, as a convex fill's is; where moving the corners
-/// half of it in would fold a triangle (a part thinner than `fringe`, the
-/// pixel at the bucket's lowest scale), the fill keeps its outline and the
-/// fringe lies all outside it.
+/// centered on every loop, as a convex fill's is; where moving a corner
+/// half of it in would fold a triangle (a cusp, or a part thinner than
+/// `fringe`, the pixel at the bucket's lowest scale), that corner moves in
+/// less.
 fn fill_general(subpaths: &[Subpath], fringe: f32, scratch: &mut GeneralFill, out: &mut Emit) {
     use crate::path::union_of_lines;
     let GeneralFill {
@@ -5212,6 +5360,7 @@ fn fill_general(subpaths: &[Subpath], fringe: f32, scratch: &mut GeneralFill, ou
         normals,
         prev_of,
         corners,
+        insets,
     } = scratch;
     tris.clear();
     // One outline that does not cross or touch itself is its own loop: the
@@ -5282,8 +5431,6 @@ fn fill_general(subpaths: &[Subpath], fringe: f32, scratch: &mut GeneralFill, ou
             };
         }
     }
-    let half = fringe * 0.5;
-    // Moving every corner in must leave every triangle turning as it did.
     let turns =
         |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     // Each point's edge in, by the point it leaves.
@@ -5294,27 +5441,44 @@ fn fill_general(subpaths: &[Subpath], fringe: f32, scratch: &mut GeneralFill, ou
             prev_of[i] = if i == r.start { r.end - 1 } else { i - 1 };
         }
     }
-    let inner = |i: usize| {
+    // Each corner moves in half a pixel along its miter, unless that turns
+    // a triangle over: a cusp, or a part thinner than a pixel. Then the
+    // corner of it that moves furthest moves half as far, and so on, so
+    // only there does the fringe lie further out.
+    insets.clear();
+    insets.resize(points.len(), 0.5);
+    let moved = |i: usize, insets: &[f32]| {
         if i < rim {
-            fringe_inner(points[i], [normals[prev_of[i]], normals[i]], half)
+            fringe_inner(
+                points[i],
+                [normals[prev_of[i]], normals[i]],
+                fringe * insets[i],
+            )
         } else {
             points[i]
         }
     };
-    let folds = tris.iter().any(|t| {
-        let [a, b, c] = t.map(|i| i as usize);
+    settle(insets, tris.iter().copied(), |[a, b, c], insets| {
         let was = turns(points[a], points[b], points[c]);
-        let now = turns(inner(a), inner(b), inner(c));
-        was != 0.0 && (now == 0.0 || (now > 0.0) != (was > 0.0))
+        let at = [a, b, c].map(|i| moved(i, insets));
+        let now = turns(at[0], at[1], at[2]);
+        (was != 0.0 && was * now <= 0.0).then(|| {
+            let far = |k: usize| {
+                let (p, q) = (points[[a, b, c][k]], at[k]);
+                (q.x - p.x).hypot(q.y - p.y)
+            };
+            [a, b, c][(0..3)
+                .max_by(|&i, &j| far(i).total_cmp(&far(j)))
+                .unwrap_or(0)]
+        })
     });
-    // In device pixels: half one in and half out, or all of it out.
-    let (inset, outset) = if folds { (0.0, 1.0) } else { (0.5, 0.5) };
     corners.clear();
     for i in 0..rim {
         let c = fringe_corner(
             points[i],
             [normals[prev_of[i]], normals[i]],
-            [inset, outset],
+            [insets[i], 0.5],
+            1.0,
             orient,
             out,
         );
@@ -7199,14 +7363,17 @@ mod tests {
     #[test]
     fn a_fills_fringe_straddles_its_outline_once() {
         // The fill's fully covered core is the square moved in by half the
-        // fringe (39²) and its ramp reaches half a fringe out: 41² in all, no
-        // triangle over another.
+        // fringe (39²) and its ramp reaches half a fringe out, its outer side
+        // bevelled at the corners: 41² less an eighth of a fringe square at
+        // each, no triangle over another.
         let geo = square(true, None).tessellate_geometry();
         let sum: f32 = triangles(&geo, 0).iter().map(tri_area).sum();
-        assert!((sum - 41.0 * 41.0).abs() < 1e-2, "{sum}");
+        assert!((sum - (41.0 * 41.0 - 0.5)).abs() < 1e-2, "{sum}");
         let tris = triangles(&geo, 0);
         assert!((coverage_at(&tris, [20.0, 40.0]).unwrap() - 0.5).abs() < 1e-3);
-        assert!((coverage_at(&tris, [20.0, 20.0]).unwrap() - 0.5).abs() < 1e-3);
+        // At the corner the bevel ramps a third of the way up: nearer the
+        // quarter a pixel there holds than a miter's half.
+        assert!((coverage_at(&tris, [20.0, 20.0]).unwrap() - 1.0 / 3.0).abs() < 1e-3);
         assert_eq!(coverage_at(&tris, [21.0, 40.0]), Some(1.0));
     }
 

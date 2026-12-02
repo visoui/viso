@@ -1878,8 +1878,8 @@ impl Plane {
 
 /// A gradient over an axis-aligned rect: the parameter by kind, the extend
 /// wrap, then a LUT row or the inline two-stop lerp, both premultiplied,
-/// times the rect's edge coverage and its rounded mask's; dithered on a
-/// target that bands.
+/// times the rect's edge coverage and its rounded mask's; dithered when the
+/// instance names how its target stores color.
 fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let rect = i.f4(0);
     let (pos, size) = ([rect[0], rect[1]], [rect[2], rect[3]]);
@@ -1888,6 +1888,8 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     }
     let (kind, extend, points, lut_v, use_lut) =
         (i.u1(1), i.u1(2) & 0xff, i.f4(3), i.f1(4), i.u1(5));
+    // Dithered only when the instance names how its target stores color.
+    let dithered = i.u1(2) >> 8 != 0;
     let (g0, g1) = ([points[0], points[1]], [points[2], points[3]]);
     let frame = i.f4(12);
     let (color0, color1) = (i.f4(6), i.f4(7));
@@ -1896,6 +1898,8 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let masked = radius.iter().any(|&r| r > 0.0);
     let slot = i.f4(10);
     let (cover_pos, cover_size) = ([slot[0], slot[1]], [slot[2], slot[3]]);
+    // The cover's uv per unit across the rect.
+    let cover_step = [cover_size[0] / size[0], cover_size[1] / size[1]];
     let cover = if cover_size[0] > 0.0 {
         let Some(page) = texture_bindings(cx, 1) else {
             return;
@@ -1917,8 +1921,48 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let center = [pos[0] + size[0] * 0.5, pos[1] + size[1] * 0.5];
     let half = [size[0] * 0.5, size[1] * 0.5];
     let aa = cx.aa();
+    // Past this far inside the rect its edge ramp is spent.
+    let inside = -0.5 / aa.max(1e-6);
+    // One color at both ends of an inline ramp is the color everywhere.
+    let flat = lut.is_none() && color0 == color1;
     let mut row = [[0.0f32; 4]; TILE as usize];
     let n = (clip[2] - clip[0]) as usize;
+    // A color through a coverage mask alone, as a masked solid fill is: its
+    // rect only bounds the mask, so the mask's sample is the coverage.
+    if let Some((page, samp)) = &cover
+        && flat
+        && !masked
+        && cx.clip.is_none()
+    {
+        for y in clip[1]..clip[3] {
+            for (k, px) in row[..n].iter_mut().enumerate() {
+                let p = cx.at(clip[0] + k as u32, y);
+                let q = [
+                    (p[0] - center[0]).abs() - half[0],
+                    (p[1] - center[1]).abs() - half[1],
+                ];
+                let edge = if q[0] <= inside && q[1] <= inside {
+                    1.0
+                } else {
+                    let m = [q[0].max(0.0), q[1].max(0.0)];
+                    let d = (m[0] * m[0] + m[1] * m[1]).sqrt() + q[0].max(q[1]).min(0.0);
+                    (0.5 - d * aa).clamp(0.0, 1.0)
+                };
+                let uv = [
+                    cover_pos[0] + (p[0] - pos[0]) * cover_step[0],
+                    cover_pos[1] + (p[1] - pos[1]) * cover_step[1],
+                ];
+                let cov = edge * sample(page, samp, uv[0], uv[1])[0];
+                *px = color0.map(|c| c * cov);
+            }
+            if dithered {
+                out.blend_dithered(y, clip[0], &row[..n]);
+            } else {
+                out.blend(y, clip[0], &row[..n]);
+            }
+        }
+        return;
+    }
     for y in clip[1]..clip[3] {
         for (k, px) in row[..n].iter_mut().enumerate() {
             let x = clip[0] + k as u32;
@@ -1927,9 +1971,13 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
                 (p[0] - center[0]).abs() - half[0],
                 (p[1] - center[1]).abs() - half[1],
             ];
-            let m = [q[0].max(0.0), q[1].max(0.0)];
-            let d = (m[0] * m[0] + m[1] * m[1]).sqrt() + q[0].max(q[1]).min(0.0);
-            let mut cov = (0.5 - d * aa).clamp(0.0, 1.0);
+            let mut cov = if q[0] <= inside && q[1] <= inside {
+                1.0
+            } else {
+                let m = [q[0].max(0.0), q[1].max(0.0)];
+                let d = (m[0] * m[0] + m[1] * m[1]).sqrt() + q[0].max(q[1]).min(0.0);
+                (0.5 - d * aa).clamp(0.0, 1.0)
+            };
             if masked {
                 cov *= (0.5 - shaped_sdf(p, mask_center, mask_half, radius, shape) * aa)
                     .clamp(0.0, 1.0);
@@ -1939,13 +1987,17 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             }
             if let Some((page, samp)) = &cover {
                 let uv = [
-                    cover_pos[0] + (p[0] - pos[0]) / size[0] * cover_size[0],
-                    cover_pos[1] + (p[1] - pos[1]) / size[1] * cover_size[1],
+                    cover_pos[0] + (p[0] - pos[0]) * cover_step[0],
+                    cover_pos[1] + (p[1] - pos[1]) * cover_step[1],
                 ];
                 cov *= sample(page, samp, uv[0], uv[1])[0];
             }
             if cov <= 0.0 {
                 *px = [0.0; 4];
+                continue;
+            }
+            if flat {
+                *px = color0.map(|c| c * cov);
                 continue;
             }
             let Some(t) = gradient_t(kind, p, g0, g1, frame) else {
@@ -1959,7 +2011,11 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             };
             *px = g.map(|c| c * cov);
         }
-        out.blend_dithered(y, clip[0], &row[..n]);
+        if dithered {
+            out.blend_dithered(y, clip[0], &row[..n]);
+        } else {
+            out.blend(y, clip[0], &row[..n]);
+        }
     }
 }
 
