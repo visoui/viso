@@ -4312,6 +4312,8 @@ struct Tessellation {
     segs: Vec<Seg>,
     /// A fill of any shape's loops and triangles.
     general: GeneralFill,
+    /// Where the path's subpaths of no length lie, for a stroke's caps.
+    dots: Vec<Point>,
 }
 
 thread_local! {
@@ -4437,9 +4439,10 @@ impl Path {
                 shifted,
                 segs,
                 general,
+                dots,
             } = scratch;
             let tolerance = FLATTEN_TOLERANCE / (bucket as f32 + 1.0);
-            let count = flatten_into(&self.cmds, tolerance, subpaths);
+            let count = flatten_into(&self.cmds, tolerance, subpaths, dots);
             let subpaths = &subpaths[..count];
             verts.clear();
             indices.clear();
@@ -4471,6 +4474,23 @@ impl Path {
                         segs,
                     };
                     stroke_subpath(&sub.points, sub.closed, stroke, fringe, lines, &mut emit);
+                }
+                // A subpath of no length draws its caps alone, a dot or a
+                // square along the x axis; a butt cap has nothing to draw.
+                if stroke.cap != LineCap::Butt {
+                    let dot = Stroke {
+                        dash: None,
+                        ..stroke
+                    };
+                    for &p in dots.iter() {
+                        let lines = Lines {
+                            line,
+                            shifted,
+                            segs,
+                        };
+                        let points = [p, Point::new(p.x + DOT, p.y)];
+                        stroke_subpath(&points, false, dot, fringe, lines, &mut emit);
+                    }
                 }
             }
 
@@ -4758,17 +4778,21 @@ fn geo_bounds(verts: &[GeoVertex]) -> Rect {
 /// without repeated points: what a path's area operations read.
 pub(crate) fn flatten_polylines(cmds: &[PathCmd], tolerance: f32) -> Vec<Vec<Point>> {
     let mut subpaths = Vec::new();
-    let n = flatten_into(cmds, tolerance, &mut subpaths);
+    let n = flatten_into(cmds, tolerance, &mut subpaths, &mut Vec::new());
     subpaths.truncate(n);
     subpaths.into_iter().map(|s| s.points).collect()
 }
 
-/// [`flatten_polylines`] with whether each subpath is closed.
+/// [`flatten_polylines`] with whether each subpath is closed, and after them
+/// each subpath of no length as one open point, for a stroke's caps.
 pub(crate) fn flatten_subpaths(cmds: &[PathCmd], tolerance: f32) -> Vec<(Vec<Point>, bool)> {
-    let mut subpaths = Vec::new();
-    let n = flatten_into(cmds, tolerance, &mut subpaths);
+    let (mut subpaths, mut dots) = (Vec::new(), Vec::new());
+    let n = flatten_into(cmds, tolerance, &mut subpaths, &mut dots);
     subpaths.truncate(n);
-    subpaths.into_iter().map(|s| (s.points, s.closed)).collect()
+    let lines = subpaths.into_iter().map(|s| (s.points, s.closed));
+    lines
+        .chain(dots.into_iter().map(|p| (vec![p], false)))
+        .collect()
 }
 
 /// A flattened subpath: a polyline plus whether it is closed.
@@ -4780,8 +4804,15 @@ struct Subpath {
 /// Flatten path commands into subpaths of line segments (De Casteljau, bounded
 /// by [`FLATTEN_TOLERANCE`]), into the first subpaths of `out` (their point
 /// buffers reused), returning how many. Consecutive duplicate points are
-/// dropped so the stroker never sees zero-length segments.
-fn flatten_into(cmds: &[PathCmd], tolerance: f32, out: &mut Vec<Subpath>) -> usize {
+/// dropped so the stroker never sees zero-length segments. A subpath drawn
+/// but going nowhere (`M p L p`, `M p Z`) is no subpath: its point goes to
+/// `dots`.
+fn flatten_into(
+    cmds: &[PathCmd],
+    tolerance: f32,
+    out: &mut Vec<Subpath>,
+    dots: &mut Vec<Point>,
+) -> usize {
     /// Subpath `n` of `out`, emptied.
     fn open(out: &mut Vec<Subpath>, n: usize) -> &mut Subpath {
         if out.len() == n {
@@ -4795,21 +4826,40 @@ fn flatten_into(cmds: &[PathCmd], tolerance: f32, out: &mut Vec<Subpath>) -> usi
         sub.closed = false;
         sub
     }
+    /// How many subpaths there are once subpath `n` ends: one more when it
+    /// runs anywhere; when it was `drawn` but stays at its point, that point
+    /// is a dot.
+    fn end(sub: &Subpath, n: usize, drawn: bool, dots: &mut Vec<Point>) -> usize {
+        match sub.points.first() {
+            Some(&p) if sub.points.iter().all(|&q| q == p) => {
+                if drawn {
+                    dots.push(p);
+                }
+                n
+            }
+            Some(_) => n + 1,
+            None => n,
+        }
+    }
     let push = |cur: &mut Vec<Point>, p: Point| {
         if cur.last().map(|&l| l != p).unwrap_or(true) {
             cur.push(p);
         }
     };
 
+    dots.clear();
     let mut n = 0;
     let mut start = Point::new(0.0, 0.0);
+    let mut drawn = false;
     open(out, 0);
     for &cmd in cmds {
+        if !matches!(cmd, PathCmd::MoveTo(_)) {
+            drawn = true;
+        }
         match cmd {
             PathCmd::MoveTo(p) => {
-                if out[n].points.len() >= 2 {
-                    n += 1;
-                }
+                n = end(&out[n], n, drawn, dots);
+                drawn = false;
                 open(out, n).points.push(p);
                 start = p;
             }
@@ -4830,10 +4880,7 @@ fn flatten_into(cmds: &[PathCmd], tolerance: f32, out: &mut Vec<Subpath>) -> usi
             }
         }
     }
-    if out[n].points.len() >= 2 {
-        n += 1;
-    }
-    n
+    end(&out[n], n, drawn, dots)
 }
 
 /// Recursively subdivide a quadratic Bézier until it is flat within tolerance,
@@ -7302,6 +7349,41 @@ mod tests {
                 .all(|&w| w >= -1e-5)
                 .then(|| (w[0] * t[0].edge + w[1] * t[1].edge + w[2] * t[2].edge).clamp(0.0, 1.0))
         })
+    }
+
+    #[test]
+    fn a_subpath_of_no_length_strokes_its_caps_alone() {
+        // Width 8 about (40, 40): a round cap draws a dot of radius 4, a
+        // square one a square of side 8 along the axes, a butt one nothing;
+        // a moveto alone draws nothing whatever its cap.
+        let at = Point::new(40.0, 40.0);
+        let drawn = |cmds: Vec<PathCmd>, cap: LineCap| {
+            let path = Path {
+                cmds,
+                fill: Some(Rgba::new(0.0, 0.0, 0.0, 1.0)),
+                stroke: Some(Stroke {
+                    cap,
+                    ..Stroke::new(8.0, Rgba::new(0.0, 0.0, 0.0, 1.0))
+                }),
+                shadow: None,
+                paint: Default::default(),
+            };
+            triangles(&path.tessellate_geometry(), 0)
+        };
+        let line = || vec![PathCmd::MoveTo(at), PathCmd::LineTo(at)];
+        let closed = || vec![PathCmd::MoveTo(at), PathCmd::Close];
+        for cmds in [line(), closed()] {
+            let round = drawn(cmds.clone(), LineCap::Round);
+            assert_eq!(coverage_at(&round, [40.0, 40.0]), Some(1.0));
+            assert_eq!(coverage_at(&round, [43.0, 40.0]), Some(1.0));
+            assert_eq!(coverage_at(&round, [40.0, 43.0]), Some(1.0));
+            assert_eq!(coverage_at(&round, [43.5, 43.5]), None);
+            let square = drawn(cmds.clone(), LineCap::Square);
+            assert_eq!(coverage_at(&square, [43.5, 43.5]), Some(1.0));
+            assert_eq!(coverage_at(&square, [36.5, 36.5]), Some(1.0));
+            assert!(drawn(cmds, LineCap::Butt).is_empty());
+        }
+        assert!(drawn(vec![PathCmd::MoveTo(at)], LineCap::Round).is_empty());
     }
 
     #[test]

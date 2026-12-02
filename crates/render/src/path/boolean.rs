@@ -683,6 +683,24 @@ pub fn stroke_outline(
         }
         let n = line.len();
         if n < 2 {
+            // A subpath of no length draws its caps alone: a dot, or a
+            // square along the x axis.
+            let Some(&p) = line.first() else {
+                continue;
+            };
+            match cap {
+                LineCap::Round => disc(&mut band, p, d, tolerance),
+                LineCap::Square => quad(
+                    &mut band,
+                    [
+                        Point::new(p.x - d, p.y - d),
+                        Point::new(p.x + d, p.y - d),
+                        Point::new(p.x + d, p.y + d),
+                        Point::new(p.x - d, p.y + d),
+                    ],
+                ),
+                LineCap::Butt => {}
+            }
             continue;
         }
         if !closed && cap == LineCap::Square {
@@ -1002,6 +1020,23 @@ mod tests {
             "{}",
             area(&ring)
         );
+    }
+
+    #[test]
+    fn a_stroke_of_no_length_outlines_its_caps_alone() {
+        let dot = vec![
+            PathCmd::MoveTo(Point::new(5.0, 5.0)),
+            PathCmd::LineTo(Point::new(5.0, 5.0)),
+        ];
+        let round = stroke_outline(&dot, 2.0, LineCap::Round, OffsetJoin::Round, 0.01);
+        let pi = std::f32::consts::PI;
+        assert!((area(&round) - pi).abs() < 0.05, "{}", area(&round));
+        let square = stroke_outline(&dot, 2.0, LineCap::Square, OffsetJoin::Miter(4.0), 0.05);
+        assert!((area(&square) - 4.0).abs() < 1e-3, "{}", area(&square));
+        let butt = stroke_outline(&dot, 2.0, LineCap::Butt, OffsetJoin::Miter(4.0), 0.05);
+        assert!(butt.is_empty());
+        let alone = [PathCmd::MoveTo(Point::new(5.0, 5.0))];
+        assert!(stroke_outline(&alone, 2.0, LineCap::Round, OffsetJoin::Round, 0.01).is_empty());
     }
 
     #[test]

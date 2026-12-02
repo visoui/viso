@@ -358,6 +358,8 @@ painting/stroke-linecap/open-path-with-square.svg 0.0032
 painting/stroke-linecap/round.svg 0.0042
 painting/stroke-linecap/square.svg 0.0045
 painting/stroke-linecap/zero-length-path-with-butt.svg 0.0000
+painting/stroke-linecap/zero-length-path-with-round.svg 0.0027
+painting/stroke-linecap/zero-length-path-with-square.svg 0.0014
 painting/stroke-linejoin/arcs.svg 0.0059
 painting/stroke-linejoin/bevel.svg 0.0044
 painting/stroke-linejoin/miter-clip.svg 0.0057
