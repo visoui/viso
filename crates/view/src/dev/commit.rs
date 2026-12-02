@@ -171,6 +171,9 @@ pub struct CommitReport {
     /// Whether the view's handlers were dropped because the candidate's
     /// behavior did not link.
     pub handlers_lost: bool,
+    /// The code and message of the fault the reloaded behavior broke with as
+    /// it started, when it did: the view then shows nothing it computes.
+    pub broken: Option<(&'static str, String)>,
     /// How many of the view's static nodes carry each [`DirtyClass`] once
     /// the commit finished — what the next frame's layout and paint have to
     /// redo, named for the diagnostic line and the ACK.
@@ -298,28 +301,27 @@ fn commit_from(
     // Step 1 — reuse the live nodes in place, or rebuild the view carrying
     // each kept node's migratable state. A snapshot's cells take their place
     // first, so the rebuilt nodes show them.
-    let (nodes, pending) = match snapshot {
+    let (nodes, pending, lifted) = match snapshot {
         None => apply_structural(rt, package, plan),
         Some(snapshot) => {
+            let lifted = lift_routers(rt);
             seed_cells(rt.states, plan, snapshot);
             let (carried, regional) = snapshot.carried(plan);
             let (focused, scrolled) = snapshot.census();
-            rebuild(rt, package, carried, regional, focused, scrolled)
+            let (nodes, pending) = rebuild(rt, package, carried, regional, focused, scrolled);
+            (nodes, pending, lifted)
         }
     };
 
     // Step 2 — the recompiled behavior's host is created first, so the
     // migration sets each carried state into it while the prior host still
-    // holds the old values. It keeps the prior host's grant and libraries: an
-    // edit cannot widen the grant, and a native package the build did not
-    // link needs a rebuild.
+    // holds the old values. It keeps the prior host's grant, libraries, root
+    // inputs and Rust widgets: an edit cannot widen the grant, and a native
+    // package the build did not link needs a rebuild.
     let mut next = candidate.module.as_ref().map(|module| match &rt.view {
-        Some(prior) => {
-            let prior = prior.borrow();
-            let grant: Vec<&str> = prior.capabilities().iter().map(|c| &**c).collect();
-            let natives = Arc::clone(prior.natives());
-            ViewHost::linked(Rc::clone(module), &package.component, natives, &grant, None)
-        }
+        Some(prior) => prior
+            .borrow()
+            .successor(Rc::clone(module), &package.component),
         None => ViewHost::new(Rc::clone(module), &package.component),
     });
     if let Some(Ok(next)) = next.as_mut() {
@@ -351,6 +353,7 @@ fn commit_from(
     // Step 5 — handlers and regions, against the nodes and cells the reload
     // now names.
     mount_behavior(rt, candidate, next, &nodes, &cells, &mut report);
+    settle_routers(rt, lifted);
     if let Some(pending) = pending {
         settle_carried(rt, pending, &mut report);
     }
@@ -361,13 +364,13 @@ fn commit_from(
 }
 
 /// Applies the structural patch and returns the live node of each static
-/// node of the candidate, and after a rebuild what still waits for the
-/// regions to mount.
+/// node of the candidate, after a rebuild what still waits for the regions
+/// to mount, and the router views it lifted out of the nodes it frees.
 fn apply_structural(
     rt: &mut LiveRuntime<'_>,
     package: &ViewPackage,
     plan: &ReloadPlan,
-) -> (Vec<Option<NodeId>>, Option<Pending>) {
+) -> (Vec<Option<NodeId>>, Option<Pending>, Vec<(NodeId, NodeId)>) {
     let regions = !package.regions.is_empty()
         || rt
             .view
@@ -381,15 +384,44 @@ fn apply_structural(
                 restyle_aot_node(rt.store, rt.states, &node.record(), live);
             }
         }
-        return (nodes, None);
+        return (nodes, None, Vec::new());
     }
+    let lifted = lift_routers(rt);
     if !regions && !plan.structural.is_empty() && rt.root.is_some() {
-        return apply_structural_ops(rt, package, plan);
+        let (nodes, pending) = apply_structural_ops(rt, package, plan);
+        return (nodes, pending, lifted);
     }
     let carried = carry_out(rt, &plan.nodes);
     let regional = carry_out_regions(rt, &plan.nodes);
     let (focused, scrolled) = rt.root.map_or((false, 0), |root| census(rt, root));
-    rebuild(rt, package, carried, regional, focused, scrolled)
+    let (nodes, pending) = rebuild(rt, package, carried, regional, focused, scrolled);
+    (nodes, pending, lifted)
+}
+
+/// Lifts the router views the view shows out of its tree before the commit
+/// frees nodes, so the pages they hold, and the views mounted on those, stay
+/// for the nodes replacing the ones showing them.
+fn lift_routers(rt: &mut LiveRuntime<'_>) -> Vec<(NodeId, NodeId)> {
+    match rt.view.as_ref() {
+        Some(host) => host.borrow().lift_routers(rt.store),
+        None => Vec::new(),
+    }
+}
+
+/// Puts each router view `lifted` that no node took back in the node it
+/// stood in, still there when the commit kept it, and frees the others.
+fn settle_routers(rt: &mut LiveRuntime<'_>, lifted: Vec<(NodeId, NodeId)>) {
+    for (root, parent) in lifted {
+        let arena = rt.store.arena();
+        if !arena.is_live(root) || rt.store.parent(root).is_some() {
+            continue;
+        }
+        if arena.is_live(parent) {
+            rt.store.arena_insert_before(parent, root, None);
+        } else {
+            rt.store.free_tree(root, rt.effects, rt.scratch);
+        }
+    }
 }
 
 /// Frees the view's subtree and builds `package`'s in its place, settling on
@@ -1265,6 +1297,10 @@ fn mount_behavior(
         if let Some(root) = rt.root {
             crate::session::mount_view_session(rt.store, &host, root);
         }
+        report.broken = host
+            .borrow()
+            .creation_fault()
+            .map(|fault| (fault.kind.code(), fault.message.clone()));
         crate::__mount_persisted(&host, rt.store, rt.states);
         Some(host)
     });

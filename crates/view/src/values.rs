@@ -2509,7 +2509,8 @@ fn show_picker(
 }
 
 /// A router view node places the Rust router view its `navigator` — a
-/// navigator handle `host` was given — inside node `node`, once. A system
+/// navigator handle `host` was given — inside node `node`, once: a node
+/// replacing it in a reload takes the one it showed. A system
 /// back action runs the node's `back_requested` routes first, and keeps the
 /// page when one of them prevents its default.
 fn show_router(
@@ -2519,9 +2520,10 @@ fn show_router(
     host: &mut ViewHost,
     navigator: &Value,
 ) {
-    if parts.is_some() {
+    if parts.as_ref().is_some_and(|p| p.live(node, cx.store)) {
         return;
     }
+    *parts = None;
     let Some(routes) = host.navigator(navigator) else {
         return;
     };
@@ -2537,7 +2539,7 @@ fn show_router(
         }
     });
     if routes.place(cx, node, on_back)
-        && let Some(root) = cx.store.arena().links(node).and_then(|l| l.first_child)
+        && let Some(root) = routes.placed(cx.store)
     {
         *parts = Some(Parts::Router(root));
     }

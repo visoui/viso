@@ -12,7 +12,7 @@ use viso_behavior::Value;
 use viso_behavior::native::{NativeData, NativeValue, Obj};
 use viso_behavior::nav::{Navigation, NavigatorRef, RouteStack};
 use viso_ui::{
-    BackRequest, BuildCx, Component, EventCx, Navigator, NodeId, RouteEdit, RouterView,
+    BackRequest, BuildCx, Component, EventCx, Navigator, NodeId, NodeStore, RouteEdit, RouterView,
     SharedRoutes, StateId, StateValue, structure::StructureCx,
 };
 
@@ -153,10 +153,19 @@ impl<R: NativeData + Clone + PartialEq + 'static> ViewInput for RouterView<R> {
         let shared = self
             .share(cx)
             .expect("a view with behavior builds with states");
+        let back: Rc<RefCell<Option<BackSink>>> = Rc::default();
+        let asks = Rc::clone(&back);
+        let view = self.on_back_requested(move |ev, request| {
+            if let Some(sink) = asks.borrow_mut().as_mut() {
+                sink(ev, request);
+            }
+        });
         let routes = Rc::new(Routes {
             shared,
             changed: Cell::new(false),
-            outlet: RefCell::new(Some(self)),
+            outlet: Some(view),
+            back,
+            placed: Cell::new(None),
         });
         MountedInput {
             cell: routes.shared.revision(),
@@ -185,7 +194,9 @@ impl<R: NativeData + Clone + PartialEq + 'static> ViewInput for Navigator<R> {
         let routes = Rc::new(Routes {
             shared,
             changed: Cell::new(false),
-            outlet: RefCell::new(None),
+            outlet: None,
+            back: Rc::default(),
+            placed: Cell::new(None),
         });
         MountedInput {
             cell: routes.shared.revision(),
@@ -244,17 +255,27 @@ pub(crate) trait HostRoutes {
     /// Whether `value` is a handle to this navigator.
     fn is(&self, value: &Value) -> bool;
 
-    /// Builds the router view under `parent`, asking `on_back` before a back
-    /// action pops; whether it was there to build, which it is once.
+    /// Shows the router view under `parent`, asking `on_back` before a back
+    /// action pops: the one it built before, taken from where a rebuild of
+    /// the view lifted it, or built again once that one is gone; whether
+    /// there was one to show, which there is not while it shows elsewhere.
     fn place(&self, cx: &mut StructureCx<'_>, parent: NodeId, on_back: BackSink) -> bool;
+
+    /// The root of the router view it shows, while it stands.
+    fn placed(&self, store: &NodeStore) -> Option<NodeId>;
 }
 
-/// A router view a view drives: its back stack, and the view until a
-/// `RouterView` node places it.
+/// A router view a view drives: its back stack, and the view a `RouterView`
+/// node places.
 struct Routes<R> {
     shared: SharedRoutes<R>,
     changed: Cell<bool>,
-    outlet: RefCell<Option<RouterView<R>>>,
+    outlet: Option<RouterView<R>>,
+    /// What a system back action asks first: the sink of the node showing
+    /// the router view now.
+    back: Rc<RefCell<Option<BackSink>>>,
+    /// The root of the router view built last.
+    placed: Cell<Option<NodeId>>,
 }
 
 impl<R: NativeValue + Clone + PartialEq + 'static> RouteStack for Routes<R> {
@@ -296,14 +317,141 @@ impl<R: NativeValue + Clone + PartialEq + 'static> HostRoutes for Routes<R> {
             .is_some_and(|nav| std::ptr::addr_eq(Rc::as_ptr(&nav.0), self as *const Self))
     }
 
-    fn place(&self, cx: &mut StructureCx<'_>, parent: NodeId, mut on_back: BackSink) -> bool {
-        let Some(view) = self.outlet.borrow_mut().take() else {
+    fn place(&self, cx: &mut StructureCx<'_>, parent: NodeId, on_back: BackSink) -> bool {
+        if let Some(root) = self.placed(cx.store) {
+            match cx.store.parent(root) {
+                Some(at) if at == parent => {}
+                Some(_) => return false,
+                None => {
+                    cx.store.arena_insert_before(parent, root, None);
+                }
+            }
+            *self.back.borrow_mut() = Some(on_back);
+            return true;
+        }
+        let Some(view) = &self.outlet else {
             return false;
         };
-        let view = view.on_back_requested(move |ev, request| on_back(ev, request));
+        *self.back.borrow_mut() = Some(on_back);
         let mut build =
             BuildCx::with_parent(cx.store, cx.states, cx.bindings, parent).with_lists(cx.lists);
-        Component::build(&view, &mut build);
+        Component::build(view, &mut build);
+        self.placed.set(cx.store.arena().last_child(parent));
         true
+    }
+
+    fn placed(&self, store: &NodeStore) -> Option<NodeId> {
+        self.placed
+            .get()
+            .filter(|&root| store.arena().is_live(root))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use viso_ui::structure::StructureCx;
+    use viso_ui::{
+        BindingTable, BuildCx, EffectStore, FlexStyle, LeafStyle, NodeId, NodeStore,
+        SemanticProjector, StateStore, TextEdits, VirtualLists, router_view,
+    };
+
+    use super::{HostRoutes, Routes};
+
+    struct Stores {
+        store: NodeStore,
+        states: StateStore,
+        bindings: BindingTable,
+        effects: EffectStore,
+        lists: VirtualLists,
+    }
+
+    impl Stores {
+        fn structure(&mut self) -> StructureCx<'_> {
+            StructureCx {
+                store: &mut self.store,
+                states: &mut self.states,
+                bindings: &mut self.bindings,
+                effects: &mut self.effects,
+                lists: &mut self.lists,
+            }
+        }
+
+        fn free(&mut self, node: NodeId) {
+            self.store
+                .free_tree(node, &mut self.effects, &mut Vec::new());
+        }
+    }
+
+    #[test]
+    fn a_router_view_lifted_out_of_a_freed_node_shows_in_the_node_replacing_it() {
+        let mut s = Stores {
+            store: NodeStore::new(),
+            states: StateStore::new(),
+            bindings: BindingTable::new(),
+            effects: EffectStore::new(),
+            lists: VirtualLists::new(),
+        };
+        let builds = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&builds);
+        let mut view = router_view(0_i64, move |cx, _| {
+            counted.set(counted.get() + 1);
+            cx.leaf(LeafStyle::default());
+        });
+        let mut slots = [None; 3];
+        let shared = {
+            let mut text_edits = TextEdits::new();
+            let mut projectors = SemanticProjector::new();
+            let mut cx = BuildCx::with_reactive(
+                &mut s.store,
+                &mut s.states,
+                &mut s.bindings,
+                &mut s.lists,
+                &mut text_edits,
+                &mut projectors,
+            );
+            cx.flex(FlexStyle::default(), |cx| {
+                for slot in &mut slots {
+                    *slot = Some(cx.leaf(LeafStyle::default()).id());
+                }
+            });
+            view.share(&mut cx).expect("a reactive build")
+        };
+        let [a, b, c] = slots.map(|slot| slot.expect("built"));
+        let routes = Routes {
+            shared,
+            changed: Cell::new(false),
+            outlet: Some(view),
+            back: Rc::new(RefCell::new(None)),
+            placed: Cell::new(None),
+        };
+        let place =
+            |s: &mut Stores, at: NodeId| routes.place(&mut s.structure(), at, Box::new(|_, _| {}));
+
+        assert!(place(&mut s, a));
+        let root = routes.placed(&s.store).expect("placed");
+        assert_eq!(s.store.parent(root), Some(a));
+        assert_eq!(builds.get(), 1);
+        assert!(place(&mut s, a), "placing it where it shows keeps it");
+        assert!(!place(&mut s, b), "it shows in one node at a time");
+
+        // Lifted out before its node is freed, the node replacing it takes
+        // the same router view, its page kept.
+        assert!(s.store.arena_detach(root));
+        s.free(a);
+        assert!(place(&mut s, b));
+        assert_eq!(routes.placed(&s.store), Some(root));
+        assert_eq!(s.store.parent(root), Some(b));
+        assert_eq!(builds.get(), 1, "no page built again");
+
+        // Freed with its node, it is built again where it is placed next.
+        s.free(b);
+        assert!(place(&mut s, c));
+        let rebuilt = routes.placed(&s.store).expect("built again");
+        assert_ne!(rebuilt, root);
+        assert_eq!(s.store.parent(rebuilt), Some(c));
+        assert_eq!(builds.get(), 2);
     }
 }

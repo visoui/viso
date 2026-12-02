@@ -310,10 +310,14 @@ pub struct ViewHost {
     kinds: &'static [&'static Kind],
 }
 
-/// A root input: the cell its readers depend on and, for a navigator, the
-/// stack behind it.
+/// A root input: its name and value, the cell its readers depend on and, for
+/// a navigator, the stack behind it. Its slot is `None` while the component
+/// declares no input of its name, as a reload renaming it leaves it, kept for
+/// the reload declaring it again.
 struct InputLink {
-    slot: u32,
+    slot: Option<u32>,
+    name: Text,
+    value: Value,
     cell: StateId,
     navigator: Option<Rc<dyn HostRoutes>>,
     /// The navigator's revision the instance last derived from.
@@ -454,6 +458,50 @@ impl ViewHost {
             inputs,
             kinds,
         )
+    }
+
+    /// A host for component `component` of `module`, the view this host runs
+    /// as a hot reload rebuilt it: linked against this host's libraries with
+    /// its grant, which an edit cannot widen, given the root inputs Rust gave
+    /// this one, each matched by name, and its Rust widgets. An input the
+    /// component no longer declares is kept for a reload declaring it again.
+    ///
+    /// # Errors
+    ///
+    /// As [`linked`](Self::linked).
+    pub fn successor(&self, module: Rc<Module>, component: &str) -> Result<ViewHost, HostError> {
+        let grant: Vec<&str> = self.capabilities().iter().map(|c| &**c).collect();
+        let layout = module.component(component).map(|at| module.layout(at));
+        let given: Vec<(Option<usize>, &InputLink)> = self
+            .inputs
+            .iter()
+            .map(|link| (layout.and_then(|l| l.input(&link.name)), link))
+            .collect();
+        let values = given
+            .iter()
+            .filter_map(|&(slot, link)| Some((slot?, link.value.clone())))
+            .collect();
+        let mut next = ViewHost::linked_with(
+            Rc::clone(&module),
+            component,
+            Arc::clone(&self.natives),
+            &grant,
+            None,
+            values,
+        )?;
+        next.widgets.clone_from(&self.widgets);
+        next.inputs = given
+            .into_iter()
+            .map(|(slot, link)| InputLink {
+                slot: slot.map(|slot| slot as u32),
+                name: link.name.clone(),
+                value: link.value.clone(),
+                cell: link.cell,
+                navigator: link.navigator.clone(),
+                seen: None,
+            })
+            .collect();
+        Ok(next)
     }
 
     /// [`linked_with`](Self::linked_with) for nodes of just `kinds`.
@@ -765,11 +813,16 @@ impl ViewHost {
     /// Reads root input `slot` through `input`'s cell. Returns `false`,
     /// linking nothing, for a slot out of range.
     pub(crate) fn link_input(&mut self, slot: usize, input: &MountedInput) -> bool {
-        if slot >= self.instance.inputs().len() {
+        let Some(component) = self.instance.component() else {
             return false;
-        }
+        };
+        let Some(name) = self.module().layout(component).inputs.get(slot).cloned() else {
+            return false;
+        };
         self.inputs.push(InputLink {
-            slot: slot as u32,
+            slot: Some(slot as u32),
+            name,
+            value: input.value.clone(),
             cell: input.cell,
             navigator: input.navigator.clone(),
             seen: None,
@@ -784,14 +837,15 @@ impl ViewHost {
     pub fn push_input(&mut self, slot: usize, value: Value, cells: &mut dyn StateCells) -> bool {
         let Some(link) = self
             .inputs
-            .iter()
-            .find(|i| i.slot as usize == slot && i.navigator.is_none())
+            .iter_mut()
+            .find(|i| i.slot == Some(slot as u32) && i.navigator.is_none())
         else {
             return false;
         };
-        if self.instance.inputs()[slot] == value {
+        if link.value == value {
             return false;
         }
+        link.value = value.clone();
         let cell = link.cell;
         self.instance.set_input(slot, value);
         if let Some(StateValue::Int(revision)) = cells.get(cell) {
@@ -1015,8 +1069,10 @@ impl ViewHost {
                 continue;
             }
             link.seen = revision;
-            if (link.slot as usize) < self.instance.inputs().len() {
-                self.instance.touch_input(link.slot as usize);
+            if let Some(slot) = link.slot.map(|slot| slot as usize)
+                && slot < self.instance.inputs().len()
+            {
+                self.instance.touch_input(slot);
             }
         }
         for link in &mut self.env {
@@ -1108,7 +1164,7 @@ impl ViewHost {
             out.extend(
                 self.inputs
                     .iter()
-                    .filter(|i| i.slot == slot)
+                    .filter(|i| i.slot == Some(slot))
                     .map(|i| i.cell),
             );
         }
@@ -1228,6 +1284,28 @@ impl ViewHost {
     /// rebuild of its tree unmounts.
     pub fn has_regions(&self) -> bool {
         self.regions.mounted
+    }
+
+    /// Detaches the router views its navigators show, so freeing the nodes
+    /// showing them keeps them for the nodes replacing those: each root it
+    /// detached, with the node it stood in.
+    pub fn lift_routers(&self, store: &mut NodeStore) -> Vec<(NodeId, NodeId)> {
+        let mut lifted = Vec::new();
+        for routes in self
+            .inputs
+            .iter()
+            .filter_map(|link| link.navigator.as_ref())
+        {
+            let Some(root) = routes.placed(store) else {
+                continue;
+            };
+            if let Some(parent) = store.parent(root)
+                && store.arena_detach(root)
+            {
+                lifted.push((root, parent));
+            }
+        }
+        lifted
     }
 
     /// Drops the structure hooks re-delivering the static nodes' values and
@@ -1729,6 +1807,12 @@ impl ViewHost {
     /// a region cannot mount), as [`last_fault`](Self::last_fault).
     pub fn record_fault(&mut self, fault: Fault) {
         self.fault = Some(fault);
+    }
+
+    /// The fault its instance broke with as it was created, which every
+    /// dispatch and value of the view then reports.
+    pub fn creation_fault(&self) -> Option<&Fault> {
+        self.broken.as_ref()
     }
 
     /// The most recent dispatch fault, if any.

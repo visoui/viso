@@ -2082,6 +2082,18 @@ fn tally(
     counts.handlers_lost += u32::from(report.handlers_lost);
     counts.dirty = counts.dirty.merge(&report.dirty);
     let file = FileId(file as u32);
+    if let Some((code, message)) = report.broken {
+        let notice = Notice {
+            file,
+            code: code.to_owned(),
+            start: 0,
+            end: 0,
+            message: format!("the view does not run: {message}"),
+        };
+        if notices.len() < MAX_NOTICES && !notices.contains(&notice) {
+            notices.push(notice);
+        }
+    }
     for notice in report.notices {
         let notice = Notice {
             file,
@@ -2952,6 +2964,42 @@ mod tests {
             50.0,
             "the offset survives the layout"
         );
+    }
+
+    #[test]
+    fn a_reloaded_view_keeps_the_inputs_rust_gave_it() {
+        const TITLED: &str = include_str!("../../tests/fixtures/titled.vs");
+        let mut ws = mounted(|cx| {
+            viso_ui_macros::view!("../../tests/fixtures/titled.vs", title: "Inbox")(cx).id()
+        });
+        let (mut session, mut host, mut edits) = session(&mut ws, TITLED);
+        let texts = |ws: &WindowState| -> Vec<String> {
+            let root = ws.root.expect("mounted");
+            subtree(&ws.store, root)
+                .into_iter()
+                .filter_map(|node| ws.store.text_request(node).map(|r| r.text.clone()))
+                .collect()
+        };
+        assert_eq!(texts(&ws), ["Inbox", "Inbox body"]);
+
+        // The branch makes the commit build the view again, its host too.
+        let edited = TITLED.edit("Text(title)", "Text(title) { font_size: 18sp }");
+        let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
+        assert!(ack.notices.is_empty(), "{:?}", ack.notices);
+        assert_eq!(texts(&ws), ["Inbox", "Inbox body"]);
+
+        // An edit naming an input Rust does not give breaks the view, and
+        // says so.
+        let renamed = edited.replace("title", "heading");
+        let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &renamed);
+        let notice = ack.notices.first().expect("the view does not run");
+        assert_eq!(notice.code, "E7105");
+        assert!(notice.message.contains("`heading`"), "{}", notice.message);
+
+        // Back to the input's name, it runs again.
+        let ack = accept(&mut session, &mut host, &mut ws, &mut edits, &edited);
+        assert!(ack.notices.is_empty(), "{:?}", ack.notices);
+        assert_eq!(texts(&ws), ["Inbox", "Inbox body"]);
     }
 
     /// A primary click inside the logger's leaf, then the state flush.
