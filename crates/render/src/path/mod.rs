@@ -26,6 +26,7 @@ mod boolean;
 mod earcut;
 mod monotone;
 
+pub(crate) use boolean::union_of_lines;
 pub use boolean::{BoolOp, OffsetJoin, boolean, offset, stroke_outline};
 pub use earcut::Earcut;
 pub(crate) use monotone::Monotone;

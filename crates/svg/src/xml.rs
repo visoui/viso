@@ -106,12 +106,13 @@ impl XmlDoc {
 }
 
 /// A raw (not yet namespace-resolved) start tag.
-struct RawTag {
-    qname: String,
-    attrs: Vec<(String, String)>,
+struct RawTag<'a> {
+    qname: &'a str,
+    attrs: Vec<(&'a str, String)>,
 }
 
 struct Parser<'a> {
+    text: &'a str,
     s: &'a [u8],
     pos: usize,
     entities: HashMap<String, String>,
@@ -121,12 +122,14 @@ struct Parser<'a> {
 /// stack exhaustion further down the pipeline.
 const MAX_DEPTH: usize = 1024;
 
-/// Parse an XML document.
-/// (node id, qname, namespace scope) of an element still open while parsing.
-type OpenElement = (NodeId, String, Vec<(String, String)>);
+/// (node id, qname, how many namespace declarations were in scope before
+/// it) of an element still open while parsing.
+type OpenElement<'a> = (NodeId, &'a str, usize);
 
+/// Parse an XML document.
 pub(crate) fn parse(text: &str) -> Result<XmlDoc, XmlError> {
     let mut p = Parser {
+        text,
         s: text.as_bytes(),
         pos: 0,
         entities: HashMap::new(),
@@ -137,6 +140,8 @@ pub(crate) fn parse(text: &str) -> Result<XmlDoc, XmlError> {
 
     let mut nodes: Vec<XmlNode> = Vec::new();
     let mut stack: Vec<OpenElement> = Vec::new();
+    // The namespace declarations in scope, innermost last.
+    let mut scope: Vec<(&str, String)> = Vec::new();
     let mut root: Option<NodeId> = None;
 
     loop {
@@ -165,7 +170,7 @@ pub(crate) fn parse(text: &str) -> Result<XmlDoc, XmlError> {
                 p.skip_ws();
                 p.expect(b'>')?;
                 match stack.pop() {
-                    Some((_, open, _)) if open == name => {}
+                    Some((_, open, outer)) if open == name => scope.truncate(outer),
                     _ => return Err(p.err("mismatched closing tag")),
                 }
                 if stack.is_empty() {
@@ -182,17 +187,18 @@ pub(crate) fn parse(text: &str) -> Result<XmlDoc, XmlError> {
                 if stack.len() >= MAX_DEPTH {
                     return Err(p.err("document nested too deeply"));
                 }
-                // Namespace scope: inherit the parent's, then apply this tag's
+                // Namespace scope: the parent's, then this tag's
                 // `xmlns`/`xmlns:*` declarations.
-                let mut scope = stack.last().map(|s| s.2.clone()).unwrap_or_default();
-                for (k, v) in &tag.attrs {
+                let outer = scope.len();
+                for &(k, ref v) in &tag.attrs {
                     if k == "xmlns" {
-                        set_ns(&mut scope, "", v);
+                        scope.push(("", v.clone()));
                     } else if let Some(prefix) = k.strip_prefix("xmlns:") {
-                        set_ns(&mut scope, prefix, v);
+                        scope.push((prefix, v.clone()));
                     }
                 }
-                let element = resolve_element(&tag, &scope);
+                let qname = tag.qname;
+                let element = resolve_element(tag, &scope);
                 let id = nodes.len();
                 let parent = stack.last().map(|s| s.0);
                 nodes.push(XmlNode {
@@ -205,23 +211,29 @@ pub(crate) fn parse(text: &str) -> Result<XmlDoc, XmlError> {
                     None => root = Some(id),
                 }
                 if self_closing {
+                    scope.truncate(outer);
                     if stack.is_empty() {
                         p.skip_trailing()?;
                         break;
                     }
                 } else {
-                    stack.push((id, tag.qname, scope));
+                    stack.push((id, qname, outer));
                 }
             }
         } else {
             let start = p.pos;
+            let mut blank = true;
             while p.pos < p.s.len() && p.s[p.pos] != b'<' {
+                blank &= matches!(p.s[p.pos], b' ' | b'\t' | b'\n' | b'\r');
                 p.pos += 1;
             }
-            let raw = String::from_utf8_lossy(&p.s[start..p.pos]).into_owned();
+            let raw = &text[start..p.pos];
             match stack.last() {
+                // Whitespace between elements counts only where text is
+                // content.
+                Some(&(_, qname, _)) if blank && !holds_text(split_qname(qname).1) => {}
                 Some((parent, _, _)) => {
-                    let text = p.decode_entities(&raw, start)?;
+                    let text = p.decode_entities(raw, start)?.into_owned();
                     push_text(&mut nodes, *parent, text);
                 }
                 None if raw.trim().is_empty() => {}
@@ -242,6 +254,24 @@ pub(crate) fn parse(text: &str) -> Result<XmlDoc, XmlError> {
     Ok(XmlDoc { nodes, root })
 }
 
+/// Whether text in element `local` is content of it: in text and its
+/// pieces, and in the elements whose content is a text of their own.
+fn holds_text(local: &str) -> bool {
+    matches!(
+        local,
+        "text"
+            | "tspan"
+            | "textPath"
+            | "a"
+            | "tref"
+            | "altGlyph"
+            | "style"
+            | "script"
+            | "title"
+            | "desc"
+    )
+}
+
 fn push_text(nodes: &mut Vec<XmlNode>, parent: NodeId, text: String) {
     // Merge adjacent text runs (e.g. text + CDATA) into one node.
     if let Some(&last) = nodes[parent].children.last()
@@ -259,19 +289,11 @@ fn push_text(nodes: &mut Vec<XmlNode>, parent: NodeId, text: String) {
     nodes[parent].children.push(id);
 }
 
-fn set_ns(scope: &mut Vec<(String, String)>, prefix: &str, uri: &str) {
-    if let Some(e) = scope.iter_mut().find(|(p, _)| p == prefix) {
-        e.1 = uri.to_string();
-    } else {
-        scope.push((prefix.to_string(), uri.to_string()));
-    }
-}
-
-fn lookup_ns<'a>(scope: &'a [(String, String)], prefix: &str) -> Option<&'a str> {
+fn lookup_ns<'a>(scope: &'a [(&str, String)], prefix: &str) -> Option<&'a str> {
     scope
         .iter()
         .rev()
-        .find(|(p, _)| p == prefix)
+        .find(|(p, _)| *p == prefix)
         .map(|(_, u)| u.as_str())
 }
 
@@ -281,8 +303,8 @@ fn lookup_ns<'a>(scope: &'a [(String, String)], prefix: &str) -> Option<&'a str>
 /// `xlink:<local>` (normalized to `href` for `xlink:href`), `xml:space` stays
 /// `xml:space`, and attributes in any foreign namespace are dropped (Inkscape's
 /// `inkscape:*`, `sodipodi:*` and friends never affect rendering).
-fn resolve_element(tag: &RawTag, scope: &[(String, String)]) -> XmlKind {
-    let (prefix, local) = split_qname(&tag.qname);
+fn resolve_element(tag: RawTag<'_>, scope: &[(&str, String)]) -> XmlKind {
+    let (prefix, local) = split_qname(tag.qname);
     let ns = lookup_ns(scope, prefix);
     let svg = match ns {
         Some(uri) => uri == SVG_NS,
@@ -290,7 +312,7 @@ fn resolve_element(tag: &RawTag, scope: &[(String, String)]) -> XmlKind {
     };
 
     let mut attrs: Vec<(String, String)> = Vec::with_capacity(tag.attrs.len());
-    for (k, v) in &tag.attrs {
+    for (k, v) in tag.attrs {
         if k == "xmlns" || k.starts_with("xmlns:") {
             continue;
         }
@@ -318,10 +340,10 @@ fn resolve_element(tag: &RawTag, scope: &[(String, String)]) -> XmlKind {
         if name == "href"
             && let Some(e) = attrs.iter_mut().find(|(n, _)| n == "href")
         {
-            e.1 = v.clone();
+            e.1 = v;
             continue;
         }
-        attrs.push((name, v.clone()));
+        attrs.push((name, v));
     }
     XmlKind::Element {
         name: local.to_string(),
@@ -337,7 +359,7 @@ fn split_qname(q: &str) -> (&str, &str) {
     }
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn err(&self, msg: &'static str) -> XmlError {
         XmlError { pos: self.pos, msg }
     }
@@ -395,7 +417,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_name(&mut self) -> Result<String, XmlError> {
+    fn parse_name(&mut self) -> Result<&'a str, XmlError> {
         let start = self.pos;
         while self.pos < self.s.len() {
             let c = self.s[self.pos];
@@ -409,12 +431,13 @@ impl Parser<'_> {
         if self.pos == start {
             return Err(self.err("expected a name"));
         }
-        Ok(String::from_utf8_lossy(&self.s[start..self.pos]).into_owned())
+        // A name ends before an ASCII byte, so on a character boundary.
+        Ok(&self.text[start..self.pos])
     }
 
     /// Parse a start tag after the `<`. Returns the tag and whether it was
     /// self-closing.
-    fn parse_tag(&mut self) -> Result<(RawTag, bool), XmlError> {
+    fn parse_tag(&mut self) -> Result<(RawTag<'a>, bool), XmlError> {
         let qname = self.parse_name()?;
         let mut attrs = Vec::new();
         loop {
@@ -440,20 +463,30 @@ impl Parser<'_> {
                     };
                     self.pos += 1;
                     let start = self.pos;
+                    // Whether the value holds a reference or whitespace
+                    // other than spaces, so needs more than a copy.
+                    let mut special = false;
                     while self.pos < self.s.len() && self.s[self.pos] != quote {
+                        special |= matches!(self.s[self.pos], b'&' | b'\t' | b'\n' | b'\r');
                         self.pos += 1;
                     }
                     if self.pos >= self.s.len() {
                         return Err(self.err("unterminated attribute value"));
                     }
-                    let raw = String::from_utf8_lossy(&self.s[start..self.pos]).into_owned();
+                    let raw = &self.text[start..self.pos];
                     self.pos += 1;
-                    let value = self.decode_entities(&raw, start)?;
-                    // Attribute-value normalization: literal whitespace → space.
-                    let value = value.replace(['\t', '\n', '\r'], " ");
-                    if !attrs.iter().any(|(k, _): &(String, String)| *k == name) {
-                        attrs.push((name, value));
+                    if attrs.iter().any(|&(k, _)| k == name) {
+                        continue;
                     }
+                    let value = if special {
+                        // Attribute-value normalization: literal whitespace
+                        // becomes a space.
+                        self.decode_entities(raw, start)?
+                            .replace(['\t', '\n', '\r'], " ")
+                    } else {
+                        raw.to_string()
+                    };
+                    attrs.push((name, value));
                 }
                 None => return Err(self.err("unterminated start tag")),
             }
@@ -528,7 +561,7 @@ impl Parser<'_> {
                 if let Some(v) = value
                     && !parameter
                 {
-                    self.entities.entry(name).or_insert(v);
+                    self.entities.entry(name.to_string()).or_insert(v);
                 }
             } else if self.starts_with("<!") || self.starts_with("<?") {
                 // ELEMENT / ATTLIST / NOTATION / PI declarations: skip, honoring
@@ -555,13 +588,17 @@ impl Parser<'_> {
     /// Expand character and entity references in `raw` (which started at byte
     /// `at`, for error positions). Custom entities may reference others; the
     /// expansion depth is bounded to defeat "billion laughs" documents.
-    fn decode_entities(&self, raw: &str, at: usize) -> Result<String, XmlError> {
+    fn decode_entities<'r>(
+        &self,
+        raw: &'r str,
+        at: usize,
+    ) -> Result<std::borrow::Cow<'r, str>, XmlError> {
         if !raw.contains('&') {
-            return Ok(raw.to_string());
+            return Ok(raw.into());
         }
         let mut out = String::with_capacity(raw.len());
         self.expand_into(raw, at, &mut out, 0)?;
-        Ok(out)
+        Ok(out.into())
     }
 
     fn expand_into(

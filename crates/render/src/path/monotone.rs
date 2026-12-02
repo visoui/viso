@@ -64,16 +64,22 @@ fn sign(terms: [i128; 3]) -> i8 {
         .map_or(0, |t| t.signum() as i8)
 }
 
+// The lowest term decides almost always, so the rest are only worked out
+// when it is zero.
 fn cross_d(a: D, b: D) -> i8 {
-    sign([
-        cross(a.r, b.r),
-        cross(a.r, b.e) + cross(a.e, b.r),
-        cross(a.e, b.e),
-    ])
+    let first = cross(a.r, b.r);
+    if first != 0 {
+        return first.signum() as i8;
+    }
+    sign([0, cross(a.r, b.e) + cross(a.e, b.r), cross(a.e, b.e)])
 }
 
 fn dot_d(a: D, b: D) -> i8 {
-    sign([dot(a.r, b.r), dot(a.r, b.e) + dot(a.e, b.r), dot(a.e, b.e)])
+    let first = dot(a.r, b.r);
+    if first != 0 {
+        return first.signum() as i8;
+    }
+    sign([0, dot(a.r, b.e) + dot(a.e, b.r), dot(a.e, b.e)])
 }
 
 /// The scratch a triangulation reuses.
@@ -97,6 +103,8 @@ pub(crate) struct Monotone {
     used: Vec<bool>,
     face: Vec<u32>,
     chain: Vec<bool>,
+    /// A piece's vertices (as places round it) down the sweep.
+    sorted: Vec<usize>,
     stack: Vec<u32>,
 }
 
@@ -229,10 +237,9 @@ impl Monotone {
         self.order.clear();
         self.order.extend(0..n as u32);
         let v = &self.v;
-        self.order.sort_unstable_by(|&a, &b| {
-            let (p, q) = (v[a as usize], v[b as usize]);
-            q.s.cmp(&p.s).then(p.x.cmp(&q.x)).then(a.cmp(&b))
-        });
+        // Down the sweep; `s` alone tells points apart.
+        self.order
+            .sort_unstable_by_key(|&a| (std::cmp::Reverse(v[a as usize].s), a));
         // Points held more than once sit next to each other in that order;
         // each group's corners are paired anew so that each is a wedge of
         // the fill no other edge there enters.
@@ -465,18 +472,29 @@ impl Monotone {
     /// The diagonals that cut the loops into monotone pieces.
     fn decompose(&mut self) {
         let n = self.v.len();
+        // The touching pass left the vertices in sweep order but for those
+        // at one point, which their nudges order.
         let mut order = std::mem::take(&mut self.order);
-        order.clear();
-        order.extend(0..n as u32);
-        order.sort_unstable_by(|&a, &b| {
-            if a == b {
-                std::cmp::Ordering::Equal
-            } else if self.before(a, b) {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Greater
+        let mut k = 0;
+        while k < n {
+            let p = self.v[order[k] as usize];
+            let mut end = k + 1;
+            while end < n && self.v[order[end] as usize] == p {
+                end += 1;
             }
-        });
+            if end - k > 1 {
+                order[k..end].sort_unstable_by(|&a, &b| {
+                    if a == b {
+                        std::cmp::Ordering::Equal
+                    } else if self.before(a, b) {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Greater
+                    }
+                });
+            }
+            k = end;
+        }
         self.order = order;
         self.active.clear();
         self.diagonals.clear();
@@ -663,6 +681,10 @@ impl Monotone {
                 bottom = i;
             }
         }
+        if top == bottom {
+            self.face = face;
+            return;
+        }
         self.chain.clear();
         self.chain.resize(m, false);
         let mut i = top;
@@ -670,16 +692,22 @@ impl Monotone {
             self.chain[i] = true;
             i = (i + 1) % m;
         }
-        let mut sorted: Vec<usize> = (0..m).collect();
-        sorted.sort_unstable_by(|&a, &b| {
-            if face[a] == face[b] {
-                std::cmp::Ordering::Equal
-            } else if self.before(face[a], face[b]) {
-                std::cmp::Ordering::Less
+        // Down the sweep: the two chains, each already in its order, merged.
+        let mut sorted = std::mem::take(&mut self.sorted);
+        sorted.clear();
+        sorted.push(top);
+        let (mut l, mut r) = ((top + 1) % m, (top + m - 1) % m);
+        while l != bottom || r != bottom {
+            let take_l = r == bottom || (l != bottom && self.before(face[l], face[r]));
+            if take_l {
+                sorted.push(l);
+                l = (l + 1) % m;
             } else {
-                std::cmp::Ordering::Greater
+                sorted.push(r);
+                r = (r + m - 1) % m;
             }
-        });
+        }
+        sorted.push(bottom);
         let tri = |this: &Self, a: usize, b: usize, c: usize, out: &mut Vec<[u32; 3]>| {
             let (a, b, c) = (face[a], face[b], face[c]);
             match this.orient(a, b, c) {
@@ -730,6 +758,7 @@ impl Monotone {
             tri(self, u, a, b, out);
         }
         self.face = face;
+        self.sorted = sorted;
     }
 }
 

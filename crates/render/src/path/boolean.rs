@@ -20,8 +20,6 @@
 //! is the outline less those bands. Curves come out as their flattened
 //! polygons.
 
-use std::collections::HashMap;
-
 use super::FillRule;
 use crate::primitive::{LineCap, PathCmd, Point, flatten_polylines, flatten_subpaths};
 
@@ -88,8 +86,16 @@ struct Edge {
 
 /// The edges of the closed polygons of `cmds`, flattened within `tolerance`.
 fn edges_of(cmds: &[PathCmd], tolerance: f32, b: bool, out: &mut Vec<Edge>) {
-    for line in flatten_polylines(cmds, tolerance) {
-        let points: Vec<P> = line.into_iter().map(snap).collect();
+    let lines = flatten_polylines(cmds, tolerance);
+    edges_of_lines(lines.iter().map(Vec::as_slice), b, out);
+}
+
+/// The edges of `lines`, each taken as a closed polygon.
+fn edges_of_lines<'a>(lines: impl IntoIterator<Item = &'a [Point]>, b: bool, out: &mut Vec<Edge>) {
+    let mut points: Vec<P> = Vec::new();
+    for line in lines {
+        points.clear();
+        points.extend(line.iter().map(|&p| snap(p)));
         let n = points.len();
         if n < 3 {
             continue;
@@ -162,60 +168,86 @@ fn meet(a: (P, P), b: (P, P), on_a: &mut Vec<P>, on_b: &mut Vec<P>) {
 /// A crossing rounded to the grid can land on a third edge, so the pieces
 /// are split again until none is (a pass or two).
 fn split(edges: &[Edge]) -> Vec<Edge> {
-    let mut pieces = split_once(edges);
+    let (mut pieces, mut cut) = split_once(edges);
     for _ in 0..3 {
-        let again = split_once(&pieces);
-        if again.len() == pieces.len() {
+        if !cut {
             break;
         }
-        pieces = again;
+        (pieces, cut) = split_once(&pieces);
     }
     pieces
 }
 
-/// `edges` split once wherever two meet.
-fn split_once(edges: &[Edge]) -> Vec<Edge> {
+/// `edges` split once wherever two meet, and whether any was.
+fn split_once(edges: &[Edge]) -> (Vec<Edge>, bool) {
     let n = edges.len();
-    let mut cuts: Vec<Vec<P>> = vec![Vec::new(); n];
+    // Per edge, the run of `at` holding its cuts, linked from the last.
+    let mut last: Vec<u32> = vec![u32::MAX; n];
+    let mut at: Vec<(P, u32)> = Vec::new();
     // Swept by their left ends: a pair is looked at only while their x
     // ranges overlap.
     let lo = |e: &Edge| e.from.0.min(e.to.0);
-    let hi = |e: &Edge| e.from.0.max(e.to.0);
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by_key(|&i| lo(&edges[i]));
+    let mut order: Vec<(i64, i64, i64, i64, u32)> = edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            (
+                lo(e),
+                e.from.0.max(e.to.0),
+                e.from.1.min(e.to.1),
+                e.from.1.max(e.to.1),
+                i as u32,
+            )
+        })
+        .collect();
+    order.sort_unstable_by_key(|o| o.0);
     let (mut on_a, mut on_b) = (Vec::new(), Vec::new());
-    for (k, &i) in order.iter().enumerate() {
-        let a = edges[i];
-        let (ay0, ay1) = (a.from.1.min(a.to.1), a.from.1.max(a.to.1));
-        for &j in &order[k + 1..] {
-            let b = edges[j];
-            if lo(&b) > hi(&a) {
+    let mut push = |at: &mut Vec<(P, u32)>, i: usize, cuts: &[P]| {
+        for &x in cuts {
+            at.push((x, last[i]));
+            last[i] = at.len() as u32 - 1;
+        }
+    };
+    for (k, &(_, ahi, ay0, ay1, i)) in order.iter().enumerate() {
+        let a = edges[i as usize];
+        for &(blo, _, by0, by1, j) in &order[k + 1..] {
+            if blo > ahi {
                 break;
             }
-            let (by0, by1) = (b.from.1.min(b.to.1), b.from.1.max(b.to.1));
             if by0 > ay1 || by1 < ay0 {
                 continue;
             }
+            let b = edges[j as usize];
             on_a.clear();
             on_b.clear();
             meet((a.from, a.to), (b.from, b.to), &mut on_a, &mut on_b);
-            cuts[i].extend_from_slice(&on_a);
-            cuts[j].extend_from_slice(&on_b);
+            push(&mut at, i as usize, &on_a);
+            push(&mut at, j as usize, &on_b);
         }
     }
-    let mut out = Vec::with_capacity(n * 2);
-    for (e, mut at) in edges.iter().zip(cuts) {
-        if at.is_empty() {
+    if at.is_empty() {
+        return (edges.to_vec(), false);
+    }
+    let mut out = Vec::with_capacity(n + at.len());
+    let mut cuts = Vec::new();
+    for (i, e) in edges.iter().enumerate() {
+        if last[i] == u32::MAX {
             out.push(*e);
             continue;
+        }
+        cuts.clear();
+        let mut k = last[i];
+        while k != u32::MAX {
+            cuts.push(at[k as usize].0);
+            k = at[k as usize].1;
         }
         let d = (e.to.0 - e.from.0, e.to.1 - e.from.1);
         let along =
             |x: &P| (x.0 - e.from.0) as i128 * d.0 as i128 + (x.1 - e.from.1) as i128 * d.1 as i128;
-        at.sort_unstable_by_key(along);
-        at.dedup();
+        cuts.sort_unstable_by_key(along);
+        cuts.dedup();
         let mut from = e.from;
-        for x in at.into_iter().chain(Some(e.to)) {
+        for &x in cuts.iter().chain(Some(&e.to)) {
             if x != from {
                 out.push(Edge {
                     from,
@@ -226,16 +258,20 @@ fn split_once(edges: &[Edge]) -> Vec<Edge> {
             }
         }
     }
-    out
+    (out, true)
 }
 
 /// The edges by horizontal band, for winding reads that look only at those
-/// a band spans.
+/// a band spans: band `r`'s edges are `edges[starts[r]..starts[r + 1]]`.
 struct Bands {
     y0: f64,
     step: f64,
-    rows: Vec<Vec<usize>>,
+    starts: Vec<u32>,
+    edges: Vec<Edge>,
 }
+
+/// The windings of the two outlines on one side of a piece.
+type Windings = (i32, i32);
 
 impl Bands {
     fn new(edges: &[Edge]) -> Bands {
@@ -244,85 +280,115 @@ impl Bands {
             y0 = y0.min(e.from.1.min(e.to.1));
             y1 = y1.max(e.from.1.max(e.to.1));
         }
-        let count = ((edges.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
+        // Bands about as tall as an edge on average, so an edge sits in a
+        // band or two and a band holds a few edges.
         let span = (y1 - y0).max(1) as f64;
+        let tall: f64 = edges
+            .iter()
+            .map(|e| (e.to.1 - e.from.1).unsigned_abs() as f64)
+            .sum::<f64>()
+            / edges.len().max(1) as f64;
+        let count =
+            ((span / tall.max(1.0)).ceil() as usize).clamp(1, edges.len().clamp(1, 1 << 16));
         let step = span / count as f64;
-        let mut rows = vec![Vec::new(); count];
-        for (i, e) in edges.iter().enumerate() {
+        let rows_of = |e: &Edge| {
             let (a, b) = (e.from.1.min(e.to.1) as f64, e.from.1.max(e.to.1) as f64);
             let r0 = (((a - y0 as f64) / step).floor() as usize).min(count - 1);
             let r1 = (((b - y0 as f64) / step).floor() as usize).min(count - 1);
-            for row in &mut rows[r0..=r1] {
-                row.push(i);
+            r0..=r1
+        };
+        // Horizontal edges cross no ray, so no band holds them.
+        let level = |e: &Edge| e.from.1 == e.to.1;
+        let mut starts = vec![0u32; count + 1];
+        for e in edges.iter().filter(|e| !level(e)) {
+            for r in rows_of(e) {
+                starts[r + 1] += 1;
+            }
+        }
+        for r in 0..count {
+            starts[r + 1] += starts[r];
+        }
+        let mut fill: Vec<u32> = starts[..count].to_vec();
+        let mut banded = vec![
+            Edge {
+                from: (0, 0),
+                to: (0, 0),
+                b: false,
+            };
+            starts[count] as usize
+        ];
+        for e in edges.iter().filter(|e| !level(e)) {
+            for r in rows_of(e) {
+                banded[fill[r] as usize] = *e;
+                fill[r] += 1;
             }
         }
         Bands {
             y0: y0 as f64,
             step,
-            rows,
+            starts,
+            edges: banded,
         }
     }
 
     /// The winding of each outline just beside the piece `p q`, an
-    /// infinitesimal step off its middle along `s·n` (`n` its normal
-    /// `(-dy, dx)`): the signed crossings of a ray from there toward +x,
-    /// each read exactly, so no other edge passing however near the piece
-    /// misreads it.
-    fn winding_beside(&self, edges: &[Edge], p: P, q: P, s: i64) -> (i32, i32) {
+    /// infinitesimal step off its middle along `-n` and along `n` (`n` its
+    /// normal `(-dy, dx)`): the signed crossings of a ray from there toward
+    /// +x, each read exactly, so no other edge passing however near the
+    /// piece misreads it.
+    fn winding_beside(&self, p: P, q: P) -> (Windings, Windings) {
         let (dx, dy) = (q.0 - p.0, q.1 - p.1);
         // The middle, doubled to stay on integers.
         let (mx, my) = (p.0 + q.0, p.1 + q.1);
         // The middle lies on an edge, so within the bands; one at their
         // very bottom reads the last.
+        let rows = self.starts.len() - 1;
         let row = ((my as f64 * 0.5 - self.y0) / self.step).floor().max(0.0) as usize;
-        let row = row.min(self.rows.len() - 1);
-        // Which way the step moves off the middle's height.
-        let lift = (s * dx).signum();
+        let row = row.min(rows - 1);
+        // Which way each step moves off the middle's height.
+        let spans = |lift: i64, lo: i64, hi: i64| match lift {
+            -1 => lo < my && my <= hi,
+            _ => lo <= my && my < hi,
+        };
+        let (lift_l, lift_r) = (-dx.signum(), dx.signum());
         let key = if p <= q { (p, q) } else { (q, p) };
-        let (mut wa, mut wb) = (0, 0);
-        for &i in &self.rows[row] {
-            let e = edges[i];
+        let (mut left, mut right) = ([0i32; 2], [0i32; 2]);
+        let band = &self.edges[self.starts[row] as usize..self.starts[row + 1] as usize];
+        for e in band {
             let (y0, y1) = (2 * e.from.1, 2 * e.to.1);
             let up = y0 < y1;
             let (lo, hi) = if up { (y0, y1) } else { (y1, y0) };
-            if lo == hi {
-                continue;
-            }
             let own = if e.from <= e.to {
                 (e.from, e.to)
             } else {
                 (e.to, e.from)
             };
-            let counted = if own == key {
+            let (l, r) = if own == key {
                 // The piece itself (or a run on it) lies right of the step
-                // as `s·dy` is positive.
-                s * dy > 0
+                // as the step's `s·dy` is positive.
+                (dy < 0, dy > 0)
             } else {
-                let spans = match lift {
-                    1 => lo <= my && my < hi,
-                    -1 => lo < my && my <= hi,
-                    _ => lo <= my && my < hi,
-                };
-                if !spans {
+                let (sl, sr) = (spans(lift_l, lo, hi), spans(lift_r, lo, hi));
+                if !(sl || sr) {
                     continue;
                 }
                 // Right of the middle where it crosses the middle's height.
                 let (x0, x1) = (2 * e.from.0, 2 * e.to.0);
                 let ahead =
                     (x1 - x0) as i128 * (my - y0) as i128 + (x0 - mx) as i128 * (y1 - y0) as i128;
-                if up { ahead > 0 } else { ahead < 0 }
+                let ahead = if up { ahead > 0 } else { ahead < 0 };
+                (sl && ahead, sr && ahead)
             };
-            if !counted {
-                continue;
-            }
             let dir = if up { 1 } else { -1 };
-            if e.b {
-                wb += dir;
-            } else {
-                wa += dir;
+            let k = usize::from(e.b);
+            if l {
+                left[k] += dir;
+            }
+            if r {
+                right[k] += dir;
             }
         }
-        (wa, wb)
+        ((left[0], left[1]), (right[0], right[1]))
     }
 }
 
@@ -333,12 +399,28 @@ fn inside(rule: FillRule, w: i32) -> bool {
     }
 }
 
-/// The loops `edges` link into, each a closed run of vertices.
-fn link(edges: &[(P, P)]) -> Vec<Vec<P>> {
-    let mut out_of: HashMap<P, Vec<usize>> = HashMap::new();
-    for (i, &(from, _)) in edges.iter().enumerate() {
-        out_of.entry(from).or_default().push(i);
+/// The loops `edges` (joining `vertices` vertices) link into, each a closed
+/// run of vertices.
+fn link(edges: &[Kept], vertices: usize) -> Vec<Vec<P>> {
+    // The edges by the vertex they leave, in their order.
+    let mut starts = vec![0u32; vertices + 1];
+    for e in edges {
+        starts[e.from_id as usize + 1] += 1;
     }
+    for v in 0..vertices {
+        starts[v + 1] += starts[v];
+    }
+    let mut fill: Vec<u32> = starts[..vertices].to_vec();
+    let mut by_from = vec![0u32; edges.len()];
+    for (i, e) in edges.iter().enumerate() {
+        by_from[fill[e.from_id as usize] as usize] = i as u32;
+        fill[e.from_id as usize] += 1;
+    }
+    let out_of = |v: u32| {
+        by_from[starts[v as usize] as usize..starts[v as usize + 1] as usize]
+            .iter()
+            .map(|&i| i as usize)
+    };
     let mut used = vec![false; edges.len()];
     let mut loops = Vec::new();
     for start in 0..edges.len() {
@@ -346,46 +428,52 @@ fn link(edges: &[(P, P)]) -> Vec<Vec<P>> {
             continue;
         }
         used[start] = true;
-        let mut ring = vec![edges[start].0];
-        let (mut at, mut last) = (edges[start].1, edges[start]);
-        while at != edges[start].0 {
-            ring.push(at);
-            let came = ((last.1.0 - last.0.0) as f64, (last.1.1 - last.0.1) as f64);
+        let first = edges[start];
+        let mut ring = vec![first.from];
+        let mut last = first;
+        while last.to_id != first.from_id {
+            ring.push(last.to);
+            let came = (
+                (last.to.0 - last.from.0) as f64,
+                (last.to.1 - last.from.1) as f64,
+            );
             // The unused edge out of `at` turning farthest toward the inside,
             // which lies to the left on screen: a negative cross in y-down.
-            let next = out_of.get(&at).and_then(|outs| {
-                outs.iter().copied().filter(|&k| !used[k]).min_by(|&x, &y| {
-                    let turn = |k: usize| {
-                        let (f, t) = edges[k];
-                        let go = ((t.0 - f.0) as f64, (t.1 - f.1) as f64);
-                        let cross = came.0 * go.1 - came.1 * go.0;
-                        let dot = came.0 * go.0 + came.1 * go.1;
-                        cross.atan2(dot)
-                    };
-                    turn(x).total_cmp(&turn(y))
-                })
+            let next = out_of(last.to_id).filter(|&k| !used[k]).min_by(|&x, &y| {
+                let turn = |k: usize| {
+                    let e = edges[k];
+                    let go = ((e.to.0 - e.from.0) as f64, (e.to.1 - e.from.1) as f64);
+                    let cross = came.0 * go.1 - came.1 * go.0;
+                    let dot = came.0 * go.0 + came.1 * go.1;
+                    cross.atan2(dot)
+                };
+                turn(x).total_cmp(&turn(y))
             });
             let Some(k) = next else { break };
             used[k] = true;
             last = edges[k];
-            at = last.1;
         }
-        // Collinear runs merged.
-        let n = ring.len();
-        let mut clean = Vec::with_capacity(n);
-        for i in 0..n {
-            let (a, b, c) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
-            let cross = (b.0 - a.0) as i128 * (c.1 - b.1) as i128
-                - (b.1 - a.1) as i128 * (c.0 - b.0) as i128;
-            if cross != 0 {
-                clean.push(b);
-            }
-        }
-        if clean.len() >= 3 {
-            loops.push(clean);
-        }
+        push_merged(&ring, &mut loops);
     }
     loops
+}
+
+/// Adds loop `ring` to `loops`, its collinear runs merged, unless nothing
+/// of it is left.
+fn push_merged(ring: &[P], loops: &mut Vec<Vec<P>>) {
+    let n = ring.len();
+    let mut clean = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b, c) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
+        let cross =
+            (b.0 - a.0) as i128 * (c.1 - b.1) as i128 - (b.1 - a.1) as i128 * (c.0 - b.0) as i128;
+        if cross != 0 {
+            clean.push(b);
+        }
+    }
+    if clean.len() >= 3 {
+        loops.push(clean);
+    }
 }
 
 fn commands(loops: &[Vec<P>]) -> Vec<PathCmd> {
@@ -414,44 +502,110 @@ pub fn boolean(
     let mut edges = Vec::new();
     edges_of(a, tolerance, false, &mut edges);
     edges_of(b, tolerance, true, &mut edges);
-    commands(&link(&kept(&edges, a_rule, b_rule, op)))
+    resolve(&edges, a_rule, b_rule, op)
 }
 
-/// The pieces of `edges` the result keeps, each turned with the result's
-/// inside on its left.
-fn kept(edges: &[Edge], a_rule: FillRule, b_rule: FillRule, op: BoolOp) -> Vec<(P, P)> {
+/// What the closed polygons `lines` fill under the nonzero rule, as
+/// [`boolean`] gives it: for an outline already flattened.
+pub(crate) fn union_of_lines<'a>(lines: impl IntoIterator<Item = &'a [Point]>) -> Vec<PathCmd> {
+    let mut edges = Vec::new();
+    edges_of_lines(lines, false, &mut edges);
+    resolve(&edges, FillRule::NonZero, FillRule::NonZero, BoolOp::Union)
+}
+
+/// `op` of the outlines whose edges are `edges`.
+fn resolve(edges: &[Edge], a_rule: FillRule, b_rule: FillRule, op: BoolOp) -> Vec<PathCmd> {
     if edges.is_empty() {
         return Vec::new();
     }
     let pieces = split(edges);
     let bands = Bands::new(&pieces);
-    // One look at each run of pieces between the same two vertices.
-    let mut seen: HashMap<(P, P), ()> = HashMap::with_capacity(pieces.len());
+    let keeps = |p: P, q: P| {
+        let ((la, lb), (ra, rb)) = bands.winding_beside(p, q);
+        (
+            op.keeps(inside(a_rule, la), inside(b_rule, lb)),
+            op.keeps(inside(a_rule, ra), inside(b_rule, rb)),
+        )
+    };
+    let (kept, vertices) = kept(&pieces, keeps);
+    commands(&link(&kept, vertices))
+}
+
+/// A piece the result keeps, turned with the result's inside on its left,
+/// with the numbers of the vertices it joins.
+#[derive(Clone, Copy)]
+struct Kept {
+    from: P,
+    to: P,
+    from_id: u32,
+    to_id: u32,
+}
+
+/// The pieces the result keeps, by `keeps` (whether the result holds a
+/// piece's left side and its right), and how many vertices they number.
+fn kept(pieces: &[Edge], keeps: impl Fn(P, P) -> (bool, bool)) -> (Vec<Kept>, usize) {
+    // Every piece end numbered by its vertex, and how many meet at each.
+    let mut ends: Vec<(P, u32)> = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(i, e)| [(e.from, 2 * i as u32), (e.to, 2 * i as u32 + 1)])
+        .collect();
+    ends.sort_unstable_by_key(|e| e.0);
+    let mut id = vec![0u32; ends.len()];
+    let mut degree: Vec<u32> = Vec::new();
+    for (k, &(v, end)) in ends.iter().enumerate() {
+        if k == 0 || ends[k - 1].0 != v {
+            degree.push(0);
+        }
+        *degree.last_mut().unwrap() += 1;
+        id[end as usize] = degree.len() as u32 - 1;
+    }
+    // One look at each run of pieces between the same two vertices, the
+    // first of them: only pieces both of whose ends others meet can share
+    // them.
+    let ids = |i: usize| (id[2 * i], id[2 * i + 1]);
+    let mut shared: Vec<((u32, u32), u32)> = (0..pieces.len())
+        .filter_map(|i| {
+            let (f, t) = ids(i);
+            (degree[f as usize] > 2 && degree[t as usize] > 2)
+                .then_some(((f.min(t), f.max(t)), i as u32))
+        })
+        .collect();
+    shared.sort_unstable();
+    let mut again = vec![false; pieces.len()];
+    for w in shared.windows(2) {
+        if w[0].0 == w[1].0 {
+            again[w[1].1 as usize] = true;
+        }
+    }
     let mut out = Vec::new();
-    for e in &pieces {
-        let key = if e.from <= e.to {
-            (e.from, e.to)
-        } else {
-            (e.to, e.from)
-        };
-        if seen.insert(key, ()).is_some() {
+    let mut last: Option<(u32, (bool, bool))> = None;
+    for (i, e) in pieces.iter().enumerate() {
+        if again[i] {
             continue;
         }
-        let (p, q) = key;
-        let side = |s: i64| {
-            let (wa, wb) = bands.winding_beside(&pieces, p, q, s);
-            op.keeps(inside(a_rule, wa), inside(b_rule, wb))
+        let (f, t) = ids(i);
+        // Past a vertex only two pieces meet at, the sides run on unbroken.
+        let side = match last {
+            Some((to, side)) if to == f && degree[f as usize] == 2 => side,
+            _ => keeps(e.from, e.to),
         };
+        last = Some((t, side));
         // The inside is kept on the screen-left of each edge, `-n` of it in
         // a y-down space: an outer loop runs counterclockwise on screen.
-        let (left, right) = (side(-1), side(1));
-        match (left, right) {
-            (true, false) => out.push((p, q)),
-            (false, true) => out.push((q, p)),
+        let piece = |from, to, from_id, to_id| Kept {
+            from,
+            to,
+            from_id,
+            to_id,
+        };
+        match side {
+            (true, false) => out.push(piece(e.from, e.to, f, t)),
+            (false, true) => out.push(piece(e.to, e.from, t, f)),
             _ => {}
         }
     }
-    out
+    (out, degree.len())
 }
 
 /// The outline `path` (filled by `rule`) grown by `distance` points, or

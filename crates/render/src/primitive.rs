@@ -4146,7 +4146,7 @@ impl Path {
                         fill_subpath(&sub.points, fringe, line, segs, &mut emit);
                     }
                 } else {
-                    fill_general(&self.cmds, subpaths, tolerance, fringe, general, &mut emit);
+                    fill_general(subpaths, fringe, general, &mut emit);
                 }
             }
             let fill_vert_end = verts.len() as u32;
@@ -4627,6 +4627,22 @@ fn distinct_into(points: &[Point], closed: bool, out: &mut Vec<Point>) {
     }
 }
 
+/// The closed outline `points` without points the sweep would take as one:
+/// none on the 1/256 grid point of the one before it, the last not on the
+/// first's.
+fn distinct_on_grid_into(points: &[Point], out: &mut Vec<Point>) {
+    let grid = |p: Point| ((p.x * 256.0).round(), (p.y * 256.0).round());
+    out.clear();
+    for &p in points {
+        if out.last().is_none_or(|&q| grid(q) != grid(p)) {
+            out.push(p);
+        }
+    }
+    while out.len() > 1 && grid(out[0]) == grid(out[out.len() - 1]) {
+        out.pop();
+    }
+}
+
 /// Whether each of `subpaths` fills as a fan of its own: every one convex,
 /// and no two whose bounds meet (a few of them; many go the general way).
 fn fans(subpaths: &[Subpath], ring: &mut Vec<Point>) -> bool {
@@ -4905,24 +4921,17 @@ fn star_fan(ring: &mut Vec<Point>, tris: &mut Vec<[u32; 3]>) -> bool {
     true
 }
 
-/// Triangulate the filled outline `cmds` (non-zero), whatever its shape:
-/// resolved into loops that never cross, holes among them, its curves
-/// flattened within `tolerance` ([`boolean`](crate::path::boolean)), and cut
+/// Triangulate the filled outline flattened into `subpaths` (non-zero),
+/// whatever its shape: resolved into loops that never cross, holes among
+/// them ([`boolean`](crate::path::boolean)), and cut
 /// into monotone pieces by a sweep ([`Monotone`](crate::path::Monotone)).
 /// The fringe (none where `fringe` is zero) is a device pixel wide and
 /// centered on every loop, as a convex fill's is; where moving the corners
 /// half of it in would fold a triangle (a part thinner than `fringe`, the
 /// pixel at the bucket's lowest scale), the fill keeps its outline and the
 /// fringe lies all outside it.
-fn fill_general(
-    cmds: &[PathCmd],
-    subpaths: &[Subpath],
-    tolerance: f32,
-    fringe: f32,
-    scratch: &mut GeneralFill,
-    out: &mut Emit,
-) {
-    use crate::path::{BoolOp, FillRule, boolean};
+fn fill_general(subpaths: &[Subpath], fringe: f32, scratch: &mut GeneralFill, out: &mut Emit) {
+    use crate::path::union_of_lines;
     let GeneralFill {
         points,
         loops,
@@ -4940,21 +4949,14 @@ fn fill_general(
     if let [sub] = subpaths {
         points.clear();
         loops.clear();
-        distinct_into(&sub.points, true, points);
+        distinct_on_grid_into(&sub.points, points);
         if points.len() >= 3 {
             loops.push(0..points.len());
             swept = star_fan(points, tris) || monotone.triangulate(points, loops, tris);
         }
     }
     if !swept {
-        let resolved = boolean(
-            cmds,
-            FillRule::NonZero,
-            &[],
-            FillRule::NonZero,
-            BoolOp::Union,
-            tolerance,
-        );
+        let resolved = union_of_lines(subpaths.iter().map(|s| s.points.as_slice()));
         resolve_loops(&resolved, points, loops);
     }
     if loops.is_empty() {

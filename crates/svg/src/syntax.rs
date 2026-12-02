@@ -117,9 +117,7 @@ impl<'a> Stream<'a> {
                 i = j;
             }
         }
-        let text = std::str::from_utf8(&s[start..i]).ok()?;
-        let v: f64 = text.parse().ok()?;
-        let v = v as f32;
+        let v = decimal(&s[start..i])? as f32;
         if !v.is_finite() {
             return None;
         }
@@ -479,6 +477,59 @@ pub(crate) fn parse_iri(s: &str) -> Option<&str> {
     s.trim().strip_prefix('#')
 }
 
+/// The value of `text`, an SVG/CSS number already lexed: exactly, as the
+/// standard library reads it, but without its general path where the
+/// digits and the power of ten are both small enough to multiply exactly.
+fn decimal(text: &[u8]) -> Option<f64> {
+    /// Powers of ten an `f64` holds exactly.
+    const POW10: [f64; 23] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+    ];
+    let (negative, body) = match text.first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let mut mantissa = 0u64;
+    let mut digits = 0;
+    let mut exp = 0i32;
+    let mut i = 0;
+    let mut fraction = false;
+    while i < body.len() {
+        match body[i] {
+            d @ b'0'..=b'9' => {
+                if digits < 19 {
+                    mantissa = mantissa * 10 + u64::from(d - b'0');
+                    if mantissa > 0 {
+                        digits += 1;
+                    }
+                    if fraction {
+                        exp -= 1;
+                    }
+                } else if !fraction {
+                    exp += 1;
+                }
+            }
+            b'.' => fraction = true,
+            _ => break,
+        }
+        i += 1;
+    }
+    let exact = digits < 19 && mantissa < 1 << 53;
+    if i < body.len() || !exact || !(-22..=22).contains(&exp) {
+        // An exponent, or too many digits: the general reader.
+        return std::str::from_utf8(text).ok()?.parse().ok();
+    }
+    let m = mantissa as f64;
+    let v = if exp < 0 {
+        m / POW10[(-exp) as usize]
+    } else {
+        m * POW10[exp as usize]
+    };
+    Some(if negative { -v } else { v })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +542,44 @@ mod tests {
         assert_eq!(st.parse_number(), Some(-200.0));
         let l = st.parse_length().unwrap();
         assert_eq!((l.n, l.unit), (1.0, Unit::Em));
+    }
+
+    #[test]
+    fn numbers_read_exactly_as_the_standard_library_reads_them() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut cases: Vec<String> = [
+            "0",
+            "-0",
+            "+5",
+            ".5",
+            "5.",
+            "0.1",
+            "0.3",
+            "123456789012345678",
+            "1234567890123456789",
+            "9007199254740993",
+            "0.000000000000000000000001",
+            "1e5",
+            "-2.5e-3",
+            "3.14159265358979",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for _ in 0..20_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let int = state % 100_000;
+            let frac = (state >> 20) % 10_000_000;
+            let zeros = ((state >> 50) % 6) as usize;
+            let sign = if state >> 63 == 1 { "-" } else { "" };
+            cases.push(format!("{sign}{int}.{}{frac}", "0".repeat(zeros)));
+        }
+        for c in &cases {
+            let want: f64 = c.parse().unwrap();
+            assert_eq!(decimal(c.as_bytes()), Some(want), "{c}");
+        }
     }
 
     #[test]
