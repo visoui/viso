@@ -593,39 +593,51 @@ impl Tree {
     pub fn parse(text: &str) -> Result<Tree, ParseError> {
         let doc = crate::xml::parse(text)?;
         let sd = crate::style::StyledDoc::new(doc);
-        crate::convert::convert_doc(&sd)
+        let mut budget = crate::convert::Budget::FULL;
+        crate::convert::convert_doc_within(&sd, &mut budget, None)
     }
 
     /// [`parse`](Self::parse) over UTF-8 bytes (a leading BOM is skipped),
     /// or over an SVGZ's gzip stream of them.
     pub fn from_data(data: &[u8]) -> Result<Tree, ParseError> {
-        let inflated;
-        let data = if crate::gzip::is_gzip(data) {
-            inflated = crate::gzip::inflate(data).ok_or(ParseError::Gzip)?;
-            &inflated[..]
-        } else {
-            data
-        };
-        let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-        Tree::parse(std::str::from_utf8(data).map_err(|_| ParseError::NotUtf8)?)
+        Tree::from_data_with(data, None)
     }
 
-    /// [`from_data`](Self::from_data) spending `budget`, left with what it
-    /// did not spend: a document nested in another shares its budget.
+    /// [`from_data`](Self::from_data), its external resources (an
+    /// `<image href="photo.png">`, a `<use href="icons.svg#star">`) read
+    /// through `resources`; without it only `data:` URLs and the document's
+    /// own elements are read.
+    pub fn from_data_with(
+        data: &[u8],
+        resources: Option<&dyn crate::Resources>,
+    ) -> Result<Tree, ParseError> {
+        let mut budget = crate::convert::Budget::FULL;
+        Tree::from_data_within(data, &mut budget, resources)
+    }
+
+    /// [`from_data_with`](Self::from_data_with) spending `budget`, left with
+    /// what it did not spend: a document nested in another shares its budget.
     pub(crate) fn from_data_within(
         data: &[u8],
         budget: &mut crate::convert::Budget,
+        resources: Option<&dyn crate::Resources>,
     ) -> Result<Tree, ParseError> {
-        let inflated;
-        let data = if crate::gzip::is_gzip(data) {
-            inflated = crate::gzip::inflate(data).ok_or(ParseError::Gzip)?;
-            &inflated[..]
-        } else {
-            data
-        };
-        let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-        let text = std::str::from_utf8(data).map_err(|_| ParseError::NotUtf8)?;
-        let sd = crate::style::StyledDoc::new(crate::xml::parse(text)?);
-        crate::convert::convert_doc_within(&sd, budget)
+        let sd = styled(data)?;
+        crate::convert::convert_doc_within(&sd, budget, resources)
     }
+}
+
+/// `data`, UTF-8 or an SVGZ's gzip stream of it (a leading BOM skipped),
+/// read and styled.
+pub(crate) fn styled(data: &[u8]) -> Result<crate::style::StyledDoc, ParseError> {
+    let inflated;
+    let data = if crate::gzip::is_gzip(data) {
+        inflated = crate::gzip::inflate(data).ok_or(ParseError::Gzip)?;
+        &inflated[..]
+    } else {
+        data
+    };
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
+    let text = std::str::from_utf8(data).map_err(|_| ParseError::NotUtf8)?;
+    Ok(crate::style::StyledDoc::new(crate::xml::parse(text)?))
 }

@@ -13,7 +13,8 @@
 //! `<switch>` are expanded, units and percentages are resolved, and paint
 //! servers, clip paths, masks, markers and filters are in the referencing
 //! element's user space. An SVGZ (the document gzipped) is inflated first.
-//! Not supported: `<text>`, external (non-`data:`) resources.
+//! External resources (`<image href>`, a `<use>` of another file) are read
+//! through the host's [`Resources`] ([`parse_with`]). Not supported: `<text>`.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
@@ -51,6 +52,31 @@ impl fmt::Display for SvgError {
 }
 
 impl std::error::Error for SvgError {}
+
+/// Where an SVG's external resources come from: the bytes of an
+/// `<image href="photo.png">` and of the document a
+/// `<use href="icons.svg#star">` reads, which the host reads (the parse does
+/// no IO). A closure `Fn(&str) -> Option<Vec<u8>>` is one.
+pub trait Resources {
+    /// The bytes `href` names, as the document wrote it, or `None` for one
+    /// not to read.
+    fn fetch(&self, href: &str) -> Option<Vec<u8>>;
+}
+
+impl<F: Fn(&str) -> Option<Vec<u8>>> Resources for F {
+    fn fetch(&self, href: &str) -> Option<Vec<u8>> {
+        self(href)
+    }
+}
+
+/// [`parse`], its external resources read through `resources`.
+///
+/// # Errors
+///
+/// Bytes that are not a valid SVG document.
+pub fn parse_with(bytes: &[u8], resources: &dyn Resources) -> Result<tree::Tree, SvgError> {
+    tree::Tree::from_data_with(bytes, Some(resources)).map_err(|e| SvgError::Parse(e.to_string()))
+}
 
 /// Parse SVG `bytes` into its normalized [`tree::Tree`].
 ///

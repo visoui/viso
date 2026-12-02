@@ -367,10 +367,17 @@ pub(crate) fn decode(
         Some((_, AssetKind::Raster)) => {
             raster(viso_render::asset::decode_raster_for(bytes, sampled)?)
         }
+        // An SVG reads the images and documents it names by relative URL from
+        // `dir`, as a model reads its buffers.
         #[cfg(not(viso_converted_svg))]
-        Some((_, AssetKind::Vector)) => viso_render::svg::parse_svg(bytes)
-            .map(|scene| AssetPayload::Vector(Arc::new(scene.into_vector())))
-            .map_err(|error| AssetError::Decode(error.to_string())),
+        Some((_, AssetKind::Vector)) => {
+            let resolve = |href: &str| -> Option<Vec<u8>> {
+                Some(read(&dir?.join(relative(href)?)).ok()?.to_vec())
+            };
+            viso_render::svg::parse_svg_with(bytes, &resolve)
+                .map(|scene| AssetPayload::Vector(Arc::new(scene.into_vector())))
+                .map_err(|error| AssetError::Decode(error.to_string()))
+        }
         Some((_, AssetKind::Model)) => decode_model(bytes, dir).map(AssetPayload::Model),
         #[cfg(any(viso_converted_rasters, viso_converted_svg))]
         Some(_) => Err(AssetError::Decode(
@@ -378,6 +385,20 @@ pub(crate) fn decode(
         )),
         None => Err(AssetError::Format),
     }
+}
+
+/// `href` as a path below the document's directory: a relative URL with no
+/// scheme, query or step up; `None` for any other (a web URL, an absolute
+/// path), which is not read.
+#[cfg(not(viso_converted_svg))]
+fn relative(href: &str) -> Option<&Path> {
+    let path = href.split(['?', '#']).next()?;
+    let path = Path::new(path);
+    let plain = !href.contains(':')
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    (plain && !path.as_os_str().is_empty()).then_some(path)
 }
 
 /// How far a model's stand-in strays from it at most, as a share of its
@@ -1008,6 +1029,25 @@ mod tests {
         match store.content_payload(node) {
             Some(Content::Asset { draw, natural, .. }) => (draw.clone(), [natural.x, natural.y]),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[cfg(not(viso_converted_svg))]
+    #[test]
+    fn an_svg_reads_only_files_below_its_directory() {
+        assert_eq!(
+            relative("icons/star.svg"),
+            Some(Path::new("icons/star.svg"))
+        );
+        assert_eq!(relative("photo.png?v=2"), Some(Path::new("photo.png")));
+        for href in [
+            "../secret.png",
+            "/etc/passwd",
+            "https://example.com/a.png",
+            "a/../../b",
+            "",
+        ] {
+            assert_eq!(relative(href), None, "{href}");
         }
     }
 

@@ -52,7 +52,7 @@ use crate::asset::{
     AssetBytes, AssetError, AssetFormat, AssetKind, DecodedAsset, RasterImage, decode_raster_asset,
 };
 
-pub use viso_svg::{SvgError, tree};
+pub use viso_svg::{Resources, SvgError, tree};
 
 /// A parsed SVG document lowered to a retained primitive scene.
 ///
@@ -160,6 +160,19 @@ pub fn parse_svg(bytes: &[u8]) -> Result<SvgScene, SvgError> {
     Ok(SvgAnimation::parse(bytes)?.scene_at(0.0))
 }
 
+/// [`parse_svg`], the document's external resources (an `<image href>`, a
+/// `<use>` of another file) read through the host's `resources`.
+///
+/// # Errors
+///
+/// Bytes that are not a valid SVG document.
+pub fn parse_svg_with(
+    bytes: &[u8],
+    resources: &dyn viso_svg::Resources,
+) -> Result<SvgScene, SvgError> {
+    Ok(SvgAnimation::parse_with(bytes, resources)?.scene_at(0.0))
+}
+
 /// A parsed SVG document whose SMIL animations play: parsed once, lowered
 /// at any time ([`scene_at`](Self::scene_at)) with every animation sampled
 /// there, so a frame clock drives it without parsing again.
@@ -241,7 +254,24 @@ impl SvgAnimation {
     ///
     /// Bytes that are not a valid SVG document.
     pub fn parse(bytes: &[u8]) -> Result<SvgAnimation, SvgError> {
-        let tree = viso_svg::parse(bytes)?;
+        Ok(SvgAnimation::of(viso_svg::parse(bytes)?))
+    }
+
+    /// [`parse`](Self::parse), the document's external resources read
+    /// through the host's `resources`.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are not a valid SVG document.
+    pub fn parse_with(
+        bytes: &[u8],
+        resources: &dyn viso_svg::Resources,
+    ) -> Result<SvgAnimation, SvgError> {
+        Ok(SvgAnimation::of(viso_svg::parse_with(bytes, resources)?))
+    }
+
+    /// `tree`, its animations kept.
+    fn of(tree: tree::Tree) -> SvgAnimation {
         let mut end: Option<f32> = None;
         visit_groups(&tree.root, &mut |g| {
             for a in &g.animations {
@@ -249,11 +279,11 @@ impl SvgAnimation {
                 end = Some(end.map_or(e, |x: f32| x.max(e)));
             }
         });
-        Ok(SvgAnimation {
+        SvgAnimation {
             tree,
             end,
             decoded: Arc::default(),
-        })
+        }
     }
 
     /// Whether it animates at all.

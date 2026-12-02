@@ -104,6 +104,10 @@ pub(crate) struct Converter<'a> {
     /// Geometry attributes read as other values: an animation's, while its
     /// outlines are built.
     overrides: Vec<(NodeId, String, String)>,
+    /// Where external resources come from.
+    resources: Option<&'a dyn crate::Resources>,
+    /// The documents external `<use>`s read, by file, each read once.
+    fetched: Vec<(String, Option<std::rc::Rc<StyledDoc>>)>,
 }
 
 /// The transform mapping the unit square onto `r`.
@@ -111,14 +115,14 @@ pub(crate) fn bbox_transform(r: Rect) -> Affine2 {
     Affine2::new(r.w, 0.0, 0.0, r.h, r.x, r.y)
 }
 
-/// Convert a styled document into a render tree.
-pub(crate) fn convert_doc(sd: &StyledDoc) -> Result<Tree, ParseError> {
-    let mut budget = Budget::FULL;
-    convert_doc_within(sd, &mut budget)
-}
-
-/// [`convert_doc`] spending `budget`, left with what it did not spend.
-pub(crate) fn convert_doc_within(sd: &StyledDoc, budget: &mut Budget) -> Result<Tree, ParseError> {
+/// Convert a styled document into a render tree, spending `budget`, left
+/// with what it did not spend, its external resources read through
+/// `resources`.
+pub(crate) fn convert_doc_within(
+    sd: &StyledDoc,
+    budget: &mut Budget,
+    resources: Option<&dyn crate::Resources>,
+) -> Result<Tree, ParseError> {
     let root = sd.doc.root;
     if sd.doc.element_name(root) != Some("svg") {
         return Err(ParseError::NotSvg);
@@ -169,6 +173,8 @@ pub(crate) fn convert_doc_within(sd: &StyledDoc, budget: &mut Budget) -> Result<
         stack: Vec::new(),
         budget: *budget,
         overrides: Vec::new(),
+        resources,
+        fetched: Vec::new(),
     };
     let mut out = Vec::new();
     c.with_group(root, &st, Affine2::IDENTITY, &mut out, |c, st, kids| {
@@ -671,6 +677,7 @@ impl<'a> Converter<'a> {
 
     fn convert_use(&mut self, node: NodeId, st: &State, out: &mut Vec<Node>) {
         let Some(target) = self.sd.href(node) else {
+            self.convert_external_use(node, st, out);
             return;
         };
         if !self.can_expand(target) || self.is_ancestor(target, node) {
@@ -729,6 +736,106 @@ impl<'a> Converter<'a> {
         self.stack.pop();
     }
 
+    /// An external resource `href` names, as an image's data, its kind
+    /// sniffed: read through the host's resources and charged to the data
+    /// budget.
+    fn fetch_image(&mut self, href: &str) -> Option<crate::data_url::DataUrl> {
+        let bytes = self.fetch(href)?;
+        let mime = if bytes.trim_ascii_start().starts_with(b"<") || crate::gzip::is_gzip(&bytes) {
+            "image/svg+xml"
+        } else {
+            ""
+        };
+        Some(crate::data_url::DataUrl {
+            mime: mime.to_string(),
+            bytes,
+        })
+    }
+
+    /// The bytes the host's resources give for `href`, charged to the data
+    /// budget; `None` past it, without resources, or for one they lack.
+    fn fetch(&mut self, href: &str) -> Option<Vec<u8>> {
+        let bytes = self.resources?.fetch(href.trim())?;
+        if bytes.len() > self.budget.data {
+            return None;
+        }
+        self.budget.data -= bytes.len();
+        Some(bytes)
+    }
+
+    /// A `<use>` of an element in another document (`icons.svg#star`): the
+    /// document read through the host's resources, once, and the element
+    /// converted from it in place of the `<use>`.
+    fn convert_external_use(&mut self, node: NodeId, st: &State, out: &mut Vec<Node>) {
+        let Some(href) = self.attr(node, "href") else {
+            return;
+        };
+        let Some((file, id)) = href.trim().split_once('#') else {
+            return;
+        };
+        if file.is_empty() || id.is_empty() || self.resources.is_none() {
+            return;
+        }
+        let doc = match self.fetched.iter().find(|(f, _)| f == file) {
+            Some((_, doc)) => doc.clone(),
+            None => {
+                let doc = self
+                    .fetch(file)
+                    .and_then(|bytes| crate::tree::styled(&bytes).ok())
+                    .map(std::rc::Rc::new);
+                self.fetched.push((file.to_string(), doc.clone()));
+                doc
+            }
+        };
+        let Some(doc) = doc else {
+            return;
+        };
+        let Some(target) = doc.by_id(id) else {
+            return;
+        };
+        let Some(tname) = doc.doc.element_name(target) else {
+            return;
+        };
+        if st.in_clip && !is_shape(tname) {
+            return;
+        }
+        let x = self.length(node, "x", st, Axis::X, Length::ZERO);
+        let y = self.length(node, "y", st, Axis::Y, Length::ZERO);
+        let size = [
+            self.opt_length(node, "width", st, Axis::X),
+            self.opt_length(node, "height", st, Axis::Y),
+        ];
+        self.with_group(node, st, Affine2::translate(x, y), out, |c, st, kids| {
+            let mut other = Converter {
+                sd: &doc,
+                stack: vec![target],
+                budget: c.budget,
+                overrides: Vec::new(),
+                resources: c.resources,
+                fetched: Vec::new(),
+            };
+            match tname {
+                "symbol" => {
+                    let style = Style::compute(&st.style, &doc, target);
+                    if style.display {
+                        let sst = State {
+                            style,
+                            ..st.clone()
+                        };
+                        let full = Length::new(100.0, Unit::Percent);
+                        let w = size[0]
+                            .unwrap_or_else(|| other.length(target, "width", st, Axis::X, full));
+                        let h = size[1]
+                            .unwrap_or_else(|| other.length(target, "height", st, Axis::Y, full));
+                        other.viewport_element(target, &sst, Rect::new(0.0, 0.0, w, h), kids);
+                    }
+                }
+                _ => other.convert_element(target, st, kids),
+            }
+            c.budget = other.budget;
+        });
+    }
+
     fn is_ancestor(&self, a: NodeId, mut n: NodeId) -> bool {
         while let Some(p) = self.sd.doc.nodes[n].parent {
             if p == a {
@@ -751,7 +858,7 @@ impl<'a> Converter<'a> {
             return;
         }
         self.budget.data -= href.len();
-        let Some(data) = crate::data_url::decode(href) else {
+        let Some(data) = crate::data_url::decode(href).or_else(|| self.fetch_image(href)) else {
             return;
         };
         let x = self.length(node, "x", st, Axis::X, Length::ZERO);
@@ -763,7 +870,8 @@ impl<'a> Converter<'a> {
 
         if data.mime.contains("svg") || data.bytes.trim_ascii_start().starts_with(b"<") {
             // Nested SVG documents are fully converted and inlined.
-            let Ok(tree) = Tree::from_data_within(&data.bytes, &mut self.budget) else {
+            let Ok(tree) = Tree::from_data_within(&data.bytes, &mut self.budget, self.resources)
+            else {
                 return;
             };
             let (iw, ih) = tree.size;
@@ -1267,11 +1375,64 @@ mod tests {
 
     /// The paths `outer` draws within `budget`, and the budget left.
     fn drawn(outer: &str, mut budget: Budget) -> (usize, Budget) {
-        let tree = Tree::from_data_within(outer.as_bytes(), &mut budget).unwrap();
+        let tree = Tree::from_data_within(outer.as_bytes(), &mut budget, None).unwrap();
         let mut paths = 0;
         tree.root
             .for_each_path(&Affine2::IDENTITY, &mut |_, _| paths += 1);
         (paths, budget)
+    }
+
+    /// The paths and images `tree` draws, and the bounds of its paths.
+    fn contents(tree: &Tree) -> (usize, usize, Rect) {
+        fn images(g: &Group) -> usize {
+            g.children
+                .iter()
+                .map(|n| match n {
+                    Node::Group(g) => images(g),
+                    Node::Image(_) => 1,
+                    Node::Path(_) => 0,
+                })
+                .sum()
+        }
+        let (mut paths, mut bounds) = (0, None::<Rect>);
+        tree.root.for_each_path(&Affine2::IDENTITY, &mut |p, ts| {
+            paths += 1;
+            let b = p.data.bounds_with(ts).unwrap_or_default();
+            bounds = Some(bounds.map_or(b, |a| a.union(b)));
+        });
+        (paths, images(&tree.root), bounds.unwrap_or_default())
+    }
+
+    #[test]
+    fn external_resources_are_read_through_the_hosts_resources() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x04\0\0\0\x02\x08\x06\0\0\0".to_vec();
+        let icons = b"<svg xmlns='http://www.w3.org/2000/svg'><defs>\
+            <symbol id='star' viewBox='0 0 10 10'><rect width='10' height='10'/></symbol>\
+            <rect id='dot' width='2' height='2'/></defs></svg>"
+            .to_vec();
+        let fetch = |href: &str| match href {
+            "photo.png" => Some(png.clone()),
+            "icons.svg" => Some(icons.clone()),
+            _ => None,
+        };
+        let doc = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <image href="photo.png" width="4" height="2"/>
+            <use href="icons.svg#star" x="50" y="50" width="20" height="20"/>
+            <use href="icons.svg#dot" x="10" y="80"/>
+            <use href="icons.svg#none"/>
+            <use href="missing.svg#star"/>
+        </svg>"#;
+        let tree = Tree::from_data_with(doc, Some(&fetch)).unwrap();
+        let (paths, images, bounds) = contents(&tree);
+        assert_eq!(
+            (paths, images),
+            (2, 1),
+            "the symbol, the rect and the image"
+        );
+        assert_eq!(bounds, Rect::new(10.0, 50.0, 60.0, 32.0));
+        // Without resources only the document's own elements are read.
+        let tree = Tree::from_data(doc).unwrap();
+        assert_eq!(contents(&tree).0 + contents(&tree).1, 0);
     }
 
     #[test]
