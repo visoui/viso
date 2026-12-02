@@ -1,6 +1,7 @@
-//! The SVG filters the layers draw, rendered on the Metal device (macOS, or
-//! the iOS simulator) and compared with the headless reference. The shapes
-//! have no antialiased edge, so what differs is the filter's.
+//! SVG paints and the filters the layers draw, rendered on the Metal device
+//! (macOS, or the iOS simulator) and compared with the headless reference.
+//! The shapes have no antialiased edge, so what differs is the paint's or
+//! the filter's.
 
 #![cfg(target_vendor = "apple")]
 
@@ -130,6 +131,50 @@ fn the_layer_filters_match_on_metal() {
         let (mean, off) = apart(&on_metal, &on_cpu, 8);
         // A map one step apart moves a pixel across an edge now and then.
         let most = if name == "displaced" { 0.02 } else { 0.002 };
+        assert!(mean < 0.3 && off < most, "{name}: mean {mean}, {off} off");
+    }
+}
+
+#[test]
+fn the_radial_gradients_match_on_metal() {
+    let cases = [
+        (
+            "focused",
+            "cx=\"50\" cy=\"50\" r=\"40\" fx=\"70\" fy=\"40\"",
+        ),
+        (
+            "start circle",
+            "cx=\"50\" cy=\"50\" r=\"40\" fx=\"45\" fy=\"55\" fr=\"15\"",
+        ),
+        ("wider start", "cx=\"50\" cy=\"50\" r=\"20\" fr=\"45\""),
+        ("cone", "cx=\"30\" cy=\"30\" r=\"20\" fx=\"80\" fy=\"70\""),
+        (
+            "skewed ellipse",
+            "cx=\"50\" cy=\"50\" r=\"30\" fx=\"60\" gradientTransform=\"translate(50 50) skewX(25) scale(1.4 0.6) translate(-50 -50)\"",
+        ),
+        (
+            "repeated",
+            "cx=\"50\" cy=\"50\" r=\"15\" fx=\"55\" fy=\"45\" fr=\"4\" spreadMethod=\"reflect\"",
+        ),
+    ];
+    let mut metal = MetalBackend::new();
+    for (name, attrs) in cases {
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\
+             <radialGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" {attrs}>\
+             <stop offset=\"0\" stop-color=\"#fe4\"/><stop offset=\"0.5\" stop-color=\"#d24\"/>\
+             <stop offset=\"1\" stop-color=\"#26c\"/></radialGradient>\
+             <rect x=\"0\" y=\"0\" width=\"100\" height=\"100\" fill=\"url(#g)\"/></svg>"
+        )
+        .into_bytes();
+        let target = draw(&mut metal, &svg);
+        let on_metal = metal.read_texture(target);
+        let mut cpu = CpuRaster::new();
+        let target = draw(&mut cpu, &svg);
+        let on_cpu = cpu.read_texture(target);
+        let (mean, off) = apart(&on_metal, &on_cpu, 8);
+        // A cone's edge is hard: a sample on it may fall either way.
+        let most = if name == "cone" { 0.01 } else { 0.002 };
         assert!(mean < 0.3 && off < most, "{name}: mean {mean}, {off} off");
     }
 }

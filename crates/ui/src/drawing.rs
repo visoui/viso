@@ -201,19 +201,14 @@ impl Map {
         stroke
     }
 
-    /// A gradient paint placed: its points mapped, a radial ramp's radius
-    /// and a sweep's start as they are.
+    /// The placement as a map.
+    fn affine(self) -> viso_math::Affine2 {
+        viso_math::Affine2::new(self.sx, 0.0, 0.0, self.sy, self.ox, self.oy)
+    }
+
+    /// A gradient paint placed: stretched as the drawing is.
     fn paint(self, p: &GradientPaint) -> GradientPaint {
-        let p1 = match p.kind {
-            GradientKind::Linear => self.point(p.p1),
-            GradientKind::Radial => Point::new(p.p1.x * self.sx.abs(), p.p1.y),
-            GradientKind::Sweep => p.p1,
-        };
-        GradientPaint {
-            p0: self.point(p.p0),
-            p1,
-            ..p.clone()
-        }
+        p.placed(&self.affine())
     }
 
     fn primitive(self, p: &Primitive) -> Option<Primitive> {
@@ -235,12 +230,20 @@ impl Map {
                 ..*image
             }),
             Primitive::Gradient(g) => {
-                // A radial ramp's radius and a sweep's angle are lengths and
-                // turns, not points.
+                // The ramp carried as a paint's is, but a rect's radial ramp
+                // stays a circle, its radius stretched by the mean.
                 let p1 = match g.kind {
-                    GradientKind::Linear => self.point(g.p1),
-                    GradientKind::Radial => Point::new(g.p1.x * self.sx.abs(), g.p1.y),
-                    GradientKind::Sweep => g.p1,
+                    GradientKind::Radial => {
+                        Point::new(g.p1.x * (self.sx * self.sy).abs().sqrt(), g.p1.y)
+                    }
+                    kind => {
+                        GradientPaint {
+                            kind,
+                            ..GradientPaint::linear(g.p0, g.p1, Vec::new())
+                        }
+                        .placed(&self.affine())
+                        .p1
+                    }
                 };
                 Primitive::Gradient(Gradient {
                     rect: self.rect(g.rect),

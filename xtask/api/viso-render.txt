@@ -307,8 +307,10 @@ impl GradientLutAtlas :: pub fn texture(&self) -> TextureId
 impl GradientPaint :: pub fn linear(p0: Point, p1: Point, stops: Vec<GradientStop>) -> Self
 impl GradientPaint :: pub fn mean(&self, alpha: f32) -> Rgba
 impl GradientPaint :: pub fn over(&self, rect: Rect, alpha: f32) -> Gradient
+impl GradientPaint :: pub fn placed(&self, m: &Affine2) -> GradientPaint
 impl GradientPaint :: pub fn radial(center: Point, radius: f32, stops: Vec<GradientStop>) -> Self
 impl GradientPaint :: pub fn sweep(center: Point, start: f32, stops: Vec<GradientStop>) -> Self
+impl GradientPaint :: pub fn t_at(&self, p: Point) -> Option<f32>
 impl GradientStore :: pub fn begin_frame(&mut self)
 impl GradientStore :: pub fn finish_frame(&mut self) -> bool
 impl GradientStore :: pub fn get(&self, id: GeometryId) -> Option<&GradientEntry>
@@ -604,6 +606,8 @@ impl QualityGovernor :: pub fn p90(&self) -> Option<f32>
 impl QualityGovernor :: pub fn quality(&self) -> Quality
 impl QualityGovernor :: pub fn record(&mut self, work_ms: f32) -> bool
 impl QualityGovernor :: pub fn render_scale(&self) -> f32
+impl RadialShape :: pub const CIRCLE: RadialShape = RadialShape
+impl RadialShape :: pub const fn focused(focus: Point, radius: f32) -> RadialShape
 impl ReasonSet :: pub const EMPTY: ReasonSet = ReasonSet(0)
 impl ReasonSet :: pub fn bits(self) -> u8
 impl ReasonSet :: pub fn contains(self, reason: LayerReason) -> bool
@@ -1982,6 +1986,7 @@ pub struct GradientInstance :: pub color0: [f32; 4]
 pub struct GradientInstance :: pub color1: [f32; 4]
 pub struct GradientInstance :: pub cover: [f32; 4]
 pub struct GradientInstance :: pub extend: u32
+pub struct GradientInstance :: pub frame: [f32; 4]
 pub struct GradientInstance :: pub kind: u32
 pub struct GradientInstance :: pub lut_v: f32
 pub struct GradientInstance :: pub mask: [f32; 4]
@@ -1997,6 +2002,7 @@ pub struct GradientPaint :: pub interp: InterpolationSpace
 pub struct GradientPaint :: pub kind: GradientKind
 pub struct GradientPaint :: pub p0: Point
 pub struct GradientPaint :: pub p1: Point
+pub struct GradientPaint :: pub radial: Option<RadialShape>
 pub struct GradientPaint :: pub stops: Vec<GradientStop>
 pub struct GradientStop
 pub struct GradientStop :: pub color: Rgba
@@ -2600,6 +2606,10 @@ pub struct QuadInstance :: pub radius: f32
 pub struct QuadInstance :: pub rect_pos: [f32; 2]
 pub struct QuadInstance :: pub rect_size: [f32; 2]
 pub struct QualityGovernor
+pub struct RadialShape
+pub struct RadialShape :: pub axes: Mat2
+pub struct RadialShape :: pub focus: Point
+pub struct RadialShape :: pub focus_radius: f32
 pub struct Range
 pub struct Range :: pub len: usize
 pub struct Range :: pub start: usize

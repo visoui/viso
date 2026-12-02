@@ -191,6 +191,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask_radius", F4),
             ("cover", F4),
             ("mask_shape", F1),
+            ("frame", F4),
         ],
         BuiltinShader::Path | BuiltinShader::Mesh => {
             &[("pos", F2), ("color", F4), ("edge", F1), ("extrude", F2)]
@@ -1888,6 +1889,7 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let (kind, extend, points, lut_v, use_lut) =
         (i.u1(1), i.u1(2) & 0xff, i.f4(3), i.f1(4), i.u1(5));
     let (g0, g1) = ([points[0], points[1]], [points[2], points[3]]);
+    let frame = i.f4(12);
     let (color0, color1) = (i.f4(6), i.f4(7));
     let (mask, radius, shape) = (i.f4(8), i.f4(9), i.f1(11));
     let (mask_pos, mask_size) = ([mask[0], mask[1]], [mask[2], mask[3]]);
@@ -1946,7 +1948,11 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
                 *px = [0.0; 4];
                 continue;
             }
-            let u = gradient_extend(extend, gradient_t(kind, p, g0, g1));
+            let Some(t) = gradient_t(kind, p, g0, g1, frame) else {
+                *px = [0.0; 4];
+                continue;
+            };
+            let u = gradient_extend(extend, t);
             let g = match &lut {
                 Some((tex, samp)) => sample(tex, samp, u, lut_v),
                 None => std::array::from_fn(|c| color0[c] + (color1[c] - color0[c]) * u),
@@ -2144,25 +2150,56 @@ impl LineTriangle {
     }
 }
 
-/// The raw gradient parameter before extend wrapping. Linear: the sample
-/// projected onto `p0 → p1`, `[0, 1]` at the endpoints. Radial: distance from
-/// `p0` over the radius `g1.x`. Sweep: the angle around `p0` past the start
-/// angle `g1.x`, as a fraction of a turn.
-fn gradient_t(kind: u32, p: [f32; 2], g0: [f32; 2], g1: [f32; 2]) -> f32 {
+/// The raw gradient parameter before extend wrapping, `None` where the ramp
+/// does not reach. Linear: the sample projected onto `p0 → p1`, `[0, 1]` at
+/// the endpoints. Radial: the circle through the sample, its offset from the
+/// start circle's center `p0` taken by `frame` to where the end circle is the
+/// unit circle `g1.x` along +x, the start circle's radius `g1.y`. Sweep: the
+/// angle around `p0` past the start angle `g1.x`, as a fraction of a turn.
+fn gradient_t(kind: u32, p: [f32; 2], g0: [f32; 2], g1: [f32; 2], frame: [f32; 4]) -> Option<f32> {
     if kind == 1 {
-        let r = g1[0].max(1e-6);
-        let dx = p[0] - g0[0];
-        let dy = p[1] - g0[1];
-        return (dx * dx + dy * dy).sqrt() / r;
+        let (dx, dy) = (p[0] - g0[0], p[1] - g0[1]);
+        let q = [frame[0] * dx + frame[2] * dy, frame[1] * dx + frame[3] * dy];
+        return gradient_conic(q, g1[0], g1[1]);
     }
     if kind == 2 {
         let ang = (p[1] - g0[1]).atan2(p[0] - g0[0]) - g1[0];
         let turn = ang * (1.0 / (2.0 * std::f32::consts::PI));
-        return turn - turn.floor();
+        return Some(turn - turn.floor());
     }
     let axis = [g1[0] - g0[0], g1[1] - g0[1]];
     let len2 = (axis[0] * axis[0] + axis[1] * axis[1]).max(1e-12);
-    ((p[0] - g0[0]) * axis[0] + (p[1] - g0[1]) * axis[1]) / len2
+    Some(((p[0] - g0[0]) * axis[0] + (p[1] - g0[1]) * axis[1]) / len2)
+}
+
+/// The largest `t` whose circle passes through `q`, in the frame where the
+/// end circle is the unit circle `d` along +x from the center of the start
+/// circle, of radius `r0`; `None` where no circle with a radius does.
+fn gradient_conic(q: [f32; 2], d: f32, r0: f32) -> Option<f32> {
+    if d == 0.0 && r0 == 0.0 {
+        return Some((q[0] * q[0] + q[1] * q[1]).sqrt());
+    }
+    let dr = 1.0 - r0;
+    let a = d * d - dr * dr;
+    let b = q[0] * d + r0 * dr;
+    let c = q[0] * q[0] + q[1] * q[1] - r0 * r0;
+    let t = if a.abs() < 1e-5 {
+        if b.abs() < 1e-12 {
+            return None;
+        }
+        c / (2.0 * b)
+    } else {
+        let disc = b * b - a * c;
+        if disc < 0.0 {
+            return None;
+        }
+        let s = disc.sqrt();
+        let w = if b < 0.0 { b - s } else { b + s };
+        let (x, y) = (w / a, if w != 0.0 { c / w } else { 0.0 });
+        let (hi, lo) = (x.max(y), x.min(y));
+        if r0 + hi * dr >= 0.0 { hi } else { lo }
+    };
+    (r0 + t * dr >= 0.0).then_some(t)
 }
 
 /// The extend mode applied to a raw parameter: 0 clamp, 1 repeat, 2 mirror

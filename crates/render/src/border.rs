@@ -12,7 +12,7 @@
 //! chords within a tenth of a device pixel of it. The renderer keeps each
 //! strip for as long as the border and its size stay.
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::sync::Arc;
 
 use viso_math::Insets;
@@ -20,8 +20,8 @@ use viso_math::Insets;
 use crate::cuts::{CutBytes, CutKey, Cuts, Fold};
 use crate::gradient_lut::LutKey;
 use crate::primitive::{
-    AnalyticRRect, Border, CornerShape, Corners, GradientKind, GradientPaint, LineDash, LineMesh,
-    LineVertex, MeshPlace, Rect, Rgba,
+    AnalyticRRect, Border, CornerShape, Corners, GradientPaint, LineDash, LineMesh, LineVertex,
+    MeshPlace, Point, Rect, Rgba,
 };
 
 /// How far a corner's chords may stray from its curve, in device pixels;
@@ -597,22 +597,6 @@ impl Pattern {
     }
 }
 
-/// The ramp parameter of `paint` at `p`, before its extend folds it.
-fn paint_t(paint: &GradientPaint, p: [f32; 2]) -> f32 {
-    let (dx, dy) = (p[0] - paint.p0.x, p[1] - paint.p0.y);
-    match paint.kind {
-        GradientKind::Linear => {
-            let (ax, ay) = (paint.p1.x - paint.p0.x, paint.p1.y - paint.p0.y);
-            (dx * ax + dy * ay) / (ax * ax + ay * ay).max(1e-12)
-        }
-        GradientKind::Radial => length([dx, dy]) / paint.p1.x.max(1e-6),
-        GradientKind::Sweep => {
-            let turn = (dy.atan2(dx) - paint.p1.x) / TAU;
-            turn - turn.floor()
-        }
-    }
-}
-
 /// A border's strip, in the box's points from its top-left.
 #[derive(Debug, Clone)]
 struct StripCut {
@@ -683,8 +667,13 @@ fn strip(b: &BoxBorder, scale: f32) -> StripCut {
         let vertex = |s: &Station, p: [f32; 2], extrude, across, dist| {
             let rgba = match &ramp {
                 Some((paint, lut)) => {
-                    let g = lut.sample(paint_t(paint, [p[0] + origin[0], p[1] + origin[1]]));
-                    [g.r, g.g, g.b, g.a * color.a]
+                    match paint.t_at(Point::new(p[0] + origin[0], p[1] + origin[1])) {
+                        Some(t) => {
+                            let g = lut.sample(t);
+                            [g.r, g.g, g.b, g.a * color.a]
+                        }
+                        None => [0.0; 4],
+                    }
                 }
                 None => [color.r, color.g, color.b, color.a],
             };
@@ -785,6 +774,10 @@ impl CutKey for StripKey {
         if let Some(paint) = &b.paint {
             h.add(paint.kind as u32 | (paint.extend as u32) << 4 | (paint.interp as u32) << 8);
             h.floats(&[paint.p0.x, paint.p0.y, paint.p1.x, paint.p1.y]);
+            if let Some(r) = &paint.radial {
+                h.floats(&[r.focus.x, r.focus.y, r.focus_radius]);
+                h.floats(&r.axes.v);
+            }
             for stop in &paint.stops {
                 let c = stop.color;
                 h.floats(&[stop.offset, c.r, c.g, c.b, c.a]);

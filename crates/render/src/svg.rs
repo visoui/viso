@@ -335,7 +335,7 @@ use crate::layer_filter::{Displace, LayerFilter, Turbulence};
 use crate::path::{BoolOp, FillRule, OffsetJoin, boolean, stroke_outline};
 use crate::primitive::{
     DashPattern, GradientPaint, GradientStop, ImageDraw, LayerClip, LineCap, LineJoin, Path,
-    PathCmd, PathPaint, Point, Primitive, Rgba, Stroke, StrokeAlign,
+    PathCmd, PathPaint, Point, Primitive, RadialShape, Rgba, Stroke, StrokeAlign,
 };
 use viso_gpu::{AddressMode, FilterMode, SamplerDesc, TextureId};
 use viso_math::{ExtendMode, InterpolationSpace, Srgb};
@@ -2599,41 +2599,23 @@ fn lower_paint(
             color: color(s.color),
         })
         .collect();
-    let at = |m: &svg::Affine2, x: f32, y: f32| {
-        let q = m.transform_point(svg::Vec2::new(x, y));
-        Point::new(q.x, q.y)
-    };
+    // Laid out in the gradient's own space, then carried into the world's:
+    // a skewed or stretched ramp keeps its isolines, a radial one's
+    // circles become ellipses.
     let mut lowered = match gradient {
         Gradient::Linear(g) => {
-            // The ramp's parameter is linear in world space, `t = (x - p0) · w`
-            // with `w` the gradient's axis carried by the inverse transpose,
-            // so a skewed or stretched ramp keeps its isolines.
-            let m = ts.pre_concat(&g.transform);
-            let p0 = at(&m, g.x1, g.y1);
-            let (dx, dy) = (g.x2 - g.x1, g.y2 - g.y1);
-            let len2 = dx * dx + dy * dy;
-            let inv = m.invert()?;
-            let p1 = if len2 > 0.0 {
-                let w = [
-                    (inv.a * dx + inv.b * dy) / len2,
-                    (inv.c * dx + inv.d * dy) / len2,
-                ];
-                let w2 = w[0] * w[0] + w[1] * w[1];
-                if w2 > 0.0 {
-                    Point::new(p0.x + w[0] / w2, p0.y + w[1] / w2)
-                } else {
-                    p0
-                }
-            } else {
-                p0
-            };
-            GradientPaint::linear(p0, p1, stops)
+            GradientPaint::linear(Point::new(g.x1, g.y1), Point::new(g.x2, g.y2), stops)
+                .placed(&ts.pre_concat(&g.transform))
         }
-        // A circle about the end circle's center: a focal point and a
-        // stretched ellipse draw as that circle.
         Gradient::Radial(g) => {
-            let m = ts.pre_concat(&g.transform);
-            GradientPaint::radial(at(&m, g.cx, g.cy), g.r * m.mean_scale(), stops)
+            let mut paint = GradientPaint::radial(Point::new(g.cx, g.cy), g.r, stops);
+            if (g.fx, g.fy, g.fr) != (g.cx, g.cy, 0.0) {
+                paint.radial = Some(RadialShape::focused(
+                    Point::new(g.fx - g.cx, g.fy - g.cy),
+                    g.fr,
+                ));
+            }
+            paint.placed(&ts.pre_concat(&g.transform))
         }
     };
     lowered.extend = match spread {

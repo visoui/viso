@@ -86,6 +86,7 @@ impl BorderLook {
                     p1,
                     stops,
                     interp: InterpolationSpace::LinearRgb,
+                    radial: None,
                 })
             });
         Primitive::Border(Box::new(BoxBorder {

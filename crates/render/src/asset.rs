@@ -18,10 +18,10 @@ use crate::blend::Blend;
 use crate::color_effect::ColorEffect;
 use crate::layer_filter::LayerFilter;
 use crate::primitive::{
-    GradientKind, GradientPaint, ImageDraw, LayerClip, Path, PathCmd, PathPaint, Point, Primitive,
-    Rect, Rgba,
+    GradientPaint, ImageDraw, LayerClip, Path, PathCmd, PathPaint, Point, Primitive, Rect, Rgba,
 };
 use viso_gpu::TextureId;
+use viso_math::Affine2;
 
 pub use viso_image::raster::{
     AssetError, MAX_DIMENSION, MAX_PIXELS, RasterImage, Texels, decode_raster, decode_raster_asset,
@@ -429,13 +429,7 @@ impl VectorScene {
                 PathPaint::default()
             } else {
                 let place = |g: &Arc<GradientPaint>| {
-                    let mut g = GradientPaint::clone(g);
-                    g.p0 = at(g.p0);
-                    match g.kind {
-                        GradientKind::Linear => g.p1 = at(g.p1),
-                        GradientKind::Radial => g.p1.x *= width_scale,
-                        GradientKind::Sweep => {}
-                    }
+                    let mut g = g.placed(&Affine2::new(sx, 0.0, 0.0, sy, rect.x, rect.y));
                     // The part's color carries the tint's alpha; the stops
                     // take its hue.
                     for stop in &mut g.stops {

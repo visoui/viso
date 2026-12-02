@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::blend::Blend;
 use crate::color_effect::{ColorEffect, ColorOp};
 use viso_gpu::{AddressMode, FilterMode, GpuPod, PROGRAM_TEXTURES, SamplerDesc, TextureId};
-use viso_math::{ExtendMode, InterpolationSpace};
+use viso_math::{Affine2, ExtendMode, InterpolationSpace, Mat2, Vec2};
 
 // The Quad/Image/Mesh field contracts (`quad_schema`/`image_schema`/
 // `mesh_schema`) live with the hand-written MSL in `viso-shader` (layer D);
@@ -689,7 +689,9 @@ pub enum GradientKind {
     /// `p0`→`p1` axis (`0` at `p0`, `1` at `p1`).
     Linear,
     /// A radial gradient centered at `p0` with radius `p1.x`: `t` is the
-    /// distance from the center over the radius.
+    /// distance from the center over the radius. A [`GradientPaint`]'s
+    /// [`RadialShape`] starts it from a second circle and draws its circles
+    /// out to ellipses.
     Radial,
     /// A sweep (angular/conic) gradient centered at `p0` starting at angle
     /// `p1.x` (radians): `t` is the normalized turn `[0, 1)` around the center.
@@ -803,11 +805,15 @@ impl Gradient {
             }
             _ => ([0.0; 4], [0.0; 4], 1.0),
         };
+        let (points, frame) = match self.kind {
+            GradientKind::Radial => radial_lanes(self.p0, self.p1.x, None),
+            _ => ([self.p0.x, self.p0.y, self.p1.x, self.p1.y], [0.0; 4]),
+        };
         GradientInstance {
             rect: [self.rect.x, self.rect.y, self.rect.w, self.rect.h],
             kind: self.kind.as_u32(),
             extend: extend_as_u32(self.extend),
-            points: [self.p0.x, self.p0.y, self.p1.x, self.p1.y],
+            points,
             lut_v,
             use_lut: use_lut as u32,
             color0,
@@ -816,6 +822,7 @@ impl Gradient {
             mask_radius,
             cover: [0.0; 4],
             mask_shape,
+            frame,
         }
     }
 }
@@ -2405,6 +2412,121 @@ impl PathPaint {
     }
 }
 
+/// How a [`GradientPaint`]'s radial ramp lies past its end circle: that
+/// circle drawn out to an ellipse, the ramp started from a second circle.
+///
+/// The ramp's own space has the end circle about its origin, of the
+/// paint's radius `p1.x`; `axes` takes it into the paint's space about
+/// `p0`, its columns where the own x and y axes land, so axes that stretch
+/// or skew draw ellipses. The ramp runs from the circle about `focus` of
+/// radius `focus_radius` (`t = 0`) to the end circle (`t = 1`) through the
+/// circles between and past them, a sample taking the largest `t` whose
+/// circle has a radius and passes through it: a start circle reaching past
+/// the end one draws only the cone the two span.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadialShape {
+    /// The start circle's center, from the end circle's, in the own space.
+    pub focus: Point,
+    /// The start circle's radius, in the own space.
+    pub focus_radius: f32,
+    /// The own space's axes in the paint's, column-major.
+    pub axes: Mat2,
+}
+
+impl RadialShape {
+    /// Circles as they are, the ramp starting at the center.
+    pub const CIRCLE: RadialShape = RadialShape {
+        focus: Point { x: 0.0, y: 0.0 },
+        focus_radius: 0.0,
+        axes: Mat2::IDENTITY,
+    };
+
+    /// Circles as they are, the ramp starting at the circle about `focus`
+    /// (from the end circle's center) of `radius`.
+    pub const fn focused(focus: Point, radius: f32) -> RadialShape {
+        RadialShape {
+            focus,
+            focus_radius: radius,
+            axes: Mat2::IDENTITY,
+        }
+    }
+}
+
+/// A radial ramp's [`GradientInstance`] lanes, its end circle about
+/// `center` of `radius` and lying as `shape` has it: `points`, the start
+/// circle's center in points, then the end circle's distance from it and
+/// the start circle's radius; and `frame`, column-major, taking a point's
+/// offset from that center to the frame where the end circle is the unit
+/// circle, its center along +x.
+pub(crate) fn radial_lanes(
+    center: Point,
+    radius: f32,
+    shape: Option<&RadialShape>,
+) -> ([f32; 4], [f32; 4]) {
+    let s = shape.copied().unwrap_or(RadialShape::CIRCLE);
+    let r = radius.max(1e-6);
+    let a = s.axes.v;
+    let det = s.axes.determinant();
+    if det.is_nan() || det.abs() <= 1e-12 {
+        // A flat ellipse: circles that match leave every sample uncovered.
+        return ([center.x, center.y, 0.0, 1.0], [0.0; 4]);
+    }
+    let inv = [a[3] / det, -a[1] / det, -a[2] / det, a[0] / det];
+    let (fx, fy) = (s.focus.x / r, s.focus.y / r);
+    let d = fx.hypot(fy);
+    // Turns the end circle's center, seen from the start circle's, onto +x.
+    let (c, sn) = if d > 1e-6 {
+        (-fx / d, -fy / d)
+    } else {
+        (1.0, 0.0)
+    };
+    let frame = [
+        (c * inv[0] + sn * inv[1]) / r,
+        (c * inv[1] - sn * inv[0]) / r,
+        (c * inv[2] + sn * inv[3]) / r,
+        (c * inv[3] - sn * inv[2]) / r,
+    ];
+    let origin = [
+        center.x + a[0] * s.focus.x + a[2] * s.focus.y,
+        center.y + a[1] * s.focus.x + a[3] * s.focus.y,
+    ];
+    (
+        [origin[0], origin[1], d, s.focus_radius.max(0.0) / r],
+        frame,
+    )
+}
+
+/// The largest `t` whose circle passes through `q`, in the frame where the
+/// end circle is the unit circle `d` along +x from the center of the start
+/// circle, of radius `r0`; `None` where no circle with a radius does.
+pub(crate) fn conic_t(q: [f32; 2], d: f32, r0: f32) -> Option<f32> {
+    if d == 0.0 && r0 == 0.0 {
+        return Some((q[0] * q[0] + q[1] * q[1]).sqrt());
+    }
+    let dr = 1.0 - r0;
+    let a = d * d - dr * dr;
+    let b = q[0] * d + r0 * dr;
+    let c = q[0] * q[0] + q[1] * q[1] - r0 * r0;
+    let t = if a.abs() < 1e-5 {
+        // The circles' radii grow as fast as their centers move: one root.
+        if b.abs() < 1e-12 {
+            return None;
+        }
+        c / (2.0 * b)
+    } else {
+        let disc = b * b - a * c;
+        if disc < 0.0 {
+            return None;
+        }
+        let s = disc.sqrt();
+        let w = if b < 0.0 { b - s } else { b + s };
+        let (x, y) = (w / a, if w != 0.0 { c / w } else { 0.0 });
+        let (hi, lo) = (x.max(y), x.min(y));
+        if r0 + hi * dr >= 0.0 { hi } else { lo }
+    };
+    (r0 + t * dr >= 0.0).then_some(t)
+}
+
 /// A gradient a [`Path`] part paints with, in the path's space: a
 /// [`Gradient`] with no rect, the shape it paints being the path's.
 #[derive(Debug, Clone, PartialEq)]
@@ -2421,6 +2543,9 @@ pub struct GradientPaint {
     pub stops: Vec<GradientStop>,
     /// The color space the stops are interpolated in.
     pub interp: InterpolationSpace,
+    /// A radial ramp's start circle and ellipse; `None` runs it from the
+    /// center out to the circle. Linear and sweep ramps take none.
+    pub radial: Option<RadialShape>,
 }
 
 impl GradientPaint {
@@ -2434,6 +2559,7 @@ impl GradientPaint {
             p1,
             stops,
             interp: InterpolationSpace::LinearRgb,
+            radial: None,
         }
     }
 
@@ -2477,6 +2603,95 @@ impl GradientPaint {
             add(b.color, span * 0.5);
         }
         Rgba::new(sum[0], sum[1], sum[2], sum[3] * alpha.max(0.0))
+    }
+
+    /// This paint seen through `m`, a map of the paint's space: its points
+    /// carried, a linear ramp's isolines kept parallel where they land, a
+    /// radial ramp's circles drawn as the ellipses `m` makes of them.
+    #[must_use]
+    pub fn placed(&self, m: &Affine2) -> GradientPaint {
+        let at = |p: Point| {
+            let q = m.transform_point(Vec2::new(p.x, p.y));
+            Point::new(q.x, q.y)
+        };
+        let mut g = self.clone();
+        g.p0 = at(self.p0);
+        match self.kind {
+            GradientKind::Linear => {
+                // `t = (p - p0) · w`: `w` is carried by the inverse transpose.
+                let (dx, dy) = (self.p1.x - self.p0.x, self.p1.y - self.p0.y);
+                let len2 = dx * dx + dy * dy;
+                g.p1 = match m.invert() {
+                    Some(inv) if len2 > 0.0 => {
+                        let w = [
+                            (inv.a * dx + inv.b * dy) / len2,
+                            (inv.c * dx + inv.d * dy) / len2,
+                        ];
+                        let w2 = w[0] * w[0] + w[1] * w[1];
+                        if w2 > 0.0 {
+                            Point::new(g.p0.x + w[0] / w2, g.p0.y + w[1] / w2)
+                        } else {
+                            g.p0
+                        }
+                    }
+                    _ => at(self.p1),
+                };
+            }
+            GradientKind::Radial => {
+                let (x, y) = (m.a * m.a + m.b * m.b, m.c * m.c + m.d * m.d);
+                let tol = 1e-5 * x.max(y);
+                let similar = (x - y).abs() <= tol && (m.a * m.c + m.b * m.d).abs() <= tol;
+                match self.radial {
+                    // A circle stays a circle under a turn, a mirror and an
+                    // even scale.
+                    None if similar => g.p1.x *= x.sqrt(),
+                    shape => {
+                        let s = shape.unwrap_or(RadialShape::CIRCLE);
+                        let lin = Mat2::from_cols_array([m.a, m.b, m.c, m.d]);
+                        g.radial = Some(RadialShape {
+                            axes: lin.mul(&s.axes),
+                            ..s
+                        });
+                    }
+                }
+            }
+            GradientKind::Sweep => {
+                let (sin, cos) = self.p1.x.sin_cos();
+                let v = m.transform_vector(Vec2::new(cos, sin));
+                g.p1.x = v.y.atan2(v.x);
+            }
+        }
+        g
+    }
+
+    /// The ramp's parameter at `p`, before its extend folds it; `None`
+    /// where a radial ramp's circles do not reach.
+    pub fn t_at(&self, p: Point) -> Option<f32> {
+        let (dx, dy) = (p.x - self.p0.x, p.y - self.p0.y);
+        match self.kind {
+            GradientKind::Linear => {
+                let (ax, ay) = (self.p1.x - self.p0.x, self.p1.y - self.p0.y);
+                Some((dx * ax + dy * ay) / (ax * ax + ay * ay).max(1e-12))
+            }
+            GradientKind::Radial => {
+                let (points, f) = radial_lanes(self.p0, self.p1.x, self.radial.as_ref());
+                let (rx, ry) = (p.x - points[0], p.y - points[1]);
+                let q = [f[0] * rx + f[2] * ry, f[1] * rx + f[3] * ry];
+                conic_t(q, points[2], points[3])
+            }
+            GradientKind::Sweep => {
+                let turn = (dy.atan2(dx) - self.p1.x) / std::f32::consts::TAU;
+                Some(turn - turn.floor())
+            }
+        }
+    }
+
+    /// This paint's instance lanes put on `inst`, the instance of
+    /// [`over`](Self::over): a radial ramp's start circle and ellipse.
+    pub(crate) fn shape(&self, inst: &mut GradientInstance) {
+        if self.kind == GradientKind::Radial {
+            (inst.points, inst.frame) = radial_lanes(self.p0, self.p1.x, self.radial.as_ref());
+        }
     }
 
     /// This gradient over `rect`, its stops' alpha scaled by `alpha`.
@@ -3235,10 +3450,13 @@ pub struct ShadowInstance {
 /// `fill_gradient` reader. `kind` is the [`GradientKind`] code (0=linear,
 /// 1=radial, 2=sweep) and `extend` the [`ExtendMode`] code (0=clamp, 1=repeat,
 /// 2=mirror). `points` holds `p0` then `p1`, reused by kind — linear axis
-/// endpoints, radial `(center, (radius, _))`, sweep `(center, (start_angle,
-/// _))`. A position and a size go in one four-lane field (`rect`, `mask`,
-/// `cover`), so the instance is 11 attributes: a GLES driver that counts
-/// `gl_VertexID` and `gl_InstanceID` against its 16 still links it.
+/// endpoints, sweep `(center, (start_angle, _))`; a radial ramp's start
+/// circle's center, then the end circle's distance from it and the start
+/// circle's radius, in the frame `frame` takes an offset from that center
+/// to, where the end circle is the unit circle. A position and a size go in
+/// one four-lane field (`rect`, `mask`, `cover`), so the instance is 13
+/// attributes: a GLES driver that counts `gl_VertexID` and `gl_InstanceID`
+/// against its 16 still links it.
 ///
 /// The ramp is resolved during lowering: when `use_lut != 0` the fragment stage
 /// samples the LUT-atlas row at `(t, lut_v)`; when `use_lut == 0` it lerps the
@@ -3247,8 +3465,8 @@ pub struct ShadowInstance {
 /// paths blend identically with no branch. `#[repr(C)]` with only 4-byte-aligned
 /// scalars/vectors, so the derive's `offset_of!`-based layout has no padding:
 /// `rect`@0, `kind`@16, `extend`@20, `points`@24, `lut_v`@40, `use_lut`@44,
-/// `color0`@48, `color1`@64, `mask`@80, `mask_radius`@96, `cover`@112, stride
-/// 128.
+/// `color0`@48, `color1`@64, `mask`@80, `mask_radius`@96, `cover`@112,
+/// `mask_shape`@128, `frame`@132, stride 148.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
 pub struct GradientInstance {
@@ -3261,9 +3479,10 @@ pub struct GradientInstance {
     /// from banding: 0 a float target (no dither), 1 sRGB bytes, 2 linear
     /// bytes, 3 sRGB 5:6:5.
     pub extend: u32,
-    /// The gradient origin (linear start / radial center / sweep center), in
-    /// points, then the kind's second parameter: linear end / `(radius, _)` /
-    /// `(start_angle, _)`.
+    /// The gradient origin (linear start / radial start circle's center /
+    /// sweep center), in points, then the kind's second parameter: linear
+    /// end / the end circle's distance and the start circle's radius in
+    /// `frame` / `(start_angle, _)`.
     pub points: [f32; 4],
     /// The LUT-atlas row's texture-`v` (used only when `use_lut != 0`).
     pub lut_v: f32,
@@ -3286,6 +3505,10 @@ pub struct GradientInstance {
     pub cover: [f32; 4],
     /// The mask's corners' [`CornerShape`] parameter.
     pub mask_shape: f32,
+    /// A radial ramp's frame, column-major: a point's offset from the start
+    /// circle's center taken to where the end circle is the unit circle,
+    /// its center along +x. Zero for the other kinds.
+    pub frame: [f32; 4],
 }
 
 impl GradientInstance {
@@ -6074,7 +6297,9 @@ mod tests {
 
     #[test]
     fn gradient_lowers_to_instance() {
-        // A radial gradient: p1 carries (radius, _). Two stops → inline path.
+        // A radial gradient: p1 carries (radius, _), lowered to its start
+        // circle's center, the frame scaling by the radius. Two stops →
+        // inline path.
         let g = Gradient {
             rect: Rect {
                 x: 10.0,
@@ -6104,7 +6329,8 @@ mod tests {
         assert_eq!(inst.rect, [10.0, 20.0, 30.0, 40.0]);
         assert_eq!(inst.kind, 1); // radial
         assert_eq!(inst.extend, 1); // repeat
-        assert_eq!(inst.points, [25.0, 40.0, 15.0, 0.0]);
+        assert_eq!(inst.points, [25.0, 40.0, 0.0, 0.0]);
+        assert_eq!(inst.frame, [1.0 / 15.0, 0.0, 0.0, 1.0 / 15.0]);
         assert_eq!(inst.use_lut, 0);
         // Premultiplied: opaque red stays, translucent blue scales rgb by a.
         assert_eq!(inst.color0, [1.0, 0.0, 0.0, 1.0]);
@@ -6116,6 +6342,79 @@ mod tests {
         assert_eq!(lut.lut_v, 0.375);
         assert_eq!(lut.color0, [0.0; 4]);
         assert_eq!(lut.color1, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_radial_ramp_runs_from_its_start_circle_to_its_end_circle() {
+        let stops = vec![
+            GradientStop {
+                offset: 0.0,
+                color: Rgba::new(0.0, 0.0, 0.0, 1.0),
+            },
+            GradientStop {
+                offset: 1.0,
+                color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        ];
+        let near = |a: Option<f32>, b: f32| a.is_some_and(|a| (a - b).abs() < 1e-4);
+        // About (50, 50) out to 40: the distance over the radius.
+        let plain = GradientPaint::radial(Point::new(50.0, 50.0), 40.0, stops.clone());
+        assert!(near(plain.t_at(Point::new(50.0, 50.0)), 0.0));
+        assert!(near(plain.t_at(Point::new(70.0, 50.0)), 0.5));
+        assert!(near(plain.t_at(Point::new(50.0, 110.0)), 1.5));
+        // Focused 20 right of the center: 0 there, 1 on the end circle on
+        // either side of it.
+        let focused = GradientPaint {
+            radial: Some(RadialShape::focused(Point::new(20.0, 0.0), 0.0)),
+            ..plain.clone()
+        };
+        assert!(near(focused.t_at(Point::new(70.0, 50.0)), 0.0));
+        assert!(near(focused.t_at(Point::new(90.0, 50.0)), 1.0));
+        assert!(near(focused.t_at(Point::new(10.0, 50.0)), 1.0));
+        assert!(near(focused.t_at(Point::new(50.0, 50.0)), 20.0 / 60.0));
+        // A start circle wider than the end one: 0 on it, 1 on the end one.
+        let wide = GradientPaint {
+            radial: Some(RadialShape::focused(Point::new(0.0, 0.0), 60.0)),
+            ..plain.clone()
+        };
+        assert!(near(wide.t_at(Point::new(110.0, 50.0)), 0.0));
+        assert!(near(wide.t_at(Point::new(90.0, 50.0)), 1.0));
+        assert!(near(wide.t_at(Point::new(100.0, 50.0)), 0.5));
+        // A start point outside the end circle: only its cone is drawn.
+        let outside = GradientPaint {
+            radial: Some(RadialShape::focused(Point::new(80.0, 0.0), 0.0)),
+            ..plain.clone()
+        };
+        assert!(near(outside.t_at(Point::new(130.0, 50.0)), 0.0));
+        assert!(near(outside.t_at(Point::new(90.0, 50.0)), 1.0));
+        assert_eq!(outside.t_at(Point::new(140.0, 50.0)), None);
+        assert_eq!(outside.t_at(Point::new(130.0, 10.0)), None);
+        // Stretched twice as wide: an ellipse.
+        let ellipse = plain.placed(&Affine2::new(2.0, 0.0, 0.0, 1.0, -50.0, 0.0));
+        assert!(near(ellipse.t_at(Point::new(130.0, 50.0)), 1.0));
+        assert!(near(ellipse.t_at(Point::new(50.0, 90.0)), 1.0));
+        assert!(near(ellipse.t_at(Point::new(90.0, 50.0)), 0.5));
+    }
+
+    #[test]
+    fn a_placed_linear_ramp_keeps_its_isolines() {
+        let g = GradientPaint::linear(Point::new(0.0, 0.0), Point::new(10.0, 10.0), Vec::new());
+        // Squashed to half its height: the ramp's isolines, once x + y = c,
+        // become x + 2y = c.
+        let m = Affine2::new(1.0, 0.0, 0.0, 0.5, 0.0, 0.0);
+        let placed = g.placed(&m);
+        for p in [
+            Point::new(3.0, 7.0),
+            Point::new(-2.0, 5.0),
+            Point::new(9.0, 1.0),
+        ] {
+            let q = m.transform_point(Vec2::new(p.x, p.y));
+            let (a, b) = (
+                g.t_at(p).unwrap(),
+                placed.t_at(Point::new(q.x, q.y)).unwrap(),
+            );
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+        }
     }
 
     #[test]

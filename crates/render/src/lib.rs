@@ -110,11 +110,12 @@ pub use primitive::{
     LineCap, LineDash, LineJoin, LineMesh, LineVertex, Luminosity, MaterialLane, MaterialLaneNeeds,
     Mesh, MeshPlace, MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathPaint,
     PathShadow, Point, Primitive, ProgramSlot, ProgramTextures, ProjectedInstance, Projection,
-    Quad, QuadBatch, QuadInstance, Rect, ResourcePolicy, ResourceRoute, ResourceRouteError, Rgba,
-    RoundMask, SceneDraw, SceneSlot, ShaderDraw, ShadowInstance, ShadowShape, SpriteRegion, Stroke,
-    StrokeAlign, TiledImage, TransformSlot, analytic_capsule_schema, analytic_ellipse_schema,
-    analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, color_transform_schema,
-    glyphrun_schema, gradient_schema, image_schema, mesh_schema, quad_schema,
+    Quad, QuadBatch, QuadInstance, RadialShape, Rect, ResourcePolicy, ResourceRoute,
+    ResourceRouteError, Rgba, RoundMask, SceneDraw, SceneSlot, ShaderDraw, ShadowInstance,
+    ShadowShape, SpriteRegion, Stroke, StrokeAlign, TiledImage, TransformSlot,
+    analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema, analytic_rrect_schema,
+    analytic_shadow_schema, color_transform_schema, glyphrun_schema, gradient_schema, image_schema,
+    mesh_schema, quad_schema,
 };
 pub use program::{BrushProgram, IDLE_PIPELINES, ProgramError};
 // The brush profile a `ShaderDraw`'s parameters are encoded by, named in this

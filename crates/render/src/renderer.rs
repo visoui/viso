@@ -3493,6 +3493,7 @@ impl Renderer {
             return false;
         };
         let mut inst = self.gradient_instance(&paint.over(roi, alpha));
+        paint.shape(&mut inst);
         let (pos, size) = self.slot_uv(slot);
         inst.cover = [pos[0], pos[1], size[0], size[1]];
         let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);

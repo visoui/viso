@@ -1568,6 +1568,7 @@ pub fn gradient_ir() -> ShaderIr {
         IrField::new("mask_radius", IrType::F32X4),
         IrField::new("cover", IrType::F32X4),
         IrField::new("mask_shape", IrType::F32),
+        IrField::new("frame", IrType::F32X4),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -1594,12 +1595,17 @@ pub fn gradient_ir() -> ShaderIr {
             " [[flat]]",
             "0=clamp 1=repeat 2=mirror",
         ),
-        Varying::new("g0", IrType::F32X2, "", "gradient p0 (pixels)"),
+        Varying::new(
+            "g0",
+            IrType::F32X2,
+            "",
+            "gradient p0 (pixels) / radial sample in the unit frame",
+        ),
         Varying::new(
             "g1",
             IrType::F32X2,
             "",
-            "gradient p1 / (radius,_) / (angle,_)",
+            "gradient p1 / (center distance, start radius) / (angle,_)",
         ),
         Varying::new("lut_v", IrType::F32, "", "LUT row for this gradient"),
         Varying::new("use_lut", IrType::U32, " [[flat]]", "0=inline 2-stop 1=LUT"),
@@ -12690,7 +12696,10 @@ out.rect_max = pos + size;
 out.kind = inst.kind;
 out.extend = inst.extend;
 float4 points = float4(inst.points);
-out.g0 = points.xy;
+float4 frame = float4(inst.frame);
+float2 rel = pixel - points.xy;
+// A radial ramp's sample in the frame of its end circle, the others' p0.
+out.g0 = inst.kind == 1u ? frame.xy * rel.x + frame.zw * rel.y : points.xy;
 out.g1 = points.zw;
 out.lut_v = inst.lut_v;
 out.use_lut = inst.use_lut;
@@ -12708,24 +12717,58 @@ return out;";
 
 const GRADIENT_HELPERS: &str = concat!(
     "\
-// The raw gradient parameter for each geometry, before extend wrapping.
-// linear: project the sample onto the p0→p1 axis, normalized to [0,1] at the
-// endpoints. radial: distance from the center p0 over the radius (g1.x). sweep:
+// The largest t whose circle passes through q, in the frame where the end
+// circle is the unit circle d along +x from the center of the start circle,
+// of radius r0; then 1 where a circle with a radius does, else 0.
+static inline float2 gradient_conic(float2 q, float d, float r0) {
+    // A plain circle about its center, as most are: the distance.
+    if (d == 0.0 && r0 == 0.0) {
+        return float2(length(q), 1.0);
+    }
+    float dr = 1.0 - r0;
+    float a = d * d - dr * dr;
+    float b = q.x * d + r0 * dr;
+    float c = dot(q, q) - r0 * r0;
+    float t = 0.0;
+    if (abs(a) < 1e-5) {
+        if (abs(b) < 1e-12) {
+            return float2(0.0, 0.0);
+        }
+        t = c / (2.0 * b);
+    } else {
+        float disc = b * b - a * c;
+        if (disc < 0.0) {
+            return float2(0.0, 0.0);
+        }
+        float s = sqrt(disc);
+        float w = b < 0.0 ? b - s : b + s;
+        float x = w / a;
+        float y = w != 0.0 ? c / w : 0.0;
+        float hi = max(x, y);
+        float lo = min(x, y);
+        t = r0 + hi * dr >= 0.0 ? hi : lo;
+    }
+    return float2(t, r0 + t * dr >= 0.0 ? 1.0 : 0.0);
+}
+
+// The raw gradient parameter for each geometry, before extend wrapping, then
+// whether the ramp reaches the sample. linear: project the sample onto the
+// p0→p1 axis, normalized to [0,1] at the endpoints. radial: the circle
+// through the sample, from its place in the end circle's frame (g0). sweep:
 // the angle around p0, offset by the start angle (g1.x) and normalized to a
 // single [0,1] turn.
-static inline float gradient_t(uint kind, float2 p, float2 g0, float2 g1) {
+static inline float2 gradient_t(uint kind, float2 p, float2 g0, float2 g1) {
     if (kind == 1u) {
-        float r = max(g1.x, 1e-6);
-        return length(p - g0) / r;
+        return gradient_conic(g0, g1.x, g1.y);
     }
     if (kind == 2u) {
         float ang = atan2(p.y - g0.y, p.x - g0.x) - g1.x;
         float turn = ang * (1.0 / (2.0 * M_PI_F));
-        return turn - floor(turn);
+        return float2(turn - floor(turn), 1.0);
     }
     float2 axis = g1 - g0;
     float len2 = max(dot(axis, axis), 1e-12);
-    return dot(p - g0, axis) / len2;
+    return float2(dot(p - g0, axis) / len2, 1.0);
 }
 
 // Apply the extend mode to a raw parameter, yielding a [0,1] lookup coordinate.
@@ -12774,15 +12817,15 @@ if (in.covered != 0u) {
 // Gradient color at this sample: raw parameter → extend wrap → LUT sample or
 // inline 2-stop lerp. Both the LUT texel and the inline colors are premultiplied
 // linear, so the resolved color is already premultiplied.
-float t = gradient_t(in.kind, in.local, in.g0, in.g1);
-float at = gradient_extend(in.extend & 255u, t);
+float2 t = gradient_t(in.kind, in.local, in.g0, in.g1);
+float at = gradient_extend(in.extend & 255u, t.x);
 float4 grad = in.use_lut != 0u
     ? tex.sample(samp, float2(at, in.lut_v))
     : mix(in.color0, in.color1, at);
 
-// Modulate the premultiplied gradient color by the edge coverage, then
-// dither it for a target that bands.
-float4 color = grad * (cov * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
+// Modulate the premultiplied gradient color by the edge coverage and the
+// ramp's reach, then dither it for a target that bands.
+float4 color = grad * (cov * t.y * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
 uint store = in.extend >> 8u;
 if (store != 0u) {
     color = dither(color, in.position.xy, store);

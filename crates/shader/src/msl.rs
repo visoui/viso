@@ -1146,7 +1146,8 @@ mod tests {
                 "mask",
                 "mask_radius",
                 "cover",
-                "mask_shape"
+                "mask_shape",
+                "frame"
             ]
         );
         assert_three_legs_agree(GRADIENT_MSL(), &gradient_schema(), &ir_names);

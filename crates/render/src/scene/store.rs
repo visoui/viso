@@ -864,7 +864,9 @@ impl GradientStore {
                     || pi.use_lut.moved(&instance.use_lut)
                     || pi.mask.moved(&instance.mask)
                     || pi.mask_radius.moved(&instance.mask_radius)
-                    || pi.cover.moved(&instance.cover),
+                    || pi.mask_shape.moved(&instance.mask_shape)
+                    || pi.cover.moved(&instance.cover)
+                    || pi.frame.moved(&instance.frame),
                 paint: pi.color0.moved(&instance.color0) || pi.color1.moved(&instance.color1),
                 resource: prev.texture != texture || prev.cover != cover,
                 appended: false,
