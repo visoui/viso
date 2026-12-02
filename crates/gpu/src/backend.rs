@@ -701,6 +701,16 @@ pub trait GpuBackend {
         self.present(frame);
     }
 
+    /// How long the last [`begin_frame`](Self::begin_frame) on `surface`
+    /// waited for its drawable. About a refresh when every image was queued
+    /// for the display: the loop then runs a frame ahead of it, each frame
+    /// shown a refresh after the one it was drawn for. Zero for a backend
+    /// that does not time it.
+    fn acquire_wait(&self, surface: SurfaceId) -> std::time::Duration {
+        let _ = surface;
+        std::time::Duration::ZERO
+    }
+
     /// Give up the frame begun on `surface` and not presented.
     ///
     /// A frame abandoned between [`begin_frame`](Self::begin_frame) and

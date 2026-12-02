@@ -437,6 +437,7 @@ pub trait GpuBackend
 pub trait GpuBackend :: const SHADER_LANG: crate::ShaderLang
 pub trait GpuBackend :: const TIMES_FRAMES: bool = false
 pub trait GpuBackend :: fn abandon_frame(&mut self, surface: SurfaceId)
+pub trait GpuBackend :: fn acquire_wait(&self, surface: SurfaceId) -> std::time::Duration
 pub trait GpuBackend :: fn adopt_external(&mut self, id: TextureId, image: &ExternalImage) -> bool
 pub trait GpuBackend :: fn begin_frame(&mut self, surface: SurfaceId) -> Option<Frame>
 pub trait GpuBackend :: fn buffer_busy(&self, id: BufferId) -> bool

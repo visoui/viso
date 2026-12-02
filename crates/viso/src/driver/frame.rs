@@ -2249,6 +2249,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                                 ],
                                 viewport,
                             );
+                            ws.backed_up = !gpu.renderer.last_damage().is_empty()
+                                && ws
+                                    .drain
+                                    .skip(gpu.backend.acquire_wait(surface), self.pace.refresh());
                             #[cfg(feature = "headless")]
                             if crate::__test_support::device_lost_now() {
                                 gpu.backend.lose_device();
@@ -2336,7 +2340,13 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         || viso_ui::work::inline_pending()
                         || ws.owes_frame()
                     {
-                        match unpaced_beat(ws.hidden, presented_nothing(ws), cx.frame_now()) {
+                        let backed_up = std::mem::take(&mut ws.backed_up);
+                        let unpaced = presented_nothing(ws) || backed_up;
+                        let now = match ws.hidden {
+                            true => cx.frame_now(),
+                            false => Instant::now(),
+                        };
+                        match unpaced_beat(ws.hidden, unpaced, now, self.pace.refresh()) {
                             Some(due) => ws.beat_due = Some(due),
                             None => cx.request_redraw(ws.window),
                         }
@@ -2464,7 +2474,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     }
 }
 
-/// The least time between beats of a window whose frames present nothing.
+/// The least time between beats of a window whose frames present nothing,
+/// on a display that does not report its refresh.
 const UNPRESENTED_BEAT: std::time::Duration = std::time::Duration::from_micros(8_333);
 
 /// The time between beats of a hidden window that keeps asking for frames:
@@ -2473,14 +2484,23 @@ const UNPRESENTED_BEAT: std::time::Duration = std::time::Duration::from_micros(8
 const HIDDEN_BEAT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// When a window that keeps asking for frames beats next, given whether it
-/// is hidden and whether its frame at `now` presented nothing: presenting
-/// waits for the display, and a frame that skips it would otherwise run the
-/// next at once, round and round. `None` beats at once.
-fn unpaced_beat(hidden: bool, presented_nothing: bool, now: Instant) -> Option<Instant> {
+/// is hidden and whether its frame, done at `now`, was not paced by the
+/// display: it presented nothing (presenting waits for the display, and a
+/// frame that skips it would otherwise run the next at once, round and
+/// round), or it lets a beat pass. Such a frame asks for the next half a
+/// `refresh` on, before the display's next beat; on a display that reports
+/// none, [`UNPRESENTED_BEAT`] on, as a measured interval would shrink with
+/// the beats it sets. `None` beats at once.
+fn unpaced_beat(
+    hidden: bool,
+    unpaced: bool,
+    now: Instant,
+    refresh: Option<std::time::Duration>,
+) -> Option<Instant> {
     if hidden {
         return Some(now + HIDDEN_BEAT);
     }
-    presented_nothing.then(|| now + UNPRESENTED_BEAT)
+    unpaced.then(|| now + refresh.map_or(UNPRESENTED_BEAT, |r| r / 2))
 }
 
 /// Whether `ws`'s last frame presented nothing: its window is hidden, or
@@ -2574,22 +2594,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_frame_that_presents_nothing_waits_out_a_refresh_for_the_next() {
+    fn a_frame_the_display_did_not_pace_asks_for_the_next_before_its_next_beat() {
         let now = Instant::now();
+        for hz in [60, 120, 165, 240] {
+            let interval = std::time::Duration::from_secs(1) / hz;
+            assert_eq!(
+                unpaced_beat(false, false, now, Some(interval)),
+                None,
+                "a presented frame beats at once"
+            );
+            let due = unpaced_beat(false, true, now, Some(interval)).expect("a deferred beat");
+            assert!(
+                due > now && due < now + interval,
+                "{hz} Hz: {:?}",
+                due - now
+            );
+        }
+        // Not knowing the display's rate, it keeps a beat no beat it sets
+        // can shorten.
         assert_eq!(
-            unpaced_beat(false, false, now),
-            None,
-            "a presented frame beats at once"
+            unpaced_beat(false, true, now, None),
+            Some(now + UNPRESENTED_BEAT)
         );
-        let due = unpaced_beat(false, true, now).expect("a deferred beat");
-        assert!(due > now && due <= now + std::time::Duration::from_millis(17));
     }
 
     #[test]
     fn a_hidden_window_beats_a_few_times_a_second() {
         let now = Instant::now();
-        for presented_nothing in [false, true] {
-            let due = unpaced_beat(true, presented_nothing, now).expect("a deferred beat");
+        let refresh = Some(std::time::Duration::from_secs(1) / 165);
+        for unpaced in [false, true] {
+            let due = unpaced_beat(true, unpaced, now, refresh).expect("a deferred beat");
             assert_eq!(due, now + HIDDEN_BEAT);
         }
     }

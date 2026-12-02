@@ -113,6 +113,8 @@ impl WindowState {
             caret_due: None,
             animation_due: None,
             beat_due: None,
+            drain: super::pace::Drain::default(),
+            backed_up: false,
             players: playback::Players::default(),
             videos: videos::Videos::default(),
             video_step: videos::Step::default(),

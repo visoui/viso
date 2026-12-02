@@ -548,27 +548,33 @@ struct MetalSurface {
     /// The drawable acquired by `begin_frame`, consumed by `present`. Metal's
     /// `nextDrawable` is per-frame; we hold it across encode.
     current: Option<Retained<ProtocolObject<dyn objc2_quartz_core::CAMetalDrawable>>>,
+    /// How long the last `nextDrawable` waited.
+    waited: std::time::Duration,
     /// The drawables the layer may hold: two while frames keep up, so input
     /// reaches the screen a frame sooner, three after a frame waited on its
     /// drawable, so one late frame does not halve the rate.
     drawables: usize,
-    /// Frames in a row that found a drawable without waiting.
-    on_time: u32,
-    /// Frames on time before trying two drawables again: longer each time
-    /// two soon waited, as they will again while the frame's cost holds.
-    patience: u32,
-    /// Frames since the layer last went to two drawables.
-    since_two: u32,
+    /// When a frame last waited on its drawable.
+    late_at: std::time::Instant,
+    /// How long frames stay on time before two drawables are tried again:
+    /// longer each time two soon waited, as they will again while the
+    /// frame's cost holds.
+    patience: std::time::Duration,
+    /// When the layer last went to two drawables.
+    two_at: std::time::Instant,
 }
 
-/// A drawable wait at least this long means the frames fell behind.
+/// A drawable wait at least this long means the frames fell behind: the
+/// frame waited about a refresh (up to 240 Hz), not for the compositor to
+/// let go of the drawable it last showed, which takes about a millisecond.
 const DRAWABLE_WAIT: std::time::Duration = std::time::Duration::from_millis(4);
-/// Frames on time before the layer first drops back to two drawables.
-const ON_TIME_FRAMES: u32 = 120;
-/// Two drawables that wait within this many frames did not hold.
-const TWO_HELD: u32 = 60;
-/// The longest wait before trying two drawables again (~2 minutes at 60 Hz).
-const MAX_PATIENCE: u32 = ON_TIME_FRAMES * 64;
+/// How long frames stay on time before the layer first drops back to two
+/// drawables. Times, not frame counts, so a faster display tries as often.
+const ON_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+/// Two drawables that wait within this long did not hold.
+const TWO_HELD: std::time::Duration = std::time::Duration::from_secs(1);
+/// The longest wait before trying two drawables again.
+const MAX_PATIENCE: std::time::Duration = std::time::Duration::from_secs(128);
 
 /// The native Metal backend.
 pub struct MetalBackend {
@@ -2267,10 +2273,11 @@ impl GpuBackend for MetalBackend {
                 format: TextureFormat::Bgra8UnormSrgb,
                 space: crate::ColorSpace::Srgb,
                 current: None,
+                waited: std::time::Duration::ZERO,
                 drawables: 3,
-                on_time: 0,
-                patience: ON_TIME_FRAMES,
-                since_two: 0,
+                late_at: std::time::Instant::now(),
+                patience: ON_TIME,
+                two_at: std::time::Instant::now(),
             })
             .into()
     }
@@ -2337,30 +2344,28 @@ impl GpuBackend for MetalBackend {
         // where it is: advancing it here would park a frame that `present` never
         // completes, stalling the fence and the retire queue behind it.
         let asked = std::time::Instant::now();
-        let drawable = s.layer.nextDrawable()?;
-        s.current = Some(drawable);
-        if asked.elapsed() >= DRAWABLE_WAIT {
-            s.on_time = 0;
+        let drawable = s.layer.nextDrawable();
+        s.waited = asked.elapsed();
+        s.current = Some(drawable?);
+        let now = asked + s.waited;
+        if s.waited >= DRAWABLE_WAIT {
+            s.late_at = now;
             if s.drawables != 3 {
                 // Two that soon waited cost a late frame each try: try later.
-                if s.since_two < TWO_HELD {
-                    s.patience = s.patience.saturating_mul(4).min(MAX_PATIENCE);
+                if now - s.two_at < TWO_HELD {
+                    s.patience = (s.patience * 4).min(MAX_PATIENCE);
                 }
                 s.drawables = 3;
                 s.layer.setMaximumDrawableCount(3);
             }
-        } else {
-            s.on_time = s.on_time.saturating_add(1);
-            if s.drawables == 2 {
-                s.since_two = s.since_two.saturating_add(1);
-                if s.since_two == TWO_HELD {
-                    s.patience = ON_TIME_FRAMES;
-                }
-            } else if s.on_time >= s.patience {
-                s.drawables = 2;
-                s.since_two = 0;
-                s.layer.setMaximumDrawableCount(2);
+        } else if s.drawables == 2 {
+            if now - s.two_at >= TWO_HELD {
+                s.patience = ON_TIME;
             }
+        } else if now - s.late_at >= s.patience {
+            s.drawables = 2;
+            s.two_at = now;
+            s.layer.setMaximumDrawableCount(2);
         }
 
         // A drawable is in hand: this is a real frame, so open its epoch. Any
@@ -2459,6 +2464,10 @@ impl GpuBackend for MetalBackend {
 
     fn is_lost(&self) -> bool {
         self.lost.load(Ordering::Acquire)
+    }
+
+    fn acquire_wait(&self, surface: SurfaceId) -> std::time::Duration {
+        self.surface(surface).waited
     }
 
     fn abandon_frame(&mut self, surface: SurfaceId) {

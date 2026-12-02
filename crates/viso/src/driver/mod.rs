@@ -354,9 +354,14 @@ pub(crate) struct WindowState {
     /// When the next frame of an animated image playing in the window is due.
     pub(crate) animation_due: Option<Instant>,
     /// When the window beats next, while it asks for frames and its last
-    /// frame presented nothing: no drawable paces such a frame, so the next
-    /// waits out a refresh rather than following at once.
+    /// frame was not paced by the display: it presented nothing, or it lets a
+    /// beat pass.
     pub(crate) beat_due: Option<Instant>,
+    /// When the window lets a beat pass for a frame that waited on its
+    /// drawable a refresh behind the display.
+    pub(crate) drain: pace::Drain,
+    /// Whether its last frame lets the next beat pass.
+    pub(crate) backed_up: bool,
     /// The animated images playing in the window.
     pub(crate) players: playback::Players,
     /// The players of the window's video nodes.

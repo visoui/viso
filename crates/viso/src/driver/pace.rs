@@ -22,6 +22,9 @@ const IDLE_GAP: Duration = Duration::from_millis(100);
 pub(crate) struct FramePace {
     /// The measured interval between frames, smoothed.
     interval: Duration,
+    /// The display's refresh interval, when the last frame's display
+    /// reported it.
+    refresh: Option<Duration>,
     /// What inline work may still spend, in nanoseconds; below zero after a
     /// job ran past the slice it started in, a debt the next frames repay.
     credit: i64,
@@ -31,6 +34,7 @@ impl Default for FramePace {
     fn default() -> Self {
         let mut pace = Self {
             interval: DEFAULT_FRAME_INTERVAL,
+            refresh: None,
             credit: 0,
         };
         pace.credit = pace.cap();
@@ -43,7 +47,8 @@ impl FramePace {
     /// the interval and earn its share, up to one interval's worth. A display
     /// that reports its `refresh` interval sets the interval outright.
     pub(crate) fn begin_frame(&mut self, delta: Duration, refresh: Option<Duration>) {
-        match refresh.filter(|r| !r.is_zero() && *r <= IDLE_GAP) {
+        self.refresh = refresh.filter(|r| !r.is_zero() && *r <= IDLE_GAP);
+        match self.refresh {
             Some(refresh) => self.interval = refresh,
             None if !delta.is_zero() && delta <= IDLE_GAP => {
                 self.interval = (self.interval * 7 + delta) / 8;
@@ -57,6 +62,12 @@ impl FramePace {
     /// The measured interval between frames.
     pub(crate) fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// The display's refresh interval, when it reports one. Unlike the
+    /// measured interval it does not follow the beats the loop sets itself.
+    pub(crate) fn refresh(&self) -> Option<Duration> {
+        self.refresh
     }
 
     /// What inline work may spend now; `None` when this frame's share is
@@ -89,6 +100,63 @@ impl FramePace {
     /// The most one frame may hold: one interval's share.
     fn cap(&self) -> i64 {
         nanos(self.interval / SHARE)
+    }
+}
+
+/// Frames after a skipped beat before a window skips another, while skips
+/// help.
+const DRAIN_PATIENCE: u32 = 8;
+/// The most frames between two skips, while skips do not help.
+const DRAIN_MOST_PATIENCE: u32 = 1024;
+
+/// When a window whose frames wait on their drawables skips a beat.
+///
+/// A frame that waited half a refresh or more for its drawable found every
+/// image queued for the display. The loop then runs a frame ahead of the
+/// display: the beat comes while the frame waits, the next frame starts as
+/// soon as it presents and waits in turn, so each is shown a refresh after
+/// the one it was drawn for, and stays so. Letting one beat pass empties the
+/// queue, and the frames are paced by the display again. A frame that waits
+/// again right after a skip is held up by the GPU, which no skip helps, so
+/// the next skip waits twice as long: a loop the GPU paces loses a frame
+/// only now and then.
+pub(crate) struct Drain {
+    /// Frames since the last skip.
+    since: u32,
+    /// Frames to wait after a skip before the next.
+    patience: u32,
+    /// Whether the last frame skipped a beat.
+    skipped: bool,
+}
+
+impl Default for Drain {
+    fn default() -> Self {
+        Self {
+            since: DRAIN_PATIENCE,
+            patience: DRAIN_PATIENCE,
+            skipped: false,
+        }
+    }
+}
+
+impl Drain {
+    /// Whether the beat after a presented frame that `waited` for its
+    /// drawable, on a display refreshing every `refresh`, is let pass; none
+    /// is where the display does not report its refresh.
+    pub(crate) fn skip(&mut self, waited: Duration, refresh: Option<Duration>) -> bool {
+        let behind = refresh.is_some_and(|r| waited >= r / 2);
+        if std::mem::take(&mut self.skipped) {
+            self.patience = match behind {
+                true => self.patience.saturating_mul(2).min(DRAIN_MOST_PATIENCE),
+                false => DRAIN_PATIENCE,
+            };
+        }
+        self.since = self.since.saturating_add(1);
+        if behind && self.since >= self.patience {
+            self.since = 0;
+            self.skipped = true;
+        }
+        self.skipped
     }
 }
 
@@ -160,6 +228,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_frame_a_refresh_behind_skips_a_beat_and_skips_seldom_when_that_does_not_help() {
+        let behind = HZ_120 * 9 / 10;
+        let on_time = HZ_120 / 10;
+        let skips = |drain: &mut Drain, frames: u32| {
+            (0..frames)
+                .filter(|_| drain.skip(behind, Some(HZ_120)))
+                .count()
+        };
+        let mut drain = Drain::default();
+        assert!(
+            !drain.skip(on_time, Some(HZ_120)),
+            "a frame on time skips nothing"
+        );
+        assert!(
+            drain.skip(behind, Some(HZ_120)),
+            "a frame behind skips the next beat"
+        );
+        assert!(
+            !drain.skip(on_time, Some(HZ_120)),
+            "the skip emptied the queue"
+        );
+        assert_eq!(
+            skips(&mut drain, DRAIN_PATIENCE),
+            1,
+            "behind again, it skips again"
+        );
+        // Behind every frame, as a GPU slower than the display holds it: the
+        // skips grow rarer, down to one in the most patience.
+        assert!(skips(&mut drain, DRAIN_MOST_PATIENCE * 4) <= 12);
+        assert_eq!(skips(&mut drain, DRAIN_MOST_PATIENCE * 4), 4);
+        // A skip that helps brings the patience back.
+        while !drain.skip(behind, Some(HZ_120)) {}
+        assert!(!drain.skip(on_time, Some(HZ_120)));
+        assert_eq!(skips(&mut drain, DRAIN_PATIENCE), 1);
+        // A display that does not report its refresh never lets a beat pass.
+        let mut blind = Drain::default();
+        assert!((0..DRAIN_MOST_PATIENCE).all(|_| !blind.skip(behind, None)));
     }
 
     #[test]
