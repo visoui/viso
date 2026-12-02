@@ -69,7 +69,7 @@ pub use standard::{
 /// Each standard library by its Rust name ([`STANDARD_NAMES`]), for the code
 /// a view compiles into to name only the libraries its module calls.
 pub mod libraries {
-    pub use super::standard::{APPEARANCE, CLIPBOARD, MATH, TEXT, TIME};
+    pub use super::standard::{APPEARANCE, CLIPBOARD, COLOR, MATH, TEXT, TIME};
     pub use super::widgets::WIDGETS;
     pub use crate::event::EVENT;
     pub use crate::i18n::I18N;

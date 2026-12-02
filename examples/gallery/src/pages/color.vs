@@ -1,6 +1,8 @@
 // The color picker: a square of saturation and value beside hue and
-// opacity bars, or a wheel of hue around the square.
+// opacity bars, or a wheel of hue around the square; and colors past what
+// sRGB shows.
 
+import viso::color
 import gallery::Route
 import kit::{Page, Sample, Note}
 
@@ -71,6 +73,34 @@ export component ColorPage {
                     Text("A card in the chosen color") { color: #ffffff; font_weight: FontWeight::semibold }
                 }
                 Note { text: "Drag on the square or the bars, or type a hex color such as #ff8800 into the field and press Enter." }
+            }
+            Sample {
+                title: "Past sRGB"
+                caption: "color::p3 names Display P3's wider gamut and color::linear light past SDR white. While one is on screen the window draws into an extended-range surface; on an HDR or EDR display the bright swatches glow past the white beside them, and elsewhere they are mapped into what the display shows, their hue kept."
+                Wrap {
+                    gap: 16dp
+                    row_gap: 12dp
+                    Swatch { color: #ff0000; label: "sRGB red" }
+                    Swatch { color: color::p3(1.0, 0.0, 0.0); label: "P3 red" }
+                    Swatch { color: #00ff00; label: "sRGB green" }
+                    Swatch { color: color::p3(0.0, 1.0, 0.0); label: "P3 green" }
+                }
+                Wrap {
+                    gap: 16dp
+                    row_gap: 12dp
+                    Swatch { color: #ffffff; label: "SDR white" }
+                    Swatch { color: color::linear(2.0, 2.0, 2.0); label: "2× white" }
+                    Swatch { color: color::linear(4.0, 4.0, 4.0); label: "4× white" }
+                    Swatch { color: color::linear(4.0, 1.6, 0.4); label: "4× amber" }
+                }
+                Image(asset("photos/light_ramp.hdr")) {
+                    width: fill
+                    height: 96dp
+                    corner_radius: 12dp
+                    fit: ImageFit::fill
+                    semantics.label: "Ramps of white, amber and blue light from black to eight times SDR white"
+                }
+                Note { text: "An HDR picture (Radiance .hdr or OpenEXR) is drawn the same way: these ramps climb to eight times SDR white, a tick at each whole multiple, and what passes the display's headroom rolls off into it." }
             }
         }
     }
