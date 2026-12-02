@@ -197,6 +197,54 @@ fn a_rounded_clip_cuts_its_groups_corners() {
     }
 }
 
+/// Fills stacked under a rounded clip are cut by its arc once, as one: a
+/// fill below an opaque one does not show along the arc (each cut on its
+/// own, the one below would show through by a quarter at half coverage),
+/// and a corner only one fill reaches keeps to the pass.
+#[test]
+fn a_rounded_clip_over_stacked_fills_shows_only_the_top_one_along_its_arc() {
+    // On whole pixels, as layout snaps a box: only the arc covers a part.
+    let clip = rect(40.0, 30.0, 72.0, 72.0);
+    let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+    let stacked = |under: bool| {
+        let mut scene = vec![
+            layer(clip, 1.0, 0.0),
+            Primitive::ClipCorners(Corners::uniform(12.0)),
+        ];
+        if under {
+            scene.push(quad(clip, Rgba::new(1.0, 1.0, 1.0, 1.0), 0.0));
+        }
+        scene.extend([quad(clip, red, 0.0), Primitive::LayerEnd]);
+        scene
+    };
+    for defer in [false, true] {
+        let mut kit = Kit::new(raster(0, defer), TextureFormat::Bgra8Unorm);
+        let alone = kit.draw(&stacked(false));
+        assert_eq!(
+            kit.r.frame_stats().offscreen_passes,
+            0,
+            "one fill keeps to the pass"
+        );
+        let mut kit = Kit::new(raster(0, defer), TextureFormat::Bgra8Unorm);
+        let over = kit.draw(&stacked(true));
+        assert_eq!(
+            kit.r.frame_stats().offscreen_passes,
+            1,
+            "two are cut through a layer"
+        );
+        let most = alone
+            .iter()
+            .zip(&over)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            most <= 2,
+            "defer {defer}: the fill below shows by {most} along the arc"
+        );
+    }
+}
+
 /// A disc of radius `r` about `(cx, cy)` as a curved path: a fill the
 /// coverage lane draws.
 fn disc(cx: f32, cy: f32, r: f32) -> Primitive {

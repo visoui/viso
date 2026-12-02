@@ -720,20 +720,37 @@ struct SubtreeFacts {
     analytic_shadow: bool,
 }
 
-/// Whether every draw under the layer at `layer_index` can keep to a rounded
-/// clip in its pass: none is a user program, a scene, a material, a color
-/// effect, a blend, or a blur, whose shaders or composites do not apply it.
-fn keeps_to_a_round_clip(primitives: &[Primitive], layer_index: usize) -> bool {
-    let mut depth = 0u32;
+/// Whether every draw under the layer at `layer_index`, rounded by `mask`,
+/// can keep to it in its pass: none is a user program, a scene, a material,
+/// a color effect, a blend, or a blur, whose shaders or composites do not
+/// apply it, and no two reach past the arc of one corner. Two that do would
+/// each take the arc's coverage on their own, and the one below would show
+/// through the one above along it; through a layer the arc cuts them once.
+fn keeps_to_a_round_clip(primitives: &[Primitive], layer_index: usize, mask: RoundMask) -> bool {
+    let radii = mask.radius.normalized(mask.rect.w, mask.rect.h).to_array();
+    let mut reached = [false; 4];
+    // The clips of the layers open inside it, each within the one around
+    // it: a draw reaches only as far as the innermost lets it. Past the
+    // deepest kept, the one around it stands in, which reaches no less.
+    let mut clips = [mask.rect; NESTED_CLIPS];
+    let mut depth = 0usize;
     for prim in &primitives[layer_index + 1..] {
-        match prim {
+        let (bounds, own) = match prim {
             Primitive::LayerEnd if depth == 0 => return true,
-            Primitive::LayerEnd => depth -= 1,
+            Primitive::LayerEnd => {
+                depth -= 1;
+                continue;
+            }
             Primitive::Layer(layer) => {
                 if layer.blur_sigma > BLUR_MIN_SIGMA || layer.backdrop_sigma > BLUR_MIN_SIGMA {
                     return false;
                 }
+                let around = clips[depth.min(NESTED_CLIPS - 1)];
                 depth += 1;
+                if depth < NESTED_CLIPS {
+                    clips[depth] = around.intersect(layer.clip);
+                }
+                continue;
             }
             Primitive::Shader(_)
             | Primitive::Scene(_)
@@ -742,10 +759,79 @@ fn keeps_to_a_round_clip(primitives: &[Primitive], layer_index: usize) -> bool {
             | Primitive::Blend(_)
             | Primitive::LayerProgram(_)
             | Primitive::LayerFilter(_) => return false,
-            _ => {}
+            Primitive::Quad(quad) => (quad.rect, [quad.radius; 4]),
+            Primitive::AnalyticRRect(rrect) => (
+                rrect.rect,
+                rrect
+                    .radius
+                    .normalized(rrect.rect.w, rrect.rect.h)
+                    .to_array(),
+            ),
+            Primitive::Image(image) => (image.bounds(), [0.0; 4]),
+            Primitive::Gradient(gradient) => (gradient.rect, [0.0; 4]),
+            _ => continue,
+        };
+        let bounds = bounds.intersect(clips[depth.min(NESTED_CLIPS - 1)]);
+        if bounds.w <= 0.0 || bounds.h <= 0.0 {
+            continue;
+        }
+        for (corner, &radius) in radii.iter().enumerate() {
+            if past_the_arc(bounds, own[corner], mask.rect, corner, radius) {
+                if reached[corner] {
+                    return false;
+                }
+                reached[corner] = true;
+            }
         }
     }
     true
+}
+
+/// How many clips of layers nested in a rounded one its scan keeps.
+const NESTED_CLIPS: usize = 8;
+
+/// Whether a draw over `bounds`, its own corner there rounded by `own`,
+/// reaches past the arc of `rect`'s corner `corner` (left top, right top,
+/// right bottom, left bottom) of `radius`, into where its coverage falls
+/// below one. A draw rounded as much, its corner inside `rect`, keeps
+/// within the arc.
+fn past_the_arc(bounds: Rect, own: f32, rect: Rect, corner: usize, radius: f32) -> bool {
+    if radius <= 0.0 {
+        return false;
+    }
+    let right = corner == 1 || corner == 2;
+    let bottom = corner >= 2;
+    // The arc's center, and the point of `bounds` nearest the corner.
+    let (cx, x) = match right {
+        false => (rect.x + radius, bounds.x.max(rect.x)),
+        true => (
+            rect.x + rect.w - radius,
+            (bounds.x + bounds.w).min(rect.x + rect.w),
+        ),
+    };
+    let (cy, y) = match bottom {
+        false => (rect.y + radius, bounds.y.max(rect.y)),
+        true => (
+            rect.y + rect.h - radius,
+            (bounds.y + bounds.h).min(rect.y + rect.h),
+        ),
+    };
+    let inside = match right {
+        false => bounds.x >= rect.x - 0.5,
+        true => bounds.x + bounds.w <= rect.x + rect.w + 0.5,
+    } && match bottom {
+        false => bounds.y >= rect.y - 0.5,
+        true => bounds.y + bounds.h <= rect.y + rect.h + 0.5,
+    };
+    if inside && own >= radius - 0.5 {
+        return false;
+    }
+    let (dx, dy) = (
+        if right { x - cx } else { cx - x },
+        if bottom { y - cy } else { cy - y },
+    );
+    // Half a point inside the arc its coverage starts to fall.
+    dx > 0.0 && dy > 0.0 && dx.hypot(dy) > radius - 0.5
 }
 
 /// Look ahead over the layer opened at `layer_index` and gather the facts the
@@ -4331,7 +4417,9 @@ impl Renderer {
                             && !snapshot
                             && !self.transforms.turned()
                             && self.transforms.can_open_round(self.active_round())
-                            && keeps_to_a_round_clip(primitives, prim_index)
+                            && mask.is_some_and(|mask| {
+                                keeps_to_a_round_clip(primitives, prim_index, mask)
+                            })
                     });
                     let request = LayerRequest {
                         opacity: layer.opacity,

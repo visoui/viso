@@ -22,7 +22,7 @@ pub fn bindgen(program: &Path, wasm: &Path, dir: &Path, bin: &str) -> Result<(),
     let _ = std::fs::remove_dir_all(dir);
     io(dir, std::fs::create_dir_all(dir))?;
     run(&mut bindgen_command(program, wasm, dir, bin))
-    .map_err(|e| format!("{e} (install the CLI: {BINDGEN_INSTALL})"))?;
+        .map_err(|e| format!("{e} (install the CLI: {BINDGEN_INSTALL})"))?;
     thread_glue(dir, bin)
 }
 
