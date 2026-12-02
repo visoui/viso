@@ -534,12 +534,15 @@ impl<R: Clone + PartialEq + 'static> Router<R> {
         }
         self.pages = next.into_iter().flatten().collect();
 
-        // Children in stack order, the leaving pages above.
-        let order: Vec<NodeId> = self
-            .pages
+        // Children in stack order, the leaving pages above those kept: below
+        // a new page arriving over them, above the page they uncover going
+        // back.
+        let kept = self.pages.len() - usize::from(fresh_top);
+        let order: Vec<NodeId> = self.pages[..kept]
             .iter()
             .map(|&(_, page)| page)
             .chain(self.leaving.iter().copied())
+            .chain(self.pages[kept..].iter().map(|&(_, page)| page))
             .collect();
         for &page in &order {
             cx.store.arena_detach(page);
@@ -557,11 +560,23 @@ impl<R: Clone + PartialEq + 'static> Router<R> {
         );
 
         // Revealing a kept page turns back; a new page arrives forward.
-        let top = self.pages.len().checked_sub(1);
-        let arriving = top.map(|i| self.pages[i].1);
+        let arriving = self.pages.last().map(|&(_, page)| page);
+        let top = arriving.and_then(|page| order.iter().position(|&p| p == page));
         cx.store
             .turn_page_from(self.stack, shown, top, !fresh_top, self.transition);
+        let leaving = self.leaving.len();
         self.free_left(cx, &mut scratch);
+        // A page freed from under the one arriving moves it down a place.
+        if self.leaving.len() != leaving && fresh_top {
+            let top = arriving.and_then(|page| {
+                cx.store
+                    .arena()
+                    .children(self.stack)
+                    .position(|p| p == page)
+            });
+            cx.store
+                .turn_page_from(self.stack, arriving, top, false, self.transition);
+        }
         if arriving != shown
             && let Some(page) = arriving
         {
@@ -747,6 +762,11 @@ mod tests {
 
     impl App {
         fn new() -> App {
+            App::turning(PageTransition::None)
+        }
+
+        /// The router turning its pages by `transition`, laid out 400 × 300.
+        fn turning(transition: PageTransition) -> App {
             let mut store = NodeStore::new();
             let mut states = StateStore::new();
             let mut bindings = BindingTable::new();
@@ -776,7 +796,8 @@ mod tests {
                     built.borrow_mut().push((route.clone(), cell));
                 };
                 let nav = router_view(Route::Inbox, page)
-                    .transition(PageTransition::None)
+                    .transition(transition)
+                    .size(crate::layout::Sizing::fixed(400.0, 300.0))
                     .on_back_requested(move |_, request| {
                         asked.set(asked.get() + 1);
                         if keep.get() {
@@ -786,6 +807,8 @@ mod tests {
                     .build(&mut cx);
                 (nav, cx.root().expect("a root"))
             };
+            let surface = viso_render::Rect::new(0.0, 0.0, 400.0, 300.0);
+            store.layout(root, surface, &mut Vec::new());
             App {
                 store,
                 states,
@@ -939,6 +962,58 @@ mod tests {
         assert_eq!(app.states.get(inbox), Some(StateValue::Int(7)), "kept");
         assert!(!app.states.is_live(message), "its state went with it");
         assert_eq!(app.cells.borrow().len(), 2, "the inbox was not rebuilt");
+    }
+
+    #[test]
+    fn a_page_pushed_for_one_popped_arrives_over_it() {
+        for transition in [PageTransition::Slide, PageTransition::None] {
+            let mut app = App::turning(transition);
+            app.act(|ev, nav| nav.push(ev, Route::Message(3)));
+            for _ in 0..200 {
+                app.store
+                    .tick_transitions(core::time::Duration::from_millis(16));
+            }
+            app.act(|ev, nav| {
+                nav.reset(ev, Route::Inbox);
+                nav.push(ev, Route::Settings);
+            });
+            let children: Vec<NodeId> = app.store.arena().children(app.root).collect();
+            let shown = app.store.shown_page(app.root).expect("a page shows");
+            let settings = children[shown];
+            let leaf = app.store.arena().first_child(settings).expect("its leaf");
+            assert_eq!(
+                app.store.semantics(leaf).map(|s| s.role),
+                Some(Role::Heading),
+                "{transition:?}: the stack shows the page pushed"
+            );
+            assert_eq!(
+                children.last(),
+                Some(&settings),
+                "{transition:?}: it lies above the page it replaces"
+            );
+            if transition == PageTransition::Slide {
+                let message = children[1];
+                assert!(
+                    app.store.is_leaving(message),
+                    "the popped page moves out under it"
+                );
+                for _ in 0..200 {
+                    app.store
+                        .tick_transitions(core::time::Duration::from_millis(16));
+                }
+                assert!(app.store.hidden(message), "and folds once there");
+                app.act(|ev, nav| nav.push(ev, Route::Message(4)));
+                let children: Vec<NodeId> = app.store.arena().children(app.root).collect();
+                assert_eq!(children.len(), 3, "the page done leaving went");
+                assert_eq!(
+                    app.store.shown_page(app.root),
+                    Some(2),
+                    "the next push shows its own page"
+                );
+            } else {
+                assert_eq!(children.len(), 2, "the popped page went at once");
+            }
+        }
     }
 
     #[test]
