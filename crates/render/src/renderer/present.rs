@@ -55,6 +55,13 @@ const FRINGE: f32 = 1.0;
 /// than it costs.
 const CULL_MIN: u32 = 64;
 
+/// The fewest instances a surface draw holds before a whole frame, too, cuts
+/// it to the run of them the surface shows: a scatter of a hundred thousand
+/// points zoomed in, a map's markers. Measured on Metal (M4, 2560×1600), a
+/// retained batch of 3 pt quads 1% of them on screen: 100 000 cost 1.07 ms
+/// of GPU a frame against 0.26 ms for the thousand shown.
+const VIEW_CULL_MIN: u32 = 4096;
+
 /// How many shaded pixels one instance a frame draws counts as when a frame
 /// is weighed for the kept frame ([`Renderer::kept_frame_pays`]): its
 /// vertices and their binning. Measured on Metal (M4): 32 000 instances cost
@@ -1374,6 +1381,43 @@ impl Renderer {
             CullFamily::Glyph => run!(glyph_scratch, GlyphInstance::bounds),
         }?;
         Some(((first - cull.start as usize) as u32, count as u32))
+    }
+
+    /// Box the draws a whole frame cuts to the surface, those of many
+    /// instances, where there are any.
+    pub(super) fn box_view_draws(&mut self) {
+        if self
+            .draws
+            .iter()
+            .any(|s| s.target == PassTarget::Main && s.count >= VIEW_CULL_MIN)
+        {
+            self.box_cull_draws();
+        }
+    }
+
+    /// Whether a whole frame cuts the draw of `cull` to the surface: it
+    /// holds enough instances for the boxes to save vertex work.
+    pub(super) fn cuts_to_view(cull: &Cull) -> bool {
+        cull.count >= VIEW_CULL_MIN
+    }
+
+    /// Cut `command`, the draw of `cull`, to the run of its instances the
+    /// surface of `viewport` shows; `false` when none does.
+    pub(super) fn cut_to_view(
+        &self,
+        command: &mut DrawCommand,
+        cull: &Cull,
+        viewport: [f32; 2],
+    ) -> bool {
+        // Two pixels of slack: the fringe a shape shades past its box.
+        let slack = 2.0 / self.scale.max(1e-6);
+        let view = Rect::new(0.0, 0.0, viewport[0], viewport[1]).inflate(slack);
+        let Some((first, count)) = self.cull_run(cull, view) else {
+            return false;
+        };
+        command.instance_offset += first as usize * cull.family.stride();
+        command.geometry = Geometry::Generated { count };
+        true
     }
 
     /// Box the blocks of every surface draw a partial redraw may cut, those

@@ -7383,6 +7383,10 @@ impl Renderer {
         redraw: &Region,
         depth: Option<TextureId>,
     ) -> bool {
+        // A draw of many instances is cut to the run the surface shows.
+        if matches!(redraw, Region::Full) {
+            self.box_view_draws();
+        }
         // Both scratch buffers are `Renderer`-owned and borrow-free
         // (`DrawCommand`/`RenderPass` carry no lifetime — uniforms are stored by
         // value). We take them out with `mem::take`, clear them (retaining their
@@ -7617,11 +7621,19 @@ impl Renderer {
                                     }
                                     skipped = 1;
                                 }
-                                let cull = partial.then(|| self.cull_for(seg, skipped)).flatten();
+                                // A whole frame cuts only a draw of many.
+                                let cull = self
+                                    .cull_for(seg, skipped)
+                                    .filter(|c| partial || Self::cuts_to_view(c));
                                 Some((command, cull))
                             });
                         let Region::Rects(rects) = redraw else {
-                            for ((command, cover, _), _) in surface_commands {
+                            for ((mut command, cover, _), cull) in surface_commands {
+                                if let Some(cull) = cull
+                                    && !self.cut_to_view(&mut command, &cull, vp)
+                                {
+                                    continue;
+                                }
                                 self.push_ordered(
                                     &mut commands,
                                     command,
