@@ -2,7 +2,7 @@
 name = "viso-gpu"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MPL-2.0"
 rust-version.workspace = true
 description = "A small, statically specialized GPU RHI for Viso: Metal, Vulkan, D3D12, WebGPU and GLES."
 repository.workspace = true

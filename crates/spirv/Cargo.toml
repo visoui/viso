@@ -2,7 +2,7 @@
 name = "viso-spirv"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MPL-2.0"
 rust-version.workspace = true
 description = "A SPIR-V binary module writer."
 repository.workspace = true

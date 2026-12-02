@@ -2,7 +2,7 @@
 name = "viso-text"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MPL-2.0"
 rust-version.workspace = true
 description = "The text and font runtime of Viso: shaping, BiDi, line layout and glyph rasterization."
 repository.workspace = true

@@ -2,7 +2,7 @@
 name = "viso-render"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MPL-2.0"
 rust-version.workspace = true
 description = "Paint primitives, batching and the render graph of Viso."
 repository.workspace = true

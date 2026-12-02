@@ -108,10 +108,17 @@ parts and extras.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option. Vendored code keeps its own license:
+The rendering core is licensed under the [Mozilla Public License, Version
+2.0](LICENSE-MPL): `viso-render`, `viso-gpu`, `viso-shader`, `viso-spirv`,
+`viso-text` and `viso-glyph-a8`, each with the license text in its directory.
+MPL-2.0 applies file by file: an app that links these crates may be under any
+license, and only changes to their own files are shared when the app ships.
+
+Every other crate is licensed under either of [Apache License, Version
+2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option. Each
+crate's `Cargo.toml` names its license. Vendored code keeps its own license:
 `vendor/box3d` is MIT (Erin Catto's Box3D).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
-for inclusion in Viso by you, as defined in the Apache-2.0 license, shall be
-dual licensed as above, without any additional terms or conditions.
+for inclusion in Viso by you shall be licensed under the license of the crate it
+is submitted to, as above, without any additional terms or conditions.

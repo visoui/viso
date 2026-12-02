@@ -2,7 +2,7 @@
 name = "viso-glyph-a8"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MPL-2.0"
 rust-version.workspace = true
 description = "Exact A8 glyph coverage for Viso, rasterized or baked."
 repository.workspace = true

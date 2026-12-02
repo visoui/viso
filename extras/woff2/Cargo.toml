@@ -4,7 +4,7 @@ version = "0.1.0"
 authors = ["Athan <info@viso.im>"]
 edition = "2024"
 description = "Minimal WOFF2 to sfnt font decompressor for VISO"
-license = "LGPL-3.0"
+license.workspace = true
 homepage = "https://viso.im"
 repository = "https://github.com/visoui/viso/"
 
