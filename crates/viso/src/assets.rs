@@ -368,13 +368,16 @@ pub(crate) fn decode(
             raster(viso_render::asset::decode_raster_for(bytes, sampled)?)
         }
         // An SVG reads the images and documents it names by relative URL from
-        // `dir`, as a model reads its buffers.
+        // `dir`, as a model reads its buffers, and draws its text in the
+        // system's faces.
         #[cfg(not(viso_converted_svg))]
         Some((_, AssetKind::Vector)) => {
             let resolve = |href: &str| -> Option<Vec<u8>> {
                 Some(read(&dir?.join(relative(href)?)).ok()?.to_vec())
             };
-            viso_render::svg::parse_svg_with(bytes, &resolve)
+            let resources =
+                viso_render::svg::TextResources::new(&resolve, &crate::system_fonts::svg_face);
+            viso_render::svg::parse_svg_with(bytes, &resources)
                 .map(|scene| AssetPayload::Vector(Arc::new(scene.into_vector())))
                 .map_err(|error| AssetError::Decode(error.to_string()))
         }
@@ -1476,5 +1479,25 @@ mod tests {
         let (mut assets, mut gpu) = (Assets::default(), Gpu::new());
         serve(&mut assets, &mut store, &mut gpu);
         assert_eq!(drawn(&store, nodes[0]).0, AssetDraw::Failed);
+    }
+
+    #[test]
+    fn an_svgs_text_draws_in_the_systems_faces() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40">
+            <text x="4" y="30" font-family="Helvetica, sans-serif" font-size="24">Hi</text></svg>"#;
+        let bytes = AssetBytes::Static(svg);
+        let Ok(AssetPayload::Vector(scene)) = decode(&bytes, SampledFormats::all(), None) else {
+            panic!("an SVG decodes to a vector scene");
+        };
+        let fonts = viso_render::svg::FontQuery {
+            families: &["sans-serif"],
+            weight: 400,
+            italic: false,
+        };
+        if crate::system_fonts::svg_face(&fonts, "Hi").is_none() {
+            eprintln!("skipped: this host has no system faces");
+            return;
+        }
+        assert!(!scene.paths.is_empty(), "the text draws");
     }
 }

@@ -109,8 +109,8 @@ pub use mtsdf::{
     BUCKETS, DISTANCE_RANGE, FIELD_PAD, MtsdfGenerator, MtsdfGlyph, MtsdfPlan, MtsdfRequest,
 };
 pub use outline_cache::{
-    GlyphCurves, OUTLINE_POOL, OutlineCache, OutlineGlyph, OutlineRequest, glyph_curves,
-    line_outline,
+    GlyphCurves, GlyphPathCmd, OUTLINE_POOL, OutlineCache, OutlineFace, OutlineGlyph,
+    OutlineRequest, glyph_curves, line_outline,
 };
 pub use packaged::{PackagedFace, PackagedFirst, PackagedFonts, PackagedSource, ReplacedFiles};
 pub use progressive::{FontRevision, ParagraphId, Progressive, ReflowScope, RevisionEffect, RunId};

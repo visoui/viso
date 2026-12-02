@@ -142,6 +142,81 @@ pub(crate) fn font_hinting() -> bool {
     hints
 }
 
+/// The system face an SVG's text run asks for: the first of its families
+/// the platform has (a generic one by its role), else the platform's UI
+/// face, covering `sample`. Each answer is kept for the process, so a
+/// document's runs, and every document after, reuse the face's bytes.
+pub(crate) fn svg_face(
+    query: &viso_render::svg::FontQuery<'_>,
+    sample: &str,
+) -> Option<viso_render::svg::SvgFace> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    use viso_text::{
+        FontRole, FontSlant, FontWeight, FontWidth, SystemFontProvider, SystemFontQuery, Variations,
+    };
+
+    type Key = (Vec<String>, u16, bool, Option<char>);
+    static FACES: OnceLock<Mutex<HashMap<Key, Option<viso_render::svg::SvgFace>>>> =
+        OnceLock::new();
+    // A run all of Latin letters shares one face; one past them asks for a
+    // face covering its first such character.
+    let script = sample.chars().find(|c| !c.is_ascii());
+    let key: Key = (
+        query.families.iter().map(|f| f.to_string()).collect(),
+        query.weight,
+        query.italic,
+        script,
+    );
+    let faces = FACES.get_or_init(Mutex::default);
+    if let Some(face) = faces.lock().ok()?.get(&key) {
+        return face.clone();
+    }
+    let provider = PlatformFontProvider::new(LiveFontRegistry::new());
+    let weight = FontWeight(query.weight);
+    let slant = if query.italic {
+        FontSlant::Italic
+    } else {
+        FontSlant::Normal
+    };
+    let ask = |family: Option<&str>, role: FontRole| {
+        provider.resolve_system_face(&SystemFontQuery {
+            family: family.map(str::to_string),
+            role,
+            weight,
+            width: FontWidth::NORMAL,
+            slant,
+            lang: String::new(),
+            sample: sample.to_string(),
+        })
+    };
+    let found = query
+        .families
+        .iter()
+        .find_map(|&family| match family {
+            "serif" | "fantasy" => ask(None, FontRole::Serif),
+            "sans-serif" | "system-ui" | "cursive" => ask(None, FontRole::Ui),
+            "monospace" => ask(None, FontRole::Mono),
+            name => ask(Some(name), FontRole::Ui),
+        })
+        .or_else(|| ask(None, FontRole::Ui));
+    let face = found.map(|f| {
+        let variations = f.variations.unwrap_or_else(|| {
+            Variations::for_style(&f.bytes, f.index, weight, FontWidth::NORMAL, slant)
+        });
+        viso_render::svg::SvgFace {
+            bytes: f.bytes.into(),
+            index: f.index,
+            variations,
+        }
+    });
+    if let Ok(mut faces) = faces.lock() {
+        faces.insert(key, face.clone());
+    }
+    face
+}
+
 /// The shared pieces for targets whose platform raster has nothing to add:
 /// no live font handles to share, and a color raster that always declines so
 /// color glyphs come from the portable raster alone.

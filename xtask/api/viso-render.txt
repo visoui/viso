@@ -965,6 +965,7 @@ impl Water :: pub fn surface_at(&self, x: f32, z: f32) -> (f32, Vec3)
 impl Wave :: pub const NONE: Wave = Wave
 impl Wind :: pub const BREEZE: Wind = Wind
 impl Wind :: pub const STILL: Wind = Wind
+impl<'a> TextResources<'a> :: pub fn new( fetch: &'a dyn Fn(&str) -> Option<Vec<u8>>, faces: &'a dyn Fn(&FontQuery<'_>, &str) -> Option<SvgFace>, ) -> TextResources<'a>
 impl<T: Copy + 'static> FamilyPool<T> :: pub fn append<B: GpuBackend>(&mut self, backend: &mut B, array: &mut LoweredArray<T>) -> usize
 impl<T: Copy + 'static> FamilyPool<T> :: pub fn begin<B: GpuBackend>( &mut self, backend: &mut B, array: &mut LoweredArray<T>, whole: bool, )
 impl<T: Copy + 'static> FamilyPool<T> :: pub fn buffer(&self) -> Option<BufferId>
@@ -2825,6 +2826,10 @@ pub struct SunBake :: pub rays: u32
 pub struct SunBake :: pub spread: f32
 pub struct SunBake :: pub toward: [f32; 3]
 pub struct SvgAnimation
+pub struct SvgFace
+pub struct SvgFace :: pub bytes: Arc<[u8]>
+pub struct SvgFace :: pub index: u32
+pub struct SvgFace :: pub variations: Variations
 pub struct SvgScene
 pub struct SvgScene :: pub images: Vec<Arc<RasterImage>>
 pub struct SvgScene :: pub prims: Vec<Primitive>
@@ -2869,6 +2874,7 @@ pub struct TexelRect :: pub h: u32
 pub struct TexelRect :: pub w: u32
 pub struct TexelRect :: pub x: u32
 pub struct TexelRect :: pub y: u32
+pub struct TextResources<'a>
 pub struct TextureRef
 pub struct TextureRef :: pub texture: u32
 pub struct TextureRef :: pub uv_set: u32
@@ -3041,6 +3047,7 @@ pub use splats::
 pub use splice::Splice
 pub use static_lights::StaticLights
 pub use terrain::
+pub use text::
 pub use trace::
 pub use transform::TransformUpdate
 pub use unwrap::Unwrapped

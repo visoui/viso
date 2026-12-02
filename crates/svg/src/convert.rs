@@ -105,7 +105,7 @@ pub(crate) struct Converter<'a> {
     /// outlines are built.
     overrides: Vec<(NodeId, String, String)>,
     /// Where external resources come from.
-    resources: Option<&'a dyn crate::Resources>,
+    pub(crate) resources: Option<&'a dyn crate::Resources>,
     /// The documents external `<use>`s read, by file, each read once.
     fetched: Vec<(String, Option<std::rc::Rc<StyledDoc>>)>,
 }
@@ -305,10 +305,14 @@ impl<'a> Converter<'a> {
 
     pub(crate) fn convert_element(&mut self, node: NodeId, parent: &State, out: &mut Vec<Node>) {
         let Some(name) = self.name(node) else { return };
-        if parent.in_clip && !is_shape(name) && name != "use" {
+        if parent.in_clip && !is_shape(name) && !matches!(name, "use" | "text") {
             return;
         }
-        if !matches!(name, "g" | "a" | "switch" | "svg" | "use" | "image") && !is_shape(name) {
+        if !matches!(
+            name,
+            "g" | "a" | "switch" | "svg" | "use" | "image" | "text"
+        ) && !is_shape(name)
+        {
             return;
         }
         if !self.conditions_pass(node) || self.budget.elements == 0 || self.budget.depth == 0 {
@@ -340,6 +344,9 @@ impl<'a> Converter<'a> {
             "svg" => self.convert_nested_svg(node, None, &st, out),
             "use" => self.convert_use(node, &st, out),
             "image" => self.convert_image(node, &st, out),
+            "text" => self.with_group(node, &st, Affine2::IDENTITY, out, |c, st, kids| {
+                c.convert_text(node, st, kids)
+            }),
             _ => self.with_group(node, &st, Affine2::IDENTITY, out, |c, st, kids| {
                 c.convert_shape(node, name, st, kids)
             }),
@@ -348,7 +355,7 @@ impl<'a> Converter<'a> {
     }
 
     /// The element's own transform (`transform` + `transform-origin`).
-    fn element_transform(&self, st: &State) -> Affine2 {
+    pub(crate) fn element_transform(&self, st: &State) -> Affine2 {
         let t = st.style.transform;
         match st.style.transform_origin {
             Some((ox, oy)) if !t.is_identity() => {
@@ -942,7 +949,7 @@ impl<'a> Converter<'a> {
     }
 
     /// Outline of a basic shape or `<path>`, plus marker vertex spans.
-    fn shape_outline(
+    pub(crate) fn shape_outline(
         &self,
         node: NodeId,
         name: &str,

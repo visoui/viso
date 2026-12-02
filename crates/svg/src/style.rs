@@ -13,6 +13,7 @@
 //! `<use>` element as SVG requires.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::color::{Color, parse_color};
 use crate::css::{self, Declaration};
@@ -35,7 +36,12 @@ pub(crate) enum Prop {
     Filter,
     FloodColor,
     FloodOpacity,
+    /// The `font` shorthand: style, weight, size and family at once.
+    Font,
+    FontFamily,
     FontSize,
+    FontStyle,
+    FontWeight,
     ImageRendering,
     Isolation,
     LightingColor,
@@ -59,6 +65,11 @@ pub(crate) enum Prop {
     StrokeMiterlimit,
     StrokeOpacity,
     StrokeWidth,
+    TextAnchor,
+    LetterSpacing,
+    WordSpacing,
+    DominantBaseline,
+    BaselineShift,
     Affine2,
     TransformOrigin,
     VectorEffect,
@@ -89,7 +100,16 @@ fn prop_from_name(name: &str) -> Option<Prop> {
         "filter" => Prop::Filter,
         "flood-color" => Prop::FloodColor,
         "flood-opacity" => Prop::FloodOpacity,
+        "font" => Prop::Font,
+        "font-family" => Prop::FontFamily,
         "font-size" => Prop::FontSize,
+        "font-style" => Prop::FontStyle,
+        "font-weight" => Prop::FontWeight,
+        "text-anchor" => Prop::TextAnchor,
+        "letter-spacing" => Prop::LetterSpacing,
+        "word-spacing" => Prop::WordSpacing,
+        "dominant-baseline" | "alignment-baseline" => Prop::DominantBaseline,
+        "baseline-shift" => Prop::BaselineShift,
         "image-rendering" => Prop::ImageRendering,
         "isolation" => Prop::Isolation,
         "lighting-color" => Prop::LightingColor,
@@ -384,6 +404,14 @@ pub(crate) struct Style {
     pub color: Color,
     /// Computed font size in px (for `em`/`ex`).
     pub font_size: f32,
+    /// `font-family` as written, read when text is shaped.
+    pub font_family: Arc<str>,
+    pub font_weight: u16,
+    pub italic: bool,
+    pub text_anchor: TextAnchor,
+    pub letter_spacing: Length,
+    pub word_spacing: Length,
+    pub baseline: Baseline,
     pub visible: bool,
     pub marker_start: Option<String>,
     pub marker_mid: Option<String>,
@@ -413,6 +441,42 @@ pub(crate) struct Style {
     pub mask_type: MaskType,
     pub transform: Affine2,
     pub transform_origin: Option<(Length, Length)>,
+    /// `baseline-shift`, resolved against the font size: how far the
+    /// baseline moves up.
+    pub baseline_shift: BaselineShift,
+}
+
+/// Where a text chunk sits about its position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextAnchor {
+    Start,
+    Middle,
+    End,
+}
+
+/// The line of the glyphs a text's position names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Baseline {
+    Alphabetic,
+    /// Halfway between the ascender and the descender.
+    Central,
+    /// Halfway up the lowercase letters.
+    Middle,
+    Hanging,
+    /// The ascender.
+    TextTop,
+    /// The descender.
+    TextBottom,
+}
+
+/// `baseline-shift`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BaselineShift {
+    Baseline,
+    Sub,
+    Super,
+    /// A length (percentages of the font size), up.
+    By(Length),
 }
 
 impl Style {
@@ -432,6 +496,13 @@ impl Style {
             dashoffset: Length::ZERO,
             color: Color::BLACK,
             font_size: 16.0,
+            font_family: Arc::from("serif"),
+            font_weight: 400,
+            italic: false,
+            text_anchor: TextAnchor::Start,
+            letter_spacing: Length::ZERO,
+            word_spacing: Length::ZERO,
+            baseline: Baseline::Alphabetic,
             visible: true,
             marker_start: None,
             marker_mid: None,
@@ -458,6 +529,7 @@ impl Style {
             mask_type: MaskType::Luminance,
             transform: Affine2::IDENTITY,
             transform_origin: None,
+            baseline_shift: BaselineShift::Baseline,
         }
     }
 
@@ -483,6 +555,7 @@ impl Style {
         s.mask_type = init.mask_type;
         s.transform = Affine2::IDENTITY;
         s.transform_origin = None;
+        s.baseline_shift = init.baseline_shift;
 
         // `color` and `font-size` first: other values may depend on them.
         for (p, v) in &sd.decls[node] {
@@ -497,6 +570,11 @@ impl Style {
                 Prop::FontSize => {
                     if let Some(fs) = parse_font_size(v, parent.font_size) {
                         s.font_size = fs;
+                    }
+                }
+                Prop::Font => {
+                    if let Some(f) = parse_font(v, parent) {
+                        s.font_size = f.size;
                     }
                 }
                 _ => {}
@@ -530,6 +608,7 @@ impl Style {
             Prop::VectorEffect => self.non_scaling_stroke = parent.non_scaling_stroke,
             Prop::MaskType => self.mask_type = parent.mask_type,
             Prop::Affine2 => self.transform = parent.transform,
+            Prop::BaselineShift => self.baseline_shift = parent.baseline_shift,
             Prop::TransformOrigin => self.transform_origin = parent.transform_origin,
             // Inherited properties already hold the parent's value.
             _ => {}
@@ -675,6 +754,67 @@ impl Style {
                 },
             ),
             Prop::Affine2 => set(&mut self.transform, syntax::parse_transform(t)),
+            Prop::Font => {
+                // Its size was taken in the first pass.
+                if let Some(f) = parse_font(t, self) {
+                    self.italic = f.italic;
+                    self.font_weight = f.weight;
+                    self.font_family = Arc::from(f.family);
+                }
+            }
+            Prop::FontFamily => {
+                if !t.is_empty() {
+                    self.font_family = Arc::from(t);
+                }
+            }
+            Prop::FontStyle => set(
+                &mut self.italic,
+                match t {
+                    "normal" => Some(false),
+                    "italic" | "oblique" => Some(true),
+                    _ => t.starts_with("oblique ").then_some(true),
+                },
+            ),
+            Prop::FontWeight => {
+                let w = parse_font_weight(t, self.font_weight);
+                set(&mut self.font_weight, w);
+            }
+            Prop::TextAnchor => set(
+                &mut self.text_anchor,
+                match t {
+                    "start" => Some(TextAnchor::Start),
+                    "middle" => Some(TextAnchor::Middle),
+                    "end" => Some(TextAnchor::End),
+                    _ => None,
+                },
+            ),
+            Prop::LetterSpacing => set(&mut self.letter_spacing, parse_spacing(t)),
+            Prop::WordSpacing => set(&mut self.word_spacing, parse_spacing(t)),
+            Prop::DominantBaseline => set(
+                &mut self.baseline,
+                match t {
+                    "auto" | "alphabetic" | "baseline" | "use-script" | "no-change"
+                    | "reset-size" => Some(Baseline::Alphabetic),
+                    "central" => Some(Baseline::Central),
+                    "middle" => Some(Baseline::Middle),
+                    "hanging" => Some(Baseline::Hanging),
+                    "text-top" | "text-before-edge" | "before-edge" => Some(Baseline::TextTop),
+                    "text-bottom" | "text-after-edge" | "after-edge" | "ideographic" => {
+                        Some(Baseline::TextBottom)
+                    }
+                    "mathematical" => Some(Baseline::Middle),
+                    _ => None,
+                },
+            ),
+            Prop::BaselineShift => set(
+                &mut self.baseline_shift,
+                match t {
+                    "baseline" => Some(BaselineShift::Baseline),
+                    "sub" => Some(BaselineShift::Sub),
+                    "super" => Some(BaselineShift::Super),
+                    _ => syntax::parse_length(t).map(BaselineShift::By),
+                },
+            ),
             Prop::TransformOrigin => set(
                 &mut self.transform_origin,
                 parse_transform_origin(t).map(Some),
@@ -730,6 +870,86 @@ pub(crate) fn parse_blend_mode(s: &str) -> Option<BlendMode> {
         "luminosity" => BlendMode::Luminosity,
         _ => return None,
     })
+}
+
+/// `normal` or a length: extra space between letters or words.
+fn parse_spacing(s: &str) -> Option<Length> {
+    if s == "normal" {
+        return Some(Length::ZERO);
+    }
+    syntax::parse_length(s)
+}
+
+/// A `font-weight` value, `bolder`/`lighter` from `parent`'s.
+fn parse_font_weight(s: &str, parent: u16) -> Option<u16> {
+    Some(match s {
+        "normal" => 400,
+        "bold" => 700,
+        "bolder" => match parent {
+            0..350 => 400,
+            350..550 => 700,
+            _ => 900,
+        },
+        "lighter" => match parent {
+            0..550 => 100,
+            550..750 => 400,
+            _ => 700,
+        },
+        _ => {
+            let w = syntax::parse_number(s)?;
+            if !(1.0..=1000.0).contains(&w) {
+                return None;
+            }
+            w.round() as u16
+        }
+    })
+}
+
+/// The `font` shorthand's parts.
+struct FontShorthand<'a> {
+    italic: bool,
+    weight: u16,
+    size: f32,
+    family: &'a str,
+}
+
+/// `font: [style] [variant] [weight] [stretch] size[/line-height] family`,
+/// relative sizes and weights against `parent`; `None` for a system font
+/// keyword or a value with no size or family.
+fn parse_font<'s>(s: &'s str, parent: &Style) -> Option<FontShorthand<'s>> {
+    let s = s.trim();
+    let mut out = FontShorthand {
+        italic: false,
+        weight: 400,
+        size: parent.font_size,
+        family: "",
+    };
+    let mut rest = s;
+    loop {
+        let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..word_end];
+        match word {
+            "normal" | "small-caps" => {}
+            "italic" | "oblique" => out.italic = true,
+            "condensed" | "expanded" | "semi-condensed" | "semi-expanded" | "ultra-condensed"
+            | "extra-condensed" | "extra-expanded" | "ultra-expanded" => {}
+            _ => match parse_font_weight(word, parent.font_weight) {
+                Some(w) if word.bytes().all(|b| b.is_ascii_alphabetic()) || w % 100 == 0 => {
+                    out.weight = w;
+                }
+                _ => break,
+            },
+        }
+        rest = rest[word_end..].trim_start();
+        if rest.is_empty() {
+            return None;
+        }
+    }
+    let size_end = rest.find(char::is_whitespace)?;
+    let size = rest[..size_end].split('/').next()?;
+    out.size = parse_font_size(size, parent.font_size)?;
+    out.family = rest[size_end..].trim();
+    (!out.family.is_empty()).then_some(out)
 }
 
 fn parse_font_size(s: &str, parent: f32) -> Option<f32> {

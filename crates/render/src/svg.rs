@@ -338,6 +338,10 @@ use viso_math::{ExtendMode, InterpolationSpace, Srgb};
 use viso_svg::tree as svg;
 
 mod filter_raster;
+mod text;
+
+pub use text::{SvgFace, TextResources};
+pub use viso_svg::{FontQuery, ShapedGlyph, ShapedText};
 
 /// Lower every representable path of `tree` as it shows at `time`
 /// seconds, in paint order.

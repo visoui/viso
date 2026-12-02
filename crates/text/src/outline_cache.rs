@@ -351,6 +351,83 @@ pub fn glyph_curves(
     })
 }
 
+/// One step of a glyph's outline, in em units, y up, the pen at the origin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GlyphPathCmd {
+    MoveTo([f32; 2]),
+    LineTo([f32; 2]),
+    QuadTo([f32; 2], [f32; 2]),
+    CubicTo([f32; 2], [f32; 2], [f32; 2]),
+    Close,
+}
+
+/// A face read for its outlines as they are drawn, curves and all: for a
+/// vector document that places glyphs itself.
+pub struct OutlineFace<'a> {
+    face: Face<'a>,
+}
+
+impl<'a> OutlineFace<'a> {
+    /// The face in `sfnt` at `index`, at the instance `variations` names;
+    /// `None` when the bytes do not parse or its outlines are CFF2.
+    pub fn parse(sfnt: &'a [u8], index: u32, variations: Variations) -> Option<OutlineFace<'a>> {
+        let mut face = Face::parse(sfnt, index).ok()?;
+        if face.tables().cff2.is_some() {
+            return None;
+        }
+        variations.apply(&mut face);
+        Some(OutlineFace { face })
+    }
+
+    /// The face's ascender, above the baseline, in em.
+    pub fn ascent(&self) -> f32 {
+        f32::from(self.face.ascender()) / f32::from(self.face.units_per_em())
+    }
+
+    /// The face's descender, below the baseline, in em (negative).
+    pub fn descent(&self) -> f32 {
+        f32::from(self.face.descender()) / f32::from(self.face.units_per_em())
+    }
+
+    /// `glyph`'s outline, in em units, y up; empty for a glyph with none.
+    pub fn path(&self, glyph: GlyphId, out: &mut Vec<GlyphPathCmd>) {
+        struct Sink<'o> {
+            out: &'o mut Vec<GlyphPathCmd>,
+            inv: f32,
+        }
+        impl OutlineBuilder for Sink<'_> {
+            fn move_to(&mut self, x: f32, y: f32) {
+                self.out
+                    .push(GlyphPathCmd::MoveTo([x * self.inv, y * self.inv]));
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                self.out
+                    .push(GlyphPathCmd::LineTo([x * self.inv, y * self.inv]));
+            }
+            fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+                let s = self.inv;
+                self.out
+                    .push(GlyphPathCmd::QuadTo([x1 * s, y1 * s], [x * s, y * s]));
+            }
+            fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+                let s = self.inv;
+                self.out.push(GlyphPathCmd::CubicTo(
+                    [x1 * s, y1 * s],
+                    [x2 * s, y2 * s],
+                    [x * s, y * s],
+                ));
+            }
+            fn close(&mut self) {
+                self.out.push(GlyphPathCmd::Close);
+            }
+        }
+        let inv = 1.0 / f32::from(self.face.units_per_em());
+        let _ = self
+            .face
+            .outline_glyph(ttf_parser::GlyphId(glyph.0), &mut Sink { out, inv });
+    }
+}
+
 /// An outline collected as quadratics, in font units.
 struct Quadratics {
     curves: Vec<[[f32; 2]; 3]>,
