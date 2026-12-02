@@ -533,7 +533,12 @@ impl Renderer {
             LayerDrawn::InPass => None,
             LayerDrawn::Offscreen(pass) => {
                 let p = self.offscreen_passes.get(pass)?;
-                if p.blend.is_some() || p.color.is_some() {
+                // Its key covers its color ops and filters; a fade keys none.
+                if p.blend.is_some()
+                    || p.color.is_some()
+                    || p.colors[0] != p.colors[1]
+                    || p.filters[0] != p.filters[1]
+                {
                     return None;
                 }
                 let order = &self.scene.paint_order;
@@ -582,7 +587,7 @@ impl Renderer {
             LayerDrawn::Offscreen(pass) => {
                 self.offscreen_passes[pass].opacity = layer.opacity;
                 self.offscreen_passes[pass].key =
-                    self.pass_key(pass, layer.blur_sigma, parent_fold, 0..0);
+                    self.pass_key(pass, layer.blur_sigma, parent_fold, 0..0, 0..0);
                 let index = composite as usize;
                 if let StoreRef::Composite { slot, .. } = self.scene.paint_order[index].store {
                     self.scene.composites[slot as usize].color[3] = layer.opacity;

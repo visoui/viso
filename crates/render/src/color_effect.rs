@@ -11,8 +11,8 @@
 //! [`fuse`] is that compiler. It walks an effect chain and emits the minimum
 //! number of [`ColorOp`]s: a run of affine stages collapses into a single op,
 //! and only a stage that is *not* expressible in the fused form
-//! ([`ColorEffect::Gamma`], a per-channel power) forces the run to close and a
-//! new op to open. The renderer then rides the **last** op on the layer's
+//! ([`ColorEffect::Gamma`], a per-channel power, or [`ColorEffect::Lookup`], a
+//! per-channel table) forces the run to close and a new op to open. The renderer then rides the **last** op on the layer's
 //! composite draw, so an all-affine chain of any length costs zero extra render
 //! target passes; each earlier op is one extra pass on a pooled transient
 //! target, exactly like a blur-ladder rung.
@@ -25,6 +25,8 @@
 //! This is a cold-path module: chains are fused once when a layer is ingested,
 //! never per frame, and the result is plain `Copy` data with no
 //! allocation of its own.
+
+use viso_gpu::TextureId;
 
 /// Rec. 709 luminance weights (`feColorMatrix` / CSS filter convention): the
 /// row every saturation-family matrix desaturates toward.
@@ -262,10 +264,27 @@ pub enum ColorEffect {
         /// How far to blend (`0.0` unchanged, `1.0` flat `color`).
         amount: f32,
     },
-    /// Raise each color channel to the given power — **not** affine, so this is
-    /// the only stage that can split a fused run (`1.0`, or any non-positive /
-    /// non-finite value, is a no-op).
+    /// Raise each color channel to the given power — **not** affine, so it
+    /// can split a fused run (`1.0`, or any non-positive / non-finite value,
+    /// is a no-op).
     Gamma(f32),
+    /// Map each straight channel through its own curve
+    /// ([`Lookup`]): color curves, posterization, an SVG component transfer.
+    /// Not affine either, and it costs a pass of its own.
+    Lookup(Lookup),
+}
+
+/// Per-channel curves a [`ColorEffect::Lookup`] maps through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lookup {
+    /// A 256 × 1 [`Rgba8Data`](viso_gpu::TextureFormat::Rgba8Data) table
+    /// whose channel `c` at texel `i` is channel `c`'s output for the input
+    /// `i / 255`, read between texels linearly
+    /// ([`lookup_table`](crate::layer_filter::lookup_table) builds one).
+    pub table: TextureId,
+    /// The curves take and give sRGB-encoded color, as an image editor's
+    /// curves do; else linear light. Alpha is never encoded.
+    pub encoded: bool,
 }
 
 /// What an effect contributes to the fused form: a matrix to multiply in, or a
@@ -276,6 +295,8 @@ enum Stage {
     /// A per-channel power — merges into the current op's gamma, but only if
     /// no affine stage has been applied *after* the existing gamma.
     Gamma(f32),
+    /// A per-channel table, the op's last stage.
+    Lookup(Lookup),
 }
 
 impl ColorEffect {
@@ -294,12 +315,14 @@ impl ColorEffect {
             // A non-positive or non-finite exponent has no sensible meaning on
             // a color channel; treat it as "no gamma" rather than emitting NaNs.
             ColorEffect::Gamma(g) => Stage::Gamma(if g.is_finite() && g > 0.0 { g } else { 1.0 }),
+            ColorEffect::Lookup(table) => Stage::Lookup(table),
         }
     }
 }
 
 /// One fused color operation: an affine matrix followed by an optional
-/// per-channel gamma, evaluated in a single fragment.
+/// per-channel gamma, evaluated in a single fragment, and an optional
+/// per-channel table after them.
 ///
 /// This is the renderer's unit of work, not the author's. A chain of *N*
 /// effects compiles to as few of these as the math allows — one, if every
@@ -312,6 +335,9 @@ pub struct ColorOp {
     pub matrix: ColorMatrix,
     /// The per-channel exponent applied after the matrix; `1.0` means none.
     pub gamma: f32,
+    /// The table ([`ColorEffect::Lookup`]) applied last, if any. An op with
+    /// one is drawn as passes of its own, never on a composite.
+    pub lookup: Option<Lookup>,
 }
 
 impl Default for ColorOp {
@@ -325,12 +351,13 @@ impl ColorOp {
     pub const IDENTITY: ColorOp = ColorOp {
         matrix: ColorMatrix::IDENTITY,
         gamma: 1.0,
+        lookup: None,
     };
 
     /// Whether this op would leave every pixel untouched, i.e. it can be
     /// dropped instead of costing a draw.
     pub fn is_identity(&self) -> bool {
-        self.matrix.is_identity() && self.gamma == 1.0
+        self.matrix.is_identity() && self.gamma == 1.0 && self.lookup.is_none()
     }
 
     /// This op with a group `opacity` folded into its alpha row.
@@ -348,7 +375,8 @@ impl ColorOp {
     }
 
     /// Apply this op to one straight linear RGBA pixel — the CPU mirror of the
-    /// fragment shader, used to prove fusion is value-preserving.
+    /// fragment shader, used to prove fusion is value-preserving. Its table, a
+    /// texture, is not applied.
     ///
     /// The clamp after the matrix is the shader's, and it is what makes one op
     /// exactly one render-target pass: the matrix runs in full precision, the
@@ -381,6 +409,8 @@ impl ColorOp {
 /// * `Brightness → Gamma → Saturation` → **two** ops (one extra pass, earned by
 ///   the one stage the fused form cannot express).
 /// * `Gamma → Gamma` → one op with the product exponent.
+/// * `Brightness → Lookup → Lookup` → two ops: a table ends its op, and only
+///   a table follows a table.
 /// * An all-neutral chain → **no** ops, so the layer needs no offscreen at all.
 ///
 /// `effects` is an iterator, not a slice, so the renderer can fuse a chain
@@ -392,15 +422,29 @@ pub fn fuse(effects: impl IntoIterator<Item = ColorEffect>, out: &mut Vec<ColorO
     for effect in effects {
         match effect.stage() {
             Stage::Affine(m) => {
-                if cur.gamma != 1.0 {
-                    // A power is already baked into `cur`; the matrix has to
-                    // run after it, which needs its own evaluation.
+                if cur.gamma != 1.0 || cur.lookup.is_some() {
+                    // A power or a table is already baked into `cur`; the
+                    // matrix has to run after it, which needs its own
+                    // evaluation.
                     out.push(cur);
                     cur = ColorOp::IDENTITY;
                 }
                 cur.matrix = cur.matrix.then(&m);
             }
-            Stage::Gamma(g) => cur.gamma *= g,
+            Stage::Gamma(g) => {
+                if cur.lookup.is_some() {
+                    out.push(cur);
+                    cur = ColorOp::IDENTITY;
+                }
+                cur.gamma *= g;
+            }
+            Stage::Lookup(table) => {
+                if cur.lookup.is_some() {
+                    out.push(cur);
+                    cur = ColorOp::IDENTITY;
+                }
+                cur.lookup = Some(table);
+            }
         }
     }
     if !cur.is_identity() {
@@ -645,6 +689,7 @@ mod tests {
         let op = ColorOp {
             matrix: ColorMatrix::saturation(0.5),
             gamma: 1.0,
+            lookup: None,
         }
         .with_opacity(0.25);
         for probe in PROBES {

@@ -34,8 +34,8 @@ use crate::msl::{
     PrimitiveKind, advanced_blend_schema, analytic_capsule_schema, analytic_ellipse_schema,
     analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, blur_schema,
     color_transform_schema, curves_schema, glyphrun_schema, gradient_schema, image_schema,
-    line_mesh_schema, material_schema, mesh_schema, mtsdf_schema, output_encode_schema,
-    projected_schema, quad_schema,
+    layer_filter_schema, line_mesh_schema, material_schema, mesh_schema, mtsdf_schema,
+    output_encode_schema, projected_schema, quad_schema,
 };
 use std::sync::OnceLock;
 
@@ -127,6 +127,10 @@ pub enum PipelineFamily {
     /// the layer's box through a homography, sampling it perspective-correct
     /// and antialiasing its edge however it is turned.
     Projected,
+    /// A filter over an offscreen layer's content before its blur — the
+    /// LayerFilter built-in: a per-channel lookup, one axis of an erosion or
+    /// dilation, turbulence, or the content displaced by turbulence.
+    LayerFilter,
 }
 
 /// The color-target class a pipeline renders into. Part of [`VariantKey`]
@@ -453,6 +457,16 @@ pub fn standard_manifest() -> &'static PipelineManifest {
                 fragment_entry: "fragment_main",
             },
             PipelineEntry {
+                family: PipelineFamily::LayerFilter,
+                variant: VariantKey::standard(PipelineFamily::LayerFilter),
+                builtin: BuiltinShader::LayerFilter,
+                kind: PrimitiveKind::LayerFilter,
+                schema: layer_filter_schema(),
+                blend: BlendMode::PremultipliedOver,
+                vertex_entry: "vertex_main",
+                fragment_entry: "fragment_main",
+            },
+            PipelineEntry {
                 family: PipelineFamily::OutputEncode,
                 variant: VariantKey::standard(PipelineFamily::OutputEncode),
                 builtin: BuiltinShader::OutputEncode,
@@ -479,7 +493,7 @@ mod tests {
     #[test]
     fn manifest_enumerates_the_standard_builtins() {
         let m = standard_manifest();
-        assert_eq!(m.entries().len(), 19);
+        assert_eq!(m.entries().len(), 20);
         assert!(m.entry(PipelineFamily::SolidRect).is_some());
         assert!(m.entry(PipelineFamily::Image).is_some());
         assert!(m.entry(PipelineFamily::MaskComposite).is_some());
@@ -499,6 +513,7 @@ mod tests {
         assert!(m.entry(PipelineFamily::LineMesh).is_some());
         assert!(m.entry(PipelineFamily::CurveText).is_some());
         assert!(m.entry(PipelineFamily::Projected).is_some());
+        assert!(m.entry(PipelineFamily::LayerFilter).is_some());
     }
 
     /// The rule that default UI does not globally enable MSAA, stated as the

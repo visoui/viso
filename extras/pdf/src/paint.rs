@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 
 use viso::math::{Affine2, Vec2, linear_to_srgb, srgb_to_linear};
-use viso::render::color_effect::{ColorOp, fuse};
+use viso::render::color_effect::{ColorEffect, ColorOp, fuse};
 use viso::render::gradient_lut::LutKey;
 use viso::render::{
     AnalyticLine, Blend, Border, Corners, GradientKind, LayerClip, LineCap, LineJoin, Mesh, Path,
@@ -250,6 +250,7 @@ impl<'a> Painter<'a> {
                 Draw::Primitive(
                     Primitive::ColorEffect(_)
                         | Primitive::LayerProgram(_)
+                        | Primitive::LayerFilter(_)
                         | Primitive::Blend(_)
                         | Primitive::ClipCorners(_)
                         | Primitive::Isolate
@@ -272,6 +273,7 @@ impl<'a> Painter<'a> {
                             Some(Draw::Primitive(
                                 Primitive::ColorEffect(_)
                                     | Primitive::LayerProgram(_)
+                                    | Primitive::LayerFilter(_)
                                     | Primitive::Blend(_)
                                     | Primitive::ClipCorners(_)
                                     | Primitive::Isolate
@@ -283,6 +285,21 @@ impl<'a> Painter<'a> {
                         }
                         if !self.visible(layer.clip) {
                             i = ends[i].map_or(draws.len(), |end| end + 1);
+                            continue;
+                        }
+                        // A filter or a table the layer runs its content
+                        // through has no PDF form: the layer is drawn as a
+                        // raster of it.
+                        if let Some(end) = ends[i].filter(|_| filtered(&draws[i + 1..j])) {
+                            let layer: Vec<Primitive> = draws[i..=end]
+                                .iter()
+                                .filter_map(|d| match d {
+                                    Draw::Primitive(p) => Some((*p).clone()),
+                                    Draw::Text(_) => None,
+                                })
+                                .collect();
+                            self.raster_of(&layer, layer_clip(&layer));
+                            i = end + 1;
                             continue;
                         }
                         self.open_layer(layer, &draws[i + 1..j]);
@@ -311,6 +328,7 @@ impl<'a> Painter<'a> {
                     // form: the layer composites as it is.
                     Primitive::ColorEffect(_)
                     | Primitive::LayerProgram(_)
+                    | Primitive::LayerFilter(_)
                     | Primitive::Blend(_)
                     | Primitive::ClipCorners(_)
                     | Primitive::Isolate
@@ -760,6 +778,7 @@ impl<'a> Painter<'a> {
             | Primitive::TransformEnd
             | Primitive::ColorEffect(_)
             | Primitive::LayerProgram(_)
+            | Primitive::LayerFilter(_)
             | Primitive::Blend(_)
             | Primitive::ClipCorners(_)
             | Primitive::Isolate
@@ -1149,27 +1168,34 @@ impl<'a> Painter<'a> {
 
     /// Draws `p`, which has no vector form, as a raster of the box `bounds`.
     fn raster(&mut self, p: &Primitive, bounds: Rect) {
+        self.raster_of(std::slice::from_ref(p), bounds);
+    }
+
+    /// Draws `prims`, which have no vector form, as one raster of the box
+    /// `bounds`; a single primitive's raster is written once per document.
+    fn raster_of(&mut self, prims: &[Primitive], bounds: Rect) {
         if bounds.w <= 0.0 || bounds.h <= 0.0 || !self.visible(bounds) {
             return;
         }
         let plain = self.effects.is_empty();
-        let cached = plain
-            .then(|| {
-                self.doc
-                    .rasters
-                    .iter()
-                    .find(|(q, r, _)| q == p && *r == bounds)
-                    .map(|(_, _, at)| *at)
-            })
-            .flatten();
+        let single = match prims {
+            [p] if plain => Some(p),
+            _ => None,
+        };
+        let cached = single.and_then(|p| {
+            self.doc
+                .rasters
+                .iter()
+                .find(|(q, r, _)| q == p && *r == bounds)
+                .map(|(_, _, at)| *at)
+        });
         let image = match cached {
             Some(at) => at,
             None => {
                 let space = self.spaces.last().expect("the base space");
                 let mut scale = self.raster_scale * space.max_scale().max(1e-3);
                 scale = scale.min(RASTER_MAX / bounds.w.max(bounds.h));
-                let Some(mut raster) = self.source.raster(std::slice::from_ref(p), bounds, scale)
-                else {
+                let Some(mut raster) = self.source.raster(prims, bounds, scale) else {
                     return;
                 };
                 let count = (raster.width * raster.height) as usize;
@@ -1187,7 +1213,7 @@ impl<'a> Painter<'a> {
                     raster.height,
                     &raster.pixels,
                 );
-                if plain {
+                if let Some(p) = single {
                     self.doc.rasters.push((p.clone(), bounds, at));
                 }
                 at
@@ -1380,6 +1406,25 @@ fn stretches(draws: &[Draw<'_>], marks: &[Marked], part: usize) -> Vec<(usize, u
 }
 
 /// For each opening marker of `draws`, the index of the end matching it.
+/// Whether a layer's `markers` run its content through a filter or a
+/// lookup table.
+fn filtered(markers: &[Draw<'_>]) -> bool {
+    markers.iter().any(|m| {
+        matches!(
+            m,
+            Draw::Primitive(Primitive::LayerFilter(_))
+        ) || matches!(m, Draw::Primitive(Primitive::ColorEffect(e)) if matches!(**e, ColorEffect::Lookup(_)))
+    })
+}
+
+/// The box the layer opening `layer` draws within.
+fn layer_clip(layer: &[Primitive]) -> Rect {
+    match layer.first() {
+        Some(Primitive::Layer(clip)) => clip.clip,
+        _ => Rect::new(0.0, 0.0, 0.0, 0.0),
+    }
+}
+
 fn matching_ends(draws: &[Draw<'_>]) -> Vec<Option<usize>> {
     let mut ends = vec![None; draws.len()];
     let mut stack = Vec::new();

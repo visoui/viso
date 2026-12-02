@@ -308,6 +308,49 @@ fn an_isolated_layer_is_an_isolated_group() {
     );
 }
 
+#[test]
+fn a_filtered_layer_draws_as_one_raster() {
+    let prims = [
+        Primitive::Layer(LayerClip {
+            clip: Rect::new(10.0, 10.0, 200.0, 120.0),
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }),
+        Primitive::LayerFilter(Box::new(viso::render::LayerFilter::Morphology {
+            radius: [2.0, 2.0],
+            dilate: true,
+        })),
+        Primitive::Quad(Quad {
+            rect: Rect::new(20.0, 20.0, 100.0, 60.0),
+            color: RED,
+            radius: 0.0,
+            border: Border {
+                width: 0.0,
+                color: BLUE,
+            },
+        }),
+        Primitive::Quad(Quad {
+            rect: Rect::new(60.0, 50.0, 100.0, 60.0),
+            color: BLUE,
+            radius: 0.0,
+            border: Border {
+                width: 0.0,
+                color: BLUE,
+            },
+        }),
+        Primitive::LayerEnd,
+    ];
+    let draws: Vec<Draw<'_>> = prims.iter().map(Draw::Primitive).collect();
+    let mut doc = Document::new(Info::default());
+    let mut source = Fake { rasters: 0 };
+    doc.page([595.0, 842.0], &[part(&draws, 0.0)], &mut source);
+    assert_eq!(source.rasters, 1, "the layer and its content in one raster");
+    let bytes = doc.finish();
+    let s = String::from_utf8_lossy(&bytes);
+    assert!(!s.contains(" rg"), "no quad of it filled as a vector");
+}
+
 /// A run of `s` at `x`, `y`, a glyph every 12 pixels.
 fn line(s: &str, x: f32, y: f32) -> TextRun {
     TextRun {

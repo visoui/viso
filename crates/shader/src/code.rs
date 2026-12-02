@@ -21,22 +21,22 @@ use crate::ir::codegen_wgsl::emit_wgsl;
 use crate::ir::module::{
     ShaderIr, VertexSource, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir,
     analytic_line_ir, analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir,
-    curves_ir, glyphrun_ir, gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir,
-    output_encode_ir, projected_ir, quad_ir, scene_ao_blur_ir, scene_ao_depth_down_ir, scene_ao_ir,
-    scene_behind_blur_ir, scene_behind_ir, scene_bloom_down_ir, scene_bloom_up_ir, scene_decal_ir,
-    scene_depth_ir, scene_detail_extra_ir, scene_detail_extra_skinned_ir, scene_detail_ir,
-    scene_detail_skinned_ir, scene_dof_down_ir, scene_dof_gather_ir, scene_dof_ir,
-    scene_extra_depth_ir, scene_extra_glass_ir, scene_extra_ir, scene_extra_motion_ir,
-    scene_extra_skinned_depth_ir, scene_extra_skinned_glass_ir, scene_extra_skinned_ir,
-    scene_extra_skinned_motion_ir, scene_flat_ir, scene_froxel_sum_ir, scene_gi_ir, scene_glass_ir,
-    scene_grass_depth_ir, scene_grass_ir, scene_ir, scene_lightmap_bake_ir,
-    scene_lightmap_dilate_ir, scene_lightmap_field_ir, scene_lightmap_lamp_ir,
-    scene_lightmap_mask_ir, scene_lightmap_pack_ir, scene_lines_ir, scene_lit_ir, scene_meter_ir,
-    scene_motion_blur_ir, scene_motion_ir, scene_motion_near_ir, scene_motion_streak_ir,
-    scene_motion_tile_ir, scene_outline_ir, scene_particles_ir, scene_post_ir,
-    scene_probe_gather_ir, scene_probe_pack_ir, scene_probe_trace_ir, scene_shaft_march_ir,
-    scene_shafts_ir, scene_skinned_depth_ir, scene_skinned_glass_ir, scene_skinned_ir,
-    scene_skinned_motion_ir, scene_sky_ir, scene_splat_depth_ir, scene_splats_ir,
+    curves_ir, glyphrun_ir, gradient_ir, image_ir, layer_filter_ir, line_mesh_ir, material_ir,
+    mesh_ir, mtsdf_ir, output_encode_ir, projected_ir, quad_ir, scene_ao_blur_ir,
+    scene_ao_depth_down_ir, scene_ao_ir, scene_behind_blur_ir, scene_behind_ir,
+    scene_bloom_down_ir, scene_bloom_up_ir, scene_decal_ir, scene_depth_ir, scene_detail_extra_ir,
+    scene_detail_extra_skinned_ir, scene_detail_ir, scene_detail_skinned_ir, scene_dof_down_ir,
+    scene_dof_gather_ir, scene_dof_ir, scene_extra_depth_ir, scene_extra_glass_ir, scene_extra_ir,
+    scene_extra_motion_ir, scene_extra_skinned_depth_ir, scene_extra_skinned_glass_ir,
+    scene_extra_skinned_ir, scene_extra_skinned_motion_ir, scene_flat_ir, scene_froxel_sum_ir,
+    scene_gi_ir, scene_glass_ir, scene_grass_depth_ir, scene_grass_ir, scene_ir,
+    scene_lightmap_bake_ir, scene_lightmap_dilate_ir, scene_lightmap_field_ir,
+    scene_lightmap_lamp_ir, scene_lightmap_mask_ir, scene_lightmap_pack_ir, scene_lines_ir,
+    scene_lit_ir, scene_meter_ir, scene_motion_blur_ir, scene_motion_ir, scene_motion_near_ir,
+    scene_motion_streak_ir, scene_motion_tile_ir, scene_outline_ir, scene_particles_ir,
+    scene_post_ir, scene_probe_gather_ir, scene_probe_pack_ir, scene_probe_trace_ir,
+    scene_shaft_march_ir, scene_shafts_ir, scene_skinned_depth_ir, scene_skinned_glass_ir,
+    scene_skinned_ir, scene_skinned_motion_ir, scene_sky_ir, scene_splat_depth_ir, scene_splats_ir,
     scene_ssr_depth_down_ir, scene_ssr_ir, scene_taa_ir, scene_trace_filter_ir,
     scene_trace_guide_ir, scene_trace_ir, scene_trace_show_ir, scene_water_depth_ir,
     scene_water_filter_ir, scene_water_ir, scene_water_trace_ir,
@@ -84,6 +84,7 @@ programs! {
     "line_mesh" => line_mesh_ir,
     "curves" => curves_ir,
     "projected" => projected_ir,
+    "layer_filter" => layer_filter_ir,
 }
 
 programs! {
@@ -184,16 +185,17 @@ fn program_index(kind: PrimitiveKind) -> Option<usize> {
         PrimitiveKind::LineMesh => 17,
         PrimitiveKind::GlyphCurves => 18,
         PrimitiveKind::Projected => 19,
+        PrimitiveKind::LayerFilter => 20,
         PrimitiveKind::Layer => return None,
     })
 }
 
 /// `kind`'s program in `lang`, or `None` if `kind` has no shader.
 pub fn shader_code(kind: PrimitiveKind, lang: ShaderLang) -> Option<ShaderCode> {
-    static WGSL: [OnceLock<String>; 20] = [const { OnceLock::new() }; 20];
-    static HLSL: [OnceLock<String>; 20] = [const { OnceLock::new() }; 20];
-    static GLSL: [OnceLock<String>; 20] = [const { OnceLock::new() }; 20];
-    static SPIRV: [OnceLock<Vec<u8>>; 20] = [const { OnceLock::new() }; 20];
+    static WGSL: [OnceLock<String>; 21] = [const { OnceLock::new() }; 21];
+    static HLSL: [OnceLock<String>; 21] = [const { OnceLock::new() }; 21];
+    static GLSL: [OnceLock<String>; 21] = [const { OnceLock::new() }; 21];
+    static SPIRV: [OnceLock<Vec<u8>>; 21] = [const { OnceLock::new() }; 21];
 
     let i = program_index(kind)?;
     if lang == ShaderLang::Msl {

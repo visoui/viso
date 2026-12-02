@@ -192,6 +192,10 @@ pub struct SvgAnimation {
 struct Decoded {
     images: Vec<DecodedImage>,
     filtered: Vec<Evaluated>,
+    /// The noise lattices its filters read, by seed.
+    lattices: Vec<(i32, Arc<RasterImage>)>,
+    /// The transfer tables its filters read.
+    tables: Vec<Arc<RasterImage>>,
 }
 
 /// An image's bytes and what they decode to, if anything.
@@ -326,7 +330,8 @@ fn visit_groups(g: &svg::Group, f: &mut dyn FnMut(&svg::Group)) {
 use std::sync::Arc;
 
 use crate::blend::Blend;
-use crate::color_effect::{ColorEffect, ColorMatrix};
+use crate::color_effect::{ColorEffect, ColorMatrix, Lookup};
+use crate::layer_filter::{Displace, LayerFilter, Turbulence};
 use crate::path::{BoolOp, FillRule, OffsetJoin, boolean, stroke_outline};
 use crate::primitive::{
     DashPattern, GradientPaint, GradientStop, ImageDraw, LayerClip, LineCap, LineJoin, Path,
@@ -389,6 +394,46 @@ impl Images<'_> {
     fn push(&mut self, image: Arc<RasterImage>) -> u32 {
         self.used.push(image);
         (self.used.len() - 1) as u32
+    }
+
+    /// `image`'s number, numbering it the first time.
+    fn numbered(&mut self, image: Arc<RasterImage>) -> u32 {
+        match self.used.iter().position(|u| Arc::ptr_eq(u, &image)) {
+            Some(at) => at as u32,
+            None => self.push(image),
+        }
+    }
+
+    /// The number of the lattice of `seed`, made once a document.
+    fn lattice(&mut self, seed: i32) -> u32 {
+        let image = match self.decoded.lattices.iter().find(|(s, _)| *s == seed) {
+            Some((_, image)) => Arc::clone(image),
+            None => {
+                let image = Arc::new(crate::layer_filter::noise_lattice(seed));
+                self.decoded.lattices.push((seed, Arc::clone(&image)));
+                image
+            }
+        };
+        self.numbered(image)
+    }
+
+    /// The number of the table of `funcs`, made once a document.
+    fn table(&mut self, funcs: &[svg::TransferFunc; 4]) -> u32 {
+        let table = crate::layer_filter::lookup_table(|c, v| filter_raster::transfer(&funcs[c], v));
+        let image = match self
+            .decoded
+            .tables
+            .iter()
+            .find(|t| t.texels[..] == table.texels[..])
+        {
+            Some(image) => Arc::clone(image),
+            None => {
+                let image = Arc::new(table);
+                self.decoded.tables.push(Arc::clone(&image));
+                image
+            }
+        };
+        self.numbered(image)
     }
 }
 
@@ -670,8 +715,8 @@ fn walk_group(
         return;
     }
     for filter in &group.filters {
-        if let Some(filtered) =
-            filtered(&content, filter, &ts).or_else(|| raster_filtered(&content, filter, &ts, cx))
+        if let Some(filtered) = filtered(&content, filter, &ts, cx.images)
+            .or_else(|| raster_filtered(&content, filter, &ts, cx))
         {
             content = filtered;
         }
@@ -1063,15 +1108,17 @@ fn masked(
 /// One thing a filter's result draws: its source again, or a flood.
 #[derive(Debug, Clone, PartialEq)]
 enum FilterDraw {
-    /// The group's content, every paint `color` (its alpha scaled by the
-    /// part's) where recolored, shifted by `offset` (user space), blurred
-    /// by `sigma` (user space), recolored by `matrix`, composited by
-    /// `blend`.
+    /// `source`, every paint `color` (its alpha scaled by the part's) where
+    /// recolored, shifted by `offset` (user space), through `stages`, blurred
+    /// by `sigma` (user space), recolored by `recolor` in order, composited
+    /// by `blend`.
     Copy {
+        source: Source,
         color: Option<Rgba>,
         offset: [f32; 2],
+        stages: Vec<Stage>,
         sigma: f32,
-        matrix: Option<ColorMatrix>,
+        recolor: Vec<Recolor>,
         blend: Blend,
     },
     /// `color` over `region` (user space).
@@ -1082,12 +1129,65 @@ enum FilterDraw {
     },
 }
 
+/// What a filter draw paints before its stages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Source {
+    /// The group's content.
+    Content,
+    /// A white box over a region (user space), for a noise to color.
+    Region(viso_svg::tree::Rect),
+}
+
+/// Turbulence as a filter asks for it, in user space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Noise {
+    seed: i32,
+    frequency: [f32; 2],
+    octaves: u32,
+    fractal: bool,
+    stitch: Option<viso_svg::tree::Rect>,
+    /// Its values are sRGB-encoded.
+    srgb: bool,
+    /// How far what it colors has moved since (user space).
+    offset: [f32; 2],
+}
+
+/// A filter stage over what a draw paints, before its blur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stage {
+    Morphology {
+        radius: [f32; 2],
+        dilate: bool,
+    },
+    Noise(Noise),
+    Displace {
+        noise: Noise,
+        scale: f32,
+        channels: [u8; 2],
+        srgb: bool,
+    },
+}
+
+/// A recolor after a draw's blur.
+#[derive(Debug, Clone, PartialEq)]
+enum Recolor {
+    Matrix(ColorMatrix),
+    /// Each channel through its transfer function, on sRGB-encoded color
+    /// where `encoded`.
+    Table {
+        funcs: Box<[svg::TransferFunc; 4]>,
+        encoded: bool,
+    },
+}
+
 impl FilterDraw {
     const SOURCE: FilterDraw = FilterDraw::Copy {
+        source: Source::Content,
         color: None,
         offset: [0.0; 2],
+        stages: Vec::new(),
         sigma: 0.0,
-        matrix: None,
+        recolor: Vec::new(),
         blend: Blend::SrcOver,
     };
 
@@ -1110,11 +1210,70 @@ impl FilterDraw {
             )
         };
         match &mut self {
-            FilterDraw::Copy { color: Some(c), .. } => *c = apply(*c),
-            FilterDraw::Copy { matrix, .. } => {
-                *matrix = Some(matrix.map_or(*m, |o| o.then(m)));
-            }
+            FilterDraw::Copy {
+                color: Some(c),
+                recolor,
+                ..
+            } if recolor.is_empty() => *c = apply(*c),
+            FilterDraw::Copy { recolor, .. } => match recolor.last_mut() {
+                Some(Recolor::Matrix(o)) => *o = o.then(m),
+                _ => recolor.push(Recolor::Matrix(*m)),
+            },
             FilterDraw::Flood { color, .. } => *color = apply(*color),
+        }
+        self
+    }
+
+    /// Each channel through `funcs`, on sRGB-encoded color where `encoded`:
+    /// a color it paints in directly where the transfer keeps alpha, else a
+    /// table.
+    fn transferred(mut self, funcs: &[svg::TransferFunc; 4], encoded: bool) -> FilterDraw {
+        let apply = |c: Rgba, alpha: bool| {
+            let channel = |k: usize, v: f32| {
+                if encoded {
+                    let e = filter_raster::linear_to_srgb_exact(v);
+                    filter_raster::srgb_to_linear_exact(filter_raster::transfer(&funcs[k], e))
+                } else {
+                    filter_raster::transfer(&funcs[k], v)
+                }
+            };
+            Rgba::new(
+                channel(0, c.r),
+                channel(1, c.g),
+                channel(2, c.b),
+                if alpha {
+                    filter_raster::transfer(&funcs[3], c.a)
+                } else {
+                    c.a
+                },
+            )
+        };
+        let keeps_alpha = funcs[3] == svg::TransferFunc::Identity;
+        match &mut self {
+            FilterDraw::Copy {
+                color: Some(c),
+                recolor,
+                ..
+            } if recolor.is_empty() && keeps_alpha => *c = apply(*c, false),
+            FilterDraw::Copy { recolor, .. } => recolor.push(Recolor::Table {
+                funcs: Box::new(funcs.clone()),
+                encoded,
+            }),
+            FilterDraw::Flood { color, .. } => *color = apply(*color, true),
+        }
+        self
+    }
+
+    /// Moved by `d` (user space), and the noise of every stage it has run
+    /// with it.
+    fn moved(mut self, d: [f32; 2]) -> FilterDraw {
+        if let FilterDraw::Copy { offset, stages, .. } = &mut self {
+            *offset = [offset[0] + d[0], offset[1] + d[1]];
+            for stage in stages {
+                if let Stage::Noise(n) | Stage::Displace { noise: n, .. } = stage {
+                    n.offset = [n.offset[0] + d[0], n.offset[1] + d[1]];
+                }
+            }
         }
         self
     }
@@ -1130,15 +1289,25 @@ fn filter_color(c: svg::Color) -> Rgba {
 fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
     let mut results: Vec<(&str, Vec<FilterDraw>)> = Vec::new();
     let mut previous: Option<Vec<FilterDraw>> = None;
+    // Whether a primitive's subregion holds the whole filter region: one
+    // that cuts it is drawn on the CPU, but for a flood's and a noise's,
+    // which draw their own box.
+    let r = filter.region;
+    let covers = |p: &svg::FilterPrimitive| {
+        let q = p.region;
+        q.x <= r.x && q.y <= r.y && q.x + q.w >= r.x + r.w && q.y + q.h >= r.y + r.h
+    };
     for prim in &filter.primitives {
         let input = |i: &svg::FilterInput| -> Option<Vec<FilterDraw>> {
             Some(match i {
                 svg::FilterInput::SourceGraphic => vec![FilterDraw::SOURCE],
                 svg::FilterInput::SourceAlpha => vec![FilterDraw::Copy {
+                    source: Source::Content,
                     color: Some(Rgba::new(0.0, 0.0, 0.0, 1.0)),
                     offset: [0.0; 2],
+                    stages: Vec::new(),
                     sigma: 0.0,
-                    matrix: None,
+                    recolor: Vec::new(),
                     blend: Blend::SrcOver,
                 }],
                 svg::FilterInput::Reference(name) => results
@@ -1152,6 +1321,41 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                 svg::FilterInput::Background => Vec::new(),
             })
         };
+        // A draw's shape in one color: its paints recolored, which a stage
+        // that only moves or spreads what it covers keeps; a noise colors
+        // its box itself, and a table is not a shape's.
+        let recolored = |draws: Vec<FilterDraw>, c: Rgba, dx: f32, dy: f32, s: f32| {
+            draws
+                .into_iter()
+                .map(|d| match d {
+                    FilterDraw::Copy {
+                        source,
+                        color,
+                        offset,
+                        stages,
+                        sigma,
+                        recolor,
+                        blend,
+                    } if !stages.iter().any(|t| matches!(t, Stage::Noise(_)))
+                        && !recolor.iter().any(|r| matches!(r, Recolor::Table { .. })) =>
+                    {
+                        Some(FilterDraw::Copy {
+                            source,
+                            color: Some(Rgba {
+                                a: c.a * color.map_or(1.0, |k| k.a),
+                                ..c
+                            }),
+                            offset: [offset[0] + dx, offset[1] + dy],
+                            stages,
+                            sigma: (sigma * sigma + s * s).sqrt(),
+                            recolor: Vec::new(),
+                            blend,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        };
         let out: Vec<FilterDraw> = match &prim.kind {
             svg::FilterKind::GaussianBlur {
                 input: i,
@@ -1162,22 +1366,23 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                 input(i)?
                     .into_iter()
                     .map(|mut d| {
+                        // A table is not linear: a layer blurs before it
+                        // recolors, so a blur cannot follow one.
+                        if let FilterDraw::Copy { recolor, .. } = &d
+                            && recolor.iter().any(|r| matches!(r, Recolor::Table { .. }))
+                        {
+                            return None;
+                        }
                         if let FilterDraw::Copy { sigma, .. } = &mut d {
                             *sigma = (*sigma * *sigma + s * s).sqrt();
                         }
-                        d
+                        Some(d)
                     })
-                    .collect()
+                    .collect::<Option<Vec<_>>>()?
             }
-            svg::FilterKind::Offset { input: i, dx, dy } => input(i)?
-                .into_iter()
-                .map(|mut d| {
-                    if let FilterDraw::Copy { offset, .. } = &mut d {
-                        *offset = [offset[0] + dx, offset[1] + dy];
-                    }
-                    d
-                })
-                .collect(),
+            svg::FilterKind::Offset { input: i, dx, dy } => {
+                input(i)?.into_iter().map(|d| d.moved([*dx, *dy])).collect()
+            }
             svg::FilterKind::Flood { color } => vec![FilterDraw::Flood {
                 color: filter_color(*color),
                 region: prim.region,
@@ -1215,29 +1420,7 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                     let [FilterDraw::Flood { color: c, .. }] = top.as_slice() else {
                         return None;
                     };
-                    let c = *c;
-                    input(input2)?
-                        .into_iter()
-                        .map(|d| match d {
-                            FilterDraw::Copy {
-                                color,
-                                offset,
-                                sigma,
-                                blend,
-                                ..
-                            } => Some(FilterDraw::Copy {
-                                color: Some(Rgba {
-                                    a: c.a * color.map_or(1.0, |k| k.a),
-                                    ..c
-                                }),
-                                offset,
-                                sigma,
-                                matrix: None,
-                                blend,
-                            }),
-                            FilterDraw::Flood { .. } => None,
-                        })
-                        .collect::<Option<Vec<_>>>()?
+                    recolored(input(input2)?, *c, 0.0, 0.0, 0.0)?
                 }
                 _ => return None,
             },
@@ -1248,18 +1431,202 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                 input(i)?.into_iter().map(|d| d.through(&m)).collect()
             }
             svg::FilterKind::ComponentTransfer { input: i, funcs } => {
-                let mut m = ColorMatrix::IDENTITY;
-                for (k, f) in funcs.iter().enumerate() {
-                    match *f {
-                        svg::TransferFunc::Identity => {}
-                        svg::TransferFunc::Linear { slope, intercept } => {
+                let linear = funcs.iter().all(|f| {
+                    matches!(
+                        f,
+                        svg::TransferFunc::Identity | svg::TransferFunc::Linear { .. }
+                    )
+                });
+                if linear {
+                    let mut m = ColorMatrix::IDENTITY;
+                    for (k, f) in funcs.iter().enumerate() {
+                        if let svg::TransferFunc::Linear { slope, intercept } = *f {
                             m.rows[k][k] = slope;
                             m.rows[k][4] = intercept;
                         }
-                        _ => return None,
                     }
+                    input(i)?.into_iter().map(|d| d.through(&m)).collect()
+                } else {
+                    if !covers(prim) {
+                        return None;
+                    }
+                    input(i)?
+                        .into_iter()
+                        .map(|d| d.transferred(funcs, !prim.linear_rgb))
+                        .collect()
                 }
-                input(i)?.into_iter().map(|d| d.through(&m)).collect()
+            }
+            svg::FilterKind::Morphology {
+                input: i,
+                dilate,
+                rx,
+                ry,
+            } => {
+                let draws = input(i)?;
+                if *rx <= 0.0 || *ry <= 0.0 {
+                    draws
+                } else {
+                    if !covers(prim) {
+                        return None;
+                    }
+                    draws
+                        .into_iter()
+                        .map(|d| match d {
+                            FilterDraw::Copy { sigma, recolor, .. }
+                                if sigma > 0.0 || !recolor.is_empty() =>
+                            {
+                                None
+                            }
+                            FilterDraw::Copy {
+                                source,
+                                color,
+                                offset,
+                                mut stages,
+                                sigma,
+                                recolor,
+                                blend,
+                            } => {
+                                stages.push(Stage::Morphology {
+                                    radius: [*rx, *ry],
+                                    dilate: *dilate,
+                                });
+                                Some(FilterDraw::Copy {
+                                    source,
+                                    color,
+                                    offset,
+                                    stages,
+                                    sigma,
+                                    recolor,
+                                    blend,
+                                })
+                            }
+                            // A flood's box grows or shrinks by the radius.
+                            FilterDraw::Flood {
+                                color,
+                                region,
+                                blend,
+                            } => {
+                                let (gx, gy) = if *dilate { (*rx, *ry) } else { (-rx, -ry) };
+                                let w = region.w + 2.0 * gx;
+                                let h = region.h + 2.0 * gy;
+                                Some(FilterDraw::Flood {
+                                    color: if w > 0.0 && h > 0.0 {
+                                        color
+                                    } else {
+                                        Rgba::new(0.0, 0.0, 0.0, 0.0)
+                                    },
+                                    region: viso_svg::tree::Rect::new(
+                                        region.x - gx,
+                                        region.y - gy,
+                                        w.max(0.0),
+                                        h.max(0.0),
+                                    ),
+                                    blend,
+                                })
+                            }
+                        })
+                        .collect::<Option<Vec<_>>>()?
+                }
+            }
+            svg::FilterKind::Turbulence {
+                base_frequency_x,
+                base_frequency_y,
+                num_octaves,
+                seed,
+                stitch_tiles,
+                fractal_noise,
+            } => vec![FilterDraw::Copy {
+                source: Source::Region(prim.region),
+                stages: vec![Stage::Noise(Noise {
+                    seed: *seed,
+                    frequency: [*base_frequency_x, *base_frequency_y],
+                    octaves: *num_octaves,
+                    fractal: *fractal_noise,
+                    stitch: stitch_tiles.then_some(prim.region),
+                    srgb: !prim.linear_rgb,
+                    offset: [0.0; 2],
+                })],
+                color: None,
+                offset: [0.0; 2],
+                sigma: 0.0,
+                recolor: Vec::new(),
+                blend: Blend::SrcOver,
+            }],
+            svg::FilterKind::DisplacementMap {
+                input1,
+                input2,
+                scale,
+                x_channel,
+                y_channel,
+            } => {
+                if !covers(prim) {
+                    return None;
+                }
+                // Only noise over the whole region moves it: a map drawn on
+                // the GPU is a noise read where it lands.
+                let map = input(input2)?;
+                let [
+                    FilterDraw::Copy {
+                        source: Source::Region(area),
+                        color: None,
+                        offset: [0.0, 0.0],
+                        stages,
+                        sigma,
+                        recolor,
+                        blend: Blend::SrcOver,
+                    },
+                ] = map.as_slice()
+                else {
+                    return None;
+                };
+                let [Stage::Noise(noise)] = stages.as_slice() else {
+                    return None;
+                };
+                let whole = area.x <= r.x
+                    && area.y <= r.y
+                    && area.x + area.w >= r.x + r.w
+                    && area.y + area.h >= r.y + r.h;
+                if *sigma > 0.0 || !recolor.is_empty() || !whole {
+                    return None;
+                }
+                let channel = |c: svg::ColorChannel| match c {
+                    svg::ColorChannel::R => 0,
+                    svg::ColorChannel::G => 1,
+                    svg::ColorChannel::B => 2,
+                    svg::ColorChannel::A => 3,
+                };
+                let stage = Stage::Displace {
+                    noise: *noise,
+                    scale: *scale,
+                    channels: [channel(*x_channel), channel(*y_channel)],
+                    srgb: !prim.linear_rgb,
+                };
+                input(input1)?
+                    .into_iter()
+                    .map(|d| match d {
+                        FilterDraw::Copy {
+                            source,
+                            color,
+                            offset,
+                            mut stages,
+                            sigma: 0.0,
+                            recolor,
+                            blend,
+                        } if recolor.is_empty() => {
+                            stages.push(stage);
+                            Some(FilterDraw::Copy {
+                                source,
+                                color,
+                                offset,
+                                stages,
+                                sigma: 0.0,
+                                recolor,
+                                blend,
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?
             }
             svg::FilterKind::DropShadow {
                 input: i,
@@ -1272,28 +1639,7 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                 let source = input(i)?;
                 let c = filter_color(*color);
                 let s = (std_dev_x + std_dev_y) * 0.5;
-                let mut all: Vec<FilterDraw> = source
-                    .iter()
-                    .map(|d| match d {
-                        FilterDraw::Copy {
-                            color,
-                            offset,
-                            sigma,
-                            blend,
-                            ..
-                        } => Some(FilterDraw::Copy {
-                            color: Some(Rgba {
-                                a: c.a * color.map_or(1.0, |k| k.a),
-                                ..c
-                            }),
-                            offset: [offset[0] + dx, offset[1] + dy],
-                            sigma: (sigma * sigma + s * s).sqrt(),
-                            matrix: None,
-                            blend: *blend,
-                        }),
-                        FilterDraw::Flood { .. } => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
+                let mut all = recolored(source.clone(), c, *dx, *dy, s)?;
                 all.extend(source);
                 all
             }
@@ -1353,6 +1699,17 @@ fn shifted(content: &[Primitive], d: Point) -> Vec<Primitive> {
                 },
                 ..*draw
             }),
+            // A noise moves with what it colors.
+            Primitive::LayerFilter(filter) => {
+                let mut filter = **filter;
+                if let LayerFilter::Turbulence(n)
+                | LayerFilter::Displace(Displace { noise: n, .. }) = &mut filter
+                {
+                    let [a, b, c, k, e, f] = n.to_noise;
+                    n.to_noise = [a, b, c, k, e - a * d.x - c * d.y, f - b * d.x - k * d.y];
+                }
+                Primitive::LayerFilter(Box::new(filter))
+            }
             other => other.clone(),
         })
         .collect()
@@ -1387,38 +1744,54 @@ fn recolored(content: &mut [Primitive], color: Rgba) {
 }
 
 /// `content` through `filter` under `ts`: each of its graph's draws a layer
-/// over the filter region; `None` where the graph cannot be lowered.
+/// over the filter region, the tables and lattices it reads among `images`;
+/// `None` where the graph cannot be lowered.
 fn filtered(
     content: &[Primitive],
     filter: &svg::Filter,
     ts: &svg::Affine2,
+    images: &mut Images<'_>,
 ) -> Option<Vec<Primitive>> {
     let draws = filter_draws(filter)?;
     let r = filter.region;
     let region = lower_rect(r.x, r.y, r.w, r.h, ts);
     let clip = region_box(&region)?;
     let scale = ts.mean_scale();
+    // User space from the document's, for a noise read where it lands.
+    let to_user = ts.invert()?;
     let mut out = Vec::new();
     let mut blends = false;
     for draw in draws {
-        let (blend, items, sigma, matrix) = match draw {
+        let (blend, items, sigma, stages, recolor) = match draw {
             FilterDraw::Copy {
+                source,
                 color,
                 offset,
+                stages,
                 sigma,
-                matrix,
+                recolor,
                 blend,
             } => {
                 let d = ts.transform_vector(svg::Vec2::new(offset[0], offset[1]));
+                let base = match source {
+                    Source::Content => content.to_vec(),
+                    Source::Region(b) => {
+                        let area = intersect(&lower_rect(b.x, b.y, b.w, b.h, ts), &region);
+                        if area.is_empty() {
+                            continue;
+                        }
+                        vec![filled(area, Rgba::new(1.0, 1.0, 1.0, 1.0), None)]
+                    }
+                };
                 let mut items = if d.x == 0.0 && d.y == 0.0 {
-                    content.to_vec()
+                    base
                 } else {
-                    shifted(content, Point::new(d.x, d.y))
+                    shifted(&base, Point::new(d.x, d.y))
                 };
                 if let Some(c) = color {
                     recolored(&mut items, c);
                 }
-                (blend, items, sigma * scale, matrix)
+                (blend, items, sigma * scale, stages, recolor)
             }
             FilterDraw::Flood {
                 color,
@@ -1429,7 +1802,13 @@ fn filtered(
                 if area.is_empty() || color.a <= 0.0 {
                     continue;
                 }
-                (blend, vec![filled(area, color, None)], 0.0, None)
+                (
+                    blend,
+                    vec![filled(area, color, None)],
+                    0.0,
+                    Vec::new(),
+                    Vec::new(),
+                )
             }
         };
         blends |= blend != Blend::SrcOver;
@@ -1442,10 +1821,21 @@ fn filtered(
         if blend != Blend::SrcOver {
             out.push(Primitive::Blend(blend));
         }
-        if let Some(m) = matrix.filter(|m| !m.is_identity()) {
-            out.push(Primitive::ColorEffect(Box::new(ColorEffect::ColorMatrix(
-                m,
+        for stage in stages {
+            out.push(Primitive::LayerFilter(Box::new(lowered_stage(
+                &stage, ts, &to_user, images,
             ))));
+        }
+        for r in recolor {
+            let effect = match r {
+                Recolor::Matrix(m) if m.is_identity() => continue,
+                Recolor::Matrix(m) => ColorEffect::ColorMatrix(m),
+                Recolor::Table { funcs, encoded } => ColorEffect::Lookup(Lookup {
+                    table: TextureId::new(images.table(&funcs)),
+                    encoded,
+                }),
+            };
+            out.push(Primitive::ColorEffect(Box::new(effect)));
         }
         out.extend(items);
         out.push(Primitive::LayerEnd);
@@ -1456,6 +1846,47 @@ fn filtered(
     } else {
         out
     })
+}
+
+/// `stage` as the layer filter that draws it in the document's space, `ts`
+/// taking its user space there and `to_user` back.
+fn lowered_stage(
+    stage: &Stage,
+    ts: &svg::Affine2,
+    to_user: &svg::Affine2,
+    images: &mut Images<'_>,
+) -> LayerFilter {
+    let mut noise = |n: &Noise| {
+        let m = to_user.then(&svg::Affine2::translate(-n.offset[0], -n.offset[1]));
+        Turbulence {
+            lattice: TextureId::new(images.lattice(n.seed)),
+            to_noise: [m.a, m.b, m.c, m.d, m.e, m.f],
+            frequency: n.frequency,
+            octaves: n.octaves,
+            fractal: n.fractal,
+            stitch: n.stitch.map(|t| [t.x, t.y, t.w, t.h]),
+            srgb: n.srgb,
+        }
+    };
+    match stage {
+        Stage::Morphology { radius, dilate } => LayerFilter::Morphology {
+            // A radius across and down, as the document measures it.
+            radius: [radius[0] * ts.a.hypot(ts.b), radius[1] * ts.c.hypot(ts.d)],
+            dilate: *dilate,
+        },
+        Stage::Noise(n) => LayerFilter::Turbulence(noise(n)),
+        Stage::Displace {
+            noise: n,
+            scale,
+            channels,
+            srgb,
+        } => LayerFilter::Displace(Displace {
+            noise: noise(n),
+            scale: *scale,
+            channels: *channels,
+            srgb: *srgb,
+        }),
+    }
 }
 
 /// Raster pixels a document pixel that a filter evaluated on the CPU is
@@ -1584,7 +2015,45 @@ fn rasterizable(prim: &Primitive) -> bool {
             | Primitive::Snapshot
             | Primitive::Project(_)
             | Primitive::ClipCorners(_)
+            | Primitive::LayerFilter(_)
     )
+}
+
+/// Every raster `prim` samples: an image's, a lookup's table, a noise's
+/// lattice, each numbered among a lowering's rasters.
+fn textures_mut(prim: &mut Primitive) -> Option<&mut TextureId> {
+    match prim {
+        Primitive::Image(draw) => Some(&mut draw.texture),
+        Primitive::ColorEffect(effect) => match &mut **effect {
+            ColorEffect::Lookup(lookup) => Some(&mut lookup.table),
+            _ => None,
+        },
+        Primitive::LayerFilter(filter) => match &mut **filter {
+            LayerFilter::Turbulence(n) | LayerFilter::Displace(Displace { noise: n, .. }) => {
+                Some(&mut n.lattice)
+            }
+            LayerFilter::Morphology { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// The raster `prim` samples, if any (see [`textures_mut`]).
+fn texture_of(prim: &Primitive) -> Option<TextureId> {
+    match prim {
+        Primitive::Image(draw) => Some(draw.texture),
+        Primitive::ColorEffect(effect) => match **effect {
+            ColorEffect::Lookup(lookup) => Some(lookup.table),
+            _ => None,
+        },
+        Primitive::LayerFilter(filter) => match **filter {
+            LayerFilter::Turbulence(n) | LayerFilter::Displace(Displace { noise: n, .. }) => {
+                Some(n.lattice)
+            }
+            LayerFilter::Morphology { .. } => None,
+        },
+        _ => None,
+    }
 }
 
 /// `content` drawn on `frame`'s canvas over transparent black, its images
@@ -1606,10 +2075,10 @@ fn rasterize(
     );
     let mut textures: Vec<Option<TextureId>> = vec![None; rasters.len()];
     for prim in &mut prims {
-        let Primitive::Image(draw) = prim else {
+        let Some(slot) = textures_mut(prim) else {
             continue;
         };
-        let at = draw.texture.index as usize;
+        let at = slot.index as usize;
         let image = rasters.get(at)?;
         let texture = *textures[at].get_or_insert_with(|| {
             let t = gpu.create_texture(&TextureDesc {
@@ -1622,7 +2091,7 @@ fn rasterize(
             gpu.write_texture(t, 0, 0, image.width, image.height, &image.texels);
             t
         });
-        draw.texture = texture;
+        *slot = texture;
     }
     let surface = gpu.create_surface(RawWindowHandle::Headless, w, h);
     let format = gpu.surface_format(surface);
@@ -1662,8 +2131,8 @@ fn raster_filtered(
     };
     let mut drawn: Vec<Arc<RasterImage>> = Vec::new();
     for prim in content {
-        if let Primitive::Image(d) = prim {
-            drawn.push(Arc::clone(cx.images.used.get(d.texture.index as usize)?));
+        if let Some(t) = texture_of(prim) {
+            drawn.push(Arc::clone(cx.images.used.get(t.index as usize)?));
         }
     }
     let kept = cx.images.decoded.filtered.iter().find(|e| {

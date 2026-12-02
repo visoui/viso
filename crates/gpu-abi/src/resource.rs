@@ -681,6 +681,11 @@ pub enum BuiltinShader {
     /// seen in perspective, sampled perspective-correct, its edge antialiased
     /// over one device pixel however it is turned.
     Projected,
+    /// A filter over an offscreen layer's content before its blur, reading
+    /// the content (texture 0) and the filter's table (texture 1): a
+    /// per-channel lookup, one axis of an erosion or dilation, turbulence,
+    /// or the content displaced by turbulence.
+    LayerFilter,
 }
 
 /// Descriptor for a render pipeline (`GpuBackend::create_pipeline`).

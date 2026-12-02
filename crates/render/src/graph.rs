@@ -58,6 +58,10 @@ pub enum PassWork {
     /// that cannot fuse into a single op needs these — the last op of every
     /// chain rides the layer's composite draw instead of a pass of its own.
     ColorTransform(u32),
+    /// The layer-filter rung at this index in the renderer's filter-pass
+    /// list: reads the previous rung's target (and the filter's table) and
+    /// writes its own.
+    Filter(u32),
     /// The backdrop capture at this index in the renderer's capture list:
     /// re-renders the content behind one backdrop group into a tight ROI
     /// target. It depends on the producers of that content, not on the target

@@ -113,6 +113,21 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("offset", F4),
             ("gamma", F1),
         ],
+        BuiltinShader::LayerFilter => &[
+            RECT[0],
+            RECT[1],
+            ("uv_pos", F2),
+            ("uv_size", F2),
+            ("kind", U1),
+            ("octaves", U1),
+            ("flags", U1),
+            ("noise_x", F3),
+            ("noise_y", F3),
+            ("frequency", F2),
+            ("stitch", F4),
+            ("displace", F4),
+            ("taps", F3),
+        ],
         BuiltinShader::OutputEncode => &[
             RECT[0],
             RECT[1],
@@ -545,6 +560,7 @@ pub(super) fn bounds(
         | BuiltinShader::GlyphCurves
         | BuiltinShader::Blur
         | BuiltinShader::ColorTransform
+        | BuiltinShader::LayerFilter
         | BuiltinShader::OutputEncode
         | BuiltinShader::AdvancedBlend => {
             let (pos, _, size) = rect(i);
@@ -916,6 +932,7 @@ pub(super) fn draw(
         BuiltinShader::Material => material(cx, i, out, clip),
         BuiltinShader::AdvancedBlend => advanced_blend(cx, i, out, clip),
         BuiltinShader::Projected => projected(cx, i, out, clip),
+        BuiltinShader::LayerFilter => layer_filter(cx, i, out, clip),
         BuiltinShader::Gradient => gradient(cx, i, out, clip),
         BuiltinShader::Path
         | BuiltinShader::Mesh
@@ -1275,6 +1292,247 @@ fn blur(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
         }
         acc.map(|c| c / wsum)
     });
+}
+
+/// A filter over a layer's content (texture 0) through its table (texture
+/// 1), as the LayerFilter shader runs it: a per-channel lookup, one axis of
+/// an erosion or dilation over the taps inside what the content drew, the
+/// Filter Effects turbulence masked by the content's alpha, or the content
+/// read where turbulence moves each pixel.
+fn layer_filter(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
+    let (Some((tex, samp)), Some((table, _))) = (texture_bindings(cx, 0), texture_bindings(cx, 1))
+    else {
+        return;
+    };
+    let map = UvMap::of(i, 2, 3);
+    let (pos, size) = (i.f2(0), i.f2(1));
+    let (kind, octaves, flags) = (i.u1(4), i.u1(5), i.u1(6));
+    match kind {
+        0 => {
+            let encoded = flags & 8 != 0;
+            let curve = |c: f32, k: usize| {
+                let u = c.clamp(0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0;
+                sample(&table, &samp, u, 0.5)[k]
+            };
+            shade(cx, out, clip, |p| {
+                let [u, v] = map.at(p);
+                let t = sample(&tex, &samp, u, v);
+                let mut c = if t[3] > 0.0 {
+                    [t[0] / t[3], t[1] / t[3], t[2] / t[3], t[3]]
+                } else {
+                    [0.0; 4]
+                };
+                if encoded {
+                    for v in &mut c[..3] {
+                        *v = filter_encode(*v);
+                    }
+                }
+                let mut o: [f32; 4] = std::array::from_fn(|k| curve(c[k], k));
+                if encoded {
+                    for v in &mut o[..3] {
+                        *v = filter_decode(*v);
+                    }
+                }
+                [o[0] * o[3], o[1] * o[3], o[2] * o[3], o[3]]
+            });
+        }
+        1 | 2 => {
+            let dilate = kind == 2;
+            let taps = i.f3(12);
+            let count = taps[2] as i32;
+            let (lo, hi) = (
+                map.uv_pos,
+                [
+                    map.uv_pos[0] + map.uv_size[0],
+                    map.uv_pos[1] + map.uv_size[1],
+                ],
+            );
+            let inside = |u: f32, v: f32| u >= lo[0] && v >= lo[1] && u <= hi[0] && v <= hi[1];
+            shade(cx, out, clip, |p| {
+                let [u, v] = map.at(p);
+                let mut acc = sample(&tex, &samp, u, v);
+                for k in 1..=count {
+                    let d = [k as f32 * taps[0], k as f32 * taps[1]];
+                    for (su, sv) in [(u + d[0], v + d[1]), (u - d[0], v - d[1])] {
+                        if inside(su, sv) {
+                            let s = sample(&tex, &samp, su, sv);
+                            acc = std::array::from_fn(|c| {
+                                if dilate {
+                                    acc[c].max(s[c])
+                                } else {
+                                    acc[c].min(s[c])
+                                }
+                            });
+                        }
+                    }
+                }
+                acc
+            });
+        }
+        _ => {
+            let (nx, ny) = (i.f3(7), i.f3(8));
+            let noise = Noise {
+                table: &table,
+                frequency: i.f2(9),
+                stitch: (flags & 2 != 0).then(|| i.f4(10)),
+                octaves,
+                fractal: flags & 1 != 0,
+            };
+            let noise_srgb = flags & 4 != 0;
+            let displace = i.f4(11);
+            let map_srgb = flags & 8 != 0;
+            let channels = [(flags >> 8) & 3, (flags >> 10) & 3];
+            shade(cx, out, clip, |p| {
+                let at = [
+                    nx[0] * p[0] + nx[1] * p[1] + nx[2],
+                    ny[0] * p[0] + ny[1] * p[1] + ny[2],
+                ];
+                let c = noise.at(at);
+                if kind == 3 {
+                    let [u, v] = map.at(p);
+                    let cover = sample(&tex, &samp, u, v)[3];
+                    let rgb = if noise_srgb { c.map(filter_decode) } else { c };
+                    return [
+                        rgb[0] * c[3] * cover,
+                        rgb[1] * c[3] * cover,
+                        rgb[2] * c[3] * cover,
+                        c[3] * cover,
+                    ];
+                }
+                let mut m = if c[3] > 0.0 { c } else { [0.0; 4] };
+                if noise_srgb && !map_srgb {
+                    for v in &mut m[..3] {
+                        *v = filter_decode(*v);
+                    }
+                }
+                if map_srgb && !noise_srgb {
+                    for v in &mut m[..3] {
+                        *v = filter_encode(*v);
+                    }
+                }
+                let dx = m[channels[0] as usize] - 0.5;
+                let dy = m[channels[1] as usize] - 0.5;
+                let texel = [p[0] - pos[0], p[1] - pos[1]];
+                let moved = [
+                    (texel[0] + displace[0] * dx + displace[2] * dy).floor(),
+                    (texel[1] + displace[1] * dx + displace[3] * dy).floor(),
+                ];
+                if moved[0] < 0.0 || moved[1] < 0.0 || moved[0] >= size[0] || moved[1] >= size[1] {
+                    return [0.0; 4];
+                }
+                let uv = [
+                    map.uv_pos[0] + (moved[0] + 0.5) * map.uv_size[0] / size[0].max(1.0),
+                    map.uv_pos[1] + (moved[1] + 0.5) * map.uv_size[1] / size[1].max(1.0),
+                ];
+                sample(&tex, &samp, uv[0], uv[1])
+            });
+        }
+    }
+}
+
+fn filter_encode(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn filter_decode(c: f32) -> f32 {
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The Filter Effects turbulence over a lattice table: rows 0 to 3 the
+/// gradients of channels 0 to 3, two bytes a component, row 4 the lattice
+/// selector.
+struct Noise<'a> {
+    table: &'a View<'a>,
+    frequency: [f32; 2],
+    /// Width, height and wrap of the stitched tile at the first octave.
+    stitch: Option<[f32; 4]>,
+    octaves: u32,
+    fractal: bool,
+}
+
+impl Noise<'_> {
+    /// The four channels at `p`, in `[0, 1]`.
+    fn at(&self, p: [f32; 2]) -> [f32; 4] {
+        let wrap = |k: f32| k - 256.0 * (k / 256.0).floor();
+        let cell = |k: f32, row: u32| self.table.get(k as u32, row);
+        let pick = |k: f32| (cell(k, 4)[0] * 255.0 + 0.5).floor();
+        let grad = |t: [f32; 4]| {
+            let b = t.map(|c| (c * 255.0 + 0.5).floor());
+            [
+                (b[0] * 256.0 + b[1]) * (2.0 / 65535.0) - 1.0,
+                (b[2] * 256.0 + b[3]) * (2.0 / 65535.0) - 1.0,
+            ]
+        };
+        let mut v = [p[0] * self.frequency[0], p[1] * self.frequency[1]];
+        let mut st = self.stitch;
+        let mut sum = [0.0f32; 4];
+        let mut ratio = 1.0f32;
+        for _ in 0..self.octaves {
+            let (tx, ty) = (v[0] + 4096.0, v[1] + 4096.0);
+            let (mut bx0, mut by0) = (tx.floor(), ty.floor());
+            let (rx0, ry0) = (tx - bx0, ty - by0);
+            let (mut bx1, mut by1) = (bx0 + 1.0, by0 + 1.0);
+            if let Some(s) = st {
+                if bx0 >= s[2] {
+                    bx0 -= s[0];
+                }
+                if bx1 >= s[2] {
+                    bx1 -= s[0];
+                }
+                if by0 >= s[3] {
+                    by0 -= s[1];
+                }
+                if by1 >= s[3] {
+                    by1 -= s[1];
+                }
+            }
+            let (bx0, bx1, by0, by1) = (wrap(bx0), wrap(bx1), wrap(by0), wrap(by1));
+            let (i, j) = (pick(bx0), pick(bx1));
+            let b00 = pick(wrap(i + by0));
+            let b10 = pick(wrap(j + by0));
+            let b01 = pick(wrap(i + by1));
+            let b11 = pick(wrap(j + by1));
+            let (rx1, ry1) = (rx0 - 1.0, ry0 - 1.0);
+            let sx = rx0 * rx0 * (3.0 - 2.0 * rx0);
+            let sy = ry0 * ry0 * (3.0 - 2.0 * ry0);
+            let dot = |b: f32, rx: f32, ry: f32| -> [f32; 4] {
+                std::array::from_fn(|c| {
+                    let g = grad(cell(b, c as u32));
+                    g[0] * rx + g[1] * ry
+                })
+            };
+            let (u00, u10) = (dot(b00, rx0, ry0), dot(b10, rx1, ry0));
+            let (u01, u11) = (dot(b01, rx0, ry1), dot(b11, rx1, ry1));
+            for c in 0..4 {
+                let a = u00[c] + sx * (u10[c] - u00[c]);
+                let b = u01[c] + sx * (u11[c] - u01[c]);
+                let n = a + sy * (b - a);
+                sum[c] += if self.fractal { n } else { n.abs() } / ratio;
+            }
+            v = [v[0] * 2.0, v[1] * 2.0];
+            ratio *= 2.0;
+            if let Some(s) = &mut st {
+                *s = [
+                    s[0] * 2.0,
+                    s[1] * 2.0,
+                    2.0 * s[2] - 4096.0,
+                    2.0 * s[3] - 4096.0,
+                ];
+            }
+        }
+        sum.map(|v| {
+            let v = if self.fractal { (v + 1.0) * 0.5 } else { v };
+            v.clamp(0.0, 1.0)
+        })
+    }
 }
 
 /// A frosted material: the blurred backdrop tinted on straight RGBA, grain

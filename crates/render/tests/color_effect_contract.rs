@@ -302,6 +302,7 @@ fn a_fused_chain_matches_the_composed_matrix() {
     let expect = ColorOp {
         matrix: composed,
         gamma: 1.0,
+        lookup: None,
     }
     .apply([color.r, color.g, color.b, color.a]);
     assert_pixel_close(chained, expect, "fused chain vs the CPU op");

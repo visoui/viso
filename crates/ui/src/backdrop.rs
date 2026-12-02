@@ -299,6 +299,7 @@ impl Backdrop {
                 )),
             },
             gamma: 1.0,
+            lookup: None,
         };
         surface.adaptive_tint = self.adaptive.then_some(self.tint);
         surface.noise = self.noise.clamp(0.0, 1.0);

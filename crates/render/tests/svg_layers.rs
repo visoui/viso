@@ -168,9 +168,9 @@ fn a_color_matrix_recolors_and_a_graph_beyond_the_layers_draws_as_an_image() {
         c[2] > 250 && c[0] < 10,
         "red's channel moved to blue: {c:?}"
     );
-    // Turbulence is evaluated on the CPU: one image in place of the rect.
+    // A convolution is evaluated on the CPU: one image in place of the rect.
     let noise = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-        <defs><filter id="f"><feTurbulence baseFrequency="0.05"/></filter></defs>
+        <defs><filter id="f"><feConvolveMatrix order="3" kernelMatrix="1 1 1 1 1 1 1 1 1"/></filter></defs>
         <rect x="10" y="10" width="40" height="40" fill="red" filter="url(#f)"/>
     </svg>"#;
     let scene = parse_svg(noise).unwrap();

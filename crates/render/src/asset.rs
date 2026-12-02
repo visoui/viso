@@ -15,7 +15,8 @@
 use std::sync::Arc;
 
 use crate::blend::Blend;
-use crate::color_effect::{ColorEffect, ColorMatrix};
+use crate::color_effect::ColorEffect;
+use crate::layer_filter::LayerFilter;
 use crate::primitive::{
     GradientKind, GradientPaint, ImageDraw, LayerClip, Path, PathCmd, PathPaint, Point, Primitive,
     Rect, Rgba,
@@ -58,6 +59,12 @@ pub struct VectorScene {
     /// The pixels its images sample, each a texture once resident in a
     /// window.
     pub rasters: Arc<[Arc<RasterImage>]>,
+    /// Its layers' color effects, in order; a lookup's table names its
+    /// raster in [`rasters`](Self::rasters) by index.
+    pub effects: Arc<[ColorEffect]>,
+    /// Its layers' filters, in order, in the scene's space; a noise's lattice
+    /// names its raster in [`rasters`](Self::rasters) by index.
+    pub filters: Arc<[LayerFilter]>,
 }
 
 /// A raster image among a vector scene's paths.
@@ -83,7 +90,11 @@ pub struct VectorLayer {
     pub opacity: f32,
     /// Its content's blur, in the scene's units.
     pub blur: f32,
-    pub matrix: Option<ColorMatrix>,
+    /// Its color effects: [`VectorScene::effects`] from the first up to the
+    /// second.
+    pub effects: [u32; 2],
+    /// Its filters: [`VectorScene::filters`] from the first up to the second.
+    pub filters: [u32; 2],
     pub blend: Blend,
     pub isolate: bool,
 }
@@ -97,6 +108,8 @@ impl VectorScene {
             layers: Arc::from([]),
             images: Arc::from([]),
             rasters: Arc::from([]),
+            effects: Arc::from([]),
+            filters: Arc::from([]),
         }
     }
 
@@ -109,6 +122,8 @@ impl VectorScene {
         // Parts so far, paths and images.
         let mut parts = 0u32;
         let mut layers: Vec<VectorLayer> = Vec::new();
+        let mut effects: Vec<ColorEffect> = Vec::new();
+        let mut filters: Vec<LayerFilter> = Vec::new();
         let mut open: Vec<usize> = Vec::new();
         // Markers follow their layer before its content.
         let mut marking = false;
@@ -132,18 +147,20 @@ impl VectorScene {
                         clip: l.clip,
                         opacity: l.opacity,
                         blur: l.blur_sigma,
-                        matrix: None,
+                        effects: [effects.len() as u32; 2],
+                        filters: [filters.len() as u32; 2],
                         blend: Blend::SrcOver,
                         isolate: false,
                     });
                     marking = true;
                 }
-                // A scene's effects are matrices (gamma has no vector source).
                 Primitive::ColorEffect(e) if marking => {
-                    if let ColorEffect::ColorMatrix(m) = *e {
-                        let layer = layers.last_mut().expect("a layer is open");
-                        layer.matrix = Some(layer.matrix.map_or(m, |o| o.then(&m)));
-                    }
+                    effects.push(*e);
+                    layers.last_mut().expect("a layer is open").effects[1] = effects.len() as u32;
+                }
+                Primitive::LayerFilter(f) if marking => {
+                    filters.push(*f);
+                    layers.last_mut().expect("a layer is open").filters[1] = filters.len() as u32;
                 }
                 Primitive::Blend(b) if marking => {
                     layers.last_mut().expect("a layer is open").blend = b;
@@ -177,6 +194,8 @@ impl VectorScene {
             layers: layers.into(),
             images: images.into(),
             rasters: Arc::from([]),
+            effects: effects.into(),
+            filters: filters.into(),
         }
     }
 
@@ -223,6 +242,8 @@ impl VectorScene {
             + cmds * size_of::<PathCmd>()
             + self.layers.len() * size_of::<VectorLayer>()
             + self.images.len() * size_of::<VectorImage>()
+            + self.effects.len() * size_of::<ColorEffect>()
+            + self.filters.len() * size_of::<LayerFilter>()
             + texels) as u64
     }
 
@@ -287,10 +308,25 @@ impl VectorScene {
                 if l.blend != Blend::SrcOver {
                     out.push(Primitive::Blend(l.blend));
                 }
-                if let Some(m) = l.matrix {
-                    out.push(Primitive::ColorEffect(Box::new(ColorEffect::ColorMatrix(
-                        m,
-                    ))));
+                let [from, to] = l.effects.map(|k| k as usize);
+                for effect in self.effects.get(from..to).unwrap_or(&[]) {
+                    let effect = match *effect {
+                        ColorEffect::Lookup(mut lookup) => {
+                            let Some(&t) = textures.get(lookup.table.index as usize) else {
+                                continue;
+                            };
+                            lookup.table = t;
+                            ColorEffect::Lookup(lookup)
+                        }
+                        other => other,
+                    };
+                    out.push(Primitive::ColorEffect(Box::new(effect)));
+                }
+                let [from, to] = l.filters.map(|k| k as usize);
+                for filter in self.filters.get(from..to).unwrap_or(&[]) {
+                    if let Some(f) = placed_filter(filter, rect, [sx, sy], textures) {
+                        out.push(Primitive::LayerFilter(Box::new(f)));
+                    }
                 }
                 if l.isolate {
                     out.push(Primitive::Isolate);
@@ -417,6 +453,49 @@ impl VectorScene {
             },
         })
     }
+}
+
+/// `filter`, in a scene placed into `rect` at `scale` scene units a point,
+/// its lattice sampling `textures`; `None` where its lattice is not resident
+/// or the scene is flattened.
+fn placed_filter(
+    filter: &LayerFilter,
+    rect: Rect,
+    [sx, sy]: [f32; 2],
+    textures: &[TextureId],
+) -> Option<LayerFilter> {
+    if sx == 0.0 || sy == 0.0 {
+        return None;
+    }
+    let placed = |n: &crate::layer_filter::Turbulence| {
+        let lattice = *textures.get(n.lattice.index as usize)?;
+        let [a, b, c, d, e, f] = n.to_noise;
+        // A point `(x, y)` is the scene's `((x - rect.x) / sx, (y - rect.y) / sy)`.
+        let (a, b, c, d) = (a / sx, b / sx, c / sy, d / sy);
+        Some(crate::layer_filter::Turbulence {
+            lattice,
+            to_noise: [
+                a,
+                b,
+                c,
+                d,
+                e - a * rect.x - c * rect.y,
+                f - b * rect.x - d * rect.y,
+            ],
+            ..*n
+        })
+    };
+    Some(match filter {
+        LayerFilter::Morphology { radius, dilate } => LayerFilter::Morphology {
+            radius: [radius[0] * sx.abs(), radius[1] * sy.abs()],
+            dilate: *dilate,
+        },
+        LayerFilter::Turbulence(n) => LayerFilter::Turbulence(placed(n)?),
+        LayerFilter::Displace(d) => LayerFilter::Displace(crate::layer_filter::Displace {
+            noise: placed(&d.noise)?,
+            ..*d
+        }),
+    })
 }
 
 #[cfg(test)]

@@ -36,6 +36,7 @@ use crate::color_effect::{ColorOp, fuse};
 use crate::effect_plan::{LayerPlan, LayerRequest, plan_layer};
 use crate::gradient_lut::{GradientLutAtlas, LUT_WIDTH, LutAlloc};
 use crate::graph::{PassLoad, PassWork, RenderGraph};
+use crate::layer_filter::LayerFilter;
 use crate::mask::{MaskCache, MaskKey, MaskKind, MaskRequest, MaskSlot};
 use crate::mask_pages::MaskPages;
 use crate::opacity::ChildOverlap;
@@ -43,9 +44,9 @@ use crate::pool::{FamilyPool, InstancePool, Lowered, LoweredArray, Owner, Reside
 use crate::primitive::{
     AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
-    ImageInstance, LineVertex, MaterialInstance, MaterialLane, MeshPlace, MeshVertex,
-    NativeMaterialRegion, PathCmd, Primitive, ProgramSlot, ProgramTextures, ProjectedInstance,
-    QuadInstance, Rect, RoundMask, ShadowInstance, rgba_array,
+    ImageInstance, LayerFilterInstance, LineVertex, MaterialInstance, MaterialLane, MeshPlace,
+    MeshVertex, NativeMaterialRegion, PathCmd, Primitive, ProgramSlot, ProgramTextures,
+    ProjectedInstance, QuadInstance, Rect, RoundMask, ShadowInstance, rgba_array,
 };
 use crate::program::{BrushProgram, ProgramError, ProgramTable};
 use crate::raster_mask::{path_bounds, rasterize_path_coverage};
@@ -96,6 +97,8 @@ const COLOR_TRANSFORM_STRIDE: usize = core::mem::size_of::<ColorTransformInstanc
 /// Bytes of one isolated advanced-blend composite instance.
 const ADVANCED_BLEND_STRIDE: usize = core::mem::size_of::<AdvancedBlendInstance>();
 const PROJECTED_STRIDE: usize = core::mem::size_of::<ProjectedInstance>();
+/// Bytes of one layer-filter pass instance.
+const LAYER_FILTER_STRIDE: usize = core::mem::size_of::<LayerFilterInstance>();
 /// Bytes of one frosted material composite instance.
 const MATERIAL_STRIDE: usize = core::mem::size_of::<MaterialInstance>();
 /// Rows in the renderer-owned 1D gradient LUT atlas: each row is one baked ramp
@@ -642,6 +645,9 @@ struct OffscreenPass {
     /// its base, as ranges into the frame's.
     blurs: [u32; 2],
     colors: [u32; 2],
+    /// The filter passes (its stages, then its lookups) as a range into the
+    /// frame's.
+    filters: [u32; 2],
     /// Whether its sampled target is pinned, kept from frame to frame.
     pinned: bool,
     /// The homography the composite draws the layer through, if it is seen
@@ -734,7 +740,8 @@ fn keeps_to_a_round_clip(primitives: &[Primitive], layer_index: usize) -> bool {
             | Primitive::Frosted(_)
             | Primitive::ColorEffect(_)
             | Primitive::Blend(_)
-            | Primitive::LayerProgram(_) => return false,
+            | Primitive::LayerProgram(_)
+            | Primitive::LayerFilter(_) => return false,
             _ => {}
         }
     }
@@ -790,7 +797,8 @@ fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFa
             | Primitive::Isolate
             | Primitive::Snapshot
             | Primitive::Project(_)
-            | Primitive::LayerProgram(_) => continue,
+            | Primitive::LayerProgram(_)
+            | Primitive::LayerFilter(_) => continue,
             _ if depth > 0 => continue,
             Primitive::Quad(quad) => Some(quad.rect),
             Primitive::AnalyticRRect(rrect) => Some(rrect.rect),
@@ -944,6 +952,10 @@ struct LayerEntry {
     color_start: u32,
     /// Number of fused color ops this layer owns (see `color_start`).
     color_len: u32,
+    /// Its filter stages: `layer_filters[filter_start..filter_start +
+    /// filter_len]`, run in order before its blur.
+    filter_start: u32,
+    filter_len: u32,
     /// The group opacity the Effect Planner pushed into this layer's children
     /// instead of buying an isolation pass for it, already
     /// multiplied with whatever the ancestors folded. `1.0` when nothing is folded
@@ -1596,6 +1608,9 @@ pub struct Renderer {
     /// material surface — the shared blurred backdrop, a fused color op,
     /// deterministic grain, and a per-corner rounded mask — in a single draw.
     material_pipeline: PipelineId,
+    /// The LayerFilter built-in pipeline (registered once): one filter pass
+    /// of a layer — a lookup, a morphology axis, turbulence, a displacement.
+    layer_filter_pipeline: PipelineId,
     /// The default linear-filter clamp sampler, used by glyph runs, gradient
     /// LUT sampling, and offscreen-layer compositing (all of which want bilinear
     /// clamp). Image draws select their sampler via `sampler_cache` instead.
@@ -1644,6 +1659,9 @@ pub struct Renderer {
     /// Persistent material instance pool (same slot-diff upload as `quad_pool`):
     /// one [`MaterialInstance`] per frosted surface composited this frame.
     material_pool: InstancePool<MaterialInstance>,
+    /// Persistent layer-filter instance pool: one [`LayerFilterInstance`] per
+    /// filter pass this frame.
+    layer_filter_pool: InstancePool<LayerFilterInstance>,
     /// The renderer-owned 1D gradient LUT atlas: 3+-stop and non-linear-space
     /// gradients bake one ramp row here and sample `(t, lut_v)`. Unlike the
     /// image/glyph atlases (caller-owned textures), this atlas is internal — its
@@ -1788,6 +1806,8 @@ pub struct Renderer {
     /// [`MaterialInstance`] per frosted surface, filled where its composite draw
     /// is lowered.
     material_scratch: Vec<MaterialInstance>,
+    /// Scratch layer-filter instance data, reused each frame.
+    layer_filter_scratch: Vec<LayerFilterInstance>,
     /// This frame's frosted-surface parameters, reused each frame. A
     /// [`StoreRef::MaterialComposite`] carries only the index into this list, so a
     /// paint-order entry stays small while the ~100 bytes of material parameters
@@ -1880,6 +1900,12 @@ pub struct Renderer {
     /// [`fuse`](crate::color_effect::fuse) when a layer's effect chain is read.
     /// Cleared per frame, so a steady scene reuses the allocation.
     color_ops: Vec<ColorOp>,
+    /// This frame's layer filter stages, in layer-open order: the arena
+    /// [`LayerEntry::filter_start`] / `filter_len` index into. Cleared per
+    /// frame.
+    layer_filters: Vec<LayerFilter>,
+    /// This frame's layer-filter passes, in the order they run.
+    filter_passes: Vec<FilterPass>,
     /// This frame's backdrop captures, in creation order — one per *group* of
     /// backdrop layers that share a background, not one per layer. Each
     /// re-renders the content already recorded behind its group into a tight ROI
@@ -2181,6 +2207,30 @@ fn blur_plan(sigma: f32, src_w: u32, src_h: u32) -> BlurPlan {
     }
 }
 
+/// `quad` reading `noise` over a target holding the points of `roi` from its
+/// top-left, `scale` texels a point.
+fn noise_instance(
+    quad: LayerFilterInstance,
+    noise: &crate::layer_filter::Turbulence,
+    roi: Rect,
+    scale: f32,
+) -> LayerFilterInstance {
+    let [a, b, c, d, e, f] = noise.to_noise;
+    let (frequency, stitch) = noise.stitched();
+    let flags =
+        u32::from(noise.fractal) | u32::from(stitch.is_some()) << 1 | u32::from(noise.srgb) << 2;
+    LayerFilterInstance {
+        octaves: noise.octaves.min(24),
+        flags,
+        // A texel `t` is the point `roi.xy + t / scale`.
+        noise_x: [a / scale, c / scale, a * roi.x + c * roi.y + e],
+        noise_y: [b / scale, d / scale, b * roi.x + d * roi.y + f],
+        frequency,
+        stitch: stitch.unwrap_or([0.0; 4]),
+        ..quad
+    }
+}
+
 /// One realized blur pass this frame: the transient target it samples, its
 /// viewport, and the slot of its single [`BlurInstance`] in
 /// [`Renderer::blur_scratch`]. Transient — rebuilt every frame in
@@ -2212,6 +2262,21 @@ struct ColorPass {
     /// The *physical* extent of the written target (see [`BlurPass::viewport`]).
     viewport: [f32; 2],
     instance: u32,
+}
+
+/// One realized layer-filter pass this frame: a [`LayerFilter`] stage of a
+/// layer, or a color op's lookup, reading `source` and the filter's own
+/// `table` (the source itself for a morphology). Its bind group pairs the two
+/// once the transient targets have their textures.
+///
+/// [`LayerFilter`]: crate::layer_filter::LayerFilter
+struct FilterPass {
+    source: TargetId,
+    table: Option<TextureId>,
+    /// The *physical* extent of the written target (see [`BlurPass::viewport`]).
+    viewport: [f32; 2],
+    instance: u32,
+    bind_group: Option<BindGroupId>,
 }
 
 /// One frosted material surface's parameters, as resolved during the frame's
@@ -2689,6 +2754,12 @@ impl Renderer {
                 &GlyphInstance::LAYOUT,
             )
             .expect("GlyphInstance layout matches the curve shader schema");
+        let layer_filter_pipeline = backend
+            .create_pipeline(
+                &desc(entry(PipelineFamily::LayerFilter), "layer-filter"),
+                &LayerFilterInstance::LAYOUT,
+            )
+            .expect("LayerFilterInstance layout matches the layer-filter shader schema");
 
         // The 1D gradient LUT atlas is renderer-internal: baked from stops at
         // lowering, uploaded into this texture before the pass. Unlike image and
@@ -2732,6 +2803,7 @@ impl Renderer {
             advanced_blend_pipeline,
             projected_pipeline,
             material_pipeline,
+            layer_filter_pipeline,
             sampler,
             sampler_cache,
             quad_pool: FamilyPool::new(BufferUsage::INSTANCE, "quad-instances"),
@@ -2763,6 +2835,7 @@ impl Renderer {
             ),
             projected_pool: InstancePool::new(BufferUsage::INSTANCE, "projected-instances"),
             material_pool: InstancePool::new(BufferUsage::INSTANCE, "material-instances"),
+            layer_filter_pool: InstancePool::new(BufferUsage::INSTANCE, "layer-filter-instances"),
             gradient_lut: GradientLutAtlas::new(
                 GRADIENT_LUT_ROWS,
                 lut_texture,
@@ -2824,6 +2897,7 @@ impl Renderer {
             advanced_blend_scratch: Vec::with_capacity(4),
             projected_scratch: Vec::new(),
             material_scratch: Vec::with_capacity(8),
+            layer_filter_scratch: Vec::new(),
             material_records: Vec::with_capacity(8),
             native_material_regions: Vec::new(),
             line_index_scratch: Vec::new(),
@@ -2858,6 +2932,8 @@ impl Renderer {
             blur_passes: Vec::with_capacity(4),
             color_passes: Vec::with_capacity(2),
             color_ops: Vec::with_capacity(4),
+            layer_filters: Vec::new(),
+            filter_passes: Vec::new(),
             backdrop_captures: Vec::with_capacity(2),
             backdrop_reads: Vec::with_capacity(4),
             transient: TransientTargets::new(),
@@ -3802,6 +3878,9 @@ impl Renderer {
         self.blur_passes.clear();
         self.color_passes.clear();
         self.color_ops.clear();
+        self.filter_passes.clear();
+        self.layer_filters.clear();
+        self.layer_filter_scratch.clear();
         self.backdrop_captures.clear();
         self.material_records.clear();
         self.native_material_regions.clear();
@@ -4131,8 +4210,18 @@ impl Renderer {
                                 | Primitive::Snapshot
                                 | Primitive::Project(_)
                                 | Primitive::LayerProgram(_)
+                                | Primitive::LayerFilter(_)
                         )
                     });
+                    // Its filter stages, in order: they run over what its
+                    // content draws, which only an offscreen pass holds.
+                    let filter_start = self.layer_filters.len() as u32;
+                    self.layer_filters
+                        .extend(markers.clone().filter_map(|p| match p {
+                            Primitive::LayerFilter(filter) => Some(**filter),
+                            _ => None,
+                        }));
+                    let filter_len = self.layer_filters.len() as u32 - filter_start;
                     // The last program marker the layer composites through,
                     // where its program samples a texture left for the
                     // layer's content.
@@ -4165,6 +4254,7 @@ impl Renderer {
                         .last();
                     let isolated = program.is_some()
                         || projection.is_some()
+                        || filter_len > 0
                         || markers.clone().any(|p| matches!(p, Primitive::Isolate));
                     let snapshot = markers.clone().any(|p| matches!(p, Primitive::Snapshot));
                     // The last corners marker rounds the clip; sharp corners
@@ -4316,6 +4406,8 @@ impl Renderer {
                             blur_sigma: 0.0,
                             color_start,
                             color_len: 0,
+                            filter_start,
+                            filter_len: 0,
                             fold_opacity: child_fold,
                             chain,
                             round,
@@ -4382,6 +4474,8 @@ impl Renderer {
                             blur_sigma: layer.blur_sigma,
                             color_start,
                             color_len,
+                            filter_start,
+                            filter_len,
                             // An isolated layer pays its own opacity on the
                             // composite draw, so there is nothing to push down;
                             // `child_fold` is what an ancestor folded, which is
@@ -4406,7 +4500,8 @@ impl Renderer {
                 | Primitive::Isolate
                 | Primitive::Snapshot
                 | Primitive::Project(_)
-                | Primitive::LayerProgram(_) => {}
+                | Primitive::LayerProgram(_)
+                | Primitive::LayerFilter(_) => {}
                 Primitive::Transform(slot) => {
                     self.transforms
                         .push(slot.0, !matches!(target, PassTarget::Main));
@@ -4537,6 +4632,13 @@ impl Renderer {
         // those the pool let go take them along.
         for texture in self.transient.take_retired() {
             self.programs.release_texture(backend, texture);
+            self.blend_bindings.retain(|bb| {
+                if bb.source != texture && bb.destination != texture {
+                    return true;
+                }
+                backend.destroy_bind_group(bb.bind_group);
+                false
+            });
         }
         // A capture given a texture other than last frame's draws again.
         self.captures_drawn
@@ -4640,6 +4742,9 @@ impl Renderer {
                 .sync(backend, &self.advanced_blend_scratch)
             + self.projected_pool.sync(backend, &self.projected_scratch)
             + self.material_pool.sync(backend, &self.material_scratch)
+            + self
+                .layer_filter_pool
+                .sync(backend, &self.layer_filter_scratch)
             // The paths and meshes write only the ranges they rewrote. Lines
             // are lowered anew each frame, so their arrays hand their contents
             // to the shadow rather than copying.
@@ -4673,6 +4778,7 @@ impl Renderer {
             + self.advanced_blend_pool.last_upload_bytes()
             + self.projected_pool.last_upload_bytes()
             + self.material_pool.last_upload_bytes()
+            + self.layer_filter_pool.last_upload_bytes()
             + self.meshes.last_upload_bytes()
             + self.line_vertex_pool.last_upload_bytes()
             + self.line_index_pool.last_upload_bytes()
@@ -4708,6 +4814,14 @@ impl Renderer {
     /// paint-order entry, so the derived scratch is identical to what a direct
     /// walk of the stream would produce.
     fn lower_from_scene<B: GpuBackend>(&mut self, backend: &mut B) {
+        // Each filter pass reads its source beside its table, both resident
+        // now the transient targets have their textures.
+        for i in 0..self.filter_passes.len() {
+            let source = self.transient.texture(self.filter_passes[i].source);
+            let table = self.filter_passes[i].table.unwrap_or(source);
+            self.filter_passes[i].bind_group =
+                Some(self.blend_bind_group_for(backend, source, table));
+        }
         self.begin_leaf_lowering(backend, true);
         self.quad_scratch.clear();
         self.analytic_rrect_scratch.clear();
@@ -5655,6 +5769,7 @@ impl Renderer {
             self.advanced_blend_pool.bytes(),
             self.projected_pool.bytes(),
             self.material_pool.bytes(),
+            self.layer_filter_pool.bytes(),
             self.meshes.bytes(),
             self.line_vertex_pool.bytes(),
             self.line_index_pool.bytes(),
@@ -6779,6 +6894,7 @@ impl Renderer {
             content: 0,
             blurs: [0; 2],
             colors: [0; 2],
+            filters: [0; 2],
             pinned: false,
             projection: None,
         });
@@ -6817,10 +6933,15 @@ impl Renderer {
         };
         // A blurred layer spreads its content by the blur's reach, which its
         // target must hold or the blur clamps to an edge that is still opaque.
-        let content = if entry.blur_sigma > BLUR_MIN_SIGMA {
-            entry
-                .content_union
-                .inflate((BLUR_RADIUS_SIGMAS * entry.blur_sigma).ceil())
+        let filters = self.filters_of(entry);
+        let reach = filters.iter().map(LayerFilter::reach).sum::<f32>()
+            + if entry.blur_sigma > BLUR_MIN_SIGMA {
+                BLUR_RADIUS_SIGMAS * entry.blur_sigma
+            } else {
+                0.0
+            };
+        let content = if reach > 0.0 {
+            entry.content_union.inflate(reach.ceil())
         } else {
             entry.content_union
         };
@@ -6865,6 +6986,13 @@ impl Renderer {
             }
         }
 
+        // The layer's filters first, over what its content drew.
+        let filter_passes = self.filter_passes.len() as u32;
+        for at in entry.filter_start..entry.filter_start + entry.filter_len {
+            let filter = self.layer_filters[at as usize];
+            self.build_filter(idx, &filter);
+        }
+
         // Insert the separable Gaussian ladder between this pass's
         // render and its composite. The plan is a pure function of the sigma and
         // the ROI extent; a sub-pixel blur plans no steps and leaves the pass
@@ -6879,14 +7007,21 @@ impl Renderer {
         self.build_color_chain(idx, entry);
 
         let ops = entry.color_start as usize..(entry.color_start + entry.color_len) as usize;
-        let content =
-            self.layer_content_key(idx, entry.blur_sigma, entry.fold_opacity, ops.clone());
-        let key = self.pass_key(idx, entry.blur_sigma, entry.fold_opacity, ops);
+        let filters = entry.filter_start as usize..(entry.filter_start + entry.filter_len) as usize;
+        let content = self.layer_content_key(
+            idx,
+            entry.blur_sigma,
+            entry.fold_opacity,
+            ops.clone(),
+            filters.clone(),
+        );
+        let key = self.pass_key(idx, entry.blur_sigma, entry.fold_opacity, ops, filters);
         let pass = &mut self.offscreen_passes[idx];
         pass.key = key;
         pass.content = content;
         pass.blurs = [blurs, self.blur_passes.len() as u32];
         pass.colors = [colors, self.color_passes.len() as u32];
+        pass.filters = [filter_passes, self.filter_passes.len() as u32];
 
         debug_assert!(
             self.offscreen_passes[idx].sample.is_some(),
@@ -6904,11 +7039,15 @@ impl Renderer {
         blur_sigma: f32,
         fold: f32,
         ops: std::ops::Range<usize>,
+        filters: std::ops::Range<usize>,
     ) -> u64 {
         let pass = &self.offscreen_passes[idx];
         let mut key = crate::damage::Key::new(0)
             .rect(pass.rect)
             .f32s(&[blur_sigma, fold, self.scale]);
+        for filter in self.layer_filters.get(filters).unwrap_or(&[]) {
+            key = filter.keyed(key);
+        }
         let ops = self.color_ops.get(ops).unwrap_or(&[]);
         // The last op rides the composite when it can.
         let drawn = match pass.color {
@@ -6920,6 +7059,12 @@ impl Renderer {
                 key = key.f32s(row);
             }
             key = key.f32s(&[op.gamma]);
+            if let Some(l) = op.lookup {
+                key = key
+                    .word(u64::from(l.table.index()))
+                    .word(u64::from(l.table.generation))
+                    .word(u64::from(l.encoded));
+            }
         }
         key.finish()
     }
@@ -6933,6 +7078,7 @@ impl Renderer {
         blur_sigma: f32,
         fold: f32,
         ops: std::ops::Range<usize>,
+        filters: std::ops::Range<usize>,
     ) -> u64 {
         let pass = &self.offscreen_passes[idx];
         let mut key = crate::damage::Key::new(idx as u64).rect(pass.rect).f32s(&[
@@ -6945,6 +7091,15 @@ impl Renderer {
                 key = key.f32s(row);
             }
             key = key.f32s(&[op.gamma]);
+            if let Some(l) = op.lookup {
+                key = key
+                    .word(u64::from(l.table.index()))
+                    .word(u64::from(l.table.generation))
+                    .word(u64::from(l.encoded));
+            }
+        }
+        for filter in self.layer_filters.get(filters).unwrap_or(&[]) {
+            key = filter.keyed(key);
         }
         if let Some((blend, capture)) = pass.blend {
             key = key.word(blend as u64).word(capture as u64);
@@ -6983,14 +7138,10 @@ impl Renderer {
     /// normalized against the physical source extent (as does the per-tap step
     /// `dir`, which the plan hands over as a unit axis).
     fn build_blur(&mut self, idx: usize, sigma: f32) {
-        let (base, used) = {
-            let pass = &self.offscreen_passes[idx];
-            (
-                pass.base
-                    .expect("offscreen pass target declared before its blur ladder is built"),
-                pass.used,
-            )
-        };
+        let base = self.offscreen_passes[idx]
+            .sample
+            .expect("offscreen pass target declared before its blur ladder is built");
+        let used = self.transient.used_extent(base);
         // Composite samples the final step's target instead of the base (the
         // chain returns `base` unchanged when the plan is empty).
         self.offscreen_passes[idx].sample = Some(self.build_blur_chain(base, used, sigma));
@@ -7094,59 +7245,196 @@ impl Renderer {
                 pass.blend.is_some() || pass.erase.is_some() || pass.projection.is_some(),
             )
         };
-        let mut used = self.transient.used_extent(source);
         let start = entry.color_start as usize;
         let last = start + entry.color_len as usize - 1;
-        let rungs = if blended { last + 1 } else { last };
+        // A table is read in a pass of its own: the composite carries only a
+        // matrix.
+        let rides = !blended && self.color_ops[last].lookup.is_none();
+        let rungs = if rides { last } else { last + 1 };
         for i in start..rungs {
             let op = self.color_ops[i];
-            let slot = self.graph.next_slot();
-            let target = self.transient.declare(
-                TargetDesc {
-                    width: used[0],
-                    height: used[1],
-                    format: self.intermediate_format,
-                    usage: TargetUsage::COLOR_ATTACHMENT,
-                    samples: 1,
-                    label: "color-scratch",
-                },
-                slot,
-            );
-            let node = self.graph.open(
-                PassWork::ColorTransform(self.color_passes.len() as u32),
-                Some(target),
-            );
-            self.graph.read(node, source);
-
-            let src = self.transient.phys_extent(source);
-            let dst = self.transient.phys_extent(target);
-            let instance = self.color_transform_scratch.len() as u32;
-            self.color_transform_scratch.push(color_transform_instance(
-                op,
-                [0.0, 0.0],
-                [used[0] as f32, used[1] as f32],
-                [0.0, 0.0],
-                [
-                    used[0] as f32 / src[0] as f32,
-                    used[1] as f32 / src[1] as f32,
-                ],
-            ));
-            self.color_passes.push(ColorPass {
-                source,
-                viewport: [dst[0] as f32, dst[1] as f32],
-                instance,
-            });
-            source = target;
-            used = self.transient.used_extent(target);
+            let matrix = ColorOp { lookup: None, ..op };
+            if !matrix.is_identity() || op.lookup.is_none() {
+                source = self.color_rung(source, matrix);
+            }
+            if let Some(lookup) = op.lookup {
+                let used = self.transient.used_extent(source);
+                let instance = LayerFilterInstance {
+                    flags: if lookup.encoded { 8 } else { 0 },
+                    ..self.filter_quad(source, used)
+                };
+                source = self.filter_rung(source, Some(lookup.table), instance);
+            }
         }
         let pass = &mut self.offscreen_passes[idx];
         pass.sample = Some(source);
-        if !blended {
+        if rides {
             // The layer opacity rides the final op's alpha row instead of the
             // composite's tint: one multiply in the shader either way, and it keeps
             // the composite a plain textured quad with no second color source.
             pass.color = Some(self.color_ops[last].with_opacity(opacity));
         }
+    }
+
+    /// One pass of `op` over `source`, into a target of its size: the target.
+    fn color_rung(&mut self, source: TargetId, op: ColorOp) -> TargetId {
+        let used = self.transient.used_extent(source);
+        let target = self.scratch_target(used, "color-scratch");
+        let node = self.graph.open(
+            PassWork::ColorTransform(self.color_passes.len() as u32),
+            Some(target),
+        );
+        self.graph.read(node, source);
+        let src = self.transient.phys_extent(source);
+        let dst = self.transient.phys_extent(target);
+        let instance = self.color_transform_scratch.len() as u32;
+        self.color_transform_scratch.push(color_transform_instance(
+            op,
+            [0.0, 0.0],
+            [used[0] as f32, used[1] as f32],
+            [0.0, 0.0],
+            [
+                used[0] as f32 / src[0] as f32,
+                used[1] as f32 / src[1] as f32,
+            ],
+        ));
+        self.color_passes.push(ColorPass {
+            source,
+            viewport: [dst[0] as f32, dst[1] as f32],
+            instance,
+        });
+        target
+    }
+
+    /// A pooled scratch target `used` texels across, at the next graph slot.
+    fn scratch_target(&mut self, used: [u32; 2], label: &'static str) -> TargetId {
+        let slot = self.graph.next_slot();
+        self.transient.declare(
+            TargetDesc {
+                width: used[0],
+                height: used[1],
+                format: self.intermediate_format,
+                usage: TargetUsage::COLOR_ATTACHMENT,
+                samples: 1,
+                label,
+            },
+            slot,
+        )
+    }
+
+    /// A layer-filter instance covering `used` texels of `source`, filtering
+    /// nothing yet.
+    fn filter_quad(&self, source: TargetId, used: [u32; 2]) -> LayerFilterInstance {
+        let src = self.transient.phys_extent(source);
+        LayerFilterInstance {
+            rect_pos: [0.0, 0.0],
+            rect_size: [used[0] as f32, used[1] as f32],
+            uv_pos: [0.0, 0.0],
+            uv_size: [
+                used[0] as f32 / src[0] as f32,
+                used[1] as f32 / src[1] as f32,
+            ],
+            kind: 0,
+            octaves: 0,
+            flags: 0,
+            noise_x: [0.0; 3],
+            noise_y: [0.0; 3],
+            frequency: [0.0; 2],
+            stitch: [0.0; 4],
+            displace: [0.0; 4],
+            taps: [0.0; 3],
+        }
+    }
+
+    /// One filter pass `instance` over `source` reading `table` (the source
+    /// itself where `None`), into a target of its size: the target.
+    fn filter_rung(
+        &mut self,
+        source: TargetId,
+        table: Option<TextureId>,
+        instance: LayerFilterInstance,
+    ) -> TargetId {
+        let used = self.transient.used_extent(source);
+        let target = self.scratch_target(used, "filter-scratch");
+        let node = self.graph.open(
+            PassWork::Filter(self.filter_passes.len() as u32),
+            Some(target),
+        );
+        self.graph.read(node, source);
+        let dst = self.transient.phys_extent(target);
+        self.filter_passes.push(FilterPass {
+            source,
+            table,
+            viewport: [dst[0] as f32, dst[1] as f32],
+            instance: self.layer_filter_scratch.len() as u32,
+            bind_group: None,
+        });
+        self.layer_filter_scratch.push(instance);
+        target
+    }
+
+    /// The filter stages `entry` runs.
+    fn filters_of(&self, entry: &LayerEntry) -> &[LayerFilter] {
+        let start = entry.filter_start as usize;
+        &self.layer_filters[start..start + entry.filter_len as usize]
+    }
+
+    /// Run `filter` over what offscreen pass `idx` samples so far, which
+    /// then samples its result.
+    fn build_filter(&mut self, idx: usize, filter: &LayerFilter) {
+        let pass = &self.offscreen_passes[idx];
+        let mut source = pass
+            .sample
+            .expect("offscreen pass target declared before its filters are built");
+        let roi = pass.rect;
+        let used = self.transient.used_extent(source);
+        let scale = self.scale;
+        match *filter {
+            LayerFilter::Morphology { radius, dilate } => {
+                let src = self.transient.phys_extent(source);
+                for (axis, r) in [(0, radius[0]), (1, radius[1])] {
+                    let taps = (r * scale).round();
+                    if taps < 1.0 {
+                        continue;
+                    }
+                    let mut step = [0.0; 2];
+                    step[axis] = 1.0 / src[axis] as f32;
+                    let instance = LayerFilterInstance {
+                        kind: if dilate { 2 } else { 1 },
+                        taps: [step[0], step[1], taps],
+                        ..self.filter_quad(source, used)
+                    };
+                    source = self.filter_rung(source, None, instance);
+                }
+            }
+            LayerFilter::Turbulence(noise) => {
+                let instance = LayerFilterInstance {
+                    kind: 3,
+                    ..noise_instance(self.filter_quad(source, used), &noise, roi, scale)
+                };
+                source = self.filter_rung(source, Some(noise.lattice), instance);
+            }
+            LayerFilter::Displace(moved) => {
+                let base = noise_instance(self.filter_quad(source, used), &moved.noise, roi, scale);
+                // A noise unit in texels: the noise's linear part undone.
+                let [a, b, c, d, _, _] = moved.noise.to_noise;
+                let det = a * d - b * c;
+                if det.abs() <= f32::EPSILON {
+                    return;
+                }
+                let k = moved.scale * scale / det;
+                let channels =
+                    u32::from(moved.channels[0] & 3) << 8 | u32::from(moved.channels[1] & 3) << 10;
+                let instance = LayerFilterInstance {
+                    kind: 4,
+                    flags: base.flags | channels | if moved.srgb { 8 } else { 0 },
+                    displace: [d * k, -b * k, -c * k, a * k],
+                    ..base
+                };
+                source = self.filter_rung(source, Some(moved.noise.lattice), instance);
+            }
+        }
+        self.offscreen_passes[idx].sample = Some(source);
     }
 
     /// Close the offscreen pass at `idx`, recording a composite draw in the
@@ -7474,6 +7762,7 @@ impl Renderer {
                     || layer_kept(|p| p.blurs, j)
             }
             PassWork::ColorTransform(j) => layer_kept(|p| p.colors, j),
+            PassWork::Filter(j) => layer_kept(|p| p.filters, j),
             PassWork::Surface => false,
         };
         let mut skipped = 0;
@@ -7499,6 +7788,7 @@ impl Renderer {
                 PassWork::Offscreen(i) => self.offscreen_passes[i as usize].viewport,
                 PassWork::Blur(i) => self.blur_passes[i as usize].viewport,
                 PassWork::ColorTransform(i) => self.color_passes[i as usize].viewport,
+                PassWork::Filter(i) => self.filter_passes[i as usize].viewport,
                 PassWork::BackdropCapture(i) => self.backdrop_captures[i as usize].viewport,
                 PassWork::Surface => viewport,
             };
@@ -7506,7 +7796,7 @@ impl Renderer {
             // are sized in points, the blur and color steps in pixels.
             let density = match works[0] {
                 PassWork::Offscreen(_) | PassWork::BackdropCapture(_) => [self.scale; 2],
-                PassWork::Blur(_) | PassWork::ColorTransform(_) => [1.0; 2],
+                PassWork::Blur(_) | PassWork::ColorTransform(_) | PassWork::Filter(_) => [1.0; 2],
                 PassWork::Surface => surface_density(viewport, self.scale),
             };
             let uniforms = view_uniforms(vp, density, Affine2::IDENTITY, [None; 2]);
@@ -7562,6 +7852,25 @@ impl Renderer {
                                 "color-transform pool buffer exists when a color pass references it",
                             ),
                             instance_offset: color.instance as usize * COLOR_TRANSFORM_STRIDE,
+                            uniforms,
+                            scissor: None,
+                        });
+                    }
+                    // One filter pass of a layer: a full-target quad reading
+                    // the previous step's target and the filter's table.
+                    PassWork::Filter(i) => {
+                        let filter = &self.filter_passes[i as usize];
+                        let Some(bind_group) = filter.bind_group else {
+                            continue;
+                        };
+                        commands.push(DrawCommand {
+                            pipeline: self.layer_filter_pipeline,
+                            bind_group: Some(bind_group),
+                            geometry: Geometry::Generated { count: 1 },
+                            instance_buffer: self.layer_filter_pool.buffer().expect(
+                                "layer-filter pool buffer exists when a filter pass references it",
+                            ),
+                            instance_offset: filter.instance as usize * LAYER_FILTER_STRIDE,
                             uniforms,
                             scissor: None,
                         });

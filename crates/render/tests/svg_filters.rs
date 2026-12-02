@@ -1,8 +1,9 @@
-//! SVG filter graphs the renderer's layers cannot draw, evaluated on the CPU
-//! over a raster of their content and drawn as one image: each primitive's
-//! pixels against the values the Filter Effects formulas give, the color
-//! space they are computed in, subregions, chaining, and the scale the
-//! canvas is drawn at.
+//! SVG filter graphs: those the renderer's layers draw (morphology,
+//! turbulence, displacement by it, transfer tables), and those evaluated on
+//! the CPU over a raster of their content and drawn as one image. Each
+//! primitive's pixels against the values the Filter Effects formulas give,
+//! the color space they are computed in, subregions, chaining, and the scale
+//! the CPU canvas is drawn at.
 
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId, TextureDesc, TextureId};
 use viso_render::svg::{FILTER_MAX_PIXELS, FILTER_SCALE, parse_svg};
@@ -144,7 +145,7 @@ fn a_dilation_grows_the_shape_and_an_erosion_shrinks_it() {
         "<feMorphology operator=\"dilate\" radius=\"5\"/>",
         RED,
     );
-    assert_eq!(images(&svg), 1, "drawn as one image");
+    assert_eq!(images(&svg), 0, "drawn by the layers");
     let px = Kit::new().draw(&svg);
     near(at(&px, 16, 50), [255, 0, 0], 2);
     near(at(&px, 83, 83), [255, 0, 0], 2);
@@ -643,11 +644,7 @@ fn a_graph_the_layers_draw_stays_layers() {
 
 #[test]
 fn a_filter_is_drawn_at_twice_the_document_scale_within_the_pixel_cap() {
-    let small = doc(
-        "sRGB",
-        "<feMorphology operator=\"dilate\" radius=\"1\"/>",
-        RED,
-    );
+    let small = doc("sRGB", ON_CPU, RED);
     let scene = parse_svg(&small).unwrap();
     assert_eq!(scene.images.len(), 1);
     let raster = &scene.images[0];
@@ -685,9 +682,8 @@ fn a_filter_is_drawn_at_twice_the_document_scale_within_the_pixel_cap() {
     assert!((draw.rect.w - 3000.0).abs() < 2.0 && (draw.rect.h - 3000.0).abs() < 2.0);
 }
 
-/// An identity table after a graph: it sends the graph to the CPU.
-const ON_CPU: &str =
-    "<feComponentTransfer><feFuncA type=\"table\" tableValues=\"0 1\"/></feComponentTransfer>";
+/// An identity convolution after a graph: it sends the graph to the CPU.
+const ON_CPU: &str = "<feConvolveMatrix order=\"1\" kernelMatrix=\"1\"/>";
 
 #[test]
 fn a_blur_on_the_cpu_spreads_an_edge_over_its_deviation() {
@@ -770,4 +766,125 @@ fn a_turned_filter_keeps_to_its_turned_region() {
     near(at(&px, 50, 25), [0, 255, 0], 2);
     near(at(&px, 26, 26), [0, 0, 0], 2);
     near(at(&px, 73, 73), [0, 0, 0], 2);
+}
+
+/// How far `a` is from `b`: the mean channel difference, and the share of
+/// pixels any channel of which is off by more than `loose`.
+fn apart(a: &[[u8; 3]], b: &[[u8; 3]], loose: u8) -> (f32, f32) {
+    let mut sum = 0u64;
+    let mut off = 0usize;
+    for (p, q) in a.iter().zip(b) {
+        let d = p.iter().zip(q).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        sum += p
+            .iter()
+            .zip(q)
+            .map(|(x, y)| u64::from(x.abs_diff(*y)))
+            .sum::<u64>();
+        if d > loose {
+            off += 1;
+        }
+    }
+    (
+        sum as f32 / (a.len() * 3) as f32,
+        off as f32 / a.len() as f32,
+    )
+}
+
+/// A painted, many-colored target for the filters to work on.
+const PAINTED: &str = "<g filter=\"url(#f)\">\
+    <rect x=\"10\" y=\"10\" width=\"50\" height=\"40\" fill=\"#e33\"/>\
+    <circle cx=\"60\" cy=\"60\" r=\"25\" fill=\"#3a6\" fill-opacity=\"0.7\"/>\
+    <rect x=\"30\" y=\"55\" width=\"20\" height=\"30\" fill=\"#36d\"/></g>";
+
+#[test]
+fn the_filters_the_layers_draw_match_the_cpu_graph() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "dilate",
+            "sRGB",
+            "<feMorphology operator=\"dilate\" radius=\"3 5\"/>",
+        ),
+        (
+            "erode",
+            "linearRGB",
+            "<feMorphology operator=\"erode\" radius=\"4\"/>",
+        ),
+        // Merged in linear light: the layers composite in it whatever the
+        // filter's space.
+        (
+            "outline",
+            "linearRGB",
+            "<feMorphology in=\"SourceAlpha\" operator=\"dilate\" radius=\"3\" result=\"g\"/>\
+             <feFlood flood-color=\"#ff0\"/><feComposite in2=\"g\" operator=\"in\" result=\"ring\"/>\
+             <feMerge><feMergeNode in=\"ring\"/><feMergeNode in=\"SourceGraphic\"/></feMerge>",
+        ),
+        (
+            "fractal",
+            "linearRGB",
+            "<feTurbulence type=\"fractalNoise\" baseFrequency=\"0.04 0.06\" numOctaves=\"3\" seed=\"3\"/>",
+        ),
+        (
+            "turbulence",
+            "sRGB",
+            "<feTurbulence baseFrequency=\"0.05\" numOctaves=\"2\" seed=\"11\"/>",
+        ),
+        (
+            "stitched",
+            "linearRGB",
+            "<feTurbulence type=\"fractalNoise\" baseFrequency=\"0.037\" numOctaves=\"2\" stitchTiles=\"stitch\"/>",
+        ),
+        (
+            "noise moved",
+            "linearRGB",
+            "<feTurbulence type=\"fractalNoise\" baseFrequency=\"0.05\" x=\"10\" y=\"10\" width=\"70\" height=\"60\"/>\
+             <feOffset dx=\"7\" dy=\"-4\"/>",
+        ),
+        (
+            "displaced",
+            "linearRGB",
+            "<feTurbulence type=\"turbulence\" baseFrequency=\"0.05\" numOctaves=\"2\" result=\"n\"/>\
+             <feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"12\" xChannelSelector=\"R\" yChannelSelector=\"G\"/>",
+        ),
+        (
+            "displaced in sRGB",
+            "sRGB",
+            "<feTurbulence type=\"fractalNoise\" baseFrequency=\"0.03\" result=\"n\"/>\
+             <feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"16\" xChannelSelector=\"A\" yChannelSelector=\"B\"/>",
+        ),
+        (
+            "tables",
+            "sRGB",
+            "<feComponentTransfer><feFuncR type=\"discrete\" tableValues=\"0 0.4 1\"/>\
+             <feFuncG type=\"gamma\" amplitude=\"1.2\" exponent=\"0.6\" offset=\"0.05\"/>\
+             <feFuncB type=\"table\" tableValues=\"1 0.2 0.7\"/>\
+             <feFuncA type=\"table\" tableValues=\"0 0.5 1\"/></feComponentTransfer>",
+        ),
+        (
+            "tables in linear light",
+            "linearRGB",
+            "<feComponentTransfer><feFuncR type=\"table\" tableValues=\"0.2 1\"/>\
+             <feFuncG type=\"discrete\" tableValues=\"0 1\"/></feComponentTransfer>",
+        ),
+        (
+            "table after a blur",
+            "linearRGB",
+            "<feGaussianBlur stdDeviation=\"2\"/>\
+             <feComponentTransfer><feFuncA type=\"discrete\" tableValues=\"0 1\"/></feComponentTransfer>",
+        ),
+    ];
+    for (name, cif, filter) in cases {
+        let gpu = doc(cif, filter, PAINTED);
+        assert_eq!(images(&gpu), 0, "{name}: drawn by the layers");
+        let cpu = doc(cif, &format!("{filter}{ON_CPU}"), PAINTED);
+        assert_eq!(images(&cpu), 1, "{name}: drawn on the CPU");
+        let (mean, off) = apart(&Kit::new().draw(&gpu), &Kit::new().draw(&cpu), 12);
+        // A map one step apart moves a pixel across an edge now and then:
+        // the noise is kept in a different precision on each side.
+        let most = if name.starts_with("displaced") {
+            0.06
+        } else {
+            0.03
+        };
+        assert!(mean < 1.5 && off < most, "{name}: mean {mean}, {off} off");
+    }
 }

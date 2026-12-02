@@ -631,6 +631,7 @@ fn the_graph_vocabulary_is_closed() {
         PassWork::Offscreen(0),
         PassWork::Blur(0),
         PassWork::ColorTransform(0),
+        PassWork::Filter(0),
         PassWork::BackdropCapture(0),
         PassWork::Surface,
     ] {
@@ -638,6 +639,7 @@ fn the_graph_vocabulary_is_closed() {
             PassWork::Offscreen(idx)
             | PassWork::Blur(idx)
             | PassWork::ColorTransform(idx)
+            | PassWork::Filter(idx)
             | PassWork::BackdropCapture(idx) => {
                 assert_eq!(idx, 0)
             }

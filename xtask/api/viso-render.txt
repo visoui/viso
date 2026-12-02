@@ -1171,6 +1171,7 @@ pub enum ColorEffect :: Gamma(f32)
 pub enum ColorEffect :: Grayscale(f32)
 pub enum ColorEffect :: HueRotate(f32)
 pub enum ColorEffect :: Invert(f32)
+pub enum ColorEffect :: Lookup(Lookup)
 pub enum ColorEffect :: Saturation(f32)
 pub enum ColorEffect :: Sepia(f32)
 pub enum ColorEffect :: Tint
@@ -1227,6 +1228,10 @@ pub enum LayerElimination :: FusedColorMatrix
 pub enum LayerElimination :: OpacityPushedIntoChildren
 pub enum LayerElimination :: ScissorInsteadOfClipLayer
 pub enum LayerElimination :: SharedBackdrop
+pub enum LayerFilter
+pub enum LayerFilter :: Displace(Displace)
+pub enum LayerFilter :: Morphology
+pub enum LayerFilter :: Turbulence(Turbulence)
 pub enum LayerReason
 pub enum LayerReason :: AdvancedBlend
 pub enum LayerReason :: BackdropFilter
@@ -1288,6 +1293,7 @@ pub enum PassWork
 pub enum PassWork :: BackdropCapture(u32)
 pub enum PassWork :: Blur(u32)
 pub enum PassWork :: ColorTransform(u32)
+pub enum PassWork :: Filter(u32)
 pub enum PassWork :: Offscreen(u32)
 pub enum PassWork :: Surface
 pub enum PathCmd
@@ -1317,6 +1323,7 @@ pub enum Primitive :: Image(ImageDraw)
 pub enum Primitive :: Isolate
 pub enum Primitive :: Layer(LayerClip)
 pub enum Primitive :: LayerEnd
+pub enum Primitive :: LayerFilter(Box<crate::layer_filter::LayerFilter>)
 pub enum Primitive :: LayerProgram(Box<ShaderDraw>)
 pub enum Primitive :: Lines(LineMesh)
 pub enum Primitive :: Mesh(Mesh)
@@ -1428,6 +1435,8 @@ pub fn install(fork: &'static dyn Fork)
 pub fn instance( position: Vec3, rotation: Quat, scale: Vec3, color: LinearStraight, ) -> SceneInstance
 pub fn joins(prev: &BatchItem, next: &BatchItem) -> bool
 pub fn lods(positions: &[[f32; 3]], indices: &[u32], levels: usize) -> Vec<Simplified>
+pub fn lookup_table(curve: impl Fn(usize, f32) -> f32) -> RasterImage
+pub fn noise_lattice(seed: i32) -> RasterImage
 pub fn offset( path: &[PathCmd], rule: FillRule, distance: f32, join: OffsetJoin, tolerance: f32, ) -> Vec<PathCmd>
 pub fn parse_svg(bytes: &[u8]) -> Result<SvgScene, SvgError>
 pub fn parse_svg_with( bytes: &[u8], resources: &dyn viso_svg::Resources, ) -> Result<SvgScene, SvgError>
@@ -1474,6 +1483,7 @@ pub mod graph
 pub mod ids
 pub mod ingest
 pub mod inspect
+pub mod layer_filter
 pub mod mask
 pub mod mask_pages
 pub mod mesh_gradient
@@ -1690,6 +1700,7 @@ pub struct ColorMatrix
 pub struct ColorMatrix :: pub rows: [[f32; 5]; 4]
 pub struct ColorOp
 pub struct ColorOp :: pub gamma: f32
+pub struct ColorOp :: pub lookup: Option<Lookup>
 pub struct ColorOp :: pub matrix: ColorMatrix
 pub struct ColorTransformInstance
 pub struct ColorTransformInstance :: pub gamma: f32
@@ -1762,6 +1773,11 @@ pub struct DirtyPlanes :: pub geometry: bool
 pub struct DirtyPlanes :: pub paint: bool
 pub struct DirtyPlanes :: pub resource: bool
 pub struct DirtyPlanes :: pub transform: bool
+pub struct Displace
+pub struct Displace :: pub channels: [u8; 2]
+pub struct Displace :: pub noise: Turbulence
+pub struct Displace :: pub scale: f32
+pub struct Displace :: pub srgb: bool
 pub struct Dither
 pub struct Dome
 pub struct Dome :: pub blur: f32
@@ -2120,6 +2136,20 @@ pub struct LayerClip :: pub backdrop_sigma: f32
 pub struct LayerClip :: pub blur_sigma: f32
 pub struct LayerClip :: pub clip: Rect
 pub struct LayerClip :: pub opacity: f32
+pub struct LayerFilterInstance
+pub struct LayerFilterInstance :: pub displace: [f32; 4]
+pub struct LayerFilterInstance :: pub flags: u32
+pub struct LayerFilterInstance :: pub frequency: [f32; 2]
+pub struct LayerFilterInstance :: pub kind: u32
+pub struct LayerFilterInstance :: pub noise_x: [f32; 3]
+pub struct LayerFilterInstance :: pub noise_y: [f32; 3]
+pub struct LayerFilterInstance :: pub octaves: u32
+pub struct LayerFilterInstance :: pub rect_pos: [f32; 2]
+pub struct LayerFilterInstance :: pub rect_size: [f32; 2]
+pub struct LayerFilterInstance :: pub stitch: [f32; 4]
+pub struct LayerFilterInstance :: pub taps: [f32; 3]
+pub struct LayerFilterInstance :: pub uv_pos: [f32; 2]
+pub struct LayerFilterInstance :: pub uv_size: [f32; 2]
 pub struct LayerPlan
 pub struct LayerPlan :: pub eliminated: EliminationSet
 pub struct LayerPlan :: pub fold_opacity: f32
@@ -2196,6 +2226,9 @@ pub struct LineVertex :: pub dist: f32
 pub struct LineVertex :: pub extrude: u32
 pub struct LineVertex :: pub pos: u32
 pub struct LineVertex :: pub shape: u32
+pub struct Lookup
+pub struct Lookup :: pub encoded: bool
+pub struct Lookup :: pub table: TextureId
 pub struct LoweredArray<T: Copy>
 pub struct Luminosity
 pub struct Luminosity :: pub amount: f32
@@ -2911,6 +2944,14 @@ pub struct TransientStats :: pub peak_bytes: usize
 pub struct TransientStats :: pub pool_bytes: usize
 pub struct TransientStats :: pub targets: usize
 pub struct TransientTargets
+pub struct Turbulence
+pub struct Turbulence :: pub fractal: bool
+pub struct Turbulence :: pub frequency: [f32; 2]
+pub struct Turbulence :: pub lattice: TextureId
+pub struct Turbulence :: pub octaves: u32
+pub struct Turbulence :: pub srgb: bool
+pub struct Turbulence :: pub stitch: Option<[f32; 4]>
+pub struct Turbulence :: pub to_noise: [f32; 6]
 pub struct Unwrapped
 pub struct Unwrapped :: pub charts: usize
 pub struct Unwrapped :: pub mesh: SceneMesh
@@ -2922,13 +2963,16 @@ pub struct VectorLayer
 pub struct VectorLayer :: pub blend: Blend
 pub struct VectorLayer :: pub blur: f32
 pub struct VectorLayer :: pub clip: Rect
+pub struct VectorLayer :: pub effects: [u32; 2]
 pub struct VectorLayer :: pub end: u32
+pub struct VectorLayer :: pub filters: [u32; 2]
 pub struct VectorLayer :: pub first: u32
 pub struct VectorLayer :: pub isolate: bool
-pub struct VectorLayer :: pub matrix: Option<ColorMatrix>
 pub struct VectorLayer :: pub opacity: f32
 pub struct VectorPathStore
 pub struct VectorScene
+pub struct VectorScene :: pub effects: Arc<[ColorEffect]>
+pub struct VectorScene :: pub filters: Arc<[LayerFilter]>
 pub struct VectorScene :: pub images: Arc<[VectorImage]>
 pub struct VectorScene :: pub layers: Arc<[VectorLayer]>
 pub struct VectorScene :: pub paths: Arc<[Path]>
@@ -3012,6 +3056,7 @@ pub use inspect::
 pub use instance_pool::
 pub use interior::Interior
 pub use lane::
+pub use layer_filter::
 pub use lines::
 pub use lowered::
 pub use lut::

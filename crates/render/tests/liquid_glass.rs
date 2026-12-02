@@ -225,6 +225,7 @@ fn tinted(make: impl FnOnce(&mut FrostedMaterial)) -> Vec<u8> {
     surface.color = viso_render::ColorOp {
         matrix: viso_render::ColorMatrix::tint([0.0, 0.0, 0.0], 0.8),
         gamma: 1.0,
+        lookup: None,
     };
     make(&mut surface);
     picture(Some(Primitive::Frosted(Box::new(surface)))).0

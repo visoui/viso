@@ -2904,6 +2904,15 @@ pub enum Primitive {
     /// layer composited through a program takes no blend mode and not its
     /// own opacity (a translucent layer around it fades it).
     LayerProgram(Box<ShaderDraw>),
+    /// Run a filter over what the layer just opened draws, before its blur
+    /// and its color effects: an erosion or dilation, turbulence over its
+    /// shape, the content displaced by turbulence.
+    ///
+    /// Same placement rule as [`Primitive::ColorEffect`]: valid only in the
+    /// marker run immediately after [`Primitive::Layer`], ignored anywhere
+    /// else. Several run in stream order. The layer draws offscreen, and its
+    /// content is held as far as a dilation or a displacement reaches.
+    LayerFilter(Box<crate::layer_filter::LayerFilter>),
     /// Pop the most recent [`Primitive::Layer`] clip (and, for a translucent
     /// layer, close its offscreen pass and emit the composite).
     LayerEnd,
@@ -3047,6 +3056,7 @@ impl Primitive {
             Primitive::Transform(_) => "transform",
             Primitive::TransformEnd => "transform_end",
             Primitive::LayerProgram(_) => "layer_program",
+            Primitive::LayerFilter(_) => "layer_filter",
         }
     }
 }
@@ -3491,6 +3501,44 @@ pub struct ColorTransformInstance {
     pub offset: [f32; 4],
     /// Per-channel RGB exponent applied after the matrix; `1.0` = none.
     pub gamma: f32,
+}
+
+/// GPU instance for the LayerFilter built-in shader: one pass of a layer's
+/// [`LayerFilter`](crate::layer_filter::LayerFilter) or of a color op's
+/// lookup, a full-target quad over the content.
+///
+/// Field names/formats match `layer_filter_schema` and the headless
+/// `layer_filter` reader. `kind` is `0` lookup, `1` erode, `2` dilate, `3`
+/// turbulence, `4` displacement; `flags` bit 0 fractal, bit 1 stitched, bit 2
+/// noise in sRGB, bit 3 lookup or displacement in sRGB, bits 8..10 and 10..12
+/// the displacement's channels. Stride 124, no padding.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
+pub struct LayerFilterInstance {
+    /// Destination top-left in target texels.
+    pub rect_pos: [f32; 2],
+    /// Destination width/height in target texels.
+    pub rect_size: [f32; 2],
+    /// Source sub-rect origin in normalized texture coords.
+    pub uv_pos: [f32; 2],
+    /// Source sub-rect size in normalized texture coords.
+    pub uv_size: [f32; 2],
+    pub kind: u32,
+    pub octaves: u32,
+    pub flags: u32,
+    /// A target texel to the noise's x: `dot(xy, texel) + z`.
+    pub noise_x: [f32; 3],
+    /// A target texel to the noise's y.
+    pub noise_y: [f32; 3],
+    /// Lattice cells a noise unit.
+    pub frequency: [f32; 2],
+    /// The stitched tile at the first octave: width, height, wrap x, wrap y.
+    pub stitch: [f32; 4],
+    /// Texels a pixel moves a channel unit past ½: x from the x channel, y
+    /// from it, x from the y channel, y from it.
+    pub displace: [f32; 4],
+    /// A morphology's step between taps in uv, and its taps each side.
+    pub taps: [f32; 3],
 }
 
 /// GPU instance for the Material built-in shader.
@@ -6152,6 +6200,15 @@ mod tests {
             ColorTransformInstance::LAYOUT.validate_against(&color_transform_schema()),
             Ok(())
         );
+    }
+
+    #[test]
+    fn layer_filter_instance_layout_matches_schema() {
+        assert_eq!(
+            LayerFilterInstance::LAYOUT.validate_against(&viso_shader::layer_filter_schema()),
+            Ok(())
+        );
+        assert_eq!(core::mem::size_of::<LayerFilterInstance>(), 120);
     }
 
     #[test]

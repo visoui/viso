@@ -16,6 +16,8 @@ use std::sync::OnceLock;
 
 use viso_svg::tree::{self as svg, Affine2, Vec2};
 
+use crate::layer_filter::{Lattice, PERLIN_N};
+
 /// Premultiplied RGBA pixels, `[0, 1]` per channel, rows top first.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Pixmap {
@@ -693,7 +695,7 @@ fn over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
 /// Table entries across `[0, 1]` for the transfer curves.
 const CURVE_STEPS: usize = 4096;
 
-fn srgb_to_linear_exact(v: f32) -> f32 {
+pub(crate) fn srgb_to_linear_exact(v: f32) -> f32 {
     if v <= 0.04045 {
         v / 12.92
     } else {
@@ -701,7 +703,7 @@ fn srgb_to_linear_exact(v: f32) -> f32 {
     }
 }
 
-fn linear_to_srgb_exact(v: f32) -> f32 {
+pub(crate) fn linear_to_srgb_exact(v: f32) -> f32 {
     if v <= 0.003_130_8 {
         v * 12.92
     } else {
@@ -1134,7 +1136,7 @@ fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
 
 // --- Component transfer ---------------------------------------------------
 
-fn transfer(f: &svg::TransferFunc, c: f32) -> f32 {
+pub(crate) fn transfer(f: &svg::TransferFunc, c: f32) -> f32 {
     use svg::TransferFunc as F;
     let v = match f {
         F::Identity => c,
@@ -1418,130 +1420,6 @@ struct Turbulence {
     fractal: bool,
 }
 
-const B_SIZE: usize = 0x100;
-const B_MASK: i64 = 0xff;
-const PERLIN_N: i64 = 0x1000;
-
-/// The lattice the noise of one seed is drawn from.
-struct Lattice {
-    selector: [usize; B_SIZE + B_SIZE + 2],
-    gradient: [[[f64; 2]; B_SIZE + B_SIZE + 2]; 4],
-}
-
-const RAND_M: i64 = 2_147_483_647;
-const RAND_A: i64 = 16807;
-const RAND_Q: i64 = 127_773;
-const RAND_R: i64 = 2836;
-
-fn random(seed: i64) -> i64 {
-    let r = RAND_A * (seed % RAND_Q) - RAND_R * (seed / RAND_Q);
-    if r <= 0 { r + RAND_M } else { r }
-}
-
-impl Lattice {
-    fn new(seed: i32) -> Box<Lattice> {
-        let mut seed = i64::from(seed);
-        if seed <= 0 {
-            seed = -(seed % (RAND_M - 1)) + 1;
-        }
-        if seed > RAND_M - 1 {
-            seed = RAND_M - 1;
-        }
-        let mut l = Box::new(Lattice {
-            selector: [0; B_SIZE + B_SIZE + 2],
-            gradient: [[[0.0; 2]; B_SIZE + B_SIZE + 2]; 4],
-        });
-        for channel in &mut l.gradient {
-            for (i, g) in channel.iter_mut().take(B_SIZE).enumerate() {
-                l.selector[i] = i;
-                for v in g.iter_mut() {
-                    seed = random(seed);
-                    *v = ((seed % (B_SIZE as i64 * 2)) - B_SIZE as i64) as f64 / B_SIZE as f64;
-                }
-                let s = (g[0] * g[0] + g[1] * g[1]).sqrt();
-                if s > 0.0 {
-                    *g = [g[0] / s, g[1] / s];
-                }
-            }
-        }
-        for i in (1..B_SIZE).rev() {
-            let k = l.selector[i];
-            seed = random(seed);
-            let j = (seed % B_SIZE as i64) as usize;
-            l.selector[i] = l.selector[j];
-            l.selector[j] = k;
-        }
-        for i in 0..B_SIZE + 2 {
-            l.selector[B_SIZE + i] = l.selector[i];
-            for channel in &mut l.gradient {
-                channel[B_SIZE + i] = channel[i];
-            }
-        }
-        l
-    }
-
-    /// The noise of all four channels at `v`.
-    fn noise2(&self, v: [f64; 2], stitch: Option<&Stitch>) -> [f64; 4] {
-        let t = v[0] + PERLIN_N as f64;
-        let mut bx0 = (t as i64) & B_MASK;
-        let mut bx1 = (bx0 + 1) & B_MASK;
-        let rx0 = t - (t as i64) as f64;
-        let rx1 = rx0 - 1.0;
-        let t = v[1] + PERLIN_N as f64;
-        let mut by0 = (t as i64) & B_MASK;
-        let mut by1 = (by0 + 1) & B_MASK;
-        let ry0 = t - (t as i64) as f64;
-        let ry1 = ry0 - 1.0;
-        if let Some(s) = stitch {
-            if bx0 >= s.wrap_x {
-                bx0 -= s.width;
-            }
-            if bx1 >= s.wrap_x {
-                bx1 -= s.width;
-            }
-            if by0 >= s.wrap_y {
-                by0 -= s.height;
-            }
-            if by1 >= s.wrap_y {
-                by1 -= s.height;
-            }
-        }
-        let (bx0, bx1, by0, by1) = (
-            (bx0 & B_MASK) as usize,
-            (bx1 & B_MASK) as usize,
-            (by0 & B_MASK) as usize,
-            (by1 & B_MASK) as usize,
-        );
-        let i = self.selector[bx0];
-        let j = self.selector[bx1];
-        let b00 = self.selector[i + by0];
-        let b10 = self.selector[j + by0];
-        let b01 = self.selector[i + by1];
-        let b11 = self.selector[j + by1];
-        let sx = rx0 * rx0 * (3.0 - 2.0 * rx0);
-        let sy = ry0 * ry0 * (3.0 - 2.0 * ry0);
-        let lerp = |t: f64, a: f64, b: f64| a + t * (b - a);
-        core::array::from_fn(|k| {
-            let g = &self.gradient[k];
-            let u = rx0 * g[b00][0] + ry0 * g[b00][1];
-            let v = rx1 * g[b10][0] + ry0 * g[b10][1];
-            let a = lerp(sx, u, v);
-            let u = rx0 * g[b01][0] + ry1 * g[b01][1];
-            let v = rx1 * g[b11][0] + ry1 * g[b11][1];
-            let b = lerp(sx, u, v);
-            lerp(sy, a, b)
-        })
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Stitch {
-    width: i64,
-    height: i64,
-    wrap_x: i64,
-    wrap_y: i64,
-}
-
 fn turbulence(t: &Turbulence, canvas: &Canvas, area: Area) -> Pixmap {
     let mut out = Pixmap::new(canvas.width, canvas.height);
     let Some(inv) = canvas.ts.invert() else {
@@ -1551,31 +1429,10 @@ fn turbulence(t: &Turbulence, canvas: &Canvas, area: Area) -> Pixmap {
     let (mut fx, mut fy) = (f64::from(t.freq[0]), f64::from(t.freq[1]));
     let mut stitch = None;
     if let Some(tile) = t.stitch {
-        let (tx, ty, tw, th) = (
-            f64::from(tile.x),
-            f64::from(tile.y),
-            f64::from(tile.w),
-            f64::from(tile.h),
-        );
-        // Frequencies that put a whole number of cells across the tile.
-        let fit = |f: f64, size: f64| {
-            if f == 0.0 || size <= 0.0 {
-                return f;
-            }
-            let lo = (size * f).floor() / size;
-            let hi = (size * f).ceil() / size;
-            if lo > 0.0 && f / lo < hi / f { lo } else { hi }
-        };
-        fx = fit(fx, tw);
-        fy = fit(fy, th);
-        let width = (tw * fx + 0.5) as i64;
-        let height = (th * fy + 0.5) as i64;
-        stitch = Some(Stitch {
-            width,
-            height,
-            wrap_x: (tx * fx + PERLIN_N as f64 + width as f64) as i64,
-            wrap_y: (ty * fy + PERLIN_N as f64 + height as f64) as i64,
-        });
+        let tile = [tile.x, tile.y, tile.w, tile.h].map(f64::from);
+        let ([x, y], s) = crate::layer_filter::stitch([fx, fy], tile);
+        (fx, fy) = (x, y);
+        stitch = Some(s);
     }
     each(&mut out, area, |x, y, d| {
         let p = inv.transform_point(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));

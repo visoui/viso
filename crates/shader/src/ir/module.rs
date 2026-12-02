@@ -722,6 +722,68 @@ pub fn color_transform_ir() -> ShaderIr {
     }
 }
 
+/// Layer-filter built-in: one full-target quad over an offscreen layer's
+/// content, run between its render and its blur. Per-instance data, uniforms
+/// at buffer 0, two textures: the content at slot 0 and the filter's own
+/// table at slot 1 (the per-channel curves of a lookup, the lattice of a
+/// noise, the content again for a morphology).
+///
+/// `kind` picks the filter: `0` a per-channel lookup, `1`/`2` one axis of an
+/// erosion/dilation (`taps` the per-tap uv and the taps each side), `3`
+/// Perlin turbulence (the content's alpha its coverage), `4` the content
+/// displaced by turbulence (`displace` the texels one noise unit moves).
+/// `noise_x`/`noise_y` take a target texel to the noise's space; `stitch`
+/// holds the first octave's tile width, height and wrap in lattice cells.
+/// `flags`: bit 0 fractal noise, bit 1 stitched, bit 2 the noise is sRGB, bit
+/// 3 the lookup or the displacement reads in sRGB, bits 8..10 and 10..12 the
+/// channels a displacement reads.
+pub fn layer_filter_ir() -> ShaderIr {
+    static ATTRS: &[IrField] = &[
+        IrField::new("rect_pos", IrType::F32X2),
+        IrField::new("rect_size", IrType::F32X2),
+        IrField::new("uv_pos", IrType::F32X2),
+        IrField::new("uv_size", IrType::F32X2),
+        IrField::new("kind", IrType::U32),
+        IrField::new("octaves", IrType::U32),
+        IrField::new("flags", IrType::U32),
+        IrField::new("noise_x", IrType::F32X3),
+        IrField::new("noise_y", IrType::F32X3),
+        IrField::new("frequency", IrType::F32X2),
+        IrField::new("stitch", IrType::F32X4),
+        IrField::new("displace", IrType::F32X4),
+        IrField::new("taps", IrType::F32X3),
+    ];
+    static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
+    static VARYINGS: &[Varying] = &[
+        Varying::new("position", IrType::F32X4, " [[position]]", ""),
+        Varying::new("uv", IrType::F32X2, "", "content uv"),
+        Varying::new("texel", IrType::F32X2, "", "target texel"),
+        Varying::new("noise_at", IrType::F32X2, "", "point in the noise's space"),
+        Varying::new("kind", IrType::U32, " [[flat]]", "which filter"),
+        Varying::new("octaves", IrType::U32, " [[flat]]", "noise octaves"),
+        Varying::new("flags", IrType::U32, " [[flat]]", "noise and space flags"),
+        Varying::new("texel_uv", IrType::F32X4, "", "uv origin, uv per texel"),
+        Varying::new("frequency", IrType::F32X2, "", "noise base frequency"),
+        Varying::new("stitch", IrType::F32X4, "", "tile width, height, wrap"),
+        Varying::new("displace", IrType::F32X4, "", "texels per noise unit"),
+        Varying::new("taps", IrType::F32X3, "", "tap uv step, taps"),
+        Varying::new("extent", IrType::F32X2, "", "target texels written"),
+    ];
+    ShaderIr {
+        kind: PrimitiveKind::LayerFilter,
+        vertex_source: VertexSource::PerInstance,
+        attributes: ATTRS,
+        instance_attributes: &[],
+        uniforms: UNIFORMS,
+        varyings: VARYINGS,
+        texture_count: 2,
+        bindings: None,
+        vertex_body: LAYER_FILTER_VERTEX_BODY,
+        helpers: LAYER_FILTER_HELPERS,
+        fragment_body: LAYER_FILTER_FRAGMENT_BODY,
+    }
+}
+
 /// Output-encode built-in: the last pass of a frame drawn into a working
 /// target. One quad samples the working target, whose texels are
 /// premultiplied linear light. With `encode` at `1` (a surface whose format
@@ -3949,7 +4011,7 @@ pub fn every_ir() -> Vec<ShaderIr> {
 }
 
 /// Every built-in's IR, in [`PrimitiveKind`] declaration order.
-pub fn builtin_irs() -> [ShaderIr; 20] {
+pub fn builtin_irs() -> [ShaderIr; 21] {
     [
         quad_ir(),
         image_ir(),
@@ -3971,6 +4033,7 @@ pub fn builtin_irs() -> [ShaderIr; 20] {
         line_mesh_ir(),
         curves_ir(),
         projected_ir(),
+        layer_filter_ir(),
     ]
 }
 
@@ -4806,6 +4869,222 @@ if (in.gamma != 1.0) {
     dst.rgb = pow(dst.rgb, float3(in.gamma));
 }
 return float4(dst.rgb * dst.a, dst.a);";
+
+const LAYER_FILTER_VERTEX_BODY: &str = "\
+InstanceIn inst = instances[iid];
+
+float2 corner = float2(float(vid & 1u), float(vid >> 1u));
+
+float2 pos = float2(inst.rect_pos);
+float2 size = float2(inst.rect_size);
+float2 pixel = pos + corner * size;
+
+float2 vp = float2(u.viewport);
+float2 at = float2(u.axis_x) * pixel.x + float2(u.axis_y) * pixel.y + float2(u.shift);
+float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
+                    1.0 - at.y / vp.y * 2.0);
+
+float3 nx = float3(inst.noise_x);
+float3 ny = float3(inst.noise_y);
+
+VOut out;
+out.position = float4(ndc, 0.0, 1.0);
+out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
+out.texel = corner * size;
+out.noise_at = float2(dot(nx.xy, pixel) + nx.z, dot(ny.xy, pixel) + ny.z);
+out.kind = inst.kind;
+out.octaves = inst.octaves;
+out.flags = inst.flags;
+out.texel_uv = float4(float2(inst.uv_pos), float2(inst.uv_size) / max(size, float2(1.0)));
+out.frequency = float2(inst.frequency);
+out.stitch = float4(inst.stitch);
+out.displace = float4(inst.displace);
+out.taps = float3(inst.taps);
+out.extent = size;
+return out;";
+
+const LAYER_FILTER_HELPERS: &str = "\
+static inline float filter_encode(float c) {
+    return (c <= 0.0031308) ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+static inline float filter_decode(float c) {
+    return (c <= 0.04045) ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+static inline float3 filter_encode3(float3 c) {
+    return float3(filter_encode(c.x), filter_encode(c.y), filter_encode(c.z));
+}
+
+static inline float3 filter_decode3(float3 c) {
+    return float3(filter_decode(c.x), filter_decode(c.y), filter_decode(c.z));
+}
+
+static inline float filter_wrap(float k) {
+    return k - 256.0 * floor(k / 256.0);
+}
+
+static inline float filter_pick(float4 v, uint c) {
+    return (c == 0u) ? v.x : ((c == 1u) ? v.y : ((c == 2u) ? v.z : v.w));
+}
+
+static inline float2 filter_cell(float k, float row) {
+    return float2((k + 0.5) / 256.0, (row + 0.5) / 8.0);
+}
+
+static inline float2 filter_grad(float4 t) {
+    float4 b = floor(t * 255.0 + 0.5);
+    return float2(b.x * 256.0 + b.y, b.z * 256.0 + b.w) * (2.0 / 65535.0) - 1.0;
+}
+
+static inline float4 filter_dot(float4 t0, float4 t1, float4 t2, float4 t3, float2 r) {
+    return float4(dot(filter_grad(t0), r), dot(filter_grad(t1), r),
+                  dot(filter_grad(t2), r), dot(filter_grad(t3), r));
+}";
+
+const LAYER_FILTER_FRAGMENT_BODY: &str = "\
+// Every source texel is premultiplied linear. A lookup reads each straight
+// channel through its curve, the curves sampled between their 256 texels; the
+// morphology keeps each channel's least or greatest over the taps that fall on
+// what the content drew; the noise is the Filter Effects turbulence, its
+// lattice and gradients read texel by texel from the table: rows 0..4 each
+// channel's gradients, two bytes a component, row 4 the lattice selector.
+uint kind = in.kind;
+if (kind == 0u) {
+    float4 texel = tex.sample(samp, in.uv);
+    float a = texel.a;
+    float4 c = (a > 0.0) ? float4(texel.rgb / a, a) : float4(0.0);
+    bool encoded = (in.flags & 8u) != 0u;
+    if (encoded) {
+        c.rgb = filter_encode3(c.rgb);
+    }
+    c = clamp(c, 0.0, 1.0) * (255.0 / 256.0) + (0.5 / 256.0);
+    float4 o = float4(dst_tex.sample(samp, float2(c.r, 0.5)).r,
+                      dst_tex.sample(samp, float2(c.g, 0.5)).g,
+                      dst_tex.sample(samp, float2(c.b, 0.5)).b,
+                      dst_tex.sample(samp, float2(c.a, 0.5)).a);
+    if (encoded) {
+        o.rgb = filter_decode3(o.rgb);
+    }
+    return float4(o.rgb * o.a, o.a);
+}
+if (kind <= 2u) {
+    bool dilate = kind == 2u;
+    int count = int(in.taps.z);
+    float2 lo = in.texel_uv.xy;
+    float2 hi = lo + in.extent * in.texel_uv.zw;
+    float4 acc = tex.sample(samp, in.uv);
+    for (int k = 1; k <= count; ++k) {
+        float2 d = float(k) * in.taps.xy;
+        float2 p = in.uv + d;
+        if (p.x >= lo.x && p.y >= lo.y && p.x <= hi.x && p.y <= hi.y) {
+            float4 s = tex.sample(samp, p);
+            acc = dilate ? max(acc, s) : min(acc, s);
+        }
+        float2 q = in.uv - d;
+        if (q.x >= lo.x && q.y >= lo.y && q.x <= hi.x && q.y <= hi.y) {
+            float4 s = tex.sample(samp, q);
+            acc = dilate ? max(acc, s) : min(acc, s);
+        }
+    }
+    return acc;
+}
+uint flags = in.flags;
+bool fractal = (flags & 1u) != 0u;
+bool stitched = (flags & 2u) != 0u;
+float2 v = in.noise_at * in.frequency;
+float4 st = in.stitch;
+float4 sum = float4(0.0);
+float ratio = 1.0;
+int octaves = int(in.octaves);
+for (int o = 0; o < octaves; ++o) {
+    float tx = v.x + 4096.0;
+    float ty = v.y + 4096.0;
+    float bx0 = floor(tx);
+    float by0 = floor(ty);
+    float rx0 = tx - bx0;
+    float ry0 = ty - by0;
+    float bx1 = bx0 + 1.0;
+    float by1 = by0 + 1.0;
+    if (stitched) {
+        if (bx0 >= st.z) {
+            bx0 = bx0 - st.x;
+        }
+        if (bx1 >= st.z) {
+            bx1 = bx1 - st.x;
+        }
+        if (by0 >= st.w) {
+            by0 = by0 - st.y;
+        }
+        if (by1 >= st.w) {
+            by1 = by1 - st.y;
+        }
+    }
+    bx0 = filter_wrap(bx0);
+    bx1 = filter_wrap(bx1);
+    by0 = filter_wrap(by0);
+    by1 = filter_wrap(by1);
+    float i = floor(dst_tex.sample(samp, filter_cell(bx0, 4.0)).x * 255.0 + 0.5);
+    float j = floor(dst_tex.sample(samp, filter_cell(bx1, 4.0)).x * 255.0 + 0.5);
+    float b00 = floor(dst_tex.sample(samp, filter_cell(filter_wrap(i + by0), 4.0)).x * 255.0 + 0.5);
+    float b10 = floor(dst_tex.sample(samp, filter_cell(filter_wrap(j + by0), 4.0)).x * 255.0 + 0.5);
+    float b01 = floor(dst_tex.sample(samp, filter_cell(filter_wrap(i + by1), 4.0)).x * 255.0 + 0.5);
+    float b11 = floor(dst_tex.sample(samp, filter_cell(filter_wrap(j + by1), 4.0)).x * 255.0 + 0.5);
+    float rx1 = rx0 - 1.0;
+    float ry1 = ry0 - 1.0;
+    float sx = rx0 * rx0 * (3.0 - 2.0 * rx0);
+    float sy = ry0 * ry0 * (3.0 - 2.0 * ry0);
+    float4 u00 = filter_dot(dst_tex.sample(samp, filter_cell(b00, 0.0)),
+                            dst_tex.sample(samp, filter_cell(b00, 1.0)),
+                            dst_tex.sample(samp, filter_cell(b00, 2.0)),
+                            dst_tex.sample(samp, filter_cell(b00, 3.0)), float2(rx0, ry0));
+    float4 u10 = filter_dot(dst_tex.sample(samp, filter_cell(b10, 0.0)),
+                            dst_tex.sample(samp, filter_cell(b10, 1.0)),
+                            dst_tex.sample(samp, filter_cell(b10, 2.0)),
+                            dst_tex.sample(samp, filter_cell(b10, 3.0)), float2(rx1, ry0));
+    float4 u01 = filter_dot(dst_tex.sample(samp, filter_cell(b01, 0.0)),
+                            dst_tex.sample(samp, filter_cell(b01, 1.0)),
+                            dst_tex.sample(samp, filter_cell(b01, 2.0)),
+                            dst_tex.sample(samp, filter_cell(b01, 3.0)), float2(rx0, ry1));
+    float4 u11 = filter_dot(dst_tex.sample(samp, filter_cell(b11, 0.0)),
+                            dst_tex.sample(samp, filter_cell(b11, 1.0)),
+                            dst_tex.sample(samp, filter_cell(b11, 2.0)),
+                            dst_tex.sample(samp, filter_cell(b11, 3.0)), float2(rx1, ry1));
+    float4 a = u00 + sx * (u10 - u00);
+    float4 b = u01 + sx * (u11 - u01);
+    float4 n = a + sy * (b - a);
+    sum = sum + (fractal ? n : abs(n)) / ratio;
+    v = v * 2.0;
+    ratio = ratio * 2.0;
+    if (stitched) {
+        st = float4(st.x * 2.0, st.y * 2.0, 2.0 * st.z - 4096.0, 2.0 * st.w - 4096.0);
+    }
+}
+float4 c = clamp(fractal ? (sum + 1.0) * 0.5 : sum, 0.0, 1.0);
+bool noise_srgb = (flags & 4u) != 0u;
+if (kind == 3u) {
+    float cover = tex.sample(samp, in.uv).a;
+    float3 rgb = noise_srgb ? filter_decode3(c.rgb) : c.rgb;
+    return float4(rgb * c.a, c.a) * cover;
+}
+// A displacement reads its map straight, in its own space; a map with no
+// alpha carries no color.
+bool map_srgb = (flags & 8u) != 0u;
+float4 m = (c.a > 0.0) ? c : float4(0.0);
+if (noise_srgb && !map_srgb) {
+    m.rgb = filter_decode3(m.rgb);
+}
+if (map_srgb && !noise_srgb) {
+    m.rgb = filter_encode3(m.rgb);
+}
+float dx = filter_pick(m, (flags >> 8u) & 3u) - 0.5;
+float dy = filter_pick(m, (flags >> 10u) & 3u) - 0.5;
+float2 moved = floor(in.texel + float2(in.displace.x * dx + in.displace.z * dy,
+                                       in.displace.y * dx + in.displace.w * dy));
+if (moved.x < 0.0 || moved.y < 0.0 || moved.x >= in.extent.x || moved.y >= in.extent.y) {
+    return float4(0.0);
+}
+return tex.sample(samp, in.texel_uv.xy + (moved + 0.5) * in.texel_uv.zw);";
 
 const OUTPUT_ENCODE_VERTEX_BODY: &str = "\
 InstanceIn inst = instances[iid];

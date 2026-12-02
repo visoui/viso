@@ -28,6 +28,7 @@ pub mod glyph_atlas;
 pub mod gradient_lut;
 pub mod graph;
 pub mod inspect;
+pub mod layer_filter;
 pub mod mask;
 pub mod mask_pages;
 pub mod mesh_gradient;
@@ -60,8 +61,11 @@ pub use color_atlas::{ColorAlloc, ColorAtlas};
 // compiles into one matrix op, so only a non-expressible stage costs an extra
 // render-target pass. Authored via `Primitive::ColorEffect`; the fused `ColorOp`
 // is the renderer's unit of work, not normally named by apps.
-pub use color_effect::{ColorEffect, ColorMatrix, ColorOp, fuse};
+pub use color_effect::{ColorEffect, ColorMatrix, ColorOp, Lookup, fuse};
+// Filters a layer runs over its content before its blur, and the tables
+// they and a lookup read.
 pub use effect_cost::{EffectCost, EffectLocality};
+pub use layer_filter::{Displace, LayerFilter, Turbulence, lookup_table, noise_lattice};
 // The Effect Planner: every potential layer records why it might exist,
 // the elimination ladder tries to remove each reason in order, and an
 // offscreen target is created only when one survives. Cold-path planner, not in
@@ -102,15 +106,15 @@ pub use primitive::{
     AnalyticRRectInstance, AnalyticShadow, Border, ColorTransformInstance, CornerShape, Corners,
     DashPattern, Fit, FrostedMaterial, GlassUnion, Glint, Glow, GlyphInstance, GlyphInstanceData,
     GlyphLane, GlyphQuads, GlyphRunDraw, Gradient, GradientInstance, GradientKind, GradientPaint,
-    GradientStop, ImageDraw, ImageInstance, ImageRect, LayerClip, Lens, LineCap, LineDash,
-    LineJoin, LineMesh, LineVertex, Luminosity, MaterialLane, MaterialLaneNeeds, Mesh, MeshPlace,
-    MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathPaint, PathShadow, Point,
-    Primitive, ProgramSlot, ProgramTextures, ProjectedInstance, Projection, Quad, QuadBatch, QuadInstance, Rect, ResourcePolicy,
-    ResourceRoute, ResourceRouteError, Rgba, RoundMask, SceneDraw, SceneSlot, ShaderDraw,
-    ShadowInstance, ShadowShape, SpriteRegion, Stroke, StrokeAlign, TiledImage, TransformSlot,
-    analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema, analytic_rrect_schema,
-    analytic_shadow_schema, color_transform_schema, glyphrun_schema, gradient_schema, image_schema,
-    mesh_schema, quad_schema,
+    GradientStop, ImageDraw, ImageInstance, ImageRect, LayerClip, LayerFilterInstance, Lens,
+    LineCap, LineDash, LineJoin, LineMesh, LineVertex, Luminosity, MaterialLane, MaterialLaneNeeds,
+    Mesh, MeshPlace, MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathPaint,
+    PathShadow, Point, Primitive, ProgramSlot, ProgramTextures, ProjectedInstance, Projection,
+    Quad, QuadBatch, QuadInstance, Rect, ResourcePolicy, ResourceRoute, ResourceRouteError, Rgba,
+    RoundMask, SceneDraw, SceneSlot, ShaderDraw, ShadowInstance, ShadowShape, SpriteRegion, Stroke,
+    StrokeAlign, TiledImage, TransformSlot, analytic_capsule_schema, analytic_ellipse_schema,
+    analytic_line_schema, analytic_rrect_schema, analytic_shadow_schema, color_transform_schema,
+    glyphrun_schema, gradient_schema, image_schema, mesh_schema, quad_schema,
 };
 pub use program::{BrushProgram, IDLE_PIPELINES, ProgramError};
 // The brush profile a `ShaderDraw`'s parameters are encoded by, named in this

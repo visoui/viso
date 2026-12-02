@@ -2728,6 +2728,8 @@ mod tests {
             layers: Arc::from([]),
             images: Arc::from([]),
             rasters: Arc::from([]),
+            effects: Arc::from([]),
+            filters: Arc::from([]),
         });
         let mut out = Vec::new();
         paint_asset(
@@ -2960,6 +2962,8 @@ mod tests {
             layers: Arc::from([]),
             images: Arc::from([]),
             rasters: Arc::from([]),
+            effects: Arc::from([]),
+            filters: Arc::from([]),
         });
         store.set_asset(c, other, AssetFit::Cover, None);
         store.provide_asset(other, r1, AssetPayload::Vector(scene));

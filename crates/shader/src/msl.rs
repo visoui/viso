@@ -37,8 +37,9 @@ use crate::ir::codegen_msl::{emit_msl, emit_schema_attrs, schema_from_attrs};
 use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, curves_ir, glyphrun_ir,
-    gradient_ir, image_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir, output_encode_ir,
-    projected_ir, quad_core_ir, quad_edge_ir, quad_ir, quad_octagon_core_ir, scene_ir,
+    gradient_ir, image_ir, layer_filter_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir,
+    output_encode_ir, projected_ir, quad_core_ir, quad_edge_ir, quad_ir, quad_octagon_core_ir,
+    scene_ir,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -110,6 +111,10 @@ pub enum PrimitiveKind {
     /// The composite of an offscreen layer through a homography: the plane it
     /// drew seen in perspective.
     Projected,
+    /// A filter over an offscreen layer's content before its blur: a
+    /// per-channel lookup, one axis of a morphology, turbulence, or the
+    /// content displaced by turbulence.
+    LayerFilter,
 }
 
 /// The MSL source for `kind`, or `None` if that primitive has no shader.
@@ -131,6 +136,7 @@ pub fn shader_source(kind: PrimitiveKind) -> Option<&'static str> {
         PrimitiveKind::Material => Some(MATERIAL_MSL()),
         PrimitiveKind::AdvancedBlend => Some(ADVANCED_BLEND_MSL()),
         PrimitiveKind::Projected => Some(PROJECTED_MSL()),
+        PrimitiveKind::LayerFilter => Some(LAYER_FILTER_MSL()),
         // Path and Mesh share the general per-vertex mesh pipeline.
         PrimitiveKind::Path | PrimitiveKind::Mesh => Some(MESH_MSL()),
         PrimitiveKind::Scene => Some(SCENE_MSL()),
@@ -161,6 +167,7 @@ pub fn instance_schema(kind: PrimitiveKind) -> Option<InstanceSchema> {
         PrimitiveKind::Material => Some(material_schema()),
         PrimitiveKind::AdvancedBlend => Some(advanced_blend_schema()),
         PrimitiveKind::Projected => Some(projected_schema()),
+        PrimitiveKind::LayerFilter => Some(layer_filter_schema()),
         // Path and Mesh validate their per-vertex layout against `mesh_schema`.
         PrimitiveKind::Path | PrimitiveKind::Mesh => Some(mesh_schema()),
         PrimitiveKind::Scene => Some(scene_schema()),
@@ -258,6 +265,14 @@ pub fn advanced_blend_schema() -> InstanceSchema {
 pub fn projected_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
     cached_schema(&CELL, &projected_ir())
+}
+
+/// The instance schema the LayerFilter shader declares — projected from
+/// [`layer_filter_ir`]: the quad fields, the filter's kind and flags, the
+/// noise's map and parameters, the displacement and the morphology's taps.
+pub fn layer_filter_schema() -> InstanceSchema {
+    static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
+    cached_schema(&CELL, &layer_filter_ir())
 }
 
 /// The instance schema the GlyphRun shader declares — projected from
@@ -556,6 +571,15 @@ pub fn ADVANCED_BLEND_MSL() -> &'static str {
 pub fn PROJECTED_MSL() -> &'static str {
     static CELL: OnceLock<String> = OnceLock::new();
     cached_msl(&CELL, || emit_msl(&projected_ir()))
+}
+
+/// Inline MSL for the LayerFilter built-in (Metal backend), derived from
+/// [`layer_filter_ir`]: the content at `[[texture(0)]]`, the filter's table
+/// at `[[texture(1)]]`.
+#[allow(non_snake_case)]
+pub fn LAYER_FILTER_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&layer_filter_ir()))
 }
 
 /// Inline MSL for the GlyphRun built-in (Metal backend), derived from
