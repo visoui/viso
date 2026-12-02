@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use ttf_parser::{GlyphId, OutlineBuilder};
-use viso_render::Path;
+use viso_render::{Path, PathPaint};
 use viso_ui::{Drawing, PathCmd, Point, Primitive, Rgba, Vec2};
 
 use crate::font::MathFont;
@@ -184,12 +184,16 @@ impl Typeset {
             .into_iter()
             .filter(|(_, cmds)| !cmds.is_empty())
             .map(|(color, cmds)| {
+                // Glyph outlines and the rules among them, weighed as text.
                 Primitive::Path(Box::new(Path {
                     cmds,
                     fill: Some(color),
                     stroke: None,
                     shadow: None,
-                    paint: Default::default(),
+                    paint: PathPaint {
+                        text: true,
+                        ..PathPaint::default()
+                    },
                 }))
             })
             .collect();
