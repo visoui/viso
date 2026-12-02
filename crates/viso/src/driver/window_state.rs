@@ -112,6 +112,7 @@ impl WindowState {
             revealed: None,
             caret_due: None,
             animation_due: None,
+            headroom_due: None,
             beat_due: None,
             drain: super::pace::Drain::default(),
             backed_up: false,
@@ -1100,6 +1101,46 @@ impl WindowState {
         }
     }
 
+    /// Whether an HDR picture the window draws is rolled off into the
+    /// display's headroom: its surface is extended and the frame drew light
+    /// past SDR white from a picture.
+    pub(crate) fn shows_light(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| {
+            gpu.surface.is_some()
+                && gpu.renderer.color_domain().requires_extended_range()
+                && gpu.renderer.wants_extended_range()
+                && !gpu.renderer.texture_lights().is_empty()
+        })
+    }
+
+    /// Rolls the window's HDR pictures off into the display's headroom as
+    /// it stands now: it follows the display's brightness, and on macOS it
+    /// rises only once the window shows light past SDR white, after the
+    /// frame that first did. Whether it moved, so the tree is painted again
+    /// and the caller draws the frame.
+    pub(crate) fn follow_headroom(&mut self) -> bool {
+        if self.hidden || !self.shows_light() {
+            return false;
+        }
+        let Some(gpu) = &mut self.gpu else {
+            return false;
+        };
+        let Some(surface) = gpu.surface else {
+            return false;
+        };
+        if !gpu
+            .renderer
+            .set_headroom(gpu.backend.surface_headroom(surface))
+        {
+            return false;
+        }
+        gpu.renderer.damage_all();
+        if let Some(root) = self.root {
+            self.store.mark_dirty(root, DirtyClass::PAINT);
+        }
+        true
+    }
+
     /// Brings the surface's range to what the window draws: an extended
     /// linear sRGB surface once a frame draws a color sRGB cannot show (a
     /// Display P3 color outside it, light past SDR white), and back to sRGB
@@ -1118,21 +1159,12 @@ impl WindowState {
         // either is the extended range.
         let extended = gpu.renderer.color_domain().requires_extended_range();
         let wants = gpu.renderer.wants_extended_range();
-        // An HDR image's highlights roll off into what the display shows
-        // above SDR white, which follows its brightness.
-        if extended
-            && wants
-            && !gpu.renderer.texture_lights().is_empty()
-            && gpu
-                .renderer
-                .set_headroom(gpu.backend.surface_headroom(surface))
-        {
-            gpu.renderer.damage_all();
-            if let Some(root) = self.root {
-                self.store.mark_dirty(root, DirtyClass::PAINT);
-            }
+        if self.follow_headroom() {
             return true;
         }
+        let Some(gpu) = &mut self.gpu else {
+            return false;
+        };
         if wants || !extended {
             gpu.narrow = 0;
         } else if self.uploaded {

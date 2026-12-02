@@ -1,7 +1,8 @@
 //! High-dynamic-range images: an OpenEXR ([`exr`]) or Radiance RGBE
 //! ([`rgbe`]) file decoded to linear-light float RGBA, for a texture that
 //! keeps its range ([`HdrImage::to_rgba16f`]), an environment map's
-//! radiance ([`HdrImage::rgb`]), or an image shown like any other
+//! radiance ([`HdrImage::rgb`]), or an image shown like any other, with its
+//! range where it has one ([`HdrImage::to_light`]) or cut to eight bits
 //! ([`HdrImage::to_raster`]).
 //!
 //! Decoding is bounded like [`crate::decode_raster`]: a size past
@@ -22,7 +23,9 @@ pub mod rgbe;
 
 use viso_gpu_abi::srgb;
 
-use crate::raster::{AssetError, RasterImage};
+use viso_gpu_abi::TextureFormat;
+
+use crate::raster::{AssetError, RasterImage, Texels};
 
 /// An image in linear light: `width × height` float RGBA texels, rows top
 /// first, alpha as the file stores it — premultiplied for an OpenEXR file,
@@ -65,6 +68,48 @@ impl HdrImage {
         self.texels.iter().map(|&[r, g, b, _]| [r, g, b]).collect()
     }
 
+    /// Its texels as an image shown with the range it has: eight bits as
+    /// [`to_raster`](Self::to_raster) gives them where every color lies
+    /// within `[0, 1]`, else `Rgba16Float` premultiplied linear light whose
+    /// `peak` is the brightest straight channel, which the renderer shows
+    /// on an extended surface and rolls off into the display's headroom. A
+    /// NaN shows as 0, an infinity as the end of the half range, and alpha
+    /// is clamped to `[0, 1]`.
+    pub fn to_light(&self) -> RasterImage {
+        let finite = |v: f32| match v.is_nan() {
+            true => 0.0,
+            false => v.clamp(-HALF_MAX, HALF_MAX),
+        };
+        let wide = self.texels.iter().any(|t| {
+            t[..3]
+                .iter()
+                .any(|&v| !(-0.000_5..=1.000_5).contains(&finite(v)))
+        });
+        if !wide {
+            return self.to_raster();
+        }
+        let mut peak = 1.0f32;
+        let mut bytes = Vec::with_capacity(self.texels.len() * 8);
+        for &[r, g, b, a] in &self.texels {
+            let [r, g, b] = [r, g, b].map(finite);
+            let a = finite(a).clamp(0.0, 1.0);
+            if a > 0.0 {
+                peak = peak.max((r.max(g).max(b) / a).min(HALF_MAX));
+            }
+            for v in [r, g, b, a] {
+                bytes.extend_from_slice(&viso_gpu_abi::f32_to_f16(v).to_le_bytes());
+            }
+        }
+        RasterImage {
+            width: self.width,
+            height: self.height,
+            natural: [self.width as f32, self.height as f32],
+            format: TextureFormat::Rgba16Float,
+            texels: Texels::owned(bytes),
+            peak,
+        }
+    }
+
     /// Its texels as the display shows an image that has no more range than
     /// eight bits: premultiplied RGBA8, the color clamped to `[0, 1]` and
     /// sRGB-encoded, alpha clamped to `[0, 1]`; NaN shows as 0. Light past 1
@@ -82,6 +127,9 @@ impl HdrImage {
         RasterImage::rgba8(self.width, self.height, pixels)
     }
 }
+
+/// The largest finite binary16 value.
+const HALF_MAX: f32 = 65504.0;
 
 /// `v` clamped to `[0, 1]` as an eight-bit unorm; NaN is 0.
 fn unorm8(v: f32) -> u8 {
@@ -355,6 +403,57 @@ mod tests {
             [188, 255, 0, 255, 137, 137, 137, 128, 0, 0, 255, 0]
         );
         assert_eq!(image.rgb()[1], [0.25, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn light_past_sdr_white_keeps_its_range_and_its_peak() {
+        let image = HdrImage {
+            width: 4,
+            height: 1,
+            texels: vec![
+                [0.5, 0.25, 0.0, 1.0],
+                [8.0, 2.0, 0.5, 1.0],
+                [3.0, 3.0, 3.0, 0.5],
+                [f32::NAN, f32::INFINITY, -0.25, 1.0],
+            ],
+        };
+        let light = image.to_light();
+        assert_eq!(light.format, TextureFormat::Rgba16Float);
+        assert_eq!(light.peak, HALF_MAX, "an infinity is the half range's end");
+        let halves: Vec<f32> = light
+            .texels
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f16_to_f32(u16::from_le_bytes(*b)))
+            .collect();
+        assert_eq!(halves[..8], [0.5, 0.25, 0.0, 1.0, 8.0, 2.0, 0.5, 1.0]);
+        assert_eq!(
+            halves[8..12],
+            [3.0, 3.0, 3.0, 0.5],
+            "premultiplied as stored"
+        );
+        assert_eq!(halves[12..], [0.0, HALF_MAX, -0.25, 1.0]);
+
+        let peak = HdrImage {
+            width: 2,
+            height: 1,
+            texels: vec![[8.0, 2.0, 0.5, 1.0], [3.0, 1.0, 1.0, 0.5]],
+        }
+        .to_light()
+        .peak;
+        assert_eq!(peak, 8.0, "the brightest straight channel");
+
+        let within = HdrImage {
+            width: 1,
+            height: 1,
+            texels: vec![[0.5, 1.0, 0.0, 1.0]],
+        };
+        assert_eq!(
+            within.to_light(),
+            within.to_raster(),
+            "no range, eight bits"
+        );
     }
 
     #[test]

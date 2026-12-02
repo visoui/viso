@@ -955,6 +955,14 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         // A decoded asset frames the windows that show assets.
         let decoded = self.assets.receive();
         let played = self.assets.playback.receive();
+        for ws in &mut self.windows {
+            if ws.headroom_due.is_some_and(|at| at <= now) {
+                ws.headroom_due = Some(now + HEADROOM_POLL);
+                if ws.follow_headroom() {
+                    cx.request_redraw(ws.window);
+                }
+            }
+        }
         for ws in &self.windows {
             let timer_due = ws
                 .timers
@@ -2286,6 +2294,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     self.count_frame();
                 }
                 for ws in &mut self.windows {
+                    // The headroom moves without a frame: it is read
+                    // again a while on, while an HDR picture is shown.
+                    ws.headroom_due = ws.shows_light().then(|| Instant::now() + HEADROOM_POLL);
                     if ws.follow_range() {
                         cx.request_redraw(ws.window);
                     }
@@ -2463,6 +2474,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     .into_iter()
                     .chain(w.caret_due)
                     .chain(w.animation_due)
+                    .chain(w.headroom_due)
                     .chain(w.beat_due)
                     .chain(w.video_step.due)
                     .chain(w.text_due)
@@ -2477,6 +2489,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
 /// The least time between beats of a window whose frames present nothing,
 /// on a display that does not report its refresh.
 const UNPRESENTED_BEAT: std::time::Duration = std::time::Duration::from_micros(8_333);
+
+/// How often the display's headroom is read while an HDR picture is shown.
+const HEADROOM_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The time between beats of a hidden window that keeps asking for frames:
 /// minimized, covered or on another space, its animations step on, a few
