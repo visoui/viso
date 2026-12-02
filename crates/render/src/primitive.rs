@@ -5243,8 +5243,14 @@ fn stroke_geometry_eq(a: &Stroke, b: &Stroke) -> bool {
 /// Split a centerline (`ring`, optionally closed) into the "on" runs of a dash
 /// pattern. The pattern alternates on/off starting with the first segment;
 /// `offset` advances the starting phase. Returns each on-run as its own point
-/// list ready to stroke as an open polyline.
-fn dash_runs(ring: &[Point], closed: bool, dash: &DashPattern) -> Vec<Vec<Point>> {
+/// list ready to stroke as an open polyline. With `dots`, a run of no length
+/// is kept as a sliver along the line, for its caps to draw a dot.
+pub(crate) fn dash_runs(
+    ring: &[Point],
+    closed: bool,
+    dash: &DashPattern,
+    dots: bool,
+) -> Vec<Vec<Point>> {
     let runs = dash.runs();
     let period: f32 = runs.iter().sum();
     if period <= 0.0 {
@@ -5296,7 +5302,12 @@ fn dash_runs(ring: &[Point], closed: bool, dash: &DashPattern) -> Vec<Vec<Point>
             let p = Point::new(a.x + dx * travelled, a.y + dy * travelled);
             if on {
                 // End of an on-run: close it at `p`.
-                cur.push(p);
+                match cur.as_slice() {
+                    [start] if *start == p && dots => {
+                        cur.push(Point::new(p.x + dx * DOT, p.y + dy * DOT));
+                    }
+                    _ => cur.push(p),
+                }
                 out.push(std::mem::take(&mut cur));
             } else {
                 // Start of an on-run: begin a fresh run at `p`.
@@ -5317,6 +5328,9 @@ fn dash_runs(ring: &[Point], closed: bool, dash: &DashPattern) -> Vec<Vec<Point>
     }
     out
 }
+
+/// How long a dash of no length runs, for its caps to know their way.
+const DOT: f32 = 0.01;
 
 /// The scratch a stroke builds its centerline in.
 struct Lines<'a> {
@@ -5367,7 +5381,7 @@ fn stroke_subpath(
 
     match &stroke.dash {
         Some(dash) if dash.len > 0 => {
-            for run in dash_runs(ring, closed, dash) {
+            for run in dash_runs(ring, closed, dash, stroke.cap != LineCap::Butt) {
                 // Each "on" run is a standalone open polyline with the stroke's caps.
                 stroke_polyline(&run, false, hw, thin, &stroke, fringe, &mut lines, out);
             }
@@ -7297,7 +7311,7 @@ mod tests {
         let folded = DashPattern::new(&ten, 17.0);
         assert_eq!(folded.runs(), &ten[..5]);
         let line = [Point::new(0.0, 0.0), Point::new(40.0, 0.0)];
-        let spans: Vec<(f32, f32)> = dash_runs(&line, false, &folded)
+        let spans: Vec<(f32, f32)> = dash_runs(&line, false, &folded, false)
             .iter()
             .map(|run| (run[0].x, run[run.len() - 1].x))
             .collect();

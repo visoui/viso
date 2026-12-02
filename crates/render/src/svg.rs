@@ -594,23 +594,43 @@ fn rule(r: svg::FillRule) -> FillRule {
 /// cut by its own clip path; `None` for one that keeps nothing.
 fn clip_region(clip: &svg::ClipPath, ts: &svg::Affine2) -> Region {
     let ts = ts.pre_concat(&clip.transform);
-    let mut region: Region = Vec::new();
-    clip.root.for_each_path(&ts, &mut |p, m| {
-        let r = p.fill.as_ref().map_or(svg::FillRule::NonZero, |f| f.rule);
-        let geometry = lower_geometry(&p.data, m);
-        region = boolean(
-            &region,
-            FillRule::NonZero,
-            &geometry,
-            rule(r),
-            BoolOp::Union,
-            CUT_TOLERANCE,
-        );
-    });
+    let region = clip_fills(&clip.root, &ts);
     match &clip.clip_path {
         Some(inner) => intersect(&region, &clip_region(inner, &ts)),
         None => region,
     }
+}
+
+/// The fills of a clip path's `group` under `parent`, unioned; a child group
+/// with a clip path of its own keeps only what that clip path keeps of it.
+fn clip_fills(group: &svg::Group, parent: &svg::Affine2) -> Region {
+    let ts = parent.pre_concat(&group.transform);
+    let mut region: Region = Vec::new();
+    for node in &group.children {
+        let (part, r) = match node {
+            svg::Node::Group(g) => {
+                let mut part = clip_fills(g, &ts);
+                if let Some(cp) = &g.clip_path {
+                    part = intersect(&part, &clip_region(cp, &ts.pre_concat(&g.transform)));
+                }
+                (part, svg::FillRule::NonZero)
+            }
+            svg::Node::Path(p) => (
+                lower_geometry(&p.data, &ts),
+                p.fill.as_ref().map_or(svg::FillRule::NonZero, |f| f.rule),
+            ),
+            svg::Node::Image(_) => continue,
+        };
+        region = boolean(
+            &region,
+            FillRule::NonZero,
+            &part,
+            rule(r),
+            BoolOp::Union,
+            CUT_TOLERANCE,
+        );
+    }
+    region
 }
 
 /// The rectangle `x y w h` under `ts`.
@@ -711,7 +731,9 @@ fn walk_group(
             }
         }
     }
-    if content.is_empty() {
+    // A filter draws over its region whatever its content: a flood fills
+    // an empty group's.
+    if content.is_empty() && group.filters.is_empty() {
         return;
     }
     for filter in &group.filters {
@@ -1289,9 +1311,10 @@ fn filter_color(c: svg::Color) -> Rgba {
 fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
     let mut results: Vec<(&str, Vec<FilterDraw>)> = Vec::new();
     let mut previous: Option<Vec<FilterDraw>> = None;
-    // Whether a primitive's subregion holds the whole filter region: one
-    // that cuts it is drawn on the CPU, but for a flood's and a noise's,
-    // which draw their own box.
+    // Whether a primitive's subregion holds the whole filter region: the
+    // layers do not clip what a primitive draws to it, so one that cuts it
+    // is drawn on the CPU, but for a flood's and a noise's, which draw
+    // their own box.
     let r = filter.region;
     let covers = |p: &svg::FilterPrimitive| {
         let q = p.region;
@@ -1447,9 +1470,6 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                     }
                     input(i)?.into_iter().map(|d| d.through(&m)).collect()
                 } else {
-                    if !covers(prim) {
-                        return None;
-                    }
                     input(i)?
                         .into_iter()
                         .map(|d| d.transferred(funcs, !prim.linear_rgb))
@@ -1466,9 +1486,6 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                 if *rx <= 0.0 || *ry <= 0.0 {
                     draws
                 } else {
-                    if !covers(prim) {
-                        return None;
-                    }
                     draws
                         .into_iter()
                         .map(|d| match d {
@@ -1559,9 +1576,6 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
                 x_channel,
                 y_channel,
             } => {
-                if !covers(prim) {
-                    return None;
-                }
                 // Only noise over the whole region moves it: a map drawn on
                 // the GPU is a noise read where it lands.
                 let map = input(input2)?;
@@ -1645,6 +1659,14 @@ fn filter_draws(filter: &svg::Filter) -> Option<Vec<FilterDraw>> {
             }
             _ => return None,
         };
+        if !covers(prim)
+            && !matches!(
+                prim.kind,
+                svg::FilterKind::Flood { .. } | svg::FilterKind::Turbulence { .. }
+            )
+        {
+            return None;
+        }
         if !prim.result.is_empty() {
             results.push((prim.result.as_str(), out.clone()));
         }
@@ -2268,7 +2290,13 @@ fn lower_path(
         let (color, paint) = lower_paint(&s.paint, ts, s.opacity * opacity)?;
         Some((solid_stroke(s, ts, color), paint))
     });
-    if clip.is_none() && !even_odd && !fill_pattern && !stroke_pattern {
+    // A stroke is as wide as its own space says: one a skew or an uneven
+    // scale reshapes is outlined there and the outline carried out.
+    let skewed = path
+        .stroke
+        .as_ref()
+        .is_some_and(|s| !s.non_scaling && !conformal(ts));
+    if clip.is_none() && !even_odd && !fill_pattern && !stroke_pattern && !skewed {
         if fill.is_none() && stroke.is_none() {
             return;
         }
@@ -2312,7 +2340,7 @@ fn lower_path(
         }
     }
     if let Some(st) = &path.stroke {
-        let cut = clip.is_some() || stroke_pattern;
+        let cut = clip.is_some() || stroke_pattern || skewed;
         match stroke {
             Some((stroke, paint)) if !cut => cx.out.push(Primitive::Path(Box::new(Path {
                 cmds,
@@ -2325,18 +2353,27 @@ fn lower_path(
                 },
             }))),
             stroke => {
-                let width = if st.non_scaling {
-                    st.width
+                let (cap, join) = (map_cap(st.cap), offset_join(st.join, st.miter_limit));
+                let outline = if skewed {
+                    let tolerance = CUT_TOLERANCE / ts.max_scale().max(1e-6);
+                    let local = lower_geometry(&path.data, &svg::Affine2::IDENTITY);
+                    let dash = st
+                        .dasharray
+                        .as_ref()
+                        .map(|d| DashPattern::new(d, st.dashoffset));
+                    let local = dashed(&local, dash.as_ref(), tolerance, cap != LineCap::Butt);
+                    let outline = stroke_outline(&local, st.width, cap, join, tolerance);
+                    map_cmds(&outline, ts)
                 } else {
-                    st.width * ts.mean_scale()
+                    let width = match &stroke {
+                        Some((s, _)) => s.width,
+                        None if st.non_scaling => st.width,
+                        None => st.width * ts.mean_scale(),
+                    };
+                    let dash = stroke.as_ref().and_then(|(s, _)| s.dash);
+                    let cmds = dashed(&cmds, dash.as_ref(), CUT_TOLERANCE, cap != LineCap::Butt);
+                    stroke_outline(&cmds, width, cap, join, CUT_TOLERANCE)
                 };
-                let outline = stroke_outline(
-                    &cmds,
-                    width,
-                    map_cap(st.cap),
-                    offset_join(st.join, st.miter_limit),
-                    CUT_TOLERANCE,
-                );
                 let outline = match clip {
                     Some(c) => intersect(&outline, c),
                     None => outline,
@@ -2351,6 +2388,57 @@ fn lower_path(
             }
         }
     }
+}
+
+/// Whether `ts` keeps shapes: a rotation and one scale, maybe mirrored,
+/// under which a stroke's width scales alike in every direction.
+fn conformal(ts: &svg::Affine2) -> bool {
+    let (x, y) = (ts.a * ts.a + ts.b * ts.b, ts.c * ts.c + ts.d * ts.d);
+    let dot = ts.a * ts.c + ts.b * ts.d;
+    let tol = 1e-3 * x.max(y);
+    (x - y).abs() <= tol && dot.abs() <= tol
+}
+
+/// `cmds` cut into the on runs of `dash`, each an open subpath, a run of no
+/// length kept for its caps when `dots`; the path itself when there is no
+/// dash.
+fn dashed(
+    cmds: &[PathCmd],
+    dash: Option<&DashPattern>,
+    tolerance: f32,
+    dots: bool,
+) -> Vec<PathCmd> {
+    let Some(dash) = dash else {
+        return cmds.to_vec();
+    };
+    let mut out = Vec::new();
+    for (line, closed) in crate::primitive::flatten_subpaths(cmds, tolerance) {
+        for run in crate::primitive::dash_runs(&line, closed, dash, dots) {
+            let mut points = run.into_iter();
+            if let Some(first) = points.next() {
+                out.push(PathCmd::MoveTo(first));
+                out.extend(points.map(PathCmd::LineTo));
+            }
+        }
+    }
+    out
+}
+
+/// `cmds` carried through `ts`.
+fn map_cmds(cmds: &[PathCmd], ts: &svg::Affine2) -> Vec<PathCmd> {
+    let map = |p: Point| {
+        let q = ts.transform_point(svg::Vec2::new(p.x, p.y));
+        Point::new(q.x, q.y)
+    };
+    cmds.iter()
+        .map(|c| match *c {
+            PathCmd::MoveTo(p) => PathCmd::MoveTo(map(p)),
+            PathCmd::LineTo(p) => PathCmd::LineTo(map(p)),
+            PathCmd::QuadTo(c, p) => PathCmd::QuadTo(map(c), map(p)),
+            PathCmd::CubicTo(c0, c1, p) => PathCmd::CubicTo(map(c0), map(c1), map(p)),
+            PathCmd::Close => PathCmd::Close,
+        })
+        .collect()
 }
 
 /// The renderer's join for a tree join and miter limit.

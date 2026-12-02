@@ -6940,7 +6940,12 @@ impl Renderer {
             } else {
                 0.0
             };
-        let content = if reach > 0.0 {
+        // A layer keeping only what it covers erases the rest of its clip
+        // too, where it draws nothing.
+        let keeps = matches!(self.offscreen_passes[idx].erase, Some(Erase::In));
+        let content = if keeps {
+            entry.clip
+        } else if reach > 0.0 {
             entry.content_union.inflate(reach.ceil())
         } else {
             entry.content_union

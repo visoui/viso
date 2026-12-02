@@ -566,7 +566,7 @@ fn append(out: &mut PathData, glyph: &PathData, ts: &Affine2) {
 
 /// `data`'s first subpath and those after it as one polyline, each point
 /// with the length along it, curves cut in sixteen.
-fn flatten(data: &PathData) -> Vec<(Vec2, f32)> {
+pub(crate) fn flatten(data: &PathData) -> Vec<(Vec2, f32)> {
     let mut out: Vec<(Vec2, f32)> = Vec::new();
     let mut start = Vec2::new(0.0, 0.0);
     let mut last = start;

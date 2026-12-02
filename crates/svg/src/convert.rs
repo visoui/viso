@@ -223,6 +223,16 @@ fn push_group(out: &mut Vec<Node>, mut g: Group) {
     }
 }
 
+/// Whether an element of `name` draws: a shape, or a container, an image or
+/// text. A switch passes over the others.
+fn is_rendered(name: &str) -> bool {
+    is_shape(name)
+        || matches!(
+            name,
+            "g" | "a" | "switch" | "svg" | "use" | "image" | "text"
+        )
+}
+
 fn is_shape(name: &str) -> bool {
     matches!(
         name,
@@ -308,11 +318,7 @@ impl<'a> Converter<'a> {
         if parent.in_clip && !is_shape(name) && !matches!(name, "use" | "text") {
             return;
         }
-        if !matches!(
-            name,
-            "g" | "a" | "switch" | "svg" | "use" | "image" | "text"
-        ) && !is_shape(name)
-        {
+        if !is_rendered(name) {
             return;
         }
         if !self.conditions_pass(node) || self.budget.elements == 0 || self.budget.depth == 0 {
@@ -336,7 +342,7 @@ impl<'a> Converter<'a> {
                 let child =
                     c.sd.doc
                         .element_children(node)
-                        .find(|&k| c.name(k).is_some() && c.conditions_pass(k));
+                        .find(|&k| c.name(k).is_some_and(is_rendered) && c.conditions_pass(k));
                 if let Some(k) = child {
                     c.convert_element(k, st, kids);
                 }
@@ -356,16 +362,7 @@ impl<'a> Converter<'a> {
 
     /// The element's own transform (`transform` + `transform-origin`).
     pub(crate) fn element_transform(&self, st: &State) -> Affine2 {
-        let t = st.style.transform;
-        match st.style.transform_origin {
-            Some((ox, oy)) if !t.is_identity() => {
-                let (ox, oy) = (st.resolve(ox, Axis::X), st.resolve(oy, Axis::Y));
-                Affine2::translate(ox, oy)
-                    .pre_concat(&t)
-                    .pre_concat(&Affine2::translate(-ox, -oy))
-            }
-            _ => t,
-        }
+        about_origin(st.style.transform, st.style.transform_origin, st)
     }
 
     /// Build the element's group (transform + compositing effects) around the
@@ -724,7 +721,10 @@ impl<'a> Converter<'a> {
                     let h = c
                         .opt_length(node, "height", st, Axis::Y)
                         .unwrap_or_else(|| c.length(target, "height", st, Axis::Y, full));
-                    c.viewport_element(target, &sst, Rect::new(0.0, 0.0, w, h), kids);
+                    // Its viewport sits at its own x and y (SVG 2).
+                    let sx = c.length(target, "x", st, Axis::X, Length::ZERO);
+                    let sy = c.length(target, "y", st, Axis::Y, Length::ZERO);
+                    c.viewport_element(target, &sst, Rect::new(sx, sy, w, h), kids);
                 }
                 "svg" => {
                     let style = Style::compute(&st.style, c.sd, target);
@@ -834,7 +834,9 @@ impl<'a> Converter<'a> {
                             .unwrap_or_else(|| other.length(target, "width", st, Axis::X, full));
                         let h = size[1]
                             .unwrap_or_else(|| other.length(target, "height", st, Axis::Y, full));
-                        other.viewport_element(target, &sst, Rect::new(0.0, 0.0, w, h), kids);
+                        let sx = other.length(target, "x", st, Axis::X, Length::ZERO);
+                        let sy = other.length(target, "y", st, Axis::Y, Length::ZERO);
+                        other.viewport_element(target, &sst, Rect::new(sx, sy, w, h), kids);
                     }
                 }
                 _ => other.convert_element(target, st, kids),
@@ -1081,7 +1083,24 @@ impl<'a> Converter<'a> {
         }
         let bbox = data.bounds();
         let fill = self.resolve_fill(st, bbox);
-        let stroke = self.resolve_stroke(st, bbox);
+        let mut stroke = self.resolve_stroke(st, bbox);
+        // An author's `pathLength` measures the dashes: they scale by the
+        // path's own length over it, without end for a zero one.
+        if let Some(s) = stroke.as_mut()
+            && let Some(dashes) = s.dasharray.as_mut()
+            && let Some(length) = self
+                .attr(node, "pathLength")
+                .and_then(syntax::parse_number)
+                .filter(|l| *l >= 0.0)
+        {
+            let scale = if length > 0.0 {
+                crate::text::flatten(&data).last().map_or(0.0, |p| p.1) / length
+            } else {
+                1e9
+            };
+            dashes.iter_mut().for_each(|d| *d *= scale);
+            s.dashoffset *= scale;
+        }
         let data = Arc::new(data);
         let markers = if matches!(name, "path" | "line" | "polyline" | "polygon") {
             crate::marker::convert_markers(self, &data, &spans, st, &fill, &stroke)
@@ -1192,12 +1211,14 @@ impl<'a> Converter<'a> {
             return Ref::Invalid;
         }
         let cstyle = self.sd.style_from_ancestors(cp);
-        let mut transform = cstyle.transform;
+        // The transform applies in the clipped element's user space, past
+        // the bounding box's mapping.
+        let mut transform = about_origin(cstyle.transform, cstyle.transform_origin, st);
         if self.attr(cp, "clipPathUnits") == Some("objectBoundingBox") {
             let Some(b) = bbox.filter(|r| r.has_area()) else {
                 return Ref::Invalid;
             };
-            transform = bbox_transform(b).pre_concat(&transform);
+            transform = transform.pre_concat(&bbox_transform(b));
         }
         if !transform.is_valid() {
             return Ref::Invalid;
@@ -1305,6 +1326,20 @@ impl<'a> Converter<'a> {
             mask: nested,
             root,
         }))
+    }
+}
+
+/// `t` about the point `origin` (a `transform-origin`, its percentages of
+/// `st`'s viewport) rather than about the origin.
+pub(crate) fn about_origin(t: Affine2, origin: Option<(Length, Length)>, st: &State) -> Affine2 {
+    match origin {
+        Some((ox, oy)) if !t.is_identity() => {
+            let (ox, oy) = (st.resolve(ox, Axis::X), st.resolve(oy, Axis::Y));
+            Affine2::translate(ox, oy)
+                .pre_concat(&t)
+                .pre_concat(&Affine2::translate(-ox, -oy))
+        }
+        _ => t,
     }
 }
 

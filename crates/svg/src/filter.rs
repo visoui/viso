@@ -139,7 +139,12 @@ fn css_filter(name: &str, args: &str, st: &State, bbox: Option<Rect>) -> Option<
             let deg = if args.is_empty() {
                 0.0
             } else {
-                parse_angle(args)?
+                let deg = parse_angle(args)?;
+                // A CSS angle carries its unit; only zero goes without.
+                if deg != 0.0 && !args.trim_end().ends_with(|c: char| c.is_ascii_alphabetic()) {
+                    return None;
+                }
+                deg
             };
             matrix(input, hue_rotate_matrix(deg))
         }
@@ -470,25 +475,21 @@ fn primitive_kind(
     results: &[String],
 ) -> FilterKind {
     let input = |attr: &str| parse_input(c.attr(k, attr), results);
-    let std_dev = |c: &Converter| -> Option<(f32, f32)> {
-        let (x, y) = number_pair(c, k, "stdDeviation").unwrap_or((0.0, 0.0));
-        if x < 0.0 || y < 0.0 {
-            return None;
-        }
-        Some((
-            units.coord(x, Axis::X, false),
-            units.coord(y, Axis::Y, false),
-        ))
-    };
     match name {
-        "feGaussianBlur" => match std_dev(c) {
-            Some((sx, sy)) => FilterKind::GaussianBlur {
+        "feGaussianBlur" => {
+            let (x, y) = number_pair(c, k, "stdDeviation").unwrap_or((0.0, 0.0));
+            // A negative deviation disables the blur: its result is its input.
+            let (x, y) = if x < 0.0 || y < 0.0 {
+                (0.0, 0.0)
+            } else {
+                (x, y)
+            };
+            FilterKind::GaussianBlur {
                 input: input("in"),
-                std_dev_x: sx,
-                std_dev_y: sy,
-            },
-            None => FilterKind::Empty,
-        },
+                std_dev_x: units.coord(x, Axis::X, false),
+                std_dev_y: units.coord(y, Axis::Y, false),
+            }
+        }
         "feOffset" => FilterKind::Offset {
             input: input("in"),
             dx: units.coord(number(c, k, "dx", 0.0), Axis::X, false),

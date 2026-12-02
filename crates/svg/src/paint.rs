@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::color::Color;
-use crate::convert::{Axis, Converter, State, bbox_transform, obb_fraction};
+use crate::convert::{Axis, Converter, State, about_origin, bbox_transform, obb_fraction};
 use crate::geom::{Affine2, Rect};
 use crate::syntax::{self, Length, Unit};
 use crate::tree::*;
@@ -60,6 +60,15 @@ pub(crate) fn gradient(
     let mut transform = chain_attr(c, &chain, "gradientTransform")
         .and_then(syntax::parse_transform)
         .unwrap_or_default();
+    // About its origin in the gradient's units: a fraction of the box when
+    // they are the bounding box's.
+    if let Some(origin) = c.sd.style_from_ancestors(node).transform_origin {
+        let units = State {
+            vp: if obb { (1.0, 1.0) } else { st.vp },
+            ..st.clone()
+        };
+        transform = about_origin(transform, Some(origin), &units);
+    }
     if obb {
         let b = bbox.filter(|r| r.has_area())?;
         transform = bbox_transform(b).pre_concat(&transform);
@@ -73,8 +82,16 @@ pub(crate) fn gradient(
         _ => SpreadMethod::Pad,
     };
     let id = c.attr(node, "id").unwrap_or("").to_string();
+    // A linear gradient's geometry comes only from linear gradients it
+    // references, a radial one's from radial ones.
+    let kind = c.name(node);
+    let own: Vec<NodeId> = chain
+        .iter()
+        .copied()
+        .filter(|&n| c.name(n) == kind)
+        .collect();
     let coord = |name: &str, axis: Axis, default: Length| -> f32 {
-        let v = chain_attr(c, &chain, name);
+        let v = chain_attr(c, &own, name);
         if obb {
             v.and_then(obb_fraction).unwrap_or(match default.unit {
                 Unit::Percent => default.n / 100.0,
@@ -109,7 +126,7 @@ pub(crate) fn gradient(
         let cx = coord("cx", Axis::X, pct(50.0));
         let cy = coord("cy", Axis::Y, pct(50.0));
         let r = coord("r", Axis::Diag, pct(50.0));
-        let has = |n: &str| chain_attr(c, &chain, n).is_some();
+        let has = |n: &str| chain_attr(c, &own, n).is_some();
         let fx = if has("fx") {
             coord("fx", Axis::X, pct(50.0))
         } else {
@@ -198,9 +215,13 @@ pub(crate) fn pattern(
     let aspect = chain_attr(c, &chain, "preserveAspectRatio")
         .map(syntax::parse_aspect)
         .unwrap_or_default();
-    let transform = chain_attr(c, &chain, "patternTransform")
-        .and_then(syntax::parse_transform)
-        .unwrap_or_default();
+    let transform = about_origin(
+        chain_attr(c, &chain, "patternTransform")
+            .and_then(syntax::parse_transform)
+            .unwrap_or_default(),
+        c.sd.style_from_ancestors(node).transform_origin,
+        st,
+    );
     if !transform.is_valid() {
         return None;
     }

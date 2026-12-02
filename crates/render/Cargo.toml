@@ -91,5 +91,9 @@ harness = false
 name = "scene_gpu_cull"
 harness = false
 
+[[bench]]
+name = "svg_first_load"
+harness = false
+
 [lints]
 workspace = true

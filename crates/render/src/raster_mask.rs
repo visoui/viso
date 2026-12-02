@@ -85,6 +85,7 @@ impl PathSink<'_> {
     fn push(&mut self, cmd: &PathCmd) {
         match *cmd {
             PathCmd::MoveTo(p) => {
+                self.close();
                 let p = self.map(p);
                 self.last = p;
                 self.start = p;
@@ -107,11 +108,18 @@ impl PathSink<'_> {
                 self.rasterizer.draw_cubic(self.last, c0, c1, p);
                 self.last = p;
             }
-            PathCmd::Close => {
-                self.rasterizer.draw_line(self.last, self.start);
-                self.last = self.start;
-            }
+            PathCmd::Close => self.close(),
         }
+    }
+
+    /// Ends the subpath with the edge back to its start: a fill closes a
+    /// subpath left open, or what it leaves of the winding runs on to the
+    /// edge of the mask.
+    fn close(&mut self) {
+        if self.last != self.start {
+            self.rasterizer.draw_line(self.last, self.start);
+        }
+        self.last = self.start;
     }
 }
 
@@ -198,6 +206,7 @@ pub fn rasterize_path_coverage(
     for cmd in cmds {
         sink.push(&cmd);
     }
+    sink.close();
     rasterizer.for_each_pixel_2d(|x, y, cov| {
         out[(y * width + x) as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
     });
@@ -310,6 +319,37 @@ mod tests {
         assert_eq!(cov[(4 * 8 + 4) as usize], 255);
         // Corner outside the square stays empty.
         assert_eq!(cov[0], 0);
+    }
+
+    /// A subpath left open fills as if closed, the next one too: the winding
+    /// does not run on past the shape.
+    #[test]
+    fn an_open_subpath_fills_as_closed() {
+        let roi = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 16.0,
+            h: 8.0,
+        };
+        let square = |x: f32| {
+            [
+                PathCmd::MoveTo(P::new(x, 1.0)),
+                PathCmd::LineTo(P::new(x + 6.0, 1.0)),
+                PathCmd::LineTo(P::new(x + 6.0, 7.0)),
+                PathCmd::LineTo(P::new(x, 7.0)),
+            ]
+        };
+        let open: Vec<PathCmd> = square(1.0).into_iter().chain(square(9.0)).collect();
+        let closed: Vec<PathCmd> = square(1.0)
+            .into_iter()
+            .chain([PathCmd::Close])
+            .chain(square(9.0))
+            .chain([PathCmd::Close])
+            .collect();
+        assert_eq!(
+            rasterize_path_coverage(open, roi, 1.0, 16, 8),
+            rasterize_path_coverage(closed, roi, 1.0, 16, 8)
+        );
     }
 
     /// The blur keeps the coverage's sum (away from the edges), spreads an
