@@ -359,8 +359,7 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
     pub(crate) fn begin(&mut self) {
         self.frame += 1;
         self.cursor = Some(0);
-        let held = self.vertices.len();
-        if held >= COMPACT_FLOOR && self.dead_vertices * 2 > held {
+        if self.wants_compacting() {
             self.vertices.restart = true;
             self.indices.restart = true;
             self.paths.clear();
@@ -372,6 +371,13 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
             self.dirty_vertices.clear();
             self.dirty_indices.clear();
         }
+    }
+
+    /// Whether the ranges left behind outnumber the live ones, so the next
+    /// whole lowering lays every slot out again.
+    pub(crate) fn wants_compacting(&self) -> bool {
+        let held = self.vertices.len();
+        held >= COMPACT_FLOOR && self.dead_vertices * 2 > held
     }
 
     /// Open a frame that rewrites a few slots where they lie and lays out
@@ -390,6 +396,29 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
                 && p.vertex_count as usize == vertex_count
                 && p.index_count as usize == index_count
         })
+    }
+
+    /// Replace the `removed` mesh slots from `at` with `added` not yet laid,
+    /// as a splice replaces them in the store: the ranges the removed held
+    /// are left behind, and the slots after them move by the difference.
+    pub(crate) fn splice_meshes(&mut self, at: usize, removed: usize, added: usize) {
+        debug_assert!(self.captured.is_empty(), "a splice draws no backdrop");
+        let list = &mut self.meshes;
+        if list.len() <= at {
+            return;
+        }
+        let end = (at + removed).min(list.len());
+        for p in list
+            .splice(at..end, std::iter::repeat_n(None, added))
+            .flatten()
+        {
+            self.dead_vertices += p.vertex_count as usize;
+            self.dead_spans
+                .push((p.vertices as usize, p.vertex_count as usize));
+            if p.indices != NO_INDICES {
+                self.dead_indices += p.index_count as usize;
+            }
+        }
     }
 
     /// The vertices indices `range` draw, in order.

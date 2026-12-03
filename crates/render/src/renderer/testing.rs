@@ -266,6 +266,22 @@ pub(super) fn same_scene(spliced: &Renderer, whole: &Renderer) {
             "glyph run {run}'s glyphs"
         );
     }
+    let mesh = |e: Option<&crate::scene::store::MeshEntry>| {
+        e.map(|e| (e.vertices.clone(), e.indices.clone(), e.place, e.dither))
+    };
+    assert_eq!(a.meshes.len(), b.meshes.len());
+    for i in 0..a.meshes.len() as u32 {
+        let id = crate::scene::ids::MeshId::new(i);
+        assert_eq!(mesh(a.meshes.get(id)), mesh(b.meshes.get(id)), "mesh {i}");
+    }
+    let lines = |e: Option<&crate::scene::store::LineEntry>| {
+        e.map(|e| (e.vertices.clone(), e.indices.clone(), e.frame, e.place))
+    };
+    assert_eq!(a.lines.len(), b.lines.len());
+    for i in 0..a.lines.len() as u32 {
+        let id = crate::scene::ids::MeshId::new(i);
+        assert_eq!(lines(a.lines.get(id)), lines(b.lines.get(id)), "lines {i}");
+    }
     assert_eq!(spliced.marks, whole.marks);
     assert_eq!(spliced.root_context, whole.root_context);
     assert_eq!(spliced.stream_len, whole.stream_len);
@@ -390,6 +406,31 @@ fn synced(r: &Renderer) {
     assert_eq!(r.glyph_pool.shadow(), &r.glyph_scratch[..]);
 }
 
+/// What `r` keys for damage, but for the keys of its meshes and line
+/// meshes, which name their buffers by revisions of their stores' own.
+fn keyed(r: &Renderer) -> super::present::Snapshot {
+    let (mut keys, draw_of, mut draws, mut passes) = r.present.snapshot();
+    for (i, e) in r.scene.paint_order.iter().enumerate() {
+        if !matches!(e.store, StoreRef::Mesh(_) | StoreRef::Lines(_)) || i >= keys.len() {
+            continue;
+        }
+        keys[i] = 0;
+        match e.context.offscreen {
+            Some(pass) => {
+                if let Some(sum) = passes[0].get_mut(pass as usize) {
+                    *sum = 0;
+                }
+            }
+            None => {
+                if let Some(d) = draw_of.get(i).and_then(|&d| draws.get_mut(d as usize)) {
+                    d.0 = 0;
+                }
+            }
+        }
+    }
+    (keys, draw_of, draws, passes)
+}
+
 /// [`same_state`], but for the content stamps.
 #[track_caller]
 pub(super) fn same_state_but_stamps(patched: &Renderer, whole: &Renderer) {
@@ -407,7 +448,16 @@ fn same_frame(patched: &Renderer, whole: &Renderer, stamps: bool) {
     assert_eq!(patched.lowered.len(), order);
     for i in 0..order {
         assert_eq!(lowered(patched, i), lowered(whole, i), "entry {i} lowered");
-        assert_eq!(patched.scene.key(i), whole.scene.key(i), "entry {i} key");
+        // A mesh's key names its buffers by a revision of its store's own.
+        let (key, extent) = patched.scene.key(i);
+        let (whole_key, whole_extent) = whole.scene.key(i);
+        assert_eq!(extent, whole_extent, "entry {i} extent");
+        if !matches!(
+            whole.scene.paint_order[i].store,
+            StoreRef::Mesh(_) | StoreRef::Lines(_)
+        ) {
+            assert_eq!(key, whole_key, "entry {i} key");
+        }
         // A whole upload stamps every composite as changed; a patch
         // stamps only what it rewrote.
         if !stamps || matches!(whole.scene.paint_order[i].store, StoreRef::Composite { .. }) {
@@ -419,7 +469,7 @@ fn same_frame(patched: &Renderer, whole: &Renderer, stamps: bool) {
             "entry {i} stamp"
         );
     }
-    assert_eq!(patched.present.snapshot(), whole.present.snapshot());
+    assert_eq!(keyed(patched), keyed(whole));
     assert_eq!(patched.layers, whole.layers);
     assert_eq!(patched.layer_plans, whole.layer_plans);
     let passes = |r: &Renderer| -> Vec<(f32, u64)> {

@@ -10,7 +10,8 @@
 //! ingested.
 //!
 //! A run may only cross leaves — quads, analytic shapes and shadows, images,
-//! glyph runs — drawn into the surface pass outside any folded group: what
+//! glyph runs, meshes and line meshes — drawn into the surface pass outside
+//! any folded group: what
 //! opens a layer, a transform root or a capture, or decides how a layer is
 //! drawn, is not spliced. The caller uploads the stream whole then.
 //!
@@ -81,7 +82,16 @@ fn draws_leaves(kind: SegmentKind) -> bool {
             | SegmentKind::GlyphRun { .. }
             | SegmentKind::MtsdfRun { .. }
             | SegmentKind::CurveRun { .. }
+            | SegmentKind::Mesh
+            | SegmentKind::Lines { .. }
     )
+}
+
+/// Whether a segment of `kind` draws instances from a leaf family's
+/// scratch, where a splice leaves the slots it no longer draws: a mesh's
+/// lie in its resident buffers, which count their own.
+fn draws_scratch(kind: SegmentKind) -> bool {
+    !matches!(kind, SegmentKind::Mesh | SegmentKind::Lines { .. })
 }
 
 /// One run of a stream a splice rewrote: the `inserted` primitives from `at`
@@ -117,6 +127,8 @@ pub(super) fn is_leaf(prim: &Primitive) -> bool {
             | Primitive::Image(_)
             | Primitive::Scene(_)
             | Primitive::GlyphRun(_)
+            | Primitive::Mesh(_)
+            | Primitive::Lines(_)
     )
 }
 
@@ -164,6 +176,11 @@ impl Renderer {
         self.begin_leaf_lowering(backend, false);
         let mut new = std::mem::take(&mut self.spliced);
         let mut glyphs = std::mem::take(&mut self.spliced_glyphs);
+        let (mut meshes, mut lines) = std::mem::take(&mut self.spliced_meshes);
+        if in_place {
+            self.meshes.begin_in_place();
+            self.line_meshes.begin_in_place();
+        }
         self.scene.ingest_stats.dirty_primitives = 0;
         // Right to left: a run's old indices are its new ones less what the
         // runs before it moved, and nothing before it has moved yet.
@@ -174,6 +191,8 @@ impl Renderer {
             let context = self.context_before(old);
             new.clear();
             glyphs.clear();
+            meshes.clear();
+            lines.clear();
             for (j, prim) in primitives[s.at as usize..(s.at + s.inserted) as usize]
                 .iter()
                 .enumerate()
@@ -193,6 +212,14 @@ impl Renderer {
                         };
                         (draw, Bounds::default())
                     }
+                    Primitive::Mesh(mesh) => {
+                        meshes.push(mesh.clone());
+                        (Draw::Mesh, Bounds::default())
+                    }
+                    Primitive::Lines(line) => {
+                        lines.push(line.clone());
+                        (Draw::Lines, Bounds::default())
+                    }
                     _ => match self.leaf_instance(prim, context.fold) {
                         Some((instance, bounds)) => (Draw::Instance(instance), bounds),
                         None => continue,
@@ -208,7 +235,11 @@ impl Renderer {
             let order = &self.scene.paint_order;
             let from = order.partition_point(|e| e.source < old);
             let to = order.partition_point(|e| e.source < old + s.removed);
-            self.scene.splice(from..to, &new, &glyphs, s.shift());
+            let [m, l] = self
+                .scene
+                .splice(from..to, &new, &glyphs, (&meshes, &lines), s.shift());
+            self.meshes.splice_meshes(m.at, m.removed, m.added);
+            self.line_meshes.splice_meshes(l.at, l.removed, l.added);
             in_place = in_place
                 && self
                     .lower_run(backend, from, to - from, new.len())
@@ -218,11 +249,20 @@ impl Renderer {
         }
         self.spliced = new;
         self.spliced_glyphs = glyphs;
+        // The stores hold the meshes now: nothing else keeps their buffers.
+        meshes.clear();
+        lines.clear();
+        self.spliced_meshes = (meshes, lines);
         self.stream_len = primitives.len();
         if in_place {
             self.plan_stale_chunks();
             self.append_pools(backend, tails);
             self.finish_leaf_lowering();
+            let (paths, count) = (self.scene.paths.len(), self.scene.meshes.len());
+            self.uploaded_ranges += self.meshes.finish(backend, paths, count)
+                + self.line_meshes.finish(backend, 0, self.scene.lines.len());
+            self.gpu_upload_bytes +=
+                self.meshes.last_upload_bytes() + self.line_meshes.last_upload_bytes();
         } else {
             self.culled_this_frame = 0;
             self.program_draws_dropped = 0;
@@ -234,10 +274,12 @@ impl Renderer {
 
     /// Whether a splice may lower in place: the segments index the paint
     /// order, and the joins lost and slots left behind since the last whole
-    /// lowering are few.
+    /// lowering are few, the meshes' as their leaves'.
     fn lowers_in_place(&self) -> bool {
         let live = self.tails().iter().sum::<usize>() - self.holes;
-        self.segment_entries.len() == self.segments.len()
+        !self.meshes.wants_compacting()
+            && !self.line_meshes.wants_compacting()
+            && self.segment_entries.len() == self.segments.len()
             && self.fragments < FRAGMENTS
             && self.holes <= live / 2
     }
@@ -398,8 +440,9 @@ impl Renderer {
         self.scene.paint_order = order;
         std::mem::swap(&mut self.segments, &mut l.run);
 
-        let drew: u32 = self.segments[x..y].iter().map(|s| s.count).sum();
-        let kept = prefix.map_or(0, |p| p.count) + suffix.map_or(0, |s| s.count);
+        let scratch = |s: &Segment| if draws_scratch(s.kind) { s.count } else { 0 };
+        let drew: u32 = self.segments[x..y].iter().map(scratch).sum();
+        let kept = prefix.as_ref().map_or(0, scratch) + suffix.as_ref().map_or(0, scratch);
         self.holes += (drew - kept) as usize;
         l.segments.clear();
         l.entries.clear();
@@ -661,6 +704,30 @@ mod tests {
     }
 
     #[test]
+    fn meshes_and_line_meshes_splice_in_and_out() {
+        let mut gpu = Gpu::new();
+        let t = gpu.texture();
+        let icons = vec![
+            disc(30.0, 30.0, 10, rgba(0.6, 1.0)),
+            line(50.0, 7, rgba(0.3, 1.0)),
+            disc(60.0, 30.0, 5, rgba(0.2, 0.8)),
+        ];
+        let n = icons.len() as u32;
+        let base = list(t, 0..4, 99);
+        let mut after = base.clone();
+        after.splice(7..7, icons.iter().cloned());
+        after.extend(icons.iter().cloned());
+        let end = after.len() as u32 - n;
+        agree(&base, &after, &[at(7, 0, n), at(end, 0, n)]);
+        agree(&after, &base, &[at(7, n, 0), at(base.len() as u32, n, 0)]);
+        // One mesh for another of other counts, between two that stay.
+        let mut other = after.clone();
+        other[8] = line(52.0, 11, rgba(0.9, 1.0));
+        let (mut spliced, mut whole) = agree(&after, &other, &[at(8, 1, 1)]);
+        assert!(spliced.present() == whole.present(), "the same pixels");
+    }
+
+    #[test]
     fn a_spliced_frame_presents_what_a_fresh_frame_draws() {
         let mut gpu = Gpu::new();
         let t = gpu.texture();
@@ -747,18 +814,26 @@ mod tests {
     }
 
     /// A row of the randomized list: a quad and a label of `glyphs` glyphs,
-    /// or, with no label, `glyphs` quads in a run.
+    /// or, with no label, `glyphs` quads in a run; an icon row is a quad, a
+    /// disc mesh of `glyphs` sides and a line.
     #[derive(Debug, Clone, Copy)]
     struct Row {
         glyphs: usize,
         label: bool,
+        icon: bool,
         tint: f32,
         y: f32,
     }
 
     fn row_prims(t: viso_gpu::TextureId, r: Row) -> Vec<Primitive> {
         let y = r.y;
-        if r.label {
+        if r.icon {
+            vec![
+                quad(rect(4.0, y, 100.0, 3.0), rgba(r.tint, 1.0)),
+                disc(12.0, y + 1.0, 3 + r.glyphs as u32 % 9, rgba(r.tint, 0.9)),
+                line(y + 2.0, 2 + r.glyphs as u32 % 5, rgba(r.tint, 1.0)),
+            ]
+        } else if r.label {
             vec![
                 quad(rect(4.0, y, 100.0, 3.0), rgba(r.tint, 1.0)),
                 text(t, 8.0, y, r.glyphs),
@@ -820,8 +895,10 @@ mod tests {
             let mut whole = Gpu::new();
             whole.texture();
             let row = |below: &mut dyn FnMut(u32) -> u32| {
+                let icon = below(5) == 0;
                 let label = below(4) != 0;
                 Row {
+                    icon,
                     glyphs: if label {
                         1 + below(8) as usize
                     } else {
@@ -871,7 +948,7 @@ mod tests {
                         0 => edit(&mut splices, at, old, 0),
                         1 | 2 => {
                             let mut n = *r;
-                            if n.label {
+                            if n.label || n.icon {
                                 n.glyphs = 1 + below(8) as usize;
                             } else {
                                 n = row(&mut below);

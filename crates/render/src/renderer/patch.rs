@@ -998,13 +998,21 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_rewritten_to_other_counts_is_not_a_patch() {
+    fn a_mesh_rewritten_to_other_counts_splices() {
         let before = meshes(0.2, 0.0);
         let mut after = before.clone();
         after[1] = disc(20.0, 20.0, 16, rgba(0.2, 1.0));
-        let mut gpu = Gpu::new();
-        gpu.upload(&before);
-        assert!(!gpu.patch(&after, &[1]));
+        after[3] = line(60.0, 5, rgba(0.5, 1.0));
+        for mapped in [false, true] {
+            let mut spliced = if mapped { Gpu::mapped() } else { Gpu::new() };
+            spliced.upload(&before);
+            spliced.present();
+            assert!(spliced.patch(&after, &[1, 3]));
+            let mut whole = Gpu::new();
+            whole.upload(&after);
+            same_scene(&spliced.r, &whole.r);
+            assert!(spliced.present() == whole.present(), "the same pixels");
+        }
     }
 
     #[test]

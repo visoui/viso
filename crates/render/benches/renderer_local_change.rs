@@ -53,8 +53,12 @@ struct State {
     longer: Option<usize>,
     /// The row faded alone, and how far.
     faded: Option<(usize, f32)>,
-    /// The line tile swapped for another.
+    /// The line tile swapped for another of as many vertices.
     swapped: Option<usize>,
+    /// The line tile swapped for one of fewer vertices.
+    regrown: Option<usize>,
+    /// The row whose icon has other counts.
+    reshaped: Option<usize>,
     /// The row whose card is recolored.
     card: Option<usize>,
     /// The folded row whose bar is wider.
@@ -66,8 +70,10 @@ struct Parts {
     atlas: TextureId,
     icon: (Arc<[MeshVertex]>, Arc<[u32]>),
     icon_red: (Arc<[MeshVertex]>, Arc<[u32]>),
+    icon_small: (Arc<[MeshVertex]>, Arc<[u32]>),
     tiles: Vec<LineMesh>,
     swaps: Vec<LineMesh>,
+    regrowths: Vec<LineMesh>,
     fills: Mesh,
 }
 
@@ -86,15 +92,15 @@ fn disc(n: usize, color: [f32; 4]) -> (Arc<[MeshVertex]>, Arc<[u32]>) {
 }
 
 /// Line tile `t` of the map, `seed` varying its path.
-fn tile(t: usize, seed: f32) -> LineMesh {
+fn tile(t: usize, seed: f32, stations: usize) -> LineMesh {
     let frame = MeshPlace {
         scale: [W as f32 / 65535.0, H as f32 / 65535.0],
         offset: [0.0, 0.0],
     };
-    let mut v = Vec::with_capacity(STATIONS * 2);
-    let mut ix = Vec::with_capacity(STATIONS * 6);
-    for s in 0..STATIONS {
-        let f = s as f32 / STATIONS as f32;
+    let mut v = Vec::with_capacity(stations * 2);
+    let mut ix = Vec::with_capacity(stations * 6);
+    for s in 0..stations {
+        let f = s as f32 / stations as f32;
         let x = ((t as f32 / TILES as f32 + f * 0.06) * 65535.0) as u16;
         let y = (((f * 9.0 + seed).sin() * 0.4 + 0.5) * 65535.0) as u16;
         for across in [-1.0f32, 1.0] {
@@ -109,7 +115,7 @@ fn tile(t: usize, seed: f32) -> LineMesh {
                 false,
             ));
         }
-        if s + 1 < STATIONS {
+        if s + 1 < stations {
             let b = (s * 2) as u32;
             ix.extend([b, b + 1, b + 2, b + 1, b + 3, b + 2]);
         }
@@ -199,6 +205,8 @@ fn row(p: &Parts, state: &State, i: usize, out: &mut Vec<Primitive>) {
     }
     let (v, ix) = if state.recolor == Some(i) {
         &p.icon_red
+    } else if state.reshaped == Some(i) {
+        &p.icon_small
     } else {
         &p.icon
     };
@@ -222,6 +230,8 @@ fn scene(p: &Parts, state: &State) -> (Vec<Primitive>, Vec<u32>) {
     for t in 0..TILES {
         out.push(Primitive::Lines(if state.swapped == Some(t) {
             p.swaps[t].clone()
+        } else if state.regrown == Some(t) {
+            p.regrowths[t].clone()
         } else {
             p.tiles[t].clone()
         }));
@@ -304,8 +314,10 @@ fn bench(c: &mut Criterion) {
         atlas,
         icon: disc(24, [0.2, 0.4, 0.9, 1.0]),
         icon_red: disc(24, [0.9, 0.2, 0.2, 1.0]),
-        tiles: (0..TILES).map(|t| tile(t, 0.0)).collect(),
-        swaps: (0..TILES).map(|t| tile(t, 1.5)).collect(),
+        icon_small: disc(16, [0.2, 0.4, 0.9, 1.0]),
+        tiles: (0..TILES).map(|t| tile(t, 0.0, STATIONS)).collect(),
+        swaps: (0..TILES).map(|t| tile(t, 1.5, STATIONS)).collect(),
+        regrowths: (0..TILES).map(|t| tile(t, 1.5, STATIONS - 300)).collect(),
         fills: fills(),
     };
     let base = State::default();
@@ -351,6 +363,24 @@ fn bench(c: &mut Criterion) {
             from: base,
             to: State {
                 swapped: Some(5),
+                ..base
+            },
+            change: Change::Patch(Vec::new()),
+        },
+        Scenario {
+            name: "icon_reshape",
+            from: base,
+            to: State {
+                reshaped: Some(PLAIN),
+                ..base
+            },
+            change: Change::Patch(Vec::new()),
+        },
+        Scenario {
+            name: "tile_reshape",
+            from: base,
+            to: State {
+                regrown: Some(5),
                 ..base
             },
             change: Change::Patch(Vec::new()),

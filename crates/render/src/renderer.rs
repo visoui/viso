@@ -1819,6 +1819,8 @@ pub struct Renderer {
     /// The leaves a splice inserts, and their glyphs.
     spliced: Vec<crate::scene::splice::Inserted>,
     spliced_glyphs: Vec<GlyphInstance>,
+    /// The meshes and line meshes a splice inserts, empty between splices.
+    spliced_meshes: (Vec<crate::primitive::Mesh>, Vec<crate::primitive::LineMesh>),
     /// What lowering a spliced run reuses.
     lowering: splice::Lowering,
     /// Layers considered / partly eliminated / opacity-folded this frame. Reset at
@@ -2959,6 +2961,7 @@ impl Renderer {
             },
             spliced: Vec::new(),
             spliced_glyphs: Vec::new(),
+            spliced_meshes: (Vec::new(), Vec::new()),
             lowering: splice::Lowering::default(),
             layers_planned: 0,
             layers_eliminated: 0,
@@ -6350,7 +6353,9 @@ impl Renderer {
             // Segments join only over consecutive instances or indices: a path
             // or mesh draws from where it lies resident, which need not follow
             // the last.
-            if segment.kind == SegmentKind::Mesh && prev.start + prev.count != segment.start {
+            if matches!(segment.kind, SegmentKind::Mesh | SegmentKind::Lines { .. })
+                && prev.start + prev.count != segment.start
+            {
                 return false;
             }
             if prev.kind == segment.kind && prev.target == segment.target {

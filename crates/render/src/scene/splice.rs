@@ -1,7 +1,8 @@
 //! Splicing runs of leaf entries into the retained scene.
 //!
-//! A leaf — a quad, an analytic shape or shadow, an image, a glyph run — is
-//! one paint-order entry over one slot of its kind's store, and every store
+//! A leaf — a quad, an analytic shape or shadow, an image, a glyph run, a
+//! mesh or a line mesh — is one paint-order entry over one slot of its
+//! kind's store, and every store
 //! holds its kind's slots in paint order. A splice keeps that true: it
 //! replaces a run of entries and, in each store, the run of slots they held,
 //! then moves every later entry's stream index and slot by the difference.
@@ -13,11 +14,11 @@ use std::ops::Range;
 use viso_gpu::TextureId;
 
 use super::bounds::Bounds;
-use super::ids::{GeometryId, ImageId};
+use super::ids::{GeometryId, ImageId, MeshId};
 use super::ingest::Instance;
 use super::store::{self, StoreRef};
 use super::{EmitContext, PaintEntry, Scene};
-use crate::primitive::{GlyphInstance, GlyphLane};
+use crate::primitive::{GlyphInstance, GlyphLane, LineMesh, Mesh};
 
 /// The kinds of leaf, each the store it is slotted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,9 +31,20 @@ pub(crate) enum Leaf {
     AnalyticShadow,
     Image,
     GlyphRun,
+    Mesh,
+    Lines,
 }
 
-const LEAVES: usize = 8;
+const LEAVES: usize = 10;
+
+/// Where a splice replaced the slots of a store: from `at`, `removed` of
+/// them by `added`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Slots {
+    pub(crate) at: usize,
+    pub(crate) removed: usize,
+    pub(crate) added: usize,
+}
 
 impl Leaf {
     /// The leaf `store` names, and its slot; `None` for an entry that is not
@@ -47,6 +59,8 @@ impl Leaf {
             StoreRef::AnalyticShadow(id) => (Leaf::AnalyticShadow, id.index()),
             StoreRef::Image(id) => (Leaf::Image, id.index()),
             StoreRef::GlyphRun(run) => (Leaf::GlyphRun, run),
+            StoreRef::Mesh(id) => (Leaf::Mesh, id.index()),
+            StoreRef::Lines(id) => (Leaf::Lines, id.index()),
             _ => return None,
         })
     }
@@ -63,6 +77,8 @@ impl Leaf {
             Leaf::AnalyticShadow => StoreRef::AnalyticShadow(id),
             Leaf::Image => StoreRef::Image(ImageId::new(slot)),
             Leaf::GlyphRun => StoreRef::GlyphRun(slot),
+            Leaf::Mesh => StoreRef::Mesh(MeshId::new(slot)),
+            Leaf::Lines => StoreRef::Lines(MeshId::new(slot)),
         }
     }
 }
@@ -77,6 +93,10 @@ pub(crate) enum Draw {
         atlas: TextureId,
         lane: GlyphLane,
     },
+    /// The next mesh of the splice's meshes.
+    Mesh,
+    /// The next line mesh of the splice's line meshes.
+    Lines,
 }
 
 impl Draw {
@@ -90,6 +110,8 @@ impl Draw {
             Draw::Instance(Instance::AnalyticShadow(_)) => Leaf::AnalyticShadow,
             Draw::Instance(Instance::Image(..)) => Leaf::Image,
             Draw::Glyphs { .. } => Leaf::GlyphRun,
+            Draw::Mesh => Leaf::Mesh,
+            Draw::Lines => Leaf::Lines,
         }
     }
 }
@@ -106,15 +128,18 @@ pub(crate) struct Inserted {
 
 impl Scene {
     /// Replace the leaf entries `range` of the paint order with `new`, whose
-    /// glyph runs' glyphs are `glyphs` back to back, and move the stream index
-    /// of every entry after them by `shift`.
+    /// glyph runs' glyphs are `glyphs` back to back and whose meshes and line
+    /// meshes are `meshes` and `lines` in order, and move the stream index of
+    /// every entry after them by `shift`. Returns where the mesh and the line
+    /// stores' slots were replaced.
     pub(crate) fn splice(
         &mut self,
         range: Range<usize>,
         new: &[Inserted],
         glyphs: &[GlyphInstance],
+        (meshes, lines): (&[Mesh], &[LineMesh]),
         shift: i64,
-    ) {
+    ) -> [Slots; 2] {
         let mut removed = [0u32; LEAVES];
         let mut at = [u32::MAX; LEAVES];
         let mut gone_glyphs = 0u32;
@@ -159,6 +184,8 @@ impl Scene {
             self.analytic_shadows.len(),
             self.images.len(),
             self.glyph_runs.len(),
+            self.meshes.len(),
+            self.lines.len(),
         ];
         for k in 0..LEAVES {
             if at[k] == u32::MAX {
@@ -167,6 +194,20 @@ impl Scene {
         }
 
         self.splice_stores(&at, &removed, &added, new, glyphs);
+        let k = |leaf: Leaf| leaf as usize;
+        let slots = [Leaf::Mesh, Leaf::Lines].map(|leaf| Slots {
+            at: at[k(leaf)] as usize,
+            removed: removed[k(leaf)] as usize,
+            added: added[k(leaf)] as usize,
+        });
+        if added[k(Leaf::Mesh)] + removed[k(Leaf::Mesh)] > 0 {
+            self.meshes
+                .splice(slots[0].at, slots[0].removed, meshes.iter());
+        }
+        if added[k(Leaf::Lines)] + removed[k(Leaf::Lines)] > 0 {
+            self.lines
+                .splice(slots[1].at, slots[1].removed, lines.iter());
+        }
 
         let (added_n, removed_n) = (new.len(), range.len());
         if added_n > 0 {
@@ -237,6 +278,7 @@ impl Scene {
         stats.visible_primitives =
             (i64::from(stats.visible_primitives) + added_n as i64 - removed_n as i64) as u32;
         stats.dirty_primitives += added_n as u32;
+        slots
     }
 
     /// Replace, in each leaf store, the `removed[k]` slots from `at[k]` with

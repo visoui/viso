@@ -1971,6 +1971,29 @@ impl MeshStore {
         self.entries.get(id.index() as usize)
     }
 
+    /// Replace the `removed` slots from `at` with `new`, in order, outside a
+    /// frame's walk: the slots after them move by the difference.
+    pub(crate) fn splice<'a>(
+        &mut self,
+        at: usize,
+        removed: usize,
+        new: impl IntoIterator<Item = &'a crate::primitive::Mesh>,
+    ) {
+        let revisions = &mut self.revisions;
+        let new = new.into_iter().map(|mesh| {
+            *revisions += 1;
+            MeshEntry {
+                vertices: Arc::clone(&mesh.vertices),
+                indices: Arc::clone(&mesh.indices),
+                place: mesh.place,
+                dither: mesh.dither,
+                revision: *revisions,
+                spread: mesh_spread(&mesh.vertices),
+            }
+        });
+        self.entries.splice(at..at + removed, new);
+    }
+
     /// Number of meshes this frame.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -2099,6 +2122,29 @@ impl LineStore {
     /// The entry at `id`, or `None` if out of range.
     pub fn get(&self, id: MeshId) -> Option<&LineEntry> {
         self.entries.get(id.index() as usize)
+    }
+
+    /// Replace the `removed` slots from `at` with `new`, in order, outside a
+    /// frame's walk: the slots after them move by the difference.
+    pub(crate) fn splice<'a>(
+        &mut self,
+        at: usize,
+        removed: usize,
+        new: impl IntoIterator<Item = &'a crate::primitive::LineMesh>,
+    ) {
+        let revisions = &mut self.revisions;
+        let new = new.into_iter().map(|lines| {
+            *revisions += 1;
+            LineEntry {
+                vertices: Arc::clone(&lines.vertices),
+                indices: Arc::clone(&lines.indices),
+                frame: lines.frame,
+                place: lines.place,
+                revision: *revisions,
+                spread: line_spread(&lines.vertices),
+            }
+        });
+        self.entries.splice(at..at + removed, new);
     }
 
     /// Number of line meshes this frame.
