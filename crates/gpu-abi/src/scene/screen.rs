@@ -210,17 +210,43 @@ pub fn shade_sky(
         return [frame.fog[0], frame.fog[1], frame.fog[2], 1.0];
     }
     let m = r.map(|v| v * frame.camera[3]);
+    let fog = sky_fog(frame, d);
+    let fogged = |c: [f32; 3], top: f32| -> [f32; 4] {
+        let v: [f32; 3] =
+            core::array::from_fn(|i| (c[i] + (frame.fog[i] - c[i]) * fog).clamp(0.0, top));
+        [v[0], v[1], v[2], 1.0]
+    };
     if frame.past_white() {
-        let m = m.map(|v| v.clamp(0.0, super::shade::PAST_WHITE));
-        return [m[0], m[1], m[2], 1.0];
+        let top = super::shade::PAST_WHITE;
+        return fogged(m.map(|v| v.clamp(0.0, top)), top);
     }
-    let c = tonemap(m);
-    [
-        c[0].clamp(0.0, 1.0),
-        c[1].clamp(0.0, 1.0),
-        c[2].clamp(0.0, 1.0),
-        1.0,
-    ]
+    fogged(tonemap(m).map(|v| v.clamp(0.0, 1.0)), 1.0)
+}
+
+/// How fast the air over the sky thins per unit up where the fog is as
+/// thick at every height: the sky is seen through as much fog as a fog
+/// thinning this fast from the eye's height would hold.
+pub const SKY_AIR_FALLOFF: f32 = 1.0 / 120.0;
+
+/// How much of the sky along unit direction `d` the fog takes: the fog's
+/// depth from its start out along the ray, its density thinning with height
+/// as the frame's fog does, or by [`SKY_AIR_FALLOFF`] from the eye's height
+/// where that is as thick everywhere. The horizon is fogged as wholly as
+/// the far ground, the sky overhead the least.
+pub fn sky_fog(frame: &FrameUniforms, d: [f32; 3]) -> f32 {
+    let density = frame.fog[3];
+    if density <= 0.0 {
+        return 0.0;
+    }
+    let eye_y = frame.camera[1];
+    let (k, base) = if frame.light_color[3] > 0.0 {
+        (frame.light_color[3], frame.motion[1])
+    } else {
+        (SKY_AIR_FALLOFF, eye_y)
+    };
+    let y0 = eye_y + frame.ambient[2] * d[1];
+    let depth = density * (-k * (y0 - base)).min(80.0).exp() / (k * d[1].max(1e-4));
+    1.0 - (-depth).exp()
 }
 
 /// How many hemisphere taps an occlusion texel takes.

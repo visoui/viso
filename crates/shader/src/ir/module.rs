@@ -6720,10 +6720,25 @@ if (float4(u.water[1]).z > 0.5 && d.y <= 0.0) {
     return float4(float4(u.fog).xyz, 1.0);
 }
 float3 m = c * float4(u.camera).w;
-if (float4(u.ambient).w > 0.5) {
-    return float4(min(max(m, float3(0.0)), float3(60000.0)), 1.0);
+// The fog over the sky: its depth out along the ray, thinning with height as
+// the frame's fog does, or from the eye's height where that is as thick
+// everywhere, so the horizon is fogged as wholly as the far ground.
+float4 sky_fog_color = float4(u.fog);
+float sky_k = float4(u.light_color).w;
+float sky_base = float4(u.motion).y;
+if (sky_k <= 0.0) {
+    sky_k = 1.0 / 120.0;
+    sky_base = float4(u.camera).y;
 }
-return float4(clamp(tonemap(m), 0.0, 1.0), 1.0);";
+float sky_y0 = float4(u.camera).y + float4(u.ambient).z * d.y;
+float sky_depth = sky_fog_color.w * exp(min(-sky_k * (sky_y0 - sky_base), 80.0)) / (sky_k * max(d.y, 1e-4));
+float sky_fog = sky_fog_color.w > 0.0 ? 1.0 - exp(-sky_depth) : 0.0;
+if (float4(u.ambient).w > 0.5) {
+    float3 hm = min(max(m, float3(0.0)), float3(60000.0));
+    return float4(min(max(hm + (sky_fog_color.xyz - hm) * sky_fog, float3(0.0)), float3(60000.0)), 1.0);
+}
+float3 tm = clamp(tonemap(m), 0.0, 1.0);
+return float4(clamp(tm + (sky_fog_color.xyz - tm) * sky_fog, 0.0, 1.0), 1.0);";
 
 /// Reading the view's packed depth back into the world, shared by the
 /// occlusion and the temporal resolve.
