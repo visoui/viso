@@ -346,6 +346,7 @@ impl Label :: pub fn line_height(mut self, height: f32) -> Self
 impl Label :: pub fn locale(mut self, locale: impl Into<String>) -> Self
 impl Label :: pub fn max_lines(mut self, lines: u32) -> Self
 impl Label :: pub fn on_link(mut self, handler: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl Label :: pub fn outline(mut self, width: f32, color: Rgba) -> Self
 impl Label :: pub fn selectable(mut self) -> Self
 impl Label :: pub fn size(mut self, size: Sizing) -> Self
 impl Label :: pub fn span(mut self, range: std::ops::Range<usize>, style: SpanStyle) -> Self

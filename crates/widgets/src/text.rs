@@ -23,7 +23,7 @@ use viso_ui::ColorToken;
 use viso_ui::{
     BoxStyle, BuildCx, Component, EventCx, FieldLook, FontFamily, FontSize, FontSlant, FontWeight,
     Handle, LeafStyle, Length, LengthTerms, Rgba, Role, Semantics, Sizing, SpanStyle, TextAlign,
-    TextOverflow, TextRequest, TextSpan, TextStyle, field_input,
+    TextOutline, TextOverflow, TextRequest, TextSpan, TextStyle, field_input,
 };
 
 /// The default label font size in logical pixels.
@@ -276,6 +276,14 @@ impl Label {
         self
     }
 
+    /// Draw a line `width` logical pixels round the glyphs, under them, in
+    /// `color`: a halo that keeps the text legible over whatever lies behind
+    /// it.
+    pub fn outline(mut self, width: f32, color: Rgba) -> Self {
+        self.text_style.outline = Some(TextOutline { width, color });
+        self
+    }
+
     /// Set where lines sit in the label's box.
     pub fn align(mut self, align: TextAlign) -> Self {
         self.text_style.align = align;
@@ -444,6 +452,25 @@ mod tests {
         let request = store.text_request(root).expect("text request present");
         assert_eq!(request.font_size, FontSize::Fixed(24.0));
         assert_eq!(request.color, color);
+    }
+
+    /// An outlined label asks for its outline in its text's style.
+    #[test]
+    fn an_outlined_label_asks_for_its_outline() {
+        let mut store = NodeStore::new();
+        let mut cx = BuildCx::new(&mut store);
+        label("Map")
+            .outline(1.5, Rgba::new(1.0, 1.0, 1.0, 1.0))
+            .build(&mut cx);
+        let root = cx.root().expect("label declares a root node");
+        let request = store.text_request(root).expect("text request present");
+        assert_eq!(
+            request.style.outline,
+            Some(TextOutline {
+                width: 1.5,
+                color: Rgba::new(1.0, 1.0, 1.0, 1.0)
+            })
+        );
     }
 
     /// A label is static, non-interactive text: it registers no pointer handler,
