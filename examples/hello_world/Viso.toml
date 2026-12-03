@@ -1,2 +1,8 @@
 [package]
 name = "hello-world"
+display_name = "Hello Viso"
+bundle_id = "im.viso.examples.hello"
+version = "0.1.0"
+
+[package.icons]
+source = "assets/icon.png"

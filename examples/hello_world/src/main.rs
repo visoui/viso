@@ -22,6 +22,13 @@ impl Application for Hello {
         Hello
     }
 
+    fn window_config(&self) -> WindowConfig {
+        WindowConfig {
+            title: "Hello Viso".to_owned(),
+            ..WindowConfig::default()
+        }
+    }
+
     fn build(&mut self, cx: &mut BuildCx<'_>) {
         // A window-filling container centers its single Fit-sized label on both
         // axes: main axis via `justify`, cross axis via `align`.
@@ -37,12 +44,6 @@ impl Application for Hello {
                     "Hello 世界 🥟🎉\n泰 สวัสดี\n天城 नमस्ते\n阿拉 مرحبا\n韩안녕하세요\n日 こんにちは",
                 )
                 .font_size(48.0)
-                .color(Rgba {
-                    r: 0.93,
-                    g: 0.94,
-                    b: 0.97,
-                    a: 1.0,
-                })
                 .build(cx);
             },
         );
