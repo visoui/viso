@@ -84,6 +84,10 @@ name = "layer_held"
 harness = false
 
 [[bench]]
+name = "renderer_local_change"
+harness = false
+
+[[bench]]
 name = "scene_groups"
 harness = false
 
