@@ -137,8 +137,6 @@ pub(crate) struct TextCounters {
     commits: Cell<u64>,
     /// Worker results the commit budget left for a later frame.
     deferred: Cell<u64>,
-    /// Main-thread time spent committing worker results this frame.
-    main_commit_micros: Cell<u64>,
     rasters: Cell<u64>,
     atlas_upload_bytes: Cell<u64>,
     /// Pages reclaimed this frame, across all pools (eviction visibility).
@@ -178,10 +176,6 @@ impl TextCounters {
 
     pub(crate) fn deferred(&self) -> u64 {
         self.deferred.get()
-    }
-
-    pub(crate) fn main_commit_micros(&self) -> u64 {
-        self.main_commit_micros.get()
     }
 
     pub(crate) fn rasters(&self) -> u64 {
@@ -248,12 +242,9 @@ impl TextCounters {
         }
     }
 
-    fn record_commits(&self, commits: u64, deferred: usize, spent: Duration) {
+    fn record_commits(&self, commits: u64, deferred: usize) {
         self.commits.set(self.commits.get() + commits);
         self.deferred.set(deferred as u64);
-        let micros = u64::try_from(spent.as_micros()).unwrap_or(u64::MAX);
-        self.main_commit_micros
-            .set(self.main_commit_micros.get().saturating_add(micros));
     }
 
     fn record_raster(&self) {
@@ -281,7 +272,6 @@ impl TextCounters {
         self.main_shaped_runs.set(0);
         self.commits.set(0);
         self.deferred.set(0);
-        self.main_commit_micros.set(0);
         self.rasters.set(0);
         self.atlas_upload_bytes.set(0);
         self.evictions.set(0);
@@ -3309,8 +3299,7 @@ impl TextShaper {
             self.commit(backend, message, updated);
             commits += 1;
         }
-        self.counters
-            .record_commits(commits, self.ready.len(), start.elapsed());
+        self.counters.record_commits(commits, self.ready.len());
         self.upload_dirty(backend);
         self.dispatch();
         shaping

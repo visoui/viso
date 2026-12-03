@@ -418,9 +418,8 @@ pub(crate) struct WindowState {
     pub(crate) laid: (u32, u32),
     /// How far into this frame's STYLE worklist the style phase resolved.
     pub(crate) style_seen: usize,
-    /// True until the first frame has been submitted. Lets the Submit phase emit
-    /// a one-shot diagnostic (gated on `VISO_DEBUG`) proving the first
-    /// frame reached the GPU, then fall dark for every steady-state frame.
+    /// True until the first frame has been submitted, whose submit tells the
+    /// startup mark under `VISO_DEBUG`.
     pub(crate) awaiting_first_frame: bool,
     /// The revision of the store's asset table the app last served: a frame
     /// that moved nothing in it serves nothing.

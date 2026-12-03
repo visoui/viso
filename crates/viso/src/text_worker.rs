@@ -605,10 +605,12 @@ impl SpanStats {
     }
 
     /// Resident bytes across both generations.
+    #[cfg(any(test, feature = "hot-reload", feature = "headless"))]
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
     }
 
+    #[cfg(any(test, feature = "hot-reload", feature = "headless"))]
     pub(crate) fn budget_bytes(&self) -> u64 {
         self.budget_bytes
     }
@@ -626,6 +628,7 @@ impl SpanStats {
         self.evictions
     }
 
+    #[cfg(any(test, feature = "hot-reload", feature = "headless"))]
     pub(crate) fn len(&self) -> usize {
         self.len
     }

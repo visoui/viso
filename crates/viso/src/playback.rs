@@ -238,6 +238,7 @@ impl Playback {
     }
 
     /// Frames written into textures since the app started.
+    #[cfg(test)]
     pub(crate) fn frames(&self) -> u64 {
         self.frames
     }

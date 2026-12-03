@@ -486,6 +486,7 @@ impl Assets {
         }
     }
 
+    #[cfg(any(test, feature = "hot-reload", feature = "headless"))]
     pub(crate) fn counters(&self) -> AssetCounters {
         self.counters
     }

@@ -1888,7 +1888,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // touches nothing.
                     ws.store.set_dirty_cause(DirtyCause::Layout);
                     ws.relayout();
-                    // Width-aware text reflow (DL1): the layout just above records
+                    // Width-aware text reflow: the layout just above records
                     // a reflow for each wrap-eligible leaf whose assigned box width
                     // differs from the width it was shaped at. Drain and reshape
                     // those at their assigned width, then relayout so a run whose
@@ -1898,24 +1898,15 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // sees the final wrapped row heights, not the unconstrained
                     // single-line ones.
                     ws.store.set_dirty_cause(DirtyCause::Text);
-                    let reflow_passes = {
+                    {
                         let _text = crate::profile::time(Span::Text);
-                        let passes = ws.reflow_wrapped_text();
+                        ws.reflow_wrapped_text();
                         // Every layout this frame asked for goes to the worker
                         // at once, so it lays them out while the frame renders.
                         ws.dispatch_text_work();
                         // The texts shaped this frame that keep their lines
                         // are given them, for the watches told after layout.
                         ws.copy_text_lines();
-                        passes
-                    };
-                    // First-frame double-shape visibility: a wrapped `Fill`
-                    // paragraph is shaped once unconstrained then once at its width
-                    // on the frame it appears/resizes; this surfaces that one-time
-                    // cost, gated so a steady frame (zero passes) pays only the
-                    // env-var check and nothing prints.
-                    if reflow_passes > 0 && std::env::var_os("VISO_DEBUG").is_some() {
-                        eprintln!("[viso] text reflow: {reflow_passes} pass(es)");
                     }
                     ws.store.set_dirty_cause(DirtyCause::Layout);
                     // Feed measured row heights back into each list's height model
@@ -2109,98 +2100,13 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         gpu.renderer.set_time(clock.as_secs_f32());
                         let (w, h) = gpu.size;
                         let viewport = [w as f32 / scale, h as f32 / scale];
-                        // One-shot proof the first frame reached the GPU, gated on
-                        // an env var so it costs a single bool check per
-                        // steady-state frame and nothing else. Read once, then the
-                        // branch dies. Stats must be read before `submit` consumes
-                        // the segments.
+                        // The first frame reaching the GPU, told once under
+                        // `VISO_DEBUG`: the startup mark the footprint
+                        // measurements wait for.
                         if ws.awaiting_first_frame {
                             ws.awaiting_first_frame = false;
                             if std::env::var_os("VISO_DEBUG").is_some() {
-                                let stats = gpu.renderer.frame_stats();
-                                let recompute = ws.recompute;
-                                eprintln!(
-                                    "viso: first frame submitting {w}x{h} {stats:?} {recompute:?}"
-                                );
-                                let a = self.assets.counters();
-                                eprintln!(
-                                    "viso: assets decodes={} decode_failures={} uploads={} upload_bytes={} evictions={} animation_frames={} video_frames={}",
-                                    a.decodes,
-                                    a.decode_failures,
-                                    a.uploads,
-                                    a.upload_bytes,
-                                    a.evictions,
-                                    self.assets.playback.frames(),
-                                    ws.videos.frames,
-                                );
-                                if let Some(text) = &ws.text {
-                                    let c = text.counters();
-                                    eprintln!(
-                                        "viso: text reshapes={} relinebreaks={} shaped_runs={} main_shaped_runs={} commits={} deferred={} main_commit_us={} rasters={} atlas_upload_bytes={}",
-                                        c.reshapes(),
-                                        c.relinebreaks(),
-                                        c.shaped_runs(),
-                                        c.main_shaped_runs(),
-                                        c.commits(),
-                                        c.deferred(),
-                                        c.main_commit_micros(),
-                                        c.rasters(),
-                                        c.atlas_upload_bytes(),
-                                    );
-                                    // Glyph residency, per representation pool:
-                                    // what is resident, how many pages hold it,
-                                    // and how the pools turned over this frame.
-                                    let r = text.residency();
-                                    use viso_text::GlyphImageKind as Pool;
-                                    let pools = [
-                                        ("a8", Pool::MaskA8),
-                                        ("mtsdf", Pool::ScalableMtsdf),
-                                        ("rgba", Pool::ColorRgba8),
-                                        ("vector", Pool::OutlineVector),
-                                    ];
-                                    for (name, kind) in pools {
-                                        eprintln!(
-                                            "viso: glyph pool {name} glyphs={} pages={} bytes={} upload_bytes={}",
-                                            r.pool_resident_glyphs(kind),
-                                            r.pool_page_count(kind),
-                                            r.pool_resident_bytes(kind),
-                                            r.pool_upload_bytes(kind),
-                                        );
-                                    }
-                                    eprintln!(
-                                        "viso: glyph residency evictions={} admission_failures={}",
-                                        c.evictions(),
-                                        c.admission_failures(),
-                                    );
-                                    eprintln!(
-                                        "viso: glyph representations evaluations={} promotions={} demotions={} fields={}",
-                                        c.representation_evaluations(),
-                                        c.promotions(),
-                                        c.demotions(),
-                                        c.fields(),
-                                    );
-                                    let f = text.face_cache();
-                                    eprintln!(
-                                        "viso: face cache bytes={}/{} faces={} hits={} misses={} evictions={} recency_updates={}",
-                                        f.total_bytes(),
-                                        f.budget_bytes(),
-                                        f.len(),
-                                        f.hits(),
-                                        f.misses(),
-                                        f.evictions(),
-                                        f.recency_updates(),
-                                    );
-                                    let s = text.shaping_cache();
-                                    eprintln!(
-                                        "viso: shaping cache bytes={}/{} spans={} hits={} misses={} evictions={}",
-                                        s.bytes(),
-                                        s.budget_bytes(),
-                                        s.len(),
-                                        s.hits(),
-                                        s.misses(),
-                                        s.evictions(),
-                                    );
-                                }
+                                eprintln!("viso: first frame submitting {w}x{h}");
                             }
                         }
                         #[cfg(any(feature = "hot-reload", feature = "headless"))]
