@@ -731,9 +731,11 @@ fn draw_sky<B: GpuBackend>(
         ..Camera::default()
     };
     let view_proj = camera.view_proj(W as f32 / H as f32);
+    // In clear air: the sky is seen as it is, not through the boxes' fog.
     let frame = FrameUniforms {
         view_proj: view_proj.v,
         inv_view_proj: view_proj.invert().v,
+        fog: [0.6, 0.7, 0.8, 0.0],
         ..uniforms(&env)
     };
     let mut frame_bytes = [0u8; FrameUniforms::SIZE];

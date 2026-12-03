@@ -232,11 +232,16 @@ pub const SKY_AIR_FALLOFF: f32 = 1.0 / 120.0;
 /// depth from its start out along the ray, its density thinning with height
 /// as the frame's fog does, or by [`SKY_AIR_FALLOFF`] from the eye's height
 /// where that is as thick everywhere. The horizon is fogged as wholly as
-/// the far ground, the sky overhead the least.
+/// the far ground, the sky overhead the least. Under the water the fog is
+/// the water's, and the sky is seen through it up to its surface.
 pub fn sky_fog(frame: &FrameUniforms, d: [f32; 3]) -> f32 {
     let density = frame.fog[3];
     if density <= 0.0 {
         return 0.0;
+    }
+    if frame.water[1][2] > 0.5 {
+        let deep = (frame.water[0][3] - frame.camera[1]).max(0.0);
+        return 1.0 - (-density * deep / d[1].max(1e-4)).exp();
     }
     let eye_y = frame.camera[1];
     let (k, base) = if frame.light_color[3] > 0.0 {

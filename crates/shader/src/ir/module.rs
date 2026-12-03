@@ -6732,6 +6732,10 @@ if (sky_k <= 0.0) {
 }
 float sky_y0 = float4(u.camera).y + float4(u.ambient).z * d.y;
 float sky_depth = sky_fog_color.w * exp(min(-sky_k * (sky_y0 - sky_base), 80.0)) / (sky_k * max(d.y, 1e-4));
+// Under the water, the sky is seen through the water up to its surface.
+if (float4(u.water[1]).z > 0.5) {
+    sky_depth = sky_fog_color.w * max(float4(u.water[0]).w - float4(u.camera).y, 0.0) / max(d.y, 1e-4);
+}
 float sky_fog = sky_fog_color.w > 0.0 ? 1.0 - exp(-sky_depth) : 0.0;
 if (float4(u.ambient).w > 0.5) {
     float3 hm = min(max(m, float3(0.0)), float3(60000.0));
