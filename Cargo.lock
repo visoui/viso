@@ -2835,6 +2835,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-ember-isle"
+version = "0.1.0"
+dependencies = [
+ "viso",
+ "viso-game-rigid",
+ "viso-game-view",
+]
+
+[[package]]
 name = "viso-example-gallery"
 version = "0.1.0"
 dependencies = [

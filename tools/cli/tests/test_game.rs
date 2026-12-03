@@ -179,6 +179,32 @@ fn a_tape_steps_with_the_engine_the_build_names() {
     assert!(err.contains("E9116") && err.contains("`spring`"), "{err}");
 }
 
+/// The examples' game tapes, the tutorials' among them, pass as the
+/// tutorials tell their readers to run them.
+#[test]
+fn every_example_game_tape_passes() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut games: Vec<PathBuf> = fs::read_dir(&examples)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join("tests/game").is_dir())
+        .collect();
+    games.sort();
+    assert!(!games.is_empty(), "no example has game tapes");
+    for game in &games {
+        let out = viso(game, &["test", "game"]);
+        assert_eq!(
+            code(&out),
+            0,
+            "{}: {}{}",
+            game.display(),
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+}
+
 #[test]
 fn an_unmet_expectation_fails_at_its_line() {
     let s = Scratch::new("fail");

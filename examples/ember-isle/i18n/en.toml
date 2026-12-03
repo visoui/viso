@@ -1,0 +1,23 @@
+[hud]
+embers = "Embers"
+count = "{found} / {total}"
+lives = "{lives, plural, one {# life} other {# lives}}"
+clock = "{seconds} s"
+score = "Score {score}"
+
+[title]
+name = "Ember Isle"
+goal = "Gather the eight embers before the clock runs out, and keep clear of the Mossbacks."
+
+[won]
+title = "Every ember gathered!"
+
+[lost]
+title = "The embers went out"
+left = "{left, plural, one {# ember was} other {# embers were}} still out there."
+
+[card]
+start = "Press Enter to play"
+again = "Press Enter to play again"
+score = "Score {score}"
+best = "Best {best}"

@@ -82,6 +82,7 @@ members = [
     "examples/spectra/kit",
     "examples/vcall",
     "examples/game3d",
+    "examples/ember-isle",
     "examples/vale",
     "examples/gallery",
     "examples/gallery/samples",
