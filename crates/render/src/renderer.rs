@@ -598,6 +598,11 @@ struct OffscreenPass {
     /// the origin subtracted from this pass's geometry. Equals the layer clip
     /// until finalize narrows it to `content ∩ clip ∩ surface`.
     rect: Rect,
+    /// The layer's world clip, and what of it the surface shows (`clip ∩
+    /// surface` in the pass's root): the region `rect` is cut from. Set at
+    /// finalize.
+    clip: Rect,
+    keep: Rect,
     /// The layer opacity in `[0, 1)`, applied as the composite tint alpha.
     opacity: f32,
     /// The fused color op the composite itself applies, if this layer carried a
@@ -711,13 +716,13 @@ const MAX_FOLD_CHILDREN: usize = 32;
 /// subtree has been walked, its children have already been ingested with the
 /// alpha they were going to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SubtreeFacts {
+pub(super) struct SubtreeFacts {
     /// Whether the direct children provably do not overlap — the fact that
     /// decides whether a group opacity can be pushed into them.
-    overlap: ChildOverlap,
+    pub(super) overlap: ChildOverlap,
     /// Whether the subtree contains a shadow shaded in closed form, which is why
     /// it never asked for a blurred copy of itself (an analytic shadow).
-    analytic_shadow: bool,
+    pub(super) analytic_shadow: bool,
 }
 
 /// Whether every draw under the layer at `layer_index`, rounded by `mask`,
@@ -726,7 +731,11 @@ struct SubtreeFacts {
 /// apply it, and no two reach past the arc of one corner. Two that do would
 /// each take the arc's coverage on their own, and the one below would show
 /// through the one above along it; through a layer the arc cuts them once.
-fn keeps_to_a_round_clip(primitives: &[Primitive], layer_index: usize, mask: RoundMask) -> bool {
+pub(super) fn keeps_to_a_round_clip(
+    primitives: &[Primitive],
+    layer_index: usize,
+    mask: RoundMask,
+) -> bool {
     let radii = mask.radius.normalized(mask.rect.w, mask.rect.h).to_array();
     let mut reached = [false; 4];
     // The clips of the layers open inside it, each within the one around
@@ -854,7 +863,7 @@ fn past_the_arc(bounds: Rect, own: f32, rect: Rect, corner: usize, radius: f32) 
 ///
 /// The scan stops at the layer's matching `LayerEnd`, so a sibling layer later in
 /// the stream never contaminates this one's facts.
-fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFacts {
+pub(super) fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -> SubtreeFacts {
     let mut rects: [Rect; MAX_FOLD_CHILDREN] = [Rect::ZERO; MAX_FOLD_CHILDREN];
     let mut count = 0usize;
     let mut foldable = true;
@@ -4319,19 +4328,9 @@ impl Renderer {
                     // is scanned once here and the two markers read out of it
                     // independently — a `Blend` between two `ColorEffect`s ends
                     // neither chain.
-                    let markers = primitives[prim_index + 1..].iter().take_while(|p| {
-                        matches!(
-                            p,
-                            Primitive::ColorEffect(_)
-                                | Primitive::Blend(_)
-                                | Primitive::ClipCorners(_)
-                                | Primitive::Isolate
-                                | Primitive::Snapshot
-                                | Primitive::Project(_)
-                                | Primitive::LayerProgram(_)
-                                | Primitive::LayerFilter(_)
-                        )
-                    });
+                    let markers = primitives[prim_index + 1..]
+                        .iter()
+                        .take_while(|p| p.is_layer_marker());
                     // Its filter stages, in order: they run over what its
                     // content draws, which only an offscreen pass holds.
                     let filter_start = self.layer_filters.len() as u32;
@@ -4679,13 +4678,8 @@ impl Renderer {
                 // A path, mesh or glyph run records no bounds; its retained
                 // extent stands in, as it does for damage.
                 let mut union = top.content_union;
-                for (i, entry) in self.scene.paint_order.iter().enumerate().skip(record_start) {
-                    let paint = match self.scene.key(i).1 {
-                        Some(extent) if !entry.bounds.paint.has_area() => {
-                            extent.inflate(self.scene.reach(i))
-                        }
-                        _ => entry.bounds.paint,
-                    };
+                for i in record_start..self.scene.paint_order.len() {
+                    let paint = self.entry_content(i);
                     let paint = match &into_pass {
                         Some(m) if paint.has_area() => paint.transform_bounds(m),
                         _ => paint,
@@ -4966,33 +4960,10 @@ impl Renderer {
                 Some(idx) => PassTarget::Offscreen(idx as usize),
             };
             let origin = entry.context.origin;
-            // Cull an offscreen child whose world paint bounds fall fully outside
-            // its pass's tight ROI — only possible when the clip excluded it, so
-            // its scissor would draw nothing. The composite has no
-            // offscreen target, so it is never culled here.
-            if let PassTarget::Offscreen(idx) = target {
-                let paint = entry.bounds.paint;
-                // A zero-area paint bound means "bounds not computed" (path /
-                // mesh / glyph carry a default), not "outside the ROI"; only
-                // cull a primitive that has real bounds and misses the ROI.
-                if paint.w > 0.0 && paint.h > 0.0 {
-                    let pass = &self.offscreen_passes[idx];
-                    // The bounds lie where the child's own root paints; one
-                    // placed apart from the pass's carries them into its space.
-                    let here = self.transforms.place(entry.context.space.slot);
-                    let base = self.transforms.place(pass.slot);
-                    let paint = if here == base {
-                        paint
-                    } else {
-                        paint.transform_bounds(&here.then(&base.inverse()))
-                    };
-                    let hit = paint.intersect(pass.rect);
-                    if hit.w <= 0.0 || hit.h <= 0.0 {
-                        self.culled_this_frame += 1;
-                        self.lowered.push(patch::NOT_LOWERED);
-                        continue;
-                    }
-                }
+            if self.outside_its_pass(entry) {
+                self.culled_this_frame += 1;
+                self.lowered.push(patch::NOT_LOWERED);
+                continue;
             }
             if self.program_draw_unseen(entry) {
                 self.culled_this_frame += 1;
@@ -5059,6 +5030,45 @@ impl Renderer {
 
         self.scene.paint_order = record;
         self.plan_draws();
+    }
+
+    /// Whether `entry`, drawn into an offscreen pass, lies outside the
+    /// pass's tight ROI — only possible when the clip excluded it, so its
+    /// scissor would draw nothing. A composite has no offscreen target, so
+    /// it is never outside here.
+    /// What paint-order entry `i` covers in its root's space, as an offscreen
+    /// pass's region gathers it: its recorded paint bounds, or for a path, mesh
+    /// or glyph run, which records none, its retained extent.
+    pub(super) fn entry_content(&self, i: usize) -> Rect {
+        let entry = &self.scene.paint_order[i];
+        match self.scene.key(i).1 {
+            Some(extent) if !entry.bounds.paint.has_area() => extent.inflate(self.scene.reach(i)),
+            _ => entry.bounds.paint,
+        }
+    }
+
+    pub(super) fn outside_its_pass(&self, entry: &PaintEntry) -> bool {
+        let Some(idx) = entry.context.offscreen else {
+            return false;
+        };
+        let paint = entry.bounds.paint;
+        // A zero-area paint bound means "bounds not computed" (path / mesh /
+        // glyph carry a default), not "outside the ROI".
+        if paint.w <= 0.0 || paint.h <= 0.0 {
+            return false;
+        }
+        let pass = &self.offscreen_passes[idx as usize];
+        // The bounds lie where the child's own root paints; one placed apart
+        // from the pass's carries them into its space.
+        let here = self.transforms.place(entry.context.space.slot);
+        let base = self.transforms.place(pass.slot);
+        let paint = if here == base {
+            paint
+        } else {
+            paint.transform_bounds(&here.then(&base.inverse()))
+        };
+        let hit = paint.intersect(pass.rect);
+        hit.w <= 0.0 || hit.h <= 0.0
     }
 
     /// Whether `entry` is a user-program draw on the surface showing none of
@@ -5293,12 +5303,9 @@ impl Renderer {
                     .last()
                     .is_some_and(|prev| joins(&prev.batch_item(), &segment.batch_item()));
                 let pos = [e.rect_pos[0] - origin[0], e.rect_pos[1] - origin[1]];
-                let Some(start) =
-                    self.programs
-                        .push(e.program, extends, &e.params, pos, e.rect_size)
-                else {
-                    return None;
-                };
+                let start = self
+                    .programs
+                    .push(e.program, extends, &e.params, pos, e.rect_size)?;
                 self.merge_or_push(Segment { start, ..segment });
             }
             StoreRef::AnalyticShadow(id) => {
@@ -5436,10 +5443,7 @@ impl Renderer {
                         [self.offscreen_passes[pass].program.unwrap() as usize]
                         .draw
                         .params;
-                    let Some(start) = self.programs.push(program, extends, params, pos, size)
-                    else {
-                        return None;
-                    };
+                    let start = self.programs.push(program, extends, params, pos, size)?;
                     self.merge_or_push(Segment { start, ..segment });
                     return None;
                 }
@@ -7061,6 +7065,8 @@ impl Renderer {
             viewport: [0.0, 0.0],
             used: [0, 0],
             rect: world_clip,
+            clip: world_clip,
+            keep: world_clip,
             opacity,
             color: None,
             blend,
@@ -7155,6 +7161,8 @@ impl Renderer {
         pass.viewport = viewport;
         pass.used = [width, height];
         pass.rect = roi;
+        pass.clip = entry.clip;
+        pass.keep = entry.clip.intersect(seen);
 
         // Repatch this pass's recorded children to the ROI top-left origin, and
         // recompute each texture-local clip from the world clip (preserving an

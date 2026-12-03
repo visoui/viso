@@ -326,10 +326,17 @@ fn close(kind: SegmentKind, a: &[u8], b: &[u8]) -> bool {
     if kind != SegmentKind::Mesh || a.len() != b.len() {
         return a == b;
     }
-    let float = |c: &[u8]| f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-    a.chunks_exact(4)
-        .zip(b.chunks_exact(4))
-        .all(|(x, y)| (float(x) - float(y)).abs() <= 1e-3 * float(x).abs().max(1.0))
+    let floats = |c: &[u8]| {
+        c.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&w| f32::from_le_bytes(w))
+            .collect::<Vec<_>>()
+    };
+    floats(a)
+        .iter()
+        .zip(floats(b))
+        .all(|(x, y)| (x - y).abs() <= 1e-3 * x.abs().max(1.0))
 }
 
 /// What `r` draws, draw by draw.
@@ -462,21 +469,39 @@ fn keyed_apart(store: StoreRef) -> bool {
 /// paint rects of draws keyed so, which follow rounding.
 fn keyed(r: &Renderer) -> super::present::Snapshot {
     let (mut keys, draw_of, mut draws, mut passes) = r.present.snapshot();
-    for (i, e) in r.scene.paint_order.iter().enumerate() {
+    let order = &r.scene.paint_order;
+    for (i, e) in order.iter().enumerate() {
         if !keyed_apart(e.store) || i >= keys.len() {
             continue;
         }
-        keys[i] = 0;
-        match e.context.offscreen {
-            Some(pass) => {
-                if let Some(sum) = passes[0].get_mut(pass as usize) {
-                    *sum = 0;
+        // Its key, and every key it reaches through the passes around it.
+        let mut at = i;
+        loop {
+            keys[at] = 0;
+            match order[at].context.offscreen {
+                Some(pass) => {
+                    let pass = pass as usize;
+                    if let Some(sum) = passes[0].get_mut(pass) {
+                        *sum = 0;
+                    }
+                    match passes[2].get(pass).map(|&c| c as usize) {
+                        Some(c) if c < keys.len() => at = c,
+                        _ => break,
+                    }
                 }
-            }
-            None => {
-                if let Some(d) = draw_of.get(i).and_then(|&d| draws.get_mut(d as usize)) {
-                    d.0 = 0;
-                    d.1 = Rect::new(d.1.x.round(), d.1.y.round(), d.1.w.round(), d.1.h.round());
+                None => {
+                    if let Some(d) = draw_of.get(at).and_then(|&d| draws.get_mut(d as usize)) {
+                        d.0 = 0;
+                        if at == i {
+                            d.1 = Rect::new(
+                                d.1.x.round(),
+                                d.1.y.round(),
+                                d.1.w.round(),
+                                d.1.h.round(),
+                            );
+                        }
+                    }
+                    break;
                 }
             }
         }

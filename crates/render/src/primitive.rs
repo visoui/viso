@@ -3178,6 +3178,23 @@ impl From<ColorEffect> for Primitive {
 }
 
 impl Primitive {
+    /// Whether it annotates the layer it follows rather than drawing: a color
+    /// effect, blend, rounded clip, isolation, snapshot, projection, program
+    /// or filter, read as how the layer is drawn.
+    pub(crate) fn is_layer_marker(&self) -> bool {
+        matches!(
+            self,
+            Primitive::ColorEffect(_)
+                | Primitive::Blend(_)
+                | Primitive::ClipCorners(_)
+                | Primitive::Isolate
+                | Primitive::Snapshot
+                | Primitive::Project(_)
+                | Primitive::LayerProgram(_)
+                | Primitive::LayerFilter(_)
+        )
+    }
+
     /// Whether it draws a color an sRGB surface cannot show: a channel
     /// below 0 (a color outside sRGB's gamut, as linear sRGB holds a Display
     /// P3 one) or past 1 (light past SDR white). A frame holding one asks for

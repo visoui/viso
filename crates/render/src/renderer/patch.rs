@@ -135,8 +135,8 @@ impl Renderer {
     /// Returns `false`, having changed nothing, when the rewrite is neither a
     /// patch nor a splice — the stream changed length, a layer changed how it
     /// draws, a leaf that does not fit lies inside a folded group or an
-    /// offscreen pass, or the frame captures a backdrop. Upload the stream
-    /// whole then.
+    /// offscreen pass, a rounded clip's children change whether they keep to
+    /// it, or the frame captures a backdrop. Upload the stream whole then.
     pub fn patch<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -187,6 +187,20 @@ impl Renderer {
         if !self.edits_for(primitives, changed, &mut edits) {
             self.edits = edits;
             return self.splice_rewrites(backend, primitives, changed);
+        }
+        // A rounded clip rounds in its pass only the children that keep to it.
+        let shaped = changed.iter().filter(|&&i| {
+            matches!(
+                primitives[i as usize],
+                Primitive::Quad(_)
+                    | Primitive::AnalyticRRect(_)
+                    | Primitive::Image(_)
+                    | Primitive::Gradient(_)
+            )
+        });
+        if !self.rounds_hold(primitives, shaped.map(|&i| i..i + 1), |i| i as usize) {
+            self.edits = edits;
+            return false;
         }
         self.scene.ingest_stats.dirty_primitives = 0;
         self.scene.ingest_stats.path_tessellations = 0;
@@ -279,10 +293,10 @@ impl Renderer {
                     None => continue,
                 },
             };
-            if !self.replace_mesh(backend, index, &mut meshes) {
-                if let Some(slot) = self.relower(index) {
-                    slots.push(slot);
-                }
+            if !self.replace_mesh(backend, index, &mut meshes)
+                && let Some(slot) = self.relower(index)
+            {
+                slots.push(slot);
             }
             if grows {
                 self.grow_cover(index, &mut segment);
@@ -1124,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_in_a_translucent_layer_recolors_in_place_and_does_not_move() {
+    fn a_mesh_in_a_translucent_layer_recolors_in_place_and_moves_within_its_pass() {
         let scene = |t: f32, dx: f32| {
             vec![
                 quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
@@ -1140,11 +1154,18 @@ mod tests {
             "the layer is a pass"
         );
         assert_eq!(patched.present(), whole.present(), "the same pixels");
+        // Moved, it is spliced into its pass while it keeps to its region.
+        let (mut moved, mut whole) = (Gpu::new(), Gpu::new());
+        moved.upload(&scene(0.2, 0.0));
+        assert!(moved.patch(&scene(0.2, 4.0), &[3]), "a splice");
+        whole.upload(&scene(0.2, 4.0));
+        same_scene(&moved.r, &whole.r);
+        assert_eq!(moved.present(), whole.present(), "the same pixels");
         let mut gpu = Gpu::new();
         gpu.upload(&scene(0.2, 0.0));
         assert!(
-            !gpu.patch(&scene(0.2, 4.0), &[3]),
-            "a new box under a layer"
+            !gpu.patch(&scene(0.2, 30.0), &[3]),
+            "past the region its pass was sized to"
         );
     }
 
@@ -1640,12 +1661,12 @@ mod tests {
         after.push(quad(rect(0.0, 0.0, 4.0, 4.0), rgba(0.2, 1.0)));
         gpu.upload(&before);
         assert!(!gpu.patch(&after, &[1]), "another length");
-        // A leaf that no longer fits, inside a folded group.
+        // A leaf that no longer fits, over its neighbor in a folded group.
         let group = folded(0.5, 0.2);
         let mut after = group.clone();
-        after[2] = quad(rect(0.0, 0.0, 44.0, 40.0), rgba(0.2, 1.0));
+        after[2] = quad(rect(0.0, 0.0, 60.0, 40.0), rgba(0.2, 1.0));
         gpu.upload(&group);
-        assert!(!gpu.patch(&after, &[2]), "inside a folded group");
+        assert!(!gpu.patch(&after, &[2]), "the group no longer folds");
         // A frame capturing a backdrop.
         let frosted = vec![
             quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
@@ -1668,10 +1689,10 @@ mod tests {
     fn a_refused_patch_changes_nothing() {
         let mut patched = Gpu::new();
         let mut whole = Gpu::new();
-        // One child of a folded group recolored, the other grown.
+        // One child of a folded group recolored, the other grown over it.
         let before = folded(0.5, 0.2);
         let mut after = folded(0.5, 0.9);
-        after[3] = quad(rect(50.0, 0.0, 44.0, 40.0), rgba(0.4, 1.0));
+        after[3] = quad(rect(30.0, 0.0, 44.0, 40.0), rgba(0.4, 1.0));
         patched.upload(&before);
         whole.upload(&before);
         assert!(!patched.patch(&after, &[2, 3]));

@@ -606,33 +606,53 @@ impl Renderer {
     }
 
     /// Bring the surface draws to a splice that replaced the `removed`
-    /// paint-order entries from `at`, leaves drawn into the surface pass,
-    /// with the `added` ones now there: those are keyed and drawn, every
-    /// other draw keeps its key, and the entries after them move.
-    pub(super) fn splice_surface_draws(&mut self, at: usize, removed: usize, added: usize) {
+    /// paint-order entries from `at`, leaves drawn into offscreen pass `pass`
+    /// or for `None` the surface pass, with the `added` ones now there: those
+    /// are keyed, and drawn when on the surface, every other draw keeps its
+    /// key, and the entries after them move. A pass's content sums its
+    /// entries again and re-keys its composite.
+    pub(super) fn splice_surface_draws(
+        &mut self,
+        at: usize,
+        removed: usize,
+        added: usize,
+        pass: Option<u32>,
+    ) {
         let (keying, p) = self.keying();
         let shift = added as i64 - removed as i64;
-        let first = p.draw_of[at..]
-            .iter()
-            .copied()
-            .find(|&d| d != NONE)
-            .map_or(p.draws.len(), |d| d as usize);
         p.keys
             .splice(at..at + removed, std::iter::repeat_n(0, added));
         for i in at..at + added {
             p.keys[i] = keying.draw_key(p, i);
         }
-        let keys = &p.keys;
-        p.draws.splice(
-            first..first + removed,
-            (at..at + added).map(|i| keying.surface_draw(i, keys[i])),
-        );
-        p.draw_of
-            .splice(at..at + removed, (first..first + added).map(|d| d as u32));
-        if p.placed.is_some() {
-            p.stage(keying.transforms, first, removed, added);
+        if pass.is_none() {
+            let first = p.draw_of[at..]
+                .iter()
+                .copied()
+                .find(|&d| d != NONE)
+                .map_or(p.draws.len(), |d| d as usize);
+            let keys = &p.keys;
+            p.draws.splice(
+                first..first + removed,
+                (at..at + added).map(|i| keying.surface_draw(i, keys[i])),
+            );
+            p.draw_of
+                .splice(at..at + removed, (first..first + added).map(|d| d as u32));
+            if p.placed.is_some() {
+                p.stage(keying.transforms, first, removed, added);
+            } else {
+                p.restaged.clear();
+            }
+            if shift != 0 {
+                for d in &mut p.draw_of[at + added..] {
+                    if *d != NONE {
+                        *d = (i64::from(*d) + shift) as u32;
+                    }
+                }
+            }
         } else {
-            p.restaged.clear();
+            p.draw_of
+                .splice(at..at + removed, std::iter::repeat_n(NONE, added));
         }
         if shift != 0 {
             let end = (at + removed) as i64;
@@ -641,13 +661,36 @@ impl Renderer {
                     *i = (i64::from(*i) + shift) as u32;
                 }
             };
-            for d in &mut p.draw_of[at + added..] {
-                if *d != NONE {
-                    *d = (i64::from(*d) + shift) as u32;
-                }
-            }
             p.pass_firsts.iter_mut().for_each(moved);
             p.composite_of.iter_mut().for_each(moved);
+        }
+        let Some(pass) = pass.map(|pass| pass as usize) else {
+            return;
+        };
+        let composite = p.composite_of[pass];
+        let from = match p.pass_firsts[pass] {
+            NONE => at,
+            first => at.min(first as usize),
+        };
+        let to = match composite {
+            NONE => p.keys.len(),
+            c => c as usize,
+        };
+        let order = &keying.scene.paint_order;
+        let mut first = NONE;
+        let mut sum = 0u64;
+        for i in from..to {
+            if order[i].context.offscreen == Some(pass as u32) {
+                if first == NONE {
+                    first = i as u32;
+                }
+                sum = sum.wrapping_add(pass_term(p.keys[i], i as u32 - first));
+            }
+        }
+        p.pass_firsts[pass] = first;
+        p.pass_sums[pass] = sum;
+        if composite != NONE {
+            self.rekey(composite as usize);
         }
     }
 

@@ -10,10 +10,12 @@
 //! ingested.
 //!
 //! A run may only cross leaves — quads, analytic shapes and shadows, images,
-//! glyph runs, meshes, line meshes and paths tessellated in their color —
-//! drawn into the surface pass outside any folded group: what
-//! opens a layer, a transform root or a capture, or decides how a layer is
-//! drawn, is not spliced. The caller uploads the stream whole then.
+//! glyph runs, meshes, line meshes and paths tessellated in their color:
+//! what opens a layer, a transform root or a capture is not spliced. A run
+//! may lie in a folded group while its children stay provably apart, and in
+//! an offscreen layer while the region its content covers stays the one its
+//! target was sized to; a blurred, filtered or erasing layer is not spliced
+//! into. The caller uploads the stream whole then.
 //!
 //! Lowering splices too. A draw reads its instances wherever its segment
 //! points, so the inserted leaves are lowered at the tail of each family's
@@ -31,12 +33,18 @@ use std::ops::Range;
 use viso_gpu::GpuBackend;
 
 use super::patch::NOT_LOWERED;
-use super::{PassTarget, Renderer, Segment, SegmentKind};
+use super::{
+    LayerDrawn, OffscreenPass, PassTarget, Renderer, RoundMask, Segment, SegmentKind,
+    keeps_to_a_round_clip, scan_layer_subtree,
+};
 use crate::batch::joins;
+use crate::effect_plan::{LayerPlan, LayerRequest, plan_layer};
 use crate::primitive::Primitive;
+use crate::primitive::Rect;
 use crate::scene::EmitContext;
 use crate::scene::bounds::Bounds;
 use crate::scene::splice::{Draw, Inserted};
+use crate::scene::store::{Spread, line_spread, mesh_spread};
 
 /// A segment beside a spliced run is lowered again with it while it draws
 /// at most this many instances; a longer one is cut where the run meets it.
@@ -85,6 +93,31 @@ fn draws_leaves(kind: SegmentKind) -> bool {
             | SegmentKind::Mesh
             | SegmentKind::Lines { .. }
     )
+}
+
+/// Where old stream index `source`, opening a layer around or after the
+/// runs `splices` cross, lies once they are spliced: the runs before it move
+/// it, the ones it opens around do not.
+fn moved_by(splices: &[Splice], source: u32) -> usize {
+    let mut before = 0i64;
+    let mut shift = 0i64;
+    for s in splices {
+        let at = i64::from(s.at) - before;
+        if at + i64::from(s.removed) <= i64::from(source) {
+            shift += s.shift();
+        }
+        before += s.shift();
+    }
+    (i64::from(source) + shift) as usize
+}
+
+/// The pass a run drawn into offscreen pass `pass` lowers into, the
+/// surface's for `None`.
+fn target_of(pass: Option<u32>) -> PassTarget {
+    match pass {
+        None => PassTarget::Main,
+        Some(pass) => PassTarget::Offscreen(pass as usize),
+    }
 }
 
 /// Whether a segment of `kind` draws instances from a leaf family's
@@ -154,17 +187,25 @@ impl Renderer {
     /// lowered, uploaded and keyed for damage as an upload would.
     ///
     /// Returns `false`, having changed nothing, when a run crosses anything
-    /// but leaves drawn straight into the surface pass outside a folded group,
-    /// or the frame captures a backdrop. Upload the stream whole then.
+    /// but leaves, when a folded group it lies in would no longer fold, when an
+    /// offscreen layer it lies in is blurred, filtered or erasing, or would
+    /// change the region it draws, or when the frame captures a
+    /// backdrop. Upload the stream whole then.
     pub fn splice<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         primitives: &[Primitive],
         splices: &[Splice],
     ) -> bool {
-        if self.stream_stale || !self.splices(primitives, splices) {
+        if self.stream_stale {
             return false;
         }
+        // Entries move: keys left stale cannot be found again after. The runs
+        // are checked against the content the keys hold.
+        self.refresh_keys();
+        let Some(requests) = self.splices(primitives, splices) else {
+            return false;
+        };
         let inserted = || {
             splices
                 .iter()
@@ -176,8 +217,6 @@ impl Renderer {
             return false;
         }
         self.extended |= extends || inserted().any(|p| self.light_of(p).is_some());
-        // Entries move: keys left stale cannot be found again after.
-        self.refresh_keys();
         for s in splices {
             self.place_scenes(
                 backend,
@@ -204,7 +243,7 @@ impl Renderer {
         for s in splices.iter().rev() {
             before -= s.shift();
             let old = (i64::from(s.at) - before) as u32;
-            let context = self.context_before(old);
+            let context = self.spliced_context(old);
             new.clear();
             glyphs.clear();
             meshes.clear();
@@ -270,10 +309,17 @@ impl Renderer {
                 .splice_slots(false, l.at, l.removed, l.added);
             in_place = in_place
                 && self
-                    .lower_run(backend, from, to - from, new.len())
+                    .lower_run(backend, from, to - from, new.len(), context.offscreen)
                     .is_some();
-            self.splice_surface_draws(from, to - from, new.len());
+            self.splice_surface_draws(from, to - from, new.len(), context.offscreen);
             self.shift_marks(old + s.removed, s.shift());
+        }
+        for (at, request, plan) in requests {
+            let eliminated = |plan: &LayerPlan| u32::from(!plan.eliminated.is_empty());
+            self.layers_eliminated =
+                self.layers_eliminated + eliminated(&plan) - eliminated(&self.layer_plans[at]);
+            self.layers[at].request = request;
+            self.layer_plans[at] = plan;
         }
         self.spliced = new;
         self.spliced_glyphs = glyphs;
@@ -387,6 +433,7 @@ impl Renderer {
         at: usize,
         removed: usize,
         added: usize,
+        pass: Option<u32>,
     ) -> Option<()> {
         let firsts = &self.segment_entries;
         let entries = self.lowered.len();
@@ -405,7 +452,7 @@ impl Renderer {
                 true => self.cut(s, at..entry_end(s))?,
                 false => None,
             };
-            if self.relowers(s, firsts[s] as usize..at) {
+            if self.relowers(s, firsts[s] as usize..at, pass) {
                 (x, a) = (s, firsts[s] as usize);
             } else if let Some(c) = cut {
                 let seg = self.segments[s];
@@ -421,7 +468,7 @@ impl Renderer {
             Some(s) => {
                 let cut = self.cut(s, end..entry_end(s))?;
                 y = s + 1;
-                if self.relowers(s, moved(end)..moved(entry_end(s))) {
+                if self.relowers(s, moved(end)..moved(entry_end(s)), pass) {
                     b = moved(entry_end(s));
                 } else if let Some(c) = cut {
                     let seg = self.segments[s];
@@ -434,7 +481,7 @@ impl Renderer {
             }
             None => {
                 if after < self.segments.len()
-                    && self.relowers(after, moved(end)..moved(entry_end(after)))
+                    && self.relowers(after, moved(end)..moved(entry_end(after)), pass)
                 {
                     (y, b) = (after + 1, moved(entry_end(after)));
                 }
@@ -448,6 +495,10 @@ impl Renderer {
         std::mem::swap(&mut self.segments, &mut l.run);
         let order = std::mem::take(&mut self.scene.paint_order);
         for (i, entry) in order.iter().enumerate().take(b).skip(a) {
+            if self.outside_its_pass(entry) {
+                l.cursors.push(NOT_LOWERED);
+                continue;
+            }
             l.cursors.push(self.lowering_cursor(entry.store));
             let opened = self.segments.len();
             let context = entry.context;
@@ -455,7 +506,7 @@ impl Renderer {
                 backend,
                 entry,
                 context.clip,
-                PassTarget::Main,
+                target_of(context.offscreen),
                 context.origin,
                 i,
             ) {
@@ -525,30 +576,213 @@ impl Renderer {
     }
 
     /// Whether segment `s` may be lowered again over the paint-order
-    /// entries `entries`: it is short, drawn into the surface pass, and every
-    /// one of them is a leaf there.
-    fn relowers(&self, s: usize, entries: Range<usize>) -> bool {
+    /// entries `entries`: it is short, drawn into the run's pass `pass` (the
+    /// surface's for `None`), and every one of them is a leaf there.
+    fn relowers(&self, s: usize, entries: Range<usize>, pass: Option<u32>) -> bool {
         let seg = &self.segments[s];
         seg.count <= RELOWER
-            && seg.target == PassTarget::Main
+            && seg.target == target_of(pass)
             && draws_leaves(seg.kind)
             && self.scene.paint_order[entries]
                 .iter()
-                .all(|e| is_leaf_entry(e.store) && e.context.offscreen.is_none())
+                .all(|e| is_leaf_entry(e.store) && e.context.offscreen == pass)
+    }
+
+    /// The context leaves spliced in at old stream index `at` are drawn
+    /// under: the one the last mark before it left, with an offscreen pass's
+    /// origin and clip as its target lies.
+    fn spliced_context(&self, at: u32) -> EmitContext {
+        let mut context = self.context_before(at);
+        if let Some(pass) = context.offscreen {
+            let OffscreenPass { rect, clip, .. } = self.offscreen_passes[pass as usize];
+            context.origin = [rect.x, rect.y];
+            context.clip = context
+                .clip
+                .map(|_| Rect::new(clip.x - rect.x, clip.y - rect.y, clip.w, clip.h));
+        }
+        context
+    }
+
+    /// Whether offscreen pass `pass` may take the run at old stream indices
+    /// `old..old + removed`, drawn under `context`: the pass draws a region of
+    /// its own that nothing spreads (a blur, a filter) or erases by, and the
+    /// run lies straight in it, in its root, under no clip or fold of a layer
+    /// inside it.
+    fn pass_takes(&self, pass: u32, context: &EmitContext, old: u32, removed: u32) -> bool {
+        let p = &self.offscreen_passes[pass as usize];
+        if p.base.is_none()
+            || p.erase.is_some()
+            || p.blurs[0] != p.blurs[1]
+            || p.filters[0] != p.filters[1]
+            || context.space.slot != p.slot
+        {
+            return false;
+        }
+        let Some(at) = self.layer_around(old, removed) else {
+            return false;
+        };
+        let layer = &self.layers[at];
+        layer.drawn == LayerDrawn::Offscreen(pass as usize)
+            && self.layers[at + 1..]
+                .iter()
+                .take_while(|r| r.source < layer.end)
+                .all(|r| matches!(r.drawn, LayerDrawn::Offscreen(_)))
+    }
+
+    /// The innermost layer around the old stream indices `old..old +
+    /// removed`, by its index in `layers`.
+    fn layer_around(&self, old: u32, removed: u32) -> Option<usize> {
+        let opened = self.layers.partition_point(|r| r.source < old);
+        (0..opened)
+            .rev()
+            .find(|&i| self.layers[i].end >= old + removed)
+    }
+
+    /// Whether offscreen pass `pass` keeps its region once `runs` — each run's
+    /// pass, old stream index, splice and the fold its leaves draw with,
+    /// ascending — splice into it: what its content then covers, gathered as
+    /// a whole upload gathers it, snaps to the region it has, so its target,
+    /// origin and composite hold.
+    fn keeps_region(
+        &self,
+        pass: u32,
+        primitives: &[Primitive],
+        runs: &[(u32, u32, Splice, f32)],
+    ) -> bool {
+        let p = &self.offscreen_passes[pass as usize];
+        let Some(layer) = self
+            .layers
+            .iter()
+            .find(|r| r.drawn == LayerDrawn::Offscreen(pass as usize))
+        else {
+            return false;
+        };
+        let order = &self.scene.paint_order;
+        let lo = order.partition_point(|e| e.source < layer.source);
+        let hi = order.partition_point(|e| e.source <= layer.end);
+        let base = self.transforms.place(p.slot);
+        let mut union = Rect::ZERO;
+        let mut next = 0;
+        let insert = |union: &mut Rect, &(_, _, s, fold): &(u32, u32, Splice, f32)| {
+            for prim in &primitives[s.at as usize..(s.at + s.inserted) as usize] {
+                match self.leaf_content(prim, fold) {
+                    Some(paint) => *union = union.accumulate(paint),
+                    None => return false,
+                }
+            }
+            true
+        };
+        for (i, e) in order.iter().enumerate().take(hi).skip(lo) {
+            while let Some(run) = runs.get(next).filter(|r| r.1 <= e.source) {
+                if !insert(&mut union, run) {
+                    return false;
+                }
+                next += 1;
+            }
+            if e.context.offscreen != Some(pass)
+                || runs
+                    .iter()
+                    .any(|&(_, old, s, _)| (old..old + s.removed).contains(&e.source))
+            {
+                continue;
+            }
+            let paint = self.entry_content(i);
+            let here = self.transforms.place(e.context.space.slot);
+            let paint = if here != base && paint.has_area() {
+                paint.transform_bounds(&here.then(&base.inverse()))
+            } else {
+                paint
+            };
+            union = union.accumulate(paint);
+        }
+        if !runs[next..].iter().all(|run| insert(&mut union, run)) {
+            return false;
+        }
+        self.snap(union.intersect(p.keep)) == p.rect
+    }
+
+    /// What leaf `prim`, drawn with fold `fold`, covers once it is ingested,
+    /// as [`entry_content`](Renderer::entry_content) reads it: `None` for a
+    /// path, whose extent its tessellation decides.
+    fn leaf_content(&self, prim: &Primitive, fold: f32) -> Option<Rect> {
+        let spread = |s: Option<Spread>, place: crate::primitive::MeshPlace| {
+            s.map_or(Rect::ZERO, |s| {
+                s.placed(place).inflate(s.reach * std::f32::consts::SQRT_2)
+            })
+        };
+        Some(match prim {
+            Primitive::GlyphRun(run) => run
+                .instances()
+                .map(|g| g.bounds())
+                .reduce(Rect::union)
+                .unwrap_or(Rect::ZERO),
+            Primitive::Mesh(mesh) => spread(mesh_spread(&mesh.vertices), mesh.place),
+            Primitive::Lines(lines) => {
+                spread(line_spread(&lines.vertices), lines.frame.then(lines.place))
+            }
+            Primitive::Path(_) => return None,
+            _ => self
+                .leaf_instance(prim, fold)
+                .map_or(Rect::ZERO, |(_, bounds)| bounds.paint),
+        })
+    }
+
+    /// The request the innermost layer around the old stream indices
+    /// `old..old + removed` makes once `splices` — the runs before this one,
+    /// and this one — bring the stream to `primitives`, and the planner's
+    /// verdict on it, by the layer's index in `layers`: `None` when the
+    /// planner would draw the layer otherwise.
+    fn replans(
+        &self,
+        primitives: &[Primitive],
+        splices: &[Splice],
+        old: u32,
+        removed: u32,
+    ) -> Option<(usize, LayerRequest, LayerPlan)> {
+        let at = self.layer_around(old, removed)?;
+        let layer = &self.layers[at];
+        // An opaque layer's children decide only whether its rounded clip
+        // rounds them in its parent's pass ([`Renderer::rounds_hold`]).
+        if layer.layer.opacity >= 1.0 {
+            return Some((at, layer.request, self.layer_plans[at]));
+        }
+        let source = moved_by(splices, layer.source);
+        if !matches!(primitives.get(source), Some(Primitive::Layer(_))) {
+            return None;
+        }
+        let facts = scan_layer_subtree(primitives, source);
+        let request = LayerRequest {
+            overlap: facts.overlap,
+            analytic_shadow: facts.analytic_shadow,
+            ..layer.request
+        };
+        let (plan, was) = (plan_layer(&request), self.layer_plans[at]);
+        (plan.surviving == was.surviving
+            && plan.fold_opacity.to_bits() == was.fold_opacity.to_bits())
+        .then_some((at, request, plan))
     }
 
     /// Whether `splices` bring the stream last uploaded to `primitives` by
-    /// crossing leaves alone.
-    fn splices(&self, primitives: &[Primitive], splices: &[Splice]) -> bool {
+    /// crossing leaves alone, each layer they lie in drawn as it was: then
+    /// what those layers request of the planner, by their index in `layers`.
+    fn splices(
+        &self,
+        primitives: &[Primitive],
+        splices: &[Splice],
+    ) -> Option<Vec<(usize, LayerRequest, LayerPlan)>> {
         if !self.backdrop_captures.is_empty() {
-            return false;
+            return None;
         }
+        let mut requests = Vec::new();
         let mut len = self.stream_len as i64;
         let mut end = 0;
         let mut before = 0;
-        for s in splices {
+        // The runs spliced into offscreen passes: each one's pass, old index,
+        // splice and fold.
+        let mut passes: Vec<(u32, u32, Splice, f32)> = Vec::new();
+        for (k, s) in splices.iter().enumerate() {
             if s.at < end {
-                return false;
+                return None;
             }
             end = s.at + s.inserted;
             len += s.shift();
@@ -560,20 +794,93 @@ impl Renderer {
                 .get(mark)
                 .is_some_and(|&(at, _)| at < old + s.removed)
             {
-                return false;
+                return None;
             }
-            let context = self.context_before(old);
-            if context.offscreen.is_some() || context.fold.to_bits() != 1.0f32.to_bits() {
-                return false;
-            }
-            let Some(run) = primitives.get(s.at as usize..end as usize) else {
-                return false;
-            };
+            let context = self.spliced_context(old);
+            let run = primitives.get(s.at as usize..end as usize)?;
             if !run.iter().all(|p| self.is_leaf(p)) {
-                return false;
+                return None;
+            }
+            if self.layer_around(old, s.removed).is_some() {
+                requests.push(self.replans(primitives, &splices[..=k], old, s.removed)?);
+            }
+            if let Some(pass) = context.offscreen {
+                if !self.pass_takes(pass, &context, old, s.removed) {
+                    return None;
+                }
+                passes.push((pass, old, *s, context.fold));
             }
         }
-        len == primitives.len() as i64
+        if len != primitives.len() as i64 {
+            return None;
+        }
+        let mut before = 0;
+        let spans = splices.iter().map(|s| {
+            let old = (i64::from(s.at) - before) as u32;
+            before += s.shift();
+            old..old + s.removed
+        });
+        if !self.rounds_hold(primitives, spans, |source| moved_by(splices, source)) {
+            return None;
+        }
+        // Stable: each pass's runs stay ascending.
+        passes.sort_by_key(|&(pass, ..)| pass);
+        passes
+            .chunk_by(|a, b| a.0 == b.0)
+            .all(|runs| self.keeps_region(runs[0].0, primitives, runs))
+            .then_some(requests)
+    }
+
+    /// Whether the rounded clips of opaque layers around the old stream
+    /// spans `touched` draw as they did once the stream is `primitives`,
+    /// `new` taking a layer's old index to its index there: one rounding its
+    /// children in its parent's pass while they keep to it, one drawn
+    /// through a pass and its mask while they do not. Each is checked once.
+    pub(super) fn rounds_hold(
+        &self,
+        primitives: &[Primitive],
+        touched: impl Iterator<Item = Range<u32>>,
+        new: impl Fn(u32) -> usize,
+    ) -> bool {
+        let mut rounded: Option<Vec<(usize, RoundMask, bool)>> = None;
+        for span in touched {
+            let rounded = rounded.get_or_insert_with(|| {
+                self.layers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.layer.opacity >= 1.0)
+                    .filter_map(|(at, r)| {
+                        let radius = primitives
+                            .get(new(r.source) + 1..)?
+                            .iter()
+                            .take_while(|p| p.is_layer_marker())
+                            .filter_map(|p| match p {
+                                Primitive::ClipCorners(corners) => Some(*corners),
+                                _ => None,
+                            })
+                            .last()
+                            .filter(|corners| !corners.is_sharp())?;
+                        let mask = RoundMask {
+                            rect: r.layer.clip,
+                            radius,
+                        };
+                        Some((at, mask, false))
+                    })
+                    .collect()
+            });
+            for (at, mask, checked) in rounded.iter_mut() {
+                let r = &self.layers[*at];
+                if *checked || r.source >= span.start || r.end < span.end {
+                    continue;
+                }
+                *checked = true;
+                let keeps = keeps_to_a_round_clip(primitives, new(r.source), *mask);
+                if keeps == r.request.complex_mask {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The context of a leaf at old stream index `at`: the one the last mark
@@ -735,7 +1042,7 @@ mod tests {
     fn meshes_and_line_meshes_splice_in_and_out() {
         let mut gpu = Gpu::new();
         let t = gpu.texture();
-        let icons = vec![
+        let icons = [
             disc(30.0, 30.0, 10, rgba(0.6, 1.0)),
             line(50.0, 7, rgba(0.3, 1.0)),
             disc(60.0, 30.0, 5, rgba(0.2, 0.8)),
@@ -812,18 +1119,6 @@ mod tests {
         // A length the runs do not account for, and runs out of order.
         refused(&mut gpu, &before, &before, &[at(3, 1, 0)]);
         refused(&mut gpu, &before, &before, &[at(5, 1, 1), at(3, 1, 1)]);
-        // Inside a translucent layer, isolated or folded.
-        for (opacity, overlap) in [(0.5, 20.0), (0.5, 50.0)] {
-            let group = vec![
-                layer(rect(0.0, 0.0, 100.0, 40.0), opacity),
-                quad(rect(0.0, 0.0, 40.0, 40.0), rgba(0.2, 1.0)),
-                quad(rect(overlap, 0.0, 40.0, 40.0), rgba(0.4, 1.0)),
-                Primitive::LayerEnd,
-            ];
-            let mut after = group.clone();
-            after[1] = quad(rect(0.0, 0.0, 40.0, 40.0), rgba(0.9, 1.0));
-            refused(&mut gpu, &group, &after, &[at(1, 1, 1)]);
-        }
         // A frame capturing a backdrop.
         let frosted = vec![
             quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
@@ -839,6 +1134,143 @@ mod tests {
         let mut after = frosted.clone();
         after.push(quad(rect(0.0, 0.0, 4.0, 4.0), rgba(0.2, 1.0)));
         refused(&mut gpu, &frosted, &after, &[at(4, 0, 1)]);
+    }
+
+    /// Uploads `before`, and the splice to `after` is refused, the frame as
+    /// it was.
+    #[track_caller]
+    fn refused(before: &[Primitive], after: &[Primitive], splices: &[Splice]) {
+        let mut gpu = Gpu::new();
+        let mut whole = Gpu::new();
+        gpu.upload(before);
+        whole.upload(before);
+        assert!(!gpu.splice(after, splices), "{splices:?} refused");
+        same_scene(&gpu.r, &whole.r);
+    }
+
+    /// A splice drawn as a whole upload draws it, and damages less than the
+    /// surface.
+    #[track_caller]
+    fn presents_alike(before: &[Primitive], after: &[Primitive], splices: &[Splice]) {
+        let mut kept = Gpu::new();
+        kept.upload(before);
+        kept.present();
+        kept.present();
+        assert!(kept.splice(after, splices), "{splices:?} a splice");
+        let shown = kept.present();
+        assert!(
+            matches!(kept.r.last_damage(), crate::damage::Region::Rects(_)),
+            "a partial redraw, not {:?}",
+            kept.r.last_damage()
+        );
+        let mut fresh = Gpu::new();
+        fresh.upload(after);
+        assert!(shown == fresh.present(), "pixel-identical to a fresh frame");
+    }
+
+    #[test]
+    fn a_folded_group_splices_while_its_children_stay_apart() {
+        // Two quads apart under a fade, the second `w` wide; a third child
+        // apart from both in `extra`.
+        let group = |w: f32, extra: bool| {
+            let mut out = vec![
+                quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.05, 1.0)),
+                layer(rect(0.0, 0.0, 100.0, 60.0), 0.5),
+                quad(rect(0.0, 0.0, 40.0, 40.0), rgba(0.2, 1.0)),
+                quad(rect(50.0, 0.0, w, 40.0), rgba(0.4, 1.0)),
+            ];
+            if extra {
+                out.push(quad(rect(0.0, 45.0, 30.0, 10.0), rgba(0.7, 1.0)));
+            }
+            out.push(Primitive::LayerEnd);
+            out
+        };
+        let (_, whole) = agree(&group(30.0, false), &group(45.0, false), &[at(3, 1, 1)]);
+        assert_eq!(whole.r.layers[0].drawn, LayerDrawn::Folded, "still folded");
+        agree(&group(30.0, false), &group(30.0, true), &[at(4, 0, 1)]);
+        agree(&group(30.0, true), &group(20.0, false), &[at(3, 2, 1)]);
+        presents_alike(&group(30.0, false), &group(45.0, true), &[at(3, 1, 2)]);
+        // Grown over its neighbor, the second needs the group drawn apart.
+        let mut over = group(30.0, false);
+        over[3] = quad(rect(30.0, 0.0, 30.0, 40.0), rgba(0.4, 1.0));
+        refused(&group(30.0, false), &over, &[at(3, 1, 1)]);
+    }
+
+    #[test]
+    fn an_offscreen_layer_splices_while_its_region_holds() {
+        let mut gpu = Gpu::new();
+        let t = gpu.texture();
+        // Two quads overlapping under a fade, in a clip wider than they are,
+        // the second `w` wide, and a label of `glyphs` glyphs over them.
+        let group = |w: f32, glyphs: usize, blur: f32| {
+            vec![
+                quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.05, 1.0)),
+                Primitive::Layer(LayerClip {
+                    clip: rect(0.0, 0.0, 100.0, 40.0),
+                    opacity: 0.5,
+                    blur_sigma: blur,
+                    backdrop_sigma: 0.0,
+                }),
+                quad(rect(0.0, 0.0, 60.0, 40.0), rgba(0.2, 1.0)),
+                quad(rect(20.0, 0.0, w, 40.0), rgba(0.4, 1.0)),
+                text(t, 4.0, 10.0, glyphs),
+                Primitive::LayerEnd,
+            ]
+        };
+        let (_, whole) = agree(&group(40.0, 3, 0.0), &group(30.0, 3, 0.0), &[at(3, 1, 1)]);
+        assert_eq!(whole.r.offscreen_passes.len(), 1, "drawn apart");
+        agree(&group(40.0, 3, 0.0), &group(40.0, 6, 0.0), &[at(4, 1, 1)]);
+        agree(&group(40.0, 3, 0.0), &group(30.0, 5, 0.0), &[at(3, 2, 2)]);
+        presents_alike(&group(40.0, 3, 0.0), &group(30.0, 6, 0.0), &[at(3, 2, 2)]);
+        // A label landing and leaving.
+        let mut bare = group(40.0, 3, 0.0);
+        bare.remove(4);
+        agree(&group(40.0, 3, 0.0), &bare, &[at(4, 1, 0)]);
+        agree(&bare, &group(40.0, 3, 0.0), &[at(4, 0, 1)]);
+        // Past where the content reached, the target would be sized again.
+        refused(&group(40.0, 3, 0.0), &group(60.0, 3, 0.0), &[at(3, 1, 1)]);
+        refused(&group(40.0, 3, 0.0), &group(40.0, 20, 0.0), &[at(4, 1, 1)]);
+        // Past the clip it is cut to, it is not.
+        let mut wide = group(40.0, 3, 0.0);
+        wide[2] = quad(rect(0.0, 0.0, 100.0, 40.0), rgba(0.2, 1.0));
+        let mut wider = wide.clone();
+        wider[2] = quad(rect(0.0, 0.0, 140.0, 40.0), rgba(0.2, 1.0));
+        agree(&wide, &wider, &[at(2, 1, 1)]);
+        // Blurred, the content spreads past where it lies.
+        refused(&group(40.0, 3, 4.0), &group(30.0, 3, 4.0), &[at(3, 1, 1)]);
+    }
+
+    #[test]
+    fn a_rounded_clip_splices_while_its_children_keep_to_it() {
+        // A card filling a rounded clip, and a chip `inner` on it or over its
+        // corner.
+        let card = |chip: Rect| {
+            vec![
+                quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.05, 1.0)),
+                layer(rect(0.0, 0.0, 100.0, 60.0), 1.0),
+                Primitive::ClipCorners(crate::primitive::Corners::uniform(12.0)),
+                quad(rect(0.0, 0.0, 100.0, 60.0), rgba(0.3, 1.0)),
+                quad(chip, rgba(0.8, 1.0)),
+                Primitive::LayerEnd,
+            ]
+        };
+        let (inside, moved) = (rect(20.0, 20.0, 10.0, 10.0), rect(40.0, 24.0, 20.0, 10.0));
+        presents_alike(&card(inside), &card(moved), &[at(4, 1, 1)]);
+        // Over a corner it reaches past the arc the card does: the clip
+        // needs a pass of its own.
+        let corner = card(rect(0.0, 0.0, 30.0, 30.0));
+        let passes = |stream: &[Primitive]| {
+            let mut gpu = Gpu::new();
+            gpu.upload(stream);
+            gpu.r.offscreen_passes.len()
+        };
+        assert_eq!((passes(&card(inside)), passes(&corner)), (0, 1));
+        refused(&card(inside), &corner, &[at(4, 1, 1)]);
+        // Moved there in place, too.
+        let mut gpu = Gpu::new();
+        gpu.upload(&card(inside));
+        assert!(gpu.patch(&card(moved), &[4]), "a patch");
+        assert!(!gpu.patch(&corner, &[4]), "refused");
     }
 
     /// A row of the randomized list: a quad and a label of `glyphs` glyphs,
@@ -891,10 +1323,25 @@ mod tests {
         }
     }
 
+    /// What the randomized list's groups hold: the later group's first quad's
+    /// tint and its children between its quads, and how wide the folded
+    /// group's second quad is.
+    #[derive(Debug, Clone, Copy)]
+    struct Groups {
+        tint: f32,
+        inner: usize,
+        wide: f32,
+    }
+
     /// The randomized list's stream, and where each row starts in it.
-    fn rows_stream(t: viso_gpu::TextureId, rows: &[Row], tint: f32) -> (Vec<Primitive>, Vec<u32>) {
+    fn rows_stream(t: viso_gpu::TextureId, rows: &[Row], g: Groups) -> (Vec<Primitive>, Vec<u32>) {
         let mut out = vec![quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.05, 1.0))];
-        out.extend(group(0.0));
+        out.extend([
+            layer(rect(10.0, 100.0, 60.0, 20.0), 0.5),
+            quad(rect(10.0, 100.0, 15.0, 20.0), rgba(0.3, 1.0)),
+            quad(rect(30.0, 100.0, g.wide, 20.0), rgba(0.6, 1.0)),
+            Primitive::LayerEnd,
+        ]);
         out.extend([
             layer(rect(0.0, 0.0, SIZE, 100.0), 1.0),
             Primitive::Transform(TransformSlot(0)),
@@ -910,19 +1357,30 @@ mod tests {
             Primitive::LayerEnd,
             quad(rect(0.0, 110.0, SIZE, 10.0), rgba(0.3, 1.0)),
         ]);
-        out.extend(group(tint));
+        out.extend(group(t, g.tint, g.inner));
         (out, starts)
     }
 
     /// A translucent group of two overlapping quads, drawn through an
-    /// offscreen pass, the first tinted `t`.
-    fn group(t: f32) -> [Primitive; 4] {
-        [
+    /// offscreen pass, the first tinted `tint`, with `inner` small quads and
+    /// labels between them.
+    fn group(t: viso_gpu::TextureId, tint: f32, inner: usize) -> Vec<Primitive> {
+        let mut out = vec![
             layer(rect(10.0, 100.0, 60.0, 20.0), 0.5),
-            quad(rect(10.0, 100.0, 40.0, 20.0), rgba(t, 1.0)),
+            quad(rect(10.0, 100.0, 40.0, 20.0), rgba(tint, 1.0)),
+        ];
+        for i in 0..inner {
+            let x = 32.0 + i as f32 * 6.0;
+            out.push(match i % 2 {
+                0 => quad(rect(x, 104.0, 4.0, 4.0), rgba(0.1 * i as f32, 1.0)),
+                _ => text(t, x, 108.0, i),
+            });
+        }
+        out.extend([
             quad(rect(30.0, 100.0, 40.0, 20.0), rgba(0.6, 1.0)),
             Primitive::LayerEnd,
-        ]
+        ]);
+        out
     }
 
     #[test]
@@ -958,8 +1416,12 @@ mod tests {
                 }
             };
             let mut rows: Vec<Row> = (0..12 + seed).map(|_| row(&mut below)).collect();
-            let mut tint = 0.4;
-            let (stream, _) = rows_stream(t, &rows, tint);
+            let mut g = Groups {
+                tint: 0.4,
+                inner: 2,
+                wide: 20.0,
+            };
+            let (stream, _) = rows_stream(t, &rows, g);
             spliced.upload(&stream);
             whole.upload(&stream);
             for frame in 0..150 {
@@ -967,8 +1429,17 @@ mod tests {
                 // before some.
                 let mut next = Vec::new();
                 let mut splices: Vec<Splice> = Vec::new();
-                let (_, starts) = rows_stream(t, &rows, tint);
+                let (_, starts) = rows_stream(t, &rows, g);
                 let mut at = 7u32;
+                // The folded group's second quad, wider or narrower.
+                if below(5) == 0 {
+                    g.wide = 5.0 + below(35) as f32;
+                    splices.push(Splice {
+                        at: 3,
+                        removed: 1,
+                        inserted: 1,
+                    });
+                }
                 let edit =
                     |splices: &mut Vec<Splice>, at: u32, removed: u32, inserted: u32| match splices
                         .last_mut()
@@ -1013,7 +1484,18 @@ mod tests {
                     }
                 }
                 rows = next;
-                let (stream, _) = rows_stream(t, &rows, tint);
+                // The later group's children, some landing or leaving.
+                if below(4) == 0 {
+                    let inner = below(5) as usize;
+                    let (stream, _) = rows_stream(t, &rows, Groups { inner, ..g });
+                    splices.push(Splice {
+                        at: stream.len() as u32 - 2 - inner as u32,
+                        removed: g.inner as u32,
+                        inserted: inner as u32,
+                    });
+                    g.inner = inner;
+                }
+                let (stream, _) = rows_stream(t, &rows, g);
                 let holes = spliced.r.holes;
                 assert!(
                     spliced.splice(&stream, &splices),
@@ -1023,9 +1505,9 @@ mod tests {
                 same_scene(&spliced.r, &whole.r);
                 if below(3) == 0 {
                     // The later group's first quad, recolored in its pass.
-                    tint = below(10) as f32 / 10.0;
-                    let (tinted, _) = rows_stream(t, &rows, tint);
-                    let at = tinted.len() as u32 - 3;
+                    g.tint = below(10) as f32 / 10.0;
+                    let (tinted, _) = rows_stream(t, &rows, g);
+                    let at = tinted.len() as u32 - 3 - g.inner as u32;
                     assert!(spliced.patch(&tinted, &[at]));
                     whole.upload(&tinted);
                     same_state_but_stamps(&spliced.r, &whole.r);
