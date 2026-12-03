@@ -7,7 +7,7 @@ rust-version.workspace = true
 repository.workspace = true
 description = "The viso command-line tool: create, run, check, test and package Viso apps."
 homepage.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["gui", "ui", "cli", "hot-reload"]
 categories = ["gui", "command-line-utilities", "development-tools"]
 

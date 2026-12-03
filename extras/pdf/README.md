@@ -73,3 +73,7 @@ pdf_view(Arc::new(doc))
     .on_selection(move |cx, _| println!("{:?}", handle.selected_text(cx)))
     .handle(handle);
 ```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/visoui/viso/blob/HEAD/LICENSE-APACHE) or [MIT license](https://github.com/visoui/viso/blob/HEAD/LICENSE-MIT) at your option.

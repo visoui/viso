@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "Rust-native, GPU-first, cross-platform application framework."
 repository.workspace = true
 homepage.workspace = true
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["gui", "ui", "gpu", "cross-platform", "hot-reload"]
 categories = ["gui", "graphics", "rendering"]
 

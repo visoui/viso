@@ -35,3 +35,7 @@ loop {
   [address]` runs one.
 - `examples/dedicated.rs` is a dedicated server: it compiles a `.vs` game
   and serves it.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/visoui/viso/blob/HEAD/LICENSE-APACHE) or [MIT license](https://github.com/visoui/viso/blob/HEAD/LICENSE-MIT) at your option.

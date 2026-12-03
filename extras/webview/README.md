@@ -46,7 +46,7 @@ The handle has these calls:
 platform's developer tools to inspect the view. Inspection is on by default in
 debug builds.
 
-The view is built on the core's native views (`viso::ui::native`, ADR 0060).
+The view is built on the core's native views (`viso::ui::native`).
 A platform view draws over everything the window draws in its box, Viso popups
 included. In headless builds, on Linux under Wayland or without WebKitGTK 2.40,
 and on Windows without the WebView2 runtime, the box stays empty and the first
@@ -56,3 +56,7 @@ shown but not scripted or stepped back through.
 `example/` is a small browser with back, forward and reload buttons. Run it with
 `VISO_WEBVIEW_CHECK=1` and it loads a page of its own, runs a script in it,
 prints what came back and quits.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](https://github.com/visoui/viso/blob/HEAD/LICENSE-APACHE) or [MIT license](https://github.com/visoui/viso/blob/HEAD/LICENSE-MIT) at your option.
