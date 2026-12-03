@@ -28,6 +28,10 @@ pub enum TextWarp {
     /// Glyph `i` (outline glyphs first, then color glyphs) moved by entry
     /// `i`; glyphs past the end stay where they are.
     Glyphs(Arc<[GlyphPlace]>),
+    /// The whole text turned as one by radians, clockwise on screen, about
+    /// the middle of its run, as a turn of the node would turn it, but drawn
+    /// with its neighbours rather than moved on its own.
+    Turn(f32),
 }
 
 /// How one glyph is moved off its line.
@@ -48,26 +52,42 @@ impl GlyphPlace {
     };
 }
 
-/// The nodes whose text is warped, in slot order.
+/// The nodes whose text is warped: their warps, in no order, and where
+/// each slot's lies among them, so a tree with none checks an empty table
+/// and one with many finds a node's, adds or drops one at once.
 #[derive(Debug, Default)]
 pub(crate) struct TextWarps {
     entries: Vec<(u32, TextWarp)>,
+    /// By slot, the entry of its warp, [`NONE`] for none.
+    at: Vec<u32>,
 }
+
+/// [`TextWarps::at`] of a slot with no warp.
+const NONE: u32 = u32::MAX;
 
 impl TextWarps {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.at.clear();
     }
 
     /// Forgets the slot `index`, freed or reused.
     pub(crate) fn forget(&mut self, index: u32) {
-        if let Ok(at) = self.find(index) {
-            self.entries.remove(at);
+        let Some(at) = self.find(index) else {
+            return;
+        };
+        self.at[index as usize] = NONE;
+        self.entries.swap_remove(at);
+        if let Some(&(moved, _)) = self.entries.get(at) {
+            self.at[moved as usize] = at as u32;
         }
     }
 
-    fn find(&self, index: u32) -> Result<usize, usize> {
-        self.entries.binary_search_by_key(&index, |e| e.0)
+    fn find(&self, index: u32) -> Option<usize> {
+        match self.at.get(index as usize) {
+            Some(&at) if at != NONE => Some(at as usize),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -75,7 +95,24 @@ impl TextWarps {
         if self.entries.is_empty() {
             return None;
         }
-        self.find(index).ok().map(|at| &self.entries[at].1)
+        self.find(index).map(|at| &self.entries[at].1)
+    }
+
+    /// Warps slot `index` by `warp`, or by none.
+    fn set(&mut self, index: u32, warp: Option<TextWarp>) {
+        match (self.find(index), warp) {
+            (Some(at), Some(w)) => self.entries[at].1 = w,
+            (Some(_), None) => self.forget(index),
+            (None, Some(w)) => {
+                let i = index as usize;
+                if self.at.len() <= i {
+                    self.at.resize(i + 1, NONE);
+                }
+                self.at[i] = self.entries.len() as u32;
+                self.entries.push((index, w));
+            }
+            (None, None) => {}
+        }
     }
 }
 
@@ -90,7 +127,7 @@ impl NodeStore {
     pub fn warped_text(&self) -> impl Iterator<Item = (NodeId, f32)> + '_ {
         self.text_warps.entries.iter().filter_map(|(index, warp)| {
             let scale = match warp {
-                TextWarp::Path { .. } => 1.0,
+                TextWarp::Path { .. } | TextWarp::Turn(_) => 1.0,
                 TextWarp::Glyphs(places) => places.iter().fold(1.0f32, |m, p| m.max(p.scale)),
             };
             Some((self.arena().live_id(*index)?, scale))
@@ -103,17 +140,7 @@ impl NodeStore {
         if !self.arena().is_live(id) || self.text_warp(id) == warp.as_ref() {
             return;
         }
-        let index = id.index();
-        let found = self.text_warps.find(index);
-        let table = &mut self.text_warps.entries;
-        match (found, warp) {
-            (Ok(at), Some(w)) => table[at].1 = w,
-            (Ok(at), None) => {
-                table.remove(at);
-            }
-            (Err(at), Some(w)) => table.insert(at, (index, w)),
-            (Err(_), None) => {}
-        }
+        self.text_warps.set(id.index(), warp);
         self.mark_dirty(id, crate::dirty::DirtyClass::PAINT);
     }
 }
@@ -122,10 +149,13 @@ impl NodeStore {
 /// any other content.
 #[cold]
 pub(crate) fn warped(content: &Content, warp: &TextWarp) -> Option<Content> {
-    let Content::Text { baseline, .. } = content else {
+    let Content::Text {
+        baseline, natural, ..
+    } = content
+    else {
         return None;
     };
-    let baseline = *baseline;
+    let (baseline, natural) = (*baseline, *natural);
     let mut out = content.clone();
     let Content::Text {
         glyphs,
@@ -151,6 +181,22 @@ pub(crate) fn warped(content: &Content, warp: &TextWarp) -> Option<Content> {
                 let cy = g.rect.y + g.rect.h * 0.5 + place.offset.y;
                 g.rect = viso_render::Rect::new(cx - w * 0.5, cy - h * 0.5, w, h);
                 g.turn += place.turn;
+            }
+        }
+        TextWarp::Turn(turn) => {
+            let (sin, cos) = turn.sin_cos();
+            let (px, py) = (natural.x * 0.5, natural.y * 0.5);
+            for g in all {
+                let dx = g.rect.x + g.rect.w * 0.5 - px;
+                let dy = g.rect.y + g.rect.h * 0.5 - py;
+                let (x, y) = (px + dx * cos - dy * sin, py + dx * sin + dy * cos);
+                g.rect = viso_render::Rect::new(
+                    x - g.rect.w * 0.5,
+                    y - g.rect.h * 0.5,
+                    g.rect.w,
+                    g.rect.h,
+                );
+                g.turn += turn;
             }
         }
     }
@@ -415,5 +461,18 @@ mod tests {
         assert!((a.rect.x + 8.0 - 17.0).abs() < 1e-4 && (a.rect.y + 10.0 - 8.0).abs() < 1e-4);
         assert_eq!(a.turn, 0.5);
         assert_eq!(b, glyph(20.0, 5.0), "past the places it stays");
+    }
+
+    #[test]
+    fn a_turn_swings_every_glyph_about_the_runs_middle() {
+        // The run is 40 x 12, its middle (20, 6); a glyph centred at (34, 6).
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let out = warped(&text(vec![glyph(30.0, 1.0)]), &TextWarp::Turn(quarter)).unwrap();
+        let g = glyphs(&out)[0];
+        // A quarter clockwise on screen: 14 to the right falls 14 below.
+        assert!((g.rect.x + 4.0 - 20.0).abs() < 1e-4, "{g:?}");
+        assert!((g.rect.y + 5.0 - 20.0).abs() < 1e-4, "{g:?}");
+        assert_eq!((g.rect.w, g.rect.h), (8.0, 10.0));
+        assert!((g.turn - quarter).abs() < 1e-6);
     }
 }

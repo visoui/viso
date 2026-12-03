@@ -910,12 +910,20 @@ impl WindowState {
                     !linear.is_scale_translate(),
                 )
             }));
-        // A warped text turns its glyphs one by one.
+        // A warped text turns its glyphs one by one. Each warped node is
+        // listed once, so only the turned runs are searched, by slot.
+        let turned = self.text_turned_runs.len();
+        self.text_turned_runs.sort_unstable_by_key(|r| r.0.index());
         for (id, scale) in self.store.warped_text() {
             let slot = ParagraphSlot::from(id);
-            match self.text_turned_runs.iter_mut().find(|r| r.0 == slot) {
-                Some(run) => (run.1, run.2) = (run.1.max(scale), true),
-                None => self.text_turned_runs.push((slot, scale, true)),
+            match self.text_turned_runs[..turned]
+                .binary_search_by_key(&slot.index(), |r| r.0.index())
+            {
+                Ok(at) if self.text_turned_runs[at].0 == slot => {
+                    let run = &mut self.text_turned_runs[at];
+                    (run.1, run.2) = (run.1.max(scale), true);
+                }
+                _ => self.text_turned_runs.push((slot, scale, true)),
             }
         }
         let epoch = *self.text_epoch.get_or_insert(now);

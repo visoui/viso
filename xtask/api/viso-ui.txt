@@ -2220,6 +2220,7 @@ pub enum TextOverflow :: Ellipsis
 pub enum TextWarp
 pub enum TextWarp :: Glyphs(Arc<[GlyphPlace]>)
 pub enum TextWarp :: Path
+pub enum TextWarp :: Turn(f32)
 pub enum Thumb
 pub enum Thumb :: High
 pub enum Thumb :: Low
