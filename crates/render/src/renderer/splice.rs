@@ -381,14 +381,16 @@ impl Renderer {
             l.cursors.push(self.lowering_cursor(entry.store));
             let opened = self.segments.len();
             let context = entry.context;
-            self.lower_entry(
+            if let Some(at) = self.lower_entry(
                 backend,
                 entry,
                 context.clip,
                 PassTarget::Main,
                 context.origin,
                 i,
-            );
+            ) {
+                *l.cursors.last_mut().expect("pushed above") = at;
+            }
             for _ in opened..self.segments.len() {
                 l.opens.push(i as u32);
             }

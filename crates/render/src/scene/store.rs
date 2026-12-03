@@ -1861,7 +1861,7 @@ impl Spread {
     }
 }
 
-fn mesh_spread(vertices: &[MeshVertex]) -> Option<Spread> {
+pub(crate) fn mesh_spread(vertices: &[MeshVertex]) -> Option<Spread> {
     Spread::of(vertices.iter().map(|v| (v.pos, v.extrude)))
 }
 
@@ -1896,9 +1896,31 @@ impl MeshStore {
     /// vertex-color change → paint; equal → no-op. The entry keeps the shared
     /// buffers, never a copy. Cold growth appends.
     pub fn ingest(&mut self, mesh: &crate::primitive::Mesh) -> (MeshId, DirtyPlanes) {
-        let (vertices, indices) = (&mesh.vertices[..], &mesh.indices[..]);
         let index = self.cursor;
         let dirty = if index < self.entries.len() {
+            self.set(MeshId::new(index as u32), mesh)
+        } else {
+            self.revisions += 1;
+            self.entries.push(MeshEntry {
+                vertices: Arc::clone(&mesh.vertices),
+                indices: Arc::clone(&mesh.indices),
+                place: mesh.place,
+                dither: mesh.dither,
+                revision: self.revisions,
+                spread: mesh_spread(&mesh.vertices),
+            });
+            DirtyPlanes::APPENDED
+        };
+        self.cursor += 1;
+        (MeshId::new(index as u32), dirty)
+    }
+
+    /// Diff `mesh` against the entry at `id`, which holds it after, as
+    /// [`ingest`](Self::ingest) diffs it against the entry at the cursor.
+    pub fn set(&mut self, id: MeshId, mesh: &crate::primitive::Mesh) -> DirtyPlanes {
+        let (vertices, indices) = (&mesh.vertices[..], &mesh.indices[..]);
+        let index = id.index() as usize;
+        {
             let prev = &self.entries[index];
             let same = Arc::ptr_eq(&prev.vertices, &mesh.vertices)
                 && Arc::ptr_eq(&prev.indices, &mesh.indices);
@@ -1941,20 +1963,7 @@ impl MeshStore {
                 resource: false,
                 appended: false,
             }
-        } else {
-            self.revisions += 1;
-            self.entries.push(MeshEntry {
-                vertices: Arc::clone(&mesh.vertices),
-                indices: Arc::clone(&mesh.indices),
-                place: mesh.place,
-                dither: mesh.dither,
-                revision: self.revisions,
-                spread: mesh_spread(vertices),
-            });
-            DirtyPlanes::APPENDED
-        };
-        self.cursor += 1;
-        (MeshId::new(index as u32), dirty)
+        }
     }
 
     /// The entry at `id`, or `None` if out of range.
@@ -1987,7 +1996,7 @@ pub struct LineEntry {
     pub(crate) spread: Option<Spread>,
 }
 
-fn line_spread(vertices: &[crate::primitive::LineVertex]) -> Option<Spread> {
+pub(crate) fn line_spread(vertices: &[crate::primitive::LineVertex]) -> Option<Spread> {
     Spread::of(vertices.iter().map(|v| {
         let [x, y] = v.at();
         ([f32::from(x), f32::from(y)], v.extrude())
@@ -2033,6 +2042,28 @@ impl LineStore {
     pub fn ingest(&mut self, lines: &crate::primitive::LineMesh) -> (MeshId, DirtyPlanes) {
         let index = self.cursor;
         let dirty = if index < self.entries.len() {
+            self.set(MeshId::new(index as u32), lines)
+        } else {
+            self.revisions += 1;
+            self.entries.push(LineEntry {
+                vertices: Arc::clone(&lines.vertices),
+                indices: Arc::clone(&lines.indices),
+                frame: lines.frame,
+                place: lines.place,
+                revision: self.revisions,
+                spread: line_spread(&lines.vertices),
+            });
+            DirtyPlanes::APPENDED
+        };
+        self.cursor += 1;
+        (MeshId::new(index as u32), dirty)
+    }
+
+    /// Diff `lines` against the entry at `id`, which holds them after, as
+    /// [`ingest`](Self::ingest) diffs them against the entry at the cursor.
+    pub fn set(&mut self, id: MeshId, lines: &crate::primitive::LineMesh) -> DirtyPlanes {
+        let index = id.index() as usize;
+        {
             let prev = &self.entries[index];
             let same = Arc::ptr_eq(&prev.vertices, &lines.vertices)
                 && Arc::ptr_eq(&prev.indices, &lines.indices);
@@ -2062,20 +2093,7 @@ impl LineStore {
                 resource: false,
                 appended: false,
             }
-        } else {
-            self.revisions += 1;
-            self.entries.push(LineEntry {
-                vertices: Arc::clone(&lines.vertices),
-                indices: Arc::clone(&lines.indices),
-                frame: lines.frame,
-                place: lines.place,
-                revision: self.revisions,
-                spread: line_spread(&lines.vertices),
-            });
-            DirtyPlanes::APPENDED
-        };
-        self.cursor += 1;
-        (MeshId::new(index as u32), dirty)
+        }
     }
 
     /// The entry at `id`, or `None` if out of range.

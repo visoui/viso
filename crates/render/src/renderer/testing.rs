@@ -7,10 +7,12 @@ use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId, TextureDesc, T
 use super::patch::NOT_LOWERED;
 use super::{PassTarget, Renderer, Segment, SegmentKind};
 use crate::batch::joins;
+use crate::pool::Owner;
 use crate::primitive::{
     AnalyticCapsule, AnalyticEllipse, AnalyticLine, AnalyticRRect, AnalyticShadow, Border, Corners,
-    GlyphInstanceData, GlyphLane, GlyphRunDraw, ImageDraw, LayerClip, LineCap, LineJoin, Point,
-    Primitive, Quad, Rect, Rgba, ShadowShape,
+    GlyphInstanceData, GlyphLane, GlyphRunDraw, ImageDraw, LayerClip, LineCap, LineDash, LineJoin,
+    LineMesh, LineVertex, Mesh, MeshPlace, MeshVertex, Point, Primitive, Quad, Rect, Rgba,
+    ShadowShape,
 };
 use crate::scene::key::pod_bytes;
 use crate::scene::store::StoreRef;
@@ -167,6 +169,56 @@ pub(super) fn kinds(texture: viso_gpu::TextureId, t: f32) -> Vec<Primitive> {
     ]
 }
 
+/// A disc of `sides` triangles of radius 6 at `(x, y)`, its vertices in
+/// its own space and placed there, of `color`.
+pub(super) fn disc(x: f32, y: f32, sides: u32, color: Rgba) -> Primitive {
+    let c = [color.r, color.g, color.b, color.a];
+    let mut vertices = vec![MeshVertex::new([0.0, 0.0], c, 1.0)];
+    for i in 0..sides {
+        let a = i as f32 / sides as f32 * std::f32::consts::TAU;
+        vertices.push(MeshVertex::new([6.0 * a.cos(), 6.0 * a.sin()], c, 1.0));
+    }
+    let indices: Vec<u32> = (0..sides)
+        .flat_map(|i| [0, 1 + i, 1 + (i + 1) % sides])
+        .collect();
+    Primitive::Mesh(Mesh::new(vertices, indices).placed(MeshPlace {
+        scale: [1.0, 1.0],
+        offset: [x, y],
+    }))
+}
+
+/// A line of `stations` stations across the surface at height `y`, `color`.
+pub(super) fn line(y: f32, stations: u32, color: Rgba) -> Primitive {
+    let frame = MeshPlace {
+        scale: [SIZE / 65535.0, SIZE / 65535.0],
+        offset: [0.0, 0.0],
+    };
+    let c = [color.r, color.g, color.b, color.a];
+    let at = |v: f32| (v / SIZE * 65535.0) as u16;
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for s in 0..stations {
+        let x = 4.0 + s as f32 * (SIZE - 8.0) / (stations - 1) as f32;
+        for across in [-1.0f32, 1.0] {
+            vertices.push(LineVertex::new(
+                [at(x), at(y + (s % 2) as f32 * 3.0)],
+                [0.0, across * 1.5],
+                c,
+                s as f32,
+                1.5,
+                across * 1.5,
+                LineDash::SOLID,
+                false,
+            ));
+        }
+        if s + 1 < stations {
+            let b = s * 2;
+            indices.extend([b, b + 1, b + 2, b + 1, b + 3, b + 2]);
+        }
+    }
+    Primitive::Lines(LineMesh::new(vertices, indices, frame))
+}
+
 /// Requires `patched` to hold exactly what `whole` holds after uploading
 /// the same stream whole.
 #[track_caller]
@@ -258,6 +310,9 @@ fn instances(r: &Renderer, kind: SegmentKind, slots: std::ops::Range<usize>) -> 
         SegmentKind::GlyphRun { .. }
         | SegmentKind::MtsdfRun { .. }
         | SegmentKind::CurveRun { .. } => pod_bytes(&r.glyph_scratch[slots]).to_vec(),
+        // What its indices draw, wherever they and their vertices lie.
+        SegmentKind::Mesh => pod_bytes(&r.meshes.drawn(slots)).to_vec(),
+        SegmentKind::Lines { .. } => pod_bytes(&r.line_meshes.drawn(slots)).to_vec(),
         _ => [slots.start as u32, slots.end as u32]
             .iter()
             .flat_map(|v| v.to_le_bytes())
@@ -273,7 +328,23 @@ fn lowered(r: &Renderer, i: usize) -> Option<Vec<u8>> {
         return None;
     }
     let at = at as usize;
+    let meshes = |owner, lines: bool| {
+        let (start, count) = match lines {
+            false => r.meshes.indices_of(owner),
+            true => r.line_meshes.indices_of(owner),
+        }
+        .expect("a lowered mesh lies resident");
+        assert_eq!(start as usize, at, "lowered where it lies");
+        let slots = start as usize..(start + count) as usize;
+        match lines {
+            false => pod_bytes(&r.meshes.drawn(slots)).to_vec(),
+            true => pod_bytes(&r.line_meshes.drawn(slots)).to_vec(),
+        }
+    };
     let kind = match r.scene.paint_order[i].store {
+        StoreRef::Path(id) => return Some(meshes(Owner::Path(id.index()), false)),
+        StoreRef::Mesh(id) => return Some(meshes(Owner::Mesh(id.index()), false)),
+        StoreRef::Lines(id) => return Some(meshes(Owner::Mesh(id.index()), true)),
         StoreRef::Quad(_) => SegmentKind::Quad,
         StoreRef::AnalyticRRect(_) => SegmentKind::AnalyticRRect,
         StoreRef::AnalyticEllipse(_) => SegmentKind::AnalyticEllipse,

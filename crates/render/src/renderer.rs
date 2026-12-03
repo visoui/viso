@@ -4998,7 +4998,9 @@ impl Renderer {
             }
             self.lowered.push(self.lowering_cursor(entry.store));
             let opened = self.segments.len();
-            self.lower_entry(backend, entry, clip, target, origin, i);
+            if let Some(at) = self.lower_entry(backend, entry, clip, target, origin, i) {
+                *self.lowered.last_mut().expect("pushed above") = at;
+            }
             for _ in opened..self.segments.len() {
                 self.segment_entries.push(i as u32);
             }
@@ -5081,6 +5083,9 @@ impl Renderer {
     /// and again for each backdrop capture whose ROI it falls behind. The
     /// context is passed in rather than read off the entry so the capture walk can
     /// retarget and re-origin it without touching the retained record.
+    ///
+    /// Returns where a path's, mesh's or line mesh's indices start in its
+    /// resident buffer; `None` for any other entry.
     fn lower_entry<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -5089,9 +5094,10 @@ impl Renderer {
         target: PassTarget,
         origin: [f32; 2],
         index: usize,
-    ) {
+    ) -> Option<u32> {
         let space = entry.context.space;
         let region = self.entry_cover(entry, index, origin);
+        let mut placed = None;
         match entry.store {
             StoreRef::QuadBatch(id) => {
                 let start = self.quad_scratch.len() as u32;
@@ -5288,7 +5294,7 @@ impl Renderer {
                     self.programs
                         .push(e.program, extends, &e.params, pos, e.rect_size)
                 else {
-                    return;
+                    return None;
                 };
                 self.merge_or_push(Segment { start, ..segment });
             }
@@ -5381,7 +5387,7 @@ impl Renderer {
                         space,
                         cover: region,
                     });
-                    return;
+                    return None;
                 }
                 // A layer through a program: its brush paints the content box
                 // over the whole pooled target, so the `uv` it is handed reads
@@ -5429,10 +5435,10 @@ impl Renderer {
                         .params;
                     let Some(start) = self.programs.push(program, extends, params, pos, size)
                     else {
-                        return;
+                        return None;
                     };
                     self.merge_or_push(Segment { start, ..segment });
-                    return;
+                    return None;
                 }
                 // An advanced blend cannot ride the fixed-function stage, so this
                 // layer's composite becomes one `AdvancedBlend` draw: it samples
@@ -5495,7 +5501,7 @@ impl Renderer {
                         space,
                         cover: region,
                     });
-                    return;
+                    return None;
                 }
                 // A layer whose color chain fused to a final op composites through
                 // the color-transform pipeline instead of the plain image one: same
@@ -5522,7 +5528,7 @@ impl Renderer {
                         space,
                         cover: region,
                     });
-                    return;
+                    return None;
                 }
                 let start = self.image_scratch.len() as u32;
                 self.image_scratch.push(instance);
@@ -5632,81 +5638,21 @@ impl Renderer {
                     },
                     |indices, base| geo.indices.write_offset(indices, base),
                 );
+                placed = Some(start);
                 self.push_mesh_segment(start, count, clip, target, space, region);
             }
             StoreRef::Mesh(id) => {
-                let e = self.scene.meshes.get(id).expect("mesh slot");
-                let place = e.place;
-                // A dithered mesh's straight alphas carry how the target
-                // stores color in their whole part, two per code, the alpha
-                // the fraction above: no valid alpha is past one.
-                let lift = if e.dither {
-                    2.0 * dither_store(self.target_format) as f32
-                } else {
-                    0.0
-                };
-                let lowered = Lowered::new(
-                    e.revision,
-                    place
-                        .scale
-                        .into_iter()
-                        .chain(place.offset)
-                        .chain(origin)
-                        .chain([lift]),
-                );
-                let (start, count) = self.meshes.place(
-                    backend,
-                    Owner::Mesh(id.index()),
-                    target.capture(),
-                    lowered,
-                    (e.vertices.len(), e.indices.len()),
-                    |out| {
-                        let identity = place.is_identity();
-                        for (o, v) in out.iter_mut().zip(e.vertices.iter()) {
-                            let pos = if identity { v.pos } else { place.apply(v.pos) };
-                            let mut color = v.color;
-                            if lift > 0.0 {
-                                color[3] = color[3].clamp(0.0, 1.0) + lift;
-                            }
-                            *o = MeshVertex {
-                                pos: [pos[0] - origin[0], pos[1] - origin[1]],
-                                color,
-                                ..*v
-                            };
-                        }
-                    },
-                    |indices, base| {
-                        for (o, &i) in indices.iter_mut().zip(e.indices.iter()) {
-                            *o = base + i;
-                        }
-                    },
-                );
+                let (start, count) = self.place_mesh(backend, id, target, origin);
+                placed = Some(start);
                 self.push_mesh_segment(start, count, clip, target, space, region);
             }
             StoreRef::Lines(id) => {
-                let e = self.scene.lines.get(id).expect("line slot");
-                let (index_start, count) = self.line_meshes.place(
-                    backend,
-                    Owner::Mesh(id.index()),
-                    target.capture(),
-                    Lowered::new(e.revision, []),
-                    (e.vertices.len(), e.indices.len()),
-                    |out| out.copy_from_slice(&e.vertices),
-                    |indices, base| {
-                        for (o, &i) in indices.iter_mut().zip(e.indices.iter()) {
-                            *o = base + i;
-                        }
-                    },
-                );
-                // The pass's origin moves the positions as the place does.
-                let place = e.mapping().then(MeshPlace {
-                    scale: [1.0, 1.0],
-                    offset: [-origin[0], -origin[1]],
-                });
+                let (start, count, place) = self.place_lines(backend, id, target, origin);
+                placed = Some(start);
                 if count > 0 {
                     self.merge_or_push(Segment {
                         kind: SegmentKind::Lines { place },
-                        start: index_start,
+                        start,
                         count,
                         clip,
                         target,
@@ -5808,6 +5754,99 @@ impl Renderer {
                 });
             }
         }
+        placed
+    }
+
+    /// Lay mesh `id`'s vertices and indices in their resident buffers for
+    /// pass `target` drawn from `origin`: where its indices start, and how
+    /// many it draws.
+    pub(super) fn place_mesh<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: crate::scene::ids::MeshId,
+        target: PassTarget,
+        origin: [f32; 2],
+    ) -> (u32, u32) {
+        let e = self.scene.meshes.get(id).expect("mesh slot");
+        let place = e.place;
+        // A dithered mesh's straight alphas carry how the target
+        // stores color in their whole part, two per code, the alpha
+        // the fraction above: no valid alpha is past one.
+        let lift = if e.dither {
+            2.0 * dither_store(self.target_format) as f32
+        } else {
+            0.0
+        };
+        let lowered = Lowered::new(
+            e.revision,
+            place
+                .scale
+                .into_iter()
+                .chain(place.offset)
+                .chain(origin)
+                .chain([lift]),
+        );
+        self.meshes.place(
+            backend,
+            Owner::Mesh(id.index()),
+            target.capture(),
+            lowered,
+            (e.vertices.len(), e.indices.len()),
+            |out| {
+                let identity = place.is_identity();
+                for (o, v) in out.iter_mut().zip(e.vertices.iter()) {
+                    let pos = if identity { v.pos } else { place.apply(v.pos) };
+                    let mut color = v.color;
+                    if lift > 0.0 {
+                        color[3] = color[3].clamp(0.0, 1.0) + lift;
+                    }
+                    *o = MeshVertex {
+                        pos: [pos[0] - origin[0], pos[1] - origin[1]],
+                        color,
+                        ..*v
+                    };
+                }
+            },
+            |indices, base| {
+                for (o, &i) in indices.iter_mut().zip(e.indices.iter()) {
+                    *o = base + i;
+                }
+            },
+        )
+    }
+
+    /// Lay line mesh `id` in the line buffers, as [`place_mesh`] lays a
+    /// mesh: where its indices start, how many it draws, and where its draw
+    /// puts its positions.
+    ///
+    /// [`place_mesh`]: Self::place_mesh
+    pub(super) fn place_lines<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: crate::scene::ids::MeshId,
+        target: PassTarget,
+        origin: [f32; 2],
+    ) -> (u32, u32, MeshPlace) {
+        let e = self.scene.lines.get(id).expect("line slot");
+        let (start, count) = self.line_meshes.place(
+            backend,
+            Owner::Mesh(id.index()),
+            target.capture(),
+            Lowered::new(e.revision, []),
+            (e.vertices.len(), e.indices.len()),
+            |out| out.copy_from_slice(&e.vertices),
+            |indices, base| {
+                for (o, &i) in indices.iter_mut().zip(e.indices.iter()) {
+                    *o = base + i;
+                }
+            },
+        );
+        // The pass's origin moves the positions as the place does.
+        let place = e.mapping().then(MeshPlace {
+            scale: [1.0, 1.0],
+            offset: [-origin[0], -origin[1]],
+        });
+        (start, count, place)
     }
 
     /// The frame's counters, as they stand after the last

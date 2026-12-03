@@ -15,6 +15,11 @@
 //! new box in place as well: its segment's cover grows to hold it (the draws
 //! planned again when it does) and its old and new rects are damage.
 //!
+//! A mesh or a line mesh rewritten to as many vertices and indices is laid
+//! again over the resident range it was laid in, a mesh in its new place
+//! too, so its draw is the one it was. A line mesh keeps its place: its
+//! draw holds it.
+//!
 //! Anything that would move another entry — a new kind or count, a new box
 //! under a layer, a new texture, a layer that changes how it is drawn, a
 //! backdrop capture re-rendering what lies under it — is not a patch: the
@@ -22,13 +27,16 @@
 
 use viso_gpu::GpuBackend;
 
-use super::{CompositeLowering, LayerDrawn, Renderer, Splice};
+use std::sync::Arc;
+
+use super::{CompositeLowering, LayerDrawn, PassTarget, Renderer, Splice};
 use crate::effect_plan::plan_layer;
+use crate::pool::Owner;
 use crate::primitive::{LayerClip, Primitive};
 use crate::scene::PaintEntry;
 use crate::scene::bounds::Bounds;
 use crate::scene::ingest::Instance;
-use crate::scene::store::{DirtyPlanes, StoreRef};
+use crate::scene::store::{DirtyPlanes, Spread, StoreRef, line_spread, mesh_spread};
 
 /// An entry a patch cannot rewrite in place, or one culled from its pass.
 pub(super) const NOT_LOWERED: u32 = u32::MAX;
@@ -183,6 +191,8 @@ impl Renderer {
         self.begin_leaf_lowering(backend, false);
         let mut slots = std::mem::take(&mut self.edit_slots);
         slots.clear();
+        // Whether the meshes' and the line meshes' buffers were rewritten.
+        let mut meshes = [false; 2];
         // The segment the last cover grown was in.
         let mut segment = 0;
         let lazy = edits.len() >= LAZY_KEYS;
@@ -212,6 +222,15 @@ impl Renderer {
                                 grows = true;
                             }
                             self.scene.quad_batches.set(id, batch)
+                        }
+                        // Its extent is its key's, which the restamp makes.
+                        (Primitive::Mesh(mesh), StoreRef::Mesh(id)) => {
+                            grows = moved.is_some();
+                            self.scene.meshes.set(id, mesh)
+                        }
+                        (Primitive::Lines(lines), StoreRef::Lines(id)) => {
+                            grows = moved.is_some();
+                            self.scene.lines.set(id, lines)
                         }
                         (prim, store) => match self.leaf_instance(prim, fold) {
                             Some((instance, bounds)) => {
@@ -254,8 +273,10 @@ impl Renderer {
                     None => continue,
                 },
             };
-            if let Some(slot) = self.relower(index) {
-                slots.push(slot);
+            if !self.replace_mesh(backend, index, &mut meshes) {
+                if let Some(slot) = self.relower(index) {
+                    slots.push(slot);
+                }
             }
             if grows {
                 self.grow_cover(index, &mut segment);
@@ -288,6 +309,15 @@ impl Renderer {
             writes += w;
             bytes += b;
             at = end;
+        }
+        if meshes[0] {
+            let (paths, count) = (self.scene.paths.len(), self.scene.meshes.len());
+            writes += self.meshes.finish(backend, paths, count);
+            bytes += self.meshes.last_upload_bytes();
+        }
+        if meshes[1] {
+            writes += self.line_meshes.finish(backend, 0, self.scene.lines.len());
+            bytes += self.line_meshes.last_upload_bytes();
         }
         self.finish_leaf_lowering();
         self.uploaded_ranges = writes;
@@ -401,6 +431,53 @@ impl Renderer {
                 // Glyphs over other rects move the run's extent, as a leaf
                 // that moves does.
                 if self.scene.glyph_runs.covers(run, draw.instances()) {
+                    None
+                } else if self.moves_in_place(entry, index) {
+                    Some(entry.bounds)
+                } else {
+                    return None;
+                }
+            }
+            (Primitive::Mesh(mesh), StoreRef::Mesh(id)) => {
+                let held = self.scene.meshes.get(id)?;
+                let owner = Owner::Mesh(id.index());
+                if fold != entry.context.fold
+                    || !self
+                        .meshes
+                        .fits(owner, mesh.vertices.len(), mesh.indices.len())
+                {
+                    return None;
+                }
+                let spread = match Arc::ptr_eq(&held.vertices, &mesh.vertices) {
+                    true => held.spread,
+                    false => mesh_spread(&mesh.vertices),
+                };
+                let extent = |s: Option<Spread>, place| s.map(|s| (s.placed(place), s.reach));
+                if extent(spread, mesh.place) == extent(held.spread, held.place) {
+                    None
+                } else if self.moves_in_place(entry, index) {
+                    Some(entry.bounds)
+                } else {
+                    return None;
+                }
+            }
+            // Its segment holds where its draw puts its positions, so a line
+            // mesh moved is not rewritten in place.
+            (Primitive::Lines(lines), StoreRef::Lines(id)) => {
+                let held = self.scene.lines.get(id)?;
+                let owner = Owner::Mesh(id.index());
+                if fold != entry.context.fold
+                    || held.frame != lines.frame
+                    || held.place != lines.place
+                    || !self
+                        .line_meshes
+                        .fits(owner, lines.vertices.len(), lines.indices.len())
+                {
+                    return None;
+                }
+                if Arc::ptr_eq(&held.vertices, &lines.vertices)
+                    || line_spread(&lines.vertices) == held.spread
+                {
                     None
                 } else if self.moves_in_place(entry, index) {
                     Some(entry.bounds)
@@ -678,6 +755,45 @@ impl Renderer {
         len as u32
     }
 
+    /// Lay paint-order entry `index` again over the resident range it was
+    /// laid in, when it is a mesh or a line mesh: `opened` notes which of
+    /// their buffers this frame rewrote. `false` for any other entry.
+    fn replace_mesh<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        index: usize,
+        opened: &mut [bool; 2],
+    ) -> bool {
+        let entry = self.scene.paint_order[index];
+        let lines = match entry.store {
+            StoreRef::Mesh(_) => false,
+            StoreRef::Lines(_) => true,
+            _ => return false,
+        };
+        // One its pass culled draws nothing to rewrite.
+        if self.lowered[index] == NOT_LOWERED {
+            return true;
+        }
+        if !std::mem::replace(&mut opened[usize::from(lines)], true) {
+            match lines {
+                false => self.meshes.begin_in_place(),
+                true => self.line_meshes.begin_in_place(),
+            }
+        }
+        let target = match entry.context.offscreen {
+            None => PassTarget::Main,
+            Some(pass) => PassTarget::Offscreen(pass as usize),
+        };
+        let origin = entry.context.origin;
+        let at = match entry.store {
+            StoreRef::Mesh(id) => self.place_mesh(backend, id, target, origin).0,
+            StoreRef::Lines(id) => self.place_lines(backend, id, target, origin).0,
+            _ => unreachable!("a mesh or a line mesh"),
+        };
+        debug_assert_eq!(at, self.lowered[index], "laid over itself");
+        true
+    }
+
     /// Lower paint-order entry `index` again over the scratch slots it was
     /// lowered to, as [`lower_entry`](Self::lower_entry) lowers it: its
     /// family and the slots `(start, len)`, or `None` for an entry its pass
@@ -815,7 +931,6 @@ fn plain_bounds(prim: &Primitive, store: StoreRef) -> Option<Bounds> {
     Some(Bounds::from_world(rect, 0.0, 0.0))
 }
 
-/// A glyph run's color, as its instances carry it.
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
@@ -854,6 +969,67 @@ mod tests {
         let after = kinds(texture, 0.9);
         let changed: Vec<u32> = (1..after.len() as u32).collect();
         agree(&before, &after, &changed);
+    }
+
+    /// Meshes and line meshes, two of the meshes drawn back to back, over a
+    /// background, `t` tinting the first mesh and the line, `dx` moving the
+    /// second mesh.
+    fn meshes(t: f32, dx: f32) -> Vec<Primitive> {
+        vec![
+            quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
+            disc(20.0, 20.0, 12, rgba(t, 1.0)),
+            disc(40.0 + dx, 20.0, 12, rgba(0.6, 0.8)),
+            line(60.0, 9, rgba(t, 1.0)),
+            quad(rect(4.0, 90.0, 30.0, 10.0), rgba(0.7, 1.0)),
+            disc(80.0, 100.0, 8, rgba(0.3, 1.0)),
+        ]
+    }
+
+    #[test]
+    fn a_mesh_or_a_line_mesh_rewritten_to_as_many_vertices_is_a_patch() {
+        for (after, changed) in [
+            (meshes(0.9, 0.0), vec![1, 3]),
+            (meshes(0.2, 7.5), vec![2]),
+            (meshes(0.9, -3.0), vec![1, 2, 3]),
+        ] {
+            let (mut patched, mut whole) = agree(&meshes(0.2, 0.0), &after, &changed);
+            assert_eq!(patched.present(), whole.present(), "the same pixels");
+        }
+    }
+
+    #[test]
+    fn a_mesh_rewritten_to_other_counts_is_not_a_patch() {
+        let before = meshes(0.2, 0.0);
+        let mut after = before.clone();
+        after[1] = disc(20.0, 20.0, 16, rgba(0.2, 1.0));
+        let mut gpu = Gpu::new();
+        gpu.upload(&before);
+        assert!(!gpu.patch(&after, &[1]));
+    }
+
+    #[test]
+    fn a_mesh_in_a_translucent_layer_recolors_in_place_and_does_not_move() {
+        let scene = |t: f32, dx: f32| {
+            vec![
+                quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
+                layer(rect(10.0, 10.0, 60.0, 60.0), 0.5),
+                quad(rect(10.0, 10.0, 40.0, 40.0), rgba(0.4, 1.0)),
+                disc(30.0 + dx, 30.0, 12, rgba(t, 1.0)),
+                Primitive::LayerEnd,
+            ]
+        };
+        let (mut patched, mut whole) = agree(&scene(0.2, 0.0), &scene(0.9, 0.0), &[3]);
+        assert!(
+            !patched.r.offscreen_passes.is_empty(),
+            "the layer is a pass"
+        );
+        assert_eq!(patched.present(), whole.present(), "the same pixels");
+        let mut gpu = Gpu::new();
+        gpu.upload(&scene(0.2, 0.0));
+        assert!(
+            !gpu.patch(&scene(0.2, 4.0), &[3]),
+            "a new box under a layer"
+        );
     }
 
     #[test]
@@ -1243,6 +1419,28 @@ mod tests {
         let mut fresh = Gpu::new();
         fresh.upload(&rows(10.0));
         assert!(shown == fresh.present());
+    }
+
+    #[test]
+    fn a_presented_mesh_move_redraws_where_it_was_and_is() {
+        for mapped in [false, true] {
+            let mut kept = if mapped { Gpu::mapped() } else { Gpu::new() };
+            kept.upload(&meshes(0.2, 0.0));
+            kept.present();
+            kept.present();
+            for (t, dx) in [(0.2, 30.0), (0.8, 30.0), (0.8, -20.0)] {
+                let after = meshes(t, dx);
+                assert!(kept.patch(&after, &[1, 2, 3]));
+                let shown = kept.present();
+                let crate::damage::Region::Rects(rects) = *kept.r.last_damage() else {
+                    panic!("a partial redraw, not {:?}", kept.r.last_damage());
+                };
+                assert!(!rects.is_empty());
+                let mut fresh = Gpu::new();
+                fresh.upload(&after);
+                assert!(shown == fresh.present(), "pixel-identical to a fresh frame");
+            }
+        }
     }
 
     /// `n` quads in rows, each moved right by `dx` and tinted `t`.

@@ -374,6 +374,32 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
         }
     }
 
+    /// Open a frame that rewrites a few slots where they lie and lays out
+    /// nothing else: a patch, or a splice lowering its runs in place.
+    pub(crate) fn begin_in_place(&mut self) {
+        self.frame += 1;
+        self.cursor = None;
+    }
+
+    /// Whether `owner`'s main-walk range holds `vertex_count` vertices and
+    /// `index_count` indices, both lying where it draws from: a slot lowered
+    /// again to as many rewrites them over themselves.
+    pub(crate) fn fits(&self, owner: Owner, vertex_count: usize, index_count: usize) -> bool {
+        self.held(owner, None).is_some_and(|p| {
+            p.indices != NO_INDICES
+                && p.vertex_count as usize == vertex_count
+                && p.index_count as usize == index_count
+        })
+    }
+
+    /// The vertices indices `range` draw, in order.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self, range: Range<usize>) -> Vec<V> {
+        range
+            .map(|i| self.vertices.get(self.indices.get(i) as usize))
+            .collect()
+    }
+
     /// The index range `owner` draws from in pass `capture` (`None` for the
     /// main walk), lowered from `lowered` to `(vertex_count, index_count)`
     /// vertices and indices: the range it drew from before when that was
