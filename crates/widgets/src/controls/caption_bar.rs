@@ -41,9 +41,10 @@ use std::rc::Rc;
 use viso_ui::ColorToken;
 
 use viso_ui::{
-    Align, Axis, BoxRules, BoxStyle, BuildCx, ChromeContext, Component, EventCx, FlexStyle, Inset,
-    InteractionStyle, Justify, Key, LeafStyle, Length, PathCmd, Point, PointerButtons,
-    PointerPhase, Rgba, Role, Semantics, Sizing, Span, StateValue, Stroke, Vec2, WindowChrome,
+    Align, Axis, BoxRules, BoxStyle, BuildCx, ChromeContext, Component, DispatchPhase, EventCx,
+    FlexStyle, Inset, InteractionStyle, Justify, Key, LeafStyle, Length, PathCmd, Point,
+    PointerButtons, PointerPhase, Rgba, Role, Semantics, Sizing, Span, StateValue, Stroke, Vec2,
+    WindowChrome,
 };
 
 use crate::label;
@@ -393,13 +394,19 @@ fn window_button(
     // shape as `Button`.
     let pointer_cb = action.clone();
     cx.on_pointer(root, move |ev| {
+        // A press reaches the button capturing and then bubbling: it acts
+        // once, bubbling.
+        if ev.phase() == DispatchPhase::Capture {
+            return;
+        }
         let Some(p) = ev.pointer() else { return };
         let primary = p.buttons.contains(PointerButtons::PRIMARY);
         match p.phase {
             PointerPhase::Down if primary => {
                 ev.set(pressed, StateValue::Bool(true));
             }
-            PointerPhase::Up if primary => {
+            // Only a release ending a press on it acts.
+            PointerPhase::Up if primary && ev.get(pressed) == Some(StateValue::Bool(true)) => {
                 ev.set(pressed, StateValue::Bool(false));
                 fire(&pointer_cb, ev);
             }
