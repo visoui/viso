@@ -387,7 +387,7 @@ pub fn extract(
                 .as_ref()
                 .and_then(|k| props.get(k))
                 .and_then(Value::as_f64)
-                .map_or(f32::MAX, |r| r as f32);
+                .map_or(f32::MAX, |r| if sym.larger_first { -r } else { r } as f32);
             let icon = sym.icon.as_ref().map(|name| LabelIcon {
                 name: name.eval(zoom, &props).into(),
                 color: sym.icon_color.eval(zoom, &props).linear(1.0),
@@ -563,6 +563,24 @@ mod tests {
         let mut out = Vec::new();
         extract(&layers, &style(), 14.0, 512.0, &langs, &mut out);
         out
+    }
+
+    #[test]
+    fn a_rank_read_larger_first_places_its_larger_values_first() {
+        let t = tile();
+        let layers: Vec<&mvt::Layer> = t.layers.iter().collect();
+        let mut s = style();
+        if let Some(Layer {
+            paint: crate::style::Paint::Symbol(sym),
+            ..
+        }) = s.layer_mut("place")
+        {
+            sym.larger_first = true;
+        }
+        let mut out = Vec::new();
+        extract(&layers, &s, 14.0, 512.0, &[], &mut out);
+        let texts: Vec<&str> = out.iter().map(|l| &*l.text).collect();
+        assert_eq!(&texts[..2], ["Αθήνα", "Tokyo"], "the larger rank first");
     }
 
     #[test]

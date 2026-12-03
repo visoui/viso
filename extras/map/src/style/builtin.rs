@@ -761,6 +761,7 @@ fn build(name: &str, s: &Schema, p: &Palette) -> Style {
     let mut city = text(s, Prop::exp(1.2, [(4.0, 12.0), (12.0, 20.0)]), p.label, p);
     city.weight = FontWeight::Medium;
     city.rank = Some(if omt { "rank" } else { "population" }.into());
+    city.larger_first = !omt;
     style.layers.push(
         Layer::symbol("place-city", s.places, city)
             .zooms(4.0, 16.0)

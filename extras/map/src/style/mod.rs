@@ -348,6 +348,9 @@ pub struct Symbol {
     pub icon_size: f32,
     /// A numeric property whose smaller values place first.
     pub rank: Option<String>,
+    /// Its rank's larger values place first instead, as a population's or
+    /// an area's.
+    pub larger_first: bool,
     /// The space kept clear around the label, in points.
     pub padding: f32,
     /// A plate the text sits on, such as a road's number shield.
@@ -398,6 +401,7 @@ impl Default for Symbol {
             icon_color: Prop::Const(Color::BLACK),
             icon_size: 14.0,
             rank: None,
+            larger_first: false,
             padding: 2.0,
             shield: None,
         }
