@@ -25,3 +25,10 @@ web-sys = { version = "0.3", features = ["Location", "Window"] }
 [dev-dependencies]
 viso = { path = "../../crates/viso", features = ["headless"] }
 miniz_oxide = "0.9"
+
+# Dependencies build optimized in debug too — the map's tessellation, its
+# tile decoding, text shaping and the renderer run at speed under
+# `viso run` — while the app's own code keeps full debug info. The
+# workspace's own profile does not reach a workspace of its own.
+[profile.dev.package."*"]
+opt-level = 2
