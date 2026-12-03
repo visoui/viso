@@ -180,9 +180,25 @@ fn a_root_holding_a_translucent_layer_moves_it_while_its_region_holds() {
                 "blur {blur}, {places:?}: what painting it there draws"
             );
         }
-        // Half off the surface, the region it draws is cut where it was not.
+        // Half off the surface, it shows less of the region it draws: an
+        // unblurred one still moves, a blurred one's spread would read past
+        // the edge that cut it.
+        let half = [at(-10.0, 0.0), at(5.0, 0.0)];
+        if blur == 0.0 {
+            assert_eq!(r.set_transforms(&half), TransformUpdate::Moved);
+            let moved = draw(&mut gpu, surface, &mut r);
+            let (mut gpu2, surface2, mut fresh) = renderer();
+            fresh.upload_with_transforms(&mut gpu2, &stream, &half);
+            assert!(moved == draw(&mut gpu2, surface2, &mut fresh), "half off");
+        } else {
+            assert_eq!(r.set_transforms(&half), TransformUpdate::NeedsUpload);
+        }
+        // Painted half off, it moves back on only by drawing again.
+        let (mut gpu, surface, mut r) = renderer();
+        r.upload_with_transforms(&mut gpu, &stream, &half);
+        draw(&mut gpu, surface, &mut r);
         assert_eq!(
-            r.set_transforms(&[at(-10.0, 0.0), at(5.0, 0.0)]),
+            r.set_transforms(&[at(-4.0, 0.0), at(5.0, 0.0)]),
             TransformUpdate::NeedsUpload
         );
     }

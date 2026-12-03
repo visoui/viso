@@ -30,7 +30,8 @@ use viso_gpu::GpuBackend;
 
 use std::sync::Arc;
 
-use super::{CompositeLowering, LayerDrawn, PassTarget, Renderer, Splice};
+use super::splice::within;
+use super::{CompositeLowering, LayerDrawn, LayerRecord, PassTarget, Renderer, Splice};
 use crate::effect_plan::plan_layer;
 use crate::pool::Owner;
 use crate::primitive::{LayerClip, Primitive};
@@ -642,7 +643,7 @@ impl Renderer {
             opacity: was.opacity,
             ..*layer
         };
-        if same != was {
+        if same != was && !self.reclips(record, layer) {
             return None;
         }
         // The plan decided how the layer is drawn; a fade that would change it
@@ -705,10 +706,43 @@ impl Renderer {
         }
     }
 
+    /// Whether the offscreen layer `record` draws may take `layer`'s clip in
+    /// place of its own: both hold the whole region its pass draws, so
+    /// neither cuts what it draws, and what of its content the new one and
+    /// the surface show lies within that region. A blurred, filtered or
+    /// rounded one is cut to its clip by more than the scissor.
+    fn reclips(&self, record: &LayerRecord, layer: &LayerClip) -> bool {
+        let LayerDrawn::Offscreen(pass) = record.drawn else {
+            return false;
+        };
+        let p = &self.offscreen_passes[pass];
+        let was = record.layer;
+        let seen = super::seen_from(self.surface_rect(), &self.transforms.place(p.slot));
+        was.blur_sigma == layer.blur_sigma
+            && was.backdrop_sigma == layer.backdrop_sigma
+            && p.base.is_some()
+            && p.mask.is_none()
+            && p.blurs[0] == p.blurs[1]
+            && p.filters[0] == p.filters[1]
+            && within(p.rect, p.clip)
+            && within(p.rect, layer.clip)
+            && within(
+                self.snap(p.covers.intersect(layer.clip).intersect(seen)),
+                p.rect,
+            )
+    }
+
     /// Apply a validated fade of layer record `record` to `layer`: the
     /// composite entry it re-tinted, if any.
     fn fade(&mut self, record: u32, layer: LayerClip, composite: u32) -> Option<usize> {
         let r = &mut self.layers[record as usize];
+        // A clip that changed holds the region: it stands for the world clip,
+        // which lies within it and holds the region too.
+        if let LayerDrawn::Offscreen(pass) = r.drawn
+            && r.layer.clip != layer.clip
+        {
+            self.offscreen_passes[pass].clip = layer.clip;
+        }
         r.layer = layer;
         r.request.opacity = layer.opacity;
         let (drawn, parent_fold) = (r.drawn, r.parent_fold);
@@ -1222,6 +1256,37 @@ mod tests {
 
     /// Two overlapping children under a layer of `opacity`, which therefore
     /// draws through an offscreen pass, blurred by `blur`.
+    #[test]
+    fn a_fade_whose_clip_holds_its_region_retints_in_place() {
+        // The quads overlap, so the layer is a pass; its clip `clip`.
+        let faded = |opacity: f32, clip: crate::primitive::Rect| {
+            let mut out = isolated(opacity, 0.0, 0.2);
+            out[1] = Primitive::Layer(LayerClip {
+                clip,
+                opacity,
+                blur_sigma: 0.0,
+                backdrop_sigma: 0.0,
+            });
+            out
+        };
+        let (wide, wider) = (rect(0.0, 0.0, 100.0, 100.0), rect(-20.0, 4.0, 150.0, 110.0));
+        let mut kept = Gpu::new();
+        kept.upload(&faded(0.5, wide));
+        kept.present();
+        assert!(kept.patch(&faded(0.6, wider), &[1]), "a patch");
+        assert_eq!(kept.r.frame_stats().uploaded_ranges, 1, "its composite");
+        let mut fresh = Gpu::new();
+        fresh.upload(&faded(0.6, wider));
+        assert!(
+            kept.present() == fresh.present(),
+            "what a fresh frame draws"
+        );
+        // One that cuts what the layer draws changes it.
+        let mut gpu = Gpu::new();
+        gpu.upload(&faded(0.5, wide));
+        assert!(!gpu.patch(&faded(0.6, rect(20.0, 20.0, 100.0, 100.0)), &[1]));
+    }
+
     fn isolated(opacity: f32, blur: f32, t: f32) -> Vec<Primitive> {
         vec![
             quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
@@ -1302,10 +1367,10 @@ mod tests {
         refused(folded(0.5, 0.2), folded(1.0, 0.2));
         refused(isolated(1.0, 0.0, 0.2), isolated(0.5, 0.0, 0.2));
         refused(isolated(1.0, 3.0, 0.2), isolated(0.5, 3.0, 0.2));
-        // Another blur, or another clip.
+        // Another blur, or a clip that cuts what the layer draws.
         refused(isolated(0.5, 2.0, 0.2), isolated(0.5, 3.0, 0.2));
         let mut moved = isolated(0.5, 0.0, 0.2);
-        moved[1] = layer(rect(10.0, 10.0, 62.0, 60.0), 0.5);
+        moved[1] = layer(rect(12.0, 10.0, 60.0, 60.0), 0.5);
         refused(isolated(0.5, 0.0, 0.2), moved);
     }
 

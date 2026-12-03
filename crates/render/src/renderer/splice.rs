@@ -95,6 +95,19 @@ fn draws_leaves(kind: SegmentKind) -> bool {
     )
 }
 
+/// What a splice that may go ahead changes beside the runs: the requests
+/// and plans of the layers they lie in, by index in `layers`, and what the
+/// offscreen ones' content covers, by pass.
+struct Accepted {
+    requests: Vec<(usize, LayerRequest, LayerPlan)>,
+    covers: Vec<(u32, Rect)>,
+}
+
+/// Whether `inner` lies within `outer`: an empty one anywhere.
+pub(super) fn within(inner: Rect, outer: Rect) -> bool {
+    !inner.has_area() || outer.union(inner) == outer
+}
+
 /// Where old stream index `source`, opening a layer around or after the
 /// runs `splices` cross, lies once they are spliced: the runs before it move
 /// it, the ones it opens around do not.
@@ -203,7 +216,7 @@ impl Renderer {
         // Entries move: keys left stale cannot be found again after. The runs
         // are checked against the content the keys hold.
         self.refresh_keys();
-        let Some(requests) = self.splices(primitives, splices) else {
+        let Some(Accepted { requests, covers }) = self.splices(primitives, splices) else {
             return false;
         };
         let inserted = || {
@@ -320,6 +333,9 @@ impl Renderer {
                 self.layers_eliminated + eliminated(&plan) - eliminated(&self.layer_plans[at]);
             self.layers[at].request = request;
             self.layer_plans[at] = plan;
+        }
+        for (pass, covers) in covers {
+            self.offscreen_passes[pass as usize].covers = covers;
         }
         self.spliced = new;
         self.spliced_glyphs = glyphs;
@@ -638,25 +654,22 @@ impl Renderer {
             .find(|&i| self.layers[i].end >= old + removed)
     }
 
-    /// Whether offscreen pass `pass` keeps its region once `runs` — each run's
+    /// What offscreen pass `pass`'s content covers once `runs` — each run's
     /// pass, old stream index, splice and the fold its leaves draw with,
-    /// ascending — splice into it: what its content then covers, gathered as
-    /// a whole upload gathers it, snaps to the region it has, so its target,
-    /// origin and composite hold.
-    fn keeps_region(
+    /// ascending — splice into it, gathered as a whole upload gathers it:
+    /// `None` when what of it the clip and the surface keep reaches past the
+    /// region the pass draws, whose target, origin and composite hold.
+    fn covers_after(
         &self,
         pass: u32,
         primitives: &[Primitive],
         runs: &[(u32, u32, Splice, f32)],
-    ) -> bool {
+    ) -> Option<Rect> {
         let p = &self.offscreen_passes[pass as usize];
-        let Some(layer) = self
+        let layer = self
             .layers
             .iter()
-            .find(|r| r.drawn == LayerDrawn::Offscreen(pass as usize))
-        else {
-            return false;
-        };
+            .find(|r| r.drawn == LayerDrawn::Offscreen(pass as usize))?;
         let order = &self.scene.paint_order;
         let lo = order.partition_point(|e| e.source < layer.source);
         let hi = order.partition_point(|e| e.source <= layer.end);
@@ -675,7 +688,7 @@ impl Renderer {
         for (i, e) in order.iter().enumerate().take(hi).skip(lo) {
             while let Some(run) = runs.get(next).filter(|r| r.1 <= e.source) {
                 if !insert(&mut union, run) {
-                    return false;
+                    return None;
                 }
                 next += 1;
             }
@@ -696,10 +709,10 @@ impl Renderer {
             union = union.accumulate(paint);
         }
         if !runs[next..].iter().all(|run| insert(&mut union, run)) {
-            return false;
+            return None;
         }
         let seen = super::seen_from(self.surface_rect(), &base);
-        self.snap(union.intersect(p.clip).intersect(seen)) == p.rect
+        within(self.snap(union.intersect(p.clip).intersect(seen)), p.rect).then_some(union)
     }
 
     /// What leaf `prim`, drawn with fold `fold`, covers once it is ingested,
@@ -765,12 +778,9 @@ impl Renderer {
 
     /// Whether `splices` bring the stream last uploaded to `primitives` by
     /// crossing leaves alone, each layer they lie in drawn as it was: then
-    /// what those layers request of the planner, by their index in `layers`.
-    fn splices(
-        &self,
-        primitives: &[Primitive],
-        splices: &[Splice],
-    ) -> Option<Vec<(usize, LayerRequest, LayerPlan)>> {
+    /// what those layers request of the planner, by their index in `layers`,
+    /// and what the offscreen ones' content covers, by pass.
+    fn splices(&self, primitives: &[Primitive], splices: &[Splice]) -> Option<Accepted> {
         if !self.backdrop_captures.is_empty() {
             return None;
         }
@@ -826,10 +836,11 @@ impl Renderer {
         }
         // Stable: each pass's runs stay ascending.
         passes.sort_by_key(|&(pass, ..)| pass);
-        passes
+        let covers = passes
             .chunk_by(|a, b| a.0 == b.0)
-            .all(|runs| self.keeps_region(runs[0].0, primitives, runs))
-            .then_some(requests)
+            .map(|runs| Some((runs[0].0, self.covers_after(runs[0].0, primitives, runs)?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Accepted { requests, covers })
     }
 
     /// Whether the rounded clips of opaque layers around the old stream
@@ -1231,6 +1242,8 @@ mod tests {
         // Past where the content reached, the target would be sized again.
         refused(&group(40.0, 3, 0.0), &group(60.0, 3, 0.0), &[at(3, 1, 1)]);
         refused(&group(40.0, 3, 0.0), &group(40.0, 20, 0.0), &[at(4, 1, 1)]);
+        // Short of it, the region holds what it reaches, and more.
+        presents_alike(&group(40.0, 20, 0.0), &group(40.0, 3, 0.0), &[at(4, 1, 1)]);
         // Past the clip it is cut to, it is not.
         let mut wide = group(40.0, 3, 0.0);
         wide[2] = quad(rect(0.0, 0.0, 100.0, 40.0), rgba(0.2, 1.0));

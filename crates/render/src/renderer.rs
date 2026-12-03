@@ -600,7 +600,8 @@ struct OffscreenPass {
     rect: Rect,
     /// What its content covers, grown by a blur's reach (the clip, for a
     /// layer keeping only what it covers), and the layer's world clip: `rect`
-    /// is what of both the surface shows. Set at finalize.
+    /// holds what of both the surface shows. Set at finalize; a splice keeps
+    /// `covers` current.
     covers: Rect,
     clip: Rect,
     /// The layer opacity in `[0, 1)`, applied as the composite tint alpha.
@@ -4920,7 +4921,9 @@ impl Renderer {
     /// [`upload_with_transforms`](Self::upload_with_transforms).
     pub fn set_transforms(&mut self, current: &[Affine2]) -> TransformUpdate {
         // A layer's region was cut against the surface where its root was:
-        // it moves with the root while the cut lands where it did.
+        // it moves with the root while what the surface shows of it there
+        // lies within that region, a blurred or filtered one while the cut
+        // lands where it did (past it, its spread reads what the edge cut off).
         let (surface, scale) = (self.surface_rect(), self.scale);
         let passes = &self.offscreen_passes;
         self.transforms.set_following(current, |slot, now| {
@@ -4928,7 +4931,13 @@ impl Renderer {
             passes
                 .iter()
                 .filter(|p| p.slot == slot && p.base.is_some())
-                .all(|p| snap(p.covers.intersect(p.clip).intersect(seen), scale) == p.rect)
+                .all(|p| {
+                    let shown = snap(p.covers.intersect(p.clip).intersect(seen), scale);
+                    match p.blurs[0] == p.blurs[1] && p.filters[0] == p.filters[1] {
+                        true => splice::within(shown, p.rect),
+                        false => shown == p.rect,
+                    }
+                })
         })
     }
 
