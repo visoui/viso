@@ -402,6 +402,7 @@ impl NodeStore :: pub fn arena_append_child(&mut self, parent: NodeId, child: No
 impl NodeStore :: pub fn arena_detach(&mut self, child: NodeId) -> bool
 impl NodeStore :: pub fn arena_insert_before( &mut self, parent: NodeId, child: NodeId, before: Option<NodeId>, ) -> bool
 impl NodeStore :: pub fn ask_paste(&mut self, to: NodeId, kinds: ClipboardKinds)
+impl NodeStore :: pub fn ask_window(&mut self, ask: crate::window::WindowAsk)
 impl NodeStore :: pub fn asset_nodes(&self, resource: ResourceId) -> impl Iterator<Item = NodeId> + '_
 impl NodeStore :: pub fn assets(&self) -> &AssetTable
 impl NodeStore :: pub fn assets_mut(&mut self) -> &mut AssetTable
@@ -944,6 +945,7 @@ impl NodeStore :: pub fn take_text_resized(&mut self) -> bool
 impl NodeStore :: pub fn take_text_seed(&mut self, node: NodeId) -> Option<crate::text_edit::FieldSeed>
 impl NodeStore :: pub fn take_text_seeds(&mut self, out: &mut Vec<(NodeId, crate::text_edit::FieldSeed)>)
 impl NodeStore :: pub fn take_timer_requests(&mut self, out: &mut Vec<TimerRequest>)
+impl NodeStore :: pub fn take_window_asks(&mut self, out: &mut Vec<crate::window::WindowAsk>)
 impl NodeStore :: pub fn take_window_closes(&mut self, out: &mut Vec<u32>)
 impl NodeStore :: pub fn take_window_opens(&mut self, out: &mut Vec<WindowOpenRequest>)
 impl NodeStore :: pub fn takes_wheel(&self, id: NodeId) -> bool
@@ -1493,6 +1495,7 @@ impl<'a> EventCx<'a> :: pub fn access_cues(&self) -> bool
 impl<'a> EventCx<'a> :: pub fn anchor_at(&mut self, layer: NodeId, at: Vec2)
 impl<'a> EventCx<'a> :: pub fn anchor_over(&mut self, layer: NodeId, over: Option<NodeId>)
 impl<'a> EventCx<'a> :: pub fn animate(&mut self, id: NodeId, to: LookValue, timing: Timing)
+impl<'a> EventCx<'a> :: pub fn ask_window(&mut self, ask: crate::window::WindowAsk)
 impl<'a> EventCx<'a> :: pub fn cancel_task(&mut self, id: TaskId)
 impl<'a> EventCx<'a> :: pub fn capture_pointer(&mut self, id: NodeId)
 impl<'a> EventCx<'a> :: pub fn change_plane(&mut self, id: NodeId, change: crate::color_plane::PlaneChange)
@@ -2272,6 +2275,10 @@ pub enum WidthUse
 pub enum WidthUse :: Any
 pub enum WidthUse :: Ignored
 pub enum WidthUse :: Narrower
+pub enum WindowAsk
+pub enum WindowAsk :: Close
+pub enum WindowAsk :: Minimize
+pub enum WindowAsk :: ToggleMaximize
 pub enum WindowChrome
 pub enum WindowChrome :: Native
 pub enum WindowChrome :: SelfDrawn

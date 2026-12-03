@@ -49,6 +49,7 @@ impl<'a> RuntimeCx<'a> :: pub fn set_text_entry(&mut self, window: WindowId, ent
 impl<'a> RuntimeCx<'a> :: pub fn set_tray(&mut self, tray: Option<&viso_platform::Tray>)
 impl<'a> RuntimeCx<'a> :: pub fn set_window_blur(&mut self, window: WindowId, radius: Option<f32>)
 impl<'a> RuntimeCx<'a> :: pub fn set_window_material( &mut self, window: WindowId, material: viso_platform::WindowMaterial, ) -> viso_platform::WindowMaterial
+impl<'a> RuntimeCx<'a> :: pub fn set_window_mode(&mut self, window: WindowId, mode: viso_platform::WindowMode)
 impl<'a> RuntimeCx<'a> :: pub fn show_context_menu(&mut self, window: WindowId, menu: EditMenu, labels: EditLabels)
 impl<'a> RuntimeCx<'a> :: pub fn show_soft_keyboard(&mut self, window: WindowId, show: bool)
 impl<'a> RuntimeCx<'a> :: pub fn start_drag(&mut self, window: WindowId, drag: viso_platform::DragOut) -> bool
@@ -65,6 +66,7 @@ impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn pump(&mut self)
 impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn run(mut self)
 impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn run_detached(self)
 impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn run_returning(mut self) -> D
+impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn window_mode( &self, window: viso_platform::WindowId, ) -> Option<viso_platform::WindowMode>
 impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> :: pub fn with_clock(app: Box<dyn PlatformApp>, driver: D, clock: C) -> Self
 impl<D: FrameDriver> Scheduler<D, WallClock> :: pub fn new(app: Box<dyn PlatformApp>, driver: D) -> Self
 impl<O, T: TaskOwner> TaskSet<O, T> :: pub fn cancel(&mut self, id: TaskId) -> bool

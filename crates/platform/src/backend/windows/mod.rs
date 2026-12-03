@@ -40,9 +40,9 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE,
     GetClientRect, GetMenu, GetMessageW, GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, MSG,
     MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW,
-    QS_ALLINPUT, RegisterClassExW, SW_SHOW, SW_SHOWMAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SetWindowPos, SetWindowTextW, ShowWindow, TranslateAcceleratorW,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_QUIT, WNDCLASSEXW,
+    QS_ALLINPUT, RegisterClassExW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, SetWindowTextW, ShowWindow,
+    TranslateAcceleratorW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_QUIT, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 use ::windows::core::{PCWSTR, w};
@@ -1030,6 +1030,22 @@ impl PlatformApp for WinApp {
         // SAFETY: a live window of ours.
         let _ = unsafe { DestroyWindow(hwnd) };
         self.prune_closed();
+    }
+
+    fn set_window_mode(&mut self, window: WindowId, mode: crate::WindowMode) {
+        let Some(state) = self.state(window) else {
+            return;
+        };
+        let show = match mode {
+            crate::WindowMode::Minimized => SW_MINIMIZE,
+            crate::WindowMode::Maximized => SW_MAXIMIZE,
+            crate::WindowMode::Normal => SW_RESTORE,
+            crate::WindowMode::Fullscreen => return,
+        };
+        // SAFETY: showing our own live window another way.
+        unsafe {
+            let _ = ShowWindow(state.hwnd.get(), show);
+        }
     }
 
     fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) {

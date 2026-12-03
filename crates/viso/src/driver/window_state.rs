@@ -158,6 +158,7 @@ impl WindowState {
             reflow_scratch: Vec::new(),
             scratch_opens: Vec::new(),
             scratch_closes: Vec::new(),
+            scratch_asks: Vec::new(),
             commits: Vec::new(),
             pastes: Vec::new(),
             next_paste: 0,
@@ -1969,7 +1970,11 @@ pub(crate) fn wrap_root_with_caption(
         |cx| {
             // Capture the caption root so a later fullscreen transition can hide
             // it in place; the plain `Component::build` would discard the handle.
-            let cap = caption_bar(title.to_string()).build_root(cx);
+            let cap = caption_bar(title.to_string())
+                .on_minimize(|ev| ev.ask_window(viso_ui::WindowAsk::Minimize))
+                .on_maximize(|ev| ev.ask_window(viso_ui::WindowAsk::ToggleMaximize))
+                .on_close(|ev| ev.ask_window(viso_ui::WindowAsk::Close))
+                .build_root(cx);
             caption_out.set(Some(cap.id()));
             // The app's menu bar under it, where the platform shows none.
             if let Some(bar) = &bar {

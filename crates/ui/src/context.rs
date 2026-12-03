@@ -565,6 +565,8 @@ pub enum StoreRequest {
     Fullscreen(NodeId, bool),
     /// Lock the mouse's pointer to a node, or let it go.
     PointerLock(NodeId, bool),
+    /// Minimize, maximize or close the window.
+    Window(crate::window::WindowAsk),
     /// Run an animation on a node.
     Animate(NodeId, LookValue, Timing),
     /// Play a timeline under the name given out for it.
@@ -629,6 +631,7 @@ impl StoreRequest {
             StoreRequest::Seek(id, time) => store.seek_video(id, time),
             StoreRequest::Fullscreen(id, on) => store.set_fullscreen(id, on),
             StoreRequest::PointerLock(id, lock) => store.lock_pointer(id, lock),
+            StoreRequest::Window(ask) => store.ask_window(ask),
             StoreRequest::Animate(id, to, timing) => {
                 store.animate(id, to, timing, None);
             }
@@ -1348,6 +1351,12 @@ impl<'a> EventCx<'a> {
     /// Move video node `id` to `time` ([`NodeStore::seek_video`]).
     pub fn seek_video(&mut self, id: NodeId, time: std::time::Duration) {
         self.store_requests.push(StoreRequest::Seek(id, time));
+    }
+
+    /// Minimize, maximize or close the window this handler runs in, once it
+    /// returns, as the caption's buttons do. Nothing on the state-only paths.
+    pub fn ask_window(&mut self, ask: crate::window::WindowAsk) {
+        self.store_requests.push(StoreRequest::Window(ask));
     }
 
     /// Show node `id` full screen, or bring it back, once the handler

@@ -382,6 +382,7 @@ impl PlatformApp for HeadlessApp {
             pointer_locked: false,
             position: config.position,
             maximized: config.maximized,
+            minimized: false,
         });
         Ok(id)
     }
@@ -518,6 +519,24 @@ impl PlatformApp for HeadlessApp {
 
     fn set_clipboard(&mut self, data: ClipboardData) {
         self.clipboard = data;
+    }
+
+    fn set_window_mode(&mut self, window: WindowId, mode: crate::WindowMode) {
+        let Some(w) = self.window_mut(window) else {
+            return;
+        };
+        match mode {
+            crate::WindowMode::Minimized => w.minimized = true,
+            crate::WindowMode::Maximized => {
+                w.minimized = false;
+                w.maximized = true;
+            }
+            crate::WindowMode::Normal => {
+                w.minimized = false;
+                w.maximized = false;
+            }
+            crate::WindowMode::Fullscreen => {}
+        }
     }
 
     fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) {
@@ -812,6 +831,7 @@ pub struct HeadlessWindow {
     /// The outer top-left the window opened at or was last moved to.
     position: Option<(f64, f64)>,
     maximized: bool,
+    minimized: bool,
 }
 
 impl Window for HeadlessWindow {
@@ -842,7 +862,9 @@ impl Window for HeadlessWindow {
     }
 
     fn mode(&self) -> crate::WindowMode {
-        if self.fullscreen {
+        if self.minimized {
+            crate::WindowMode::Minimized
+        } else if self.fullscreen {
             crate::WindowMode::Fullscreen
         } else if self.maximized {
             crate::WindowMode::Maximized

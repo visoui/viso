@@ -78,7 +78,6 @@ pub mod pointer_lock;
 pub mod progress;
 pub mod qr;
 mod rasterize;
-mod tilt;
 pub mod reactive;
 pub mod refresh;
 pub mod router;
@@ -115,6 +114,7 @@ pub mod text_shadow;
 pub mod text_style;
 pub mod text_warp;
 pub mod theme;
+mod tilt;
 pub mod timeline;
 pub mod timer;
 pub mod transform;
@@ -312,5 +312,6 @@ pub use viso_render::{
 pub use viso_text::selection::Selection;
 pub use viso_text::{CaretAffinity, TextOffset, TextPosition};
 pub use window::{
-    ChromeContext, WindowChrome, WindowConfig, WindowIdSlot, WindowMaterial, WindowOpenRequest,
+    ChromeContext, WindowAsk, WindowChrome, WindowConfig, WindowIdSlot, WindowMaterial,
+    WindowOpenRequest,
 };

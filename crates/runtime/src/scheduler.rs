@@ -128,6 +128,15 @@ impl<D: FrameDriver, C: FrameClock> Scheduler<D, C> {
         self.app.run(&mut self.state);
     }
 
+    /// Whether `window` is at its own size, maximized, minimized or
+    /// fullscreen, as the platform says; `None` for an unknown window.
+    pub fn window_mode(
+        &self,
+        window: viso_platform::WindowId,
+    ) -> Option<viso_platform::WindowMode> {
+        self.app.window(window).map(|w| w.mode())
+    }
+
     /// The frame driver, between pumps.
     pub fn driver(&self) -> &D {
         &self.state.driver

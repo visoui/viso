@@ -993,6 +993,9 @@ pub struct NodeStore {
     /// and asks the platform to close each). Empty and allocation-free in the
     /// overwhelmingly common frame that closes no window.
     window_closes: Vec<u32>,
+    /// Cold: what handlers asked of this store's own window since the facade
+    /// last took it ([`take_window_asks`](Self::take_window_asks)).
+    window_asks: Vec<crate::window::WindowAsk>,
     /// Cold, transient handoffs and side tables of the clipboard: what a
     /// handler copied and the pastes it asked for this frame, until the
     /// facade hands them to the platform, and the nodes that take pastes.
@@ -1330,6 +1333,7 @@ impl NodeStore {
         self.timer_requests.clear();
         self.window_opens.clear();
         self.window_closes.clear();
+        self.window_asks.clear();
         self.clipboard.clear();
         self.text_reflows.clear();
         self.edit_requests.clear();
@@ -5355,6 +5359,18 @@ impl NodeStore {
         self.window_closes.push(window);
     }
 
+    /// Asks `ask` of this store's window, done once the facade takes it.
+    pub fn ask_window(&mut self, ask: crate::window::WindowAsk) {
+        self.window_asks.push(ask);
+    }
+
+    /// Moves what was asked of this store's window out into `out`, cleared
+    /// first, in the order asked.
+    pub fn take_window_asks(&mut self, out: &mut Vec<crate::window::WindowAsk>) {
+        out.clear();
+        out.append(&mut self.window_asks);
+    }
+
     /// Move every queued window-close id out into `out`, clearing the buffer. The
     /// facade calls this each frame and closes a window per id. `out` is cleared
     /// first; empty and allocation-free in the common frame that closed no window.
@@ -5670,8 +5686,12 @@ impl NodeStore {
             LookValue::Rotation(rotation) => {
                 self.write_turn(id, |turn| crate::transform::Turn { rotation, ..turn })
             }
-            LookValue::RotationX(x) => self.write_tilt(id, crate::tilt::Tilt { x, ..self.tilt(id) }),
-            LookValue::RotationY(y) => self.write_tilt(id, crate::tilt::Tilt { y, ..self.tilt(id) }),
+            LookValue::RotationX(x) => {
+                self.write_tilt(id, crate::tilt::Tilt { x, ..self.tilt(id) })
+            }
+            LookValue::RotationY(y) => {
+                self.write_tilt(id, crate::tilt::Tilt { y, ..self.tilt(id) })
+            }
             LookValue::Width(v) | LookValue::Height(v) => {
                 let width = matches!(value, LookValue::Width(_));
                 let size = self.layout_input_mut(id).size_mut();

@@ -488,6 +488,8 @@ pub(crate) struct WindowState {
     /// Reusable buffer for this window's queued window-close ids, mirroring
     /// [`scratch_opens`](Self::scratch_opens).
     pub(crate) scratch_closes: Vec<u32>,
+    /// What handlers asked of this window this frame, drained to the platform.
+    pub(crate) scratch_asks: Vec<viso_ui::WindowAsk>,
     /// Reusable buffer the frame boundary moves this window's task commits
     /// into before running them.
     pub(crate) commits: Vec<Commit>,

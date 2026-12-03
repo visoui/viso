@@ -40,6 +40,7 @@ pub struct DrivenApp<A: Application> {
 trait Paused<A: Application> {
     fn driver(&self) -> &AppDriver<A>;
     fn pump(&mut self);
+    fn window_mode(&self, window: viso_platform::WindowId) -> Option<viso_platform::WindowMode>;
 }
 
 impl<A: Application, C: viso_runtime::FrameClock + 'static> Paused<A>
@@ -51,6 +52,10 @@ impl<A: Application, C: viso_runtime::FrameClock + 'static> Paused<A>
 
     fn pump(&mut self) {
         Scheduler::pump(self);
+    }
+
+    fn window_mode(&self, window: viso_platform::WindowId) -> Option<viso_platform::WindowMode> {
+        Scheduler::window_mode(self, window)
     }
 }
 
@@ -294,6 +299,12 @@ impl<A: Application> DrivenApp<A> {
     pub fn drawn_menu(&self) -> Option<(bool, viso_ui::Rect, Vec<(viso_ui::Rect, bool)>)> {
         let ws = &self.driver().windows[0];
         ws.drawn_menu.seen(&ws.store)
+    }
+
+    /// Whether the `index`th open window is at its own size, maximized,
+    /// minimized or fullscreen, as the platform says.
+    pub fn window_mode_at(&self, index: usize) -> Option<viso_platform::WindowMode> {
+        self.run.window_mode(self.window_id_at(index))
     }
 
     /// The tray icon the session last handed to the platform.

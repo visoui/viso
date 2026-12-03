@@ -175,6 +175,22 @@ impl PlatformApp for WaylandApp {
         });
     }
 
+    /// A Wayland client cannot bring a minimized window back: the
+    /// compositor does.
+    fn set_window_mode(&mut self, window: WindowId, mode: crate::WindowMode) {
+        self.with_state(|state| {
+            if let Some(i) = state.index(window) {
+                let toplevel = &state.windows[i].toplevel;
+                match mode {
+                    crate::WindowMode::Minimized => toplevel.set_minimized(),
+                    crate::WindowMode::Maximized => toplevel.set_maximized(),
+                    crate::WindowMode::Normal => toplevel.unset_maximized(),
+                    crate::WindowMode::Fullscreen => {}
+                }
+            }
+        });
+    }
+
     fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) {
         self.with_state(|state| {
             if let Some(i) = state.index(window) {

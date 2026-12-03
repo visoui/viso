@@ -1720,6 +1720,23 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     self.pending_opens.append(&mut ws.scratch_opens);
                     ws.store.take_window_closes(&mut ws.scratch_closes);
                     self.pending_closes.append(&mut ws.scratch_closes);
+                    ws.store.take_window_asks(&mut ws.scratch_asks);
+                    for ask in ws.scratch_asks.drain(..) {
+                        use viso_platform::WindowMode;
+                        match ask {
+                            viso_ui::WindowAsk::Minimize => {
+                                cx.set_window_mode(ws.window, WindowMode::Minimized);
+                            }
+                            viso_ui::WindowAsk::ToggleMaximize => {
+                                let to = match cx.window_mode(ws.window) {
+                                    Some(WindowMode::Maximized) => WindowMode::Normal,
+                                    _ => WindowMode::Maximized,
+                                };
+                                cx.set_window_mode(ws.window, to);
+                            }
+                            viso_ui::WindowAsk::Close => self.pending_closes.push(ws.window.0),
+                        }
+                    }
                 }
                 // What the views' clipboard natives wrote goes after the
                 // handlers' copies, the last write winning; their reads go

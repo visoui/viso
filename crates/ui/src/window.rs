@@ -135,6 +135,18 @@ impl Default for WindowConfig {
 
 /// UI-tier mirror of the platform window-chrome choice.
 ///
+/// What a handler asks of the window it runs in, as its caption's buttons
+/// do: the facade does it once the handler returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAsk {
+    /// Down to the dock or taskbar.
+    Minimize,
+    /// Maximized, or back to its own size and place when it is.
+    ToggleMaximize,
+    /// Closed, as the system's close button closes it.
+    Close,
+}
+
 /// The UI tier cannot name the platform `WindowChrome` (there is no
 /// `viso-ui -> viso-platform` edge), so a handler picks chrome with this small
 /// value and the facade translates it into the platform enum when it opens the

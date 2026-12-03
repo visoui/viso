@@ -1210,6 +1210,32 @@ impl PlatformApp for MacApp {
         cache.extend_from_slice(regions);
     }
 
+    fn set_window_mode(&mut self, window: WindowId, mode: crate::WindowMode) {
+        let Some(win) = self.windows.iter().find(|w| w.id == window) else {
+            return;
+        };
+        let w = &win.window;
+        match mode {
+            crate::WindowMode::Minimized => w.miniaturize(None),
+            crate::WindowMode::Maximized => {
+                if w.isMiniaturized() {
+                    w.deminiaturize(None);
+                }
+                if !w.isZoomed() {
+                    w.zoom(None);
+                }
+            }
+            crate::WindowMode::Normal => {
+                if w.isMiniaturized() {
+                    w.deminiaturize(None);
+                } else if w.isZoomed() {
+                    w.zoom(None);
+                }
+            }
+            crate::WindowMode::Fullscreen => {}
+        }
+    }
+
     fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) {
         // AppKit animates the transition and reports it through the window
         // delegate's will-enter/will-exit callbacks.

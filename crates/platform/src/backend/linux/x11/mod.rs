@@ -150,6 +150,40 @@ impl PlatformApp for X11App {
         });
     }
 
+    fn set_window_mode(&mut self, window: WindowId, mode: crate::WindowMode) {
+        self.with_window(window, |x11, i| {
+            let xid = x11.windows[i].xid;
+            let maximize = |x11: &X11, on: bool| {
+                let atoms = &x11.atoms;
+                let data = [
+                    u32::from(on),
+                    atoms._NET_WM_STATE_MAXIMIZED_VERT,
+                    atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+                    1,
+                    0,
+                ];
+                x11.send_wm_state(xid, data);
+            };
+            match mode {
+                crate::WindowMode::Minimized => x11.iconify(xid),
+                crate::WindowMode::Maximized => {
+                    if x11.windows[i].hidden {
+                        let _ = x11.conn.map_window(xid);
+                    }
+                    maximize(x11, true);
+                }
+                crate::WindowMode::Normal => {
+                    if x11.windows[i].hidden {
+                        let _ = x11.conn.map_window(xid);
+                    } else if x11.windows[i].maximized {
+                        maximize(x11, false);
+                    }
+                }
+                crate::WindowMode::Fullscreen => {}
+            }
+        });
+    }
+
     fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) {
         self.with_window(window, |x11, i| {
             let atoms = &x11.atoms;
@@ -943,6 +977,17 @@ impl X11 {
         ));
     }
 
+    /// Asks the window manager to minimize window `xid`.
+    fn iconify(&self, xid: xproto::Window) {
+        const ICONIC_STATE: u32 = 3;
+        self.send_to_root(ClientMessageEvent::new(
+            32,
+            xid,
+            self.atoms.WM_CHANGE_STATE,
+            [ICONIC_STATE, 0, 0, 0, 0],
+        ));
+    }
+
     fn send_to_root(&self, event: ClientMessageEvent) {
         let _ = self.conn.send_event(
             false,
@@ -1044,13 +1089,7 @@ impl X11 {
             }
             Chore::Minimize(window) => {
                 if let Some(i) = self.index(window) {
-                    const ICONIC_STATE: u32 = 3;
-                    self.send_to_root(ClientMessageEvent::new(
-                        32,
-                        self.windows[i].xid,
-                        self.atoms.WM_CHANGE_STATE,
-                        [ICONIC_STATE, 0, 0, 0, 0],
-                    ));
+                    self.iconify(self.windows[i].xid);
                 }
             }
         }

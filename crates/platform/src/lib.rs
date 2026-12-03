@@ -248,6 +248,15 @@ pub trait PlatformApp {
         let _ = (window, region);
     }
 
+    /// Minimize `window`, maximize it, or bring it back to its own size and
+    /// place ([`WindowMode::Normal`], which also brings a minimized window
+    /// back where the system lets the app). Fullscreen is
+    /// [`set_fullscreen`](Self::set_fullscreen)'s: asked here, it does
+    /// nothing. A no-op where windows always fill the screen.
+    fn set_window_mode(&mut self, window: WindowId, mode: WindowMode) {
+        let _ = (window, mode);
+    }
+
     /// Enter or leave fullscreen for `window`. The backend reports the state it
     /// reached with [`RawEvent::FullscreenChanged`](crate::RawEvent). A no-op
     /// where windows are always fullscreen (mobile, a browser tab).

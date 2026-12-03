@@ -199,6 +199,12 @@ impl<'a> RuntimeCx<'a> {
         self.app.update_accessibility(window, delta);
     }
 
+    /// Minimize `window`, maximize it, or bring it back to its own size and
+    /// place.
+    pub fn set_window_mode(&mut self, window: WindowId, mode: viso_platform::WindowMode) {
+        self.app.set_window_mode(window, mode);
+    }
+
     /// Enter or leave fullscreen for `window`; the platform reports the
     /// transition as a `FullscreenChanged` event.
     pub fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool) {
