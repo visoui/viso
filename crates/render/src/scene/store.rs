@@ -1815,9 +1815,54 @@ pub struct MeshEntry {
     pub place: crate::primitive::MeshPlace,
     /// Whether its colors take the target's ordered dither.
     pub dither: bool,
-    /// Which buffers the entry holds: a new revision, never an earlier one's,
-    /// each time it takes others.
+    /// What the buffers hold: a new revision, never an earlier one's, each
+    /// time it takes others that draw otherwise.
     pub revision: u64,
+    /// Where the vertices lie in the mesh's own space.
+    pub(crate) spread: Option<Spread>,
+}
+
+/// Where a mesh's vertices lie in its own space, and how far past them
+/// their extrusion reaches in screen points: kept with its buffers, so a
+/// mesh only moved finds its extent without a look at a vertex.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Spread {
+    pub(crate) low: [f32; 2],
+    pub(crate) high: [f32; 2],
+    pub(crate) reach: f32,
+}
+
+impl Spread {
+    /// The spread of `points`, each a position and its extrusion; `None`
+    /// for none.
+    pub(crate) fn of(points: impl Iterator<Item = ([f32; 2], [f32; 2])>) -> Option<Spread> {
+        points.fold(None, |s: Option<Spread>, (p, x)| {
+            let reach = x[0].abs().max(x[1].abs());
+            Some(match s {
+                None => Spread {
+                    low: p,
+                    high: p,
+                    reach,
+                },
+                Some(s) => Spread {
+                    low: [s.low[0].min(p[0]), s.low[1].min(p[1])],
+                    high: [s.high[0].max(p[0]), s.high[1].max(p[1])],
+                    reach: s.reach.max(reach),
+                },
+            })
+        })
+    }
+
+    /// Its extent where `place` puts it.
+    pub(crate) fn placed(self, place: crate::primitive::MeshPlace) -> crate::primitive::Rect {
+        let [a, b] = [place.apply(self.low), place.apply(self.high)];
+        let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+        crate::primitive::Rect::new(x, y, a[0].max(b[0]) - x, a[1].max(b[1]) - y)
+    }
+}
+
+fn mesh_spread(vertices: &[MeshVertex]) -> Option<Spread> {
+    Spread::of(vertices.iter().map(|v| (v.pos, v.extrude)))
 }
 
 /// Dense store of caller-supplied meshes. Entries persist across frames.
@@ -1859,24 +1904,26 @@ impl MeshStore {
                 && Arc::ptr_eq(&prev.indices, &mesh.indices);
             let structural =
                 !same && (prev.indices[..] != *indices || prev.vertices.len() != vertices.len());
-            let mut geometry = structural || prev.place != mesh.place;
-            let mut paint = prev.dither != mesh.dither;
+            let (mut shape, mut colors) = (structural, false);
             if !structural && !same {
                 for (a, b) in prev.vertices.iter().zip(vertices) {
                     if a.pos != b.pos || a.edge != b.edge || a.extrude != b.extrude {
-                        geometry = true;
+                        shape = true;
                     }
                     if a.color != b.color {
-                        paint = true;
+                        colors = true;
                     }
                 }
             }
+            let geometry = shape || prev.place != mesh.place;
+            let paint = colors || prev.dither != mesh.dither;
             if geometry || paint || !same {
-                let revision = if same {
-                    prev.revision
-                } else {
+                // Other buffers that draw the same keep what was read of them.
+                let (revision, spread) = if shape || colors {
                     self.revisions += 1;
-                    self.revisions
+                    (self.revisions, mesh_spread(vertices))
+                } else {
+                    (prev.revision, prev.spread)
                 };
                 self.entries[index] = MeshEntry {
                     vertices: Arc::clone(&mesh.vertices),
@@ -1884,6 +1931,7 @@ impl MeshStore {
                     place: mesh.place,
                     dither: mesh.dither,
                     revision,
+                    spread,
                 };
             }
             DirtyPlanes {
@@ -1901,6 +1949,7 @@ impl MeshStore {
                 place: mesh.place,
                 dither: mesh.dither,
                 revision: self.revisions,
+                spread: mesh_spread(vertices),
             });
             DirtyPlanes::APPENDED
         };
@@ -1932,6 +1981,17 @@ pub struct LineEntry {
     pub indices: Arc<[u32]>,
     pub frame: crate::primitive::MeshPlace,
     pub place: crate::primitive::MeshPlace,
+    /// What the buffers hold, as [`MeshEntry::revision`].
+    pub revision: u64,
+    /// Where the vertices lie in frame steps.
+    pub(crate) spread: Option<Spread>,
+}
+
+fn line_spread(vertices: &[crate::primitive::LineVertex]) -> Option<Spread> {
+    Spread::of(vertices.iter().map(|v| {
+        let [x, y] = v.at();
+        ([f32::from(x), f32::from(y)], v.extrude())
+    }))
 }
 
 impl LineEntry {
@@ -1946,6 +2006,8 @@ impl LineEntry {
 pub struct LineStore {
     entries: Vec<LineEntry>,
     cursor: usize,
+    /// The revision the next buffers taken take.
+    revisions: u64,
 }
 
 impl LineStore {
@@ -1970,31 +2032,46 @@ impl LineStore {
     /// compared whole.
     pub fn ingest(&mut self, lines: &crate::primitive::LineMesh) -> (MeshId, DirtyPlanes) {
         let index = self.cursor;
-        let entry = || LineEntry {
-            vertices: Arc::clone(&lines.vertices),
-            indices: Arc::clone(&lines.indices),
-            frame: lines.frame,
-            place: lines.place,
-        };
         let dirty = if index < self.entries.len() {
             let prev = &self.entries[index];
             let same = Arc::ptr_eq(&prev.vertices, &lines.vertices)
                 && Arc::ptr_eq(&prev.indices, &lines.indices);
             let moved = prev.frame != lines.frame || prev.place != lines.place;
-            let geometry = moved
-                || (!same && (prev.vertices != lines.vertices || prev.indices != lines.indices));
+            let shape = !same && (prev.vertices != lines.vertices || prev.indices != lines.indices);
             if !same || moved {
-                self.entries[index] = entry();
+                // Other buffers that draw the same keep what was read of them.
+                let (revision, spread) = if shape {
+                    self.revisions += 1;
+                    (self.revisions, line_spread(&lines.vertices))
+                } else {
+                    (prev.revision, prev.spread)
+                };
+                self.entries[index] = LineEntry {
+                    vertices: Arc::clone(&lines.vertices),
+                    indices: Arc::clone(&lines.indices),
+                    frame: lines.frame,
+                    place: lines.place,
+                    revision,
+                    spread,
+                };
             }
             DirtyPlanes {
-                geometry,
+                geometry: moved || shape,
                 paint: false,
                 transform: false,
                 resource: false,
                 appended: false,
             }
         } else {
-            self.entries.push(entry());
+            self.revisions += 1;
+            self.entries.push(LineEntry {
+                vertices: Arc::clone(&lines.vertices),
+                indices: Arc::clone(&lines.indices),
+                frame: lines.frame,
+                place: lines.place,
+                revision: self.revisions,
+                spread: line_spread(&lines.vertices),
+            });
             DirtyPlanes::APPENDED
         };
         self.cursor += 1;

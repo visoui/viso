@@ -1,5 +1,5 @@
-//! The vertices and indices of the frame's paths and meshes, resident in
-//! their device buffers across frames.
+//! The vertices and indices of the frame's paths and meshes, and apart
+//! those of its line meshes, resident in their device buffers across frames.
 //!
 //! Each path or mesh slot holds a range of the vertex buffer and of the index
 //! buffer, written when the slot is lowered as it was not lowered before — a
@@ -22,7 +22,7 @@ use std::ops::Range;
 use viso_gpu::{BufferId, BufferUsage, GpuBackend};
 
 use super::{FamilyPool, InstancePool, LoweredArray};
-use crate::primitive::MeshVertex;
+use crate::primitive::{LineVertex, MeshVertex};
 
 /// One resident array and the device buffer it lies in.
 struct Resident<T: Copy + 'static> {
@@ -284,8 +284,10 @@ const NO_INDICES: u32 = u32::MAX;
 /// lie where its turn comes, made from the same tessellation over the same
 /// vertices, writes none; from the first that does not, each is written where
 /// its turn comes. A splice lowering a run in place lays indices as vertices.
-pub(crate) struct ResidentMeshes {
-    vertices: Resident<MeshVertex>,
+pub(crate) struct ResidentMeshes<V: Copy + 'static = MeshVertex> {
+    vertices: Resident<V>,
+    /// What a vertex slot holds before it is written.
+    blank: V,
     indices: Resident<u32>,
     /// By slot, the main walk's ranges.
     paths: Vec<Option<Placed>>,
@@ -307,9 +309,38 @@ pub(crate) struct ResidentMeshes {
 
 impl ResidentMeshes {
     pub(crate) fn new() -> Self {
+        Self::with(
+            "mesh-vertices",
+            "mesh-indices",
+            MeshVertex::new([0.0; 2], [0.0; 4], 0.0),
+        )
+    }
+}
+
+impl ResidentMeshes<LineVertex> {
+    /// The line meshes' buffers: each line store slot an [`Owner::Mesh`].
+    pub(crate) fn lines() -> Self {
+        Self::with(
+            "line-vertices",
+            "line-indices",
+            LineVertex {
+                pos: 0,
+                extrude: 0,
+                color: 0,
+                dist: 0.0,
+                shape: 0,
+                dash: 0,
+            },
+        )
+    }
+}
+
+impl<V: Copy + 'static> ResidentMeshes<V> {
+    fn with(vertices: &'static str, indices: &'static str, blank: V) -> Self {
         ResidentMeshes {
-            vertices: Resident::new(BufferUsage::VERTEX, "mesh-vertices"),
-            indices: Resident::new(BufferUsage::INDEX, "mesh-indices"),
+            vertices: Resident::new(BufferUsage::VERTEX, vertices),
+            blank,
+            indices: Resident::new(BufferUsage::INDEX, indices),
             paths: Vec::new(),
             meshes: Vec::new(),
             captured: HashMap::new(),
@@ -357,7 +388,7 @@ impl ResidentMeshes {
         capture: Option<u32>,
         lowered: Lowered,
         (vertex_count, index_count): (usize, usize),
-        vertices: impl FnOnce(&mut [MeshVertex]),
+        vertices: impl FnOnce(&mut [V]),
         indices: impl FnOnce(&mut [u32], u32),
     ) -> (u32, u32) {
         let frame = self.frame;
@@ -389,8 +420,7 @@ impl ResidentMeshes {
                 }
                 self.vertices.open(backend);
                 let v0 = self.vertices.len();
-                self.vertices
-                    .grow_to(v0 + vertex_count, MeshVertex::new([0.0; 2], [0.0; 4], 0.0));
+                self.vertices.grow_to(v0 + vertex_count, self.blank);
                 (v0, true)
             }
         };

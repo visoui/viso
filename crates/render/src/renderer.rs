@@ -1786,10 +1786,10 @@ pub struct Renderer {
     meshes: ResidentMeshes,
     /// The packed-line pipeline, registered once.
     line_pipeline: PipelineId,
-    /// Persistent line vertex pool.
-    line_vertex_pool: InstancePool<LineVertex>,
-    /// Persistent line index pool (slot-diff upload of the `u32` index stream).
-    line_index_pool: InstancePool<u32>,
+    /// The line meshes' vertices and indices, resident as the meshes' are:
+    /// a line mesh lowered from the buffers it was lowered from before
+    /// writes nothing, its place a uniform.
+    line_meshes: ResidentMeshes<LineVertex>,
     /// Cached per-texture bind groups, reused across frames.
     texture_bindings: TextureBindings,
     /// Texture tables images draw through where the backend makes them.
@@ -1913,10 +1913,6 @@ pub struct Renderer {
     /// back with [`native_material_regions`](Self::native_material_regions) after
     /// [`upload`](Self::upload).
     native_material_regions: Vec<NativeMaterialRegion>,
-    /// Scratch line index data, reused each frame.
-    line_index_scratch: Vec<u32>,
-    /// Scratch line vertex data, reused each frame.
-    line_vertex_scratch: Vec<LineVertex>,
     /// Draw segments in submission order, reused each frame.
     segments: Vec<Segment>,
     /// The segments folded into the draws the encoder issues, in order.
@@ -2946,8 +2942,7 @@ impl Renderer {
             mesh_pipeline,
             meshes: ResidentMeshes::new(),
             line_pipeline,
-            line_vertex_pool: InstancePool::new(BufferUsage::VERTEX, "line-vertices"),
-            line_index_pool: InstancePool::new(BufferUsage::INDEX, "line-indices"),
+            line_meshes: ResidentMeshes::lines(),
             texture_bindings: TextureBindings::default(),
             texture_tables,
             blend_bindings: Vec::with_capacity(4),
@@ -2998,8 +2993,6 @@ impl Renderer {
             layer_filter_scratch: Vec::new(),
             material_records: Vec::with_capacity(8),
             native_material_regions: Vec::new(),
-            line_index_scratch: Vec::new(),
-            line_vertex_scratch: Vec::new(),
             segments: Vec::with_capacity(8),
             draws: Vec::with_capacity(8),
             plan_chunks: Vec::new(),
@@ -4870,18 +4863,11 @@ impl Renderer {
             + self
                 .layer_filter_pool
                 .sync(backend, &self.layer_filter_scratch)
-            // The paths and meshes write only the ranges they rewrote. Lines
-            // are lowered anew each frame, so their arrays hand their contents
-            // to the shadow rather than copying.
+            // The paths, meshes and lines write only the ranges they rewrote.
             + self
                 .meshes
                 .finish(backend, self.scene.paths.len(), self.scene.meshes.len())
-            + self
-                .line_vertex_pool
-                .sync_taking(backend, &mut self.line_vertex_scratch)
-            + self
-                .line_index_pool
-                .sync_taking(backend, &mut self.line_index_scratch);
+            + self.line_meshes.finish(backend, 0, self.scene.lines.len());
         let (program_ranges, program_bytes) = self.programs.sync(backend);
         self.uploaded_ranges += program_ranges;
 
@@ -4905,8 +4891,7 @@ impl Renderer {
             + self.material_pool.last_upload_bytes()
             + self.layer_filter_pool.last_upload_bytes()
             + self.meshes.last_upload_bytes()
-            + self.line_vertex_pool.last_upload_bytes()
-            + self.line_index_pool.last_upload_bytes()
+            + self.line_meshes.last_upload_bytes()
             + program_bytes;
     }
 
@@ -4959,8 +4944,7 @@ impl Renderer {
         self.analytic_shadow_scratch.clear();
         self.material_scratch.clear();
         self.meshes.begin();
-        self.line_index_scratch.clear();
-        self.line_vertex_scratch.clear();
+        self.line_meshes.begin();
         self.programs.begin_lowering();
         self.segments.clear();
         self.segment_entries.clear();
@@ -5701,12 +5685,19 @@ impl Renderer {
             }
             StoreRef::Lines(id) => {
                 let e = self.scene.lines.get(id).expect("line slot");
-                let index_start = self.line_index_scratch.len() as u32;
-                let base = self.line_vertex_scratch.len() as u32;
-                self.line_vertex_scratch.extend_from_slice(&e.vertices);
-                self.line_index_scratch
-                    .extend(e.indices.iter().map(|&i| base + i));
-                let count = self.line_index_scratch.len() as u32 - index_start;
+                let (index_start, count) = self.line_meshes.place(
+                    backend,
+                    Owner::Mesh(id.index()),
+                    target.capture(),
+                    Lowered::new(e.revision, []),
+                    (e.vertices.len(), e.indices.len()),
+                    |out| out.copy_from_slice(&e.vertices),
+                    |indices, base| {
+                        for (o, &i) in indices.iter_mut().zip(e.indices.iter()) {
+                            *o = base + i;
+                        }
+                    },
+                );
                 // The pass's origin moves the positions as the place does.
                 let place = e.mapping().then(MeshPlace {
                     scale: [1.0, 1.0],
@@ -5906,8 +5897,7 @@ impl Renderer {
             self.material_pool.bytes(),
             self.layer_filter_pool.bytes(),
             self.meshes.bytes(),
-            self.line_vertex_pool.bytes(),
-            self.line_index_pool.bytes(),
+            self.line_meshes.bytes(),
         ];
         let programs = self.programs.buffer_bytes();
         let transient = self.transient.stats();
@@ -8507,16 +8497,16 @@ impl Renderer {
             }
             SegmentKind::Lines { .. } => {
                 let vertex_buffer = self
-                    .line_vertex_pool
-                    .buffer()
-                    .expect("line vertex pool buffer exists when a line segment references it");
+                    .line_meshes
+                    .vertex_buffer()
+                    .expect("line vertex buffer exists when a line segment references it");
                 DrawCommand {
                     pipeline: self.line_pipeline,
                     bind_group: None,
                     geometry: Geometry::IndexedMesh {
                         vertex_buffer,
-                        index_buffer: self.line_index_pool.buffer().expect(
-                            "line index pool buffer exists when a line segment references it",
+                        index_buffer: self.line_meshes.index_buffer().expect(
+                            "line index buffer exists when a line segment references it",
                         ),
                         index_format: IndexFormat::U32,
                         index_offset: seg.start,

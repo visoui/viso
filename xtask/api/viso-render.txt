@@ -2223,6 +2223,7 @@ pub struct LineEntry
 pub struct LineEntry :: pub frame: crate::primitive::MeshPlace
 pub struct LineEntry :: pub indices: Arc<[u32]>
 pub struct LineEntry :: pub place: crate::primitive::MeshPlace
+pub struct LineEntry :: pub revision: u64
 pub struct LineEntry :: pub vertices: Arc<[crate::primitive::LineVertex]>
 pub struct LineMesh
 pub struct LineMesh :: pub frame: MeshPlace

@@ -50,13 +50,6 @@ pub(crate) fn pod_bytes<T: viso_gpu::GpuPod>(values: &[T]) -> &[u8] {
     unsafe { core::slice::from_raw_parts(values.as_ptr().cast::<u8>(), size_of_val(values)) }
 }
 
-/// The bytes of an index list.
-fn index_bytes(indices: &[u32]) -> &[u8] {
-    // SAFETY: `u32` has no padding and every bit pattern is valid; the view
-    // reads initialized memory only and lives as long as the borrow.
-    unsafe { core::slice::from_raw_parts(indices.as_ptr().cast::<u8>(), size_of_val(indices)) }
-}
-
 fn pod<T: viso_gpu::GpuPod>(key: Key, value: &T) -> Key {
     key.bytes(pod_bytes(std::slice::from_ref(value)))
 }
@@ -121,52 +114,25 @@ impl Scene {
                 key
             }),
             StoreRef::Mesh(id) => self.meshes.get(id).map(|e| {
-                extent = e
-                    .vertices
-                    .iter()
-                    .map(|v| {
-                        let p = e.place.apply(v.pos);
-                        Rect::new(p[0], p[1], 0.0, 0.0)
-                    })
-                    .reduce(Rect::union);
-                reach = e
-                    .vertices
-                    .iter()
-                    .map(|v| v.extrude[0].abs().max(v.extrude[1].abs()))
-                    .fold(0.0, f32::max)
-                    * std::f32::consts::SQRT_2;
-                key.bytes(pod_bytes(&e.vertices))
-                    .bytes(index_bytes(&e.indices))
-                    .f32s(&[
-                        e.place.scale[0],
-                        e.place.scale[1],
-                        e.place.offset[0],
-                        e.place.offset[1],
-                    ])
+                extent = e.spread.map(|s| s.placed(e.place));
+                reach = e.spread.map_or(0.0, |s| s.reach) * std::f32::consts::SQRT_2;
+                key.word(e.revision).word(u64::from(e.dither)).f32s(&[
+                    e.place.scale[0],
+                    e.place.scale[1],
+                    e.place.offset[0],
+                    e.place.offset[1],
+                ])
             }),
             StoreRef::Lines(id) => self.lines.get(id).map(|e| {
                 let map = e.mapping();
-                extent = e
-                    .vertices
-                    .iter()
-                    .map(|v| {
-                        let [x, y] = v.at();
-                        let p = map.apply([f32::from(x), f32::from(y)]);
-                        Rect::new(p[0], p[1], 0.0, 0.0)
-                    })
-                    .reduce(Rect::union);
-                reach = e
-                    .vertices
-                    .iter()
-                    .map(|v| {
-                        let x = v.extrude();
-                        x[0].abs().max(x[1].abs())
-                    })
-                    .fold(0.0, f32::max)
-                    * std::f32::consts::SQRT_2;
-                key.bytes(pod_bytes(&e.vertices))
-                    .bytes(index_bytes(&e.indices))
-                    .f32s(&[map.scale[0], map.scale[1], map.offset[0], map.offset[1]])
+                extent = e.spread.map(|s| s.placed(map));
+                reach = e.spread.map_or(0.0, |s| s.reach) * std::f32::consts::SQRT_2;
+                key.word(e.revision).f32s(&[
+                    map.scale[0],
+                    map.scale[1],
+                    map.offset[0],
+                    map.offset[1],
+                ])
             }),
             StoreRef::QuadBatch(id) => self.quad_batches.get(id).map(|e| {
                 let p = e.place;
