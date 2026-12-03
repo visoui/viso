@@ -366,6 +366,15 @@ impl TextShaper {
                 continue;
             }
             match self.fate.get(&key) {
+                // No ink read where the coverage has some: the parser reads
+                // no outline the platform draws (Apple's `hvgl`, as the
+                // system face's), so no field or curve can stand in for it.
+                Some(Fate::Blank)
+                    if (field || curves)
+                        && self.coverage_uv.contains_key(&glyph.coverage_key()) =>
+                {
+                    return Readiness::Failed;
+                }
                 // Nothing to draw yet or ever, or coverage the platform draws.
                 Some(Fate::Blank | Fate::Awaiting) => {}
                 Some(Fate::Platform | Fate::Refused) if !field && !curves => {}

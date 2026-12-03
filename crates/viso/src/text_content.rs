@@ -7252,6 +7252,70 @@ mod tests {
         assert!(shaper.looks.is_empty());
     }
 
+    /// A face whose outlines only the platform reads (Apple's `hvgl`, as the
+    /// macOS system face's) yields blank fields and curves for glyphs its
+    /// coverage draws with ink: turned, the run keeps drawing its coverage.
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn a_rotation_of_glyphs_no_field_can_draw_keeps_its_coverage() {
+        let mut shaper = shaper();
+        let mut gpu = headless();
+        let request = request(PAIR, 16.0);
+        shaper.shape_at(&mut gpu, slot(0), &request, 1.0, None);
+        shaper.wait_idle();
+        let _ = shaper.pump(
+            &mut gpu,
+            Duration::MAX,
+            Some(Duration::MAX),
+            &mut Vec::new(),
+        );
+        let mut content = shaper.shape_at(&mut gpu, slot(0), &request, 1.0, None);
+        assert_eq!(glyph_count(&content), 2);
+        let glyphs = shaper.slots[&slot(0)]
+            .drawn
+            .as_ref()
+            .expect("drawn")
+            .placed
+            .glyphs
+            .clone();
+        for g in &glyphs {
+            let blank = |kind, bucket| GlyphKey {
+                kind,
+                bucket,
+                phase: 0,
+                ink: 0,
+                hint: false,
+                ..g.coverage_key()
+            };
+            for bucket in viso_text::mtsdf::BUCKETS {
+                shaper.fate.insert(
+                    blank(GlyphImageKind::ScalableMtsdf, bucket as u16),
+                    Fate::Blank,
+                );
+            }
+            shaper
+                .fate
+                .insert(blank(GlyphImageKind::OutlineVector, 0), Fate::Blank);
+        }
+        for step in 1..=40 {
+            turned_frame(
+                &mut shaper,
+                &mut gpu,
+                &request,
+                &mut content,
+                step * 16,
+                Some((1.0, true)),
+            );
+        }
+        assert_eq!(lane(&content), viso_render::GlyphLane::CoverageA8);
+        assert_eq!(
+            glyph_count(&content),
+            2,
+            "the turned run still draws its ink"
+        );
+        assert_eq!(shaper.counters().fields(), 0);
+    }
+
     /// A card holding one run of [`PAIR`] at 16 px, shaped into its leaf, in
     /// a 128 px square; the card, its leaf and the surface's renderer.
     #[cfg(feature = "rasterizer")]
