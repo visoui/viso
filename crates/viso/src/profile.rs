@@ -552,6 +552,8 @@ mod live {
                 profiler.count(Count::Measured, u64::from(ws.recompute.measured));
                 profiler.count(Count::LaidOut, u64::from(ws.recompute.laid_out));
                 profiler.count(Count::Painted, u64::from(ws.recompute.painted));
+                profiler.count(Count::WholeRepaints, u64::from(ws.wholes.repaint));
+                profiler.count(Count::WholeUploads, u64::from(ws.wholes.upload));
                 if let Some(text) = &ws.text {
                     let c = text.counters();
                     profiler.count(Count::ShapedRuns, c.shaped_runs());

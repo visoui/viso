@@ -2218,6 +2218,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     self.count_frame();
                 }
                 for ws in &mut self.windows {
+                    ws.wholes = super::Wholes::default();
                     // The headroom moves without a frame: it is read
                     // again a while on, while light past SDR white is shown.
                     ws.headroom_due = ws.shows_light().then(|| Instant::now() + HEADROOM_POLL);

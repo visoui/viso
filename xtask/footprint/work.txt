@@ -20,6 +20,8 @@ click reactive_evals 10
 click resource_loads 0
 click shaped_runs 10
 click upload_bytes 1800
+click whole_repaints 0
+click whole_uploads 0
 tint batches 40
 tint damage_px 7840
 tint damage_rects 10
@@ -40,6 +42,8 @@ tint reactive_evals 10
 tint resource_loads 0
 tint shaped_runs 0
 tint upload_bytes 4200
+tint whole_repaints 0
+tint whole_uploads 0
 type batches 17
 type damage_px 765
 type damage_rects 2
@@ -60,6 +64,8 @@ type reactive_evals 0
 type resource_loads 0
 type shaped_runs 1
 type upload_bytes 16720
+type whole_repaints 0
+type whole_uploads 1
 scroll batches 251
 scroll damage_px 473114
 scroll damage_rects 30
@@ -80,3 +86,5 @@ scroll reactive_evals 0
 scroll resource_loads 0
 scroll shaped_runs 30
 scroll upload_bytes 474844
+scroll whole_repaints 2
+scroll whole_uploads 2

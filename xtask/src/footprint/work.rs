@@ -61,6 +61,8 @@ const COUNTED: &[Count] = &[
     Count::Measured,
     Count::LaidOut,
     Count::Painted,
+    Count::WholeRepaints,
+    Count::WholeUploads,
     Count::ReactiveEvals,
     Count::DynamicEvals,
     Count::DynamicFallbacks,

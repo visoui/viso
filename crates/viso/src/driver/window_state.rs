@@ -137,6 +137,7 @@ impl WindowState {
             recompute: FrameRecompute::default(),
             painted: viso_ui::Painted::Nothing,
             uploaded: false,
+            wholes: super::Wholes::default(),
             laid: (0, 0),
             style_seen: 0,
             awaiting_first_frame: true,
@@ -999,6 +1000,7 @@ impl WindowState {
             other => other,
         };
         self.painted = painted;
+        self.wholes.repaint |= matches!(painted, viso_ui::Painted::Whole(_));
         if force {
             // A repaint the upload asked for: the frame's layout counts stand.
             self.recompute.painted = painted.count();
@@ -1081,6 +1083,7 @@ impl WindowState {
                     .splice(&mut gpu.backend, &self.primitives, self.store.splices())
             }
         };
+        self.wholes.upload |= whole;
         if whole {
             gpu.renderer.upload_with_transforms(
                 &mut gpu.backend,
@@ -1093,6 +1096,7 @@ impl WindowState {
             .set_transforms(self.store.transforms().places());
         if update == viso_render::TransformUpdate::NeedsUpload {
             self.uploaded = true;
+            self.wholes.upload = true;
             self.paint(true);
             self.painted = viso_ui::Painted::Nothing;
             if let Some(gpu) = &mut self.gpu {

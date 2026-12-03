@@ -130,6 +130,12 @@ pub enum Count {
     LaidOut,
     /// Primitives the paint rebuilt.
     Painted,
+    /// `1` for a frame whose tree was painted whole rather than patched or
+    /// spliced where it changed.
+    WholeRepaints,
+    /// `1` for a frame whose renderer ingested and lowered the stream whole
+    /// rather than patching or splicing it.
+    WholeUploads,
     /// Static binding edges evaluated.
     ReactiveEvals,
     /// Dynamic binding edges evaluated.
@@ -187,7 +193,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const COUNT: usize = 29;
+    pub const COUNT: usize = 31;
 
     /// Every count, in the order metrics list them.
     pub const ALL: [Count; Count::COUNT] = [
@@ -196,6 +202,8 @@ impl Count {
         Count::Measured,
         Count::LaidOut,
         Count::Painted,
+        Count::WholeRepaints,
+        Count::WholeUploads,
         Count::ReactiveEvals,
         Count::DynamicEvals,
         Count::DynamicFallbacks,
@@ -230,6 +238,8 @@ impl Count {
             Count::Measured => "measured",
             Count::LaidOut => "laid_out",
             Count::Painted => "painted",
+            Count::WholeRepaints => "whole_repaints",
+            Count::WholeUploads => "whole_uploads",
             Count::ReactiveEvals => "reactive_evals",
             Count::DynamicEvals => "dynamic_evals",
             Count::DynamicFallbacks => "dynamic_fallbacks",

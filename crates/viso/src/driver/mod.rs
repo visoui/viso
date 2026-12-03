@@ -416,6 +416,9 @@ pub(crate) struct WindowState {
     pub(crate) painted: viso_ui::Painted,
     /// Whether this frame's upload phase wrote primitives to the renderer.
     pub(crate) uploaded: bool,
+    /// How far the frames since the profiler last counted went whole: the
+    /// tree painted whole, and the stream ingested and lowered whole.
+    pub(crate) wholes: Wholes,
     /// The measure/layout counts of the frame in progress, folded into
     /// `recompute` when its paint phase runs.
     pub(crate) laid: (u32, u32),
@@ -928,4 +931,12 @@ impl<A: Application> AppDriver<A> {
             }
         }
     }
+}
+
+/// Whether a frame painted its tree whole, and whether its renderer took the
+/// stream whole rather than patching or splicing it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Wholes {
+    pub(crate) repaint: bool,
+    pub(crate) upload: bool,
 }
