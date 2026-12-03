@@ -2138,7 +2138,9 @@ impl WorldScene {
     /// A GPU that clocks itself down to fill the period reads near it
     /// however light its frames are, so a frame weighs over the budget only
     /// once frames miss the display; otherwise its GPU time, held under it,
-    /// says how much room is left to step up.
+    /// says how much room is left to step up. A missed frame weighs its GPU
+    /// time alone: one the CPU made late, the GPU idle through most of it,
+    /// draws no faster finer or coarser.
     fn govern(&mut self, adaptive: bool, work: FrameWork, interval_ms: f32) -> bool {
         if !adaptive {
             self.governor = None;
@@ -2150,13 +2152,9 @@ impl WorldScene {
             .governor
             .get_or_insert_with(|| QualityGovernor::new(budget, Quality::High));
         let missed = interval_ms > period * MISSED;
-        let work = work.gpu_ms.map(|ms| {
-            if missed {
-                ms.max(interval_ms)
-            } else {
-                ms.min(budget * 0.95)
-            }
-        });
+        let work = work
+            .gpu_ms
+            .map(|ms| if missed { ms } else { ms.min(budget * 0.95) });
         let stepped = work.is_some_and(|ms| governor.record(ms));
         if stepped {
             self.invalidate();
@@ -3765,7 +3763,19 @@ system Idle implements FixedUpdate {
             assert!(!scene.govern(true, slow, period));
         }
         assert_eq!(scale(&scene), 1.0);
-        // Missing it does.
+        // Missing it with the GPU idle through most of the frame, the CPU
+        // late, does not either.
+        let idle = FrameWork {
+            gpu_ms: Some(4.0),
+            ..slow
+        };
+        let mut late = WorldScene::default();
+        for _ in 0..200 {
+            late.govern(true, idle, period * 2.5);
+            assert_eq!(scale(&late), 1.0);
+            assert!(late.governor.as_ref().unwrap().quality() >= Quality::High);
+        }
+        // Missing it busy does.
         let missing = |scene: &mut WorldScene| scene.govern(true, slow, period * 2.0);
         assert!((0..200).filter(|_| missing(&mut scene)).count() > 0);
         assert!(scale(&scene) < 0.9, "{}", scale(&scene));
