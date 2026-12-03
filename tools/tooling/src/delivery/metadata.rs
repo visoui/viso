@@ -322,7 +322,7 @@ pub fn read(project: &Project, platform: Platform) -> (Option<Metadata>, Vec<Con
         ));
     }
 
-    let icon = match &package.icon {
+    let icon = match platform.icon(&package.icons) {
         Some(source) => {
             let file = project.root.join(&source.value);
             let invalid = |why: String| {
@@ -607,6 +607,49 @@ mod tests {
         assert_eq!(metadata.windows_version(), [1, 2, 0, 9]);
         assert_eq!(metadata.package_name(), "com.example.app2");
         assert_eq!(metadata.publisher.as_deref(), Some("CN=Example"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_platform_takes_its_own_icon_else_the_shared_one() {
+        let dir = scratch("icons");
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Image {
+            width: 1024,
+            height: 1024,
+            rgba: [10, 20, 30, 255].repeat(1024 * 1024),
+        };
+        let ios = Image {
+            width: 1024,
+            height: 1024,
+            rgba: [200, 100, 0, 255].repeat(1024 * 1024),
+        };
+        std::fs::write(dir.join("icon.png"), shared.to_png()).unwrap();
+        std::fs::write(dir.join("icon_ios.png"), ios.to_png()).unwrap();
+        let p = project(
+            &dir,
+            "[package]\nname = \"a\"\nversion = \"1.0.0\"\nbundle_id = \"com.example.a\"\n\n\
+             [package.icons]\nsource = \"icon.png\"\n\n[package.icons.ios]\nsource = \"icon_ios.png\"\n\n\
+             [package.icons.android]\nsource = \"none.png\"\n",
+        );
+        let icon = |platform| {
+            let (metadata, diagnostics) = read(&p, platform);
+            (metadata.and_then(|m| m.icon), diagnostics)
+        };
+        let (own, diagnostics) = icon(Platform::Ios);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let own = own.unwrap();
+        assert_eq!(own.path, dir.join("icon_ios.png"));
+        assert_eq!(own.image.rgba, ios.rgba);
+        let (others, _) = icon(Platform::MacOs);
+        assert_eq!(others.unwrap().path, dir.join("icon.png"));
+        // A platform's own icon is checked where it is named.
+        let (_, diagnostics) = icon(Platform::Android);
+        assert!(
+            diagnostics[0].message.contains("`none.png`"),
+            "{diagnostics:?}"
+        );
+        assert_eq!(diagnostics[0].span.unwrap().line, 13);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

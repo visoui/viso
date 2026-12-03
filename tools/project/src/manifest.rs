@@ -93,9 +93,8 @@ pub struct Package {
     /// The build number, rising with every upload of one version: iOS's
     /// `CFBundleVersion`, Android's `versionCode`; 1 when absent.
     pub build: Option<Spanned<u32>>,
-    /// `[package.icons] source`: the square PNG, at least 1024 pixels, every
-    /// icon is scaled from, relative to the project root.
-    pub icon: Option<Spanned<String>>,
+    /// `[package.icons]`: the pictures the app's icons are scaled from.
+    pub icons: Icons,
     /// The orientations a mobile app turns to; every one when absent.
     pub orientation: Option<Spanned<Orientation>>,
     /// `[package.permissions]`: each permission the app asks for, with the
@@ -207,6 +206,32 @@ pub struct Links {
     /// iOS universal links and Android app links. A leading `*.` takes every
     /// subdomain.
     pub hosts: Vec<Spanned<String>>,
+}
+
+/// `[package.icons]`: the square PNGs, at least 1024 pixels, the app's icons
+/// are scaled from, relative to the project root. `source` is every
+/// platform's icon; `[package.icons.<platform>] source` gives one platform
+/// an icon of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Icons {
+    /// The icon of every platform not given its own.
+    pub source: Option<Spanned<String>>,
+    /// `[package.icons.macos]`.
+    pub macos: Option<Spanned<String>>,
+    /// `[package.icons.windows]`.
+    pub windows: Option<Spanned<String>>,
+    /// `[package.icons.linux]`.
+    pub linux: Option<Spanned<String>>,
+    /// `[package.icons.ios]`.
+    pub ios: Option<Spanned<String>>,
+    /// `[package.icons.android]`.
+    pub android: Option<Spanned<String>>,
+}
+
+impl Icons {
+    /// The platforms an icon can be given for, as `[package.icons.<platform>]`
+    /// names them.
+    pub const PLATFORMS: [&'static str; 5] = ["macos", "windows", "linux", "ios", "android"];
 }
 
 /// `[package.ios]`: how the iOS package is signed. The identity's key stays
@@ -1731,12 +1756,9 @@ impl<'a> Reader<'a> {
                     capabilities: self.string_array(t, "capabilities", "package"),
                     display_name: self.checked(t, "display_name", "package", display_name),
                     build: self.build_number(t),
-                    icon: match self.table(t, "icons") {
-                        Some(icons) => {
-                            self.deny_unknown(icons, &["source"], "package.icons");
-                            self.string(icons, "source", "package.icons")
-                        }
-                        None => None,
+                    icons: match self.table(t, "icons") {
+                        Some(icons) => self.icons(icons),
+                        None => Icons::default(),
                     },
                     orientation: self.choice(t, "orientation", "package", &orientations),
                     permissions: self.permissions(t),
@@ -2979,6 +3001,28 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// `[package.icons]`, with each platform's own `[package.icons.<platform>]`.
+    fn icons(&mut self, t: &dyn TableLike) -> Icons {
+        let mut allowed = vec!["source"];
+        allowed.extend(Icons::PLATFORMS);
+        self.deny_unknown(t, &allowed, "package.icons");
+        let mut own = |key: &str| {
+            let path = format!("package.icons.{key}");
+            let table = self.table(t, key)?;
+            self.deny_unknown(table, &["source"], &path);
+            self.string(table, "source", &path)
+        };
+        let [macos, windows, linux, ios, android] = Icons::PLATFORMS.map(&mut own);
+        Icons {
+            source: self.string(t, "source", "package.icons"),
+            macos,
+            windows,
+            linux,
+            ios,
+            android,
+        }
+    }
+
     fn string(&mut self, t: &dyn TableLike, key: &str, path: &str) -> Option<Spanned<String>> {
         let item = t.get(key)?;
         match item.as_str() {
@@ -3872,6 +3916,41 @@ members = ["apps/one", "apps/two"]
     }
 
     #[test]
+    fn each_platform_can_name_its_own_icon() {
+        let (m, warnings) = parse(
+            r#"
+[package.icons]
+source = "assets/icon.png"
+
+[package.icons.android]
+source = "assets/icon_android.png"
+
+[package.icons.ios]
+source = "assets/icon_ios.png"
+"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let icons = &m.package.icons;
+        assert_eq!(icons.source.as_ref().unwrap().value, "assets/icon.png");
+        assert_eq!(
+            icons.android.as_ref().unwrap().value,
+            "assets/icon_android.png"
+        );
+        assert_eq!(icons.ios.as_ref().unwrap().value, "assets/icon_ios.png");
+        assert_eq!(icons.macos, None);
+
+        let diags = errors(
+            "[package.icons.tvos]\nsource = \"a.png\"\n\n[package.icons.ios]\npath = \"b.png\"\n",
+        );
+        let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages[0].contains("tvos") && messages[1].contains("path"),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
     fn delivery_metadata_is_read_and_checked_where_written() {
         let (m, warnings) = parse(
             r#"
@@ -3913,7 +3992,7 @@ publisher = "CN=Example Ltd, O=\"Example, Ltd\", C=US"
         let p = &m.package;
         assert_eq!(p.display_name.as_ref().unwrap().value, "Notes");
         assert_eq!(p.build.as_ref().unwrap().value, 42);
-        assert_eq!(p.icon.as_ref().unwrap().value, "assets/icon.png");
+        assert_eq!(p.icons.source.as_ref().unwrap().value, "assets/icon.png");
         assert_eq!(p.orientation.as_ref().unwrap().value, Orientation::Portrait);
         let permissions: Vec<(Permission, &str)> = p
             .permissions

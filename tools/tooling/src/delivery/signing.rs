@@ -479,7 +479,9 @@ pub fn resolve(
                     )
                 })?;
                 // The MSIX, made with an icon, names its signer.
-                if package.icon.is_some() && package.windows.publisher.is_none() {
+                if Platform::Windows.icon(&package.icons).is_some()
+                    && package.windows.publisher.is_none()
+                {
                     return Err(Problem::new(
                         "the MSIX's publisher is not named",
                         &[

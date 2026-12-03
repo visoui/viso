@@ -23,7 +23,7 @@ use std::path::Path;
 
 use viso_ende::JsonWriter;
 use viso_package::android::Abi;
-use viso_project::{HostOs, Target};
+use viso_project::{HostOs, Icons, Spanned, Target};
 
 pub use metadata::Metadata;
 pub use signing::{Policy, Signer, Signing};
@@ -75,6 +75,19 @@ impl Platform {
     /// Whether its packages carry an icon.
     pub fn shows_icon(self) -> bool {
         !matches!(self, Platform::Web)
+    }
+
+    /// The icon `icons` gives it: its own, else the one of every platform.
+    pub fn icon(self, icons: &Icons) -> Option<&Spanned<String>> {
+        let own = match self {
+            Platform::MacOs => &icons.macos,
+            Platform::Windows => &icons.windows,
+            Platform::Linux => &icons.linux,
+            Platform::Ios => &icons.ios,
+            Platform::Android => &icons.android,
+            Platform::Web => return None,
+        };
+        own.as_ref().or(icons.source.as_ref())
     }
 }
 

@@ -49,8 +49,8 @@ pub use fingerprint::{BuildId, FINGERPRINT_VERSION, Hash128, ProjectFingerprint,
 pub use format::format_manifest;
 pub use manifest::{
     ANDROID_ABIS, AndroidGpu, AndroidPackage, BudgetKey, CellSize, CollisionDelivery,
-    DeployAddress, DeviceDisplay, DeviceTarget, GpuApi, ImageQuality, Images, IosPackage, Links,
-    MAX_BUILD, MacosPackage, Manifest, NetModel, Orientation, PACK_DIR, Pack, ParseOutcome,
+    DeployAddress, DeviceDisplay, DeviceTarget, GpuApi, Icons, ImageQuality, Images, IosPackage,
+    Links, MAX_BUILD, MacosPackage, Manifest, NetModel, Orientation, PACK_DIR, Pack, ParseOutcome,
     Permission, PixelFormat, RASTERIZER_FEATURE, Rotation, SimulationDeterminism, Spanned,
     SurfaceScale, SvgImages, TestSurface, WebProfileConfig, WindowsPackage, World, byte_size,
     charset_entry, device_target_name, locale_tag, nearest,

@@ -110,6 +110,11 @@ pub const KEYS: &[&str] = &[
     "package.display_name",
     "package.build",
     "package.icons.source",
+    "package.icons.macos.source",
+    "package.icons.windows.source",
+    "package.icons.linux.source",
+    "package.icons.ios.source",
+    "package.icons.android.source",
     "package.orientation",
     "package.permissions",
     "package.ios.team_id",
@@ -258,7 +263,19 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
             .map(|b| b.as_ref().map(|n| Value::Integer(i64::from(*n)))),
         Value::Integer(1),
     );
-    push_text(&mut push, "package.icons.source", &package.icon, None);
+    let icons = &package.icons;
+    push_text(&mut push, "package.icons.source", &icons.source, None);
+    // A platform without its own takes `source`.
+    let shared = icons.source.as_ref().map(|s| s.value.as_str());
+    for (key, own) in [
+        ("package.icons.macos.source", &icons.macos),
+        ("package.icons.windows.source", &icons.windows),
+        ("package.icons.linux.source", &icons.linux),
+        ("package.icons.ios.source", &icons.ios),
+        ("package.icons.android.source", &icons.android),
+    ] {
+        push_text(&mut push, key, own, shared);
+    }
     push_value(
         &mut push,
         "package.orientation",

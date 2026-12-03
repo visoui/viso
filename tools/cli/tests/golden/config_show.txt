@@ -11,6 +11,11 @@ package.capabilities                []           default
 package.display_name                demo         default
 package.build                       1            default
 package.icons.source                (unset)      default
+package.icons.macos.source          (unset)      default
+package.icons.windows.source        (unset)      default
+package.icons.linux.source          (unset)      default
+package.icons.ios.source            (unset)      default
+package.icons.android.source        (unset)      default
 package.orientation                 any          default
 package.permissions                 []           default
 package.ios.team_id                 (unset)      default
