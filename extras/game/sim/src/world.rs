@@ -1607,6 +1607,11 @@ impl GameWorld {
         self.store.borrow().get::<Transform>(id).map(|t| t.at)
     }
 
+    /// The half extents of `id`'s collider, if it is alive and has one.
+    pub fn half_extents(&self, id: EntityId) -> Option<Vec3> {
+        self.store.borrow().get::<Collider>(id).map(|c| c.half)
+    }
+
     /// The position of `id` drawn `alpha` of the way from the start of the
     /// tick to its end, if it is alive and placed.
     pub fn interpolated(&self, id: EntityId, alpha: f32) -> Option<Vec3> {

@@ -2296,7 +2296,7 @@ fn looked(post: Post, look: &StageLook) -> Post {
 
 /// The scene light a stage light draws as, casting shadows when `cast`.
 fn light_of(l: &StageLight, cast: bool) -> Light {
-    let light = Light::point(l.at, l.color, l.intensity, l.range);
+    let light = Light::point(l.at, l.color, l.intensity, l.range).clear_of(l.clearance);
     let light = match l.cone {
         Some(c) => light.spot(c.direction, c.inner, c.outer),
         None => light,
@@ -4068,6 +4068,7 @@ system Lamps implements QuickGame {
             intensity: 1.0,
             range: 4.0,
             cone: Some(cone),
+            clearance: [0.4, 0.9, 0.4],
         };
         let spot = light_of(&lamp, true);
         assert!(
@@ -4076,7 +4077,8 @@ system Lamps implements QuickGame {
         );
         let want = Light::point(Vec3::ZERO, [1.0; 3], 1.0, 4.0)
             .spot(cone.direction, 0.2, 0.5)
-            .casting();
-        assert_eq!(spot, want, "a casting spot casts");
+            .casting()
+            .clear_of([0.4, 0.9, 0.4]);
+        assert_eq!(spot, want, "a casting spot casts, clear of its carrier");
     }
 }

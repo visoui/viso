@@ -381,6 +381,7 @@ impl LayerReason :: pub fn label(self) -> &'static str
 impl Lens :: pub const NONE: Lens = Lens
 impl Lens :: pub fn is_on(&self) -> bool
 impl Light :: pub fn casting(mut self) -> Light
+impl Light :: pub fn clear_of(mut self, half: [f32; 3]) -> Light
 impl Light :: pub fn point(position: Vec3, color: [f32; 3], intensity: f32, range: f32) -> Light
 impl Light :: pub fn rect(mut self, across: Vec3, up: Vec3) -> Light
 impl Light :: pub fn spot(mut self, direction: Vec3, inner: f32, outer: f32) -> Light
@@ -2184,6 +2185,7 @@ pub struct Lens :: pub dispersion: f32
 pub struct Lens :: pub refraction: f32
 pub struct Light
 pub struct Light :: pub area: Option<Area>
+pub struct Light :: pub clearance: [f32; 3]
 pub struct Light :: pub color: [f32; 3]
 pub struct Light :: pub intensity: f32
 pub struct Light :: pub position: Vec3

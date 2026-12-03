@@ -318,6 +318,7 @@ fn stage_light(
         intensity: amount("light intensity", intensity)?,
         range: amount("light range", range)?,
         cone: None,
+        clearance: [0.0; 3],
     })
 }
 

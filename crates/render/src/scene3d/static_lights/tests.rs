@@ -30,6 +30,7 @@ fn city(n: usize) -> Vec<Light> {
                 }),
                 area: None,
                 shadow: false,
+                clearance: [0.0; 3],
             }
         })
         .collect()

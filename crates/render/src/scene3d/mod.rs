@@ -879,6 +879,11 @@ pub struct Light {
     /// light unshadowed. A view whose light and casters stand still is
     /// drawn once and kept.
     pub shadow: bool,
+    /// The half extents of a box about it whose inside casts none of its
+    /// shadows: the body carrying it, which would otherwise hide all it
+    /// lights. Each view's shadows begin past the box's far side along the
+    /// view. `[0.0; 3]` for none.
+    pub clearance: [f32; 3],
 }
 
 /// What a frame shows through its revealing materials: a target, and the
@@ -919,12 +924,20 @@ impl Light {
             spot: None,
             area: None,
             shadow: false,
+            clearance: [0.0; 3],
         }
     }
 
     /// It casting shadows ([`shadow`](Self::shadow)).
     pub fn casting(mut self) -> Light {
         self.shadow = true;
+        self
+    }
+
+    /// Its shadows clear of a box of half extents `half` about it
+    /// ([`clearance`](Self::clearance)).
+    pub fn clear_of(mut self, half: [f32; 3]) -> Light {
+        self.clearance = half.map(|h| if h.is_finite() { h.max(0.0) } else { 0.0 });
         self
     }
 

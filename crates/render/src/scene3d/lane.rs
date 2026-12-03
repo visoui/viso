@@ -4672,9 +4672,12 @@ impl SceneLane {
                     None => (axis, core::f32::consts::FRAC_PI_4),
                 };
                 let rect = p.rect(face, tile);
-                let shadow = SpotShadow::fit(l.position, dir, half, l.range, rect[2]);
+                // The carrying body's far side along the view.
+                let [cx, cy, cz] = l.clearance;
+                let clear = cx * dir.x.abs() + cy * dir.y.abs() + cz * dir.z.abs();
+                let shadow = SpotShadow::fit(l.position, dir, half, l.range, clear, rect[2]);
                 let at = l.position;
-                let seen = [at.x, at.y, at.z, dir.x, dir.y, dir.z, half, l.range]
+                let seen = [at.x, at.y, at.z, dir.x, dir.y, dir.z, half, l.range, clear]
                     .map(f32::to_bits)
                     .into_iter()
                     .chain(rect)

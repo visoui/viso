@@ -156,13 +156,14 @@ const SPOT_SHADOW_HALF: f32 = 1.4;
 
 impl SpotShadow {
     /// The shadow of a spot at `position` pointing along unit `direction`,
-    /// its cone `outer` wide (half angle) and reaching `range`, into a tile
-    /// `resolution` texels across.
+    /// its cone `outer` wide (half angle) and reaching `range`, beginning
+    /// `clearance` from it, into a tile `resolution` texels across.
     pub(crate) fn fit(
         position: Vec3,
         direction: Vec3,
         outer: f32,
         range: f32,
+        clearance: f32,
         resolution: u32,
     ) -> SpotShadow {
         let fwd = direction.normalize();
@@ -177,7 +178,9 @@ impl SpotShadow {
         // A texel of margin so the filter never reads past the cone.
         let t = outer.clamp(1e-3, SPOT_SHADOW_HALF).tan() * (1.0 + 4.0 / res);
         let far = range.max(1e-3);
-        let near = (far * 0.01).max(0.02).min(far * 0.5);
+        // What lies within the clearance, the body carrying the light,
+        // falls before the near plane and casts nothing.
+        let near = (far * 0.01).max(0.02).max(clearance).min(far * 0.5);
         let (a, b) = (near * far / (far - near), near / (far - near));
         let row = |v: Vec3, k: f32, c: f32| [v.x * k, v.y * k, v.z * k, c];
         let texel = 2.0 * t / res;
@@ -386,6 +389,26 @@ mod tests {
     }
 
     const WORLD: ([f32; 3], [f32; 3]) = ([-60.0, 0.0, -60.0], [60.0, 20.0, 60.0]);
+
+    #[test]
+    fn a_spot_shadow_begins_past_its_clearance() {
+        // A lantern carried at the centre of a body 0.9 m to its far side
+        // along the beam: the body falls before the near plane, so it
+        // casts nothing, while a crate 3 m on still does.
+        let down = vec3(0.0, -1.0, 0.0);
+        let drawn = |p: [f32; 3], clearance: f32| {
+            let q = SpotShadow::fit(Vec3::ZERO, down, 0.6, 18.0, clearance, 512).project(p);
+            q[2] / q[3] <= 1.0
+        };
+        let body = [0.0, -0.6, 0.0];
+        let crate_ = [0.0, -3.0, 0.0];
+        assert!(drawn(body, 0.0), "without a clearance the body casts");
+        assert!(!drawn(body, 0.9), "the carrier casts none of its shadow");
+        assert!(
+            drawn(crate_, 0.9),
+            "what lies past the clearance still casts"
+        );
+    }
 
     #[test]
     fn every_slice_lies_inside_its_cascade() {

@@ -498,6 +498,9 @@ pub struct StageLight {
     /// The distance it reaches, in metres.
     pub range: f32,
     pub cone: Option<LightCone>,
+    /// The half extents of the body carrying it, whose inside casts none
+    /// of its shadows; `[0.0; 3]` for a light no body carries.
+    pub clearance: [f32; 3],
 }
 
 /// A spot light's cone: full inside `inner`, dark past `outer`, both
@@ -1696,12 +1699,18 @@ impl Stage {
         let eye = self.view().eye;
         self.particles
             .precipitate(dt, eye, self.precipitation, self.wind);
-        // An entity's light goes where the entity is drawn, and out with it.
+        // An entity's light goes where the entity is drawn, and out with it;
+        // the entity's own body casts none of its shadows. A body turns
+        // about y, so its box is the widest it turns to.
         self.lights.retain_mut(|l| {
             let Some(e) = l.on else { return true };
             match world.interpolated(e, alpha) {
                 Some(at) => {
                     l.light.at = at;
+                    l.light.clearance = world.half_extents(e).map_or([0.0; 3], |h| {
+                        let across = h.x.max(h.z);
+                        [across, h.y, across]
+                    });
                     l.placed = true;
                     true
                 }
