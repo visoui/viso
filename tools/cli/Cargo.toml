@@ -23,6 +23,9 @@ viso-dsl = { workspace = true }
 # The game runtime `viso test game` and `viso game` run scenarios and tapes
 # on, headless.
 viso-game = { workspace = true, features = ["dsl"] }
+# The official physics engines, for a game tape to step with the one its
+# build names.
+viso-game-rigid = { workspace = true }
 # The dev channel's wire protocol and the inspection, profile and scenario
 # data a running app reports, which it renders.
 viso-dev-protocol = { workspace = true }

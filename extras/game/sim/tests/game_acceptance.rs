@@ -480,7 +480,7 @@ fn a_headless_simulation_outputs_its_entity_snapshot() {
     let program = program(QUICK);
     let mut scenario = Scenario::empty(1, 60);
     scenario.tape = tape();
-    let run = scenario::run(&program, &scenario, 60, |_, _| {}).expect("runs");
+    let run = scenario::run(&program, &scenario, 60, Vec::new(), |_, _| {}).expect("runs");
     assert_eq!(run.ticks, 60);
     assert_eq!(run.entities.len(), 2);
     assert_eq!(
@@ -488,7 +488,7 @@ fn a_headless_simulation_outputs_its_entity_snapshot() {
         ["character", "block"],
         "in query order: by component set"
     );
-    let again = scenario::run(&program, &scenario, 60, |_, _| {}).expect("runs");
+    let again = scenario::run(&program, &scenario, 60, Vec::new(), |_, _| {}).expect("runs");
     assert_eq!(run.snapshot_hash, again.snapshot_hash);
     assert_eq!(run.entities, again.entities);
 }

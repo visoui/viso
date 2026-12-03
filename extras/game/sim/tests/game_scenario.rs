@@ -59,7 +59,7 @@ fn a_scenario_runs_its_tape_and_checks_its_expectations() {
     );
     let program = program(JUMPER);
     let mut trace = Vec::new();
-    let run = run(&program, &scenario, 10, |tick, probes| {
+    let run = run(&program, &scenario, 10, Vec::new(), |tick, probes| {
         trace.push(format!("{tick} {probes}"));
     })
     .expect("runs");
@@ -70,10 +70,12 @@ fn a_scenario_runs_its_tape_and_checks_its_expectations() {
     assert_eq!(trace[1], r#"1 {"Player.jumps":0,"Player.airborne":false}"#);
     assert_eq!(trace[2], r#"2 {"Player.jumps":1,"Player.airborne":true}"#);
 
-    let again = viso_game::scenario::run(&program, &scenario, 10, |_, _| {}).expect("runs");
+    let again =
+        viso_game::scenario::run(&program, &scenario, 10, Vec::new(), |_, _| {}).expect("runs");
     assert_eq!(again.snapshot_hash, run.snapshot_hash, "deterministic");
     let reseeded = Scenario::parse(&SCENARIO.replace("seed 1234", "seed 1"), 0, 60).unwrap();
-    let other = viso_game::scenario::run(&program, &reseeded, 10, |_, _| {}).expect("runs");
+    let other =
+        viso_game::scenario::run(&program, &reseeded, 10, Vec::new(), |_, _| {}).expect("runs");
     assert_ne!(
         other.snapshot_hash, run.snapshot_hash,
         "the seed moves the dice"
@@ -88,7 +90,7 @@ fn an_unmet_expectation_reports_what_the_probe_held() {
         60,
     )
     .expect("a scenario");
-    let run = run(&program(JUMPER), &scenario, 10, |_, _| {}).expect("runs");
+    let run = run(&program(JUMPER), &scenario, 10, Vec::new(), |_, _| {}).expect("runs");
     let failures: Vec<_> = run
         .failures
         .iter()
@@ -100,7 +102,8 @@ fn an_unmet_expectation_reports_what_the_probe_held() {
 #[test]
 fn a_scenario_must_name_probes_and_parse() {
     let scenario = Scenario::parse("3: expect Player.rolls == 0", 1, 60).expect("a scenario");
-    let error = run(&program(JUMPER), &scenario, 5, |_, _| {}).expect_err("not a probe");
+    let error =
+        run(&program(JUMPER), &scenario, 5, Vec::new(), |_, _| {}).expect_err("not a probe");
     assert!(matches!(error, RunError::UnknownProbe(_)));
     assert_eq!(
         error.to_string(),

@@ -26,7 +26,7 @@ use viso_ende::JsonWriter;
 
 pub use crate::DEFAULT_SEED;
 use crate::kit::Model;
-use crate::{BodyKind, InputTape, Scheduler, SystemFault, TapeError};
+use crate::{BodyKind, GameError, InputTape, Plugin, Scheduler, SystemFault, TapeError};
 
 /// A tape and what its run should show.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,8 +130,9 @@ pub enum RunError {
     Build(String),
     /// The tape does not fit the build.
     Tape(TapeError),
-    /// A system could not be created or the start faulted.
-    Start(SystemFault),
+    /// A system could not be created or the start faulted, or the game was
+    /// not given the physics engine its build names.
+    Start(GameError),
     /// An expectation names no `@probe` state.
     UnknownProbe(Expectation),
 }
@@ -141,7 +142,7 @@ impl fmt::Display for RunError {
         match self {
             RunError::Build(message) => f.write_str(message),
             RunError::Tape(error) => write!(f, "{error}"),
-            RunError::Start(fault) => write!(f, "the game did not start: {}", fault.fault),
+            RunError::Start(error) => write!(f, "the game did not start: {error}"),
             RunError::UnknownProbe(e) => {
                 write!(f, "line {}: `{}` is not a `@probe` state", e.line, e.probe)
             }
@@ -192,17 +193,20 @@ pub struct EntityState {
 }
 
 /// Runs `program`'s systems on `scenario` for `frames` frames, a world seeded
-/// with the tape's seed, calling `trace` after each tick with the tick and a
+/// with the tape's seed and given `plugins` (the physics engine its build
+/// names among them), calling `trace` after each tick with the tick and a
 /// JSON object of every `@probe` state by `System.state`.
 ///
 /// # Errors
 ///
 /// When the build does not verify or link, the tape does not fit it, the
-/// start faults or an expectation names no probe.
+/// start faults, no plugin gives the engine the build names (`E9116`) or an
+/// expectation names no probe.
 pub fn run(
     program: &Program,
     scenario: &Scenario,
     frames: u64,
+    plugins: Vec<Box<dyn Plugin>>,
     mut trace: impl FnMut(u64, &str),
 ) -> Result<GameRun, RunError> {
     let probes: Vec<(usize, String, &SystemState)> = program
@@ -232,7 +236,8 @@ pub fn run(
     let mut vm = Vm::new(std::rc::Rc::new(module), Budget::default());
     vm.link(&crate::natives(), &grant)
         .map_err(|error| RunError::Build(format!("the package's natives do not link: {error}")))?;
-    let mut game = Scheduler::with_seed(vm, scenario.tape.seed).map_err(RunError::Start)?;
+    let mut game =
+        Scheduler::with_plugins(vm, scenario.tape.seed, plugins).map_err(RunError::Start)?;
     game.play(scenario.tape.clone()).map_err(RunError::Tape)?;
 
     let mut pending: Vec<&Expectation> = scenario.expectations.iter().collect();

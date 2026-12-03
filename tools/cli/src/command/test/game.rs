@@ -153,6 +153,21 @@ impl Sheets {
     }
 }
 
+/// The official physics engine `program`'s build names (`[simulation]
+/// physics`), for its tapes to step with; none for the built-in `arcade`, or
+/// for an engine of the app's own, which the run then reports missing
+/// (`E9116`).
+fn engine(program: &viso_dsl::behavior::Program) -> Vec<Box<dyn viso_game::Plugin>> {
+    let Some(name) = program.physics.as_deref() else {
+        return Vec::new();
+    };
+    let official: [Box<dyn viso_game::Plugin>; 2] = [
+        Box::new(viso_game_rigid::RigidPhysics),
+        Box::new(viso_game_rigid::PlanarPhysics),
+    ];
+    official.into_iter().filter(|p| p.name() == name).collect()
+}
+
 /// A sheet drawn: where it is and the ticks it shows.
 struct Drawn {
     path: String,
@@ -300,16 +315,22 @@ fn scenario(
     let started = Instant::now();
     let program = &checked.package.hir.behavior;
     let name = planned.name.as_str();
-    let result = scenario::run(program, &scenario, frames, |tick, probes| {
-        out.trace(name, tick, probes);
-    });
+    let result = scenario::run(
+        program,
+        &scenario,
+        frames,
+        engine(program),
+        |tick, probes| {
+            out.trace(name, tick, probes);
+        },
+    );
     let duration_ms = started.elapsed().as_millis() as u64;
     let run = match result {
         Ok(run) => run,
         Err(error) => {
             let message = error.to_string();
             match &error {
-                RunError::Start(fault) => out.error(fault.code, &message, &[]),
+                RunError::Start(error) => out.error(error.code(), &message, &[]),
                 RunError::UnknownProbe(e) => {
                     let at = text.as_deref().map(|t| line_range(t, e.line));
                     invalid(out, source.as_ref(), at, &message);

@@ -43,8 +43,14 @@ pub fn render(sheet: &SessionSheet) -> Result<Image, String> {
     vm.link(&viso_game::natives(), &grant)
         .map_err(|e| format!("the natives do not link: {e}"))?;
     let tick = 1.0 / f64::from(tape.tick_rate.max(1));
-    let mut game = Scheduler::with_seed(vm, tape.seed)
-        .map_err(|fault| crate::describe_fault(&module, &fault))?;
+    // Stepped as the app's games are, on the engines it installed.
+    let mut game =
+        Scheduler::with_plugins(vm, tape.seed, crate::plugins::installed()).map_err(|error| {
+            match error {
+                viso_game::GameError::Fault(fault) => crate::describe_fault(&module, &fault),
+                other => other.to_string(),
+            }
+        })?;
     game.play(tape)
         .map_err(|e| format!("the tape does not fit: {e}"))?;
 

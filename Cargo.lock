@@ -2656,6 +2656,7 @@ dependencies = [
  "viso-dsl",
  "viso-ende",
  "viso-game",
+ "viso-game-rigid",
  "viso-image",
  "viso-package",
  "viso-project",

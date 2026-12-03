@@ -157,6 +157,29 @@ fn a_passing_scenario_reports_ok_with_its_snapshot_hash() {
 }
 
 #[test]
+fn a_tape_steps_with_the_engine_the_build_names() {
+    let s = Scratch::new("engine");
+    s.write("tests/game/jump.tape", JUMP);
+    // An official engine: the run steps with it.
+    s.write(
+        "Viso.toml",
+        "[package]\nname = \"demo\"\nlanguage = \"1.0\"\n\n[simulation]\nphysics = \"rigid\"\n",
+    );
+    let out = viso(&s.0, &["test", "game"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    // One the command does not carry: the run does not start, rather than
+    // stepping with another.
+    s.write(
+        "Viso.toml",
+        "[package]\nname = \"demo\"\nlanguage = \"1.0\"\n\n[simulation]\nphysics = \"spring\"\n",
+    );
+    let out = viso(&s.0, &["test", "game"]);
+    assert_ne!(code(&out), 0, "{}", stdout(&out));
+    let err = stderr(&out);
+    assert!(err.contains("E9116") && err.contains("`spring`"), "{err}");
+}
+
+#[test]
 fn an_unmet_expectation_fails_at_its_line() {
     let s = Scratch::new("fail");
     s.write(

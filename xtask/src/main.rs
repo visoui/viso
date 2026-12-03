@@ -583,6 +583,7 @@ fn allowed_edges() -> BTreeMap<&'static str, Allowed> {
                     "viso-package",
                     "viso-dsl",
                     "viso-game",
+                    "viso-game-rigid",
                     "viso-dev-protocol",
                     "viso-schema",
                     "viso-ende",
