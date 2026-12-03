@@ -44,7 +44,7 @@ export fn pages_of(c: Category) -> List<Route> {
     match c {
         Category::controls => [Route::buttons, Route::toggles, Route::chips, Route::sliders, Route::choices, Route::text_fields, Route::color_picking, Route::dates, Route::forms]
         Category::layout => [Route::flex, Route::wrap_grid, Route::stack, Route::scroll, Route::virtual_list, Route::lazy_grid, Route::pager, Route::splitter, Route::adaptive, Route::tabs, Route::dock, Route::data_grid, Route::file_tree, Route::viewer, Route::gestures, Route::drag_drop]
-        Category::overlays => [Route::menus, Route::dialogs, Route::notices]
+        Category::overlays => [Route::menus, Route::dialogs, Route::notices, Route::windows]
         Category::content => [Route::typography, Route::rich_text, Route::documents, Route::images, Route::icons, Route::avatars, Route::progress, Route::video, Route::shader, Route::materials]
         Category::motion => [Route::transitions, Route::animations, Route::reduced_motion, Route::state, Route::tasks, Route::resources, Route::persistence, Route::i18n, Route::theme, Route::environment]
         Category::access => [Route::semantics, Route::focus]
@@ -91,6 +91,7 @@ export fn category(page: Route) -> Category {
         Route::menus => Category::overlays
         Route::dialogs => Category::overlays
         Route::notices => Category::overlays
+        Route::windows => Category::overlays
         Route::typography => Category::content
         Route::rich_text => Category::content
         Route::documents => Category::content
@@ -147,6 +148,7 @@ export fn title(page: Route) -> String {
         Route::menus => "Menus"
         Route::dialogs => "Modals & sheets"
         Route::notices => "Toasts & tooltips"
+        Route::windows => "Windows"
         Route::typography => "Typography"
         Route::rich_text => "Rich text & links"
         Route::documents => "Documents"
@@ -203,6 +205,7 @@ export fn summary(page: Route) -> String {
         Route::menus => "Popup menus, context menus, a menu bar and popovers."
         Route::dialogs => "A modal dialog, and sheets from every edge with detents."
         Route::notices => "A toast that announces itself and leaves, and tooltips on hover."
+        Route::windows => "Mini programs in windows of their own, each with its own state."
         Route::typography => "Sizes, weights, styles, families, line height, wrapping, ellipsis, selection."
         Route::rich_text => "Spans with their own style, raised and struck text, links in a paragraph."
         Route::documents => "Markdown and HTML rendered as native text, headings and lists."
@@ -259,6 +262,7 @@ export fn keywords(page: Route) -> String {
         Route::menus => "menu popup context menu bar popover"
         Route::dialogs => "modal dialog sheet bottom sheet"
         Route::notices => "toast snackbar tooltip"
+        Route::windows => "window multiple mini program popup"
         Route::typography => "text font typography"
         Route::rich_text => "spans rich text link"
         Route::documents => "markdown html document"

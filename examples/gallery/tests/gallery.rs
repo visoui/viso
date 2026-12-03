@@ -222,6 +222,7 @@ const PAGES_SHOWN: &[(&str, &str, &str)] = &[
     ("menus", "Menus", "Menu button"),
     ("dialogs", "Modals & sheets", "Modal"),
     ("notices", "Toasts & tooltips", "Toast"),
+    ("windows", "Windows", "Mini programs"),
     ("typography", "Typography", "Sizes"),
     ("rich_text", "Rich text & links", "Spans"),
     ("documents", "Documents", "Markdown, edited live"),
@@ -297,7 +298,7 @@ fn the_panes_and_gesture_pages_open() {
 
 #[test]
 fn the_overlays_open() {
-    every_page_opens(category("menus", 3));
+    every_page_opens(category("menus", 4));
 }
 
 #[test]
@@ -457,4 +458,104 @@ fn shots() {
             shoot(&app, &format!("{tag}-{page}"));
         }
     }
+}
+
+/// A click at `at` in window `window`.
+fn click_in(window: WindowId, at: (f32, f32)) -> Vec<RawEvent> {
+    let pointer = |buttons, phase| {
+        RawEvent::Pointer(RawPointer::mouse(
+            window,
+            f64::from(at.0),
+            f64::from(at.1),
+            buttons,
+            Modifiers::default(),
+            phase,
+        ))
+    };
+    vec![
+        pointer(PointerButtons::NONE, PointerPhase::Moved),
+        pointer(PointerButtons::PRIMARY, PointerPhase::Down),
+        RawEvent::RedrawRequested { window },
+        pointer(PointerButtons::PRIMARY, PointerPhase::Up),
+    ]
+}
+
+#[test]
+fn a_mini_program_opens_in_a_window_of_its_own_and_its_capsule_opens_and_closes() {
+    let mut script = opened("windows", 1180, 760);
+    then_click(&mut script, "Open Tally");
+    then_click(&mut script, "Open Notes");
+    let mut app = drive(&script);
+    assert_eq!(app.window_count(), 3, "the gallery and two mini programs");
+    assert!(
+        find(
+            app.store_at(1),
+            app.root_at(1).unwrap(),
+            Some(Role::Heading),
+            "Tally"
+        )
+        .is_some(),
+        "the first opened holds Tally"
+    );
+
+    // The ••• of Tally's capsule opens the next program, once.
+    let tally = app.window_id_at(1);
+    let store = app.store_at(1);
+    let more = find(
+        store,
+        app.root_at(1).unwrap(),
+        Some(Role::Button),
+        "Open the next mini program",
+    )
+    .expect("the capsule has a menu button");
+    let r = store.world(more);
+    app.step(click_in(tally, (r.x + r.w * 0.5, r.y + r.h * 0.5)), 4);
+    app.settle(4);
+    assert_eq!(app.window_count(), 4, "one more window for one click");
+
+    // The ✕ of Tally's capsule closes Tally's window alone.
+    let store = app.store_at(1);
+    let close = find(
+        store,
+        app.root_at(1).unwrap(),
+        Some(Role::Button),
+        "Close the mini program",
+    )
+    .expect("the capsule has a close button");
+    let r = store.world(close);
+    app.step(click_in(tally, (r.x + r.w * 0.5, r.y + r.h * 0.5)), 4);
+    app.settle(4);
+    assert_eq!(app.window_count(), 3);
+    assert!(
+        find(
+            app.store_at(1),
+            app.root_at(1).unwrap(),
+            Some(Role::Heading),
+            "Notes"
+        )
+        .is_some(),
+        "Notes is left"
+    );
+
+    // The page's last button closes the rest.
+    let store = app.store();
+    let all = find(store, app.root().unwrap(), None, "Close them all").expect("shown");
+    let r = store.world(all);
+    app.step(click_in(WIN, (r.x + r.w * 0.5, r.y + r.h * 0.5)), 4);
+    app.settle(4);
+    assert_eq!(app.window_count(), 1);
+}
+
+#[test]
+fn an_assistive_click_opens_a_mini_program() {
+    let mut app = viso::__test_support::drive_accessible::<Gallery>(STEP);
+    app.step(
+        [RawEvent::OpenUrl {
+            url: "gallery://windows".into(),
+        }],
+        4,
+    );
+    app.settle(4);
+    assert!(app.click("Open Weather"), "the button is published");
+    assert_eq!(app.window_count(), 2);
 }

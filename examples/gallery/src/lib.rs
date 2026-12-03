@@ -5,7 +5,9 @@
 //! list on a narrow one; a `gallery://<page>` link opens its page. The
 //! menu bar's Go menu opens the home page, goes back, and opens any page.
 
-use viso::native::{NativeData, NativeLibrary};
+mod windows;
+
+use viso::native::{NativeData, NativeLibrary, NativeWidget, WidgetImpl};
 use viso::platform::{Accel, Menu, MenuCommandId, SystemAction};
 use viso::prelude::*;
 
@@ -42,6 +44,7 @@ pub enum Route {
     Menus,
     Dialogs,
     Notices,
+    Windows,
     Typography,
     RichText,
     Documents,
@@ -96,6 +99,7 @@ pub const PAGES: &[(&str, Route)] = &[
     ("menus", Route::Menus),
     ("dialogs", Route::Dialogs),
     ("notices", Route::Notices),
+    ("windows", Route::Windows),
     ("typography", Route::Typography),
     ("rich_text", Route::RichText),
     ("documents", Route::Documents),
@@ -178,6 +182,7 @@ pub const SECTIONS: &[(&str, &[(&str, Route)])] = &[
             ("Menus", Route::Menus),
             ("Modals & sheets", Route::Dialogs),
             ("Toasts & tooltips", Route::Notices),
+            ("Windows", Route::Windows),
         ],
     ),
     (
@@ -313,8 +318,15 @@ fn open(nav: Navigator<Route>, cx: &mut EventCx<'_>, route: Route) {
     }
 }
 
-/// The app's native libraries: the route enum its views import.
+/// The app's native libraries: the route enum its views import, and the
+/// widget opening windows.
 pub static NATIVES: &[&NativeLibrary] = &[&GALLERY];
+
+/// The app's Rust widgets.
+pub static WIDGETS: &[WidgetImpl] = &[WidgetImpl {
+    name: "MiniPrograms",
+    new: || Box::<windows::MiniPrograms>::default(),
+}];
 
 static GALLERY: NativeLibrary = NativeLibrary {
     path: "gallery",
@@ -323,7 +335,7 @@ static GALLERY: NativeLibrary = NativeLibrary {
     types: &[Route::TYPE],
     traits: &[],
     derives: &[],
-    widgets: &[],
+    widgets: &[NativeWidget::rust("MiniPrograms")],
     session: None,
 };
 
@@ -383,6 +395,7 @@ impl Application for Gallery {
                 Route::Menus => viso::view!("pages/menus.vs"),
                 Route::Dialogs => viso::view!("pages/dialogs.vs"),
                 Route::Notices => viso::view!("pages/notices.vs"),
+                Route::Windows => viso::view!("pages/windows.vs"),
                 Route::Typography => viso::view!("pages/typography.vs"),
                 Route::RichText => viso::view!("pages/rich_text.vs"),
                 Route::Documents => viso::view!("pages/documents.vs"),
@@ -456,6 +469,11 @@ mod tests {
     #[test]
     fn schema() {
         viso::native::check(super::NATIVES, "natives.json");
+    }
+
+    #[test]
+    fn widgets() {
+        viso::native::check_widgets(super::NATIVES, super::WIDGETS);
     }
 
     #[test]

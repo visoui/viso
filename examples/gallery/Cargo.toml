@@ -22,6 +22,7 @@ viso-image = { workspace = true }
 [package.metadata.viso.natives]
 schema = "natives.json"
 library = "NATIVES"
+widgets = "WIDGETS"
 
 [lints]
 workspace = true
