@@ -20,6 +20,8 @@ extern crate alloc;
 
 pub mod baked;
 mod bitmap;
+#[cfg(feature = "raster")]
+mod grow;
 #[cfg(feature = "hint")]
 mod hint;
 #[cfg(feature = "raster")]
@@ -33,6 +35,8 @@ mod smooth;
 pub use baked::{BakeError, bake_face};
 pub use baked::{BakedFace, BakedGlyph, BakedStrike, EncodeError, Lookup};
 pub use bitmap::CoverageBitmap;
+#[cfg(feature = "raster")]
+pub use grow::grow_coverage;
 #[cfg(feature = "hint")]
 pub use hint::{HintedFace, HintedSize};
 #[cfg(feature = "raster")]
