@@ -69,6 +69,7 @@ pub(crate) fn text_style(
             _ => TextAlign::Start,
         },
         fit: None,
+        outline: None,
     }
 }
 

@@ -4,14 +4,22 @@
 //! itself; its rim is antialiased over a pixel. The edge is found from the
 //! coverage alone, so the halo holds for any glyph source: a pixel the edge
 //! crosses places it inside itself by its coverage, along the coverage's
-//! gradient, and a pixel the glyph covers whole next to one it does not has it
-//! on its side. Each such pixel lays its distance over the pixels around it —
-//! exact Euclidean distance to its center plus where the edge lies in it — and
-//! every pixel keeps the nearest.
+//! gradient, and a pixel the glyph covers whole next to one it does not has
+//! it on its side. Each such pixel lays the halo it alone would cast over the
+//! pixels around it — exact Euclidean distance to its center plus where the
+//! edge lies in it — and every pixel keeps the most.
+//!
+//! What a pixel casts is one table of distances, made once, moved by where
+//! its edge lies: in 255ths, so it is cast a row at a time in integer lanes
+//! the compiler draws many at once.
 
 use alloc::vec;
+use alloc::vec::Vec;
 
 use crate::CoverageBitmap;
+
+/// The pixels a row of the table is cast in at once.
+const LANES: usize = 16;
 
 /// `bitmap` grown by `radius` device pixels: what lies within `radius` of
 /// its edge, and what it covers. The bitmap grows by the radius and a pixel
@@ -24,76 +32,75 @@ pub fn grow_coverage(bitmap: &CoverageBitmap, radius: f32) -> CoverageBitmap {
     let pad = (radius + 1.0).ceil() as usize;
     let (w, h) = (bitmap.width as usize, bitmap.height as usize);
     let (gw, gh) = (w + 2 * pad, h + 2 * pad);
-    // The coverage, with a ring of nothing around it.
-    let mut a = vec![0.0f32; gw * gh];
-    for y in 0..h {
-        let row = &bitmap.coverage[y * w..(y + 1) * w];
-        for (x, &c) in row.iter().enumerate() {
-            a[(y + pad) * gw + x + pad] = f32::from(c) / 255.0;
-        }
-    }
-    // Every pixel the nearest edge lies within `reach` of may be laid over.
-    let reach = pad as isize;
     let side = 2 * pad + 1;
-    let mut table = vec![0.0f32; side * side];
-    for dy in -reach..=reach {
-        for dx in -reach..=reach {
-            let at = (dy + reach) as usize * side + (dx + reach) as usize;
-            table[at] = ((dx * dx + dy * dy) as f32).sqrt();
+    let width = side.next_multiple_of(LANES);
+    // The halo, with room on the right for the table's whole rows; the
+    // glyph's own coverage to begin with.
+    let stride = gw + width;
+    let mut halo = vec![0u8; stride * gh];
+    for (y, row) in bitmap.coverage.chunks_exact(w).enumerate() {
+        let at = (y + pad) * stride + pad;
+        halo[at..at + w].copy_from_slice(row);
+    }
+    // What a pixel whose edge lies at its center casts over each pixel of
+    // the window round it, in 255ths; far enough past 0 and 255 that
+    // wherever its edge moves it, it stays there.
+    let mut table = vec![i16::MIN / 2; side * width];
+    for dy in 0..side {
+        for dx in 0..side {
+            let (fx, fy) = (dx as f32 - pad as f32, dy as f32 - pad as f32);
+            let cast = (radius + 0.5 - (fx * fx + fy * fy).sqrt()) * 255.0;
+            table[dy * width + dx] = cast.round().clamp(-1024.0, 1024.0) as i16;
         }
     }
-    let far = radius + 2.0;
-    let mut distance = vec![far; gw * gh];
-    let at = |x: usize, y: usize| a[y * gw + x];
-    for y in 1..gh - 1 {
-        for x in 1..gw - 1 {
-            let c = at(x, y);
-            if c <= 0.0 {
+    // The coverage in a ring of nothing, so every pixel has 8 neighbors.
+    let sw = w + 2;
+    let mut source = vec![0u8; sw * (h + 2)];
+    for (y, row) in bitmap.coverage.chunks_exact(w).enumerate() {
+        let at = (y + 1) * sw + 1;
+        source[at..at + w].copy_from_slice(row);
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y + 1) * sw + x + 1;
+            let c = source[i];
+            if c == 0 {
                 continue;
             }
+            let (above, below) = (i - sw, i + sw);
             let around = [
-                at(x - 1, y - 1),
-                at(x, y - 1),
-                at(x + 1, y - 1),
-                at(x - 1, y),
-                at(x + 1, y),
-                at(x - 1, y + 1),
-                at(x, y + 1),
-                at(x + 1, y + 1),
+                source[above - 1],
+                source[above],
+                source[above + 1],
+                source[i - 1],
+                source[i + 1],
+                source[below - 1],
+                source[below],
+                source[below + 1],
             ];
-            // Covered whole and among covered pixels: the edge is nearer
+            // Covered whole among covered pixels: the edge is nearer
             // through a neighbor.
-            if c >= 1.0 && around.iter().all(|&n| n >= 1.0) {
+            if c == u8::MAX && around.iter().all(|&n| n == u8::MAX) {
                 continue;
             }
-            let offset = edge_offset(around, c);
-            for dy in -reach..=reach {
-                let py = y as isize + dy;
-                if py < 0 || py >= gh as isize {
-                    continue;
-                }
-                let lo = (x as isize - reach).max(0);
-                let hi = (x as isize + reach).min(gw as isize - 1);
-                let row = py as usize * gw;
-                let laid = (dy + reach) as usize * side;
-                for px in lo..=hi {
-                    let d = table[laid + (px - x as isize + reach) as usize] + offset;
-                    let slot = &mut distance[row + px as usize];
-                    if d < *slot {
-                        *slot = d;
-                    }
+            let unit = |c: u8| f32::from(c) / 255.0;
+            let offset = edge_offset(around.map(unit), unit(c));
+            let moved = (offset * 255.0).round() as i16;
+            // The window round the pixel, its left edge `pad` before it:
+            // the bitmap's own pixels lie a pad in from every side.
+            let (x, y) = (x + pad, y + pad);
+            for (dy, row) in table.chunks_exact(width).enumerate() {
+                let line = (y + dy - pad) * stride + x - pad;
+                for (out, &cast) in halo[line..line + width].iter_mut().zip(row) {
+                    *out = (*out).max((cast - moved).clamp(0, 255) as u8);
                 }
             }
         }
     }
-    let coverage = a
-        .iter()
-        .zip(&distance)
-        .map(|(&c, &d)| {
-            let halo = (radius + 0.5 - d).clamp(0.0, 1.0).max(c);
-            (halo * 255.0 + 0.5) as u8
-        })
-        .collect();
+    let mut coverage = Vec::with_capacity(gw * gh);
+    for row in halo.chunks_exact(stride) {
+        coverage.extend_from_slice(&row[..gw]);
+    }
     CoverageBitmap {
         width: gw as u32,
         height: gh as u32,

@@ -126,6 +126,7 @@ pub(super) fn representation_key(
         },
         // Fitted to the grid only where it draws texel for pixel.
         hint: own && glyph.hint,
+        halo: 0,
     }
 }
 

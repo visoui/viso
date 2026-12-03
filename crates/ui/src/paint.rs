@@ -613,7 +613,8 @@ fn fade_clip(store: &NodeStore, node: NodeId, shift: Vec2, world: Rect) -> Rect 
 }
 
 /// Where `node`'s own drawables at `world` reach: its box, its drop
-/// shadows and a border laid past its edge, so a fade's layer holds them.
+/// shadows, a border laid past its edge, and its text's outline and
+/// shadows, so a fade's layer holds them.
 #[cold]
 fn own_ink(store: &NodeStore, node: NodeId, world: Rect) -> Rect {
     let mut ink = world;
@@ -621,6 +622,19 @@ fn own_ink(store: &NodeStore, node: NodeId, world: Rect) -> Rect {
         // A blur fades over three of its sigmas, half its CSS radius each.
         let reach = 1.5 * s.blur.max(0.0) + s.spread.max(0.0);
         ink = ink.union(world.translate(s.offset).inflate(reach));
+    }
+    // A text's glyphs are within its box; its outline reaches past them
+    // by its width and a pixel of rim, its shadows from there.
+    let outline = match store.content_payload(node) {
+        Some(Content::Text { ink: Some(ink), .. }) => {
+            ink.outline.as_ref().map_or(0.0, |o| o.width + 1.0)
+        }
+        _ => 0.0,
+    };
+    let glyphs = world.inflate(outline);
+    ink = ink.union(glyphs);
+    for s in store.text_shadows(node).iter().filter(|s| !s.inset) {
+        ink = ink.union(glyphs.translate(s.offset).inflate(1.5 * s.blur.max(0.0)));
     }
     if let Some(look) = store.border_look(node) {
         ink = ink.union(look.outer(store.style(node).border, world));
@@ -1062,6 +1076,9 @@ pub(crate) fn paint_content(
                 })),
                 Some(ink) => {
                     out.extend(ink.fills.iter().map(mark));
+                    if let Some(outline) = &ink.outline {
+                        paint_outline(outline, origin, out);
+                    }
                     let mut from = 0;
                     let tail = crate::content::InkRun {
                         end: glyphs.len() as u32,
@@ -1191,6 +1208,53 @@ pub(crate) fn paint_content(
         // paint reaches.
         Content::Segments(_) | Content::Days(_) => {}
     }
+}
+
+/// A text's `outline` at `origin`. Neighbouring glyphs' outlines overlap,
+/// so a translucent one draws opaque in a layer that fades it as one.
+fn paint_outline(outline: &crate::content::OutlineRun, origin: Point, out: &mut Vec<Primitive>) {
+    let opacity = outline.color.a;
+    let run = Primitive::GlyphRun(GlyphRunDraw {
+        glyphs: outline.glyphs.clone(),
+        origin,
+        atlas: outline.atlas,
+        color: Rgba {
+            a: 1.0,
+            ..outline.color
+        },
+        lane: viso_render::GlyphLane::CoverageA8,
+    });
+    if opacity >= 1.0 {
+        out.push(run);
+        return;
+    }
+    out.push(Primitive::Layer(LayerClip {
+        clip: glyph_bounds(&outline.glyphs, origin),
+        opacity,
+        blur_sigma: 0.0,
+        backdrop_sigma: 0.0,
+    }));
+    out.push(run);
+    out.push(Primitive::LayerEnd);
+}
+
+/// Where `glyphs` drawn from `origin` reach, a turned one by its whole
+/// turn.
+pub(crate) fn glyph_bounds(glyphs: &[viso_render::GlyphInstanceData], origin: Point) -> Rect {
+    let reach = |g: &viso_render::GlyphInstanceData| {
+        let r = g.rect.translate(Vec2::new(origin.x, origin.y));
+        if g.turn == 0.0 {
+            return r;
+        }
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let half = 0.5 * r.w.hypot(r.h);
+        Rect::new(cx - half, cy - half, 2.0 * half, 2.0 * half)
+    };
+    let mut glyphs = glyphs.iter().map(reach);
+    let first = glyphs
+        .next()
+        .unwrap_or(Rect::new(origin.x, origin.y, 0.0, 0.0));
+    glyphs.fold(first, Rect::union)
 }
 
 /// An asset of `natural` size placed into `world` by `fit`, a raster

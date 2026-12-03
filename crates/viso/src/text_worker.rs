@@ -350,6 +350,9 @@ pub(crate) struct LayoutJob {
     pub(crate) inks: Inks,
     /// Its coverage is fitted to the pixel grid ([`hinted`]).
     pub(crate) hint: bool,
+    /// How far its outline grows its glyphs' coverage ([`GlyphKey::halo`]),
+    /// `0` for none: each glyph's outline comes back beside it.
+    pub(crate) halo: u8,
     pub(crate) priority: Priority,
 }
 
@@ -1170,9 +1173,29 @@ impl WorkerState {
                     phase: pen_step(x, phases).1,
                     ink: ink.1,
                     hint: job.hint,
+                    halo: 0,
                 };
-                if self.sent.insert(key) {
-                    glyphs.push(self.raster(key));
+                let fresh = self.sent.insert(key);
+                let halo = GlyphKey {
+                    ink: 0,
+                    halo: job.halo,
+                    ..key
+                };
+                let outlined = job.halo > 0 && self.sent.insert(halo);
+                if fresh {
+                    let rastered = self.raster(key);
+                    // An unsmoothed glyph's outline grows from its coverage.
+                    if outlined && key.ink == 0 {
+                        let grown = (rastered.1.as_ref())
+                            .map(|glyph| viso_text::grow_coverage(glyph, halo.halo_radius()));
+                        glyphs.push(rastered);
+                        glyphs.push((halo, grown));
+                        continue;
+                    }
+                    glyphs.push(rastered);
+                }
+                if outlined {
+                    glyphs.push(self.raster(halo));
                 }
             }
         }
@@ -1211,8 +1234,14 @@ impl WorkerState {
     }
 
     /// The coverage of `key`: decoded from the face's baked pages when it
-    /// baked the size, otherwise rasterized from the outline.
+    /// baked the size, otherwise rasterized from the outline; an outline's
+    /// grown from the glyph's.
     fn raster(&mut self, key: GlyphKey) -> Rastered {
+        if key.halo > 0 {
+            let (_, glyph) = self.raster(GlyphKey { halo: 0, ..key });
+            let grown = glyph.map(|glyph| viso_text::grow_coverage(&glyph, key.halo_radius()));
+            return (key, grown);
+        }
         // Pages bake the bare glyph on whole pixels only.
         let bare = key.phase == 0 && key.ink == 0 && !key.hint;
         let baked = (self.baked.get(&key.face)).filter(|_| bare);

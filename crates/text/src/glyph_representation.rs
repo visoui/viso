@@ -652,6 +652,7 @@ mod tests {
                 phase: 0,
                 ink: 0,
                 hint: false,
+                halo: 0,
             };
             self.residency.get_or_admit(key, bytes);
         }

@@ -39,8 +39,8 @@ use viso_text::{
 };
 use viso_ui::{
     Content, EditGeometry, EditLayout, FontFamily, FontSlant, FontWeight, InkRun, InlineDraw,
-    LengthTerms, LinkBox, NodeId, TextAlign, TextInk, TextMark, TextOverflow, TextRequest,
-    TextSizing, TextStyle, Vec2, WidthUse,
+    LengthTerms, LinkBox, NodeId, OutlineRun, TextAlign, TextInk, TextMark, TextOutline,
+    TextOverflow, TextRequest, TextSizing, TextStyle, Vec2, WidthUse,
 };
 
 use crate::system_fonts::{LiveFontRegistry, PlatformColorRaster, PlatformFontProvider};
@@ -315,6 +315,17 @@ impl PositionedGlyph {
             phase: self.phase,
             ink: self.ink,
             hint: self.hint,
+            halo: 0,
+        }
+    }
+
+    /// The key of its outline's coverage at its own bucket, grown `halo`
+    /// ([`GlyphKey::halo`]): the bare glyph's, unsmoothed.
+    fn halo_key(&self, halo: u8) -> GlyphKey {
+        GlyphKey {
+            ink: 0,
+            halo,
+            ..self.coverage_key()
         }
     }
 }
@@ -487,6 +498,9 @@ struct Placing {
     inks: Inks,
     /// Its coverage is fitted to the pixel grid ([`hinted`]).
     hint: bool,
+    /// How far its outline grows its glyphs' coverage at their own size
+    /// ([`GlyphKey::halo`]); `0` for no outline.
+    halo: u8,
 }
 
 impl Placing {
@@ -2324,6 +2338,9 @@ impl TextShaper {
             width: bound,
             inks: self.inks(request, paint.as_deref()),
             hint: hinted(self.hinting, dpi_factor),
+            halo: (request.style.outline)
+                .filter(TextOutline::shows)
+                .map_or(0, |outline| viso_text::halo_of(outline.width * dpi_factor)),
             paint,
             boxes,
         };
@@ -2400,7 +2417,10 @@ impl TextShaper {
         };
         let fields = lane == viso_render::GlyphLane::Mtsdf;
         let curves = lane == viso_render::GlyphLane::Curves;
-        let plain = paint.is_none() && layout.boxes.is_empty();
+        // Outlined by how far its placing grew its glyphs.
+        let halo = drawn.placing.halo;
+        let outline = (request.style.outline).filter(|outline| halo > 0 && outline.shows());
+        let plain = paint.is_none() && layout.boxes.is_empty() && outline.is_none();
         let memo = Arc::as_ptr(layout) as usize;
         if plain
             && let Some(quads) = self.quads.get(&memo)
@@ -2419,6 +2439,10 @@ impl TextShaper {
         glyphs.clear();
         glyphs.reserve(layout.glyphs.len());
         let mut color_glyphs = Vec::new();
+        // The outline's quads beside the glyphs', and beside the color
+        // glyphs'.
+        let mut shells = Vec::new();
+        let mut color_shells = Vec::new();
         let mut inks: Vec<InkRun> = Vec::new();
         let mut ink: Option<Rgba> = None;
         let mut touched = usize::MAX;
@@ -2434,6 +2458,7 @@ impl TextShaper {
                     phase: 0,
                     ink: 0,
                     hint: false,
+                    halo: 0,
                 };
                 let packed = match self.color_uv.get(&key) {
                     Some(&placement) => {
@@ -2455,7 +2480,7 @@ impl TextShaper {
                     // y-down screen space it sits at `baseline - (bottom + h)` —
                     // the same "top of ink above baseline" the coverage path gets
                     // directly from `top = y_max`.
-                    color_glyphs.push(GlyphInstanceData {
+                    let quad = GlyphInstanceData {
                         rect: Rect {
                             x: glyph.origin[0] + bearing[0] * inv,
                             y: glyph.origin[1] - (bearing[1] + size[1] as f32) * inv,
@@ -2465,7 +2490,12 @@ impl TextShaper {
                         uv,
                         turn: 0.0,
                         grow: 0.0,
-                    });
+                    };
+                    if outline.is_some() {
+                        color_shells
+                            .push(self.color_shell(backend, &glyph, halo, dpi_factor, &quad));
+                    }
+                    color_glyphs.push(quad);
                     continue;
                 }
             }
@@ -2528,14 +2558,6 @@ impl TextShaper {
                     }
                 })
             } else {
-                // Coverage at the glyph's own bucket draws texel for pixel:
-                // its pen steps to a whole device pixel plus a subpixel phase
-                // the raster is offset by, its baseline to a whole pixel.
-                let pen = (key.bucket == glyph.bucket).then(|| {
-                    let fraction = f32::from(glyph.phase) / f32::from(viso_text::SUBPIXEL_PHASES);
-                    let whole = (glyph.origin[0] * dpi_factor - fraction).round();
-                    [whole, (glyph.origin[1] * dpi_factor).round()]
-                });
                 let packed = match self.coverage_uv.get(&key) {
                     Some(&cached) => {
                         // A run's glyphs mostly share a page: it is told
@@ -2559,42 +2581,7 @@ impl TextShaper {
                         packed.or(stand_in)
                     }
                 };
-                packed.map(
-                    |Placement {
-                         uv, bearing, size, ..
-                     }| match pen {
-                        Some([x, y]) => {
-                            let inv = 1.0 / dpi_factor;
-                            GlyphInstanceData {
-                                rect: Rect {
-                                    x: (x + bearing[0]) * inv,
-                                    y: (y - bearing[1]) * inv,
-                                    w: size[0] as f32 * inv,
-                                    h: size[1] as f32 * inv,
-                                },
-                                uv,
-                                turn: 0.0,
-                                grow: 0.0,
-                            }
-                        }
-                        None => {
-                            // Coverage at another bucket than the glyph's own is
-                            // drawn at the size the run is laid out at.
-                            let inv = f32::from(glyph.bucket) / f32::from(key.bucket) / dpi_factor;
-                            GlyphInstanceData {
-                                rect: Rect {
-                                    x: glyph.origin[0] + bearing[0] * inv,
-                                    y: glyph.origin[1] - bearing[1] * inv,
-                                    w: size[0] as f32 * inv,
-                                    h: size[1] as f32 * inv,
-                                },
-                                uv,
-                                turn: 0.0,
-                                grow: 0.0,
-                            }
-                        }
-                    },
-                )
+                packed.map(|placement| coverage_quad(&glyph, key, placement, dpi_factor))
             };
             let Some(quad) = quad else {
                 // A glyph with no ink draws nothing for good; any other is
@@ -2603,6 +2590,9 @@ impl TextShaper {
                 whole &= blank;
                 continue;
             };
+            if outline.is_some() {
+                shells.push(self.shell(backend, at, &glyph, key, halo, dpi_factor, &quad));
+            }
             if color != ink {
                 if !glyphs.is_empty() {
                     inks.push(InkRun {
@@ -2628,7 +2618,17 @@ impl TextShaper {
                 Some(InlineDraw { rect, drawing })
             })
             .collect();
-        let ink = (paint.is_some() || !boxes.is_empty()).then(|| {
+        let outline = outline.map(|outline| {
+            shells.append(&mut color_shells);
+            OutlineRun {
+                glyphs: shells.into(),
+                atlas: (self.coverage_atlas.as_ref())
+                    .map_or(TextureId::new(0), GlyphAtlas::texture),
+                color: outline.color,
+                width: outline.width,
+            }
+        });
+        let ink = (paint.is_some() || !boxes.is_empty() || outline.is_some()).then(|| {
             Box::new(TextInk {
                 runs: inks,
                 fills: layout.fills.clone(),
@@ -2636,6 +2636,7 @@ impl TextShaper {
                 cues: layout.cues.clone(),
                 links: layout.links.clone(),
                 boxes,
+                outline,
             })
         });
         self.upload_dirty(backend);
@@ -2702,6 +2703,149 @@ impl TextShaper {
             max_content: layout.max_content,
             ink,
         }
+    }
+
+    /// The quad of `glyph`'s outline, its coverage grown `halo` at its own
+    /// size, beside `quad`, the glyph's own drawn from `key`. The outline is
+    /// coverage at the bucket the glyph draws from, so it is as sharp as the
+    /// glyph on screen: coverage at its own or another bucket outlines from
+    /// that one, a field from its field's bucket, curves from the top
+    /// field's. One not resident yet is empty at `quad`'s center, and `at`
+    /// draws again once it lands.
+    #[allow(clippy::too_many_arguments)]
+    fn shell<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        at: ParagraphSlot,
+        glyph: &PositionedGlyph,
+        key: GlyphKey,
+        halo: u8,
+        dpi_factor: f32,
+        quad: &GlyphInstanceData,
+    ) -> GlyphInstanceData {
+        let own = glyph.halo_key(halo);
+        let bucket = match key.kind {
+            GlyphImageKind::OutlineVector => {
+                (viso_text::mtsdf::BUCKETS[3] as u16).max(glyph.bucket)
+            }
+            _ => key.bucket,
+        };
+        let shell = if bucket == glyph.bucket {
+            own
+        } else {
+            let ratio = f32::from(bucket) / f32::from(glyph.bucket.max(1));
+            GlyphKey {
+                bucket,
+                phase: 0,
+                hint: false,
+                halo: viso_text::halo_of(own.halo_radius() * ratio),
+                ..own
+            }
+        };
+        let placed = match self.coverage_uv.get(&shell) {
+            Some(&placed) => Some((shell, placed)),
+            // Until it lands, the outline at the glyph's own size draws in
+            // its place: a run switching how it draws never loses it.
+            None => (self
+                .coverage_miss(backend, at, shell)
+                .map(|placed| (shell, placed)))
+            .or_else(|| Some(own).zip(self.coverage_uv.get(&own).copied())),
+        };
+        let Some((drawn, placed)) = placed else {
+            return empty_at(quad);
+        };
+        self.residency
+            .touch_page(GlyphImageKind::MaskA8, placed.page);
+        coverage_quad(glyph, drawn, placed, dpi_factor)
+    }
+
+    /// The quad of color glyph `glyph`'s outline, its silhouette grown
+    /// `halo`, beside its own `quad`; rasterized here, as color glyphs are.
+    fn color_shell<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        glyph: &PositionedGlyph,
+        halo: u8,
+        dpi_factor: f32,
+        quad: &GlyphInstanceData,
+    ) -> GlyphInstanceData {
+        let shell = GlyphKey {
+            face: glyph.face,
+            glyph: glyph.glyph,
+            bucket: glyph.bucket,
+            kind: GlyphImageKind::MaskA8,
+            phase: 0,
+            ink: 0,
+            hint: false,
+            halo,
+        };
+        let placed = match self.coverage_uv.get(&shell) {
+            Some(&placed) => {
+                self.residency
+                    .touch_page(GlyphImageKind::MaskA8, placed.page);
+                Some(placed)
+            }
+            None => self.silhouette_miss(backend, shell),
+        };
+        let Some(Placement {
+            uv, bearing, size, ..
+        }) = placed
+        else {
+            return empty_at(quad);
+        };
+        let inv = 1.0 / dpi_factor;
+        GlyphInstanceData {
+            rect: Rect {
+                x: glyph.origin[0] + bearing[0] * inv,
+                y: glyph.origin[1] - bearing[1] * inv,
+                w: size[0] as f32 * inv,
+                h: size[1] as f32 * inv,
+            },
+            uv,
+            turn: 0.0,
+            grow: 0.0,
+        }
+    }
+
+    /// The outline `key` of a color glyph the atlas does not hold: the
+    /// alpha of its color raster, grown. Remembered as blank when nothing
+    /// paints the glyph.
+    fn silhouette_miss<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        key: GlyphKey,
+    ) -> Option<Placement> {
+        if matches!(self.fate.get(&key), Some(Fate::Blank | Fate::Refused)) {
+            return None;
+        }
+        let painted = GlyphKey {
+            kind: GlyphImageKind::ColorRgba8,
+            halo: 0,
+            ..key
+        };
+        let color = self.portable_color(painted).or_else(|| {
+            self.color_raster
+                .rasterize_color_glyph(key.face, key.glyph, key.bucket)
+        });
+        let silhouette = color
+            .filter(|color| color.width > 0 && color.height > 0)
+            .map(|color| viso_text::CoverageBitmap {
+                width: color.width,
+                height: color.height,
+                left: color.origin_px[0],
+                top: color.origin_px[1] + color.height as f32,
+                coverage: color.rgba.as_chunks::<4>().0.iter().map(|texel| texel[3]).collect(),
+            });
+        let Some(silhouette) = silhouette else {
+            self.fate.insert(key, Fate::Blank);
+            return None;
+        };
+        let grown = viso_text::grow_coverage(&silhouette, key.halo_radius());
+        let placed = self.admit_coverage(backend, key, &grown);
+        if placed.is_none() {
+            self.fate.insert(key, Fate::Refused);
+        }
+        placed
     }
 
     /// A color glyph the atlas does not hold: painted from the face's own
@@ -2884,7 +3028,11 @@ impl TextShaper {
         let bitmap = self
             .color_raster
             .rasterize_coverage_glyph(key.face, key.glyph, key.bucket, key.ink)
-            .filter(|bitmap| !bitmap.is_empty());
+            .filter(|bitmap| !bitmap.is_empty())
+            .map(|bitmap| match key.halo {
+                0 => bitmap,
+                _ => viso_text::grow_coverage(&bitmap, key.halo_radius()),
+            });
         let Some(bitmap) = bitmap else {
             self.fate.insert(key, Fate::Blank);
             return None;
@@ -2933,17 +3081,21 @@ impl TextShaper {
                 continue;
             }
             let key = glyph.coverage_key();
-            if self.coverage_uv.contains_key(&key) {
-                continue;
-            }
-            match self.fate.get(&key) {
-                // A glyph waiting for its whole file does not hold the
-                // rest of the paragraph back.
-                Some(Fate::Platform | Fate::Blank | Fate::Refused | Fate::Awaiting) => {}
-                Some(Fate::Requested) => ready = false,
-                None => {
-                    self.request_raster(key);
-                    ready = false;
+            // Its outline lands with it.
+            let halo = (staged.placing.halo > 0).then(|| glyph.halo_key(staged.placing.halo));
+            for key in std::iter::once(key).chain(halo) {
+                if self.coverage_uv.contains_key(&key) {
+                    continue;
+                }
+                match self.fate.get(&key) {
+                    // A glyph waiting for its whole file does not hold the
+                    // rest of the paragraph back.
+                    Some(Fate::Platform | Fate::Blank | Fate::Refused | Fate::Awaiting) => {}
+                    Some(Fate::Requested) => ready = false,
+                    None => {
+                        self.request_raster(key);
+                        ready = false;
+                    }
                 }
             }
         }
@@ -3133,6 +3285,7 @@ impl TextShaper {
                 px: entry.placing.font_size * entry.placing.dpi,
                 inks: entry.placing.inks.clone(),
                 hint: entry.placing.hint,
+                halo: entry.placing.halo,
                 // A node with nothing drawn yet shows a hole until it lands.
                 priority: if blank {
                     Priority::CriticalVisible
@@ -4079,6 +4232,67 @@ fn drawn_alike(a: &TextRequest, b: &TextRequest) -> bool {
         && a.spans == b.spans
 }
 
+/// The quad coverage `placement` draws `glyph` with from `key`. At the
+/// glyph's own bucket it draws texel for pixel: its pen steps to a whole
+/// device pixel plus the subpixel phase the raster is offset by, its
+/// baseline to a whole pixel. From another bucket it is scaled to the size
+/// the run is laid out at.
+fn coverage_quad(
+    glyph: &PositionedGlyph,
+    key: GlyphKey,
+    placement: Placement,
+    dpi_factor: f32,
+) -> GlyphInstanceData {
+    let Placement {
+        uv, bearing, size, ..
+    } = placement;
+    if key.bucket == glyph.bucket {
+        let fraction = f32::from(glyph.phase) / f32::from(viso_text::SUBPIXEL_PHASES);
+        let x = (glyph.origin[0] * dpi_factor - fraction).round();
+        let y = (glyph.origin[1] * dpi_factor).round();
+        let inv = 1.0 / dpi_factor;
+        return GlyphInstanceData {
+            rect: Rect {
+                x: (x + bearing[0]) * inv,
+                y: (y - bearing[1]) * inv,
+                w: size[0] as f32 * inv,
+                h: size[1] as f32 * inv,
+            },
+            uv,
+            turn: 0.0,
+            grow: 0.0,
+        };
+    }
+    let inv = f32::from(glyph.bucket) / f32::from(key.bucket) / dpi_factor;
+    GlyphInstanceData {
+        rect: Rect {
+            x: glyph.origin[0] + bearing[0] * inv,
+            y: glyph.origin[1] - bearing[1] * inv,
+            w: size[0] as f32 * inv,
+            h: size[1] as f32 * inv,
+        },
+        uv,
+        turn: 0.0,
+        grow: 0.0,
+    }
+}
+
+/// An empty quad at `quad`'s center: an outline's place while its coverage
+/// is on its way.
+fn empty_at(quad: &GlyphInstanceData) -> GlyphInstanceData {
+    GlyphInstanceData {
+        rect: Rect {
+            x: quad.rect.x + quad.rect.w * 0.5,
+            y: quad.rect.y + quad.rect.h * 0.5,
+            w: 0.0,
+            h: 0.0,
+        },
+        uv: Rect::ZERO,
+        turn: 0.0,
+        grow: 0.0,
+    }
+}
+
 fn empty_content(request: &TextRequest, shaped_at_width: Option<f32>) -> Content {
     Content::Text {
         glyphs: viso_render::GlyphQuads::default(),
@@ -4679,6 +4893,7 @@ mod tests {
                 phase: 0,
                 ink: 0,
                 hint: false,
+                halo: 0,
             };
             let bitmap = rasterize_coverage(TEST_FONT, 0, glyph.0, 30.0).expect("outline");
             assert!(shaper.admit_coverage(&mut gpu, key, &bitmap).is_some());
@@ -5198,6 +5413,7 @@ mod tests {
             phase: 0,
             ink: 0,
             hint: false,
+            halo: 0,
         };
         assert_eq!(
             shaper.coverage_uv[&key(b, 30)].size,
@@ -5243,6 +5459,7 @@ mod tests {
             phase: 0,
             ink: 0,
             hint: false,
+            halo: 0,
         };
         assert_eq!(worker.coverage_of(key(30)).unwrap().coverage, [77; 9]);
         let other = worker.coverage_of(key(15)).unwrap();
@@ -6110,6 +6327,99 @@ mod tests {
             style,
             ..request(text, 20.0)
         }
+    }
+
+    const AMBER: Rgba = Rgba {
+        r: 1.0,
+        g: 0.55,
+        b: 0.1,
+        a: 1.0,
+    };
+
+    /// `text` at `size`, outlined `width` dp in amber.
+    fn outlined(text: &str, size: f32, width: f32) -> TextRequest {
+        let mut request = request(text, size);
+        request.style.outline = Some(TextOutline {
+            width,
+            color: AMBER,
+        });
+        request
+    }
+
+    /// The glyphs `content` draws, and its outline's.
+    fn shells(content: &Content) -> (Vec<GlyphInstanceData>, Option<&OutlineRun>) {
+        let Content::Text { glyphs, ink, .. } = content else {
+            panic!("text content");
+        };
+        let outline = ink.as_deref().and_then(|ink| ink.outline.as_ref());
+        (glyphs.to_vec(), outline)
+    }
+
+    /// `request`'s content shaped at `dpi` once everything it draws is
+    /// resident.
+    fn settled_at(
+        shaper: &mut TextShaper,
+        gpu: &mut CpuRaster,
+        request: &TextRequest,
+        dpi: f32,
+    ) -> Content {
+        shaper.shape_at(gpu, slot(0), request, dpi, None);
+        drain(shaper, gpu);
+        shaper.shape_at(gpu, slot(0), request, dpi, None)
+    }
+
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn an_outline_draws_each_glyph_grown_round_its_center() {
+        for (dpi, grown) in [(1.0, 6.0), (2.0, 5.0)] {
+            let mut gpu = headless();
+            let mut shaper = shaper();
+            let content = settled_at(&mut shaper, &mut gpu, &outlined(PAIR, 16.0, 2.0), dpi);
+            let (glyphs, outline) = shells(&content);
+            let outline = outline.expect("an outline");
+            assert_eq!((outline.color, outline.width), (AMBER, 2.0));
+            assert_eq!(outline.glyphs.len(), glyphs.len());
+            // Two dp of halo and a device pixel of rim on every side, the
+            // pad rounded up to whole device pixels: 3 at 1x, 5 at 2x.
+            for (g, o) in glyphs.iter().zip(outline.glyphs.iter()) {
+                let center = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                assert_eq!(center(o.rect), center(g.rect), "{dpi}x");
+                assert_eq!((o.rect.w, o.rect.h), (g.rect.w + grown, g.rect.h + grown));
+            }
+        }
+    }
+
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn a_run_shows_once_its_outline_is_resident_and_recolors_it_in_place() {
+        let mut gpu = headless();
+        let mut shaper = shaper();
+        let asked = outlined(PAIR, 16.0, 1.5);
+        let content = settled_at(&mut shaper, &mut gpu, &asked, 1.0);
+        let (glyphs, outline) = shells(&content);
+        assert_eq!(glyphs.len(), 2);
+        assert!(
+            (outline.expect("an outline").glyphs.iter()).all(|o| o.rect.w > 0.0 && o.rect.h > 0.0),
+            "no outline is still on its way when its glyphs draw"
+        );
+        // Another color draws the outline it has.
+        let mut amber = asked.clone();
+        let outline = amber.style.outline.as_mut().expect("outlined");
+        outline.color = WHITE;
+        let rasters = shaper.counters().rasters();
+        let recolored = shaper.shape_at(&mut gpu, slot(0), &amber, 1.0, None);
+        assert_eq!(shells(&recolored).1.map(|o| o.color), Some(WHITE));
+        assert_eq!(shaper.counters().rasters(), rasters, "nothing rasterized");
+        // Without one, the run draws as it did.
+        let plain = settled_at(&mut shaper, &mut gpu, &request(PAIR, 16.0), 1.0);
+        let Content::Text {
+            ink, glyphs: bare, ..
+        } = &plain
+        else {
+            panic!("text content");
+        };
+        assert!(ink.is_none());
+        assert_eq!(bare.to_vec(), glyphs);
     }
 
     #[test]
@@ -7340,6 +7650,11 @@ mod tests {
     #[cfg(feature = "rasterizer")]
     impl Card {
         fn new() -> Self {
+            Self::with(request(PAIR, 16.0))
+        }
+
+        /// A card drawing `request`.
+        fn with(request: TextRequest) -> Self {
             use viso_ui::{BuildCx, FlexStyle, LeafStyle, Sizing};
             let mut gpu = CpuRaster::new();
             let surface = gpu.create_surface(RawWindowHandle::Headless, CARD_EDGE, CARD_EDGE);
@@ -7395,7 +7710,7 @@ mod tests {
                 root,
                 card: card.unwrap(),
                 leaf: leaf.unwrap(),
-                request: request(PAIR, 16.0),
+                request,
                 turned: Vec::new(),
                 stack: Vec::new(),
                 primitives: Vec::new(),
@@ -7449,9 +7764,9 @@ mod tests {
                     )
                 })
                 .collect();
-            updated.clear();
             self.shaper
                 .represent(Duration::from_millis(ms), &runs, &mut updated);
+            updated.dedup();
             for at in updated {
                 assert_eq!(at, ParagraphSlot::from(self.leaf));
                 let content = self
@@ -7505,6 +7820,189 @@ mod tests {
             &frame,
             2,
         );
+    }
+
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn an_outline_turns_and_scales_with_text_drawn_from_fields_and_matches_its_golden() {
+        let mut card = Card::with(outlined(PAIR, 16.0, 1.5));
+        card.store.set_scale(card.card, 3.0);
+        card.store.set_rotation(card.card, 0.35);
+        for step in 1..=20 {
+            card.frame(step * 16);
+        }
+        assert_eq!(card.lane(), viso_render::GlyphLane::Mtsdf);
+        let content = card.store.content_payload(card.leaf).expect("the run");
+        let (glyphs, outline) = shells(content);
+        let outline = outline.expect("an outline");
+        assert_eq!(outline.glyphs.len(), glyphs.len());
+        assert!(outline.glyphs.iter().all(|o| o.rect.w > 0.0));
+        let frame = card.draw();
+        // Amber round the white glyphs: red lit, blue dim.
+        let halo = frame
+            .chunks(4)
+            .filter(|px| px[2] > 200 && px[0] < 130)
+            .count();
+        assert!(halo > 400, "the outline draws: {halo} amber pixels");
+        viso_image::snapshot::golden::check_bgra8(
+            &viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), "text_outline_turned"),
+            CARD_EDGE,
+            CARD_EDGE,
+            &frame,
+            2,
+        );
+    }
+
+    /// `requests` drawn in a column, a leaf each, on a dark `w` by `h` dp
+    /// surface at `scale` device pixels per dp.
+    #[cfg(feature = "rasterizer")]
+    fn strip(
+        mut shaper: TextShaper,
+        requests: &[TextRequest],
+        scale: f32,
+        w: u32,
+        h: u32,
+    ) -> Vec<u8> {
+        use viso_ui::{BuildCx, FlexStyle, LeafStyle, Sizing};
+        let mut gpu = CpuRaster::new();
+        let (pw, ph) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        let surface = gpu.create_surface(RawWindowHandle::Headless, pw, ph);
+        let format = gpu.surface_format(surface);
+        let mut renderer = viso_render::Renderer::new(&mut gpu, format);
+        let mut store = viso_ui::NodeStore::new();
+        store.set_length_env(viso_ui::LengthEnv {
+            scale_factor: scale,
+            ..store.length_env()
+        });
+        let mut leaves = Vec::new();
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(
+                FlexStyle {
+                    axis: viso_ui::Axis::Column,
+                    gap: 4.0,
+                    padding: viso_ui::Inset::all(6.0),
+                    size: Sizing::fixed(w as f32, h as f32),
+                    ..FlexStyle::default()
+                },
+                |cx| {
+                    for _ in requests {
+                        let fit = Sizing {
+                            width: viso_ui::Length::Fit,
+                            height: viso_ui::Length::Fit,
+                        };
+                        leaves.push(
+                            cx.leaf(LeafStyle {
+                                size: fit,
+                                ..LeafStyle::default()
+                            })
+                            .id(),
+                        );
+                    }
+                },
+            )
+            .id()
+        };
+        for (&leaf, request) in leaves.iter().zip(requests) {
+            shaper.shape_at(&mut gpu, ParagraphSlot::from(leaf), request, scale, None);
+        }
+        drain(&mut shaper, &mut gpu);
+        for (&leaf, request) in leaves.iter().zip(requests) {
+            let content =
+                shaper.shape_at(&mut gpu, ParagraphSlot::from(leaf), request, scale, None);
+            store.set_content_payload(leaf, content);
+        }
+        let edge = Rect::new(0.0, 0.0, w as f32, h as f32);
+        store.layout(root, edge, &mut Vec::new());
+        let mut primitives = Vec::new();
+        viso_ui::paint_tree(&store, root, &mut primitives);
+        renderer.upload(&mut gpu, &primitives);
+        renderer.submit(
+            &mut gpu,
+            surface,
+            [0.08, 0.1, 0.14, 1.0],
+            [w as f32, h as f32],
+        );
+        gpu.read_pixels_bgra8(surface)
+    }
+
+    #[cfg(feature = "rasterizer")]
+    #[test]
+    fn outlines_at_each_size_and_density_match_their_goldens() {
+        let rows = [
+            outlined("Outlined 11 gy", 11.0, 1.0),
+            outlined("Outlined 16 gy", 16.0, 1.5),
+            outlined("Halo 32", 32.0, 3.0),
+        ];
+        let (w, h) = (150, 96);
+        for scale in [1u32, 2] {
+            let frame = strip(shaper(), &rows, scale as f32, w, h);
+            let name = format!("text_outline_{scale}x");
+            viso_image::snapshot::golden::check_bgra8(
+                &viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), &name),
+                w * scale,
+                h * scale,
+                &frame,
+                2,
+            );
+        }
+    }
+
+    /// The system's faces outline as a packaged one does: its UI face, the
+    /// CJK and Arabic fallbacks (on Apple targets CJK draws through the
+    /// platform raster, its outlines unreadable here), and color emoji round
+    /// their silhouette. The host must have those faces installed.
+    #[cfg(all(
+        feature = "rasterizer",
+        not(target_arch = "wasm32"),
+        not(feature = "headless")
+    ))]
+    #[test]
+    fn system_faces_cjk_arabic_and_emoji_outline_round_every_glyph() {
+        let text = "Hi 世界 مرحبا 🥟";
+        let mut gpu = headless();
+        let mut shaper = TextShaper::new();
+        let request = outlined(text, 24.0, 2.0);
+        let content = settle(&mut shaper, &mut gpu, slot(0), &request, None);
+        let Content::Text {
+            glyphs,
+            color_glyphs,
+            ink,
+            ..
+        } = &content
+        else {
+            panic!("text content");
+        };
+        let outline = ink
+            .as_ref()
+            .and_then(|ink| ink.outline.as_ref())
+            .expect("an outline");
+        assert!(
+            glyphs.len() >= 9 && !color_glyphs.is_empty(),
+            "{} glyphs",
+            glyphs.len()
+        );
+        assert_eq!(outline.glyphs.len(), glyphs.len() + color_glyphs.len());
+        let center = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        for (g, o) in glyphs.iter().chain(color_glyphs).zip(outline.glyphs.iter()) {
+            let ((gx, gy), (ox, oy)) = (center(g.rect), center(o.rect));
+            // The halo reaches two dp past every side; a color glyph's
+            // silhouette is its whole bitmap's.
+            assert!(
+                o.rect.w >= g.rect.w + 4.0 && o.rect.h >= g.rect.h + 4.0,
+                "{g:?} {o:?}"
+            );
+            assert!(
+                (gx - ox).abs() <= 0.5 && (gy - oy).abs() <= 0.5,
+                "{g:?} {o:?}"
+            );
+        }
+        // Drawn, amber rings every glyph.
+        let frame = strip(TextShaper::new(), &[request], 1.0, 240, 48);
+        let halo = (frame.chunks(4))
+            .filter(|px| px[2] > 200 && px[1] > 100 && px[0] < 100)
+            .count();
+        assert!(halo > 600, "{halo} amber pixels");
     }
 
     #[cfg(feature = "rasterizer")]

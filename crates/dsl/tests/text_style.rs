@@ -78,6 +78,7 @@ fn title(weight: FontWeight) -> TextStyle {
         overflow: TextOverflow::Ellipsis,
         align: TextAlign::Center,
         fit: None,
+        outline: None,
     }
 }
 

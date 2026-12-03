@@ -100,6 +100,25 @@ pub struct TextStyle {
     /// Sizes it to the width of its box between two scales of its font
     /// size; `None` draws it at its size.
     pub fit: Option<TextFit>,
+    /// A line drawn round its glyphs, under them; `None` for none.
+    pub outline: Option<TextOutline>,
+}
+
+/// A line round a text's glyphs, drawn under them: a halo that keeps it
+/// legible over whatever lies behind it. Its rim is antialiased; color
+/// glyphs are outlined round their silhouette.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextOutline {
+    /// How far it reaches past the glyphs' edge, in dp.
+    pub width: f32,
+    pub color: Rgba,
+}
+
+impl TextOutline {
+    /// Whether it draws anything.
+    pub fn shows(&self) -> bool {
+        self.width > 0.0 && self.color.a > 0.0
+    }
 }
 
 /// How a text fits the width of its box: its font size scaled so its widest

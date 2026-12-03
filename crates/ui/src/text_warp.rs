@@ -160,13 +160,38 @@ pub(crate) fn warped(content: &Content, warp: &TextWarp) -> Option<Content> {
     let Content::Text {
         glyphs,
         color_glyphs,
+        ink,
         ..
     } = &mut out
     else {
         return None;
     };
     let mut own = glyphs.to_vec();
-    let all = own.iter_mut().chain(color_glyphs.iter_mut());
+    warp_glyphs(
+        own.iter_mut().chain(color_glyphs.iter_mut()),
+        warp,
+        baseline,
+        natural,
+    );
+    *glyphs = own.into();
+    // Its outline's quads are centered on its glyphs' in their order: they
+    // move alike.
+    if let Some(outline) = ink.as_mut().and_then(|ink| ink.outline.as_mut()) {
+        let mut shells = outline.glyphs.to_vec();
+        warp_glyphs(shells.iter_mut(), warp, baseline, natural);
+        outline.glyphs = shells.into();
+    }
+    Some(out)
+}
+
+/// `glyphs`, in a text's order, moved where `warp` draws them: about their
+/// centers, so a glyph and its outline, centered alike, move alike.
+fn warp_glyphs<'a>(
+    all: impl Iterator<Item = &'a mut GlyphInstanceData>,
+    warp: &TextWarp,
+    baseline: f32,
+    natural: Vec2,
+) {
     match warp {
         TextWarp::Path { path, start } => {
             let line = Polyline::of(path);
@@ -200,8 +225,6 @@ pub(crate) fn warped(content: &Content, warp: &TextWarp) -> Option<Content> {
             }
         }
     }
-    *glyphs = own.into();
-    Some(out)
 }
 
 /// Glyph `g` moved from its line onto `line`: its centre's distance along
@@ -365,6 +388,64 @@ mod tests {
             unreachable!()
         };
         glyphs
+    }
+
+    #[test]
+    fn an_outline_moves_with_its_glyphs() {
+        let mut content = text(vec![glyph(10.0, 5.0), glyph(20.0, 5.0)]);
+        let Content::Text { ink, .. } = &mut content else {
+            unreachable!()
+        };
+        // Each outline quad centered on its glyph's, three wider each side.
+        let shell = |x: f32| GlyphInstanceData {
+            rect: viso_render::Rect::new(x - 3.0, 2.0, 14.0, 16.0),
+            ..glyph(x, 5.0)
+        };
+        *ink = Some(Box::new(crate::content::TextInk {
+            outline: Some(crate::content::OutlineRun {
+                glyphs: vec![shell(10.0), shell(20.0)].into(),
+                atlas: viso_render::TextureId::new(2),
+                color: viso_render::Rgba::TRANSPARENT,
+                width: 2.0,
+            }),
+            ..Default::default()
+        }));
+        let places = [
+            GlyphPlace {
+                offset: Vec2::new(0.0, -4.0),
+                scale: 1.0,
+                turn: 0.3,
+            },
+            GlyphPlace {
+                offset: Vec2::new(2.0, 0.0),
+                scale: 2.0,
+                turn: 0.0,
+            },
+        ];
+        for warp in [
+            TextWarp::Turn(0.5),
+            TextWarp::Glyphs(Arc::from(places)),
+            TextWarp::Path {
+                path: Arc::from([
+                    PathCmd::MoveTo(Point::new(0.0, 40.0)),
+                    PathCmd::LineTo(Point::new(60.0, 0.0)),
+                ]),
+                start: 0.0,
+            },
+        ] {
+            let out = warped(&content, &warp).unwrap();
+            let Content::Text { glyphs, ink, .. } = &out else {
+                unreachable!()
+            };
+            let outline = ink.as_ref().and_then(|ink| ink.outline.as_ref()).unwrap();
+            for (g, o) in glyphs.iter().zip(outline.glyphs.iter()) {
+                let center = |r: viso_render::Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                let ((gx, gy), (ox, oy)) = (center(g.rect), center(o.rect));
+                assert!((gx - ox).abs() < 1e-4 && (gy - oy).abs() < 1e-4, "{warp:?}");
+                assert_eq!(g.turn, o.turn, "{warp:?}");
+                assert!((o.rect.w / g.rect.w - 14.0 / 8.0).abs() < 1e-5, "{warp:?}");
+            }
+        }
     }
 
     #[test]

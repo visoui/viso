@@ -129,9 +129,27 @@ pub(crate) fn paint_text_shadows(
             lane: *lane,
         })
     };
+    // An outlined text casts the outline's shadow: it holds the glyphs and
+    // the color glyphs both.
+    let outline = match content {
+        Content::Text { ink: Some(ink), .. } => ink.outline.as_ref(),
+        _ => None,
+    };
+    // How far past the glyphs what casts the shadow reaches.
+    let past = outline.map_or(0.0, |outline| outline.width + 1.0);
+    let cast = |offset: Vec2, color: Rgba| match outline {
+        Some(outline) => Primitive::GlyphRun(GlyphRunDraw {
+            glyphs: outline.glyphs.clone(),
+            origin: viso_render::Point::new(world.x + offset.x, world.y + offset.y),
+            atlas: outline.atlas,
+            color,
+            lane: viso_render::GlyphLane::CoverageA8,
+        }),
+        None => run(offset, color),
+    };
     for shadow in shadows.iter().filter(|s| s.inset == inset) {
         let sigma = (shadow.blur * 0.5).max(0.0);
-        let reach = 3.0 * sigma + shadow.offset.x.abs().max(shadow.offset.y.abs()) + 1.0;
+        let reach = 3.0 * sigma + shadow.offset.x.abs().max(shadow.offset.y.abs()) + 1.0 + past;
         let clip = Rect::new(
             world.x - reach,
             world.y - reach,
@@ -140,12 +158,27 @@ pub(crate) fn paint_text_shadows(
         );
         let blurred = sigma >= SHARP_SIGMA;
         if !shadow.inset {
-            if blurred {
-                out.push(layer(clip, sigma));
+            // An outline's glyphs overlap their neighbours: a translucent
+            // shadow of them draws opaque in a layer that fades it as one.
+            let fade = outline.is_some() && shadow.color.a < 1.0;
+            let (color, opacity) = match fade {
+                true => (
+                    Rgba {
+                        a: 1.0,
+                        ..shadow.color
+                    },
+                    shadow.color.a,
+                ),
+                false => (shadow.color, 1.0),
+            };
+            let layered = blurred || fade;
+            if layered {
+                let blur = if blurred { sigma } else { 0.0 };
+                out.push(layer(clip, blur, opacity));
             }
-            out.push(run(shadow.offset, shadow.color));
+            out.push(cast(shadow.offset, color));
             // A color glyph's shadow is its own silhouette in the color.
-            if let Some(color_atlas) = color_atlas {
+            if let Some(color_atlas) = color_atlas.as_ref().filter(|_| outline.is_none()) {
                 for g in color_glyphs {
                     let rect = shifted(g.rect, world, shadow.offset);
                     out.push(Primitive::Image(ImageDraw {
@@ -159,16 +192,16 @@ pub(crate) fn paint_text_shadows(
                     }));
                 }
             }
-            if blurred {
+            if layered {
                 out.push(Primitive::LayerEnd);
             }
             continue;
         }
         // The glyphs in the shadow's color, the moved glyphs' blur cut out.
-        out.push(layer(clip, 0.0));
+        out.push(layer(clip, 0.0, 1.0));
         out.push(Primitive::Isolate);
         out.push(run(Vec2::new(0.0, 0.0), shadow.color));
-        out.push(layer(clip, sigma));
+        out.push(layer(clip, sigma, 1.0));
         out.push(Primitive::Blend(Blend::DstOut));
         out.push(run(shadow.offset, OPAQUE));
         out.push(Primitive::LayerEnd);
@@ -176,10 +209,10 @@ pub(crate) fn paint_text_shadows(
     }
 }
 
-fn layer(clip: Rect, blur_sigma: f32) -> Primitive {
+fn layer(clip: Rect, blur_sigma: f32, opacity: f32) -> Primitive {
     Primitive::Layer(LayerClip {
         clip,
-        opacity: 1.0,
+        opacity,
         blur_sigma,
         backdrop_sigma: 0.0,
     })
@@ -216,6 +249,38 @@ mod tests {
     };
 
     fn painted(shadows: &[TextShadow]) -> (Vec<Primitive>, Rect) {
+        painted_with(shadows, None, 1.0)
+    }
+
+    const AMBER: Rgba = Rgba {
+        r: 1.0,
+        g: 0.55,
+        b: 0.1,
+        a: 1.0,
+    };
+
+    /// The text's glyph grown 2 dp and a pixel of rim each side, from atlas 9.
+    fn outline() -> crate::content::OutlineRun {
+        crate::content::OutlineRun {
+            glyphs: vec![GlyphInstanceData {
+                rect: Rect::new(-1.0, 0.0, 14.0, 16.0),
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                turn: 0.0,
+                grow: 0.0,
+            }]
+            .into(),
+            atlas: TextureId::new(9),
+            color: AMBER,
+            width: 2.0,
+        }
+    }
+
+    /// The label casting `shadows`, outlined by `outline`, at `opacity`.
+    fn painted_with(
+        shadows: &[TextShadow],
+        outline: Option<crate::content::OutlineRun>,
+        opacity: f32,
+    ) -> (Vec<Primitive>, Rect) {
         let mut store = NodeStore::new();
         let label = {
             let mut cx = BuildCx::new(&mut store);
@@ -228,7 +293,12 @@ mod tests {
         store.set_content_payload(
             label,
             Content::Text {
-                ink: None,
+                ink: outline.map(|outline| {
+                    Box::new(crate::content::TextInk {
+                        outline: Some(outline),
+                        ..Default::default()
+                    })
+                }),
                 glyphs: vec![GlyphInstanceData {
                     rect: Rect::new(2.0, 3.0, 8.0, 10.0),
                     uv: Rect::new(0.0, 0.0, 1.0, 1.0),
@@ -250,6 +320,7 @@ mod tests {
             },
         );
         store.set_text_shadows(label, shadows);
+        store.set_opacity(label, opacity);
         assert_eq!(store.text_shadows(label), shadows);
         store.layout(label, Rect::new(10.0, 20.0, 80.0, 20.0), &mut Vec::new());
         let mut out = Vec::new();
@@ -264,6 +335,82 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn an_outline_paints_under_the_glyphs_and_casts_their_shadow() {
+        let shadow = TextShadow {
+            color: SHADE,
+            offset: Vec2::new(1.0, 2.0),
+            blur: 0.0,
+            inset: false,
+        };
+        let (out, world) = painted_with(&[shadow], Some(outline()), 1.0);
+        // The outline's glyphs overlap: its translucent shadow draws opaque,
+        // faded as one by a layer.
+        let opaque = Rgba { a: 1.0, ..SHADE };
+        assert_eq!(
+            runs(&out),
+            [
+                (opaque, world.x + 0.0),
+                (AMBER, world.x - 1.0),
+                (INK, world.x + 2.0)
+            ]
+        );
+        let Primitive::Layer(fade) = &out[0] else {
+            panic!("a layer: {out:?}");
+        };
+        assert_eq!((fade.opacity, fade.blur_sigma), (0.5, 0.0));
+        assert!(matches!(out[2], Primitive::LayerEnd));
+        let atlases: Vec<TextureId> = (out.iter())
+            .filter_map(|p| match p {
+                Primitive::GlyphRun(r) => Some(r.atlas),
+                _ => None,
+            })
+            .collect();
+        let (outline, own) = (TextureId::new(9), TextureId::new(7));
+        assert_eq!(
+            atlases,
+            [outline, outline, own],
+            "the shadow is the outline's"
+        );
+    }
+
+    #[test]
+    fn a_translucent_outline_fades_as_one() {
+        let half = crate::content::OutlineRun {
+            color: Rgba { a: 0.5, ..AMBER },
+            ..outline()
+        };
+        let (out, world) = painted_with(&[], Some(half), 1.0);
+        let [
+            Primitive::Layer(fade),
+            Primitive::GlyphRun(run),
+            Primitive::LayerEnd,
+            Primitive::GlyphRun(_),
+        ] = &out[..]
+        else {
+            panic!("the outline in a layer, then the glyphs: {out:?}");
+        };
+        assert_eq!(fade.opacity, 0.5);
+        assert_eq!(run.color, AMBER);
+        assert_eq!(fade.clip, Rect::new(world.x - 1.0, world.y, 14.0, 16.0));
+    }
+
+    #[test]
+    fn a_fading_outlined_text_holds_its_outline_in_its_layer() {
+        let (out, world) = painted_with(&[], Some(outline()), 0.5);
+        let Some(Primitive::Layer(layer)) = out.first() else {
+            panic!("a fade: {out:?}");
+        };
+        assert_eq!(layer.opacity, 0.5);
+        // Past the box by the outline's width and its rim.
+        assert_eq!(layer.clip, world.inflate(3.0));
+        let (plain, _) = painted_with(&[], None, 0.5);
+        let Some(Primitive::Layer(bare)) = plain.first() else {
+            panic!("a fade");
+        };
+        assert_eq!(bare.clip, world);
     }
 
     #[test]

@@ -12,7 +12,7 @@
 
 pub use viso_glyph_a8::{
     BakedFace, BakedGlyph, BakedStrike, CoverageBitmap, HintedFace, HintedSize, Lookup,
-    rasterize_coverage, rasterize_coverage_at, rasterize_coverage_phased,
+    grow_coverage, rasterize_coverage, rasterize_coverage_at, rasterize_coverage_phased,
     rasterize_coverage_smoothed,
 };
 

@@ -165,7 +165,7 @@ pub use component::{
     ScrollBehavior, ScrollRequest, ScrollStyle, StackStyle, VirtualListStyle,
 };
 pub use content::{
-    BrushImage, Content, InkRun, InlineDraw, LinkBox, TextInk, TextMark, TextRequest,
+    BrushImage, Content, InkRun, InlineDraw, LinkBox, OutlineRun, TextInk, TextMark, TextRequest,
 };
 pub use context::{EventCx, FocusChange, StateWriter};
 pub use control::{ControlHandle, ControlId, ControlTable, Controls};
@@ -219,7 +219,7 @@ pub use row_gesture::{ReorderLift, RowGesture, SwipeEdge, SwipeParts};
 pub use sheet::{SheetDetent, SheetEdge, SheetSpec};
 pub use text_style::{
     FontFamily, FontSize, FontSlant, FontWeight, InlineBox, SpanStyle, TextAlign, TextFit,
-    TextOverflow, TextSizing, TextSpan, TextStyle, WidthUse,
+    TextOutline, TextOverflow, TextSizing, TextSpan, TextStyle, WidthUse,
 };
 pub use tilt::Tilt;
 pub use transform::{TransformTable, Turn};

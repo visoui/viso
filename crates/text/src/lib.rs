@@ -94,7 +94,8 @@ pub use font_provider::{
 };
 pub use font_request::{FontRequest, FontRole, FontSlant, FontTarget, FontWeight, FontWidth};
 pub use glyph_cache::{
-    Admission, DEFAULT_PAGE_BYTES, GlyphKey, GlyphResidency, PoolBudget, Reclaimed, SUBPIXEL_PHASES,
+    Admission, DEFAULT_PAGE_BYTES, GlyphKey, GlyphResidency, PoolBudget, Reclaimed,
+    SUBPIXEL_PHASES, halo_of,
 };
 pub use glyph_representation::{
     GlyphImageKind, Representation, RepresentationState, Resolution, RunClass, TransformSample,
@@ -115,9 +116,9 @@ pub use outline_cache::{
 pub use packaged::{PackagedFace, PackagedFirst, PackagedFonts, PackagedSource, ReplacedFiles};
 pub use progressive::{FontRevision, ParagraphId, Progressive, ReflowScope, RevisionEffect, RunId};
 pub use raster_a8::{
-    BakedFace, CoverageBitmap, HintedFace, HintedSize, rasterize_coverage, rasterize_coverage_at,
-    rasterize_coverage_phased, rasterize_coverage_smoothed, smoothed_ink, smoothing_growth,
-    smoothing_ink, smoothing_radius,
+    BakedFace, CoverageBitmap, HintedFace, HintedSize, grow_coverage, rasterize_coverage,
+    rasterize_coverage_at, rasterize_coverage_phased, rasterize_coverage_smoothed, smoothed_ink,
+    smoothing_growth, smoothing_ink, smoothing_radius,
 };
 pub use resolver::{FaceData, FaceMetrics, FontResolver, Resolved, inspect_face, inspect_instance};
 pub use segment::{GraphemeCheckpoint, Segmenter};

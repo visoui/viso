@@ -457,6 +457,21 @@ pub struct TextInk {
     pub links: Vec<LinkBox>,
     /// The boxes its spans draw in place of their text, over the glyphs.
     pub boxes: Vec<InlineDraw>,
+    /// Its outline, drawn under the glyphs and over the fills.
+    pub outline: Option<OutlineRun>,
+}
+
+/// A text's outline as drawn: each glyph's coverage grown by the outline's
+/// width, from the coverage atlas, in one color. It has a quad for each of
+/// the text's glyphs and then each of its color glyphs, in their order, each
+/// centered where its glyph is; one not drawn yet is empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineRun {
+    pub glyphs: GlyphQuads,
+    pub atlas: TextureId,
+    pub color: Rgba,
+    /// How far it reaches past the glyphs, in dp.
+    pub width: f32,
 }
 
 /// Where a span's [`InlineBox`](crate::InlineBox) draws, in node-local

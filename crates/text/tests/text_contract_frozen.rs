@@ -140,6 +140,7 @@ fn key(face: u32, glyph: u16, kind: GlyphImageKind) -> GlyphKey {
         phase: 0,
         ink: 0,
         hint: false,
+        halo: 0,
     }
 }
 

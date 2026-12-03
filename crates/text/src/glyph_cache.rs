@@ -85,22 +85,47 @@ pub struct GlyphKey {
     /// ([`crate::HintedSize`]). Only A8 coverage drawn texel for pixel is
     /// fitted.
     pub hint: bool,
+    /// How far its coverage is grown past its edge, in quarters of a device
+    /// pixel: `0` for the glyph itself, otherwise its outline. Only A8
+    /// coverage is grown.
+    pub halo: u8,
 }
 
 impl core::hash::Hash for GlyphKey {
     /// Two words, the fields packed: the glyph it names, then how it is
     /// drawn. A hasher that folds a word at a time does it twice, where a
-    /// field at a time would be seven.
+    /// field at a time would be eight.
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         let glyph =
             u64::from(self.face.0) << 32 | u64::from(self.glyph.0) << 16 | u64::from(self.bucket);
-        let look = (self.kind as u64) << 24
+        let look = u64::from(self.halo) << 32
+            | (self.kind as u64) << 24
             | u64::from(self.phase) << 16
             | u64::from(self.ink) << 8
             | u64::from(self.hint);
         state.write_u64(glyph);
         state.write_u64(look);
     }
+}
+
+impl GlyphKey {
+    /// How far its coverage is grown past its edge, in device pixels.
+    pub fn halo_radius(&self) -> f32 {
+        f32::from(self.halo) / HALO_STEPS
+    }
+}
+
+/// The steps of a device pixel [`GlyphKey::halo`] counts in.
+const HALO_STEPS: f32 = 4.0;
+
+/// The [`GlyphKey::halo`] of an outline `radius` device pixels wide: to the
+/// nearest quarter pixel, at least one and at most 63¾ pixels; `0` for no
+/// outline.
+pub fn halo_of(radius: f32) -> u8 {
+    if radius.is_nan() || radius <= 0.0 {
+        return 0;
+    }
+    (radius * HALO_STEPS).round().clamp(1.0, f32::from(u8::MAX)) as u8
 }
 
 /// The horizontal subpixel phases an A8 coverage glyph is rasterized at.
@@ -1019,6 +1044,7 @@ mod tests {
             phase: 0,
             ink: 0,
             hint: false,
+            halo: 0,
         }
     }
 
