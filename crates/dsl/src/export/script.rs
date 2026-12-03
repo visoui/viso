@@ -459,6 +459,9 @@ fn mount(
                             VarToken::TextShadow => {
                                 format!("P.vtext_shadow({el}, {value}, \"{name}\")")
                             }
+                            VarToken::TextOutline => {
+                                format!("P.vtext_outline({el}, {value}, \"{name}\")")
+                            }
                             VarToken::Opacity => {
                                 format!("P.vopacity({el}, {value}, \"{name}\")")
                             }

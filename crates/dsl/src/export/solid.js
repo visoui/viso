@@ -330,6 +330,7 @@ export const show = {
   shadow,
   fill,
   textShadow,
+  textOutline,
   backdrop,
   frost,
   offset,

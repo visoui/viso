@@ -334,6 +334,19 @@ pub(super) fn text_shadow(value: &Value) -> String {
     }
 }
 
+/// An `Option<TextOutline>` as a `-webkit-text-stroke`: twice its width, as
+/// its outer half shows; none for none.
+pub(super) fn text_outline(value: &Value) -> String {
+    let Value::Agg(agg) = value else {
+        return "0 transparent".to_owned();
+    };
+    let [width, tint] = &agg.fields[..] else {
+        return "0 transparent".to_owned();
+    };
+    let tint = tint.as_int().map_or("transparent".to_owned(), color);
+    format!("{} {tint}", px(2.0 * dp(width).max(0.0)))
+}
+
 /// Whether a `List<TextShadow>` has an inset one.
 pub(super) fn inset_text_shadow(value: &Value) -> bool {
     text_shadows(value).any(|f| f.get(4).and_then(Value::as_int).unwrap_or(0) != 0)

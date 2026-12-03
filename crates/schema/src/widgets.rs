@@ -170,6 +170,7 @@ const TEXT_STYLE: &[WidgetProperty] = &[
     based_look("line_height", "Option<MixedLength>"),
     look("color", "Color"),
     look("text_shadow", "List<TextShadow>"),
+    look("text_outline", "Option<TextOutline>"),
     look("soft_wrap", "Bool"),
     look("max_lines", "Option<U32>"),
     look("overflow", "TextOverflow"),

@@ -1268,6 +1268,7 @@ impl TextEdits :: pub fn take_changed(&mut self, out: &mut Vec<NodeId>)
 impl TextFit :: pub const fn shrink(min: f32) -> TextFit
 impl TextFit :: pub fn size(&self, size: f32, em: f32, width: f32) -> f32
 impl TextLines :: pub fn from_layout(layout: &EditLayout<'_>) -> TextLines
+impl TextOutline :: pub fn shows(&self) -> bool
 impl TextRequest :: pub fn cue(&mut self, key: char)
 impl TextStyle :: pub fn width_use(&self, soft_wrap: bool, rtl: bool) -> WidthUse
 impl Theme :: pub fn dark() -> Theme
@@ -3026,6 +3027,11 @@ pub struct NodeMemory :: pub nodes: u32
 pub struct NodeMemory :: pub warm: u64
 pub struct NodeStore
 pub struct NoticeKinds(u16)
+pub struct OutlineRun
+pub struct OutlineRun :: pub atlas: TextureId
+pub struct OutlineRun :: pub color: Rgba
+pub struct OutlineRun :: pub glyphs: GlyphQuads
+pub struct OutlineRun :: pub width: f32
 pub struct PageDots
 pub struct PageDots :: pub count: usize
 pub struct PageDots :: pub current: usize
@@ -3411,6 +3417,7 @@ pub struct TextInk :: pub cues: Vec<TextMark>
 pub struct TextInk :: pub fills: Vec<TextMark>
 pub struct TextInk :: pub lines: Vec<TextMark>
 pub struct TextInk :: pub links: Vec<LinkBox>
+pub struct TextInk :: pub outline: Option<OutlineRun>
 pub struct TextInk :: pub runs: Vec<InkRun>
 pub struct TextLine
 pub struct TextLine :: pub bottom: f32
@@ -3423,6 +3430,9 @@ pub struct TextLines :: pub text: String
 pub struct TextMark
 pub struct TextMark :: pub color: Option<Rgba>
 pub struct TextMark :: pub rect: Rect
+pub struct TextOutline
+pub struct TextOutline :: pub color: Rgba
+pub struct TextOutline :: pub width: f32
 pub struct TextRequest
 pub struct TextRequest :: pub color: Rgba
 pub struct TextRequest :: pub font_size: FontSize
@@ -3451,6 +3461,7 @@ pub struct TextStyle :: pub family: Option<FontFamily>
 pub struct TextStyle :: pub fit: Option<TextFit>
 pub struct TextStyle :: pub line_height: Option<LengthTerms>
 pub struct TextStyle :: pub max_lines: Option<NonZeroU32>
+pub struct TextStyle :: pub outline: Option<TextOutline>
 pub struct TextStyle :: pub overflow: TextOverflow
 pub struct TextStyle :: pub slant: FontSlant
 pub struct TextStyle :: pub weight: FontWeight

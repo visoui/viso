@@ -59,7 +59,7 @@ use viso_ui::{
     CornerShape, CursorIcon, Easing, FieldLook, FieldSeed, FontSize, InputKind, LiveRegion,
     LookValue, NodeId, NodeStore, NumberFormat, PageTransition, ProgressShape, QrCode, QrEcc, Rgba,
     Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, StateId, StructureCx,
-    TextRequest, TextSpan, Timing, Vec2, focus_node, number_kind,
+    TextOutline, TextRequest, TextSpan, TextStyle, Timing, Vec2, focus_node, number_kind,
 };
 use viso_ui::{AssetOrigin, AssetSource};
 
@@ -254,6 +254,7 @@ pub(crate) fn control_cells(
         look.rotation_y,
         look.perspective,
         look.backface_visible,
+        look.text_outline,
         semantics.label,
         semantics.hint,
         semantics.value,
@@ -357,9 +358,9 @@ pub(crate) fn control_cells(
 /// `ripple`, its text's `text_shadow`, a field's `invalid`, a level meter's
 /// `segments` or a needle meter's `ticks`, a QR code's `ecc`, `quiet` and
 /// `themed`, its `glass_merge`, `corner_shape` and `rasterize`, its
-/// `rotation_x`, `rotation_y`, `perspective` and `backface_visible`, and its
-/// `paint`.
-const SHOWN: usize = 93;
+/// `rotation_x`, `rotation_y`, `perspective` and `backface_visible`, its
+/// text's `text_outline`, and its `paint`.
+const SHOWN: usize = 94;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -455,6 +456,7 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::RotationY,
     ControlInput::Perspective,
     ControlInput::BackfaceVisible,
+    ControlInput::TextOutline,
     ControlInput::Paint,
 ];
 
@@ -1351,9 +1353,19 @@ impl Showing<'_> {
             max_lines,
             overflow,
             align,
+            outline,
         ] = shown!(
-            self, TextColor, SoftWrap, FontWeight, FontStyle, FontFamily, LineHeight, MaxLines,
-            Overflow, TextAlign,
+            self,
+            TextColor,
+            SoftWrap,
+            FontWeight,
+            FontStyle,
+            FontFamily,
+            LineHeight,
+            MaxLines,
+            Overflow,
+            TextAlign,
+            TextOutline,
         );
         TextRequest {
             spans: Vec::new(),
@@ -1366,15 +1378,18 @@ impl Showing<'_> {
             },
             soft_wrap: truth(soft_wrap, false),
             locale: None,
-            style: text_style([
-                font_weight,
-                font_style,
-                font_family,
-                line_height,
-                max_lines,
-                overflow,
-                align,
-            ]),
+            style: TextStyle {
+                outline: text_outline(outline),
+                ..text_style([
+                    font_weight,
+                    font_style,
+                    font_family,
+                    line_height,
+                    max_lines,
+                    overflow,
+                    align,
+                ])
+            },
         }
     }
 }
@@ -3041,6 +3056,20 @@ fn text_shadows(value: &Value) -> Vec<TextShadow> {
     match value {
         Value::List(list) => list.iter().filter_map(one).collect(),
         single => one(single).into_iter().collect(),
+    }
+}
+
+/// An `Option<TextOutline>` value as the line round a text's glyphs.
+fn text_outline(value: &Value) -> Option<TextOutline> {
+    let Value::Agg(outline) = value else {
+        return None;
+    };
+    match &outline.fields[..] {
+        [width, paint] => Some(TextOutline {
+            width: dp(width).max(0.0),
+            color: color(paint),
+        }),
+        _ => None,
     }
 }
 

@@ -430,6 +430,16 @@ impl ControlKind {
                 | ControlKind::Chip,
                 "text_shadow",
             ) => ControlInput::TextShadow,
+            (
+                ControlKind::Label
+                | ControlKind::Button
+                | ControlKind::TextInput
+                | ControlKind::Number
+                | ControlKind::Badge
+                | ControlKind::Avatar
+                | ControlKind::Chip,
+                "text_outline",
+            ) => ControlInput::TextOutline,
             (_, "transition.background") => ControlInput::BackgroundTransition,
             (_, "transition.opacity") => ControlInput::OpacityTransition,
             (_, "translate") => ControlInput::Translate,
@@ -1341,6 +1351,8 @@ pub enum ControlInput {
     /// The node's `paint`: the parameters of the shader it and its subtree
     /// are drawn through.
     Paint,
+    /// A text's `text_outline`: the line round its glyphs, under them.
+    TextOutline,
 }
 
 /// A view-driven native node: its kind and the handler-table entries that
@@ -1650,7 +1662,7 @@ pub enum Switched {
 
 impl ControlInput {
     /// Every input, by wire tag.
-    pub const ALL: [ControlInput; 105] = [
+    pub const ALL: [ControlInput; 106] = [
         ControlInput::Value,
         ControlInput::Min,
         ControlInput::Max,
@@ -1756,6 +1768,7 @@ impl ControlInput {
         ControlInput::RotationYTransition,
         ControlInput::Perspective,
         ControlInput::BackfaceVisible,
+        ControlInput::TextOutline,
     ];
 
     /// Its wire tag: its place in [`ControlInput::ALL`].
@@ -1843,6 +1856,9 @@ pub struct Look {
     pub perspective: Option<u32>,
     /// Its `backface_visible`: a `Bool`, true when absent.
     pub backface_visible: Option<u32>,
+    /// Its text's `text_outline`: an `Option<TextOutline>`, none when
+    /// absent.
+    pub text_outline: Option<u32>,
     /// Its `transform_origin`: an `Alignment2D`.
     pub transform_origin: Option<u32>,
 }
@@ -1953,6 +1969,7 @@ impl Control {
             ControlInput::RotationYTransition => self.look.rotation_y_transition,
             ControlInput::Perspective => self.look.perspective,
             ControlInput::BackfaceVisible => self.look.backface_visible,
+            ControlInput::TextOutline => self.look.text_outline,
             ControlInput::TransformOrigin => self.look.transform_origin,
             ControlInput::CornerRadiusTransition => self.look.corner_radius_transition,
             ControlInput::ColorTransition => self.look.color_transition,
@@ -2074,6 +2091,7 @@ impl Control {
             ControlInput::RotationYTransition => &mut self.look.rotation_y_transition,
             ControlInput::Perspective => &mut self.look.perspective,
             ControlInput::BackfaceVisible => &mut self.look.backface_visible,
+            ControlInput::TextOutline => &mut self.look.text_outline,
             ControlInput::TransformOrigin => &mut self.look.transform_origin,
             ControlInput::CornerRadiusTransition => &mut self.look.corner_radius_transition,
             ControlInput::ColorTransition => &mut self.look.color_transition,
@@ -2235,6 +2253,7 @@ impl Encode for Control {
             look.rotation_y_transition,
             look.perspective,
             look.backface_visible,
+            look.text_outline,
             semantics.label,
             semantics.hint,
             semantics.value,
@@ -2418,6 +2437,7 @@ impl Decode for Control {
                 rotation_y_transition: entry()?,
                 perspective: entry()?,
                 backface_visible: entry()?,
+                text_outline: entry()?,
             },
             arms: Box::new([]),
             semantics: SemanticEntries {
@@ -2779,6 +2799,7 @@ mod tests {
                 rotation_y_transition: None,
                 perspective: None,
                 backface_visible: None,
+                text_outline: None,
             },
             arms: Box::new([LookArm {
                 target: Switched::Input(ControlInput::Border),

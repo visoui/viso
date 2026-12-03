@@ -253,6 +253,13 @@ const textShadow = (v) => {
     });
   return all.length ? all.join(", ") : "none";
 };
+// An `Option<TextOutline>` as a `-webkit-text-stroke`: twice its width, as
+// its outer half shows.
+const textOutline = (v) => {
+  if (!v || !v.f) return "0 transparent";
+  const [width, paint] = v.f;
+  return Math.max(dp(width), 0) * 2 + "px " + color(paint);
+};
 // A gradient layer covering its box less `inset`, placed and sized within it.
 const placed = (layer, inset) => {
   if (!inset || !inset.f) return layer;
@@ -834,6 +841,7 @@ const P = {
   vshadow: (el, v, name) => el.style.setProperty(name, shadow(v)),
   vfill: (el, v, name) => el.style.setProperty(name, fill(v)),
   vtext_shadow: (el, v, name) => el.style.setProperty(name, textShadow(v)),
+  vtext_outline: (el, v, name) => el.style.setProperty(name, textOutline(v)),
   vbackdrop(el, v, name) {
     el.style.setProperty(name, backdrop(v));
     el.style.setProperty(name + "-tint", frost(v));

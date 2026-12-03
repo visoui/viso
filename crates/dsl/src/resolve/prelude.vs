@@ -376,6 +376,12 @@ export record TextShadow {
     color: Color
     inset: Bool = false
 }
+// A line round a text's glyphs, under them, reaching `width` past their
+// edge: a halo that keeps the text legible over whatever lies behind it.
+export record TextOutline {
+    width: Dp = 1dp
+    color: Color
+}
 // What a box does to the content behind it, as glass: blurs it by `blur`
 // (as CSS's blur radius), scales its saturation by `saturation`, lays
 // `tint` over it by the tint's alpha, and adds a grain of `noise` (0..1).

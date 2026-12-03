@@ -1,5 +1,5 @@
 //! A text's `font_weight`, `font_family`, `line_height`, `max_lines`,
-//! `overflow` and `align`, from source to the text request its node
+//! `overflow`, `align` and `text_outline`, from source to the text request its node
 //! declares: constant or reading state, under hot reload and from the release
 //! package, on a `Text`, a `Button` and a `TextInput`.
 
@@ -11,8 +11,8 @@ use std::sync::Arc;
 use support::{Rt, origin};
 use viso_dsl::frontend::compile_file;
 use viso_ui::{
-    FieldSeed, FontFamily, FontSize, FontWeight, LengthTerms, NodeId, TextAlign, TextOverflow,
-    TextRequest, TextSizing, TextStyle,
+    FieldSeed, FontFamily, FontSize, FontWeight, LengthTerms, NodeId, Rgba, TextAlign, TextOutline,
+    TextOverflow, TextRequest, TextSizing, TextStyle,
 };
 
 const STYLED: &str = r#"
@@ -28,6 +28,7 @@ export component Styled {
                 max_lines: Option::Some(2);
                 overflow: ellipsis;
                 align: center;
+                text_outline: TextOutline { width: if bold { 2dp } else { 1.5dp }, color: #102030 };
             }
             Button("Go") {
                 font_family: Option::Some(FontFamily::monospace);
@@ -78,7 +79,10 @@ fn title(weight: FontWeight) -> TextStyle {
         overflow: TextOverflow::Ellipsis,
         align: TextAlign::Center,
         fit: None,
-        outline: None,
+        outline: Some(TextOutline {
+            width: if weight == FontWeight::BOLD { 2.0 } else { 1.5 },
+            color: Rgba::from_packed(0x102030ff),
+        }),
     }
 }
 

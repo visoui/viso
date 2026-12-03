@@ -416,6 +416,7 @@ impl LineStore :: pub fn get(&self, id: MeshId) -> Option<&LineEntry>
 impl LineStore :: pub fn ingest(&mut self, lines: &crate::primitive::LineMesh) -> (MeshId, DirtyPlanes)
 impl LineStore :: pub fn is_empty(&self) -> bool
 impl LineStore :: pub fn len(&self) -> usize
+impl LineStore :: pub fn set(&mut self, id: MeshId, lines: &crate::primitive::LineMesh) -> DirtyPlanes
 impl LineVertex :: pub fn across(&self) -> f32
 impl LineVertex :: pub fn at(&self) -> [u16; 2]
 impl LineVertex :: pub fn color(&self) -> [f32; 4]
@@ -485,6 +486,7 @@ impl MeshStore :: pub fn get(&self, id: MeshId) -> Option<&MeshEntry>
 impl MeshStore :: pub fn ingest(&mut self, mesh: &crate::primitive::Mesh) -> (MeshId, DirtyPlanes)
 impl MeshStore :: pub fn is_empty(&self) -> bool
 impl MeshStore :: pub fn len(&self) -> usize
+impl MeshStore :: pub fn set(&mut self, id: MeshId, mesh: &crate::primitive::Mesh) -> DirtyPlanes
 impl MeshVertex :: pub const fn new(pos: [f32; 2], color: [f32; 4], edge: f32) -> Self
 impl ModelAsset :: pub fn bytes(&self) -> u64
 impl ModelAsset :: pub fn decode( bytes: &[u8], resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>, ) -> Result<ModelAsset, ModelError>
@@ -952,6 +954,7 @@ impl VectorPathStore :: pub fn ingest(&mut self, path: &Path, device_scale: f32)
 impl VectorPathStore :: pub fn is_empty(&self) -> bool
 impl VectorPathStore :: pub fn len(&self) -> usize
 impl VectorPathStore :: pub fn prepare<'a>( &mut self, paths: impl Iterator<Item = &'a Path>, device_scale: f32, join: impl FnOnce(&mut [&mut (dyn FnMut() + Send)]), ) -> u32
+impl VectorPathStore :: pub fn set(&mut self, id: PathId, path: &Path, device_scale: f32) -> DirtyPlanes
 impl VectorPathStore :: pub fn worth_preparing(&self, commands: usize) -> bool
 impl VectorScene :: pub fn bytes(&self) -> u64
 impl VectorScene :: pub fn new(paths: impl Into<Arc<[Path]>>, size: [f32; 2]) -> VectorScene

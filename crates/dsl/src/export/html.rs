@@ -241,6 +241,9 @@ pub(super) enum VarToken {
     Background,
     /// A `List<TextShadow>`, as a `text-shadow`.
     TextShadow,
+    /// An `Option<TextOutline>`, as a `-webkit-text-stroke` twice its width:
+    /// drawn under the glyphs by `paint-order`, its outer half shows.
+    TextOutline,
     Opacity,
     /// A `MixedLength` corner radius, as `border-radius`.
     Radius,
@@ -3137,6 +3140,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             VarToken::Color => "the color",
             VarToken::Background => "the background",
             VarToken::TextShadow => "the text shadow",
+            VarToken::TextOutline => "the text outline",
             VarToken::Opacity => "the opacity",
             VarToken::Radius => "the corner radius",
             VarToken::CornerShape => "the corner shape",
@@ -3180,6 +3184,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     }
                     css::text_shadow(&v)
                 }
+                VarToken::TextOutline => css::text_outline(&v),
                 VarToken::Backdrop => css::backdrop(&v).0,
                 VarToken::Translate => offset(&v),
                 VarToken::Scale => css::number(v.as_float().unwrap_or(1.0)),
@@ -3341,6 +3346,13 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 VarToken::TextShadow,
             ),
             (
+                look.text_outline,
+                viso_schema::view::ControlInput::TextOutline,
+                "-webkit-text-stroke",
+                "text-stroke",
+                VarToken::TextOutline,
+            ),
+            (
                 look.opacity,
                 viso_schema::view::ControlInput::Opacity,
                 "opacity",
@@ -3399,6 +3411,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         ] {
             let input = viso_schema::view::Switched::Input(input);
             let arms: Vec<_> = control.arms.iter().filter(|a| a.target == input).collect();
+            // The stroke is drawn under the glyphs, so only its outer half
+            // shows.
+            if token == VarToken::TextOutline && (base.is_some() || !arms.is_empty()) {
+                decls.push(("paint-order", "stroke fill".to_owned()));
+            }
             if let Some(entry) = base {
                 let var = format!("--v{key}-{name}");
                 let value = self.look_value(wires, entry, var, token, at);
@@ -3447,9 +3464,10 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 .rule(None, format!(".{own}{selector}"), &[("color", value)]);
             el.own_class = true;
         }
-        const LOOKS: [viso_schema::view::ControlInput; 11] = [
+        const LOOKS: [viso_schema::view::ControlInput; 12] = [
             viso_schema::view::ControlInput::Background,
             viso_schema::view::ControlInput::TextShadow,
+            viso_schema::view::ControlInput::TextOutline,
             viso_schema::view::ControlInput::Opacity,
             viso_schema::view::ControlInput::CornerRadius,
             viso_schema::view::ControlInput::CornerShape,
@@ -3469,7 +3487,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 "a style's `when` switches a value the export does not switch yet: \
                  `background`, `opacity`, `corner_radius`, `corner_shape`, `border`, `shadow`, \
                  `translate`, \
-                 `scale`, `rotation` and a text's `color` and `text_shadow` do",
+                 `scale`, `rotation` and a text's `color`, `text_shadow` and `text_outline` do",
                 Vec::new(),
             );
         }

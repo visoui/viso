@@ -871,6 +871,7 @@ fn control_tokens(control: Control) -> TokenStream {
     let (rotation_y, rotation_y_transition) =
         (entry(look.rotation_y), entry(look.rotation_y_transition));
     let (perspective, backface_visible) = (entry(look.perspective), entry(look.backface_visible));
+    let text_outline = entry(look.text_outline);
     let rust = match control.rust.as_deref() {
         Some(rust) => {
             let widget = &*rust.widget;
@@ -1019,6 +1020,7 @@ fn control_tokens(control: Control) -> TokenStream {
                 rotation_y_transition: #rotation_y_transition,
                 perspective: #perspective,
                 backface_visible: #backface_visible,
+                text_outline: #text_outline,
             },
             arms: ::std::boxed::Box::new([#(#arms),*]),
             node: ::viso::__private::viso_view::NodeEntries {

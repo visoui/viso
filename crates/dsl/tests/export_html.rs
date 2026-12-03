@@ -166,6 +166,34 @@ fn a_box_s_corner_radius_border_and_shadow_export_as_rounded_corners_an_inner_st
     assert!(script.contains("P.vshadow("), "{script}");
 }
 
+const OUTLINED: &str = r##"
+export component Outlined {
+    state lit = false;
+    view {
+        Column {
+            Text("Map") { text_outline: TextOutline { width: 1.5dp, color: #ffffff }; }
+            Text("Live") { text_outline: if lit { Option::Some(TextOutline { color: #000000 }) } else { Option::None }; }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_text_outline_exports_as_a_stroke_under_the_glyphs_twice_its_width() {
+    let page = export(OUTLINED, false).unwrap();
+    let css = &page.styles;
+    assert!(
+        css.contains("paint-order: stroke fill; -webkit-text-stroke: 3px #ffffff;"),
+        "{css}"
+    );
+    assert!(
+        css.contains("paint-order: stroke fill; -webkit-text-stroke: var(--v"),
+        "{css}"
+    );
+    let script = page.script.as_deref().unwrap();
+    assert!(script.contains("P.vtext_outline("), "{script}");
+}
+
 const CORNERS: &str = r##"
 export component Corners {
     state scooped = false;
