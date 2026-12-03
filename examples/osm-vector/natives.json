@@ -1,0 +1,15 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"vector","version":1,"derives":[],"session":null,
+      "functions": [],
+      "types": [
+        {"name":"Camera","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"lat","ty":"F64"},{"name":"lon","ty":"F64"},{"name":"zoom","ty":"F64"},{"name":"bearing","ty":"F64"}], "methods": []}
+      ],
+      "widgets": [
+        {"name":"VectorMap","properties":[{"name":"start_lat","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"start_lon","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"start_zoom","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"theme","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"lang","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"zoom","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"north","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false},{"name":"tilt","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"moved","payload":"vector::Camera"}],"interactive":false}
+      ]
+    }
+  ]
+}

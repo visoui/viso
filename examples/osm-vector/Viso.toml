@@ -1,0 +1,9 @@
+[package]
+name = "osm-vector"
+display_name = "Viso Vector Map"
+bundle_id = "dev.viso.examples.osmvector"
+version = "0.1.0"
+capabilities = ["network.http"]
+
+[package.permissions]
+network = "Loads the map from OpenStreetMap"

@@ -1,0 +1,29 @@
+[package]
+name = "viso-example-osm-vector"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# OpenStreetMap's vector tiles drawn by Viso itself in the app's own style:
+# the Shortbread tiles from vector.openstreetmap.org, through viso-ext's
+# viso-tiles, styled in Rust and drawn by extras/map's view. viso-ext is a
+# separate repository beside this one, so the example is a workspace of its
+# own: the main workspace builds without viso-ext checked out.
+[workspace]
+
+[dependencies]
+viso = { path = "../../crates/viso" }
+viso-map = { path = "../../extras/map" }
+viso-tiles = { path = "../../../viso-ext/viso-tiles" }
+viso-net = { path = "../../../viso-ext/viso-net", default-features = false }
+
+[dev-dependencies]
+viso = { path = "../../crates/viso", features = ["headless"] }
+
+# The app's own native library: the `VectorMap` widget, described to tools
+# in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+widgets = "WIDGETS"
