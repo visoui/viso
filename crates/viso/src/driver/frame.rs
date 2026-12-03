@@ -91,6 +91,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         if let Some(opening) = opening {
             self.places.opened(cx, id, opening);
         }
+        // A dev run's channel opens before the build, so the games it mounts
+        // step as a dev run's do.
+        #[cfg(feature = "hot-reload")]
+        self.hot_reload.start(|| cx.loop_waker());
         // Open the launch window through the shared bring-up path, authoring its
         // tree with the application's own `build`, wrapped by default in a
         // self-drawn caption band (window-centered title, no authoring). A window

@@ -405,6 +405,26 @@ struct LiveView {
 }
 
 impl HotReloadSession {
+    /// Opens the dev channel `viso run` named with `waker`, once. Called
+    /// before the launch window's build, so what that build mounts already
+    /// runs as a dev run's does: a game steps inline, where a patch can swap
+    /// its systems, and keeps the last seconds of play for a replay.
+    pub(crate) fn start(&mut self, waker: impl FnOnce() -> LoopWaker) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        let waker = waker();
+        self.waker = Some(waker.clone());
+        self.link = DevLink::from_launch(waker, SCHEMA, APPLIES);
+        self.awaiting_restore =
+            self.link.is_some() && viso_platform::launch_var(DEV_RESTORE_ENV).is_some();
+        if self.link.is_some() {
+            viso_view::keep_session_history(Some(DEV_HISTORY_SECONDS));
+            viso_view::source_edit::open(true);
+        }
+    }
+
     /// Adopts the views `ws`'s build just mounted, opening the dev channel
     /// `viso run` named with `waker` with the launch window's, whether or not
     /// it mounts a view, and reports the files not mounted before. A mount of
@@ -414,20 +434,7 @@ impl HotReloadSession {
         take_mounts(&mut self.records);
         state_origin::take_allocations(&mut self.allocated);
         let launch = !std::mem::replace(&mut self.launched, true);
-        if !self.started {
-            self.started = true;
-            let waker = waker();
-            self.waker = Some(waker.clone());
-            self.link = DevLink::from_launch(waker, SCHEMA, APPLIES);
-            self.awaiting_restore =
-                self.link.is_some() && viso_platform::launch_var(DEV_RESTORE_ENV).is_some();
-            // The sessions of a dev run keep the last seconds of play, for the
-            // replay a logic reload offers.
-            if self.link.is_some() {
-                viso_view::keep_session_history(Some(DEV_HISTORY_SECONDS));
-                viso_view::source_edit::open(true);
-            }
-        }
+        self.start(waker);
         if self.link.is_none() {
             self.records.clear();
             self.allocated.clear();
