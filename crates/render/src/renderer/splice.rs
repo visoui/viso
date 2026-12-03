@@ -698,7 +698,8 @@ impl Renderer {
         if !runs[next..].iter().all(|run| insert(&mut union, run)) {
             return false;
         }
-        self.snap(union.intersect(p.keep)) == p.rect
+        let seen = super::seen_from(self.surface_rect(), &base);
+        self.snap(union.intersect(p.clip).intersect(seen)) == p.rect
     }
 
     /// What leaf `prim`, drawn with fold `fold`, covers once it is ingested,

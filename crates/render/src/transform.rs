@@ -28,12 +28,15 @@
 //! only what both boxes keep. A pass keeps two rounded clips deep.
 //!
 //! Content whose pixels are not a pure function of its own instances moved by a
-//! place — an offscreen layer (its region of interest was cut against the
-//! surface and its clip), a backdrop or material (they sample what is behind),
-//! a user program (it writes its own uniforms) — taints the innermost open
-//! root. Moving a tainted root, or moving anything while the frame captures a
-//! backdrop, reports [`TransformUpdate::NeedsUpload`]: the caller repaints at
-//! the new places and uploads, which is always correct.
+//! place — a backdrop or material (they sample what is behind), a user program
+//! (it writes its own uniforms), an offscreen layer masked, erasing, projected
+//! or composited through a program — taints the innermost open root. Moving a
+//! tainted root, or moving anything while the frame captures a backdrop,
+//! reports [`TransformUpdate::NeedsUpload`]: the caller repaints at the new
+//! places and uploads, which is always correct. A plain offscreen layer's
+//! region of interest was cut against the surface where its root was: its
+//! root moves while the renderer finds the cut where it was, and the root
+//! stays as upright or turned as it was painted.
 
 use std::collections::HashMap;
 
@@ -138,6 +141,9 @@ pub(crate) struct Transforms {
     current: Vec<Affine2>,
     /// Whether a place moves each root's content correctly.
     plain: Vec<bool>,
+    /// Whether a root holds an offscreen layer, which a place moves while the
+    /// region the layer draws holds there.
+    layered: Vec<bool>,
     /// Whether a root holds a scissored clip, which only a translation moves.
     scissored: Vec<bool>,
     /// The frame captures a backdrop, which samples whatever moved under it.
@@ -164,6 +170,8 @@ impl Transforms {
         self.current.extend_from_slice(places);
         self.plain.clear();
         self.plain.resize(places.len(), true);
+        self.layered.clear();
+        self.layered.resize(places.len(), false);
         self.scissored.clear();
         self.scissored.resize(places.len(), false);
         self.pinned = false;
@@ -214,6 +222,19 @@ impl Transforms {
             self.plain.resize(i + 1, true);
         }
         self.plain[i] = false;
+    }
+
+    /// Mark the innermost open root as holding an offscreen layer.
+    pub(crate) fn hold_layer(&mut self) {
+        let slot = self.slot();
+        if slot == NO_SLOT {
+            return;
+        }
+        let i = slot as usize;
+        if self.layered.len() <= i {
+            self.layered.resize(i + 1, false);
+        }
+        self.layered[i] = true;
     }
 
     /// Mark the innermost open root as holding a clip its draws' scissor
@@ -350,8 +371,20 @@ impl Transforms {
         [Some(round), at(inner.parent).map(|(_, round)| round)]
     }
 
-    /// Take the roots' places now.
+    /// Take the roots' places now, no root holding an offscreen layer moving.
+    #[cfg(test)]
     pub(crate) fn set(&mut self, current: &[Affine2]) -> TransformUpdate {
+        self.set_following(current, |_, _| false)
+    }
+
+    /// Take the roots' places now. A root holding an offscreen layer moves
+    /// while it stays upright or turned as it was painted and `follows` it to
+    /// its place: the regions its layers draw hold there.
+    pub(crate) fn set_following(
+        &mut self,
+        current: &[Affine2],
+        follows: impl Fn(u32, &Affine2) -> bool,
+    ) -> TransformUpdate {
         let stuck = current
             .iter()
             .zip(&self.baked)
@@ -360,7 +393,9 @@ impl Transforms {
                 now != then
                     && (self.pinned
                         || !self.plain.get(slot).copied().unwrap_or(true)
-                        || (!upright(now) && self.scissored.get(slot).copied().unwrap_or(false)))
+                        || (!upright(now) && self.scissored.get(slot).copied().unwrap_or(false))
+                        || (self.layered.get(slot).copied().unwrap_or(false)
+                            && (upright(now) != upright(then) || !follows(slot as u32, now))))
             });
         if stuck {
             if self.moved {

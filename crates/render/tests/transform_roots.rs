@@ -135,38 +135,57 @@ fn rows_in_one_root_still_batch_and_a_static_neighbour_does_not_join_them() {
     assert_eq!(r.frame_stats().draw_calls, 2);
 }
 
-#[test]
-fn a_root_holding_a_translucent_layer_asks_for_an_upload() {
-    let (mut gpu, _surface, mut r) = renderer();
-    let stream = vec![
+/// Two overlapping quads under a fade blurred by `blur` in root 0, and a quad
+/// in root 1.
+fn faded_in_roots(blur: f32) -> Vec<Primitive> {
+    vec![
+        quad(rect(0.0, 0.0, 64.0, 64.0), Rgba::new(0.2, 0.2, 0.2, 1.0)),
         Primitive::Transform(TransformSlot(0)),
         Primitive::Layer(LayerClip {
             clip: rect(0.0, 0.0, 32.0, 32.0),
             opacity: 0.5,
-            blur_sigma: 0.0,
+            blur_sigma: blur,
             backdrop_sigma: 0.0,
         }),
-        quad(rect(0.0, 0.0, 16.0, 16.0), Rgba::new(1.0, 0.0, 0.0, 1.0)),
-        quad(rect(8.0, 8.0, 16.0, 16.0), Rgba::new(0.0, 1.0, 0.0, 1.0)),
+        quad(rect(4.0, 4.0, 12.0, 12.0), Rgba::new(1.0, 0.0, 0.0, 1.0)),
+        quad(rect(8.0, 8.0, 12.0, 12.0), Rgba::new(0.0, 1.0, 0.0, 1.0)),
         Primitive::LayerEnd,
         Primitive::TransformEnd,
         Primitive::Transform(TransformSlot(1)),
         quad(rect(32.0, 32.0, 16.0, 16.0), Rgba::new(0.0, 0.0, 1.0, 1.0)),
         Primitive::TransformEnd,
-    ];
-    r.upload_with_transforms(
-        &mut gpu,
-        &stream,
-        &[Affine2::translate(0.0, 0.0), Affine2::translate(0.0, 0.0)],
-    );
-    assert_eq!(
-        r.set_transforms(&[Affine2::translate(0.0, 0.0), Affine2::translate(5.0, 0.0)]),
-        TransformUpdate::Moved
-    );
-    assert_eq!(
-        r.set_transforms(&[Affine2::translate(5.0, 0.0), Affine2::translate(5.0, 0.0)]),
-        TransformUpdate::NeedsUpload
-    );
+    ]
+}
+
+#[test]
+fn a_root_holding_a_translucent_layer_moves_it_while_its_region_holds() {
+    let at = |x: f32, y: f32| Affine2::translate(x, y);
+    for blur in [0.0, 1.5] {
+        let (mut gpu, surface, mut r) = renderer();
+        let stream = faded_in_roots(blur);
+        r.upload_with_transforms(&mut gpu, &stream, &[at(0.0, 0.0), at(0.0, 0.0)]);
+        // Held still, its target is kept from frame to frame.
+        for _ in 0..3 {
+            draw(&mut gpu, surface, &mut r);
+        }
+        // The layer's region lies on the surface before and after: its pass
+        // and composite move with the root.
+        for places in [[at(0.0, 0.0), at(5.0, 0.0)], [at(20.0, 9.0), at(5.0, 0.0)]] {
+            assert_eq!(r.set_transforms(&places), TransformUpdate::Moved);
+            let moved = draw(&mut gpu, surface, &mut r);
+            let (mut gpu2, surface2, mut fresh) = renderer();
+            fresh.upload_with_transforms(&mut gpu2, &stream, &places);
+            assert!(
+                moved == draw(&mut gpu2, surface2, &mut fresh),
+                "blur {blur}, {places:?}: what painting it there draws"
+            );
+        }
+        // Half off the surface, the region it draws is cut where it was not.
+        assert_eq!(
+            r.set_transforms(&[at(-10.0, 0.0), at(5.0, 0.0)]),
+            TransformUpdate::NeedsUpload
+        );
+    }
 }
 
 #[test]

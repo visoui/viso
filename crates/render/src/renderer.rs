@@ -598,11 +598,11 @@ struct OffscreenPass {
     /// the origin subtracted from this pass's geometry. Equals the layer clip
     /// until finalize narrows it to `content ∩ clip ∩ surface`.
     rect: Rect,
-    /// The layer's world clip, and what of it the surface shows (`clip ∩
-    /// surface` in the pass's root): the region `rect` is cut from. Set at
-    /// finalize.
+    /// What its content covers, grown by a blur's reach (the clip, for a
+    /// layer keeping only what it covers), and the layer's world clip: `rect`
+    /// is what of both the surface shows. Set at finalize.
+    covers: Rect,
     clip: Rect,
-    keep: Rect,
     /// The layer opacity in `[0, 1)`, applied as the composite tint alpha.
     opacity: f32,
     /// The fused color op the composite itself applies, if this layer carried a
@@ -4544,9 +4544,6 @@ impl Renderer {
                         // offscreen path even at full opacity, and so
                         // does a color chain that computes anything
                         // and a blend the fixed-function stage cannot express.
-                        // Its region of interest is cut against the surface and
-                        // the clip as painted, so a shift cannot move it.
-                        self.transforms.taint();
                         let pass_origin = [world_clip.x, world_clip.y];
                         let paint_order_start = self.scene.paint_order.len();
                         // An advanced blend needs to read the destination. The
@@ -4578,6 +4575,20 @@ impl Renderer {
                         let idx =
                             self.open_offscreen(world_clip, layer.opacity, isolate, erase, mask);
                         self.offscreen_passes[idx].projection = projection;
+                        // Its region of interest is cut against the surface
+                        // where its root is: a place moves it while that cut
+                        // holds. A mask, an erase, a capture, a projection or
+                        // a program composites by more than the place moves.
+                        if mask.is_none()
+                            && erase.is_none()
+                            && isolate.is_none()
+                            && projection.is_none()
+                            && program.is_none()
+                        {
+                            self.transforms.hold_layer();
+                        } else {
+                            self.transforms.taint();
+                        }
                         if let Some(program) = program {
                             self.offscreen_passes[idx].program =
                                 Some(self.layer_programs.len() as u32);
@@ -4898,14 +4909,27 @@ impl Renderer {
     /// The uploaded draws of a root that moved since it was painted are mapped
     /// to its new place and their moving clips follow: no instance changes and
     /// nothing is uploaded, so a scroll, slide, zoom or spin costs per draw, not
-    /// per primitive. When a moved root holds content its place cannot move (an
-    /// offscreen layer, a backdrop or material, a user program, a scissored
+    /// per primitive. An offscreen layer moves with its root while the surface
+    /// cuts its region where it did and the root turns no more or less. When a
+    /// moved root holds content its place cannot move (a layer whose region
+    /// the surface cuts elsewhere, or one masked, erasing, projected or drawn
+    /// through a program; a backdrop or material, a user program, a scissored
     /// clip that would turn) or the frame captures a backdrop, nothing moves
     /// and the answer is [`TransformUpdate::NeedsUpload`]: repaint at these
     /// places and upload them with
     /// [`upload_with_transforms`](Self::upload_with_transforms).
     pub fn set_transforms(&mut self, current: &[Affine2]) -> TransformUpdate {
-        self.transforms.set(current)
+        // A layer's region was cut against the surface where its root was:
+        // it moves with the root while the cut lands where it did.
+        let (surface, scale) = (self.surface_rect(), self.scale);
+        let passes = &self.offscreen_passes;
+        self.transforms.set_following(current, |slot, now| {
+            let seen = seen_from(surface, now);
+            passes
+                .iter()
+                .filter(|p| p.slot == slot && p.base.is_some())
+                .all(|p| snap(p.covers.intersect(p.clip).intersect(seen), scale) == p.rect)
+        })
     }
 
     /// Lower the retained scene to this frame's instance scratch + submission-
@@ -7065,8 +7089,8 @@ impl Renderer {
             viewport: [0.0, 0.0],
             used: [0, 0],
             rect: world_clip,
+            covers: world_clip,
             clip: world_clip,
-            keep: world_clip,
             opacity,
             color: None,
             blend,
@@ -7113,12 +7137,10 @@ impl Renderer {
     /// from the world clip against the new origin — on every recorded child.
     fn finalize_offscreen(&mut self, idx: usize, entry: &LayerEntry, surface: Rect) {
         // What of the content its root's place puts on the surface.
-        let place = self.transforms.place(self.offscreen_passes[idx].slot);
-        let seen = if place.is_identity() {
-            surface
-        } else {
-            surface.transform_bounds(&place.inverse())
-        };
+        let seen = seen_from(
+            surface,
+            &self.transforms.place(self.offscreen_passes[idx].slot),
+        );
         // A blurred layer spreads its content by the blur's reach, which its
         // target must hold or the blur clamps to an edge that is still opaque.
         let filters = self.filters_of(entry);
@@ -7161,8 +7183,8 @@ impl Renderer {
         pass.viewport = viewport;
         pass.used = [width, height];
         pass.rect = roi;
+        pass.covers = content;
         pass.clip = entry.clip;
-        pass.keep = entry.clip.intersect(seen);
 
         // Repatch this pass's recorded children to the ROI top-left origin, and
         // recompute each texture-local clip from the world clip (preserving an
@@ -8612,6 +8634,16 @@ pub(crate) fn clip_to_scissor(clip: Rect, viewport: [f32; 2], scale: f32) -> (u3
 }
 
 /// `rect` grown to the grid of physical pixels, `scale` to a logical point.
+/// What of a root placed at `place` the surface `surface` shows, in the
+/// root's space.
+fn seen_from(surface: Rect, place: &Affine2) -> Rect {
+    if place.is_identity() {
+        surface
+    } else {
+        surface.transform_bounds(&place.inverse())
+    }
+}
+
 fn snap(rect: Rect, scale: f32) -> Rect {
     if !rect.has_area() {
         return rect;
