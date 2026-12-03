@@ -8211,9 +8211,14 @@ if (ps.x > 0.0) {
     float d = length((screen - centre) / centre) * 0.70710678;
     rgb = rgb * (1.0 - ps.x * smoothstep(1.0 - ps.y, 1.0, d));
 }
+// Grain as film's: added to the display color, strongest in the midtones
+// and fading towards black and white, so it does not swamp the shadows.
 if (pw.w > 0.0) {
     float n = grain(float2(floor(screen.x / t.x) + ps.w, floor(screen.y / t.y)));
-    rgb = rgb + float3((n - 0.5) * pw.w);
+    float3 e = float3(srgb_encode(rgb.x), srgb_encode(rgb.y), srgb_encode(rgb.z));
+    float l = clamp(dot(e, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    e = clamp(e + float3((n - 0.5) * pw.w * 4.0 * l * (1.0 - l)), float3(0.0), float3(1.0));
+    rgb = float3(srgb_decode(e.x), srgb_decode(e.y), srgb_decode(e.z));
 }
 if (pf.w > 0.0) {
     rgb = rgb + (pf.xyz - rgb) * pf.w;

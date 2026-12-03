@@ -229,12 +229,18 @@ pub fn shade_post(post: &PostUniforms, ndc: [f32; 2], tex: &dyn SceneTextures) -
             * core::f32::consts::FRAC_1_SQRT_2;
         rgb = rgb.map(|v| v * (1.0 - post.screen[0] * smoothstep(1.0 - post.screen[1], 1.0, d)));
     }
+    // Grain as film's: added to the display color, strongest in the
+    // midtones and fading towards black and white, so it does not swamp the
+    // shadows.
     if post.balance[3] > 0.0 {
         let n = grain([
             (screen[0] / t[0]).floor() + post.screen[3],
             (screen[1] / t[1]).floor(),
         ]);
-        rgb = rgb.map(|v| v + (n - 0.5) * post.balance[3]);
+        let e = rgb.map(srgb_encode);
+        let l = (e[0] * 0.2126 + e[1] * 0.7152 + e[2] * 0.0722).clamp(0.0, 1.0);
+        let k = (n - 0.5) * post.balance[3] * 4.0 * l * (1.0 - l);
+        rgb = e.map(|v| srgb_decode((v + k).clamp(0.0, 1.0)));
     }
     if post.fade[3] > 0.0 {
         rgb = core::array::from_fn(|i| rgb[i] + (post.fade[i] - rgb[i]) * post.fade[3]);

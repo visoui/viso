@@ -741,6 +741,39 @@ fn grain_and_aberration_move_pixels_and_a_new_seed_moves_the_grain() {
     assert!(fringe(&split) > 30, "{} fringe pixels", fringe(&split));
 }
 
+/// Grain is film's: it stirs the midtones and leaves the shadows nearly
+/// as they are, so a dim picture is not drowned in it.
+#[test]
+fn grain_stirs_the_midtones_far_more_than_the_shadows() {
+    // The mean change grain makes to a picture of one `light` all over.
+    let spread = |light: f32| {
+        let draw = |grain: f32| {
+            let mut k = Kit::new();
+            let post = graded(Grade {
+                grain,
+                contrast: 1.0001,
+                ..Grade::NONE
+            });
+            let mut f = lit_frame(&mut k, post, [light; 3], 1.0);
+            f.background = LinearStraight::new(light, light, light, 1.0);
+            k.draw(f)
+        };
+        let (flat, grainy) = (draw(0.0), draw(0.2));
+        let moved: u64 = flat
+            .chunks(4)
+            .zip(grainy.chunks(4))
+            .map(|(p, q)| u64::from(p[1].abs_diff(q[1])))
+            .sum();
+        moved as f64 / (flat.len() / 4) as f64
+    };
+    let (dark, mid) = (spread(0.004), spread(0.2));
+    assert!(mid > 2.0, "the midtones move: {mid}");
+    assert!(
+        dark * 3.0 < mid,
+        "the shadows move {dark}, the midtones {mid}"
+    );
+}
+
 #[test]
 fn the_meter_brings_a_dim_and_a_bright_picture_towards_middle_grey() {
     let metered = Post {
