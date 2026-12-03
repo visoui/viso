@@ -1095,6 +1095,7 @@ impl SceneModels<'_> :: pub fn model(&mut self, asset: &Asset) -> Option<Arc<Sce
 impl SceneModels<'_> :: pub fn stand_in(&mut self, asset: &Asset) -> Option<Arc<SceneMesh>>
 impl SceneModels<'_> :: pub fn texture(&mut self, asset: &Asset) -> Option<TextureId>
 impl SceneOverlay :: pub fn clear(&mut self)
+impl SceneOverlay :: pub fn paint_alone(&self, rect: Rect, out: &mut Vec<Primitive>)
 impl SceneOverlay :: pub fn set_shift(&mut self, shift: [f32; 2])
 impl SceneOverlay :: pub fn shift(&self) -> [f32; 2]
 impl SceneOverlay :: pub fn touch(&mut self)

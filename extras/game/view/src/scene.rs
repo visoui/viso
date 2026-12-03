@@ -2607,7 +2607,7 @@ pub(crate) fn fill_viewport(
     viewport.flat.fill(
         &shown,
         scheduler,
-        &mut target.models,
+        &mut |a| target.models.texture(a),
         asset,
         target.overlay,
         filled,

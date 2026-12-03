@@ -271,6 +271,27 @@ impl SceneOverlay {
         out.push(Primitive::TransformEnd);
         out.push(Primitive::LayerEnd);
     }
+
+    /// Emits it mapped into the box `rect`, moved by its shift and clipped
+    /// to the box, within no transform root: how a scene drawn on its own,
+    /// with no node about it, draws its overlay over it.
+    pub fn paint_alone(&self, rect: Rect, out: &mut Vec<Primitive>) {
+        if !self.draws(rect) {
+            return;
+        }
+        let s = rect.h / self.height;
+        let by = self.points_shift(rect.h);
+        let (cx, cy) = (rect.x + rect.w * 0.5 + by.x, rect.y + rect.h * 0.5 + by.y);
+        let map = crate::drawing::Map::new(s, s, cx, cy);
+        out.push(Primitive::Layer(viso_render::LayerClip {
+            clip: rect,
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }));
+        out.extend(self.primitives.iter().filter_map(|p| map.layered(p)));
+        out.push(Primitive::LayerEnd);
+    }
 }
 
 /// A label a fill shows over its scene: `text` centred where the frame's

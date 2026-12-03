@@ -21,7 +21,7 @@ use viso_render::{
 };
 use viso_ui::resource::ResourceId;
 use viso_ui::scene3d::{Quat, Vec3};
-use viso_ui::scenes::{SceneModels, SceneOverlay};
+use viso_ui::scenes::SceneOverlay;
 use viso_ui::{Asset, Rgba};
 
 /// How sheets are sampled: texel for texel, so pixel art stays crisp.
@@ -161,12 +161,13 @@ impl Flat {
     /// Draws the World `scheduler` runs as `view` sees it into `overlay`,
     /// touching it when the drawing differs from the one it holds or
     /// `redrawn` (the frame was filled again, so its sheets are asked for
-    /// again).
+    /// again). A sheet is drawn from the texture `texture_of` makes of its
+    /// image, `asset`, and not until it has one.
     pub(crate) fn fill(
         &mut self,
         view: &CameraView,
         scheduler: &Scheduler,
-        models: &mut SceneModels<'_>,
+        texture_of: &mut dyn FnMut(&Asset) -> Option<TextureId>,
         asset: &dyn Fn(ResourceId) -> Option<Asset>,
         overlay: &mut SceneOverlay,
         redrawn: bool,
@@ -188,7 +189,7 @@ impl Flat {
                 if let Some(&(_, t)) = textures.iter().find(|(k, _)| *k == id) {
                     return t;
                 }
-                let t = asset(ResourceId(id)).and_then(|a| models.texture(&a));
+                let t = asset(ResourceId(id)).and_then(|a| texture_of(&a));
                 textures.push((id, t));
                 t
             };

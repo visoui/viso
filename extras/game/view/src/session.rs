@@ -133,6 +133,17 @@ pub type StartedAudio = (Box<dyn GameAudioDevice>, Option<AudioLink>);
 
 thread_local! {
     static AUDIO: std::cell::Cell<Option<GameAudioStart>> = const { std::cell::Cell::new(None) };
+    /// The game this thread mounted last, while it runs: a sheet draws with
+    /// the assets its view ships.
+    static MOUNTED: RefCell<std::rc::Weak<RefCell<GameSession>>> =
+        const { RefCell::new(std::rc::Weak::new()) };
+}
+
+/// The asset of resource `id` the view of the game this thread mounted last
+/// ships, while that game runs.
+pub(crate) fn mounted_asset(id: ResourceId) -> Option<Asset> {
+    let session = MOUNTED.with(|m| m.borrow().upgrade())?;
+    session.try_borrow().ok()?.asset(id)
 }
 
 /// Installs `start` as how the games of this thread's views start their
@@ -1414,6 +1425,7 @@ fn mount_host(cx: &mut MountCx<'_>) -> Result<Option<SharedSession>, String> {
     }
     if let Some(session) = game_session(cx.store, cx.owner) {
         session.borrow_mut().set_assets(cx.assets.iter().cloned());
+        MOUNTED.with(|m| *m.borrow_mut() = Rc::downgrade(&session));
     }
     Ok(running_host(cx.store, cx.owner))
 }

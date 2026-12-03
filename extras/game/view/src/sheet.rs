@@ -5,8 +5,11 @@
 //! tape, the tape's input, one fixed tick a frame and then every
 //! `FrameUpdate` with the frame lasting one tick. Each frame the sheet shows
 //! is the World as a `GameViewport` draws it, through the stage's camera,
-//! rendered by the software raster into a tile, its tick stamped in the
-//! corner. The tiles are laid out in rows on a dark ground.
+//! its sprites and tilemaps over it, rendered by the software raster into a
+//! tile, its tick stamped in the corner. The tiles are laid out in rows on
+//! a dark ground. The sheets of sprites and tiles are the images the view
+//! of the game the thread mounted ships: a run with none draws the World
+//! alone.
 //!
 //! Cold path: one run per sheet.
 
@@ -17,7 +20,10 @@ use viso_game::{InputTape, Scheduler};
 use viso_gpu::{CpuRaster, GpuBackend, TextureDesc, TextureFormat};
 use viso_image::snapshot::Image;
 use viso_render::scene3d::SceneFrame;
-use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot};
+use viso_render::{Primitive, Rect, Renderer, SceneDraw, SceneSlot, TextureId};
+use viso_ui::resource::ResourceId;
+use viso_ui::scenes::SceneOverlay;
+use viso_ui::{Asset, AssetSource};
 use viso_view::headless::SessionSheet;
 
 use crate::WorldScene;
@@ -34,6 +40,15 @@ const GROUND: [u8; 4] = [0x1c, 0x18, 0x16, 0xff];
 /// When the module or the tape does not decode, the module does not link,
 /// the start faults or the tape does not fit the build.
 pub fn render(sheet: &SessionSheet) -> Result<Image, String> {
+    render_with(sheet, &crate::session::mounted_asset)
+}
+
+/// [`render`]s `sheet`, its sprites and tiles drawn from the images `asset`
+/// gives.
+fn render_with(
+    sheet: &SessionSheet,
+    asset: &dyn Fn(ResourceId) -> Option<Asset>,
+) -> Result<Image, String> {
     let module =
         Module::decode(&sheet.module).map_err(|e| format!("the module does not load: {e}"))?;
     let tape =
@@ -83,6 +98,10 @@ pub fn render(sheet: &SessionSheet) -> Result<Image, String> {
     let mut scene = WorldScene::default();
     let mut frame = SceneFrame::new();
     let mut revision = 0;
+    let mut flat = crate::flat::Flat::default();
+    let mut overlay = SceneOverlay::default();
+    let mut textures = Vec::new();
+    let mut draws = Vec::new();
     let mut shown = ticks.iter().copied().enumerate().peekable();
     for t in 0..sheet.frames {
         if shown.peek().is_none() {
@@ -98,13 +117,25 @@ pub fn render(sheet: &SessionSheet) -> Result<Image, String> {
             renderer.swap_scene(slot, &mut frame);
             revision += 1;
         }
-        let draw = Primitive::Scene(SceneDraw {
-            rect: Rect::new(0.0, 0.0, lw, lh),
+        let view = game.stage().view();
+        flat.fill(
+            &view,
+            &game,
+            &mut |asset| sheet_texture(&mut gpu, &mut textures, asset),
+            asset,
+            &mut overlay,
+            true,
+        );
+        let rect = Rect::new(0.0, 0.0, lw, lh);
+        draws.clear();
+        draws.push(Primitive::Scene(SceneDraw {
+            rect,
             slot,
             revision,
             mask: None,
-        });
-        renderer.upload(&mut gpu, std::slice::from_ref(&draw));
+        }));
+        overlay.paint_alone(rect, &mut draws);
+        renderer.upload(&mut gpu, &draws);
         renderer.render_to_texture(&mut gpu, target, [0.0, 0.0, 0.0, 1.0], [lw, lh]);
         let mut tile = gpu.read_texture(target);
         stamp(&mut tile, tw, t, (scale.round() as u32).max(1) * 2);
@@ -117,6 +148,35 @@ pub fn render(sheet: &SessionSheet) -> Result<Image, String> {
         }
     }
     Ok(Image::from_bgra8(width, height, &bgra))
+}
+
+/// The texture of the image `asset` on `gpu`, decoded and uploaded the
+/// first time it is asked for: `None` for one that does not decode.
+fn sheet_texture(
+    gpu: &mut CpuRaster,
+    textures: &mut Vec<(ResourceId, Option<TextureId>)>,
+    asset: &Asset,
+) -> Option<TextureId> {
+    if let Some(&(_, t)) = textures.iter().find(|(id, _)| *id == asset.id) {
+        return t;
+    }
+    let texture = match &asset.source {
+        AssetSource::Bytes(bytes) => viso_image::decode_raster(bytes).ok().map(|image| {
+            // An image holds sRGB-encoded color: its texture decodes a sample.
+            let texture = gpu.create_texture(&TextureDesc {
+                width: image.width,
+                height: image.height,
+                format: image.format.srgb().unwrap_or(image.format),
+                render_target: false,
+                label: "game-sheet-image",
+            });
+            gpu.write_texture(texture, 0, 0, image.width, image.height, &image.texels);
+            texture
+        }),
+        _ => None,
+    };
+    textures.push((asset.id, texture));
+    texture
 }
 
 /// [`render`]s `sheet` as the PNG a headless run writes.
@@ -175,5 +235,111 @@ fn stamp(tile: &mut [u8], width: u32, tick: u64, px: u32) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use viso_dsl::assets::{AssetCatalog, AssetFormat};
+    use viso_dsl::frontend::{Origin, compile_file_for};
+    use viso_dsl::hir::TargetProfile;
+    use viso_game::InputTape;
+    use viso_ui::resource::AssetKind;
+    use viso_view::headless::HeadlessSurface;
+
+    use super::*;
+
+    /// A sprite, cell 1 of a sheet of two, 4 m square in a flat view 10 m
+    /// high.
+    const GAME: &str = r#"
+import viso::game::{Startup, GameStart, Bundle}
+import viso::game::kit::{CameraRig, Sprite}
+import viso::math::Vec3F32
+
+const SHEET: Sprite = Sprite::sheet(asset("sprites/two.png"), 2, 1)
+
+export system Show implements Startup {
+    action startup(cx: GameStart) {
+        let here = Vec3F32::new(0.0f32, 0.0f32, 0.0f32)
+        cx.spawn(Bundle::empty().at(here).sprite(SHEET.frame(1).size(4.0, 4.0)))
+        let eye = Vec3F32::new(0.0f32, 0.0f32, 40.0f32)
+        cx.kit.camera(CameraRig::fixed(eye, here).ortho(10.0).flat())
+    }
+}
+"#;
+
+    fn sheet() -> SessionSheet {
+        let catalog = AssetCatalog::of(
+            "/nonexistent/assets".into(),
+            [("sprites/two.png".to_owned(), AssetFormat::Png)],
+        );
+        let compiled = compile_file_for(
+            GAME,
+            &Origin {
+                package: "app".into(),
+                module: vec!["show".into()],
+                language: None,
+                ..Default::default()
+            },
+            viso_game::natives(),
+            TargetProfile {
+                assets: Some(std::rc::Rc::new(catalog)),
+                ..TargetProfile::default()
+            },
+        );
+        assert!(!compiled.has_errors(), "{:#?}", compiled.diagnostics);
+        SessionSheet {
+            module: compiled.behavior.bytecode().expect("bytecode").encode(),
+            tape: InputTape::new(1, 60).encode(),
+            frames: 2,
+            tiles: 1,
+            tile: HeadlessSurface {
+                width: 180,
+                height: 180,
+                scale: 1.0,
+            },
+            output: String::new(),
+        }
+    }
+
+    /// A sheet of two 4-pixel cells: red, then green.
+    fn two() -> Vec<u8> {
+        let mut bgra = Vec::new();
+        for _ in 0..4 {
+            for x in 0..8 {
+                bgra.extend(if x < 4 {
+                    [0, 0, 0xff, 0xff]
+                } else {
+                    [0, 0xff, 0, 0xff]
+                });
+            }
+        }
+        Image::from_bgra8(8, 4, &bgra).to_png()
+    }
+
+    /// The pixel at `(x, y)` of the sheet's first tile, RGBA.
+    fn at(image: &Image, x: u32, y: u32) -> [u8; 4] {
+        let i = (((GAP + y) * image.width + GAP + x) * 4) as usize;
+        image.rgba[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn a_sheet_draws_the_sprites_from_the_images_the_view_ships() {
+        let png: viso_ui::AssetBytes = viso_ui::AssetBytes::Shared(two().into());
+        let shipped = |id| {
+            Some(Asset {
+                id,
+                kind: AssetKind::Raster,
+                source: AssetSource::Bytes(png.clone()),
+            })
+        };
+        let image = render_with(&sheet(), &shipped).expect("the sheet draws");
+        // The sprite fills the middle 72 pixels, in its sheet's second cell.
+        assert_eq!(at(&image, 90, 90), [0, 0xff, 0, 0xff]);
+        assert_eq!(at(&image, 60, 120), [0, 0xff, 0, 0xff]);
+        assert_eq!(at(&image, 40, 90), [0, 0, 0, 0xff], "nothing past it");
+        // With no image for the sheet, the World alone.
+        let bare = render_with(&sheet(), &|_| None).expect("the sheet draws");
+        assert_eq!(at(&bare, 90, 90), [0, 0, 0, 0xff]);
     }
 }
