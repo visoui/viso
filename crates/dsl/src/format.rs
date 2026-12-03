@@ -19,7 +19,9 @@
 //!   break elsewhere continues the item.
 //! - A `}` keeps a following `,` `;` `)` `]` `.` `?` or `else` on its line.
 //! - A line break the author put inside a statement is kept (folded to one),
-//!   the continuation indented one level deeper per open `(`/`[`.
+//!   the continuation indented one level deeper per open `(`/`[`; a `.` that
+//!   continues a method chain inside a bracket whose items start on lines of
+//!   their own goes one level further, past the item it continues.
 //! - Blank lines between items and statements are kept, a run folded to one;
 //!   none is kept after `{` or before `}`.
 //! - A comment on the line of the code before it stays there; a line comment
@@ -27,9 +29,9 @@
 //! - Spacing: one space between tokens, except that `:` `;` `,` `.` `::` `?`
 //!   `)` `]` hug what precedes them; `(` and `[` hug a name or a closing
 //!   bracket before them (a call, an index); a prefix `-`/`!`, `.`, `::`, `@`
-//!   and `(`/`[` hug what follows; ranges hug both bounds; closure pipes hug
-//!   their parameters; generic angle brackets hug their contents and the name
-//!   before them (`List<List<I64>>`).
+//!   and `(`/`[` hug what follows; ranges hug both bounds, a bracket among
+//!   them; closure pipes hug their parameters; generic angle brackets hug
+//!   their contents and the name before them (`List<List<I64>>`).
 //!
 //! The output depends only on the tokens, their nodes and the line breaks, all
 //! of which the output reproduces, so `format(format(x)) == format(x)`, and
@@ -445,7 +447,11 @@ fn spaced(prev: &Tok, next: &Tok) -> bool {
                     | K::Question
                     | K::LParen
                     | K::LBracket
-            ) || prev.angle);
+            ) || prev.angle
+                || prev.is_range()
+                || prev.is_spread()
+                || prev.is_prefix()
+                || prev.open_pipe);
         }
         K::Pipe if !next.open_pipe && next.parent == K::ClosureParams => {
             return prev.open_pipe;
@@ -479,6 +485,9 @@ struct Printer<'t> {
     frames: Vec<Frame>,
     /// Open `(`, `[` and generic `<`.
     groups: usize,
+    /// For each open bracket, whether what it holds starts on a line of its
+    /// own.
+    fresh: Vec<bool>,
     /// The next token starts a line.
     pending_newline: bool,
     /// The index of the last token written.
@@ -493,6 +502,7 @@ impl<'t> Printer<'t> {
             out: String::new(),
             frames: Vec::new(),
             groups: 0,
+            fresh: Vec::new(),
             pending_newline: false,
             last: None,
         }
@@ -547,12 +557,10 @@ impl<'t> Printer<'t> {
                 self.pending_newline = true;
             }
             SyntaxKind::RBrace => self.after_close(),
-            SyntaxKind::LParen | SyntaxKind::LBracket => self.groups += 1,
-            SyntaxKind::Lt if t.angle => self.groups += 1,
-            SyntaxKind::Gt if t.angle => self.groups = self.groups.saturating_sub(1),
-            SyntaxKind::RParen | SyntaxKind::RBracket => {
-                self.groups = self.groups.saturating_sub(1);
-            }
+            SyntaxKind::LParen | SyntaxKind::LBracket => self.open_group(i),
+            SyntaxKind::Lt if t.angle => self.open_group(i),
+            SyntaxKind::Gt if t.angle => self.close_group(),
+            SyntaxKind::RParen | SyntaxKind::RBracket => self.close_group(),
             SyntaxKind::Semi if t.parent != SyntaxKind::ArrayType => self.pending_newline = true,
             SyntaxKind::Comma
                 if self
@@ -568,6 +576,19 @@ impl<'t> Printer<'t> {
             self.pending_newline = true;
         }
         i + 1
+    }
+
+    /// Opens the bracket at `i`.
+    fn open_group(&mut self, i: usize) {
+        self.groups += 1;
+        let fresh = self.tokens.get(i + 1).is_some_and(|next| next.breaks > 0);
+        self.fresh.push(fresh);
+    }
+
+    /// Closes the innermost open bracket.
+    fn close_group(&mut self) {
+        self.groups = self.groups.saturating_sub(1);
+        self.fresh.pop();
     }
 
     /// After a block closes: the next token starts a line, unless it keeps to
@@ -648,8 +669,15 @@ impl<'t> Printer<'t> {
         if t.breaks > 0 && !hugs {
             let closing = matches!(t.kind, SyntaxKind::RParen | SyntaxKind::RBracket);
             let open = self.open_groups();
+            // A method chain continued inside a bracket whose items start on
+            // their own lines goes one level past the item it continues.
+            let chained = matches!(t.kind, SyntaxKind::Dot | SyntaxKind::QuestionDot)
+                && open > 0
+                && self.fresh.last().copied().unwrap_or(false);
             let extra = if closing {
                 open.saturating_sub(1)
+            } else if chained {
+                open + 1
             } else {
                 open.max(1)
             };
@@ -905,6 +933,20 @@ mod tests {
         assert_eq!(
             format("fn f() {\nlet x = call(a,\nb);\nlet y = a\n* b;\n}"),
             "fn f() {\n    let x = call(a,\n        b)\n    let y = a\n        * b\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_chain_continued_in_a_call_indents_past_its_start() {
+        let source = "fn f() {\n    g(\n        a()\n            .b()\n            .c(),\n        d\n    )\n    h(a()\n        .b())\n}\n";
+        assert_eq!(format(source), source);
+    }
+
+    #[test]
+    fn a_bracket_after_a_range_or_a_prefix_hugs_it() {
+        assert_eq!(
+            format("fn f() { for i in 0..(n - 1) {}; let a = -(x); let b = !(y); xs[1..(n)] }"),
+            "fn f() { for i in 0..(n - 1) {}; let a = -(x); let b = !(y); xs[1..(n)] }\n"
         );
     }
 
