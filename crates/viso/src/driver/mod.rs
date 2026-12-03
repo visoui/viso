@@ -124,6 +124,9 @@ pub(crate) struct AppDriver<A: Application> {
     pub(crate) menu_picks: app_menu::Picks,
     /// The links the app was asked to open that it has no window for yet.
     pub(crate) pending_urls: Vec<String>,
+    /// The window that took the focus last: where a menu command or a tray
+    /// click is handled.
+    pub(crate) focused_window: Option<WindowId>,
     /// What the session shows in the desktop shell.
     pub(crate) shell: shell::Shown,
     /// The paged captures being made, each in the window it is built in.
@@ -575,6 +578,22 @@ impl<A: Application> AppDriver<A> {
         cx.request_redraw(ws.window);
     }
 
+    /// Run `f` with the app and the context of the window focused last, else
+    /// the launch window's, placed at its root; `None` with no window.
+    pub(crate) fn at_focused_root(
+        &mut self,
+        mut f: impl FnMut(&mut A, &mut viso_ui::EventCx<'_>),
+    ) -> Option<WindowId> {
+        let app = self.app.as_mut()?;
+        let at = self
+            .focused_window
+            .and_then(|id| self.windows.iter().position(|w| w.window == id))
+            .unwrap_or(0);
+        let ws = self.windows.get_mut(at)?;
+        at_root(ws, |ev| f(app, ev));
+        Some(ws.window)
+    }
+
     /// Tell the app of `event` on the launch window's context.
     pub(crate) fn tell_lifecycle(&mut self, event: Lifecycle) {
         if let (Some(app), Some(ws)) = (self.app.as_mut(), self.windows.first_mut()) {
@@ -589,8 +608,10 @@ impl<A: Application> AppDriver<A> {
         for (window, pick) in picks {
             match pick {
                 app_menu::Pick::Command(command) => {
-                    if let Some(app) = self.app.as_mut() {
-                        app.on_menu_command(command);
+                    let ws = self.windows.iter_mut().find(|w| w.window == window);
+                    if let (Some(app), Some(ws)) = (self.app.as_mut(), ws) {
+                        at_root(ws, |ev| app.on_menu_command(ev, command));
+                        cx.request_redraw(ws.window);
                     }
                 }
                 app_menu::Pick::System(viso_platform::SystemAction::Quit) => {
@@ -653,6 +674,7 @@ impl<A: Application> AppDriver<A> {
             app_menu: None,
             menu_picks: Default::default(),
             pending_urls: Vec::new(),
+            focused_window: None,
             shell: shell::Shown::default(),
             captures: Vec::new(),
             places: places::Places::default(),

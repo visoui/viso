@@ -52,10 +52,16 @@ pub trait Application: Sized + 'static {
     }
 
     /// Handle a custom menu command the user picked (the id from this app's
-    /// [`menu`](Self::menu) tree). Mutate app/window state here; the frame that
-    /// follows flushes it. The default ignores every command.
-    fn on_menu_command(&mut self, command: viso_platform::MenuCommandId) {
-        let _ = command;
+    /// [`menu`](Self::menu) tree, or from the tray's). `cx` is the window
+    /// focused last, as a handler at its root gets: write state, drive a
+    /// navigator, spawn a task, open a window. The default ignores every
+    /// command.
+    fn on_menu_command(
+        &mut self,
+        cx: &mut viso_ui::EventCx<'_>,
+        command: viso_platform::MenuCommandId,
+    ) {
+        let _ = (cx, command);
     }
 
     /// Open `url`, a link the app was opened with: a URL of a scheme
@@ -90,9 +96,10 @@ pub trait Application: Sized + 'static {
     /// Handle a click on the app's tray icon, shown through
     /// [`shell::set_tray`]. Picks of its menu reach
     /// [`on_menu_command`](Self::on_menu_command). The default ignores every
-    /// click.
-    fn on_tray(&mut self, event: shell::TrayEvent) {
-        let _ = event;
+    /// click. `cx` is the window focused last, as a handler at its root
+    /// gets.
+    fn on_tray(&mut self, cx: &mut viso_ui::EventCx<'_>, event: shell::TrayEvent) {
+        let _ = (cx, event);
     }
 
     /// The memory budget the app's caches share, read once before the first

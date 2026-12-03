@@ -525,7 +525,7 @@ impl Application for AppMenuApp {
         })
     }
 
-    fn on_menu_command(&mut self, command: viso::platform::MenuCommandId) {
+    fn on_menu_command(&mut self, _cx: &mut EventCx<'_>, command: viso::platform::MenuCommandId) {
         COMMANDS.with(|c| c.borrow_mut().push(command.0));
     }
 

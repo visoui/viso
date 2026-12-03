@@ -1,10 +1,11 @@
 //! The shell through the facade: a tray set while the app starts reaches the
 //! platform, clicks on it and picks from its menu reach the app, and a
 //! removal asked from a menu pick takes it away; a badge set at launch
-//! reaches the platform, and a zero count clears it.
+//! reaches the platform, and a zero count clears it. A menu command and a
+//! tray click write state through their context as a handler does.
 #![cfg(feature = "headless")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use viso::__test_support::drive_scripted;
@@ -52,11 +53,11 @@ impl Application for TrayApp {
 
     fn build(&mut self, _cx: &mut BuildCx<'_>) {}
 
-    fn on_tray(&mut self, event: TrayEvent) {
+    fn on_tray(&mut self, _cx: &mut EventCx<'_>, event: TrayEvent) {
         SEEN.with(|s| s.borrow_mut().push(format!("{event:?}")));
     }
 
-    fn on_menu_command(&mut self, command: MenuCommandId) {
+    fn on_menu_command(&mut self, _cx: &mut EventCx<'_>, command: MenuCommandId) {
         SEEN.with(|s| s.borrow_mut().push(format!("command {}", command.0)));
         match command {
             HIDE => shell::set_tray(None),
@@ -102,4 +103,61 @@ fn a_badge_reaches_the_platform_and_a_zero_count_clears_it() {
     let driven = drive_scripted::<TrayApp>(vec![RawEvent::MenuCommand { id: ZERO }], STEP);
     assert_eq!(driven.badge(), None);
     seen();
+}
+
+thread_local! {
+    static TAPS: Cell<Option<StateId>> = const { Cell::new(None) };
+}
+
+/// A count that each menu command and each tray click adds one to.
+struct Tally {
+    taps: Option<StateId>,
+}
+
+impl Tally {
+    fn tap(&self, cx: &mut EventCx<'_>) {
+        let taps = self.taps.unwrap();
+        let Some(StateValue::Int(now)) = cx.get(taps) else {
+            panic!("the count is an Int");
+        };
+        cx.set(taps, StateValue::Int(now + 1));
+    }
+}
+
+impl Application for Tally {
+    fn new(_cx: &mut AppCx) -> Self {
+        Tally { taps: None }
+    }
+
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        let taps = cx.state(StateValue::Int(0));
+        self.taps = Some(taps);
+        TAPS.with(|t| t.set(Some(taps)));
+    }
+
+    fn on_menu_command(&mut self, cx: &mut EventCx<'_>, _command: MenuCommandId) {
+        self.tap(cx);
+    }
+
+    fn on_tray(&mut self, cx: &mut EventCx<'_>, _event: TrayEvent) {
+        self.tap(cx);
+    }
+}
+
+#[test]
+fn a_menu_command_and_a_tray_click_write_state_through_their_context() {
+    let driven = drive_scripted::<Tally>(
+        vec![
+            RawEvent::MenuCommand {
+                id: MenuCommandId(1),
+            },
+            RawEvent::Tray(TrayEvent::Click),
+            RawEvent::MenuCommand {
+                id: MenuCommandId(1),
+            },
+        ],
+        STEP,
+    );
+    let taps = TAPS.with(Cell::get).unwrap();
+    assert_eq!(driven.states().get(taps), Some(StateValue::Int(3)));
 }

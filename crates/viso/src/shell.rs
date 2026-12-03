@@ -27,7 +27,7 @@
 //!         App
 //!     }
 //!
-//!     fn on_tray(&mut self, event: TrayEvent) {
+//!     fn on_tray(&mut self, _cx: &mut EventCx<'_>, event: TrayEvent) {
 //!         let _ = event;
 //!     }
 //! }

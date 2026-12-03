@@ -97,7 +97,7 @@ impl Application for ShellDemo {
         );
     }
 
-    fn on_menu_command(&mut self, command: MenuCommandId) {
+    fn on_menu_command(&mut self, _cx: &mut EventCx<'_>, command: MenuCommandId) {
         viso::println!("[shell] menu command {}", command.0);
         match command {
             HIDE => shell::set_tray(None),
@@ -107,7 +107,7 @@ impl Application for ShellDemo {
         }
     }
 
-    fn on_tray(&mut self, event: TrayEvent) {
+    fn on_tray(&mut self, _cx: &mut EventCx<'_>, event: TrayEvent) {
         viso::println!("[shell] tray {event:?}");
     }
 }

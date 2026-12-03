@@ -1028,13 +1028,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     }
 
     fn on_menu_command(&mut self, command: viso_platform::MenuCommandId) {
-        // Hand the pick straight to the user application; the scheduler already
-        // flagged the frame input-dirty, so any state it writes flushes next
-        // frame. A menu command targets the app, not a window, so there is no
-        // per-window routing here.
-        if let Some(app) = self.app.as_mut() {
-            app.on_menu_command(command);
-        }
+        // The scheduler already flagged the frame input-dirty, so what the
+        // command writes flushes next frame.
+        self.at_focused_root(|app, ev| app.on_menu_command(ev, command));
     }
 
     fn on_open_url(&mut self, cx: &mut RuntimeCx<'_>, url: &str) {
@@ -1078,9 +1074,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     }
 
     fn on_tray(&mut self, event: viso_platform::TrayEvent) {
-        if let Some(app) = self.app.as_mut() {
-            app.on_tray(event);
-        }
+        self.at_focused_root(|app, ev| app.on_tray(ev, event));
     }
 
     fn on_window_visible(&mut self, window: WindowId, visible: bool) {
@@ -1103,6 +1097,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     }
 
     fn on_window_focus(&mut self, window: WindowId, focused: bool) {
+        if focused {
+            self.focused_window = Some(window);
+        }
         #[cfg(any(feature = "hot-reload", feature = "headless"))]
         if let Some(recorder) = &mut self.recorder {
             recorder.focus(window, focused);
