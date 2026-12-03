@@ -2,9 +2,11 @@
 //!
 //! The pages are the routes of a typed router: the `.vs` shell lists them in
 //! a sidebar beside the page shown on a wide window, and pushes one over the
-//! list on a narrow one; a `gallery://<page>` link opens its page.
+//! list on a narrow one; a `gallery://<page>` link opens its page. The
+//! menu bar's Go menu opens the home page, goes back, and opens any page.
 
 use viso::native::{NativeData, NativeLibrary};
+use viso::platform::{Accel, Menu, MenuCommandId, SystemAction};
 use viso::prelude::*;
 
 /// A page of the gallery.
@@ -133,6 +135,184 @@ impl Route {
     }
 }
 
+/// The pages by category, with their titles, in the sidebar's order.
+pub const SECTIONS: &[(&str, &[(&str, Route)])] = &[
+    (
+        "Controls",
+        &[
+            ("Buttons", Route::Buttons),
+            ("Toggles", Route::Toggles),
+            ("Chips", Route::Chips),
+            ("Sliders & steppers", Route::Sliders),
+            ("Choices", Route::Choices),
+            ("Text fields", Route::TextFields),
+            ("Color picker", Route::ColorPicking),
+            ("Dates & times", Route::Dates),
+            ("Forms", Route::Forms),
+        ],
+    ),
+    (
+        "Containers & layout",
+        &[
+            ("Row, Column & Flex", Route::Flex),
+            ("Wrap & Grid", Route::WrapGrid),
+            ("Stack & Absolute", Route::Stack),
+            ("Scroll", Route::Scroll),
+            ("Virtual list", Route::VirtualList),
+            ("Lazy grid", Route::LazyGrid),
+            ("Pager & carousel", Route::Pager),
+            ("Splitter", Route::Splitter),
+            ("Adaptive layout", Route::Adaptive),
+            ("Tabs & disclosure", Route::Tabs),
+            ("Dock", Route::Dock),
+            ("Data grid", Route::DataGrid),
+            ("File tree", Route::FileTree),
+            ("Interactive viewer", Route::Viewer),
+            ("Gestures", Route::Gestures),
+            ("Drag & drop", Route::DragDrop),
+        ],
+    ),
+    (
+        "Overlays",
+        &[
+            ("Menus", Route::Menus),
+            ("Modals & sheets", Route::Dialogs),
+            ("Toasts & tooltips", Route::Notices),
+        ],
+    ),
+    (
+        "Content",
+        &[
+            ("Typography", Route::Typography),
+            ("Rich text & links", Route::RichText),
+            ("Documents", Route::Documents),
+            ("Images", Route::Images),
+            ("Icons", Route::Icons),
+            ("Avatars & badges", Route::Avatars),
+            ("Progress", Route::Progress),
+            ("Video", Route::Video),
+            ("Shader view", Route::Shader),
+            ("Materials", Route::Materials),
+        ],
+    ),
+    (
+        "Motion & state",
+        &[
+            ("Transitions", Route::Transitions),
+            ("Animations", Route::Animations),
+            ("Reduced motion", Route::ReducedMotion),
+            ("State & effects", Route::State),
+            ("Tasks & timers", Route::Tasks),
+            ("Resources", Route::Resources),
+            ("Persistence", Route::Persistence),
+            ("Language & direction", Route::I18n),
+            ("Theme", Route::Theme),
+            ("Environment", Route::Environment),
+        ],
+    ),
+    (
+        "Accessibility",
+        &[
+            ("Semantics", Route::Semantics),
+            ("Focus & keyboard", Route::Focus),
+        ],
+    ),
+];
+
+const HOME: MenuCommandId = MenuCommandId(1);
+const BACK: MenuCommandId = MenuCommandId(2);
+/// The command of the first page in [`SECTIONS`]; each next page's is one more.
+const FIRST_PAGE: u32 = 100;
+
+/// The pages in [`SECTIONS`], in order: the `n`th is command `FIRST_PAGE + n`.
+fn menu_pages() -> impl Iterator<Item = Route> {
+    SECTIONS
+        .iter()
+        .flat_map(|(_, pages)| pages.iter().map(|&(_, route)| route))
+}
+
+/// The menu bar: the app's own menu (File off Apple systems), Edit, Go with
+/// a submenu of pages per category, and Window on macOS.
+fn menu_bar() -> Menu {
+    let mut command = FIRST_PAGE;
+    let sections = SECTIONS.iter().map(|(category, pages)| {
+        Menu::sub(
+            *category,
+            pages.iter().map(|&(title, _)| {
+                command += 1;
+                Menu::item_plain(title, MenuCommandId(command - 1))
+            }),
+        )
+    });
+    let go = Menu::sub(
+        "Go",
+        [
+            Menu::item(
+                "Home",
+                HOME,
+                Accel {
+                    shift: true,
+                    ..Accel::primary("h")
+                },
+            ),
+            Menu::item("Back", BACK, Accel::primary("[")),
+            Menu::Line,
+        ]
+        .into_iter()
+        .chain(sections.collect::<Vec<_>>()),
+    );
+    let edit = Menu::sub(
+        "Edit",
+        [
+            Menu::system(SystemAction::Cut),
+            Menu::system(SystemAction::Copy),
+            Menu::system(SystemAction::Paste),
+        ],
+    );
+    let items = if cfg!(target_os = "macos") {
+        vec![
+            Menu::sub(
+                "Viso Gallery",
+                [
+                    Menu::system(SystemAction::Hide),
+                    Menu::Line,
+                    Menu::system(SystemAction::Quit),
+                ],
+            ),
+            edit,
+            go,
+            Menu::sub(
+                "Window",
+                [
+                    Menu::system(SystemAction::Minimize),
+                    Menu::system(SystemAction::CloseWindow),
+                ],
+            ),
+        ]
+    } else {
+        vec![
+            Menu::sub(
+                "File",
+                [
+                    Menu::system(SystemAction::CloseWindow),
+                    Menu::system(SystemAction::Quit),
+                ],
+            ),
+            edit,
+            go,
+        ]
+    };
+    Menu::Main { items }
+}
+
+/// Show `route` over the home page, whatever showed before.
+fn open(nav: Navigator<Route>, cx: &mut EventCx<'_>, route: Route) {
+    nav.reset(cx, Route::Home);
+    if route != Route::Home {
+        nav.push(cx, route);
+    }
+}
+
 /// The app's native libraries: the route enum its views import.
 pub static NATIVES: &[&NativeLibrary] = &[&GALLERY];
 
@@ -231,21 +411,47 @@ impl Application for Gallery {
         viso::view!("shell.vs", nav: router)(cx);
     }
 
-    fn on_open_url(&mut self, cx: &mut EventCx<'_>, url: &str) {
-        let (Some(nav), Some(route)) = (self.nav, Route::parse(url)) else {
+    fn menu(&self) -> Option<Menu> {
+        Some(menu_bar())
+    }
+
+    fn on_menu_command(&mut self, cx: &mut EventCx<'_>, command: MenuCommandId) {
+        let Some(nav) = self.nav else {
             return;
         };
-        // A link opens its page over the home page, whatever showed before.
-        nav.reset(cx, Route::Home);
-        if route != Route::Home {
-            nav.push(cx, route);
+        match command {
+            HOME => open(nav, cx, Route::Home),
+            BACK => {
+                nav.pop(cx);
+            }
+            MenuCommandId(n) => {
+                if let Some(route) = n
+                    .checked_sub(FIRST_PAGE)
+                    .and_then(|i| menu_pages().nth(i as usize))
+                {
+                    open(nav, cx, route);
+                }
+            }
+        }
+    }
+
+    fn on_open_url(&mut self, cx: &mut EventCx<'_>, url: &str) {
+        if let (Some(nav), Some(route)) = (self.nav, Route::parse(url)) {
+            open(nav, cx, route);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Route;
+    use super::{PAGES, Route, menu_pages};
+
+    #[test]
+    fn the_go_menu_lists_every_page_once() {
+        let listed: Vec<Route> = menu_pages().collect();
+        let pages: Vec<Route> = PAGES.iter().map(|&(_, route)| route).collect();
+        assert_eq!(listed, pages);
+    }
 
     #[test]
     fn schema() {
