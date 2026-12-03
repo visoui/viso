@@ -363,14 +363,17 @@ fn commit_from(
     report
 }
 
-/// Applies the structural patch and returns the live node of each static
-/// node of the candidate, after a rebuild what still waits for the regions
-/// to mount, and the router views it lifted out of the nodes it frees.
+/// What a structural patch leaves: the live node of each static node of the
+/// candidate, after a rebuild what still waits for the regions to mount,
+/// and the router views lifted out of the nodes it frees.
+type Structural = (Vec<Option<NodeId>>, Option<Pending>, Vec<(NodeId, NodeId)>);
+
+/// Applies the structural patch.
 fn apply_structural(
     rt: &mut LiveRuntime<'_>,
     package: &ViewPackage,
     plan: &ReloadPlan,
-) -> (Vec<Option<NodeId>>, Option<Pending>, Vec<(NodeId, NodeId)>) {
+) -> Structural {
     let regions = !package.regions.is_empty()
         || rt
             .view
