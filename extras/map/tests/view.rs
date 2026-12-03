@@ -16,7 +16,7 @@ use viso::platform::{
 };
 use viso::prelude::*;
 use viso::ui::{BuildCx, WindowConfig};
-use viso_map::style::builtin;
+use viso_map::style::{Color, Style, builtin};
 use viso_map::{Camera, LngLat, MapHandle, MapView, TileId, map_view};
 
 const STEP: Duration = Duration::from_millis(16);
@@ -600,6 +600,39 @@ fn a_new_style_rebuilds_the_loaded_tiles_without_fetching_them_again() {
     );
     let (_, _, dark) = picture(&app, "view-restyled-dark");
     assert_ne!(light, dark);
+}
+
+#[test]
+fn a_new_style_paints_its_own_background() {
+    let slot = support::slot();
+    let (s, tap) = (Rc::clone(&slot), Rc::clone(&slot));
+    SETUP.with(|setup| {
+        *setup.borrow_mut() = Some(Box::new(move |cx| {
+            let tap = Rc::clone(&tap);
+            map_view(|tile: TileId| viso_map::Reply::ready(Ok(Some(support::synthetic(tile)))))
+                .camera(berlin(12.0, 0.0))
+                .style(Style::new("cream", Color::hex(0xf4f0e8)))
+                .handle(support::bind(cx, &s))
+                .on_tap(move |cx, _| {
+                    let h = tap.get().expect("built");
+                    h.set_style(cx, Style::new("night", Color::hex(0x102030)));
+                })
+                .build(cx);
+        }))
+    });
+    let none = Modifiers::default();
+    let mut script = redraws(6);
+    script.push(mouse(320.0, 240.0, PointerPhase::Down, none));
+    script.push(mouse(320.0, 240.0, PointerPhase::Up, none));
+    script.extend(redraws(6));
+    let app = drive_scripted::<MapApp>(script, STEP);
+    let px = app.pixels().expect("pixels");
+    let c = rgb_at(&px, [320.0, 240.0]);
+    let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
+    assert!(
+        near(c[0], 0x10) && near(c[1], 0x20) && near(c[2], 0x30),
+        "{c:?}"
+    );
 }
 
 /// The color at view point `p` of a picture, as RGB.

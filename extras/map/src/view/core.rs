@@ -514,6 +514,8 @@ impl Core {
     pub fn set_style(&mut self, style: Arc<Style>) {
         self.rasters.restyle(&self.style, &style);
         self.style = style;
+        // Painted again from the new style's background.
+        self.band = None;
         self.recipe = None;
         self.style_rev += 1;
         self.dirty_tiles = true;
