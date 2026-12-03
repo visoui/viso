@@ -393,9 +393,37 @@ pub fn extract(
                 color: sym.icon_color.eval(zoom, &props).linear(1.0),
                 size: sym.icon_size,
             });
+            let color = sym.color.eval(zoom, &props).linear(1.0);
+            let halo = sym.halo.eval(zoom, &props).linear(1.0);
+            let halo_width = sym.halo_width.eval(zoom, &props);
+            // A label is the same one shown again only in the same look: a
+            // new style's shows afresh.
             let mut key = DefaultHasher::new();
             li.hash(&mut key);
             text.hash(&mut key);
+            for v in color.iter().chain(&halo).chain([&halo_width, &size]) {
+                v.to_bits().hash(&mut key);
+            }
+            (sym.weight as u8).hash(&mut key);
+            if let Some(icon) = &icon {
+                icon.name.hash(&mut key);
+                for v in &icon.color {
+                    v.to_bits().hash(&mut key);
+                }
+            }
+            if let Some(sh) = &sym.shield {
+                for v in [
+                    sh.fill.r,
+                    sh.fill.g,
+                    sh.fill.b,
+                    sh.fill.a,
+                    sh.border.r,
+                    sh.border.g,
+                    sh.border.b,
+                ] {
+                    v.to_bits().hash(&mut key);
+                }
+            }
             let label = |at: [f32; 2], angle: Option<f32>, curve: Option<Curve>| TileLabel {
                 layer: li as u16,
                 rank,
@@ -405,9 +433,9 @@ pub fn extract(
                 angle,
                 curve,
                 size,
-                color: sym.color.eval(zoom, &props).linear(1.0),
-                halo: sym.halo.eval(zoom, &props).linear(1.0),
-                halo_width: sym.halo_width.eval(zoom, &props),
+                color,
+                halo,
+                halo_width,
                 weight: sym.weight,
                 icon: icon.clone(),
                 shield: sym.shield,
@@ -581,6 +609,36 @@ mod tests {
         extract(&layers, &s, 14.0, 512.0, &[], &mut out);
         let texts: Vec<&str> = out.iter().map(|l| &*l.text).collect();
         assert_eq!(&texts[..2], ["Αθήνα", "Tokyo"], "the larger rank first");
+    }
+
+    #[test]
+    fn a_label_in_another_look_is_another_label() {
+        let t = tile();
+        let layers: Vec<&mvt::Layer> = t.layers.iter().collect();
+        let keys = |s: &Style| {
+            let mut out = Vec::new();
+            extract(&layers, s, 14.0, 512.0, &[], &mut out);
+            out.iter()
+                .map(|l| (l.text.clone(), l.key))
+                .collect::<Vec<_>>()
+        };
+        let plain = style();
+        let mut night = style();
+        if let Some(Layer {
+            paint: crate::style::Paint::Symbol(sym),
+            ..
+        }) = night.layer_mut("place")
+        {
+            sym.halo = Prop::Const(Color::BLACK);
+        }
+        assert_eq!(
+            keys(&plain),
+            keys(&style()),
+            "the same look keeps its labels"
+        );
+        let (a, b) = (keys(&plain), keys(&night));
+        let tokyo = |k: &[(Arc<str>, u64)]| k.iter().find(|l| &*l.0 == "Tokyo").map(|l| l.1);
+        assert_ne!(tokyo(&a), tokyo(&b), "a new halo shows afresh");
     }
 
     #[test]
