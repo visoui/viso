@@ -116,6 +116,13 @@ impl TextureTables {
         Some((t.group, entry))
     }
 
+    /// The entry `texture` holds in the table of `sampler`, if it holds one.
+    pub(super) fn held(&self, texture: TextureId, sampler: SamplerId) -> Option<u32> {
+        let t = self.tables.iter().find(|t| t.sampler == sampler)?;
+        let e = *t.entry_of.get(texture.index as usize)?;
+        (e > 0 && t.named[e as usize - 1] == Some(texture)).then(|| e - 1)
+    }
+
     /// Free the entries `texture` holds.
     pub(super) fn release<B: GpuBackend>(&mut self, backend: &mut B, texture: TextureId) {
         let encodes = self.encodes;

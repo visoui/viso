@@ -1261,6 +1261,14 @@ impl SamplerCache {
         self.entries.push((desc, id));
         id
     }
+
+    /// The sampler interned for `desc`, if one was.
+    fn get(&self, desc: SamplerDesc) -> Option<SamplerId> {
+        self.entries
+            .iter()
+            .find(|(d, _)| *d == desc)
+            .map(|(_, id)| *id)
+    }
 }
 
 /// The built-in pipelines the renderer prewarms once in [`Renderer::new`]:

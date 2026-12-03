@@ -720,13 +720,19 @@ impl Renderer {
                 place!(analytic_shadows, analytic_shadow_scratch, id)
             }
             StoreRef::Image(id) => {
-                let inst = self.scene.images.get(id)?.instance.rebased([ox, oy]);
-                let held = self.image_scratch.get_mut(at)?;
-                // The texture is the one drawn before: its table entry holds.
-                *held = crate::ImageInstance {
-                    slot: held.slot,
-                    ..inst
-                };
+                let e = self.scene.images.get(id)?;
+                let mut inst = e.instance.rebased([ox, oy]);
+                // The texture is the one drawn before, so its table entry
+                // holds; it is looked up, as the array keeps only what this
+                // frame writes and its other slots may be a frame's before.
+                if let Some(entry) = self
+                    .sampler_cache
+                    .get(e.sampler)
+                    .and_then(|sampler| self.texture_tables.held(e.texture, sampler))
+                {
+                    inst.slot = entry as f32;
+                }
+                *self.image_scratch.get_mut(at)? = inst;
                 1
             }
             StoreRef::Composite { slot, .. } => {
