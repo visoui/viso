@@ -11,12 +11,16 @@
 //! claims a box per glyph. Its clusters' widths are those the text runtime
 //! shapes, read once from a few hidden leaves and kept.
 //!
-//! As the camera moves the nodes only move — a straight line label turns
-//! with the map and is kept upright, a bent one is set along its line again
-//! when the camera turns, zooms or tilts — and every so often on the way,
-//! and when it rests, the pass places them again, highest layer and rank
-//! first, against the boxes already taken. Labels that win fade in; those that lose fade out. Tilted over
-//! relief, each sits on the ground at its own place.
+//! The labels lie in one layer, each pinned where it shows, so they draw
+//! together: a flat pan moves the layer alone, any other move pins them
+//! again. Glyphs turn by their text's warp, not by turning nodes. A
+//! straight line label turns with the map and is kept upright, a bent one
+//! is set along its line again when the camera turns, zooms or tilts; and
+//! every so often on the way, and when it rests, the pass places them
+//! again, highest layer and rank first, against the boxes already taken.
+//! Labels that win fade in and those that lose fade out, each pass's in a
+//! group of their own that fades as one. Tilted over relief, each sits on
+//! the ground at its own place.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -25,9 +29,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use viso_render::Rgba;
+use viso_ui::adaptive::LayoutDirection;
+use viso_ui::text_warp::TextWarp;
 use viso_ui::{
-    Alignment2D, BoxStyle, BuildCx, DirtyClass, FontSize, Inset, Instant, LeafStyle, Length,
-    NodeId, Sizing, StackStyle, StructureCx, TextRequest, TextStyle, Turn, Vec2,
+    AbsoluteInsets, AbsoluteStyle, Alignment2D, BoxStyle, BuildCx, DirtyClass, FontSize, Inset,
+    Instant, LeafStyle, Length, NodeId, Placement, Sizing, Span, StackStyle, StructureCx,
+    TextRequest, TextStyle, Vec2,
 };
 
 use super::tilted::Lift;
@@ -69,11 +76,13 @@ const MEASURE_WAIT: u32 = 120;
 /// The share of the halo's width its offset copies sit out by.
 const HALO_REACH: f32 = 0.75;
 
-/// A glyph of a bent label: its node (none for a space), where its middle
-/// sits from the run's start and how wide it is, in points, and where it
-/// was put and how it was turned, to skip writes.
+/// A glyph of a bent label: its node (none for a space) and the runs of
+/// text in it that turn, where its middle sits from the run's start and
+/// how wide it is, in points, and where it was put and how it was turned,
+/// to skip writes.
 struct Glyph {
     node: Option<NodeId>,
+    runs: Vec<NodeId>,
     middle: f64,
     advance: f64,
     put: [f32; 2],
@@ -104,11 +113,25 @@ struct Shown {
     meters: f64,
     angle: Option<f32>,
     curve: Option<Bent>,
-    opacity: f32,
+    /// Its runs of text, turned with a straight line it runs along.
+    runs: Vec<NodeId>,
+    /// The group it fades with.
+    group: NodeId,
+    /// Whether it is to show (`1`) or fade out (`0`).
     target: f32,
-    /// Where it was put and how it was turned, to skip writes.
+    /// Where it was put in the labels' layer, and how it was turned, to
+    /// skip writes; it shows moved by the layer's own move.
     put: Option<[f32; 2]>,
     turned: Option<f32>,
+}
+
+/// Labels fading in or out together, those a pass shows or drops: one
+/// layer fades them all, and a group faded in shows its labels as they are.
+struct Group {
+    node: NodeId,
+    opacity: f32,
+    target: f32,
+    members: u32,
 }
 
 /// A label bending along its line, as shown.
@@ -255,6 +278,7 @@ fn cluster_key(text: &str, l: &TileLabel) -> u64 {
 pub(crate) struct Labels {
     parent: NodeId,
     shown: Vec<Shown>,
+    groups: Vec<Group>,
     /// A pass is wanted when the camera next rests.
     pub due: bool,
     /// The camera moved since the last pass.
@@ -284,6 +308,39 @@ pub(crate) struct Labels {
     pub reduced_motion: bool,
     /// The last pass's counts, for tests and tuning.
     pub last: (usize, usize),
+    /// How far the labels' layer is moved, carrying every label: a flat
+    /// pan moves it alone, so no label lays out or paints again.
+    moved: [f32; 2],
+    /// Whether the layer lays out right to left, its insets from the right.
+    rtl: bool,
+    /// Scratch: where each label shows this frame.
+    puts: Vec<[f32; 2]>,
+}
+
+/// How near (points) a label must show to where the layer's move carries
+/// it for the move alone to take it there.
+const CARRIED: f32 = 0.02;
+
+/// Pins `node` in its absolute parent with its origin at `at`, the parent
+/// laying out right to left when `rtl`.
+fn pin(s: &mut StructureCx<'_>, node: NodeId, at: [f32; 2], rtl: bool) {
+    s.store.set_placement(
+        node,
+        Placement::Absolute(AbsoluteInsets {
+            top: Some(Span::dp(at[1])),
+            start: Some(Span::dp(if rtl { -at[0] } else { at[0] })),
+            end: None,
+            bottom: None,
+        }),
+    );
+}
+
+/// Turns each of `runs` by `angle` about its middle.
+fn turn_runs(s: &mut StructureCx<'_>, runs: &[NodeId], angle: f32) {
+    let warp = (angle != 0.0).then_some(TextWarp::Turn(angle));
+    for &run in runs {
+        s.store.set_text_warp(run, warp.clone());
+    }
 }
 
 /// The upright screen angle of a label running at `angle` (radians in the
@@ -519,17 +576,18 @@ fn shifted(cx: &mut BuildCx<'_>, by: [f32; 2], content: impl FnOnce(&mut BuildCx
     );
 }
 
-/// `text` in `l`'s look over its halo of offset copies, all centered.
-fn inked(cx: &mut BuildCx<'_>, l: &TileLabel, text: &str) {
+/// `text` in `l`'s look over its halo of offset copies, all centered,
+/// each run pushed to `runs`.
+fn inked(cx: &mut BuildCx<'_>, l: &TileLabel, text: &str, runs: &mut Vec<NodeId>) {
     let hw = l.halo_width * HALO_REACH;
     if hw > 0.0 && l.halo[3] > 0.0 && l.shield.is_none() {
         for by in [[-hw, -hw], [hw, -hw], [-hw, hw], [hw, hw]] {
             shifted(cx, by, |cx| {
-                text_leaf(cx, l, text, l.halo);
+                runs.push(text_leaf(cx, l, text, l.halo));
             });
         }
     }
-    text_leaf(cx, l, text, l.color);
+    runs.push(text_leaf(cx, l, text, l.color));
 }
 
 /// A sizeless stack centering what it holds on its origin.
@@ -580,6 +638,7 @@ impl Labels {
         Self {
             parent,
             shown: Vec::new(),
+            groups: Vec::new(),
             due: true,
             drifted: false,
             last_pass: None,
@@ -599,6 +658,9 @@ impl Labels {
             fresh: Vec::new(),
             reduced_motion: false,
             last: (0, 0),
+            moved: [0.0; 2],
+            rtl: false,
+            puts: Vec::new(),
         }
     }
 
@@ -617,7 +679,7 @@ impl Labels {
 
     /// Whether a fade runs.
     pub fn fading(&self) -> bool {
-        self.shown.iter().any(|s| s.opacity != s.target)
+        self.groups.iter().any(|g| g.opacity != g.target)
     }
 
     /// Whether clusters are being shaped to read their widths.
@@ -641,6 +703,7 @@ impl Labels {
             .filter_map(|s| {
                 let b = s.curve.as_ref()?;
                 let p = s.put?;
+                let p = [p[0] + self.moved[0], p[1] + self.moved[1]];
                 let glyphs = b
                     .glyphs
                     .iter()
@@ -927,12 +990,32 @@ impl Labels {
             }
         }
         self.winners = winners;
+        // Those that lose leave for a group fading out, those won back while
+        // fading out for the group fading in, which the new ones join.
+        let (mut ins, mut outs) = (None, None);
+        for i in 0..self.shown.len() {
+            let (target, group) = (self.shown[i].target, self.shown[i].group);
+            if self
+                .groups
+                .iter()
+                .any(|g| g.node == group && g.target == target)
+            {
+                continue;
+            }
+            let to = if target > 0.0 {
+                *ins.get_or_insert_with(|| self.new_group(s, 0.0, 1.0))
+            } else {
+                *outs.get_or_insert_with(|| self.new_group(s, 1.0, 0.0))
+            };
+            self.regroup(s, i, to);
+        }
         for &(c, w, m) in &fresh {
+            let group = *ins.get_or_insert_with(|| self.new_group(s, 0.0, 1.0));
             let (slot, ref built) = tiles[c.tile as usize];
             let l = &built.labels[c.index as usize];
-            let (node, curve) = match &l.curve {
+            let (node, curve, runs) = match &l.curve {
                 Some(curve) => {
-                    let (node, glyphs, width) = self.build_bent(s, l, curve);
+                    let (node, glyphs, width) = self.build_bent(s, group, l, curve);
                     let mut b = Bent {
                         points: Vec::new(),
                         meters: Vec::new(),
@@ -942,12 +1025,16 @@ impl Labels {
                         laid: None,
                     };
                     set_points(&mut b, slot, curve, w, lift);
-                    (node, Some(b))
+                    (node, Some(b), Vec::new())
                 }
-                None => (self.build(s, l), None),
+                None => {
+                    let (node, runs) = self.build(s, group, l);
+                    (node, None, runs)
+                }
             };
-            let opacity = if self.reduced_motion { 1.0 } else { 0.0 };
-            s.store.set_opacity(node, opacity);
+            if let Some(g) = self.groups.iter_mut().find(|g| g.node == group) {
+                g.members += 1;
+            }
             self.shown.push(Shown {
                 key: l.key,
                 text: Arc::clone(&l.text),
@@ -956,7 +1043,8 @@ impl Labels {
                 meters: m,
                 angle: l.angle,
                 curve,
-                opacity,
+                runs,
+                group,
                 target: 1.0,
                 put: None,
                 turned: None,
@@ -972,14 +1060,63 @@ impl Labels {
         );
     }
 
-    /// A node showing `l`, centered on its origin.
-    fn build(&mut self, s: &mut StructureCx<'_>, l: &TileLabel) -> NodeId {
+    /// A group of labels in the labels' layer, at `opacity` fading to
+    /// `target`.
+    fn new_group(&mut self, s: &mut StructureCx<'_>, opacity: f32, target: f32) -> NodeId {
+        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, self.parent);
+        let node = cx
+            .absolute(
+                AbsoluteStyle {
+                    size: Sizing::fixed(0.0, 0.0),
+                    ..AbsoluteStyle::default()
+                },
+                |_| {},
+            )
+            .id();
+        s.store.set_opacity(node, opacity);
+        self.groups.push(Group {
+            node,
+            opacity,
+            target,
+            members: 0,
+        });
+        node
+    }
+
+    /// Moves shown label `i` into group `to`, keeping where it is pinned.
+    fn regroup(&mut self, s: &mut StructureCx<'_>, i: usize, to: NodeId) {
+        let sh = &mut self.shown[i];
+        let from = std::mem::replace(&mut sh.group, to);
+        s.store.arena_detach(sh.node);
+        s.store.mark_dirty(
+            from,
+            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
+        );
+        s.store.arena_insert_before(to, sh.node, None);
+        for g in &mut self.groups {
+            if g.node == from {
+                g.members -= 1;
+            } else if g.node == to {
+                g.members += 1;
+            }
+        }
+    }
+
+    /// A node showing `l` in `group`, centered on its origin, and its runs
+    /// of text.
+    fn build(
+        &mut self,
+        s: &mut StructureCx<'_>,
+        group: NodeId,
+        l: &TileLabel,
+    ) -> (NodeId, Vec<NodeId>) {
         let icon = l.icon.as_ref().and_then(|i| {
             self.icons
                 .drawing(&i.name, i.color, i.size, &mut self.builder)
                 .map(|d| (d, i.size))
         });
-        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, self.parent);
+        let mut runs = Vec::new();
+        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, group);
         let wrapper = cx.stack(sizeless(), |cx| {
             if let Some((drawing, side)) = &icon {
                 cx.drawing(Sizing::fixed(*side, *side), drawing.clone());
@@ -1009,29 +1146,29 @@ impl Labels {
                 .as_ref()
                 .map_or(0.0, |(_, side)| side / 2.0 + l.size * 0.65 + 1.0);
             shifted(cx, [0.0, down], |cx| {
-                cx.stack(style, |cx| inked(cx, l, &l.text));
+                cx.stack(style, |cx| inked(cx, l, &l.text, &mut runs));
             });
         });
-        wrapper.id()
+        (wrapper.id(), runs)
     }
 
     /// A node of `l` bending along `curve`: a sizeless one at its middle
-    /// holding a node per cluster that shows ink, each centered on its own
+    /// pinning a node per cluster that shows ink, each centered on its own
     /// origin. Returns it, its glyphs and its width.
     fn build_bent(
         &mut self,
         s: &mut StructureCx<'_>,
+        group: NodeId,
         l: &TileLabel,
         curve: &Curve,
     ) -> (NodeId, Vec<Glyph>, f64) {
         let mut glyphs = Vec::with_capacity(curve.clusters.len());
         let mut pen = 0.0;
-        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, self.parent);
-        let wrapper = cx.stack(
-            StackStyle {
+        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, group);
+        let wrapper = cx.absolute(
+            AbsoluteStyle {
                 size: Sizing::fixed(0.0, 0.0),
-                align: Alignment2D::TopStart,
-                ..StackStyle::default()
+                ..AbsoluteStyle::default()
             },
             |cx| {
                 for c in curve.clusters.iter() {
@@ -1040,10 +1177,14 @@ impl Labels {
                         || f64::from(estimate_width(text, l.size)),
                         |&w| f64::from(w),
                     );
-                    let node = (!text.trim().is_empty())
-                        .then(|| cx.stack(sizeless(), |cx| inked(cx, l, text)).id());
+                    let mut runs = Vec::new();
+                    let node = (!text.trim().is_empty()).then(|| {
+                        cx.stack(sizeless(), |cx| inked(cx, l, text, &mut runs))
+                            .id()
+                    });
                     glyphs.push(Glyph {
                         node,
+                        runs,
                         middle: pen + advance / 2.0,
                         advance,
                         put: [f32::NAN; 2],
@@ -1060,6 +1201,16 @@ impl Labels {
     /// each raised over the ground `lift` gives; a bent label is set along
     /// its line again when the view changed more than its center flat.
     pub fn follow(&mut self, s: &mut StructureCx<'_>, view: &View, lift: Option<&Lift<'_>>) {
+        let rtl = s.store.layout_direction(self.parent) == LayoutDirection::Rtl;
+        if rtl != self.rtl {
+            self.rtl = rtl;
+            for sh in &mut self.shown {
+                sh.put = None;
+                for g in sh.curve.iter_mut().flat_map(|b| &mut b.glyphs) {
+                    g.put = [f32::NAN; 2];
+                }
+            }
+        }
         let cam = view.camera.center.to_world();
         let tilted = view.tilt().is_some();
         // What a bent label's setting depends on beyond a flat pan.
@@ -1068,6 +1219,12 @@ impl Labels {
             layout.camera.center = Default::default();
         }
         let layout = (layout, lift.map_or(0.0, Lift::focus));
+        // How far each label is from where the layer's move shows it: the
+        // same for all, the layer moves; else they are laid out again.
+        let mut carry: Option<[f32; 2]> = None;
+        let mut uniform = true;
+        let moved = self.moved;
+        self.puts.clear();
         for sh in &mut self.shown {
             let shift = (cam.x - sh.at.x).round();
             let mut w = sh.at;
@@ -1075,9 +1232,15 @@ impl Labels {
             let h = lift.map_or(0.0, |g| g.points(view, w, sh.meters));
             let p = view.to_view_at(w, h);
             let p = [p[0] as f32, p[1] as f32];
-            if sh.put != Some(p) {
-                sh.put = Some(p);
-                s.store.set_translate(sh.node, Vec2::new(p[0], p[1]));
+            self.puts.push(p);
+            if let Some(at) = sh.put {
+                let e = [p[0] - at[0] - moved[0], p[1] - at[1] - moved[1]];
+                match carry {
+                    None => carry = Some(e),
+                    Some(c) => {
+                        uniform &= (e[0] - c[0]).abs() <= CARRIED && (e[1] - c[1]).abs() <= CARRIED;
+                    }
+                }
             }
             if let Some(b) = &mut sh.curve {
                 if b.laid == Some(layout) && !tilted {
@@ -1110,19 +1273,12 @@ impl Labels {
                     ];
                     if g.put != at {
                         g.put = at;
-                        s.store.set_translate(node, Vec2::new(at[0], at[1]));
+                        pin(s, node, at, rtl);
                     }
                     let a = place.angle as f32;
                     if g.turned != a {
                         g.turned = a;
-                        s.store.set_turn(
-                            node,
-                            Turn {
-                                scale: 1.0,
-                                rotation: a,
-                                origin: Alignment2D::Center,
-                            },
-                        );
+                        turn_runs(s, &g.runs, a);
                     }
                 }
                 continue;
@@ -1145,15 +1301,28 @@ impl Labels {
                 };
                 if sh.turned != Some(a) {
                     sh.turned = Some(a);
-                    s.store.set_turn(
-                        sh.node,
-                        Turn {
-                            scale: 1.0,
-                            rotation: a,
-                            origin: Alignment2D::Center,
-                        },
-                    );
+                    turn_runs(s, &sh.runs, a);
                 }
+            }
+        }
+        let moved = match carry {
+            Some(c) if uniform => [moved[0] + c[0], moved[1] + c[1]],
+            _ if uniform => moved,
+            _ => [0.0; 2],
+        };
+        if moved != self.moved {
+            self.moved = moved;
+            s.store
+                .set_translate(self.parent, Vec2::new(moved[0], moved[1]));
+        }
+        for (sh, p) in self.shown.iter_mut().zip(&self.puts) {
+            if uniform && sh.put.is_some() {
+                continue;
+            }
+            let at = [p[0] - moved[0], p[1] - moved[1]];
+            if sh.put != Some(at) {
+                sh.put = Some(at);
+                pin(s, sh.node, at, rtl);
             }
         }
     }
@@ -1161,23 +1330,28 @@ impl Labels {
     /// Runs the fades on by `dt` seconds, freeing the labels faded out.
     pub fn fade(&mut self, s: &mut StructureCx<'_>, dt: f64) {
         let step = (dt / FADE) as f32;
+        for g in &mut self.groups {
+            if g.opacity != g.target {
+                g.opacity = if g.target > g.opacity {
+                    (g.opacity + step).min(g.target)
+                } else {
+                    (g.opacity - step).max(g.target)
+                };
+                s.store.set_opacity(g.node, g.opacity);
+            }
+        }
         let mut scratch = Vec::new();
-        self.shown.retain_mut(|sh| {
-            if sh.opacity == sh.target {
-                return sh.target > 0.0;
+        let before = self.groups.len();
+        self.groups.retain(|g| {
+            let gone = g.members == 0 || (g.target <= 0.0 && g.opacity <= 0.0);
+            if gone {
+                s.store.free_tree(g.node, s.effects, &mut scratch);
             }
-            sh.opacity = if sh.target > sh.opacity {
-                (sh.opacity + step).min(sh.target)
-            } else {
-                (sh.opacity - step).max(sh.target)
-            };
-            if sh.opacity <= 0.0 && sh.target <= 0.0 {
-                s.store.free_tree(sh.node, s.effects, &mut scratch);
-                return false;
-            }
-            s.store.set_opacity(sh.node, sh.opacity);
-            true
+            !gone
         });
+        if self.groups.len() != before {
+            self.shown.retain(|sh| s.store.arena().is_live(sh.node));
+        }
     }
 }
 

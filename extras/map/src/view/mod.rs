@@ -38,9 +38,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use viso_ui::{
-    Alignment2D, BoxStyle, BuildCx, Component, Controls, DispatchPhase, EventCx, FrameClient, Key,
-    NoticeKinds, PinchPhase, PointerPhase, ScrollPhase, Sizing, StackStyle, StateValue,
-    StateWriter,
+    AbsoluteStyle, Alignment2D, BoxStyle, BuildCx, Component, Controls, DispatchPhase, EventCx,
+    FrameClient, Key, NoticeKinds, PinchPhase, PointerPhase, ScrollPhase, Sizing, StackStyle,
+    StateValue, StateWriter,
 };
 
 pub use self::core::CameraCells;
@@ -1103,7 +1103,16 @@ impl Component for MapView {
                     },
                     |cx| {
                         weather_node = Some(cx.stack(sizeless(), |_| {}).id());
-                        labels_node = Some(cx.stack(sizeless(), |_| {}).id());
+                        labels_node = Some(
+                            cx.absolute(
+                                AbsoluteStyle {
+                                    size: Sizing::fixed(0.0, 0.0),
+                                    ..AbsoluteStyle::default()
+                                },
+                                |_| {},
+                            )
+                            .id(),
+                        );
                     },
                 ));
             },
