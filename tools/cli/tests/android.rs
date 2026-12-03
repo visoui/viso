@@ -248,12 +248,12 @@ fn remove_deletes_a_levels_own_components_and_keeps_its_profiles_safe() {
     )
     .unwrap();
 
-    let out = viso(&home, &["android", "remove", "35"]);
+    let out = viso(&home, &["android", "rm", "35"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("ANDROID_API_NOT_INSTALLED"));
 
     // A profile runs it: kept, unless forced.
-    let out = viso(&home, &["android", "remove", "37"]);
+    let out = viso(&home, &["android", "rm", "37"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     let err = text(&out.stderr);
     assert!(
@@ -262,7 +262,7 @@ fn remove_deletes_a_levels_own_components_and_keeps_its_profiles_safe() {
     );
     assert!(sdk.join("platforms/android-37.0").is_dir());
 
-    let out = viso(&home, &["android", "remove", "37", "--force"]);
+    let out = viso(&home, &["android", "rm", "37", "--force"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let shown = text(&out.stdout);
     assert!(
@@ -280,7 +280,7 @@ fn remove_deletes_a_levels_own_components_and_keeps_its_profiles_safe() {
             .contains("api = 36")
     );
 
-    let out = viso(&home, &["android", "remove", "36", "--json"]);
+    let out = viso(&home, &["android", "rm", "36", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let json = text(&out.stdout);
     assert!(

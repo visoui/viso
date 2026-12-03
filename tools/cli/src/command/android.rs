@@ -1,11 +1,11 @@
-//! `viso android list|use|remove|doctor|adb`: the Android development
+//! `viso android list|use|rm|doctor|adb`: the Android development
 //! environment.
 //!
 //! `list` reads the Android repository for the API levels that can be
 //! installed (the ones Viso is tested with among them), and shows what each
 //! installs, what of it is here and which level this machine uses by
 //! default; `use` installs one (after its licenses are accepted) and makes it
-//! the default, downloading nothing that is installed already; `remove`
+//! the default, downloading nothing that is installed already; `rm`
 //! deletes a level's platform and system images, keeping what every level
 //! shares; `doctor` is `viso doctor android`; `adb` runs the SDK's `adb`, on
 //! a profile's running emulator when one is named, with its arguments as
@@ -648,7 +648,7 @@ pub fn remove(_: &Context<'_>, args: &AndroidRemoveArgs, out: &mut Output) -> u8
             &["pass `--force` to remove it anyway; those profiles will not start".to_owned()],
             &users
                 .iter()
-                .map(|id| format!("viso android emulator delete {id}"))
+                .map(|id| format!("viso android emulator rm {id}"))
                 .collect::<Vec<_>>(),
         );
     }

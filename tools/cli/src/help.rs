@@ -86,14 +86,14 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "android remove",
+        "android rm",
         &[
             (
-                "viso android remove 35",
+                "viso android rm 35",
                 "delete API 35's platform and system images",
             ),
             (
-                "viso android remove 37 --force",
+                "viso android rm 37 --force",
                 "delete API 37.0 though emulator profiles run it",
             ),
         ],
@@ -176,16 +176,13 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "android emulator delete",
+        "android emulator rm",
         &[
             (
-                "viso android emulator delete pixel",
+                "viso android emulator rm pixel",
                 "delete `pixel` and its device",
             ),
-            (
-                "viso android emulator delete pixel --json",
-                "as JSON events",
-            ),
+            ("viso android emulator rm pixel --json", "as JSON events"),
         ],
     ),
     (
@@ -681,13 +678,13 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "ios simulator delete",
+        "ios simulator rm",
         &[
             (
-                "viso ios simulator delete iphone",
+                "viso ios simulator rm iphone",
                 "delete `iphone` and its device",
             ),
-            ("viso ios simulator delete iphone --json", "as JSON events"),
+            ("viso ios simulator rm iphone --json", "as JSON events"),
         ],
     ),
     (

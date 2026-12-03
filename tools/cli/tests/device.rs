@@ -129,7 +129,7 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        for command in ["stop", "delete"] {
+        for command in ["stop", "rm"] {
             let _ = Command::new(env!("CARGO_BIN_EXE_viso"))
                 .args([self.platform, self.kind, command, Self::ID])
                 .current_dir(&self.app)

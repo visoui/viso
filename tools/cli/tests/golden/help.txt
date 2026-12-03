@@ -283,7 +283,7 @@ Examples:
 Commands:
   list      List the API levels the Android repository offers, what each installs and which is the default
   use       Install an API level's component set and make it the default
-  remove    Delete an installed API level's platform and system images
+  rm        Delete an installed API level's platform and system images
   doctor    Check the Android SDK, emulator, acceleration and profiles
   adb       Run the SDK's `adb`, on a profile's running emulator
   emulator  The emulator profiles
@@ -366,14 +366,14 @@ Notes:
   platform-tools, build-tools, NDK and emulator, each archive verified before it is
   unpacked into `~/.viso/android/sdk`. `ANDROID_HOME` still wins when it is set.
 
-$ viso android remove --help
+$ viso android rm --help
 Delete an installed API level's platform and system images
 
-Usage: viso android remove [OPTIONS] <API>
+Usage: viso android rm [OPTIONS] <API>
 
 Examples:
-  viso android remove 35          # delete API 35's platform and system images
-  viso android remove 37 --force  # delete API 37.0 though emulator profiles run it
+  viso android rm 35          # delete API 35's platform and system images
+  viso android rm 37 --force  # delete API 37.0 though emulator profiles run it
 
 Arguments:
   <API>  The API level, as `viso android list` names it; `37` is `37.0`
@@ -462,7 +462,7 @@ Commands:
   create  Create a profile and its virtual device
   start   Boot a profile's device
   stop    Shut a profile's device down
-  delete  Delete a profile and its virtual device
+  rm      Delete a profile and its virtual device
 
 Options:
   -h, --help  Print help
@@ -587,14 +587,14 @@ Global options:
       --profile <NAME>     The build profile [possible values: dev, release, shipping]
       --target-dir <PATH>  Put build output under PATH instead of `target/`
 
-$ viso android emulator delete --help
+$ viso android emulator rm --help
 Delete a profile and its virtual device
 
-Usage: viso android emulator delete [OPTIONS] <ID>
+Usage: viso android emulator rm [OPTIONS] <ID>
 
 Examples:
-  viso android emulator delete pixel         # delete `pixel` and its device
-  viso android emulator delete pixel --json  # as JSON events
+  viso android emulator rm pixel         # delete `pixel` and its device
+  viso android emulator rm pixel --json  # as JSON events
 
 Arguments:
   <ID>  The profile ID
@@ -745,7 +745,7 @@ Commands:
   create  Create a profile and its virtual device
   start   Boot a profile's device
   stop    Shut a profile's device down
-  delete  Delete a profile and its virtual device
+  rm      Delete a profile and its virtual device
 
 Options:
   -h, --help  Print help
@@ -868,14 +868,14 @@ Global options:
       --profile <NAME>     The build profile [possible values: dev, release, shipping]
       --target-dir <PATH>  Put build output under PATH instead of `target/`
 
-$ viso ios simulator delete --help
+$ viso ios simulator rm --help
 Delete a profile and its virtual device
 
-Usage: viso ios simulator delete [OPTIONS] <ID>
+Usage: viso ios simulator rm [OPTIONS] <ID>
 
 Examples:
-  viso ios simulator delete iphone         # delete `iphone` and its device
-  viso ios simulator delete iphone --json  # as JSON events
+  viso ios simulator rm iphone         # delete `iphone` and its device
+  viso ios simulator rm iphone --json  # as JSON events
 
 Arguments:
   <ID>  The profile ID
