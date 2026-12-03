@@ -11,11 +11,14 @@
 //! same terrain on every target.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use core::cell::RefCell;
+
 use super::Model;
-use crate::level::HeightTile;
+use crate::level::{GROUND_LAYERS, HeightTile};
 use crate::world::{BodyKind, Bundle};
 #[cfg(not(feature = "std"))]
 use viso_behavior::FloatMath as _;
@@ -290,14 +293,62 @@ impl Terrain {
     }
 
     /// The height of its smooth surface at `(x, z)`, as [`field`](Self::field)
-    /// gives it between its samples; `0` off the terrain. It builds the
-    /// whole field, so a game reads it while placing things.
+    /// gives it between its samples; `0` off the terrain. The first read of
+    /// a terrain builds its whole field, which later reads share.
     ///
     /// # Errors
     ///
     /// As [`blocks`](Self::blocks).
     pub fn smooth_at(&self, x: f32, z: f32) -> Result<f32, NativeError> {
-        Ok(self.surface()?.height_at(x, z).unwrap_or(0.0))
+        Ok(self.heights()?.height_at(x, z).unwrap_or(0.0))
+    }
+
+    /// Its smooth surface's heights as one tile, unpainted and unlit, to
+    /// read heights from. The last few built on this thread are kept, so a
+    /// game placing things reads many heights for one build.
+    ///
+    /// # Errors
+    ///
+    /// As [`blocks`](Self::blocks).
+    pub(crate) fn heights(&self) -> Result<Rc<HeightTile>, NativeError> {
+        /// The terrains last read, newest last.
+        const KEPT: usize = 4;
+        std::thread_local! {
+            static RECENT: RefCell<Vec<(Terrain, Rc<HeightTile>)>> =
+                const { RefCell::new(Vec::new()) };
+        }
+        // The sun lights the ground; it moves none of it.
+        let key = Terrain { sun: None, ..*self };
+        let kept = RECENT.with_borrow(|recent| {
+            recent
+                .iter()
+                .find(|(t, _)| *t == key)
+                .map(|(_, tile)| Rc::clone(tile))
+        });
+        if let Some(tile) = kept {
+            return Ok(tile);
+        }
+        let (heights, side, spacing) = self.field()?;
+        let o = -self.size * 0.5;
+        let tile = Rc::new(HeightTile {
+            origin: [o, o],
+            spacing,
+            columns: side,
+            rows: side,
+            heights,
+            splat: Vec::new(),
+            normals: Vec::new(),
+            occlusion: Vec::new(),
+            layers: GROUND_LAYERS,
+            sun: None,
+        });
+        RECENT.with_borrow_mut(|recent| {
+            if recent.len() == KEPT {
+                recent.remove(0);
+            }
+            recent.push((key, Rc::clone(&tile)));
+        });
+        Ok(tile)
     }
 
     /// Its smooth surface ([`field`](Self::field)) as one tile, to read
@@ -627,6 +678,31 @@ mod tests {
         assert_eq!(top, 2.0);
         assert!(Sculpt::new([0.0, 0.0], 0.0, 1.0).is_err());
         assert!(Sculpt::new([f32::NAN, 0.0], 1.0, 1.0).is_err());
+    }
+
+    /// A smooth height reads the surface a scene's terrain draws, sun or
+    /// none, and a second read of the same terrain builds nothing again.
+    #[test]
+    fn the_smooth_height_is_the_surface_and_is_built_once() {
+        let terrain = Terrain::hills(64.0, 6.0).seed(3).sun([-0.6, 0.35, 0.7]);
+        let surface = terrain.surface().expect("a surface");
+        for k in 0..32 {
+            let (x, z) = (-30.0 + 1.9 * k as f32, 20.0 - 1.3 * k as f32);
+            let want = surface.height_at(x, z).unwrap_or(0.0);
+            assert_eq!(terrain.smooth_at(x, z), Ok(want), "at {x}, {z}");
+        }
+        let first = terrain.heights().expect("heights");
+        let unlit = Terrain {
+            sun: None,
+            ..terrain
+        };
+        assert!(Rc::ptr_eq(&first, &unlit.heights().expect("heights")));
+        assert!(!Rc::ptr_eq(
+            &first,
+            &terrain.seed(4).heights().expect("heights")
+        ));
+        assert_eq!(terrain.smooth_at(90.0, 0.0), Ok(0.0), "off the terrain");
+        assert!(Terrain::flat(0.0).smooth_at(0.0, 0.0).is_err());
     }
 
     #[test]

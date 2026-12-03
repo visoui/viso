@@ -832,7 +832,7 @@ pub fn river(
             "a river's course is at most 2048 points, a point every half width",
         ));
     }
-    let ground = terrain.surface()?;
+    let ground = terrain.heights()?;
     let (ux, uz) = (dx / length, dz / length);
     let (px, pz) = (-uz, ux);
     let mut draw = Draw(seed ^ 0x7269_7665);
