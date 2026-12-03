@@ -1,8 +1,8 @@
 //! Splicing runs of leaf entries into the retained scene.
 //!
 //! A leaf — a quad, an analytic shape or shadow, an image, a glyph run, a
-//! mesh or a line mesh — is one paint-order entry over one slot of its
-//! kind's store, and every store
+//! mesh, a line mesh or a path tessellated in its color — is one paint-order
+//! entry over one slot of its kind's store, and every store
 //! holds its kind's slots in paint order. A splice keeps that true: it
 //! replaces a run of entries and, in each store, the run of slots they held,
 //! then moves every later entry's stream index and slot by the difference.
@@ -14,11 +14,11 @@ use std::ops::Range;
 use viso_gpu::TextureId;
 
 use super::bounds::Bounds;
-use super::ids::{GeometryId, ImageId, MeshId};
+use super::ids::{GeometryId, ImageId, MeshId, PathId};
 use super::ingest::Instance;
 use super::store::{self, StoreRef};
 use super::{EmitContext, PaintEntry, Scene};
-use crate::primitive::{GlyphInstance, GlyphLane, LineMesh, Mesh};
+use crate::primitive::{GlyphInstance, GlyphLane, LineMesh, Mesh, Path};
 
 /// The kinds of leaf, each the store it is slotted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,9 +33,10 @@ pub(crate) enum Leaf {
     GlyphRun,
     Mesh,
     Lines,
+    Path,
 }
 
-const LEAVES: usize = 10;
+const LEAVES: usize = 11;
 
 /// Where a splice replaced the slots of a store: from `at`, `removed` of
 /// them by `added`.
@@ -61,6 +62,7 @@ impl Leaf {
             StoreRef::GlyphRun(run) => (Leaf::GlyphRun, run),
             StoreRef::Mesh(id) => (Leaf::Mesh, id.index()),
             StoreRef::Lines(id) => (Leaf::Lines, id.index()),
+            StoreRef::Path(id) => (Leaf::Path, id.index()),
             _ => return None,
         })
     }
@@ -79,6 +81,7 @@ impl Leaf {
             Leaf::GlyphRun => StoreRef::GlyphRun(slot),
             Leaf::Mesh => StoreRef::Mesh(MeshId::new(slot)),
             Leaf::Lines => StoreRef::Lines(MeshId::new(slot)),
+            Leaf::Path => StoreRef::Path(PathId::new(slot)),
         }
     }
 }
@@ -97,6 +100,8 @@ pub(crate) enum Draw {
     Mesh,
     /// The next line mesh of the splice's line meshes.
     Lines,
+    /// The next path of the splice's paths.
+    Path,
 }
 
 impl Draw {
@@ -112,6 +117,7 @@ impl Draw {
             Draw::Glyphs { .. } => Leaf::GlyphRun,
             Draw::Mesh => Leaf::Mesh,
             Draw::Lines => Leaf::Lines,
+            Draw::Path => Leaf::Path,
         }
     }
 }
@@ -128,18 +134,20 @@ pub(crate) struct Inserted {
 
 impl Scene {
     /// Replace the leaf entries `range` of the paint order with `new`, whose
-    /// glyph runs' glyphs are `glyphs` back to back and whose meshes and line
-    /// meshes are `meshes` and `lines` in order, and move the stream index of
-    /// every entry after them by `shift`. Returns where the mesh and the line
-    /// stores' slots were replaced.
+    /// glyph runs' glyphs are `glyphs` back to back and whose meshes, line
+    /// meshes and paths are `meshes`, `lines` and `paths` in order, each path
+    /// tessellated at `device_scale`'s quality, and move the stream index of
+    /// every entry after them by `shift`. Returns where the mesh, the line
+    /// and the path stores' slots were replaced.
     pub(crate) fn splice(
         &mut self,
         range: Range<usize>,
         new: &[Inserted],
         glyphs: &[GlyphInstance],
-        (meshes, lines): (&[Mesh], &[LineMesh]),
+        (meshes, lines, paths): (&[Mesh], &[LineMesh], &[&Path]),
+        device_scale: f32,
         shift: i64,
-    ) -> [Slots; 2] {
+    ) -> [Slots; 3] {
         let mut removed = [0u32; LEAVES];
         let mut at = [u32::MAX; LEAVES];
         let mut gone_glyphs = 0u32;
@@ -186,6 +194,7 @@ impl Scene {
             self.glyph_runs.len(),
             self.meshes.len(),
             self.lines.len(),
+            self.paths.len(),
         ];
         for k in 0..LEAVES {
             if at[k] == u32::MAX {
@@ -195,7 +204,7 @@ impl Scene {
 
         self.splice_stores(&at, &removed, &added, new, glyphs);
         let k = |leaf: Leaf| leaf as usize;
-        let slots = [Leaf::Mesh, Leaf::Lines].map(|leaf| Slots {
+        let slots = [Leaf::Mesh, Leaf::Lines, Leaf::Path].map(|leaf| Slots {
             at: at[k(leaf)] as usize,
             removed: removed[k(leaf)] as usize,
             added: added[k(leaf)] as usize,
@@ -207,6 +216,12 @@ impl Scene {
         if added[k(Leaf::Lines)] + removed[k(Leaf::Lines)] > 0 {
             self.lines
                 .splice(slots[1].at, slots[1].removed, lines.iter());
+        }
+        if added[k(Leaf::Path)] + removed[k(Leaf::Path)] > 0 {
+            let new = paths.iter().copied();
+            self.paths
+                .splice(slots[2].at, slots[2].removed, new, device_scale);
+            self.ingest_stats.path_tessellations += paths.len() as u32;
         }
 
         let (added_n, removed_n) = (new.len(), range.len());

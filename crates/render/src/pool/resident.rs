@@ -398,12 +398,16 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
         })
     }
 
-    /// Replace the `removed` mesh slots from `at` with `added` not yet laid,
-    /// as a splice replaces them in the store: the ranges the removed held
-    /// are left behind, and the slots after them move by the difference.
-    pub(crate) fn splice_meshes(&mut self, at: usize, removed: usize, added: usize) {
+    /// Replace the `removed` mesh slots, or path slots when `paths`, from
+    /// `at` with `added` not yet laid, as a splice replaces them in the
+    /// store: the ranges the removed held are left behind, and the slots
+    /// after them move by the difference.
+    pub(crate) fn splice_slots(&mut self, paths: bool, at: usize, removed: usize, added: usize) {
         debug_assert!(self.captured.is_empty(), "a splice draws no backdrop");
-        let list = &mut self.meshes;
+        let list = match paths {
+            false => &mut self.meshes,
+            true => &mut self.paths,
+        };
         if list.len() <= at {
             return;
         }

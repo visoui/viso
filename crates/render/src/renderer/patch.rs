@@ -18,7 +18,8 @@
 //! A mesh or a line mesh rewritten to as many vertices and indices is laid
 //! again over the resident range it was laid in, a mesh in its new place
 //! too, so its draw is the one it was. A line mesh keeps its place: its
-//! draw holds it.
+//! draw holds it. A path moved whole or recolored keeps its tessellation
+//! and is laid again over its range alike.
 //!
 //! Anything that would move another entry — a new kind or count, a new box
 //! under a layer, a new texture, a layer that changes how it is drawn, a
@@ -188,6 +189,7 @@ impl Renderer {
             return self.splice_rewrites(backend, primitives, changed);
         }
         self.scene.ingest_stats.dirty_primitives = 0;
+        self.scene.ingest_stats.path_tessellations = 0;
         self.begin_leaf_lowering(backend, false);
         let mut slots = std::mem::take(&mut self.edit_slots);
         slots.clear();
@@ -231,6 +233,10 @@ impl Renderer {
                         (Primitive::Lines(lines), StoreRef::Lines(id)) => {
                             grows = moved.is_some();
                             self.scene.lines.set(id, lines)
+                        }
+                        (Primitive::Path(path), StoreRef::Path(id)) => {
+                            grows = moved.is_some();
+                            self.scene.paths.set(id, path, self.scale)
                         }
                         (prim, store) => match self.leaf_instance(prim, fold) {
                             Some((instance, bounds)) => {
@@ -454,6 +460,29 @@ impl Renderer {
                 };
                 let extent = |s: Option<Spread>, place| s.map(|s| (s.placed(place), s.reach));
                 if extent(spread, mesh.place) == extent(held.spread, held.place) {
+                    None
+                } else if self.moves_in_place(entry, index) {
+                    Some(entry.bounds)
+                } else {
+                    return None;
+                }
+            }
+            // One moved whole or recolored keeps its tessellation, laid out
+            // again where it lies.
+            (Primitive::Path(path), StoreRef::Path(id)) => {
+                let held = self.scene.paths.get(id)?;
+                let owner = Owner::Path(id.index());
+                let geometry = &held.geometry;
+                if fold != entry.context.fold
+                    || !self.is_leaf(prim)
+                    || !self.scene.paths.holds_shape(id, path, self.scale)
+                    || !self
+                        .meshes
+                        .fits(owner, geometry.verts.len(), geometry.indices.len())
+                {
+                    return None;
+                }
+                if path.translation_from(&held.path)? == [0.0, 0.0] {
                     None
                 } else if self.moves_in_place(entry, index) {
                     Some(entry.bounds)
@@ -756,7 +785,7 @@ impl Renderer {
     }
 
     /// Lay paint-order entry `index` again over the resident range it was
-    /// laid in, when it is a mesh or a line mesh: `opened` notes which of
+    /// laid in, when it is a mesh, a line mesh or a path: `opened` notes which of
     /// their buffers this frame rewrote. `false` for any other entry.
     fn replace_mesh<B: GpuBackend>(
         &mut self,
@@ -766,7 +795,7 @@ impl Renderer {
     ) -> bool {
         let entry = self.scene.paint_order[index];
         let lines = match entry.store {
-            StoreRef::Mesh(_) => false,
+            StoreRef::Mesh(_) | StoreRef::Path(_) => false,
             StoreRef::Lines(_) => true,
             _ => return false,
         };
@@ -788,7 +817,8 @@ impl Renderer {
         let at = match entry.store {
             StoreRef::Mesh(id) => self.place_mesh(backend, id, target, origin).0,
             StoreRef::Lines(id) => self.place_lines(backend, id, target, origin).0,
-            _ => unreachable!("a mesh or a line mesh"),
+            StoreRef::Path(id) => self.place_path(backend, id, target, origin).0,
+            _ => unreachable!("a mesh, a line mesh or a path"),
         };
         debug_assert_eq!(at, self.lowered[index], "laid over itself");
         true
@@ -995,6 +1025,84 @@ mod tests {
             let (mut patched, mut whole) = agree(&meshes(0.2, 0.0), &after, &changed);
             assert_eq!(patched.present(), whole.present(), "the same pixels");
         }
+    }
+
+    /// Two polygons and a stroked one over a background, `t` tinting the
+    /// first, `dx` moving the second, `reshaped` giving the third a corner
+    /// more.
+    fn paths(t: f32, dx: f32, reshaped: bool) -> Vec<Primitive> {
+        let third: &[(f32, f32)] = if reshaped {
+            &[
+                (70.0, 70.0),
+                (100.0, 70.0),
+                (110.0, 90.0),
+                (100.0, 100.0),
+                (70.0, 100.0),
+            ]
+        } else {
+            &[(70.0, 70.0), (100.0, 70.0), (100.0, 100.0), (70.0, 100.0)]
+        };
+        vec![
+            quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
+            polygon(
+                &[(10.0, 10.0), (40.0, 12.0), (20.0, 40.0)],
+                rgba(t, 1.0),
+                None,
+            ),
+            polygon(
+                &[(50.0 + dx, 10.0), (60.0 + dx, 10.0), (60.0 + dx, 30.0)],
+                rgba(0.5, 0.9),
+                None,
+            ),
+            polygon(third, rgba(0.3, 1.0), Some(rgba(0.9, 1.0))),
+        ]
+    }
+
+    /// [`agree`] for renderers that tessellate their paths.
+    #[track_caller]
+    fn agree_tessellated(before: &[Primitive], after: &[Primitive], changed: &[u32]) {
+        for mapped in [true, false] {
+            let mut patched = Gpu::tessellating(mapped);
+            let mut whole = Gpu::tessellating(false);
+            patched.upload(before);
+            whole.upload(before);
+            patched.present();
+            assert!(patched.patch(after, changed), "a patch");
+            patched.r.refresh_keys();
+            whole.upload(after);
+            same_state_but_stamps(&patched.r, &whole.r);
+            assert!(patched.present() == whole.present(), "the same pixels");
+        }
+    }
+
+    #[test]
+    fn a_path_moved_or_recolored_is_laid_again_where_it_lies() {
+        let before = paths(0.2, 0.0, false);
+        agree_tessellated(&before, &paths(0.8, 0.0, false), &[1]);
+        agree_tessellated(&before, &paths(0.2, 6.0, false), &[2]);
+        agree_tessellated(&before, &paths(0.7, -4.0, false), &[1, 2]);
+        let mut gpu = Gpu::tessellating(false);
+        gpu.upload(&before);
+        assert_eq!(gpu.r.frame_stats().path_tessellations, 3);
+        assert!(gpu.patch(&paths(0.7, -4.0, false), &[1, 2]));
+        assert_eq!(
+            gpu.r.frame_stats().path_tessellations,
+            0,
+            "none tessellated"
+        );
+    }
+
+    #[test]
+    fn a_path_reshaped_splices() {
+        let mut spliced = Gpu::tessellating(false);
+        let mut whole = Gpu::tessellating(false);
+        let after = paths(0.2, 0.0, true);
+        spliced.upload(&paths(0.2, 0.0, false));
+        spliced.present();
+        assert!(spliced.patch(&after, &[3]));
+        whole.upload(&after);
+        same_scene(&spliced.r, &whole.r);
+        assert!(spliced.present() == whole.present(), "the same pixels");
     }
 
     #[test]

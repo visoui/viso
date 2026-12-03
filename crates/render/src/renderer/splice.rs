@@ -10,8 +10,8 @@
 //! ingested.
 //!
 //! A run may only cross leaves — quads, analytic shapes and shadows, images,
-//! glyph runs, meshes and line meshes — drawn into the surface pass outside
-//! any folded group: what
+//! glyph runs, meshes, line meshes and paths tessellated in their color —
+//! drawn into the surface pass outside any folded group: what
 //! opens a layer, a transform root or a capture, or decides how a layer is
 //! drawn, is not spliced. The caller uploads the stream whole then.
 //!
@@ -114,8 +114,23 @@ fn is_leaf_entry(store: crate::scene::store::StoreRef) -> bool {
     crate::scene::splice::Leaf::of(store).is_some()
 }
 
-/// Whether `prim` is a leaf a splice can cross.
-pub(super) fn is_leaf(prim: &Primitive) -> bool {
+impl Renderer {
+    /// Whether `prim` is a leaf a splice can cross: one paint-order entry
+    /// over one slot of its kind's store. A path is one when it is
+    /// tessellated in its color, with no shadow; one filled through a mask
+    /// or a gradient's coverage is not.
+    pub(super) fn is_leaf(&self, prim: &Primitive) -> bool {
+        match prim {
+            Primitive::Path(path) => {
+                !self.coverage_paths && path.paint.is_solid() && path.shadow.is_none()
+            }
+            _ => is_leaf(prim),
+        }
+    }
+}
+
+/// Whether `prim` is a leaf a splice can cross whatever the renderer.
+fn is_leaf(prim: &Primitive) -> bool {
     matches!(
         prim,
         Primitive::Quad(_)
@@ -182,6 +197,7 @@ impl Renderer {
             self.line_meshes.begin_in_place();
         }
         self.scene.ingest_stats.dirty_primitives = 0;
+        self.scene.ingest_stats.path_tessellations = 0;
         // Right to left: a run's old indices are its new ones less what the
         // runs before it moved, and nothing before it has moved yet.
         let mut before: i64 = splices.iter().map(Splice::shift).sum();
@@ -193,6 +209,7 @@ impl Renderer {
             glyphs.clear();
             meshes.clear();
             lines.clear();
+            let mut paths: Vec<&crate::primitive::Path> = Vec::new();
             for (j, prim) in primitives[s.at as usize..(s.at + s.inserted) as usize]
                 .iter()
                 .enumerate()
@@ -220,6 +237,10 @@ impl Renderer {
                         lines.push(line.clone());
                         (Draw::Lines, Bounds::default())
                     }
+                    Primitive::Path(path) => {
+                        paths.push(path);
+                        (Draw::Path, Bounds::default())
+                    }
                     _ => match self.leaf_instance(prim, context.fold) {
                         Some((instance, bounds)) => (Draw::Instance(instance), bounds),
                         None => continue,
@@ -235,11 +256,18 @@ impl Renderer {
             let order = &self.scene.paint_order;
             let from = order.partition_point(|e| e.source < old);
             let to = order.partition_point(|e| e.source < old + s.removed);
-            let [m, l] = self
-                .scene
-                .splice(from..to, &new, &glyphs, (&meshes, &lines), s.shift());
-            self.meshes.splice_meshes(m.at, m.removed, m.added);
-            self.line_meshes.splice_meshes(l.at, l.removed, l.added);
+            let [m, l, p] = self.scene.splice(
+                from..to,
+                &new,
+                &glyphs,
+                (&meshes, &lines, &paths),
+                self.scale,
+                s.shift(),
+            );
+            self.meshes.splice_slots(false, m.at, m.removed, m.added);
+            self.meshes.splice_slots(true, p.at, p.removed, p.added);
+            self.line_meshes
+                .splice_slots(false, l.at, l.removed, l.added);
             in_place = in_place
                 && self
                     .lower_run(backend, from, to - from, new.len())
@@ -541,7 +569,7 @@ impl Renderer {
             let Some(run) = primitives.get(s.at as usize..end as usize) else {
                 return false;
             };
-            if !run.iter().all(is_leaf) {
+            if !run.iter().all(|p| self.is_leaf(p)) {
                 return false;
             }
         }
@@ -815,19 +843,37 @@ mod tests {
 
     /// A row of the randomized list: a quad and a label of `glyphs` glyphs,
     /// or, with no label, `glyphs` quads in a run; an icon row is a quad, a
-    /// disc mesh of `glyphs` sides and a line.
+    /// disc mesh of `glyphs` sides and a line; a path row a polygon of
+    /// `glyphs` corners and a stroked triangle.
     #[derive(Debug, Clone, Copy)]
     struct Row {
         glyphs: usize,
         label: bool,
         icon: bool,
+        path: bool,
         tint: f32,
         y: f32,
     }
 
     fn row_prims(t: viso_gpu::TextureId, r: Row) -> Vec<Primitive> {
         let y = r.y;
-        if r.icon {
+        if r.path {
+            let n = 3 + r.glyphs % 5;
+            let corners: Vec<(f32, f32)> = (0..n)
+                .map(|i| {
+                    let x = 4.0 + (i * 7 % 13) as f32;
+                    (x + i as f32 * 3.0, y + (i % 3) as f32 * 2.0)
+                })
+                .collect();
+            vec![
+                polygon(&corners, rgba(r.tint, 1.0), None),
+                polygon(
+                    &[(60.0, y), (70.0, y), (64.0, y + 5.0)],
+                    rgba(r.tint, 0.8),
+                    Some(rgba(0.9, 1.0)),
+                ),
+            ]
+        } else if r.icon {
             vec![
                 quad(rect(4.0, y, 100.0, 3.0), rgba(r.tint, 1.0)),
                 disc(12.0, y + 1.0, 3 + r.glyphs as u32 % 9, rgba(r.tint, 0.9)),
@@ -890,15 +936,17 @@ mod tests {
         };
         let (mut cut, mut lost, mut compacted, mut partial) = (false, false, false, false);
         for seed in 0..6 {
-            let mut spliced = Gpu::new();
+            let mut spliced = Gpu::tessellating(false);
             let t = spliced.texture();
-            let mut whole = Gpu::new();
+            let mut whole = Gpu::tessellating(false);
             whole.texture();
             let row = |below: &mut dyn FnMut(u32) -> u32| {
                 let icon = below(5) == 0;
+                let path = below(6) == 0;
                 let label = below(4) != 0;
                 Row {
                     icon,
+                    path,
                     glyphs: if label {
                         1 + below(8) as usize
                     } else {
@@ -948,7 +996,7 @@ mod tests {
                         0 => edit(&mut splices, at, old, 0),
                         1 | 2 => {
                             let mut n = *r;
-                            if n.label || n.icon {
+                            if n.label || n.icon || n.path {
                                 n.glyphs = 1 + below(8) as usize;
                             } else {
                                 n = row(&mut below);

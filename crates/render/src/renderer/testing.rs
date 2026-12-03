@@ -11,8 +11,8 @@ use crate::pool::Owner;
 use crate::primitive::{
     AnalyticCapsule, AnalyticEllipse, AnalyticLine, AnalyticRRect, AnalyticShadow, Border, Corners,
     GlyphInstanceData, GlyphLane, GlyphRunDraw, ImageDraw, LayerClip, LineCap, LineDash, LineJoin,
-    LineMesh, LineVertex, Mesh, MeshPlace, MeshVertex, Point, Primitive, Quad, Rect, Rgba,
-    ShadowShape,
+    LineMesh, LineVertex, Mesh, MeshPlace, MeshVertex, Path, PathCmd, Point, Primitive, Quad, Rect,
+    Rgba, ShadowShape, Stroke,
 };
 use crate::scene::key::pod_bytes;
 use crate::scene::store::StoreRef;
@@ -37,9 +37,20 @@ impl Gpu {
         Gpu::with(true)
     }
 
+    /// A renderer that tessellates every path, as a device filling by
+    /// triangle does, its buffers mapped when `mapped`.
+    pub(super) fn tessellating(mapped: bool) -> Gpu {
+        Gpu::made(mapped, false)
+    }
+
     fn with(mapped: bool) -> Gpu {
+        Gpu::made(mapped, true)
+    }
+
+    fn made(mapped: bool, coverage_paths: bool) -> Gpu {
         let mut gpu = CpuRaster::new();
         gpu.map_buffers(mapped);
+        gpu.set_coverage_paths(coverage_paths);
         let surface = gpu.create_surface(RawWindowHandle::Headless, SIZE as u32, SIZE as u32);
         let format = gpu.surface_format(surface);
         let mut r = Renderer::new(&mut gpu, format);
@@ -187,6 +198,22 @@ pub(super) fn disc(x: f32, y: f32, sides: u32, color: Rgba) -> Primitive {
     }))
 }
 
+/// A polygon through `points`, filled with `fill`, stroked a point wide in
+/// `stroke` when it is given.
+pub(super) fn polygon(points: &[(f32, f32)], fill: Rgba, stroke: Option<Rgba>) -> Primitive {
+    let at = |&(x, y): &(f32, f32)| Point { x, y };
+    let mut cmds = vec![PathCmd::MoveTo(at(&points[0]))];
+    cmds.extend(points[1..].iter().map(|p| PathCmd::LineTo(at(p))));
+    cmds.push(PathCmd::Close);
+    Primitive::Path(Box::new(Path {
+        cmds,
+        fill: Some(fill),
+        stroke: stroke.map(|color| Stroke::new(1.0, color)),
+        shadow: None,
+        paint: Default::default(),
+    }))
+}
+
 /// A line of `stations` stations across the surface at height `y`, `color`.
 pub(super) fn line(y: f32, stations: u32, color: Rgba) -> Primitive {
     let frame = MeshPlace {
@@ -290,6 +317,20 @@ pub(super) fn same_scene(spliced: &Renderer, whole: &Renderer) {
 /// One draw a renderer encodes, with the segments next to it it would join
 /// joined: its kind, clip, pass and space, and the bytes of its instances.
 type Drawn = (SegmentKind, Option<Rect>, PassTarget, Space, Vec<u8>);
+
+/// Whether the instance bytes `a` and `b` of a draw of `kind` are alike: a
+/// path's vertices to within rounding, as a path moved whole is laid from
+/// its tessellation moved, where one tessellated anew lies where it is made;
+/// any other's exactly.
+fn close(kind: SegmentKind, a: &[u8], b: &[u8]) -> bool {
+    if kind != SegmentKind::Mesh || a.len() != b.len() {
+        return a == b;
+    }
+    let float = |c: &[u8]| f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .all(|(x, y)| (float(x) - float(y)).abs() <= 1e-3 * float(x).abs().max(1.0))
+}
 
 /// What `r` draws, draw by draw.
 fn drawn(r: &Renderer) -> Vec<Drawn> {
@@ -406,12 +447,23 @@ fn synced(r: &Renderer) {
     assert_eq!(r.glyph_pool.shadow(), &r.glyph_scratch[..]);
 }
 
-/// What `r` keys for damage, but for the keys of its meshes and line
-/// meshes, which name their buffers by revisions of their stores' own.
+/// Whether the damage key of an entry over `store` is its own and not its
+/// content's: a mesh's and a line mesh's name their buffers by revisions of
+/// their stores' own, and a path's its tessellation and how far it moved
+/// from where that was made.
+fn keyed_apart(store: StoreRef) -> bool {
+    matches!(
+        store,
+        StoreRef::Mesh(_) | StoreRef::Lines(_) | StoreRef::Path(_)
+    )
+}
+
+/// What `r` keys for damage, but for the keys [`keyed_apart`], and the
+/// paint rects of draws keyed so, which follow rounding.
 fn keyed(r: &Renderer) -> super::present::Snapshot {
     let (mut keys, draw_of, mut draws, mut passes) = r.present.snapshot();
     for (i, e) in r.scene.paint_order.iter().enumerate() {
-        if !matches!(e.store, StoreRef::Mesh(_) | StoreRef::Lines(_)) || i >= keys.len() {
+        if !keyed_apart(e.store) || i >= keys.len() {
             continue;
         }
         keys[i] = 0;
@@ -424,6 +476,7 @@ fn keyed(r: &Renderer) -> super::present::Snapshot {
             None => {
                 if let Some(d) = draw_of.get(i).and_then(|&d| draws.get_mut(d as usize)) {
                     d.0 = 0;
+                    d.1 = Rect::new(d.1.x.round(), d.1.y.round(), d.1.w.round(), d.1.h.round());
                 }
             }
         }
@@ -440,22 +493,57 @@ pub(super) fn same_state_but_stamps(patched: &Renderer, whole: &Renderer) {
 /// [`same_state`], comparing content stamps only when `stamps`.
 #[track_caller]
 fn same_frame(patched: &Renderer, whole: &Renderer, stamps: bool) {
-    assert_eq!(drawn(patched), drawn(whole), "the same draws");
+    let (a, b) = (drawn(patched), drawn(whole));
+    let same = |x: Option<&Drawn>, y: Option<&Drawn>| match (x, y) {
+        (Some(x), Some(y)) => {
+            (x.0, x.1, x.2, x.3) == (y.0, y.1, y.2, y.3) && close(x.0, &x.4, &y.4)
+        }
+        _ => false,
+    };
+    if let Some(i) = (0..a.len().max(b.len())).find(|&i| !same(a.get(i), b.get(i))) {
+        let head = |d: Option<&Drawn>| d.map(|d| (d.0, d.1, d.2, d.3, d.4.len()));
+        panic!(
+            "the same draws: draw {i} of {} and {} differs: {:?} against {:?}",
+            a.len(),
+            b.len(),
+            head(a.get(i)),
+            head(b.get(i)),
+        );
+    }
     synced(patched);
     synced(whole);
     let order = patched.scene.paint_order.len();
     assert_eq!(order, whole.scene.paint_order.len());
     assert_eq!(patched.lowered.len(), order);
     for i in 0..order {
-        assert_eq!(lowered(patched, i), lowered(whole, i), "entry {i} lowered");
-        // A mesh's key names its buffers by a revision of its store's own.
+        let (x, y) = (lowered(patched, i), lowered(whole, i));
+        let kind = match whole.scene.paint_order[i].store {
+            StoreRef::Path(_) | StoreRef::Mesh(_) => SegmentKind::Mesh,
+            _ => SegmentKind::Quad,
+        };
+        let lowered_alike = match (&x, &y) {
+            (Some(x), Some(y)) => close(kind, x, y),
+            _ => x == y,
+        };
+        assert!(lowered_alike, "entry {i} lowered: {x:?} against {y:?}");
         let (key, extent) = patched.scene.key(i);
         let (whole_key, whole_extent) = whole.scene.key(i);
-        assert_eq!(extent, whole_extent, "entry {i} extent");
-        if !matches!(
-            whole.scene.paint_order[i].store,
-            StoreRef::Mesh(_) | StoreRef::Lines(_)
-        ) {
+        if keyed_apart(whole.scene.paint_order[i].store) {
+            let near = |a: Rect, b: Rect| {
+                [a.x - b.x, a.y - b.y, a.w - b.w, a.h - b.h]
+                    .iter()
+                    .all(|d| d.abs() <= 1e-3)
+            };
+            let alike = match (extent, whole_extent) {
+                (Some(a), Some(b)) => near(a, b),
+                (a, b) => a == b,
+            };
+            assert!(
+                alike,
+                "entry {i} extent: {extent:?} against {whole_extent:?}"
+            );
+        } else {
+            assert_eq!(extent, whole_extent, "entry {i} extent");
             assert_eq!(key, whole_key, "entry {i} key");
         }
         // A whole upload stamps every composite as changed; a patch

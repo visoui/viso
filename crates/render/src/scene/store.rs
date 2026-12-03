@@ -1418,11 +1418,6 @@ pub struct PathEntry {
     pub revision: u64,
 }
 
-/// Dense store of vector paths with an in-line retessellation cache. A
-/// path whose structural fingerprint and quality bucket are unchanged reuses its
-/// cached [`PathGeometry`]; the tessellator runs only on a geometry change. A
-/// pure translation/uniform-scale updates [`PathTransform`] and a recolor updates
-/// [`PathPaint`], both without touching the geometry.
 /// A tessellation made ahead of the walk: its key, the anchor of the
 /// outline it was made from, and the geometry, until a path at that anchor
 /// takes it whole; from then on `taken` names the entry that holds it, and
@@ -1435,6 +1430,11 @@ struct Prepared {
     taken: Option<usize>,
 }
 
+/// Dense store of vector paths with an in-line retessellation cache. A
+/// path whose structural fingerprint and quality bucket are unchanged reuses its
+/// cached [`PathGeometry`]; the tessellator runs only on a geometry change. A
+/// pure translation/uniform-scale updates [`PathTransform`] and a recolor updates
+/// [`PathPaint`], both without touching the geometry.
 #[derive(Debug, Default)]
 pub struct VectorPathStore {
     entries: Vec<PathEntry>,
@@ -1578,11 +1578,11 @@ impl VectorPathStore {
         forked
     }
 
-    /// `out` made the geometry of `path` at `key`, for the entry at the
-    /// cursor: what was made ahead for its key, taken whole by the first path
-    /// where it was made and moved from there for the rest (outlines of one
-    /// key are one shape up to a move), else tessellated into it.
-    fn geometry(&mut self, path: &Path, key: GeometryKey, out: &mut PathGeometry) {
+    /// `out` made the geometry of `path` at `key`, for the entry at `slot`:
+    /// what was made ahead for its key, taken whole by the first path where
+    /// it was made and moved from there for the rest (outlines of one key are
+    /// one shape up to a move), else tessellated into it.
+    fn geometry(&mut self, path: &Path, key: GeometryKey, out: &mut PathGeometry, slot: usize) {
         self.churning += path.cmds.len();
         if let Ok(at) = self
             .prepared
@@ -1595,7 +1595,7 @@ impl VectorPathStore {
             match made.taken {
                 None if by == [0.0, 0.0] => {
                     std::mem::swap(out, &mut made.geometry);
-                    made.taken = Some(self.cursor);
+                    made.taken = Some(slot);
                 }
                 None => out.copy_moved(&made.geometry, by),
                 Some(entry) => out.copy_moved(&self.entries[entry].geometry, by),
@@ -1642,6 +1642,75 @@ impl VectorPathStore {
     pub fn ingest(&mut self, path: &Path, device_scale: f32) -> (PathId, DirtyPlanes) {
         let index = self.cursor;
         let dirty = if index < self.entries.len() {
+            self.set(PathId::new(index as u32), path, device_scale)
+        } else {
+            let entry = self.made(path, device_scale, index);
+            self.entries.push(entry);
+            DirtyPlanes::APPENDED
+        };
+        self.cursor += 1;
+        (PathId::new(index as u32), dirty)
+    }
+
+    /// A new entry of `path` at `device_scale`'s quality, for slot `slot`.
+    fn made(&mut self, path: &Path, device_scale: f32, slot: usize) -> PathEntry {
+        // No cached bucket to hold: the bucket is chosen from the identity
+        // (bucket 0) baseline for this device scale.
+        let bucket = quality_bucket(device_scale, DEFAULT_QUALITY);
+        let geom_key = GeometryKey {
+            fingerprint: path.geometry_fingerprint(),
+            quality_bucket: bucket,
+        };
+        let mut geometry = self.spare.pop().unwrap_or_default();
+        self.geometry(path, geom_key, &mut geometry, slot);
+        self.revisions += 1;
+        PathEntry {
+            geom_key,
+            geometry,
+            paint: PathPaint::from_path(path),
+            xform: PathTransform::IDENTITY,
+            path: path.clone(),
+            revision: self.revisions,
+        }
+    }
+
+    /// Whether `path` at `device_scale` is the entry at `id`'s outline moved
+    /// whole, or recolored: its tessellation held, as [`set`](Self::set)
+    /// keeps it.
+    pub(crate) fn holds_shape(&self, id: PathId, path: &Path, device_scale: f32) -> bool {
+        self.entries.get(id.index() as usize).is_some_and(|prev| {
+            let bucket = quality_bucket(device_scale, prev.geom_key.quality_bucket);
+            path.geometry_fingerprint() == prev.geom_key.fingerprint
+                && bucket == prev.geom_key.quality_bucket
+                && path.translation_from(&prev.path).is_some()
+        })
+    }
+
+    /// Replace the `removed` slots from `at` with the paths `new`, in order,
+    /// each tessellated at `device_scale`'s quality, outside a frame's walk:
+    /// the slots after them move by the difference.
+    pub(crate) fn splice<'a>(
+        &mut self,
+        at: usize,
+        removed: usize,
+        new: impl IntoIterator<Item = &'a Path>,
+        device_scale: f32,
+    ) {
+        let gone: Vec<PathEntry> = self.entries.drain(at..at + removed).collect();
+        self.spare.extend(gone.into_iter().map(|e| e.geometry));
+        let made: Vec<PathEntry> = new
+            .into_iter()
+            .enumerate()
+            .map(|(j, path)| self.made(path, device_scale, at + j))
+            .collect();
+        self.entries.splice(at..at, made);
+    }
+
+    /// Diff `path` against the entry at `id`, which holds it after, as
+    /// [`ingest`](Self::ingest) diffs it against the entry at the cursor.
+    pub fn set(&mut self, id: PathId, path: &Path, device_scale: f32) -> DirtyPlanes {
+        let index = id.index() as usize;
+        {
             let prev = &self.entries[index];
             // The quality bucket is chosen relative to the bucket this entry is
             // already cached at, so the boundary hysteresis holds across the
@@ -1690,7 +1759,7 @@ impl VectorPathStore {
                     quality_bucket: bucket,
                 };
                 let mut geometry = std::mem::take(&mut self.entries[index].geometry);
-                self.geometry(path, geom_key, &mut geometry);
+                self.geometry(path, geom_key, &mut geometry, index);
                 self.revisions += 1;
                 let entry = &mut self.entries[index];
                 entry.geom_key = geom_key;
@@ -1704,29 +1773,7 @@ impl VectorPathStore {
                     ..DirtyPlanes::default()
                 }
             }
-        } else {
-            // Cold append: no cached bucket to hold, so the bucket is chosen
-            // from the identity (bucket 0) baseline for this device scale.
-            let bucket = quality_bucket(device_scale, DEFAULT_QUALITY);
-            let geom_key = GeometryKey {
-                fingerprint: path.geometry_fingerprint(),
-                quality_bucket: bucket,
-            };
-            let mut geometry = self.spare.pop().unwrap_or_default();
-            self.geometry(path, geom_key, &mut geometry);
-            self.revisions += 1;
-            self.entries.push(PathEntry {
-                geom_key,
-                geometry,
-                paint: PathPaint::from_path(path),
-                xform: PathTransform::IDENTITY,
-                path: path.clone(),
-                revision: self.revisions,
-            });
-            DirtyPlanes::APPENDED
-        };
-        self.cursor += 1;
-        (PathId::new(index as u32), dirty)
+        }
     }
 
     /// The entry at `id`, or `None` if out of range.
@@ -1743,6 +1790,11 @@ impl VectorPathStore {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// Where `path` starts, the origin its geometry fingerprint is taken from.
+fn anchor_of(path: &Path) -> Point {
+    path.anchor().unwrap_or(Point::new(0.0, 0.0))
 }
 
 /// The tessellation quality bucket for the identity device scale (1.0). A path
@@ -1773,11 +1825,6 @@ const QUALITY_HYSTERESIS: f32 = 0.1;
 /// upward requires `scale > boundary * (1 + H)`, crossing downward requires
 /// `scale < boundary * (1 - H)`, and inside the band the previous bucket wins.
 /// The result is monotone in `device_scale` and stable across small wobble.
-/// Where `path` starts, the origin its geometry fingerprint is taken from.
-fn anchor_of(path: &Path) -> Point {
-    path.anchor().unwrap_or(Point::new(0.0, 0.0))
-}
-
 pub fn quality_bucket(device_scale: f32, prev: u16) -> u16 {
     let scale = device_scale.max(0.0);
     let prev = prev as usize;

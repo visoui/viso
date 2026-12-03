@@ -4696,7 +4696,7 @@ impl Renderer {
                     top.content_union = union;
                 }
             }
-            if !splice::is_leaf(prim) {
+            if !self.is_leaf(prim) {
                 self.marks.push((prim_index as u32, self.emit_context()));
             }
         }
@@ -5577,70 +5577,7 @@ impl Renderer {
                 });
             }
             StoreRef::Path(id) => {
-                let e = self.scene.paths.get(id).expect("path slot");
-                // Color and place the retained colorless geometry here at
-                // lowering: apply the per-primitive transform to position and
-                // the per-primitive paint to color, producing the frozen
-                // `MeshVertex` layout. The cached geometry stays colorless and
-                // in its own local space, so a recolor/transform-only change
-                // reuses it without re-tessellating, and a path lowered as
-                // before draws from the vertices it left resident.
-                let geo = &e.geometry;
-                let [ox, oy] = e.xform.offset;
-                let scale = e.xform.scale;
-                let fill_col = e.paint.fill.map(rgba_array).unwrap_or([0.0; 4]);
-                let stroke_col = e.paint.stroke_color.map(rgba_array).unwrap_or([0.0; 4]);
-                let opacity = e.paint.opacity;
-                // A fill's fringe moves its vertices by device pixels, so the
-                // ramp is a pixel wide at this scale whatever bucket built it.
-                let px = 1.0 / self.scale.max(1e-6);
-                // Text's fill weights run below zero, one less their weight,
-                // for the fragment to weigh its coverage by its ink.
-                let text = e.paint.text;
-                let lowered = Lowered::new(
-                    e.revision,
-                    fill_col.into_iter().chain(stroke_col).chain([
-                        opacity,
-                        ox,
-                        oy,
-                        scale,
-                        origin[0],
-                        origin[1],
-                        px,
-                        f32::from(u8::from(text)),
-                    ]),
-                );
-                let (start, count) = self.meshes.place(
-                    backend,
-                    Owner::Path(id.index()),
-                    target.capture(),
-                    lowered,
-                    (geo.verts.len(), geo.indices.len()),
-                    |out| {
-                        // The fill's vertices, then the stroke's.
-                        let split = (geo.fill_vert_end as usize).min(geo.verts.len());
-                        for (range, mut col, ink) in [
-                            (0..split, fill_col, text),
-                            (split..geo.verts.len(), stroke_col, false),
-                        ] {
-                            col[3] *= opacity;
-                            for (o, v) in out[range.clone()].iter_mut().zip(&geo.verts[range]) {
-                                *o = MeshVertex {
-                                    extrude: [v.dir[0] * px, v.dir[1] * px],
-                                    ..MeshVertex::new(
-                                        [
-                                            (v.pos[0] * scale + ox) - origin[0],
-                                            (v.pos[1] * scale + oy) - origin[1],
-                                        ],
-                                        col,
-                                        if ink { -1.0 - v.edge } else { v.edge },
-                                    )
-                                };
-                            }
-                        }
-                    },
-                    |indices, base| geo.indices.write_offset(indices, base),
-                );
+                let (start, count) = self.place_path(backend, id, target, origin);
                 placed = Some(start);
                 self.push_mesh_segment(start, count, clip, target, space, region);
             }
@@ -5758,6 +5695,82 @@ impl Renderer {
             }
         }
         placed
+    }
+
+    /// Lay path `id`'s tessellation, colored and placed, in the resident
+    /// buffers for pass `target` drawn from `origin`, as
+    /// [`place_mesh`](Self::place_mesh) lays a mesh.
+    pub(super) fn place_path<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: crate::scene::ids::PathId,
+        target: PassTarget,
+        origin: [f32; 2],
+    ) -> (u32, u32) {
+        let e = self.scene.paths.get(id).expect("path slot");
+        // Color and place the retained colorless geometry here at
+        // lowering: apply the per-primitive transform to position and
+        // the per-primitive paint to color, producing the frozen
+        // `MeshVertex` layout. The cached geometry stays colorless and
+        // in its own local space, so a recolor/transform-only change
+        // reuses it without re-tessellating, and a path lowered as
+        // before draws from the vertices it left resident.
+        let geo = &e.geometry;
+        let [ox, oy] = e.xform.offset;
+        let scale = e.xform.scale;
+        let fill_col = e.paint.fill.map(rgba_array).unwrap_or([0.0; 4]);
+        let stroke_col = e.paint.stroke_color.map(rgba_array).unwrap_or([0.0; 4]);
+        let opacity = e.paint.opacity;
+        // A fill's fringe moves its vertices by device pixels, so the
+        // ramp is a pixel wide at this scale whatever bucket built it.
+        let px = 1.0 / self.scale.max(1e-6);
+        // Text's fill weights run below zero, one less their weight,
+        // for the fragment to weigh its coverage by its ink.
+        let text = e.paint.text;
+        let lowered = Lowered::new(
+            e.revision,
+            fill_col.into_iter().chain(stroke_col).chain([
+                opacity,
+                ox,
+                oy,
+                scale,
+                origin[0],
+                origin[1],
+                px,
+                f32::from(u8::from(text)),
+            ]),
+        );
+        self.meshes.place(
+            backend,
+            Owner::Path(id.index()),
+            target.capture(),
+            lowered,
+            (geo.verts.len(), geo.indices.len()),
+            |out| {
+                // The fill's vertices, then the stroke's.
+                let split = (geo.fill_vert_end as usize).min(geo.verts.len());
+                for (range, mut col, ink) in [
+                    (0..split, fill_col, text),
+                    (split..geo.verts.len(), stroke_col, false),
+                ] {
+                    col[3] *= opacity;
+                    for (o, v) in out[range.clone()].iter_mut().zip(&geo.verts[range]) {
+                        *o = MeshVertex {
+                            extrude: [v.dir[0] * px, v.dir[1] * px],
+                            ..MeshVertex::new(
+                                [
+                                    (v.pos[0] * scale + ox) - origin[0],
+                                    (v.pos[1] * scale + oy) - origin[1],
+                                ],
+                                col,
+                                if ink { -1.0 - v.edge } else { v.edge },
+                            )
+                        };
+                    }
+                }
+            },
+            |indices, base| geo.indices.write_offset(indices, base),
+        )
     }
 
     /// Lay mesh `id`'s vertices and indices in their resident buffers for
