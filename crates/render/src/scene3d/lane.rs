@@ -200,12 +200,38 @@ const KEPT_SKIES: usize = 4;
 /// the angle, before the light the sky gives is made again: about a degree.
 const SKY_HOLD: f32 = 0.999_85;
 
-/// How far a sky's sun may have turned from one the lane lit by, as the
-/// cosine of the angle, for that one's light to stand in while the turned
-/// sky's is made off the frame: about ten degrees. Past it the light is
-/// made at once. A target with no threads makes it at once.
+/// Half floats as a device takes them, little-endian: on a little-endian
+/// target their own bytes, seen in place.
+fn half_bytes(halves: &[u16]) -> std::borrow::Cow<'_, [u8]> {
+    if cfg!(target_endian = "little") {
+        // SAFETY: a `u16` is two initialized bytes with no padding, and a
+        // `u8` has no alignment to keep; the view reads the slice's own
+        // `2 * len` bytes for as long as the slice is borrowed.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(halves.as_ptr().cast::<u8>(), size_of_val(halves))
+        };
+        std::borrow::Cow::Borrowed(bytes)
+    } else {
+        std::borrow::Cow::Owned(halves.iter().flat_map(|h| h.to_le_bytes()).collect())
+    }
+}
+
+/// The kept environment whose sky's sun is nearest `sky`'s, of those of
+/// the same haze and strength; else the latest kept of any sky.
 #[cfg(not(target_arch = "wasm32"))]
-const SKY_TURNING: f32 = 0.985;
+fn nearest_sky(
+    skies: &[([u32; 7], Option<Sky>, Arc<Environment>)],
+    sky: &Option<Sky>,
+) -> Option<usize> {
+    let sky = sky.as_ref()?;
+    let alike = skies
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, kept, _))| Some((i, kept.as_ref()?.nearness(sky)?)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i);
+    alike.or_else(|| skies.iter().rposition(|(_, kept, _)| kept.is_some()))
+}
 
 /// What names the environment of `sky` among the lane's kept ones.
 fn sky_key(sky: &Sky) -> [u32; 7] {
@@ -4122,13 +4148,13 @@ impl SceneLane {
         }
     }
 
-    /// The environment of `frame`'s sky, or else of its lighting's sky and
-    /// ground colors, built once for the latest few.
     /// The environment `frame` lights by: its own, or its sky's, or its
-    /// lighting's. A sky turned less than [`SKY_HOLD`] from one lit by
-    /// before lights by that one's; one turned a little further lights by
-    /// it while its own is made off the frame, so a sun crossing the sky
-    /// costs the frame nothing.
+    /// lighting's, built once for the latest few. A sky turned less than
+    /// [`SKY_HOLD`] from one lit by before lights by that one's; any other
+    /// sky lights by the nearest kept while its own is made off the frame,
+    /// so neither a sun crossing the sky nor a jump to another costs the
+    /// frame anything. The first sky, and any on a target with no threads,
+    /// is made at once.
     fn environment(&mut self, frame: &SceneFrame) -> Arc<Environment> {
         if let Some(env) = &frame.environment {
             return Arc::clone(env);
@@ -4172,7 +4198,7 @@ impl SceneLane {
             return env;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let (Some(sky), Some(i)) = (frame.sky, near(&self.skies, SKY_TURNING)) {
+        if let (Some(sky), Some(i)) = (frame.sky, nearest_sky(&self.skies, &frame.sky)) {
             if self.sky_making.is_none() {
                 self.sky_making = std::thread::Builder::new()
                     .name("viso-sky".into())
@@ -6515,8 +6541,14 @@ impl SceneLane {
                     render_target: false,
                     label: "scene-environment",
                 });
-                let bytes: Vec<u8> = env.texels.iter().flat_map(|t| t.to_le_bytes()).collect();
-                backend.write_texture(texture, 0, 0, ENV_WIDTH, ENV_HEIGHT, &bytes);
+                backend.write_texture(
+                    texture,
+                    0,
+                    0,
+                    ENV_WIDTH,
+                    ENV_HEIGHT,
+                    &half_bytes(&env.texels),
+                );
                 self.stats.environments += 1;
                 slot.env = Some((texture, Arc::clone(&env)));
                 texture
@@ -11069,17 +11101,34 @@ mod tests {
         let turned = sky_frame(44.0);
         assert!(Arc::ptr_eq(&noon, &lane.environment(&turned)));
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        let made = {
             let (_, making) = lane.sky_making.take().expect("made aside");
             let made = Arc::new(making.join().expect("made"));
             let sky = turned.sky.expect("a sky");
             lane.keep_sky(sky_key(&sky), Some(sky), Arc::clone(&made));
             assert!(Arc::ptr_eq(&made, &lane.environment(&turned)));
-        }
-        // A sky far from any lit by before is made at once.
-        let dusk = lane.environment(&sky_frame(5.0));
-        assert!(!Arc::ptr_eq(&noon, &dusk));
+            made
+        };
+        // A sky far from any lit by before lights by the nearest kept
+        // while its own is made aside too; with no thread, at once.
+        let dusk = sky_frame(5.0);
+        let standing = lane.environment(&dusk);
         #[cfg(not(target_arch = "wasm32"))]
-        assert!(lane.sky_making.is_none());
+        {
+            assert!(Arc::ptr_eq(&noon, &standing), "the nearest, 40 degrees up");
+            assert!(!Arc::ptr_eq(&made, &standing));
+            let (_, making) = lane.sky_making.take().expect("made aside");
+            let own = Arc::new(making.join().expect("made"));
+            let sky = dusk.sky.expect("a sky");
+            lane.keep_sky(sky_key(&sky), Some(sky), Arc::clone(&own));
+            assert!(Arc::ptr_eq(&own, &lane.environment(&dusk)));
+        }
+        #[cfg(target_arch = "wasm32")]
+        assert!(!Arc::ptr_eq(&noon, &standing));
+        // A lane that has lit by no sky makes its first at once.
+        let mut fresh = SceneLane::default();
+        let first = fresh.environment(&dusk);
+        assert!(fresh.sky_making.is_none());
+        assert!(Arc::ptr_eq(&first, &fresh.environment(&dusk)));
     }
 }

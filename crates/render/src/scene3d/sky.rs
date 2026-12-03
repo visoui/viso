@@ -288,6 +288,13 @@ impl Sky {
             && self.sun_dir().dot(other.sun_dir()) >= cos
     }
 
+    /// How near `other`'s light is to its own: the cosine between their
+    /// suns, `None` for a sky of another haze or strength.
+    pub(crate) fn nearness(&self, other: &Sky) -> Option<f32> {
+        (self.turbidity == other.turbidity && self.strength == other.strength)
+            .then(|| self.sun_dir().dot(other.sun_dir()))
+    }
+
     pub(crate) fn key(&self) -> [u32; 6] {
         [
             self.sun.x.to_bits(),
