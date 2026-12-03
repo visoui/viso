@@ -15,7 +15,9 @@ homepage.workspace = true
 android-build = "0.1.4"
 
 [dependencies]
-viso = { workspace = true, default-features = false }
+# The glyph rasterizer draws the platform's fonts, which any build drawing
+# them needs, this crate built alone included; the app chooses the rest.
+viso = { workspace = true, default-features = false, features = ["rasterizer"] }
 
 # android.webkit.WebView through JNI by hand; the VM from `ndk-context`, the
 # framework's Activity from the symbols its platform layer exports.
