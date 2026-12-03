@@ -1,0 +1,10 @@
+[package]
+name = "star_hop"
+language = "1.0"
+capabilities = ["storage.persist"]
+
+[i18n]
+source = "en"
+
+[simulation]
+tick_rate = 60

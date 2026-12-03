@@ -1,0 +1,20 @@
+[package]
+name = "viso-example-star-hop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Star Hop, the game the 2D tutorial builds: Pip runs and jumps about a
+# moonlit hollow catching mints against a 45-second clock. `src/` is the
+# finished game; `steps/` holds the file as each earlier step leaves it.
+[dependencies]
+viso = { workspace = true }
+# The game runtime its view runs: the session, the viewport, the audio.
+viso-game-view = { workspace = true }
+
+[dev-dependencies]
+viso = { workspace = true, features = ["headless"] }
+
+[lints]
+workspace = true

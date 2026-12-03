@@ -83,6 +83,7 @@ members = [
     "examples/vcall",
     "examples/game3d",
     "examples/ember-isle",
+    "examples/star-hop",
     "examples/vale",
     "examples/gallery",
     "examples/gallery/samples",

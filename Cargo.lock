@@ -2970,6 +2970,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "viso-example-star-hop"
+version = "0.1.0"
+dependencies = [
+ "viso",
+ "viso-game-view",
+]
+
+[[package]]
 name = "viso-example-tabs"
 version = "0.1.0"
 dependencies = [

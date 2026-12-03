@@ -1,0 +1,11 @@
+[hud]
+score = "Score"
+time = "Time"
+best = "Best"
+
+[over]
+title = "Time's up!"
+again = "Press Space to play again"
+
+[pause]
+title = "Paused"
