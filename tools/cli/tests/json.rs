@@ -87,6 +87,7 @@ fn every_command_keeps_the_event_contract() {
         &["android", "emulator", "rm", "no-such-profile"],
         &["ios", "list"],
         &["ios", "use", "not-a-runtime"],
+        &["ios", "rm", "not-a-runtime"],
         &["ios", "doctor"],
         &["ios", "simulator", "list"],
         &["ios", "simulator", "create"],
