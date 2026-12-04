@@ -1918,6 +1918,9 @@ pub(crate) struct SceneLane {
     /// it has uploaded.
     upload_budget: Budget,
     spent: usize,
+    /// Each frame drawn whole: no group held back past the upload budget,
+    /// no sky's light made off the frame.
+    settled: bool,
     /// The cull and reset kernels, once made (`Some(None)`: they could not
     /// be).
     cull_kernels: Option<Option<[PipelineId; 3]>>,
@@ -2022,6 +2025,12 @@ impl SceneLane {
     /// Bounds the bytes of new groups a frame uploads, the first always.
     pub(crate) fn set_upload_budget(&mut self, bytes: usize) {
         self.upload_budget = Budget(bytes);
+    }
+
+    /// Draws each frame whole when `settled`: every group it names
+    /// uploaded, every sky lit by its own light.
+    pub(crate) fn set_settled(&mut self, settled: bool) {
+        self.settled = settled;
     }
 
     /// Hand `frame` to `slot`, taking back the slot's previous frame in its
@@ -2471,6 +2480,7 @@ impl SceneLane {
         let mut waiting = false;
         for (group, dither) in frame.dithered_groups() {
             let group = if self.retained_at.contains_key(&group.key)
+                || self.settled
                 || self.spent == 0
                 || self.spent + group.bytes() <= self.upload_budget.0
             {
@@ -4198,7 +4208,11 @@ impl SceneLane {
             return env;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let (Some(sky), Some(i)) = (frame.sky, nearest_sky(&self.skies, &frame.sky)) {
+        if let (false, Some(sky), Some(i)) = (
+            self.settled,
+            frame.sky,
+            nearest_sky(&self.skies, &frame.sky),
+        ) {
             if self.sky_making.is_none() {
                 self.sky_making = std::thread::Builder::new()
                     .name("viso-sky".into())
@@ -11131,5 +11145,17 @@ mod tests {
         #[cfg(not(target_arch = "wasm32"))]
         assert!(fresh.sky_making.is_none());
         assert!(Arc::ptr_eq(&first, &fresh.environment(&dusk)));
+    }
+
+    #[test]
+    fn a_settled_lane_lights_a_turned_sky_by_its_own_at_once() {
+        let mut lane = SceneLane::default();
+        lane.set_settled(true);
+        let noon = lane.environment(&sky_frame(40.0));
+        let dusk = sky_frame(5.0);
+        let own = lane.environment(&dusk);
+        assert!(lane.sky_making.is_none(), "nothing made aside");
+        assert!(!Arc::ptr_eq(&noon, &own));
+        assert!(Arc::ptr_eq(&own, &lane.environment(&dusk)));
     }
 }

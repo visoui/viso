@@ -364,7 +364,6 @@ impl VoxelDrawn {
 
     /// Waits for every chunk being meshed off the frame and takes them;
     /// whether what it draws changed.
-    #[cfg(test)]
     pub(crate) fn wait(&mut self) -> bool {
         while self.pending() {
             let Some(batch) = self.mesher.as_ref().and_then(|m| m.done.recv().ok()) else {

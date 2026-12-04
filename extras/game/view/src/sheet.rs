@@ -77,6 +77,8 @@ fn render_with(
     let mut gpu = CpuRaster::new();
     let mut renderer = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     renderer.set_surface_size([lw, lh], scale);
+    // Each frame shown whole: nothing held back for a later frame.
+    renderer.set_scene_settled(true);
     let target = gpu.create_texture(&TextureDesc {
         width: tw,
         height: th,
@@ -95,7 +97,14 @@ fn render_with(
     let mut bgra = GROUND.repeat(width as usize * height as usize);
 
     let slot = SceneSlot(0);
+    // Nor waiting on work off the frame: the same run draws the same sheet
+    // however busy the machine is.
     let mut scene = WorldScene::default();
+    scene.set_settled(true);
+    scene.set_budget(crate::scene::CellBudget {
+        upload_bytes: usize::MAX,
+        ..crate::scene::CellBudget::default()
+    });
     let mut frame = SceneFrame::new();
     let mut revision = 0;
     let mut flat = crate::flat::Flat::default();

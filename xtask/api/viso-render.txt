@@ -710,6 +710,7 @@ impl Renderer :: pub fn set_scene_material_params<B: GpuBackend>( &mut self, bac
 impl Renderer :: pub fn set_scene_mesh_impostor(&mut self, mesh: MeshId, impostor: Option<MeshId>) -> bool
 impl Renderer :: pub fn set_scene_mesh_lods<B: GpuBackend>( &mut self, backend: &mut B, mesh: MeshId, levels: &[crate::scene3d::Simplified], ) -> bool
 impl Renderer :: pub fn set_scene_mesh_occluder( &mut self, mesh: MeshId, occluder: Option<(&[[f32; 3]], &[u32])>, ) -> bool
+impl Renderer :: pub fn set_scene_settled(&mut self, settled: bool)
 impl Renderer :: pub fn set_scene_upload_budget(&mut self, bytes: usize)
 impl Renderer :: pub fn set_surface_size(&mut self, size: [f32; 2], scale: f32)
 impl Renderer :: pub fn set_texture_light(&mut self, texture: TextureId, peak: Option<f32>)

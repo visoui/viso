@@ -365,6 +365,14 @@ impl Renderer {
         self.scene3d.set_upload_budget(bytes);
     }
 
+    /// Draws each scene frame whole when `settled`, as a recording or a
+    /// golden wants it: every retained group it names uploaded whatever the
+    /// budget, and a sky turned from those lit by before lit by its own
+    /// light, made at once rather than off the frame.
+    pub fn set_scene_settled(&mut self, settled: bool) {
+        self.scene3d.set_settled(settled);
+    }
+
     /// Sizing and fill the scene of every scene draw among `primitives`.
     pub(super) fn place_scenes<B: GpuBackend>(
         &mut self,

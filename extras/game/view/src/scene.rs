@@ -702,6 +702,9 @@ pub struct WorldScene {
     budget: CellBudget,
     /// A cell waits for its group: the next fill draws again.
     waiting: bool,
+    /// Each fill waits for the work it started off the frame (lit boxes,
+    /// voxel chunks), so the same run draws the same frames.
+    settled: bool,
     group_bytes: (usize, usize),
     /// The bodies the last fill changed.
     uploaded: usize,
@@ -1078,13 +1081,14 @@ impl CellDraw {
         }
     }
 
-    /// Takes its lit boxes once their bake is done: its groups are made
-    /// again to draw them. Whether one is still under way.
-    fn poll_lit(&mut self) -> bool {
+    /// Takes its lit boxes once their bake is done, waiting for it when
+    /// `wait`: its groups are made again to draw them. Whether one is still
+    /// under way.
+    fn poll_lit(&mut self, wait: bool) -> bool {
         let Some(bake) = &self.lit_bake else {
             return false;
         };
-        if !bake.is_finished() {
+        if !wait && !bake.is_finished() {
             return true;
         }
         let baked = self.lit_bake.take().and_then(|b| b.join().ok().flatten());
@@ -1570,12 +1574,16 @@ impl WorldScene {
         let carved = crate::carve::carved(scheduler.world(), alpha);
         // Chunks meshed off the frame keep the viewport drawing until they
         // come.
-        let voxels_moved = self.voxels.update(
+        let mut voxels_moved = self.voxels.update(
             crate::voxel::voxel_state(scheduler.world()),
             view.eye.to_array(),
             view.flat,
             material(view.flat),
-        ) || self.voxels.pending();
+        );
+        if self.settled {
+            voxels_moved |= self.voxels.wait();
+        }
+        let voxels_moved = voxels_moved || self.voxels.pending();
         let same_carved = self.carved_flat == view.flat
             && self.carved.len() == carved.len()
             && self.carved.iter().zip(&carved).all(|(d, c)| d.0 == *c);
@@ -1851,7 +1859,7 @@ impl WorldScene {
         let want = material(view.flat);
         for &c in &order {
             let cell = &mut self.cells[c];
-            if cell.poll_lit() {
+            if cell.poll_lit(self.settled) {
                 self.waiting = true;
             }
             let d = (cell.centre - eye).length();
@@ -2123,6 +2131,13 @@ impl WorldScene {
     /// Bounds the static cell groups it makes a fill and holds.
     pub fn set_budget(&mut self, budget: CellBudget) {
         self.budget = budget;
+    }
+
+    /// Makes each fill wait for the work it started off the frame instead
+    /// of drawing stand-ins until it comes: a recorded run then draws the
+    /// same frames however busy the machine is.
+    pub(crate) fn set_settled(&mut self, settled: bool) {
+        self.settled = settled;
     }
 
     /// Forgets what it drew, so the next fill draws.
