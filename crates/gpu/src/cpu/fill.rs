@@ -1266,8 +1266,22 @@ fn inset_window(uv_pos: [f32; 2], uv_size: [f32; 2], tex: &View<'_>) -> ([f32; 2
     (lo, hi)
 }
 
+/// The most taps a side a blur pass weighs from a table made once a draw;
+/// a wider one weighs each tap as it goes.
+const BLUR_TABLE_RADIUS: usize = 64;
+
+/// The texels a line of a tile reads in an aligned blur pass: the tile's
+/// side and the taps beyond either end.
+const BLUR_LINE: usize = TILE as usize + 2 * BLUR_TABLE_RADIUS;
+
+/// The outputs of a line an aligned blur pass weighs side by side.
+const BLUR_RUN: usize = 16;
+
 /// One separable Gaussian pass: `2r + 1` taps along `dir`, each weighted by
-/// `exp(-i² / 2σ²)`, normalized.
+/// `exp(-i² / 2σ²)`, normalized, the weights made once a draw. A pass whose
+/// pixels land on its source's texel centers one for one, a texel a tap, as
+/// the renderer's full-resolution passes do, takes [`blur_aligned`]; any
+/// other samples each tap bilinearly.
 fn blur(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let Some((tex, samp)) = texture_bindings(cx, 0) else {
         return;
@@ -1280,21 +1294,67 @@ fn blur(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
         0
     };
     let two_sigma_sq = 2.0 * sigma * sigma;
+    let weight = |k: i32| {
+        let fk = k as f32;
+        if two_sigma_sq > 0.0 {
+            (-(fk * fk) / two_sigma_sq).exp()
+        } else {
+            1.0
+        }
+    };
     let (lo, hi) = inset_window(map.uv_pos, map.uv_size, &tex);
+    if r as usize <= BLUR_TABLE_RADIUS {
+        let mut table = [0.0f32; 2 * BLUR_TABLE_RADIUS + 1];
+        let taps = &mut table[..(2 * r + 1) as usize];
+        for (k, w) in (-r..=r).zip(taps.iter_mut()) {
+            *w = weight(k);
+        }
+        let taps = &table[..(2 * r + 1) as usize];
+        if blur_aligned(cx, &tex, &map, dir, taps, (lo, hi), out, clip) {
+            return;
+        }
+        blur_sampled(
+            cx,
+            &tex,
+            &samp,
+            &map,
+            dir,
+            r,
+            |k| taps[(k + r) as usize],
+            (lo, hi),
+            out,
+            clip,
+        );
+    } else {
+        blur_sampled(cx, &tex, &samp, &map, dir, r, weight, (lo, hi), out, clip);
+    }
+}
+
+/// A blur pass tap by tap: each tap a bilinear sample at its offset along
+/// `dir`, held inside the window `lo..=hi`.
+#[allow(clippy::too_many_arguments)]
+fn blur_sampled(
+    cx: &Cx<'_>,
+    tex: &View<'_>,
+    samp: &SamplerDesc,
+    map: &UvMap,
+    dir: [f32; 2],
+    r: i32,
+    weight: impl Fn(i32) -> f32,
+    (lo, hi): ([f32; 2], [f32; 2]),
+    out: &mut dyn Rows,
+    clip: PxRect,
+) {
     shade(cx, out, clip, |p| {
         let [u, v] = map.at(p);
         let mut acc = [0.0f32; 4];
         let mut wsum = 0.0f32;
         for k in -r..=r {
             let fk = k as f32;
-            let w = if two_sigma_sq > 0.0 {
-                (-(fk * fk) / two_sigma_sq).exp()
-            } else {
-                1.0
-            };
+            let w = weight(k);
             let su = (u + fk * dir[0]).clamp(lo[0], hi[0]);
             let sv = (v + fk * dir[1]).clamp(lo[1], hi[1]);
-            let t = sample(&tex, &samp, su, sv);
+            let t = sample(tex, samp, su, sv);
             for c in 0..4 {
                 acc[c] += w * t[c];
             }
@@ -1305,6 +1365,118 @@ fn blur(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
         }
         acc.map(|c| c / wsum)
     });
+}
+
+/// A blur pass over a source it maps onto texel for texel: the tile's pixel
+/// centers land on texel centers, each a texel on from the last, and a tap
+/// steps one texel along an axis, with the window `lo..=hi` on whole
+/// texels. A bilinear sample there reads one texel, so each line of the tile
+/// along the pass's axis reads its texels once, the window's edge held past
+/// it, and weighs them from that line. `false`, drawing nothing, for a pass
+/// not so placed.
+#[allow(clippy::too_many_arguments)]
+fn blur_aligned(
+    cx: &Cx<'_>,
+    tex: &View<'_>,
+    map: &UvMap,
+    dir: [f32; 2],
+    taps: &[f32],
+    (lo, hi): ([f32; 2], [f32; 2]),
+    out: &mut dyn Rows,
+    clip: PxRect,
+) -> bool {
+    const NEAR: f32 = 1e-3;
+    let near = |a: f32, b: f32| (a - b).abs() < NEAR;
+    let size = [tex.width as f32, tex.height as f32];
+    let texel = |x: u32, y: u32| {
+        let uv = map.at(cx.at(x, y));
+        [uv[0] * size[0] - 0.5, uv[1] * size[1] - 0.5]
+    };
+    let t0 = texel(clip[0], clip[1]);
+    let (tx, ty) = (texel(clip[0] + 1, clip[1]), texel(clip[0], clip[1] + 1));
+    let one_to_one = near(tx[0] - t0[0], 1.0)
+        && near(tx[1], t0[1])
+        && near(ty[0], t0[0])
+        && near(ty[1] - t0[1], 1.0);
+    let whole = |v: f32| near(v, v.round()).then_some(v.round() as i32);
+    let step = [dir[0] * size[0], dir[1] * size[1]];
+    let r = (taps.len() / 2) as i32;
+    let axis = if r == 0 || (near(step[0].abs(), 1.0) && near(step[1], 0.0)) {
+        0
+    } else if near(step[0], 0.0) && near(step[1].abs(), 1.0) {
+        1
+    } else {
+        return false;
+    };
+    let (Some(bx), Some(by)) = (whole(t0[0]), whole(t0[1])) else {
+        return false;
+    };
+    let window = |a: usize| Some((whole(lo[a] * size[a] - 0.5)?, whole(hi[a] * size[a] - 0.5)?));
+    let (Some(wx), Some(wy)) = (window(0), window(1)) else {
+        return false;
+    };
+    let in_texture = |(l, h): (i32, i32), n: u32| 0 <= l && l <= h && h < n as i32;
+    if !one_to_one || !in_texture(wx, tex.width) || !in_texture(wy, tex.height) {
+        return false;
+    }
+    let wsum: f32 = taps.iter().sum();
+    if wsum <= 0.0 {
+        return true;
+    }
+    let (w, h) = ((clip[2] - clip[0]) as usize, (clip[3] - clip[1]) as usize);
+    // The tile's pass, row by row: one line a row when the pass runs along x,
+    // one a column when it runs along y.
+    let mut tile = [[0.0f32; 4]; (TILE * TILE) as usize];
+    // The line's texels a channel a plane, room past its end for the last
+    // run's taps.
+    let mut planes = [[0.0f32; BLUR_LINE + BLUR_RUN]; 4];
+    let ((along, across), (start, cross), (span, held)) = match axis {
+        0 => ((w, h), (bx, by), (wx, wy)),
+        _ => ((h, w), (by, bx), (wy, wx)),
+    };
+    for j in 0..across {
+        let c = (cross + j as i32).clamp(held.0, held.1) as u32;
+        for n in 0..along + 2 * r as usize {
+            let a = (start + n as i32 - r).clamp(span.0, span.1) as u32;
+            let t = match axis {
+                0 => tex.get(a, c),
+                _ => tex.get(c, a),
+            };
+            for (plane, t) in planes.iter_mut().zip(t) {
+                plane[n] = t;
+            }
+        }
+        // A run of outputs at once, a sum a channel each, every sum taking
+        // its taps in the order a lone output would.
+        for i in (0..along).step_by(BLUR_RUN) {
+            let mut acc = [[0.0f32; BLUR_RUN]; 4];
+            for (k, &wk) in taps.iter().enumerate() {
+                for (sums, plane) in acc.iter_mut().zip(&planes) {
+                    let run: &[f32; BLUR_RUN] = plane[i + k..i + k + BLUR_RUN].try_into().unwrap();
+                    for (s, t) in sums.iter_mut().zip(run) {
+                        *s = wk.mul_add(*t, *s);
+                    }
+                }
+            }
+            for (q, o) in (i..along.min(i + BLUR_RUN)).enumerate() {
+                let at = match axis {
+                    0 => j * w + o,
+                    _ => o * w + j,
+                };
+                tile[at] = [acc[0][q], acc[1][q], acc[2][q], acc[3][q]].map(|v| v / wsum);
+            }
+        }
+    }
+    for (y, row) in (clip[1]..clip[3]).zip(tile.chunks_exact_mut(w)) {
+        if let Some(round) = &cx.clip {
+            for (x, px) in (clip[0]..clip[2]).zip(row.iter_mut()) {
+                let keep = round.cover([x as f32 + 0.5, y as f32 + 0.5]);
+                *px = px.map(|c| c * keep);
+            }
+        }
+        out.blend(y, clip[0], row);
+    }
+    true
 }
 
 /// A filter over a layer's content (texture 0) through its table (texture
@@ -2841,6 +3013,132 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A target holding what a draw blends onto transparent: the source.
+    struct Grid {
+        w: u32,
+        px: Vec<[f32; 4]>,
+    }
+
+    impl Rows for Grid {
+        fn blend(&mut self, y: u32, x0: u32, src: &[[f32; 4]]) {
+            self.replace(y, x0, src);
+        }
+        fn blend_dithered(&mut self, y: u32, x0: u32, src: &[[f32; 4]]) {
+            self.replace(y, x0, src);
+        }
+        fn replace(&mut self, y: u32, x0: u32, src: &[[f32; 4]]) {
+            let at = (y * self.w + x0) as usize;
+            self.px[at..at + src.len()].copy_from_slice(src);
+        }
+        fn load(&self, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+            let at = (y * self.w + x0) as usize;
+            out.copy_from_slice(&self.px[at..at + out.len()]);
+        }
+    }
+
+    #[test]
+    fn an_aligned_blur_pass_draws_what_sampling_each_tap_does() {
+        // A 100×40 texture, a pass over its texels 4.. 64, 3.. 33 drawn onto
+        // a 60×30 rect, along either axis, in a tile off the rect's corner.
+        let (tw, th) = (100u32, 40u32);
+        let texels: Vec<[f32; 4]> = (0..tw * th)
+            .map(|i| {
+                let (x, y) = ((i % tw) as f32, (i / tw) as f32);
+                let a = 0.5 + 0.5 * (x * 0.37 + y * 0.11).sin();
+                [
+                    a * (0.5 + 0.5 * (x * 0.21).cos()),
+                    a * 0.3,
+                    a * (y / 40.0),
+                    a,
+                ]
+            })
+            .collect();
+        let tex = View::whole(crate::CpuTexture {
+            width: tw,
+            height: th,
+            texels: crate::CpuTexels::Float(&texels),
+        });
+        let res = super::super::Resources::default();
+        let cmd = DrawCommand {
+            pipeline: crate::PipelineId::new(0),
+            bind_group: None,
+            geometry: crate::Geometry::Generated { count: 1 },
+            instance_buffer: crate::BufferId::new(0),
+            instance_offset: 0,
+            uniforms: crate::InlineUniforms::new(&[]),
+            scissor: None,
+        };
+        let cx = Cx {
+            res: &res,
+            cmd: &cmd,
+            place: Place::IDENTITY,
+            unplace: Place::IDENTITY,
+            scale: 1.0,
+            layer: None,
+            clip: None,
+        };
+        let sigma = 4.0f32;
+        let r = 12;
+        let taps: Vec<f32> = (-r..=r)
+            .map(|k: i32| (-((k * k) as f32) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let draw = |uv_pos: [f32; 2], dir: [f32; 2], aligned: bool| {
+            let map = UvMap {
+                pos: [0.0, 0.0],
+                size: [60.0, 30.0],
+                uv_pos,
+                uv_size: [60.0 / tw as f32, 30.0 / th as f32],
+            };
+            let window = inset_window(map.uv_pos, map.uv_size, &tex);
+            let mut out = Grid {
+                w: 60,
+                px: vec![[0.0; 4]; 60 * 30],
+            };
+            let clip = [20, 6, 60, 30];
+            let drew = match aligned {
+                true => blur_aligned(&cx, &tex, &map, dir, &taps, window, &mut out, clip),
+                false => {
+                    let weight = |k: i32| taps[(k + r) as usize];
+                    blur_sampled(
+                        &cx,
+                        &tex,
+                        &LINEAR_CLAMP,
+                        &map,
+                        dir,
+                        r,
+                        weight,
+                        window,
+                        &mut out,
+                        clip,
+                    );
+                    true
+                }
+            };
+            drew.then_some(out.px)
+        };
+        let on_texels = [4.0 / tw as f32, 3.0 / th as f32];
+        for dir in [[1.0 / tw as f32, 0.0], [0.0, 1.0 / th as f32]] {
+            let fast = draw(on_texels, dir, true).expect("a pass on texel centers is aligned");
+            let slow = draw(on_texels, dir, false).unwrap();
+            let worst = fast
+                .iter()
+                .zip(&slow)
+                .flat_map(|(a, b)| (0..4).map(move |c| (a[c] - b[c]).abs()))
+                .fold(0.0f32, f32::max);
+            assert!(worst < 1e-5, "{dir:?}: off by {worst}");
+            assert!(slow.iter().any(|p| p[3] > 0.0), "the tile was drawn");
+        }
+        let between = [4.5 / tw as f32, 3.0 / th as f32];
+        assert!(
+            draw(between, [1.0 / tw as f32, 0.0], true).is_none(),
+            "a pass between texel centers samples"
+        );
+        assert!(
+            draw(on_texels, [2.0 / tw as f32, 0.0], true).is_none(),
+            "a pass two texels a tap samples"
+        );
     }
 
     #[test]
