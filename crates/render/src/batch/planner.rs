@@ -119,6 +119,9 @@ pub enum BatchFamily {
     /// One offscreen layer seen in perspective, drawn from the shared
     /// projected buffer through its homography, binding the layer's texture.
     Projected,
+    /// Gradient-painted paths, drawn indexed from the shared paint vertex
+    /// and index buffers, binding the gradient atlas's `bind_group`.
+    PaintMesh,
 }
 
 impl BatchFamily {
@@ -145,6 +148,7 @@ impl BatchFamily {
             BatchFamily::Lines => 16,
             BatchFamily::CurveRun => 17,
             BatchFamily::Projected => 18,
+            BatchFamily::PaintMesh => 19,
         }
     }
 
@@ -170,6 +174,7 @@ impl BatchFamily {
             16 => Some(BatchFamily::Lines),
             17 => Some(BatchFamily::CurveRun),
             18 => Some(BatchFamily::Projected),
+            19 => Some(BatchFamily::PaintMesh),
             _ => None,
         }
     }
@@ -209,6 +214,7 @@ impl BatchFamily {
                 | BatchFamily::MtsdfRun
                 | BatchFamily::CurveRun
                 | BatchFamily::Gradient
+                | BatchFamily::PaintMesh
                 | BatchFamily::Program
         )
     }
@@ -659,6 +665,7 @@ mod tests {
             BatchFamily::Program,
             BatchFamily::Erase,
             BatchFamily::Projected,
+            BatchFamily::PaintMesh,
         ] {
             let key = BatchKey::pack(family, BatchTarget::Main, None);
             assert_eq!(key.family(), family);

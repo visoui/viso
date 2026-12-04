@@ -323,7 +323,8 @@ type Drawn = (SegmentKind, Option<Rect>, PassTarget, Space, Vec<u8>);
 /// its tessellation moved, where one tessellated anew lies where it is made;
 /// any other's exactly.
 fn close(kind: SegmentKind, a: &[u8], b: &[u8]) -> bool {
-    if kind != SegmentKind::Mesh || a.len() != b.len() {
+    let mesh = matches!(kind, SegmentKind::Mesh | SegmentKind::PaintMesh { .. });
+    if !mesh || a.len() != b.len() {
         return a == b;
     }
     let floats = |c: &[u8]| {
@@ -377,6 +378,7 @@ fn instances(r: &Renderer, kind: SegmentKind, slots: std::ops::Range<usize>) -> 
         // What its indices draw, wherever they and their vertices lie.
         SegmentKind::Mesh => pod_bytes(&r.meshes.drawn(slots)).to_vec(),
         SegmentKind::Lines { .. } => pod_bytes(&r.line_meshes.drawn(slots)).to_vec(),
+        SegmentKind::PaintMesh { .. } => pod_bytes(&r.paint_meshes.drawn(slots)).to_vec(),
         _ => [slots.start as u32, slots.end as u32]
             .iter()
             .flat_map(|v| v.to_le_bytes())
@@ -392,23 +394,31 @@ fn lowered(r: &Renderer, i: usize) -> Option<Vec<u8>> {
         return None;
     }
     let at = at as usize;
-    let meshes = |owner, lines: bool| {
-        let (start, count) = match lines {
-            false => r.meshes.indices_of(owner),
-            true => r.line_meshes.indices_of(owner),
+    // The pool a mesh lies in: 0 the meshes', 1 the lines', 2 the painted
+    // paths'.
+    let meshes = |owner, pool: u8| {
+        let (start, count) = match pool {
+            0 => r.meshes.indices_of(owner),
+            1 => r.line_meshes.indices_of(owner),
+            _ => r.paint_meshes.indices_of(owner),
         }
         .expect("a lowered mesh lies resident");
         assert_eq!(start as usize, at, "lowered where it lies");
         let slots = start as usize..(start + count) as usize;
-        match lines {
-            false => pod_bytes(&r.meshes.drawn(slots)).to_vec(),
-            true => pod_bytes(&r.line_meshes.drawn(slots)).to_vec(),
+        match pool {
+            0 => pod_bytes(&r.meshes.drawn(slots)).to_vec(),
+            1 => pod_bytes(&r.line_meshes.drawn(slots)).to_vec(),
+            _ => pod_bytes(&r.paint_meshes.drawn(slots)).to_vec(),
         }
     };
-    let kind = match r.scene.paint_order[i].store {
-        StoreRef::Path(id) => return Some(meshes(Owner::Path(id.index()), false)),
-        StoreRef::Mesh(id) => return Some(meshes(Owner::Mesh(id.index()), false)),
-        StoreRef::Lines(id) => return Some(meshes(Owner::Mesh(id.index()), true)),
+    let store = r.scene.paint_order[i].store;
+    let kind = match store {
+        StoreRef::Path(id) => {
+            let pool = if r.is_painted_path(store) { 2 } else { 0 };
+            return Some(meshes(Owner::Path(id.index()), pool));
+        }
+        StoreRef::Mesh(id) => return Some(meshes(Owner::Mesh(id.index()), 0)),
+        StoreRef::Lines(id) => return Some(meshes(Owner::Mesh(id.index()), 1)),
         StoreRef::Quad(_) => SegmentKind::Quad,
         StoreRef::AnalyticRRect(_) => SegmentKind::AnalyticRRect,
         StoreRef::AnalyticEllipse(_) => SegmentKind::AnalyticEllipse,

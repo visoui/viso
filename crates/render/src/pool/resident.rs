@@ -22,7 +22,7 @@ use std::ops::Range;
 use viso_gpu::{BufferId, BufferUsage, GpuBackend};
 
 use super::{FamilyPool, InstancePool, LoweredArray};
-use crate::primitive::{LineVertex, MeshVertex};
+use crate::primitive::{LineVertex, MeshVertex, PaintVertex};
 
 /// One resident array and the device buffer it lies in.
 struct Resident<T: Copy + 'static> {
@@ -239,8 +239,9 @@ pub(crate) struct Lowered {
 
 impl Lowered {
     /// The most values a slot folds in: a path's fill and stroke colors, its
-    /// opacity, place, pass origin and device pixel.
-    const WORDS: usize = 16;
+    /// opacity, place, pass origin and device pixel, or its ramp in place of
+    /// the colors and opacity.
+    const WORDS: usize = 17;
 
     /// `revision` with `values` folded in, by their bits.
     pub(crate) fn new(revision: u64, values: impl IntoIterator<Item = f32>) -> Self {
@@ -313,6 +314,27 @@ impl ResidentMeshes {
             "mesh-vertices",
             "mesh-indices",
             MeshVertex::new([0.0; 2], [0.0; 4], 0.0),
+        )
+    }
+}
+
+impl ResidentMeshes<PaintVertex> {
+    /// The gradient-painted paths' buffers: each path store slot an
+    /// [`Owner::Path`].
+    pub(crate) fn painted() -> Self {
+        Self::with(
+            "paint-vertices",
+            "paint-indices",
+            PaintVertex {
+                pos: [0.0; 2],
+                edge: 0.0,
+                extrude: [0.0; 2],
+                ramp: [0.0; 2],
+                conic: [0.0; 2],
+                lut_v: 0.0,
+                alpha: 0.0,
+                mode: 0,
+            },
         )
     }
 }
@@ -416,6 +438,23 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
             .splice(at..end, std::iter::repeat_n(None, added))
             .flatten()
         {
+            self.dead_vertices += p.vertex_count as usize;
+            self.dead_spans
+                .push((p.vertices as usize, p.vertex_count as usize));
+            if p.indices != NO_INDICES {
+                self.dead_indices += p.index_count as usize;
+            }
+        }
+    }
+
+    /// Let go of `owner`'s main-walk range, lowered elsewhere now: its
+    /// vertices and indices are left behind.
+    pub(crate) fn forget(&mut self, owner: Owner) {
+        let slot = match owner {
+            Owner::Path(i) => self.paths.get_mut(i as usize),
+            Owner::Mesh(i) => self.meshes.get_mut(i as usize),
+        };
+        if let Some(p) = slot.and_then(Option::take) {
             self.dead_vertices += p.vertex_count as usize;
             self.dead_spans
                 .push((p.vertices as usize, p.vertex_count as usize));

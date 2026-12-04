@@ -555,6 +555,7 @@ impl PathArena :: pub fn set_fill_rule(&mut self, rule: FillRule)
 impl PathArena :: pub fn to_cmds(&self) -> Vec<PathCmd>
 impl PathArena :: pub fn with_capacity(segments: usize) -> PathArena
 impl PathPaint :: pub fn is_solid(&self) -> bool
+impl PathRamp :: pub fn at(&self, p: [f32; 2]) -> [f32; 2]
 impl PathTracer :: pub fn denoised(&self, denoise: &Denoise) -> Vec<[f32; 3]>
 impl PathTracer :: pub fn image(&self) -> Vec<[f32; 3]>
 impl PathTracer :: pub fn new(width: u32, height: u32) -> PathTracer
@@ -625,6 +626,7 @@ impl ReasonSet :: pub fn remove(&mut self, reason: LayerReason)
 impl RectPacker :: pub fn allocate(&mut self, w: u32, h: u32) -> Option<(u32, u32)>
 impl RectPacker :: pub fn best_origin(&self, w: u32, h: u32) -> Option<(u32, u32)>
 impl RectPacker :: pub fn new(size: u32) -> Self
+impl RectPacker :: pub fn release(&mut self, x: u32, y: u32, w: u32, h: u32)
 impl RectPacker :: pub fn reset(&mut self)
 impl Rects :: pub fn from_slice(rects: &[Rect]) -> Rects
 impl Region :: pub fn area(&self, surface: Rect) -> f32
@@ -757,6 +759,7 @@ impl Scene :: pub fn ingest_image( &mut self, instance: ImageInstance, source: I
 impl Scene :: pub fn ingest_lines( &mut self, lines: &crate::primitive::LineMesh, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_material_composite( &mut self, capture: usize, material: usize, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_mesh( &mut self, mesh: &crate::primitive::Mesh, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
+impl Scene :: pub fn ingest_painted_path( &mut self, path: &Path, ramp: crate::scene::store::PathRamp, device_scale: f32, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_path( &mut self, path: &Path, device_scale: f32, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_quad( &mut self, instance: QuadInstance, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_quad_batch( &mut self, batch: &crate::primitive::QuadBatch, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
@@ -951,10 +954,12 @@ impl VectorPathStore :: pub fn begin_frame(&mut self)
 impl VectorPathStore :: pub fn finish_frame(&mut self) -> bool
 impl VectorPathStore :: pub fn get(&self, id: PathId) -> Option<&PathEntry>
 impl VectorPathStore :: pub fn ingest(&mut self, path: &Path, device_scale: f32) -> (PathId, DirtyPlanes)
+impl VectorPathStore :: pub fn ingest_painted( &mut self, path: &Path, ramp: Option<PathRamp>, device_scale: f32, ) -> (PathId, DirtyPlanes)
 impl VectorPathStore :: pub fn is_empty(&self) -> bool
 impl VectorPathStore :: pub fn len(&self) -> usize
 impl VectorPathStore :: pub fn prepare<'a>( &mut self, paths: impl Iterator<Item = &'a Path>, device_scale: f32, join: impl FnOnce(&mut [&mut (dyn FnMut() + Send)]), ) -> u32
 impl VectorPathStore :: pub fn set(&mut self, id: PathId, path: &Path, device_scale: f32) -> DirtyPlanes
+impl VectorPathStore :: pub fn set_painted( &mut self, id: PathId, path: &Path, ramp: Option<PathRamp>, device_scale: f32, ) -> DirtyPlanes
 impl VectorPathStore :: pub fn worth_preparing(&self, commands: usize) -> bool
 impl VectorScene :: pub fn bytes(&self) -> u64
 impl VectorScene :: pub fn new(paths: impl Into<Arc<[Path]>>, size: [f32; 2]) -> VectorScene
@@ -1069,6 +1074,7 @@ pub enum BatchFamily :: Lines
 pub enum BatchFamily :: Material
 pub enum BatchFamily :: Mesh
 pub enum BatchFamily :: MtsdfRun
+pub enum BatchFamily :: PaintMesh
 pub enum BatchFamily :: Program
 pub enum BatchFamily :: Projected
 pub enum BatchFamily :: Quad
@@ -1089,6 +1095,7 @@ pub enum BatchPipeline :: Lines
 pub enum BatchPipeline :: Material
 pub enum BatchPipeline :: Mesh
 pub enum BatchPipeline :: MtsdfRun
+pub enum BatchPipeline :: PaintMesh
 pub enum BatchPipeline :: Program
 pub enum BatchPipeline :: Projected
 pub enum BatchPipeline :: Quad
@@ -2528,9 +2535,17 @@ pub struct PathPaint
 pub struct PathPaint :: pub fill: Option<Arc<GradientPaint>>
 pub struct PathPaint :: pub fill: Option<Rgba>
 pub struct PathPaint :: pub opacity: f32
+pub struct PathPaint :: pub ramp: Option<PathRamp>
 pub struct PathPaint :: pub stroke: Option<Arc<GradientPaint>>
 pub struct PathPaint :: pub stroke_color: Option<Rgba>
 pub struct PathPaint :: pub text: bool
+pub struct PathRamp
+pub struct PathRamp :: pub alpha: f32
+pub struct PathRamp :: pub conic: [f32; 2]
+pub struct PathRamp :: pub lut_epoch: u32
+pub struct PathRamp :: pub lut_v: f32
+pub struct PathRamp :: pub map: [f32; 6]
+pub struct PathRamp :: pub mode: u32
 pub struct PathShadow
 pub struct PathShadow :: pub color: Rgba
 pub struct PathShadow :: pub inner: bool

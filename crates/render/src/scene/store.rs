@@ -1348,17 +1348,53 @@ pub struct PathPaint {
     pub opacity: f32,
     /// Whether the fill weighs its edge as text ([`crate::PathPaint::text`]).
     pub text: bool,
+    /// The gradient the path is painted with, in place of its colors.
+    pub ramp: Option<PathRamp>,
 }
 
 impl PathPaint {
-    /// The paint carried by a source path (fill/stroke color; opacity 1.0).
-    fn from_path(path: &Path) -> PathPaint {
+    /// The paint carried by a source path (fill/stroke color; opacity 1.0),
+    /// painted by `ramp` when it has one.
+    fn from_path(path: &Path, ramp: Option<PathRamp>) -> PathPaint {
         PathPaint {
             fill: path.fill,
             stroke_color: path.stroke.map(|s| s.color),
             opacity: 1.0,
             text: path.paint.text,
+            ramp,
         }
+    }
+}
+
+/// A gradient resolved for a path's vertices: each vertex's place in the
+/// ramp is `map` of its position, the ramp read from row `lut_v` of the
+/// gradient atlas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathRamp {
+    /// `[a, b, c, d, e, f]`: the place of `(x, y)` is
+    /// `(a·x + c·y + e, b·x + d·y + f)`. A linear ramp's parameter is its
+    /// `x`; a radial one's is the conic of both, a sweep's their angle.
+    pub map: [f32; 6],
+    /// A radial ramp's start circle `(d, r0)`, or a sweep's start angle in
+    /// `x`.
+    pub conic: [f32; 2],
+    /// The ramp's row in the gradient atlas.
+    pub lut_v: f32,
+    /// The atlas generation the row was baked in: a wipe bakes other ramps
+    /// into the rows.
+    pub lut_epoch: u32,
+    /// The alpha the ramp is scaled by.
+    pub alpha: f32,
+    /// The kind (0 linear, 1 radial, 2 sweep), the extend, then how the
+    /// target stores color, a byte each.
+    pub mode: u32,
+}
+
+impl PathRamp {
+    /// The place in the ramp of `p`.
+    pub fn at(&self, p: [f32; 2]) -> [f32; 2] {
+        let [a, b, c, d, e, f] = self.map;
+        [a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f]
     }
 }
 
@@ -1640,11 +1676,21 @@ impl VectorPathStore {
     /// A fully equal path is a cache hit (no planes). Cold growth appends and
     /// tessellates once.
     pub fn ingest(&mut self, path: &Path, device_scale: f32) -> (PathId, DirtyPlanes) {
+        self.ingest_painted(path, None, device_scale)
+    }
+
+    /// [`ingest`](Self::ingest) `path`, painted by `ramp` when it has one.
+    pub fn ingest_painted(
+        &mut self,
+        path: &Path,
+        ramp: Option<PathRamp>,
+        device_scale: f32,
+    ) -> (PathId, DirtyPlanes) {
         let index = self.cursor;
         let dirty = if index < self.entries.len() {
-            self.set(PathId::new(index as u32), path, device_scale)
+            self.set_painted(PathId::new(index as u32), path, ramp, device_scale)
         } else {
-            let entry = self.made(path, device_scale, index);
+            let entry = self.made(path, ramp, device_scale, index);
             self.entries.push(entry);
             DirtyPlanes::APPENDED
         };
@@ -1653,7 +1699,13 @@ impl VectorPathStore {
     }
 
     /// A new entry of `path` at `device_scale`'s quality, for slot `slot`.
-    fn made(&mut self, path: &Path, device_scale: f32, slot: usize) -> PathEntry {
+    fn made(
+        &mut self,
+        path: &Path,
+        ramp: Option<PathRamp>,
+        device_scale: f32,
+        slot: usize,
+    ) -> PathEntry {
         // No cached bucket to hold: the bucket is chosen from the identity
         // (bucket 0) baseline for this device scale.
         let bucket = quality_bucket(device_scale, DEFAULT_QUALITY);
@@ -1667,7 +1719,7 @@ impl VectorPathStore {
         PathEntry {
             geom_key,
             geometry,
-            paint: PathPaint::from_path(path),
+            paint: PathPaint::from_path(path, ramp),
             xform: PathTransform::IDENTITY,
             path: path.clone(),
             revision: self.revisions,
@@ -1701,7 +1753,7 @@ impl VectorPathStore {
         let made: Vec<PathEntry> = new
             .into_iter()
             .enumerate()
-            .map(|(j, path)| self.made(path, device_scale, at + j))
+            .map(|(j, path)| self.made(path, None, device_scale, at + j))
             .collect();
         self.entries.splice(at..at, made);
     }
@@ -1709,6 +1761,17 @@ impl VectorPathStore {
     /// Diff `path` against the entry at `id`, which holds it after, as
     /// [`ingest`](Self::ingest) diffs it against the entry at the cursor.
     pub fn set(&mut self, id: PathId, path: &Path, device_scale: f32) -> DirtyPlanes {
+        self.set_painted(id, path, None, device_scale)
+    }
+
+    /// [`set`](Self::set) `path`, painted by `ramp` when it has one.
+    pub fn set_painted(
+        &mut self,
+        id: PathId,
+        path: &Path,
+        ramp: Option<PathRamp>,
+        device_scale: f32,
+    ) -> DirtyPlanes {
         let index = id.index() as usize;
         {
             let prev = &self.entries[index];
@@ -1729,7 +1792,7 @@ impl VectorPathStore {
                 // Same shape: classify the cheap deltas. A pure translation
                 // folds into the transform (relative to the previous placement);
                 // color deltas fold into paint. Both reuse the cached geometry.
-                let paint = PathPaint::from_path(path);
+                let paint = PathPaint::from_path(path, ramp);
                 let transform_moved = d != [0.0, 0.0];
                 let paint_moved = paint != prev.paint;
                 if transform_moved {
@@ -1765,7 +1828,7 @@ impl VectorPathStore {
                 entry.geom_key = geom_key;
                 entry.geometry = geometry;
                 entry.revision = self.revisions;
-                entry.paint = PathPaint::from_path(path);
+                entry.paint = PathPaint::from_path(path, ramp);
                 entry.xform = PathTransform::IDENTITY;
                 copy_path(&mut entry.path, path);
                 DirtyPlanes {

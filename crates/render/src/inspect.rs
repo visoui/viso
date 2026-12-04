@@ -157,6 +157,9 @@ pub enum BatchPipeline {
     Program,
     /// One line mesh (the packed-line pipeline).
     Lines,
+    /// A run of gradient-painted paths (the paint-mesh pipeline, binding the
+    /// gradient atlas).
+    PaintMesh,
 }
 
 impl BatchPipeline {
@@ -183,6 +186,7 @@ impl BatchPipeline {
             BatchPipeline::Material => "material",
             BatchPipeline::Program => "program",
             BatchPipeline::Lines => "lines",
+            BatchPipeline::PaintMesh => "paint-mesh",
         }
     }
 
@@ -210,6 +214,7 @@ impl BatchPipeline {
             BatchPipeline::Material => BatchFamily::Material,
             BatchPipeline::Program => BatchFamily::Program,
             BatchPipeline::Lines => BatchFamily::Lines,
+            BatchPipeline::PaintMesh => BatchFamily::PaintMesh,
         }
     }
 }
@@ -495,6 +500,11 @@ impl Renderer {
             ),
             SegmentKind::Mesh => (BatchPipeline::Mesh, self.mesh_pipeline_id(), None),
             SegmentKind::Lines { .. } => (BatchPipeline::Lines, self.line_pipeline_id(), None),
+            SegmentKind::PaintMesh { bind_group } => (
+                BatchPipeline::PaintMesh,
+                self.paint_pipeline_id(),
+                Some(bind_group),
+            ),
             SegmentKind::ColorTransform { bind_group } => (
                 BatchPipeline::ColorTransform,
                 self.color_transform_pipeline_id(),
@@ -720,7 +730,10 @@ impl Renderer {
                 }
                 StoreRef::Path(_) | StoreRef::Mesh(_) => {
                     let (start, count) = self.resident_indices(entry.store);
-                    (BatchPipeline::Mesh, start, count)
+                    match self.is_painted_path(entry.store) {
+                        true => (BatchPipeline::PaintMesh, start, count),
+                        false => (BatchPipeline::Mesh, start, count),
+                    }
                 }
                 StoreRef::Lines(id) => {
                     let e = self.scene_snapshot().lines.get(id).expect("line slot");
@@ -736,7 +749,11 @@ impl Renderer {
             // untouched. Attribute the empty range to the current batch without
             // opening a new one, so `primitive.batch` always indexes a real
             // batch (or stays −1 when nothing has been emitted yet).
-            if matches!(pipeline, BatchPipeline::Mesh | BatchPipeline::Lines) && count == 0 {
+            if matches!(
+                pipeline,
+                BatchPipeline::Mesh | BatchPipeline::Lines | BatchPipeline::PaintMesh
+            ) && count == 0
+            {
                 primitives.push(PrimitiveRange {
                     id: entry.id,
                     source: entry.source,
@@ -773,12 +790,13 @@ impl Renderer {
                 mergeable: family.mergeable(),
             };
             let merges = last_item.is_some_and(|prev| joins(&prev, &item))
-                && (pipeline != BatchPipeline::Mesh || mesh_end == Some(start));
+                && (!matches!(pipeline, BatchPipeline::Mesh | BatchPipeline::PaintMesh)
+                    || mesh_end == Some(start));
             if !merges {
                 batch += 1;
             }
             last_item = Some(item);
-            if pipeline == BatchPipeline::Mesh {
+            if matches!(pipeline, BatchPipeline::Mesh | BatchPipeline::PaintMesh) {
                 mesh_end = Some(start + count);
             }
             let mut start = start;
@@ -931,7 +949,11 @@ impl Renderer {
                     (BatchFamily::GlyphRun, e.count > 0)
                 }
                 StoreRef::Path(_) | StoreRef::Mesh(_) => {
-                    (BatchFamily::Mesh, self.resident_indices(entry.store).1 > 0)
+                    let family = match self.is_painted_path(entry.store) {
+                        true => BatchFamily::PaintMesh,
+                        false => BatchFamily::Mesh,
+                    };
+                    (family, self.resident_indices(entry.store).1 > 0)
                 }
                 StoreRef::Lines(id) => {
                     let e = self.scene_snapshot().lines.get(id).expect("line slot");
@@ -958,7 +980,7 @@ impl Renderer {
                 mergeable: family.mergeable(),
             };
             let mut merges = last_item.is_some_and(|prev| joins(&prev, &item));
-            if family == BatchFamily::Mesh {
+            if matches!(family, BatchFamily::Mesh | BatchFamily::PaintMesh) {
                 let (start, count) = self.resident_indices(entry.store);
                 merges &= mesh_end == Some(start);
                 mesh_end = Some(start + count);
@@ -983,7 +1005,11 @@ impl Renderer {
             StoreRef::Mesh(id) => crate::pool::Owner::Mesh(id.index()),
             _ => return (0, 0),
         };
-        self.resident_meshes().indices_of(owner).unwrap_or((0, 0))
+        match self.is_painted_path(store) {
+            true => self.resident_paint_meshes().indices_of(owner),
+            false => self.resident_meshes().indices_of(owner),
+        }
+        .unwrap_or((0, 0))
     }
 
     /// A dev-only debug overlay dump: the frame's [`FrameStats`] counters

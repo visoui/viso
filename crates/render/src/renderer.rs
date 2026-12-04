@@ -45,13 +45,13 @@ use crate::primitive::{
     AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
     ImageInstance, LayerFilterInstance, LineVertex, MaterialInstance, MaterialLane, MeshPlace,
-    MeshVertex, NativeMaterialRegion, PathCmd, Primitive, ProgramSlot, ProgramTextures,
-    ProjectedInstance, QuadInstance, Rect, RoundMask, ShadowInstance, rgba_array,
+    MeshVertex, NativeMaterialRegion, PaintVertex, PathCmd, Primitive, ProgramSlot,
+    ProgramTextures, ProjectedInstance, QuadInstance, Rect, RoundMask, ShadowInstance, rgba_array,
 };
 use crate::program::{BrushProgram, ProgramError, ProgramTable};
 use crate::raster_mask::{path_bounds, rasterize_path_coverage};
 use crate::scene::ingest::Instance;
-use crate::scene::store::{ClipFillRule, StoreRef};
+use crate::scene::store::{ClipFillRule, PathRamp, StoreRef};
 use crate::scene::{EmitContext, PaintEntry, Scene};
 use crate::transform::{NO_CHAIN, NO_ROUND, Space, TransformUpdate, Transforms};
 use crate::transient::{TargetDesc, TargetId, TargetUsage, TransientTargets};
@@ -360,6 +360,10 @@ pub(crate) enum SegmentKind {
     /// buffer, its unorm16 positions mapped by `place` before the pass's
     /// own. `start`/`count` count indices.
     Lines { place: MeshPlace },
+    /// A run of adjacent gradient-painted paths sharing this segment's clip,
+    /// in the paint vertex and index buffers, sampling `bind_group`'s
+    /// gradient atlas. `start`/`count` count indices.
+    PaintMesh { bind_group: BindGroupId },
     /// One fused color op applied to `bind_group`'s source texture, in the
     /// color-transform buffer: an affine color matrix plus an optional gamma.
     /// `start`/`count` count instances in that buffer.
@@ -406,6 +410,7 @@ impl SegmentKind {
             SegmentKind::AnalyticShadow => BatchFamily::AnalyticShadow,
             SegmentKind::Mesh => BatchFamily::Mesh,
             SegmentKind::Lines { .. } => BatchFamily::Lines,
+            SegmentKind::PaintMesh { .. } => BatchFamily::PaintMesh,
             SegmentKind::ColorTransform { .. } => BatchFamily::ColorTransform,
             SegmentKind::AdvancedBlend { .. } => BatchFamily::AdvancedBlend,
             SegmentKind::Projected { .. } => BatchFamily::Projected,
@@ -433,6 +438,7 @@ impl SegmentKind {
             | SegmentKind::MtsdfRun { bind_group }
             | SegmentKind::CurveRun { bind_group }
             | SegmentKind::Gradient { bind_group }
+            | SegmentKind::PaintMesh { bind_group }
             | SegmentKind::ColorTransform { bind_group }
             | SegmentKind::AdvancedBlend { bind_group }
             | SegmentKind::Projected { bind_group }
@@ -1800,6 +1806,13 @@ pub struct Renderer {
     /// a line mesh lowered from the buffers it was lowered from before
     /// writes nothing, its place a uniform.
     line_meshes: ResidentMeshes<LineVertex>,
+    /// The gradient-painted path pipeline, registered once.
+    paint_pipeline: PipelineId,
+    /// The gradient-painted paths' vertices and indices, resident as the
+    /// meshes' are.
+    paint_meshes: ResidentMeshes<PaintVertex>,
+    /// The part of a gradient-painted path being lowered, its buffer kept.
+    painted_part: crate::primitive::Path,
     /// Cached per-texture bind groups, reused across frames.
     texture_bindings: TextureBindings,
     /// Texture tables images draw through where the backend makes them.
@@ -2797,6 +2810,13 @@ impl Renderer {
             )
             .expect("LineVertex layout matches the line shader schema");
 
+        let paint_pipeline = backend
+            .create_pipeline(
+                &desc(entry(PipelineFamily::PaintMesh), "paint-mesh"),
+                &PaintVertex::LAYOUT,
+            )
+            .expect("PaintVertex layout matches the paint-mesh shader schema");
+
         let gradient_pipeline = backend
             .create_pipeline(
                 &desc(entry(PipelineFamily::Gradient), "gradient"),
@@ -2955,6 +2975,15 @@ impl Renderer {
             meshes: ResidentMeshes::new(),
             line_pipeline,
             line_meshes: ResidentMeshes::lines(),
+            paint_pipeline,
+            paint_meshes: ResidentMeshes::painted(),
+            painted_part: crate::primitive::Path {
+                cmds: Vec::new(),
+                fill: None,
+                stroke: None,
+                shadow: None,
+                paint: crate::primitive::PathPaint::default(),
+            },
             texture_bindings: TextureBindings::default(),
             texture_tables,
             blend_bindings: Vec::with_capacity(4),
@@ -3479,11 +3508,18 @@ impl Renderer {
             return;
         }
         let coverage = self.coverage_paths;
+        // A painted path of one part tessellates as that part, the shape
+        // its outline makes either way.
         fn tessellated(prim: &Primitive, coverage: bool) -> Option<&crate::Path> {
             match prim {
                 Primitive::Path(path)
                     if path.paint.is_solid()
                         && !(coverage && path.fill.is_some() && path.stroke.is_none()) =>
+                {
+                    Some(&**path)
+                }
+                Primitive::Path(path)
+                    if !coverage && path.fill.is_some() != path.stroke.is_some() =>
                 {
                     Some(&**path)
                 }
@@ -3538,10 +3574,12 @@ impl Renderer {
         }
     }
 
-    /// Lower a path a gradient paints: each painted part draws its gradient
-    /// through the part's own coverage ([`Self::mask_gradient`]), each other
-    /// part in its color, the fill under the stroke. A painted part whose
-    /// coverage the mask pages decline draws in its ramp's mean color.
+    /// Lower a path a gradient paints, each part on its own, the fill under
+    /// the stroke: a painted part tessellates and reads its gradient at each
+    /// vertex ([`Self::paint_part`]), or on a backend that fills by scanline
+    /// draws it through the part's coverage ([`Self::mask_gradient`]); any
+    /// other part draws in its color. A painted part whose coverage the mask
+    /// pages decline draws in its ramp's mean color.
     fn lower_painted_path<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -3571,20 +3609,92 @@ impl Renderer {
         };
         if let Some(color) = path.fill {
             let paint = path.paint.fill.as_deref();
-            let painted = paint
-                .is_some_and(|paint| self.mask_gradient(backend, path, None, paint, color.a, ctx));
+            let painted = paint.is_some_and(|paint| match self.coverage_paths {
+                false => self.paint_part(path, None, paint, color.a, ctx),
+                true => self.mask_gradient(backend, path, None, paint, color.a, ctx),
+            });
             if !painted {
                 self.lower_solid_path(backend, &part(true, paint), ctx);
             }
         }
         if let Some(stroke) = path.stroke {
             let paint = path.paint.stroke.as_deref();
-            let painted = paint.is_some_and(|paint| {
-                self.mask_gradient(backend, path, Some(stroke), paint, stroke.color.a, ctx)
+            let painted = paint.is_some_and(|paint| match self.coverage_paths {
+                false => self.paint_part(path, Some(stroke), paint, stroke.color.a, ctx),
+                true => self.mask_gradient(backend, path, Some(stroke), paint, stroke.color.a, ctx),
             });
             if !painted {
                 self.lower_solid_path(backend, &part(false, paint), ctx);
             }
+        }
+    }
+
+    /// Tessellate `path`'s fill, or its outline stroked by `stroke`, painted
+    /// by `paint` with its ramp scaled by `alpha`: each vertex carries where
+    /// it lies in the ramp, the fragment reading the gradient atlas there.
+    /// Its tessellation is kept as a path in its colors keeps one.
+    fn paint_part(
+        &mut self,
+        path: &crate::primitive::Path,
+        stroke: Option<crate::primitive::Stroke>,
+        paint: &crate::primitive::GradientPaint,
+        alpha: f32,
+        ctx: EmitContext,
+    ) -> bool {
+        let (lut_v, lut_epoch) = self.ramp_row(paint);
+        let (map, conic) = paint.ramp_map();
+        let ramp = PathRamp {
+            map,
+            conic,
+            lut_v,
+            lut_epoch,
+            alpha,
+            mode: paint.kind.as_u32()
+                | crate::primitive::extend_as_u32(paint.extend) << 8
+                | dither_store(self.target_format) << 16,
+        };
+        let mut part = std::mem::replace(
+            &mut self.painted_part,
+            crate::primitive::Path {
+                cmds: Vec::new(),
+                fill: None,
+                stroke: None,
+                shadow: None,
+                paint: crate::primitive::PathPaint::default(),
+            },
+        );
+        part.cmds.clear();
+        part.cmds.extend_from_slice(&path.cmds);
+        // The part's shape is all its tessellation reads; its color none.
+        let opaque = crate::primitive::Rgba::new(1.0, 1.0, 1.0, 1.0);
+        part.fill = stroke.is_none().then_some(opaque);
+        part.stroke = stroke.map(|stroke| crate::primitive::Stroke {
+            color: opaque,
+            ..stroke
+        });
+        self.scene.ingest_painted_path(
+            &part,
+            ramp,
+            self.scale,
+            ctx,
+            crate::scene::bounds::Bounds::default(),
+        );
+        self.painted_part = part;
+        true
+    }
+
+    /// The row of the gradient atlas holding `paint`'s ramp, and the atlas
+    /// generation it was baked in.
+    fn ramp_row(&mut self, paint: &crate::primitive::GradientPaint) -> (f32, u32) {
+        let (stops, interp, extend) = (&paint.stops, paint.interp, paint.extend);
+        match self.gradient_lut.alloc_ramp(stops, interp, extend) {
+            LutAlloc::Row { v, epoch } => (v, epoch),
+            // The atlas wiped and re-based on overflow; the retry lands in
+            // the freshly cleared atlas.
+            LutAlloc::Overflow => match self.gradient_lut.alloc_ramp(stops, interp, extend) {
+                LutAlloc::Row { v, epoch } => (v, epoch),
+                LutAlloc::Overflow => (0.0, u32::MAX),
+            },
         }
     }
 
@@ -4875,7 +4985,8 @@ impl Renderer {
             + self
                 .meshes
                 .finish(backend, self.scene.paths.len(), self.scene.meshes.len())
-            + self.line_meshes.finish(backend, 0, self.scene.lines.len());
+            + self.line_meshes.finish(backend, 0, self.scene.lines.len())
+            + self.paint_meshes.finish(backend, self.scene.paths.len(), 0);
         let (program_ranges, program_bytes) = self.programs.sync(backend);
         self.uploaded_ranges += program_ranges;
 
@@ -4900,6 +5011,7 @@ impl Renderer {
             + self.layer_filter_pool.last_upload_bytes()
             + self.meshes.last_upload_bytes()
             + self.line_meshes.last_upload_bytes()
+            + self.paint_meshes.last_upload_bytes()
             + program_bytes;
     }
 
@@ -4974,6 +5086,7 @@ impl Renderer {
         self.material_scratch.clear();
         self.meshes.begin();
         self.line_meshes.begin();
+        self.paint_meshes.begin();
         self.programs.begin_lowering();
         self.segments.clear();
         self.segment_entries.clear();
@@ -5615,7 +5728,19 @@ impl Renderer {
             StoreRef::Path(id) => {
                 let (start, count) = self.place_path(backend, id, target, origin);
                 placed = Some(start);
-                self.push_mesh_segment(start, count, clip, target, space, region);
+                match self.painted_bind_group(backend, id) {
+                    None => self.push_mesh_segment(start, count, clip, target, space, region),
+                    Some(bind_group) if count > 0 => self.merge_or_push(Segment {
+                        kind: SegmentKind::PaintMesh { bind_group },
+                        start,
+                        count,
+                        clip,
+                        target,
+                        space,
+                        cover: region,
+                    }),
+                    Some(_) => {}
+                }
             }
             StoreRef::Mesh(id) => {
                 let (start, count) = self.place_mesh(backend, id, target, origin);
@@ -5744,6 +5869,16 @@ impl Renderer {
         origin: [f32; 2],
     ) -> (u32, u32) {
         let e = self.scene.paths.get(id).expect("path slot");
+        let owner = Owner::Path(id.index());
+        if let Some(ramp) = e.paint.ramp {
+            if target.capture().is_none() {
+                self.meshes.forget(owner);
+            }
+            return self.place_painted_path(backend, id, ramp, target, origin);
+        }
+        if target.capture().is_none() {
+            self.paint_meshes.forget(owner);
+        }
         // Color and place the retained colorless geometry here at
         // lowering: apply the per-primitive transform to position and
         // the per-primitive paint to color, producing the frozen
@@ -5807,6 +5942,77 @@ impl Renderer {
             },
             |indices, base| geo.indices.write_offset(indices, base),
         )
+    }
+
+    /// Lay path `id`'s tessellation, placed, in the paint buffers for pass
+    /// `target` drawn from `origin`, each vertex's place in `ramp` taken
+    /// where it lands, as [`place_path`](Self::place_path) lays one in its
+    /// colors.
+    fn place_painted_path<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: crate::scene::ids::PathId,
+        ramp: PathRamp,
+        target: PassTarget,
+        origin: [f32; 2],
+    ) -> (u32, u32) {
+        let e = self.scene.paths.get(id).expect("path slot");
+        let geo = &e.geometry;
+        let [ox, oy] = e.xform.offset;
+        let scale = e.xform.scale;
+        let px = 1.0 / self.scale.max(1e-6);
+        let alpha = ramp.alpha * e.paint.opacity;
+        let lowered = Lowered::new(
+            e.revision,
+            ramp.map.into_iter().chain(ramp.conic).chain([
+                ramp.lut_v,
+                alpha,
+                f32::from_bits(ramp.mode),
+                ox,
+                oy,
+                scale,
+                origin[0],
+                origin[1],
+                px,
+            ]),
+        );
+        self.paint_meshes.place(
+            backend,
+            Owner::Path(id.index()),
+            target.capture(),
+            lowered,
+            (geo.verts.len(), geo.indices.len()),
+            |out| {
+                for (o, v) in out.iter_mut().zip(&geo.verts) {
+                    let at = [v.pos[0] * scale + ox, v.pos[1] * scale + oy];
+                    let extrude = [v.dir[0] * px, v.dir[1] * px];
+                    // The ramp is affine in position, so its place at each
+                    // corner, where the fringe moves it, interpolates exactly.
+                    *o = PaintVertex {
+                        pos: [at[0] - origin[0], at[1] - origin[1]],
+                        edge: v.edge,
+                        extrude,
+                        ramp: ramp.at([at[0] + extrude[0], at[1] + extrude[1]]),
+                        conic: ramp.conic,
+                        lut_v: ramp.lut_v,
+                        alpha,
+                        mode: ramp.mode,
+                    };
+                }
+            },
+            |indices, base| geo.indices.write_offset(indices, base),
+        )
+    }
+
+    /// The gradient atlas's bind group, for a path a gradient paints.
+    fn painted_bind_group<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        id: crate::scene::ids::PathId,
+    ) -> Option<BindGroupId> {
+        self.scene.paths.get(id)?.paint.ramp?;
+        let lut = self.gradient_lut.texture();
+        Some(self.bind_group_for(backend, lut, self.sampler))
     }
 
     /// Lay mesh `id`'s vertices and indices in their resident buffers for
@@ -5989,6 +6195,7 @@ impl Renderer {
             self.layer_filter_pool.bytes(),
             self.meshes.bytes(),
             self.line_meshes.bytes(),
+            self.paint_meshes.bytes(),
         ];
         let programs = self.programs.buffer_bytes();
         let transient = self.transient.stats();
@@ -6168,6 +6375,24 @@ impl Renderer {
         &self.meshes
     }
 
+    /// The gradient-painted paths' resident buffers, for introspection.
+    pub(crate) fn resident_paint_meshes(&self) -> &ResidentMeshes<PaintVertex> {
+        &self.paint_meshes
+    }
+
+    /// Whether `store` is a path a gradient paints, drawn from the paint
+    /// buffers.
+    pub(crate) fn is_painted_path(&self, store: StoreRef) -> bool {
+        match store {
+            StoreRef::Path(id) => self
+                .scene
+                .paths
+                .get(id)
+                .is_some_and(|e| e.paint.ramp.is_some()),
+            _ => false,
+        }
+    }
+
     /// The retained scene, for the cold-path primitive introspection surface
     /// ([`inspect_primitives`](Self::inspect_primitives)). Read in the same
     /// window as [`frame_stats`](Self::frame_stats): the paint-order record
@@ -6229,6 +6454,10 @@ impl Renderer {
                 let e = self.scene.gradients.get(id).expect("gradient slot");
                 Some(SampledSource::Covered(e.texture, e.cover))
             }
+            StoreRef::Path(_) if self.is_painted_path(store) => Some(SampledSource::Texture(
+                self.gradient_lut.texture(),
+                SamplerDesc::LINEAR_CLAMP,
+            )),
             StoreRef::GlyphRun(run) => {
                 let e = self.scene.glyph_runs.run(run).expect("glyph run slot");
                 Some(SampledSource::Texture(e.atlas, SamplerDesc::LINEAR_CLAMP))
@@ -6342,6 +6571,11 @@ impl Renderer {
         self.line_pipeline
     }
 
+    /// The gradient-painted path pipeline's id.
+    pub(crate) fn paint_pipeline_id(&self) -> PipelineId {
+        self.paint_pipeline
+    }
+
     /// The Gradient pipeline handle, for batch introspection.
     pub(crate) fn gradient_pipeline_id(&self) -> PipelineId {
         self.gradient_pipeline
@@ -6402,8 +6636,10 @@ impl Renderer {
             // Segments join only over consecutive instances or indices: a path
             // or mesh draws from where it lies resident, which need not follow
             // the last.
-            if matches!(segment.kind, SegmentKind::Mesh | SegmentKind::Lines { .. })
-                && prev.start + prev.count != segment.start
+            if matches!(
+                segment.kind,
+                SegmentKind::Mesh | SegmentKind::Lines { .. } | SegmentKind::PaintMesh { .. }
+            ) && prev.start + prev.count != segment.start
             {
                 return false;
             }
@@ -8584,6 +8820,29 @@ impl Renderer {
                     // The mesh draw reads its per-vertex buffer at index 0 and has
                     // no per-instance data; the instance buffer is unused (the
                     // vertex buffer is passed only to fill the field).
+                    instance_buffer: vertex_buffer,
+                    instance_offset: 0,
+                    uniforms,
+                    scissor,
+                }
+            }
+            SegmentKind::PaintMesh { bind_group } => {
+                let vertex_buffer = self
+                    .paint_meshes
+                    .vertex_buffer()
+                    .expect("paint vertex buffer exists when a paint segment references it");
+                DrawCommand {
+                    pipeline: self.paint_pipeline,
+                    bind_group: Some(bind_group),
+                    geometry: Geometry::IndexedMesh {
+                        vertex_buffer,
+                        index_buffer: self.paint_meshes.index_buffer().expect(
+                            "paint index buffer exists when a paint segment references it",
+                        ),
+                        index_format: IndexFormat::U32,
+                        index_offset: seg.start,
+                        index_count: seg.count,
+                    },
                     instance_buffer: vertex_buffer,
                     instance_offset: 0,
                     uniforms,

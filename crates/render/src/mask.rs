@@ -690,7 +690,7 @@ mod tests {
     #[test]
     fn an_evicted_slot_is_reused_in_place() {
         let mut cache = MaskCache::new(64, 64);
-        let mut sized = |rev| {
+        let sized = |rev| {
             let mut r = request(MaskKind::Path, false, rev);
             r.roi = roi(32.0, 64.0);
             r
@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn scattered_pages_are_packed_anew() {
         let mut cache = MaskCache::new(64, 256);
-        let mut sized = |rev, edge| {
+        let sized = |rev, edge| {
             let mut r = request(MaskKind::Path, false, rev);
             r.roi = roi(edge, edge);
             r

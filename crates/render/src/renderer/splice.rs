@@ -137,7 +137,10 @@ fn target_of(pass: Option<u32>) -> PassTarget {
 /// scratch, where a splice leaves the slots it no longer draws: a mesh's
 /// lie in its resident buffers, which count their own.
 fn draws_scratch(kind: SegmentKind) -> bool {
-    !matches!(kind, SegmentKind::Mesh | SegmentKind::Lines { .. })
+    !matches!(
+        kind,
+        SegmentKind::Mesh | SegmentKind::Lines { .. } | SegmentKind::PaintMesh { .. }
+    )
 }
 
 /// One run of a stream a splice rewrote: the `inserted` primitives from `at`
@@ -247,6 +250,7 @@ impl Renderer {
         if in_place {
             self.meshes.begin_in_place();
             self.line_meshes.begin_in_place();
+            self.paint_meshes.begin_in_place();
         }
         self.scene.ingest_stats.dirty_primitives = 0;
         self.scene.ingest_stats.path_tessellations = 0;
@@ -318,6 +322,8 @@ impl Renderer {
             );
             self.meshes.splice_slots(false, m.at, m.removed, m.added);
             self.meshes.splice_slots(true, p.at, p.removed, p.added);
+            self.paint_meshes
+                .splice_slots(true, p.at, p.removed, p.added);
             self.line_meshes
                 .splice_slots(false, l.at, l.removed, l.added);
             in_place = in_place
@@ -350,9 +356,11 @@ impl Renderer {
             self.finish_leaf_lowering();
             let (paths, count) = (self.scene.paths.len(), self.scene.meshes.len());
             self.uploaded_ranges += self.meshes.finish(backend, paths, count)
-                + self.line_meshes.finish(backend, 0, self.scene.lines.len());
-            self.gpu_upload_bytes +=
-                self.meshes.last_upload_bytes() + self.line_meshes.last_upload_bytes();
+                + self.line_meshes.finish(backend, 0, self.scene.lines.len())
+                + self.paint_meshes.finish(backend, paths, 0);
+            self.gpu_upload_bytes += self.meshes.last_upload_bytes()
+                + self.line_meshes.last_upload_bytes()
+                + self.paint_meshes.last_upload_bytes();
         } else {
             self.culled_this_frame = 0;
             self.program_draws_dropped = 0;
@@ -369,6 +377,7 @@ impl Renderer {
         let live = self.tails().iter().sum::<usize>() - self.holes;
         !self.meshes.wants_compacting()
             && !self.line_meshes.wants_compacting()
+            && !self.paint_meshes.wants_compacting()
             && self.segment_entries.len() == self.segments.len()
             && self.fragments < FRAGMENTS
             && self.holes <= live / 2

@@ -480,6 +480,24 @@ impl Scene {
         self.record(StoreRef::Path(slot), context, bounds)
     }
 
+    /// Ingest `path` painted by `ramp`, as [`ingest_path`](Self::ingest_path)
+    /// ingests one in its colors.
+    pub fn ingest_painted_path(
+        &mut self,
+        path: &Path,
+        ramp: crate::scene::store::PathRamp,
+        device_scale: f32,
+        context: EmitContext,
+        bounds: Bounds,
+    ) -> PrimitiveId {
+        let (slot, dirty) = self.paths.ingest_painted(path, Some(ramp), device_scale);
+        if dirty.geometry || dirty.appended {
+            self.ingest_stats.path_tessellations += 1;
+        }
+        self.apply_planes(dirty);
+        self.record(StoreRef::Path(slot), context, bounds)
+    }
+
     /// Ingest a caller-supplied mesh: diff vertices/indices, bump the moved
     /// planes, record its slot.
     pub fn ingest_mesh(

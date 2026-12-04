@@ -208,8 +208,9 @@ impl Renderer {
         self.begin_leaf_lowering(backend, false);
         let mut slots = std::mem::take(&mut self.edit_slots);
         slots.clear();
-        // Whether the meshes' and the line meshes' buffers were rewritten.
-        let mut meshes = [false; 2];
+        // Whether the meshes', the line meshes' and the painted paths'
+        // buffers were rewritten.
+        let mut meshes = [false; 3];
         // The segment the last cover grown was in.
         let mut segment = 0;
         let lazy = edits.len() >= LAZY_KEYS;
@@ -339,6 +340,10 @@ impl Renderer {
         if meshes[1] {
             writes += self.line_meshes.finish(backend, 0, self.scene.lines.len());
             bytes += self.line_meshes.last_upload_bytes();
+        }
+        if meshes[2] {
+            writes += self.paint_meshes.finish(backend, self.scene.paths.len(), 0);
+            bytes += self.paint_meshes.last_upload_bytes();
         }
         self.finish_leaf_lowering();
         self.uploaded_ranges = writes;
@@ -839,22 +844,24 @@ impl Renderer {
         &mut self,
         backend: &mut B,
         index: usize,
-        opened: &mut [bool; 2],
+        opened: &mut [bool; 3],
     ) -> bool {
         let entry = self.scene.paint_order[index];
-        let lines = match entry.store {
-            StoreRef::Mesh(_) | StoreRef::Path(_) => false,
-            StoreRef::Lines(_) => true,
+        let pool = match entry.store {
+            StoreRef::Path(_) if self.is_painted_path(entry.store) => 2,
+            StoreRef::Mesh(_) | StoreRef::Path(_) => 0,
+            StoreRef::Lines(_) => 1,
             _ => return false,
         };
         // One its pass culled draws nothing to rewrite.
         if self.lowered[index] == NOT_LOWERED {
             return true;
         }
-        if !std::mem::replace(&mut opened[usize::from(lines)], true) {
-            match lines {
-                false => self.meshes.begin_in_place(),
-                true => self.line_meshes.begin_in_place(),
+        if !std::mem::replace(&mut opened[pool], true) {
+            match pool {
+                0 => self.meshes.begin_in_place(),
+                1 => self.line_meshes.begin_in_place(),
+                _ => self.paint_meshes.begin_in_place(),
             }
         }
         let target = match entry.context.offscreen {

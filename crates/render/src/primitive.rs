@@ -701,7 +701,7 @@ pub enum GradientKind {
 impl GradientKind {
     /// The `u32` the [`GradientInstance`] carries (0=linear, 1=radial,
     /// 2=sweep) — the shader/headless dispatch code.
-    const fn as_u32(self) -> u32 {
+    pub(crate) const fn as_u32(self) -> u32 {
         match self {
             GradientKind::Linear => 0,
             GradientKind::Radial => 1,
@@ -829,7 +829,7 @@ impl Gradient {
 
 /// The `u32` an [`ExtendMode`] maps to in the [`GradientInstance`] wire contract
 /// (0=clamp, 1=repeat, 2=mirror) — the shader/headless dispatch code.
-const fn extend_as_u32(mode: ExtendMode) -> u32 {
+pub(crate) const fn extend_as_u32(mode: ExtendMode) -> u32 {
     match mode {
         ExtendMode::Clamp => 0,
         ExtendMode::Repeat => 1,
@@ -2690,6 +2690,38 @@ impl GradientPaint {
         }
     }
 
+    /// Where each point lies in this paint's ramp, as the affine map
+    /// `[a, b, c, d, e, f]` taking `(x, y)` to `(a·x + c·y + e, b·x + d·y + f)`,
+    /// and the ramp's constants: a radial ramp's start circle, a sweep's
+    /// start angle.
+    pub(crate) fn ramp_map(&self) -> ([f32; 6], [f32; 2]) {
+        let (x0, y0) = (self.p0.x, self.p0.y);
+        match self.kind {
+            GradientKind::Linear => {
+                let (dx, dy) = (self.p1.x - x0, self.p1.y - y0);
+                let len2 = (dx * dx + dy * dy).max(1e-12);
+                let (ax, ay) = (dx / len2, dy / len2);
+                ([ax, 0.0, ay, 0.0, -(ax * x0 + ay * y0), 0.0], [0.0; 2])
+            }
+            GradientKind::Radial => {
+                let (points, f) = radial_lanes(self.p0, self.p1.x, self.radial.as_ref());
+                let (ox, oy) = (points[0], points[1]);
+                (
+                    [
+                        f[0],
+                        f[1],
+                        f[2],
+                        f[3],
+                        -(f[0] * ox + f[2] * oy),
+                        -(f[1] * ox + f[3] * oy),
+                    ],
+                    [points[2], points[3]],
+                )
+            }
+            GradientKind::Sweep => ([1.0, 0.0, 0.0, 1.0, -x0, -y0], [self.p1.x, 0.0]),
+        }
+    }
+
     /// This paint's instance lanes put on `inst`, the instance of
     /// [`over`](Self::over): a radial ramp's start circle and ellipse.
     pub(crate) fn shape(&self, inst: &mut GradientInstance) {
@@ -4073,6 +4105,31 @@ impl MeshVertex {
             extrude: [0.0, 0.0],
         }
     }
+}
+
+/// A vertex of a path a gradient paints, 48 bytes: where it lies, its
+/// coverage weight and screen offset as a [`MeshVertex`] has them, its place
+/// in the ramp, and the ramp's constants, the same at every vertex of a draw.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
+pub(crate) struct PaintVertex {
+    /// Position in points, top-left origin.
+    pub pos: [f32; 2],
+    /// Coverage-AA weight (`1` interior, `0` fringe; clamped per fragment).
+    pub edge: f32,
+    /// Screen offset in points, turned but never scaled by the draw's place.
+    pub extrude: [f32; 2],
+    /// The place in the ramp: a linear ramp's parameter in `x`, else the
+    /// point the radial or sweep ramp is read at.
+    pub ramp: [f32; 2],
+    /// A radial ramp's start circle `(d, r0)`, or a sweep's start angle.
+    pub conic: [f32; 2],
+    /// The ramp's row in the gradient atlas.
+    pub lut_v: f32,
+    /// The alpha the ramp is scaled by.
+    pub alpha: f32,
+    /// The kind, the extend, then how the target stores color, a byte each.
+    pub mode: u32,
 }
 
 /// A vertex of a [`LineMesh`], 24 bytes, its fields packed as the line

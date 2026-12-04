@@ -111,7 +111,14 @@ impl Scene {
                         None => key.word(u64::MAX),
                     };
                 }
-                key
+                match e.paint.ramp {
+                    Some(ramp) => key
+                        .f32s(&ramp.map)
+                        .f32s(&ramp.conic)
+                        .f32s(&[ramp.lut_v, ramp.alpha])
+                        .word(u64::from(ramp.mode) << 32 | u64::from(ramp.lut_epoch)),
+                    None => key,
+                }
             }),
             StoreRef::Mesh(id) => self.meshes.get(id).map(|e| {
                 extent = e.spread.map(|s| s.placed(e.place));

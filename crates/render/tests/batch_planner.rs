@@ -38,6 +38,7 @@ fn pipeline_family(pipeline: BatchPipeline) -> BatchFamily {
         BatchPipeline::CurveRun => BatchFamily::CurveRun,
         BatchPipeline::Mesh => BatchFamily::Mesh,
         BatchPipeline::Lines => BatchFamily::Lines,
+        BatchPipeline::PaintMesh => BatchFamily::PaintMesh,
         BatchPipeline::Gradient => BatchFamily::Gradient,
         BatchPipeline::AnalyticShadow => BatchFamily::AnalyticShadow,
         BatchPipeline::ColorTransform => BatchFamily::ColorTransform,
