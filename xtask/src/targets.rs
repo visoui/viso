@@ -93,12 +93,33 @@ fn clippy(target: &str, host: bool) -> bool {
         }
     }
     cargo.args(["--", "-D", "warnings"]);
+    if target.contains("android")
+        && let Some(sdk) = android_sdk()
+    {
+        // The build scripts that compile Java find `android.jar` through it.
+        cargo.env("ANDROID_HOME", sdk);
+    }
     // `thread_local!` expands differently on emulated-TLS targets, and this lint
     // then flags initializers that are already `const`.
     if target == "armv7-linux-androideabi" {
         cargo.args(["-A", "clippy::missing_const_for_thread_local"]);
     }
     cargo.status().is_ok_and(|status| status.success())
+}
+
+/// The Android SDK to point the build at when neither `ANDROID_HOME` nor
+/// `ANDROID_SDK_ROOT` is set: the one `viso android use` installs under
+/// `$VISO_HOME` (`~/.viso`).
+fn android_sdk() -> Option<std::path::PathBuf> {
+    let set = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    if set("ANDROID_HOME").is_some() || set("ANDROID_SDK_ROOT").is_some() {
+        return None;
+    }
+    let home = set("VISO_HOME").map(std::path::PathBuf::from).or_else(|| {
+        set(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(|home| std::path::PathBuf::from(home).join(".viso"))
+    })?;
+    Some(home.join("android/sdk")).filter(|sdk| sdk.join("platforms").is_dir())
 }
 
 fn host_triple() -> Option<String> {
