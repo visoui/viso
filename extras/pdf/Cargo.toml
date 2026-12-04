@@ -21,7 +21,7 @@ miniz_oxide = { workspace = true }
 # it does not: their outlines, metrics and maps.
 ttf-parser = { workspace = true }
 # The hashes of the standard security handler's AES-256 revisions.
-sha2 = "0.11"
+sha2 = { workspace = true }
 
 
 [dev-dependencies]

@@ -36,7 +36,7 @@ viso-lexer = { workspace = true }
 icu_normalizer = { workspace = true }
 # Message catalogs: `i18n/<locale>.toml` files, their BCP 47 locale tags and
 # the CLDR fallback chain a translation leaves untranslated messages to.
-toml_edit = { workspace = true }
+toml_edit = { workspace = true, default-features = true }
 icu_locale_core = { workspace = true }
 icu_locale_fallback = { workspace = true }
 
@@ -52,7 +52,7 @@ viso-game = { path = "../../extras/game/sim" }
 viso-game-view = { path = "../../extras/game/view" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.8.2"
+criterion = { workspace = true }
 
 # The codec on the payloads the compiler's outputs are carried in: the dev
 # link's patches and profile frames, the AOT package, a compiled game's

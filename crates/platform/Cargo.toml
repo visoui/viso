@@ -63,20 +63,20 @@ miniz_oxide = { workspace = true }
 # backend below (on Linux, with the desktop backends). iOS and the Web run
 # Viso's own adapters and link none of it.
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "android"))'.dependencies]
-accesskit = "0.25"
+accesskit = { workspace = true }
 
 # Apple targets: `poll(2)` and the kqueue loop sources wait on.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 # macOS: AppKit via objc2.
 [target.'cfg(target_os = "macos")'.dependencies]
-accesskit_macos = "0.27"
+accesskit_macos = { workspace = true }
 # The display link that beats each window's frames (macOS 14+).
-objc2-quartz-core = "0.3"
-block2 = "0.6"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = [
+objc2-quartz-core = { workspace = true }
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, default-features = true, features = [
     "NSDate",
     "NSString",
     "NSArray",
@@ -93,7 +93,7 @@ objc2-foundation = { version = "0.3", features = [
     "NSDictionary",
     "NSUserDefaults",
 ] }
-objc2-app-kit = { version = "0.3", features = [
+objc2-app-kit = { workspace = true, default-features = true, features = [
     "NSApplication",
     "NSWindow",
     "NSView",
@@ -135,28 +135,28 @@ objc2-app-kit = { version = "0.3", features = [
 # iOS / iPadOS: UIKit via objc2 (default features: every class the backend
 # names is in the default set).
 [target.'cfg(target_os = "ios")'.dependencies]
-block2 = "0.6"
-objc2 = "0.6"
-objc2-foundation = "0.3"
-objc2-ui-kit = "0.3"
-objc2-quartz-core = "0.3"
-objc2-core-foundation = "0.3"
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, default-features = true }
+objc2-ui-kit = { workspace = true, default-features = true }
+objc2-quartz-core = { workspace = true }
+objc2-core-foundation = { workspace = true, default-features = true }
 
 # Android: JNI into the `dev.viso` Java shell, NDK entry points by hand;
 # `ndk-context` names the VM and activity to crates outside the framework.
 [target.'cfg(target_os = "android")'.dependencies]
-accesskit_android = { version = "0.9", features = ["embedded-dex"] }
-jni-sys = "0.4"
-libc = "0.2"
-ndk-context = "0.1"
+accesskit_android = { workspace = true, features = ["embedded-dex"] }
+jni-sys = { workspace = true }
+libc = { workspace = true }
+ndk-context = { workspace = true }
 
 # Web: the page clock (`performance.now`) behind `time::Instant`, and the DOM
 # bindings the web backend drives.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = [
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = [
     "AddEventListenerOptions",
     "Blob",
     "BlobPropertyBag",
@@ -210,12 +210,12 @@ web-sys = { version = "0.3", features = [
 
 # Windows: Win32 via the windows crate.
 [target.'cfg(target_os = "windows")'.dependencies]
-accesskit_windows = "0.35"
-windows-core = "0.101"
+accesskit_windows = { workspace = true }
+windows-core = { workspace = true }
 # Racing wheels' force effects: the vector and the loads' operations.
-windows-future = { version = "0.101", default-features = false }
-windows-numerics = { version = "0.101", default-features = false }
-windows = { version = "0.101", features = [
+windows-future = { workspace = true }
+windows-numerics = { workspace = true }
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
@@ -267,7 +267,7 @@ windows = { version = "0.101", features = [
 # speak D-Bus through Viso's own client (`dbus`), no crate. A KMS-only build
 # links none of the desktop stack.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
-x11rb = { version = "0.14", optional = true, features = [
+x11rb = { workspace = true, optional = true, features = [
     "allow-unsafe-code",
     "dl-libxcb",
     "cursor",
@@ -277,13 +277,13 @@ x11rb = { version = "0.14", optional = true, features = [
     "xinput",
     "xkb",
 ] }
-xim = { version = "0.6", optional = true, default-features = false, features = ["x11rb-client", "x11rb-xcb"] }
-xkbcommon-dl = "0.4"
-wayland-client = { version = "0.31", optional = true }
-wayland-backend = { version = "0.3", optional = true, features = ["client_system", "dlopen"] }
-wayland-protocols = { version = "0.32", optional = true, features = ["client", "staging", "unstable"] }
-wayland-cursor = { version = "0.31", optional = true }
-libc = "0.2"
+xim = { workspace = true, optional = true, features = ["x11rb-client", "x11rb-xcb"] }
+xkbcommon-dl = { workspace = true }
+wayland-client = { workspace = true, optional = true }
+wayland-backend = { workspace = true, optional = true, features = ["client_system", "dlopen"] }
+wayland-protocols = { workspace = true, optional = true, features = ["client", "staging", "unstable"] }
+wayland-cursor = { workspace = true, optional = true }
+libc = { workspace = true }
 
 [lints]
 workspace = true

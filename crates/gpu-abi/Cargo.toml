@@ -14,7 +14,7 @@ homepage.workspace = true
 # backend; `viso-gpu` re-exports it and implements it per backend.
 [dependencies]
 # Typed bitflags for resource-usage descriptors (BufferUsage).
-bitflags = "2"
+bitflags = { workspace = true }
 
 [lints]
 workspace = true

@@ -17,19 +17,19 @@ homepage.workspace = true
 
 # macOS and iOS: NSWorkspace / UIApplication, and the feedback generators.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = "0.3"
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, default-features = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = "0.3"
+objc2-app-kit = { workspace = true, default-features = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-block2 = "0.6"
-objc2-ui-kit = { version = "0.3", features = ["block2"] }
+block2 = { workspace = true }
+objc2-ui-kit = { workspace = true, default-features = true, features = ["block2"] }
 
 # Windows: `ShellExecute`.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.101", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -44,15 +44,15 @@ viso-platform = { workspace = true, optional = true, default-features = false }
 # Android: JNI into the `dev.viso.services` Java class the app's APK
 # carries, reached through the activity the platform backend holds.
 [target.'cfg(target_os = "android")'.dependencies]
-jni-sys = "0.4"
+jni-sys = { workspace = true }
 viso-platform = { workspace = true }
 
 # Web: `window.open`, `navigator.vibrate`, and `localStorage` for app
 # data.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = [
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = [
     "DomException",
     "Navigator",
     "Storage",

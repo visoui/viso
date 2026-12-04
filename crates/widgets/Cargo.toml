@@ -21,7 +21,7 @@ pulldown-cmark = { workspace = true }
 # facade or render dev-dep is needed and no dependency edge is added.
 # Native measurements: criterion does not build for wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.8.2"
+criterion = { workspace = true }
 
 [[bench]]
 name = "view_build"

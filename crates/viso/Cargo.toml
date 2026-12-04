@@ -49,17 +49,17 @@ viso-macros = { workspace = true }
 # the provider drops CoreFoundation objects without manual CFRelease.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2-core-text = { workspace = true }
-objc2-core-foundation = { workspace = true }
+objc2-core-foundation = { workspace = true, default-features = true }
 objc2-core-graphics = { workspace = true }
 
 # Windows system-font provider: DirectWrite's system collection and fallback.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.101", features = [
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectWrite",
 ] }
 # `#[implement]` (the fallback's text source) expands to `windows_core` paths.
-windows-core = "0.101"
+windows-core = { workspace = true }
 
 # The targets whose backend may draw with SPIR-V: the view macros pack it.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -68,7 +68,7 @@ viso-ui-macros = { workspace = true, features = ["spirv"] }
 # Linux / BSD and Android system-font providers load `libfontconfig` /
 # `libandroid` at runtime through `dlopen`.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [features]
 default = ["desktop", "native-vulkan", "rasterizer", "complex-line-break", "avif", "dates"]
@@ -170,18 +170,18 @@ viso-shader = { workspace = true }
 ttf-parser = { workspace = true }
 rustybuzz = { workspace = true }
 # The DSL macros' diagnostics are checked against the spans rustc reports.
-trybuild = "1"
+trybuild = { workspace = true }
 # The reference WGSL front end + validator: checks the WGSL shader programs
 # lower to and reflects their uniform and instance layouts.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
 
 # Web: the WebGPU device opens asynchronously before the scheduler starts.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen-futures = "0.4"
+wasm-bindgen-futures = { workspace = true }
 # A dev build in a browser reaches `viso run` over a WebSocket.
-wasm-bindgen = { version = "0.2", optional = true }
-js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", optional = true, features = [
+wasm-bindgen = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
     "BinaryType",
     "CloseEvent",
     "Location",
@@ -193,12 +193,12 @@ web-sys = { version = "0.3", optional = true, features = [
 
 # Native measurements: criterion does not build for wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.8.2"
+criterion = { workspace = true }
 
 # IOSurfaces a scripted player hands over, adopted by the Metal backend.
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]
-objc2-core-foundation = { version = "0.3", features = ["CFDictionary", "CFNumber", "CFString"] }
-objc2-io-surface = { version = "0.3", default-features = false, features = [
+objc2-core-foundation = { workspace = true, default-features = true, features = ["CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = { workspace = true, features = [
     "std",
     "objc2",
     "objc2-core-foundation",

@@ -24,7 +24,7 @@ viso-spirv = { workspace = true }
 [dev-dependencies]
 # The reference WGSL front end + validator: checks every emitted WGSL module.
 # Test-only; never linked into a build.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
 
 [lints]
 workspace = true

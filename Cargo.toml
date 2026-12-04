@@ -269,11 +269,86 @@ brotli-decompressor = { version = "6.4", default-features = false, features = ["
 # a face that covers a sample string and reassembling its sfnt tables for
 # ttf-parser/rustybuzz. Only linked on macOS via a target-gated dependency.
 objc2-core-text = "0.3"
-objc2-core-foundation = "0.3"
+objc2-core-foundation = { version = "0.3", default-features = false }
 objc2-core-graphics = "0.3"
 # CommonMark + GFM parsing for the Markdown widget: a pull parser emitting
 # events with source offsets, without its HTML renderer.
 pulldown-cmark = { version = "0.13", default-features = false }
+
+# One version of each for the whole workspace: a member names its features
+# and whether it is optional, never its version.
+
+# Apple: Objective-C, its blocks and the frameworks.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false }
+objc2-av-foundation = { version = "0.3", default-features = false }
+objc2-core-media = { version = "0.3", default-features = false }
+objc2-core-video = { version = "0.3", default-features = false }
+objc2-foundation = { version = "0.3", default-features = false }
+objc2-io-surface = { version = "0.3", default-features = false }
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+objc2-ui-kit = { version = "0.3", default-features = false }
+objc2-web-kit = { version = "0.3", default-features = false }
+
+# Windows, at the version accesskit_windows and webview2-com are built on, so a
+# build links one.
+windows = "0.62"
+windows-core = "0.62"
+windows-future = { version = "0.3", default-features = false }
+windows-numerics = { version = "0.3", default-features = false }
+windows-sys = "0.61"
+webview2-com = "0.39"
+
+# Android, Linux and the web.
+jni-sys = "0.4"
+ndk-context = "0.1"
+android-build = "0.1.4"
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-cursor = "0.31"
+wayland-protocols = "0.32"
+x11rb = "0.13"
+xim = { version = "0.5", default-features = false }
+xkbcommon-dl = "0.4"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = "0.3"
+
+# Accessibility trees per platform.
+accesskit = "0.25"
+accesskit_android = "0.9"
+accesskit_macos = "0.27"
+accesskit_windows = "0.35"
+
+# GPU: Vulkan bindings, run-time loading (at the version ash and Wayland's
+# dlib load through) and shader translation.
+ash = "0.38"
+libloading = "0.8"
+naga = "30"
+naga-types = "30"
+
+# The rest: system calls, flags, hashes, compression, text encodings, the CLI
+# and the macros.
+libc = "0.2"
+bitflags = "2"
+sha1 = "0.11"
+sha2 = "0.11"
+brotli = { version = "9", default-features = false }
+flate2 = "1"
+encoding_rs = "0.8"
+clap = { version = "4.6", default-features = false }
+clap_complete = { version = "4.6", default-features = false }
+proc-macro2 = "1"
+quote = "1"
+syn = "3"
+
+# Tests and benches only.
+criterion = "0.7"
+trybuild = "1"
+wasm-bindgen-test = "0.3"
 
 [profile.release]
 lto = "thin"

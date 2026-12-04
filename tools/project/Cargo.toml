@@ -23,15 +23,15 @@ homepage.workspace = true
 # every resolved value must be able to point at the line it came from, which is
 # what `viso config show` reports. `default-features`
 # stays on for `parse`/`display`; no serde is pulled in.
-toml_edit = "0.25"
+toml_edit = { workspace = true }
 
 # Whether a lock's holder is still running: `kill(pid, 0)` and the host's name
 # on Unix, `OpenProcess` on Windows.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

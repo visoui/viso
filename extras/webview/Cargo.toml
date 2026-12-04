@@ -12,7 +12,7 @@ homepage.workspace = true
 
 # Android: the Java half compiled into a dex the crate embeds.
 [build-dependencies]
-android-build = "0.1.4"
+android-build = { workspace = true }
 
 [dependencies]
 # The glyph rasterizer draws the platform's fonts, which any build drawing
@@ -22,18 +22,18 @@ viso = { workspace = true, default-features = false, features = ["rasterizer"] }
 # android.webkit.WebView through JNI by hand; the VM from `ndk-context`, the
 # framework's Activity from the symbols its platform layer exports.
 [target.'cfg(target_os = "android")'.dependencies]
-jni-sys = "0.4"
-ndk-context = "0.1"
+jni-sys = { workspace = true }
+ndk-context = { workspace = true }
 
 # WKWebView in a clipping host view, added to the window's content view.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-objc2 = "0.6"
-block2 = "0.6"
-objc2-core-foundation = { version = "0.3", default-features = false, features = [
+objc2 = { workspace = true }
+block2 = { workspace = true }
+objc2-core-foundation = { workspace = true, features = [
     "std",
     "CFCGTypes",
 ] }
-objc2-foundation = { version = "0.3", default-features = false, features = [
+objc2-foundation = { workspace = true, features = [
     "std",
     "NSDictionary",
     "NSError",
@@ -47,7 +47,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-web-kit = { version = "0.3", default-features = false, features = [
+objc2-web-kit = { workspace = true, features = [
     "std",
     "block2",
     "WKFrameInfo",
@@ -62,7 +62,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "objc2-app-kit",
     "objc2-core-foundation",
 ] }
-objc2-app-kit = { version = "0.3", default-features = false, features = [
+objc2-app-kit = { workspace = true, features = [
     "std",
     "NSResponder",
     "NSView",
@@ -70,7 +70,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 
 # iOS: WKWebView through messages (the bindings are AppKit-only).
 [target.'cfg(target_os = "ios")'.dependencies]
-objc2-ui-kit = { version = "0.3", default-features = false, features = [
+objc2-ui-kit = { workspace = true, features = [
     "std",
     "objc2-core-foundation",
     "UIResponder",
@@ -79,8 +79,8 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = [
 
 # Windows: WebView2 in a clipping child window.
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.39"
-windows = { version = "0.101", features = [
+webview2-com = { workspace = true }
+windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
@@ -90,13 +90,13 @@ windows = { version = "0.101", features = [
 
 # Linux: WebKitGTK loaded at run time, on a GTK thread of its own.
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 # The web: an iframe over the canvas.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = [
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = [
     "CssStyleDeclaration",
     "Document",
     "DomRect",

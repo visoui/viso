@@ -39,8 +39,10 @@ lsp = ["dep:viso-ende"]
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }
 viso-lsp = { workspace = true }
-# Benches only.
-criterion = "0.8.2"
+
+# Benches only: native measurements; criterion does not build for wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion = { workspace = true }
 
 [[bench]]
 name = "lex_diff"

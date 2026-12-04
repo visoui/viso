@@ -19,7 +19,7 @@ viso-render = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 viso-gpu = { workspace = true, features = ["gles", "native-vulkan"] }
-libloading = "0.9"
+libloading = { workspace = true }
 
 [lints]
 workspace = true

@@ -34,6 +34,10 @@
 
 #[cfg(any(feature = "std", test))]
 extern crate std;
+// `libm` computes the float functions of a `no_std` build; a `std` build
+// uses the platform's and only names it.
+#[cfg(feature = "std")]
+use libm as _;
 
 mod batch;
 mod color;

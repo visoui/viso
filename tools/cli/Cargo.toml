@@ -39,11 +39,11 @@ viso-project = { workspace = true }
 # services.
 viso-package = { workspace = true }
 # `viso new --framework` reads the named crate's manifest to tell it is `viso`.
-toml_edit = { workspace = true }
+toml_edit = { workspace = true, default-features = true }
 # A mature parser rather than a hand-rolled one: subcommands, global options
 # accepted before or after the subcommand, generated help and stable usage
 # errors. Its own color and terminal detection stay off: `--color` is the CLI's.
-clap = { version = "4.6", default-features = false, features = [
+clap = { workspace = true, features = [
     "std",
     "help",
     "usage",
@@ -52,15 +52,15 @@ clap = { version = "4.6", default-features = false, features = [
     "derive",
 ] }
 # The hashes of generated files and of a profile's captures.
-sha2 = "0.11"
+sha2 = { workspace = true }
 # Shell completion from the same grammar: `viso completion <shell>` writes a
 # script that asks `viso` itself for candidates, so targets, profiles,
 # configuration keys and device profile IDs complete as they are now.
-clap_complete = { version = "4.6", default-features = false, features = ["unstable-dynamic"] }
+clap_complete = { workspace = true, features = ["unstable-dynamic"] }
 
 # The tests interrupt the `viso` they start as a user would.
 [target.'cfg(unix)'.dev-dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [[bin]]
 name = "viso"

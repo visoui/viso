@@ -52,7 +52,7 @@ gles = ["viso-gpu/gles"]
 image-webp = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.8.2"
+criterion = { workspace = true }
 # The CPU raster bench's user shader, interpreted and as the Rust built from it.
 viso-dsl = { workspace = true }
 viso-ui-macros = { workspace = true }
@@ -65,11 +65,11 @@ viso-gpu = { workspace = true, features = ["native-vulkan"] }
 # The WGSL → MSL semantic cross-check on the Metal device: a test-only
 # translator, never linked into the renderer.
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]
-naga = { version = "30", features = ["wgsl-in", "msl-out"] }
-naga-types = "30"
+naga = { workspace = true, features = ["wgsl-in", "msl-out"] }
+naga-types = { workspace = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
-wasm-bindgen-test = "0.3"
+wasm-bindgen-test = { workspace = true }
 
 [[bench]]
 name = "renderer_steady_state"

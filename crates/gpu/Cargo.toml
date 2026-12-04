@@ -21,7 +21,7 @@ viso-handle = { workspace = true }
 viso-gpu-abi = { workspace = true }
 # Typed bitflags for resource-usage descriptors (BufferUsage). External crate,
 # not a viso-* edge, so it doesn't affect `xtask check-deps`.
-bitflags = "2"
+bitflags = { workspace = true }
 # The `#[derive(GpuInstance)]` proc macro. gpu owns the `GpuInstance` trait +
 # layout types, so it re-exports the derive that generates their impls; this is
 # the single allowed viso-gpu -> viso-macros edge (§10).
@@ -55,7 +55,7 @@ cpu = []
 # has none, so there the features enable nothing. A build without either
 # feature has no Vulkan code.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ash = { version = "0.38", optional = true }
+ash = { workspace = true, optional = true }
 # The SPIR-V module writer the Vulkan backend's own picture shaders are
 # written through.
 viso-spirv = { workspace = true, optional = true }
@@ -64,12 +64,12 @@ viso-spirv = { workspace = true, optional = true }
 # link-time dependency. On with Vulkan too: an Android build falls back to
 # GLES (`build.rs`). Only Linux and Android draw with GLES.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-libloading = { version = "0.9", optional = true }
+libloading = { workspace = true, optional = true }
 
 # Windows: the native Direct3D 12 backend (DXGI swapchains, FXC for HLSL).
 # External crate, not a viso-* edge.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.101", features = [
+windows = { workspace = true, features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -88,23 +88,23 @@ windows = { version = "0.101", features = [
 # Web: the WebGPU backend, bound directly to the browser API (no web-sys layer).
 # External crates, not viso-* edges.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2"
-js-sys = "0.3"
-wasm-bindgen-futures = "0.4"
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
 
 # Apple targets: the native Metal backend (objc2). External crates, not viso-* edges,
 # so they don't affect `xtask check-deps`. The concrete backend is chosen by
 # `cfg` (ADR 0029); the headless raster compiles on every target.
 [target.'cfg(target_vendor = "apple")'.dependencies]
-objc2 = "0.6"
+objc2 = { workspace = true }
 # Objective-C blocks: the command-buffer completion handler that advances the
 # frame fence when the GPU finishes a submission.
-block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSError", "NSString", "NSRange"] }
+block2 = { workspace = true }
+objc2-foundation = { workspace = true, default-features = true, features = ["NSError", "NSString", "NSRange"] }
 # `CGSize` / `CGFloat` for CAMetalLayer drawable-size and contents-scale. Pulled
 # in transitively by objc2-quartz-core; named directly so we can build the types.
-objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
-objc2-metal = { version = "0.3", features = [
+objc2-core-foundation = { workspace = true, default-features = true, features = ["CFCGTypes"] }
+objc2-metal = { workspace = true, features = [
     "block2",
     "MTLDevice",
     "MTLCommandQueue",
@@ -128,13 +128,13 @@ objc2-metal = { version = "0.3", features = [
     "objc2-io-surface",
 ] }
 # A video frame's IOSurface, sampled in place by a texture over it.
-objc2-io-surface = { version = "0.3", default-features = false, features = [
+objc2-io-surface = { workspace = true, features = [
     "std",
     "objc2",
     "objc2-core-foundation",
     "IOSurfaceRef",
 ] }
-objc2-quartz-core = { version = "0.3", features = [
+objc2-quartz-core = { workspace = true, features = [
     "CAMetalLayer",
     "CALayer",
     "CATransaction",
@@ -144,16 +144,16 @@ objc2-quartz-core = { version = "0.3", features = [
 [dev-dependencies]
 # Compile-fail tests proving `#[derive(GpuInstance)]` rejects unsupported field
 # types and non-`#[repr(C)]` structs. External crate; not a viso-* edge.
-trybuild = "1"
+trybuild = { workspace = true }
 
 # Dma-bufs allocated from a heap and written on the CPU, imported.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 # IOSurfaces written on the CPU, imported as textures.
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]
-objc2-core-foundation = { version = "0.3", features = ["CFDictionary", "CFNumber", "CFString"] }
-objc2-io-surface = { version = "0.3", default-features = false, features = [
+objc2-core-foundation = { workspace = true, default-features = true, features = ["CFDictionary", "CFNumber", "CFString"] }
+objc2-io-surface = { workspace = true, features = [
     "std",
     "objc2",
     "objc2-core-foundation",
