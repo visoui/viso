@@ -421,8 +421,8 @@ fn staging_key(job: &Job, exe: &Path) -> String {
         }
         let _ = writeln!(
             key,
-            "page {:x} {:?} {:?}",
-            sum.finalize(),
+            "page {} {:?} {:?}",
+            hex(&sum.finalize()),
             dom.build,
             page.assets
         );
@@ -450,8 +450,12 @@ fn staging_key(job: &Job, exe: &Path) -> String {
             );
         }
     }
-    let sum = Sha256::digest(key.as_bytes());
-    sum.iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(key.as_bytes()))
+}
+
+/// `bytes` in lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The signing and artifacts of the `out/` of `dir` when it was staged
@@ -926,10 +930,9 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 /// it, `/`-separated, a NUL, and the SHA-256 of its bytes; its size is
 /// theirs together.
 pub fn hash(path: &Path) -> io::Result<(u64, String)> {
-    let digest = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
     if !fs::symlink_metadata(path)?.is_dir() {
         let (size, sum) = file_hash(path)?;
-        return Ok((size, format!("sha256:{}", digest(&sum))));
+        return Ok((size, format!("sha256:{}", hex(&sum))));
     }
     let mut files = Vec::new();
     collect(path, path, &mut files)?;
@@ -943,13 +946,23 @@ pub fn hash(path: &Path) -> io::Result<(u64, String)> {
         tree.update([0]);
         tree.update(sum);
     }
-    Ok((total, format!("sha256:{}", digest(&tree.finalize()))))
+    Ok((total, format!("sha256:{}", hex(&tree.finalize()))))
 }
 
 /// The SHA-256 of a file's bytes, and how many there are.
 pub fn file_hash(path: &Path) -> io::Result<(u64, [u8; 32])> {
     let mut hasher = Sha256::new();
-    let size = io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    let mut file = fs::File::open(path)?;
+    let mut buffer = vec![0; 1 << 16];
+    let mut size = 0;
+    loop {
+        let n = io::Read::read(&mut file, &mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+        size += n as u64;
+    }
     Ok((size, hasher.finalize().into()))
 }
 

@@ -407,7 +407,7 @@ pub struct Libs {
 /// Opens the first of `names` that loads.
 fn open(names: &[&str]) -> Result<Library, String> {
     let mut last = String::new();
-    for name in names {
+    for &name in names {
         // SAFETY: loading a system graphics library runs its initializers,
         // the documented way to reach EGL and GLES.
         match unsafe { Library::new(name) } {

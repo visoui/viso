@@ -59,9 +59,11 @@ ash = { version = "0.38", optional = true }
 # The SPIR-V module writer the Vulkan backend's own picture shaders are
 # written through.
 viso-spirv = { workspace = true, optional = true }
+
 # OpenGL ES 3 through EGL (and `libwayland-egl`), loaded at run time; no
 # link-time dependency. On with Vulkan too: an Android build falls back to
-# GLES (`build.rs`). The web loads no library.
+# GLES (`build.rs`). Only Linux and Android draw with GLES.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libloading = { version = "0.9", optional = true }
 
 # Windows: the native Direct3D 12 backend (DXGI swapchains, FXC for HLSL).
