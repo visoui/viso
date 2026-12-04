@@ -544,7 +544,9 @@ impl Segment {
             },
             clip: self.clip,
             space: self.space,
-            mergeable: self.kind.family().mergeable(),
+            // A capture's draws stay apart, each found to reach its region
+            // or not as it is encoded.
+            mergeable: self.kind.family().mergeable() && self.target.capture().is_none(),
         }
     }
 
@@ -1968,6 +1970,12 @@ pub struct Renderer {
     /// when segments were added or dropped outside the paint-order walk — a
     /// backdrop capture's, a released program's — and a splice lowers whole.
     segment_entries: Vec<u32>,
+    /// While the paint-order walk lowers a frame that captures a backdrop,
+    /// the entry it lowers; its surface draws are kept apart in `pieces`.
+    piece_entry: Option<u32>,
+    /// Each surface entry's own draws, unmerged, as the walk lowered them:
+    /// what a backdrop capture behind it draws again.
+    pieces: Vec<(u32, Segment)>,
     /// Leaf-family scratch slots no segment draws since the last whole
     /// lowering: what splices replaced.
     holes: usize,
@@ -3050,6 +3058,8 @@ impl Renderer {
             mesh_gradients: Default::default(),
             borders: Default::default(),
             segment_entries: Vec::new(),
+            piece_entry: None,
+            pieces: Vec::new(),
             holes: 0,
             fragments: 0,
             lowered: Vec::new(),
@@ -4829,8 +4839,7 @@ impl Renderer {
         // group's ROI is not final until the walk ends, since a later layer can
         // still join it and grow the union.
         self.realize_backdrop_captures();
-        self.transforms
-            .finish_frame(!self.backdrop_captures.is_empty());
+        self.transforms.finish_frame();
 
         // Close the graph with the surface pass. It reads every layer's final
         // sampled target (what `close_offscreen` composites), and it can only be
@@ -5037,7 +5046,8 @@ impl Renderer {
         // lands where it did (past it, its spread reads what the edge cut off).
         let (surface, scale) = (self.surface_rect(), self.scale);
         let passes = &self.offscreen_passes;
-        self.transforms.set_following(current, |slot, now| {
+        let epoch = self.transforms.epoch();
+        let update = self.transforms.set_following(current, |slot, now| {
             let seen = seen_from(surface, now);
             passes
                 .iter()
@@ -5049,7 +5059,12 @@ impl Renderer {
                         false => shown == p.rect,
                     }
                 })
-        })
+        });
+        // A capture draws what lies behind it where the roots are now.
+        if self.transforms.epoch() != epoch && !self.backdrop_captures.is_empty() {
+            self.recapture_moved();
+        }
+        update
     }
 
     /// Lower the retained scene to this frame's instance scratch + submission-
@@ -5090,6 +5105,7 @@ impl Renderer {
         self.programs.begin_lowering();
         self.segments.clear();
         self.segment_entries.clear();
+        self.pieces.clear();
         self.holes = 0;
         self.fragments = 0;
         self.lowered.clear();
@@ -5117,6 +5133,9 @@ impl Renderer {
             }
             self.lowered.push(self.lowering_cursor(entry.store));
             let opened = self.segments.len();
+            if !self.backdrop_captures.is_empty() {
+                self.piece_entry = Some(i as u32);
+            }
             if let Some(at) = self.lower_entry(backend, entry, clip, target, origin, i) {
                 *self.lowered.last_mut().expect("pushed above") = at;
             }
@@ -5124,53 +5143,54 @@ impl Renderer {
                 self.segment_entries.push(i as u32);
             }
         }
-        if !self.backdrop_captures.is_empty() {
-            self.segment_entries.clear();
-        }
-
-        // Re-render each backdrop capture's under-content into its own pass.
-        // Appended *after* the main walk so every main-walk instance
-        // keeps the cursor it already had — a capture's duplicated instances land
-        // at the tail of the same family scratch, and `encode` selects a pass's
-        // draws by segment target, not by scratch order. A shared capture is
-        // walked once for the whole group, which is what makes N frosted panels
-        // over one background cost one re-render, not N.
+        self.piece_entry = None;
+        // Each backdrop capture draws again what the surface pass draws
+        // behind it: every surface entry's own draws recorded before it, over
+        // the same instances, so nothing is lowered or uploaded twice. Each
+        // stays a draw of its own, so the pass finds, as it is encoded with
+        // the roots where they are then, the ones that reach its region and
+        // the run of a large one's instances that does: a root moving under a
+        // capture moves its draws in the capture as on the surface. A shared
+        // capture copies once for its whole group, which is what makes N
+        // frosted panels over one background cost one re-render, not N.
+        let pieces = std::mem::take(&mut self.pieces);
         for i in 0..self.backdrop_captures.len() {
-            let roi = self.backdrop_captures[i].roi;
-            let target = PassTarget::Capture(i);
-            let origin = [roi.x, roi.y];
-            let under = self.backdrop_captures[i].under;
-            for (index, entry) in record[..under].iter().enumerate() {
-                // Only content of the capture's own target is behind it; an
-                // offscreen layer's children reach the surface through their
-                // pass's composite, which is itself a `record` entry here.
-                if entry.context.offscreen.is_some() {
+            let (roi, under) = (
+                self.backdrop_captures[i].roi,
+                self.backdrop_captures[i].under,
+            );
+            let behind = pieces
+                .iter()
+                .take_while(|(entry, _)| (*entry as usize) < under);
+            for &(index, seg) in behind {
+                if !lowered_in_capture(seg.kind) {
+                    self.segments.push(Segment {
+                        target: PassTarget::Capture(i),
+                        ..seg
+                    });
                     continue;
                 }
-                let paint = entry.bounds.paint;
-                // A zero-area paint bound means "bounds not computed", so it is
-                // conservatively kept; a real bound outside the ROI contributes
-                // nothing to the capture and is dropped. This is not a cull of
-                // the frame's visible work (the primitive still draws into its
-                // own target), so it does not touch `culled_this_frame`.
-                if paint.w > 0.0 && paint.h > 0.0 {
-                    let hit = paint.intersect(roi);
-                    if hit.w <= 0.0 || hit.h <= 0.0 {
-                        continue;
-                    }
+                // A program writes its own uniforms, so no place shifts it
+                // into the capture: it is lowered again at the capture's
+                // origin, its scissor rebased from its own target's space.
+                let index = index as usize;
+                let entry = &record[index];
+                if !present::reaches_capture(&self.scene, &self.transforms, entry, index, roi) {
+                    continue;
                 }
-                // Rebase the scissor from the entry's own target space into the
-                // capture's: both are world-space offsets, so the shift is the
-                // difference of the two origins. An unclipped entry stays
-                // unclipped.
+                let origin = [roi.x, roi.y];
                 let clip = entry.context.clip.map(|c| Rect {
                     x: c.x + entry.context.origin[0] - origin[0],
                     y: c.y + entry.context.origin[1] - origin[1],
                     w: c.w,
                     h: c.h,
                 });
-                self.lower_entry(backend, entry, clip, target, origin, index);
+                self.lower_entry(backend, entry, clip, PassTarget::Capture(i), origin, index);
             }
+        }
+        self.pieces = pieces;
+        if !self.backdrop_captures.is_empty() {
+            self.segment_entries.clear();
         }
 
         self.scene.paint_order = record;
@@ -5234,13 +5254,9 @@ impl Renderer {
     }
 
     /// Lower one paint-order entry into the instance scratch of its family and
-    /// the covering segment, under an explicit lowering context.
-    ///
-    /// Split out of [`lower_from_scene`](Self::lower_from_scene) because a
-    /// primitive is lowered once per pass that draws it: once for its own target,
-    /// and again for each backdrop capture whose ROI it falls behind. The
-    /// context is passed in rather than read off the entry so the capture walk can
-    /// retarget and re-origin it without touching the retained record.
+    /// the covering segment, under the clip, target and origin of the pass
+    /// it draws into. A backdrop capture behind it draws its surface draws
+    /// again rather than lowering it once more.
     ///
     /// Returns where a path's, mesh's or line mesh's indices start in its
     /// resident buffer; `None` for any other entry.
@@ -5726,7 +5742,7 @@ impl Renderer {
                 });
             }
             StoreRef::Path(id) => {
-                let (start, count) = self.place_path(backend, id, target, origin);
+                let (start, count) = self.place_path(backend, id, origin);
                 placed = Some(start);
                 match self.painted_bind_group(backend, id) {
                     None => self.push_mesh_segment(start, count, clip, target, space, region),
@@ -5743,12 +5759,12 @@ impl Renderer {
                 }
             }
             StoreRef::Mesh(id) => {
-                let (start, count) = self.place_mesh(backend, id, target, origin);
+                let (start, count) = self.place_mesh(backend, id, origin);
                 placed = Some(start);
                 self.push_mesh_segment(start, count, clip, target, space, region);
             }
             StoreRef::Lines(id) => {
-                let (start, count, place) = self.place_lines(backend, id, target, origin);
+                let (start, count, place) = self.place_lines(backend, id, origin);
                 placed = Some(start);
                 if count > 0 {
                     self.merge_or_push(Segment {
@@ -5865,20 +5881,15 @@ impl Renderer {
         &mut self,
         backend: &mut B,
         id: crate::scene::ids::PathId,
-        target: PassTarget,
         origin: [f32; 2],
     ) -> (u32, u32) {
         let e = self.scene.paths.get(id).expect("path slot");
         let owner = Owner::Path(id.index());
         if let Some(ramp) = e.paint.ramp {
-            if target.capture().is_none() {
-                self.meshes.forget(owner);
-            }
-            return self.place_painted_path(backend, id, ramp, target, origin);
+            self.meshes.forget(owner);
+            return self.place_painted_path(backend, id, ramp, origin);
         }
-        if target.capture().is_none() {
-            self.paint_meshes.forget(owner);
-        }
+        self.paint_meshes.forget(owner);
         // Color and place the retained colorless geometry here at
         // lowering: apply the per-primitive transform to position and
         // the per-primitive paint to color, producing the frozen
@@ -5914,7 +5925,6 @@ impl Renderer {
         self.meshes.place(
             backend,
             Owner::Path(id.index()),
-            target.capture(),
             lowered,
             (geo.verts.len(), geo.indices.len()),
             |out| {
@@ -5953,7 +5963,6 @@ impl Renderer {
         backend: &mut B,
         id: crate::scene::ids::PathId,
         ramp: PathRamp,
-        target: PassTarget,
         origin: [f32; 2],
     ) -> (u32, u32) {
         let e = self.scene.paths.get(id).expect("path slot");
@@ -5979,7 +5988,6 @@ impl Renderer {
         self.paint_meshes.place(
             backend,
             Owner::Path(id.index()),
-            target.capture(),
             lowered,
             (geo.verts.len(), geo.indices.len()),
             |out| {
@@ -6022,7 +6030,6 @@ impl Renderer {
         &mut self,
         backend: &mut B,
         id: crate::scene::ids::MeshId,
-        target: PassTarget,
         origin: [f32; 2],
     ) -> (u32, u32) {
         let e = self.scene.meshes.get(id).expect("mesh slot");
@@ -6047,7 +6054,6 @@ impl Renderer {
         self.meshes.place(
             backend,
             Owner::Mesh(id.index()),
-            target.capture(),
             lowered,
             (e.vertices.len(), e.indices.len()),
             |out| {
@@ -6082,14 +6088,12 @@ impl Renderer {
         &mut self,
         backend: &mut B,
         id: crate::scene::ids::MeshId,
-        target: PassTarget,
         origin: [f32; 2],
     ) -> (u32, u32, MeshPlace) {
         let e = self.scene.lines.get(id).expect("line slot");
         let (start, count) = self.line_meshes.place(
             backend,
             Owner::Mesh(id.index()),
-            target.capture(),
             Lowered::new(e.revision, []),
             (e.vertices.len(), e.indices.len()),
             |out| out.copy_from_slice(&e.vertices),
@@ -6632,6 +6636,11 @@ impl Renderer {
     /// common run — quad after quad — compares the fields alone, to the same
     /// answer.
     fn merge_or_push(&mut self, segment: Segment) {
+        if let Some(entry) = self.piece_entry
+            && segment.target == PassTarget::Main
+        {
+            self.pieces.push((entry, segment));
+        }
         let joined = self.segments.last().is_some_and(|prev| {
             // Segments join only over consecutive instances or indices: a path
             // or mesh draws from where it lies resident, which need not follow
@@ -7053,6 +7062,10 @@ impl Renderer {
             if e.context.offscreen.is_some() {
                 return false;
             }
+            // A root may move it under the joining member's region.
+            if e.context.space.slot != crate::transform::NO_SLOT {
+                return true;
+            }
             let paint = e.bounds.paint;
             if paint.w <= 0.0 || paint.h <= 0.0 {
                 return true;
@@ -7135,17 +7148,16 @@ impl Renderer {
             // removal at the tail, where no surviving stamp moves.
             let mut revision = Key::new(i as u64).rect(roi);
             for (slot, entry) in record[..under].iter().enumerate() {
-                if entry.context.offscreen.is_some() {
+                if entry.context.offscreen.is_some()
+                    || !present::may_reach_capture(&self.scene, &self.transforms, entry, slot, roi)
+                {
                     continue;
                 }
-                let paint = entry.bounds.paint;
-                if paint.w > 0.0 && paint.h > 0.0 {
-                    let hit = paint.intersect(roi);
-                    if hit.w <= 0.0 || hit.h <= 0.0 {
-                        continue;
-                    }
+                // Content a root may carry under it later is read whatever
+                // it draws there now; only what does now moves the revision.
+                if present::reaches_capture(&self.scene, &self.transforms, entry, slot, roi) {
+                    revision = self.entry_revision(&passes, slot, entry.store, revision);
                 }
-                revision = self.entry_revision(&passes, slot, entry.store, revision);
                 let source = match entry.store {
                     StoreRef::Composite { pass, .. } => self.offscreen_passes[pass as usize].sample,
                     // Always an earlier capture: a group's members are recorded
@@ -8132,8 +8144,11 @@ impl Renderer {
         redraw: &Region,
         depth: Option<TextureId>,
     ) -> bool {
-        // A draw of many instances is cut to the run the surface shows.
-        if matches!(redraw, Region::Full) {
+        // A draw of many instances is cut to the run the surface shows, and
+        // one of a few dozen to the run a backdrop capture's region does.
+        if !self.backdrop_captures.is_empty() {
+            self.box_cull_draws();
+        } else if matches!(redraw, Region::Full) {
             self.box_view_draws();
         }
         // Both scratch buffers are `Renderer`-owned and borrow-free
@@ -8337,18 +8352,37 @@ impl Renderer {
                         });
                     }
                     // The content behind one (or one shared group of) backdrop
-                    // layers, re-rendered into a tight ROI target. The
-                    // draws are the duplicated instances `lower_from_scene`
-                    // appended for this capture, selected by their segment target.
+                    // layers, re-rendered into a tight ROI target: the surface
+                    // draws `lower_from_scene` copied for this capture, those
+                    // reaching its region where their roots are now, a draw of
+                    // many cut to the run of its instances that reach it.
                     PassWork::BackdropCapture(i) => {
+                        let roi = self.backdrop_captures[i as usize].roi;
                         for seg in self
                             .draws
                             .iter()
                             .filter(|seg| seg.target == PassTarget::Capture(i as usize))
                         {
+                            if let Some(cover) = seg.cover.filter(|_| !lowered_in_capture(seg.kind))
+                            {
+                                let place = self.transforms.place(seg.space.slot);
+                                let cover = match place.is_identity() {
+                                    true => cover,
+                                    false => cover.transform_bounds(&place),
+                                };
+                                if !cover.intersects(roi) {
+                                    continue;
+                                }
+                            }
+                            let mut command = self.command_for(seg, vp, density);
+                            if let Some(cull) = self.cull_for(seg, 0)
+                                && !self.cut_to(&mut command, &cull, roi)
+                            {
+                                continue;
+                            }
                             self.push_ordered(
                                 &mut commands,
-                                self.command_for(seg, vp, density),
+                                command,
                                 seg.cover,
                                 density,
                                 &mut order,
@@ -8550,9 +8584,20 @@ impl Renderer {
     /// Map one [`Segment`] to its [`DrawCommand`] in a pass of `viewport`: the
     /// draw goes to its transform root's place, and its scissor is the clip as
     /// that place leaves it. A draw in an offscreen pass goes where its root is
-    /// from the pass's root, in the pass's space, and keeps its clip.
+    /// from the pass's root, in the pass's space, and keeps its clip. A draw
+    /// in a backdrop capture goes where it does on the surface, then into the
+    /// capture's space, its region's corner at the origin.
     fn command_for(&self, seg: &Segment, viewport: [f32; 2], density: [f32; 2]) -> DrawCommand {
         let place = self.transforms.place(seg.space.slot);
+        // Where a capture's region sits on the surface, for a surface draw
+        // drawn again in it.
+        let shift = match seg.target {
+            PassTarget::Capture(i) if !lowered_in_capture(seg.kind) => {
+                let roi = self.backdrop_captures[i].roi;
+                Some([roi.x, roi.y])
+            }
+            _ => None,
+        };
         let (place, clip) = match seg.target {
             PassTarget::Offscreen(i) => {
                 let pass = &self.offscreen_passes[i];
@@ -8568,16 +8613,18 @@ impl Renderer {
                 };
                 (place, seg.clip)
             }
-            // What lies behind a backdrop, drawn again in its capture's space.
-            PassTarget::Capture(i) if !place.is_identity() => {
-                let roi = self.backdrop_captures[i].roi;
-                let place = Affine2::translate(roi.x, roi.y)
-                    .then(&place)
-                    .then(&Affine2::translate(-roi.x, -roi.y));
-                (place, seg.clip)
+            // Lowered at the capture's origin, its clip rebased there.
+            PassTarget::Capture(_) if shift.is_none() => (place, seg.clip),
+            PassTarget::Main | PassTarget::Capture(_) => {
+                (place, self.transforms.clip(seg.space, seg.clip))
             }
-            PassTarget::Capture(_) => (place, seg.clip),
-            PassTarget::Main => (place, self.transforms.clip(seg.space, seg.clip)),
+        };
+        let (place, clip) = match shift {
+            Some([x, y]) => (
+                place.then(&Affine2::translate(-x, -y)),
+                clip.map(|c| Rect::new(c.x - x, c.y - y, c.w, c.h)),
+            ),
+            None => (place, clip),
         };
         // A rounded clip in an offscreen pass stays where its pass drew it; on
         // the surface, and in a capture of it, it moves with its root.
@@ -8595,12 +8642,13 @@ impl Renderer {
             .then(&place),
             _ => place,
         };
-        let uniforms = view_uniforms(
-            viewport,
-            density,
-            place,
-            self.transforms.rounds(seg.space, moves),
-        );
+        let mut rounds = self.transforms.rounds(seg.space, moves);
+        if let Some([x, y]) = shift {
+            for (rect, _, _) in rounds.iter_mut().flatten() {
+                *rect = Rect::new(rect.x - x, rect.y - y, rect.w, rect.h);
+            }
+        }
+        let uniforms = view_uniforms(viewport, density, place, rounds);
         let scissor = clip.map(|c| clip_to_scissor(c, viewport, self.scale));
         match seg.kind {
             SegmentKind::Quad => DrawCommand {
@@ -9029,6 +9077,13 @@ fn dither_store(format: TextureFormat) -> u32 {
         TextureFormat::Rgb565Unorm => 3,
         _ => 0,
     }
+}
+
+/// Whether a backdrop capture lowers a draw of `kind` again at its own
+/// origin rather than drawing the surface's: a program, which writes its
+/// own uniforms, takes no place to shift it there.
+fn lowered_in_capture(kind: SegmentKind) -> bool {
+    matches!(kind, SegmentKind::Program { .. })
 }
 
 pub(crate) fn view_uniforms(
@@ -11786,5 +11841,88 @@ mod tests {
                 LoadOp::Clear(CLEAR)
             ));
         }
+    }
+
+    /// What a frame's backdrop capture passes draw: their draws' instances
+    /// and indices, the blur steps left out.
+    fn captured(r: &Renderer) -> u32 {
+        let surface = r.passes.len() - 1;
+        r.passes[..surface]
+            .iter()
+            .flat_map(|p| &r.commands[p.command_range()])
+            .filter(|c| c.pipeline != r.blur_pipeline)
+            .map(|c| match c.geometry {
+                Geometry::Generated { count } => count,
+                Geometry::IndexedMesh { index_count, .. } => index_count,
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// A capture draws the surface's own draws where they reach its region:
+    /// of a large field of quads in a panned root only the run reaching the
+    /// bar, of two meshes only the one under it.
+    #[test]
+    fn a_capture_draws_only_what_reaches_its_region() {
+        let (w, h) = (256u32, 256u32);
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, w, h);
+        let format = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([w as f32, h as f32], 1.0);
+        let square = |x: f32, y: f32| {
+            let v = |px: f32, py: f32| MeshVertex {
+                pos: [px, py],
+                color: [0.2, 0.6, 0.3, 1.0],
+                edge: 1.0,
+                extrude: [0.0, 0.0],
+            };
+            Primitive::Mesh(crate::primitive::Mesh::new(
+                vec![
+                    v(x, y),
+                    v(x + 40.0, y),
+                    v(x + 40.0, y + 40.0),
+                    v(x, y + 40.0),
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            ))
+        };
+        // Rows of quads down the root, a row every 4 points.
+        let field: Vec<Quad> = (0..1024)
+            .map(|i| Quad {
+                rect: Rect::new((i % 16) as f32 * 16.0, (i / 16) as f32 * 4.0, 12.0, 3.0),
+                color: Rgba::new(0.8, 0.3, 0.2, 1.0),
+                radius: 0.0,
+                border: Border::NONE,
+            })
+            .collect();
+        let scene = vec![
+            Primitive::Transform(crate::primitive::TransformSlot(0)),
+            Primitive::Quads(crate::primitive::QuadBatch::new(field)),
+            square(8.0, 8.0),
+            square(8.0, 200.0),
+            Primitive::TransformEnd,
+            Primitive::Layer(LayerClip {
+                clip: Rect::new(0.0, 0.0, w as f32, 24.0),
+                opacity: 1.0,
+                blur_sigma: 0.0,
+                backdrop_sigma: 2.0,
+            }),
+            Primitive::LayerEnd,
+        ];
+        r.upload_with_transforms(&mut gpu, &scene, &[Affine2::IDENTITY]);
+        r.submit(&mut gpu, surface, [0.0; 4], [w as f32, h as f32]);
+        let still = captured(&r);
+        // The bar reaches 30 points down: some eight rows of 16 quads and
+        // the top square.
+        assert!(still > 0 && still <= 16 * 10 + 6, "{still}");
+        // Panned up by 180: the bottom square and other rows come under.
+        assert_eq!(
+            r.set_transforms(&[Affine2::translate(0.0, -180.0)]),
+            TransformUpdate::Moved
+        );
+        r.submit(&mut gpu, surface, [0.0; 4], [w as f32, h as f32]);
+        let panned = captured(&r);
+        assert!(panned > 0 && panned <= 16 * 10 + 6, "{panned}");
     }
 }

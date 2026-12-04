@@ -41,10 +41,10 @@ use crate::damage::{Drawn, History, Key, MAX_RECTS, Merger, Region, diff};
 use crate::mask_pages::MaskPages;
 use crate::primitive::{GlyphInstance, ImageInstance, QuadInstance, Rect, ShadowInstance};
 use crate::program::ProgramTable;
-use crate::scene::Scene;
 use crate::scene::key::pod_bytes;
 use crate::scene::store::StoreRef;
-use crate::transform::{Space, Transforms};
+use crate::scene::{PaintEntry, Scene};
+use crate::transform::{NO_SLOT, Space, Transforms};
 
 /// How far damage reaches past the bounds that caused it: the antialiased
 /// fringe every built-in shades just outside a shape's edge.
@@ -191,6 +191,44 @@ fn run_of<T>(
         .filter(|&b| meets(b))
         .find_map(|b| span(b).rev().find(|&i| hit(&items[i])))?;
     Some((first, last + 1 - first))
+}
+
+/// Whether surface entry `entry`, paint-order slot `i` of `scene`, draws
+/// into a backdrop capture of `roi` with its root placed as `transforms` has
+/// it now: what it covers (its paint bounds, else its retained extent and
+/// how far it reaches past it) meets the region, or it knows neither.
+pub(super) fn reaches_capture(
+    scene: &Scene,
+    transforms: &Transforms,
+    entry: &PaintEntry,
+    i: usize,
+    roi: Rect,
+) -> bool {
+    let bounds = entry.bounds.paint;
+    let covers = match scene.key(i).1 {
+        _ if bounds.has_area() => bounds,
+        Some(extent) => extent.inflate(scene.reach(i)),
+        None => return true,
+    };
+    let place = transforms.place(entry.context.space.slot);
+    let covers = match place.is_identity() {
+        true => covers,
+        false => covers.transform_bounds(&place),
+    };
+    covers.intersects(roi)
+}
+
+/// Whether surface entry `entry` may draw into a capture of `roi` before
+/// the next upload: it [`reaches_capture`] now, or moves with a root that
+/// may carry it under.
+pub(super) fn may_reach_capture(
+    scene: &Scene,
+    transforms: &Transforms,
+    entry: &PaintEntry,
+    i: usize,
+    roi: Rect,
+) -> bool {
+    entry.context.space.slot != NO_SLOT || reaches_capture(scene, transforms, entry, i, roi)
 }
 
 /// The box of `items[block]`'s instances, by `bounds`.
@@ -800,27 +838,53 @@ impl Renderer {
         }
     }
 
+    /// Re-key every backdrop capture, and the composites reading it, after
+    /// the roots moved: what lies behind a capture is found where the roots
+    /// are now.
+    pub(super) fn recapture_moved(&mut self) {
+        self.refresh_keys();
+        for capture in 0..self.backdrop_captures.len() {
+            if self
+                .present
+                .capture_keys
+                .get(capture)
+                .copied()
+                .flatten()
+                .is_none()
+            {
+                continue;
+            }
+            self.present.capture_keys[capture] = None;
+            self.rekey_composites(capture);
+        }
+    }
+
+    /// Re-key the composites reading backdrop capture `capture`.
+    fn rekey_composites(&mut self, capture: usize) {
+        for j in self.backdrop_captures[capture].under..self.scene.paint_order.len() {
+            if let StoreRef::BackdropComposite { capture: c, .. }
+            | StoreRef::MaterialComposite { capture: c, .. } = self.scene.paint_order[j].store
+                && c as usize == capture
+            {
+                self.rekey(j);
+            }
+        }
+    }
+
     /// Re-key the composites of every capture surface entry `i` lies
     /// behind and reaches.
     fn recapture(&mut self, i: usize) {
         for capture in 0..self.backdrop_captures.len() {
             let cap = &self.backdrop_captures[capture];
-            let paint = self.scene.paint_order[i].bounds.paint;
-            let behind = i < cap.under && (!paint.has_area() || paint.intersects(cap.roi));
+            let entry = &self.scene.paint_order[i];
+            let behind =
+                i < cap.under && reaches_capture(&self.scene, &self.transforms, entry, i, cap.roi);
             let keyed = self.present.capture_keys.get(capture).copied().flatten();
             if !behind || keyed.is_none() {
                 continue;
             }
             self.present.capture_keys[capture] = None;
-            for j in cap.under..self.scene.paint_order.len() {
-                if let StoreRef::BackdropComposite { capture: c, .. }
-                | StoreRef::MaterialComposite { capture: c, .. } =
-                    self.scene.paint_order[j].store
-                    && c as usize == capture
-                {
-                    self.rekey(j);
-                }
-            }
+            self.rekey_composites(capture);
         }
     }
 }
@@ -938,15 +1002,23 @@ impl Keying<'_> {
             return 0;
         };
         let mut key = Key::new(capture as u64).rect(cap.roi);
-        for (entry, &k) in self.scene.paint_order[..cap.under].iter().zip(&p.keys) {
-            if entry.context.offscreen.is_some() {
-                continue;
-            }
-            let paint = entry.bounds.paint;
-            if paint.has_area() && !paint.intersects(cap.roi) {
+        let displaced = self.transforms.displaced();
+        for (i, (entry, &k)) in self.scene.paint_order[..cap.under]
+            .iter()
+            .zip(&p.keys)
+            .enumerate()
+        {
+            if entry.context.offscreen.is_some()
+                || !reaches_capture(self.scene, self.transforms, entry, i, cap.roi)
+            {
                 continue;
             }
             key = key.word(k);
+            // What it draws there moves with its root.
+            if displaced {
+                let m = self.transforms.place(entry.context.space.slot);
+                key = key.f32s(&[m.a, m.b, m.c, m.d, m.e, m.f]);
+            }
         }
         let key = key.finish();
         if let Some(slot) = p.capture_keys.get_mut(capture) {
@@ -1452,10 +1524,15 @@ impl Renderer {
         cull: &Cull,
         viewport: [f32; 2],
     ) -> bool {
+        self.cut_to(command, cull, Rect::new(0.0, 0.0, viewport[0], viewport[1]))
+    }
+
+    /// Cut `command`, the draw of `cull`, to the run of its instances that
+    /// reach `area` on the surface; `false` when none does.
+    pub(super) fn cut_to(&self, command: &mut DrawCommand, cull: &Cull, area: Rect) -> bool {
         // Two pixels of slack: the fringe a shape shades past its box.
         let slack = 2.0 / self.scale.max(1e-6);
-        let view = Rect::new(0.0, 0.0, viewport[0], viewport[1]).inflate(slack);
-        let Some((first, count)) = self.cull_run(cull, view) else {
+        let Some((first, count)) = self.cull_run(cull, area.inflate(slack)) else {
             return false;
         };
         command.instance_offset += first as usize * cull.family.stride();

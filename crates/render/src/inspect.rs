@@ -774,8 +774,8 @@ impl Renderer {
                 PassTarget::Main => BatchTarget::Main,
                 PassTarget::Offscreen(i) => BatchTarget::Offscreen(i),
                 // Unreachable from the paint-order spine: a capture's draws are
-                // re-lowered duplicates of entries whose own target is the one
-                // recorded here, never recorded entries of their own.
+                // copies of the surface draws of entries whose own target is
+                // the one recorded here, never recorded entries of their own.
                 PassTarget::Capture(i) => BatchTarget::Backdrop(i),
             };
             let item = BatchItem {

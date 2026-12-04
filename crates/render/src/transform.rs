@@ -31,9 +31,10 @@
 //! place — a backdrop or material (they sample what is behind), a user program
 //! (it writes its own uniforms), an offscreen layer masked, erasing, projected
 //! or composited through a program — taints the innermost open root. Moving a
-//! tainted root, or moving anything while the frame captures a backdrop,
-//! reports [`TransformUpdate::NeedsUpload`]: the caller repaints at the new
-//! places and uploads, which is always correct. A plain offscreen layer's
+//! tainted root reports [`TransformUpdate::NeedsUpload`]: the caller repaints
+//! at the new places and uploads, which is always correct. A root moving under
+//! a backdrop needs none: the capture draws the surface's own draws where
+//! their roots are now. A plain offscreen layer's
 //! region of interest was cut against the surface where its root was: its
 //! root moves while the renderer finds the cut where it was, and the root
 //! stays as upright or turned as it was painted.
@@ -146,8 +147,6 @@ pub(crate) struct Transforms {
     layered: Vec<bool>,
     /// Whether a root holds a scissored clip, which only a translation moves.
     scissored: Vec<bool>,
-    /// The frame captures a backdrop, which samples whatever moved under it.
-    pinned: bool,
     /// Some root's current place differs from its baked one.
     moved: bool,
     /// Some root's current place is not the identity.
@@ -174,7 +173,6 @@ impl Transforms {
         self.layered.resize(places.len(), false);
         self.scissored.clear();
         self.scissored.resize(places.len(), false);
-        self.pinned = false;
         self.moved = false;
         self.displaced = places.iter().any(|p| !p.is_identity());
         self.epoch += 1;
@@ -185,9 +183,8 @@ impl Transforms {
         self.epoch
     }
 
-    /// Record whether the ingested frame captures a backdrop.
-    pub(crate) fn finish_frame(&mut self, captures: bool) {
-        self.pinned = captures;
+    /// Close the ingested frame's roots.
+    pub(crate) fn finish_frame(&mut self) {
         self.open.clear();
     }
 
@@ -391,8 +388,7 @@ impl Transforms {
             .enumerate()
             .any(|(slot, (now, then))| {
                 now != then
-                    && (self.pinned
-                        || !self.plain.get(slot).copied().unwrap_or(true)
+                    && (!self.plain.get(slot).copied().unwrap_or(true)
                         || (!upright(now) && self.scissored.get(slot).copied().unwrap_or(false))
                         || (self.layered.get(slot).copied().unwrap_or(false)
                             && (upright(now) != upright(then) || !follows(slot as u32, now))))
@@ -504,7 +500,7 @@ mod tests {
         let chain = t.open_clip(NO_CHAIN, viewport, rect(0.0, 50.0, 100.0, 80.0));
         let space = t.space(chain, NO_ROUND);
         t.pop();
-        t.finish_frame(false);
+        t.finish_frame();
         assert_eq!(t.set(&[at(0.0, -30.0)]), TransformUpdate::Moved);
         assert_eq!(t.place(0), at(0.0, -30.0));
         assert_eq!(
@@ -524,7 +520,7 @@ mod tests {
         let round = t.open_round(NO_ROUND, rect(10.0, 10.0, 20.0, 20.0), [4.0; 4], 1.0);
         let space = t.space(chain, round);
         t.pop();
-        t.finish_frame(false);
+        t.finish_frame();
         let zoom = Affine2::translate(-20.0, -20.0).then(&Affine2::scale(3.0, 3.0));
         assert_eq!(t.set(&[zoom]), TransformUpdate::Moved, "no upload");
         let rect_now = rect(10.0, 10.0, 20.0, 20.0).transform_bounds(&zoom);
@@ -550,13 +546,13 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_tainted_root_or_under_a_capture_needs_an_upload() {
+    fn moving_a_tainted_root_needs_an_upload() {
         let mut t = Transforms::default();
         t.begin_frame(&[Affine2::IDENTITY; 2]);
         t.push(1, false);
         t.taint();
         t.pop();
-        t.finish_frame(false);
+        t.finish_frame();
         assert_eq!(
             t.set(&[at(0.0, 4.0), Affine2::IDENTITY]),
             TransformUpdate::Moved
@@ -566,17 +562,13 @@ mod tests {
             TransformUpdate::NeedsUpload
         );
         assert_eq!(t.place(1), Affine2::IDENTITY);
-
-        t.begin_frame(&[Affine2::IDENTITY]);
-        t.finish_frame(true);
-        assert_eq!(t.set(&[at(0.0, 4.0)]), TransformUpdate::NeedsUpload);
     }
 
     #[test]
     fn a_root_the_frame_did_not_paint_is_ignored() {
         let mut t = Transforms::default();
         t.begin_frame(&[]);
-        t.finish_frame(false);
+        t.finish_frame();
         assert_eq!(t.set(&[at(3.0, 3.0)]), TransformUpdate::Unchanged);
     }
 
@@ -588,7 +580,7 @@ mod tests {
         assert!(!t.turned());
         t.scissor();
         t.pop();
-        t.finish_frame(false);
+        t.finish_frame();
         assert_eq!(t.set(&[at(5.0, 0.0)]), TransformUpdate::Moved);
         let turned = Affine2::from_rotation(0.5);
         assert_eq!(t.set(&[turned]), TransformUpdate::NeedsUpload);
@@ -597,7 +589,7 @@ mod tests {
         t.push(0, false);
         assert!(t.turned(), "a clip opened here cannot be a scissor");
         t.pop();
-        t.finish_frame(false);
+        t.finish_frame();
         let more = Affine2::from_rotation(0.7);
         assert_eq!(t.set(&[more]), TransformUpdate::Moved);
         assert_eq!(t.place(0), more);

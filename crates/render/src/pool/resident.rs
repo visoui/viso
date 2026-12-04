@@ -16,7 +16,6 @@
 //! uploaded. Elsewhere an [`InstancePool`] holds the arrays and uploads the
 //! ranges written.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use viso_gpu::{BufferId, BufferUsage, GpuBackend};
@@ -293,8 +292,6 @@ pub(crate) struct ResidentMeshes<V: Copy + 'static = MeshVertex> {
     /// By slot, the main walk's ranges.
     paths: Vec<Option<Placed>>,
     meshes: Vec<Option<Placed>>,
-    /// The ranges a backdrop capture lowers a slot to, by slot and capture.
-    captured: HashMap<(Owner, u32), Placed>,
     frame: u64,
     /// In a whole lowering, where the next slot's indices go.
     cursor: Option<usize>,
@@ -365,7 +362,6 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
             indices: Resident::new(BufferUsage::INDEX, indices),
             paths: Vec::new(),
             meshes: Vec::new(),
-            captured: HashMap::new(),
             frame: 0,
             cursor: None,
             dead_vertices: 0,
@@ -386,7 +382,6 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
             self.indices.restart = true;
             self.paths.clear();
             self.meshes.clear();
-            self.captured.clear();
             self.dead_vertices = 0;
             self.dead_spans.clear();
             self.dead_indices = 0;
@@ -413,7 +408,7 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
     /// `index_count` indices, both lying where it draws from: a slot lowered
     /// again to as many rewrites them over themselves.
     pub(crate) fn fits(&self, owner: Owner, vertex_count: usize, index_count: usize) -> bool {
-        self.held(owner, None).is_some_and(|p| {
+        self.held(owner).is_some_and(|p| {
             p.indices != NO_INDICES
                 && p.vertex_count as usize == vertex_count
                 && p.index_count as usize == index_count
@@ -425,7 +420,6 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
     /// store: the ranges the removed held are left behind, and the slots
     /// after them move by the difference.
     pub(crate) fn splice_slots(&mut self, paths: bool, at: usize, removed: usize, added: usize) {
-        debug_assert!(self.captured.is_empty(), "a splice draws no backdrop");
         let list = match paths {
             false => &mut self.meshes,
             true => &mut self.paths,
@@ -472,37 +466,29 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
             .collect()
     }
 
-    /// The index range `owner` draws from in pass `capture` (`None` for the
-    /// main walk), lowered from `lowered` to `(vertex_count, index_count)`
-    /// vertices and indices: the range it drew from before when that was
-    /// lowered alike, else one `vertices` fills and `indices` fills with the
-    /// base its first vertex lies at. Indices rewritten over themselves from
-    /// the same revision are left as they lie.
-    #[allow(clippy::too_many_arguments)]
+    /// The index range `owner` draws from, lowered from `lowered` to
+    /// `(vertex_count, index_count)` vertices and indices: the range it drew
+    /// from before when that was lowered alike, else one `vertices` fills and
+    /// `indices` fills with the base its first vertex lies at. Indices
+    /// rewritten over themselves from the same revision are left as they lie.
     pub(crate) fn place<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         owner: Owner,
-        capture: Option<u32>,
         lowered: Lowered,
         (vertex_count, index_count): (usize, usize),
         vertices: impl FnOnce(&mut [V]),
         indices: impl FnOnce(&mut [u32], u32),
     ) -> (u32, u32) {
         let frame = self.frame;
-        let held = match capture {
-            None => {
-                let (list, at) = match owner {
-                    Owner::Path(i) => (&mut self.paths, i as usize),
-                    Owner::Mesh(i) => (&mut self.meshes, i as usize),
-                };
-                if list.len() <= at {
-                    list.resize(at + 1, None);
-                }
-                list[at]
-            }
-            Some(c) => self.captured.get(&(owner, c)).copied(),
+        let (list, at) = match owner {
+            Owner::Path(i) => (&mut self.paths, i as usize),
+            Owner::Mesh(i) => (&mut self.meshes, i as usize),
         };
+        if list.len() <= at {
+            list.resize(at + 1, None);
+        }
+        let held = list[at];
         let (vc, ic) = (vertex_count as u32, index_count as u32);
         let held = held.filter(|p| p.vertex_count == vc && p.index_count == ic);
         // The vertices: where they lie when lowered alike, over themselves
@@ -511,7 +497,7 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
             Some(p) if p.lowered == lowered => (p.vertices as usize, false),
             Some(p) if p.frame != frame => (p.vertices as usize, true),
             _ => {
-                if let Some(p) = self.held(owner, capture) {
+                if let Some(p) = self.held(owner) {
                     self.dead_vertices += p.vertex_count as usize;
                     self.dead_spans
                         .push((p.vertices as usize, p.vertex_count as usize));
@@ -546,7 +532,7 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
                 (p.indices as usize, true)
             }
             (None, None, _) => {
-                if let Some(p) = self.held(owner, capture)
+                if let Some(p) = self.held(owner)
                     && p.indices != NO_INDICES
                 {
                     self.dead_indices += p.index_count as usize;
@@ -575,26 +561,22 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
             index_count: ic,
             frame,
         };
-        self.store(owner, capture, placed);
+        self.store(owner, placed);
         (i0 as u32, ic)
     }
 
-    /// Where `owner` lay in pass `capture` before this placement.
-    fn held(&self, owner: Owner, capture: Option<u32>) -> Option<Placed> {
-        match (capture, owner) {
-            (None, Owner::Path(i)) => self.paths.get(i as usize).copied().flatten(),
-            (None, Owner::Mesh(i)) => self.meshes.get(i as usize).copied().flatten(),
-            (Some(c), _) => self.captured.get(&(owner, c)).copied(),
+    /// Where `owner` lay before this placement.
+    fn held(&self, owner: Owner) -> Option<Placed> {
+        match owner {
+            Owner::Path(i) => self.paths.get(i as usize).copied().flatten(),
+            Owner::Mesh(i) => self.meshes.get(i as usize).copied().flatten(),
         }
     }
 
-    fn store(&mut self, owner: Owner, capture: Option<u32>, placed: Placed) {
-        match (capture, owner) {
-            (None, Owner::Path(i)) => self.paths[i as usize] = Some(placed),
-            (None, Owner::Mesh(i)) => self.meshes[i as usize] = Some(placed),
-            (Some(c), _) => {
-                self.captured.insert((owner, c), placed);
-            }
+    fn store(&mut self, owner: Owner, placed: Placed) {
+        match owner {
+            Owner::Path(i) => self.paths[i as usize] = Some(placed),
+            Owner::Mesh(i) => self.meshes[i as usize] = Some(placed),
         }
     }
 
@@ -612,8 +594,8 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
     }
 
     /// Close a frame's lowering over `paths` path slots and `meshes` mesh
-    /// slots: what lay past them, or in a capture this frame did not lower,
-    /// is left behind, and the slots written go up.
+    /// slots: what lay past them is left behind, and the slots written go
+    /// up.
     pub(crate) fn finish<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -634,13 +616,6 @@ impl<V: Copy + 'static> ResidentMeshes<V> {
                 list.drain(len..).flatten().for_each(|p| forget(&p));
             }
         }
-        self.captured.retain(|_, p| {
-            let kept = p.frame == frame;
-            if !kept {
-                forget(p);
-            }
-            kept
-        });
         self.dead_vertices += dv;
         self.dead_indices += di;
         if let Some(end) = self.cursor.take() {
@@ -731,7 +706,6 @@ mod tests {
         m: &mut ResidentMeshes,
         gpu: &mut CpuRaster,
         owner: Owner,
-        capture: Option<u32>,
         at: Lowered,
         n: usize,
     ) -> (u32, u32) {
@@ -739,7 +713,6 @@ mod tests {
         m.place(
             gpu,
             owner,
-            capture,
             at,
             (n, n),
             |out| out.fill(MeshVertex::new([0.0; 2], [color; 4], 1.0)),
@@ -762,17 +735,17 @@ mod tests {
             let mut gpu = gpu();
             let mut m = ResidentMeshes::new();
             m.begin();
-            let a = place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
-            let b = place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.5), 4);
+            let a = place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3);
+            let b = place(&mut m, &mut gpu, Owner::Path(1), lowered(2, 0.5), 4);
             assert_eq!((a, b), ((0, 3), (3, 4)));
             m.finish(&mut gpu, 2, 0);
             m.begin();
             assert_eq!(
-                place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3),
+                place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3),
                 a
             );
             assert_eq!(
-                place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.5), 4),
+                place(&mut m, &mut gpu, Owner::Path(1), lowered(2, 0.5), 4),
                 b
             );
             assert_eq!(dirty(&m), (0, 0));
@@ -788,13 +761,13 @@ mod tests {
             let mut gpu = gpu();
             let mut m = ResidentMeshes::new();
             m.begin();
-            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
-            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.5), 4);
+            place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(1), lowered(2, 0.5), 4);
             m.finish(&mut gpu, 2, 0);
             m.begin();
-            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3);
             assert_eq!(
-                place(&mut m, &mut gpu, Owner::Path(1), None, lowered(2, 0.9), 4),
+                place(&mut m, &mut gpu, Owner::Path(1), lowered(2, 0.9), 4),
                 (3, 4)
             );
             assert_eq!(dirty(&m), (4, 0));
@@ -812,8 +785,8 @@ mod tests {
             );
             // A new tessellation of the same size rewrites its indices too.
             m.begin();
-            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
-            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(3, 0.9), 4);
+            place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(1), lowered(3, 0.9), 4);
             assert_eq!(dirty(&m), (4, 4));
         });
     }
@@ -825,8 +798,8 @@ mod tests {
             let mut m = ResidentMeshes::new();
             let n = COMPACT_FLOOR / 2;
             m.begin();
-            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), n);
-            place(&mut m, &mut gpu, Owner::Mesh(0), None, lowered(1, 0.5), n);
+            place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), n);
+            place(&mut m, &mut gpu, Owner::Mesh(0), lowered(1, 0.5), n);
             m.finish(&mut gpu, 1, 1);
             // The path grows: its vertices lie past the mesh's, its old ones
             // are dead, and its indices still come first, the mesh's after.
@@ -836,7 +809,6 @@ mod tests {
                     &mut m,
                     &mut gpu,
                     Owner::Path(0),
-                    None,
                     lowered(2, 0.5),
                     n + 1
                 ),
@@ -844,7 +816,7 @@ mod tests {
             );
             assert_eq!(m.paths[0].map(|p| p.vertices), Some(2 * n as u32));
             assert_eq!(
-                place(&mut m, &mut gpu, Owner::Mesh(0), None, lowered(1, 0.5), n),
+                place(&mut m, &mut gpu, Owner::Mesh(0), lowered(1, 0.5), n),
                 (n as u32 + 1, n as u32)
             );
             m.finish(&mut gpu, 1, 1);
@@ -856,7 +828,6 @@ mod tests {
                 &mut m,
                 &mut gpu,
                 Owner::Path(0),
-                None,
                 lowered(3, 0.5),
                 n + 2,
             );
@@ -864,7 +835,6 @@ mod tests {
                 &mut m,
                 &mut gpu,
                 Owner::Mesh(0),
-                None,
                 lowered(2, 0.5),
                 n + 1,
             );
@@ -881,7 +851,6 @@ mod tests {
                     &mut m,
                     &mut gpu,
                     Owner::Path(0),
-                    None,
                     lowered(3, 0.5),
                     n + 2
                 ),
@@ -892,7 +861,6 @@ mod tests {
                     &mut m,
                     &mut gpu,
                     Owner::Mesh(0),
-                    None,
                     lowered(2, 0.5),
                     n + 1
                 ),
@@ -915,8 +883,8 @@ mod tests {
             let mut m = ResidentMeshes::new();
             let mut frame = |m: &mut ResidentMeshes, a: f32, b: f32| {
                 m.begin();
-                place(m, &mut gpu, Owner::Path(0), None, lowered(1, a), 3);
-                place(m, &mut gpu, Owner::Path(1), None, lowered(1, b), 3);
+                place(m, &mut gpu, Owner::Path(0), lowered(1, a), 3);
+                place(m, &mut gpu, Owner::Path(1), lowered(1, b), 3);
                 m.finish(&mut gpu, 2, 0);
             };
             frame(&mut m, 0.1, 0.2);
@@ -930,37 +898,18 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_lowers_a_slot_apart_and_lets_it_go_once_it_stops() {
+    fn a_slot_past_the_stores_end_is_left_behind() {
         both(|| {
             let mut gpu = gpu();
             let mut m = ResidentMeshes::new();
-            let frame = |m: &mut ResidentMeshes, gpu: &mut CpuRaster, captured: bool| {
-                m.begin();
-                let main = place(m, gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
-                let under =
-                    captured.then(|| place(m, gpu, Owner::Path(0), Some(0), lowered(1, 0.25), 3));
-                m.finish(gpu, 1, 0);
-                (main, under)
-            };
-            let (main, under) = frame(&mut m, &mut gpu, true);
-            assert_ne!(
-                Some(main),
-                under,
-                "the capture's origin is not the main walk's"
-            );
-            assert_eq!(frame(&mut m, &mut gpu, true), (main, under));
-            assert_eq!(dirty(&m), (0, 0));
-            assert_eq!(m.dead_vertices, 0);
-            frame(&mut m, &mut gpu, false);
-            assert_eq!(
-                m.dead_vertices, 3,
-                "the capture no frame lowers is left behind"
-            );
+            m.begin();
+            let main = place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3);
+            m.finish(&mut gpu, 1, 0);
             assert_eq!(m.indices_of(Owner::Path(0)), Some(main));
-            // A slot past the store's end goes too.
             m.begin();
             m.finish(&mut gpu, 0, 0);
             assert_eq!(m.indices_of(Owner::Path(0)), None);
+            assert_eq!(m.dead_vertices, 3);
         });
     }
 
@@ -977,7 +926,7 @@ mod tests {
                     let n = 3 + (i as usize % 2) * (f as usize % 3);
                     let tint = (f * 8 + i as u64) as f32;
                     let (start, count) =
-                        place(&mut m, &mut gpu, Owner::Path(i), None, lowered(f, tint), n);
+                        place(&mut m, &mut gpu, Owner::Path(i), lowered(f, tint), n);
                     assert_eq!(start, next, "frame {f}: slot {i} follows the last");
                     next = start + count;
                 }
@@ -1009,20 +958,20 @@ mod tests {
             let mut gpu = gpu();
             let mut m = ResidentMeshes::new();
             m.begin();
-            place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3);
-            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(1), lowered(1, 0.5), 3);
             m.finish(&mut gpu, 2, 0);
             // Path 0 is passed by (culled): path 1's indices go over its own.
             m.begin();
             assert_eq!(
-                place(&mut m, &mut gpu, Owner::Path(1), None, lowered(1, 0.5), 3),
+                place(&mut m, &mut gpu, Owner::Path(1), lowered(1, 0.5), 3),
                 (0, 3)
             );
             m.finish(&mut gpu, 2, 0);
             assert_eq!(m.indices_of(Owner::Path(0)), None);
             m.begin();
             assert_eq!(
-                place(&mut m, &mut gpu, Owner::Path(0), None, lowered(1, 0.5), 3),
+                place(&mut m, &mut gpu, Owner::Path(0), lowered(1, 0.5), 3),
                 (0, 3)
             );
             assert_eq!(
@@ -1030,7 +979,7 @@ mod tests {
                 (0, 3),
                 "its vertices stayed, its indices did not"
             );
-            place(&mut m, &mut gpu, Owner::Path(1), None, lowered(1, 0.5), 3);
+            place(&mut m, &mut gpu, Owner::Path(1), lowered(1, 0.5), 3);
             m.finish(&mut gpu, 2, 0);
             assert_eq!(m.indices.get(0), 0);
             assert_eq!(m.indices.get(3), 3);

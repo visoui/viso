@@ -99,5 +99,9 @@ harness = false
 name = "svg_first_load"
 harness = false
 
+[[bench]]
+name = "backdrop_over_map"
+harness = false
+
 [lints]
 workspace = true

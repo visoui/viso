@@ -31,7 +31,7 @@ use viso_gpu::GpuBackend;
 use std::sync::Arc;
 
 use super::splice::within;
-use super::{CompositeLowering, LayerDrawn, LayerRecord, PassTarget, Renderer, Splice};
+use super::{CompositeLowering, LayerDrawn, LayerRecord, Renderer, Splice};
 use crate::effect_plan::plan_layer;
 use crate::pool::Owner;
 use crate::primitive::{LayerClip, Primitive};
@@ -864,15 +864,11 @@ impl Renderer {
                 _ => self.paint_meshes.begin_in_place(),
             }
         }
-        let target = match entry.context.offscreen {
-            None => PassTarget::Main,
-            Some(pass) => PassTarget::Offscreen(pass as usize),
-        };
         let origin = entry.context.origin;
         let at = match entry.store {
-            StoreRef::Mesh(id) => self.place_mesh(backend, id, target, origin).0,
-            StoreRef::Lines(id) => self.place_lines(backend, id, target, origin).0,
-            StoreRef::Path(id) => self.place_path(backend, id, target, origin).0,
+            StoreRef::Mesh(id) => self.place_mesh(backend, id, origin).0,
+            StoreRef::Lines(id) => self.place_lines(backend, id, origin).0,
+            StoreRef::Path(id) => self.place_path(backend, id, origin).0,
             _ => unreachable!("a mesh, a line mesh or a path"),
         };
         debug_assert_eq!(at, self.lowered[index], "laid over itself");

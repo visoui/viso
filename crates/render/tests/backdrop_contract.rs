@@ -402,3 +402,86 @@ fn a_steady_frosted_scene_replans_nothing() {
         assert_eq!(next.render_graph_compiles, 0);
     }
 }
+
+// ---------------------------------------------------------------------------
+// 5. Content moving under a backdrop
+// ---------------------------------------------------------------------------
+
+fn tile(rect: Rect, color: Rgba) -> Primitive {
+    Primitive::Quad(Quad {
+        rect,
+        color,
+        radius: 0.0,
+        border: Border::NONE,
+    })
+}
+
+/// Stripes in transform root 0, painted `dy` lower, under a frosted bar
+/// along the top.
+fn striped(dy: f32) -> Vec<Primitive> {
+    let mut out = vec![tile(
+        rect(0.0, 0.0, 96.0, 96.0),
+        Rgba::new(0.1, 0.1, 0.1, 1.0),
+    )];
+    out.push(Primitive::Transform(viso_render::TransformSlot(0)));
+    for i in 0..6 {
+        let color = match i % 3 {
+            0 => Rgba::new(0.9, 0.1, 0.1, 1.0),
+            1 => Rgba::new(0.1, 0.8, 0.2, 1.0),
+            _ => Rgba::new(0.1, 0.2, 0.9, 1.0),
+        };
+        out.push(tile(
+            rect(8.0, 8.0 + dy + i as f32 * 14.0, 80.0, 10.0),
+            color,
+        ));
+    }
+    out.push(Primitive::TransformEnd);
+    out.push(frosted(rect(0.0, 0.0, 96.0, 24.0), 3.0));
+    out.push(tile(
+        rect(0.0, 0.0, 96.0, 24.0),
+        Rgba::new(1.0, 1.0, 1.0, 0.3),
+    ));
+    out.push(Primitive::LayerEnd);
+    out
+}
+
+fn drawn(gpu: &mut CpuRaster, surface: viso_gpu::SurfaceId, r: &mut Renderer) -> Vec<u8> {
+    r.submit(gpu, surface, [0.0, 0.0, 0.0, 1.0], [96.0, 96.0]);
+    gpu.read_pixels_bgra8(surface)
+}
+
+/// A root moving under a frosted bar needs no upload: the bar blurs what
+/// lies under it where the root is now, as painting it there does.
+#[test]
+fn a_root_moving_under_a_backdrop_blurs_where_it_is_now() {
+    use viso_math::Affine2;
+    use viso_render::TransformUpdate;
+    let mut gpu = CpuRaster::new();
+    let surface = gpu.create_surface(RawWindowHandle::Headless, 96, 96);
+    let format = gpu.surface_format(surface);
+    let mut r = Renderer::new(&mut gpu, format);
+    r.set_surface_size([96.0, 96.0], 1.0);
+    r.upload_with_transforms(&mut gpu, &striped(40.0), &[Affine2::IDENTITY]);
+    let painted = drawn(&mut gpu, surface, &mut r);
+
+    for dy in [-12.0, -40.0, -25.0] {
+        assert_eq!(
+            r.set_transforms(&[Affine2::translate(0.0, dy)]),
+            TransformUpdate::Moved,
+            "no upload for a root under a capture"
+        );
+        let moved = drawn(&mut gpu, surface, &mut r);
+
+        let mut fresh_gpu = CpuRaster::new();
+        let fresh_surface = fresh_gpu.create_surface(RawWindowHandle::Headless, 96, 96);
+        let mut fresh = Renderer::new(&mut fresh_gpu, format);
+        fresh.set_surface_size([96.0, 96.0], 1.0);
+        fresh.upload(&mut fresh_gpu, &striped(40.0 + dy));
+        let expected = drawn(&mut fresh_gpu, fresh_surface, &mut fresh);
+        assert_ne!(moved, painted, "{dy}: the move shows");
+        assert!(
+            moved == expected,
+            "{dy}: moving the root blurs what painting it there blurs"
+        );
+    }
+}
