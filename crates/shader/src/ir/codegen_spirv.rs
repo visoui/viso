@@ -1044,6 +1044,9 @@ impl<'g, 'a> Fx<'g, 'a> {
                 let sampler = self.resource_of(&args[0]);
                 let uv = self.expr_as(&args[1], Some(Lane::F32));
                 let at = match args.get(2).map(|g| &g.kind) {
+                    Some(ExprKind::Call { name, args: d }) if name == "level" => {
+                        SampleAt::Lod(self.expr_as(&d[0], Some(Lane::F32)))
+                    }
                     Some(ExprKind::Call { args: d, .. }) => {
                         let dx = self.expr_as(&d[0], Some(Lane::F32));
                         let dy = self.expr_as(&d[1], Some(Lane::F32));
@@ -1195,7 +1198,7 @@ impl<'g, 'a> Fx<'g, 'a> {
             Builtin::Mix => f.ext(m, rt, GL_F_MIX, &[wide[0], wide[1], wide[2]]),
             Builtin::Step => f.ext(m, rt, GL_STEP, &[wide[0], wide[1]]),
             Builtin::Smoothstep => f.ext(m, rt, GL_SMOOTH_STEP, &[wide[0], wide[1], wide[2]]),
-            Builtin::Gradient2d | Builtin::PackHalf2 | Builtin::UnpackHalf2 => {
+            Builtin::Gradient2d | Builtin::Level | Builtin::PackHalf2 | Builtin::UnpackHalf2 => {
                 unreachable!("handled where it is read")
             }
         }

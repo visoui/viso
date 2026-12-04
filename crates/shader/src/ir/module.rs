@@ -5482,7 +5482,7 @@ if (in.adapt.w > 0.0) {
     for (int k = 0; k < 5; ++k) {
         float2 tap = k == 0 ? float2(0.5, 0.5)
                    : float2(k == 1 || k == 3 ? 0.25 : 0.75, k < 3 ? 0.25 : 0.75);
-        float4 t = tex.sample(samp, clamp(uv_lo + uv_span * tap, lo, hi), gradient2d(float2(0.0), float2(0.0)));
+        float4 t = tex.sample(samp, clamp(uv_lo + uv_span * tap, lo, hi), level(0.0));
         float3 c = t.a > 0.0 ? t.rgb / t.a : float3(0.0);
         m = m + dot(c, float3(0.2126, 0.7152, 0.0722)) * 0.2;
     }
@@ -6782,12 +6782,12 @@ if (dome.x > 0.0) {
     // The environment as the dome: its full map, or its prefiltered atlas.
     float2 du = env_direction(d);
     if (dome.y < 0.5) {
-        c = dome_tex.sample(dome_samp, du, gradient2d(float2(0.0), float2(0.0))).xyz;
+        c = dome_tex.sample(dome_samp, du, level(0.0)).xyz;
     } else {
         float k0 = floor(dome.z);
         float k1 = min(k0 + 1.0, 5.0);
-        float3 e0 = env_tex.sample(env_samp, env_atlas(du, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
-        float3 e1 = env_tex.sample(env_samp, env_atlas(du, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
+        float3 e0 = env_tex.sample(env_samp, env_atlas(du, k0), level(0.0)).xyz;
+        float3 e1 = env_tex.sample(env_samp, env_atlas(du, k1), level(0.0)).xyz;
         c = e0 + (e1 - e0) * (dome.z - k0);
     }
     c = c * dome.x;
@@ -6974,7 +6974,7 @@ float4 i3 = float4(ao.inv_view_proj3);
 float3 eye = float4(u.camera).xyz;
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 if (z <= 0.0) {
     return float4(1.0, 0.0, 0.0, 1.0);
 }
@@ -6987,10 +6987,10 @@ float2 ul = uv + float2(-texel.x, 0.0);
 float2 ur = uv + float2(texel.x, 0.0);
 float2 uu = uv + float2(0.0, -texel.y);
 float2 ud = uv + float2(0.0, texel.y);
-float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, gradient2d(float2(0.0), float2(0.0))));
-float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, gradient2d(float2(0.0), float2(0.0))));
-float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, gradient2d(float2(0.0), float2(0.0))));
-float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, gradient2d(float2(0.0), float2(0.0))));
+float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, level(0.0)));
+float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, level(0.0)));
+float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, level(0.0)));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, level(0.0)));
 float3 pl = float3(0.0);
 float3 pr = float3(0.0);
 float3 pu = float3(0.0);
@@ -7087,19 +7087,19 @@ if (reach >= 1.0) {
                 float4 t0 = float4(0.0);
                 float4 t1 = float4(0.0);
                 if (lv < 0.5) {
-                    t0 = depth_tex.sample(point_samp, s0, gradient2d(float2(0.0), float2(0.0)));
-                    t1 = depth_tex.sample(point_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                    t0 = depth_tex.sample(point_samp, s0, level(0.0));
+                    t1 = depth_tex.sample(point_samp, s1, level(0.0));
                 } else {
                     if (lv < 1.5) {
-                        t0 = depth1_tex.sample(light_samp, s0, gradient2d(float2(0.0), float2(0.0)));
-                        t1 = depth1_tex.sample(light_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                        t0 = depth1_tex.sample(light_samp, s0, level(0.0));
+                        t1 = depth1_tex.sample(light_samp, s1, level(0.0));
                     } else {
                         if (lv < 2.5) {
-                            t0 = depth2_tex.sample(light_samp, s0, gradient2d(float2(0.0), float2(0.0)));
-                            t1 = depth2_tex.sample(light_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                            t0 = depth2_tex.sample(light_samp, s0, level(0.0));
+                            t1 = depth2_tex.sample(light_samp, s1, level(0.0));
                         } else {
-                            t0 = depth3_tex.sample(light_samp, s0, gradient2d(float2(0.0), float2(0.0)));
-                            t1 = depth3_tex.sample(light_samp, s1, gradient2d(float2(0.0), float2(0.0)));
+                            t0 = depth3_tex.sample(light_samp, s0, level(0.0));
+                            t1 = depth3_tex.sample(light_samp, s1, level(0.0));
                         }
                     }
                 }
@@ -7162,10 +7162,10 @@ const SCENE_SSR_DEPTH_DOWN_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float2 h = float4(ao.texel).xy * 0.25;
-float za = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(-h.x, -h.y), gradient2d(float2(0.0), float2(0.0))));
-float zb = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(h.x, -h.y), gradient2d(float2(0.0), float2(0.0))));
-float zc = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(-h.x, h.y), gradient2d(float2(0.0), float2(0.0))));
-float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(h.x, h.y), gradient2d(float2(0.0), float2(0.0))));
+float za = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(-h.x, -h.y), level(0.0)));
+float zb = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(h.x, -h.y), level(0.0)));
+float zc = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(-h.x, h.y), level(0.0)));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv + float2(h.x, h.y), level(0.0)));
 return pack_depth(1.0 - max(max(za, zb), max(zc, zd)));";
 
 const SCENE_AO_DEPTH_DOWN_FRAGMENT_BODY: &str = "\
@@ -7182,10 +7182,10 @@ float2 ua = uv + float2(-h.x, -h.y);
 float2 ub = uv + float2(h.x, -h.y);
 float2 uc = uv + float2(-h.x, h.y);
 float2 ud = uv + float2(h.x, h.y);
-float za = 1.0 - unpack_depth(depth_tex.sample(point_samp, ua, gradient2d(float2(0.0), float2(0.0))));
-float zb = 1.0 - unpack_depth(depth_tex.sample(point_samp, ub, gradient2d(float2(0.0), float2(0.0))));
-float zc = 1.0 - unpack_depth(depth_tex.sample(point_samp, uc, gradient2d(float2(0.0), float2(0.0))));
-float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, gradient2d(float2(0.0), float2(0.0))));
+float za = 1.0 - unpack_depth(depth_tex.sample(point_samp, ua, level(0.0)));
+float zb = 1.0 - unpack_depth(depth_tex.sample(point_samp, ub, level(0.0)));
+float zc = 1.0 - unpack_depth(depth_tex.sample(point_samp, uc, level(0.0)));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, level(0.0)));
 float da = 0.0;
 float db = 0.0;
 float dc = 0.0;
@@ -7235,12 +7235,12 @@ return pack_depth(1.0 - sum / weight);";
 const SCENE_AO_BLUR_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float4 c = depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 c = depth_tex.sample(point_samp, uv, level(0.0));
 float d = exp2((floor(c.y * 255.0 + 0.5) * 256.0 + floor(c.z * 255.0 + 0.5)) / 65535.0 * 16.0) - 1.0;
 float4 st = float4(ao.step);
 float4 light = float4(0.0);
 if (st.z > 0.5) {
-    light = light_tex.sample(light_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+    light = light_tex.sample(light_samp, uv, level(0.0));
 }
 if (d <= 0.0) {
     if (st.z > 0.5) {
@@ -7253,7 +7253,7 @@ float sum = 0.0;
 float weight = 0.0;
 for (int k = 0; k < 9; ++k) {
     float kf = float(k) - 4.0;
-    float4 s = depth_tex.sample(point_samp, uv + st.xy * kf, gradient2d(float2(0.0), float2(0.0)));
+    float4 s = depth_tex.sample(point_samp, uv + st.xy * kf, level(0.0));
     float sd = exp2((floor(s.y * 255.0 + 0.5) * 256.0 + floor(s.z * 255.0 + 0.5)) / 65535.0 * 16.0) - 1.0;
     float dz = (sd - d) / sigma;
     if (sd > 0.0) {
@@ -7276,7 +7276,7 @@ float4 params = float4(ssr.params);
 float3 eye = float4(u.camera).xyz;
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 int steps = int(params.z);
 if (z <= 0.0 || steps < 1) {
     return float4(0.0);
@@ -7290,10 +7290,10 @@ float2 ul = uv + float2(-texel.x, 0.0);
 float2 ur = uv + float2(texel.x, 0.0);
 float2 uu = uv + float2(0.0, -texel.y);
 float2 ud = uv + float2(0.0, texel.y);
-float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, gradient2d(float2(0.0), float2(0.0))));
-float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, gradient2d(float2(0.0), float2(0.0))));
-float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, gradient2d(float2(0.0), float2(0.0))));
-float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, gradient2d(float2(0.0), float2(0.0))));
+float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, level(0.0)));
+float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, level(0.0)));
+float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, level(0.0)));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, level(0.0)));
 float3 pl = float3(0.0);
 float3 pr = float3(0.0);
 float3 pu = float3(0.0);
@@ -7406,15 +7406,15 @@ for (int i = 0; i < steps; ++i) {
         float2 centre = (cell + float2(0.5)) / cells;
         float4 held = float4(0.0);
         if (lvl == 0) {
-            held = depth_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+            held = depth_tex.sample(point_samp, centre, level(0.0));
         } else if (lvl == 1) {
-            held = near1_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+            held = near1_tex.sample(point_samp, centre, level(0.0));
         } else if (lvl == 2) {
-            held = near2_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+            held = near2_tex.sample(point_samp, centre, level(0.0));
         } else if (lvl == 3) {
-            held = near3_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+            held = near3_tex.sample(point_samp, centre, level(0.0));
         } else {
-            held = near4_tex.sample(point_samp, centre, gradient2d(float2(0.0), float2(0.0)));
+            held = near4_tex.sample(point_samp, centre, level(0.0));
         }
         float nearest = 1.0 - unpack_depth(held);
         // Nearer is larger.
@@ -7451,7 +7451,7 @@ if (met == 0) {
 for (int k = 0; k < 4; ++k) {
     float mid = 0.5 * (lo + hi);
     float3 mq = s0 + ray_run * mid;
-    float mz = 1.0 - unpack_depth(depth_tex.sample(point_samp, mq.xy, gradient2d(float2(0.0), float2(0.0))));
+    float mz = 1.0 - unpack_depth(depth_tex.sample(point_samp, mq.xy, level(0.0)));
     if (mz > 0.0 && mq.z < mz) {
         hi = mid;
     } else {
@@ -7459,7 +7459,7 @@ for (int k = 0; k < 4; ++k) {
     }
 }
 float2 hu = (s0 + ray_run * hi).xy;
-float hz = 1.0 - unpack_depth(depth_tex.sample(point_samp, hu, gradient2d(float2(0.0), float2(0.0))));
+float hz = 1.0 - unpack_depth(depth_tex.sample(point_samp, hu, level(0.0)));
 if (hz <= 0.0) {
     return float4(0.0);
 }
@@ -7477,7 +7477,7 @@ if (!(pu2.x > 0.0 && pu2.x < bound.x && pu2.y > 0.0 && pu2.y < bound.y)) {
 float edge = min(min(hu.x, 1.0 - hu.x), min(hu.y, 1.0 - hu.y));
 float w_hi = ray_span * reach * hi * c0.w / (hi * c0.w + (1.0 - hi) * c1.w);
 float trust = ramp(edge / 0.1) * (1.0 - ramp((w_hi / max(reach, 0.000001) - 0.8) / 0.2));
-float4 lc = light_tex.sample(light_samp, pu2, gradient2d(float2(0.0), float2(0.0)));
+float4 lc = light_tex.sample(light_samp, pu2, level(0.0));
 return float4(lc.xyz, trust);";
 
 const SCENE_GI_FRAGMENT_BODY: &str = "\
@@ -7493,7 +7493,7 @@ float4 g = float4(ao.gi);
 float3 eye = float4(u.camera).xyz;
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 if (z <= 0.0) {
     return float4(0.0, 0.0, 0.0, 1.0);
 }
@@ -7506,10 +7506,10 @@ float2 ul = uv + float2(-texel.x, 0.0);
 float2 ur = uv + float2(texel.x, 0.0);
 float2 uu = uv + float2(0.0, -texel.y);
 float2 ud = uv + float2(0.0, texel.y);
-float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, gradient2d(float2(0.0), float2(0.0))));
-float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, gradient2d(float2(0.0), float2(0.0))));
-float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, gradient2d(float2(0.0), float2(0.0))));
-float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, gradient2d(float2(0.0), float2(0.0))));
+float zl = 1.0 - unpack_depth(depth_tex.sample(point_samp, ul, level(0.0)));
+float zr = 1.0 - unpack_depth(depth_tex.sample(point_samp, ur, level(0.0)));
+float zu = 1.0 - unpack_depth(depth_tex.sample(point_samp, uu, level(0.0)));
+float zd = 1.0 - unpack_depth(depth_tex.sample(point_samp, ud, level(0.0)));
 float3 pl = float3(0.0);
 float3 pr = float3(0.0);
 float3 pu = float3(0.0);
@@ -7575,7 +7575,7 @@ for (int k = 0; k < 12; ++k) {
     if (c.w > 0.0) {
         float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
         if (su.x > 0.0 && su.x < 1.0 && su.y > 0.0 && su.y < 1.0) {
-            float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+            float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, level(0.0)));
             if (sz > 0.0) {
                 float3 q = unproject(i0, i1, i2, i3, float2(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0), sz);
                 float3 toward = q - p;
@@ -7587,7 +7587,7 @@ for (int k = 0; k < 12; ++k) {
                         if (pc.w > 0.0) {
                             float2 pv = float2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
                             if (pv.x > 0.0 && pv.x < g.y && pv.y > 0.0 && pv.y < g.z) {
-                                float3 light = light_tex.sample(light_samp, pv, gradient2d(float2(0.0), float2(0.0))).xyz;
+                                float3 light = light_tex.sample(light_samp, pv, level(0.0)).xyz;
                                 float fall = 1.0 - (l / radius) * (l / radius);
                                 sum = sum + light * (facing * fall);
                             }
@@ -7612,19 +7612,19 @@ float2 b = tx.zw;
 // The thirteen taps in five overlapping blocks of four: the inner one
 // counts half, the corner ones an eighth each; from the picture each also
 // by 1 / (1 + luminance), so a lone blazing texel does not flicker.
-float4 o = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 i0 = source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 i1 = source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 i2 = source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 i3 = source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 tl = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 tc = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 tr = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, -2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 ml = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 mr = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 bl = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 bc = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-float4 br = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 2.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 o = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 0.0), float2(0.0)), b), level(0.0));
+float4 i0 = source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), level(0.0));
+float4 i1 = source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), level(0.0));
+float4 i2 = source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), level(0.0));
+float4 i3 = source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), level(0.0));
+float4 tl = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, -2.0), float2(0.0)), b), level(0.0));
+float4 tc = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -2.0), float2(0.0)), b), level(0.0));
+float4 tr = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, -2.0), float2(0.0)), b), level(0.0));
+float4 ml = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 0.0), float2(0.0)), b), level(0.0));
+float4 mr = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 0.0), float2(0.0)), b), level(0.0));
+float4 bl = source_tex.sample(linear_samp, min(max(uv + t * float2(-2.0, 2.0), float2(0.0)), b), level(0.0));
+float4 bc = source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 2.0), float2(0.0)), b), level(0.0));
+float4 br = source_tex.sample(linear_samp, min(max(uv + t * float2(2.0, 2.0), float2(0.0)), b), level(0.0));
 float4 q0 = (i0 + i1 + i2 + i3) * 0.25;
 float4 q1 = (tl + tc + ml + o) * 0.25;
 float4 q2 = (tc + tr + o + mr) * 0.25;
@@ -7661,13 +7661,13 @@ float2 t = texel.xy;
 float2 b = texel.zw;
 
 // This frame's picture and its 3x3 neighbourhood's bounds.
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), level(0.0));
 // An accumulation: its share of the mean, the history unmoved.
 if (params.w > 0.5) {
     if (params.x >= 1.0) {
         return c;
     }
-    float4 s = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+    float4 s = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), level(0.0));
     return c * params.x + s * (1.0 - params.x);
 }
 float4 lo = c;
@@ -7675,78 +7675,78 @@ float4 hi = c;
 float4 n = c;
 // The nearest depth about it, and where, so an edge moves with what is in
 // front.
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 float2 nearest = float2(0.0);
 float dz = z;
 float2 at = uv;
 at = uv + t * float2(-1.0, -1.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(-1.0, -1.0);
 }
 at = uv + t * float2(0.0, -1.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(0.0, -1.0);
 }
 at = uv + t * float2(1.0, -1.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(1.0, -1.0);
 }
 at = uv + t * float2(-1.0, 0.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(-1.0, 0.0);
 }
 at = uv + t * float2(1.0, 0.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(1.0, 0.0);
 }
 at = uv + t * float2(-1.0, 1.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(-1.0, 1.0);
 }
 at = uv + t * float2(0.0, 1.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(0.0, 1.0);
 }
 at = uv + t * float2(1.0, 1.0);
-n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+n = source_tex.sample(linear_samp, min(max(at, float2(0.0)), b), level(0.0));
 lo = min(lo, n);
 hi = max(hi, n);
-dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+dz = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 if (dz > z) {
     z = dz;
     nearest = float2(1.0, 1.0);
@@ -7757,7 +7757,7 @@ if (dz > z) {
 // before, the sky, where nothing was drawn, far.
 float keep = params.x;
 float2 was = uv;
-float4 mt = motion_tex.sample(motion_samp, uv + t * nearest, gradient2d(float2(0.0), float2(0.0)));
+float4 mt = motion_tex.sample(motion_samp, uv + t * nearest, level(0.0));
 float2 moved = float2(mt.x, mt.y);
 float has = mt.w;
 if (params.z < 0.5) {
@@ -7787,7 +7787,7 @@ if (was.x < 0.0 || was.y < 0.0 || was.x > b.x + t.x || was.y > b.y + t.y) {
 // A new history holds nothing to read.
 float4 h = c;
 if (keep < 1.0) {
-    h = clamp(second_tex.sample(linear_samp, min(max(was, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), lo, hi);
+    h = clamp(second_tex.sample(linear_samp, min(max(was, float2(0.0)), b), level(0.0)), lo, hi);
 }
 
 // Past white each weighed by its brightness, so a lone bright texel does
@@ -7838,21 +7838,21 @@ float3 eye = float4(u.camera).xyz;
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float2 t = texel.xy;
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), level(0.0));
 
 // The nearest of the four depths under the texel.
 float d = 1000000000.0;
 float2 at = uv + t * float2(-0.5, -0.5);
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
 at = uv + t * float2(0.5, -0.5);
-z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
 at = uv + t * float2(-0.5, 0.5);
-z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
 at = uv + t * float2(0.5, 0.5);
-z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+z = 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 d = min(d, distance_at(i0, i1, i2, i3, eye, float2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), z));
 
 // Its signed blur in the downsample's texels, negative in front.
@@ -7875,7 +7875,7 @@ float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float2 t = texel.xy;
 float2 b = texel.zw;
 float most = params.z;
-float4 c0 = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 c0 = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), level(0.0));
 float z0 = c0.w;
 if (params.w < 0.5) {
     z0 = (c0.w - 0.5) * 2.0 * most;
@@ -7894,7 +7894,7 @@ for (int k = 0; k < 32; ++k) {
     float a = kf * 2.3999632;
     float2 at = uv + float2(cos(a) * r * t.x, sin(a) * r * t.y);
     at = min(max((floor(at / t) + 0.5) * t, float2(0.0)), b);
-    float4 c = source_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0)));
+    float4 c = source_tex.sample(linear_samp, at, level(0.0));
     float z = c.w;
     if (params.w < 0.5) {
         z = (c.w - 0.5) * 2.0 * most;
@@ -7923,8 +7923,8 @@ float4 i3 = float4(dof.inv_view_proj3);
 float3 eye = float4(u.camera).xyz;
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), level(0.0));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 float d = distance_at(i0, i1, i2, i3, eye, ndc, z);
 float blur = params.z * blur_at(params, d);
 float half_most = params.z * 0.5;
@@ -7937,8 +7937,8 @@ if (d < params.x) {
 // lies; else its four texels about the pixel, each weighed by how near the
 // downsample's blur there is the pixel's.
 float2 ht = bd.zw;
-float4 blurred = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), bd.xy), gradient2d(float2(0.0), float2(0.0)));
-float ga = near_tex.sample(near_samp, min(max(uv, float2(0.0)), bd.xy), gradient2d(float2(0.0), float2(0.0))).w;
+float4 blurred = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), bd.xy), level(0.0));
+float ga = near_tex.sample(near_samp, min(max(uv, float2(0.0)), bd.xy), level(0.0)).w;
 float guide = ga;
 if (params.w < 0.5) {
     guide = (ga - 0.5) * 2.0 * half_most;
@@ -7953,7 +7953,7 @@ if (abs(guide - own) >= 0.02) {
         for (int i = 0; i < 2; ++i) {
             float2 o = float2(float(i), float(j));
             float2 at = min(max((base + o + 0.5) * ht, float2(0.0)), bd.xy);
-            float na = near_tex.sample(near_samp, at, gradient2d(float2(0.0), float2(0.0))).w;
+            float na = near_tex.sample(near_samp, at, level(0.0)).w;
             float near = na;
             if (params.w < 0.5) {
                 near = (na - 0.5) * 2.0 * half_most;
@@ -7968,7 +7968,7 @@ if (abs(guide - own) >= 0.02) {
             }
             float gap = near - own;
             float w = wx * wy * (exp(-4.0 * gap * gap) + 0.0001);
-            sum = sum + second_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))) * w;
+            sum = sum + second_tex.sample(linear_samp, at, level(0.0)) * w;
             weight = weight + w;
         }
     }
@@ -7987,7 +7987,7 @@ float4 color = float4(outline.color);
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float2 b = texel.zw;
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), level(0.0));
 
 // The highlight's line, outside what the mask holds and within its reach:
 // full where the nearest it reaches is in front of the view's depth there,
@@ -7995,42 +7995,42 @@ float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient
 float4 hl = float4(outline.highlight);
 float4 hr = float4(outline.highlight_rect);
 bool boxed = uv.x >= hr.x && uv.y >= hr.y && uv.x <= hr.z && uv.y <= hr.w;
-if (hl.x > 0.0 && boxed && 1.0 - unpack_depth(mask_tex.sample(mask_samp, uv, gradient2d(float2(0.0), float2(0.0)))) <= 0.0) {
+if (hl.x > 0.0 && boxed && 1.0 - unpack_depth(mask_tex.sample(mask_samp, uv, level(0.0))) <= 0.0) {
     float near = 0.0;
     float2 nat = uv;
     for (int k = 0; k < 8; ++k) {
         float ang = float(k) * 0.78539816;
         float2 dir = float2(cos(ang), sin(ang)) * texel.xy;
         float2 p1 = min(max(uv + dir * hl.x, float2(0.0)), b);
-        float m1 = 1.0 - unpack_depth(mask_tex.sample(mask_samp, p1, gradient2d(float2(0.0), float2(0.0))));
+        float m1 = 1.0 - unpack_depth(mask_tex.sample(mask_samp, p1, level(0.0)));
         if (m1 > near) {
             near = m1;
             nat = p1;
         }
         float2 p2 = min(max(uv + dir * (hl.x * 0.5), float2(0.0)), b);
-        float m2 = 1.0 - unpack_depth(mask_tex.sample(mask_samp, p2, gradient2d(float2(0.0), float2(0.0))));
+        float m2 = 1.0 - unpack_depth(mask_tex.sample(mask_samp, p2, level(0.0)));
         if (m2 > near) {
             near = m2;
             nat = p2;
         }
     }
     if (near > 0.0) {
-        float vz = 1.0 - unpack_depth(depth_tex.sample(point_samp, nat, gradient2d(float2(0.0), float2(0.0))));
+        float vz = 1.0 - unpack_depth(depth_tex.sample(point_samp, nat, level(0.0)));
         float shown = near >= vz * 0.999 ? 1.0 : hl.y;
         float4 hc = float4(outline.highlight_color);
         float ha = hc.w * shown;
         c = float4(c.xyz * (1.0 - ha) + hc.xyz * shown, c.w * (1.0 - ha) + ha);
     }
 }
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 if (z <= 0.0 || params.x <= 0.0) {
     return c;
 }
 float2 step = texel.xy * params.x;
-float l = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv - float2(step.x, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
-float r = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv + float2(step.x, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
-float up = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv - float2(0.0, step.y), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
-float dn = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv + float2(0.0, step.y), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))));
+float l = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv - float2(step.x, 0.0), float2(0.0)), b), level(0.0)));
+float r = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv + float2(step.x, 0.0), float2(0.0)), b), level(0.0)));
+float up = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv - float2(0.0, step.y), float2(0.0)), b), level(0.0)));
+float dn = 1.0 - unpack_depth(depth_tex.sample(point_samp, min(max(uv + float2(0.0, step.y), float2(0.0)), b), level(0.0)));
 
 // A silhouette where a neighbour steps back; a crease where the depth
 // bends, no nearer surface beside it.
@@ -8154,8 +8154,8 @@ float4 p2 = float4(blur.prev_view_proj2);
 float4 p3 = float4(blur.prev_view_proj3);
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float4 mt = motion_tex.sample(motion_samp, uv, gradient2d(float2(0.0), float2(0.0)));
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float4 mt = motion_tex.sample(motion_samp, uv, level(0.0));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 float2 v = streak(mt, uv, z, i0, i1, i2, i3, p0, p1, p2, p3, texel, params);
 return streak_texel(v, z, params.z, params.y);";
 
@@ -8175,7 +8175,7 @@ for (int j = 0; j < 8; ++j) {
     for (int i = 0; i < 8; ++i) {
         float2 px = origin + floor((float2(float(i), float(j)) + 0.5) * step) + 0.5;
         float2 uv = min(px * texel.xy, texel.zw);
-        float2 v = read_streak(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))), params.z, params.y).xy;
+        float2 v = read_streak(depth_tex.sample(point_samp, uv, level(0.0)), params.z, params.y).xy;
         float l = v.x * v.x + v.y * v.y;
         if (l > longest) {
             longest = l;
@@ -8197,7 +8197,7 @@ float longest = -1.0;
 for (int y = -1; y < 2; ++y) {
     for (int x = -1; x < 2; ++x) {
         float2 at = min(max(uv + float2(float(x), float(y)) * tile.xy, float2(0.0)), tile.zw);
-        float2 v = moved_of(source_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))), params.z);
+        float2 v = moved_of(source_tex.sample(linear_samp, at, level(0.0)), params.z);
         float2 vp = v / texel.xy;
         float l = vp.x * vp.x + vp.y * vp.y;
         if (l > longest) {
@@ -8216,16 +8216,16 @@ float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 float2 t = texel.xy;
 float2 b = texel.zw;
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), level(0.0));
 float n = params.w;
 float2 tu = min((floor(uv / t / n) + 0.5) * tile.xy, tile.zw);
-float2 vn = moved_of(second_tex.sample(linear_samp, tu, gradient2d(float2(0.0), float2(0.0))), params.z);
+float2 vn = moved_of(second_tex.sample(linear_samp, tu, level(0.0)), params.z);
 float2 vnp = vn / t;
 float ln = sqrt(vnp.x * vnp.x + vnp.y * vnp.y);
 if (ln < 0.5) {
     return c;
 }
-float3 sc = read_streak(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))), params.z, params.y);
+float3 sc = read_streak(depth_tex.sample(point_samp, uv, level(0.0)), params.z, params.y);
 float2 vc = sc.xy;
 float zc = sc.z;
 float lc = sqrt(vc.x * vc.x + vc.y * vc.y);
@@ -8243,7 +8243,7 @@ for (int k = 0; k < count; ++k) {
     float s = (float(k) + 0.5 + jitter * 0.5) / pairs;
     float d = s * ln;
     float2 a1 = min(max(uv + vn * s, float2(0.0)), b);
-    float3 s1 = read_streak(depth_tex.sample(point_samp, a1, gradient2d(float2(0.0), float2(0.0))), params.z, params.y);
+    float3 s1 = read_streak(depth_tex.sample(point_samp, a1, level(0.0)), params.z, params.y);
     float2 v1 = s1.xy;
     float z1 = s1.z;
     float l1 = sqrt(v1.x * v1.x + v1.y * v1.y);
@@ -8251,7 +8251,7 @@ for (int k = 0; k < count; ++k) {
     float w1 = clamp(0.5 + k1, 0.0, 1.0) * clamp(1.0 + l1 - d, 0.0, 1.0)
         + clamp(0.5 - k1, 0.0, 1.0) * clamp(1.0 + lc - d, 0.0, 1.0);
     float2 a2 = min(max(uv - vn * s, float2(0.0)), b);
-    float3 s2 = read_streak(depth_tex.sample(point_samp, a2, gradient2d(float2(0.0), float2(0.0))), params.z, params.y);
+    float3 s2 = read_streak(depth_tex.sample(point_samp, a2, level(0.0)), params.z, params.y);
     float2 v2 = s2.xy;
     float z2 = s2.z;
     float l2 = sqrt(v2.x * v2.x + v2.y * v2.y);
@@ -8265,8 +8265,8 @@ for (int k = 0; k < count; ++k) {
     } else if (!behind && !faster) {
         w2 = w1;
     }
-    acc = acc + source_tex.sample(linear_samp, a1, gradient2d(float2(0.0), float2(0.0))) * w1
-        + source_tex.sample(linear_samp, a2, gradient2d(float2(0.0), float2(0.0))) * w2;
+    acc = acc + source_tex.sample(linear_samp, a1, level(0.0)) * w1
+        + source_tex.sample(linear_samp, a2, level(0.0)) * w2;
     total = total + w1 + w2;
 }
 return acc / (pairs * 2.0) + c * (1.0 - total / (pairs * 2.0));";
@@ -8279,16 +8279,16 @@ float4 pp = float4(post.params);
 float4 pb = float4(post.bound);
 float2 t = tx.xy;
 float2 b = tx.zw;
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 0.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.125;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.0625;
-float4 d = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), level(0.0)) * 0.25;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, -1.0), float2(0.0)), b), level(0.0)) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 0.0), float2(0.0)), b), level(0.0)) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 0.0), float2(0.0)), b), level(0.0)) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(0.0, 1.0), float2(0.0)), b), level(0.0)) * 0.125;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), level(0.0)) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), level(0.0)) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), level(0.0)) * 0.0625;
+c = c + source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), level(0.0)) * 0.0625;
+float4 d = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), level(0.0));
 // Mixed into this level's downsample by the scatter.
 return float4(d.xyz + (c.xyz - d.xyz) * pp.x, 1.0);";
 
@@ -8301,7 +8301,7 @@ float weight = 0.0;
 for (int j = 0; j < 8; ++j) {
     for (int i = 0; i < 8; ++i) {
         float2 f = float2((float(i) + 0.5) / 8.0, (float(j) + 0.5) / 8.0);
-        float4 c = source_tex.sample(linear_samp, min(max(f * b, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+        float4 c = source_tex.sample(linear_samp, min(max(f * b, float2(0.0)), b), level(0.0));
         float l = max(c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722, 0.0001);
         float2 d = f - float2(0.5);
         float w = 1.0 - min(2.0 * dot(d, d), 0.75);
@@ -8310,7 +8310,7 @@ for (int j = 0; j < 8; ++j) {
     }
 }
 float ev = clamp(sum / weight, pp.z, pp.w);
-float before = second_tex.sample(linear_samp, float2(0.5), gradient2d(float2(0.0), float2(0.0))).x;
+float before = second_tex.sample(linear_samp, float2(0.5), level(0.0)).x;
 return float4(before + (ev - before) * pp.x, 0.0, 0.0, 1.0);";
 
 const SCENE_POST_FRAGMENT_BODY: &str = "\
@@ -8325,14 +8325,14 @@ float2 b = tx.zw;
 float2 centre = b * 0.5;
 // Where on the picture the pixel looks, zoomed and moved.
 float2 uv = centre + (screen - centre) / pl.x + pl.yz * b;
-float4 m = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+float4 m = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), b), level(0.0));
 float4 c = m;
 if (pp.w > 0.5) {
     float lm = luma(m, pb.z);
-    float lnw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
-    float lne = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
-    float lsw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
-    float lse = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))), pb.z);
+    float lnw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, -1.0), float2(0.0)), b), level(0.0)), pb.z);
+    float lne = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, -1.0), float2(0.0)), b), level(0.0)), pb.z);
+    float lsw = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(-1.0, 1.0), float2(0.0)), b), level(0.0)), pb.z);
+    float lse = luma(source_tex.sample(linear_samp, min(max(uv + t * float2(1.0, 1.0), float2(0.0)), b), level(0.0)), pb.z);
     float lo = min(lm, min(min(lnw, lne), min(lsw, lse)));
     float hi = max(lm, max(max(lnw, lne), max(lsw, lse)));
     if (hi - lo >= max(hi * 0.125, 0.0312)) {
@@ -8341,10 +8341,10 @@ if (pp.w > 0.5) {
         float reduce = max((lnw + lne + lsw + lse) * 0.03125, 0.0078125);
         float rcp = 1.0 / (min(abs(dx), abs(dy)) + reduce);
         float2 dir = float2(clamp(dx * rcp, -8.0, 8.0) * t.x, clamp(dy * rcp, -8.0, 8.0) * t.y);
-        float4 a = source_tex.sample(linear_samp, min(max(uv + dir * -0.16666667, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.5;
-        a = a + source_tex.sample(linear_samp, min(max(uv + dir * 0.16666667, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.5;
-        float4 o = source_tex.sample(linear_samp, min(max(uv + dir * -0.5, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
-        o = o + source_tex.sample(linear_samp, min(max(uv + dir * 0.5, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0))) * 0.25;
+        float4 a = source_tex.sample(linear_samp, min(max(uv + dir * -0.16666667, float2(0.0)), b), level(0.0)) * 0.5;
+        a = a + source_tex.sample(linear_samp, min(max(uv + dir * 0.16666667, float2(0.0)), b), level(0.0)) * 0.5;
+        float4 o = source_tex.sample(linear_samp, min(max(uv + dir * -0.5, float2(0.0)), b), level(0.0)) * 0.25;
+        o = o + source_tex.sample(linear_samp, min(max(uv + dir * 0.5, float2(0.0)), b), level(0.0)) * 0.25;
         float4 wide = o + a * 0.5;
         float lw = luma(wide, pb.z);
         if (lw < lo || lw > hi) {
@@ -8360,20 +8360,20 @@ float4 ps = float4(post.screen);
 float4 pf = float4(post.fade);
 if (ps.z > 0.0) {
     float2 k = (uv - centre) * ps.z;
-    float4 red = source_tex.sample(linear_samp, min(max(uv + k, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
-    float4 blue = source_tex.sample(linear_samp, min(max(uv - k, float2(0.0)), b), gradient2d(float2(0.0), float2(0.0)));
+    float4 red = source_tex.sample(linear_samp, min(max(uv + k, float2(0.0)), b), level(0.0));
+    float4 blue = source_tex.sample(linear_samp, min(max(uv - k, float2(0.0)), b), level(0.0));
     c = float4(red.x, c.y, blue.z, c.w);
 }
 float3 rgb = c.xyz;
 if (pp.z > 0.0) {
-    float4 bloom = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), gradient2d(float2(0.0), float2(0.0)));
+    float4 bloom = second_tex.sample(linear_samp, min(max(uv, float2(0.0)), pb.xy), level(0.0));
     rgb = rgb + bloom.xyz * pp.z * float4(post.glow).xyz;
 }
 rgb = rgb * pw.xyz;
 if (pb.z > 0.5) {
     float gain = pg.x;
     if (pb.w > 0.5) {
-        gain = gain / exp2(exposure_tex.sample(linear_samp, float2(0.5), gradient2d(float2(0.0), float2(0.0))).x);
+        gain = gain / exp2(exposure_tex.sample(linear_samp, float2(0.5), level(0.0)).x);
     }
     rgb = tone_curve(rgb * gain, pg.w);
 }
@@ -8394,8 +8394,8 @@ if (lut_amount > 0.0) {
     float3 x = clamp(e, float3(0.0), float3(1.0)) * (n - 1.0);
     float b0 = min(floor(x.z), n - 2.0);
     float2 at = float2((x.x + 0.5 + b0 * n) / (n * n), (x.y + 0.5) / n);
-    float4 c0 = lut_tex.sample(lut_samp, at, gradient2d(float2(0.0), float2(0.0)));
-    float4 c1 = lut_tex.sample(lut_samp, at + float2(1.0 / n, 0.0), gradient2d(float2(0.0), float2(0.0)));
+    float4 c0 = lut_tex.sample(lut_samp, at, level(0.0));
+    float4 c1 = lut_tex.sample(lut_samp, at + float2(1.0 / n, 0.0), level(0.0));
     float3 g = c0.xyz + (c1.xyz - c0.xyz) * (x.z - b0);
     float3 to = float3(srgb_decode(g.x), srgb_decode(g.y), srgb_decode(g.z));
     rgb = rgb + (to - rgb) * lut_amount;
@@ -8643,7 +8643,7 @@ int volumes = min(int(lights.y), 8);
 float sun_on = light_dir.w > 0.0 ? 1.0 : 0.0;
 float locals = lights.x > 0.5 && lparams.x > 0.0 ? 1.0 : 0.0;
 float z = froxel ? 0.0
-    : 1.0 - unpack_depth(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))));
+    : 1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0)));
 // Without volumes nothing is hidden, and past white the march keeps the
 // depth it marched to instead, which the upsample weighs it by. A
 // froxel's light is summed past white, then tone mapped where it is drawn.
@@ -8725,7 +8725,7 @@ if (volumes == 0 && locals < 0.5) {
                     float tv = clamp((floor((0.5 - q.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
                     float2 st = float2((float(k & 1) + tu) * sa.x, (float(k / 2) + tv) * sa.y);
                     float reference = q.z - float4(u.shadow[k * 4 + 3]).x;
-                    float held = unpack_depth(shadow_tex.sample(shadow_samp, st, gradient2d(float2(0.0), float2(0.0))));
+                    float held = unpack_depth(shadow_tex.sample(shadow_samp, st, level(0.0)));
                     lit = reference <= held ? 1.0 : 1.0 - sp.x;
                 }
             }
@@ -8790,7 +8790,7 @@ for (int i = 0; i < steps; ++i) {
                     float tv2 = clamp((floor((0.5 - q.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
                     float2 st = float2((float(k & 1) + tu) * sa.x, (float(k / 2) + tv2) * sa.y);
                     float reference = q.z - float4(u.shadow[k * 4 + 3]).x;
-                    float held = unpack_depth(shadow_tex.sample(shadow_samp, st, gradient2d(float2(0.0), float2(0.0))));
+                    float held = unpack_depth(shadow_tex.sample(shadow_samp, st, level(0.0)));
                     lit = reference <= held ? 1.0 : 1.0 - sp.x;
                 }
             }
@@ -8807,7 +8807,7 @@ for (int i = 0; i < steps; ++i) {
             float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
             int cluster = (int(slice) * 9 + int(cat.y * 9.0)) * 16 + int(cat.x * 16.0);
             float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
-                gradient2d(float2(0.0), float2(0.0)));
+                level(0.0));
             int hc = cluster & 3;
             float hh = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
             float hf = floor(hh * (1.0 / 256.0));
@@ -8818,26 +8818,26 @@ for (int i = 0; i < steps; ++i) {
                 int entry = listed_first + le;
                 if (le == 0 || (entry & 7) == 0) {
                     et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
-                        gradient2d(float2(0.0), float2(0.0)));
+                        level(0.0));
                 }
                 int ec = (entry / 2) & 3;
                 float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
                 float even = floor(pair * (1.0 / 1024.0));
                 int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
                 float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
-                    gradient2d(float2(0.0), float2(0.0)));
+                    level(0.0));
                 float3 to = lp.xyz - p;
                 float d2 = max(dot(to, to), 0.0001);
                 if (d2 < lp.w * lp.w) {
                     float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
-                        gradient2d(float2(0.0), float2(0.0)));
+                        level(0.0));
                     float3 ll = to * (1.0 / sqrt(d2));
                     float lq = d2 / (lp.w * lp.w);
                     float window = clamp(1.0 - lq * lq, 0.0, 1.0);
                     float llit = window * window / max(d2, 0.01) * hg_phase(g, dot(dir, ll));
                     if (lc.w > -1.5) {
                         float4 ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
-                            gradient2d(float2(0.0), float2(0.0)));
+                            level(0.0));
                         float cone = clamp((0.0 - dot(ll, ld.xyz) - lc.w) / max(ld.w - lc.w, 0.0001), 0.0, 1.0);
                         llit = llit * (cone * cone);
                     }
@@ -8845,7 +8845,7 @@ for (int i = 0; i < steps; ++i) {
                     // comparison, biased as a surface facing it is.
                     if (lp.w < 0.0 && llit > 0.0) {
                         float4 rec = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
-                            gradient2d(float2(0.0), float2(0.0)));
+                            level(0.0));
                         if (rec.x > 0.5) {
                             float3 fd = p - lp.xyz;
                             float3 fa = abs(fd);
@@ -8856,23 +8856,23 @@ for (int i = 0; i < steps; ++i) {
                             }
                             int vi = 5120 + (int(rec.x) - 1 + face) * 6;
                             float4 vparams = light_tex.sample(point_samp, light_map_uv(vi + 5, lparams.w),
-                                gradient2d(float2(0.0), float2(0.0)));
+                                level(0.0));
                             float4 sr3 = light_tex.sample(point_samp, light_map_uv(vi + 3, lparams.w),
-                                gradient2d(float2(0.0), float2(0.0)));
+                                level(0.0));
                             float sw = dot(sr3.xyz, p) + sr3.w;
                             if (sw > 0.0001) {
                                 float4 sr0 = light_tex.sample(point_samp, light_map_uv(vi, lparams.w),
-                                    gradient2d(float2(0.0), float2(0.0)));
+                                    level(0.0));
                                 float4 sr1 = light_tex.sample(point_samp, light_map_uv(vi + 1, lparams.w),
-                                    gradient2d(float2(0.0), float2(0.0)));
+                                    level(0.0));
                                 float4 sr2 = light_tex.sample(point_samp, light_map_uv(vi + 2, lparams.w),
-                                    gradient2d(float2(0.0), float2(0.0)));
+                                    level(0.0));
                                 float sx = (dot(sr0.xyz, p) + sr0.w) / sw;
                                 float sy = (dot(sr1.xyz, p) + sr1.w) / sw;
                                 float sz = (dot(sr2.xyz, p) + sr2.w) / sw;
                                 if (max(abs(sx), abs(sy)) < 1.0 && sz >= 0.0 && sz <= 1.0) {
                                     float4 srect = light_tex.sample(point_samp, light_map_uv(vi + 4, lparams.w),
-                                        gradient2d(float2(0.0), float2(0.0)));
+                                        level(0.0));
                                     float se = vparams.z;
                                     float dl = max(length(fd), 0.0001);
                                     float sref = 1.0 - sz - vparams.y / dl;
@@ -8880,7 +8880,7 @@ for (int i = 0; i < steps; ++i) {
                                     float sv = clamp((floor((0.5 - sy * 0.5) / se) + 0.5) * se, 0.5 * se, 1.0 - 0.5 * se);
                                     float sheld = unpack_depth(shadow_tex.sample(shadow_samp,
                                         float2(srect.x + su * srect.z, srect.y + sv * srect.w),
-                                        gradient2d(float2(0.0), float2(0.0))));
+                                        level(0.0)));
                                     if (sref > sheld) {
                                         llit = llit * (1.0 - vparams.w);
                                     }
@@ -8933,7 +8933,7 @@ for (int i = 0; i < slices; ++i) {
     float k = float(i);
     if (k <= slice_k) {
         float2 st = float2(cell.x, cell.y + k * rows);
-        float4 l = march_tex.sample(linear_samp, (st + float2(0.5)) * atlas.xy, gradient2d(float2(0.0), float2(0.0)));
+        float4 l = march_tex.sample(linear_samp, (st + float2(0.5)) * atlas.xy, level(0.0));
         float ra0 = k / reach.z;
         float ra1 = (k + 1.0) / reach.z;
         float span_dt = reach.x * (ra1 * ra1 - ra0 * ra0);
@@ -8957,8 +8957,8 @@ float4 half_texel = float4(shafts.march);
 float4 reach = float4(shafts.reach);
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), gradient2d(float2(0.0), float2(0.0)));
-float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))));
+float4 c = source_tex.sample(linear_samp, min(max(uv, float2(0.0)), texel.zw), level(0.0));
+float z = 1.0 - unpack_depth(depth_tex.sample(point_samp, uv, level(0.0)));
 // Through froxels, their sum where the view's depth ends the pixel's ray:
 // the four cells about it weighed bilinearly, between the two slices' ends
 // about that depth.
@@ -8987,10 +8987,10 @@ if (reach.z > 0.0) {
         float4 fa = float4(0.0, 0.0, 0.0, 1.0);
         if (fk >= 1.0) {
             float2 sa = float2(qc.x, qc.y + min(fk - 1.0, fslices - 1.0) * flights.w);
-            fa = march_tex.sample(linear_samp, (sa + float2(0.5)) * half_texel.xy, gradient2d(float2(0.0), float2(0.0)));
+            fa = march_tex.sample(linear_samp, (sa + float2(0.5)) * half_texel.xy, level(0.0));
         }
         float2 sb = float2(qc.x, qc.y + min(fk, fslices - 1.0) * flights.w);
-        float4 fbv = march_tex.sample(linear_samp, (sb + float2(0.5)) * half_texel.xy, gradient2d(float2(0.0), float2(0.0)));
+        float4 fbv = march_tex.sample(linear_samp, (sb + float2(0.5)) * half_texel.xy, level(0.0));
         fl = fl + mix(fa, fbv, ffr) * (qw.x * qw.y);
     }
     float3 flit = reach.y > 0.5 ? fl.xyz : tonemap(fl.xyz);
@@ -9012,13 +9012,13 @@ for (int k = 0; k < 4; ++k) {
     float2 o = float2(float(k & 1), float(k / 2));
     float2 h = clamp(base + o, float2(0.0), half_texel.zw - float2(1.0));
     float2 bw = mix(float2(1.0) - fr, fr, o);
-    float4 l = march_tex.sample(linear_samp, (h + float2(0.5)) * half_texel.xy, gradient2d(float2(0.0), float2(0.0)));
+    float4 l = march_tex.sample(linear_samp, (h + float2(0.5)) * half_texel.xy, level(0.0));
     // With volumes the march holds what they let through, and the depth it
     // marched to is read again; without, past white, it holds that depth.
     float w = bw.x * bw.y + 0.000001;
     if (volumes) {
         float2 mat = (2.0 * h + float2(0.5)) * texel.xy;
-        float mz = 1.0 - unpack_depth(depth_tex.sample(point_samp, mat, gradient2d(float2(0.0), float2(0.0))));
+        float mz = 1.0 - unpack_depth(depth_tex.sample(point_samp, mat, level(0.0)));
         w = bw.x * bw.y / (0.02 + abs(mz - z) / max(z, 0.000001)) + 0.000001;
     } else if (reach.y > 0.5) {
         w = bw.x * bw.y / (0.02 + abs(l.w - z) / max(z, 0.000001)) + 0.000001;
@@ -9439,16 +9439,16 @@ float4 dtexel = float4(water.texel);
 float2 df = duv * dtexel.zw - float2(0.5);
 float2 dbase = floor(df);
 float2 dfr = df - dbase;
-float z00 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(0.5, 0.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
-float z10 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(1.5, 0.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
-float z01 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(0.5, 1.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
-float z11 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(1.5, 1.5)) * dtexel.xy, gradient2d(float2(0.0), float2(0.0))));
+float z00 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(0.5, 0.5)) * dtexel.xy, level(0.0)));
+float z10 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(1.5, 0.5)) * dtexel.xy, level(0.0)));
+float z01 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(0.5, 1.5)) * dtexel.xy, level(0.0)));
+float z11 = 1.0 - unpack_depth(depth_tex.sample(point_samp, (dbase + float2(1.5, 1.5)) * dtexel.xy, level(0.0)));
 // A plane's depths at a square's corners sum alike across both diagonals.
 float zlo = min(min(z00, z10), min(z01, z11));
 float zhi = max(max(z00, z10), max(z01, z11));
 float z = 0.0;
 if (zlo <= 0.0 || abs(z00 + z11 - z10 - z01) > 0.02 * zhi) {
-    z = 1.0 - unpack_depth(depth_tex.sample(point_samp, duv, gradient2d(float2(0.0), float2(0.0))));
+    z = 1.0 - unpack_depth(depth_tex.sample(point_samp, duv, level(0.0)));
 } else {
     float ztop = z00 + (z10 - z00) * dfr.x;
     float zbottom = z01 + (z11 - z01) * dfr.x;
@@ -9540,7 +9540,7 @@ for (int i = 0; i < steps; ++i) {
             if (!(su.x >= 0.0 && su.x <= 1.0 && su.y >= 0.0 && su.y <= 1.0)) {
                 going = 0;
             } else {
-                float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+                float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, level(0.0)));
                 float2 moved = (su - duv) * texel.zw;
                 if (dot(moved, moved) >= 2.25 && sz > 0.0 && c.z / c.w < sz) {
                     float3 sq = unproject(i0, i1, i2, i3, float2(su.x * 2.0 - 1.0, 1.0 - su.y * 2.0), sz);
@@ -9565,7 +9565,7 @@ if (met == 1) {
         int inside = 0;
         if (c.w > 0.000001) {
             float2 su = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-            float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, gradient2d(float2(0.0), float2(0.0))));
+            float sz = 1.0 - unpack_depth(depth_tex.sample(point_samp, su, level(0.0)));
             if (sz > 0.0 && c.z / c.w < sz) {
                 inside = 1;
             }
@@ -9580,7 +9580,7 @@ if (met == 1) {
     float4 hc = v0 * hq.x + v1 * hq.y + v2 * hq.z + v3;
     if (hc.w > 0.000001) {
         float2 hu = float2(hc.x / hc.w * 0.5 + 0.5, 0.5 - hc.y / hc.w * 0.5);
-        float hz = 1.0 - unpack_depth(depth_tex.sample(point_samp, hu, gradient2d(float2(0.0), float2(0.0))));
+        float hz = 1.0 - unpack_depth(depth_tex.sample(point_samp, hu, level(0.0)));
         if (hz > 0.0) {
             float3 met_at = unproject(i0, i1, i2, i3, float2(hu.x * 2.0 - 1.0, 1.0 - hu.y * 2.0), hz);
             float4 pc = float4(water.prev_view_proj0) * met_at.x + float4(water.prev_view_proj1) * met_at.y
@@ -9590,7 +9590,7 @@ if (met == 1) {
                 if (pu.x > 0.0 && pu.x < bound.x && pu.y > 0.0 && pu.y < bound.y) {
                     float edge = min(min(hu.x, 1.0 - hu.x), min(hu.y, 1.0 - hu.y));
                     float trust = water_step(0.0, 0.1, edge) * (1.0 - water_step(0.8, 1.0, hi / max(reach, 0.000001)));
-                    float3 held = picture_tex.sample(picture_samp, pu, gradient2d(float2(0.0), float2(0.0))).xyz;
+                    float3 held = picture_tex.sample(picture_samp, pu, level(0.0)).xyz;
                     found = float4(held, trust);
                 }
             }
@@ -9638,15 +9638,15 @@ float3 r = normalize(float3(r0.x, abs(r0.y), r0.z));
 float3 mirrored = float3(0.0);
 if (ambient.y > 0.0) {
     float2 ed = env_direction(r);
-    float3 e0 = env_tex.sample(linear_samp, env_atlas(ed, 0.0), gradient2d(float2(0.0), float2(0.0))).xyz;
-    float3 e1 = env_tex.sample(linear_samp, env_atlas(ed, 1.0), gradient2d(float2(0.0), float2(0.0))).xyz;
+    float3 e0 = env_tex.sample(linear_samp, env_atlas(ed, 0.0), level(0.0)).xyz;
+    float3 e1 = env_tex.sample(linear_samp, env_atlas(ed, 1.0), level(0.0)).xyz;
     mirrored = (e0 + (e1 - e0) * 0.25) * ambient.y;
 }
 // The reflections the half-size march found, as far as they are trusted:
 // the light the fill before drew, its exposure and curve undone.
 float4 bound = float4(water.bound);
 if (bound.w > 0.5) {
-    float4 ms = picture_tex.sample(picture_samp, duv, gradient2d(float2(0.0), float2(0.0)));
+    float4 ms = picture_tex.sample(picture_samp, duv, level(0.0));
     float3 lit = (ambient.w > 0.5 ? ms.xyz : untonemap(ms.xyz)) / max(exposure, 0.000001);
     mirrored = mirrored + (lit - mirrored) * ms.w;
 }
@@ -9679,7 +9679,7 @@ if (sun > 0.0) {
             float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
             float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
             float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
-            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, level(0.0)));
             shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
         }
     }
@@ -10032,7 +10032,7 @@ if (sun > 0.0) {
             float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
             float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
             float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
-            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, level(0.0)));
             shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
         }
     }
@@ -10054,7 +10054,7 @@ if (lparams.x > 0.0) {
     float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
     int cluster = (int(slice) * 9 + int(at.y * 9.0)) * 16 + int(at.x * 16.0);
     float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
-        gradient2d(float2(0.0), float2(0.0)));
+        level(0.0));
     int hc = cluster & 3;
     float hd = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
     float hf = floor(hd * (1.0 / 256.0));
@@ -10066,24 +10066,24 @@ for (int k = 0; k < listed_n; ++k) {
     int entry = listed_first + k;
     if (k == 0 || (entry & 7) == 0) {
         et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
     }
     int ec = (entry / 2) & 3;
     float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
     float even = floor(pair * (1.0 / 1024.0));
     int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
     float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
-        gradient2d(float2(0.0), float2(0.0)));
+        level(0.0));
     float3 to = lp.xyz - p;
     float d2 = max(dot(to, to), 0.0001);
     if (d2 < lp.w * lp.w) {
         float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
         if (lc.w < -2.5) {
             float4 ra = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
-                gradient2d(float2(0.0), float2(0.0)));
+                level(0.0));
             float4 rb = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
-                gradient2d(float2(0.0), float2(0.0)));
+                level(0.0));
             local = local + rect_lit(p, n, v, lp.xyz, lp.w, ra.xyz, rb.xyz, float3(0.0), 0.0, float3(1.0), 1.0,
                 max(dot(n, v), 0.0)) * lc.xyz;
         } else {
@@ -10094,7 +10094,7 @@ for (int k = 0; k < listed_n; ++k) {
             float cone = 1.0;
             if (lc.w > -1.5) {
                 float4 ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
-                    gradient2d(float2(0.0), float2(0.0)));
+                    level(0.0));
                 float ct = clamp((0.0 - dot(ll, ld.xyz) - lc.w) / max(ld.w - lc.w, 0.0001), 0.0, 1.0);
                 cone = ct * ct;
             }
@@ -10410,8 +10410,8 @@ if (fb.x > 0.0) {
     float col1 = f1 - floor(f1 / fb.x) * fb.x;
     float2 uv0 = float2((col0 + in.corner.x) / fb.x, (floor(f0 / fb.x) + in.corner.y) / fb.y);
     float2 uv1 = float2((col1 + in.corner.x) / fb.x, (floor(f1 / fb.x) + in.corner.y) / fb.y);
-    float4 ta = flip_tex.sample(flip_samp, uv0, gradient2d(float2(0.0), float2(0.0)));
-    float4 tb = flip_tex.sample(flip_samp, uv1, gradient2d(float2(0.0), float2(0.0)));
+    float4 ta = flip_tex.sample(flip_samp, uv0, level(0.0));
+    float4 tb = flip_tex.sample(flip_samp, uv1, level(0.0));
     texel = ta + (tb - ta) * blend;
 }
 float4 tint = in.tint;
@@ -10433,7 +10433,7 @@ if (look.z > 0.0) {
     float2 texel_size = float4(u.occlusion).yz;
     float2 here = in.position.xy * texel_size;
     float held = 1.0 - unpack_depth(depth_tex.sample(linear_samp,
-        (floor(here / texel_size) + float2(0.5)) * texel_size, gradient2d(float2(0.0), float2(0.0))));
+        (floor(here / texel_size) + float2(0.5)) * texel_size, level(0.0)));
     float4 ce = float4(u.view_proj0) * eye.x + float4(u.view_proj1) * eye.y
         + float4(u.view_proj2) * eye.z + float4(u.view_proj3);
     float3 ahead = eye - to_eye;
@@ -10481,7 +10481,7 @@ if (look.y > 0.0) {
                 float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
                 float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
                 float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
-                float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+                float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, level(0.0)));
                 shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
             }
         }
@@ -10808,7 +10808,7 @@ float3 eye = camera.xyz;
 float2 texel = float4(u.occlusion).yz;
 float2 here = in.position.xy * texel;
 float held = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(here / texel) + float2(0.5)) * texel,
-    gradient2d(float2(0.0), float2(0.0))));
+    level(0.0)));
 float3 dir = normalize(in.world - eye);
 float4 ce = float4(u.view_proj0) * eye.x + float4(u.view_proj1) * eye.y
     + float4(u.view_proj2) * eye.z + float4(u.view_proj3);
@@ -10917,7 +10917,7 @@ if (sun > 0.0 && nl > 0.0) {
             float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
             float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
             float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
-            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, level(0.0)));
             shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
         }
     }
@@ -11537,7 +11537,7 @@ if (mode.x > 1.5) {
     float4 screen = float4(1.0, 0.0, 0.0, 0.0);
     if (occ_params.x > 0.0 || occ_params.w > 0.0) {
         screen = ao_tex.sample(linear_samp, float2(in.position.x * occ_params.y, in.position.y * occ_params.z),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
     }
     float screen_ao = screen.x;
     float4 occ_map = float4(1.0);
@@ -11669,7 +11669,7 @@ if (mode.x > 1.5) {
                             float ring_u = clamp((floor((ku + d.x * cs.x + d.y * sn.x) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
                             float ring_v = clamp((floor((kv + d.x * cs.y + d.y * sn.y) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
                             float4 nt = shadow_tex.sample(point_samp, float2(ring_u * sa.x + origin.x, ring_v * sa.y + origin.y),
-                                gradient2d(float2(0.0), float2(0.0)));
+                                level(0.0));
                             if (reference <= unpack_depth(nt)) {
                                 agree = agree + 1;
                             }
@@ -11690,13 +11690,13 @@ if (mode.x > 1.5) {
                             float v0 = clamp((iv + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e) * sa.y + origin.y;
                             float v1 = clamp((iv + 1.5) * e, 0.5 * e, 1.0 - 0.5 * e) * sa.y + origin.y;
                             float l00 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u0, v0),
-                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                                level(0.0))) ? 1.0 : 0.0;
                             float l10 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u1, v0),
-                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                                level(0.0))) ? 1.0 : 0.0;
                             float l01 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u0, v1),
-                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                                level(0.0))) ? 1.0 : 0.0;
                             float l11 = reference <= unpack_depth(shadow_tex.sample(point_samp, float2(u1, v1),
-                                gradient2d(float2(0.0), float2(0.0)))) ? 1.0 : 0.0;
+                                level(0.0))) ? 1.0 : 0.0;
                             float top = l00 + (l10 - l00) * fu;
                             float bottom = l01 + (l11 - l01) * fu;
                             sum = sum + top + (bottom - top) * fv;
@@ -11756,7 +11756,7 @@ if (mode.x > 1.5) {
         float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
         int cluster = (int(slice) * 9 + int(at.y * 9.0)) * 16 + int(at.x * 16.0);
         float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
         int hc = cluster & 3;
         float h = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
         float hf = floor(h * (1.0 / 256.0));
@@ -11768,32 +11768,32 @@ if (mode.x > 1.5) {
         int entry = listed_first + k;
         if (k == 0 || (entry & 7) == 0) {
             et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
-                gradient2d(float2(0.0), float2(0.0)));
+                level(0.0));
         }
         int ec = (entry / 2) & 3;
         float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
         float even = floor(pair * (1.0 / 1024.0));
         int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
         float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
         float3 to = lp.xyz - in.world;
         float d2 = max(dot(to, to), 0.0001);
         if (d2 < lp.w * lp.w && dot(n, to) > 0.0) {
             float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
-                gradient2d(float2(0.0), float2(0.0)));
+                level(0.0));
             if (lc.w < -2.5) {
                 // A rectangle: its two half sides.
                 float4 ra = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
-                    gradient2d(float2(0.0), float2(0.0)));
+                    level(0.0));
                 float4 rb = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
-                    gradient2d(float2(0.0), float2(0.0)));
+                    level(0.0));
                 color = color + rect_lit(in.world, n, v, lp.xyz, lp.w, ra.xyz, rb.xyz, f0, f90, albedo, a2, nv)
                     * under * lc.xyz;
             } else {
                 float4 ld = float4(0.0);
                 if (lc.w > -1.5) {
                     ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
-                        gradient2d(float2(0.0), float2(0.0)));
+                        level(0.0));
                 }
                 float3 ll = to * (1.0 / sqrt(d2));
                 float q = d2 / (lp.w * lp.w);
@@ -11813,7 +11813,7 @@ if (mode.x > 1.5) {
                     float shade = 1.0;
                     if (lp.w < 0.0) {
                         float4 rec = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
-                            gradient2d(float2(0.0), float2(0.0)));
+                            level(0.0));
                         if (rec.x > 0.5) {
                             float3 fd = surface_at - lp.xyz;
                             float3 fa = abs(fd);
@@ -11824,7 +11824,7 @@ if (mode.x > 1.5) {
                             }
                             int vi = 5120 + (int(rec.x) - 1 + face) * 6;
                             float4 vparams = light_tex.sample(point_samp, light_map_uv(vi + 5, lparams.w),
-                                gradient2d(float2(0.0), float2(0.0)));
+                                level(0.0));
                             float3 sn = n_geom * side;
                             float dl = max(length(fd), 0.0001);
                             float snl = clamp(dot(sn, ll), 0.0, 1.0);
@@ -11832,21 +11832,21 @@ if (mode.x > 1.5) {
                             float stan = min(ssin / max(snl, 0.05), 8.0);
                             float3 sat = surface_at + sn * (vparams.x * dl * (0.5 + 1.5 * ssin));
                             float4 sr3 = light_tex.sample(point_samp, light_map_uv(vi + 3, lparams.w),
-                                gradient2d(float2(0.0), float2(0.0)));
+                                level(0.0));
                             float sw = dot(sr3.xyz, sat) + sr3.w;
                             if (sw > 0.0001) {
                                 float4 sr0 = light_tex.sample(point_samp, light_map_uv(vi, lparams.w),
-                                    gradient2d(float2(0.0), float2(0.0)));
+                                    level(0.0));
                                 float4 sr1 = light_tex.sample(point_samp, light_map_uv(vi + 1, lparams.w),
-                                    gradient2d(float2(0.0), float2(0.0)));
+                                    level(0.0));
                                 float4 sr2 = light_tex.sample(point_samp, light_map_uv(vi + 2, lparams.w),
-                                    gradient2d(float2(0.0), float2(0.0)));
+                                    level(0.0));
                                 float sx = (dot(sr0.xyz, sat) + sr0.w) / sw;
                                 float sy = (dot(sr1.xyz, sat) + sr1.w) / sw;
                                 float sz = (dot(sr2.xyz, sat) + sr2.w) / sw;
                                 if (max(abs(sx), abs(sy)) < 1.0 && sz >= 0.0 && sz <= 1.0) {
                                     float4 srect = light_tex.sample(point_samp, light_map_uv(vi + 4, lparams.w),
-                                        gradient2d(float2(0.0), float2(0.0)));
+                                        level(0.0));
                                     float e = vparams.z;
                                     float reference = 1.0 - sz - vparams.y * (1.0 + 2.0 * stan) / dl;
                                     float tu = (sx * 0.5 + 0.5) / e - 0.5;
@@ -11864,7 +11864,7 @@ if (mode.x > 1.5) {
                                             float wu = i == 0 ? 1.0 - fu : (i == 3 ? fu : 1.0);
                                             float4 st = shadow_tex.sample(point_samp,
                                                 float2(srect.x + su * srect.z, srect.y + sv * srect.w),
-                                                gradient2d(float2(0.0), float2(0.0)));
+                                                level(0.0));
                                             if (reference <= unpack_depth(st)) {
                                                 sum = sum + wu * wv;
                                             }
@@ -11905,8 +11905,8 @@ if (mode.x > 1.5) {
     // Read only while reflections are on: they weigh it by zero otherwise.
     float3 prefiltered = float3(0.0);
     if (ambient.y > 0.0) {
-        float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
-        float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
+        float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), level(0.0)).xyz;
+        float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), level(0.0)).xyz;
         prefiltered = e0 + (e1 - e0) * (lod - k0);
     }
     float2 ab = env_brdf(roughness, nv);
@@ -11944,7 +11944,7 @@ if (mode.x > 1.5) {
                     float3 pr_slot = pr_at - pr_counts.xyz * floor(pr_at / pr_counts.xyz);
                     int pi = pc * pr_per + int((pr_slot.z * pr_counts.y + pr_slot.y) * pr_counts.x + pr_slot.x);
                     float4 t0 = light_tex.sample(point_samp, light_map_uv(14336 + pi, pr_counts.w),
-                        gradient2d(float2(0.0), float2(0.0)));
+                        level(0.0));
                     if (t0.x >= 0.0) {
                         float3 tri3 = mix(float3(1.0) - pr_f, pr_f, o);
                         float3 pr_to = pr_at * pr_spacing - in.world;
@@ -11976,7 +11976,7 @@ if (mode.x > 1.5) {
     if (rf.x > 0.0 && min(roughness, coated ? coat_rough : 1.0) < rf.z) {
         float2 rp = float2(in.position.x, in.position.y);
         ms = reflect_tex.sample(linear_samp, float2(rp.x * occ_params.y, rp.y * occ_params.z),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
         mirrored = (ambient.w > 0.5 ? ms.xyz : untonemap(ms.xyz)) / max(float4(u.camera).w, 0.000001);
         if (roughness < rf.z) {
             float4 bs = ms;
@@ -11989,7 +11989,7 @@ if (mode.x > 1.5) {
                     float rr = spread * sqrt((float(k) + 0.5) / 8.0);
                     float2 tp = rp + float2(cos(spin), sin(spin)) * rr;
                     float4 t = reflect_tex.sample(linear_samp, float2(tp.x * occ_params.y, tp.y * occ_params.z),
-                        gradient2d(float2(0.0), float2(0.0)));
+                        level(0.0));
                     sum = sum + float4(t.x * t.w, t.y * t.w, t.z * t.w, t.w);
                 }
                 bs = float4(sum.xyz / max(sum.w, 0.000001), sum.w / 9.0);
@@ -12021,8 +12021,8 @@ if (mode.x > 1.5) {
         float c1 = min(c0 + 1.0, 5.0);
         float3 seen = float3(0.0);
         if (ambient.y > 0.0) {
-            float3 ce0 = env_tex.sample(linear_samp, env_atlas(cdir, c0), gradient2d(float2(0.0), float2(0.0))).xyz;
-            float3 ce1 = env_tex.sample(linear_samp, env_atlas(cdir, c1), gradient2d(float2(0.0), float2(0.0))).xyz;
+            float3 ce0 = env_tex.sample(linear_samp, env_atlas(cdir, c0), level(0.0)).xyz;
+            float3 ce1 = env_tex.sample(linear_samp, env_atlas(cdir, c1), level(0.0)).xyz;
             seen = ce0 + (ce1 - ce0) * (clod - c0);
         }
         float2 cab = env_brdf(coat_rough, cnv);
@@ -12180,7 +12180,7 @@ return float4(c * a, a);";
 const SCENE_BEHIND_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-return source_tex.sample(linear_samp, uv, gradient2d(float2(0.0), float2(0.0)));";
+return source_tex.sample(linear_samp, uv, level(0.0));";
 
 /// The blurred levels of the picture under the glass packed into their
 /// atlas: which level the atlas's texel holds, brought down from the
@@ -12215,7 +12215,7 @@ for (int j = 0; j < n; ++j) {
     for (int i = 0; i < n; ++i) {
         float2 o = float2(float(2 * i - (n - 1)), float(2 * j - (n - 1)));
         sum = sum + source_tex.sample(linear_samp, p + o * half_texel,
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
     }
 }
 return sum / float(n * n);";
@@ -12234,7 +12234,7 @@ float4 cw = float4(u.view_proj0) * in.world.x + float4(u.view_proj1) * in.world.
     + float4(u.view_proj2) * in.world.z + float4(u.view_proj3);
 float z = cw.z / max(cw.w, 1e-9);
 float held = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(here / texel) + float2(0.5)) * texel,
-    gradient2d(float2(0.0), float2(0.0))));
+    level(0.0)));
 if (held > z + 0.0000001) {
     discard_fragment();
     return float4(0.0);
@@ -12351,7 +12351,7 @@ if (thickness > 0.0) {
     if (q.w > 0.000001) {
         float2 bent_uv = float2(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5);
         float there = 1.0 - unpack_depth(reflect_tex.sample(linear_samp,
-            (floor(bent_uv / texel) + float2(0.5)) * texel, gradient2d(float2(0.0), float2(0.0))));
+            (floor(bent_uv / texel) + float2(0.5)) * texel, level(0.0)));
         if (there <= z) {
             uv = bent_uv;
         }
@@ -12363,7 +12363,7 @@ if (thickness > 0.0) {
 float radius = roughness * roughness * 32.0;
 float3 seen = float3(0.0);
 if (radius < 0.75) {
-    seen = ao_tex.sample(linear_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+    seen = ao_tex.sample(linear_samp, uv, level(0.0)).xyz;
 } else {
     float blevel = min(log2(max(radius * 0.5, 1.0)), 4.0);
     float lk = floor(blevel);
@@ -12397,10 +12397,10 @@ if (radius < 0.75) {
         float ang = float(i) * 2.399963;
         float2 at = uv + float2(cos(ang) * r * texel.x, sin(ang) * r * texel.y);
         if (lk < 0.5) {
-            lo_seen = lo_seen + ao_tex.sample(linear_samp, at, gradient2d(float2(0.0), float2(0.0))).xyz * 0.125;
+            lo_seen = lo_seen + ao_tex.sample(linear_samp, at, level(0.0)).xyz * 0.125;
         } else {
             lo_seen = lo_seen + occlusion_tex.sample(material_samp, clamp(lo_at + at * lo_size, lo_min, lo_max),
-                gradient2d(float2(0.0), float2(0.0))).xyz * 0.125;
+                level(0.0)).xyz * 0.125;
         }
         // The next level, its texels twice as wide, takes half the taps.
         if (both && i < 4) {
@@ -12408,7 +12408,7 @@ if (radius < 0.75) {
             float hang = float(i) * 2.399963 + 1.2;
             float2 hat = uv + float2(cos(hang) * hr * texel.x, sin(hang) * hr * texel.y);
             hi_seen = hi_seen + occlusion_tex.sample(material_samp, clamp(hi_at + hat * hi_size, hi_min, hi_max),
-                gradient2d(float2(0.0), float2(0.0))).xyz * 0.25;
+                level(0.0)).xyz * 0.25;
         }
     }
     seen = lk < 4.0 && lw > 0.0 ? mix(lo_seen, hi_seen, lw) : lo_seen;
@@ -12465,7 +12465,7 @@ if (light_dir.w > 0.0 && (nl > 0.0 || flowing)) {
             float tv = clamp((floor((0.5 - sq.y * 0.5) / e) + 0.5) * e, 0.5 * e, 1.0 - 0.5 * e);
             float2 st = float2((float(kc & 1) + tu) * sa.x, (float(kc / 2) + tv) * sa.y);
             float reference = sq.z - float4(u.shadow[kc * 4 + 3]).x;
-            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, gradient2d(float2(0.0), float2(0.0))));
+            float held_depth = unpack_depth(shadow_tex.sample(point_samp, st, level(0.0)));
             shadow = reference <= held_depth ? 1.0 : 1.0 - sp.x;
         }
     }
@@ -12495,7 +12495,7 @@ if (lparams.x > 0.0) {
     float slice = clamp(floor(log2(max(depth, 0.0001)) * lparams.y + lparams.z), 0.0, 23.0);
     int cluster = (int(slice) * 9 + int(at.y * 9.0)) * 16 + int(at.x * 16.0);
     float4 header = light_tex.sample(point_samp, light_map_uv(4096 + cluster / 4, lparams.w),
-        gradient2d(float2(0.0), float2(0.0)));
+        level(0.0));
     int hc = cluster & 3;
     float hd = hc == 0 ? header.x : (hc == 1 ? header.y : (hc == 2 ? header.z : header.w));
     float hf = floor(hd * (1.0 / 256.0));
@@ -12507,31 +12507,31 @@ for (int k = 0; k < listed_n; ++k) {
     int entry = listed_first + k;
     if (k == 0 || (entry & 7) == 0) {
         et = light_tex.sample(point_samp, light_map_uv(6144 + entry / 8, lparams.w),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
     }
     int ec = (entry / 2) & 3;
     float pair = ec == 0 ? et.x : (ec == 1 ? et.y : (ec == 2 ? et.z : et.w));
     float even = floor(pair * (1.0 / 1024.0));
     int li = (entry & 1) == 0 ? int(even) : int(pair - even * 1024.0);
     float4 lp = light_tex.sample(point_samp, light_map_uv(li * 4, lparams.w),
-        gradient2d(float2(0.0), float2(0.0)));
+        level(0.0));
     float3 to = lp.xyz - in.world;
     float d2 = max(dot(to, to), 0.0001);
     if (d2 < lp.w * lp.w && dot(n, to) > 0.0) {
         float4 lc = light_tex.sample(point_samp, light_map_uv(li * 4 + 1, lparams.w),
-            gradient2d(float2(0.0), float2(0.0)));
+            level(0.0));
         if (lc.w < -2.5) {
             float4 ra = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
-                gradient2d(float2(0.0), float2(0.0)));
+                level(0.0));
             float4 rb = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
-                gradient2d(float2(0.0), float2(0.0)));
+                level(0.0));
             own = own + rect_lit(in.world, n, v, lp.xyz, lp.w, ra.xyz, rb.xyz, float3(f0), 1.0, albedo, a2, nv)
                 * lc.xyz;
         } else {
             float4 ld = float4(0.0);
             if (lc.w > -1.5) {
                 ld = light_tex.sample(point_samp, light_map_uv(li * 4 + 2, lparams.w),
-                    gradient2d(float2(0.0), float2(0.0)));
+                    level(0.0));
             }
             float3 ll = to * (1.0 / sqrt(d2));
             float q = d2 / (lp.w * lp.w);
@@ -12547,7 +12547,7 @@ for (int k = 0; k < listed_n; ++k) {
             // comparison, biased as a surface facing it is.
             if (lp.w < 0.0 && falloff * cone > 0.0 && lnl > 0.0) {
                 float4 rec = light_tex.sample(point_samp, light_map_uv(li * 4 + 3, lparams.w),
-                    gradient2d(float2(0.0), float2(0.0)));
+                    level(0.0));
                 if (rec.x > 0.5) {
                     float3 fd = in.world - lp.xyz;
                     float3 fa = abs(fd);
@@ -12558,23 +12558,23 @@ for (int k = 0; k < listed_n; ++k) {
                     }
                     int vi = 5120 + (int(rec.x) - 1 + face) * 6;
                     float4 vparams = light_tex.sample(point_samp, light_map_uv(vi + 5, lparams.w),
-                        gradient2d(float2(0.0), float2(0.0)));
+                        level(0.0));
                     float4 sr3 = light_tex.sample(point_samp, light_map_uv(vi + 3, lparams.w),
-                        gradient2d(float2(0.0), float2(0.0)));
+                        level(0.0));
                     float sw = dot(sr3.xyz, in.world) + sr3.w;
                     if (sw > 0.0001) {
                         float4 sr0 = light_tex.sample(point_samp, light_map_uv(vi, lparams.w),
-                            gradient2d(float2(0.0), float2(0.0)));
+                            level(0.0));
                         float4 sr1 = light_tex.sample(point_samp, light_map_uv(vi + 1, lparams.w),
-                            gradient2d(float2(0.0), float2(0.0)));
+                            level(0.0));
                         float4 sr2 = light_tex.sample(point_samp, light_map_uv(vi + 2, lparams.w),
-                            gradient2d(float2(0.0), float2(0.0)));
+                            level(0.0));
                         float sx = (dot(sr0.xyz, in.world) + sr0.w) / sw;
                         float sy = (dot(sr1.xyz, in.world) + sr1.w) / sw;
                         float sz = (dot(sr2.xyz, in.world) + sr2.w) / sw;
                         if (max(abs(sx), abs(sy)) < 1.0 && sz >= 0.0 && sz <= 1.0) {
                             float4 srect = light_tex.sample(point_samp, light_map_uv(vi + 4, lparams.w),
-                                gradient2d(float2(0.0), float2(0.0)));
+                                level(0.0));
                             float se = vparams.z;
                             float dl = max(length(fd), 0.0001);
                             float sref = 1.0 - sz - vparams.y / dl;
@@ -12582,7 +12582,7 @@ for (int k = 0; k < listed_n; ++k) {
                             float sv = clamp((floor((0.5 - sy * 0.5) / se) + 0.5) * se, 0.5 * se, 1.0 - 0.5 * se);
                             float sheld = unpack_depth(shadow_tex.sample(point_samp,
                                 float2(srect.x + su * srect.z, srect.y + sv * srect.w),
-                                gradient2d(float2(0.0), float2(0.0))));
+                                level(0.0)));
                             if (sref > sheld) {
                                 falloff = falloff * (1.0 - vparams.w);
                             }
@@ -12611,8 +12611,8 @@ if (ambient.y > 0.0) {
     float2 dir = env_direction(rr);
     float k0 = floor(lod);
     float k1 = min(k0 + 1.0, 5.0);
-    float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), gradient2d(float2(0.0), float2(0.0))).xyz;
-    float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), gradient2d(float2(0.0), float2(0.0))).xyz;
+    float3 e0 = env_tex.sample(linear_samp, env_atlas(dir, k0), level(0.0)).xyz;
+    float3 e1 = env_tex.sample(linear_samp, env_atlas(dir, k1), level(0.0)).xyz;
     reflected = (e0 + (e1 - e0) * (lod - k0)) * (rweight * ambient.y);
 }
 // The screen's reflection: a march ralong the mirrored ray through the
@@ -12645,11 +12645,11 @@ if (rf.x > 0.0 && rf.w > 0.0 && roughness < rf.z) {
         if (rgo > 0.5) {
             float rz = rclip.z / rclip.w;
             float rheld = 1.0 - unpack_depth(reflect_tex.sample(linear_samp, (floor(ruv / texel) + float2(0.5)) * texel,
-                gradient2d(float2(0.0), float2(0.0))));
+                level(0.0)));
             if (rz < rheld && rheld - rz <= 2.0 * (rprev - rz) + 0.0000001) {
                 float redge = min(min(ruv.x, 1.0 - ruv.x), min(ruv.y, 1.0 - ruv.y));
                 rtrust = clamp(redge * 10.0, 0.0, 1.0) * (1.0 - ralong * ralong);
-                float3 rlight = ao_tex.sample(linear_samp, ruv, gradient2d(float2(0.0), float2(0.0))).xyz;
+                float3 rlight = ao_tex.sample(linear_samp, ruv, level(0.0)).xyz;
                 rfound = (ambient.w > 0.5 ? rlight : untonemap(rlight)) / max(camera.w, 0.000001);
                 rgo = 0.0;
             }
@@ -12867,7 +12867,7 @@ const SCENE_MOTION_FRAGMENT_BODY: &str = "\
 float4 mv_params = float4(mvec.params);
 float own = floor(clamp(1.0 - in.light_zw.x / in.light_zw.y, 0.0, 1.0) * 16777215.0);
 float2 at = float2(in.position.x, in.position.y) * float4(mvec.texel).xy;
-float3 held_b = floor(depth_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0))).xyz * 255.0 + 0.5);
+float3 held_b = floor(depth_tex.sample(point_samp, at, level(0.0)).xyz * 255.0 + 0.5);
 float held = held_b.x * 65536.0 + held_b.y * 256.0 + held_b.z;
 if (abs(own - held) > 2.0) {
     discard_fragment();
@@ -13128,8 +13128,8 @@ float hu = 0.0;
 float hv = 0.0;
 float node = 0.0;
 for (int walk = 0; walk < 4096 && node >= 0.0; ++walk) {
-    float4 na = world_tex.sample(point_samp, world_uv(node * 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
-    float4 nb = world_tex.sample(point_samp, world_uv(node * 2.0 + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+    float4 na = world_tex.sample(point_samp, world_uv(node * 2.0, rows), level(0.0));
+    float4 nb = world_tex.sample(point_samp, world_uv(node * 2.0 + 1.0, rows), level(0.0));
     if (enter_box(na.xyz, nb.xyz, from, inv, best) >= best) {
         node = na.w;
     } else if (nb.w < 0.0) {
@@ -13140,9 +13140,9 @@ for (int walk = 0; walk < 4096 && node >= 0.0; ++walk) {
         for (int k = 0; k < 16 && float(k) < count; ++k) {
             float i = first + float(k);
             float base = world.x + i * 6.0;
-            float4 p0 = world_tex.sample(point_samp, world_uv(base, rows), gradient2d(float2(0.0), float2(0.0)));
-            float4 e1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
-            float4 e2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            float4 p0 = world_tex.sample(point_samp, world_uv(base, rows), level(0.0));
+            float4 e1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), level(0.0));
+            float4 e2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), level(0.0));
             float4 m = meet(p0.xyz, e1.xyz, e2.xyz, from, dir, tmin, best);
             if (m.w > 0.5) {
                 best = m.x;
@@ -13164,12 +13164,12 @@ macro_rules! scene_trace_surface {
     () => {
         "\
 float base = world.x + tri * 6.0;
-float4 t0 = world_tex.sample(point_samp, world_uv(base, rows), gradient2d(float2(0.0), float2(0.0)));
-float4 t1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
-float4 t2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
-float3 n0 = world_tex.sample(point_samp, world_uv(base + 3.0, rows), gradient2d(float2(0.0), float2(0.0))).xyz;
-float3 n1 = world_tex.sample(point_samp, world_uv(base + 4.0, rows), gradient2d(float2(0.0), float2(0.0))).xyz;
-float3 n2 = world_tex.sample(point_samp, world_uv(base + 5.0, rows), gradient2d(float2(0.0), float2(0.0))).xyz;
+float4 t0 = world_tex.sample(point_samp, world_uv(base, rows), level(0.0));
+float4 t1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), level(0.0));
+float4 t2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), level(0.0));
+float3 n0 = world_tex.sample(point_samp, world_uv(base + 3.0, rows), level(0.0)).xyz;
+float3 n1 = world_tex.sample(point_samp, world_uv(base + 4.0, rows), level(0.0)).xyz;
+float3 n2 = world_tex.sample(point_samp, world_uv(base + 5.0, rows), level(0.0)).xyz;
 float3 albedo = float3(t0.w, t1.w, t2.w);
 float3 face = normalize(cross(t1.xyz, t2.xyz));
 float side = dot(face, dir) > 0.0 ? -1.0 : 1.0;
@@ -13263,8 +13263,8 @@ for (int bounce = 0; bounce <= 8; ++bounce) {
                 float blocked = 0.0;
                 float snode = 0.0;
                 for (int walk = 0; walk < 4096 && snode >= 0.0 && blocked < 0.5; ++walk) {
-                    float4 na = world_tex.sample(point_samp, world_uv(snode * 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
-                    float4 nb = world_tex.sample(point_samp, world_uv(snode * 2.0 + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                    float4 na = world_tex.sample(point_samp, world_uv(snode * 2.0, rows), level(0.0));
+                    float4 nb = world_tex.sample(point_samp, world_uv(snode * 2.0 + 1.0, rows), level(0.0));
                     if (enter_box(na.xyz, nb.xyz, off, linv, 3.0e38) >= 3.0e38) {
                         snode = na.w;
                     } else if (nb.w < 0.0) {
@@ -13274,9 +13274,9 @@ for (int bounce = 0; bounce <= 8; ++bounce) {
                         float count = nb.w - first * 32.0;
                         for (int j = 0; j < 16 && float(j) < count && blocked < 0.5; ++j) {
                             float sbase = world.x + (first + float(j)) * 6.0;
-                            float4 p0 = world_tex.sample(point_samp, world_uv(sbase, rows), gradient2d(float2(0.0), float2(0.0)));
-                            float4 e1 = world_tex.sample(point_samp, world_uv(sbase + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
-                            float4 e2 = world_tex.sample(point_samp, world_uv(sbase + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+                            float4 p0 = world_tex.sample(point_samp, world_uv(sbase, rows), level(0.0));
+                            float4 e1 = world_tex.sample(point_samp, world_uv(sbase + 1.0, rows), level(0.0));
+                            float4 e2 = world_tex.sample(point_samp, world_uv(sbase + 2.0, rows), level(0.0));
                             if (meet(p0.xyz, e1.xyz, e2.xyz, off, l, -0.5 * lift, 3.0e38).w > 0.5) {
                                 blocked = 1.0;
                             }
@@ -13322,7 +13322,7 @@ for (int bounce = 0; bounce <= 8; ++bounce) {
 }
 float3 radiance = gathered + direct;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float4 was = history_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 was = history_tex.sample(point_samp, uv, level(0.0));
 return float4(was.xyz + (radiance - was.xyz) * view.z, was.w + (share - was.w) * view.z);"
 );
 
@@ -13376,21 +13376,21 @@ float plane = view.w;
 float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
 float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
-float4 pn = normal_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 pn = normal_tex.sample(point_samp, uv, level(0.0));
 if (pn.w < 0.5) {
     if (spare.y > 0.5) {
         return float4(0.0);
     }
-    return filter_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+    return filter_tex.sample(point_samp, uv, level(0.0));
 }
-float4 pa = albedo_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 pa = albedo_tex.sample(point_samp, uv, level(0.0));
 float3 np = normalize(pn.xyz);
 float3 xp = guide_point(i0, i1, i2, i3, x, y, w, h, pa.w);
 float footp = foot_of(eye, xp);
 if (spare.y > 0.5) {
     // The light arriving from around, parted from the mean, and its
     // spread over the same surface's pixels about it.
-    float4 mp = history_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+    float4 mp = history_tex.sample(point_samp, uv, level(0.0));
     float3 lp = max(mp.xyz - pa.xyz * light.xyz * mp.w, float3(0.0)) / max(pa.xyz, float3(0.001));
     float m1 = 0.0;
     float m2 = 0.0;
@@ -13401,13 +13401,13 @@ if (spare.y > 0.5) {
             float qy = y + float(dy);
             if (qx >= 0.0 && qy >= 0.0 && qx < w && qy < h) {
                 float2 quv = float2((qx + 0.5) / w, (qy + 0.5) / h);
-                float4 qn = normal_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0)));
+                float4 qn = normal_tex.sample(point_samp, quv, level(0.0));
                 if (qn.w > 0.5) {
-                    float4 qa = albedo_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0)));
+                    float4 qa = albedo_tex.sample(point_samp, quv, level(0.0));
                     float3 xq = guide_point(i0, i1, i2, i3, qx, qy, w, h, qa.w);
                     float3 nq = normalize(qn.xyz);
                     if (dot(np, nq) > 0.9 && abs(dot(np, xq - xp)) < plane * footp * 2.0) {
-                        float4 mq = history_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0)));
+                        float4 mq = history_tex.sample(point_samp, quv, level(0.0));
                         float3 lq = max(mq.xyz - qa.xyz * light.xyz * mq.w, float3(0.0)) / max(qa.xyz, float3(0.001));
                         float yq = luma(lq);
                         m1 = m1 + yq;
@@ -13421,7 +13421,7 @@ if (spare.y > 0.5) {
     float mm = m1 / kk;
     return float4(lp, max(m2 / kk - mm * mm, 0.0));
 }
-float4 lp4 = filter_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 lp4 = filter_tex.sample(point_samp, uv, level(0.0));
 // Its variance blurred about it, so one odd estimate stops nothing.
 float vp = 0.0;
 float vw = 0.0;
@@ -13431,10 +13431,10 @@ for (int dy = -1; dy <= 1; ++dy) {
         float qy = y + float(dy);
         if (qx >= 0.0 && qy >= 0.0 && qx < w && qy < h) {
             float2 quv = float2((qx + 0.5) / w, (qy + 0.5) / h);
-            if (normal_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0))).w > 0.5) {
+            if (normal_tex.sample(point_samp, quv, level(0.0)).w > 0.5) {
                 float kx = dx == 0 ? 0.5 : 0.25;
                 float ky = dy == 0 ? 0.5 : 0.25;
-                vp = vp + kx * ky * filter_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0))).w;
+                vp = vp + kx * ky * filter_tex.sample(point_samp, quv, level(0.0)).w;
                 vw = vw + kx * ky;
             }
         }
@@ -13453,14 +13453,14 @@ for (int dy = 0; dy < 5; ++dy) {
         float qy = y + float(dy - 2) * stride;
         if (qx >= 0.0 && qy >= 0.0 && qx < w && qy < h) {
             float2 quv = float2((qx + 0.5) / w, (qy + 0.5) / h);
-            float4 qn = normal_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0)));
+            float4 qn = normal_tex.sample(point_samp, quv, level(0.0));
             if (qn.w > 0.5) {
                 float3 nq = normalize(qn.xyz);
                 float c = dot(np, nq);
                 if (c > 0.0) {
-                    float4 qa = albedo_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0)));
+                    float4 qa = albedo_tex.sample(point_samp, quv, level(0.0));
                     float3 xq = guide_point(i0, i1, i2, i3, qx, qy, w, h, qa.w);
-                    float4 lq = filter_tex.sample(point_samp, quv, gradient2d(float2(0.0), float2(0.0)));
+                    float4 lq = filter_tex.sample(point_samp, quv, level(0.0));
                     float off = spare.z * (1.0 - c) + abs(dot(np, xq - xp)) / reach + abs(lpy - luma(lq.xyz)) / sigma;
                     float wq = wavelet(dx) * wavelet(dy) * exp(-off);
                     sum = sum + lq.xyz * wq;
@@ -13481,18 +13481,18 @@ const SCENE_TRACE_SHOW_HELPERS: &str = scene_tonemap!();
 const SCENE_TRACE_SHOW_FRAGMENT_BODY: &str = "\
 float2 ndc = in.ndc;
 float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-float4 c = history_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 c = history_tex.sample(point_samp, uv, level(0.0));
 float3 lit = c.xyz;
 if (float4(trace.spare).z > 0.5) {
     float4 view = float4(trace.view);
     float px = clamp(floor((ndc.x * 0.5 + 0.5) * view.x), 0.0, view.x - 1.0);
     float py = clamp(floor((0.5 - ndc.y * 0.5) * view.y), 0.0, view.y - 1.0);
     float2 at = float2((px + 0.5) / view.x, (py + 0.5) / view.y);
-    float4 n = normal_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)));
+    float4 n = normal_tex.sample(point_samp, at, level(0.0));
     if (n.w > 0.5) {
-        float4 a = albedo_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)));
-        float4 f = filter_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)));
-        float4 m = history_tex.sample(point_samp, at, gradient2d(float2(0.0), float2(0.0)));
+        float4 a = albedo_tex.sample(point_samp, at, level(0.0));
+        float4 f = filter_tex.sample(point_samp, at, level(0.0));
+        float4 m = history_tex.sample(point_samp, at, level(0.0));
         lit = f.xyz * max(a.xyz, float3(0.001)) + a.xyz * float4(trace.light).xyz * m.w;
     }
 }
@@ -13511,8 +13511,8 @@ float3 linv = float3(1.0) / l;
 float blocked = 0.0;
 float snode = 0.0;
 for (int walk = 0; walk < 4096 && snode >= 0.0 && blocked < 0.5; ++walk) {
-    float4 na = world_tex.sample(point_samp, world_uv(snode * 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
-    float4 nb = world_tex.sample(point_samp, world_uv(snode * 2.0 + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
+    float4 na = world_tex.sample(point_samp, world_uv(snode * 2.0, rows), level(0.0));
+    float4 nb = world_tex.sample(point_samp, world_uv(snode * 2.0 + 1.0, rows), level(0.0));
     if (enter_box(na.xyz, nb.xyz, off, linv, far) >= far) {
         snode = na.w;
     } else if (nb.w < 0.0) {
@@ -13522,9 +13522,9 @@ for (int walk = 0; walk < 4096 && snode >= 0.0 && blocked < 0.5; ++walk) {
         float count = nb.w - first * 32.0;
         for (int j = 0; j < 16 && float(j) < count && blocked < 0.5; ++j) {
             float sbase = world.x + (first + float(j)) * 6.0;
-            float4 p0 = world_tex.sample(point_samp, world_uv(sbase, rows), gradient2d(float2(0.0), float2(0.0)));
-            float4 e1 = world_tex.sample(point_samp, world_uv(sbase + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
-            float4 e2 = world_tex.sample(point_samp, world_uv(sbase + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+            float4 p0 = world_tex.sample(point_samp, world_uv(sbase, rows), level(0.0));
+            float4 e1 = world_tex.sample(point_samp, world_uv(sbase + 1.0, rows), level(0.0));
+            float4 e2 = world_tex.sample(point_samp, world_uv(sbase + 2.0, rows), level(0.0));
             if (meet(p0.xyz, e1.xyz, e2.xyz, off, l, tmin, far).w > 0.5) {
                 blocked = 1.0;
             }
@@ -13569,12 +13569,12 @@ float h = view.y;
 float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
 float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
-float4 hi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 hi = point_hi.sample(point_samp, uv, level(0.0));
 if (hi.w < 0.5) {
     return float4(0.0);
 }
-float3 p = hi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
-float3 n = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
+float3 p = hi.xyz + point_lo.sample(point_samp, uv, level(0.0)).xyz;
+float3 n = normalize(point_normal.sample(point_samp, uv, level(0.0)).xyz);
 float lift = world.z;
 float3 from = p + n * lift;
 float tmin = -0.5 * lift;
@@ -13643,14 +13643,14 @@ float h = view.y;
 float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
 float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
-float4 hi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 hi = point_hi.sample(point_samp, uv, level(0.0));
 if (hi.w < 0.5) {
     return float4(0.0);
 }
-float3 p = hi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
-float3 n = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
-float3 across = step_across.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
-float3 down = step_down.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+float3 p = hi.xyz + point_lo.sample(point_samp, uv, level(0.0)).xyz;
+float3 n = normalize(point_normal.sample(point_samp, uv, level(0.0)).xyz);
+float3 across = step_across.sample(point_samp, uv, level(0.0)).xyz;
+float3 down = step_down.sample(point_samp, uv, level(0.0)).xyz;
 float lift = world.z;
 float tmin = -0.5 * lift;
 float3 l = sunv.xyz;
@@ -13685,7 +13685,7 @@ float h = view.y;
 float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
 float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
-float4 c = baked_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 c = baked_tex.sample(point_samp, uv, level(0.0));
 float lit_side = 0.0;
 if (c.y >= 0.5) {
     lit_side = 1.0;
@@ -13697,12 +13697,12 @@ float3 cn = float3(0.0, 1.0, 0.0);
 float3 ca = float3(0.0);
 float3 cd = float3(0.0);
 float found = 0.0;
-float4 chi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 chi = point_hi.sample(point_samp, uv, level(0.0));
 if (chi.w > 0.5) {
-    cp = chi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
-    cn = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
-    ca = step_across.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
-    cd = step_down.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+    cp = chi.xyz + point_lo.sample(point_samp, uv, level(0.0)).xyz;
+    cn = normalize(point_normal.sample(point_samp, uv, level(0.0)).xyz);
+    ca = step_across.sample(point_samp, uv, level(0.0)).xyz;
+    cd = step_down.sample(point_samp, uv, level(0.0)).xyz;
     found = 1.0;
 }
 for (int r = 0; r < 8 && found < 0.5; ++r) {
@@ -13734,12 +13734,12 @@ for (int r = 0; r < 8 && found < 0.5; ++r) {
     float rqy = y + ry;
     if (rqx >= 0.0 && rqy >= 0.0 && rqx < w && rqy < h) {
         float2 ru = float2((rqx + 0.5) / w, (rqy + 0.5) / h);
-        float4 rhi = point_hi.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0)));
+        float4 rhi = point_hi.sample(point_samp, ru, level(0.0));
         if (rhi.w > 0.5) {
-            ca = step_across.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz;
-            cd = step_down.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz;
-            cn = normalize(point_normal.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz);
-            cp = rhi.xyz + point_lo.sample(point_samp, ru, gradient2d(float2(0.0), float2(0.0))).xyz - ca * rx - cd * ry;
+            ca = step_across.sample(point_samp, ru, level(0.0)).xyz;
+            cd = step_down.sample(point_samp, ru, level(0.0)).xyz;
+            cn = normalize(point_normal.sample(point_samp, ru, level(0.0)).xyz);
+            cp = rhi.xyz + point_lo.sample(point_samp, ru, level(0.0)).xyz - ca * rx - cd * ry;
             found = 1.0;
         }
     }
@@ -13757,7 +13757,7 @@ for (int uy = 0; uy < 9 && mixed < 0.5; ++uy) {
         float vy = y + float(uy) - 4.0;
         if (vx >= 0.0 && vy >= 0.0 && vx < w && vy < h) {
             float2 vu = float2((vx + 0.5) / w, (vy + 0.5) / h);
-            float4 vm = mask_tex.sample(point_samp, vu, gradient2d(float2(0.0), float2(0.0)));
+            float4 vm = mask_tex.sample(point_samp, vu, level(0.0));
             if (vm.w > 0.5) {
                 float state = -2.0;
                 if (vm.x > 0.998 && vm.y > 0.998) {
@@ -13793,13 +13793,13 @@ for (int jy = 0; jy < 9; ++jy) {
         float qy = y + fy;
         if (qx >= 0.0 && qy >= 0.0 && qx < w && qy < h) {
             float2 qu = float2((qx + 0.5) / w, (qy + 0.5) / h);
-            float4 qhi = point_hi.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0)));
+            float4 qhi = point_hi.sample(point_samp, qu, level(0.0));
             if (qhi.w > 0.5) {
-                float3 qp = qhi.xyz + point_lo.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz;
-                float3 qn = normalize(point_normal.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz);
+                float3 qp = qhi.xyz + point_lo.sample(point_samp, qu, level(0.0)).xyz;
+                float3 qn = normalize(point_normal.sample(point_samp, qu, level(0.0)).xyz);
                 float off = length(qp - (cp + ca * fx + cd * fy));
                 if (off <= size * (0.5 + 0.125 * (fx * fx + fy * fy)) && dot(qn, cn) >= 0.5) {
-                    float4 mk = mask_tex.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0)));
+                    float4 mk = mask_tex.sample(point_samp, qu, level(0.0));
                     uint bits = uint(floor(mk.x * 255.0 + 0.5)) | (uint(floor(mk.y * 255.0 + 0.5)) << 8u);
                     for (int ks = 0; ks < 16; ++ks) {
                         uint kk = uint(ks);
@@ -13812,8 +13812,8 @@ for (int jy = 0; jy < 9; ++jy) {
                             to_lit = min(to_lit, dd);
                         } else {
                             if (dd < to_shadow) {
-                                float3 qa = step_across.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz;
-                                float3 qd = step_down.sample(point_samp, qu, gradient2d(float2(0.0), float2(0.0))).xyz;
+                                float3 qa = step_across.sample(point_samp, qu, level(0.0)).xyz;
+                                float3 qd = step_down.sample(point_samp, qu, level(0.0)).xyz;
                                 to_shadow = dd;
                                 sp = qp + qa * sx + qd * sy;
                                 sn = qn;
@@ -13870,16 +13870,16 @@ float h = view.y;
 float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
 float2 uv = float2((x + 0.5) / w, (y + 0.5) / h);
-float4 hi = point_hi.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0)));
+float4 hi = point_hi.sample(point_samp, uv, level(0.0));
 if (hi.w < 0.5) {
     return float4(0.0);
 }
 float3 before = float3(0.0);
 if (spare.w < 0.5) {
-    before = baked_tex.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
+    before = baked_tex.sample(point_samp, uv, level(0.0)).xyz;
 }
-float3 p = hi.xyz + point_lo.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz;
-float3 n = normalize(point_normal.sample(point_samp, uv, gradient2d(float2(0.0), float2(0.0))).xyz);
+float3 p = hi.xyz + point_lo.sample(point_samp, uv, level(0.0)).xyz;
+float3 n = normalize(point_normal.sample(point_samp, uv, level(0.0)).xyz);
 float lift = world.z;
 float3 from = p + n * lift;
 float tmin = -0.5 * lift;
@@ -13978,7 +13978,7 @@ float w = view.x;
 float h = view.y;
 float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
-float3 c = baked_tex.sample(point_samp, float2((x + 0.5) / w, (y + 0.5) / h), gradient2d(float2(0.0), float2(0.0))).xyz;
+float3 c = baked_tex.sample(point_samp, float2((x + 0.5) / w, (y + 0.5) / h), level(0.0)).xyz;
 c = clamp(c, float3(0.0), float3(16.0));
 float most = max(max(c.x, c.y), c.z) / 16.0;
 if (most <= 0.0) {
@@ -14085,8 +14085,8 @@ float w = view.x;
 float h = view.y;
 float rk = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float row = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
-float4 place = point_hi.sample(point_samp, float2(0.25, (row + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
-float4 at = point_hi.sample(point_samp, float2(0.75, (row + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
+float4 place = point_hi.sample(point_samp, float2(0.25, (row + 0.5) / h), level(0.0));
+float4 at = point_hi.sample(point_samp, float2(0.75, (row + 0.5) / h), level(0.0));
 float3 from = place.xyz;
 uint seed = probe_seed(at.x, place.w, at.y);
 float3 dir = probe_dir(uint(rk), seed);
@@ -14099,9 +14099,9 @@ if (tri < 0.0) {
     return float4(sh9(s0, s1, s2, s3, s4, s5, s6, s7, s8, dir) * lightv.w, 0.0);
 }
 float base = world.x + tri * 6.0;
-float4 t0 = world_tex.sample(point_samp, world_uv(base, rows), gradient2d(float2(0.0), float2(0.0)));
-float4 t1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), gradient2d(float2(0.0), float2(0.0)));
-float4 t2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), gradient2d(float2(0.0), float2(0.0)));
+float4 t0 = world_tex.sample(point_samp, world_uv(base, rows), level(0.0));
+float4 t1 = world_tex.sample(point_samp, world_uv(base + 1.0, rows), level(0.0));
+float4 t2 = world_tex.sample(point_samp, world_uv(base + 2.0, rows), level(0.0));
 float3 n = normalize(cross(t1.xyz, t2.xyz));
 if (dot(n, dir) > 0.0) {
     return float4(0.0, 0.0, 0.0, 1.0);
@@ -14146,7 +14146,7 @@ if (counts.w > 0.0) {
                 float3 pr_slot = pr_at - counts.xyz * floor(pr_at / counts.xyz);
                 int pi = pc * pr_per + int((pr_slot.z * counts.y + pr_slot.y) * counts.x + pr_slot.x);
                 float4 pt = baked_tex.sample(point_samp, light_map_uv(14336 + pi, counts.w),
-                    gradient2d(float2(0.0), float2(0.0)));
+                    level(0.0));
                 if (pt.x >= 0.0) {
                     float3 tri3 = mix(float3(1.0) - pr_f, pr_f, o);
                     float3 pr_to = pr_at * pr_spacing - hit;
@@ -14209,18 +14209,18 @@ int j = texel & 3;
 int q = i >> 2;
 int m = i & 3;
 float4 info4 = point_normal.sample(point_samp, float2((float(q & 1023) + 0.5) / 1024.0, (float(q >> 10) + 0.5) / 2.0),
-    gradient2d(float2(0.0), float2(0.0)));
+    level(0.0));
 float info = m == 0 ? info4.x : (m == 1 ? info4.y : (m == 2 ? info4.z : info4.w));
 float2 here = float2((x + 0.5) / w, (y + 0.5) / h);
 if (info < -1.5) {
-    return baked_tex.sample(point_samp, here, gradient2d(float2(0.0), float2(0.0)));
+    return baked_tex.sample(point_samp, here, level(0.0));
 }
 if (info < 0.0) {
     return float4(0.0);
 }
 float rows = 2048.0;
-float4 place = point_hi.sample(point_samp, float2(0.25, (info + 0.5) / rows), gradient2d(float2(0.0), float2(0.0)));
-float4 at = point_hi.sample(point_samp, float2(0.75, (info + 0.5) / rows), gradient2d(float2(0.0), float2(0.0)));
+float4 place = point_hi.sample(point_samp, float2(0.25, (info + 0.5) / rows), level(0.0));
+float4 at = point_hi.sample(point_samp, float2(0.75, (info + 0.5) / rows), level(0.0));
 float traces = at.y;
 uint seed = probe_seed(at.x, place.w, traces);
 float rays = eye.x;
@@ -14228,7 +14228,7 @@ float3 sum = float3(0.0);
 float back = 0.0;
 for (int k = 0; k < 1024 && float(k) < rays; ++k) {
     float4 ray = point_lo.sample(point_samp, float2((float(k) + 0.5) / rays, (info + 0.5) / rows),
-        gradient2d(float2(0.0), float2(0.0)));
+        level(0.0));
     back = back + ray.w;
     float3 d = probe_dir(uint(k), seed);
     if (j == 0) {
@@ -14240,7 +14240,7 @@ for (int k = 0; k < 1024 && float(k) < rays; ++k) {
 float kk = 12.566371 / rays;
 float4 old = float4(0.0);
 if (traces > 0.0) {
-    old = baked_tex.sample(point_samp, here, gradient2d(float2(0.0), float2(0.0)));
+    old = baked_tex.sample(point_samp, here, level(0.0));
 }
 float share = 1.0 / (traces + 1.0);
 float3 nw = old.xyz + (sum * kk - old.xyz) * share;
@@ -14258,13 +14258,13 @@ if (y < 14.0) {
     return float4(0.0);
 }
 int i = int((y - 14.0) * w + x);
-float4 a = baked_tex.sample(point_samp, state_uv(i * 4), gradient2d(float2(0.0), float2(0.0)));
+float4 a = baked_tex.sample(point_samp, state_uv(i * 4), level(0.0));
 if (a.w < 0.5) {
     return float4(-1.0, 0.0, 0.0, 0.0);
 }
-float4 b = baked_tex.sample(point_samp, state_uv(i * 4 + 1), gradient2d(float2(0.0), float2(0.0)));
-float4 c = baked_tex.sample(point_samp, state_uv(i * 4 + 2), gradient2d(float2(0.0), float2(0.0)));
-float4 d = baked_tex.sample(point_samp, state_uv(i * 4 + 3), gradient2d(float2(0.0), float2(0.0)));
+float4 b = baked_tex.sample(point_samp, state_uv(i * 4 + 1), level(0.0));
+float4 c = baked_tex.sample(point_samp, state_uv(i * 4 + 2), level(0.0));
+float4 d = baked_tex.sample(point_samp, state_uv(i * 4 + 3), level(0.0));
 float base = luma(a.xyz) * 0.282095;
 float k = base > 0.000001 ? 2.0 / 3.0 * 0.488603 / base : 0.0;
 float ratio = pack_ratio(float3(luma(b.xyz) * k, luma(c.xyz) * k, luma(d.xyz) * k));
@@ -14277,7 +14277,7 @@ float w = view.x;
 float h = view.y;
 float x = clamp(floor((ndc.x * 0.5 + 0.5) * w), 0.0, w - 1.0);
 float y = clamp(floor((0.5 - ndc.y * 0.5) * h), 0.0, h - 1.0);
-float4 c = baked_tex.sample(point_samp, float2((x + 0.5) / w, (y + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
+float4 c = baked_tex.sample(point_samp, float2((x + 0.5) / w, (y + 0.5) / h), level(0.0));
 if (c.w > 0.5) {
     return c;
 }
@@ -14288,7 +14288,7 @@ for (int dy = -1; dy <= 1; ++dy) {
         float qx = x + float(dx);
         float qy = y + float(dy);
         if (!(dx == 0 && dy == 0) && qx >= 0.0 && qy >= 0.0 && qx < w && qy < h) {
-            float4 q = baked_tex.sample(point_samp, float2((qx + 0.5) / w, (qy + 0.5) / h), gradient2d(float2(0.0), float2(0.0)));
+            float4 q = baked_tex.sample(point_samp, float2((qx + 0.5) / w, (qy + 0.5) / h), level(0.0));
             if (q.w > 0.5) {
                 sum = sum + q.xyz;
                 k = k + 1.0;

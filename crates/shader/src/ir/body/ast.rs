@@ -108,6 +108,8 @@ pub enum Ty {
     /// A `gradient2d(dx, dy)` sample argument: the texture-coordinate
     /// derivatives a sample selects its mip level by.
     Gradient,
+    /// A `level(lod)` sample argument: the mip level a sample reads.
+    Level,
     /// The attribute buffer, only ever indexed.
     AttrBuffer,
     /// No value (a helper called as a statement).

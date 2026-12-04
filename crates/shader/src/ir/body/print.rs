@@ -1109,6 +1109,21 @@ impl Printer {
             }
             ExprKind::Method { base, method, args } => {
                 let b = self.expr(base, l);
+                // A sample of a given level: `level(lod)`.
+                if let [s, uv, at] = args.as_slice()
+                    && self.lang != Lang::Msl
+                    && let ExprKind::Call { name, args: d } = &at.kind
+                    && name == "level"
+                    && let [lod] = d.as_slice()
+                {
+                    let (s, uv) = (self.expr(s, l), self.expr(uv, l));
+                    let lod = self.expr_as(lod, Some(Ty::Scalar(Scalar::F32)), l);
+                    return match self.lang {
+                        Lang::Wgsl => format!("textureSampleLevel({b}, {s}, {uv}, {lod})"),
+                        Lang::Hlsl => format!("{b}.SampleLevel({s}, {uv}, {lod})"),
+                        _ => format!("textureLod({b}, {uv}, {lod})"),
+                    };
+                }
                 // A sample at explicit derivatives: `gradient2d(dx, dy)`.
                 if let [s, uv, grad] = args.as_slice()
                     && self.lang != Lang::Msl
@@ -1421,6 +1436,32 @@ mod tests {
             "{hlsl}"
         );
         assert!(hlsl.contains("((float)(viso_width(tex)))"), "{hlsl}");
+    }
+
+    #[test]
+    fn a_sample_of_a_level_reads_that_level_on_every_target() {
+        let src = "float4 a = tex.sample(samp, in.uv, level(0.0));\nfloat4 b = tex.sample(samp, in.uv, level(2));\nreturn a + b;";
+        let msl = print(Lang::Msl, &image_ir(), src);
+        assert!(msl.contains("tex.sample(samp, in.uv, level(0.0))"), "{msl}");
+        assert!(msl.contains("tex.sample(samp, in.uv, level(2))"), "{msl}");
+        let wgsl = print(Lang::Wgsl, &image_ir(), src);
+        assert!(
+            wgsl.contains("textureSampleLevel(tex, samp, vin.uv, 0.0)"),
+            "{wgsl}"
+        );
+        assert!(
+            wgsl.contains("textureSampleLevel(tex, samp, vin.uv, 2)"),
+            "{wgsl}"
+        );
+        let hlsl = print(Lang::Hlsl, &image_ir(), src);
+        assert!(
+            hlsl.contains("tex.SampleLevel(samp, vin.uv, 0.0)"),
+            "{hlsl}"
+        );
+        assert!(hlsl.contains("tex.SampleLevel(samp, vin.uv, 2)"), "{hlsl}");
+        // GLSL converts nothing: the level is spelled a float.
+        let glsl = print(Lang::Glsl, &image_ir(), src);
+        assert!(glsl.contains("textureLod(tex, vin.uv, 2.0)"), "{glsl}");
     }
 
     #[test]

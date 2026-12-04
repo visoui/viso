@@ -103,6 +103,8 @@ pub enum Builtin {
     Reflect,
     /// `gradient2d(dx, dy)`: a sample's texture-coordinate derivatives.
     Gradient2d,
+    /// `level(lod)`: the mip level a sample reads.
+    Level,
     /// `pack_half2(v)`: a `float2` as two half floats in one `uint`, `x` in
     /// the low half.
     PackHalf2,
@@ -146,6 +148,7 @@ impl Builtin {
             "tan" => Builtin::Tan,
             "reflect" => Builtin::Reflect,
             "gradient2d" => Builtin::Gradient2d,
+            "level" => Builtin::Level,
             "pack_half2" => Builtin::PackHalf2,
             "unpack_half2" => Builtin::UnpackHalf2,
             _ => return None,
@@ -217,6 +220,7 @@ fn show(t: Ty) -> String {
         Ty::Array(sc, 1) => format!("{}[]", s(sc)),
         Ty::Array(sc, n) => format!("{}{n}[]", s(sc)),
         Ty::Gradient => "gradient2d".into(),
+        Ty::Level => "level".into(),
         Ty::AttrBuffer => "attribute buffer".into(),
         Ty::Void => "void".into(),
     }
@@ -1024,7 +1028,11 @@ impl Cx<'_> {
                     | (
                         Ty::Texture,
                         "sample",
-                        [Ty::Sampler, Ty::Vector(Scalar::F32, 2), Ty::Gradient],
+                        [
+                            Ty::Sampler,
+                            Ty::Vector(Scalar::F32, 2),
+                            Ty::Gradient | Ty::Level,
+                        ],
                     ) => Ty::Vector(Scalar::F32, 4),
                     (Ty::Texture, "get_width" | "get_height", []) => Ty::Scalar(Scalar::U32),
                     _ => {
@@ -1255,6 +1263,7 @@ impl Cx<'_> {
             {
                 Some(Ty::Gradient)
             }
+            (Builtin::Level, [Ty::Scalar(Scalar::F32) | Ty::AbsInt]) => Some(Ty::Level),
             (Builtin::Abs | Builtin::Sign, [a]) => match a.scalar() {
                 Some(Scalar::F32 | Scalar::I32) => Some(*a),
                 _ if *a == Ty::AbsInt => Some(Ty::AbsInt),
@@ -1392,6 +1401,21 @@ mod tests {
                 "if (in.radius) {\n    return float4(0.0);\n}\nreturn float4(1.0);"
             ),
             "S0330"
+        );
+    }
+
+    #[test]
+    fn a_sample_reads_a_level_given_as_a_float() {
+        let ir = image_ir();
+        assert!(frag(&ir, "return tex.sample(samp, in.uv, level(0.0));").is_ok());
+        assert!(frag(&ir, "return tex.sample(samp, in.uv, level(1));").is_ok());
+        assert_eq!(
+            code(&ir, "return tex.sample(samp, in.uv, level(in.uv));"),
+            "S0305"
+        );
+        assert_eq!(
+            code(&ir, "float4 c = float4(level(0.0));\nreturn c;"),
+            "S0308"
         );
     }
 

@@ -100,7 +100,7 @@ objc2 = { workspace = true }
 # Objective-C blocks: the command-buffer completion handler that advances the
 # frame fence when the GPU finishes a submission.
 block2 = { workspace = true }
-objc2-foundation = { workspace = true, default-features = true, features = ["NSError", "NSString", "NSRange"] }
+objc2-foundation = { workspace = true, default-features = true, features = ["NSError", "NSString", "NSRange", "NSData"] }
 # `CGSize` / `CGFloat` for CAMetalLayer drawable-size and contents-scale. Pulled
 # in transitively by objc2-quartz-core; named directly so we can build the types.
 objc2-core-foundation = { workspace = true, default-features = true, features = ["CFCGTypes"] }
@@ -125,6 +125,7 @@ objc2-metal = { workspace = true, features = [
     "MTLDrawable",
     "MTLTypes",
     "MTLAllocation",
+    "MTLCounters",
     "objc2-io-surface",
 ] }
 # A video frame's IOSurface, sampled in place by a texture over it.

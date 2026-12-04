@@ -37,20 +37,22 @@ use objc2::msg_send;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_core_foundation::{CFRetained, CGRect, CGSize};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSRange, NSString};
 use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor,
     MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCompareFunction, MTLCompileOptions, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLCullMode, MTLDepthStencilDescriptor,
-    MTLDepthStencilState, MTLDevice, MTLGPUFamily, MTLIndexType, MTLLibrary, MTLLoadAction,
-    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLCommandQueue, MTLCommonCounterSetTimestamp, MTLCompareFunction, MTLCompileOptions,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCounterSampleBuffer,
+    MTLCounterSampleBufferDescriptor, MTLCounterSamplingPoint, MTLCounterSet,
+    MTLCreateSystemDefaultDevice, MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState,
+    MTLDevice, MTLGPUFamily, MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLRenderStages, MTLResource,
     MTLResourceID, MTLResourceOptions, MTLResourceUsage, MTLSamplerAddressMode,
     MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
-    MTLScissorRect, MTLSize, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
-    MTLViewport, MTLWinding,
+    MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureUsage, MTLViewport, MTLWinding,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use viso_handle::{ExternalImage, RawWindowHandle};
@@ -236,6 +238,8 @@ struct MetalPipeline {
     state: PipelineState,
     #[allow(dead_code)]
     builtin: BuiltinShader,
+    /// Its debug label, naming the passes it draws in when they are timed.
+    label: Box<str>,
     /// The bind group's texture slots (bits `0..16`) and sampler slots
     /// (bits `16..32`) the vertex stage reads too.
     vertex_slots: u32,
@@ -345,6 +349,7 @@ struct MetalCompute {
 pub struct MetalProgram {
     state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     vertex_textures: bool,
+    label: Box<str>,
 }
 
 /// Compiles user programs on any thread: the device is thread-safe.
@@ -389,6 +394,7 @@ impl ProgramCompiler for MetalCompiler {
         Ok(MetalProgram {
             state,
             vertex_textures: desc.abi.vertex_textures,
+            label: desc.label.into(),
         })
     }
 }
@@ -642,6 +648,8 @@ pub struct MetalBackend {
     quad_indices: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// The GPU time of the latest frames, while a profiler times them.
     clock: Arc<FrameClock>,
+    /// Each kind of pass's GPU time, with `VISO_GPU_PASSES` set.
+    pass_times: Option<PassTimes>,
     /// The last epoch [`finished_frame_times`](GpuBackend::finished_frame_times)
     /// reported.
     clock_reported: u64,
@@ -657,6 +665,185 @@ pub struct MetalBackend {
 
 /// How many recent frames the clock keeps: more than are ever in flight.
 const CLOCK_FRAMES: usize = 8;
+
+/// With `VISO_GPU_PASSES=<frames>` set, where a frame's GPU time goes: each
+/// render pass samples the GPU's clock where its vertex and fragment stages
+/// begin and end, and every `<frames>` presents the mean a frame of each
+/// stage of each kind of pass (its first draw's pipeline label and its
+/// target's size), the most fragment time first, goes to stderr. The GPU
+/// runs a pass's vertex stage ahead, beside the fragments of passes before
+/// it, so the fragment times are what add up to a frame's. Compute dispatches
+/// are not sampled.
+struct PassTimes {
+    every: u32,
+    presents: u32,
+    /// The device's timestamp counters.
+    counters: Retained<ProtocolObject<dyn MTLCounterSet>>,
+    /// Sample buffers no frame in flight holds.
+    free: Vec<SampleBuffer>,
+    /// The frame being encoded: its sample buffer and its passes' names.
+    current: Option<(SampleBuffer, Vec<String>)>,
+    /// Frames presented, by epoch, waiting for the GPU to finish them.
+    sent: Vec<(u64, SampleBuffer, Vec<String>)>,
+    /// Each name's total vertex and fragment milliseconds, and its passes.
+    times: Vec<(String, f64, f64, u32)>,
+    /// A CPU and GPU timestamp taken together at the start, which a later
+    /// pair turns GPU ticks into nanoseconds by.
+    origin: (u64, u64),
+}
+
+/// A frame's timestamps: four a pass.
+type SampleBuffer = Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>;
+
+/// The passes a frame's timings hold, four samples each.
+const TIMED_PASSES: usize = 512;
+
+impl PassTimes {
+    fn new(device: &ProtocolObject<dyn MTLDevice>) -> Option<PassTimes> {
+        let every = std::env::var("VISO_GPU_PASSES").ok()?.parse::<u32>().ok()?;
+        if every == 0 || !device.supportsCounterSampling(MTLCounterSamplingPoint::AtStageBoundary) {
+            return None;
+        }
+        let sets = device.counterSets()?;
+        // SAFETY: a framework constant, live for the process.
+        let timestamp = unsafe { MTLCommonCounterSetTimestamp };
+        let counters = sets
+            .iter()
+            .find(|set| set.name().isEqualToString(timestamp))?;
+        Some(PassTimes {
+            every,
+            presents: 0,
+            counters,
+            free: Vec::new(),
+            current: None,
+            sent: Vec::new(),
+            times: Vec::new(),
+            origin: timestamps(device),
+        })
+    }
+
+    /// Has `rpd`'s pass, called `name`, sample its stages into the frame's
+    /// buffer, while it has room.
+    fn sample(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        rpd: &MTLRenderPassDescriptor,
+        name: String,
+    ) {
+        if self.current.is_none() {
+            let buffer = self.free.pop().or_else(|| {
+                let desc = MTLCounterSampleBufferDescriptor::new();
+                desc.setCounterSet(Some(&self.counters));
+                desc.setStorageMode(MTLStorageMode::Shared);
+                // SAFETY: a count the timestamp set takes, far below the
+                // device's sample buffer limit.
+                unsafe { desc.setSampleCount(4 * TIMED_PASSES) };
+                device
+                    .newCounterSampleBufferWithDescriptor_error(&desc)
+                    .ok()
+            });
+            self.current = buffer.map(|b| (b, Vec::new()));
+        }
+        let Some((buffer, names)) = &mut self.current else {
+            return;
+        };
+        if names.len() >= TIMED_PASSES {
+            return;
+        }
+        let at = 4 * names.len();
+        names.push(name);
+        // SAFETY: attachment 0 of a pass descriptor always exists; the four
+        // indices lie inside the buffer, each sampled once a frame.
+        unsafe {
+            let attach = rpd.sampleBufferAttachments().objectAtIndexedSubscript(0);
+            attach.setSampleBuffer(Some(buffer));
+            attach.setStartOfVertexSampleIndex(at);
+            attach.setEndOfVertexSampleIndex(at + 1);
+            attach.setStartOfFragmentSampleIndex(at + 2);
+            attach.setEndOfFragmentSampleIndex(at + 3);
+        }
+    }
+
+    /// The frame of `epoch` presented; the frames the GPU has finished, up
+    /// to `completed`, read; and every `every` presents, the table written.
+    fn presented(&mut self, device: &ProtocolObject<dyn MTLDevice>, epoch: u64, completed: u64) {
+        if let Some((buffer, names)) = self.current.take() {
+            self.sent.push((epoch, buffer, names));
+        }
+        let (cpu, gpu) = timestamps(device);
+        let ns_per_tick = match gpu.saturating_sub(self.origin.1) {
+            0 => 1.0,
+            ticks => cpu.saturating_sub(self.origin.0) as f64 / ticks as f64,
+        };
+        let mut i = 0;
+        while i < self.sent.len() {
+            if self.sent[i].0 > completed {
+                i += 1;
+                continue;
+            }
+            let (_, buffer, names) = self.sent.swap_remove(i);
+            // SAFETY: the range is the samples this frame's passes wrote, all
+            // inside the buffer; the GPU has finished the frame.
+            let data = unsafe { buffer.resolveCounterRange(NSRange::new(0, 4 * names.len())) };
+            if let Some(data) = data {
+                let bytes = data.to_vec();
+                let ticks: Vec<u64> = bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|b| u64::from_ne_bytes(*b))
+                    .collect();
+                for (name, s) in names.into_iter().zip(ticks.as_chunks::<4>().0) {
+                    let stage = |a: u64, b: u64| match a != 0 && b != u64::MAX && b > a {
+                        true => (b - a) as f64 * ns_per_tick / 1e6,
+                        false => 0.0,
+                    };
+                    let (vertex, fragment) = (stage(s[0], s[1]), stage(s[2], s[3]));
+                    match self.times.iter_mut().find(|t| t.0 == name) {
+                        Some(t) => {
+                            t.1 += vertex;
+                            t.2 += fragment;
+                            t.3 += 1;
+                        }
+                        None => self.times.push((name, vertex, fragment, 1)),
+                    }
+                }
+            }
+            self.free.push(buffer);
+        }
+        self.presents += 1;
+        if !self.presents.is_multiple_of(self.every) {
+            return;
+        }
+        let mut times = std::mem::take(&mut self.times);
+        times.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let frames = f64::from(self.every);
+        let fragment: f64 = times.iter().map(|t| t.2).sum::<f64>() / frames;
+        eprintln!(
+            "gpupasses: {fragment:.2} ms of fragments a frame, over {} frames",
+            self.every
+        );
+        for (name, vertex, fragment, n) in &times {
+            eprintln!(
+                "gpupasses: {:>7.3} ms fragment {:>7.3} ms vertex {:>5.1}/frame  {name}",
+                fragment / frames,
+                vertex / frames,
+                f64::from(*n) / frames
+            );
+        }
+    }
+}
+
+/// The device's CPU and GPU clocks, read together: CPU nanoseconds and GPU
+/// ticks.
+fn timestamps(device: &ProtocolObject<dyn MTLDevice>) -> (u64, u64) {
+    let (mut cpu, mut gpu) = (0u64, 0u64);
+    // SAFETY: two writable timestamps, written before the call returns.
+    unsafe {
+        device.sampleTimestamps_gpuTimestamp(NonNull::from(&mut cpu), NonNull::from(&mut gpu))
+    };
+    (cpu, gpu)
+}
 
 /// When each recent frame's GPU work started and ended, in nanoseconds of
 /// the host's media clock. A pass's completion handler, on a Metal thread,
@@ -700,6 +887,7 @@ impl MetalBackend {
     /// there is none (an external GPU unplugged and no other present).
     pub fn try_new() -> Option<Self> {
         let device = MTLCreateSystemDefaultDevice()?;
+        let pass_times = PassTimes::new(&device);
         let multiview = device.supportsVertexAmplificationCount(2);
         // A tile GPU keeps a pass's depth in tile memory: a 2D pass's own
         // costs no memory and no bandwidth.
@@ -787,6 +975,7 @@ impl MetalBackend {
                 slots: Default::default(),
             }),
             clock_reported: 0,
+            pass_times,
             lost: Arc::new(AtomicBool::new(false)),
             memoryless_depth: true,
             depths_2d: Vec::new(),
@@ -1163,6 +1352,26 @@ impl MetalBackend {
         self.encode_copies(&cmd);
         *open = Some(cmd.clone());
         cmd
+    }
+
+    /// What a timed pass is called: its first draw's pipeline and the size
+    /// it draws at.
+    fn pass_name(&self, pass: &RenderPass, commands: &[DrawCommand]) -> String {
+        let label = commands
+            .first()
+            .and_then(|c| self.pipelines.get(c.pipeline.into()))
+            .map_or("clear", |p| &p.label);
+        let size = match pass.target {
+            RenderTarget::Surface(frame) => {
+                let s = self.surface(frame.surface);
+                (s.width, s.height)
+            }
+            RenderTarget::Texture(id) | RenderTarget::Views(id) => {
+                let t = &self.texture(id).texture;
+                (t.width() as u32, t.height() as u32)
+            }
+        };
+        format!("{label} {}x{}", size.0, size.1)
     }
 
     /// Commit the frame's open command buffer, when its passes have not
@@ -1679,6 +1888,7 @@ impl GpuBackend for MetalBackend {
             .insert(MetalPipeline {
                 state: PipelineState::Ready(program.state),
                 builtin: BuiltinShader::Quad,
+                label: program.label,
                 vertex_slots: if program.vertex_textures { u32::MAX } else { 0 },
                 depth: None,
                 cull: CullMode::None,
@@ -1985,6 +2195,7 @@ impl GpuBackend for MetalBackend {
             .insert(MetalPipeline {
                 state: PipelineState::Building(build),
                 builtin: desc.builtin,
+                label: desc.label.into(),
                 vertex_slots: vertex_slots(msl, desc.vertex_entry),
                 depth,
                 cull: desc.cull,
@@ -2438,6 +2649,9 @@ impl GpuBackend for MetalBackend {
 
     fn present(&mut self, frame: Frame) {
         let epoch = self.current_epoch.0;
+        if let Some(times) = &mut self.pass_times {
+            times.presented(&self.device, epoch, self.completed.load(Ordering::Acquire));
+        }
         let completed = Arc::clone(&self.completed);
         let lost = Arc::clone(&self.lost);
         if !self.copies.get_mut().is_empty() {
@@ -2840,6 +3054,12 @@ impl MetalBackend {
             dd.setDepthCompareFunction(MTLCompareFunction::Always);
             dd.setDepthWriteEnabled(false);
             self.depth_ignored = self.device.newDepthStencilStateWithDescriptor(&dd);
+        }
+        if self.pass_times.is_some() {
+            let name = self.pass_name(pass, commands);
+            if let Some(times) = &mut self.pass_times {
+                times.sample(&self.device, &rpd, name);
+            }
         }
 
         let cmd = self.frame_cmd();
