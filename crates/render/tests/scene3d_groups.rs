@@ -3,9 +3,12 @@
 //! every fill, is culled whole when out of view, casts its shadow, and is
 //! let go of once no frame holds it.
 
+mod devices;
+
 use std::sync::Arc;
 
-use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
+use devices::{Device, Draw, differing, on_devices};
+use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
     Camera, SceneFrame, SceneGroup, SceneInstance, Shadows, Shape, instance,
@@ -349,6 +352,78 @@ fn a_group_dithers_out_over_the_band_before_its_reach() {
     f.push(Shape::Cube, own);
     k.r.swap_scene(SLOT, &mut f);
     assert_eq!(drawn(&k.present(1)), m);
+}
+
+/// A group whose instances reach from near the eye into the band before
+/// its reach, some drawn whole and some dithering out, draws on each device
+/// what the CPU raster draws: the whole ones by the program that drops no
+/// fragment, the rest by the full one after it.
+#[test]
+fn a_group_reaching_into_its_band_draws_on_each_device_what_the_cpu_raster_draws() {
+    struct Rows;
+
+    impl Draw for Rows {
+        fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+            let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+            r.set_surface_size([W as f32, H as f32], 1.0);
+            let mut group = SceneGroup::new();
+            for row in 0..5 {
+                for column in 0..3 {
+                    let at = vec3(column as f32 * 1.2 - 1.2, 0.0, -(row as f32) * 1.2);
+                    let tint = LinearStraight::new(0.3 + 0.2 * column as f32, 0.7, 0.4, 1.0);
+                    group.push(
+                        Shape::Cube,
+                        instance(at, Quat::IDENTITY, vec3(0.4, 0.4, 0.4), tint),
+                    );
+                }
+            }
+            // The farthest row, 8.5 m from the eye, half way through the
+            // band; the others nearer than it.
+            group.set_reach(9.6);
+            let group = Arc::new(group);
+            let mut f = frame(Shadows::default());
+            f.camera.eye = vec3(0.0, 2.5, 3.5);
+            f.camera.target = vec3(0.0, 0.0, -2.4);
+            f.push_group(&group);
+            r.swap_scene(SLOT, &mut f);
+            let rect = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: W as f32,
+                h: H as f32,
+            };
+            let target = gpu.create_texture(&TextureDesc {
+                width: W,
+                height: H,
+                format: TextureFormat::Bgra8Unorm,
+                render_target: true,
+                label: "groups",
+            });
+            r.upload(
+                gpu,
+                &[Primitive::Scene(SceneDraw {
+                    rect,
+                    slot: SLOT,
+                    revision: 1,
+                    mask: None,
+                })],
+            );
+            r.render_to_texture(gpu, target, CLEAR, [W as f32, H as f32]);
+            let stats = r.take_scene_stats();
+            // One run, drawn twice.
+            assert_eq!(stats.draws, 2, "{stats:?}");
+            gpu.read(target)
+        }
+    }
+
+    let cpu = Rows.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(&Rows) {
+        let off = differing(&cpu, &px, 3);
+        assert!(
+            off * 400 < (W * H) as usize,
+            "{off} pixels differ on {device}"
+        );
+    }
 }
 
 /// A group draws a mesh it owns by the colors of its vertices, uploading

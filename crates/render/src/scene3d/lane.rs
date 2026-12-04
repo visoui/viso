@@ -11,16 +11,16 @@ use viso_gpu::backend::{
 };
 use viso_gpu::backend::{RenderPass, RenderTarget};
 use viso_gpu::scene::{
-    AO_LEVELS, Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FrameUniforms, GrassUniforms,
-    HOOK_PARAMS, HOOKED_MATERIAL_SIZE, LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW, LIGHT_MAP_WIDTH,
-    LOCAL_SHADOWS, MATERIAL_BAKED_LAMPS, MATERIAL_BAKED_SUN, MATERIAL_COAT, MATERIAL_DOUBLE_SIDED,
-    MATERIAL_IMPOSTOR, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP, MATERIAL_PARALLAX, MATERIAL_REVEAL,
-    MATERIAL_SHEEN, MATERIAL_SWAY, MATERIAL_TERRAIN, MATERIAL_UNMAPPED, MATERIAL_UV1,
-    MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms, MotionUniforms, OutlineUniforms,
-    PARTICLE_CHUNK, ParticleUniforms, PostUniforms, SHADOW_CASCADES, SHADOW_TILES, SSR_LEVELS,
-    SSR_STEPS, SceneProgram, Shading, ShaftUniforms, SkinnedVertex, SkyUniforms, SplatUniforms,
-    SsrUniforms, TEXTURE_SLOTS, TaaUniforms, VertexExtra, WaterUniforms, blur_atlas_size,
-    glass_blurs, particle_chunk, sway_reach,
+    AO_LEVELS, Alpha, AoUniforms, DofUniforms, ENV_HEIGHT, ENV_WIDTH, FADE_BAND, FrameUniforms,
+    GrassUniforms, HOOK_PARAMS, HOOKED_MATERIAL_SIZE, LIGHT_MAP_HEIGHT, LIGHT_MAP_PROBE_ROW,
+    LIGHT_MAP_WIDTH, LOCAL_SHADOWS, MATERIAL_BAKED_LAMPS, MATERIAL_BAKED_SUN, MATERIAL_COAT,
+    MATERIAL_DOUBLE_SIDED, MATERIAL_IMPOSTOR, MATERIAL_INTERIOR, MATERIAL_NORMAL_MAP,
+    MATERIAL_PARALLAX, MATERIAL_REVEAL, MATERIAL_SHEEN, MATERIAL_SWAY, MATERIAL_TERRAIN,
+    MATERIAL_UNMAPPED, MATERIAL_UV1, MATERIAL_VERTEX_OCCLUSION, MAX_JOINTS, MotionBlurUniforms,
+    MotionUniforms, OutlineUniforms, PARTICLE_CHUNK, ParticleUniforms, PostUniforms,
+    SHADOW_CASCADES, SHADOW_TILES, SSR_LEVELS, SSR_STEPS, SceneProgram, Shading, ShaftUniforms,
+    SkinnedVertex, SkyUniforms, SplatUniforms, SsrUniforms, TEXTURE_SLOTS, TaaUniforms,
+    VertexExtra, WaterUniforms, blur_atlas_size, glass_blurs, particle_chunk, sway_reach,
 };
 use viso_gpu::{
     AddressMode, BindGroupDesc, BindGroupId, Binding, BlendMode, BufferDesc, BufferId, BufferUsage,
@@ -85,7 +85,7 @@ const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// How many mesh pipelines draw into one format; the pipelines into a
 /// picture past white follow those into the target.
-const MESH_PIPELINES: usize = 54;
+const MESH_PIPELINES: usize = 66;
 
 /// The first of the [`SceneProgram::LitMesh`] pipelines, one per culling
 /// past it: a plain mesh's instances that are whole and opaque in a plain
@@ -101,6 +101,12 @@ const DETAIL_FIRST: usize = 27;
 /// past it: the [`LIT_FIRST`] draws of a faceted mesh in a material that
 /// [`GpuMaterial::flat`] allows.
 const FLAT_FIRST: usize = 51;
+
+/// The first of the [`SceneProgram::WholeMesh`] pipelines and their kin,
+/// by sheen or parallax, extras and culling: the opaque draws of an
+/// unskinned mesh's whole instances in a material [`GpuMaterial::whole`]
+/// allows, that the lean program does not draw.
+const WHOLE_FIRST: usize = 54;
 
 /// A material's hooks and the pipelines of the programs that call them,
 /// each made on first use: shared by every material with hooks alike.
@@ -596,13 +602,16 @@ struct GpuMaterial {
 }
 
 /// A copy of material `from` (as it was at `generation`) drawn in `dither`'s
-/// part of the pixels, `id` in the lane's materials; `used` the fill that
-/// last drew by it.
+/// part of the pixels, or `after_whole`: the second of a pair of draws,
+/// leaving out the instances the program that drops no fragment drew
+/// first. `id` in the lane's materials; `used` the fill that last drew by
+/// it.
 #[derive(Debug, Clone, Copy)]
 struct DitheredMaterial {
     from: MaterialId,
     generation: u32,
     dither: Dither,
+    after_whole: bool,
     id: MaterialId,
     used: u64,
 }
@@ -633,6 +642,28 @@ impl GpuMaterial {
             && !self.own_program()
             && self.uniforms.flags() & (MATERIAL_SWAY | MATERIAL_REVEAL) == 0
             && self.uniforms.fade[0] >= 0.0
+    }
+
+    /// No fragment of its whole, opaquely tinted instances is dropped:
+    /// opaque, no sprite, cut by no hook, dithered by no band or reveal.
+    fn whole(&self) -> bool {
+        self.alpha == Alpha::Opaque
+            && !self.glass
+            && !self.cuts
+            && !self.own_program()
+            && self.uniforms.shading() != Shading::Sprite
+            && self.uniforms.flags() & MATERIAL_REVEAL == 0
+            && self.uniforms.fade[0] >= 0.0
+    }
+
+    /// What to add to [`pipeline`](Self::pipeline)'s index over unskinned
+    /// `mesh` for the program that drops no fragment, where it has one.
+    fn whole_shift(&self, mesh: &GpuMesh) -> Option<usize> {
+        (self.whole() && !mesh.skinned).then(|| {
+            WHOLE_FIRST + usize::from(self.detail) * 6 + usize::from(mesh.extra) * 3
+                - usize::from(self.detail) * DETAIL_FIRST
+                - usize::from(mesh.extra) * 12
+        })
     }
 
     /// Its lean draws of a faceted mesh are one color a triangle: drawn from
@@ -668,25 +699,23 @@ impl GpuMaterial {
             + cull
     }
 
-    /// [`pipeline`](Self::pipeline) for one `instance`: the lean program's
-    /// where it is whole (it never fades) and its tint opaque, on a mesh
-    /// without joints or extras. A frame that takes a path the lean program
-    /// leaves out moves it back (`only_sun_and_sky`).
+    /// [`pipeline`](Self::pipeline) for one `instance`: where it is whole
+    /// (it never fades) and its tint opaque, the lean program's on a mesh
+    /// without joints or extras, else the one that drops no fragment where
+    /// the material allows. A frame that takes a path the lean program
+    /// leaves out moves it to the latter (`only_sun_and_sky`).
     fn pipeline_of(&self, mesh: &GpuMesh, winding: Winding, instance: &SceneInstance) -> usize {
         let index = self.pipeline(mesh, winding);
-        if self.plain
-            && !mesh.extra
-            && !mesh.skinned
-            && instance.motion[3] == 0.0
-            && instance.color[3] > 0.0
-        {
+        if !drawn_whole(instance) {
+            index
+        } else if self.plain && !mesh.extra && !mesh.skinned {
             if mesh.faceted && self.flat() {
                 FLAT_FIRST + index
             } else {
                 LIT_FIRST + index
             }
         } else {
-            index
+            index + self.whole_shift(mesh).unwrap_or(0)
         }
     }
 
@@ -697,6 +726,7 @@ impl GpuMaterial {
         Programs {
             kept: self.pipeline(mesh, Winding::Kept),
             mirrored: self.pipeline(mesh, Winding::Mirrored),
+            whole: self.whole_shift(mesh),
             lean,
             lean_first: if lean && mesh.faceted && self.flat() {
                 FLAT_FIRST
@@ -713,6 +743,8 @@ impl GpuMaterial {
 struct Programs {
     kept: usize,
     mirrored: usize,
+    /// What a whole instance adds to its index where it is not lean.
+    whole: Option<usize>,
     lean: bool,
     /// Where its lean pipelines start: [`FLAT_FIRST`] or [`LIT_FIRST`].
     lean_first: usize,
@@ -725,7 +757,7 @@ impl Programs {
     fn uniform(&self, first: &SceneInstance, kinds: u8) -> Option<(usize, bool)> {
         let both = |a: u8, b: u8| kinds & (a | b) == a | b;
         let winding_alike = self.kept == self.mirrored || !both(Kinds::MIRRORS, Kinds::KEEPS);
-        let lean_alike = !self.lean || !both(Kinds::FULL, Kinds::LEAN);
+        let lean_alike = (!self.lean && self.whole.is_none()) || !both(Kinds::FULL, Kinds::LEAN);
         (winding_alike && lean_alike).then(|| (self.of(first), kinds & Kinds::MOVES != 0))
     }
 
@@ -737,12 +769,20 @@ impl Programs {
         } else {
             self.mirrored
         };
-        if self.lean && instance.motion[3] == 0.0 && instance.color[3] > 0.0 {
+        if !drawn_whole(instance) {
+            index
+        } else if self.lean {
             self.lean_first + index
         } else {
-            index
+            index + self.whole.unwrap_or(0)
         }
     }
+}
+
+/// `instance` is drawn whole: it never fades, and its tint is opaque.
+#[inline]
+fn drawn_whole(instance: &SceneInstance) -> bool {
+    instance.motion[3] == 0.0 && instance.color[3] > 0.0
 }
 
 /// Whether each triangle of `indices` over `vertices` has one normal at its
@@ -919,6 +959,32 @@ struct GroupRun {
     scale: f32,
     /// Some of its instances moved in the latest step.
     moves: bool,
+    /// How near `centre` the eye is for every one of its instances to be
+    /// drawn whole, and how far for none to be ([`whole_reach`]).
+    whole: (f32, f32),
+}
+
+/// How near `centre` the eye is for `instance` to be drawn whole, and how
+/// far for it not to be: whole where its tint is opaque and its origin
+/// nearer than its fade band, the bounds a margin to the safe side for
+/// another eye's place and rounding. `INFINITY` both where it never fades;
+/// `NEG_INFINITY` both where it is never whole.
+fn whole_reach(instance: &SceneInstance, centre: [f32; 3]) -> (f32, f32) {
+    let at = instance.motion[3];
+    if at < 0.0 || instance.color[3] <= 0.0 {
+        return (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    }
+    if at == 0.0 {
+        return (f32::INFINITY, f32::INFINITY);
+    }
+    let r = &instance.rows;
+    let off: [f32; 3] = core::array::from_fn(|k| r[k][3] - centre[k]);
+    let off = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+    let whole = (1.0 - FADE_BAND) * at;
+    (
+        whole - 0.01 * at - 0.25 - off,
+        whole + 0.01 * at + 0.25 + off,
+    )
 }
 
 /// A retained group the lane holds: the frames' `Arc`, its device side,
@@ -2423,6 +2489,7 @@ impl SceneLane {
                             half: placed.1,
                             scale: 0.0,
                             moves: false,
+                            whole: (f32::INFINITY, f32::NEG_INFINITY),
                         });
                         (r.centre, r.half) = union((r.centre, r.half), *placed);
                         r.count += 1;
@@ -2430,7 +2497,11 @@ impl SceneLane {
                         r.moves |= moved(instance);
                         first += 1;
                     }
-                    if let Some(r) = run {
+                    if let Some(mut r) = run {
+                        r.whole = chunk.iter().fold(r.whole, |(all, any), (_, instance, _)| {
+                            let (within, beyond) = whole_reach(instance, r.centre);
+                            (all.min(within), any.max(beyond))
+                        });
                         boxed = Some(match boxed {
                             Some(b) => union(b, (r.centre, r.half)),
                             None => (r.centre, r.half),
@@ -3676,9 +3747,13 @@ impl SceneLane {
             plain: uniforms.shading() == Shading::Lit
                 && uniforms.alpha() == Alpha::Opaque
                 // The lean program reads no vertex colors, so no baked
-                // occlusion either.
+                // occlusion either, and reveals nothing.
                 && uniforms.flags()
-                    & (MATERIAL_COAT | MATERIAL_SWAY | MATERIAL_SHEEN | MATERIAL_VERTEX_OCCLUSION)
+                    & (MATERIAL_COAT
+                        | MATERIAL_SWAY
+                        | MATERIAL_SHEEN
+                        | MATERIAL_VERTEX_OCCLUSION
+                        | MATERIAL_REVEAL)
                     == 0
                 && maps.iter().all(Option::is_none),
             owns_maps: false,
@@ -3903,17 +3978,18 @@ impl SceneLane {
         (texture, n)
     }
 
-    /// `material`'s copy drawn in `dither`'s part of the pixels, made the
-    /// first fill that draws by it (again where the material changed since):
-    /// `material` itself for every pixel.
+    /// `material`'s copy drawn in `dither`'s part of the pixels, or
+    /// `after_whole` ([`DitheredMaterial`]), made the first fill that draws
+    /// by it (again where the material changed since): `material` itself
+    /// for every pixel of every instance.
     fn dithered<B: GpuBackend>(
         &mut self,
         backend: &mut B,
         material: MaterialId,
-        dither: Dither,
+        (dither, after_whole): (Dither, bool),
         fill: u64,
     ) -> MaterialId {
-        if dither == Dither::ALL {
+        if dither == Dither::ALL && !after_whole {
             return material;
         }
         let Some(Some(from)) = self.materials.get(material.index()).copied() else {
@@ -3922,7 +3998,7 @@ impl SceneLane {
         if let Some(k) = self
             .dithered
             .iter()
-            .position(|d| d.from == material && d.dither == dither)
+            .position(|d| d.from == material && d.dither == dither && d.after_whole == after_whole)
         {
             if self.dithered[k].generation == from.generation {
                 self.dithered[k].used = fill;
@@ -3933,6 +4009,7 @@ impl SceneLane {
         }
         let mut uniforms = from.uniforms;
         uniforms.fade[0] = dither.band();
+        uniforms.fade[1] = if after_whole { 1.0 } else { 0.0 };
         let buffer = match from.hooks {
             Some(_) => {
                 let buffer = backend.create_buffer(&BufferDesc {
@@ -3978,6 +4055,7 @@ impl SceneLane {
             from: material,
             generation: from.generation,
             dither,
+            after_whole,
             id,
             used: fill,
         });
@@ -4087,6 +4165,25 @@ impl SceneLane {
         };
         *pipelines[usize::from(hdr)][index].get_or_insert_with(|| {
             let cull = [CullMode::Back, CullMode::None, CullMode::Front][index % 3];
+            if index >= WHOLE_FIRST {
+                let k = index - WHOLE_FIRST;
+                let mut program = SceneProgram::Mesh;
+                if k % 6 >= 3 {
+                    program = program.with_extra();
+                }
+                if k >= 6 {
+                    program = program.with_detail();
+                }
+                return mesh_pipeline(
+                    backend,
+                    &mut self.twins,
+                    program.with_whole(),
+                    false,
+                    cull,
+                    hdr,
+                    hooks,
+                );
+            }
             if index >= FLAT_FIRST {
                 return mesh_pipeline(
                     backend,
@@ -4993,7 +5090,7 @@ impl SceneLane {
                             Some((m, g, quad)) => {
                                 (m, g.pipeline_of(&quad, Winding::of(&c), &c), level, c)
                             }
-                            None => (material, pipeline, level, c),
+                            None => (material, programs.of(&c), level, c),
                         };
                         match blend.filter(|_| instance.motion[3] >= 0.0) {
                             Some((next, share)) => {
@@ -5450,12 +5547,31 @@ impl SceneLane {
                 if level != run.mesh {
                     self.stats.simpler += run.count;
                 }
-                let (material, pipeline) = match self.painted(level) {
-                    Some((m, g, quad)) => (m, g.pipeline(&quad, run.winding)),
-                    None => (material, gpu.pipeline(&mesh, run.winding)),
+                // The instances drawn whole by the program that drops no
+                // fragment, where the material allows and any of them is
+                // whole; the full program after it draws the rest.
+                let near: [f32; 3] = core::array::from_fn(|k| run.centre[k] - e[k]);
+                let near = (near[0] * near[0] + near[1] * near[1] + near[2] * near[2]).sqrt();
+                let (material, pipeline, whole) = match self.painted(level) {
+                    Some((m, g, quad)) => (m, g.pipeline(&quad, run.winding), None),
+                    None => {
+                        let index = gpu.pipeline(&mesh, run.winding);
+                        let shift = gpu
+                            .whole_shift(&mesh)
+                            .filter(|_| dither == Dither::ALL && near <= run.whole.1);
+                        (
+                            material,
+                            index,
+                            shift.map(|s| (index + s, near <= run.whole.0)),
+                        )
+                    }
                 };
-                let material = self.dithered(backend, material, dither, fill);
-                draws.push(Draw {
+                let first = self.dithered(backend, material, (dither, false), fill);
+                let after = match whole {
+                    Some((_, false)) => self.dithered(backend, material, (dither, true), fill),
+                    _ => first,
+                };
+                let draw = |material, pipeline| Draw {
                     material,
                     mesh: level,
                     first: run.first,
@@ -5465,7 +5581,13 @@ impl SceneLane {
                     buffer: Some(buffer),
                     moves: run.moves,
                     indirect: None,
-                });
+                };
+                if let Some((pipeline, _)) = whole {
+                    draws.push(draw(first, pipeline));
+                }
+                if !whole.is_some_and(|(_, all)| all) {
+                    draws.push(draw(after, pipeline));
+                }
             }
         }
         self.held = held;
@@ -7319,12 +7441,13 @@ impl SceneLane {
                 backend.write_buffer(frame_buffer, k * FrameUniforms::SIZE, &bytes);
             }
         }
+        // A plain material drops no fragment of a whole instance either.
         if !only_sun_and_sky(&uniforms) {
             for d in &mut draws {
                 if (LIT_FIRST..DETAIL_FIRST).contains(&d.pipeline) {
-                    d.pipeline -= LIT_FIRST;
-                } else if (FLAT_FIRST..MESH_PIPELINES).contains(&d.pipeline) {
-                    d.pipeline -= FLAT_FIRST;
+                    d.pipeline += WHOLE_FIRST - LIT_FIRST;
+                } else if (FLAT_FIRST..WHOLE_FIRST).contains(&d.pipeline) {
+                    d.pipeline += WHOLE_FIRST - FLAT_FIRST;
                 }
             }
         }

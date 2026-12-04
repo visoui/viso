@@ -239,8 +239,12 @@ fn the_cpu_runs_the_hooks_as_written() {
 }
 
 /// The programs that run hooks.
-const HOOKED: [SceneProgram; 12] = [
+const HOOKED: [SceneProgram; 16] = [
     SceneProgram::Mesh,
+    SceneProgram::WholeMesh,
+    SceneProgram::WholeExtraMesh,
+    SceneProgram::WholeDetailMesh,
+    SceneProgram::WholeDetailExtraMesh,
     SceneProgram::SkinnedMesh,
     SceneProgram::ExtraMesh,
     SceneProgram::ExtraSkinnedMesh,

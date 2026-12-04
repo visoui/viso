@@ -600,6 +600,15 @@ pub(super) fn run<P: Px>(
             {
                 continue;
             }
+            // The program that drops no fragment draws the instances drawn
+            // whole; the full one drawn after it, the others.
+            let eye = [frame.camera[0], frame.camera[1], frame.camera[2]];
+            if program.whole() && !(flat.fade >= 1.0 && instance.color[3] > 0.0) {
+                continue;
+            }
+            if material.fade[1] > 0.5 && !program.whole() && instance.drawn_before(eye) {
+                continue;
+            }
             // A motion program draws nothing of an instance that neither
             // moved nor sways.
             if program.moves() && flat.moved == [0.0; 3] && motion.sway[1] <= 0.0 {

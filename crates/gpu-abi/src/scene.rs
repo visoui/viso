@@ -395,11 +395,27 @@ pub enum SceneProgram {
     /// stage works out and the fragment returns. The same picture, lit
     /// once a vertex instead of once a pixel.
     FlatMesh = 70,
+    /// [`Mesh`](Self::Mesh) of draws none of whose fragments is dropped:
+    /// an opaque material that is no sprite, cut by no hook and dithered
+    /// by no band or reveal, its instances whole and their tint opaque.
+    /// The picture [`Mesh`](Self::Mesh) makes of them, from its fragment
+    /// without the discards it never takes there, which keeps the GPU's
+    /// hidden-surface removal on. Its vertex stage drops an instance that is
+    /// not whole there (fading, in a band, tinted clear): the full program,
+    /// drawn after it in a material whose `fade[1]` is set, draws those and
+    /// leaves out the ones [`SceneInstance::drawn_before`].
+    WholeMesh = 71,
+    /// [`WholeMesh`](Self::WholeMesh) of [`ExtraMesh`](Self::ExtraMesh),
+    /// [`DetailMesh`](Self::DetailMesh) and
+    /// [`DetailExtraMesh`](Self::DetailExtraMesh).
+    WholeExtraMesh = 72,
+    WholeDetailMesh = 73,
+    WholeDetailExtraMesh = 74,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 71] = [
+    pub const ALL: [SceneProgram; 75] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -471,6 +487,10 @@ impl SceneProgram {
         SceneProgram::ProbeGather,
         SceneProgram::ProbePack,
         SceneProgram::FlatMesh,
+        SceneProgram::WholeMesh,
+        SceneProgram::WholeExtraMesh,
+        SceneProgram::WholeDetailMesh,
+        SceneProgram::WholeDetailExtraMesh,
     ];
 
     /// The vertex layout it reads.
@@ -485,6 +505,8 @@ impl SceneProgram {
             | SceneProgram::ExtraDepth
             | SceneProgram::ExtraMotion
             | SceneProgram::DetailExtraMesh
+            | SceneProgram::WholeExtraMesh
+            | SceneProgram::WholeDetailExtraMesh
             | SceneProgram::ExtraGlass => EXTRA_VERTEX_SCHEMA,
             SceneProgram::ExtraSkinnedMesh
             | SceneProgram::ExtraSkinnedDepth
@@ -521,6 +543,8 @@ impl SceneProgram {
                 | SceneProgram::ExtraSkinnedMotion
                 | SceneProgram::DetailExtraMesh
                 | SceneProgram::DetailExtraSkinnedMesh
+                | SceneProgram::WholeExtraMesh
+                | SceneProgram::WholeDetailExtraMesh
                 | SceneProgram::ExtraGlass
                 | SceneProgram::ExtraSkinnedGlass
         )
@@ -540,6 +564,8 @@ impl SceneProgram {
             SceneProgram::SkinnedMotion => SceneProgram::ExtraSkinnedMotion,
             SceneProgram::DetailMesh => SceneProgram::DetailExtraMesh,
             SceneProgram::DetailSkinnedMesh => SceneProgram::DetailExtraSkinnedMesh,
+            SceneProgram::WholeMesh => SceneProgram::WholeExtraMesh,
+            SceneProgram::WholeDetailMesh => SceneProgram::WholeDetailExtraMesh,
             SceneProgram::Glass => SceneProgram::ExtraGlass,
             SceneProgram::SkinnedGlass => SceneProgram::ExtraSkinnedGlass,
             other => other,
@@ -554,6 +580,21 @@ impl SceneProgram {
             SceneProgram::SkinnedMesh => SceneProgram::DetailSkinnedMesh,
             SceneProgram::ExtraMesh => SceneProgram::DetailExtraMesh,
             SceneProgram::ExtraSkinnedMesh => SceneProgram::DetailExtraSkinnedMesh,
+            SceneProgram::WholeMesh => SceneProgram::WholeDetailMesh,
+            SceneProgram::WholeExtraMesh => SceneProgram::WholeDetailExtraMesh,
+            other => other,
+        }
+    }
+
+    /// The mesh program that draws what it draws where no fragment is
+    /// dropped ([`WholeMesh`](Self::WholeMesh)); a skinned one, which drops
+    /// the fragments facing away, and any other program are their own.
+    pub const fn with_whole(self) -> SceneProgram {
+        match self {
+            SceneProgram::Mesh => SceneProgram::WholeMesh,
+            SceneProgram::ExtraMesh => SceneProgram::WholeExtraMesh,
+            SceneProgram::DetailMesh => SceneProgram::WholeDetailMesh,
+            SceneProgram::DetailExtraMesh => SceneProgram::WholeDetailExtraMesh,
             other => other,
         }
     }
@@ -619,6 +660,18 @@ impl SceneProgram {
                 | SceneProgram::DetailExtraSkinnedMesh
                 | SceneProgram::SkinnedGlass
                 | SceneProgram::ExtraSkinnedGlass
+        )
+    }
+
+    /// Whether it is a program that drops no fragment
+    /// ([`WholeMesh`](Self::WholeMesh)).
+    pub const fn whole(self) -> bool {
+        matches!(
+            self,
+            SceneProgram::WholeMesh
+                | SceneProgram::WholeExtraMesh
+                | SceneProgram::WholeDetailMesh
+                | SceneProgram::WholeDetailExtraMesh
         )
     }
 
@@ -1476,7 +1529,10 @@ pub struct MaterialUniforms {
     pub parallax: [f32; 4],
     /// The band of each 4 × 4 block's dither thresholds a draw in it keeps
     /// ([`dither_band`]; `0.0` all of them), over what its instances keep:
-    /// one side of a crossfade between two draws; then unused.
+    /// one side of a crossfade between two draws; then `1.0` where a full
+    /// mesh program's draw follows [`SceneProgram::WholeMesh`]'s of the same
+    /// instances and leaves out those [`SceneInstance::drawn_before`]; then
+    /// unused.
     pub fade: [f32; 4],
 }
 
@@ -2292,6 +2348,20 @@ pub fn dither_kept(fade: f32) -> u32 {
 }
 
 impl SceneInstance {
+    /// Whether a full mesh program drawn after [`SceneProgram::WholeMesh`]
+    /// leaves it out, seen from `eye`: its tint opaque, it never fades or
+    /// is nearer than its fade band by a margin, so every instance is drawn
+    /// by one of the two however each rounds its distance.
+    #[inline]
+    pub fn drawn_before(&self, eye: [f32; 3]) -> bool {
+        let at = self.motion[3];
+        if self.color[3] <= 0.0 || at < 0.0 {
+            return false;
+        }
+        let r = &self.rows;
+        at == 0.0 || at - length(sub([r[0][3], r[1][3], r[2][3]], eye)) >= (FADE_BAND + 0.01) * at
+    }
+
     /// How much of it is drawn seen from `eye`: `1.0` nearer than its fade
     /// band (or without a fade distance), down to `0.0` at the distance,
     /// by how far its origin is; or its [`dither_band`].

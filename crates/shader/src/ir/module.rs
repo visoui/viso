@@ -4001,6 +4001,61 @@ pub fn scene_detail_extra_skinned_ir() -> ShaderIr {
     )
 }
 
+/// The mesh program of draws none of whose fragments is dropped
+/// (`viso_gpu_abi::scene::SceneProgram::WholeMesh`): its fragment without
+/// the discards a draw of whole, opaquely tinted instances in an opaque
+/// material that is no sprite never takes, its vertex dropping the
+/// instances that are not whole.
+pub fn scene_whole_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_WHOLE_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_WHOLE_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_whole_ir`] over vertices with extras
+/// (`viso_gpu_abi::scene::SceneProgram::WholeExtraMesh`).
+pub fn scene_whole_extra_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_ATTRS,
+        SCENE_EXTRA_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_WHOLE_EXTRA_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_WHOLE_EXTRA_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_whole_ir`] in a material with a sheen or parallax
+/// (`viso_gpu_abi::scene::SceneProgram::WholeDetailMesh`).
+pub fn scene_whole_detail_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_WHOLE_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_WHOLE_DETAIL_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_whole_detail_ir`] over vertices with extras
+/// (`viso_gpu_abi::scene::SceneProgram::WholeDetailExtraMesh`).
+pub fn scene_whole_detail_extra_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_ATTRS,
+        SCENE_EXTRA_MESH_VARYINGS,
+        &SCENE_MESH_BINDINGS,
+        SCENE_WHOLE_EXTRA_VERTEX_BODY,
+        SCENE_HELPERS,
+        SCENE_WHOLE_DETAIL_EXTRA_FRAGMENT_BODY,
+    )
+}
+
 /// The skinned depth program over vertices with extras
 /// (`viso_gpu_abi::scene::SceneProgram::ExtraSkinnedDepth`).
 pub fn scene_extra_skinned_depth_ir() -> ShaderIr {
@@ -4070,7 +4125,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 65] {
+pub fn scene_program_irs() -> [ShaderIr; 69] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -4137,6 +4192,10 @@ pub fn scene_program_irs() -> [ShaderIr; 65] {
         scene_probe_trace_ir(),
         scene_probe_gather_ir(),
         scene_probe_pack_ir(),
+        scene_whole_ir(),
+        scene_whole_extra_ir(),
+        scene_whole_detail_ir(),
+        scene_whole_detail_extra_ir(),
     ]
 }
 
@@ -6358,6 +6417,36 @@ out.fade = fade_at > 0.0
     };
 }
 
+/// The vertex of a program that drops no fragment, past the instances it
+/// cannot draw whole: one fading, in a band of thresholds or tinted clear
+/// collapses to a point outside the view, left to the full program.
+macro_rules! scene_whole_drop {
+    () => {
+        "\
+if (out.fade < 1.0 || float4(inst.color).w <= 0.0) {
+    out.position = float4(2.0, 2.0, 2.0, 1.0);
+}
+"
+    };
+}
+
+/// The full mesh program's vertex as the second of a pair of draws (its
+/// material's `fade.y`): the instances the program that drops no fragment
+/// drew whole before it collapse, by a margin inside their fade band so
+/// that none is left to neither.
+macro_rules! scene_after_whole {
+    () => {
+        "\
+float pair_at = float4(inst.motion).w;
+if (float4(material.fade).y > 0.5 && float4(inst.color).w > 0.0
+    && (pair_at == 0.0 || (pair_at > 0.0
+        && pair_at - length(float3(r0.w, r1.w, r2.w) - float4(u.camera).xyz) >= 0.21 * pair_at))) {
+    out.position = float4(2.0, 2.0, 2.0, 1.0);
+}
+"
+    };
+}
+
 /// The rest of the depth program's vertex body, from the vertex's `p`.
 macro_rules! scene_depth_tail {
     () => {
@@ -6617,7 +6706,18 @@ out.vertex_alpha = float(v.color.y >> 16u) / 65535.0;
     };
 }
 
-const SCENE_VERTEX_BODY: &str = concat!(scene_vertex_head!(), scene_mesh_tail!(), "return out;");
+const SCENE_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_mesh_tail!(),
+    scene_after_whole!(),
+    "return out;"
+);
+const SCENE_WHOLE_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_mesh_tail!(),
+    scene_whole_drop!(),
+    "return out;"
+);
 const SCENE_SKINNED_VERTEX_BODY: &str =
     concat!(scene_skinned_head!(), scene_mesh_tail!(), "return out;");
 const SCENE_DEPTH_VERTEX_BODY: &str =
@@ -6647,6 +6747,17 @@ const SCENE_EXTRA_VERTEX_BODY: &str = concat!(
     scene_mesh_extra!(),
     scene_vertex_occlusion!(),
     scene_impostor_mesh_out!(),
+    scene_after_whole!(),
+    "return out;"
+);
+const SCENE_WHOLE_EXTRA_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_impostor_head!(),
+    scene_mesh_tail!(),
+    scene_mesh_extra!(),
+    scene_vertex_occlusion!(),
+    scene_impostor_mesh_out!(),
+    scene_whole_drop!(),
     "return out;"
 );
 const SCENE_EXTRA_SKINNED_VERTEX_BODY: &str = concat!(
@@ -11106,13 +11217,33 @@ if ((bits & 2u) == 0u) {
     };
 }
 
-/// The rest of the mesh program's fragment.
+/// `text`, a fragment's discard, kept or left out of a `whole` program.
+macro_rules! scene_cut {
+    (keep, $text:expr) => {
+        $text
+    };
+    (whole, $text:expr) => {
+        ""
+    };
+}
+
+/// The rest of the mesh program's fragment; `whole`, without the discards
+/// a draw of whole instances in an opaque material never takes.
 macro_rules! scene_fragment_rest {
     () => {
-        scene_fragment_rest!(@ "    float under = 1.0;\n", "", "", "")
+        scene_fragment_rest!(@ keep, "    float under = 1.0;\n", "", "", "")
+    };
+    (whole) => {
+        scene_fragment_rest!(@ whole, "    float under = 1.0;\n", "", "", "")
     };
     (sheen) => {
-        scene_fragment_rest!(@
+        scene_fragment_rest!(@sheen keep)
+    };
+    (whole sheen) => {
+        scene_fragment_rest!(@sheen whole)
+    };
+    (@sheen $cut:ident) => {
+        scene_fragment_rest!(@ $cut,
             "\
     // A sheen over the rest dims it by as much as it reflects of an even
     // sky; its block is read again where it is used.
@@ -11146,9 +11277,9 @@ macro_rules! scene_fragment_rest {
 "
         )
     };
-    (@ $a:expr, $b:expr, $c:expr, $d:expr) => {
+    (@ $cut:ident, $a:expr, $b:expr, $c:expr, $d:expr) => {
         concat!(
-            "\
+            scene_cut!($cut, "\
 // A fading instance's fragments, and a revealing material's between the
 // eye and the frame's target, dropped by a 4 x 4 ordered threshold.
 // A crossfade between a mesh's levels keeps a band of the thresholds,
@@ -11185,6 +11316,8 @@ if (fade_k < 1.0 || fade_lo > 0u || fade_hi < 16u) {
         return float4(0.0);
     }
 }
+"),
+            "\
 // A vertex color's alpha the baked ambient occlusion, the vertex opaque.
 float vertex_occlusion = 1.0;
 if ((bits & 128u) != 0u) {
@@ -11199,10 +11332,14 @@ if ((bits & 512u) == 0u) {
         gradient2d(uv_set(bits, 4u, uv_dx, uv1_dx), uv_set(bits, 4u, uv_dy, uv1_dy))) * base;
 }
 float tint_a = in.color.a;
+",
+            scene_cut!($cut, "\
 if (tint_a <= 0.0) {
     discard_fragment();
     return float4(0.0);
 }
+"),
+            "\
 base = float4(base.xyz * (in.color.xyz / tint_a), base.w * tint_a);
 float a = tint_a;
 // Where the occlusion is baked, an instance's alpha is its own share of
@@ -11212,6 +11349,8 @@ if ((bits & 128u) != 0u) {
     base.w = base.w / tint_a;
     a = 1.0;
 }
+",
+            scene_cut!($cut, "\
 if (mode.y > 1.5) {
     a = base.w;
 } else if (mode.y > 0.5) {
@@ -11220,7 +11359,8 @@ if (mode.y > 1.5) {
         return float4(0.0);
     }
 }
-
+"),
+            "
 float4 camera = float4(u.camera);
 float3 to_eye = camera.xyz - in.world;
 float distance = length(to_eye);
@@ -11230,10 +11370,13 @@ if (mode.x > 1.5) {
     float2 d = uv0 * 2.0 - 1.0;
     float t = clamp(1.0 - length(d), 0.0, 1.0);
     a = a * (t * t * (3.0 - 2.0 * t));
-    if (a <= 0.0) {
+",
+            scene_cut!($cut, "    if (a <= 0.0) {
         discard_fragment();
         return float4(0.0);
     }
+"),
+            "\
 } else if (mode.x < 0.5) {
     float3 v = to_eye / max(distance, 0.000001);
     float side = 1.0;
@@ -12764,6 +12907,26 @@ const SCENE_DETAIL_EXTRA_FRAGMENT_BODY: &str = concat!(
     scene_fragment_extra!(),
     scene_fragment_head!(parallax),
     scene_fragment_rest!(sheen)
+);
+const SCENE_WHOLE_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_plain!(),
+    scene_fragment_head!(),
+    scene_fragment_rest!(whole)
+);
+const SCENE_WHOLE_EXTRA_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_extra!(),
+    scene_fragment_head!(),
+    scene_fragment_rest!(whole)
+);
+const SCENE_WHOLE_DETAIL_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_plain!(),
+    scene_fragment_head!(parallax),
+    scene_fragment_rest!(whole sheen)
+);
+const SCENE_WHOLE_DETAIL_EXTRA_FRAGMENT_BODY: &str = concat!(
+    scene_fragment_extra!(),
+    scene_fragment_head!(parallax),
+    scene_fragment_rest!(whole sheen)
 );
 const SCENE_DETAIL_EXTRA_SKINNED_FRAGMENT_BODY: &str = concat!(
     scene_fragment_extra!(),
