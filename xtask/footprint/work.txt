@@ -80,11 +80,11 @@ scroll glyph_upload_bytes 0
 scroll instances 14868
 scroll laid_out 120
 scroll measured 120
-scroll painted 151
+scroll painted 108
 scroll primitives 1645
 scroll reactive_evals 0
 scroll resource_loads 0
 scroll shaped_runs 30
 scroll upload_bytes 474844
-scroll whole_repaints 2
+scroll whole_repaints 1
 scroll whole_uploads 2
