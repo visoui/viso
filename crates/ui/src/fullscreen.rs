@@ -92,6 +92,7 @@ impl NodeStore {
     /// node shown full screen.
     pub fn window_fullscreen_changed(&mut self, on: bool) {
         self.fullscreen.window = on;
+        self.size_buttons_rooms();
         if !on {
             self.fullscreen.took = false;
             self.leave_fullscreen(false);

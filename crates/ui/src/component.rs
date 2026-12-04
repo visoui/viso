@@ -1043,6 +1043,9 @@ pub struct NodeStore {
     /// per caption), so a `Vec<NodeId>` beats a per-node flag column that the
     /// facade would have to sweep the whole arena to read.
     draggable_regions: Vec<NodeId>,
+    /// Cold: the rooms a self-drawn title bar keeps for the system's window
+    /// buttons, sized to them as the chrome and full screen change.
+    pub(crate) buttons_rooms: Vec<crate::title_bar::ButtonsRoom>,
     /// Cold: the maximize button a self-drawn caption drew, if any.
     maximize_button: Option<NodeId>,
     /// Cold: the window's chrome facts, as the facade last learned them: who
@@ -1402,6 +1405,7 @@ impl NodeStore {
         self.control_parts.clear();
         self.focus_scope = None;
         self.draggable_regions.clear();
+        self.buttons_rooms.clear();
         self.maximize_button = None;
         self.tasks.clear();
         self.commits.clear();
@@ -3312,10 +3316,14 @@ impl NodeStore {
         self.window_chrome
     }
 
-    /// Records the window's chrome facts, for the builds that read them.
-    #[inline]
+    /// Records the window's chrome facts, for the builds that read them,
+    /// and sizes the rooms kept for the window's buttons to them.
     pub fn set_window_chrome(&mut self, chrome: ChromeContext) {
+        if self.window_chrome == chrome {
+            return;
+        }
         self.window_chrome = chrome;
+        self.size_buttons_rooms();
     }
 
     /// Note `id` as the maximize button a self-drawn caption drew.

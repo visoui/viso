@@ -170,7 +170,7 @@ impl WindowState {
         let a = self.safe_area;
         let safe_area = Inset {
             left: a.left as f32,
-            top: a.top as f32,
+            top: (a.top as f32).max(self.title_bar_inset()),
             right: a.right as f32,
             bottom: a.bottom as f32,
         };

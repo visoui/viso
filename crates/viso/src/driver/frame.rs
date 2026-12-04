@@ -106,6 +106,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         let framed = !PANEL_ONLY && cx.framed_windows();
         // A native title bar is the caption: none is drawn under it.
         let caption = cfg.caption && framed && cfg.chrome == viso_ui::WindowChrome::SelfDrawn;
+        // With no caption of the framework's, the app draws its own title bar
+        // under the system's window buttons.
+        let title_bar = framed && !caption;
+        let edge_to_edge = cfg.edge_to_edge;
         let bar = drawn_menu_bar(self.app_menu.as_ref(), &self.menu_picks, cx, id, caption);
         let app = self.app.as_mut();
         // Read the native traffic-light box the instant the window exists, so the
@@ -128,6 +132,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 services,
                 ui_chrome,
                 chrome_geom,
+                title_bar,
                 self.chosen_scheme,
                 |_| None,
             );
@@ -144,6 +149,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             services,
             ui_chrome,
             chrome_geom,
+            title_bar,
             self.chosen_scheme,
             |build| {
                 let content = |build: &mut BuildCx<'_>| {
@@ -161,7 +167,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         );
         ws.caption = caption_cell.get();
         ws.ground_layers();
-        if !framed {
+        if !framed && !edge_to_edge {
             ws.safe_area_root = ws.root;
         }
         #[cfg(feature = "hot-reload")]
@@ -1188,6 +1194,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             // read the box as it is now.
             let chrome = super::window_state::chrome_context(ws.chrome, ws.chrome_buttons);
             ws.store.set_window_chrome(chrome);
+            // A title bar the app draws under the buttons is outside its
+            // safe area.
+            ws.report_window();
         }
     }
 
@@ -1292,6 +1301,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 ws.store.set_hidden(cap, fullscreen);
             }
             ws.store.window_fullscreen_changed(fullscreen);
+            // Full screen, the system shows the buttons in a bar of its own:
+            // the app's title bar leaves the safe area.
+            ws.report_window();
         }
     }
 
@@ -1787,6 +1799,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     let caption = req.config.caption
                         && framed
                         && req.config.chrome == viso_ui::WindowChrome::SelfDrawn;
+                    let title_bar = framed && !caption;
+                    let edge_to_edge = req.config.edge_to_edge;
                     let build = req.build;
                     let id_slot = req.id_slot;
                     if let Ok(id) = cx.create_window(config) {
@@ -1821,6 +1835,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                             self.services.clone(),
                             ui_chrome,
                             chrome_geom,
+                            title_bar,
                             self.chosen_scheme,
                             |cx| {
                                 if framed {
@@ -1839,7 +1854,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         );
                         ws.caption = caption_cell.get();
                         ws.ground_layers();
-                        if !framed {
+                        if !framed && !edge_to_edge {
                             ws.safe_area_root = ws.root;
                         }
                         #[cfg(feature = "hot-reload")]

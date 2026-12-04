@@ -575,6 +575,7 @@ impl NodeStore :: pub fn is_transitioning(&self) -> bool
 impl NodeStore :: pub fn is_viewer(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn journal_dirty(&mut self, on: bool)
 impl NodeStore :: pub fn journals_dirty(&self) -> bool
+impl NodeStore :: pub fn keep_buttons_room(&mut self, id: NodeId)
 impl NodeStore :: pub fn keep_text_lines(&mut self, id: NodeId)
 impl NodeStore :: pub fn keys_reach_clients(&self) -> bool
 impl NodeStore :: pub fn labelled_by(&self, id: NodeId) -> Option<NodeId>
@@ -3593,6 +3594,7 @@ pub struct WheelSample :: pub phase: ScrollPhase
 pub struct WindowConfig
 pub struct WindowConfig :: pub caption: bool
 pub struct WindowConfig :: pub chrome: WindowChrome
+pub struct WindowConfig :: pub edge_to_edge: bool
 pub struct WindowConfig :: pub material: WindowMaterial
 pub struct WindowConfig :: pub persist: Option<String>
 pub struct WindowConfig :: pub size: (f64, f64)

@@ -232,6 +232,9 @@ pub(crate) struct WindowState {
     /// facade also derives the caption's draggable strip from it and pushes that
     /// back to the platform so a press on the caption begins a native window drag.
     pub(crate) chrome_buttons: Option<LogicalRect>,
+    /// The app draws its own title bar: no caption of the framework's lies
+    /// between the system's window buttons and the app's content.
+    pub(crate) title_bar: bool,
     /// The caption's draggable regions as last pushed to the platform, in logical
     /// points. The Layout phase collects the world boxes of the nodes a caption
     /// widget registered as draggable, converts them to logical rects, and pushes

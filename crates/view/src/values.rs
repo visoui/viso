@@ -1539,6 +1539,19 @@ pub(crate) fn focus_scope(d: &mut Delivery<'_, '_>) {
     d.cx.store.scope_focus(d.node, trap, restore);
 }
 
+/// A window drag area is a band the platform drags the window by.
+pub(crate) fn window_drag(d: &mut Delivery<'_, '_>) {
+    d.cx.store.push_draggable_region(d.node);
+}
+
+/// The room the system's window buttons take is as wide as they are and,
+/// where its height is fixed or fits its content, as tall as the bar that
+/// centres them, following the window as it goes full screen and back;
+/// nothing where the window has none over its content.
+pub(crate) fn window_buttons(d: &mut Delivery<'_, '_>) {
+    d.cx.store.keep_buttons_room(d.node);
+}
+
 /// A handle carries the reorderable row it lies in, the pointer showing a
 /// grab over it unless its `cursor` says.
 pub(crate) fn reorder_handle(d: &mut Delivery<'_, '_>) {

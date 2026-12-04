@@ -25,7 +25,7 @@ kinds! {
     Knob, ComboBox, SearchField, ColorPicker, RouterView, Image, Svg, Video, CameraView,
     ProgressBar, ProgressRing, Spinner, Badge, Avatar, LevelMeter, NeedleMeter, QrCode, ShaderView, Tabs,
     NavigationStack, Disclosure, Modal, Sheet, Toast, RadioGroup, SegmentedControl, FocusScope,
-    KeyShortcut, VirtualList,
+    KeyShortcut, SystemButtonsRoom, WindowDragArea, VirtualList,
 }
 
 #[cfg(test)]

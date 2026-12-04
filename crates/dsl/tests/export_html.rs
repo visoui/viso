@@ -194,6 +194,26 @@ fn a_text_outline_exports_as_a_stroke_under_the_glyphs_twice_its_width() {
     assert!(script.contains("P.vtext_outline("), "{script}");
 }
 
+const TITLE_BAR: &str = r##"
+export component Bar {
+    view {
+        Row {
+            width: fill
+            height: 32dp
+            SystemButtonsRoom {}
+            WindowDragArea {}
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_title_bar_s_pieces_are_plain_boxes_on_a_page_the_buttons_room_without_width() {
+    let page = export(TITLE_BAR, true).unwrap();
+    assert!(page.styles.contains("width: 0;"), "{}", page.styles);
+    assert!(page.index.contains("<div"), "{}", page.index);
+}
+
 const CORNERS: &str = r##"
 export component Corners {
     state scooped = false;

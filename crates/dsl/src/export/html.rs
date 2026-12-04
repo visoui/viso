@@ -2477,6 +2477,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     ),
                 }
             }
+            // A page's window is the browser's, with no buttons over the
+            // page and no band that drags it: a drag area is a plain box,
+            // and the buttons' room takes no width.
+            ControlKind::WindowDrag => {}
+            ControlKind::WindowButtons => decls.push(("width", "0".to_owned())),
             // A focus scope is a plain box on the page, which keeps no
             // trap of its own.
             ControlKind::Scope => {

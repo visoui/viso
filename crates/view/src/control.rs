@@ -106,6 +106,8 @@ impl Drive for Control {
             | ControlKind::Meter
             | ControlKind::Needle
             | ControlKind::QrCode
+            | ControlKind::WindowDrag
+            | ControlKind::WindowButtons
             | ControlKind::Scope => None,
         };
         if let Some(haptic) = change

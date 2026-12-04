@@ -66,6 +66,15 @@ pub struct WindowConfig {
     /// [`Native`](WindowChrome::Native) one keeps the OS title bar, and a
     /// second band under it would repeat the title.
     pub caption: bool,
+    /// Whether the content reaches under what the system draws over a
+    /// window with no frame of its own (mobile, a browser tab): the status
+    /// and navigation bars, a notch, the home indicator, the on-screen
+    /// keyboard. `false` — the default — keeps the whole content clear of
+    /// them; `true` gives the content the whole window, a map's or a
+    /// video's, and leaves what must stay clear to keep inside
+    /// `env.safe_area` and `env.keyboard_inset`. A framed window's content
+    /// always has the whole window.
+    pub edge_to_edge: bool,
     /// The name the window's size, position and maximized or fullscreen
     /// state are kept under across launches: a window opened under a name
     /// starts where the last one under it was, kept on the screens there are
@@ -127,6 +136,7 @@ impl Default for WindowConfig {
             // window-centered title.
             chrome: WindowChrome::SelfDrawn,
             caption: true,
+            edge_to_edge: false,
             persist: Some("main".to_owned()),
             material: WindowMaterial::None,
         }

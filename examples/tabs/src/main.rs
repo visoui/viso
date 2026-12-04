@@ -9,9 +9,8 @@
 //! that the window is a tint at an opacity the page sets. Every menu is the
 //! app's own, drawn in `.vs`: on a tab, on the strip and on the page.
 //!
-//! The whole app is `app.vs`; the two title-bar pieces a view cannot make
-//! yet, the room the window buttons take and the band that drags the
-//! window, are Rust widgets of the `window` package beside it.
+//! The whole app is `app.vs`: `SystemButtonsRoom` keeps the window buttons'
+//! room in the strip and `WindowDragArea` is its band that drags the window.
 
 use viso::prelude::*;
 

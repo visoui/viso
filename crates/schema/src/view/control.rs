@@ -183,11 +183,19 @@ pub enum ControlKind {
     /// `QrCode`: a QR code of its `text`, encoded again as the text changes,
     /// at the error correction its `ecc` asks for.
     QrCode = 42,
+    /// `WindowDragArea`: a band a primary press on moves the window and a
+    /// double click zooms, as a title bar's does; the platform takes those
+    /// presses, so the view hears its other buttons alone.
+    WindowDrag = 43,
+    /// `SystemButtonsRoom`: an empty box as wide as the system's window
+    /// buttons over a self-drawn title bar (none where the window draws
+    /// none), and, unless sized, as tall as the bar that centres them.
+    WindowButtons = 44,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 43] = [
+    pub const ALL: [ControlKind; 45] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -231,6 +239,8 @@ impl ControlKind {
         ControlKind::Meter,
         ControlKind::Needle,
         ControlKind::QrCode,
+        ControlKind::WindowDrag,
+        ControlKind::WindowButtons,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -278,6 +288,8 @@ impl ControlKind {
             "LevelMeter" => ControlKind::Meter,
             "NeedleMeter" => ControlKind::Needle,
             "QrCode" => ControlKind::QrCode,
+            "WindowDragArea" => ControlKind::WindowDrag,
+            "SystemButtonsRoom" => ControlKind::WindowButtons,
             _ => ControlKind::Plain,
         }
     }
@@ -328,6 +340,8 @@ impl ControlKind {
                 | ControlKind::Meter
                 | ControlKind::Needle
                 | ControlKind::QrCode
+                | ControlKind::WindowDrag
+                | ControlKind::WindowButtons
         )
     }
 
@@ -366,6 +380,8 @@ impl ControlKind {
                     | ControlKind::Meter
                     | ControlKind::Needle
                     | ControlKind::QrCode
+                    | ControlKind::WindowDrag
+                    | ControlKind::WindowButtons
             )
     }
 
@@ -758,6 +774,8 @@ impl ControlKind {
             ControlKind::Meter => "Meter",
             ControlKind::Needle => "Needle",
             ControlKind::QrCode => "QrCode",
+            ControlKind::WindowDrag => "WindowDrag",
+            ControlKind::WindowButtons => "WindowButtons",
         }
     }
 

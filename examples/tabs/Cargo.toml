@@ -10,7 +10,6 @@ publish = false
 # page of controls that tints the window, and context menus of its own.
 [dependencies]
 viso = { workspace = true }
-viso-example-tabs-window = { path = "window" }
 
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }

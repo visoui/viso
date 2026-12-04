@@ -111,12 +111,6 @@ const GENERATORS: &[Generator] = &[
         filter: "schema",
     },
     Generator {
-        what: "tabs window natives.json",
-        package: "viso-example-tabs-window",
-        target: Target::Lib,
-        filter: "schema",
-    },
-    Generator {
         what: "gauge natives.json",
         package: "viso-example-gauge",
         target: Target::Lib,

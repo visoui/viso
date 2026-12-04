@@ -189,3 +189,93 @@ fn a_framed_window_ignores_the_safe_area() {
     let caption = store.arena().first_child(root);
     assert!(caption.is_some_and(|c| store.semantics(c).is_some()));
 }
+
+struct EdgeToEdge;
+
+impl Application for EdgeToEdge {
+    fn new(_cx: &mut AppCx) -> Self {
+        EdgeToEdge
+    }
+    fn window_config(&self) -> WindowConfig {
+        WindowConfig {
+            edge_to_edge: true,
+            ..WindowConfig::default()
+        }
+    }
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        BareApp.build(cx);
+    }
+}
+
+#[test]
+fn an_edge_to_edge_window_gives_its_content_the_whole_window() {
+    let app = drive_scripted_full_screen::<EdgeToEdge>(vec![resize(), safe_area(), redraw()], STEP);
+    let store = app.store();
+    let root = app.root().expect("launch window declares a root");
+    let body = store.world(only_child(store, root));
+    assert_eq!((body.y, body.h), (0.0, 800.0));
+    let env = app.states().env().environment();
+    assert_eq!((env.safe_area.top, env.safe_area.bottom), (47.0, 34.0));
+}
+
+/// An app that draws its own title bar, or the framework's caption.
+struct TitleBar<const CAPTION: bool>;
+
+impl<const CAPTION: bool> Application for TitleBar<CAPTION> {
+    fn new(_cx: &mut AppCx) -> Self {
+        TitleBar
+    }
+    fn window_config(&self) -> WindowConfig {
+        WindowConfig {
+            caption: CAPTION,
+            ..WindowConfig::default()
+        }
+    }
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        BareApp.build(cx);
+    }
+}
+
+/// The traffic lights: 12dp from the left and 6dp from the top, 16dp tall,
+/// so the bar that centres them is 28dp.
+fn buttons() -> RawEvent {
+    RawEvent::WindowChromeGeom {
+        window: WINDOW,
+        buttons_rect: viso::platform::LogicalRect::new(12.0, 6.0, 52.0, 16.0),
+    }
+}
+
+fn fullscreen(on: bool) -> RawEvent {
+    RawEvent::FullscreenChanged {
+        window: WINDOW,
+        fullscreen: on,
+    }
+}
+
+fn top(script: Vec<RawEvent>, caption: bool) -> f32 {
+    if caption {
+        let app = drive_scripted::<TitleBar<true>>(script, STEP);
+        app.states().env().environment().safe_area.top
+    } else {
+        let app = drive_scripted::<TitleBar<false>>(script, STEP);
+        app.states().env().environment().safe_area.top
+    }
+}
+
+#[test]
+fn the_bar_under_the_window_buttons_is_outside_an_app_drawn_title_bar_s_safe_area() {
+    assert_eq!(top(vec![buttons(), redraw()], false), 28.0);
+    // Full screen, the system shows the buttons in a bar of its own.
+    assert_eq!(top(vec![buttons(), fullscreen(true), redraw()], false), 0.0);
+    assert_eq!(
+        top(
+            vec![buttons(), fullscreen(true), fullscreen(false), redraw()],
+            false
+        ),
+        28.0
+    );
+    // The framework's caption lies between the buttons and the content.
+    assert_eq!(top(vec![buttons(), redraw()], true), 0.0);
+    // No buttons over the content, no bar.
+    assert_eq!(top(vec![redraw()], false), 0.0);
+}

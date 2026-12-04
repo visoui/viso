@@ -82,6 +82,7 @@ impl WindowState {
             caption: None,
             access: None,
             safe_area_root: None,
+            title_bar: false,
             safe_area: LogicalInsets::default(),
             keyboard_inset: 0.0,
             // An embedded profile's window holds its tree in a store of fixed
@@ -186,6 +187,7 @@ impl WindowState {
         services: Option<Rc<dyn Any>>,
         chrome: WindowChrome,
         initial_chrome_geom: Option<LogicalRect>,
+        title_bar: bool,
         scheme: Option<viso_ui::adaptive::ColorScheme>,
         build: impl FnOnce(&mut BuildCx) -> Option<NodeId>,
     ) -> Self {
@@ -208,6 +210,7 @@ impl WindowState {
         // — it never has to wait for the later `WindowChromeGeom` event, which
         // still fires to refine this box on resize/scale.
         ws.chrome_buttons = initial_chrome_geom;
+        ws.title_bar = title_bar;
 
         // Record the launch surface size up front, independent of the GPU: the
         // tree lays out against this every frame, so a headless window (no GPU)
@@ -2057,6 +2060,19 @@ impl WindowState {
             .and(self.root)
             .and_then(|root| self.store.arena().children(root).last());
         self.store.set_layer_ground(body);
+    }
+
+    /// The band across the top of an app-drawn title bar the system's window
+    /// buttons sit in, in logical points; none full screen, where the system
+    /// shows them in a bar of its own, nor where no buttons sit over the
+    /// content.
+    pub(crate) fn title_bar_inset(&self) -> f32 {
+        if !self.title_bar || self.store.window_fullscreen() {
+            return 0.0;
+        }
+        chrome_context(self.chrome, self.chrome_buttons)
+            .buttons_height
+            .unwrap_or(0.0)
     }
 
     /// Pad the safe-area root by the reported insets; the bottom edge clears

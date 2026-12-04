@@ -1,7 +1,8 @@
 //! The standard widget library `viso::widgets`: the layout containers, text, the
-//! interactive controls, images, the shader view, focus and shortcut scopes and the
-//! virtual list, with the common layout, transform, focus, semantics and
-//! transition properties and the standard input events every layout node takes.
+//! interactive controls, images, the shader view, focus and shortcut scopes, a
+//! self-drawn title bar's pieces and the virtual list, with the common layout,
+//! transform, focus, semantics and transition properties and the standard input
+//! events every layout node takes.
 
 use crate::carry::MigratableState;
 use crate::widget::{
@@ -1005,6 +1006,19 @@ pub const STANDARD: &[NativeWidget] = &[
         &[KEY_SHORTCUT, LAYOUT, TRANSFORM, FOCUS],
     )
     .events(&[KEY_SHORTCUT_EVENTS]),
+    // A self-drawn title bar's pieces: the room the system's window buttons
+    // take, and a band that drags the window.
+    layout(
+        "SystemButtonsRoom",
+        WidgetNode::Leaf,
+        &[LAYOUT, TRANSFORM, FOCUS],
+    ),
+    layout(
+        "WindowDragArea",
+        WidgetNode::Leaf,
+        &[LAYOUT, TRANSFORM, FOCUS],
+    )
+    .fills(),
     layout(
         "VirtualList",
         WidgetNode::VirtualList,

@@ -76,6 +76,8 @@ kinds! {
     Meter: None, Some(values::meter);
     Needle: None, Some(values::meter);
     QrCode: None, Some(values::qr_code);
+    WindowDrag: None, Some(values::window_drag);
+    WindowButtons: None, Some(values::window_buttons);
 }
 
 #[cfg(test)]

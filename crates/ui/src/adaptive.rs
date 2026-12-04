@@ -179,7 +179,9 @@ impl SizeClassPolicy {
 pub struct Environment {
     /// The window's logical size and scale factor.
     pub window: WindowMetrics,
-    /// The insets the system reserves, in dp.
+    /// The insets the system reserves, in dp: a phone's bars, notch and
+    /// home indicator, and the band of an app-drawn title bar the system's
+    /// window buttons sit in.
     pub safe_area: Inset,
     /// The height the software keyboard covers at the bottom, in dp.
     pub keyboard_inset: f32,

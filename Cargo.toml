@@ -93,7 +93,6 @@ members = [
     "examples/code-editor",
     "examples/webview",
     "examples/tabs",
-    "examples/tabs/window",
     "xtask/footprint",
 ]
 
