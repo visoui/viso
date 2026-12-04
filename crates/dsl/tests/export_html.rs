@@ -2122,11 +2122,12 @@ export component Pages {
         return;
     };
     // Headless Chrome's virtual time does not run an animation's timeline,
-    // so how the pages move is read off their animations.
+    // so how the pages move is read off their animations, and which pages
+    // fold then: the page is dumped later, maybe once they have landed.
     let turn = "\nsetTimeout(() => document.querySelector('button').click(), 50);\n\
         setTimeout(() => document.body.append('moved=' + document.getAnimations().map((a) =>\n\
           a.effect.getKeyframes().map((k) => k.transform + '/' + k.opacity).join(' ') + '|' + a.effect.getTiming().duration\n\
-        ).join(';') + '.'), 100);\n";
+        ).join(';') + '. away=' + document.querySelectorAll('[data-vx-away]').length + '!'), 100);\n";
     let still = run_in_chrome(&page, &script, "export-pages-still", &[], chrome.clone());
     assert_eq!(
         still.matches("data-vx-away").count(),
@@ -2139,7 +2140,7 @@ export component Pages {
         "the arriving page moves in, the leaving one out: {dom}"
     );
     assert!(
-        !dom.contains("data-vx-away"),
+        dom.contains(" away=0!"),
         "both pages show as they move: {dom}"
     );
 }
