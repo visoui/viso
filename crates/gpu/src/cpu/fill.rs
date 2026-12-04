@@ -196,6 +196,16 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
         BuiltinShader::Path | BuiltinShader::Mesh => {
             &[("pos", F2), ("color", F4), ("edge", F1), ("extrude", F2)]
         }
+        BuiltinShader::PaintMesh => &[
+            ("pos", F2),
+            ("edge", F1),
+            ("extrude", F2),
+            ("ramp", F2),
+            ("conic", F2),
+            ("lut_v", F1),
+            ("alpha", F1),
+            ("mode", U1),
+        ],
         BuiltinShader::LineMesh => &[
             ("pos", U1),
             ("extrude", U1),
@@ -601,6 +611,7 @@ pub(super) fn bounds(
         }
         BuiltinShader::Path
         | BuiltinShader::Mesh
+        | BuiltinShader::PaintMesh
         | BuiltinShader::LineMesh
         | BuiltinShader::Layer
         | BuiltinShader::Scene => {
@@ -937,6 +948,7 @@ pub(super) fn draw(
         BuiltinShader::Gradient => gradient(cx, i, out, clip),
         BuiltinShader::Path
         | BuiltinShader::Mesh
+        | BuiltinShader::PaintMesh
         | BuiltinShader::LineMesh
         | BuiltinShader::Layer
         | BuiltinShader::Scene => {}
@@ -2093,6 +2105,92 @@ impl Triangle {
                 let from = (first - clip[0]) as usize;
                 let to = (last - clip[0]) as usize;
                 if lift > 0.0 {
+                    out.blend_dithered(y, first, &row[from..to]);
+                } else {
+                    out.blend(y, first, &row[from..to]);
+                }
+            }
+        }
+    }
+}
+
+/// One triangle of a path painted with a gradient: its corners' positions
+/// (placed), AA edge weights and places in the ramp, and the ramp's
+/// constants.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PaintTriangle {
+    pub pos: [[f32; 2]; 3],
+    pub edge: [f32; 3],
+    pub ramp: [[f32; 2]; 3],
+    /// The start circle, or a sweep's start angle in `x`.
+    pub conic: [f32; 2],
+    pub lut_v: f32,
+    pub alpha: f32,
+    /// Kind, extend, then how the target stores color, a byte each.
+    pub mode: u32,
+    /// The rounded clips its draw keeps to.
+    pub clip: Option<RoundClip>,
+}
+
+impl PaintTriangle {
+    pub(super) fn bounds(&self) -> [f32; 4] {
+        Triangle {
+            pos: self.pos,
+            color: [[0.0; 4]; 3],
+            edge: self.edge,
+            clip: None,
+        }
+        .bounds()
+    }
+
+    /// Scan-fills the triangle over `clip` at pixel centers under the
+    /// top-left rule, its edge weight and ramp place interpolated
+    /// barycentrically, the ramp read from `lut`.
+    pub(super) fn draw(&self, out: &mut dyn Rows, clip: PxRect, lut: &(View<'_>, SamplerDesc)) {
+        let Some(edges) = Edges::new(self.pos) else {
+            return;
+        };
+        let [e0, e1, e2] = self.edge;
+        let [r0, r1, r2] = self.ramp;
+        let (kind, extend) = (self.mode & 255, (self.mode >> 8) & 255);
+        let dithered = self.mode >> 16 != 0;
+        let mut row = [[0.0f32; 4]; TILE as usize];
+        for y in clip[1]..clip[3] {
+            let (mut first, mut last) = (u32::MAX, 0);
+            for x in clip[0]..clip[2] {
+                let k = (x - clip[0]) as usize;
+                row[k] = [0.0; 4];
+                let Some([w0, w1, w2]) = edges.weights(x, y) else {
+                    continue;
+                };
+                let mut cov = (w0 * e0 + w1 * e1 + w2 * e2).clamp(0.0, 1.0) * self.alpha;
+                if let Some(round) = &self.clip {
+                    cov *= round.cover([x as f32 + 0.5, y as f32 + 0.5]);
+                }
+                if cov <= 0.0 {
+                    continue;
+                }
+                let q: [f32; 2] = std::array::from_fn(|c| w0 * r0[c] + w1 * r1[c] + w2 * r2[c]);
+                let t = match kind {
+                    1 => gradient_conic(q, self.conic[0], self.conic[1]),
+                    2 => {
+                        let turn = (q[1].atan2(q[0]) - self.conic[0]) / std::f32::consts::TAU;
+                        Some(turn - turn.floor())
+                    }
+                    _ => Some(q[0]),
+                };
+                let Some(t) = t else {
+                    continue;
+                };
+                let g = sample(&lut.0, &lut.1, gradient_extend(extend, t), self.lut_v);
+                row[k] = g.map(|c| c * cov);
+                first = first.min(x);
+                last = x + 1;
+            }
+            if first < last {
+                let from = (first - clip[0]) as usize;
+                let to = (last - clip[0]) as usize;
+                if dithered {
                     out.blend_dithered(y, first, &row[from..to]);
                 } else {
                     out.blend(y, first, &row[from..to]);

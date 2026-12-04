@@ -314,6 +314,82 @@ static inline float view_aa(float2 ax, float2 ay, float2 density) {
     };
 }
 
+/// The ramp helpers the gradient built-ins share: the two-point conic, the
+/// raw parameter of each kind, and the extend fold.
+macro_rules! gradient_ramp_helper {
+    () => {
+        "\
+// The largest t whose circle passes through q, in the frame where the end
+// circle is the unit circle d along +x from the center of the start circle,
+// of radius r0; then 1 where a circle with a radius does, else 0.
+static inline float2 gradient_conic(float2 q, float d, float r0) {
+    // A plain circle about its center, as most are: the distance.
+    if (d == 0.0 && r0 == 0.0) {
+        return float2(length(q), 1.0);
+    }
+    float dr = 1.0 - r0;
+    float a = d * d - dr * dr;
+    float b = q.x * d + r0 * dr;
+    float c = dot(q, q) - r0 * r0;
+    float t = 0.0;
+    if (abs(a) < 1e-5) {
+        if (abs(b) < 1e-12) {
+            return float2(0.0, 0.0);
+        }
+        t = c / (2.0 * b);
+    } else {
+        float disc = b * b - a * c;
+        if (disc < 0.0) {
+            return float2(0.0, 0.0);
+        }
+        float s = sqrt(disc);
+        float w = b < 0.0 ? b - s : b + s;
+        float x = w / a;
+        float y = w != 0.0 ? c / w : 0.0;
+        float hi = max(x, y);
+        float lo = min(x, y);
+        t = r0 + hi * dr >= 0.0 ? hi : lo;
+    }
+    return float2(t, r0 + t * dr >= 0.0 ? 1.0 : 0.0);
+}
+
+// The raw gradient parameter for each geometry, before extend wrapping, then
+// whether the ramp reaches the sample. linear: project the sample onto the
+// p0→p1 axis, normalized to [0,1] at the endpoints. radial: the circle
+// through the sample, from its place in the end circle's frame (g0). sweep:
+// the angle around p0, offset by the start angle (g1.x) and normalized to a
+// single [0,1] turn.
+static inline float2 gradient_t(uint kind, float2 p, float2 g0, float2 g1) {
+    if (kind == 1u) {
+        return gradient_conic(g0, g1.x, g1.y);
+    }
+    if (kind == 2u) {
+        float ang = atan2(p.y - g0.y, p.x - g0.x) - g1.x;
+        float turn = ang * (1.0 / (2.0 * M_PI_F));
+        return float2(turn - floor(turn), 1.0);
+    }
+    float2 axis = g1 - g0;
+    float len2 = max(dot(axis, axis), 1e-12);
+    return float2(dot(p - g0, axis) / len2, 1.0);
+}
+
+// Apply the extend mode to a raw parameter, yielding a [0,1] lookup coordinate.
+// 0=clamp, 1=repeat (fract), 2=mirror (triangle wave over period 2).
+static inline float gradient_extend(uint mode, float t) {
+    if (mode == 1u) {
+        return t - floor(t);
+    }
+    if (mode == 2u) {
+        float u = t - 2.0 * floor(t * 0.5);
+        return u > 1.0 ? 2.0 - u : u;
+    }
+    return clamp(t, 0.0, 1.0);
+}
+
+"
+    };
+}
+
 /// The ordered dither a gradient or a dithered mesh stores its color through.
 macro_rules! dither_helper {
     () => {
@@ -1199,6 +1275,63 @@ pub fn mesh_ir() -> ShaderIr {
         vertex_body: MESH_VERTEX_BODY,
         helpers: MESH_HELPERS,
         fragment_body: MESH_FRAGMENT_BODY,
+    }
+}
+
+/// Painted-mesh built-in: a path's tessellation painted with a gradient. A
+/// real per-vertex buffer at index 0, uniforms at index 1, no instance
+/// buffer, the ramp's LUT atlas as its texture.
+///
+/// Each vertex carries where it lies in its ramp, which is an affine map of
+/// its position and so interpolates exactly: a linear ramp's parameter, a
+/// radial ramp's place in its end circle's frame, a sweep's offset from its
+/// center. With it come the ramp's constants: the start circle (`conic`, a
+/// sweep's start angle in `x`), the LUT row, the alpha the ramp is scaled
+/// by, and `mode` (kind, extend, then how the target stores color, a byte
+/// each).
+pub fn paint_mesh_ir() -> ShaderIr {
+    static ATTRS: &[IrField] = &[
+        IrField::new("pos", IrType::F32X2),
+        IrField::new("edge", IrType::F32),
+        IrField::new("extrude", IrType::F32X2),
+        IrField::new("ramp", IrType::F32X2),
+        IrField::new("conic", IrType::F32X2),
+        IrField::new("lut_v", IrType::F32),
+        IrField::new("alpha", IrType::F32),
+        IrField::new("mode", IrType::U32),
+    ];
+    static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
+    static VARYINGS: &[Varying] = &[
+        Varying::new("position", IrType::F32X4, " [[position]]", ""),
+        Varying::new("edge", IrType::F32, "", ""),
+        Varying::new(
+            "ramp",
+            IrType::F32X2,
+            "",
+            "where the sample lies in the ramp",
+        ),
+        Varying::new(
+            "conic",
+            IrType::F32X2,
+            " [[flat]]",
+            "start circle / start angle",
+        ),
+        Varying::new("lut_v", IrType::F32, " [[flat]]", "LUT row"),
+        Varying::new("alpha", IrType::F32, " [[flat]]", ""),
+        Varying::new("mode", IrType::U32, " [[flat]]", "kind, extend, store"),
+    ];
+    ShaderIr {
+        kind: PrimitiveKind::PaintMesh,
+        vertex_source: VertexSource::PerVertex,
+        attributes: ATTRS,
+        instance_attributes: &[],
+        uniforms: UNIFORMS,
+        varyings: VARYINGS,
+        texture_count: 1,
+        bindings: None,
+        vertex_body: PAINT_MESH_VERTEX_BODY,
+        helpers: PAINT_MESH_HELPERS,
+        fragment_body: PAINT_MESH_FRAGMENT_BODY,
     }
 }
 
@@ -4017,7 +4150,7 @@ pub fn every_ir() -> Vec<ShaderIr> {
 }
 
 /// Every built-in's IR, in [`PrimitiveKind`] declaration order.
-pub fn builtin_irs() -> [ShaderIr; 21] {
+pub fn builtin_irs() -> [ShaderIr; 22] {
     [
         quad_ir(),
         image_ir(),
@@ -4040,6 +4173,7 @@ pub fn builtin_irs() -> [ShaderIr; 21] {
         curves_ir(),
         projected_ir(),
         layer_filter_ir(),
+        paint_mesh_ir(),
     ]
 }
 
@@ -5945,6 +6079,61 @@ float a = (in.color.a - 2.0 * store) * cov;
 float4 color = float4(in.color.rgb * a, a) * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii);
 if (store > 0.5) {
     color = dither(color, in.position.xy, uint(store));
+}
+return color;";
+
+const PAINT_MESH_HELPERS: &str = concat!(
+    gradient_ramp_helper!(),
+    "\n\n",
+    dither_helper!(),
+    "\n\n",
+    clip_helper!()
+);
+
+const PAINT_MESH_VERTEX_BODY: &str = "\
+VertexIn v = verts[vid];
+
+float2 pixel = float2(v.pos);
+float2 vp = float2(u.viewport);
+float2 ax = float2(u.axis_x);
+float2 ay = float2(u.axis_y);
+float2 ex = float2(v.extrude);
+float2 at = ax * pixel.x + ay * pixel.y + float2(u.shift)
+    + ax * (ex.x / max(length(ax), 0.000001)) + ay * (ex.y / max(length(ay), 0.000001));
+float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
+                    1.0 - at.y / vp.y * 2.0);
+
+VOut out;
+out.position = float4(ndc, 0.0, 1.0);
+out.edge = v.edge;
+out.ramp = float2(v.ramp);
+out.conic = float2(v.conic);
+out.lut_v = v.lut_v;
+out.alpha = v.alpha;
+out.mode = v.mode;
+return out;";
+
+const PAINT_MESH_FRAGMENT_BODY: &str = "\
+float cov = clamp(in.edge, 0.0, 1.0);
+// The ramp's raw parameter at the sample, then whether it reaches it:
+// linear carries it, radial solves its circles, sweep turns about the
+// center from the start angle.
+uint kind = in.mode & 255u;
+float2 t = float2(in.ramp.x, 1.0);
+if (kind == 1u) {
+    t = gradient_conic(in.ramp, in.conic.x, in.conic.y);
+}
+if (kind == 2u) {
+    float turn = (atan2(in.ramp.y, in.ramp.x) - in.conic.x) * (1.0 / (2.0 * M_PI_F));
+    t = float2(turn - floor(turn), 1.0);
+}
+float at = gradient_extend((in.mode >> 8u) & 255u, t.x);
+// The LUT texel is premultiplied linear.
+float4 grad = tex.sample(samp, float2(at, in.lut_v));
+float4 color = grad * (in.alpha * cov * t.y * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii));
+uint store = in.mode >> 16u;
+if (store != 0u) {
+    color = dither(color, in.position.xy, store);
 }
 return color;";
 
@@ -12746,75 +12935,7 @@ out.covered = cover.z > 0.0 ? 1u : 0u;
 return out;";
 
 const GRADIENT_HELPERS: &str = concat!(
-    "\
-// The largest t whose circle passes through q, in the frame where the end
-// circle is the unit circle d along +x from the center of the start circle,
-// of radius r0; then 1 where a circle with a radius does, else 0.
-static inline float2 gradient_conic(float2 q, float d, float r0) {
-    // A plain circle about its center, as most are: the distance.
-    if (d == 0.0 && r0 == 0.0) {
-        return float2(length(q), 1.0);
-    }
-    float dr = 1.0 - r0;
-    float a = d * d - dr * dr;
-    float b = q.x * d + r0 * dr;
-    float c = dot(q, q) - r0 * r0;
-    float t = 0.0;
-    if (abs(a) < 1e-5) {
-        if (abs(b) < 1e-12) {
-            return float2(0.0, 0.0);
-        }
-        t = c / (2.0 * b);
-    } else {
-        float disc = b * b - a * c;
-        if (disc < 0.0) {
-            return float2(0.0, 0.0);
-        }
-        float s = sqrt(disc);
-        float w = b < 0.0 ? b - s : b + s;
-        float x = w / a;
-        float y = w != 0.0 ? c / w : 0.0;
-        float hi = max(x, y);
-        float lo = min(x, y);
-        t = r0 + hi * dr >= 0.0 ? hi : lo;
-    }
-    return float2(t, r0 + t * dr >= 0.0 ? 1.0 : 0.0);
-}
-
-// The raw gradient parameter for each geometry, before extend wrapping, then
-// whether the ramp reaches the sample. linear: project the sample onto the
-// p0→p1 axis, normalized to [0,1] at the endpoints. radial: the circle
-// through the sample, from its place in the end circle's frame (g0). sweep:
-// the angle around p0, offset by the start angle (g1.x) and normalized to a
-// single [0,1] turn.
-static inline float2 gradient_t(uint kind, float2 p, float2 g0, float2 g1) {
-    if (kind == 1u) {
-        return gradient_conic(g0, g1.x, g1.y);
-    }
-    if (kind == 2u) {
-        float ang = atan2(p.y - g0.y, p.x - g0.x) - g1.x;
-        float turn = ang * (1.0 / (2.0 * M_PI_F));
-        return float2(turn - floor(turn), 1.0);
-    }
-    float2 axis = g1 - g0;
-    float len2 = max(dot(axis, axis), 1e-12);
-    return float2(dot(p - g0, axis) / len2, 1.0);
-}
-
-// Apply the extend mode to a raw parameter, yielding a [0,1] lookup coordinate.
-// 0=clamp, 1=repeat (fract), 2=mirror (triangle wave over period 2).
-static inline float gradient_extend(uint mode, float t) {
-    if (mode == 1u) {
-        return t - floor(t);
-    }
-    if (mode == 2u) {
-        float u = t - 2.0 * floor(t * 0.5);
-        return u > 1.0 ? 2.0 - u : u;
-    }
-    return clamp(t, 0.0, 1.0);
-}
-
-",
+    gradient_ramp_helper!(),
     "\n\n",
     dither_helper!(),
     "\n\n",

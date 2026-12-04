@@ -2347,9 +2347,10 @@ impl GpuBackend for WebGpuBackend {
                     "instance",
                 ),
             ],
-            BuiltinShader::Path | BuiltinShader::Mesh | BuiltinShader::LineMesh => {
-                &[(desc.instance_schema, stride, "vertex")]
-            }
+            BuiltinShader::Path
+            | BuiltinShader::Mesh
+            | BuiltinShader::PaintMesh
+            | BuiltinShader::LineMesh => &[(desc.instance_schema, stride, "vertex")],
             _ => &[(desc.instance_schema, stride, "instance")],
         };
         let buffers = Array::new();

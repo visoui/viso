@@ -38,8 +38,8 @@ use crate::ir::module::{
     ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, curves_ir, glyphrun_ir,
     gradient_ir, image_ir, layer_filter_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir,
-    output_encode_ir, projected_ir, quad_core_ir, quad_edge_ir, quad_ir, quad_octagon_core_ir,
-    scene_ir,
+    output_encode_ir, paint_mesh_ir, projected_ir, quad_core_ir, quad_edge_ir, quad_ir,
+    quad_octagon_core_ir, scene_ir,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -115,6 +115,9 @@ pub enum PrimitiveKind {
     /// per-channel lookup, one axis of a morphology, turbulence, or the
     /// content displaced by turbulence.
     LayerFilter,
+    /// A path's tessellation painted with a gradient: the ramp read per
+    /// fragment from where the vertices lie in it.
+    PaintMesh,
 }
 
 /// The MSL source for `kind`, or `None` if that primitive has no shader.
@@ -142,6 +145,7 @@ pub fn shader_source(kind: PrimitiveKind) -> Option<&'static str> {
         PrimitiveKind::Scene => Some(SCENE_MSL()),
         PrimitiveKind::OutputEncode => Some(OUTPUT_ENCODE_MSL()),
         PrimitiveKind::LineMesh => Some(LINE_MESH_MSL()),
+        PrimitiveKind::PaintMesh => Some(PAINT_MESH_MSL()),
         _ => None,
     }
 }
@@ -173,6 +177,7 @@ pub fn instance_schema(kind: PrimitiveKind) -> Option<InstanceSchema> {
         PrimitiveKind::Scene => Some(scene_schema()),
         PrimitiveKind::OutputEncode => Some(output_encode_schema()),
         PrimitiveKind::LineMesh => Some(line_mesh_schema()),
+        PrimitiveKind::PaintMesh => Some(paint_mesh_schema()),
         _ => None,
     }
 }
@@ -315,6 +320,13 @@ pub fn curves_schema() -> InstanceSchema {
 pub fn mesh_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
     cached_schema(&CELL, &mesh_ir())
+}
+
+/// The per-vertex schema the painted-mesh shader declares, projected from
+/// [`paint_mesh_ir`].
+pub fn paint_mesh_schema() -> InstanceSchema {
+    static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
+    cached_schema(&CELL, &paint_mesh_ir())
 }
 
 /// The per-vertex schema the stroked-line shader declares — projected from
@@ -645,6 +657,15 @@ pub fn CURVES_MSL() -> &'static str {
 pub fn MESH_MSL() -> &'static str {
     static CELL: OnceLock<String> = OnceLock::new();
     cached_msl(&CELL, || emit_msl(&mesh_ir()))
+}
+
+/// Inline MSL for the painted-mesh built-in (Metal backend), derived from
+/// [`paint_mesh_ir`]: a per-vertex buffer at index 0, uniforms at index 1,
+/// the LUT atlas as its texture.
+#[allow(non_snake_case)]
+pub fn PAINT_MESH_MSL() -> &'static str {
+    static CELL: OnceLock<String> = OnceLock::new();
+    cached_msl(&CELL, || emit_msl(&paint_mesh_ir()))
 }
 
 /// Inline MSL for the stroked-line built-in (Metal backend), derived from

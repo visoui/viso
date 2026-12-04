@@ -624,6 +624,9 @@ pub enum BuiltinShader {
     /// positions, its color in sRGB bytes, and its distance along the line,
     /// with its edges antialiased and its dash pattern applied per fragment.
     LineMesh,
+    /// A path's tessellation painted with a gradient: each vertex where it
+    /// lies in the ramp, the ramp read from its LUT per fragment.
+    PaintMesh,
     /// An analytic rounded rectangle with an independent radius per corner
     /// (AnalyticRRect primitive).
     AnalyticRRect,

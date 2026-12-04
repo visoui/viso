@@ -21,10 +21,12 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::fill::{self, Cx, LineTriangle, Place, PxRect, RoundClip, Rows, Triangle, to_pixels};
+use super::fill::{
+    self, Cx, LineTriangle, PaintTriangle, Place, PxRect, RoundClip, Rows, Triangle, to_pixels,
+};
 use super::pixels::{Fmt, Px};
 use super::pool::Pool;
-use super::sample::View;
+use super::sample::{View, texture_bindings};
 use super::{Pipeline, Resources, TILE};
 use crate::backend::{DrawCommand, Geometry, IndexFormat, LoadOp};
 use crate::resource::{Binding, BlendMode, BuiltinShader, SamplerDesc, TextureFormat};
@@ -91,6 +93,8 @@ enum Draw {
     Triangle(u32),
     /// Triangle `n` of the pass's decoded line triangles.
     Line(u32),
+    /// Triangle `n` of the pass's decoded gradient-painted triangles.
+    Paint(u32),
     /// The command's whole user-program draw, clipped to the tile.
     Program,
 }
@@ -108,6 +112,7 @@ pub(super) struct Scratch {
     items: Vec<Item>,
     triangles: Vec<Triangle>,
     lines: Vec<LineTriangle>,
+    paints: Vec<PaintTriangle>,
     /// Per tile, its first entry; one past the last tile, the entry count.
     starts: Vec<u32>,
     /// Item indices, grouped by tile, each group in submission order.
@@ -326,6 +331,7 @@ fn collect(res: &Resources, commands: &[DrawCommand], w: u32, h: u32, scratch: &
     scratch.items.clear();
     scratch.triangles.clear();
     scratch.lines.clear();
+    scratch.paints.clear();
     for (ci, cmd) in commands.iter().enumerate() {
         let target = [0, 0, w, h];
         let clip = match cmd.scissor {
@@ -431,6 +437,12 @@ fn collect(res: &Resources, commands: &[DrawCommand], w: u32, h: u32, scratch: &
                     }
                     continue;
                 }
+                if pipe.builtin == BuiltinShader::PaintMesh {
+                    let mesh = (vertices, indices, index_format, index_offset, index_count);
+                    let at = (cmd_index, place, scale, clip, [w, h]);
+                    collect_paints(scratch, pipe, cmd, mesh, at);
+                    continue;
+                }
                 let vertex = |i: u32| {
                     let v = pipe
                         .instance(vertices, 0, i)
@@ -463,6 +475,64 @@ fn collect(res: &Resources, commands: &[DrawCommand], w: u32, h: u32, scratch: &
             }
             // Drawn by the scene pass alone, against its depth.
             Geometry::InstancedMesh { .. } | Geometry::InstancedMeshIndirect { .. } => {}
+        }
+    }
+}
+
+/// The mesh a paint draw indexes: its vertex and index bytes, the index
+/// format, and the indices it draws.
+type PaintMesh<'a> = (&'a [u8], &'a [u8], IndexFormat, u32, u32);
+
+/// Where a paint draw lands: its command, place, scale, scissor and the
+/// target's size.
+type PaintAt = (u32, Place, f32, PxRect, [u32; 2]);
+
+/// Decodes a gradient-painted draw's triangles into the pass's paints, each
+/// an item over the pixels it may touch. Kept apart from the mesh loop so
+/// that loop compiles as it would without it.
+#[inline(never)]
+fn collect_paints(
+    scratch: &mut Scratch,
+    pipe: &Pipeline,
+    cmd: &DrawCommand,
+    (vertices, indices, index_format, index_offset, index_count): PaintMesh<'_>,
+    (cmd_index, place, scale, clip, [w, h]): PaintAt,
+) {
+    let clip_round = uniform_clip(cmd, scale);
+    let vertex = |i: u32| {
+        let v = pipe
+            .instance(vertices, 0, i)
+            .expect("a paint index past its vertices");
+        let p = place.apply(v.f2(0));
+        let e = place.turn(v.f2(2));
+        (
+            [(p[0] + e[0]) * scale, (p[1] + e[1]) * scale],
+            v.f1(1),
+            v.f2(3),
+            v,
+        )
+    };
+    for t in 0..index_count / 3 {
+        let at = index_offset + t * 3;
+        let [a, b, c] = [0, 1, 2].map(|k| vertex(read_index(indices, index_format, at + k)));
+        let paint = PaintTriangle {
+            pos: [a.0, b.0, c.0],
+            edge: [a.1, b.1, c.1],
+            ramp: [a.2, b.2, c.2],
+            conic: a.3.f2(4),
+            lut_v: a.3.f1(5),
+            alpha: a.3.f1(6),
+            mode: a.3.u1(7),
+            clip: clip_round,
+        };
+        let rect = to_pixels(paint.bounds(), w, h).and_then(|r| intersect(r, clip));
+        if let Some(rect) = rect {
+            scratch.items.push(Item {
+                cmd: cmd_index,
+                draw: Draw::Paint(scratch.paints.len() as u32),
+                rect,
+            });
+            scratch.paints.push(paint);
         }
     }
 }
@@ -716,6 +786,7 @@ fn draw<P: Px>(
         }
         Draw::Triangle(t) => pass.scratch.triangles[t as usize].draw(rows, clip),
         Draw::Line(t) => pass.scratch.lines[t as usize].draw(rows, clip),
+        Draw::Paint(t) => draw_paint(res, cmd, pass, t, rows, clip),
         Draw::Program => program(
             res,
             cmd,
@@ -725,6 +796,33 @@ fn draw<P: Px>(
             pass.unorm8,
             &mut window.program,
         ),
+    }
+}
+
+/// Draws paint triangle `t` of `pass` over `clip`, its ramp read from the
+/// gradient atlas `cmd` binds. Kept out of [`draw`] for the same reason as
+/// [`collect_paints`].
+#[inline(never)]
+fn draw_paint(
+    res: &Resources,
+    cmd: &DrawCommand,
+    pass: &Pass<'_>,
+    t: u32,
+    rows: &mut dyn Rows,
+    clip: PxRect,
+) {
+    let place = uniform_place(cmd);
+    let cx = Cx {
+        res,
+        cmd,
+        place,
+        unplace: place.inverse(),
+        scale: uniform_scale(cmd, pass.size[0]),
+        layer: None,
+        clip: None,
+    };
+    if let Some(lut) = texture_bindings(&cx, 0) {
+        pass.scratch.paints[t as usize].draw(rows, clip, &lut);
     }
 }
 

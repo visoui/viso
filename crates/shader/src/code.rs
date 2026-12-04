@@ -22,7 +22,7 @@ use crate::ir::module::{
     ShaderIr, VertexSource, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir,
     analytic_line_ir, analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir,
     curves_ir, glyphrun_ir, gradient_ir, image_ir, layer_filter_ir, line_mesh_ir, material_ir,
-    mesh_ir, mtsdf_ir, output_encode_ir, projected_ir, quad_ir, scene_ao_blur_ir,
+    mesh_ir, mtsdf_ir, output_encode_ir, paint_mesh_ir, projected_ir, quad_ir, scene_ao_blur_ir,
     scene_ao_depth_down_ir, scene_ao_ir, scene_behind_blur_ir, scene_behind_ir,
     scene_bloom_down_ir, scene_bloom_up_ir, scene_decal_ir, scene_depth_ir, scene_detail_extra_ir,
     scene_detail_extra_skinned_ir, scene_detail_ir, scene_detail_skinned_ir, scene_dof_down_ir,
@@ -85,6 +85,7 @@ programs! {
     "curves" => curves_ir,
     "projected" => projected_ir,
     "layer_filter" => layer_filter_ir,
+    "paint_mesh" => paint_mesh_ir,
 }
 
 programs! {
@@ -186,16 +187,17 @@ fn program_index(kind: PrimitiveKind) -> Option<usize> {
         PrimitiveKind::GlyphCurves => 18,
         PrimitiveKind::Projected => 19,
         PrimitiveKind::LayerFilter => 20,
+        PrimitiveKind::PaintMesh => 21,
         PrimitiveKind::Layer => return None,
     })
 }
 
 /// `kind`'s program in `lang`, or `None` if `kind` has no shader.
 pub fn shader_code(kind: PrimitiveKind, lang: ShaderLang) -> Option<ShaderCode> {
-    static WGSL: [OnceLock<String>; 21] = [const { OnceLock::new() }; 21];
-    static HLSL: [OnceLock<String>; 21] = [const { OnceLock::new() }; 21];
-    static GLSL: [OnceLock<String>; 21] = [const { OnceLock::new() }; 21];
-    static SPIRV: [OnceLock<Vec<u8>>; 21] = [const { OnceLock::new() }; 21];
+    static WGSL: [OnceLock<String>; 22] = [const { OnceLock::new() }; 22];
+    static HLSL: [OnceLock<String>; 22] = [const { OnceLock::new() }; 22];
+    static GLSL: [OnceLock<String>; 22] = [const { OnceLock::new() }; 22];
+    static SPIRV: [OnceLock<Vec<u8>>; 22] = [const { OnceLock::new() }; 22];
 
     let i = program_index(kind)?;
     if lang == ShaderLang::Msl {

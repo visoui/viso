@@ -4000,6 +4000,7 @@ impl GpuBackend for VulkanBackend {
         let input_rate = match desc.builtin {
             BuiltinShader::Path
             | BuiltinShader::Mesh
+            | BuiltinShader::PaintMesh
             | BuiltinShader::LineMesh
             | BuiltinShader::Scene => vk::VertexInputRate::VERTEX,
             _ => vk::VertexInputRate::INSTANCE,

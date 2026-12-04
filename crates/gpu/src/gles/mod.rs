@@ -1570,7 +1570,11 @@ fn attr_format(format: AttrFormat) -> (GLint, GLenum, bool) {
 fn per_vertex(builtin: BuiltinShader) -> bool {
     matches!(
         builtin,
-        BuiltinShader::Path | BuiltinShader::Mesh | BuiltinShader::LineMesh | BuiltinShader::Scene
+        BuiltinShader::Path
+            | BuiltinShader::Mesh
+            | BuiltinShader::PaintMesh
+            | BuiltinShader::LineMesh
+            | BuiltinShader::Scene
     )
 }
 
