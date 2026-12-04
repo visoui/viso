@@ -8928,26 +8928,25 @@ float4 amb = float4(u.ambient);
 float3 gathered = float3(0.0);
 float left = 1.0;
 float through = 1.0;
-int slices = int(reach.z);
+// The slices from the eye to this one, nearest first.
+int slices = min(int(reach.z), int(slice_k) + 1);
 for (int i = 0; i < slices; ++i) {
     float k = float(i);
-    if (k <= slice_k) {
-        float2 st = float2(cell.x, cell.y + k * rows);
-        float4 l = march_tex.sample(linear_samp, (st + float2(0.5)) * atlas.xy, level(0.0));
-        float ra0 = k / reach.z;
-        float ra1 = (k + 1.0) / reach.z;
-        float span_dt = reach.x * (ra1 * ra1 - ra0 * ra0);
-        float jitter = fract(fract(52.982918 * fract(0.06711056 * st.x + 0.00583715 * st.y)) + params.w);
-        float t = reach.x * ra0 * ra0 + jitter * span_dt;
-        float air = 0.0;
-        if (t >= amb.z && fog.w > 0.0) {
-            float py = cam.y + dir.y * t;
-            air = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (py - fm.y), 80.0)) : fog.w;
-        }
-        gathered = gathered + l.xyz * left;
-        left = left * exp(-air * span_dt) * l.w;
-        through = through * l.w;
+    float2 st = float2(cell.x, cell.y + k * rows);
+    float4 l = march_tex.sample(linear_samp, (st + float2(0.5)) * atlas.xy, level(0.0));
+    float ra0 = k / reach.z;
+    float ra1 = (k + 1.0) / reach.z;
+    float span_dt = reach.x * (ra1 * ra1 - ra0 * ra0);
+    float jitter = fract(fract(52.982918 * fract(0.06711056 * st.x + 0.00583715 * st.y)) + params.w);
+    float t = reach.x * ra0 * ra0 + jitter * span_dt;
+    float air = 0.0;
+    if (t >= amb.z && fog.w > 0.0) {
+        float py = cam.y + dir.y * t;
+        air = light_color.w > 0.0 ? fog.w * exp(min(-light_color.w * (py - fm.y), 80.0)) : fog.w;
     }
+    gathered = gathered + l.xyz * left;
+    left = left * exp(-air * span_dt) * l.w;
+    through = through * l.w;
 }
 return float4(gathered, through);";
 
