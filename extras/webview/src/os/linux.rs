@@ -46,7 +46,9 @@ macro_rules! api {
                             (!p.is_null()).then_some(p)
                         })?;
                         // SAFETY: the symbol is the function the field types.
-                        unsafe { std::mem::transmute::<Ptr, _>(p) }
+                        unsafe {
+                            std::mem::transmute::<Ptr, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(p)
+                        }
                     },)*
                 })
             }
@@ -108,6 +110,7 @@ api! {
 // SAFETY: plain function pointers, called only as the libraries allow: the
 // GTK ones on the GTK thread, `g_idle_add` from any.
 unsafe impl Send for Api {}
+// SAFETY: as for `Send`; the table is read only, after it is loaded.
 unsafe impl Sync for Api {}
 
 const LIBRARIES: [&[&str]; 4] = [
@@ -506,7 +509,7 @@ impl Browser {
 
     pub(crate) fn load(&mut self, source: &WebSource) {
         let source = source.clone();
-        // SAFETY (in the job): WebKit on its thread with strings alive for
+        // SAFETY: the job runs WebKit on its thread with strings alive for
         // the call.
         self.web(move |api, web| unsafe {
             match source {
@@ -524,17 +527,17 @@ impl Browser {
     }
 
     pub(crate) fn reload(&mut self) {
-        // SAFETY (in the job): WebKit on its thread.
+        // SAFETY: the job runs WebKit on its thread.
         self.web(|api, web| unsafe { (api.webkit_web_view_reload)(web) });
     }
 
     pub(crate) fn stop(&mut self) {
-        // SAFETY (in the job): WebKit on its thread.
+        // SAFETY: the job runs WebKit on its thread.
         self.web(|api, web| unsafe { (api.webkit_web_view_stop_loading)(web) });
     }
 
     pub(crate) fn go(&mut self, delta: i32) {
-        // SAFETY (in the job): WebKit on its thread; each step is taken
+        // SAFETY: the job runs WebKit on its thread; each step is taken
         // only where there is a page to go to.
         self.web(move |api, web| unsafe {
             if delta < 0 && (api.webkit_web_view_can_go_back)(web) != 0 {
@@ -547,7 +550,7 @@ impl Browser {
 
     pub(crate) fn eval(&mut self, script: &str, done: Completer<String>) {
         let script = c(&crate::wrap_script(script));
-        // SAFETY (in the job): WebKit on its thread; the completer is taken
+        // SAFETY: the job runs WebKit on its thread; the completer is taken
         // back by the callback.
         self.web(move |api, web| unsafe {
             let data = Box::into_raw(Box::new(done));

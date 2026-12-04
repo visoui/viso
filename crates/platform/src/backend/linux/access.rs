@@ -1413,6 +1413,7 @@ mod tests {
             waker,
             mirror: TreeMirror::new(),
             focused: true,
+            origin: (0.0, 0.0),
         }
     }
 

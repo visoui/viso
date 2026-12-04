@@ -579,7 +579,8 @@ pub(crate) fn input_name(
     })
 }
 
-#[cfg(test)]
+/// Byte counts as a 64-bit build lays the nodes out.
+#[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use viso_ui::{BuildCx, NodeId};
 
@@ -620,7 +621,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_pointer_width = "64")]
     fn a_frame_tells_the_counters_nodes_hot_warm_and_cold_bytes() {
         let mut ws = WindowState::new(WindowId(1));
         let root = {

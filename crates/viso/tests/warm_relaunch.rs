@@ -6,6 +6,9 @@
 //! everything it can: a persistence store, the development session's
 //! settings, a session fault, a tick capture, the leave to open devices, and
 //! a state cell. The second run must read what the first read.
+//!
+//! Native only: a web page is never relaunched in its process.
+#![cfg(not(target_family = "wasm"))]
 
 use std::cell::RefCell;
 use std::time::Duration;

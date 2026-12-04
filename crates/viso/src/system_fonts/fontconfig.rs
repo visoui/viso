@@ -367,6 +367,10 @@ impl FontconfigProvider {
 
 /// Whether fontconfig draws text hinted ([`Fontconfig::hints`]); with no
 /// fontconfig, as it would by default.
+#[cfg_attr(
+    feature = "headless",
+    allow(dead_code, reason = "a headless build draws its text unhinted")
+)]
 pub(super) fn hints() -> bool {
     fontconfig().is_none_or(Fontconfig::hints)
 }

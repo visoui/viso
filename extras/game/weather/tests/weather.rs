@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
+use viso_game::Scheduler;
 use viso_game::kit::Atmosphere;
 use viso_game::storage::Resource;
-use viso_game::{Scheduler, SimThread};
 use viso_game_weather::{Sky, Weather, WeatherKit, air};
 
 const GAME: &str = r#"
@@ -208,7 +208,10 @@ fn a_cycling_weather_turns_the_same_every_run_and_saves_with_the_world() {
 }
 
 #[test]
+#[cfg(not(target_family = "wasm"))]
 fn the_kit_writes_the_air_on_a_simulation_threads_presentation_side() {
+    use viso_game::SimThread;
+
     let source = GAME.to_owned();
     let make: viso_game::MakeVm = std::sync::Arc::new(move || {
         let natives = viso_game::natives_with(&[&WeatherKit]).map_err(|e| format!("{e:?}"))?;

@@ -11128,6 +11128,7 @@ mod tests {
         // A lane that has lit by no sky makes its first at once.
         let mut fresh = SceneLane::default();
         let first = fresh.environment(&dusk);
+        #[cfg(not(target_arch = "wasm32"))]
         assert!(fresh.sky_making.is_none());
         assert!(Arc::ptr_eq(&first, &fresh.environment(&dusk)));
     }

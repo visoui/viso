@@ -191,6 +191,7 @@ fn glyph_a8_coverage_direct_sample_on_vulkan() {
             uv_size: [1.0, 1.0],
             color,
             turn: [1.0, 0.0],
+            grow: 0.0,
         },
     );
     draw_one(&mut gpu, out, W, 1, pipe, bg, inst, None);
@@ -260,6 +261,7 @@ fn a_texture_written_again_is_sampled_anew() {
             uv_size: [1.0, 1.0],
             color: [1.0; 4],
             turn: [1.0, 0.0],
+            grow: 0.0,
         },
     );
     for cov in [[255u8, 0, 255, 0], [0, 255, 0, 255], [255, 255, 0, 0]] {

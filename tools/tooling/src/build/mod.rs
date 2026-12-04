@@ -877,6 +877,9 @@ fn exchange(a: &Path, b: &Path) -> io::Result<()> {
 fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
+    // The kernel's flag, which `libc` types as `renameat2` takes it on Linux
+    // but not on Android.
+    const RENAME_EXCHANGE: libc::c_uint = 1 << 1;
     let a = CString::new(a.as_os_str().as_bytes())?;
     let b = CString::new(b.as_os_str().as_bytes())?;
     // SAFETY: both are NUL-terminated paths that live across the call, each
@@ -887,7 +890,7 @@ fn exchange(a: &Path, b: &Path) -> io::Result<()> {
             a.as_ptr(),
             libc::AT_FDCWD,
             b.as_ptr(),
-            libc::RENAME_EXCHANGE,
+            RENAME_EXCHANGE,
         )
     };
     if swapped == 0 {

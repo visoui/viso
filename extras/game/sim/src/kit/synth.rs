@@ -265,7 +265,8 @@ impl LoadMeter {
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 type Started = std::time::Instant;
 #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
-type Started = ();
+#[derive(Clone, Copy)]
+struct Started;
 
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 fn started() -> Started {
@@ -278,7 +279,9 @@ fn elapsed(start: Started) -> u64 {
 }
 
 #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
-fn started() -> Started {}
+fn started() -> Started {
+    Started
+}
 
 #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
 fn elapsed(_: Started) -> u64 {

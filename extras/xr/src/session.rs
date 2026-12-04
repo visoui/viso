@@ -381,7 +381,7 @@ fn open_loader(
         .iter()
         // SAFETY: the OpenXR loader runs no initialiser with requirements
         // on its caller.
-        .find_map(|name| match unsafe { libloading::Library::new(name) } {
+        .find_map(|&name| match unsafe { libloading::Library::new(name) } {
             Ok(l) => Some(l),
             Err(e) => {
                 errors.push(e.to_string());

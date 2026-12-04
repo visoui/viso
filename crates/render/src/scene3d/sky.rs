@@ -290,6 +290,7 @@ impl Sky {
 
     /// How near `other`'s light is to its own: the cosine between their
     /// suns, `None` for a sky of another haze or strength.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn nearness(&self, other: &Sky) -> Option<f32> {
         (self.turbidity == other.turbidity && self.strength == other.strength)
             .then(|| self.sun_dir().dot(other.sun_dir()))

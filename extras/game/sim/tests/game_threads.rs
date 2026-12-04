@@ -3,6 +3,9 @@
 //! stage an inline game reaches on the same frames and input, through a
 //! reload too; a busy simulation leaves frames late, holding the latest
 //! pose.
+//!
+//! Native only: a web page runs its game on the page's one thread.
+#![cfg(not(target_family = "wasm"))]
 
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};

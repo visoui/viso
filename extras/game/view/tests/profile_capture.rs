@@ -1,6 +1,9 @@
 //! A game's ticks in a profile capture: while one is open a session hands it
 //! each frame's ticks, on the thread they ran on and the capture's clock;
 //! once it closes the session stops profiling.
+//!
+//! Native only: a web page keeps no tick capture.
+#![cfg(not(target_family = "wasm"))]
 
 use std::time::Instant;
 

@@ -1,7 +1,8 @@
 //! Sessions over real UDP sockets on the loopback: a dedicated server with
 //! two clients, refusals, an ask from a forged address seating nothing, a
 //! seat heeding only its client's nonce, and a rollback session through a
-//! relay.
+//! relay. Native only: the web has no UDP socket.
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};

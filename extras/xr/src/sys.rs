@@ -1026,8 +1026,6 @@ pub fn from_c_name(field: &[c_char]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use core::mem::{offset_of, size_of};
-
     use super::*;
 
     /// Sizes and offsets as a 64-bit build of the 1.0 headers lays them
@@ -1035,6 +1033,7 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_structures_lay_out_as_the_headers_do() {
+        use core::mem::offset_of;
         assert_eq!(size_of::<XrExtensionProperties>(), 152);
         assert_eq!(size_of::<XrApplicationInfo>(), 272);
         assert_eq!(size_of::<XrInstanceCreateInfo>(), 328);

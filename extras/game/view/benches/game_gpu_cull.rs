@@ -13,7 +13,12 @@
 //! starts, as a game would.
 //!
 //! Run release on the device (`cargo bench -p viso-game-view --bench
-//! game_gpu_cull`; Metal on Apple, Vulkan on Linux).
+//! game_gpu_cull`; Metal on Apple, Vulkan on Linux). Elsewhere it has no
+//! device and times nothing.
+#![cfg_attr(
+    not(any(target_vendor = "apple", target_os = "linux")),
+    allow(dead_code)
+)]
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -300,9 +305,13 @@ fn run<B: Device>(name: &str, gpu: &mut B) {
 fn main() {
     // `cargo bench` passes `--bench`; a `cargo test` of the benches passes
     // nothing and wants no device work.
-    if !std::env::args().any(|a| a == "--bench") {
-        return;
+    if std::env::args().any(|a| a == "--bench") {
+        devices();
     }
+}
+
+/// Times each device this build draws with.
+fn devices() {
     #[cfg(target_vendor = "apple")]
     match viso_gpu::MetalBackend::try_new() {
         Some(mut gpu) => run("metal", &mut gpu),

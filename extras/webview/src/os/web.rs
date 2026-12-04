@@ -14,7 +14,7 @@ use viso::platform::RawWindowHandle;
 use viso::services::{Completer, ServiceError};
 use viso::ui::native::{NativePlace, NativeSender};
 use wasm_bindgen::closure::Closure;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, HtmlElement, HtmlIFrameElement};
 
 use crate::{WebEvent, WebSettings, WebSource};
@@ -213,7 +213,7 @@ impl Browser {
             return;
         };
         let result = Reflect::get(&window, &"eval".into())
-            .and_then(|f| f.dyn_into::<Function>().map_err(JsValue::from))
+            .and_then(|f| f.dyn_into::<Function>())
             .and_then(|eval| eval.call1(&window, &crate::wrap_script(script).into()));
         done.complete(match result {
             Ok(value) => Ok(value.as_string().unwrap_or_else(|| "null".to_owned())),

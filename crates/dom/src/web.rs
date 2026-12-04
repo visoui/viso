@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use js_sys::{Array, BigInt, Function, Object, Promise, Reflect};
 use viso_behavior::native::{Clipboard, Timers};
-use viso_behavior::{Aggregate, Fault, NodeAction, TaskPolicy, TaskStep, Value};
+use viso_behavior::{Fault, Fields, NodeAction, TaskPolicy, TaskStep, Value};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -458,7 +458,7 @@ fn from_js(js: &JsValue, inner: &Inner) -> Value {
         .ok()
         .and_then(|t| t.as_f64())
         .unwrap_or(0.0) as u32;
-    let fields: Box<[Value]> = Reflect::get(js, &"f".into())
+    let fields: Fields = Reflect::get(js, &"f".into())
         .ok()
         .filter(Array::is_array)
         .map(|f| {

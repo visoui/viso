@@ -1142,6 +1142,10 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
     /// Closes the element [`open_node`](Self::open_node) opened, its
     /// children lowered.
     #[inline(never)]
+    #[allow(
+        clippy::boxed_local,
+        reason = "the walk over the children holds only a pointer to what was opened"
+    )]
     fn close_node(&mut self, open: Box<Opened>, out: &mut Content) {
         let Opened {
             el,

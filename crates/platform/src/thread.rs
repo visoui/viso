@@ -378,6 +378,10 @@ mod counted {
         static COUNTER: Cell<i32> = const { Cell::new(-2) };
     }
 
+    #[allow(
+        clippy::useless_conversion,
+        reason = "`c_long` is 32 bits on 32-bit targets"
+    )]
     fn open() -> i32 {
         let attr = Attr {
             kind: PERF_TYPE_HARDWARE,
