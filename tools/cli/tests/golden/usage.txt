@@ -19,6 +19,7 @@ PROJECT
   new         Create a Viso project from a template: an app, a game, a web app or a library
   doctor      Examine this machine for developing Viso apps: toolchains, the project, a target's SDK
   config      Show where each configuration value comes from, or validate it
+  upgrade     Move the project's framework crates to this CLI's release
 
 MOBILE DEV ENVIRONMENT
   android     Manage the Android SDK and the emulator profiles `viso run android` runs on
@@ -50,6 +51,7 @@ DELIVERY
   export      Generate source a web project owns from the app's view: plain HTML and CSS, or a SolidJS component
 
 MAINTENANCE
+  update      Update this `viso` and its language server to the newest release, as Cargo installed them
   clean       Remove `target/viso/`: builds, caches and dev state, never `dist/`
   completion  Write the script that completes `viso` commands in a shell
 

@@ -11,9 +11,10 @@ mod context;
 mod generated;
 mod help;
 mod output;
+mod update_check;
 
 use viso_tooling::{
-    atomic, build, delivery, deploy, dev, device, error, interrupt, process, toolchain,
+    atomic, build, delivery, deploy, dev, device, error, interrupt, process, release, toolchain,
 };
 
 use std::process::ExitCode;
@@ -23,13 +24,24 @@ use clap::error::ErrorKind;
 fn main() -> ExitCode {
     // A shell asking for completions is answered, and the run ends, here.
     complete::answer();
+    // The detached look for a newer release says nothing and ends here.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == update_check::CHILD)
+    {
+        update_check::child();
+        return ExitCode::SUCCESS;
+    }
     // A usage error exits 2 and `--help`/`--version` exit 0 before any project or
     // compiler work.
     let cli = match args::parse() {
         Ok(cli) => cli,
         Err(error) => return ExitCode::from(usage(error)),
     };
-    ExitCode::from(command::run(&cli))
+    let code = command::run(&cli);
+    command::sweep_set_aside();
+    update_check::after(&cli);
+    ExitCode::from(code)
 }
 
 /// Answers a command line that did not parse — a help or version request, or

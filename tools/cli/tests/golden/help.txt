@@ -12,6 +12,7 @@ PROJECT
   new         Create a Viso project from a template: an app, a game, a web app or a library
   doctor      Examine this machine for developing Viso apps: toolchains, the project, a target's SDK
   config      Show where each configuration value comes from, or validate it
+  upgrade     Move the project's framework crates to this CLI's release
 
 MOBILE DEV ENVIRONMENT
   android     Manage the Android SDK and the emulator profiles `viso run android` runs on
@@ -43,6 +44,7 @@ DELIVERY
   export      Generate source a web project owns from the app's view: plain HTML and CSS, or a SolidJS component
 
 MAINTENANCE
+  update      Update this `viso` and its language server to the newest release, as Cargo installed them
   clean       Remove `target/viso/`: builds, caches and dev state, never `dist/`
   completion  Write the script that completes `viso` commands in a shell
 
@@ -270,6 +272,37 @@ Global options:
       --jobs <N>           Run at most N jobs at once
       --profile <NAME>     The build profile [possible values: dev, release, shipping]
       --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+$ viso upgrade --help
+Move the project's framework crates to this CLI's release
+
+Usage: viso upgrade [OPTIONS]
+
+Examples:
+  viso upgrade            # move the project's `viso` crates to this CLI's release
+  viso upgrade --dry-run  # show the versions it would write
+
+Options:
+      --dry-run  Show what would change; write nothing
+  -h, --help     Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+Notes:
+  Each `viso` or `viso-*` dependency a workspace manifest gives by version, and the
+  registry has at this CLI's release, is moved to it, then `Cargo.lock` follows.
+  A path or Git dependency is left alone, a project past this CLI is refused, and the
+  manifests go back as they were if Cargo cannot resolve the new versions.
 
 $ viso android --help
 Manage the Android SDK and the emulator profiles `viso run android` runs on
@@ -2087,6 +2120,39 @@ Notes:
   signals, computeds as memos, inputs as typed props, events as `on…` callbacks, each
   handler one transaction; `if`/`match`/`for` as `Show`/`Switch`/keyed `Each`. The
   project needs `solid-js`, `vite` and `vite-plugin-solid`; Viso never installs them.
+
+$ viso update --help
+Update this `viso` and its language server to the newest release, as Cargo installed them
+
+Usage: viso update [OPTIONS]
+
+Examples:
+  viso update          # install the newest `viso` and `viso-lsp` with Cargo
+  viso update --check  # only tell whether a newer release is out
+
+Options:
+      --check  Only tell whether a newer release is out; install nothing
+  -h, --help   Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+Notes:
+  Releases are read from the sparse index Cargo reads: the mirror a Cargo configuration
+  replaces crates.io with, else crates.io's; `VISO_REGISTRY_INDEX` names another. A
+  `viso` Cargo installed from the registry is installed again by `cargo install --locked`;
+  one from a checkout or Git is left to its own `cargo install`. Every two hours a
+  command at a terminal looks for a release in the background and says when one is
+  out; `VISO_NO_UPDATE_CHECK=1`, `CI` and `--offline` keep it from looking.
 
 $ viso clean --help
 Remove `target/viso/`: builds, caches and dev state, never `dist/`

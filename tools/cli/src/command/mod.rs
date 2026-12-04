@@ -29,8 +29,11 @@ mod schema;
 mod serve;
 mod snapshot;
 mod test;
+mod update;
+mod upgrade;
 
 pub(crate) use snapshot::SNAPSHOT_VERSION;
+pub(crate) use update::sweep as sweep_set_aside;
 
 use crate::args::{AndroidCommand, Cli, Command, ExportCommand, Global};
 use crate::context::Context;
@@ -93,6 +96,8 @@ fn dispatch(ctx: &Context<'_>, command: &Command, out: &mut Output) -> u8 {
         Command::Serve(args) => serve::run(ctx, args, out),
         Command::Snapshot(command) => snapshot::run(ctx, command, out),
         Command::Test(args) => test::run(ctx, args, out),
+        Command::Update(args) => update::run(ctx, args, out),
+        Command::Upgrade(args) => upgrade::run(ctx, args, out),
     }
 }
 

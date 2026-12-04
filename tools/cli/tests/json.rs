@@ -106,6 +106,8 @@ fn every_command_keeps_the_event_contract() {
         &["snapshot", "update"],
         &["test", "ui"],
         &["preview", "src/app.vs"],
+        &["update", "--check", "--offline"],
+        &["upgrade", "--dry-run", "--offline"],
     ];
     let mut codes = Vec::new();
     let mut covered = std::collections::BTreeSet::new();

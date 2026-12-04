@@ -151,6 +151,10 @@ pub enum Command {
     Snapshot(SnapshotCommand),
     /// Run the project's tests: unit, UI, game.
     Test(TestArgs),
+    /// Update this `viso` and its language server to the newest release, as Cargo installed them.
+    Update(SelfUpdateArgs),
+    /// Move the project's framework crates to this CLI's release.
+    Upgrade(UpgradeArgs),
 }
 
 /// A positional target: one of the built-in targets `T` names, or a device
@@ -513,6 +517,22 @@ pub struct FmtArgs {
     /// Write nothing; fail when a file is not formatted.
     #[arg(long)]
     pub check: bool,
+}
+
+/// What `viso update` does.
+#[derive(Debug, Args)]
+pub struct SelfUpdateArgs {
+    /// Only tell whether a newer release is out; install nothing.
+    #[arg(long)]
+    pub check: bool,
+}
+
+/// What `viso upgrade` does.
+#[derive(Debug, Args)]
+pub struct UpgradeArgs {
+    /// Show what would change; write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// What `viso completion` writes.
@@ -1594,6 +1614,8 @@ impl Command {
             Command::Snapshot(SnapshotCommand::Compare(_)) => "snapshot compare",
             Command::Snapshot(SnapshotCommand::Update(_)) => "snapshot update",
             Command::Test(_) => "test",
+            Command::Update(_) => "update",
+            Command::Upgrade(_) => "upgrade",
         }
     }
 }

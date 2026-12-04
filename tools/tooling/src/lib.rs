@@ -9,6 +9,8 @@
 //!   platform toolchains installed on this machine.
 //! - [`delivery`] and [`deploy`]: what a package carries, and where a dev
 //!   artifact runs.
+//! - [`release`]: the versions the registry's index lists, and how a binary
+//!   was installed, for updating the CLI and a project's framework.
 //! - [`process`], [`atomic`], [`interrupt`], [`secret`]: running programs,
 //!   writing files whole, the user's interrupt, and keeping secrets out of
 //!   what is shown.
@@ -24,6 +26,7 @@ pub mod error;
 pub mod inspect;
 pub mod interrupt;
 pub mod process;
+pub mod release;
 pub mod report;
 pub mod secret;
 pub mod toolchain;

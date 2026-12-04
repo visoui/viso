@@ -601,6 +601,54 @@ codes! {
         fix: "Leave it, or remove the Xcode it comes with.",
         commands: ["viso ios list"],
     }
+    RELEASE_INDEX = ENVIRONMENT {
+        summary: "The registry's index could not be read.",
+        explanation: "Viso reads the versions a crate is published at from the sparse index Cargo reads: the mirror a Cargo configuration replaces crates.io with, `VISO_REGISTRY_INDEX`, or crates.io's. The request failed (no network, a refused connection, an HTTP error), or what came back is not an index.",
+        fix: "Check the network and the mirror Cargo is configured with, then run the command again.",
+        commands: [],
+    }
+    RELEASE_UNPUBLISHED = ENVIRONMENT {
+        summary: "The registry has no release of the crate.",
+        explanation: "The index lists no version of the crate: it is not published yet, or the mirror read has not caught up with crates.io.",
+        fix: "Wait for the release to reach the mirror, or set `VISO_REGISTRY_INDEX` to another index.",
+        commands: [],
+    }
+    UPDATE_RUST = ENVIRONMENT {
+        summary: "The newest viso needs a newer Rust than this machine has.",
+        explanation: "Each release names the oldest Rust it builds with, and `cargo install` builds it with this machine's `rustc`, which is older.",
+        fix: "Update Rust with `rustup update`, then run `viso update` again.",
+        commands: ["viso update"],
+    }
+    UPDATE_SOURCE = USAGE {
+        summary: "This viso was not installed from the registry with Cargo, so it cannot replace itself.",
+        explanation: "`viso update` runs `cargo install`, as the CLI was installed. This one was installed from a checkout (`cargo install --path`) or a Git repository, or the binary that runs is not the one Cargo installed; updating it that way would replace something else.",
+        fix: "Update the checkout and install it again with `cargo install --path`, or install the release with `cargo install viso-cli --locked`.",
+        commands: [],
+    }
+    UPDATE_INSTALL = ENVIRONMENT {
+        summary: "`cargo install` could not install the new viso.",
+        explanation: "Cargo failed to download or build the release; the viso installed before is still in place.",
+        fix: "Read Cargo's output above, fix what it reports, then run `viso update` again.",
+        commands: ["viso update"],
+    }
+    UPGRADE_AHEAD = USAGE {
+        summary: "The project depends on a newer framework than this CLI.",
+        explanation: "A project's `viso` speaks the dev protocol of the CLI at its version. `viso upgrade` moves the project to this CLI's version, and the project is past it already; it never moves one back.",
+        fix: "Update the CLI first with `viso update`.",
+        commands: ["viso update"],
+    }
+    UPGRADE_LOCK = ENVIRONMENT {
+        summary: "Cargo could not update the lockfile to the new versions.",
+        explanation: "The manifests were changed to the new versions and `cargo update` failed to resolve them, so they were put back as they were.",
+        fix: "Read Cargo's message, resolve the conflict it names, then run `viso upgrade` again.",
+        commands: ["viso upgrade --dry-run"],
+    }
+    UPGRADE_WRITE = ENVIRONMENT {
+        summary: "A manifest could not be read or written.",
+        explanation: "`viso upgrade` rewrites the dependency versions in the workspace's `Cargo.toml` files, and one of them could not be read, parsed or written; those written before it were put back.",
+        fix: "Fix the file's permissions or syntax, then run the command again.",
+        commands: [],
+    }
     INSPECT_SELECTOR = USAGE {
         summary: "The selector `viso inspect query` is given does not parse.",
         explanation: "A selector is one or more comma-separated chains of compounds — a type, `#name`, `.Style`, `[attribute]` or `[attribute=value]` — joined by a space (descendant) or `>` (child); the one given breaks that grammar or names an attribute there is none of.",
@@ -732,6 +780,8 @@ mod tests {
                 "PROFILE" => &[ENVIRONMENT, RUNTIME, INTERNAL],
                 "ANDROID" => &[USAGE, ENVIRONMENT],
                 "IOS" => &[USAGE],
+                "RELEASE" => &[ENVIRONMENT],
+                "UPDATE" | "UPGRADE" => &[USAGE, ENVIRONMENT],
                 "DEVICE" | "GAME" => &[DIAGNOSTICS, USAGE, ENVIRONMENT, RUNTIME, INTERNAL],
                 other => panic!("`{}` has no known prefix `{other}`", code.name),
             };

@@ -331,6 +331,14 @@ IOS_RUNTIME_MISSING           The iOS runtime is not installed, and installing i
 IOS_RUNTIME_NOT_INSTALLED     No installed iOS Simulator runtime has the version given.
 IOS_RUNTIME_IN_USE            A simulator profile runs the iOS runtime being removed.
 IOS_RUNTIME_BUNDLED           The iOS runtime is not a disk image `simctl` can delete.
+RELEASE_INDEX                 The registry's index could not be read.
+RELEASE_UNPUBLISHED           The registry has no release of the crate.
+UPDATE_RUST                   The newest viso needs a newer Rust than this machine has.
+UPDATE_SOURCE                 This viso was not installed from the registry with Cargo, so it cannot replace itself.
+UPDATE_INSTALL                `cargo install` could not install the new viso.
+UPGRADE_AHEAD                 The project depends on a newer framework than this CLI.
+UPGRADE_LOCK                  Cargo could not update the lockfile to the new versions.
+UPGRADE_WRITE                 A manifest could not be read or written.
 INSPECT_SELECTOR              The selector `viso inspect query` is given does not parse.
 INSPECT_UNSUPPORTED           The app's inspector does not tell what was asked.
 INSPECT_LINT                  `viso inspect lint` found something a user would stumble on.

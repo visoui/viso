@@ -13,7 +13,7 @@ use clap::{Arg, ArgAction, Command};
 
 /// The top-level groups in order, each with its commands in order.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("PROJECT", &["new", "doctor", "config"]),
+    ("PROJECT", &["new", "doctor", "config", "upgrade"]),
     ("MOBILE DEV ENVIRONMENT", &["android", "ios"]),
     ("DEVELOP", &["run", "build", "serve"]),
     (
@@ -25,7 +25,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         &["test", "snapshot", "preview", "inspect", "profile", "game"],
     ),
     ("DELIVERY", &["package", "export"]),
-    ("MAINTENANCE", &["clean", "completion"]),
+    ("MAINTENANCE", &["update", "clean", "completion"]),
 ];
 
 /// Each command's examples: the command line and what it does.
@@ -303,6 +303,29 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "viso doctor android --fix",
                 "add the Rust Android target if it is missing",
             ),
+        ],
+    ),
+    (
+        "update",
+        &[
+            (
+                "viso update",
+                "install the newest `viso` and `viso-lsp` with Cargo",
+            ),
+            (
+                "viso update --check",
+                "only tell whether a newer release is out",
+            ),
+        ],
+    ),
+    (
+        "upgrade",
+        &[
+            (
+                "viso upgrade",
+                "move the project's `viso` crates to this CLI's release",
+            ),
+            ("viso upgrade --dry-run", "show the versions it would write"),
         ],
     ),
     (
@@ -916,6 +939,22 @@ const NOTES: &[(&str, &str)] = &[
     (
         "clean",
         "A lock a running `viso` holds stops it before anything is removed.",
+    ),
+    (
+        "update",
+        "Releases are read from the sparse index Cargo reads: the mirror a Cargo configuration\n\
+         replaces crates.io with, else crates.io's; `VISO_REGISTRY_INDEX` names another. A\n\
+         `viso` Cargo installed from the registry is installed again by `cargo install --locked`;\n\
+         one from a checkout or Git is left to its own `cargo install`. Every two hours a\n\
+         command at a terminal looks for a release in the background and says when one is\n\
+         out; `VISO_NO_UPDATE_CHECK=1`, `CI` and `--offline` keep it from looking.",
+    ),
+    (
+        "upgrade",
+        "Each `viso` or `viso-*` dependency a workspace manifest gives by version, and the\n\
+         registry has at this CLI's release, is moved to it, then `Cargo.lock` follows.\n\
+         A path or Git dependency is left alone, a project past this CLI is refused, and the\n\
+         manifests go back as they were if Cargo cannot resolve the new versions.",
     ),
     (
         "completion",
