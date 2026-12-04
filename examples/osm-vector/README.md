@@ -32,6 +32,13 @@ reader's language, and its buildings stand when the map leans.
   pointer, the wheel, two fingers and the keys.
 - Tiles are kept in a disk cache (512 MB, off the web) for at least a week,
   as the tile service asks.
+- **Each platform's window.** On a Mac the map reaches the window's top
+  with the traffic lights over it. Moving the pointer up to them brings in a
+  frosted title bar that drags the window, as Apple's Maps does. Full
+  screen, the system shows its own bar. Windows and Linux keep the
+  framework's caption and its buttons. On a phone the map fills the screen,
+  under the status bar, and the cards and credit keep clear of the notch and
+  the home indicator.
 
 ## Running it
 

@@ -73,6 +73,12 @@ impl Application for VectorMaps {
         WindowConfig {
             title: "Viso Vector Map".to_owned(),
             size: (1280.0, 820.0),
+            // On a Mac the map reaches the window's top, the system's
+            // buttons over it in the page's own title bar; elsewhere the
+            // window keeps the framework's caption and its buttons.
+            caption: !cfg!(target_os = "macos"),
+            // On a phone the map fills the screen, under its bars.
+            edge_to_edge: true,
             ..WindowConfig::default()
         }
     }

@@ -1,7 +1,9 @@
 // Viso Vector Map's page: OpenStreetMap's vector tiles filling the window
 // in the app's own style, a card to pick the theme and the labels'
 // language, the map's buttons on the other side, and the credit the data
-// asks for.
+// asks for. Where the window's buttons sit over the map, a frosted title
+// bar shows under them while the pointer is there; the cards and the
+// credit keep clear of it and of what a phone draws over the map.
 
 
 
@@ -23,11 +25,21 @@ export component VectorMaps {
     state zooms = 0
     state norths = 0
     state tilts = 0
+    // The pointer is over the title bar.
+    state over_bar = false
 
     computed night: Bool = look == "dark"
     computed surface: Color = if night { #232833f2 } else { #fffffff2 }
     computed ink: Color = if night { #e4e8ef } else { #1f2328 }
     computed muted: Color = if night { #9aa3b2 } else { #6b7079 }
+    // The overlays' room from the window's edges, clear of its title bar
+    // and of a phone's bars and notch.
+    computed clear: EdgeInsets = EdgeInsets {
+        top: env.safe_area.top + 16dp,
+        end: env.safe_area.right + 16dp,
+        bottom: env.safe_area.bottom + 16dp,
+        start: env.safe_area.left + 16dp,
+    }
 
     view {
         Stack {
@@ -48,10 +60,33 @@ export component VectorMaps {
                 on moved(c) { at_zoom = c.zoom }
             }
 
+            // The title bar under the window's buttons: it drags the window,
+            // and frosts the map under it while the pointer is over it. As
+            // tall as the buttons' room, none where no buttons sit over the
+            // map: a phone, a browser, full screen, a caption of its own.
+            Row {
+                stack.align: Option::Some(Alignment2D::top)
+                width: fill
+                backdrop: if over_bar {
+                    Option::Some(Backdrop {
+                        blur: 20dp,
+                        saturation: 1.8,
+                        tint: if night { #262a33b8 } else { #f7f7f9b8 },
+                        fallback: Option::Some(surface),
+                    })
+                } else {
+                    Option::None
+                }
+                on hover_enter { over_bar = true }
+                on hover_leave { over_bar = false }
+                SystemButtonsRoom {}
+                WindowDragArea { width: fill; height: fill }
+            }
+
             // The card: what the map is, its theme and its labels' language.
             Column {
                 stack.align: Option::Some(Alignment2D::top_start)
-                margin: EdgeInsets::all(16dp)
+                margin: clear
                 padding: 14dp
                 gap: 12dp
                 corner_radius: 14dp
@@ -87,7 +122,7 @@ export component VectorMaps {
             // The map's buttons.
             Column {
                 stack.align: Option::Some(Alignment2D::top_end)
-                margin: EdgeInsets::all(16dp)
+                margin: clear
                 gap: 1dp
                 corner_radius: 12dp
                 background: surface
@@ -102,6 +137,10 @@ export component VectorMaps {
             // The zoom, and the credit and the invitation the data asks for.
             Row {
                 stack.align: Option::Some(Alignment2D::bottom_end)
+                margin: EdgeInsets {
+                    end: env.safe_area.right,
+                    bottom: env.safe_area.bottom,
+                }
                 gap: 10dp
                 padding: EdgeInsets::axes(inline: 8dp, block: 3dp)
                 background: if night { #1b1f27cc } else { #ffffffcc }
