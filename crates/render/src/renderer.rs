@@ -4015,17 +4015,16 @@ impl Renderer {
         self.borders.begin_upload();
         self.prepare_paths(primitives);
         // Reclaim the masks the last walk left unreferenced before this one
-        // resolves any: a repack moves the survivors' slots and may give back
-        // pages, and nothing is recorded yet that could still sample them. A
-        // repack has every mask this walk resolves blitted again where it now
-        // lies.
+        // resolves any: their texels go back to the pages and trailing pages
+        // may be given back, while nothing is recorded yet that could still
+        // sample them. The survivors stay put unless the pages were packed
+        // anew, which has every mask this walk resolves blitted again where
+        // it now lies.
         let repacked = self.mask_cache.end_frame();
         let cache = &self.mask_cache;
         self.painted_strokes.retain(|key, _| cache.holds(key));
         self.mask_pages.set_needs_full_reblit(repacked);
-        if repacked {
-            self.sync_mask_pages(backend);
-        }
+        self.sync_mask_pages(backend);
         self.mask_cache.begin_frame();
         self.mask_builds_this_frame = 0;
         self.culled_this_frame = 0;
@@ -9360,24 +9359,21 @@ mod tests {
         assert_eq!(r.frame_stats().clip_mask_builds, 0);
     }
 
-    /// Dropping a mask evicts it; re-introducing it repacks the page, which forces
-    /// a full re-blit and rebuilds the survivor.
+    /// Dropping a mask evicts it and leaves the survivor where it is, built
+    /// once; bringing the dropped one back builds only it.
     #[test]
-    fn eviction_forces_reblit_next_frame() {
+    fn eviction_keeps_the_survivors_in_place() {
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, 64, 64);
         let format = gpu.surface_format(surface);
         let mut r = Renderer::new(&mut gpu, format);
-        // Two distinct masks in frame 1.
         r.upload(&mut gpu, &[solid_path(4.0, 4.0), solid_path(30.0, 30.0)]);
         assert_eq!(r.frame_stats().clip_mask_builds, 2);
-        // Frame 2 references only the first: the second is evicted, repacking the
-        // page. Re-resolve of the first is a cache hit, but the repack sets
-        // needs_full_reblit for the following frame.
         r.upload(&mut gpu, &[solid_path(4.0, 4.0)]);
-        // Frame 3: needs_full_reblit is set, so the surviving mask re-blits even
-        // though its key is unchanged.
+        assert_eq!(r.frame_stats().clip_mask_builds, 0);
         r.upload(&mut gpu, &[solid_path(4.0, 4.0)]);
+        assert_eq!(r.frame_stats().clip_mask_builds, 0);
+        r.upload(&mut gpu, &[solid_path(4.0, 4.0), solid_path(30.0, 30.0)]);
         assert_eq!(r.frame_stats().clip_mask_builds, 1);
     }
 

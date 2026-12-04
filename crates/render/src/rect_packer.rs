@@ -126,6 +126,38 @@ impl RectPacker {
     }
 }
 
+impl RectPacker {
+    /// Give back the box at `x, y` of `w×h` an [`allocate`](Self::allocate)
+    /// returned, so later boxes can take its texels. It joins a free rect it
+    /// shares a whole side with, so boxes given back side by side open up as
+    /// one; a free rect it now holds is dropped.
+    pub fn release(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let mut freed = TexelRect { x, y, w, h };
+        while let Some(at) = self.free.iter().position(|&f| joins(f, freed)) {
+            let f = self.free.swap_remove(at);
+            let (x, y) = (f.x.min(freed.x), f.y.min(freed.y));
+            freed = TexelRect {
+                x,
+                y,
+                w: f.max_x().max(freed.max_x()) - x,
+                h: f.max_y().max(freed.max_y()) - y,
+            };
+        }
+        self.free.push(freed);
+        prune_contained(&mut self.free);
+    }
+}
+
+/// Whether `a` and `b` share a whole side, so together they are one rect.
+fn joins(a: TexelRect, b: TexelRect) -> bool {
+    let beside = a.y == b.y && a.h == b.h && (a.max_x() == b.x || b.max_x() == a.x);
+    let above = a.x == b.x && a.w == b.w && (a.max_y() == b.y || b.max_y() == a.y);
+    beside || above
+}
+
 /// Split `free` around the intersecting `used` box into up to four maximal
 /// remainder rects (top, bottom, left, right bands), pushing the non-empty ones.
 fn split(free: TexelRect, used: TexelRect, out: &mut Vec<TexelRect>) {
@@ -195,6 +227,23 @@ fn prune_contained(rects: &mut Vec<TexelRect>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_released_box_is_taken_again() {
+        let mut packer = RectPacker::new(64);
+        let a = packer.allocate(32, 64).unwrap();
+        let b = packer.allocate(32, 64).unwrap();
+        assert!(packer.allocate(32, 64).is_none(), "full");
+        packer.release(a.0, a.1, 32, 64);
+        assert_eq!(packer.allocate(32, 64), Some(a));
+        packer.release(a.0, a.1, 32, 64);
+        packer.release(b.0, b.1, 32, 64);
+        assert_eq!(
+            packer.allocate(64, 64),
+            Some((0, 0)),
+            "boxes given back side by side open up as one"
+        );
+    }
 
     #[test]
     fn first_alloc_lands_at_origin() {

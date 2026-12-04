@@ -218,13 +218,33 @@ pub struct MaskCache {
     min_edge: u32,
     max_edge: u32,
     frame: u64,
+    /// A page was added while the holes evicted masks left outweighed the
+    /// masks held: the next [`end_frame`](Self::end_frame) packs them anew.
+    scattered: bool,
 }
 
-/// One page: its edge in texels and what of it is free.
+/// One page: its edge in texels, what of it is free, and the masks in it.
 #[derive(Debug)]
 struct Page {
     edge: u32,
     packer: RectPacker,
+    /// The masks it holds, the texels they take, and the texels masks
+    /// evicted since it was last packed gave back.
+    masks: u32,
+    taken: u64,
+    holes: u64,
+}
+
+impl Page {
+    fn new(edge: u32) -> Page {
+        Page {
+            edge,
+            packer: RectPacker::new(edge),
+            masks: 0,
+            taken: 0,
+            holes: 0,
+        }
+    }
 }
 
 impl MaskCache {
@@ -238,6 +258,7 @@ impl MaskCache {
             min_edge: min_edge.clamp(1, max_edge),
             max_edge,
             frame: 0,
+            scattered: false,
         }
     }
 
@@ -294,7 +315,16 @@ impl MaskCache {
         if w == 0 || h == 0 {
             return None;
         }
+        let pages = self.pages.len();
         let (page, x, y) = place(&mut self.pages, self.min_edge, self.max_edge, w, h)?;
+        if self.pages.len() > pages {
+            let taken: u64 = self.pages[..pages].iter().map(|p| p.taken).sum();
+            let holes: u64 = self.pages[..pages].iter().map(|p| p.holes).sum();
+            self.scattered |= holes > taken;
+        }
+        let held = &mut self.pages[usize::from(page)];
+        held.masks += 1;
+        held.taken += u64::from(w) * u64::from(h);
         let slot = MaskSlot {
             format: request.format(),
             page,
@@ -321,28 +351,59 @@ impl MaskCache {
         self.entries.contains_key(key)
     }
 
-    /// Reclaim masks not touched this frame, repacking the pages from the
-    /// survivors and releasing the trailing pages none of them landed in.
-    /// Returns whether anything was evicted. A steady scene touches every
-    /// retained mask each frame and evicts nothing, so the pages stay stable
-    /// and no mask is rebuilt.
+    /// Reclaim masks not touched this frame: their texels go back to their
+    /// page, the survivors stay where they are, and trailing pages none of
+    /// them is in are released. The survivors are packed anew only when a
+    /// page had to be added while the holes evicted masks left outweighed
+    /// the masks held, or a page before the last one holding masks is left
+    /// empty. Returns whether survivors moved, so the caller blits again
+    /// every mask it resolves next.
     pub fn end_frame(&mut self) -> bool {
         let frame = self.frame;
-        let before = self.entries.len();
-        self.entries.retain(|_, e| e.last_used == frame);
-        if self.entries.len() == before {
-            return false;
-        }
-        // The free-rect set no longer reflects the survivors: rebuild it by
-        // re-packing every surviving ROI. Origins may move; the caller re-blits
-        // survivors it still needs (they carry no persistent GPU-side identity
-        // beyond the slot returned each frame).
+        let pages = &mut self.pages;
+        self.entries.retain(|_, e| {
+            let keep = e.last_used == frame;
+            if !keep && let Some(page) = pages.get_mut(usize::from(e.slot.page)) {
+                let s = e.slot;
+                let texels = u64::from(s.w) * u64::from(s.h);
+                page.masks -= 1;
+                page.taken -= texels;
+                page.holes += texels;
+                if page.masks == 0 {
+                    page.packer.reset();
+                    page.holes = 0;
+                } else {
+                    page.packer.release(s.x, s.y, s.w, s.h);
+                }
+            }
+            keep
+        });
+        // A page left empty before one still holding masks is a texture
+        // nothing samples: packing anew gives it back.
+        let last = self.pages.iter().rposition(|p| p.masks > 0);
+        let hollow = last.is_some_and(|last| self.pages[..last].iter().any(|p| p.masks == 0));
+        let moved = (std::mem::take(&mut self.scattered) || hollow) && self.repack();
+        let used = self
+            .pages
+            .iter()
+            .rposition(|p| p.masks > 0)
+            .map_or(0, |last| last + 1);
+        self.pages.truncate(used);
+        moved
+    }
+
+    /// Packs every mask anew, largest first; one that no longer fits leaves
+    /// the cache. Returns whether any is held.
+    fn repack(&mut self) -> bool {
         for page in &mut self.pages {
             page.packer.reset();
+            page.masks = 0;
+            page.taken = 0;
+            page.holes = 0;
         }
         let mut survivors: Vec<(&MaskKey, &mut MaskEntry)> = self.entries.iter_mut().collect();
         // Deterministic repack order (largest first, then by key) keeps
-        // placement stable frame to frame for an unchanged survivor set.
+        // placement stable for one survivor set.
         survivors.sort_by_key(|(key, e)| {
             (
                 std::cmp::Reverse(e.slot.w * e.slot.h),
@@ -355,16 +416,12 @@ impl MaskCache {
         });
         let mut lost = Vec::new();
         for (key, entry) in survivors {
-            // Every survivor fit before; one that no longer packs (the order
-            // changed) gets a new page, or failing that leaves the cache.
-            match place(
-                &mut self.pages,
-                self.min_edge,
-                self.max_edge,
-                entry.slot.w,
-                entry.slot.h,
-            ) {
+            let (w, h) = (entry.slot.w, entry.slot.h);
+            match place(&mut self.pages, self.min_edge, self.max_edge, w, h) {
                 Some((page, x, y)) => {
+                    let held = &mut self.pages[usize::from(page)];
+                    held.masks += 1;
+                    held.taken += u64::from(w) * u64::from(h);
                     entry.slot.page = page;
                     entry.slot.x = x;
                     entry.slot.y = y;
@@ -375,14 +432,7 @@ impl MaskCache {
         for key in lost {
             self.entries.remove(&key);
         }
-        let used = self
-            .entries
-            .values()
-            .map(|e| usize::from(e.slot.page) + 1)
-            .max()
-            .unwrap_or(0);
-        self.pages.truncate(used);
-        true
+        !self.entries.is_empty()
     }
 }
 
@@ -412,9 +462,9 @@ fn place(
         .next_power_of_two()
         .max(grown)
         .clamp(min_edge, max_edge);
-    let mut packer = RectPacker::new(edge);
-    let (x, y) = packer.allocate(w, h)?;
-    pages.push(Page { edge, packer });
+    let mut page = Page::new(edge);
+    let (x, y) = page.packer.allocate(w, h)?;
+    pages.push(page);
     Some((index, x, y))
 }
 
@@ -540,8 +590,13 @@ mod tests {
         cache.begin_frame();
         let kept = cache.resolve(&request(MaskKind::Path, false, 1)).unwrap();
         assert!(!kept.rasterized);
-        assert!(cache.end_frame(), "rev 2 went untouched and is evicted");
+        assert!(!cache.end_frame(), "rev 2 is evicted, rev 1 stays put");
         assert_eq!(cache.len(), 1);
+        cache.begin_frame();
+        assert_eq!(
+            cache.resolve(&request(MaskKind::Path, false, 1)).unwrap(),
+            kept
+        );
     }
 
     /// An empty ROI carries no mask (no allocation, no entry).
@@ -626,8 +681,61 @@ mod tests {
 
         cache.begin_frame();
         cache.resolve(&small).unwrap();
-        assert!(cache.end_frame());
+        assert!(!cache.end_frame());
         assert_eq!(cache.page_edges().collect::<Vec<_>>(), [32]);
+    }
+
+    /// An evicted mask's texels go to the next mask, and the survivors keep
+    /// their slots.
+    #[test]
+    fn an_evicted_slot_is_reused_in_place() {
+        let mut cache = MaskCache::new(64, 64);
+        let mut sized = |rev| {
+            let mut r = request(MaskKind::Path, false, rev);
+            r.roi = roi(32.0, 64.0);
+            r
+        };
+        cache.begin_frame();
+        let left = cache.resolve(&sized(1)).unwrap().slot;
+        let right = cache.resolve(&sized(2)).unwrap().slot;
+        assert!(!cache.end_frame());
+        cache.begin_frame();
+        assert_eq!(cache.resolve(&sized(2)).unwrap().slot, right);
+        assert!(!cache.end_frame());
+        cache.begin_frame();
+        assert_eq!(cache.resolve(&sized(2)).unwrap().slot, right);
+        let new = cache.resolve(&sized(3)).unwrap();
+        assert!(new.rasterized);
+        assert_eq!(
+            (new.slot.page, new.slot.x, new.slot.y),
+            (left.page, left.x, left.y)
+        );
+        assert_eq!(cache.page_edges().len(), 1);
+    }
+
+    /// A page added while the holes evicted masks left outweigh the masks
+    /// held has the next frame pack them anew.
+    #[test]
+    fn scattered_pages_are_packed_anew() {
+        let mut cache = MaskCache::new(64, 256);
+        let mut sized = |rev, edge| {
+            let mut r = request(MaskKind::Path, false, rev);
+            r.roi = roi(edge, edge);
+            r
+        };
+        cache.begin_frame();
+        for rev in 1..=4 {
+            cache.resolve(&sized(rev, 32.0)).unwrap();
+        }
+        assert!(!cache.end_frame());
+        cache.begin_frame();
+        cache.resolve(&sized(1, 32.0)).unwrap();
+        assert!(!cache.end_frame(), "three quarters lie free; nothing moves");
+        cache.begin_frame();
+        cache.resolve(&sized(1, 32.0)).unwrap();
+        // No room left on the first page for a 64² mask: a page is added.
+        assert_eq!(cache.resolve(&sized(5, 64.0)).unwrap().slot.page, 1);
+        assert!(cache.end_frame(), "packed anew");
     }
 
     /// An ROI larger than the largest page is declined.
