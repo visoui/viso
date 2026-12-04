@@ -53,13 +53,9 @@ component Flight {
                     font_size: 20sp
                     font_weight: FontWeight::semibold
                     color: color
-                    // An outline all round, so white lines read on a bright sky.
-                    text_shadow: [
-                        TextShadow { x: 1dp, y: 1dp, blur: 1dp, color: #000000d0 },
-                        TextShadow { x: -1dp, y: -1dp, blur: 1dp, color: #000000d0 },
-                        TextShadow { x: 1dp, y: -1dp, blur: 1dp, color: #000000d0 },
-                        TextShadow { x: -1dp, y: 1dp, blur: 1dp, color: #000000d0 },
-                    ]
+                    // An outline all round, so white lines read on a bright
+                    // sky; opaque, so a screenful of bullets takes no layers.
+                    text_outline: TextOutline { width: 1.25dp, color: #000000 }
                 }
             }
         }
