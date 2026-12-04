@@ -31,7 +31,19 @@ pub(crate) fn parse_color(s: &str) -> Option<Color> {
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
-    let lower = s.to_ascii_lowercase();
+    // Lowered on the stack: color names and functions are short.
+    let mut buf = [0u8; 64];
+    let owned;
+    let lower: &str = if s.len() <= buf.len() {
+        let out = &mut buf[..s.len()];
+        out.copy_from_slice(s.as_bytes());
+        out.make_ascii_lowercase();
+        // ASCII lowering keeps the bytes valid UTF-8.
+        std::str::from_utf8(out).ok()?
+    } else {
+        owned = s.to_ascii_lowercase();
+        &owned
+    };
     if let Some(open) = lower.find('(') {
         let func = lower[..open].trim();
         let inner = lower[open + 1..].strip_suffix(')')?;
@@ -41,7 +53,7 @@ pub(crate) fn parse_color(s: &str) -> Option<Color> {
             _ => None,
         };
     }
-    named(&lower)
+    named(lower)
 }
 
 fn parse_hex(hex: &str) -> Option<Color> {

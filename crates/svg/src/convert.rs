@@ -432,6 +432,16 @@ impl<'a> Converter<'a> {
     /// The SMIL animations among `node`'s children, read in `st`.
     fn animations(&mut self, node: NodeId, st: &State) -> Vec<Arc<Animation>> {
         use crate::animate as a;
+        let animates = |k: NodeId| {
+            matches!(
+                self.sd.doc.element_name(k),
+                Some("animate" | "set" | "animateTransform")
+            )
+        };
+        // Most elements hold no animation: nothing to gather.
+        if !self.sd.doc.element_children(node).any(animates) {
+            return Vec::new();
+        }
         let kids: Vec<NodeId> = self.sd.doc.element_children(node).collect();
         let mut out = Vec::new();
         for k in kids {

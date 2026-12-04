@@ -87,6 +87,14 @@ impl PathData {
         PathData::default()
     }
 
+    /// An empty outline with room for `segments` segments.
+    pub fn with_capacity(segments: usize) -> Self {
+        PathData {
+            segs: Vec::with_capacity(segments),
+            ..PathData::default()
+        }
+    }
+
     #[inline]
     pub fn segments(&self) -> &[Segment] {
         &self.segs
@@ -275,20 +283,54 @@ impl PathData {
         }
     }
 
+    /// A quarter of an axis-aligned ellipse from the current point to `to`,
+    /// bulging toward `corner` (the box corner the two ends share an edge
+    /// with): the cubic an `arc_to` of a quarter turn makes, without the
+    /// trigonometry.
+    fn quarter_to(&mut self, corner: Vec2, to: Vec2) {
+        // 4/3 · tan(π/8): a cubic's control distance for a quarter turn.
+        const K: f32 = 0.552_284_8;
+        let from = self.last;
+        self.cubic_to(
+            from.x + K * (corner.x - from.x),
+            from.y + K * (corner.y - from.y),
+            to.x + K * (corner.x - to.x),
+            to.y + K * (corner.y - to.y),
+            to.x,
+            to.y,
+        );
+    }
+
     /// Append an axis-aligned ellipse centered on `(cx, cy)` as four cubics
     /// (clockwise on a y-down canvas, starting at the rightmost point).
     pub fn push_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32) {
+        let (rx, ry) = (rx.abs(), ry.abs());
+        if rx < 1e-9 || ry < 1e-9 {
+            // Degenerate: what the general arc makes of it, a line to each
+            // end that moves.
+            self.move_to(cx + rx, cy);
+            for (x, y) in [(cx, cy + ry), (cx - rx, cy), (cx, cy - ry), (cx + rx, cy)] {
+                if self.last != Vec2::new(x, y) {
+                    self.line_to(x, y);
+                }
+            }
+            self.close();
+            return;
+        }
+        self.segs.reserve(6);
+        let v = Vec2::new;
         self.move_to(cx + rx, cy);
-        self.arc_to(rx, ry, 0.0, false, true, cx, cy + ry);
-        self.arc_to(rx, ry, 0.0, false, true, cx - rx, cy);
-        self.arc_to(rx, ry, 0.0, false, true, cx, cy - ry);
-        self.arc_to(rx, ry, 0.0, false, true, cx + rx, cy);
+        self.quarter_to(v(cx + rx, cy + ry), v(cx, cy + ry));
+        self.quarter_to(v(cx - rx, cy + ry), v(cx - rx, cy));
+        self.quarter_to(v(cx - rx, cy - ry), v(cx, cy - ry));
+        self.quarter_to(v(cx + rx, cy - ry), v(cx + rx, cy));
         self.close();
     }
 
     /// Append a rounded rect (radii already clamped to half the size).
     pub fn push_rounded_rect(&mut self, r: Rect, rx: f32, ry: f32) {
         if rx <= 0.0 || ry <= 0.0 {
+            self.segs.reserve(5);
             self.move_to(r.x, r.y);
             self.line_to(r.max_x(), r.y);
             self.line_to(r.max_x(), r.max_y());
@@ -296,15 +338,18 @@ impl PathData {
             self.close();
             return;
         }
-        self.move_to(r.x + rx, r.y);
-        self.line_to(r.max_x() - rx, r.y);
-        self.arc_to(rx, ry, 0.0, false, true, r.max_x(), r.y + ry);
-        self.line_to(r.max_x(), r.max_y() - ry);
-        self.arc_to(rx, ry, 0.0, false, true, r.max_x() - rx, r.max_y());
-        self.line_to(r.x + rx, r.max_y());
-        self.arc_to(rx, ry, 0.0, false, true, r.x, r.max_y() - ry);
-        self.line_to(r.x, r.y + ry);
-        self.arc_to(rx, ry, 0.0, false, true, r.x + rx, r.y);
+        self.segs.reserve(10);
+        let v = Vec2::new;
+        let (x0, y0, x1, y1) = (r.x, r.y, r.max_x(), r.max_y());
+        self.move_to(x0 + rx, y0);
+        self.line_to(x1 - rx, y0);
+        self.quarter_to(v(x1, y0), v(x1, y0 + ry));
+        self.line_to(x1, y1 - ry);
+        self.quarter_to(v(x1, y1), v(x1 - rx, y1));
+        self.line_to(x0 + rx, y1);
+        self.quarter_to(v(x0, y1), v(x0, y1 - ry));
+        self.line_to(x0, y0 + ry);
+        self.quarter_to(v(x0, y0), v(x0 + rx, y0));
         self.close();
     }
 

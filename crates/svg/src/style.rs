@@ -20,7 +20,7 @@ use crate::css::{self, Declaration};
 use crate::geom::Affine2;
 use crate::syntax::{self, Length, Stream, Unit};
 use crate::tree::{BlendMode, FillRule, LineCap, LineJoin, MaskType};
-use crate::xml::{NodeId, XmlDoc, XmlKind};
+use crate::xml::{NodeId, Span, XmlDoc, XmlKind};
 
 /// Properties the renderer understands. Anything else in CSS is ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,11 +162,25 @@ fn geometry_prop(name: &str) -> Option<Prop> {
 /// Cascade order of a declaration: (priority tier, specificity, source order).
 type CascadeKey = (u8, (u32, u32, u32), usize);
 
+/// Where a declaration's value is written: an attribute's value in the
+/// document, or a stretch of the style sheets' values.
+#[derive(Debug, Clone, Copy)]
+enum Value {
+    Doc(Span),
+    Css(u32, u32),
+}
+
 /// A parsed document with every element's applicable declarations resolved.
 pub(crate) struct StyledDoc {
     pub doc: XmlDoc,
-    /// Per node: `(property, value)` in ascending cascade priority.
-    decls: Vec<Vec<(Prop, String)>>,
+    /// Every element's `(property, value)`, an element's together in
+    /// ascending cascade priority.
+    decls: Vec<(Prop, Value)>,
+    /// Per node, its range of `decls`.
+    ranges: Vec<(u32, u32)>,
+    /// The values of the declarations the style sheets and `style`
+    /// attributes gave.
+    css: String,
     ids: HashMap<String, NodeId>,
 }
 
@@ -184,33 +198,43 @@ impl StyledDoc {
         }
 
         let mut ids = HashMap::new();
-        let mut decls = Vec::with_capacity(doc.nodes.len());
+        let mut decls = Vec::new();
+        let mut ranges = Vec::with_capacity(doc.nodes.len());
+        let mut css = String::new();
+        let mut list: Vec<(CascadeKey, Prop, Value)> = Vec::new();
         for id in 0..doc.nodes.len() {
+            let at = decls.len() as u32;
             if !matches!(doc.nodes[id].kind, XmlKind::Element { .. }) {
-                decls.push(Vec::new());
+                ranges.push((at, at));
                 continue;
             }
             if let Some(v) = doc.attr(id, "id") {
                 ids.entry(v.to_string()).or_insert(id);
             }
             if doc.element_name(id).is_none() {
-                decls.push(Vec::new());
+                ranges.push((at, at));
                 continue;
             }
-            let mut list: Vec<(CascadeKey, Prop, String)> = Vec::new();
-            for (k, v) in doc.attrs(id) {
-                if let Some(p) = prop_from_name(k) {
-                    list.push(((0, (0, 0, 0), 0), p, v.clone()));
+            list.clear();
+            for &(k, v) in doc.attr_spans(id) {
+                if let Some(p) = prop_from_name(doc.str(k)) {
+                    list.push(((0, (0, 0, 0), 0), p, Value::Doc(v)));
                 }
             }
             let mut push = |tier: u8, spec, order, d: &Declaration| {
                 let tier = if d.important { tier + 2 } else { tier };
+                let mut value = || {
+                    let start = css.len() as u32;
+                    css.push_str(&d.value);
+                    Value::Css(start, css.len() as u32)
+                };
                 if d.name == "marker" {
+                    let v = value();
                     for p in [Prop::MarkerStart, Prop::MarkerMid, Prop::MarkerEnd] {
-                        list.push(((tier, spec, order), p, d.value.clone()));
+                        list.push(((tier, spec, order), p, v));
                     }
                 } else if let Some(p) = prop_from_name(&d.name).or_else(|| geometry_prop(&d.name)) {
-                    list.push(((tier, spec, order), p, d.value.clone()));
+                    list.push(((tier, spec, order), p, value()));
                 }
             };
             for rule in &rules {
@@ -229,9 +253,28 @@ impl StyledDoc {
             }
             // Stable: equal keys keep insertion (source) order.
             list.sort_by_key(|e| e.0);
-            decls.push(list.into_iter().map(|(_, p, v)| (p, v)).collect());
+            decls.extend(list.iter().map(|&(_, p, v)| (p, v)));
+            ranges.push((at, decls.len() as u32));
         }
-        StyledDoc { doc, decls, ids }
+        StyledDoc {
+            doc,
+            decls,
+            ranges,
+            css,
+            ids,
+        }
+    }
+
+    /// `node`'s declarations, `(property, value)`, in ascending cascade
+    /// priority.
+    fn decls(&self, node: NodeId) -> impl DoubleEndedIterator<Item = (Prop, &str)> + '_ {
+        let (start, end) = self.ranges[node];
+        self.decls[start as usize..end as usize]
+            .iter()
+            .map(|&(p, v)| match v {
+                Value::Doc(span) => (p, self.doc.str(span)),
+                Value::Css(a, b) => (p, &self.css[a as usize..b as usize]),
+            })
     }
 
     pub(crate) fn by_id(&self, id: &str) -> Option<NodeId> {
@@ -246,9 +289,9 @@ impl StyledDoc {
     /// A geometry value: the CSS-specified one if any, else the attribute.
     pub(crate) fn geometry(&self, node: NodeId, name: &str) -> Option<&str> {
         if let Some(p) = geometry_prop(name)
-            && let Some((_, v)) = self.decls[node].iter().rev().find(|(q, _)| *q == p)
+            && let Some((_, v)) = self.decls(node).rev().find(|&(q, _)| q == p)
         {
-            return Some(v.as_str());
+            return Some(v);
         }
         self.doc.attr(node, name)
     }
@@ -298,12 +341,17 @@ fn parse_paint(s: &str) -> Option<PaintSpec> {
 
 fn parse_simple_paint(s: &str) -> Option<PaintSpec> {
     let s = s.trim();
-    Some(match s.to_ascii_lowercase().as_str() {
-        "none" => PaintSpec::None,
-        "currentcolor" => PaintSpec::CurrentColor,
-        "context-fill" => PaintSpec::ContextFill,
-        "context-stroke" => PaintSpec::ContextStroke,
-        _ => PaintSpec::Color(parse_color_value(s)?),
+    let is = |word: &str| s.eq_ignore_ascii_case(word);
+    Some(if is("none") {
+        PaintSpec::None
+    } else if is("currentcolor") {
+        PaintSpec::CurrentColor
+    } else if is("context-fill") {
+        PaintSpec::ContextFill
+    } else if is("context-stroke") {
+        PaintSpec::ContextStroke
+    } else {
+        PaintSpec::Color(parse_color_value(s)?)
     })
 }
 
@@ -558,7 +606,7 @@ impl Style {
         s.baseline_shift = init.baseline_shift;
 
         // `color` and `font-size` first: other values may depend on them.
-        for (p, v) in &sd.decls[node] {
+        for (p, v) in sd.decls(node) {
             match p {
                 Prop::Color => {
                     if v.trim() == "inherit" {
@@ -580,11 +628,11 @@ impl Style {
                 _ => {}
             }
         }
-        for (p, v) in &sd.decls[node] {
+        for (p, v) in sd.decls(node) {
             if v.trim() == "inherit" {
-                s.inherit(*p, parent);
+                s.inherit(p, parent);
             } else {
-                s.apply(*p, v);
+                s.apply(p, v);
             }
         }
         s

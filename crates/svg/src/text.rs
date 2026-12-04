@@ -24,7 +24,7 @@ use crate::geom::{Affine2, PathData, Rect, Segment, Vec2};
 use crate::style::{Baseline, BaselineShift, PaintLayer, Style, TextAnchor};
 use crate::syntax::{self, Length, Unit};
 use crate::tree::*;
-use crate::xml::{NodeId, XmlKind};
+use crate::xml::NodeId;
 use crate::{FontQuery, ShapedText};
 
 /// A character of the text and what places it.
@@ -248,10 +248,10 @@ impl Converter<'_> {
     ) {
         let lists = self.lists(node, &g.styles[style]);
         let start = g.chars.len();
-        let children = self.sd.doc.nodes[node].children.clone();
-        for child in children {
-            match &self.sd.doc.nodes[child].kind {
-                XmlKind::Text(t) => {
+        let sd = self.sd;
+        for child in sd.doc.children(node) {
+            match sd.doc.text(child) {
+                Some(t) => {
                     for ch in t.chars() {
                         let ch = match ch {
                             '\n' | '\r' if !preserve => continue,
@@ -274,7 +274,7 @@ impl Converter<'_> {
                         });
                     }
                 }
-                XmlKind::Element { .. } => {
+                None => {
                     let Some(name) = self.name(child).filter(|n| holds_chars(n)) else {
                         continue;
                     };

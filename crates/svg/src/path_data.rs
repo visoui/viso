@@ -28,8 +28,11 @@ pub(crate) struct CmdSpan {
 /// Parse path data, returning the outline and per-command segment spans.
 pub(crate) fn parse_path(s: &str) -> (PathData, Vec<CmdSpan>) {
     let mut st = Stream::new(s);
-    let mut p = PathData::new();
-    let mut spans: Vec<CmdSpan> = Vec::new();
+    // About a segment per command; a command is rarely written in fewer
+    // than eight bytes.
+    let guess = s.len() / 8 + 1;
+    let mut p = PathData::with_capacity(guess);
+    let mut spans: Vec<CmdSpan> = Vec::with_capacity(guess);
     let mut prev: Option<u8> = None;
     // Second control point of the previous C/S, or control of the previous Q/T.
     let mut last_ctrl = Vec2::default();
