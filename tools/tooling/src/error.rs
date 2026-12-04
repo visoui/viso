@@ -583,6 +583,24 @@ codes! {
         fix: "Pass `--download`, or run the command at a terminal and agree.",
         commands: ["viso ios list"],
     }
+    IOS_RUNTIME_NOT_INSTALLED = USAGE {
+        summary: "No installed iOS Simulator runtime has the version given.",
+        explanation: "`viso ios rm` deletes a runtime `simctl list runtimes` shows: the newest installed one the version names, `26` naming the newest 26.x. None of them has that version.",
+        fix: "Pick a version `viso ios list` shows as `installed` or `unusable`.",
+        commands: ["viso ios list"],
+    }
+    IOS_RUNTIME_IN_USE = USAGE {
+        summary: "A simulator profile runs the iOS runtime being removed.",
+        explanation: "A profile's simulator is made on its runtime; with the runtime gone it no longer boots. `viso ios rm` keeps the runtime while a profile runs it.",
+        fix: "Delete the profiles first with `viso ios simulator rm`, or pass `--force` to remove the runtime anyway.",
+        commands: ["viso ios simulator list"],
+    }
+    IOS_RUNTIME_BUNDLED = USAGE {
+        summary: "The iOS runtime is not a disk image `simctl` can delete.",
+        explanation: "Xcode keeps a downloaded runtime as a disk image that `simctl runtime delete` removes; a runtime bundled inside Xcode, or one an administrator protects, has no such image, and goes only with Xcode.",
+        fix: "Leave it, or remove the Xcode it comes with.",
+        commands: ["viso ios list"],
+    }
     INSPECT_SELECTOR = USAGE {
         summary: "The selector `viso inspect query` is given does not parse.",
         explanation: "A selector is one or more comma-separated chains of compounds — a type, `#name`, `.Style`, `[attribute]` or `[attribute=value]` — joined by a space (descendant) or `>` (child); the one given breaks that grammar or names an attribute there is none of.",

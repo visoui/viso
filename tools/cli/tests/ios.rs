@@ -1,7 +1,7 @@
-//! `viso ios list|use|doctor` against a scripted Xcode: `xcrun simctl` and
+//! `viso ios list|use|rm|doctor` against a scripted Xcode: `xcrun simctl` and
 //! `xcodebuild` replaced on `PATH` by fakes that answer from files, so the
-//! runtimes listed, the default chosen, the download Xcode is asked for and
-//! its failures are all deterministic.
+//! runtimes listed, the default chosen, the download Xcode is asked for, the
+//! image deleted and the failures are all deterministic.
 
 use std::process::Command;
 
@@ -15,6 +15,7 @@ fn every_ios_command_needs_macos() {
     for args in [
         &["ios", "list"][..],
         &["ios", "use", "27"],
+        &["ios", "rm", "18.6"],
         &["ios", "simulator", "list"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_viso"))
@@ -50,6 +51,20 @@ mod mac {
         format!(r#"{{"runtimes":[{}]}}"#, items.join(","))
     }
 
+    /// What `simctl runtime list` shows of the runtimes `list`: an image each.
+    fn images(list: &[(&str, &str)]) -> String {
+        let items: Vec<String> = list
+            .iter()
+            .map(|(version, build)| {
+                format!(
+                    r#""IMG-{version}":{{"build":"{build}","deletable":true,"runtimeIdentifier":"com.apple.CoreSimulator.SimRuntime.iOS-{}","sizeBytes":8000000000}}"#,
+                    version.replace('.', "-")
+                )
+            })
+            .collect();
+        format!("{{{}}}", items.join(","))
+    }
+
     /// A machine with the fake Xcode: its home, and the directory of the fakes'
     /// answers.
     struct Mac {
@@ -66,6 +81,7 @@ mod mac {
             std::fs::create_dir_all(&home).unwrap();
             std::fs::create_dir_all(fake.join("bin")).unwrap();
             std::fs::write(fake.join("runtimes.json"), runtimes(installed)).unwrap();
+            std::fs::write(fake.join("images.json"), images(installed)).unwrap();
             std::fs::write(
                 fake.join("after.json"),
                 runtimes(&[("27.0", "24A434"), ("26.3.1", "23D8133")]),
@@ -78,6 +94,8 @@ mod mac {
     F="$(dirname "$0")/.."
     case "$1 $2 $3" in
       "simctl list runtimes") cat "$F/runtimes.json" ;;
+      "simctl runtime list") cat "$F/images.json" ;;
+      "simctl runtime delete") echo "$4" >> "$F/deleted" ;;
       "simctl runtime match") printf '{"iphoneos27.0":{"sdkVersion":"27.0"},"appletvos27.0":{"sdkVersion":"27.0"}}' ;;
       "simctl create "*) echo "$3 $4 $5" > "$F/created"; echo 0000-UDID ;;
       *) echo "unexpected xcrun $*" >&2; exit 9 ;;
@@ -199,6 +217,46 @@ mod mac {
         let out = mac.viso(&["ios", "use", "latest"]);
         assert_eq!(out.status.code(), Some(2));
         assert!(text(&out.stderr).contains("IOS_RUNTIME_INVALID"));
+    }
+
+    #[test]
+    fn rm_deletes_a_runtime_image_no_profile_runs_unless_forced() {
+        let mac = Mac::new("rm", &[("26.3.1", "23D8133"), ("18.6", "22G86")]);
+        assert_eq!(mac.viso(&["ios", "use", "18.6"]).status.code(), Some(0));
+        let out = mac.viso(&["ios", "simulator", "create", "iphone"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+
+        let out = mac.viso(&["ios", "rm", "17"]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains("IOS_RUNTIME_NOT_INSTALLED"));
+
+        let out = mac.viso(&["ios", "rm", "18.6", "--json"]);
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stdout));
+        let json = text(&out.stdout);
+        assert!(json.contains(r#""code":"IOS_RUNTIME_IN_USE""#), "{json}");
+        assert!(json.contains("viso ios simulator rm "), "{json}");
+        assert!(!mac.fake.join("deleted").exists());
+
+        let out = mac.viso(&["ios", "rm", "18.6", "--force", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+        let json = text(&out.stdout);
+        assert!(
+            json.contains(r#""image":"IMG-18.6","freed_bytes":8000000000,"default":"26.3.1""#),
+            "the default gives way to the newest left: {json}"
+        );
+        let deleted = std::fs::read_to_string(mac.fake.join("deleted")).unwrap();
+        assert_eq!(deleted.trim(), "IMG-18.6");
+        assert!(
+            mac.config().contains("runtime = \"26.3.1\""),
+            "{}",
+            mac.config()
+        );
+
+        // A runtime bundled with Xcode has no image to delete.
+        std::fs::write(mac.fake.join("images.json"), images(&[("18.6", "22G86")])).unwrap();
+        let out = mac.viso(&["ios", "rm", "26"]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains("IOS_RUNTIME_BUNDLED"));
     }
 
     #[test]

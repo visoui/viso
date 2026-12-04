@@ -626,6 +626,7 @@ Examples:
 Commands:
   list       List the Simulator runtimes installed and the one Xcode can install, and which is the default
   use        Make a Simulator runtime the default, having Xcode install it first when it is not
+  rm         Delete an installed Simulator runtime's disk image
   doctor     Check Xcode, its license, the Simulator runtime and the profiles
   simulator  The simulator profiles
 
@@ -705,6 +706,39 @@ Notes:
   New simulators are made on the default runtime (`27` follows the newest 27.x).
   A runtime is downloaded only by Xcode (`xcodebuild -downloadPlatform iOS`), only
   with `--download` or a yes at a terminal; Xcode itself is never changed.
+
+$ viso ios rm --help
+Delete an installed Simulator runtime's disk image
+
+Usage: viso ios rm [OPTIONS] <RUNTIME>
+
+Examples:
+  viso ios rm 18.6        # delete the iOS 18.6 runtime's disk image
+  viso ios rm 26 --force  # delete the newest 26.x though simulator profiles run it
+
+Arguments:
+  <RUNTIME>  The runtime version, as `viso ios list` names it: `26.3`, `iOS 27.0`; the newest installed runtime it names
+
+Options:
+      --force  Remove it even while simulator profiles run it
+  -h, --help   Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+Notes:
+  The runtime's disk image is deleted by `simctl runtime delete`, which shuts down
+  the simulators booted on it; a runtime bundled inside Xcode goes only with Xcode.
+  A removed default gives way to the newest runtime left.
 
 $ viso ios doctor --help
 Check Xcode, its license, the Simulator runtime and the profiles

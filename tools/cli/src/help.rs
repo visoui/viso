@@ -624,6 +624,19 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "ios rm",
+        &[
+            (
+                "viso ios rm 18.6",
+                "delete the iOS 18.6 runtime's disk image",
+            ),
+            (
+                "viso ios rm 26 --force",
+                "delete the newest 26.x though simulator profiles run it",
+            ),
+        ],
+    ),
+    (
         "ios doctor",
         &[
             (
@@ -1011,6 +1024,12 @@ const NOTES: &[(&str, &str)] = &[
         "New simulators are made on the default runtime (`27` follows the newest 27.x).\n\
          A runtime is downloaded only by Xcode (`xcodebuild -downloadPlatform iOS`), only\n\
          with `--download` or a yes at a terminal; Xcode itself is never changed.",
+    ),
+    (
+        "ios rm",
+        "The runtime's disk image is deleted by `simctl runtime delete`, which shuts down\n\
+         the simulators booted on it; a runtime bundled inside Xcode goes only with Xcode.\n\
+         A removed default gives way to the newest runtime left.",
     ),
     (
         "run",

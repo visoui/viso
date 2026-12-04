@@ -1,24 +1,28 @@
-//! `viso ios list|use|doctor|simulator`: the iOS Simulator development
+//! `viso ios list|use|rm|doctor|simulator`: the iOS Simulator development
 //! environment, on macOS only.
 //!
 //! `list` shows the runtimes installed, the one Xcode's SDK pairs with when
 //! it is not, and which new simulators are made on; `use` makes a runtime the
 //! default, having Xcode download it first — only when asked to — and
-//! checking it is there afterwards; `doctor` is `viso doctor ios`.
+//! checking it is there afterwards; `rm` deletes a runtime's disk image;
+//! `doctor` is `viso doctor ios`.
 
 use std::io::{BufRead as _, Write as _};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use viso_project::Preset;
+use viso_project::{DeviceStore, Platform, Preset};
 
-use crate::args::{BuildTarget, DoctorArgs, IosCommand, IosUseArgs, PlatformDoctorArgs};
+use crate::args::{
+    BuildTarget, DoctorArgs, IosCommand, IosRemoveArgs, IosUseArgs, PlatformDoctorArgs,
+};
 use crate::context::Context;
 use crate::device::simulator;
 use crate::error::{
     ENV_DEVICE, ENV_DOWNLOAD, ENV_INSTALL, ENV_IOS_HOST, ENV_OFFLINE, ENV_XCODE, ENV_XCODE_LICENSE,
-    INTERRUPTED, IOS_RUNTIME_INVALID, IOS_RUNTIME_MISSING, SUCCESS,
+    INTERRUPTED, IOS_RUNTIME_BUNDLED, IOS_RUNTIME_IN_USE, IOS_RUNTIME_INVALID, IOS_RUNTIME_MISSING,
+    IOS_RUNTIME_NOT_INSTALLED, SUCCESS,
 };
 use crate::interrupt;
 use crate::output::{Output, human::size};
@@ -39,6 +43,7 @@ pub fn run(ctx: &Context<'_>, command: &IosCommand, out: &mut Output) -> u8 {
     match command {
         IosCommand::List => list(ctx.global.offline, out),
         IosCommand::Use(args) => use_runtime(args, ctx.global.offline, out),
+        IosCommand::Remove(args) => remove(args, out),
         IosCommand::Doctor(args) => doctor(ctx, args, out),
         IosCommand::Simulator(command) => super::device::simulator(command, out),
     }
@@ -177,14 +182,22 @@ fn list(offline: bool, out: &mut Output) -> u8 {
     SUCCESS
 }
 
-fn use_runtime(args: &IosUseArgs, offline: bool, out: &mut Output) -> u8 {
-    let Some(wanted) = ios::version(&args.runtime) else {
-        return out.failure_next(
+/// `given` as a runtime version, or the failure of one that is not.
+fn wanted(given: &str, out: &mut Output) -> Result<String, u8> {
+    ios::version(given).ok_or_else(|| {
+        out.failure_next(
             IOS_RUNTIME_INVALID,
-            &format!("`{}` is not an iOS runtime version", args.runtime),
+            &format!("`{given}` is not an iOS runtime version"),
             &[],
             &["viso ios list".to_owned()],
-        );
+        )
+    })
+}
+
+fn use_runtime(args: &IosUseArgs, offline: bool, out: &mut Output) -> u8 {
+    let wanted = match wanted(&args.runtime, out) {
+        Ok(wanted) => wanted,
+        Err(code) => return code,
     };
     let Some(home) = Home::current() else {
         return no_home(out);
@@ -261,6 +274,165 @@ fn use_runtime(args: &IosUseArgs, offline: bool, out: &mut Output) -> u8 {
                 runtime.version,
                 runtime.build
             )
+        },
+    );
+    SUCCESS
+}
+
+fn remove(args: &IosRemoveArgs, out: &mut Output) -> u8 {
+    let wanted = match wanted(&args.runtime, out) {
+        Ok(wanted) => wanted,
+        Err(code) => return code,
+    };
+    let Some(home) = Home::current() else {
+        return no_home(out);
+    };
+    let runtimes = match installed(out) {
+        Ok(runtimes) => runtimes,
+        Err(code) => return code,
+    };
+    // An unusable runtime is removed as readily as a usable one.
+    let Some(runtime) = runtimes.iter().find(|r| ios::names(&wanted, &r.version)) else {
+        return out.failure_next(
+            IOS_RUNTIME_NOT_INSTALLED,
+            &format!("no iOS {wanted} Simulator runtime is installed"),
+            &[],
+            &["viso ios list".to_owned()],
+        );
+    };
+    let images = match ios::images() {
+        Ok(images) => images,
+        Err(why) => {
+            return out.failure_next(
+                ENV_XCODE,
+                &format!("cannot list the Simulator runtime images: {why}"),
+                &[],
+                &["viso ios doctor".to_owned()],
+            );
+        }
+    };
+    let Some(image) = ios::image_of(&images, runtime).filter(|image| image.deletable) else {
+        return out.failure(
+            IOS_RUNTIME_BUNDLED,
+            &format!(
+                "iOS {} ({}) is not a runtime image `simctl` can delete; it goes with the Xcode it came with",
+                runtime.version, runtime.build
+            ),
+            &[],
+        );
+    };
+    // The profiles whose simulator is made on this runtime.
+    let users: Vec<String> = DeviceStore::home()
+        .map(|store| store.list(Platform::Ios))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|profile| profile.system == runtime.identifier)
+        .map(|profile| profile.id)
+        .collect();
+    if !users.is_empty() && !args.force {
+        return out.failure_next(
+            IOS_RUNTIME_IN_USE,
+            &format!(
+                "simulator profile{} {} run{} iOS {}",
+                if users.len() == 1 { "" } else { "s" },
+                users.join(", "),
+                if users.len() == 1 { "s" } else { "" },
+                runtime.version
+            ),
+            &["pass `--force` to remove it anyway; those profiles will not boot".to_owned()],
+            &users
+                .iter()
+                .map(|id| format!("viso ios simulator rm {id}"))
+                .collect::<Vec<_>>(),
+        );
+    }
+    out.step(
+        "delete",
+        &format!("deleting the iOS {} runtime image", runtime.version),
+    );
+    if let Err(why) = ios::delete(image) {
+        return out.failure(
+            ENV_INSTALL,
+            &format!("cannot delete iOS {}: {why}", runtime.version),
+            &[],
+        );
+    }
+    // A default the removed runtime alone answered gives way to the newest
+    // usable runtime left.
+    let left: Vec<Runtime> = runtimes.iter().filter(|r| *r != runtime).cloned().collect();
+    let previous = home.default_runtime();
+    let was_default = previous
+        .as_deref()
+        .is_some_and(|d| ios::find(&runtimes, d) == Some(runtime) && ios::find(&left, d).is_none());
+    let default = if was_default {
+        let next = left.iter().find(|r| r.usable()).map(|r| r.version.clone());
+        let recorded = match &next {
+            Some(next) => home.set_default_runtime(next),
+            None => home.clear_default_runtime(),
+        };
+        if let Err(error) = recorded {
+            return out.failure(
+                ENV_INSTALL,
+                &format!("cannot record the default runtime: {error}"),
+                &[],
+            );
+        }
+        next
+    } else {
+        previous
+    };
+    out.result(
+        |w| {
+            w.begin_object();
+            w.name("runtime");
+            w.string(&wanted);
+            w.name("version");
+            w.string(&runtime.version);
+            w.name("build");
+            w.string(&runtime.build);
+            w.name("identifier");
+            w.string(&runtime.identifier);
+            w.name("image");
+            w.string(&image.id);
+            w.name("freed_bytes");
+            w.uint(image.bytes);
+            w.name("default");
+            match &default {
+                Some(version) => w.string(version),
+                None => w.null(),
+            }
+            w.name("profiles");
+            w.begin_array();
+            for id in &users {
+                w.string(id);
+            }
+            w.end_array();
+            w.end_object();
+        },
+        || {
+            let mut text = format!(
+                "removed iOS {} ({}): {} freed\n",
+                runtime.version,
+                runtime.build,
+                size(image.bytes)
+            );
+            if was_default {
+                text.push_str(&match &default {
+                    Some(version) => format!("the default is iOS {version} now\n"),
+                    None => {
+                        "no runtime is the default now; `viso ios use <version>` chooses one\n"
+                            .to_owned()
+                    }
+                });
+            }
+            if !users.is_empty() {
+                text.push_str(&format!(
+                    "note: {} will not boot until the runtime is installed again (`viso ios use {} --download`)\n",
+                    users.join(", "),
+                    runtime.version
+                ));
+            }
+            text
         },
     );
     SUCCESS

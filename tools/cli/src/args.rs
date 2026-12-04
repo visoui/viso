@@ -607,6 +607,17 @@ pub struct IosUseArgs {
     pub download: bool,
 }
 
+/// What `viso ios rm` deletes.
+#[derive(Debug, Args)]
+pub struct IosRemoveArgs {
+    /// The runtime version, as `viso ios list` names it: `26.3`, `iOS 27.0`;
+    /// the newest installed runtime it names.
+    pub runtime: String,
+    /// Remove it even while simulator profiles run it.
+    #[arg(long)]
+    pub force: bool,
+}
+
 /// What `viso android doctor` / `viso ios doctor` may fix.
 #[derive(Debug, Args)]
 pub struct PlatformDoctorArgs {
@@ -639,6 +650,9 @@ pub enum IosCommand {
     /// Make a Simulator runtime the default, having Xcode install it first
     /// when it is not.
     Use(IosUseArgs),
+    /// Delete an installed Simulator runtime's disk image.
+    #[command(name = "rm")]
+    Remove(IosRemoveArgs),
     /// Check Xcode, its license, the Simulator runtime and the profiles.
     Doctor(PlatformDoctorArgs),
     /// The simulator profiles.
@@ -1559,6 +1573,7 @@ impl Command {
             },
             Command::Ios(IosCommand::List) => "ios list",
             Command::Ios(IosCommand::Use(_)) => "ios use",
+            Command::Ios(IosCommand::Remove(_)) => "ios rm",
             Command::Ios(IosCommand::Doctor(_)) => "ios doctor",
             Command::Ios(IosCommand::Simulator(command)) => match command {
                 SimulatorCommand::List => "ios simulator list",

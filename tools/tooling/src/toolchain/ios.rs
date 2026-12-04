@@ -4,7 +4,8 @@
 //! this machine's default in `~/.viso/ios/config.toml`.
 //!
 //! A runtime is installed only through Xcode's own mechanism,
-//! `xcodebuild -downloadPlatform iOS`; Viso orchestrates it, reports its
+//! `xcodebuild -downloadPlatform iOS`, and removed only through
+//! `simctl runtime delete`; Viso orchestrates them, reports the download's
 //! progress and checks the runtime is there afterwards, and never touches
 //! Xcode itself.
 
@@ -56,6 +57,15 @@ impl Home {
         let mut doc = self.document();
         doc["runtime"] = value(version);
         fs::create_dir_all(&self.root)?;
+        crate::atomic::write(&self.config(), doc.to_string().as_bytes())
+    }
+
+    /// Forgets the default, keeping the rest of the file.
+    pub fn clear_default_runtime(&self) -> io::Result<()> {
+        let mut doc = self.document();
+        if doc.remove("runtime").is_none() {
+            return Ok(());
+        }
         crate::atomic::write(&self.config(), doc.to_string().as_bytes())
     }
 }
@@ -140,6 +150,64 @@ fn parse_runtimes(text: &str) -> Result<Vec<Runtime>, String> {
         .collect();
     runtimes.sort_by_key(|r| std::cmp::Reverse(version_key(&r.version)));
     Ok(runtimes)
+}
+
+/// A runtime's disk image, as `simctl runtime list` shows it: what deleting
+/// the runtime deletes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// The UUID `simctl runtime delete` takes.
+    pub id: String,
+    /// The identifier of the runtime it holds.
+    pub runtime: String,
+    pub build: String,
+    pub bytes: u64,
+    /// Whether `simctl` may delete it.
+    pub deletable: bool,
+}
+
+/// The runtime disk images installed.
+pub fn images() -> Result<Vec<Image>, String> {
+    parse_images(&capture(simctl().args(["runtime", "list", "-j"]))?)
+}
+
+fn parse_images(text: &str) -> Result<Vec<Image>, String> {
+    let json = JsonValue::parse(text).map_err(|e| format!("`simctl` wrote no JSON: {e}"))?;
+    let JsonValue::Object(images) = json else {
+        return Err("`simctl runtime list` wrote no object".to_owned());
+    };
+    let field = |value: &JsonValue, name: &str| {
+        value
+            .get(name)
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    Ok(images
+        .iter()
+        .map(|(id, image)| Image {
+            id: id.clone(),
+            runtime: field(image, "runtimeIdentifier"),
+            build: field(image, "build"),
+            bytes: image
+                .get("sizeBytes")
+                .and_then(JsonValue::as_f64)
+                .map_or(0, |bytes| bytes as u64),
+            deletable: image.get("deletable").and_then(JsonValue::as_bool) == Some(true),
+        })
+        .collect())
+}
+
+/// The image holding `runtime`; none for a runtime bundled with Xcode.
+pub fn image_of<'a>(images: &'a [Image], runtime: &Runtime) -> Option<&'a Image> {
+    images
+        .iter()
+        .find(|i| i.runtime == runtime.identifier && i.build == runtime.build)
+}
+
+/// Deletes `image`, shutting down the simulators booted on it first.
+pub fn delete(image: &Image) -> Result<(), String> {
+    capture(simctl().args(["runtime", "delete", &image.id])).map(drop)
 }
 
 /// The runtime version Xcode's iOS SDK pairs with, which
@@ -267,6 +335,24 @@ mod tests {
     }
 
     #[test]
+    fn a_runtime_is_deleted_through_its_disk_image() {
+        let text = r#"{
+            "0D5E": {"build":"23D8133","deletable":true,"runtimeIdentifier":"com.apple.CoreSimulator.SimRuntime.iOS-26-3","sizeBytes":8393503393},
+            "735E": {"build":"22G86","deletable":false,"runtimeIdentifier":"com.apple.CoreSimulator.SimRuntime.iOS-18-6"}
+        }"#;
+        let images = parse_images(text).unwrap();
+        let runtimes = parse_runtimes(LIST).unwrap();
+        let image = image_of(&images, &runtimes[1]).unwrap();
+        assert_eq!(
+            (image.id.as_str(), image.bytes, image.deletable),
+            ("0D5E", 8_393_503_393, true)
+        );
+        assert!(!image_of(&images, &runtimes[2]).unwrap().deletable);
+        assert_eq!(image_of(&images, &runtimes[0]), None, "a bundled runtime");
+        assert!(parse_images("[]").is_err());
+    }
+
+    #[test]
     fn a_wanted_version_names_its_runtimes() {
         assert_eq!(version("iOS 26.3").as_deref(), Some("26.3"));
         assert_eq!(version("27").as_deref(), Some("27"));
@@ -308,6 +394,10 @@ mod tests {
         assert!(text.contains("device = \"iphone\""), "{text}");
         let runtimes = parse_runtimes(LIST).unwrap();
         assert_eq!(chosen(&runtimes, Some(&home)).unwrap().version, "18.6");
+        home.clear_default_runtime().unwrap();
+        assert_eq!(home.default_runtime(), None);
+        let text = fs::read_to_string(dir.join("config.toml")).unwrap();
+        assert!(text.contains("device = \"iphone\""), "{text}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -328,6 +328,9 @@ ANDROID_API_IN_USE            An emulator profile runs the Android API level bei
 ANDROID_ADB_FAILED            `adb` reported a failure.
 IOS_RUNTIME_INVALID           The iOS runtime given is not a version.
 IOS_RUNTIME_MISSING           The iOS runtime is not installed, and installing it was not asked for.
+IOS_RUNTIME_NOT_INSTALLED     No installed iOS Simulator runtime has the version given.
+IOS_RUNTIME_IN_USE            A simulator profile runs the iOS runtime being removed.
+IOS_RUNTIME_BUNDLED           The iOS runtime is not a disk image `simctl` can delete.
 INSPECT_SELECTOR              The selector `viso inspect query` is given does not parse.
 INSPECT_UNSUPPORTED           The app's inspector does not tell what was asked.
 INSPECT_LINT                  `viso inspect lint` found something a user would stumble on.
