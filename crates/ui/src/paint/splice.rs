@@ -15,10 +15,14 @@
 //! does not visit is read. A frame whose edits all keep their length and
 //! kinds is a patch.
 //!
+//! A node starting or ending a fade gains or loses the fade's `Layer` before
+//! its own drawables and its `LayerEnd` after its children, what it holds
+//! staying where it was.
+//!
 //! What would renumber the transform table or the deferred overlays — a
 //! transform root or an overlay entering or leaving — is not spliced: the
-//! store paints whole then, as it does when a transform root, a fade or an
-//! overlay starts or stops.
+//! store paints whole then, as it does when a transform root or an overlay
+//! starts or stops.
 
 use viso_render::{LayerClip, Primitive, Splice, TransformSlot};
 
@@ -104,6 +108,13 @@ impl Record {
     #[inline]
     fn slot(&self) -> Option<u32> {
         (self.slot != u32::MAX).then_some(self.slot)
+    }
+
+    /// It with `flag` turned over.
+    #[inline]
+    fn toggled(mut self, flag: u16) -> Record {
+        self.len ^= u32::from(flag) << FLAGS;
+        self
     }
 }
 
@@ -225,6 +236,8 @@ struct Open {
     own: u32,
     len: u32,
     diff: Option<Diff>,
+    /// It starts fading (`true`) or stops.
+    refade: Option<bool>,
 }
 
 /// A children diff under way: the next child to place, and how far into the
@@ -807,7 +820,7 @@ impl Walk<'_> {
             };
             if !paints(store, node)
                 || !holds(store, node, &record)
-                || self.own(node, &record).is_none()
+                || self.own(node, &record, None).is_none()
                 || self.ring(node, &record).is_none()
                 || self.delta != 0
             {
@@ -820,11 +833,20 @@ impl Walk<'_> {
     /// Visit a node still where the last paint emitted it.
     fn open(&mut self, item: &Item) -> Option<()> {
         let (store, node, record) = (self.store, item.node, item.record);
-        if !holds(store, node, &record) {
+        // A plain fade starting or ending: the rest of its span holds.
+        let refade = ((store.opacity(node) < 1.0) != record.has(Span::FADED)
+            && !record.has(Span::RASTER)
+            && !record.has(Span::TILT))
+        .then(|| !record.has(Span::FADED));
+        let now = match refade {
+            Some(_) => record.toggled(Span::FADED),
+            None => record,
+        };
+        if !holds(store, node, &now) || refade.is_some() && item.bits & OWN == 0 {
             return None;
         }
         let (own, len) = if item.bits & OWN != 0 {
-            self.own(node, &record)?
+            self.own(node, &record, refade)?
         } else {
             (self.moved(record.own), record.len())
         };
@@ -879,6 +901,7 @@ impl Walk<'_> {
             own,
             len,
             diff,
+            refade,
         });
         Some(())
     }
@@ -894,16 +917,33 @@ impl Walk<'_> {
             }
         }
         let record = open.record;
+        // A fade's end closes its layers, before the focus ring.
+        if let Some(starts) = open.refade {
+            let ring = match record.has(Span::RING) {
+                true => self.store.focus_ring_style().primitives(),
+                false => 0,
+            };
+            let at = record.end - u32::from(record.has(Span::ROOT)) - ring;
+            if starts {
+                self.insert(at, Primitive::LayerEnd)?;
+            } else {
+                self.edit(at - 1, 1, self.s.fresh.len())?;
+            }
+        }
         // Its focus ring follows its children, so it is rewritten after them.
         if self.s.marks[open.node.index() as usize] & OWN != 0 {
             self.ring(open.node, &record)?;
         }
         let end = self.moved(record.end);
+        let now = match open.refade {
+            Some(_) => record.toggled(Span::FADED),
+            None => record,
+        };
         self.s.updates.push((
             open.node.index(),
             Record {
                 own: open.own,
-                len: open.len | record.len & !LEN,
+                len: open.len | now.len & !LEN,
                 end,
                 epoch: self.stream.writing,
                 ..record
@@ -914,8 +954,9 @@ impl Walk<'_> {
 
     /// Re-emit `node`'s own drawables over the run `record` gives them, and
     /// rewrite the layers it clips: its fade over its reach and its clip over
-    /// its box, rounded by its corners. Returns where its drawables land, and how many.
-    fn own(&mut self, node: NodeId, record: &Record) -> Option<(u32, u32)> {
+    /// its box, rounded by its corners; a fade that `refade`s starts (`true`)
+    /// or ends there. Returns where its drawables land, and how many.
+    fn own(&mut self, node: NodeId, record: &Record, refade: Option<bool>) -> Option<(u32, u32)> {
         let store = self.store;
         let shift = self.painted(record.slot())?;
         let world = store.snap_box(store.bounds(node).translate(shift));
@@ -948,7 +989,21 @@ impl Walk<'_> {
             }
         }
         let program = usize::from(record.has(Span::PROGRAM));
-        if record.has(Span::FADED) {
+        // A fade's layer opens just before its program's, or its drawables.
+        let lead = record.own - 2 * program as u32;
+        if let Some(starts) = refade {
+            if starts {
+                let layer = LayerClip {
+                    clip: fade_clip(store, node, shift, world),
+                    opacity: store.opacity(node),
+                    blur_sigma: 0.0,
+                    backdrop_sigma: 0.0,
+                };
+                self.insert(lead, Primitive::Layer(layer))?;
+            } else {
+                self.edit(lead.checked_sub(1)?, 1, self.s.fresh.len())?;
+            }
+        } else if record.has(Span::FADED) {
             let raster = usize::from(record.has(Span::RASTER));
             let tilt = usize::from(record.has(Span::TILT));
             let at = own.checked_sub(1 + raster + tilt + 2 * program)?;
@@ -1319,6 +1374,13 @@ impl Walk<'_> {
         self.edit(diff.cursor, 0, from)
     }
 
+    /// Put `with` in before the old primitive at `at`.
+    fn insert(&mut self, at: u32, with: Primitive) -> Option<()> {
+        let from = self.s.fresh.len();
+        self.s.fresh.push(with);
+        self.edit(at, 0, from)
+    }
+
     /// Replace the old primitive at `at` with `with`.
     fn replace(&mut self, at: u32, with: Primitive) -> Option<()> {
         let from = self.s.fresh.len();
@@ -1626,11 +1688,12 @@ mod tests {
             changes(seed, FRAMES);
             BLIND.set(false);
         }
-        // The rest start or stop a fade or a turn, or move a transform root
-        // or an overlay in or out; a frame that set what was there paints nothing.
+        // The rest start or stop a turn or a picture, or move a transform
+        // root or an overlay in or out; a frame that set what was there
+        // paints nothing.
         let whole = SEEDS as u32 * FRAMES - spliced - patched - idle;
         assert!(
-            spliced > 2800 && patched > 2000 && whole < 1100,
+            spliced > 3000 && patched > 2100 && whole < 760,
             "{spliced} spliced, {patched} patched, {whole} whole"
         );
     }

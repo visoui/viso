@@ -3191,11 +3191,83 @@ mod tests {
         assert!(matches!(out[at], Primitive::Layer(l) if l.opacity == 0.8));
         store.clear_dirty();
 
-        // Opaque again, the node stops fading: another stream.
+        // Opaque again, the node stops fading: its layer goes.
+        let before = out.len();
         store.set_opacity(cards[1], 1.0);
+        assert_eq!(store.repaint_dirty(root, &mut out), Painted::Spliced(0));
+        assert_eq!(out, whole(&store, root));
+        assert_eq!(out.len(), before - 2);
+    }
+
+    #[test]
+    fn a_fade_starting_or_ending_splices_its_layer_round_what_it_holds() {
+        use crate::component::Painted;
+        use std::sync::Arc;
+        use viso_render::{BrushLayout, BrushProgram};
+        let mut store = NodeStore::new();
+        let (root, _, cards, _) = cards(&mut store, 4);
+        // A card that clips its children, and one drawn through a program.
+        store.set_clip(cards[1], true);
+        let program = Arc::new(BrushProgram {
+            name: "Hook".into(),
+            layout: BrushLayout {
+                stride: 16,
+                rect_pos: 0,
+                rect_size: 8,
+                uniform_size: 16,
+                viewport_size: 0,
+                time: None,
+                textures: Vec::new(),
+                samplers: Vec::new(),
+                vertex_textures: false,
+                params: Vec::new(),
+            },
+            code: Vec::new(),
+        });
+        store.set_paint_program(cards[2], &program, Arc::from(vec![1u8; 16]));
+        let mut out = Vec::new();
+        store.repaint(root, &mut out);
+        store.clear_dirty();
+        let opens = |out: &[Primitive]| {
+            out.iter()
+                .filter(|p| matches!(p, Primitive::Layer(_)))
+                .count()
+        };
+        for &card in &cards[..3] {
+            let (before, layers) = (out.len(), opens(&out));
+            store.set_opacity(card, 0.5);
+            assert_eq!(store.repaint_dirty(root, &mut out), Painted::Spliced(2));
+            assert_eq!(out, whole(&store, root), "what a whole paint emits");
+            assert_eq!((out.len(), opens(&out)), (before + 2, layers + 1));
+            store.clear_dirty();
+            // Its steps retint the layer; the cards after it moved, and a
+            // change there lands where they are now.
+            store.set_opacity(card, 0.7);
+            store.set_fill(cards[3], Rgba { g: 0.5, ..RED });
+            assert!(matches!(
+                store.repaint_dirty(root, &mut out),
+                Painted::Patched(_)
+            ));
+            assert_eq!(out, whole(&store, root));
+            store.clear_dirty();
+            store.set_opacity(card, 1.0);
+            assert_eq!(store.repaint_dirty(root, &mut out), Painted::Spliced(0));
+            assert_eq!(out, whole(&store, root));
+            assert_eq!(out.len(), before);
+            store.clear_dirty();
+        }
+        // Two fades at once, one starting as the other ends.
+        store.set_opacity(cards[0], 0.4);
         assert!(matches!(
             store.repaint_dirty(root, &mut out),
-            Painted::Whole(_)
+            Painted::Spliced(_)
+        ));
+        store.clear_dirty();
+        store.set_opacity(cards[0], 1.0);
+        store.set_opacity(cards[3], 0.4);
+        assert!(matches!(
+            store.repaint_dirty(root, &mut out),
+            Painted::Spliced(_)
         ));
         assert_eq!(out, whole(&store, root));
     }
@@ -3238,21 +3310,12 @@ mod tests {
     }
 
     #[test]
-    fn a_fade_an_overlay_or_a_transform_root_starting_paints_whole() {
+    fn an_overlay_or_a_transform_root_starting_paints_whole() {
         use crate::component::Painted;
         let mut store = NodeStore::new();
         let (root, _, cards, _) = cards(&mut store, 4);
         let mut out = Vec::new();
         store.repaint(root, &mut out);
-        store.clear_dirty();
-
-        // A fade opens a layer.
-        store.set_opacity(cards[0], 0.5);
-        assert!(matches!(
-            store.repaint_dirty(root, &mut out),
-            Painted::Whole(_)
-        ));
-        assert_eq!(out, whole(&store, root));
         store.clear_dirty();
 
         // An overlay paints elsewhere in the stream.

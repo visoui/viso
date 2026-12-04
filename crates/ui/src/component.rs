@@ -5526,14 +5526,10 @@ impl NodeStore {
         };
         let slot = &mut self.opacity[self.arena.slot(id)];
         if *slot != opacity {
-            // A node that keeps fading through its layer only re-tints it; one
-            // that starts or stops fading paints another stream, and one that
-            // shows or hides enters or leaves its parent's.
-            let layered = |o: f32| o > 0.0 && o < 1.0;
+            // A node that fades re-tints its layer, or opens or closes it
+            // round its span; one that shows or hides enters or leaves its
+            // parent's.
             let shown = (*slot > 0.0) != (opacity > 0.0);
-            if layered(*slot) != layered(opacity) {
-                self.repaint_pending = true;
-            }
             *slot = opacity;
             if shown {
                 self.relinked(id);
@@ -7523,9 +7519,8 @@ impl NodeStore {
     /// result is spliced into `out`. When every rewritten primitive keeps its
     /// place and kind the frame is [`Painted::Patched`], the positions at
     /// [`patched`](Self::patched); otherwise [`Painted::Spliced`], the runs
-    /// at [`splices`](Self::splices). A frame where a transform root, a fade
-    /// or an overlay starts or stops, or a transform root or an overlay enters
-    /// or leaves, re-emits the whole tree. A `TRANSFORM` mark alone does
+    /// at [`splices`](Self::splices). A frame where a transform root or an
+    /// overlay starts or stops, enters or leaves, re-emits the whole tree. A `TRANSFORM` mark alone does
     /// nothing here: its roots move through
     /// [`update_transforms`](Self::update_transforms) and the renderer shifts
     /// their retained draws.
