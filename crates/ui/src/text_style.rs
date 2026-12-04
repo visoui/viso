@@ -106,7 +106,9 @@ pub struct TextStyle {
 
 /// A line round a text's glyphs, drawn under them: a halo that keeps it
 /// legible over whatever lies behind it. Its rim is antialiased; color
-/// glyphs are outlined round their silhouette.
+/// glyphs are outlined round their silhouette. A translucent color fades the
+/// outline as one, in a layer of its own: where many texts show, an opaque
+/// one costs less.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextOutline {
     /// How far it reaches past the glyphs' edge, in dp.

@@ -125,7 +125,7 @@ const STREETS: Palette = Palette {
     label: Color::hex(0x1f2328),
     label_minor: Color::hex(0x5c6168),
     label_faint: Color::hex(0x8b9097),
-    halo: Color::rgba(255, 255, 255, 0.92),
+    halo: Color::WHITE,
     shield: (
         Color::hex(0xffffff),
         Color::hex(0xc9c0b4),
@@ -170,7 +170,7 @@ const LIGHT: Palette = Palette {
     label: Color::hex(0x5f636a),
     label_minor: Color::hex(0x868a91),
     label_faint: Color::hex(0xa2a6ac),
-    halo: Color::rgba(255, 255, 255, 0.92),
+    halo: Color::WHITE,
     shield: (
         Color::hex(0xffffff),
         Color::hex(0xd8d8d4),
@@ -215,7 +215,7 @@ const DARK: Palette = Palette {
     label: Color::hex(0xdfe3ea),
     label_minor: Color::hex(0xa4abb7),
     label_faint: Color::hex(0x7b8391),
-    halo: Color::rgba(27, 31, 39, 0.92),
+    halo: Color::hex(0x1b1f27),
     shield: (
         Color::hex(0x2c323d),
         Color::hex(0x454d5b),
@@ -761,7 +761,7 @@ fn labels(s: &mut Style, p: &Palette) {
         p.water_label,
         p,
     );
-    water.halo = Prop::Const(p.water.alpha(0.7));
+    water.halo = Prop::Const(p.water);
     water.letter_spacing = 0.04;
     water.rank = Some("way_area".into());
     water.larger_first = true;

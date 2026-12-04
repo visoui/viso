@@ -92,7 +92,7 @@ impl Palette {
         label: Color::hex(0x2b2b2b),
         label_minor: Color::hex(0x5d5a56),
         water_label: Color::hex(0x3d6e8a),
-        halo: Color::rgba(255, 255, 255, 0.9),
+        halo: Color::WHITE,
         poi: Color::hex(0x7a6f66),
         dark: false,
     };
@@ -130,7 +130,7 @@ impl Palette {
         label: Color::hex(0xe4e1dc),
         label_minor: Color::hex(0xa9a59f),
         water_label: Color::hex(0x7fa9c6),
-        halo: Color::rgba(20, 22, 25, 0.9),
+        halo: Color::hex(0x141619),
         poi: Color::hex(0xa59a8f),
         dark: true,
     };

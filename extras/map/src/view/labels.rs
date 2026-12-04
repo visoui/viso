@@ -2,8 +2,8 @@
 //! place, decided in a pass bounded in time as the camera moves and once it
 //! rests, and the nodes that show them over the map.
 //!
-//! A label is a sizeless node in the overlay holding its text (over a halo
-//! of offset copies, on a shield when it has one) and its icon, centered
+//! A label is a sizeless node in the overlay holding its text (outlined in
+//! its halo, or on a shield when it has one) and its icon, centered
 //! on its place. A label along a line whose text allows it bends with the
 //! line: each cluster of its text is a node of its own, set on the line as
 //! the view shows it and turned with it, the run kept reading upright; it
@@ -34,7 +34,7 @@ use viso_ui::text_warp::TextWarp;
 use viso_ui::{
     AbsoluteInsets, AbsoluteStyle, Alignment2D, BoxStyle, BuildCx, DirtyClass, FontSize, Inset,
     Instant, LeafStyle, Length, NodeId, Placement, Sizing, Span, StackStyle, StructureCx,
-    TextRequest, TextStyle, Vec2,
+    TextOutline, TextRequest, TextStyle, Vec2,
 };
 
 use super::tilted::Lift;
@@ -73,16 +73,13 @@ const FARTHEST: f64 = 0.45;
 /// How many applies a cluster's leaf may wait to be shaped before its
 /// width is estimated instead.
 const MEASURE_WAIT: u32 = 120;
-/// The share of the halo's width its offset copies sit out by.
-const HALO_REACH: f32 = 0.75;
 
-/// A glyph of a bent label: its node (none for a space) and the runs of
-/// text in it that turn, where its middle sits from the run's start and
-/// how wide it is, in points, and where it was put and how it was turned,
-/// to skip writes.
+/// A glyph of a bent label: its node and the run of text in it that turns
+/// (none for a space), where its middle sits from the run's start and how
+/// wide it is, in points, and where it was put and how it was turned, to
+/// skip writes.
 struct Glyph {
-    node: Option<NodeId>,
-    runs: Vec<NodeId>,
+    node: Option<(NodeId, NodeId)>,
     middle: f64,
     advance: f64,
     put: [f32; 2],
@@ -113,8 +110,9 @@ struct Shown {
     meters: f64,
     angle: Option<f32>,
     curve: Option<Bent>,
-    /// Its runs of text, turned with a straight line it runs along.
-    runs: Vec<NodeId>,
+    /// Its run of text, turned with a straight line it runs along; none
+    /// when it bends.
+    run: Option<NodeId>,
     /// The group it fades with.
     group: NodeId,
     /// Whether it is to show (`1`) or fade out (`0`).
@@ -335,12 +333,10 @@ fn pin(s: &mut StructureCx<'_>, node: NodeId, at: [f32; 2], rtl: bool) {
     );
 }
 
-/// Turns each of `runs` by `angle` about its middle.
-fn turn_runs(s: &mut StructureCx<'_>, runs: &[NodeId], angle: f32) {
+/// Turns `run` by `angle` about its middle.
+fn turn_run(s: &mut StructureCx<'_>, run: NodeId, angle: f32) {
     let warp = (angle != 0.0).then_some(TextWarp::Turn(angle));
-    for &run in runs {
-        s.store.set_text_warp(run, warp.clone());
-    }
+    s.store.set_text_warp(run, warp);
 }
 
 /// The upright screen angle of a label running at `angle` (radians in the
@@ -530,8 +526,13 @@ fn rgba(c: [f32; 4]) -> Rgba {
     Rgba::new(c[0], c[1], c[2], c[3])
 }
 
-/// One run of `text` in `l`'s look, in `color`.
-fn text_leaf(cx: &mut BuildCx<'_>, l: &TileLabel, text: &str, color: [f32; 4]) -> NodeId {
+/// One run of `text` in `l`'s look, with `outline` round it.
+fn text_leaf(
+    cx: &mut BuildCx<'_>,
+    l: &TileLabel,
+    text: &str,
+    outline: Option<TextOutline>,
+) -> NodeId {
     let leaf = cx.leaf(LeafStyle {
         size: Sizing {
             width: Length::Fit,
@@ -544,11 +545,12 @@ fn text_leaf(cx: &mut BuildCx<'_>, l: &TileLabel, text: &str, color: [f32; 4]) -
         TextRequest {
             text: text.to_owned(),
             font_size: FontSize::Fixed(l.size),
-            color: rgba(color),
+            color: rgba(l.color),
             soft_wrap: false,
             locale: l.lang.as_deref().map(str::to_owned),
             style: TextStyle {
                 weight: weight(l.weight),
+                outline,
                 ..TextStyle::default()
             },
             spans: Vec::new(),
@@ -576,18 +578,18 @@ fn shifted(cx: &mut BuildCx<'_>, by: [f32; 2], content: impl FnOnce(&mut BuildCx
     );
 }
 
-/// `text` in `l`'s look over its halo of offset copies, all centered,
-/// each run pushed to `runs`.
-fn inked(cx: &mut BuildCx<'_>, l: &TileLabel, text: &str, runs: &mut Vec<NodeId>) {
-    let hw = l.halo_width * HALO_REACH;
-    if hw > 0.0 && l.halo[3] > 0.0 && l.shield.is_none() {
-        for by in [[-hw, -hw], [hw, -hw], [-hw, hw], [hw, hw]] {
-            shifted(cx, by, |cx| {
-                runs.push(text_leaf(cx, l, text, l.halo));
-            });
-        }
-    }
-    runs.push(text_leaf(cx, l, text, l.color));
+/// `text` in `l`'s look, outlined in its halo unless it sits on a shield.
+fn inked(cx: &mut BuildCx<'_>, l: &TileLabel, text: &str) -> NodeId {
+    let outline = TextOutline {
+        width: l.halo_width,
+        color: rgba(l.halo),
+    };
+    text_leaf(
+        cx,
+        l,
+        text,
+        (outline.shows() && l.shield.is_none()).then_some(outline),
+    )
 }
 
 /// A sizeless stack centering what it holds on its origin.
@@ -777,7 +779,7 @@ impl Labels {
                     }
                     let parent = self.measuring_parent(s);
                     let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, parent);
-                    let leaf = text_leaf(&mut cx, l, text, l.color);
+                    let leaf = text_leaf(&mut cx, l, text, None);
                     let estimate = if text.trim().is_empty() {
                         l.size * 0.27
                     } else {
@@ -1013,7 +1015,7 @@ impl Labels {
             let group = *ins.get_or_insert_with(|| self.new_group(s, 0.0, 1.0));
             let (slot, ref built) = tiles[c.tile as usize];
             let l = &built.labels[c.index as usize];
-            let (node, curve, runs) = match &l.curve {
+            let (node, curve, run) = match &l.curve {
                 Some(curve) => {
                     let (node, glyphs, width) = self.build_bent(s, group, l, curve);
                     let mut b = Bent {
@@ -1025,11 +1027,11 @@ impl Labels {
                         laid: None,
                     };
                     set_points(&mut b, slot, curve, w, lift);
-                    (node, Some(b), Vec::new())
+                    (node, Some(b), None)
                 }
                 None => {
-                    let (node, runs) = self.build(s, group, l);
-                    (node, None, runs)
+                    let (node, run) = self.build(s, group, l);
+                    (node, None, Some(run))
                 }
             };
             if let Some(g) = self.groups.iter_mut().find(|g| g.node == group) {
@@ -1043,7 +1045,7 @@ impl Labels {
                 meters: m,
                 angle: l.angle,
                 curve,
-                runs,
+                run,
                 group,
                 target: 1.0,
                 put: None,
@@ -1102,20 +1104,15 @@ impl Labels {
         }
     }
 
-    /// A node showing `l` in `group`, centered on its origin, and its runs
+    /// A node showing `l` in `group`, centered on its origin, and its run
     /// of text.
-    fn build(
-        &mut self,
-        s: &mut StructureCx<'_>,
-        group: NodeId,
-        l: &TileLabel,
-    ) -> (NodeId, Vec<NodeId>) {
+    fn build(&mut self, s: &mut StructureCx<'_>, group: NodeId, l: &TileLabel) -> (NodeId, NodeId) {
         let icon = l.icon.as_ref().and_then(|i| {
             self.icons
                 .drawing(&i.name, i.color, i.size, &mut self.builder)
                 .map(|d| (d, i.size))
         });
-        let mut runs = Vec::new();
+        let mut run = None;
         let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, group);
         let wrapper = cx.stack(sizeless(), |cx| {
             if let Some((drawing, side)) = &icon {
@@ -1146,10 +1143,10 @@ impl Labels {
                 .as_ref()
                 .map_or(0.0, |(_, side)| side / 2.0 + l.size * 0.65 + 1.0);
             shifted(cx, [0.0, down], |cx| {
-                cx.stack(style, |cx| inked(cx, l, &l.text, &mut runs));
+                cx.stack(style, |cx| run = Some(inked(cx, l, &l.text)));
             });
         });
-        (wrapper.id(), runs)
+        (wrapper.id(), run.expect("a label holds its text"))
     }
 
     /// A node of `l` bending along `curve`: a sizeless one at its middle
@@ -1177,14 +1174,13 @@ impl Labels {
                         || f64::from(estimate_width(text, l.size)),
                         |&w| f64::from(w),
                     );
-                    let mut runs = Vec::new();
                     let node = (!text.trim().is_empty()).then(|| {
-                        cx.stack(sizeless(), |cx| inked(cx, l, text, &mut runs))
-                            .id()
+                        let mut run = None;
+                        let node = cx.stack(sizeless(), |cx| run = Some(inked(cx, l, text)));
+                        (node.id(), run.expect("a glyph holds its text"))
                     });
                     glyphs.push(Glyph {
                         node,
-                        runs,
                         middle: pen + advance / 2.0,
                         advance,
                         put: [f32::NAN; 2],
@@ -1264,7 +1260,7 @@ impl Labels {
                     &mut self.places,
                 );
                 for (g, place) in b.glyphs.iter_mut().zip(&self.places) {
-                    let Some(node) = g.node else {
+                    let Some((node, run)) = g.node else {
                         continue;
                     };
                     let at = [
@@ -1278,7 +1274,7 @@ impl Labels {
                     let a = place.angle as f32;
                     if g.turned != a {
                         g.turned = a;
-                        turn_runs(s, &g.runs, a);
+                        turn_run(s, run, a);
                     }
                 }
                 continue;
@@ -1301,7 +1297,9 @@ impl Labels {
                 };
                 if sh.turned != Some(a) {
                     sh.turned = Some(a);
-                    turn_runs(s, &sh.runs, a);
+                    if let Some(run) = sh.run {
+                        turn_run(s, run, a);
+                    }
                 }
             }
         }

@@ -328,6 +328,8 @@ pub struct Symbol {
     /// The text's size, in points.
     pub size: Prop<f32>,
     pub color: Prop<Color>,
+    /// The outline round the text. Opaque costs least: a translucent one
+    /// fades as one, a layer of its own for each label.
     pub halo: Prop<Color>,
     /// The halo's width, in points.
     pub halo_width: Prop<f32>,
