@@ -38,7 +38,7 @@ inspect = []
 # Benches only. criterion is a dev-dependency: it never ships in the ui crate.
 # Native measurements: criterion does not build for wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.7"
+criterion = "0.8.2"
 
 [[bench]]
 name = "large_list"

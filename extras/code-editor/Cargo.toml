@@ -40,7 +40,7 @@ lsp = ["dep:viso-ende"]
 viso = { workspace = true, features = ["headless"] }
 viso-lsp = { workspace = true }
 # Benches only.
-criterion = "0.7"
+criterion = "0.8.2"
 
 [[bench]]
 name = "lex_diff"

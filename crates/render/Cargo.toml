@@ -52,7 +52,7 @@ gles = ["viso-gpu/gles"]
 image-webp = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.7"
+criterion = "0.8.2"
 # The CPU raster bench's user shader, interpreted and as the Rust built from it.
 viso-dsl = { workspace = true }
 viso-ui-macros = { workspace = true }

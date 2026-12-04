@@ -54,12 +54,12 @@ objc2-core-graphics = { workspace = true }
 
 # Windows system-font provider: DirectWrite's system collection and fallback.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectWrite",
 ] }
 # `#[implement]` (the fallback's text source) expands to `windows_core` paths.
-windows-core = "0.62"
+windows-core = "0.101"
 
 # The targets whose backend may draw with SPIR-V: the view macros pack it.
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -179,7 +179,7 @@ naga = { version = "30", features = ["wgsl-in"] }
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 wasm-bindgen-futures = "0.4"
 # A dev build in a browser reaches `viso run` over a WebSocket.
-wasm-bindgen = { version = "0.2.128", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
     "BinaryType",
@@ -193,7 +193,7 @@ web-sys = { version = "0.3", optional = true, features = [
 
 # Native measurements: criterion does not build for wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.7"
+criterion = "0.8.2"
 
 # IOSurfaces a scripted player hands over, adopted by the Metal backend.
 [target.'cfg(target_vendor = "apple")'.dev-dependencies]

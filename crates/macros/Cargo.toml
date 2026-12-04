@@ -25,7 +25,7 @@ proc-macro = true
 # so integration tests of generated code live in viso-gpu.
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full", "extra-traits"] }
+syn = { version = "3", features = ["full", "extra-traits"] }
 # `packaged_fonts!` validates each packaged font and reads the metadata the
 # font manifest keeps at build time.
 ttf-parser = { workspace = true }
@@ -38,7 +38,7 @@ viso-glyph-a8 = { workspace = true, features = ["raster"] }
 [dev-dependencies]
 # The GB 2312 table test decodes every GB 2312 code through GBK to check the
 # table the `gb2312` charset reads.
-encoding_rs = "0.8.41"
+encoding_rs = "0.8"
 
 [lints]
 workspace = true

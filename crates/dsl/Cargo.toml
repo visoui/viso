@@ -52,7 +52,7 @@ viso-game = { path = "../../extras/game/sim" }
 viso-game-view = { path = "../../extras/game/view" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.7"
+criterion = "0.8.2"
 
 # The codec on the payloads the compiler's outputs are carried in: the dev
 # link's patches and profile frames, the AOT package, a compiled game's

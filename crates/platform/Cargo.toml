@@ -128,9 +128,6 @@ objc2-app-kit = { version = "0.3", features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
-    "NSBitmapImageRep",
-    "NSImageRep",
-    "NSGraphics",
     "NSDockTile",
     "NSVisualEffectView",
 ] }
@@ -148,7 +145,7 @@ objc2-core-foundation = "0.3"
 # Android: JNI into the `dev.viso` Java shell, NDK entry points by hand;
 # `ndk-context` names the VM and activity to crates outside the framework.
 [target.'cfg(target_os = "android")'.dependencies]
-accesskit_android = { version = "0.8", features = ["embedded-dex"] }
+accesskit_android = { version = "0.9", features = ["embedded-dex"] }
 jni-sys = "0.4"
 libc = "0.2"
 ndk-context = "0.1"
@@ -156,7 +153,7 @@ ndk-context = "0.1"
 # Web: the page clock (`performance.now`) behind `time::Instant`, and the DOM
 # bindings the web backend drives.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2.128"
+wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
@@ -214,11 +211,11 @@ web-sys = { version = "0.3", features = [
 # Windows: Win32 via the windows crate.
 [target.'cfg(target_os = "windows")'.dependencies]
 accesskit_windows = "0.35"
-windows-core = "0.62"
+windows-core = "0.101"
 # Racing wheels' force effects: the vector and the loads' operations.
-windows-future = { version = "0.3", default-features = false }
-windows-numerics = { version = "0.3", default-features = false }
-windows = { version = "0.62", features = [
+windows-future = { version = "0.101", default-features = false }
+windows-numerics = { version = "0.101", default-features = false }
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
@@ -270,7 +267,7 @@ windows = { version = "0.62", features = [
 # speak D-Bus through Viso's own client (`dbus`), no crate. A KMS-only build
 # links none of the desktop stack.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
-x11rb = { version = "0.13", optional = true, features = [
+x11rb = { version = "0.14", optional = true, features = [
     "allow-unsafe-code",
     "dl-libxcb",
     "cursor",
@@ -280,7 +277,7 @@ x11rb = { version = "0.13", optional = true, features = [
     "xinput",
     "xkb",
 ] }
-xim = { version = "0.5", optional = true, default-features = false, features = ["x11rb-client", "x11rb-xcb"] }
+xim = { version = "0.6", optional = true, default-features = false, features = ["x11rb-client", "x11rb-xcb"] }
 xkbcommon-dl = "0.4"
 wayland-client = { version = "0.31", optional = true }
 wayland-backend = { version = "0.3", optional = true, features = ["client_system", "dlopen"] }

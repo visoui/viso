@@ -5,10 +5,13 @@
 //! ([`Frame::pixel_buffer`]).
 
 use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_av_foundation::{
     AVMediaCharacteristicContainsHDRVideo, AVMediaTypeAudio, AVPlayer, AVPlayerItem,
@@ -133,6 +136,12 @@ pub(crate) struct Movie {
     /// The picture last returned, kept until the next.
     held: Option<Retained<CVPixelBuffer>>,
     held_time: Duration,
+    /// Where the last seek asked for goes, how many have been asked for,
+    /// and the number of the last the player has finished (or dropped for
+    /// a later one): until it has, the player is where it is going.
+    target: Duration,
+    seeks: u64,
+    settled: Arc<AtomicU64>,
 }
 
 impl Movie {
@@ -173,6 +182,9 @@ impl Movie {
                 waiting: false,
                 held: None,
                 held_time: Duration::ZERO,
+                target: Duration::ZERO,
+                seeks: 0,
+                settled: Arc::new(AtomicU64::new(0)),
             })
         }
     }
@@ -191,11 +203,7 @@ impl Movie {
                             self.player.setRate(self.rate);
                         } else {
                             // A paused player shows its first picture.
-                            self.player.seekToTime_toleranceBefore_toleranceAfter(
-                                kCMTimeZero,
-                                kCMTimeZero,
-                                kCMTimeZero,
-                            );
+                            self.seek(Duration::ZERO);
                         }
                         Some(VideoEvent::Ready(self.info()))
                     }
@@ -216,11 +224,7 @@ impl Movie {
                         && self.at_end()
                     {
                         if self.looping {
-                            self.player.seekToTime_toleranceBefore_toleranceAfter(
-                                kCMTimeZero,
-                                kCMTimeZero,
-                                kCMTimeZero,
-                            );
+                            self.seek(Duration::ZERO);
                             self.player.setRate(self.rate);
                             return None;
                         }
@@ -276,9 +280,7 @@ impl Movie {
         // SAFETY: the output belongs to the player's item; a pixel buffer it
         // hands over is retained by `Retained` until the next replaces it.
         unsafe {
-            let now = self
-                .output
-                .itemTimeForMachAbsoluteTime(mach_absolute_time() as i64);
+            let now = self.item_now();
             if !self.output.hasNewPixelBufferForItemTime(now) {
                 return None;
             }
@@ -305,14 +307,7 @@ impl Movie {
     pub(crate) fn play(&mut self) {
         if self.ended {
             self.ended = false;
-            // SAFETY: a seek of the player on its thread.
-            unsafe {
-                self.player.seekToTime_toleranceBefore_toleranceAfter(
-                    kCMTimeZero,
-                    kCMTimeZero,
-                    kCMTimeZero,
-                );
-            }
+            self.seek(Duration::ZERO);
         }
         self.wants_play = true;
         if self.status == Status::Ready {
@@ -330,11 +325,23 @@ impl Movie {
 
     pub(crate) fn seek(&mut self, time: Duration) {
         self.ended = false;
-        // SAFETY: a seek of the player on its thread, exact to the frame.
+        self.seeks += 1;
+        self.target = time;
+        let (seek, settled) = (self.seeks, Arc::clone(&self.settled));
+        let done = RcBlock::new(move |_: Bool| {
+            settled.fetch_max(seek, Ordering::Release);
+        });
+        // SAFETY: a seek of the player on its thread, exact to the frame;
+        // its completion only stores to an atomic, from whichever queue.
         unsafe {
             let to = CMTime::with_seconds(time.as_secs_f64(), 600);
             self.player
-                .seekToTime_toleranceBefore_toleranceAfter(to, kCMTimeZero, kCMTimeZero);
+                .seekToTime_toleranceBefore_toleranceAfter_completionHandler(
+                    to,
+                    kCMTimeZero,
+                    kCMTimeZero,
+                    &done,
+                );
         }
     }
 
@@ -360,9 +367,30 @@ impl Movie {
         self.looping = looping;
     }
 
+    /// Where it is: where a seek goes until the player is there, then its
+    /// item's clock. The clock is read from the item's timebase, which
+    /// never waits; the player's own time waits on it while a stream loads.
     pub(crate) fn position(&self) -> Duration {
-        // SAFETY: a read of the player's time on its thread.
-        unsafe { seconds(self.player.currentTime()) }.unwrap_or_default()
+        if self.settled.load(Ordering::Acquire) < self.seeks {
+            return self.target;
+        }
+        // SAFETY: a read of the item's clock through its output, on the
+        // player's thread.
+        seconds(unsafe { self.item_now() }).unwrap_or(self.target)
+    }
+
+    /// The item's time now, by its timebase.
+    ///
+    /// # Safety
+    ///
+    /// On the player's thread.
+    unsafe fn item_now(&self) -> CMTime {
+        // SAFETY: a conversion through the output's view of the item's
+        // timebase, as the caller promises.
+        unsafe {
+            self.output
+                .itemTimeForMachAbsoluteTime(mach_absolute_time() as i64)
+        }
     }
 
     pub(crate) fn is_playing(&self) -> bool {
@@ -411,16 +439,10 @@ impl Movie {
     ///
     /// On the player's thread.
     unsafe fn at_end(&self) -> bool {
-        // SAFETY: reads of the item's times, as the caller promises.
-        let (now, end) = unsafe {
-            (
-                seconds(self.item.currentTime()),
-                seconds(self.item.duration()),
-            )
-        };
-        match (now, end) {
-            (Some(now), Some(end)) => now + Duration::from_millis(1) >= end,
-            _ => false,
+        // SAFETY: a read of the item's duration, as the caller promises.
+        match unsafe { seconds(self.item.duration()) } {
+            Some(end) => self.position() + Duration::from_millis(1) >= end,
+            None => false,
         }
     }
 

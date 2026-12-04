@@ -35,11 +35,11 @@ viso-package = { workspace = true }
 toml_edit = { workspace = true }
 # Each artifact's SHA-256, and the Brotli and gzip copies a web bundle is
 # served precompressed from.
-sha2 = "0.10"
+sha2 = "0.11"
 # What an Android SDK archive is checked against: the SHA-1 the Android
 # repository publishes for it.
-sha1 = "0.10"
-brotli = { version = "8", default-features = false, features = ["std"] }
+sha1 = "0.11"
+brotli = { version = "9", default-features = false, features = ["std"] }
 flate2 = "1"
 
 # The dev session's project watcher: kqueue (macOS, FreeBSD) and inotify
@@ -50,7 +50,7 @@ flate2 = "1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -59,7 +59,7 @@ windows = { version = "0.62", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
-windows-core = "0.62"
+windows-core = "0.101"
 
 [lints]
 workspace = true

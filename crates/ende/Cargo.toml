@@ -22,7 +22,7 @@ homepage.workspace = true
 # does not build for wasm32. The payloads other crates carry are measured in
 # their benches (`viso-dsl`'s `ende_payloads`).
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = "0.7"
+criterion = "0.8.2"
 
 [[bench]]
 name = "codec"

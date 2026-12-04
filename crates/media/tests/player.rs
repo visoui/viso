@@ -168,7 +168,11 @@ mod player {
         until(&mut player, Duration::from_secs(5), |e| {
             matches!(e, VideoEvent::Ready(_))
         });
-        player.seek(Duration::from_millis(250));
+        let to = Duration::from_millis(250);
+        player.seek(to);
+        // Where it goes, at once.
+        #[cfg(target_vendor = "apple")]
+        assert_eq!(player.position(), to);
         let start = Instant::now();
         loop {
             if shown(&mut player) == Some('b') {
@@ -181,6 +185,10 @@ mod player {
             turn(0.005);
         }
         assert!(!player.is_playing());
+        // And there it stays, paused.
+        turn(0.05);
+        let at = player.position();
+        assert!(at.abs_diff(to) <= Duration::from_millis(20), "{at:?}");
     }
 
     fn what_is_not_a_video_fails() {

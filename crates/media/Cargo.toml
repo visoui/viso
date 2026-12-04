@@ -20,6 +20,7 @@ homepage.workspace = true
 viso-handle = { workspace = true }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
@@ -66,6 +67,7 @@ objc2-io-surface = { version = "0.3", default-features = false, features = [
 ] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = [
     "std",
+    "block2",
     "objc2-core-media",
     "objc2-core-video",
     "objc2-core-foundation",
@@ -92,7 +94,7 @@ jni-sys = "0.4"
 
 # The browser's `<video>`, bound directly to the browser API.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2.128"
+wasm-bindgen = "0.2"
 js-sys = "0.3"
 
 # GStreamer, opened at run time.
@@ -100,8 +102,8 @@ js-sys = "0.3"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-core = "0.62"
-windows = { version = "0.62", features = [
+windows-core = "0.101"
+windows = { version = "0.101", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
     "Win32_Foundation",

@@ -29,7 +29,7 @@ objc2-ui-kit = { version = "0.3", features = ["block2"] }
 
 # Windows: `ShellExecute`.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -50,7 +50,7 @@ viso-platform = { workspace = true }
 # Web: `window.open`, `navigator.vibrate`, and `localStorage` for app
 # data.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2.128"
+wasm-bindgen = "0.2"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "DomException",

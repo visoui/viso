@@ -62,12 +62,12 @@ viso-spirv = { workspace = true, optional = true }
 # OpenGL ES 3 through EGL (and `libwayland-egl`), loaded at run time; no
 # link-time dependency. On with Vulkan too: an Android build falls back to
 # GLES (`build.rs`). The web loads no library.
-libloading = { version = "0.8", optional = true }
+libloading = { version = "0.9", optional = true }
 
 # Windows: the native Direct3D 12 backend (DXGI swapchains, FXC for HLSL).
 # External crate, not a viso-* edge.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -86,7 +86,7 @@ windows = { version = "0.62", features = [
 # Web: the WebGPU backend, bound directly to the browser API (no web-sys layer).
 # External crates, not viso-* edges.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-wasm-bindgen = "0.2.128"
+wasm-bindgen = "0.2"
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 
