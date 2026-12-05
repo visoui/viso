@@ -3628,7 +3628,7 @@ pub fn scene_glass_ir() -> ShaderIr {
         SCENE_ATTRS,
         SCENE_MESH_VARYINGS,
         &SCENE_MESH_BINDINGS,
-        SCENE_VERTEX_BODY,
+        SCENE_GLASS_VERTEX_BODY,
         SCENE_HELPERS,
         SCENE_GLASS_FRAGMENT_BODY,
     )
@@ -3654,7 +3654,7 @@ pub fn scene_extra_glass_ir() -> ShaderIr {
         SCENE_EXTRA_ATTRS,
         SCENE_EXTRA_MESH_VARYINGS,
         &SCENE_MESH_BINDINGS,
-        SCENE_EXTRA_VERTEX_BODY,
+        SCENE_EXTRA_GLASS_VERTEX_BODY,
         SCENE_HELPERS,
         SCENE_EXTRA_GLASS_FRAGMENT_BODY,
     )
@@ -6458,6 +6458,18 @@ if (out.fade < 1.0 || float4(inst.color).w <= 0.0) {
     };
 }
 
+/// The mesh and depth programs' vertex of an instance past its fade or
+/// tinted clear, whose every fragment they drop: collapsed.
+macro_rules! scene_gone_drop {
+    () => {
+        "\
+if (float4(inst.color).w <= 0.0 || (float4(inst.motion).w > 0.0 && out.fade <= 0.0)) {
+    out.position = float4(2.0, 2.0, 2.0, 1.0);
+}
+"
+    };
+}
+
 /// The full mesh program's vertex as the second of a pair of draws (its
 /// material's `fade.y`): the instances the program that drops no fragment
 /// drew whole before it collapse, by a margin inside their fade band so
@@ -6738,6 +6750,14 @@ const SCENE_VERTEX_BODY: &str = concat!(
     scene_vertex_head!(),
     scene_mesh_tail!(),
     scene_after_whole!(),
+    scene_gone_drop!(),
+    "return out;"
+);
+/// [`SCENE_VERTEX_BODY`] of glass, which keeps an instance past its fade.
+const SCENE_GLASS_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_mesh_tail!(),
+    scene_after_whole!(),
     "return out;"
 );
 const SCENE_WHOLE_VERTEX_BODY: &str = concat!(
@@ -6752,6 +6772,7 @@ const SCENE_DEPTH_VERTEX_BODY: &str = concat!(
     scene_vertex_head!(),
     scene_depth_tail!(),
     scene_after_whole!(),
+    scene_gone_drop!(),
     "return out;"
 );
 const SCENE_WHOLE_DEPTH_VERTEX_BODY: &str = concat!(
@@ -6786,6 +6807,19 @@ const SCENE_EXTRA_VERTEX_BODY: &str = concat!(
     scene_vertex_occlusion!(),
     scene_impostor_mesh_out!(),
     scene_after_whole!(),
+    scene_gone_drop!(),
+    "return out;"
+);
+/// [`SCENE_EXTRA_VERTEX_BODY`] of glass, which keeps an instance past its
+/// fade.
+const SCENE_EXTRA_GLASS_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_impostor_head!(),
+    scene_mesh_tail!(),
+    scene_mesh_extra!(),
+    scene_vertex_occlusion!(),
+    scene_impostor_mesh_out!(),
+    scene_after_whole!(),
     "return out;"
 );
 const SCENE_WHOLE_EXTRA_VERTEX_BODY: &str = concat!(
@@ -6811,6 +6845,7 @@ const SCENE_EXTRA_DEPTH_VERTEX_BODY: &str = concat!(
     scene_depth_extra!(),
     scene_impostor_depth_out!(),
     scene_after_whole!(),
+    scene_gone_drop!(),
     "return out;"
 );
 const SCENE_WHOLE_EXTRA_DEPTH_VERTEX_BODY: &str = concat!(

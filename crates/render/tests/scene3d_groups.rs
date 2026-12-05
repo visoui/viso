@@ -464,8 +464,8 @@ fn a_group_reaching_into_its_band_draws_on_each_device_what_the_cpu_raster_draws
 }
 
 /// A long run reaching past its band draws twice only the parts of it on
-/// the band: the near ones whole, the far ones in full, and draws on each
-/// device what the CPU raster draws.
+/// the band: the near ones whole, the far ones in full, those past its
+/// reach not at all, and draws on each device what the CPU raster draws.
 #[test]
 fn a_long_run_draws_twice_only_its_parts_on_the_band() {
     // Whole up to 12.8 m from the eye, gone past 16 m: the near rows whole,
@@ -482,6 +482,11 @@ fn a_long_run_draws_twice_only_its_parts_on_the_band() {
         "{stats:?}"
     );
     alike_on_devices(&rows);
+    // Gone past 8 m: its far parts not drawn at all.
+    let short = Rows { reach: 8.0, ..rows };
+    let (_, stats) = short.drawn(&mut CpuRaster::new());
+    assert!(stats.instances < 48, "{stats:?}");
+    alike_on_devices(&short);
 }
 
 /// The view's depth of a run across its band, which the occlusion reads,
