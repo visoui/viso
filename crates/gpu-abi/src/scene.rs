@@ -411,11 +411,17 @@ pub enum SceneProgram {
     WholeExtraMesh = 72,
     WholeDetailMesh = 73,
     WholeDetailExtraMesh = 74,
+    /// [`Depth`](Self::Depth) of the draws [`WholeMesh`](Self::WholeMesh)
+    /// and the lean programs draw: its fragment without the discards, its
+    /// vertex stage dropping an instance that is not whole there.
+    WholeDepth = 75,
+    /// [`WholeDepth`](Self::WholeDepth) of [`ExtraDepth`](Self::ExtraDepth).
+    WholeExtraDepth = 76,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 75] = [
+    pub const ALL: [SceneProgram; 77] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -491,6 +497,8 @@ impl SceneProgram {
         SceneProgram::WholeExtraMesh,
         SceneProgram::WholeDetailMesh,
         SceneProgram::WholeDetailExtraMesh,
+        SceneProgram::WholeDepth,
+        SceneProgram::WholeExtraDepth,
     ];
 
     /// The vertex layout it reads.
@@ -507,6 +515,7 @@ impl SceneProgram {
             | SceneProgram::DetailExtraMesh
             | SceneProgram::WholeExtraMesh
             | SceneProgram::WholeDetailExtraMesh
+            | SceneProgram::WholeExtraDepth
             | SceneProgram::ExtraGlass => EXTRA_VERTEX_SCHEMA,
             SceneProgram::ExtraSkinnedMesh
             | SceneProgram::ExtraSkinnedDepth
@@ -545,6 +554,7 @@ impl SceneProgram {
                 | SceneProgram::DetailExtraSkinnedMesh
                 | SceneProgram::WholeExtraMesh
                 | SceneProgram::WholeDetailExtraMesh
+                | SceneProgram::WholeExtraDepth
                 | SceneProgram::ExtraGlass
                 | SceneProgram::ExtraSkinnedGlass
         )
@@ -566,6 +576,7 @@ impl SceneProgram {
             SceneProgram::DetailSkinnedMesh => SceneProgram::DetailExtraSkinnedMesh,
             SceneProgram::WholeMesh => SceneProgram::WholeExtraMesh,
             SceneProgram::WholeDetailMesh => SceneProgram::WholeDetailExtraMesh,
+            SceneProgram::WholeDepth => SceneProgram::WholeExtraDepth,
             SceneProgram::Glass => SceneProgram::ExtraGlass,
             SceneProgram::SkinnedGlass => SceneProgram::ExtraSkinnedGlass,
             other => other,
@@ -586,15 +597,18 @@ impl SceneProgram {
         }
     }
 
-    /// The mesh program that draws what it draws where no fragment is
-    /// dropped ([`WholeMesh`](Self::WholeMesh)); a skinned one, which drops
-    /// the fragments facing away, and any other program are their own.
+    /// The mesh or depth program that draws what it draws where no fragment
+    /// is dropped ([`WholeMesh`](Self::WholeMesh),
+    /// [`WholeDepth`](Self::WholeDepth)); a skinned one, which drops the
+    /// fragments facing away, and any other program are their own.
     pub const fn with_whole(self) -> SceneProgram {
         match self {
             SceneProgram::Mesh => SceneProgram::WholeMesh,
             SceneProgram::ExtraMesh => SceneProgram::WholeExtraMesh,
             SceneProgram::DetailMesh => SceneProgram::WholeDetailMesh,
             SceneProgram::DetailExtraMesh => SceneProgram::WholeDetailExtraMesh,
+            SceneProgram::Depth => SceneProgram::WholeDepth,
+            SceneProgram::ExtraDepth => SceneProgram::WholeExtraDepth,
             other => other,
         }
     }
@@ -664,7 +678,7 @@ impl SceneProgram {
     }
 
     /// Whether it is a program that drops no fragment
-    /// ([`WholeMesh`](Self::WholeMesh)).
+    /// ([`WholeMesh`](Self::WholeMesh), [`WholeDepth`](Self::WholeDepth)).
     pub const fn whole(self) -> bool {
         matches!(
             self,
@@ -672,6 +686,8 @@ impl SceneProgram {
                 | SceneProgram::WholeExtraMesh
                 | SceneProgram::WholeDetailMesh
                 | SceneProgram::WholeDetailExtraMesh
+                | SceneProgram::WholeDepth
+                | SceneProgram::WholeExtraDepth
         )
     }
 
@@ -694,6 +710,8 @@ impl SceneProgram {
                 | SceneProgram::SkinnedDepth
                 | SceneProgram::ExtraDepth
                 | SceneProgram::ExtraSkinnedDepth
+                | SceneProgram::WholeDepth
+                | SceneProgram::WholeExtraDepth
         )
     }
 

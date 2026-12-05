@@ -3921,6 +3921,32 @@ pub fn scene_extra_ir() -> ShaderIr {
     )
 }
 
+/// The depth program of whole instances, dropping no fragment
+/// (`viso_gpu_abi::scene::SceneProgram::WholeDepth`).
+pub fn scene_whole_depth_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_DEPTH_VARYINGS,
+        &SCENE_DEPTH_BINDINGS,
+        SCENE_WHOLE_DEPTH_VERTEX_BODY,
+        "",
+        SCENE_WHOLE_DEPTH_FRAGMENT_BODY,
+    )
+}
+
+/// [`scene_whole_depth_ir`] over vertices with extras
+/// (`viso_gpu_abi::scene::SceneProgram::WholeExtraDepth`).
+pub fn scene_whole_extra_depth_ir() -> ShaderIr {
+    scene_program(
+        SCENE_EXTRA_ATTRS,
+        SCENE_EXTRA_DEPTH_VARYINGS,
+        &SCENE_DEPTH_BINDINGS,
+        SCENE_WHOLE_EXTRA_DEPTH_VERTEX_BODY,
+        "",
+        SCENE_WHOLE_DEPTH_FRAGMENT_BODY,
+    )
+}
+
 /// The depth program over vertices with extras
 /// (`viso_gpu_abi::scene::SceneProgram::ExtraDepth`).
 pub fn scene_extra_depth_ir() -> ShaderIr {
@@ -4125,7 +4151,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 69] {
+pub fn scene_program_irs() -> [ShaderIr; 71] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -4196,6 +4222,8 @@ pub fn scene_program_irs() -> [ShaderIr; 69] {
         scene_whole_extra_ir(),
         scene_whole_detail_ir(),
         scene_whole_detail_extra_ir(),
+        scene_whole_depth_ir(),
+        scene_whole_extra_depth_ir(),
     ]
 }
 
@@ -6720,8 +6748,18 @@ const SCENE_WHOLE_VERTEX_BODY: &str = concat!(
 );
 const SCENE_SKINNED_VERTEX_BODY: &str =
     concat!(scene_skinned_head!(), scene_mesh_tail!(), "return out;");
-const SCENE_DEPTH_VERTEX_BODY: &str =
-    concat!(scene_vertex_head!(), scene_depth_tail!(), "return out;");
+const SCENE_DEPTH_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_depth_tail!(),
+    scene_after_whole!(),
+    "return out;"
+);
+const SCENE_WHOLE_DEPTH_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_depth_tail!(),
+    scene_whole_drop!(),
+    "return out;"
+);
 const SCENE_SKINNED_DEPTH_VERTEX_BODY: &str =
     concat!(scene_skinned_head!(), scene_depth_tail!(), "return out;");
 /// The mesh program's vertex occlusion baked on the device: where the
@@ -6772,6 +6810,16 @@ const SCENE_EXTRA_DEPTH_VERTEX_BODY: &str = concat!(
     scene_depth_tail!(),
     scene_depth_extra!(),
     scene_impostor_depth_out!(),
+    scene_after_whole!(),
+    "return out;"
+);
+const SCENE_WHOLE_EXTRA_DEPTH_VERTEX_BODY: &str = concat!(
+    scene_vertex_head!(),
+    scene_impostor_head!(),
+    scene_depth_tail!(),
+    scene_depth_extra!(),
+    scene_impostor_depth_out!(),
+    scene_whole_drop!(),
     "return out;"
 );
 const SCENE_EXTRA_SKINNED_DEPTH_VERTEX_BODY: &str = concat!(
@@ -12939,7 +12987,8 @@ const SCENE_DETAIL_EXTRA_SKINNED_FRAGMENT_BODY: &str = concat!(
 /// coordinate `uv_b` and the vertex color's alpha `vertex_alpha`.
 macro_rules! scene_depth_fragment {
     () => {
-        "\
+        concat!(
+            "\
 float2 uv_dx = dfdx(uv_b);
 float2 uv_dy = dfdy(uv_b);
 // A fading instance's fragments, and a revealing material's between the
@@ -12991,6 +13040,16 @@ if (mode.y > 0.5 && mode.y < 1.5) {
     }
 }
 
+",
+            scene_depth_pack!()
+        )
+    };
+}
+
+/// The depth program's fragment past its discards: its depth, packed.
+macro_rules! scene_depth_pack {
+    () => {
+        "\
 // 24 bits of depth, a byte to each of red, green and blue.
 float d = floor(clamp(1.0 - in.light_zw.x / in.light_zw.y, 0.0, 1.0) * 16777215.0);
 float hi = floor(d * (1.0 / 65536.0));
@@ -13009,6 +13068,9 @@ float vertex_alpha = 1.0;
 ",
     scene_depth_fragment!()
 );
+/// [`SCENE_DEPTH_FRAGMENT_BODY`] of a whole instance in a material that
+/// drops none of its fragments.
+const SCENE_WHOLE_DEPTH_FRAGMENT_BODY: &str = scene_depth_pack!();
 const SCENE_EXTRA_DEPTH_FRAGMENT_BODY: &str = concat!(
     "\
 float4 mode = float4(material.mode);

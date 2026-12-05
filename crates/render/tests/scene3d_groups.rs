@@ -11,7 +11,7 @@ use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    Camera, SceneFrame, SceneGroup, SceneInstance, Shadows, Shape, instance,
+    AmbientOcclusion, Camera, SceneFrame, SceneGroup, SceneInstance, Shadows, Shape, instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -355,10 +355,13 @@ fn a_group_dithers_out_over_the_band_before_its_reach() {
 }
 
 /// Rows of three cubes going away from the eye, a group fading out up to
-/// `reach`, drawn on a device; what it drew and what the lane counted.
+/// `reach`, drawn on a device, on a floor lit with `occlusion` where it
+/// is given; what it drew and what the lane counted.
+#[derive(Clone, Copy)]
 struct Rows {
     rows: u32,
     reach: f32,
+    occlusion: Option<AmbientOcclusion>,
 }
 
 impl Rows {
@@ -382,6 +385,18 @@ impl Rows {
         f.camera.eye = vec3(0.0, 2.5, 3.5);
         f.camera.target = vec3(0.0, 0.0, -2.4);
         f.push_group(&group);
+        if let Some(occlusion) = self.occlusion {
+            f.lighting.occlusion = occlusion;
+            f.push(
+                Shape::Cube,
+                instance(
+                    vec3(0.0, -0.45, -8.0),
+                    Quat::IDENTITY,
+                    vec3(12.0, 0.1, 24.0),
+                    LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+                ),
+            );
+        }
         r.swap_scene(SLOT, &mut f);
         let rect = Rect {
             x: 0.0,
@@ -440,6 +455,7 @@ fn a_group_reaching_into_its_band_draws_on_each_device_what_the_cpu_raster_draws
     let rows = Rows {
         rows: 5,
         reach: 9.6,
+        occlusion: None,
     };
     let (_, stats) = rows.drawn(&mut CpuRaster::new());
     // One run, drawn twice.
@@ -457,6 +473,7 @@ fn a_long_run_draws_twice_only_its_parts_on_the_band() {
     let rows = Rows {
         rows: 16,
         reach: 16.0,
+        occlusion: None,
     };
     let (_, stats) = rows.drawn(&mut CpuRaster::new());
     assert!(stats.draws >= 2, "{stats:?}");
@@ -464,6 +481,25 @@ fn a_long_run_draws_twice_only_its_parts_on_the_band() {
         stats.instances > 48 && stats.instances < 2 * 48,
         "{stats:?}"
     );
+    alike_on_devices(&rows);
+}
+
+/// The view's depth of a run across its band, which the occlusion reads,
+/// is drawn by the depth program that drops no fragment for its whole
+/// parts and the full one for the rest: occluded alike on each device.
+#[test]
+fn a_run_across_its_band_is_occluded_on_each_device_as_on_the_cpu_raster() {
+    let rows = Rows {
+        rows: 16,
+        reach: 16.0,
+        occlusion: Some(AmbientOcclusion::default()),
+    };
+    let plain = Rows {
+        occlusion: Some(AmbientOcclusion::NONE),
+        ..rows
+    };
+    let cpu = rows.draw(&mut CpuRaster::new());
+    assert!(differing(&cpu, &plain.draw(&mut CpuRaster::new()), 3) > 0);
     alike_on_devices(&rows);
 }
 

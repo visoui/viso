@@ -140,9 +140,9 @@ fn made_in(
 fn depth_in(
     materials: &[Option<GpuMaterial>],
     hooked: &[HookedPrograms],
-    depth: &[Option<PipelineId>; 4],
+    depth: &[Option<PipelineId>; DEPTH_SET],
     mesh: &GpuMesh,
-    material: MaterialId,
+    (material, pipeline): (MaterialId, usize),
 ) -> Option<PipelineId> {
     let k = depth_index(mesh);
     match materials.get(material.index()).copied().flatten() {
@@ -153,8 +153,16 @@ fn depth_in(
         {
             hooked[usize::from(h)].depth[k]
         }
+        _ if drops_none(pipeline) && !mesh.skinned => depth[WHOLE_DEPTH + usize::from(mesh.extra)],
         _ => depth[k],
     }
+}
+
+/// Whether mesh pipeline `index` draws only whole instances and drops none
+/// of their fragments: the lean, flat and whole programs'.
+fn drops_none(index: usize) -> bool {
+    let p = index % HOOKED_SET % MESH_PIPELINES;
+    (LIT_FIRST..DETAIL_FIRST).contains(&p) || p >= FLAT_FIRST
 }
 
 /// A hooked material's block: `uniforms`, then `params`.
@@ -819,6 +827,13 @@ fn only_sun_and_sky(uniforms: &FrameUniforms) -> bool {
 fn depth_index(mesh: &GpuMesh) -> usize {
     usize::from(mesh.extra) * 2 + usize::from(mesh.skinned)
 }
+
+/// How many depth pipelines a set of programs has: four by
+/// [`depth_index`], then the built-ins' [`SceneProgram::WholeDepth`] and
+/// [`SceneProgram::WholeExtraDepth`].
+const DEPTH_SET: usize = 6;
+/// Where the built-ins' whole depth pipelines start.
+const WHOLE_DEPTH: usize = 4;
 
 /// A skinned glass draw's group: its material, palette, textures and group.
 type GlassSkinGroup = (MaterialId, u32, [TextureId; 5], BindGroupId);
@@ -1823,8 +1838,9 @@ pub(crate) struct SceneLane {
     /// Into the target's format, then into a picture past white.
     pipelines: MeshPipelines,
     /// The depth program's pipelines, drawing shadow casters: over meshes
-    /// and over skinned meshes, without and then with vertex extras.
-    depth_pipelines: [Option<PipelineId>; 4],
+    /// and over skinned meshes, without and then with vertex extras; then
+    /// the whole depth programs', without and with extras.
+    depth_pipelines: [Option<PipelineId>; DEPTH_SET],
     /// The hooked materials' hooks and programs, by [`GpuMaterial::hooks`];
     /// kept while the lane is, as its built-in pipelines are.
     hooked: Vec<HookedPrograms>,
@@ -4265,9 +4281,10 @@ impl SceneLane {
         })
     }
 
-    /// Which depth pipeline draws `mesh` in `material`: past the built-ins',
-    /// four for each hooked material's programs whose hooks cut it.
-    fn depth_key(&self, mesh: &GpuMesh, material: MaterialId) -> usize {
+    /// Which depth pipeline draws `mesh` in `material` where it is drawn
+    /// by mesh pipeline `pipeline`: past the built-ins', a set for each
+    /// hooked material's programs whose hooks cut it.
+    fn depth_key(&self, mesh: &GpuMesh, (material, pipeline): (MaterialId, usize)) -> usize {
         let set = match self.materials.get(material.index()).copied().flatten() {
             Some(GpuMaterial { hooks: Some(h), .. })
                 if self.hooked[usize::from(h)]
@@ -4276,15 +4293,18 @@ impl SceneLane {
             {
                 usize::from(h) + 1
             }
+            _ if drops_none(pipeline) && !mesh.skinned => {
+                return WHOLE_DEPTH + usize::from(mesh.extra);
+            }
             _ => 0,
         };
-        set * 4 + depth_index(mesh)
+        set * DEPTH_SET + depth_index(mesh)
     }
 
     /// The depth pipeline `key` names ([`depth_key`](Self::depth_key)),
     /// made on first use.
     fn depth_made<B: GpuBackend>(&mut self, backend: &mut B, key: usize) -> PipelineId {
-        let (set, k) = (key / 4, key % 4);
+        let (set, k) = (key / DEPTH_SET, key % DEPTH_SET);
         match set.checked_sub(1).and_then(|h| self.hooked.get_mut(h)) {
             Some(h) => {
                 *h.depth[k].get_or_insert_with(|| depth_pipeline(backend, k, Some(&h.hooks)))
@@ -7005,7 +7025,7 @@ impl SceneLane {
             }
             for d in &draws[..opaque] {
                 if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
-                    let key = self.depth_key(mesh, d.material);
+                    let key = self.depth_key(mesh, (d.material, d.pipeline));
                     self.depth_made(backend, key);
                 }
             }
@@ -8052,12 +8072,21 @@ impl SceneLane {
                 self.post_pipelines[past][k]
                     .get_or_insert_with(|| post_pipeline(backend, step.kind, past == 1));
             }
-            if chain.view_depth.is_some() {
-                for d in &draws[..opaque] {
-                    if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
-                        let key = self.depth_key(mesh, d.material);
-                        self.depth_made(backend, key);
-                    }
+            // The view's depth's pipelines, and the highlights' depth.
+            let highlighted = if chain.highlighted.is_some() {
+                &highlights[..]
+            } else {
+                &[]
+            };
+            let viewed = if chain.view_depth.is_some() {
+                &draws[..opaque]
+            } else {
+                &[]
+            };
+            for d in viewed.iter().chain(highlighted) {
+                if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
+                    let key = self.depth_key(mesh, (d.material, d.pipeline));
+                    self.depth_made(backend, key);
                 }
             }
             if let (Some(taa), Some(view_depth)) = (chain.motion, chain.view_depth) {
@@ -8485,7 +8514,7 @@ impl SceneLane {
             if !d.splats
                 && let Some(Some(mesh)) = self.meshes.get(d.mesh.index())
             {
-                let key = self.depth_key(mesh, d.material);
+                let key = self.depth_key(mesh, (d.material, 0));
                 self.depth_made(backend, key);
             }
             let (material, gpu) = self.material(d.material);
@@ -8861,7 +8890,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            draw.material,
+                            (draw.material, 0),
                         )
                     };
                     let (Some(groups), Some(pipeline)) = (groups, pipeline) else {
@@ -8971,7 +9000,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            draw.material,
+                            (draw.material, draw.pipeline),
                         ),
                     ) else {
                         continue;
@@ -9153,7 +9182,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            draw.material,
+                            (draw.material, draw.pipeline),
                         ),
                     ) else {
                         continue;
@@ -9284,7 +9313,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            draw.material,
+                            (draw.material, draw.pipeline),
                         ),
                     ) else {
                         continue;
@@ -10872,14 +10901,14 @@ fn depth_pipeline<B: GpuBackend>(
     index: usize,
     hooks: Option<&Arc<SurfaceHooks>>,
 ) -> PipelineId {
-    let mut program = if index % 2 == 1 {
-        SceneProgram::SkinnedDepth
-    } else {
-        SceneProgram::Depth
+    let program = match index {
+        0 => SceneProgram::Depth,
+        1 => SceneProgram::SkinnedDepth,
+        2 => SceneProgram::ExtraDepth,
+        3 => SceneProgram::ExtraSkinnedDepth,
+        WHOLE_DEPTH => SceneProgram::WholeDepth,
+        _ => SceneProgram::WholeExtraDepth,
     };
-    if index >= 2 {
-        program = program.with_extra();
-    }
     scene_pipeline(
         backend,
         &PipelineDesc {
