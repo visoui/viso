@@ -503,6 +503,57 @@ fn a_run_across_its_band_is_occluded_on_each_device_as_on_the_cpu_raster() {
     alike_on_devices(&rows);
 }
 
+/// A group's shadow is the shadow of its instances pushed one by one with
+/// its fade: its runs wholly nearer than their band cast through the
+/// depth program that drops no fragment, the rest through the full one,
+/// so no instance in the band casts whole.
+#[test]
+fn a_group_across_its_band_casts_as_its_instances_pushed_do() {
+    let floor = instance(
+        vec3(0.0, -0.45, -8.0),
+        Quat::IDENTITY,
+        vec3(12.0, 0.1, 24.0),
+        LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+    );
+    let cubes: Vec<SceneInstance> = (0..12)
+        .flat_map(|row| {
+            (0..3).map(move |column| {
+                let at = vec3(column as f32 * 1.2 - 1.2, 0.0, -(row as f32) * 1.2);
+                let tint = LinearStraight::new(0.3 + 0.2 * column as f32, 0.7, 0.4, 1.0);
+                instance(at, Quat::IDENTITY, vec3(0.4, 0.4, 0.4), tint)
+            })
+        })
+        .collect();
+    let reach = 12.0;
+    let draw = |grouped: bool| {
+        let mut k = Kit::new();
+        let mut f = frame(Shadows::default());
+        f.camera.eye = vec3(0.0, 2.5, 3.5);
+        f.camera.target = vec3(0.0, 0.0, -2.4);
+        f.lighting.direction = vec3(-0.6, 1.0, 0.3);
+        f.push(Shape::Cube, floor);
+        if grouped {
+            let mut group = SceneGroup::new();
+            for &cube in &cubes {
+                group.push(Shape::Cube, cube);
+            }
+            group.set_reach(reach);
+            f.push_group(&Arc::new(group));
+        } else {
+            for &cube in &cubes {
+                let mut own = cube;
+                own.motion[3] = reach;
+                f.push(Shape::Cube, own);
+            }
+        }
+        k.r.swap_scene(SLOT, &mut f);
+        k.present(1)
+    };
+    let (grouped, pushed) = (draw(true), draw(false));
+    let off = differing(&grouped, &pushed, 3);
+    assert!(off * 2000 < (W * H) as usize, "{off} pixels differ");
+}
+
 /// A group draws a mesh it owns by the colors of its vertices, uploading
 /// the mesh with itself once, however many fills draw it.
 #[test]

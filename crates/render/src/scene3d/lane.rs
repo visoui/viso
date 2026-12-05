@@ -142,7 +142,7 @@ fn depth_in(
     hooked: &[HookedPrograms],
     depth: &[Option<PipelineId>; DEPTH_SET],
     mesh: &GpuMesh,
-    (material, pipeline): (MaterialId, usize),
+    (material, whole): (MaterialId, bool),
 ) -> Option<PipelineId> {
     let k = depth_index(mesh);
     match materials.get(material.index()).copied().flatten() {
@@ -153,7 +153,7 @@ fn depth_in(
         {
             hooked[usize::from(h)].depth[k]
         }
-        _ if drops_none(pipeline) && !mesh.skinned => depth[WHOLE_DEPTH + usize::from(mesh.extra)],
+        _ if whole && !mesh.skinned => depth[WHOLE_DEPTH + usize::from(mesh.extra)],
         _ => depth[k],
     }
 }
@@ -1093,6 +1093,9 @@ struct GroupCaster {
     /// light's view of still pages is kept.
     written: u64,
     moves: bool,
+    /// Its instances all whole, in a material that drops none of their
+    /// fragments.
+    whole: bool,
 }
 
 /// A splat cloud that casts, for a fill's shadow tiles: its material, its
@@ -1334,6 +1337,9 @@ struct ShadowDraw {
     splats: bool,
     /// The grass's tiles, drawn by the grass depth program.
     grass: bool,
+    /// Its instances all whole in a material that drops none of their
+    /// fragments: drawn by [`SceneProgram::WholeDepth`].
+    whole: bool,
 }
 
 /// A slot's ambient occlusion targets, half its targets' size: the view's
@@ -1546,6 +1552,8 @@ struct Caster {
     /// Its world box.
     centre: [f32; 3],
     half: [f32; 3],
+    /// Whole, in a material that drops none of its fragments.
+    whole: bool,
 }
 
 /// A visible blended instance of a fill, by its distance along the view.
@@ -4281,10 +4289,10 @@ impl SceneLane {
         })
     }
 
-    /// Which depth pipeline draws `mesh` in `material` where it is drawn
-    /// by mesh pipeline `pipeline`: past the built-ins', a set for each
-    /// hooked material's programs whose hooks cut it.
-    fn depth_key(&self, mesh: &GpuMesh, (material, pipeline): (MaterialId, usize)) -> usize {
+    /// Which depth pipeline draws `mesh` in `material`, its instances all
+    /// whole where `whole`: past the built-ins', a set for each hooked
+    /// material's programs whose hooks cut it.
+    fn depth_key(&self, mesh: &GpuMesh, (material, whole): (MaterialId, bool)) -> usize {
         let set = match self.materials.get(material.index()).copied().flatten() {
             Some(GpuMaterial { hooks: Some(h), .. })
                 if self.hooked[usize::from(h)]
@@ -4293,7 +4301,7 @@ impl SceneLane {
             {
                 usize::from(h) + 1
             }
-            _ if drops_none(pipeline) && !mesh.skinned => {
+            _ if whole && !mesh.skinned => {
                 return WHOLE_DEPTH + usize::from(mesh.extra);
             }
             _ => 0,
@@ -4956,6 +4964,9 @@ impl SceneLane {
                     instance: *instance,
                     centre,
                     half,
+                    whole: !mesh.skinned
+                        && drawn_whole(instance)
+                        && (!gpu.casts_as_itself() || gpu.whole()),
                 });
                 for k in 0..3 {
                     caster_box.0[k] = caster_box.0[k].min(centre[k] - half[k]);
@@ -5550,6 +5561,9 @@ impl SceneLane {
                 if gpu.alpha == Alpha::Blend || away(run.centre, run.half) > reach {
                     continue;
                 }
+                // How far the run's centre is from the eye.
+                let near: [f32; 3] = core::array::from_fn(|k| run.centre[k] - e[k]);
+                let near = (near[0] * near[0] + near[1] * near[1] + near[2] * near[2]).sqrt();
                 if casting && dither.casts() {
                     let cast_as = if gpu.casts_as_itself() {
                         material
@@ -5563,9 +5577,13 @@ impl SceneLane {
                         (run.centre, run.half),
                         &lod_view,
                     );
+                    let (material, whole) = match self.painted(level) {
+                        Some((m, g, _)) => (m, g.whole()),
+                        None => (cast_as, !gpu.casts_as_itself() || gpu.whole()),
+                    };
                     group_casters.push(GroupCaster {
                         buffer,
-                        material: self.painted(level).map_or(cast_as, |p| p.0),
+                        material,
                         mesh: level,
                         first: run.first,
                         count: run.count,
@@ -5574,6 +5592,7 @@ impl SceneLane {
                         pages: None,
                         written: 0,
                         moves: false,
+                        whole: whole && dither == Dither::ALL && near <= run.whole.0,
                     });
                     for k in 0..3 {
                         caster_box.0[k] = caster_box.0[k].min(run.centre[k] - run.half[k]);
@@ -5610,8 +5629,6 @@ impl SceneLane {
                 // The instances drawn whole by the program that drops no
                 // fragment, where the material allows and any of them is
                 // whole; the full program after it draws the rest.
-                let near: [f32; 3] = core::array::from_fn(|k| run.centre[k] - e[k]);
-                let near = (near[0] * near[0] + near[1] * near[1] + near[2] * near[2]).sqrt();
                 let (material, pipeline, whole) = match self.painted(level) {
                     Some((m, g, quad)) => (m, g.pipeline(&quad, run.winding), None),
                     None => {
@@ -5905,6 +5922,7 @@ impl SceneLane {
                             local::mix(local::mix(h, g.boxed as u32), (g.boxed >> 32) as u32)
                         }),
                         moves: gpu.pages[p0..p1].iter().any(|g| g.moves),
+                        whole: false,
                     });
                     for k in 0..3 {
                         caster_box.0[k] = caster_box.0[k].min(centre[k] - half[k]);
@@ -6446,7 +6464,7 @@ impl SceneLane {
                     .fold(local::mix(seen, gpu.generation), local::mix);
                 (seen, sways || ticks)
             };
-            casters.sort_unstable_by_key(|c| (c.skin, c.material.index(), c.mesh));
+            casters.sort_unstable_by_key(|c| (c.skin, c.material.index(), c.mesh, c.whole));
             for cascade in 0..SHADOW_TILES {
                 let view = cascade.checked_sub(SHADOW_CASCADES);
                 if view.is_some_and(|v| fit.local[v].is_none()) {
@@ -6487,6 +6505,7 @@ impl SceneLane {
                                 && d.cascade == cascade
                                 && d.material == c.material
                                 && d.mesh == c.mesh
+                                && d.whole == c.whole
                                 && d.first + d.count == total =>
                         {
                             d.count += 1;
@@ -6502,6 +6521,7 @@ impl SceneLane {
                             buffer: None,
                             splats: false,
                             grass: false,
+                            whole: c.whole,
                         }),
                     }
                     total += 1;
@@ -6532,6 +6552,7 @@ impl SceneLane {
                             buffer: Some(c.buffer),
                             splats: false,
                             grass: false,
+                            whole: c.whole,
                         });
                     }
                 }
@@ -6575,6 +6596,7 @@ impl SceneLane {
                                 buffer: Some(levels.buffer),
                                 splats: true,
                                 grass: false,
+                                whole: false,
                             });
                         }
                     };
@@ -6616,6 +6638,7 @@ impl SceneLane {
                         buffer: None,
                         splats: false,
                         grass: true,
+                        whole: false,
                     });
                 }
                 if let Some(v) = view.and_then(|v| fit.local[v].as_mut()) {
@@ -6654,6 +6677,7 @@ impl SceneLane {
                         buffer: None,
                         splats: false,
                         grass: false,
+                        whole: false,
                     });
                 }
                 shadow_draws.splice(0..0, clears.iter().copied());
@@ -7025,7 +7049,7 @@ impl SceneLane {
             }
             for d in &draws[..opaque] {
                 if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
-                    let key = self.depth_key(mesh, (d.material, d.pipeline));
+                    let key = self.depth_key(mesh, (d.material, drops_none(d.pipeline)));
                     self.depth_made(backend, key);
                 }
             }
@@ -8085,7 +8109,7 @@ impl SceneLane {
             };
             for d in viewed.iter().chain(highlighted) {
                 if let Some(Some(mesh)) = self.meshes.get(d.mesh.index()) {
-                    let key = self.depth_key(mesh, (d.material, d.pipeline));
+                    let key = self.depth_key(mesh, (d.material, drops_none(d.pipeline)));
                     self.depth_made(backend, key);
                 }
             }
@@ -8514,7 +8538,7 @@ impl SceneLane {
             if !d.splats
                 && let Some(Some(mesh)) = self.meshes.get(d.mesh.index())
             {
-                let key = self.depth_key(mesh, (d.material, 0));
+                let key = self.depth_key(mesh, (d.material, d.whole));
                 self.depth_made(backend, key);
             }
             let (material, gpu) = self.material(d.material);
@@ -8890,7 +8914,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            (draw.material, 0),
+                            (draw.material, draw.whole),
                         )
                     };
                     let (Some(groups), Some(pipeline)) = (groups, pipeline) else {
@@ -9000,7 +9024,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            (draw.material, draw.pipeline),
+                            (draw.material, drops_none(draw.pipeline)),
                         ),
                     ) else {
                         continue;
@@ -9182,7 +9206,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            (draw.material, draw.pipeline),
+                            (draw.material, drops_none(draw.pipeline)),
                         ),
                     ) else {
                         continue;
@@ -9313,7 +9337,7 @@ impl SceneLane {
                             &self.hooked,
                             &self.depth_pipelines,
                             mesh,
-                            (draw.material, draw.pipeline),
+                            (draw.material, drops_none(draw.pipeline)),
                         ),
                     ) else {
                         continue;
