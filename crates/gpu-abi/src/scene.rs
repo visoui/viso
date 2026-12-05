@@ -417,11 +417,16 @@ pub enum SceneProgram {
     WholeDepth = 75,
     /// [`WholeDepth`](Self::WholeDepth) of [`ExtraDepth`](Self::ExtraDepth).
     WholeExtraDepth = 76,
+    /// [`WaterFilter`](Self::WaterFilter) and [`Water`](Self::Water) in one
+    /// draw, where the device blends two sources: the light added, the
+    /// share let through multiplying what lies under it
+    /// ([`BlendMode::Filtered`](crate::BlendMode::Filtered)).
+    WaterLit = 77,
 }
 
 impl SceneProgram {
     /// Every program, by its code.
-    pub const ALL: [SceneProgram; 77] = [
+    pub const ALL: [SceneProgram; 78] = [
         SceneProgram::Mesh,
         SceneProgram::Depth,
         SceneProgram::SkinnedMesh,
@@ -499,6 +504,7 @@ impl SceneProgram {
         SceneProgram::WholeDetailExtraMesh,
         SceneProgram::WholeDepth,
         SceneProgram::WholeExtraDepth,
+        SceneProgram::WaterLit,
     ];
 
     /// The vertex layout it reads.
@@ -723,6 +729,7 @@ impl SceneProgram {
             SceneProgram::WaterTrace
                 | SceneProgram::WaterFilter
                 | SceneProgram::Water
+                | SceneProgram::WaterLit
                 | SceneProgram::WaterDepth
         )
     }

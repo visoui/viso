@@ -110,6 +110,9 @@ pub enum Builtin {
     PackHalf2,
     /// `unpack_half2(w)`: the two half floats `pack_half2` put in `w`.
     UnpackHalf2,
+    /// `dual(color, blend)`: a fragment's two outputs to a dual-source
+    /// blend, only ever returned.
+    Dual,
 }
 
 impl Builtin {
@@ -151,6 +154,7 @@ impl Builtin {
             "level" => Builtin::Level,
             "pack_half2" => Builtin::PackHalf2,
             "unpack_half2" => Builtin::UnpackHalf2,
+            "dual" => Builtin::Dual,
             _ => return None,
         })
     }
@@ -221,6 +225,7 @@ fn show(t: Ty) -> String {
         Ty::Array(sc, n) => format!("{}{n}[]", s(sc)),
         Ty::Gradient => "gradient2d".into(),
         Ty::Level => "level".into(),
+        Ty::Dual => "dual".into(),
         Ty::AttrBuffer => "attribute buffer".into(),
         Ty::Void => "void".into(),
     }
@@ -384,7 +389,10 @@ fn check_function(
         callable,
         locals: std::mem::take(&mut func.locals),
         scopes: vec![Vec::new()],
-        ret: func.ret.ty(),
+        ret: match stage {
+            Some(Stage::Fragment) if ir.dual_source() => Ty::Dual,
+            _ => func.ret.ty(),
+        },
         fetches: Vec::new(),
     };
     let result = cx.function(func);
@@ -730,6 +738,7 @@ impl Cx<'_> {
                 r
             }
             StmtKind::Return(value) => match value {
+                Some(v) if self.ret == Ty::Dual => self.dual(v),
                 Some(v) => {
                     let t = self.expr(v)?;
                     self.expect(t, self.ret, v.span, "return value")
@@ -737,6 +746,32 @@ impl Cx<'_> {
                 None => Err(err("S0336", span, "`return` needs a value")),
             },
         }
+    }
+
+    /// A return from a fragment body that blends two sources: a `dual` of
+    /// two `float4`s, spelled out where it returns.
+    fn dual(&mut self, v: &mut Expr) -> Result<(), BodyError> {
+        let span = v.span;
+        let ExprKind::Call { name, args } = &mut v.kind else {
+            return Err(err(
+                "S0304",
+                span,
+                "return value: expected `dual(color, blend)`",
+            ));
+        };
+        if name != "dual" || args.len() != 2 {
+            return Err(err(
+                "S0304",
+                span,
+                "return value: expected `dual(color, blend)`",
+            ));
+        }
+        for a in args.iter_mut() {
+            let t = self.expr(a)?;
+            self.expect(t, Ty::Vector(Scalar::F32, 4), a.span, "`dual` argument")?;
+        }
+        v.ty = Ty::Dual;
+        Ok(())
     }
 
     fn switch(
@@ -1084,6 +1119,13 @@ impl Cx<'_> {
                         format!("`{name}` is a local here, not a function"),
                     ));
                 }
+                if name == "dual" {
+                    return Err(err(
+                        "S0305",
+                        span,
+                        "`dual(color, blend)` is only returned, by a fragment body",
+                    ));
+                }
                 let mut ats = Vec::with_capacity(args.len());
                 for a in args.iter_mut() {
                     ats.push(self.expr(a)?);
@@ -1356,6 +1398,32 @@ mod tests {
             panic!()
         };
         assert_eq!(r.ty, Ty::Vector(Scalar::F32, 4));
+    }
+
+    #[test]
+    fn a_dual_source_body_returns_two_colors_at_every_return() {
+        let ir = |body: &'static str| ShaderIr {
+            fragment_body: body,
+            ..quad_ir()
+        };
+        let both = "float4 a = in.position;\nif (a.x > 0.0) {\n    return dual(a, float4(1.0));\n}\nreturn dual(float4(0.0), a);";
+        let f = frag(&ir(both), both).unwrap();
+        let StmtKind::Return(Some(r)) = &f.body[2].kind else {
+            panic!()
+        };
+        assert_eq!(r.ty, Ty::Dual);
+        // A return of one color where the blend reads two.
+        let one = "if (in.position.x > 0.0) {\n    return float4(1.0);\n}\nreturn dual(float4(0.0), float4(1.0));";
+        assert_eq!(code(&ir(one), one), "S0304");
+        let narrow = "return dual(float3(0.0), float4(1.0));";
+        assert_eq!(code(&ir(narrow), narrow), "S0304");
+        // `dual` anywhere but where it returns, and in a body of one color.
+        let called = "float4 a = dual(float4(0.0), float4(1.0));\nreturn dual(a, a);";
+        assert_eq!(code(&ir(called), called), "S0305");
+        assert_eq!(
+            code(&quad_ir(), "return dual(float4(0.0), float4(1.0));"),
+            "S0305"
+        );
     }
 
     #[test]

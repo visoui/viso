@@ -236,6 +236,7 @@ pub const DECO_BUILT_IN: u32 = 11;
 pub const DECO_FLAT: u32 = 14;
 pub const DECO_NON_WRITABLE: u32 = 24;
 pub const DECO_LOCATION: u32 = 30;
+pub const DECO_INDEX: u32 = 32;
 pub const DECO_BINDING: u32 = 33;
 pub const DECO_DESCRIPTOR_SET: u32 = 34;
 pub const DECO_OFFSET: u32 = 35;

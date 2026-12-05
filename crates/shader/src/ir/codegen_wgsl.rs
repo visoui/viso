@@ -32,6 +32,10 @@ pub fn emit_wgsl(ir: &ShaderIr) -> Result<String, BodyError> {
     let parsed = parse_ir(ir)?;
     let names = Printer::new(Lang::Wgsl);
     let mut out = String::with_capacity(4096);
+    let dual = ir.dual_source();
+    if dual {
+        out.push_str("enable dual_source_blending;\n");
+    }
     out.push_str("diagnostic(off, derivative_uniformity);\n\n");
 
     let _ = writeln!(out, "struct {} {{", ir.vertex_source.attr_struct_name());
@@ -148,13 +152,31 @@ pub fn emit_wgsl(ir: &ShaderIr) -> Result<String, BodyError> {
         out.push_str(&p.finish());
     }
 
-    out.push_str("\n@fragment\nfn fragment_main(vin: VOut) -> @location(0) vec4<f32> {\n");
+    if dual {
+        out.push_str(DUAL_OUT);
+        out.push_str("\n@fragment\nfn fragment_main(vin: VOut) -> VisoDual {\n");
+    } else {
+        out.push_str("\n@fragment\nfn fragment_main(vin: VOut) -> @location(0) vec4<f32> {\n");
+    }
     let mut p = Printer::new(Lang::Wgsl).with_depth(1);
     p.entry_body(&parsed.fragment);
     out.push_str(&p.finish());
     out.push_str("}\n");
     Ok(out)
 }
+
+/// A dual-source fragment's two outputs to the blend at location 0, and the
+/// `viso_dual` its returns print as.
+const DUAL_OUT: &str = "
+struct VisoDual {
+    @location(0) @blend_src(0) color: vec4<f32>,
+    @location(0) @blend_src(1) blend: vec4<f32>,
+}
+
+fn viso_dual(color: vec4<f32>, blend: vec4<f32>) -> VisoDual {
+    return VisoDual(color, blend);
+}
+";
 
 /// The WGSL spelling of an interface type.
 fn wgsl_type(t: IrType) -> String {
@@ -224,7 +246,11 @@ mod tests {
         for ir in every_ir() {
             let src = emit_wgsl(&ir).unwrap();
             // Half-float packing is core WGSL; naga asks for it by name.
-            validate(&src, naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32);
+            let mut caps = naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+            if ir.dual_source() {
+                caps |= naga::valid::Capabilities::DUAL_SOURCE_BLENDING;
+            }
+            validate(&src, caps);
         }
     }
 

@@ -1274,6 +1274,7 @@ impl Printer {
             (Lang::Glsl, Builtin::Dfdx) => "dFdx",
             (Lang::Glsl, Builtin::Dfdy) => "dFdy",
             (Lang::Glsl, Builtin::Atan2) => "atan",
+            (_, Builtin::Dual) => "viso_dual",
             _ => name,
         };
         let widen = self.lang != Lang::Msl

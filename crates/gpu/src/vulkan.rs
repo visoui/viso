@@ -995,13 +995,15 @@ impl VulkanBackend {
             .queue_family_index(queue_family)
             .queue_priorities(&priorities)];
         // The block-compressed families the device samples, enabled so their
-        // images can be created.
+        // images can be created, and blending two sources where it can.
         // SAFETY: `physical` belongs to `instance`.
         let supported = unsafe { instance.get_physical_device_features(physical) };
+        let dual_source_blend = supported.dual_src_blend == vk::TRUE;
         let features = vk::PhysicalDeviceFeatures::default()
             .texture_compression_bc(supported.texture_compression_bc == vk::TRUE)
             .texture_compression_etc2(supported.texture_compression_etc2 == vk::TRUE)
-            .texture_compression_astc_ldr(supported.texture_compression_astc_ldr == vk::TRUE);
+            .texture_compression_astc_ldr(supported.texture_compression_astc_ldr == vk::TRUE)
+            .dual_src_blend(dual_source_blend);
         // Y′CbCr conversion, core since 1.1, where the device has it: what
         // external pictures in Y′CbCr are sampled through.
         // SAFETY: `physical` belongs to `instance`; the query fills the
@@ -1188,6 +1190,7 @@ impl VulkanBackend {
                 texture_arrays: true,
                 multiview,
                 depth_2d: false,
+                dual_source_blend,
                 sampled,
             },
             retire_queue: RetireQueue::new(),
@@ -5223,6 +5226,15 @@ unsafe fn graphics_pipeline(
             .color_blend_op(vk::BlendOp::ADD)
             .src_alpha_blend_factor(vk::BlendFactor::ZERO)
             .dst_alpha_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD)
+            .color_write_mask(vk::ColorComponentFlags::RGBA),
+        BlendMode::Filtered => vk::PipelineColorBlendAttachmentState::default()
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::SRC1_COLOR)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::SRC1_ALPHA)
             .alpha_blend_op(vk::BlendOp::ADD)
             .color_write_mask(vk::ColorComponentFlags::RGBA),
     }];

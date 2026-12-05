@@ -750,6 +750,7 @@ fn draw<P: Px>(
                     &mut erasing
                 }
                 BlendMode::PremultipliedOver => replacing.0,
+                BlendMode::Filtered => unreachable!("the CPU raster blends one source"),
             };
             let l = match shared.layer_of.get(item.cmd as usize) {
                 Some(&l) if l != NO_LAYER => l as usize,

@@ -1042,6 +1042,7 @@ fn raster<P: Px>(target: &mut SceneTarget<'_, P>, draw: &Draw<'_>, flat: Flat, v
                         target.fmt,
                     );
                 }
+                BlendMode::Filtered => unreachable!("the CPU raster blends one source"),
             }
         }
     }

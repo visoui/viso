@@ -23,7 +23,7 @@ use std::fmt::Write as _;
 
 use viso_gpu_abi::InstanceSchema;
 
-use crate::ir::module::{IrField, ShaderIr, Varying, VertexSource};
+use crate::ir::module::{IrField, ShaderIr, Varying, VertexSource, mentions};
 
 /// Project the IR's attribute field list onto the [`InstanceSchema`] the pipeline
 /// validates the derived `#[derive(GpuPod)]` layout against. Same field
@@ -104,6 +104,9 @@ fn emit(ir: &ShaderIr, multiview: bool) -> String {
     if packs {
         out.push_str(HALF_PACKING);
     }
+    if ir.dual_source() {
+        out.push_str(DUAL_OUT);
+    }
 
     emit_attr_struct(&mut out, ir);
     out.push('\n');
@@ -138,6 +141,20 @@ static inline uint pack_half2(float2 v) {
 
 static inline float2 unpack_half2(uint w) {
     return float2(as_type<half2>(w));
+}
+
+";
+
+/// A dual-source fragment's two outputs to the blend at color 0, and the
+/// `dual` its body returns them by.
+const DUAL_OUT: &str = "\
+struct VisoDual {
+    float4 color [[color(0), index(0)]];
+    float4 blend [[color(0), index(1)]];
+};
+
+static inline VisoDual dual(float4 color, float4 blend) {
+    return VisoDual{color, blend};
 }
 
 ";
@@ -375,18 +392,8 @@ fn emit_multiview_vertex_entry(out: &mut String, ir: &ShaderIr) {
     out.push_str(");\n    o.viso_view = viso_amp;\n    return o;\n}\n");
 }
 
-/// Whether `body` names `name`: an identifier of it, not part of a longer
-/// one.
-fn mentions(body: &str, name: &str) -> bool {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    body.match_indices(name).any(|(at, _)| {
-        let before = body[..at].chars().next_back();
-        let after = body[at + name.len()..].chars().next();
-        !before.is_some_and(word) && !after.is_some_and(word)
-    })
-}
-
-/// The `fragment float4 fragment_main(...)` entry point. Textured primitives
+/// The `fragment float4 fragment_main(...)` entry point, returning a
+/// `VisoDual` where the body hands a blend two sources. Textured primitives
 /// bind one `texture2d<float>` per texture plus a single shared `sampler`;
 /// untextured ones take only `stage_in`.
 ///
@@ -395,11 +402,16 @@ fn mentions(body: &str, name: &str) -> bool {
 /// sampler serves every slot — Viso's textured built-ins all sample
 /// clamp-to-edge with the same filter.
 fn emit_fragment_entry(out: &mut String, ir: &ShaderIr, multiview: bool) {
+    let ret = if ir.dual_source() {
+        "VisoDual"
+    } else {
+        "float4"
+    };
     if let Some(bindings) = ir.bindings {
         // A scene program: its blocks after `u`, its textures and samplers
         // by slot.
         const PAD: &str = "                              ";
-        out.push_str("fragment float4 fragment_main(VOut in [[stage_in]],\n");
+        let _ = writeln!(out, "fragment {ret} fragment_main(VOut in [[stage_in]],");
         let _ = write!(
             out,
             "{PAD}constant Uniforms{} [[buffer({})]]",
@@ -426,7 +438,7 @@ fn emit_fragment_entry(out: &mut String, ir: &ShaderIr, multiview: bool) {
             out.push_str("    constant Uniforms& u = viso_views[in.viso_view];\n");
         }
     } else if ir.texture_count >= 1 {
-        out.push_str("fragment float4 fragment_main(VOut in [[stage_in]],\n");
+        let _ = writeln!(out, "fragment {ret} fragment_main(VOut in [[stage_in]],");
         if reads_uniforms(ir.fragment_body) {
             let _ = writeln!(
                 out,
@@ -442,14 +454,14 @@ fn emit_fragment_entry(out: &mut String, ir: &ShaderIr, multiview: bool) {
         }
         out.push_str("                              sampler samp [[sampler(0)]]) {\n");
     } else if ir.vertex_source.uniform_buffer() || reads_uniforms(ir.fragment_body) {
-        out.push_str("fragment float4 fragment_main(VOut in [[stage_in]],\n");
+        let _ = writeln!(out, "fragment {ret} fragment_main(VOut in [[stage_in]],");
         let _ = writeln!(
             out,
             "                              constant Uniforms& u [[buffer({})]]) {{",
             ir.vertex_source.uniform_buffer_index()
         );
     } else {
-        out.push_str("fragment float4 fragment_main(VOut in [[stage_in]]) {\n");
+        let _ = writeln!(out, "fragment {ret} fragment_main(VOut in [[stage_in]]) {{");
     }
     push_body(out, ir.fragment_body);
     out.push_str("}\n");

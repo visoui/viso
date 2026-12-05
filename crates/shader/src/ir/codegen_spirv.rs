@@ -453,7 +453,8 @@ impl<'g, 'a> Fx<'g, 'a> {
         &mut self.g.m
     }
 
-    /// The stage's outputs: every varying, or the fragment color.
+    /// The stage's outputs: every varying, or the fragment color (and, for a
+    /// dual-source fragment, the blend's second source at the same location).
     fn open_outputs(&mut self) {
         match self.stage {
             Stage::Vertex => {
@@ -478,12 +479,18 @@ impl<'g, 'a> Fx<'g, 'a> {
             }
             Stage::Fragment => {
                 let ty = ty_id(&mut self.g.m, VTy::new(Lane::F32, 4));
-                let var = self
-                    .g
-                    .m
-                    .interface_var(ty, SC_OUTPUT, Interface::Location(0, false));
-                self.outputs.push(var);
-                self.interface.push(var);
+                let dual = self.g.ir.dual_source();
+                for index in 0..1 + dual as u32 {
+                    let var = self
+                        .g
+                        .m
+                        .interface_var(ty, SC_OUTPUT, Interface::Location(0, false));
+                    if dual {
+                        self.g.m.decorate(var, DECO_INDEX, &[index]);
+                    }
+                    self.outputs.push(var);
+                    self.interface.push(var);
+                }
             }
             Stage::Helper => {}
         }
@@ -744,8 +751,18 @@ impl<'g, 'a> Fx<'g, 'a> {
                 self.f.terminate(OP_RETURN_VALUE, &[v]);
             }
             Stage::Fragment => {
-                let v = self.expr_as(e, Some(Lane::F32));
-                self.f.store(self.outputs[0], v);
+                if let ExprKind::Call { name, args } = &e.kind
+                    && e.ty == Ty::Dual
+                {
+                    debug_assert_eq!(name, "dual");
+                    for (i, a) in args.iter().enumerate() {
+                        let v = self.expr_as(a, Some(Lane::F32));
+                        self.f.store(self.outputs[i], v);
+                    }
+                } else {
+                    let v = self.expr_as(e, Some(Lane::F32));
+                    self.f.store(self.outputs[0], v);
+                }
                 self.f.terminate(OP_RETURN, &[]);
             }
             Stage::Vertex => {
@@ -1198,7 +1215,11 @@ impl<'g, 'a> Fx<'g, 'a> {
             Builtin::Mix => f.ext(m, rt, GL_F_MIX, &[wide[0], wide[1], wide[2]]),
             Builtin::Step => f.ext(m, rt, GL_STEP, &[wide[0], wide[1]]),
             Builtin::Smoothstep => f.ext(m, rt, GL_SMOOTH_STEP, &[wide[0], wide[1], wide[2]]),
-            Builtin::Gradient2d | Builtin::Level | Builtin::PackHalf2 | Builtin::UnpackHalf2 => {
+            Builtin::Gradient2d
+            | Builtin::Level
+            | Builtin::PackHalf2
+            | Builtin::UnpackHalf2
+            | Builtin::Dual => {
                 unreachable!("handled where it is read")
             }
         }

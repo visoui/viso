@@ -364,6 +364,8 @@ struct Opened {
     preferred: TextureFormat,
     float32_filterable: bool,
     timestamps: bool,
+    /// Whether the device blends two sources a fragment returns.
+    dual_source_blend: bool,
     /// The texture-compression families the adapter offered, requested.
     sampled: SampledFormats,
 }
@@ -386,6 +388,11 @@ async fn open() -> Option<Opened> {
     }
     if timestamps {
         features.push(&"timestamp-query".into());
+    }
+    // The water's light and what it lets through, in one draw.
+    let dual_source_blend = adapter.features().has("dual-source-blending");
+    if dual_source_blend {
+        features.push(&"dual-source-blending".into());
     }
     // Every block-compressed family the adapter samples. WebGPU has no 16-bit
     // packed color format, so those images are decoded before upload.
@@ -427,6 +434,7 @@ async fn open() -> Option<Opened> {
         preferred,
         float32_filterable,
         timestamps,
+        dual_source_blend,
         sampled,
     })
 }
@@ -954,6 +962,7 @@ impl WebGpuBackend {
             preferred,
             float32_filterable,
             timestamps,
+            dual_source_blend,
             sampled,
         } = opened;
         let queue = device.queue();
@@ -1153,6 +1162,7 @@ impl WebGpuBackend {
             texture_arrays: false,
             multiview: false,
             depth_2d: false,
+            dual_source_blend,
             sampled,
         };
         let clock = timestamps.then(|| Clock::new(&device));
@@ -1477,6 +1487,7 @@ impl WebGpuBackend {
             }
             BlendMode::DestinationIn => Some(("zero", "src-alpha", "src-alpha")),
             BlendMode::Multiply => Some(("zero", "src", "src-alpha")),
+            BlendMode::Filtered => Some(("one", "src1", "src1-alpha")),
         };
         if let Some((source, dest, dest_alpha)) = factors {
             let over = |dest: &str| {

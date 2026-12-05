@@ -959,6 +959,7 @@ impl D3D12Backend {
                 texture_arrays: false,
                 multiview: false,
                 depth_2d: false,
+                dual_source_blend: true,
                 sampled,
             },
             retire_queue: RetireQueue::new(),
@@ -3959,6 +3960,12 @@ fn blend_desc(blend: BlendMode) -> D3D12_RENDER_TARGET_BLEND_DESC {
             D3D12_BLEND_ZERO,
             D3D12_BLEND_SRC_COLOR,
             D3D12_BLEND_SRC_ALPHA,
+        ),
+        BlendMode::Filtered => (
+            true,
+            D3D12_BLEND_ONE,
+            D3D12_BLEND_SRC1_COLOR,
+            D3D12_BLEND_SRC1_ALPHA,
         ),
     };
     D3D12_RENDER_TARGET_BLEND_DESC {

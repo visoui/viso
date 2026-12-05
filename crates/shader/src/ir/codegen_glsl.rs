@@ -104,6 +104,13 @@ fn emit(ir: &ShaderIr, multiview: bool) -> Result<String, BodyError> {
             "#extension GL_OVR_multiview2 : require\n#ifdef {VERTEX_DEFINE}\nlayout(num_views = 2) in;\n#endif"
         );
     }
+    let dual = ir.dual_source();
+    if dual {
+        let _ = writeln!(
+            out,
+            "#ifndef {VERTEX_DEFINE}\n#extension GL_EXT_blend_func_extended : require\n#endif"
+        );
+    }
     out.push_str("precision highp float;\nprecision highp int;\n\n");
 
     let attrs = ir.vertex_source.attr_struct_name();
@@ -272,14 +279,26 @@ fn emit(ir: &ShaderIr, multiview: bool) -> Result<String, BodyError> {
     for (name, v) in &varyings {
         let _ = writeln!(out, "{}in {} {name};", qualifier(v), glsl_type(v.ty));
     }
-    out.push_str("layout(location = 0) out vec4 viso_color;\n");
+    if dual {
+        out.push_str(
+            "layout(location = 0, index = 0) out vec4 viso_color;\n\
+             layout(location = 0, index = 1) out vec4 viso_blend;\n",
+        );
+    } else {
+        out.push_str("layout(location = 0) out vec4 viso_color;\n");
+    }
     if !parsed.helpers.is_empty() {
         out.push('\n');
         let mut p = Printer::new(Lang::Glsl);
         p.items(&parsed.helpers);
         out.push_str(&p.finish());
     }
-    out.push_str("\nvec4 fragment_main(VOut vin) {\n");
+    if dual {
+        out.push_str(DUAL_OUT);
+        out.push_str("\nVisoDual fragment_main(VOut vin) {\n");
+    } else {
+        out.push_str("\nvec4 fragment_main(VOut vin) {\n");
+    }
     let mut p = Printer::new(Lang::Glsl)
         .with_signatures(&parsed.helpers)
         .with_depth(1);
@@ -292,9 +311,29 @@ fn emit(ir: &ShaderIr, multiview: bool) -> Result<String, BodyError> {
     for (name, v) in &varyings {
         let _ = writeln!(out, "    vin.{} = {name};", names.ident(v.name));
     }
-    out.push_str("    viso_color = fragment_main(vin);\n}\n\n#endif\n");
+    if dual {
+        out.push_str(
+            "    VisoDual o = fragment_main(vin);\n    viso_color = o.color;\n    \
+             viso_blend = o.blend;\n}\n\n#endif\n",
+        );
+    } else {
+        out.push_str("    viso_color = fragment_main(vin);\n}\n\n#endif\n");
+    }
     Ok(out)
 }
+
+/// A dual-source fragment's two outputs to the blend, and the `viso_dual`
+/// its returns print as.
+const DUAL_OUT: &str = "
+struct VisoDual {
+    vec4 color;
+    vec4 blend;
+};
+
+VisoDual viso_dual(vec4 color, vec4 blend) {
+    return VisoDual(color, blend);
+}
+";
 
 /// The GLSL spelling of an interface type.
 pub(crate) fn glsl_type(t: IrType) -> String {

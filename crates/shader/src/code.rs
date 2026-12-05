@@ -39,9 +39,9 @@ use crate::ir::module::{
     scene_skinned_ir, scene_skinned_motion_ir, scene_sky_ir, scene_splat_depth_ir, scene_splats_ir,
     scene_ssr_depth_down_ir, scene_ssr_ir, scene_taa_ir, scene_trace_filter_ir,
     scene_trace_guide_ir, scene_trace_ir, scene_trace_show_ir, scene_water_depth_ir,
-    scene_water_filter_ir, scene_water_ir, scene_water_trace_ir, scene_whole_depth_ir,
-    scene_whole_detail_extra_ir, scene_whole_detail_ir, scene_whole_extra_depth_ir,
-    scene_whole_extra_ir, scene_whole_ir,
+    scene_water_filter_ir, scene_water_ir, scene_water_lit_ir, scene_water_trace_ir,
+    scene_whole_depth_ir, scene_whole_detail_extra_ir, scene_whole_detail_ir,
+    scene_whole_extra_depth_ir, scene_whole_extra_ir, scene_whole_ir,
 };
 use crate::msl::{PrimitiveKind, shader_source};
 
@@ -168,6 +168,7 @@ programs! {
     "scene_whole_detail_extra" => scene_whole_detail_extra_ir,
     "scene_whole_depth" => scene_whole_depth_ir,
     "scene_whole_extra_depth" => scene_whole_extra_depth_ir,
+    "scene_water_lit" => scene_water_lit_ir,
 }
 
 /// The index into [`PROGRAMS`] of `kind`'s program, if it is shaded.
@@ -477,6 +478,72 @@ mod tests {
                 panic!("{}: {e}", p.name);
             }
         }
+    }
+
+    #[test]
+    fn the_waters_lit_program_hands_the_blend_two_sources_in_every_language() {
+        let text = |program, lang| match scene_program_code(program, lang) {
+            ShaderCode::Msl(s)
+            | ShaderCode::Wgsl(s)
+            | ShaderCode::Hlsl(s)
+            | ShaderCode::Glsl(s) => s,
+            other => panic!("{other:?}"),
+        };
+        let lit = SceneProgram::WaterLit;
+        for (lang, marks) in [
+            (
+                ShaderLang::Msl,
+                &["[[color(0), index(1)]]", "fragment VisoDual fragment_main("][..],
+            ),
+            (
+                ShaderLang::Wgsl,
+                &[
+                    "enable dual_source_blending;",
+                    "@blend_src(1)",
+                    "-> VisoDual",
+                ],
+            ),
+            (ShaderLang::Hlsl, &["SV_Target1", "VisoDual fragment_main("]),
+            (
+                ShaderLang::Glsl,
+                &[
+                    "#extension GL_EXT_blend_func_extended : require",
+                    "layout(location = 0, index = 1) out vec4 viso_blend;",
+                    "viso_blend = o.blend;",
+                ],
+            ),
+        ] {
+            let src = text(lit, lang);
+            for mark in marks {
+                assert!(src.contains(mark), "{lang:?} lacks `{mark}`:\n{src}");
+            }
+            assert!(
+                !text(SceneProgram::Water, lang).contains("VisoDual"),
+                "{lang:?}"
+            );
+        }
+        // Two outputs at location 0, the second of index 1.
+        let ShaderCode::SpirV(bytes) = scene_program_code(lit, ShaderLang::SpirV) else {
+            panic!()
+        };
+        let words: Vec<u32> = bytes
+            .chunks(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
+        let decorations = |words: &[u32], deco: u32, value: u32| {
+            let mut at = 5;
+            let mut n = 0;
+            while at < words.len() {
+                let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+                if op == 71 && count == 4 && words[at + 2] == deco && words[at + 3] == value {
+                    n += 1;
+                }
+                at += count.max(1);
+            }
+            n
+        };
+        assert_eq!(decorations(&words, viso_spirv::DECO_INDEX, 1), 1);
+        assert_eq!(decorations(&words, viso_spirv::DECO_INDEX, 0), 1);
     }
 
     #[test]

@@ -290,6 +290,7 @@ impl Gles3Backend {
                 multiview: false,
                 depth_2d: false,
                 // Read from the context once it opens (`init_state`).
+                dual_source_blend: false,
                 sampled: SampledFormats::empty(),
             },
             uniform_align: 256,
@@ -519,6 +520,7 @@ impl Gles3Backend {
         self.caps.renders_half_float =
             has("GL_EXT_color_buffer_half_float") || has("GL_EXT_color_buffer_float");
         self.caps.multiview = self.libs.multiview.is_some() && has("GL_OVR_multiview2");
+        self.caps.dual_source_blend = has("GL_EXT_blend_func_extended");
         self.uniform_align = (align.max(16) as usize).next_power_of_two();
         self.caps.program_instance_align = 4;
         self.uniform_ring = new_buffer(gl, 0);
@@ -924,6 +926,12 @@ impl Gles3Backend {
                     BlendMode::Multiply => {
                         (gl.glEnable)(GL_BLEND);
                         (gl.glBlendFunc)(GL_ZERO, GL_SRC_COLOR);
+                    }
+                    // The second source's alpha scales the alpha as its
+                    // color the color.
+                    BlendMode::Filtered => {
+                        (gl.glEnable)(GL_BLEND);
+                        (gl.glBlendFunc)(GL_ONE, GL_SRC1_COLOR_EXT);
                     }
                 }
                 if p.target >= 0 {

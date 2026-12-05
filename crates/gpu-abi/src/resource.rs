@@ -473,6 +473,11 @@ pub enum BlendMode {
     /// `dst * src`, channel by channel: the source filters what lies under
     /// it, as a tinted medium lets a share of each color through.
     Multiply,
+    /// `src + dst * src1`, channel by channel: a dual-source fragment's
+    /// first color added over what lies under it, which its second filters,
+    /// as a medium that glows and lets a share of each color through at
+    /// once. Only where [`Caps::dual_source_blend`].
+    Filtered,
 }
 
 /// How a texture is sampled at coordinates between texels (and, for
@@ -989,6 +994,11 @@ pub struct Caps {
     /// where the depth costs no memory (a tile GPU's memoryless storage);
     /// every pipeline made without a depth test draws as if there were none.
     pub depth_2d: bool,
+    /// Whether a pipeline blends the two colors its fragment returns
+    /// ([`BlendMode::Filtered`]): Metal and D3D12 always, Vulkan with
+    /// `dualSrcBlend`, WebGPU with `dual-source-blending`, GLES with
+    /// `EXT_blend_func_extended`.
+    pub dual_source_blend: bool,
     /// The formats beyond the baseline the device samples: the
     /// 16-bit packed ones and the block-compressed families. An image in a
     /// format outside the set is decoded to RGBA8 before upload.

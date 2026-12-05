@@ -534,6 +534,15 @@ fn state_of(
             attach.setDestinationAlphaBlendFactor(MTLBlendFactor::SourceAlpha);
             attach.setAlphaBlendOperation(MTLBlendOperation::Add);
         }
+        BlendMode::Filtered => {
+            attach.setBlendingEnabled(true);
+            attach.setSourceRGBBlendFactor(MTLBlendFactor::One);
+            attach.setDestinationRGBBlendFactor(MTLBlendFactor::Source1Color);
+            attach.setRgbBlendOperation(MTLBlendOperation::Add);
+            attach.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+            attach.setDestinationAlphaBlendFactor(MTLBlendFactor::Source1Alpha);
+            attach.setAlphaBlendOperation(MTLBlendOperation::Add);
+        }
     }
     device
         .newRenderPipelineStateWithDescriptor_error(&pd)
@@ -954,6 +963,7 @@ impl MetalBackend {
                 texture_arrays: true,
                 multiview,
                 depth_2d,
+                dual_source_blend: true,
                 sampled,
             },
             retire_queue: RetireQueue::new(),

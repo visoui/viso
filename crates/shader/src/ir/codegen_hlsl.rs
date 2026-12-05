@@ -163,13 +163,34 @@ pub fn emit_hlsl(ir: &ShaderIr) -> Result<String, BodyError> {
         out.push_str(&p.finish());
     }
 
-    out.push_str("\nfloat4 fragment_main(VOut vin) : SV_Target {\n");
+    if ir.dual_source() {
+        out.push_str(DUAL_OUT);
+        out.push_str("\nVisoDual fragment_main(VOut vin) {\n");
+    } else {
+        out.push_str("\nfloat4 fragment_main(VOut vin) : SV_Target {\n");
+    }
     let mut p = Printer::new(Lang::Hlsl).with_depth(1);
     p.entry_body(&parsed.fragment);
     out.push_str(&p.finish());
     out.push_str("}\n");
     Ok(out)
 }
+
+/// A dual-source fragment's two outputs to the blend at target 0, and the
+/// `viso_dual` its returns print as.
+const DUAL_OUT: &str = "
+struct VisoDual {
+    float4 color : SV_Target0;
+    float4 blend : SV_Target1;
+};
+
+VisoDual viso_dual(float4 color, float4 blend) {
+    VisoDual o;
+    o.color = color;
+    o.blend = blend;
+    return o;
+}
+";
 
 /// `viso_width` / `viso_height`: a texture's size, as `get_width()` and
 /// `get_height()` lower.

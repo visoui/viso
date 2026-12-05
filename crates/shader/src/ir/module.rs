@@ -195,6 +195,17 @@ pub struct ShaderIr {
     pub fragment_body: &'static str,
 }
 
+/// Whether `body` names `name`: an identifier of it, not part of a longer
+/// one.
+pub(crate) fn mentions(body: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    body.match_indices(name).any(|(at, _)| {
+        let before = body[..at].chars().next_back();
+        let after = body[at + name.len()..].chars().next();
+        !before.is_some_and(word) && !after.is_some_and(word)
+    })
+}
+
 /// A `VOut` varying: a typed field plus its verbatim MSL attribute suffix and an
 /// optional trailing line comment (both codegen-only presentation, not ABI).
 #[derive(Debug, Clone, Copy)]
@@ -227,6 +238,12 @@ impl Varying {
 }
 
 impl ShaderIr {
+    /// Whether the fragment body returns `dual(color, blend)`, the two
+    /// sources of a dual-source blend, rather than one color.
+    pub fn dual_source(&self) -> bool {
+        mentions(self.fragment_body, "dual")
+    }
+
     /// The schema attributes as an owned vector — the projection of each attribute
     /// field's type to its [`SchemaAttr`]. This is the *same* field list the MSL
     /// attribute struct is generated from, so the schema and the struct are one
@@ -3476,6 +3493,21 @@ pub fn scene_water_filter_ir() -> ShaderIr {
     )
 }
 
+/// The water's light over what it lets through, in one draw
+/// (`viso_gpu_abi::scene::SceneProgram::WaterLit`): the color
+/// [`scene_water_ir`] adds and the share [`scene_water_filter_ir`] keeps of
+/// what lies under it, the two sources of one dual-source blend.
+pub fn scene_water_lit_ir() -> ShaderIr {
+    scene_program(
+        SCENE_ATTRS,
+        SCENE_WATER_VARYINGS,
+        &SCENE_WATER_BINDINGS,
+        SCENE_WATER_VERTEX_BODY,
+        SCENE_WATER_HELPERS,
+        SCENE_WATER_LIT_FRAGMENT_BODY,
+    )
+}
+
 /// The froxels' sum (`viso_gpu_abi::scene::SceneProgram::FroxelSum`), as
 /// `viso_gpu_abi::scene::shade_froxel_sum` sums them.
 pub fn scene_froxel_sum_ir() -> ShaderIr {
@@ -4151,7 +4183,7 @@ pub fn scene_extra_skinned_motion_ir() -> ShaderIr {
 
 /// The scene lane's programs past its mesh program (the [`PrimitiveKind::Scene`]
 /// built-in), in `viso_gpu_abi::scene::SceneProgram` order from code 1.
-pub fn scene_program_irs() -> [ShaderIr; 71] {
+pub fn scene_program_irs() -> [ShaderIr; 72] {
     [
         scene_depth_ir(),
         scene_skinned_ir(),
@@ -4224,6 +4256,7 @@ pub fn scene_program_irs() -> [ShaderIr; 71] {
         scene_whole_detail_extra_ir(),
         scene_whole_depth_ir(),
         scene_whole_extra_depth_ir(),
+        scene_water_lit_ir(),
     ]
 }
 
@@ -9831,16 +9864,12 @@ if (met == 1) {
 return found;"
 );
 
-const SCENE_WATER_FILTER_FRAGMENT_BODY: &str = concat!(
-    scene_water_seen!(),
-    "\
-float keep = (1.0 - fresnel) * (1.0 - foam) * (1.0 - fog);
-return float4(through * keep, 1.0);"
-);
-
-const SCENE_WATER_FRAGMENT_BODY: &str = concat!(
-    scene_water_seen!(),
-    "\
+/// The water's own light, `$open` and `$close` around the color each
+/// return hands on.
+macro_rules! scene_water_light {
+    ($open:literal, $close:literal) => {
+        concat!(
+            "\
 float4 ambient = float4(u.ambient);
 float exposure = camera.w;
 if (under > 0.5) {
@@ -9860,7 +9889,11 @@ if (under > 0.5) {
     } else {
         ucol = clamp(ucol, 0.0, 1.0);
     }
-    return float4(ucol, 0.0);
+    return ",
+            $open,
+            "float4(ucol, 0.0)",
+            $close,
+            ";
 }
 // The mirrored ray, kept above the horizon: below it, it meets the water
 // again.
@@ -9940,7 +9973,34 @@ if (ambient.w > 0.5) {
 } else {
     col = clamp(col, 0.0, 1.0);
 }
-return float4(col, 0.0);"
+return ",
+            $open,
+            "float4(col, 0.0)",
+            $close,
+            ";"
+        )
+    };
+}
+
+/// What the water lets through of what lies under it, into `filtered`.
+macro_rules! scene_water_keep {
+    () => {
+        "\
+float keep = (1.0 - fresnel) * (1.0 - foam) * (1.0 - fog);
+float4 filtered = float4(through * keep, 1.0);
+"
+    };
+}
+
+const SCENE_WATER_FILTER_FRAGMENT_BODY: &str =
+    concat!(scene_water_seen!(), scene_water_keep!(), "return filtered;");
+
+const SCENE_WATER_FRAGMENT_BODY: &str = concat!(scene_water_seen!(), scene_water_light!("", ""));
+
+const SCENE_WATER_LIT_FRAGMENT_BODY: &str = concat!(
+    scene_water_seen!(),
+    scene_water_keep!(),
+    scene_water_light!("dual(", ", filtered)")
 );
 
 /// One round of the blades' integer hash, of `h`.

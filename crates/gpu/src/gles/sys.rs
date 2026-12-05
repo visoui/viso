@@ -78,6 +78,8 @@ pub const GL_TRIANGLES: GLenum = 0x0004;
 pub const GL_ZERO: GLenum = 0;
 pub const GL_ONE: GLenum = 1;
 pub const GL_SRC_COLOR: GLenum = 0x0300;
+/// `EXT_blend_func_extended`'s second source color.
+pub const GL_SRC1_COLOR_EXT: GLenum = 0x88F9;
 pub const GL_SRC_ALPHA: GLenum = 0x0302;
 pub const GL_ONE_MINUS_SRC_ALPHA: GLenum = 0x0303;
 pub const GL_BLEND: GLenum = 0x0BE2;

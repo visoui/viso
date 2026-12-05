@@ -310,6 +310,8 @@ impl CpuRaster {
                 texture_arrays: true,
                 multiview: true,
                 depth_2d: false,
+                // Each fragment shades one color; the water draws in two.
+                dual_source_blend: false,
                 // The 16-bit formats sample in place; a block-compressed image
                 // is decoded before it is uploaded.
                 sampled: SampledFormats::RGB565

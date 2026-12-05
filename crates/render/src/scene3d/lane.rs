@@ -1972,8 +1972,10 @@ pub(crate) struct SceneLane {
     /// format and then into a picture past white.
     post_pipelines: [[Option<PipelineId>; 17]; 2],
     /// The water's pipelines: its march; then what it lets through and its
-    /// light, into the target's format and then into a picture past white.
-    water_pipelines: [Option<PipelineId>; 5],
+    /// light, into the target's format and then into a picture past white;
+    /// then both in one draw, into each, where the device blends two
+    /// sources.
+    water_pipelines: [Option<PipelineId>; 7],
     /// The water depth program's pipeline: its surface into the view's
     /// depth.
     water_depth_pipeline: Option<PipelineId>,
@@ -7579,6 +7581,8 @@ impl SceneLane {
                     COLOR_FORMAT,
                     HDR_FORMAT,
                     HDR_FORMAT,
+                    COLOR_FORMAT,
+                    HDR_FORMAT,
                 ];
                 let programs = [
                     SceneProgram::WaterTrace,
@@ -7586,15 +7590,24 @@ impl SceneLane {
                     SceneProgram::Water,
                     SceneProgram::WaterFilter,
                     SceneProgram::Water,
+                    SceneProgram::WaterLit,
+                    SceneProgram::WaterLit,
                 ];
-                for k in [0, 1 + 2 * usize::from(hdr), 2 + 2 * usize::from(hdr)] {
+                let h = usize::from(hdr);
+                let (two, one) = ([0, 1 + 2 * h, 2 + 2 * h], [0, 5 + h]);
+                let wanted: &[usize] = if backend.caps().dual_source_blend {
+                    &one
+                } else {
+                    &two
+                };
+                for &k in wanted {
                     self.water_pipelines[k].get_or_insert_with(|| {
                         water_pipeline(
                             backend,
                             &mut self.twins,
                             programs[k],
                             color_formats[k],
-                            k >= 3,
+                            matches!(k, 3 | 4 | 6),
                         )
                     });
                 }
@@ -9506,10 +9519,11 @@ impl SceneLane {
                 _ => None,
             };
             // The water over the opaque draws and the sky, before the
-            // blended: what it lets through, then its light.
+            // blended: what it lets through, then its light, in one draw
+            // where the device blends two sources.
             let water = match (slot.water_on, slot.water_group, self.water_mesh) {
                 (true, Some((_, group)), Some(mesh)) => {
-                    let h = 2 * usize::from(hdr);
+                    let h = usize::from(hdr);
                     let (geometry, instance_offset) = instanced(&mesh, 0, 1);
                     let draw = |pipeline| DrawCommand {
                         pipeline,
@@ -9520,9 +9534,14 @@ impl SceneLane {
                         uniforms: InlineUniforms::EMPTY,
                         scissor: Some((0, 0, slot.used[0], slot.used[1])),
                     };
-                    self.water_pipelines[1 + h]
-                        .zip(self.water_pipelines[2 + h])
-                        .map(|(filter, light)| [draw(filter), draw(light)])
+                    // Made only where the device blends two sources.
+                    if let Some(lit) = self.water_pipelines[5 + h] {
+                        Some([Some(draw(lit)), None])
+                    } else {
+                        self.water_pipelines[1 + 2 * h]
+                            .zip(self.water_pipelines[2 + 2 * h])
+                            .map(|(filter, light)| [Some(draw(filter)), Some(draw(light))])
+                    }
                 }
                 _ => None,
             };
@@ -9552,7 +9571,7 @@ impl SceneLane {
                 if k == slot.opaque {
                     commands.extend(grass);
                     commands.extend(sky);
-                    commands.extend(water.into_iter().flatten());
+                    commands.extend(water.into_iter().flatten().flatten());
                 }
                 // A run of particle chunks over their template, or of decals'
                 // boxes.
@@ -9639,7 +9658,7 @@ impl SceneLane {
             if slot.opaque >= glass_first {
                 commands.extend(grass);
                 commands.extend(sky);
-                commands.extend(water.into_iter().flatten());
+                commands.extend(water.into_iter().flatten().flatten());
             }
             let picture = slot.post.as_ref().map_or(targets.color, |c| c.textures[0]);
             if into.is_some() {
@@ -10715,7 +10734,7 @@ fn ao_pipeline<B: GpuBackend>(backend: &mut B, program: SceneProgram) -> Pipelin
 /// A water program's pipeline into `color_format`: its march writing the
 /// nearest of the water's depth; what it lets through multiplied in where
 /// it lies in front of the opaque depth; its light added there, writing
-/// its depth for the blended draws over it.
+/// its depth for the blended draws over it; or both of those at once.
 fn water_pipeline<B: GpuBackend>(
     backend: &mut B,
     twins: &mut Twins,
@@ -10733,6 +10752,14 @@ fn water_pipeline<B: GpuBackend>(
             "scene-water-filter",
             DepthState::REVERSED_TEST_ONLY,
             BlendMode::Multiply,
+        ),
+        SceneProgram::WaterLit => (
+            "scene-water-lit",
+            DepthState {
+                write: true,
+                ..DepthState::REVERSED_TEST_ONLY
+            },
+            BlendMode::Filtered,
         ),
         _ => (
             "scene-water",

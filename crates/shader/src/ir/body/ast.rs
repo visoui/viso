@@ -110,6 +110,9 @@ pub enum Ty {
     Gradient,
     /// A `level(lod)` sample argument: the mip level a sample reads.
     Level,
+    /// `dual(color, blend)`: the two colors a dual-source blend reads, only
+    /// ever returned by a fragment body.
+    Dual,
     /// The attribute buffer, only ever indexed.
     AttrBuffer,
     /// No value (a helper called as a statement).
