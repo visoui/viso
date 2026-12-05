@@ -465,6 +465,8 @@ impl LodView {
 /// own, so the near few hold no far ones to their level.
 const GROUP_RUN: usize = 256;
 const LEVELED_RUN: usize = 16;
+/// How many instances of a run one of its parts holds at most.
+const GROUP_PART: usize = 16;
 
 /// How far past the view's pixels, as a part of them, the next coarser
 /// level of a mesh starts to crossfade in over the one drawn.
@@ -940,8 +942,21 @@ struct GpuGroup {
     /// baked lamps.
     lightmaps: Vec<(MaterialId, TextureId, Option<TextureId>)>,
     runs: Vec<GroupRun>,
+    /// Its runs' parts, each run's in order ([`GroupRun::parts`]).
+    parts: Vec<GroupPart>,
     centre: [f32; 3],
     half: [f32; 3],
+}
+
+/// Up to [`GROUP_PART`] instances of a run, the next after the part before
+/// it: drawn whole or not by themselves where the run's instances are some
+/// whole and some not, so only a part on its fade band is drawn twice.
+#[derive(Debug, Clone, Copy)]
+struct GroupPart {
+    count: u32,
+    centre: [f32; 3],
+    /// As [`GroupRun::whole`], for its own instances.
+    whole: (f32, f32),
 }
 
 /// Instances `first..first + count` of a group's buffer: of `mesh` in
@@ -962,6 +977,8 @@ struct GroupRun {
     /// How near `centre` the eye is for every one of its instances to be
     /// drawn whole, and how far for none to be ([`whole_reach`]).
     whole: (f32, f32),
+    /// Its parts in its group's, none where it holds no more than one.
+    parts: (u32, u32),
 }
 
 /// How near `centre` the eye is for `instance` to be drawn whole, and how
@@ -2316,6 +2333,7 @@ impl SceneLane {
     /// material and winding.
     fn upload_group<B: GpuBackend>(&mut self, backend: &mut B, group: &SceneGroup) -> GpuGroup {
         let mut runs = Vec::new();
+        let mut parts = Vec::new();
         let mut bytes = Vec::with_capacity(group.instance_count() * SceneInstance::SIZE);
         let mut boxed: Option<([f32; 3], [f32; 3])> = None;
         let mut first = 0u32;
@@ -2490,6 +2508,7 @@ impl SceneLane {
                             scale: 0.0,
                             moves: false,
                             whole: (f32::INFINITY, f32::NEG_INFINITY),
+                            parts: (0, 0),
                         });
                         (r.centre, r.half) = union((r.centre, r.half), *placed);
                         r.count += 1;
@@ -2498,10 +2517,30 @@ impl SceneLane {
                         first += 1;
                     }
                     if let Some(mut r) = run {
-                        r.whole = chunk.iter().fold(r.whole, |(all, any), (_, instance, _)| {
-                            let (within, beyond) = whole_reach(instance, r.centre);
-                            (all.min(within), any.max(beyond))
-                        });
+                        let reach = |centre, of: &[(u32, SceneInstance, Aabb)]| {
+                            of.iter().fold(
+                                (f32::INFINITY, f32::NEG_INFINITY),
+                                |(all, any), (_, instance, _)| {
+                                    let (within, beyond) = whole_reach(instance, centre);
+                                    (all.min(within), any.max(beyond))
+                                },
+                            )
+                        };
+                        r.whole = reach(r.centre, chunk);
+                        if chunk.len() > GROUP_PART {
+                            let from = parts.len() as u32;
+                            parts.extend(chunk.chunks(GROUP_PART).map(|part| {
+                                let (centre, _) = part[1..]
+                                    .iter()
+                                    .fold(part[0].2, |b, (_, _, placed)| union(b, *placed));
+                                GroupPart {
+                                    count: part.len() as u32,
+                                    centre,
+                                    whole: reach(centre, part),
+                                }
+                            }));
+                            r.parts = (from, parts.len() as u32);
+                        }
                         boxed = Some(match boxed {
                             Some(b) => union(b, (r.centre, r.half)),
                             None => (r.centre, r.half),
@@ -2527,6 +2566,7 @@ impl SceneLane {
             meshes,
             lightmaps,
             runs,
+            parts,
             centre,
             half,
         }
@@ -5571,22 +5611,59 @@ impl SceneLane {
                     Some((_, false)) => self.dithered(backend, material, (dither, true), fill),
                     _ => first,
                 };
-                let draw = |material, pipeline| Draw {
+                let draw = |material, pipeline, (from, to): (u32, u32)| Draw {
                     material,
                     mesh: level,
-                    first: run.first,
-                    count: run.count,
+                    first: from,
+                    count: to - from,
                     pipeline,
                     skin: None,
                     buffer: Some(buffer),
                     moves: run.moves,
                     indirect: None,
                 };
-                if let Some((pipeline, _)) = whole {
-                    draws.push(draw(first, pipeline));
-                }
-                if !whole.is_some_and(|(_, all)| all) {
-                    draws.push(draw(after, pipeline));
+                let all = (run.first, run.first + run.count);
+                let parts = &self.retained[at as usize].gpu.parts
+                    [run.parts.0 as usize..run.parts.1 as usize];
+                match whole {
+                    None => draws.push(draw(first, pipeline, all)),
+                    Some((whole, true)) => draws.push(draw(first, whole, all)),
+                    Some((whole, false)) if parts.is_empty() => {
+                        draws.push(draw(first, whole, all));
+                        draws.push(draw(after, pipeline, all));
+                    }
+                    // Across its fade band: each part's neighbours drawn
+                    // whole together where any of them is, and in full
+                    // where any is not.
+                    Some((whole, false)) => {
+                        let reach = |part: &GroupPart| {
+                            let d: [f32; 3] = core::array::from_fn(|k| part.centre[k] - e[k]);
+                            let d = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                            (d <= part.whole.1, d > part.whole.0)
+                        };
+                        for (material, pipeline, kept) in [
+                            (
+                                first,
+                                whole,
+                                (|r: (bool, bool)| r.0) as fn((bool, bool)) -> bool,
+                            ),
+                            (after, pipeline, |r| r.1),
+                        ] {
+                            let (mut from, mut to) = (run.first, run.first);
+                            for part in parts {
+                                if !kept(reach(part)) {
+                                    if from < to {
+                                        draws.push(draw(material, pipeline, (from, to)));
+                                    }
+                                    from = to + part.count;
+                                }
+                                to += part.count;
+                            }
+                            if from < to {
+                                draws.push(draw(material, pipeline, (from, to)));
+                            }
+                        }
+                    }
                 }
             }
         }

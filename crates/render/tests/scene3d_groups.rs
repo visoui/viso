@@ -354,76 +354,117 @@ fn a_group_dithers_out_over_the_band_before_its_reach() {
     assert_eq!(drawn(&k.present(1)), m);
 }
 
-/// A group whose instances reach from near the eye into the band before
-/// its reach, some drawn whole and some dithering out, draws on each device
-/// what the CPU raster draws: the whole ones by the program that drops no
-/// fragment, the rest by the full one after it.
-#[test]
-fn a_group_reaching_into_its_band_draws_on_each_device_what_the_cpu_raster_draws() {
-    struct Rows;
+/// Rows of three cubes going away from the eye, a group fading out up to
+/// `reach`, drawn on a device; what it drew and what the lane counted.
+struct Rows {
+    rows: u32,
+    reach: f32,
+}
 
-    impl Draw for Rows {
-        fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
-            let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
-            r.set_surface_size([W as f32, H as f32], 1.0);
-            let mut group = SceneGroup::new();
-            for row in 0..5 {
-                for column in 0..3 {
-                    let at = vec3(column as f32 * 1.2 - 1.2, 0.0, -(row as f32) * 1.2);
-                    let tint = LinearStraight::new(0.3 + 0.2 * column as f32, 0.7, 0.4, 1.0);
-                    group.push(
-                        Shape::Cube,
-                        instance(at, Quat::IDENTITY, vec3(0.4, 0.4, 0.4), tint),
-                    );
-                }
+impl Rows {
+    fn drawn<B: Device>(&self, gpu: &mut B) -> (Vec<u8>, viso_render::scene3d::SceneStats) {
+        let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let mut group = SceneGroup::new();
+        for row in 0..self.rows {
+            for column in 0..3 {
+                let at = vec3(column as f32 * 1.2 - 1.2, 0.0, -(row as f32) * 1.2);
+                let tint = LinearStraight::new(0.3 + 0.2 * column as f32, 0.7, 0.4, 1.0);
+                group.push(
+                    Shape::Cube,
+                    instance(at, Quat::IDENTITY, vec3(0.4, 0.4, 0.4), tint),
+                );
             }
-            // The farthest row, 8.5 m from the eye, half way through the
-            // band; the others nearer than it.
-            group.set_reach(9.6);
-            let group = Arc::new(group);
-            let mut f = frame(Shadows::default());
-            f.camera.eye = vec3(0.0, 2.5, 3.5);
-            f.camera.target = vec3(0.0, 0.0, -2.4);
-            f.push_group(&group);
-            r.swap_scene(SLOT, &mut f);
-            let rect = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: W as f32,
-                h: H as f32,
-            };
-            let target = gpu.create_texture(&TextureDesc {
-                width: W,
-                height: H,
-                format: TextureFormat::Bgra8Unorm,
-                render_target: true,
-                label: "groups",
-            });
-            r.upload(
-                gpu,
-                &[Primitive::Scene(SceneDraw {
-                    rect,
-                    slot: SLOT,
-                    revision: 1,
-                    mask: None,
-                })],
-            );
-            r.render_to_texture(gpu, target, CLEAR, [W as f32, H as f32]);
-            let stats = r.take_scene_stats();
-            // One run, drawn twice.
-            assert_eq!(stats.draws, 2, "{stats:?}");
-            gpu.read(target)
         }
+        group.set_reach(self.reach);
+        let group = Arc::new(group);
+        let mut f = frame(Shadows::default());
+        f.camera.eye = vec3(0.0, 2.5, 3.5);
+        f.camera.target = vec3(0.0, 0.0, -2.4);
+        f.push_group(&group);
+        r.swap_scene(SLOT, &mut f);
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: W as f32,
+            h: H as f32,
+        };
+        let target = gpu.create_texture(&TextureDesc {
+            width: W,
+            height: H,
+            format: TextureFormat::Bgra8Unorm,
+            render_target: true,
+            label: "groups",
+        });
+        r.upload(
+            gpu,
+            &[Primitive::Scene(SceneDraw {
+                rect,
+                slot: SLOT,
+                revision: 1,
+                mask: None,
+            })],
+        );
+        r.render_to_texture(gpu, target, CLEAR, [W as f32, H as f32]);
+        (gpu.read(target), r.take_scene_stats())
     }
+}
 
-    let cpu = Rows.draw(&mut CpuRaster::new());
-    for (device, px) in on_devices(&Rows) {
+impl Draw for Rows {
+    fn draw<B: Device>(&self, gpu: &mut B) -> Vec<u8> {
+        self.drawn(gpu).0
+    }
+}
+
+/// What `rows` draws on each device differs from the CPU raster's in
+/// fewer than one pixel in 400.
+fn alike_on_devices(rows: &Rows) {
+    let cpu = rows.draw(&mut CpuRaster::new());
+    for (device, px) in on_devices(rows) {
         let off = differing(&cpu, &px, 3);
         assert!(
             off * 400 < (W * H) as usize,
             "{off} pixels differ on {device}"
         );
     }
+}
+
+/// A group whose instances reach from near the eye into the band before
+/// its reach, some drawn whole and some dithering out, draws on each device
+/// what the CPU raster draws: the whole ones by the program that drops no
+/// fragment, the rest by the full one after it.
+#[test]
+fn a_group_reaching_into_its_band_draws_on_each_device_what_the_cpu_raster_draws() {
+    // The farthest row, 8.5 m from the eye, half way through the band; the
+    // others nearer than it.
+    let rows = Rows {
+        rows: 5,
+        reach: 9.6,
+    };
+    let (_, stats) = rows.drawn(&mut CpuRaster::new());
+    // One run, drawn twice.
+    assert_eq!((stats.draws, stats.instances), (2, 30), "{stats:?}");
+    alike_on_devices(&rows);
+}
+
+/// A long run reaching past its band draws twice only the parts of it on
+/// the band: the near ones whole, the far ones in full, and draws on each
+/// device what the CPU raster draws.
+#[test]
+fn a_long_run_draws_twice_only_its_parts_on_the_band() {
+    // Whole up to 12.8 m from the eye, gone past 16 m: the near rows whole,
+    // the far ones out.
+    let rows = Rows {
+        rows: 16,
+        reach: 16.0,
+    };
+    let (_, stats) = rows.drawn(&mut CpuRaster::new());
+    assert!(stats.draws >= 2, "{stats:?}");
+    assert!(
+        stats.instances > 48 && stats.instances < 2 * 48,
+        "{stats:?}"
+    );
+    alike_on_devices(&rows);
 }
 
 /// A group draws a mesh it owns by the colors of its vertices, uploading
