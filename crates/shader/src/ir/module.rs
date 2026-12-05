@@ -9516,6 +9516,14 @@ static inline float foam_pattern(float2 b, float t) {
 /// slopes the faded waves leave unseen.
 macro_rules! scene_water_facing {
     () => {
+        concat!(scene_water_foot!(), scene_water_waves!())
+    };
+}
+
+/// The water fragment's point, the eye's way and the pixel's footprint on
+/// the surface: what [`scene_water_waves`] reads.
+macro_rules! scene_water_foot {
+    () => {
         "\
 float4 camera = float4(u.camera);
 float3 eye = camera.xyz;
@@ -9526,6 +9534,14 @@ float3 v = to_eye / dist;
 float2 b_dx = dfdx(in.base);
 float2 b_dy = dfdy(in.base);
 float foot = max(length(b_dx), length(b_dy));
+"
+    };
+}
+
+/// The water fragment's normal past [`scene_water_foot`].
+macro_rules! scene_water_waves {
+    () => {
+        "\
 // The waves' normal, each faded where the pixel cannot hold it, the
 // swell's folding and the slopes the faded waves leave unseen.
 float nx = 0.0;
@@ -9656,7 +9672,36 @@ float fog = 1.0 - exp(-fog_depth);
 }
 
 const SCENE_WATER_TRACE_FRAGMENT_BODY: &str = concat!(
-    scene_water_facing!(),
+    scene_water_foot!(),
+    "\
+// Water the view's depth holds something nearer over, here and at each
+// texel about, which the light's filtered read of this one reaches, marches
+// nothing.
+float4 texel = float4(water.texel);
+float2 duv = in.position.xy * texel.xy;
+float2 px = floor(duv * texel.zw);
+float4 v0 = float4(u.view_proj0);
+float4 v1 = float4(u.view_proj1);
+float4 v2 = float4(u.view_proj2);
+float4 v3 = float4(u.view_proj3);
+float4 wc = v0 * p.x + v1 * p.y + v2 * p.z + v3;
+float wz = wc.z / wc.w;
+int hidden = 1;
+for (int k = 0; k < 9; ++k) {
+    if (hidden == 1) {
+        int j = (k + 4) % 9;
+        float2 o = float2(float(j % 3) - 1.0, float(j / 3) - 1.0);
+        float2 at = (px + o + float2(0.5)) * texel.xy;
+        if (1.0 - unpack_depth(depth_tex.sample(point_samp, at, level(0.0))) <= wz) {
+            hidden = 0;
+        }
+    }
+}
+if (hidden == 1) {
+    return float4(0.0);
+}
+",
+    scene_water_waves!(),
     "\
 float4 mesh = float4(water.mesh);
 float4 absorb = float4(water.absorb);
@@ -9665,21 +9710,14 @@ float3 r0 = n * (2.0 * nv) - v;
 if (r0.y <= 0.0 || absorb.w < 1.0) {
     return float4(0.0);
 }
-float2 duv = in.position.xy * float4(water.texel).xy;
 float4 found = float4(0.0);
 float4 i0 = float4(water.inv_view_proj0);
 float4 i1 = float4(water.inv_view_proj1);
 float4 i2 = float4(water.inv_view_proj2);
 float4 i3 = float4(water.inv_view_proj3);
-float4 texel = float4(water.texel);
 int steps = int(absorb.w);
 float reach = mesh.w;
-float2 px = floor(duv * texel.zw);
 float jitter = fract(fract(52.982918 * fract(0.06711056 * px.x + 0.00583715 * px.y)) + bound.z);
-float4 v0 = float4(u.view_proj0);
-float4 v1 = float4(u.view_proj1);
-float4 v2 = float4(u.view_proj2);
-float4 v3 = float4(u.view_proj3);
 int going = 1;
 int met = 0;
 float lo = 0.0;

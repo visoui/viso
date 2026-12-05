@@ -401,14 +401,32 @@ pub fn shade_water(
 /// what stands over it, and how far that is trusted in alpha: a march
 /// along its mirrored ray through the view's depth (slot 6), as the
 /// screen's reflections march, what it meets looked up where the fill
-/// before drew it (slot 0). Nothing where the ray turns down or the march
-/// takes no step.
+/// before drew it (slot 0). Nothing where the ray turns down, the march
+/// takes no step, or the view's depth holds something nearer over the
+/// water at its texel and at each texel about it.
 pub fn shade_water_trace(
     frame: &FrameUniforms,
     w: &WaterUniforms,
     f: &MeshFragment,
     tex: &dyn SceneTextures,
 ) -> [f32; 4] {
+    let c = frame.clip(f.world);
+    let wz = c[2] / c[3];
+    let px = [
+        (f.pixel[0] * w.texel[0] * w.texel[2]).floor(),
+        (f.pixel[1] * w.texel[1] * w.texel[3]).floor(),
+    ];
+    let hidden = (0..9).all(|j| {
+        let o = [(j % 3) as f32 - 1.0, (j / 3) as f32 - 1.0];
+        let at = [
+            (px[0] + o[0] + 0.5) * w.texel[0],
+            (px[1] + o[1] + 0.5) * w.texel[1],
+        ];
+        view_depth(tex, at) > wz
+    });
+    if hidden {
+        return [0.0; 4];
+    }
     let Facing { n, v, nv, .. } = facing(frame, w, f);
     let r = sub(scale(n, 2.0 * nv), v);
     if r[1] <= 0.0 || w.absorb[3] < 1.0 {
@@ -503,6 +521,7 @@ fn trace(
 
 #[cfg(test)]
 mod tests {
+    use super::super::shade::pack_depth;
     use super::*;
 
     fn swell() -> WaterUniforms {
@@ -542,5 +561,62 @@ mod tests {
         let (n, _, lost) = water_normal(&w, [rising.0, rising.1], 8.0);
         assert_eq!(n, [0.0, 1.0, 0.0]);
         assert!((lost - (k * 0.4).powi(2) * 0.5).abs() < 1e-6);
+    }
+
+    /// A view's depth nearer than the water but at texel `open`, if any;
+    /// how often it was read.
+    struct Over {
+        open: Option<[f32; 2]>,
+        reads: core::cell::Cell<u32>,
+    }
+
+    impl SceneTextures for Over {
+        fn sample(&self, slot: usize, uv: [f32; 2], _: [f32; 2], _: [f32; 2]) -> [f32; 4] {
+            if slot != 6 {
+                return [0.0; 4];
+            }
+            self.reads.set(self.reads.get() + 1);
+            let texel = uv.map(|c| (c * 64.0).floor());
+            match self.open {
+                Some(open) if open == texel => pack_depth(1.0),
+                _ => pack_depth(1.0 - 0.9),
+            }
+        }
+    }
+
+    #[test]
+    fn water_the_view_hides_about_its_texel_marches_nothing() {
+        let frame = FrameUniforms {
+            view_proj: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            camera: [0.0, 1.0, 2.0, 1.0],
+            ..FrameUniforms::default()
+        };
+        let mut w = WaterUniforms::default();
+        w.absorb[3] = 8.0;
+        w.mesh[3] = 4.0;
+        w.texel = [1.0 / 64.0, 1.0 / 64.0, 64.0, 64.0];
+        // The water at depth 0.5, at texel (10, 10).
+        let f = MeshFragment {
+            world: [0.0, 0.0, 0.5],
+            pixel: [10.5, 10.5],
+            ..MeshFragment::default()
+        };
+        let read = |open| {
+            let tex = Over {
+                open,
+                reads: core::cell::Cell::new(0),
+            };
+            let c = shade_water_trace(&frame, &w, &f, &tex);
+            (c, tex.reads.get())
+        };
+        // Hidden at its texel and every one about: nine reads, nothing.
+        assert_eq!(read(None), ([0.0; 4], 9));
+        // Open at a corner about it, whose light the filtered read takes
+        // in: it marches.
+        assert!(read(Some([11.0, 11.0])).1 > 9);
+        // Open past them: hidden still.
+        assert_eq!(read(Some([12.0, 10.0])), ([0.0; 4], 9));
     }
 }
