@@ -32,8 +32,6 @@ use super::synth::{Cue, MixCue, Sound, sfx_seconds};
 use super::vehicle_sound::{EnginePreset, VehicleInput};
 use super::{Bus, MAX_BUSES, Particle, Sfx, Wave};
 use crate::world::{EntityId, GameWorld};
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 use viso_behavior::native::Vec3;
 use viso_math::Quat;
 

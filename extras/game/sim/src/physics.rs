@@ -31,8 +31,6 @@ use super::world::{
     BlockBox, Bodies, BodyKind, CollisionShape, ContactScratch, EntityId, GRAVITY, Ids, Removed,
     ResidentStatic, SKIN, STEP_UP,
 };
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 use viso_behavior::native::Determinism;
 
 mod query;

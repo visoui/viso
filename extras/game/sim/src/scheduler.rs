@@ -2206,7 +2206,7 @@ impl Scheduler {
 
     /// [`take_profile`](Self::take_profile) carrying only the names added
     /// since the last take, for a profile handed on tick by tick.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(any(target_arch = "wasm32", not(feature = "std")), allow(dead_code))]
     pub(crate) fn take_profile_new(&mut self) -> TickProfile {
         self.profiler
             .as_mut()

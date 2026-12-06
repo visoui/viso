@@ -20,8 +20,6 @@ use core::cell::RefCell;
 use super::Model;
 use crate::level::{GROUND_LAYERS, HeightTile};
 use crate::world::{BodyKind, Bundle};
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 use viso_behavior::Value;
 use viso_behavior::native::{NativeError, NativeValue, SchemaTy, Vec3};
 

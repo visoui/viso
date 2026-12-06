@@ -254,13 +254,19 @@ impl Scheduler {
     /// so it shows that side's ticks: the build counts the plugins' systems,
     /// which this side, building none, cannot. Only a simulation thread's
     /// presentation side does.
-    #[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+    #[cfg(all(
+        feature = "std",
+        any(not(target_arch = "wasm32"), target_feature = "atomics")
+    ))]
     pub(crate) fn adopt_build(&mut self, build: u64) {
         self.build = build;
     }
 
     /// The plugins a presentation side presents with, built into nothing.
-    #[cfg(any(not(target_arch = "wasm32"), target_feature = "atomics"))]
+    #[cfg(all(
+        feature = "std",
+        any(not(target_arch = "wasm32"), target_feature = "atomics")
+    ))]
     pub(crate) fn set_presenting(&mut self, plugins: Vec<Box<dyn crate::Plugin>>) {
         self.plugins = plugins;
     }
@@ -320,7 +326,7 @@ impl Scheduler {
 
     /// Forgets what was shown, so the next [`show`](Self::show) sets every
     /// system's states: after the instances were replaced.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(any(target_arch = "wasm32", not(feature = "std")), allow(dead_code))]
     pub(crate) fn forget_shown(&mut self) {
         if let Some(shown) = &mut self.shown {
             shown.states.clear();

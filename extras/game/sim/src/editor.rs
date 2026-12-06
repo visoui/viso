@@ -19,8 +19,6 @@ use crate::storage::registry::EnumNames;
 use crate::storage::{FieldKind, Layout};
 use crate::world::BodyKind;
 use crate::{EntityId, Extracted, GameCounters, GameWorld, StaticCellKey, Transform};
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 
 /// A field's value as the inspector shows and edits it.
 #[derive(Debug, Clone, PartialEq)]

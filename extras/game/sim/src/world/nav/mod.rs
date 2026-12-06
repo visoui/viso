@@ -27,8 +27,6 @@ use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 use viso_behavior::codec::{read_list, write_list};
 use viso_behavior::native::NativeError;
 use viso_ende::{Decoder, Encoder};

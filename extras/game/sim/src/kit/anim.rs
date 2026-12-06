@@ -50,8 +50,6 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 use viso_behavior::native::{NativeError, NativeFunction, NativeObject, Obj};
 
 use super::Sfx;

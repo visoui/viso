@@ -5,8 +5,6 @@
 //! [`present`](crate::Plugin::present); the stage and the viewport read only
 //! these, whatever decided them.
 
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 use viso_behavior::Value;
 use viso_behavior::native::{
     NativeData, NativeError, NativeFunction, NativeType, NativeValue, Param, SchemaTy, Vec3,

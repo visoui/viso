@@ -30,8 +30,6 @@ use super::Sfx;
 use super::camera::CameraView;
 use super::debris::BurstSpec;
 use crate::world::EntityId;
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
 use viso_behavior::native::{NativeError, NativeFunction, NativeObject, Obj, Vec3};
 
 /// The most roles a sequence casts.

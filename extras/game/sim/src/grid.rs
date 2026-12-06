@@ -17,9 +17,6 @@
 
 use alloc::vec::Vec;
 
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
-
 /// The most cells a box is entered in before it counts as wide.
 const WIDE: i64 = 64;
 

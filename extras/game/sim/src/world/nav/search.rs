@@ -17,9 +17,6 @@ use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::vec::Vec;
 use core::cmp::Reverse;
 
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
-
 use super::grid::{LAYERS, SIDE, STEP, centre, sample_of, split};
 
 /// A surface: a global sample and the height there, and the link it was

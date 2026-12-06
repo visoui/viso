@@ -14,9 +14,6 @@ use alloc::vec::Vec;
 
 use viso_behavior::native::{NativeError, Vec3};
 
-#[cfg(not(feature = "std"))]
-use viso_behavior::FloatMath as _;
-
 /// The most chunks the stage holds; a burst past them is cut short.
 pub const MAX_DEBRIS: usize = 1024;
 /// The most chunks one burst flings.
