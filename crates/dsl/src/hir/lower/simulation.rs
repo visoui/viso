@@ -1176,7 +1176,12 @@ fn not_value(ty: &Ty, env: &ModuleEnv<'_>, seen: &mut HashSet<SymbolId>) -> Opti
     match ty {
         Ty::Fn(..) => Some("a closure".to_owned()),
         Ty::Native(id, _) => {
-            let name = env.natives.ty_by_id(*id).map_or("a native type", |entry| {
+            let entry = env.natives.ty_by_id(*id);
+            // A native value, such as an `EntityId`, is plain data.
+            if entry.is_some_and(|entry| entry.ty.value) {
+                return None;
+            }
+            let name = entry.map_or("a native type", |entry| {
                 entry.path.rsplit("::").next().unwrap_or(&entry.path)
             });
             Some(format!("the native handle `{name}`"))

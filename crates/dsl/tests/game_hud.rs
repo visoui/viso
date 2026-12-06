@@ -174,3 +174,22 @@ fn a_misused_query_or_game_is_reported() {
     let in_binding = with(base, r#""{ { game.pause(); 1 } }""#);
     assert!(!codes(&in_binding).is_empty(), "an action in a binding");
 }
+
+#[test]
+fn a_query_returns_a_native_value_but_no_handle() {
+    inline();
+    link_game();
+    let with = |query: &str| {
+        format!(
+            "import viso::game::{{FixedUpdate, FixedFrame, EntityId}};\n\
+             import viso::time::Stopwatch;\n\
+             system S implements FixedUpdate {{ state hero: Option<EntityId> = None; {query} \
+             action fixed_update(frame: FixedFrame) {{}} }}\n\
+             export component Hud {{ view {{ Text(\"x\") }} }}"
+        )
+    };
+    // An `EntityId` is plain data: a view may hold it, and follow it.
+    assert!(codes(&with("@query fn hero_id() -> Option<EntityId> { hero }")).is_empty());
+    let handle = with("@query fn watch() -> Stopwatch { Stopwatch::start() }");
+    assert!(codes(&handle).contains(&"E9112".to_string()));
+}

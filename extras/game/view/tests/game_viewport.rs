@@ -363,3 +363,36 @@ fn a_pass_draws_with_its_own_image_once_resident() {
     let mut effects = EffectStore::new();
     store.free_tree(root, &mut effects, &mut Vec::new());
 }
+
+#[test]
+fn a_viewport_follows_the_entity_a_query_names() {
+    inline();
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        viso::view!("fixtures/followed.vs")(&mut cx).id()
+    };
+    assert!(viso_view::take_session_faults().is_empty());
+    let viewport = store.arena().children(root).next().expect("the viewport");
+    for _ in 0..3 {
+        store.run_frame_clients(TICK);
+    }
+    let slot = store.set_scene(viewport).expect("a scene");
+    let camera = store.scenes().frame(slot).expect("a frame").camera;
+    // It looks at the hero, ten metres along `x`, from eight metres away.
+    assert!((camera.target.x - 10.0).abs() < 0.5, "{camera:?}");
+    let away = (camera.eye - camera.target).length();
+    assert!((away - 8.0).abs() < 0.5, "{camera:?}");
+}
