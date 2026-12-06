@@ -32,6 +32,9 @@ fn main() -> ExitCode {
         update_check::child();
         return ExitCode::SUCCESS;
     }
+    // The game's libraries this binary links evaluate a game's constants
+    // where the app's crate depends on the same ones.
+    viso_dsl::native_package::carry(viso_game::NATIVES.to_vec());
     // A usage error exits 2 and `--help`/`--version` exit 0 before any project or
     // compiler work.
     let cli = match args::parse() {

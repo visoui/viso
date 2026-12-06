@@ -1,6 +1,7 @@
 //! `viso game bake` end to end: a scratch game project's scenes baked into
 //! level files, cells reused from the cache on the next bake, and a package
-//! without scenes baking none.
+//! without scenes baking none. `viso check` on the same project evaluates its
+//! constants against the game's libraries.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -148,5 +149,31 @@ system Setup implements Startup {
         stdout(&out).contains("no scene to bake"),
         "{}",
         stdout(&out)
+    );
+}
+
+#[test]
+fn a_check_rejects_a_scene_constant_the_game_library_rejects() {
+    let twice = r#"
+import viso::game::{Startup, GameStart, Bundle};
+import viso::game::scene::{Scene, SceneKey};
+
+const LEVEL: Scene = Scene::new()
+    .entity(Bundle::player(), SceneKey::new("hero"))
+    .entity(Bundle::player(), SceneKey::new("hero"));
+
+system Setup implements Startup {
+    action startup(cx: GameStart) {
+        cx.spawn_scene(LEVEL);
+    }
+}
+"#;
+    let s = Scratch::new("twice", twice);
+    let out = viso(&s.0, &["check"]);
+    let text = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+    assert_ne!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("E2112") && text.contains("already holds an object of this key"),
+        "{text}"
     );
 }

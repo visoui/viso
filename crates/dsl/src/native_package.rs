@@ -515,9 +515,52 @@ pub fn registry(packages: &[NativePackage]) -> Result<Arc<Natives>, SchemaConfli
     }
     let libraries: Vec<&'static NativeLibrary> = packages
         .iter()
-        .flat_map(|p| p.libraries.iter().copied())
+        .flat_map(|p| linked(p.libraries.as_slice()))
         .collect();
     Natives::shared(&libraries)
+}
+
+/// The Rust libraries this process links, which stand in for a package's
+/// schemas when they are the libraries the schemas describe.
+static CARRIED: OnceLock<Vec<&'static NativeLibrary>> = OnceLock::new();
+
+/// Has this process compile against `libraries`, the Rust ones it links,
+/// in place of a package's schemas that describe exactly them: a constant
+/// calling one of their `@const` natives is then evaluated as the app
+/// evaluates it, so a native rejecting its arguments is `E2112` without a
+/// build. The first call is kept.
+pub fn carry(libraries: Vec<&'static NativeLibrary>) {
+    let _ = CARRIED.set(libraries);
+}
+
+/// `schemas`, a package's libraries as read, or the carried Rust libraries
+/// they describe: each path carried, and the carried ones writing the same
+/// schema.
+fn linked(schemas: &[&'static NativeLibrary]) -> Vec<&'static NativeLibrary> {
+    type Seen = Vec<(Vec<usize>, Option<Vec<&'static NativeLibrary>>)>;
+    static SEEN: Mutex<Seen> = Mutex::new(Vec::new());
+    let Some(carried) = CARRIED.get() else {
+        return schemas.to_vec();
+    };
+    // Schemas read live for the process, so their addresses name them.
+    let key: Vec<usize> = schemas
+        .iter()
+        .map(|s| core::ptr::from_ref(*s) as usize)
+        .collect();
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, found)) = seen.iter().find(|(k, _)| *k == key) {
+        return found.clone().unwrap_or_else(|| schemas.to_vec());
+    }
+    let found: Option<Vec<_>> = schemas
+        .iter()
+        .map(|s| carried.iter().copied().find(|c| c.path == s.path))
+        .collect();
+    let found = found.filter(|found| {
+        let written = schema::write(found).ok();
+        written.is_some() && written == schema::write(schemas).ok()
+    });
+    seen.push((key, found.clone()));
+    found.unwrap_or_else(|| schemas.to_vec())
 }
 
 #[cfg(test)]
@@ -539,6 +582,31 @@ mod tests {
         widgets: &[],
         session: None,
     };
+
+    #[test]
+    fn a_carried_library_stands_in_for_the_schema_of_it_alone() {
+        static NEWER: NativeLibrary = NativeLibrary {
+            version: 2,
+            ..LIBRARY
+        };
+        carry(vec![&LIBRARY]);
+        let same = schema::read(&write(&[&LIBRARY]).unwrap()).unwrap();
+        let newer = schema::read(&write(&[&NEWER]).unwrap()).unwrap();
+        let linked_same = linked(&same);
+        assert!(
+            core::ptr::eq(linked_same[0], &LIBRARY),
+            "the Rust library itself"
+        );
+        assert!(
+            core::ptr::eq(linked(&same)[0], &LIBRARY),
+            "and again, remembered"
+        );
+        let linked_newer = linked(&newer);
+        assert!(
+            core::ptr::eq(linked_newer[0], newer[0]),
+            "another schema stays read"
+        );
+    }
 
     #[test]
     fn the_packages_are_the_roots_direct_normal_dependencies_with_natives() {
