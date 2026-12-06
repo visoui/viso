@@ -16,6 +16,7 @@ pub mod border;
 pub mod clip;
 pub mod color_atlas;
 pub mod color_effect;
+pub mod smooth_corner;
 pub mod cull;
 pub mod curve_atlas;
 mod cuts;
@@ -57,6 +58,7 @@ pub use blend::{Blend, BlendPlan, BlendRealization, plan_blend};
 pub use border::{BorderAlign, BorderStyle, BoxBorder};
 pub use clip::{ClipPlan, ClipShape, ClipTier, clips_children, plan_clip};
 pub use color_atlas::{ColorAlloc, ColorAtlas};
+pub use smooth_corner::SmoothCorner;
 // Per-pixel color effects and their fusion: a run of affine effects
 // compiles into one matrix op, so only a non-expressible stage costs an extra
 // render-target pass. Authored via `Primitive::ColorEffect`; the fused `ColorOp`

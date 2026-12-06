@@ -288,8 +288,10 @@ export record AdaptiveColumns {
 // sides; `bevel` a straight cut; `scoop` a concave quarter ellipse;
 // `square` a square corner; `notch` a square cut out of it; and
 // `superellipse(k)` any of them, 1 round, 2 a squircle, 0 a bevel, -1 a
-// scoop, squarer as it grows and concave below 0.
-export enum CornerShape { round; squircle; bevel; scoop; square; notch; superellipse(F32) }
+// scoop, squarer as it grows and concave below 0; `smooth` a corner as large
+// as a round one of its radius whose curvature rises from nothing along the
+// sides, its turn spread 1.6 times as far along them.
+export enum CornerShape { round; squircle; bevel; scoop; square; notch; superellipse(F32); smooth }
 // How a border's line runs: unbroken, in dashes with one on each corner, or
 // in round dots as wide as the line.
 export enum BorderStyle { solid; dashed; dotted }

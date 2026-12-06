@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use viso_math::Insets;
 
+use crate::SmoothCorner;
 use crate::cuts::{CutBytes, CutKey, Cuts, Fold};
 use crate::gradient_lut::LutKey;
 use crate::primitive::{
@@ -240,6 +241,9 @@ struct Corner {
     /// How far out, as a share of a curve's radius, its stations sit from
     /// the curve: half a chord's sagitta.
     bulge: f32,
+    /// A smooth corner's curve parameters, outer then inner; its radii
+    /// are then its reaches.
+    smooth: [f32; 2],
 }
 
 /// Where the strip runs across the border at one point along it: the
@@ -340,7 +344,7 @@ impl Corner {
                 h: half,
             };
         }
-        let (u, g) = self.curve(theta);
+        let (u, g) = self.curve(theta, self.smooth[0]);
         let [rx, ry] = self.r;
         let o = [
             self.c[0] - sx * rx * (1.0 - u[0]),
@@ -348,6 +352,11 @@ impl Corner {
         ];
         let mut no = unit([sx * g[0] / rx, sy * g[1] / ry]);
         let [irx, iry] = self.ir;
+        let (u, g) = if self.shape.is_smooth() {
+            self.curve(theta, self.smooth[1])
+        } else {
+            (u, g)
+        };
         let (i, mut ni) = if irx > 0.0 {
             (
                 [
@@ -385,8 +394,17 @@ impl Corner {
     /// scale it. A round curve's stations sit half a chord's sagitta out
     /// but for its ends, which meet the straight sides where they lie; a
     /// shaped one is the superellipse of its parameter, turned inside out
-    /// about the corner's square when concave.
-    fn curve(&self, theta: f32) -> ([f32; 2], [f32; 2]) {
+    /// about the corner's square when concave; a smooth one is the curve of
+    /// parameter `smooth` at polar angle `theta`.
+    fn curve(&self, theta: f32, smooth: f32) -> ([f32; 2], [f32; 2]) {
+        if self.shape.is_smooth() {
+            let curve = SmoothCorner {
+                reach: 1.0,
+                a: smooth,
+            };
+            let (u, _) = curve.point(theta.clamp(0.0, FRAC_PI_2));
+            return (u, curve.slope(u));
+        }
         let (sin, cos) = theta.sin_cos();
         let (sin, cos) = (sin.max(0.0), cos.max(0.0));
         let k = self.shape.k();
@@ -451,6 +469,7 @@ fn corners(b: &BoxBorder, w: Insets, scale: f32, painted: bool) -> [Corner; 4] {
     let cap = 0.5 * b.rect.w.min(b.rect.h);
     let shape = n.shape;
     let square = shape == CornerShape::SQUARE;
+    let half = [0.5 * b.rect.w, 0.5 * b.rect.h];
     let rounded = |r: f32| {
         if square {
             0.0
@@ -465,13 +484,18 @@ fn corners(b: &BoxBorder, w: Insets, scale: f32, painted: bool) -> [Corner; 4] {
         ([x0, y1], [-1.0, 1.0], n.left_bottom, [w.left, w.bottom]),
     ]
     .map(|(c, s, r, wd)| {
-        let r = rounded(r);
-        let r = if r > 0.0 {
-            [r + f * wd[0], r + f * wd[1]]
+        let radius = rounded(r);
+        let (r, ir, smooth) = if shape.is_smooth() && radius > 0.0 {
+            smooth_reaches(radius, half, wd, f)
         } else {
-            [0.0; 2]
+            let r = if radius > 0.0 {
+                [radius + f * wd[0], radius + f * wd[1]]
+            } else {
+                [0.0; 2]
+            };
+            let ir = [r[0] - wd[0], r[1] - wd[1]];
+            (r, ir, [0.0; 2])
         };
-        let ir = [r[0] - wd[0], r[1] - wd[1]];
         let ir = if ir[0] > 0.0 && ir[1] > 0.0 {
             ir
         } else {
@@ -510,8 +534,35 @@ fn corners(b: &BoxBorder, w: Insets, scale: f32, painted: bool) -> [Corner; 4] {
             steps,
             shape,
             bulge,
+            smooth,
         }
     })
+}
+
+/// A smooth corner of `radius`, as drawn, on a box `half` from its center
+/// each way, bordered `w` wide on the sides it meets and `f` of that outside:
+/// the reaches of its outer and inner curves along each side and their
+/// parameters. Each edge is the curve of the radius it lies at, the inner
+/// one the outer's radius less the border: concentric with it, not it
+/// moved in.
+fn smooth_reaches(
+    radius: f32,
+    half: [f32; 2],
+    w: [f32; 2],
+    f: f32,
+) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let mean = 0.5 * (w[0] + w[1]);
+    let outer = half.map(|h| h + f * mean);
+    let inner = outer.map(|h| (h - mean).max(0.0));
+    let reach = |by: f32, half: [f32; 2]| SmoothCorner::of(radius + by, half).reach;
+    (
+        [reach(f * w[0], outer), reach(f * w[1], outer)],
+        [reach(f * w[0] - w[0], inner), reach(f * w[1] - w[1], inner)],
+        [
+            SmoothCorner::of(radius + f * mean, outer).a,
+            SmoothCorner::of(radius + f * mean - mean, inner).a,
+        ],
+    )
 }
 
 /// The stations of side `k` (top, right, bottom, left), clockwise from its

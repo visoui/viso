@@ -2,7 +2,7 @@
 
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, LN_2, SQRT_2};
 
-use viso::render::{CornerShape, Corners, PathCmd, Point, Rect};
+use viso::render::{CornerShape, Corners, PathCmd, Point, Rect, SmoothCorner};
 
 use crate::object::num;
 
@@ -86,7 +86,8 @@ impl Content {
         let c = corners.normalized(r.w, r.h);
         let cap = 0.5 * r.w.min(r.h);
         let b = inset(r, by);
-        let curve = |radius: f32| Curve::of((2.0 * radius).min(cap), c.shape, by);
+        let half = [0.5 * b.w, 0.5 * b.h];
+        let curve = |radius: f32| Curve::of((2.0 * radius).min(cap), c.shape, by, half);
         let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.w, b.y + b.h);
         // Each corner: the box's corner, the way back along the side the
         // path comes in on, the way out along the side it leaves on, and
@@ -153,6 +154,19 @@ impl Content {
                     ([r * (1.0 - x), r * (1.0 - y)], [-r * dx, -r * dy])
                 };
                 self.hermite(cubic, place, FRAC_PI_2, 0.0, n);
+            }
+            Curve::Smooth(corner) => {
+                // About the center of its reach, as a convex curve is.
+                let r = corner.reach;
+                let unit = SmoothCorner {
+                    reach: 1.0,
+                    ..corner
+                };
+                let place = |phi: f32| {
+                    let ([x, y], [dx, dy]) = unit.point(phi);
+                    ([r * (1.0 - x), r * (1.0 - y)], [-r * dx, -r * dy])
+                };
+                self.hermite(cubic, place, FRAC_PI_2, 0.0, 8.0);
             }
             Curve::Concave { r, g, n } => {
                 // About a point `g` out past the box's corner each way,
@@ -271,16 +285,28 @@ enum Curve {
     /// One `r` across about `(-g, -g)`, bowed away from the corner, between
     /// where it crosses the sides.
     Concave { r: f32, g: f32, n: f32 },
+    /// A smooth corner reaching `reach` along each side.
+    Smooth(SmoothCorner),
 }
 
 impl Curve {
     /// The curve of a corner `k` round, of shape `shape`, as it lies `by`
     /// in from the box's edge: the inner edge of a border `by` wide, as far
-    /// in from the outer all along.
-    fn of(k: f32, shape: CornerShape, by: f32) -> Curve {
+    /// in from the outer all along, on a box `half` from its center each
+    /// way. A smooth corner's inner edge is the curve of its radius less
+    /// the border.
+    fn of(k: f32, shape: CornerShape, by: f32, half: [f32; 2]) -> Curve {
         let s = shape.k();
         if k <= 0.0 || shape == CornerShape::SQUARE {
             return Curve::Sharp;
+        }
+        if shape.is_smooth() {
+            let corner = SmoothCorner::of(k - by, half);
+            return if corner.reach > 0.0 {
+                Curve::Smooth(corner)
+            } else {
+                Curve::Sharp
+            };
         }
         let n = s.abs().exp2();
         if s < 0.0 {
@@ -324,6 +350,7 @@ impl Curve {
         match self {
             Curve::Sharp => 0.0,
             Curve::Convex { r, .. } => r,
+            Curve::Smooth(corner) => corner.reach,
             Curve::Concave { r, g, .. } if g <= 0.0 => r,
             Curve::Concave { r, g, n } => (r.powf(n) - g.powf(n)).max(0.0).powf(1.0 / n) - g,
         }
@@ -433,6 +460,28 @@ mod tests {
             }
         }
         assert_eq!(checked, 20);
+    }
+
+    #[test]
+    fn a_smooth_corner_reaches_further_and_keeps_to_its_curve() {
+        let corners = Corners::uniform(10.0).shaped(CornerShape::SMOOTH);
+        let ops = path(BOX, corners, 0.0);
+        // Drawn 20 round, it reaches 30 along each side: half the shorter.
+        assert_eq!(ops[0], (vec![30.0, 0.0], "m".to_owned()));
+        let curve = SmoothCorner::of(20.0, [50.0, 30.0]);
+        let mut checked = 0;
+        for [x, y] in along(&ops) {
+            if x < 30.0 && y < 30.0 {
+                let q = [1.0 - x / 30.0, 1.0 - y / 30.0];
+                assert!(curve.edge(q).abs() * 30.0 < 0.01, "({x}, {y})");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 40);
+        // A border's inner edge is the curve of the radius less it.
+        let inner = path(BOX, corners, 4.0);
+        let curve = SmoothCorner::of(16.0, [46.0, 26.0]);
+        assert_eq!(inner[0].0, vec![4.0 + curve.reach, 4.0]);
     }
 
     #[test]

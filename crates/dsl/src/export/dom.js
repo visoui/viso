@@ -23,7 +23,8 @@ const radius = (v) => {
   else if (t(4) > 0) parts.push(t(4) + "%");
   return parts.length ? "calc(" + parts.join(" + ") + ")" : "0";
 };
-// A `CornerShape` as a CSS `corner-shape`: its keyword, or its superellipse.
+// A `CornerShape` as a CSS `corner-shape`: its keyword, or its superellipse;
+// `smooth` as `round`, which crosses the diagonal where it does.
 const corner = (v) => {
   if (v !== null && typeof v === "object") return "superellipse(" + Number(v.f[0] ?? 1) + ")";
   return ["round", "squircle", "bevel", "scoop", "square", "notch"][Number(v ?? 0n)] || "round";

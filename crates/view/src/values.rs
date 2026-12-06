@@ -2978,6 +2978,7 @@ fn curve(value: &Value) -> CornerShape {
         Value::Int(3) => CornerShape::SCOOP,
         Value::Int(4) => CornerShape::SQUARE,
         Value::Int(5) => CornerShape::NOTCH,
+        Value::Int(7) => CornerShape::SMOOTH,
         // `superellipse(k)`.
         Value::Agg(shape) if shape.tag == 6 => {
             CornerShape::superellipse(shape.fields.first().map_or(1.0, |k| float(k, 1.0)))

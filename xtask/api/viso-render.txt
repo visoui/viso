@@ -167,9 +167,11 @@ impl CornerShape :: pub const BEVEL: CornerShape = CornerShape(0.0)
 impl CornerShape :: pub const NOTCH: CornerShape = CornerShape(-8.0)
 impl CornerShape :: pub const ROUND: CornerShape = CornerShape(1.0)
 impl CornerShape :: pub const SCOOP: CornerShape = CornerShape(-1.0)
+impl CornerShape :: pub const SMOOTH: CornerShape = CornerShape(Self::SMOOTH_K)
 impl CornerShape :: pub const SQUARE: CornerShape = CornerShape(8.0)
 impl CornerShape :: pub const SQUIRCLE: CornerShape = CornerShape(2.0)
 impl CornerShape :: pub fn is_round(self) -> bool
+impl CornerShape :: pub fn is_smooth(self) -> bool
 impl CornerShape :: pub fn k(self) -> f32
 impl CornerShape :: pub fn round_equivalent(self) -> f32
 impl CornerShape :: pub fn superellipse(k: f32) -> CornerShape
@@ -875,6 +877,12 @@ impl Silhouette :: pub fn of_shape(shape: Shape, toward: Vec3, size: u32, soft: 
 impl Sky :: pub fn radiance(&self, direction: Vec3) -> [f32; 3]
 impl Sky :: pub fn sunlight(&self) -> [f32; 3]
 impl Sky :: pub fn uniforms(&self) -> SkyUniforms
+impl SmoothCorner :: pub const REACH: f32 = 1.6
+impl SmoothCorner :: pub fn edge(&self, q: [f32; 2]) -> f32
+impl SmoothCorner :: pub fn holds(&self, q: [f32; 2]) -> bool
+impl SmoothCorner :: pub fn of(radius: f32, half: [f32; 2]) -> SmoothCorner
+impl SmoothCorner :: pub fn point(&self, phi: f32) -> ([f32; 2], [f32; 2])
+impl SmoothCorner :: pub fn slope(&self, q: [f32; 2]) -> [f32; 2]
 impl SolidQuadStore :: pub fn begin_frame(&mut self)
 impl SolidQuadStore :: pub fn finish_frame(&mut self) -> bool
 impl SolidQuadStore :: pub fn get(&self, id: GeometryId) -> Option<&QuadEntry>
@@ -1520,6 +1528,7 @@ pub mod renderer
 pub mod revision
 pub mod scene
 pub mod scene3d
+pub mod smooth_corner
 pub mod store
 pub mod svg
 pub mod transform
@@ -2848,6 +2857,9 @@ pub struct Sky :: pub strength: f32
 pub struct Sky :: pub sun: Vec3
 pub struct Sky :: pub sun_disc: bool
 pub struct Sky :: pub turbidity: f32
+pub struct SmoothCorner
+pub struct SmoothCorner :: pub a: f32
+pub struct SmoothCorner :: pub reach: f32
 pub struct SolidQuadStore
 pub struct Space
 pub struct Space :: pub chain: u32
@@ -3123,6 +3135,7 @@ pub use shapes::Shape
 pub use silhouette::
 pub use simplify::
 pub use sky::
+pub use smooth_corner::SmoothCorner
 pub use sog::
 pub use splats::
 pub use splice::Splice

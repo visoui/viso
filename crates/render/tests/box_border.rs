@@ -252,6 +252,50 @@ fn a_rounded_border_keeps_to_the_fills_curve() {
 }
 
 #[test]
+fn a_smooth_border_keeps_to_the_rounded_rects_edges_inside_and_out() {
+    let rect = Rect::new(16.0, 12.0, 96.0, 72.0);
+    let radius = Corners::uniform(10.0).shaped(viso_render::CornerShape::SMOOTH);
+    let ring = |width: f32| {
+        coverage(&[Primitive::AnalyticRRect(AnalyticRRect {
+            rect,
+            color: Rgba::TRANSPARENT,
+            radius,
+            border: Border {
+                width,
+                color: WHITE,
+            },
+        })])
+    };
+    let analytic = ring(6.0);
+    // A side a hair wider, so it is drawn as a strip.
+    let b = BoxBorder {
+        radius,
+        widths: viso_math::Insets {
+            top: 6.0,
+            right: 6.0,
+            bottom: 6.0,
+            left: 6.001,
+        },
+        ..border(rect, 6.0)
+    };
+    let strip = coverage(&one(b));
+    // On both edges' antialiasing the strip keeps to the analytic ring,
+    // whose inner edge is the curve of the radius less the border.
+    let mut compared = 0;
+    for y in 0..H {
+        for x in 0..W {
+            let f = rgb(&analytic, x, y)[0];
+            if f > 20 && f < 235 {
+                let r = rgb(&strip, x, y)[0];
+                assert!(f.abs_diff(r) <= 12, "({x}, {y}): analytic {f}, strip {r}");
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 80, "{compared}");
+}
+
+#[test]
 fn a_hairline_draws_at_full_strength() {
     let b = BoxBorder {
         colors: [WHITE, WHITE, WHITE, Rgba::new(1.0, 1.0, 1.0, 0.999)],

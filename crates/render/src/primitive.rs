@@ -190,9 +190,15 @@ impl PartialEq for QuadBatch {
 /// `k` turning it inside out to the concave curve. Its value is `k`, held to
 /// `-8..=8`, where the curve is within a hair of a square corner or notch.
 ///
-/// `ROUND` is a quarter ellipse, `SQUIRCLE` the continuous corner of a
+/// `ROUND` is a quarter ellipse, `SQUIRCLE` the smooth corner of a
 /// squircle, `BEVEL` a straight cut, `SCOOP` a concave quarter ellipse; a
 /// shape's curve meets the sides where a round corner's would.
+///
+/// `SMOOTH` is not a superellipse: its curve reaches further along the
+/// sides than its radius and crosses the diagonal where the round corner of
+/// that radius does ([`SmoothCorner`](crate::SmoothCorner)). Its
+/// parameter is 16, past every superellipse's, which is how the shaders
+/// tell it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CornerShape(f32);
 
@@ -200,6 +206,15 @@ impl CornerShape {
     /// The most `k` holds: the curve is then within 0.3% of the radius of a
     /// square corner.
     const MOST: f32 = 8.0;
+
+    /// The parameter [`SMOOTH`](Self::SMOOTH) carries; a shader
+    /// reads a parameter past `8.5` as it.
+    const SMOOTH_K: f32 = 16.0;
+
+    /// A corner whose curvature, and the rate it changes at, are nothing
+    /// where it meets the sides; as large to the eye as a round one of its
+    /// radius, its turn spread further along the sides.
+    pub const SMOOTH: CornerShape = CornerShape(Self::SMOOTH_K);
 
     /// A quarter ellipse.
     pub const ROUND: CornerShape = CornerShape(1.0);
@@ -225,7 +240,7 @@ impl CornerShape {
         CornerShape(k.clamp(-Self::MOST, Self::MOST))
     }
 
-    /// Its parameter `k`.
+    /// Its parameter `k`; 16 for the smooth corner.
     pub fn k(self) -> f32 {
         self.0
     }
@@ -235,10 +250,19 @@ impl CornerShape {
         self.0 == 1.0
     }
 
+    /// Whether it is the smooth corner.
+    pub fn is_smooth(self) -> bool {
+        self.0 == Self::SMOOTH_K
+    }
+
     /// The radius, as a share of a corner's, of the round corner coming as
     /// close to the box's corner along its diagonal: what a blurred shadow
-    /// of it draws as.
+    /// of it draws as. The smooth corner crosses it where the round one
+    /// does.
     pub fn round_equivalent(self) -> f32 {
+        if self.is_smooth() {
+            return 1.0;
+        }
         let n = self.0.abs().exp2();
         let half = 0.5f32.powf(1.0 / n);
         // Where the curve crosses the diagonal, as a share of the radius in
@@ -373,6 +397,13 @@ impl Corners {
         let k = (2.0 * r).min(hx.min(hy));
         if k <= 0.0 {
             return true;
+        }
+        if self.shape.is_smooth() {
+            // Its curve fills the square of its reach.
+            let corner = crate::SmoothCorner::of(k, [hx, hy]);
+            let l = corner.reach;
+            let q = [(dx.abs() - (hx - l)) / l, (dy.abs() - (hy - l)) / l];
+            return q[0] <= 0.0 || q[1] <= 0.0 || corner.holds(q);
         }
         // How far into the corner's square, in its sides, from its inner
         // corner.
@@ -6770,6 +6801,14 @@ mod tests {
         assert!(!at(CornerShape::NOTCH, 19.0, 19.0) && at(CornerShape::NOTCH, 21.0, 1.0));
         // The other corners mirror it.
         assert!(!at(CornerShape::BEVEL, 91.0, 51.0) && at(CornerShape::BEVEL, 89.0, 49.0));
+        // A smooth corner crosses the diagonal where the round one does, but
+        // reaches 30 along each side, half the shorter one, where the round
+        // one is already straight.
+        let smooth = CornerShape::SMOOTH;
+        assert!(!at(smooth, 5.5, 5.5) && at(smooth, 6.2, 6.2));
+        assert!(!at(smooth, 0.05, 22.0) && at(CornerShape::ROUND, 0.05, 22.0));
+        assert!(at(smooth, 0.05, 33.0) && at(smooth, 0.05, 27.0));
+        assert!(!at(smooth, 94.5, 54.5) && at(smooth, 93.8, 53.8));
     }
 
     #[test]

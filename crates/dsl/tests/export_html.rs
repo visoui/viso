@@ -222,6 +222,7 @@ export component Corners {
             Column { width: 40dp; height: 20dp; corner_radius: 4dp; corner_shape: CornerShape::squircle; }
             Column { width: 40dp; height: 20dp; corner_radius: 4dp; corner_shape: CornerShape::superellipse(-0.5); }
             Column { width: 40dp; height: 20dp; corner_radius: 4dp; corner_shape: if scooped { CornerShape::scoop } else { CornerShape::round }; }
+            Column { width: 40dp; height: 21dp; corner_radius: 4dp; corner_shape: CornerShape::smooth; }
         }
     }
 }
@@ -233,6 +234,13 @@ fn a_box_s_corner_shape_exports_as_its_css_corner_shape() {
     let css = &page.styles;
     assert!(css.contains("corner-shape: squircle;"), "{css}");
     assert!(css.contains("corner-shape: superellipse(-0.5);"), "{css}");
+    // CSS has no smooth corner: the round one is as large.
+    assert!(
+        css.contains(
+            "height: 21px; width: 40px; border-radius: calc(4 * 1px); corner-shape: round;"
+        ),
+        "{css}"
+    );
     let script = page.script.as_deref().unwrap();
     assert!(script.contains("P.vcorner("), "{script}");
 }

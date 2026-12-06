@@ -413,7 +413,7 @@ impl RoundClip {
             }
             let half = [rect[2] * 0.5, rect[3] * 0.5];
             let center = [rect[0] + half[0], rect[1] + half[1]];
-            (0.5 - shaped_sdf(p, center, half, radii, shape) * self.scale).clamp(0.0, 1.0)
+            rounded_cover(p, center, half, radii, shape, self.scale)
         };
         keep(&self.clips[0]).min(keep(&self.clips[1]))
     }
@@ -702,9 +702,27 @@ pub(super) fn draw(
             let half = [size[0] * 0.5, size[1] * 0.5];
             let center = [pos[0] + half[0], pos[1] + half[1]];
             let paint = Paint::of(i.f4(2), i.f1(4), i.f4(5), cx.aa());
-            shade(cx, out, clip, |p| {
-                paint.at(shaped_sdf(p, center, half, radii, shape))
-            });
+            let w = paint.border_width;
+            if shape > 8.5 {
+                // A smooth corner's inner edge is the curve of its radius
+                // less the border, not its outer curve moved in.
+                let inner_half = half.map(|h| (h - w).max(0.0));
+                let inner_radii = radii.map(|r| (r - 0.5 * w).max(0.0));
+                let aa = paint.aa;
+                shade(cx, out, clip, |p| {
+                    let cov = rounded_cover(p, center, half, radii, shape, aa);
+                    let inner = if w > 0.0 && cov > 0.0 {
+                        rounded_cover(p, center, inner_half, inner_radii, shape, aa)
+                    } else {
+                        0.0
+                    };
+                    paint.covering(cov, inner)
+                });
+            } else {
+                shade(cx, out, clip, |p| {
+                    paint.at(shaped_sdf(p, center, half, radii, shape))
+                });
+            }
         }
         BuiltinShader::AnalyticEllipse => {
             let (pos, size) = (i.f2(0), i.f2(1));
@@ -769,7 +787,7 @@ pub(super) fn draw(
                 };
                 // The mask's AA ramp is the shader's `aa_factor`.
                 let cov = if masked {
-                    (0.5 - shaped_sdf(p, center, half, radius, shape) * ramp).clamp(0.0, 1.0)
+                    rounded_cover(p, center, half, radius, shape, ramp)
                 } else {
                     1.0
                 };
@@ -1021,13 +1039,33 @@ impl Paint {
     /// width inside the edge takes the border over the fill, the rest the fill.
     #[inline]
     fn at(&self, d: f32) -> [f32; 4] {
+        if self.border_width <= 0.0 {
+            let f = self.fill;
+            let cov = (0.5 - d * self.aa).clamp(0.0, 1.0);
+            return [f[0] * f[3], f[1] * f[3], f[2] * f[3], f[3]].map(|c| c * cov);
+        }
+        self.within(d, d + self.border_width)
+    }
+
+    /// The premultiplied color at signed distance `d` from the outer edge
+    /// and `di` from the border's inner edge.
+    #[inline]
+    fn within(&self, d: f32, di: f32) -> [f32; 4] {
+        self.covering(
+            (0.5 - d * self.aa).clamp(0.0, 1.0),
+            (0.5 - di * self.aa).clamp(0.0, 1.0),
+        )
+    }
+
+    /// The premultiplied color where the box covers `cov` of the sample and
+    /// what lies inside its border `inner`; with no border, the fill alone.
+    #[inline]
+    fn covering(&self, cov: f32, inner: f32) -> [f32; 4] {
         let f = self.fill;
-        let cov = (0.5 - d * self.aa).clamp(0.0, 1.0);
         let fill = [f[0] * f[3], f[1] * f[3], f[2] * f[3], f[3]];
         if self.border_width <= 0.0 {
             return fill.map(|c| c * cov);
         }
-        let inner = (0.5 - (d + self.border_width) * self.aa).clamp(0.0, 1.0);
         let band = cov - inner;
         let b = self.border;
         let inv = 1.0 - b[3];
@@ -2163,8 +2201,7 @@ fn gradient(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
                 (0.5 - d * aa).clamp(0.0, 1.0)
             };
             if masked {
-                cov *= (0.5 - shaped_sdf(p, mask_center, mask_half, radius, shape) * aa)
-                    .clamp(0.0, 1.0);
+                cov *= rounded_cover(p, mask_center, mask_half, radius, shape, aa);
             }
             if let Some(round) = &cx.clip {
                 cov *= round.cover([x as f32 + 0.5, y as f32 + 0.5]);
@@ -2642,6 +2679,7 @@ fn rrect_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], radii: [f32; 4]) -> 
 /// right-bottom, left-bottom), picked by the sample's quadrant, its corners
 /// curving to the corner shape parameter `shape`: the
 /// shader's `box_sdf`.
+#[inline(always)]
 fn shaped_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], radii: [f32; 4], shape: f32) -> f32 {
     let d = [p[0] - center[0], p[1] - center[1]];
     let r = if d[0] < 0.0 {
@@ -2651,7 +2689,26 @@ fn shaped_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], radii: [f32; 4], sh
     } else {
         radii[2]
     };
-    let k = (2.0 * r).min(half[0].min(half[1]));
+    let m = half[0].min(half[1]);
+    let k = (2.0 * r).min(m);
+    if shape > 8.5 && k > 0.0 {
+        let reach = (1.6 * k).min(m);
+        let q = [
+            d[0].abs() - (half[0] - reach),
+            d[1].abs() - (half[1] - reach),
+        ];
+        if q[0] > 0.0 && q[1] > 0.0 {
+            let a = if half[0] != half[1] || k < half[0] {
+                let v = 1.0 - 0.292_893_22 * k / reach;
+                let v2 = v * v;
+                ((2.0 * v2 * v2 - v2) / (1.0 - v2).max(0.000_001)).max(0.02)
+            } else {
+                0.0
+            };
+            return smooth_curve([q[0] / reach, q[1] / reach], a) * reach;
+        }
+        return q[0].max(q[1]) - reach;
+    }
     if shape != 1.0 && k > 0.0 {
         let q = [d[0].abs() - (half[0] - k), d[1].abs() - (half[1] - k)];
         if shape < 0.0 {
@@ -2666,6 +2723,53 @@ fn shaped_sdf(p: [f32; 2], center: [f32; 2], half: [f32; 2], radii: [f32; 4], sh
         }
     }
     box_sdf(p, center, half, k)
+}
+
+/// How much of a sample at `p` the box `shaped_sdf` takes covers,
+/// antialiased over `aa` samples a unit: the shader's `rounded_cover`. A
+/// smooth corner's curve encloses the circle of its reach, and its sides are
+/// straight: a sample half a sample inside both is covered with no curve to
+/// work out.
+#[inline(always)]
+fn rounded_cover(
+    p: [f32; 2],
+    center: [f32; 2],
+    half: [f32; 2],
+    radii: [f32; 4],
+    shape: f32,
+    aa: f32,
+) -> f32 {
+    if shape > 8.5 {
+        let d = [p[0] - center[0], p[1] - center[1]];
+        let r = if d[0] < 0.0 {
+            if d[1] < 0.0 { radii[0] } else { radii[3] }
+        } else if d[1] < 0.0 {
+            radii[1]
+        } else {
+            radii[2]
+        };
+        let reach = (3.2 * r).min(half[0].min(half[1]));
+        let q = [
+            (d[0].abs() - (half[0] - reach)).max(0.0),
+            (d[1].abs() - (half[1] - reach)).max(0.0),
+        ];
+        if (reach - (q[0] * q[0] + q[1] * q[1]).sqrt()) * aa >= 0.5 {
+            return 1.0;
+        }
+    }
+    (0.5 - shaped_sdf(p, center, half, radii, shape) * aa).clamp(0.0, 1.0)
+}
+
+/// How far, in reaches, `q` lies outside the smooth corner of parameter
+/// `a`, `q` from the center of its reach in reaches, neither part negative;
+/// negative inside: the shader's `smooth_curve`, the root of its curve's
+/// value, less one, over its slope.
+fn smooth_curve(q: [f32; 2], a: f32) -> f32 {
+    let q2 = [q[0] * q[0], q[1] * q[1]];
+    let den = q2.map(|t| (a + (1.0 - a) * t).max(1e-12));
+    let g = [0, 1].map(|i| 2.0 * q[i] * q2[i] * (2.0 * a + (1.0 - a) * q2[i]) / (den[i] * den[i]));
+    let s = q2[0] * q2[0] / den[0] + q2[1] * q2[1] / den[1];
+    2.0 * (s - s.sqrt()) / (g[0] * g[0] + g[1] * g[1]).sqrt().max(0.000_001)
 }
 
 /// How far, in radii, `a` lies outside the convex corner curve of shape `k`

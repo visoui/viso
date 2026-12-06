@@ -130,16 +130,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -158,6 +190,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -166,7 +217,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -318,16 +369,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -346,6 +429,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -354,7 +456,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -423,8 +525,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     float4 r = in.mask_radius;
     float cov = 1.0;
     if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
-        float d = rounded_sdf(in.local, in.mask_center, in.mask_half, r, in.mask_shape);
-        cov = clamp(0.5 - d * aa, 0.0, 1.0);
+        cov = rounded_cover(in.local, in.mask_center, in.mask_half, r, in.mask_shape, aa);
     }
     return texel * (t * (cov * clip_cover(in.position.xy, u.density, u.clip_shapes, u.clip_rect, u.clip_radii, u.outer_rect, u.outer_radii)));
 }
@@ -527,16 +628,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -555,6 +688,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -563,7 +715,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -706,16 +858,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -734,6 +918,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -742,7 +945,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -860,16 +1063,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -888,6 +1123,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -896,7 +1150,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -1077,16 +1331,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -1105,6 +1391,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -1113,7 +1418,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -1132,18 +1437,34 @@ static inline float clip_cover(float2 frag, float2 density, float2 shapes, float
 
 fragment float4 fragment_main(VOut in [[stage_in]],
                               constant Uniforms& u [[buffer(0)]]) {
-    float d = rounded_sdf(in.local, in.center, in.half_size, in.radius, in.shape);
-
     // Coverage: a ramp one device pixel wide, centred on the edge.
     float aa = view_aa(u.axis_x, u.axis_y, u.density);
-    float fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
+    float d = 0.0;
+    float fill_cov = 0.0;
+    if (in.shape > 8.5) {
+        fill_cov = rounded_cover(in.local, in.center, in.half_size, in.radius, in.shape, aa);
+    } else {
+        d = rounded_sdf(in.local, in.center, in.half_size, in.radius, in.shape);
+        fill_cov = clamp(0.5 - d * aa, 0.0, 1.0);
+    }
 
     // Fill, premultiplied: a band the border's width inside the edge takes the
     // border over the fill (both premultiplied source-over), the rest the fill.
     float4 fill = float4(in.color.rgb * in.color.a, in.color.a);
     float4 src = fill * fill_cov;
     if (in.border_width > 0.0) {
-        float inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
+        float inner = 0.0;
+        if (in.shape > 8.5) {
+            // A smooth corner's inner edge is the curve of its radius less
+            // the border, not its outer curve moved in.
+            float w = in.border_width;
+            if (fill_cov > 0.0) {
+                inner = rounded_cover(in.local, in.center, max(in.half_size - w, float2(0.0)),
+                                      max(in.radius - 0.5 * w, float4(0.0)), in.shape, aa);
+            }
+        } else {
+            inner = clamp(0.5 - (d + in.border_width) * aa, 0.0, 1.0);
+        }
         float4 border = float4(in.border_color.rgb * in.border_color.a, in.border_color.a);
         src = fill * inner + (border + fill * (1.0 - in.border_color.a)) * (fill_cov - inner);
     }
@@ -1259,16 +1580,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -1287,6 +1640,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -1295,7 +1667,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -1446,16 +1818,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -1474,6 +1878,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -1482,7 +1905,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -1674,16 +2097,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -1702,6 +2157,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -1710,7 +2184,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -1984,16 +2458,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -2012,6 +2518,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -2020,7 +2545,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,
@@ -2054,8 +2579,7 @@ fragment float4 fragment_main(VOut in [[stage_in]],
     // antialiased over one device pixel; without one every sample is in.
     float4 r = in.mask_radius;
     if (max(max(r.x, r.y), max(r.z, r.w)) > 0.0) {
-        float md = rounded_sdf(in.local, in.mask_center, in.mask_half, r, in.mask_shape);
-        cov = cov * clamp(0.5 - md * aa, 0.0, 1.0);
+        cov = cov * rounded_cover(in.local, in.mask_center, in.mask_half, r, in.mask_shape, aa);
     }
     // A path's coverage, from its slot of the coverage page.
     if (in.covered != 0u) {
@@ -2246,16 +2770,48 @@ static inline float corner_curve(float2 a, float k) {
     return (m * exp2(lr) - 1.0) / max(length(g), 0.000001);
 }
 
+// How far, in reaches, `q` lies outside the smooth corner whose curve
+// is f(x) + f(y) = 1, f(t) = t^4 / (a + (1 - a) t^2), `q` from the center of
+// its reach in reaches, neither part negative; negative inside. The root of
+// the curve's value, less one, over its slope: a distance near the curve,
+// exact for a circle, with no iteration.
+static inline float smooth_curve(float2 q, float a) {
+    float2 q2 = q * q;
+    float2 den = max(a + (1.0 - a) * q2, float2(0.000000000001));
+    float2 g = 2.0 * q * q2 * (2.0 * a + (1.0 - a) * q2) / (den * den);
+    float s = q2.x * q2.x / den.x + q2.y * q2.y / den.y;
+    return 2.0 * (s - sqrt(s)) / max(length(g), 0.000001);
+}
+
 // Signed distance to a box at `center`, `half_ext` from it each way, its
 // corners rounded by `radii` (left-top, right-top, right-bottom, left-bottom)
 // to curves of shape `shape`; negative inside. A corner draws as far round
-// as twice its radius, up to half the shorter side. (Do not name the half
+// as twice its radius, up to half the shorter side. A shape past 8.5 is the
+// smooth corner, which reaches 1.6 times as far along the sides and
+// crosses the diagonal where the round corner does. (Do not name the half
 // extents `half`: that is a reserved MSL type name, the 16-bit float.)
 static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
     float2 d = p - center;
     float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
                         : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape > 8.5 && k > 0.0) {
+        float reach = min(1.6 * k, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if (qc.x > 0.0 && qc.y > 0.0) {
+            // A square box rounded by half its side is a circle; every
+            // other box keeps quartic joins.
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float v = 1.0 - 0.29289322 * k / reach;
+                float v2 = v * v;
+                a = max((2.0 * v2 * v2 - v2) / max(1.0 - v2, 0.000001), 0.02);
+            }
+            return smooth_curve(qc / reach, a) * reach;
+        }
+        return max(qc.x, qc.y) - reach;
+    }
     float2 q = abs(d) - (half_ext - k);
     if (shape != 1.0 && k > 0.0) {
         // A concave corner is the sharp box less the convex curve's inside
@@ -2274,6 +2830,25 @@ static inline float rounded_sdf(float2 p, float2 center, float2 half_ext, float4
     return length(mx) + min(max(q.x, q.y), 0.0) - k;
 }
 
+// How much of a sample at `p` the box `rounded_sdf` takes covers,
+// antialiased over `aa` samples a unit. A smooth corner's curve encloses the
+// circle of its reach, and its sides are straight: a sample half a sample
+// inside both is covered with no curve to work out.
+static inline float rounded_cover(float2 p, float2 center, float2 half_ext, float4 radii, float shape, float aa) {
+    if (shape > 8.5) {
+        float2 d = p - center;
+        float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                            : (d.y < 0.0 ? radii.y : radii.z);
+        float m = min(half_ext.x, half_ext.y);
+        float reach = min(3.2 * r, m);
+        float2 qc = abs(d) - (half_ext - reach);
+        if ((reach - length(max(qc, float2(0.0)))) * aa >= 0.5) {
+            return 1.0;
+        }
+    }
+    return clamp(0.5 - rounded_sdf(p, center, half_ext, radii, shape) * aa, 0.0, 1.0);
+}
+
 // How much of a sample at `p` the rounded clip `rect` (x, y, width, height)
 // with corner `radii` of shape `shape` keeps, antialiased over `aa` samples
 // a unit; a clip of no width keeps all of it.
@@ -2282,7 +2857,7 @@ static inline float clip_keep(float2 p, float4 rect, float4 radii, float shape, 
         return 1.0;
     }
     float2 half_ext = rect.zw * 0.5;
-    return clamp(0.5 - rounded_sdf(p, rect.xy + half_ext, half_ext, radii, shape) * aa, 0.0, 1.0);
+    return rounded_cover(p, rect.xy + half_ext, half_ext, radii, shape, aa);
 }
 
 // How much of the fragment at target pixel `frag` both rounded clips keep,

@@ -264,6 +264,7 @@ export component Shaped {
             Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::squircle; background: #ffffff }
             Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::superellipse(3.0); background: #ffffff }
             Row { width: 100dp; height: 40dp; corner_radius: 8dp; background: #ffffff }
+            Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::smooth; background: #ffffff }
         }
     }
 }
@@ -279,6 +280,7 @@ fn a_box_draws_its_corners_in_their_shape_in_every_target() {
         assert_eq!(rt.store.corner_shape(rows[0]), CornerShape::SQUIRCLE);
         assert_eq!(rt.store.corner_shape(rows[1]).k(), 3.0);
         assert!(rt.store.corner_shape(rows[2]).is_round());
+        assert_eq!(rt.store.corner_shape(rows[3]), CornerShape::SMOOTH);
         let mut out = Vec::new();
         viso_ui::paint::paint_tree(&rt.store, rows[0], &mut out);
         assert!(
@@ -316,7 +318,12 @@ fn a_rasterized_box_draws_as_a_picture_of_itself_in_every_target() {
         assert!(
             matches!(
                 &out[..],
-                [Primitive::Layer(_), Primitive::Snapshot, Primitive::Quad(_), Primitive::LayerEnd]
+                [
+                    Primitive::Layer(_),
+                    Primitive::Snapshot,
+                    Primitive::Quad(_),
+                    Primitive::LayerEnd
+                ]
             ),
             "{out:?}"
         );

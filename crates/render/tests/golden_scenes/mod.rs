@@ -36,11 +36,12 @@ pub enum GoldenScene {
     Gradients,
     Borders,
     Corners,
+    SmoothCorners,
     Projected,
 }
 
 impl GoldenScene {
-    pub const ALL: [GoldenScene; 10] = [
+    pub const ALL: [GoldenScene; 11] = [
         Self::Quad,
         Self::ImageFamily,
         Self::Path,
@@ -50,6 +51,7 @@ impl GoldenScene {
         Self::Gradients,
         Self::Borders,
         Self::Corners,
+        Self::SmoothCorners,
         Self::Projected,
     ];
 
@@ -65,6 +67,7 @@ impl GoldenScene {
             Self::Gradients => "gradient_scene",
             Self::Borders => "border_scene",
             Self::Corners => "corner_scene",
+            Self::SmoothCorners => "smooth_corner_scene",
             Self::Projected => "projected_scene",
         };
         viso_image::snapshot::golden::path(env!("CARGO_MANIFEST_DIR"), file)
@@ -82,6 +85,7 @@ impl GoldenScene {
             Self::Gradients => gradients(),
             Self::Borders => borders(),
             Self::Corners => corners(),
+            Self::SmoothCorners => smooth_corners(),
             Self::Projected => projected(),
         }
     }
@@ -567,6 +571,71 @@ fn corners() -> Vec<Primitive> {
             ..BoxBorder::new(
                 Rect::new(90.0, 54.0, 34.0, 36.0),
                 squircle,
+                Border {
+                    width: 3.0,
+                    color: line,
+                },
+            )
+        })),
+    ]
+}
+
+/// Smooth corners beside the round and squircle ones of the same radius,
+/// each bordered; a smooth pill and circle; a thick border, whose inner edge
+/// is the curve of the radius less it; a smooth clip holding a bar that runs
+/// past it; a dashed border round a smooth box.
+fn smooth_corners() -> Vec<Primitive> {
+    use viso_render::{
+        AnalyticRRect, BorderStyle, BoxBorder, CornerShape, Corners, LayerClip, Quad,
+    };
+    let fill = Rgba::new(0.85, 0.55, 0.25, 1.0);
+    let line = Rgba::new(0.95, 0.95, 0.95, 1.0);
+    let shaped = |rect: Rect, radius: f32, shape: CornerShape, width: f32| {
+        Primitive::AnalyticRRect(AnalyticRRect {
+            rect,
+            color: fill,
+            radius: Corners::uniform(radius).shaped(shape),
+            border: Border { width, color: line },
+        })
+    };
+    let smooth = CornerShape::SMOOTH;
+    let clip = Rect::new(58.0, 50.0, 30.0, 42.0);
+    vec![
+        shaped(
+            Rect::new(4.0, 4.0, 38.0, 40.0),
+            6.0,
+            CornerShape::ROUND,
+            2.0,
+        ),
+        shaped(
+            Rect::new(46.0, 4.0, 38.0, 40.0),
+            6.0,
+            CornerShape::SQUIRCLE,
+            2.0,
+        ),
+        shaped(Rect::new(88.0, 4.0, 36.0, 40.0), 6.0, smooth, 2.0),
+        shaped(Rect::new(4.0, 50.0, 50.0, 20.0), 10.0, smooth, 0.0),
+        shaped(Rect::new(4.0, 72.0, 20.0, 20.0), 10.0, smooth, 0.0),
+        shaped(Rect::new(28.0, 72.0, 26.0, 20.0), 3.0, smooth, 4.0),
+        Primitive::Layer(LayerClip {
+            clip,
+            opacity: 1.0,
+            blur_sigma: 0.0,
+            backdrop_sigma: 0.0,
+        }),
+        Primitive::ClipCorners(Corners::uniform(5.0).shaped(smooth)),
+        Primitive::Quad(Quad {
+            rect: Rect::new(50.0, 58.0, 50.0, 26.0),
+            color: Rgba::new(0.35, 0.75, 0.45, 1.0),
+            radius: 0.0,
+            border: Border::NONE,
+        }),
+        Primitive::LayerEnd,
+        Primitive::Border(Box::new(BoxBorder {
+            style: BorderStyle::Dashed,
+            ..BoxBorder::new(
+                Rect::new(92.0, 50.0, 32.0, 42.0),
+                Corners::uniform(5.0).shaped(smooth),
                 Border {
                     width: 3.0,
                     color: line,

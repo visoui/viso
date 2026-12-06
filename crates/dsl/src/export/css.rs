@@ -388,6 +388,8 @@ pub(super) fn backdrop(value: &Value) -> (String, String) {
 }
 
 /// A `CornerShape` as a `corner-shape`: its keyword, or its superellipse.
+/// CSS has no smooth corner; the round one crosses the diagonal where it
+/// does.
 pub(super) fn corner_shape(value: &Value) -> String {
     const NAMES: [&str; 6] = ["round", "squircle", "bevel", "scoop", "square", "notch"];
     match value {

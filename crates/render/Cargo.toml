@@ -80,6 +80,10 @@ name = "cpu_raster"
 harness = false
 
 [[bench]]
+name = "corner_shapes"
+harness = false
+
+[[bench]]
 name = "layer_held"
 harness = false
 

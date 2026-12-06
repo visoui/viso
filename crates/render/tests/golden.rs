@@ -59,6 +59,11 @@ fn border_scene_matches_golden() {
 }
 
 #[test]
+fn smooth_corner_scene_matches_golden() {
+    check(GoldenScene::SmoothCorners);
+}
+
+#[test]
 fn corner_scene_matches_golden() {
     check(GoldenScene::Corners);
 }
