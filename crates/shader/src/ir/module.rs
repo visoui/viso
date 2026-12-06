@@ -5802,9 +5802,10 @@ if (in.tone.x > 0.0) {
     float3 lit = clamp(dst.rgb + (in.tone.y - l), 0.0, 1.0);
     dst.rgb = mix(dst.rgb, lit, in.tone.x);
 }
-// The bevel's shade: a faint band just inside the rim, on the walls away from
-// the light, left out on light glass where it would muddy the rim.
-if (in.lens.y > 0.0) {
+// The bevel's shade: a faint band just inside the rim of a lens, on the walls
+// away from the light, left out on light glass where it would muddy the rim.
+// Glass that bends nothing has no bevel to shade.
+if (in.lens.x > 0.0 && in.lens.y > 0.0) {
     float b = in.lens.y;
     float band = smoothstep(0.0, 0.5 * b, inward) * (1.0 - smoothstep(0.5 * b, 1.3 * b, inward));
     float y = dot(dst.rgb, float3(0.2126, 0.7152, 0.0722));

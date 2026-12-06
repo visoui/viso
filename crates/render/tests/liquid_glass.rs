@@ -378,8 +378,9 @@ fn the_bevel_shades_a_band_inside_the_rim_away_from_the_light() {
     let mut surface = FrostedMaterial::new(Rect::new(16.0, 8.0, 64.0, 48.0), Corners::SHARP, 1.25);
     surface.glint.light = 0.0;
     let flat = gray(Some(surface));
+    // Over an even backdrop the lens bends nothing to see.
     surface.lens = Lens {
-        refraction: 0.0,
+        refraction: 6.0,
         bevel: 12.0,
         dispersion: 0.0,
     };
@@ -389,6 +390,10 @@ fn the_bevel_shades_a_band_inside_the_rim_away_from_the_light() {
     assert!(shade(56 - 6) >= 2, "{}", shade(56 - 6));
     assert_eq!(shade(8 + 6), 0, "the wall facing the light");
     assert_eq!(shade(32), 0, "past the band");
+    // Frosted glass that bends nothing has no bevel to shade.
+    surface.lens.refraction = 0.0;
+    let frosted = gray(Some(surface));
+    assert_eq!(red(&frosted, 48, 56 - 6), red(&flat, 48, 56 - 6));
 }
 
 #[test]

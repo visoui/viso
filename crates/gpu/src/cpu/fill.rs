@@ -1045,24 +1045,18 @@ impl Paint {
 
     /// The premultiplied color at signed distance `d`: a band the border's
     /// width inside the edge takes the border over the fill, the rest the fill.
+    /// The fill and its coverage come before the border's test, which lets a
+    /// shading loop hoist the fill out of every pixel.
     #[inline]
     fn at(&self, d: f32) -> [f32; 4] {
+        let f = self.fill;
+        let cov = (0.5 - d * self.aa).clamp(0.0, 1.0);
+        let fill = [f[0] * f[3], f[1] * f[3], f[2] * f[3], f[3]];
         if self.border_width <= 0.0 {
-            let f = self.fill;
-            let cov = (0.5 - d * self.aa).clamp(0.0, 1.0);
-            return [f[0] * f[3], f[1] * f[3], f[2] * f[3], f[3]].map(|c| c * cov);
+            return fill.map(|c| c * cov);
         }
-        self.within(d, d + self.border_width)
-    }
-
-    /// The premultiplied color at signed distance `d` from the outer edge
-    /// and `di` from the border's inner edge.
-    #[inline]
-    fn within(&self, d: f32, di: f32) -> [f32; 4] {
-        self.covering(
-            (0.5 - d * self.aa).clamp(0.0, 1.0),
-            (0.5 - di * self.aa).clamp(0.0, 1.0),
-        )
+        let inner = (0.5 - (d + self.border_width) * self.aa).clamp(0.0, 1.0);
+        self.covering(cov, inner)
     }
 
     /// The premultiplied color where the box covers `cov` of the sample and
@@ -1931,9 +1925,9 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
                 *channel += (lit - *channel) * luminosity[0];
             }
         }
-        // The bevel's shade: a faint band just inside the rim, away from the
-        // light, left out on light glass.
-        if lens[1] > 0.0 {
+        // The bevel's shade: a faint band just inside the rim of a lens, away
+        // from the light, left out on light glass.
+        if lens[0] > 0.0 && lens[1] > 0.0 {
             let b = lens[1];
             let band =
                 smoothstep(0.0, 0.5 * b, inward) * (1.0 - smoothstep(0.5 * b, 1.3 * b, inward));
