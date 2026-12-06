@@ -14,9 +14,11 @@ const color = (v) => {
   const n = Number(BigInt.asUintN(32, v));
   return "rgba(" + (n >>> 24) + "," + ((n >>> 16) & 255) + "," + ((n >>> 8) & 255) + "," + ((n & 255) / 255) + ")";
 };
+// A `MixedLength` corner radius as `border-radius`, as far round as it is
+// drawn: twice the radius.
 const radius = (v) => {
   const f = v === null ? [] : v.f;
-  const t = (i) => Number(f[i] ?? 0);
+  const t = (i) => 2 * Number(f[i] ?? 0);
   const parts = [[t(0), "1px"], [t(1), "var(--viso-px)"], [t(2), "0.0625rem"], [t(3), "1em"]]
     .filter(([n]) => n !== 0).map(([n, u]) => n + " * " + u);
   if (t(4) >= 50) parts.push("9999px");

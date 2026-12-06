@@ -139,7 +139,7 @@ fn a_box_s_corner_radius_border_and_shadow_export_as_rounded_corners_an_inner_st
     let page = export(SHAPES, false).unwrap();
     let css = &page.styles;
     assert!(
-        css.contains("border-radius: calc(4 * 1px + 1 * 0.0625rem);"),
+        css.contains("border-radius: calc(8 * 1px + 2 * 0.0625rem);"),
         "{css}"
     );
     // A border and a shadow share the one `box-shadow`.
@@ -237,7 +237,7 @@ fn a_box_s_corner_shape_exports_as_its_css_corner_shape() {
     // CSS has no smooth corner: the round one is as large.
     assert!(
         css.contains(
-            "height: 21px; width: 40px; border-radius: calc(4 * 1px); corner-shape: round;"
+            "height: 21px; width: 40px; border-radius: calc(8 * 1px); corner-shape: round;"
         ),
         "{css}"
     );

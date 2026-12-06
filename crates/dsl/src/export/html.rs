@@ -4573,14 +4573,15 @@ pub(super) fn url_path(path: &str) -> String {
     out
 }
 
-/// A `MixedLength` corner radius as `border-radius`: a share of 50% or more
-/// of the shorter side rounds a pill; a smaller one reads the box's width
-/// and height apart, which rounds a non-square box elliptically.
+/// A `MixedLength` corner radius as `border-radius`, as far round as it is
+/// drawn: twice the radius, so a share of 25% or more of the shorter side
+/// rounds a pill; a smaller one reads the box's width and height apart,
+/// which rounds a non-square box elliptically.
 fn radius(value: &Value) -> String {
     let Value::Agg(agg) = value else {
         return "0".to_owned();
     };
-    let term = |at: usize| agg.fields.get(at).and_then(Value::as_float).unwrap_or(0.0);
+    let term = |at: usize| 2.0 * agg.fields.get(at).and_then(Value::as_float).unwrap_or(0.0);
     let mut parts: Vec<String> = [
         (0, "1px"),
         (1, "var(--viso-px)"),
