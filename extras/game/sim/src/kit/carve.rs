@@ -64,7 +64,7 @@ impl GameWorld {
     ) -> Result<EntityId, NativeError> {
         if !carvable(shape) {
             return Err(NativeError::new(format!(
-                "a carve is a shape drawn whole (a cube, sphere, capsule, cylinder, cone or wedge), not {}",
+                "a carve is a shape drawn whole (a cube, sphere, capsule, cylinder, cone, wedge or a ground, bark, leaves, floor, brick, roof, road or water block), not {}",
                 Model::VARIANTS[shape as usize]
             )));
         }

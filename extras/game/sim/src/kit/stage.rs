@@ -39,7 +39,7 @@ use viso_math::Quat;
 
 /// The most cues waiting; more are dropped until the host drains them.
 pub const MAX_CUES: usize = 64;
-/// The most sounds following entities at once; more play where they start.
+/// The most sounds following entities at once; one more is not played.
 pub const MAX_FOLLOWS: usize = 64;
 /// The distance past [`HEARING`] at which a positioned sound sends the
 /// most to the reverb, in metres.
@@ -1282,8 +1282,6 @@ impl Stage {
         self.ambient = color.iter().any(|&c| c < 1.0).then_some(color);
     }
 
-    /// Cues `sfx`, placed at `at` when given: panned and quieted by where
-    /// it is from the camera.
     /// Cues `sfx`, placed against the camera's view when `at` is given:
     /// what `kit.sound` and `kit.sound_at` do, and what the presentation
     /// does for a sound an animation cues.
@@ -1545,17 +1543,17 @@ impl Stage {
         self.next_key
     }
 
-    /// Queues `mix`, replacing a waiting change of the same voice or bus: a
-    /// voice followed every frame queues one glide however long the host
-    /// waits to drain. A glide past [`MAX_CUES`] is dropped (the next frame
-    /// sends another); a stop, a volume or the reverb never is, so a looped
-    /// sound always stops.
     /// Plays a note on the mixer's instruments, or changes them: a channel's
     /// program, level, bend or pedal, or the effects.
     pub fn note(&mut self, cue: super::instrument::NoteCue) {
         self.mix(MixCue::Note(cue));
     }
 
+    /// Queues `mix`, replacing a waiting change of the same voice or bus: a
+    /// voice followed every frame queues one glide however long the host
+    /// waits to drain. A glide past [`MAX_CUES`] is dropped (the next frame
+    /// sends another); a stop, a volume or the reverb never is, so a looped
+    /// sound always stops.
     fn mix(&mut self, mix: MixCue) {
         let same = |m: &MixCue| match (m, &mix) {
             (MixCue::Place { key: a, .. }, MixCue::Place { key: b, .. })

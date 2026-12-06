@@ -277,7 +277,6 @@ fn too_many_buses(name: &str) -> NativeError {
     ))
 }
 
-/// `v` as a finite, non-negative `F32`, or an error naming `what`.
 /// `v` as a level from `lo` to 1, one beyond held to them.
 fn unit(what: &str, v: f64, lo: f64) -> Result<f32, NativeError> {
     if v.is_finite() {
@@ -287,6 +286,7 @@ fn unit(what: &str, v: f64, lo: f64) -> Result<f32, NativeError> {
     }
 }
 
+/// `v` as a finite, non-negative `F32`, or an error naming `what`.
 fn amount(what: &str, v: f64) -> Result<f32, NativeError> {
     let f = v as f32;
     if f.is_finite() && f >= 0.0 {
@@ -474,7 +474,14 @@ static KIT_METHODS: [NativeFunction; 122] = [
         let [x, z] = this
             .world
             .facing(id)
-            .ok_or_else(|| NativeError::new(format!("entity {id} is not alive")))?;
+            .ok_or_else(|| {
+                let why = if this.world.is_alive(id) {
+                    "is no character, so it faces no way"
+                } else {
+                    "is not alive"
+                };
+                NativeError::new(format!("entity {id} {why}"))
+            })?;
         Ok(Vec3::new(x, 0.0, z))
     })),
     viso_behavior::native!(action "camera" |_cx, this: Obj<Kit>, rig: CameraRig| -> () {
@@ -1255,8 +1262,11 @@ pub static KIT: NativeLibrary = NativeLibrary {
     session: None,
 };
 
-/// The Kit methods that cue a sound.
-const SOUND_METHODS: [&str; 9] = [
+/// The methods that cue a sound: the Kit's, an animation state's sound at
+/// a point of its cycle and a cutscene's at a time.
+const SOUND_METHODS: [&str; 11] = [
+    "viso::game::kit::AnimGraph::event",
+    "viso::game::kit::Sequence::sound",
     "viso::game::kit::Kit::sound",
     "viso::game::kit::Kit::sound_at",
     "viso::game::kit::Kit::sound_on",
@@ -1327,11 +1337,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sound_methods_are_kit_methods() {
+    fn the_sound_methods_are_methods_source_calls() {
+        let natives = crate::natives();
         for path in SOUND_METHODS {
-            let name = path.rsplit("::").next().expect("a name");
-            let f = KIT_METHODS.iter().find(|f| f.name == name);
-            assert!(f.is_some_and(|f| f.presentation), "{path}");
+            assert!(natives.function(path).is_some(), "{path}");
+            if let Some(name) = path.strip_prefix("viso::game::kit::Kit::") {
+                let f = KIT_METHODS.iter().find(|f| f.name == name);
+                assert!(f.is_some_and(|f| f.presentation), "{path}");
+            }
         }
     }
 

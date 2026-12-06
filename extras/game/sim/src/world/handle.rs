@@ -50,7 +50,8 @@ impl GameWorld {
         Ok(f(store.get::<T>(id)))
     }
 
-    /// Adds `v` to `id`'s linear velocity; a body without a `Velocity`
+    /// Gives `id` the impulse `v`: a dynamic body's velocity changes by `v`
+    /// over its mass, a kinematic one's by `v`; a body without a `Velocity`
     /// takes none.
     fn impulse(&self, id: EntityId, v: Vec3) -> Result<(), NativeError> {
         self.writer()?;

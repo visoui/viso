@@ -518,6 +518,29 @@ fn a_module_that_cues_a_kit_sound_says_so() {
     )));
 }
 
+#[test]
+fn a_module_that_cues_a_sound_from_a_graph_or_a_cutscene_says_so() {
+    let graph = r#"
+import viso::game::{Startup, GameStart, Bundle};
+import viso::game::kit::{AnimGraph, Sfx};
+const STEPS: AnimGraph = AnimGraph::new().clip("walk", "Walk").event(0.5f32, Sfx::step);
+export system Steps implements Startup {
+    action startup(cx: GameStart) { cx.kit.animate(cx.spawn(Bundle::player()), STEPS); }
+}
+"#;
+    let cutscene = r#"
+import viso::game::{Startup, GameStart};
+import viso::game::kit::{Sequence, Sfx};
+export system Intro implements Startup {
+    action startup(cx: GameStart) { cx.kit.sequence(Sequence::new().sound(1.0, Sfx::explode)); }
+}
+"#;
+    for source in [graph, cutscene] {
+        let module = module_for(source, TargetProfile::default());
+        assert!(viso_game::kit::plays_sound(&module), "{source}");
+    }
+}
+
 const LIT: &str = r#"
 export system Lit implements QuickGame {
     state lamp: Option<EntityId> = Option::None;
