@@ -440,13 +440,19 @@ impl<'a> EffectCx<'a> {
             Diagnostic::error(
                 "E2502",
                 range,
-                format!("{what} is a side effect and is not allowed in a {context} body"),
+                format!(
+                    "{what} is a side effect and is not allowed in {} body",
+                    a(context)
+                ),
             )
         } else {
             Diagnostic::error(
                 "E2501",
                 range,
-                format!("a {context} body may not mutate: {what} belongs in an action"),
+                format!(
+                    "{} body may not mutate: {what} belongs in an action",
+                    a(context)
+                ),
             )
         };
         self.diagnostics.push(diagnostic);
@@ -515,9 +521,9 @@ impl<'a> EffectCx<'a> {
                 "E2502",
                 range,
                 format!(
-                    "a {} call is a side effect and is not allowed in a {} body",
-                    effect_word(callee_effect),
-                    context_word(self.context)
+                    "{} call is a side effect and is not allowed in {} body",
+                    a(effect_word(callee_effect)),
+                    a(context_word(self.context))
                 ),
             ));
         } else {
@@ -525,9 +531,9 @@ impl<'a> EffectCx<'a> {
                 "E2501",
                 range,
                 format!(
-                    "a {} body may not call a {} callable",
-                    context_word(self.context),
-                    effect_word(callee_effect)
+                    "{} body may not call {} callable",
+                    a(context_word(self.context)),
+                    a(effect_word(callee_effect))
                 ),
             ));
         }
@@ -597,6 +603,16 @@ fn context_word(context: BodyContext) -> &'static str {
         BodyContext::Transaction => "transaction",
         BodyContext::Cleanup => "cleanup",
     }
+}
+
+/// `word` after its indefinite article.
+fn a(word: &str) -> String {
+    let article = if word.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {word}")
 }
 
 #[cfg(test)]
