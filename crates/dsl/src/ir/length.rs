@@ -436,12 +436,13 @@ fn padding_edges(value: &Expr, consts: &Consts) -> Option<Edges> {
             let call = CallExpr::cast(node.clone())?;
             let callee = PathExpr::cast(call.callee()?.syntax().clone())?;
             let path: Vec<String> = callee.segments().map(|t| t.text().to_string()).collect();
-            let [ty, ctor] = path.as_slice() else {
-                return None;
+            // A bare `axes(..)` here is the `EdgeInsets` function the slot
+            // takes.
+            let ctor = match path.as_slice() {
+                [ty, ctor] if ty == "EdgeInsets" => ctor,
+                [ctor] => ctor,
+                _ => return None,
             };
-            if ty != "EdgeInsets" {
-                return None;
-            }
             let args = arguments(node)?;
             match (ctor.as_str(), args.as_slice()) {
                 ("zero", []) => Some(Edges::default()),

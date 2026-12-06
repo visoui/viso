@@ -167,6 +167,48 @@ impl InferCx<'_> {
         }
     }
 
+    /// Types the call `node` of the bare name `name` as the expected type's
+    /// associated function of that name: `top(16dp)` where a `CornerRadius`
+    /// is expected. `None` when the expected type has no such function.
+    pub(super) fn assoc_shorthand(
+        &mut self,
+        name: &SyntaxToken,
+        args: &[Expr],
+        expected: Option<&Ty>,
+        node: &SyntaxNode,
+    ) -> Option<Ty> {
+        let found = self.expected_assoc(name, expected)?;
+        let explicit = self.explicit_args(node);
+        Some(self.call_found(found, None, explicit, args, expected, node))
+    }
+
+    /// The associated function `name` of the expected type (or of what its
+    /// `Option` holds) that takes no receiver and returns that type.
+    pub(super) fn expected_assoc(
+        &self,
+        name: &SyntaxToken,
+        expected: Option<&Ty>,
+    ) -> Option<Found> {
+        let ty = match expected? {
+            Ty::Option(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        let Ty::Named(id, _) = ty else {
+            return None;
+        };
+        let text = name.text();
+        let Lookup::Found(found) = self.lookup(ty, text.trim_start_matches("r#")) else {
+            return None;
+        };
+        if found.kind != ItemKind::Fn || found.receiver {
+            return None;
+        }
+        let (_, ret) = self
+            .env
+            .callee_signature(&Resolution::Symbol(found.symbol))?;
+        matches!(apply(&ret, &found.subst), Ty::Named(r, _) if r == *id).then_some(found)
+    }
+
     /// Types `Head::NAME`: an associated const of the type `Head` names.
     pub(super) fn assoc_value(
         &mut self,

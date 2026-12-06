@@ -138,6 +138,10 @@ impl InferCx<'_> {
         let name = head.text();
         let name = name.trim_start_matches("r#");
         let Some((_, id, index)) = self.expected_variant(expected, name) else {
+            if let Some(ty) = self.assoc_shorthand(head, args, expected, node) {
+                self.env.settle_deferred(head.text_range());
+                return ty;
+            }
             self.unresolved_shorthand(head, expected);
             self.infer_args_alone(args);
             return Ty::Unknown;
@@ -174,7 +178,7 @@ impl InferCx<'_> {
 
     /// Reports `E2002` where the callee `head` of the call `node` resolves to
     /// a value but also names a variant of the expected enum that carries
-    /// values.
+    /// values, or an associated function of the expected type.
     pub(super) fn check_call_shorthand_ambiguity(
         &mut self,
         node: &SyntaxNode,
@@ -186,25 +190,33 @@ impl InferCx<'_> {
         }
         let name = head.text();
         let name = name.trim_start_matches("r#");
-        let Some((_, id, index)) = self.expected_variant(expected, name) else {
-            return;
+        let variant = self
+            .expected_variant(expected, name)
+            .filter(|(_, id, index)| {
+                self.env
+                    .enum_variants(*id)
+                    .and_then(|vs| vs.get(*index))
+                    .is_some_and(|v| matches!(v.payload, VariantPayload::Tuple(_)))
+            });
+        let (owner, what) = match variant {
+            Some((_, id, _)) => (self.describe(&Ty::named(id)), "variant"),
+            None if self.expected_assoc(head, expected).is_some() => {
+                let ty = match expected {
+                    Some(Ty::Option(inner)) => inner.as_ref(),
+                    Some(ty) => ty,
+                    None => return,
+                };
+                (self.describe(ty), "function")
+            }
+            None => return,
         };
-        let carries = self
-            .env
-            .enum_variants(id)
-            .and_then(|vs| vs.get(index))
-            .is_some_and(|v| matches!(v.payload, VariantPayload::Tuple(_)));
-        if !carries {
-            return;
-        }
-        let owner = self.describe(&Ty::named(id));
         let mut diagnostic = Diagnostic::error(
             "E2002",
             head.text_range(),
-            format!("`{name}` is both a value in scope and a variant of `{owner}`"),
+            format!("`{name}` is both a value in scope and a {what} of `{owner}`"),
         );
         diagnostic.fixes.push(Fix {
-            title: format!("use the variant `{owner}::{name}`"),
+            title: format!("use the {what} `{owner}::{name}`"),
             applicability: Applicability::MaybeIncorrect,
             edits: vec![TextEdit::new(head.text_range(), format!("{owner}::{name}"))],
         });

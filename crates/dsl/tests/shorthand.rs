@@ -524,3 +524,113 @@ fn a_record_without_its_type_name_runs_as_the_named_one() {
         assert_ne!(short.0, short.1, "the look grows");
     }
 }
+
+#[test]
+fn a_bare_call_is_the_expected_types_associated_function() {
+    for items in [
+        "Row { corner_radius: top(16dp) }",
+        "Row { corner_radius: if n > 0 { start(4dp) } else { all(2dp) } }",
+        "Row { padding: axes(16dp, 8dp) }",
+        "Row { padding: zero() }",
+        "Row { backdrop: regular() }",
+    ] {
+        assert_eq!(reported(&view(items)), Vec::<String>::new(), "{items}");
+    }
+    let source = r#"
+record Gap { size: I64 = 0 }
+impl Gap {
+    fn wide() -> Gap { { size: 8 } }
+    fn of(size: I64) -> Gap { { size: size } }
+    fn size_of(self) -> I64 { self.size }
+}
+fn total(gaps: List<Gap>) -> I64 { 0 }
+export component C {
+    state gap: Gap = wide()
+    computed sum: I64 = total([of(1), wide()])
+    view { Column {} }
+}
+"#;
+    assert_eq!(reported(source), Vec::<String>::new());
+    // A method, or a function returning another type, is no shorthand.
+    let method = source.replace("state gap: Gap = wide()", "state gap: Gap = size_of()");
+    assert_eq!(codes(&method), ["E2001"]);
+}
+
+#[test]
+fn a_function_in_scope_named_like_the_expected_types_is_ambiguous() {
+    let source = view("Row { padding: axes(1dp, 2dp) }").replace(
+        "export component",
+        "fn axes(a: Dp, b: Dp) -> EdgeInsets { EdgeInsets {} }\nexport component",
+    );
+    let compiled = compile_file(&source, &origin());
+    let diagnostic = compiled
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E2002")
+        .expect("E2002");
+    assert!(
+        diagnostic.message.contains("function of `EdgeInsets`"),
+        "{}",
+        diagnostic.message
+    );
+    let function = apply(&source, &diagnostic.fixes[0]);
+    assert!(
+        function.contains("padding: EdgeInsets::axes(1dp, 2dp)"),
+        "{function}"
+    );
+    assert_eq!(codes(&function), Vec::<&str>::new());
+}
+
+const PADDED: &str = r#"
+export component Padded {
+    state wide = false
+    view {
+        Column {
+            Text { width: 20dp; height: 20dp; on click { wide = !wide } }
+            Row {
+                padding: if wide { axes(24dp, 4dp) } else { all(2dp) }
+                corner_radius: top(6dp)
+                Text { width: 10dp; height: 10dp }
+            }
+            Row { padding: axes(8dp, 2dp); Text { width: 10dp; height: 10dp } }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_bare_associated_function_runs_as_the_qualified_one() {
+    let qualified = PADDED
+        .replace("{ axes(", "{ EdgeInsets::axes(")
+        .replace("{ all(", "{ EdgeInsets::all(")
+        .replace("top(", "CornerRadius::top(")
+        .replace("padding: axes(", "padding: EdgeInsets::axes(");
+    let place = |source: &str, packaged: bool| {
+        let mut rt = if packaged {
+            Rt::packaged(source)
+        } else {
+            Rt::mount(source)
+        };
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let bounds = |rt: &Rt| -> Vec<_> {
+            rt.descendants()
+                .iter()
+                .map(|n| rt.store.bounds(*n))
+                .collect()
+        };
+        let before = bounds(&rt);
+        rt.click(0);
+        rt.relayout();
+        (
+            before,
+            bounds(&rt),
+            rt.store.corner_radii(rt.descendants()[2]),
+        )
+    };
+    for packaged in [false, true] {
+        let (short, long) = (place(PADDED, packaged), place(&qualified, packaged));
+        assert_eq!(short, long);
+        assert_ne!(short.0, short.1, "the padding widens");
+    }
+}
