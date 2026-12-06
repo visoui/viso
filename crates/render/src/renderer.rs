@@ -2418,6 +2418,9 @@ struct MaterialRecord {
     /// Per-corner radii, already normalized against the rect
     /// (`[top_left, top_right, bottom_right, bottom_left]`).
     radius: [f32; 4],
+    /// The [`CornerShape`](crate::CornerShape) parameter of its corners and
+    /// of every shape melted into it.
+    shape: f32,
     /// The fused color op applied to the blurred backdrop — the color chain's
     /// 4×5 matrix plus optional gamma, reused verbatim.
     op: ColorOp,
@@ -2436,10 +2439,12 @@ struct MaterialRecord {
 impl MaterialRecord {
     /// Folds into `key` everything the surface draws by beyond its backdrop.
     fn key(&self, key: crate::damage::Key) -> crate::damage::Key {
-        let mut key =
-            key.rect(self.rect)
-                .f32s(&self.radius)
-                .f32s(&[self.op.gamma, self.noise, self.opacity]);
+        let mut key = key.rect(self.rect).f32s(&self.radius).f32s(&[
+            self.shape,
+            self.op.gamma,
+            self.noise,
+            self.opacity,
+        ]);
         for row in &self.op.matrix.rows {
             key = key.f32s(row);
         }
@@ -2551,9 +2556,7 @@ fn material_instance(
         }),
         shapes01: [s0[0], s0[1], s1[0], s1[1]],
         shapes23: [s2[0], s2[1], s3[0], s3[1]],
-        merge: record
-            .merged
-            .map_or([0.0; 2], |m| [f32::from(m.count), m.spacing]),
+        outline: [record.shape, record.merged.map_or(0.0, |m| m.spacing)],
     }
 }
 
@@ -4352,9 +4355,15 @@ impl Renderer {
                         // than reserving a region the enclosing layer would then
                         // fail to honour.
                         if world_clip.w > 0.0 && world_clip.h > 0.0 {
+                            // A platform's material only rounds: a shaped
+                            // corner takes the round one as near the box's
+                            // corner.
+                            let round = material.radius.rounded();
                             self.native_material_regions.push(NativeMaterialRegion {
                                 rect: world_clip,
-                                radius: material.radii(),
+                                radius: round
+                                    .normalized(material.rect.w, material.rect.h)
+                                    .to_array(),
                                 sigma: material.backdrop_sigma,
                                 color: material.color,
                                 noise: material.noise,
@@ -4371,6 +4380,7 @@ impl Renderer {
                         self.material_records.push(MaterialRecord {
                             rect: material.rect,
                             radius: material.radii(),
+                            shape: material.radius.shape.k(),
                             op: material.color,
                             noise: material.noise,
                             opacity: material.opacity * fold,

@@ -9,9 +9,9 @@ mod devices;
 use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, TextureDesc, TextureFormat};
 use viso_render::{
-    AnalyticShadow, Blend, Border, Corners, ExtendMode, FrostedMaterial, GlassUnion, Glint, Glow,
-    Gradient, GradientKind, GradientStop, InterpolationSpace, LayerClip, Lens, Luminosity, Point,
-    Primitive, Quad, Rect, Renderer, Rgba, RoundMask, ShadowShape,
+    AnalyticShadow, Blend, Border, CornerShape, Corners, ExtendMode, FrostedMaterial, GlassUnion,
+    Glint, Glow, Gradient, GradientKind, GradientStop, InterpolationSpace, LayerClip, Lens,
+    Luminosity, Point, Primitive, Quad, Rect, Renderer, Rgba, RoundMask, ShadowShape,
 };
 
 const W: u32 = 128;
@@ -125,6 +125,38 @@ fn scene() -> Vec<Primitive> {
         strength: 0.5,
     });
     out.push(Primitive::Frosted(Box::new(pills)));
+    // Smooth-cornered glass, alone and two melting.
+    let mut smooth = FrostedMaterial::new(
+        Rect::new(60.0, 50.0, 40.0, 40.0),
+        Corners::uniform(8.0).shaped(CornerShape::SMOOTH),
+        2.0,
+    );
+    smooth.lens = Lens {
+        refraction: 6.0,
+        bevel: 10.0,
+        dispersion: 0.0,
+    };
+    out.push(Primitive::Frosted(Box::new(smooth)));
+    let union = GlassUnion::of(
+        &[
+            (Rect::new(104.0, 50.0, 20.0, 18.0), 5.0),
+            (Rect::new(104.0, 72.0, 20.0, 18.0), 5.0),
+        ],
+        8.0,
+    )
+    .unwrap();
+    let mut melted = FrostedMaterial::new(
+        union.bounds(),
+        Corners::SHARP.shaped(CornerShape::SMOOTH),
+        2.0,
+    );
+    melted.merged = Some(union);
+    melted.lens = Lens {
+        refraction: 4.0,
+        bevel: 6.0,
+        dispersion: 0.0,
+    };
+    out.push(Primitive::Frosted(Box::new(melted)));
     // A pressed-in well: a sharp highlight along its top, a soft shade
     // inside its rim.
     let well = Rect::new(8.0, 56.0, 48.0, 32.0);

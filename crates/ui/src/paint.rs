@@ -374,8 +374,8 @@ fn paint_subtree<S: PaintSpans>(
     // its fade, which would drop the blur: it fades by its own opacity.
     let glass = store.drawn_glass(root).filter(|_| !store.melts(root));
     if let Some((glass, amount)) = glass {
-        let radius = glass_radius(store, root, world);
-        out.push(store.paint_glass(root, glass, amount, world, radius, opacity));
+        let corners = glass_corners(store, root, world);
+        out.push(store.paint_glass(root, glass, amount, world, corners, opacity));
     }
     // A translucent node composites itself and its subtree as one layer over
     // all its subtree draws: its reach. So does one drawn as a picture of
@@ -596,8 +596,8 @@ fn paint_melted(
         .filter_map(|c| {
             let (glass, amount) = store.drawn_glass(c)?;
             let world = store.snap_box(store.bounds(c).translate(space.snapped));
-            let radius = glass_radius(store, c, world);
-            Some((c, glass, amount, world, radius))
+            let corners = glass_corners(store, c, world);
+            Some((c, glass, amount, world, corners))
         })
         .collect();
     store.paint_melted(&members, opacity, out);
@@ -660,11 +660,11 @@ pub(crate) fn clip_corners(store: &NodeStore, node: NodeId, world: Rect) -> Opti
     (radius > 0.0).then(|| store.box_corners(node, radius))
 }
 
-/// The round radius glass over `node` at `world` draws its surface with:
-/// as near its corners as round ones come.
-pub(crate) fn glass_radius(store: &NodeStore, node: NodeId, world: Rect) -> f32 {
+/// The corners glass over `node` at `world` draws its surface with: its
+/// box's, curves and all.
+pub(crate) fn glass_corners(store: &NodeStore, node: NodeId, world: Rect) -> Corners {
     let radius = corner_radius(&store.style(node), world);
-    store.box_corners(node, radius).rounded().left_top
+    store.box_corners(node, radius)
 }
 
 /// A box at `world` filled with `color` and stroked by `border`, its

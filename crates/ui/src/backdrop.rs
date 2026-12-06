@@ -19,7 +19,7 @@ use crate::component::NodeStore;
 use crate::node::NodeId;
 use viso_render::{
     Border, ColorMatrix, ColorOp, Corners, FrostedMaterial, GlassUnion, Glint, Glow, Lens,
-    Luminosity, Primitive, Quad, Rect, Rgba,
+    Luminosity, Primitive, Rect, Rgba,
 };
 
 /// What a box does to the content behind it.
@@ -190,18 +190,18 @@ impl Backdrop {
         }
     }
 
-    /// What it draws over a box of `rect` rounded by `radius`, faded to
+    /// What it draws over a box of `rect` with `corners`, faded to
     /// `opacity`, lit by `glow`: its frosted surface, or its solid fallback.
     pub(crate) fn paint(
         self,
         rect: Rect,
-        radius: f32,
+        corners: Corners,
         opacity: f32,
         access: GlassAccess,
         glow: Option<Glow>,
     ) -> Primitive {
         if !access.solid {
-            let mut surface = self.surface(rect, radius, opacity, access);
+            let mut surface = self.surface(rect, corners, opacity, access);
             surface.glow = glow.filter(|_| self.interactive);
             return Primitive::Frosted(Box::new(surface));
         }
@@ -211,28 +211,24 @@ impl Backdrop {
             a: tint.a + (1.0 - tint.a) * SOLID,
             ..tint
         });
-        Primitive::Quad(Quad {
-            rect,
-            color: Rgba {
-                a: color.a * opacity,
-                ..color
-            },
-            radius,
-            border: Border::NONE,
-        })
+        let color = Rgba {
+            a: color.a * opacity,
+            ..color
+        };
+        crate::paint::box_fill(rect, color, corners, Border::NONE)
     }
 
-    /// The frosted surface it draws over a box of `rect` rounded by
-    /// `radius`, faded to `opacity`.
+    /// The frosted surface it draws over a box of `rect` with `corners`,
+    /// faded to `opacity`.
     fn surface(
         self,
         rect: Rect,
-        radius: f32,
+        corners: Corners,
         opacity: f32,
         access: GlassAccess,
     ) -> FrostedMaterial {
         let glass = self.followed(access);
-        let mut surface = glass.material(rect, radius, opacity);
+        let mut surface = glass.material(rect, corners, opacity);
         if access.high_contrast {
             // The rim the opposite of the face.
             let dark = glass.tint.r + glass.tint.g + glass.tint.b < 1.5;
@@ -276,18 +272,15 @@ impl Backdrop {
         glass
     }
 
-    fn material(self, rect: Rect, radius: f32, opacity: f32) -> FrostedMaterial {
+    fn material(self, rect: Rect, corners: Corners, opacity: f32) -> FrostedMaterial {
         // Adaptive glass is thicker the larger it is: a deeper bend and
         // bevel, a softer blur.
         let thick = match self.adaptive {
             true => (rect.w.min(rect.h) / THIN).clamp(0.8, 2.5),
             false => 1.0,
         };
-        let mut surface = FrostedMaterial::new(
-            rect,
-            Corners::uniform(radius),
-            self.blur.max(0.0) * 0.5 * thick.sqrt(),
-        );
+        let mut surface =
+            FrostedMaterial::new(rect, corners, self.blur.max(0.0) * 0.5 * thick.sqrt());
         let saturation = ColorMatrix::saturation(self.saturation.max(0.0));
         surface.color = ColorOp {
             matrix: match self.adaptive {
@@ -548,28 +541,29 @@ impl NodeStore {
     }
 
     /// What node `id`'s glass, `amount` of the way in, draws over its box
-    /// `world` rounded by `radius`.
+    /// `world` with `corners`.
     pub(crate) fn paint_glass(
         &self,
         id: NodeId,
         glass: Backdrop,
         amount: f32,
         world: Rect,
-        radius: f32,
+        corners: Corners,
         opacity: f32,
     ) -> Primitive {
         let glow = self.press_glow(id, world).filter(|_| glass.interactive);
         glass
             .materialized(amount)
-            .paint(world, radius, opacity, self.backdrops.access, glow)
+            .paint(world, corners, opacity, self.backdrops.access, glow)
     }
 
     /// The glass of node `id`'s melting children, over their boxes in
-    /// `space` (each child's box and corner radius), in runs of the same
-    /// glass, at most [`GlassUnion::MAX`] a surface.
+    /// `space` (each child's box and corners), in runs of the same glass, at
+    /// most [`GlassUnion::MAX`] a surface. Each shape keeps its first
+    /// corner's radius; the run's corners take the first one's curve.
     pub(crate) fn paint_melted(
         &self,
-        members: &[(NodeId, Backdrop, f32, Rect, f32)],
+        members: &[(NodeId, Backdrop, f32, Rect, Corners)],
         opacity: f32,
         out: &mut Vec<Primitive>,
     ) {
@@ -592,20 +586,21 @@ impl NodeStore {
             let run = &members[start..end];
             start = end;
             if access.solid || run.len() == 1 {
-                for &(id, glass, amount, world, radius) in run {
-                    out.push(self.paint_glass(id, glass, amount, world, radius, opacity));
+                for &(id, glass, amount, world, corners) in run {
+                    out.push(self.paint_glass(id, glass, amount, world, corners, opacity));
                 }
                 continue;
             }
-            let shapes: Vec<(Rect, f32)> = run.iter().map(|m| (m.3, m.4)).collect();
+            let shapes: Vec<(Rect, f32)> = run.iter().map(|m| (m.3, m.4.left_top)).collect();
             let Some(union) = GlassUnion::of(&shapes, spacing) else {
                 continue;
             };
             let glow = run.iter().find_map(|m| self.press_glow(m.0, m.3));
+            let curve = Corners::SHARP.shaped(run[0].4.shape);
             let mut surface =
                 glass
                     .materialized(amount)
-                    .surface(union.bounds(), 0.0, opacity, access);
+                    .surface(union.bounds(), curve, opacity, access);
             surface.merged = Some(union);
             surface.border = Border::NONE;
             surface.glow = glow.filter(|_| glass.interactive);
@@ -809,8 +804,16 @@ mod tests {
 
     #[test]
     fn adaptive_glass_tints_by_tone_and_thickens_with_its_size() {
-        let small = Backdrop::REGULAR.material(Rect::new(0.0, 0.0, 44.0, 44.0), 22.0, 1.0);
-        let large = Backdrop::REGULAR.material(Rect::new(0.0, 0.0, 300.0, 200.0), 22.0, 1.0);
+        let small = Backdrop::REGULAR.material(
+            Rect::new(0.0, 0.0, 44.0, 44.0),
+            Corners::uniform(22.0),
+            1.0,
+        );
+        let large = Backdrop::REGULAR.material(
+            Rect::new(0.0, 0.0, 300.0, 200.0),
+            Corners::uniform(22.0),
+            1.0,
+        );
         assert_eq!(small.adaptive_tint, Some(Backdrop::REGULAR.tint));
         assert_eq!(
             small.lens.refraction,
@@ -824,7 +827,11 @@ mod tests {
             small.color.matrix,
             ColorMatrix::saturation(Backdrop::REGULAR.saturation)
         );
-        let clear = Backdrop::CLEAR.material(Rect::new(0.0, 0.0, 300.0, 200.0), 22.0, 1.0);
+        let clear = Backdrop::CLEAR.material(
+            Rect::new(0.0, 0.0, 300.0, 200.0),
+            Corners::uniform(22.0),
+            1.0,
+        );
         assert_eq!(clear.adaptive_tint, None);
         assert_eq!(
             clear.lens.refraction,

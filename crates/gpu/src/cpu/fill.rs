@@ -151,7 +151,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("glow", F4),
             ("shapes01", U4),
             ("shapes23", U4),
-            ("merge", F2),
+            ("outline", F2),
         ],
         BuiltinShader::AdvancedBlend => &[
             RECT[0],
@@ -1778,7 +1778,7 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let rows = [i.f4(2), i.f4(3), i.f4(4)];
     let (radius, lens, glint, tone) = (i.f4(5), i.f4(6), i.f4(7), i.f4(8));
     let (adapt, glow) = (i.f4(9), i.f4(10));
-    let (s01, s23, merge) = (i.u4(11), i.u4(12), i.f2(13));
+    let (s01, s23, outline) = (i.u4(11), i.u4(12), i.f2(13));
     let (luminosity, noise, opacity, gamma) = ([tone[0], tone[1]], tone[2], tone[3], lens[3]);
     if rect[2] <= 0.0 || rect[3] <= 0.0 {
         return;
@@ -1795,19 +1795,20 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let uv_span = [2.0 * half[0] * per[0], 2.0 * half[1] * per[1]];
     let (lo, hi) = inset_window(uv_lo, uv_span, &tex);
     let shapes = [
-        melted([s01[0], s01[1]], half),
-        melted([s01[2], s01[3]], half),
-        melted([s23[0], s23[1]], half),
-        melted([s23[2], s23[3]], half),
-    ];
+        [s01[0], s01[1]],
+        [s01[2], s01[3]],
+        [s23[0], s23[1]],
+        [s23[2], s23[3]],
+    ]
+    .map(|s| (s, melted(s, half)));
     let glow = [glow[0] - center[0], glow[1] - center[1], glow[2], glow[3]];
     let ramp = cx.aa();
-    // The glass's distance: its melted shapes' smooth union, or its rect.
-    let sdf = |q: [f32; 2]| glass_sdf(q, half, radius, &shapes, merge);
     shade(cx, out, clip, |at| {
         let p = [at[0] - center[0], at[1] - center[1]];
-        // The AA ramp is the shader's `aa_factor`.
-        let d = sdf(p);
+        // The glass's distance and way out: its melted shapes' smooth union,
+        // or its box. The AA ramp is the shader's `aa_factor`.
+        let field = glass_field(p, half, radius, outline[0], &shapes, outline[1]);
+        let d = field[0];
         let cov = (0.5 - d * ramp).clamp(0.0, 1.0);
         if cov <= 0.0 {
             return [0.0; 4];
@@ -1816,15 +1817,12 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
         // Liquid glass: a quarter-circle bevel at the rim shifts the
         // backdrop inward along the outward normal, most at the edge.
         let inward = (-d).max(0.0);
-        let mut n = [0.0f32; 2];
-        if lens[0] > 0.0 || glint[2] > 0.0 {
-            let at = |dx: f32, dy: f32| sdf([p[0] + dx, p[1] + dy]);
-            let g = [at(0.5, 0.0) - at(-0.5, 0.0), at(0.0, 0.5) - at(0.0, -0.5)];
-            let len = (g[0] * g[0] + g[1] * g[1]).sqrt();
-            if len > 0.0 {
-                n = [g[0] / len, g[1] / len];
-            }
-        }
+        let len = (field[1] * field[1] + field[2] * field[2]).sqrt();
+        let n = if len > 0.0 {
+            [field[1] / len, field[2] / len]
+        } else {
+            [0.0; 2]
+        };
         let mut shift = 0.0;
         if lens[0] > 0.0 && lens[1] > 0.0 {
             let x = 1.0 - (inward / lens[1]).clamp(0.0, 1.0);
@@ -2791,35 +2789,126 @@ fn corner_curve(a: [f32; 2], k: f32) -> f32 {
     (m * lr.exp2() - 1.0) / (g[0] * g[0] + g[1] * g[1]).sqrt().max(0.000_001)
 }
 
-/// The polynomial smooth minimum of `a` and `b`, blending within `k`.
-fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
-    let h = if k > 0.0 {
-        (k - (a - b).abs()).max(0.0) / k
-    } else {
-        0.0
-    };
-    a.min(b) - h * h * k * 0.25
+/// The smooth union of the fields `a` and `b` within `k`, sinking `k / 4`
+/// where they are equal, its second and third derivatives nothing where it
+/// meets either: its value and the share of its slope that is `a`'s, as
+/// the shader's `melt`.
+fn melt(a: f32, b: f32, k: f32) -> (f32, f32) {
+    let x = (a - b) / k.max(0.000_001);
+    if x <= -1.0 {
+        return (a, 1.0);
+    }
+    if x >= 1.0 {
+        return (b, 0.0);
+    }
+    let x2 = x * x;
+    let c = (8.0 + x2 * (3.0 + x2 * (13.0 + x2 * (-11.0 + 3.0 * x2)))) / 32.0;
+    let dc = x * (6.0 + x2 * (52.0 + x2 * (-66.0 + 24.0 * x2))) / 32.0;
+    (0.5 * (a + b) - k * c, 0.5 - dc)
 }
 
-/// Signed distance to the glass: the smooth union of its `merge[0]` melted
-/// shapes, or its own rounded rect when none melt.
-fn glass_sdf(
+/// The distance from `p` to a box at `center`, `half` from it each way, its
+/// corners rounded by `radii` to curves of shape `shape`, and the way out of
+/// it there: the shader's `glass_box`, a distance all through the box.
+fn glass_box(
+    p: [f32; 2],
+    center: [f32; 2],
+    half: [f32; 2],
+    radii: [f32; 4],
+    shape: f32,
+) -> [f32; 3] {
+    let d = [p[0] - center[0], p[1] - center[1]];
+    let side = d.map(|t| if t < 0.0 { -1.0 } else { 1.0 });
+    let r = if d[0] < 0.0 {
+        if d[1] < 0.0 { radii[0] } else { radii[3] }
+    } else if d[1] < 0.0 {
+        radii[1]
+    } else {
+        radii[2]
+    };
+    let m = half[0].min(half[1]);
+    let k = (2.0 * r).min(m);
+    if shape != 1.0 && shape < 8.5 && k > 0.0 {
+        let at = |dx: f32, dy: f32| shaped_sdf([p[0] + dx, p[1] + dy], center, half, radii, shape);
+        let g = [at(0.5, 0.0) - at(-0.5, 0.0), at(0.0, 0.5) - at(0.0, -0.5)];
+        let len = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        let n = if len > 0.0 {
+            [g[0] / len, g[1] / len]
+        } else {
+            [0.0; 2]
+        };
+        return [at(0.0, 0.0), n[0], n[1]];
+    }
+    let reach = if shape > 8.5 { (1.6 * k).min(m) } else { k };
+    let q = [
+        d[0].abs() - (half[0] - reach),
+        d[1].abs() - (half[1] - reach),
+    ];
+    if q[0] > 0.0 && q[1] > 0.0 {
+        let mut n = (q[0] * q[0] + q[1] * q[1]).sqrt();
+        if shape > 8.5 {
+            let a = if half[0] != half[1] || k < half[0] {
+                let t = 1.0 - 0.292_893_22 * k / reach;
+                let t2 = t * t;
+                ((2.0 * t2 * t2 - t2) / (1.0 - t2).max(0.000_001)).max(0.02)
+            } else {
+                0.0
+            };
+            let mut v = [q[0] / n, q[1] / n];
+            let mut g = [0.0f32; 2];
+            for _ in 0..2 {
+                v = [q[0] / n, q[1] / n];
+                let v2 = [v[0] * v[0], v[1] * v[1]];
+                let den = v2.map(|t| (a + (1.0 - a) * t).max(1e-12));
+                g = [0, 1].map(|i| {
+                    2.0 * v[i] * v2[i] * (2.0 * a + (1.0 - a) * v2[i]) / (den[i] * den[i])
+                });
+                let f = v2[0] * v2[0] / den[0] + v2[1] * v2[1] / den[1] - 1.0;
+                n *= 1.0 + f / (v[0] * g[0] + v[1] * g[1]).max(0.000_001);
+            }
+            let len = (g[0] * g[0] + g[1] * g[1]).sqrt().max(0.000_001);
+            return [
+                (n - reach) * (v[0] * g[0] + v[1] * g[1]) / len,
+                side[0] * g[0] / len,
+                side[1] * g[1] / len,
+            ];
+        }
+        return [n - reach, side[0] * q[0] / n, side[1] * q[1] / n];
+    }
+    if q[0] > q[1] {
+        [q[0] - reach, side[0], 0.0]
+    } else {
+        [q[1] - reach, 0.0, side[1]]
+    }
+}
+
+/// The glass's field at `p` from its center: its distance and the way out
+/// of it, not of unit length; the smooth union of its melted shapes, each
+/// of the radius `radii` gives it, or its own box when nothing melts. A
+/// melted shape with no extent is not there.
+fn glass_field(
     p: [f32; 2],
     half: [f32; 2],
     radii: [f32; 4],
-    shapes: &[[f32; 4]; 4],
-    merge: [f32; 2],
-) -> f32 {
-    let count = merge[0].round() as usize;
-    if count == 0 {
-        return rrect_sdf(p, [0.0; 2], half, radii);
+    shape: f32,
+    shapes: &[([u32; 2], [f32; 4]); 4],
+    k: f32,
+) -> [f32; 3] {
+    if shapes[0].0[1] == 0 {
+        return glass_box(p, [0.0; 2], half, radii, shape);
     }
-    let shape = |k: usize| {
-        let [x, y, w, h] = shapes[k];
+    let field = |i: usize| {
+        let [x, y, w, h] = shapes[i].1;
         let half = [w * 0.5, h * 0.5];
-        rrect_sdf(p, [x + half[0], y + half[1]], half, [radii[k]; 4])
+        glass_box(p, [x + half[0], y + half[1]], half, [radii[i]; 4], shape)
     };
-    (1..count.min(4)).fold(shape(0), |d, k| smooth_min(d, shape(k), merge[1]))
+    (1..4)
+        .filter(|&i| shapes[i].0[1] != 0)
+        .fold(field(0), |f, i| {
+            let g = field(i);
+            let (d, w) = melt(f[0], g[0], k);
+            [d, f[1] * w + g[1] * (1.0 - w), f[2] * w + g[2] * (1.0 - w)]
+        })
 }
 
 /// A melted shape `(x, y, w, h)` from the center of a glass of half extents

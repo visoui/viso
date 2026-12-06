@@ -957,12 +957,12 @@ mod tests {
             ir_names,
             [
                 "rect", "uv", "red", "green", "blue", "radius", "lens", "glint", "tone", "adapt",
-                "glow", "shapes01", "shapes23", "merge"
+                "glow", "shapes01", "shapes23", "outline"
             ]
         );
         assert_three_legs_agree(MATERIAL_MSL(), &material_schema(), &ir_names);
 
-        // Eleven `float4`s, the two `uint4`s of melted shapes and the merge:
+        // Eleven `float4`s, the two `uint4`s of melted shapes and the outline:
         // 11*16 + 2*16 + 8 = 216 bytes, no padding, and no more attributes
         // or varyings than GLES and WebGPU promise.
         let (expected, stride) = material_ir().expected_offsets();
@@ -973,7 +973,7 @@ mod tests {
         assert_eq!(expected[2], ("red", 32));
         assert_eq!(expected[8], ("tone", 128));
         assert_eq!(expected[11], ("shapes01", 176));
-        assert_eq!(expected[13], ("merge", 208));
+        assert_eq!(expected[13], ("outline", 208));
         assert!(material_ir().attributes.len() <= 16);
         let varyings = &material_ir().varyings[1..];
         assert!(varyings.len() <= 15);

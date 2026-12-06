@@ -1108,7 +1108,9 @@ pub fn projected_ir() -> ShaderIr {
 /// - `radius` is the panel's per-corner mask, evaluated as a signed distance like
 ///   every other analytic shape, so the glass has real antialiased corners
 ///   instead of a rectangular cut — or, when shapes melt, each shape's radius;
-/// - the melted shapes ride as 16-bit fractions of the rect, two to a `uint4`;
+///   `outline` gives the corners' shape, so glass rounds as the box it lies on;
+/// - the melted shapes ride as 16-bit fractions of the rect, two to a `uint4`,
+///   a shape with no extent none, and `outline` how near they blend;
 /// - the opacity scales the whole result last.
 ///
 /// Fourteen attributes and fourteen varyings, inside every backend's floor
@@ -1129,7 +1131,7 @@ pub fn material_ir() -> ShaderIr {
         IrField::new("glow", IrType::F32X4),
         IrField::new("shapes01", IrType::U32X4),
         IrField::new("shapes23", IrType::U32X4),
-        IrField::new("merge", IrType::F32X2),
+        IrField::new("outline", IrType::F32X2),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -1150,7 +1152,7 @@ pub fn material_ir() -> ShaderIr {
             "frame",
             IrType::F32X4,
             " [[flat]]",
-            "half extents, melted count, blend",
+            "half extents, corner shape, blend",
         ),
         Varying::new("radius", IrType::F32X4, " [[flat]]", "lt, rt, rb, lb"),
         Varying::new("red", IrType::F32X4, " [[flat]]", "over straight rgb, +"),
@@ -5498,14 +5500,14 @@ float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
 float2 half_ext = size * 0.5;
 float2 center = pos + half_ext;
 float4 uv = float4(inst.uv);
-float2 merge = float2(inst.merge);
+float2 outline = float2(inst.outline);
 float4 glow = float4(inst.glow);
 
 VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.at = float4(pixel - center, pixel);
 out.uv_map = float4(uv.xy + uv.zw * 0.5, uv.zw / max(size, float2(1.0, 1.0)));
-out.frame = float4(half_ext, merge);
+out.frame = float4(half_ext, outline);
 out.radius = float4(inst.radius);
 out.red = float4(inst.red);
 out.green = float4(inst.green);
@@ -5519,21 +5521,10 @@ out.shapes01 = uint4(inst.shapes01);
 out.shapes23 = uint4(inst.shapes23);
 return out;";
 
-const MATERIAL_HELPERS: &str = "\
-// Signed distance to a rounded box with an independent radius per corner
-// (`radii` ordered left-top, right-top, right-bottom, left-bottom), negative
-// inside. `half_ext` is the box's half-extents. (Do not name it `half` — that is
-// a reserved MSL type name, the 16-bit float.)
-static inline float rrect_sdf(float2 p, float2 center, float2 half_ext, float4 radii) {
-    float2 d = p - center;
-    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
-                        : (d.y < 0.0 ? radii.y : radii.z);
-    float k = min(2.0 * r, min(half_ext.x, half_ext.y));
-    float2 q = abs(d) - (half_ext - k);
-    float2 mx = max(q, float2(0.0));
-    return length(mx) + min(max(q.x, q.y), 0.0) - k;
-}
-
+const MATERIAL_HELPERS: &str = concat!(
+    clip_helper!(),
+    "\n\n",
+    "\
 // Device pixels one unit of the sampling position spans: the root mean square
 // of its screen derivatives, so a uniform scale `s` gives `s`.
 static inline float aa_factor(float2 p) {
@@ -5542,10 +5533,28 @@ static inline float aa_factor(float2 p) {
     return rsqrt(0.5 * (dot(dx, dx) + dot(dy, dy)));
 }
 
-// The polynomial smooth minimum of `a` and `b`, blending within `k`.
-static inline float smooth_min(float a, float b, float k) {
-    float h = k > 0.0 ? max(k - abs(a - b), 0.0) / k : 0.0;
-    return min(a, b) - h * h * k * 0.25;
+// The smooth union of the fields `a` and `b`: within `k` of each other they
+// blend, sinking k/4 where they are equal, and the blend's second and third
+// derivatives are nothing where it meets either field. Its value, and the
+// share of its slope that is `a`'s; the rest is `b`'s.
+static inline float2 melt(float a, float b, float k) {
+    float x = (a - b) / max(k, 0.000001);
+    if (x <= -1.0) {
+        return float2(a, 1.0);
+    }
+    if (x >= 1.0) {
+        return float2(b, 0.0);
+    }
+    float x2 = x * x;
+    float c = (8.0 + x2 * (3.0 + x2 * (13.0 + x2 * (-11.0 + 3.0 * x2)))) / 32.0;
+    float dc = x * (6.0 + x2 * (52.0 + x2 * (-66.0 + 24.0 * x2))) / 32.0;
+    return float2(0.5 * (a + b) - k * c, 0.5 - dc);
+}
+
+// The field `f` (a distance and its way out) melted with `g` within `k`.
+static inline float3 melt_field(float3 f, float3 g, float k) {
+    float2 m = melt(f.x, g.x, k);
+    return float3(m.x, f.yz * m.y + g.yz * (1.0 - m.y));
 }
 
 // A melted shape (x, y, w, h) from the center of a glass of half extents
@@ -5558,25 +5567,82 @@ static inline float4 melted(uint2 s, float2 half_ext) {
     return float4(origin, ext);
 }
 
-// Signed distance to the rounded box `s` (x, y, w, h) of corner radius `r`.
-static inline float shape_sdf(float2 p, float4 s, float r) {
-    float2 h = s.zw * 0.5;
-    return rrect_sdf(p, s.xy + h, h, float4(r));
+// The distance from `p` to a box at `center`, `half_ext` from it each way,
+// its corners rounded by `radii` to curves of shape `shape`, and the way out
+// of it there. A distance all through the box, not only near its edge: the
+// bevel's depth and a melt's blend read it. A smooth corner's is from its
+// curve's point on the ray from the corner's center, two Newton steps out
+// from the circle, which also gives the way out; a round corner's is exact;
+// any other shape's is `rounded_sdf`'s, its way out by differences.
+static inline float3 glass_box(float2 p, float2 center, float2 half_ext, float4 radii, float shape) {
+    float2 d = p - center;
+    float2 side = float2(d.x < 0.0 ? -1.0 : 1.0, d.y < 0.0 ? -1.0 : 1.0);
+    float r = d.x < 0.0 ? (d.y < 0.0 ? radii.x : radii.w)
+                        : (d.y < 0.0 ? radii.y : radii.z);
+    float m = min(half_ext.x, half_ext.y);
+    float k = min(2.0 * r, m);
+    if (shape != 1.0 && shape < 8.5 && k > 0.0) {
+        float2 ex = float2(0.5, 0.0);
+        float2 ey = float2(0.0, 0.5);
+        float2 g = float2(rounded_sdf(p + ex, center, half_ext, radii, shape)
+                            - rounded_sdf(p - ex, center, half_ext, radii, shape),
+                          rounded_sdf(p + ey, center, half_ext, radii, shape)
+                            - rounded_sdf(p - ey, center, half_ext, radii, shape));
+        float gl = length(g);
+        return float3(rounded_sdf(p, center, half_ext, radii, shape), gl > 0.0 ? g / gl : float2(0.0));
+    }
+    float reach = shape > 8.5 ? min(1.6 * k, m) : k;
+    float2 q = abs(d) - (half_ext - reach);
+    if (q.x > 0.0 && q.y > 0.0) {
+        float n = length(q);
+        if (shape > 8.5) {
+            float a = 0.0;
+            if (half_ext.x != half_ext.y || k < half_ext.x) {
+                float t = 1.0 - 0.29289322 * k / reach;
+                float t2 = t * t;
+                a = max((2.0 * t2 * t2 - t2) / max(1.0 - t2, 0.000001), 0.02);
+            }
+            float2 v = q / n;
+            float2 g = float2(0.0);
+            for (int i = 0; i < 2; ++i) {
+                v = q / n;
+                float2 v2 = v * v;
+                float2 den = max(a + (1.0 - a) * v2, float2(0.000000000001));
+                g = 2.0 * v * v2 * (2.0 * a + (1.0 - a) * v2) / (den * den);
+                n = n * (1.0 + (v2.x * v2.x / den.x + v2.y * v2.y / den.y - 1.0) / max(dot(v, g), 0.000001));
+            }
+            float gl = max(length(g), 0.000001);
+            return float3((n - reach) * dot(v, g) / gl, side * g / gl);
+        }
+        return float3(n - reach, side * q / n);
+    }
+    return float3(max(q.x, q.y) - reach, q.x > q.y ? float2(side.x, 0.0) : float2(0.0, side.y));
 }
 
-// Signed distance to the glass from its center: its melted shapes' smooth
-// union, each of the radius `radii` gives it, or its own rounded rect when
-// nothing melts.
-static inline float glass_sdf(float2 p, float2 half_ext, float4 radii,
-                              float4 s0, float4 s1, float4 s2, float4 s3, float2 merge) {
-    if (merge.x < 0.5) {
-        return rrect_sdf(p, float2(0.0), half_ext, radii);
+// The glass's field at `p` from its center: its distance and the way out of
+// it, not of unit length. The smooth union of its melted shapes, each of the
+// radius `radii` gives it, or its own box when nothing melts; a melted shape
+// with no extent is not there.
+static inline float3 glass_field(float2 p, float2 half_ext, float4 radii, float shape,
+                                 uint4 s01, uint4 s23, float k) {
+    if (s01.y == 0u) {
+        return glass_box(p, float2(0.0), half_ext, radii, shape);
     }
-    float d = shape_sdf(p, s0, radii.x);
-    if (merge.x > 1.5) { d = smooth_min(d, shape_sdf(p, s1, radii.y), merge.y); }
-    if (merge.x > 2.5) { d = smooth_min(d, shape_sdf(p, s2, radii.z), merge.y); }
-    if (merge.x > 3.5) { d = smooth_min(d, shape_sdf(p, s3, radii.w), merge.y); }
-    return d;
+    float4 s = melted(s01.xy, half_ext);
+    float3 f = glass_box(p, s.xy + s.zw * 0.5, s.zw * 0.5, float4(radii.x), shape);
+    if (s01.w != 0u) {
+        s = melted(s01.zw, half_ext);
+        f = melt_field(f, glass_box(p, s.xy + s.zw * 0.5, s.zw * 0.5, float4(radii.y), shape), k);
+    }
+    if (s23.y != 0u) {
+        s = melted(s23.xy, half_ext);
+        f = melt_field(f, glass_box(p, s.xy + s.zw * 0.5, s.zw * 0.5, float4(radii.z), shape), k);
+    }
+    if (s23.w != 0u) {
+        s = melted(s23.zw, half_ext);
+        f = melt_field(f, glass_box(p, s.xy + s.zw * 0.5, s.zw * 0.5, float4(radii.w), shape), k);
+    }
+    return f;
 }
 
 // Grain in [-0.5, 0.5] from an integer-lattice hash of the device pixel.
@@ -5595,13 +5661,13 @@ static inline float grain(float2 p) {
     h *= 0x297A2D39u;
     h ^= h >> 15;
     return float(h & 0x00FFFFFFu) / 16777215.0 - 0.5;
-}";
+}"
+);
 
 const MATERIAL_FRAGMENT_BODY: &str = "\
 // Where the pixel is from the glass's center, and the backdrop under it.
 float2 p = in.at.xy;
 float2 half_ext = in.frame.xy;
-float2 merge = in.frame.zw;
 float2 per_px = in.uv_map.zw;
 float2 uv = in.uv_map.xy + p * per_px;
 float2 uv_lo = in.uv_map.xy - half_ext * per_px;
@@ -5612,11 +5678,8 @@ float2 uv_span = 2.0 * half_ext * per_px;
 float2 half_texel = 0.5 / float2(float(tex.get_width()), float(tex.get_height()));
 float2 lo = uv_lo + half_texel;
 float2 hi = max(uv_lo + uv_span - half_texel, lo);
-float4 s0 = melted(in.shapes01.xy, half_ext);
-float4 s1 = melted(in.shapes01.zw, half_ext);
-float4 s2 = melted(in.shapes23.xy, half_ext);
-float4 s3 = melted(in.shapes23.zw, half_ext);
-float d = glass_sdf(p, half_ext, in.radius, s0, s1, s2, s3, merge);
+float3 field = glass_field(p, half_ext, in.radius, in.frame.z, in.shapes01, in.shapes23, in.frame.w);
+float d = field.x;
 float2 gx = dfdx(uv);
 float2 gy = dfdy(uv);
 
@@ -5624,17 +5687,8 @@ float2 gy = dfdy(uv);
 // bevel at the rim; the backdrop seen through the bevel shifts inward along
 // the outward normal, most at the edge, and dispersion splits it per channel.
 float inward = max(-d, 0.0);
-float2 n = float2(0.0);
-if (in.lens.x > 0.0 || in.glint.z > 0.0) {
-    float2 ex = float2(0.5, 0.0);
-    float2 ey = float2(0.0, 0.5);
-    n = float2(glass_sdf(p + ex, half_ext, in.radius, s0, s1, s2, s3, merge)
-                 - glass_sdf(p - ex, half_ext, in.radius, s0, s1, s2, s3, merge),
-               glass_sdf(p + ey, half_ext, in.radius, s0, s1, s2, s3, merge)
-                 - glass_sdf(p - ey, half_ext, in.radius, s0, s1, s2, s3, merge));
-    float nl = length(n);
-    n = nl > 0.0 ? n / nl : float2(0.0);
-}
+float nl = length(field.yz);
+float2 n = nl > 0.0 ? field.yz / nl : float2(0.0);
 float shift = 0.0;
 if (in.lens.x > 0.0 && in.lens.y > 0.0) {
     float x = 1.0 - clamp(inward / in.lens.y, 0.0, 1.0);

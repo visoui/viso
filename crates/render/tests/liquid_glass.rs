@@ -282,3 +282,55 @@ fn shapes_near_each_other_melt_into_one_and_far_ones_stay_apart() {
         "both shapes are glass"
     );
 }
+
+/// The red row picture of `over` on black, `W`×`H`.
+fn on_black(over: Primitive) -> Vec<u8> {
+    let mut gpu = CpuRaster::new();
+    let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+    let format: TextureFormat = gpu.surface_format(surface);
+    let mut r = Renderer::new(&mut gpu, format);
+    r.set_surface_size([W as f32, H as f32], 1.0);
+    let ground = quad(
+        Rect::new(0.0, 0.0, W as f32, H as f32),
+        Rgba::new(0.0, 0.0, 0.0, 1.0),
+    );
+    r.upload(&mut gpu, &[ground, over]);
+    r.submit(
+        &mut gpu,
+        surface,
+        [0.0, 0.0, 0.0, 1.0],
+        [W as f32, H as f32],
+    );
+    gpu.read_pixels_bgra8(surface)
+}
+
+#[test]
+fn glass_covers_what_a_box_of_its_corners_fills() {
+    let rect = Rect::new(16.0, 8.0, 64.0, 48.0);
+    let white = viso_render::ColorOp {
+        matrix: viso_render::ColorMatrix::tint([1.0, 1.0, 1.0], 1.0),
+        gamma: 1.0,
+        lookup: None,
+    };
+    for shape in [
+        viso_render::CornerShape::SMOOTH,
+        viso_render::CornerShape::ROUND,
+    ] {
+        let corners = Corners::uniform(10.0).shaped(shape);
+        let mut surface = FrostedMaterial::new(rect, corners, 2.0);
+        surface.color = white;
+        let glass = on_black(Primitive::Frosted(Box::new(surface)));
+        let fill = on_black(Primitive::AnalyticRRect(viso_render::AnalyticRRect {
+            rect,
+            color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            radius: corners,
+            border: Border::NONE,
+        }));
+        let worst = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .map(|(x, y)| (red(&glass, x, y) as i32 - red(&fill, x, y) as i32).abs())
+            .max()
+            .unwrap();
+        assert!(worst <= 2, "{shape:?}: glass and box part by {worst}");
+    }
+}

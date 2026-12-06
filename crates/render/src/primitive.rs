@@ -1162,10 +1162,9 @@ impl FrostedMaterial {
 
     /// The surface's mask radii, normalized against the rect exactly as
     /// [`AnalyticRRect::to_instance`] does, so the mask and the border ring round
-    /// identically. A surface only rounds: a shaped corner takes the round
-    /// one coming as close to the box's corner.
+    /// identically, their curves [`radius.shape`](Corners::shape).
     pub fn radii(&self) -> [f32; 4] {
-        let radius = self.radius.rounded().normalized(self.rect.w, self.rect.h);
+        let radius = self.radius.normalized(self.rect.w, self.rect.h);
         [
             radius.left_top,
             radius.right_top,
@@ -1185,7 +1184,7 @@ impl FrostedMaterial {
         (self.border.width > 0.0 && self.border.color.a > 0.0).then_some(AnalyticRRect {
             rect: self.rect,
             color: Rgba::TRANSPARENT,
-            radius: self.radius.rounded(),
+            radius: self.radius,
             border: self.border,
         })
     }
@@ -3960,12 +3959,14 @@ pub struct MaterialInstance {
     /// strength for none.
     pub glow: [f32; 4],
     /// The first two melted shapes, each `x | y << 16, w | h << 16` in
-    /// 16-bit fractions of the rect.
+    /// 16-bit fractions of the rect; a shape with no extent is none, and
+    /// with none the rect is the glass alone.
     pub shapes01: [u32; 4],
     /// The last two.
     pub shapes23: [u32; 4],
-    /// How many shapes melt (`0`: the rect alone), and how near they blend.
-    pub merge: [f32; 2],
+    /// The corners' [`CornerShape`] parameter, and how near melted shapes
+    /// blend.
+    pub outline: [f32; 2],
 }
 
 /// GPU instance for the AdvancedBlend built-in shader.
