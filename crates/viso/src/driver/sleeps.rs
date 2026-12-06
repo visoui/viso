@@ -2,7 +2,12 @@
 //! frame clock: each is due its duration after the frame that asks for it,
 //! wakes on the first frame at or past that instant, and keeps the loop
 //! waiting for it as a UI timer does, so a headless drive's fixed-step clock
-//! times it as it times everything else.
+//! times it as it times everything else. On a display a frame's instant is
+//! when it will be shown, ahead of the clock by the display's lead, and
+//! frames come a refresh apart: a sleep rings on the frame shown nearest its
+//! instant, half a refresh either way, and the loop wakes for it that lead
+//! and half a refresh early, so that frame rings it and runs what its task
+//! hands back.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -21,7 +26,15 @@ pub(crate) struct Sleeps {
     now: Cell<Option<Instant>>,
     origin: Cell<Option<Instant>>,
     alarms: RefCell<Vec<Weak<Alarm>>>,
+    /// How far ahead of the clock the last frame's instant was: when the
+    /// display shows it.
+    lead: Cell<Duration>,
+    /// Half the display's refresh: how early a frame may ring a sleep.
+    slack: Cell<Duration>,
 }
+
+/// The most a frame's instant is taken to lead the clock.
+const MAX_LEAD: Duration = Duration::from_millis(50);
 
 /// One sleep: when it is due, whether it has rung, and who waits on it.
 struct Alarm {
@@ -51,7 +64,7 @@ impl Sleeps {
             let Some(alarm) = alarm.upgrade() else {
                 return false;
             };
-            if alarm.due > now {
+            if alarm.due > now + self.slack.get() {
                 return true;
             }
             alarm.rung.set(true);
@@ -77,6 +90,21 @@ impl Sleeps {
             .filter_map(Weak::upgrade)
             .map(|alarm| alarm.due)
             .min()
+    }
+
+    /// Records how far ahead of the clock a frame's instant is, the display
+    /// showing it then, and the display's refresh; zero where nothing tells.
+    pub(crate) fn set_display(&self, lead: Duration, refresh: Duration) {
+        self.lead.set(lead.min(MAX_LEAD));
+        self.slack.set((refresh / 2).min(MAX_LEAD));
+    }
+
+    /// When the loop asks for the frame that rings the soonest sleep: its
+    /// due instant less the display's lead and half a refresh.
+    pub(crate) fn wake_at(&self) -> Option<Instant> {
+        let due = self.earliest()?;
+        let early = self.lead.get() + self.slack.get();
+        Some(due.checked_sub(early).unwrap_or(due))
     }
 }
 
@@ -151,6 +179,44 @@ mod tests {
         assert_eq!(woken.0.load(Ordering::SeqCst), 1);
         assert!(sleep.as_mut().poll(&mut cx).is_ready());
         assert_eq!(sleeps.earliest(), None, "nothing keeps the loop waiting");
+    }
+
+    #[test]
+    fn a_sleep_rings_on_the_frame_shown_nearest_its_instant() {
+        let sleeps = Rc::new(Sleeps::default());
+        let start = Instant::now();
+        sleeps.ring(start);
+        let mut timers = (sleeps.maker())();
+        let _sleep = timers.sleep(Duration::from_millis(30));
+        let due = start + Duration::from_millis(30);
+        assert_eq!(sleeps.wake_at(), Some(due), "no lead where nothing tells");
+        let ms = Duration::from_millis;
+        sleeps.set_display(ms(6), ms(6));
+        assert_eq!(
+            sleeps.wake_at(),
+            Some(due - ms(9)),
+            "the lead and half a refresh"
+        );
+        sleeps.ring(start + ms(26));
+        assert_eq!(
+            sleeps.earliest(),
+            Some(due),
+            "a frame shown 4 ms early is too soon"
+        );
+        sleeps.ring(start + ms(28));
+        assert_eq!(
+            sleeps.earliest(),
+            None,
+            "one shown 2 ms early is the nearest"
+        );
+        sleeps.set_display(ms(1000), ms(1000));
+        let _later = timers.sleep(ms(200));
+        let due = start + ms(28) + ms(200);
+        assert_eq!(
+            sleeps.wake_at(),
+            Some(due - 2 * MAX_LEAD),
+            "both are bounded"
+        );
     }
 
     #[test]

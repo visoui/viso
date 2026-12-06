@@ -944,8 +944,14 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             }
         }
         let now = cx.frame_now();
-        // A sleep that came due wakes its task.
+        // A sleep that came due wakes its task; one the next frame's instant
+        // reaches frames the windows, which ring it as they show.
         self.sleeps.ring(now);
+        if self.sleeps.wake_at().is_some_and(|at| at <= now) {
+            for ws in &self.windows {
+                cx.request_redraw(ws.window);
+            }
+        }
         // Poll the woken tasks now, not at the next frame: a step that only
         // awaits the next one costs no frame. Only what they hand back to
         // write frames their window.
@@ -1366,7 +1372,16 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     }
                 }
                 // Wake the tasks whose sleeps this frame's instant has crossed,
-                // for the polls below.
+                // for the polls below, and note how far that instant leads
+                // the clock and how far apart frames come.
+                if let Some(timing) = cx.frame_timing() {
+                    self.sleeps.set_display(
+                        timing
+                            .target_present
+                            .saturating_duration_since(Instant::now()),
+                        timing.refresh_interval,
+                    );
+                }
                 self.sleeps.ring(cx.frame_now());
                 for ws in &mut self.windows {
                     // Arm any one-shot timers a handler requested this frame (a
@@ -2421,7 +2436,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     .chain(w.lost_gpu.map(|l| l.due))
             })
             .chain(self.places.deadline())
-            .chain(self.sleeps.earliest())
+            .chain(self.sleeps.wake_at())
             .min()
     }
 }
