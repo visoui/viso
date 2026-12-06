@@ -39,6 +39,10 @@ pub(crate) const PRELUDE_RECORDS: &[&str] = &[
     "CornerRadius",
     "Border",
     "Shadow",
+    "TextShadow",
+    "TextOutline",
+    "Backdrop",
+    "Transition",
     "AdaptiveColumns",
     "Offset",
 ];

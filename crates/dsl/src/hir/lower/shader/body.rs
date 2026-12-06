@@ -2107,7 +2107,14 @@ impl<'s, 'e, 'p> Body<'s, 'e, 'p> {
         let heads: Vec<SyntaxToken> = tokens(node)
             .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
             .collect();
-        let head = heads.last()?;
+        let Some(head) = heads.last() else {
+            self.error(
+                "E2103",
+                at,
+                "a record in a shader names its type: `VertexOutput { .. }`",
+            );
+            return None;
+        };
         let ty = if head.text() == "VertexOutput" && heads.len() == 1 {
             Ty::VertexOutput
         } else {

@@ -472,7 +472,9 @@ fn padding_edges(value: &Expr, consts: &Consts) -> Option<Edges> {
                 .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
                 .map(|t| t.text().to_string())
                 .collect();
-            if head != ["EdgeInsets"] {
+            // A record without its type name here is the `EdgeInsets` the
+            // slot takes.
+            if !head.is_empty() && head != ["EdgeInsets"] {
                 return None;
             }
             let mut edges = Edges::default();

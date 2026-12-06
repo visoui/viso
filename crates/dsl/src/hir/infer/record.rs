@@ -292,7 +292,9 @@ impl InferCx<'_> {
         heads: &[SyntaxToken],
         expected: Option<&Ty>,
     ) -> Option<RecordHead> {
-        let last = heads.last()?;
+        let Some(last) = heads.last() else {
+            return self.anonymous_head(node, expected);
+        };
         let resolved = self.refs.get(&last.text_range()).copied();
         if let Some(Resolution::Symbol(id)) = resolved
             && self.env.record_fields(id).is_some()
@@ -322,6 +324,39 @@ impl InferCx<'_> {
                 None
             }
         }
+    }
+
+    /// The record a literal without a type name (`{ width: 1dp }`) builds:
+    /// the record expected, directly or as what its `Option` or `List`
+    /// holds.
+    fn anonymous_head(&mut self, node: &SyntaxNode, expected: Option<&Ty>) -> Option<RecordHead> {
+        let ty = match expected {
+            Some(Ty::Option(inner) | Ty::List(inner)) => Some(inner.as_ref()),
+            ty => ty,
+        };
+        if let Some(Ty::Named(id, _)) = ty
+            && self.env.record_fields(*id).is_some()
+        {
+            self.anonymous.insert(node.text_range(), *id);
+            return Some(RecordHead::Record(*id));
+        }
+        let message = match ty {
+            Some(Ty::Unknown) => return None,
+            Some(ty @ Ty::Named(id, _)) if self.env.enum_variants(*id).is_some() => format!(
+                "a `{}` names its variant: `variant {{ .. }}`",
+                self.describe(ty)
+            ),
+            Some(ty) => format!(
+                "a record without its type name builds the record expected here, and a `{}` is none",
+                self.describe(ty)
+            ),
+            None => "a record without its type name needs a record expected here: name its type, \
+                     `Border { .. }`"
+                .to_string(),
+        };
+        self.diagnostics
+            .push(Diagnostic::error("E2103", node.text_range(), message));
+        None
     }
 
     /// Types `recv.field`: a record field by name or a tuple element by index. A
@@ -549,6 +584,11 @@ impl InferCx<'_> {
             let _ = self.infer_promoted(value, item);
             if self.diagnostics.len() == mark {
                 self.note_listed(value.syntax());
+                return target.clone();
+            }
+            // A record literal is no list: it is wrong as the item it
+            // stands for.
+            if value.syntax().kind() == SyntaxKind::RecordExpr {
                 return target.clone();
             }
             self.diagnostics.truncate(mark);

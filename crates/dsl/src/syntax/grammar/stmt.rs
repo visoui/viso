@@ -60,7 +60,7 @@ pub(super) fn statement(p: &mut Parser) {
         SyntaxKind::Ident if p.at_contextual(SyntaxKind::StartKw) && p.nth_is_ident(1) => {
             start_stmt(p)
         }
-        SyntaxKind::LBrace => block_stmt(p),
+        SyntaxKind::LBrace if !super::expr::record_body_follows(p) => block_stmt(p),
         SyntaxKind::WhileKw => while_stmt(p),
         SyntaxKind::LoopKw => loop_stmt(p),
         SyntaxKind::ForKw => for_stmt(p),

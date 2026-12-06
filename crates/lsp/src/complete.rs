@@ -499,8 +499,26 @@ fn expected_type(doc: &OpenDoc, root: &SyntaxNode, site: &SyntaxNode) -> Option<
             .filter_map(|e| e.as_token().cloned())
             .take_while(|t| t.kind() != SyntaxKind::LBrace)
             .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
-            .last()?
-            .text();
+            .last()
+            .map(|t| t.text());
+        // A record without its type name is the one its own site expects.
+        let head = match head {
+            Some(head) => head,
+            None => {
+                let outer = record.ancestors().find(|n| {
+                    matches!(
+                        n.kind(),
+                        SyntaxKind::PropertyBinding | SyntaxKind::RecordExprField
+                    )
+                })?;
+                let ty = expected_type(doc, root, &outer)?;
+                ["Option<", "List<"]
+                    .iter()
+                    .find_map(|outer| ty.strip_prefix(outer)?.strip_suffix('>'))
+                    .unwrap_or(&ty)
+                    .to_string()
+            }
+        };
         let decl = top_level(root, SyntaxKind::RecordDecl)
             .find(|r| name_of(r).is_some_and(|n| n.text() == head))?;
         return typed(&decl, SyntaxKind::RecordField, &field);
@@ -1076,6 +1094,15 @@ mod tests {
             counter("    view { B { tone: | } }")
         ));
         assert!(has(&input, "calm", CompletionKind::EnumMember), "{input:?}");
+        // A record without its type name is the one its site expects.
+        let unnamed = labels(&format!(
+            "enum Tone {{ calm; loud }}\nrecord Look {{ tone: Tone = Tone::calm }}\ncomponent B {{ input look: Look = Look {{}}; view {{ Column {{}} }} }}\n{}",
+            counter("    view { B { look: { tone: | } } }")
+        ));
+        assert!(
+            has(&unnamed, "loud", CompletionKind::EnumMember),
+            "{unnamed:?}"
+        );
     }
 
     #[test]

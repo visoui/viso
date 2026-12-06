@@ -623,13 +623,13 @@ impl Lowerer<'_, '_> {
             .take_while(|t| t.kind() != SyntaxKind::LBrace)
             .filter(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
             .collect();
-        let Some(last) = heads.last() else {
-            return self.bail("a record literal without a type");
+        let record = match heads.last() {
+            Some(last) => self
+                .cx
+                .symbol_at(last.text_range())
+                .filter(|id| self.env.record_fields(*id).is_some()),
+            None => self.cx.anonymous_record(node.text_range()),
         };
-        let record = self
-            .cx
-            .symbol_at(last.text_range())
-            .filter(|id| self.env.record_fields(*id).is_some());
         let mut variant_of = None;
         let (owner, tag, fields) = match record {
             Some(id) => (
@@ -638,6 +638,9 @@ impl Lowerer<'_, '_> {
                 self.env.record_fields(id).unwrap_or_default().to_vec(),
             ),
             None => {
+                let Some(last) = heads.last() else {
+                    return self.bail("a record literal without a type");
+                };
                 let variant = match self.cx.shorthand_at(last.text_range()) {
                     Some((id, index)) => self
                         .env
@@ -670,6 +673,12 @@ impl Lowerer<'_, '_> {
             }
         };
 
+        // The name a field's default is labeled by.
+        let owner_name = match (heads.last(), owner) {
+            (Some(last), _) => last.text(),
+            (None, Some(id)) => self.cx.describe(&Ty::named(id)),
+            (None, None) => String::new(),
+        };
         let entries: Vec<SyntaxNode> = node
             .children()
             .into_iter()
@@ -732,7 +741,7 @@ impl Lowerer<'_, '_> {
                     dst
                 }
                 (None, None, Some(record)) if fields[index].has_default => {
-                    let name = format!("{}.{}", last.text(), fields[index].name);
+                    let name = format!("{owner_name}.{}", fields[index].name);
                     let func = self.b.field_default_slot(record, index as u32, &name);
                     let dst = self.reg();
                     self.emit(Inst::Call {
@@ -743,7 +752,7 @@ impl Lowerer<'_, '_> {
                     dst
                 }
                 (None, None, None) if fields[index].has_default && variant_of.is_some() => {
-                    let name = format!("{}.{}", last.text(), fields[index].name);
+                    let name = format!("{owner_name}.{}", fields[index].name);
                     let key = super::ProgramBuilder::variant_field(tag, index as u32);
                     let func = self.b.field_default_slot(variant_of.unwrap(), key, &name);
                     let dst = self.reg();

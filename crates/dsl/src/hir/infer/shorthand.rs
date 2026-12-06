@@ -40,6 +40,11 @@ impl InferCx<'_> {
         Some((ty, id, index))
     }
 
+    /// The record the literal without a type name at `at` builds.
+    pub(crate) fn anonymous_record(&self, at: crate::syntax::TextRange) -> Option<SymbolId> {
+        self.anonymous.get(&at).copied()
+    }
+
     /// Notes that the bare name `head` stands for variant `index` of `id`.
     fn note_shorthand(&mut self, head: &SyntaxToken, id: SymbolId, index: usize) {
         self.shorthands.insert(head.text_range(), (id, index));

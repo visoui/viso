@@ -438,3 +438,60 @@ fn an_inked_text_draws_in_ink_that_reads_what_lies_behind_it_in_every_target() {
         );
     }
 }
+
+const UNNAMED: &str = r##"
+export component Unnamed {
+    view {
+        Column {
+            Row {
+                width: 100dp; height: 40dp
+                corner_radius: { top_start: 12dp, bottom_end: 6dp }
+                background: [#ffffff, linear { angle: 90deg, colors: [#ff0000, #0000ff], inset: { top: 2dp, bottom: 20dp } }]
+                border: { width: 2dp, color: #0000ff }
+                shadow: [{ y: 6dp, blur: 16dp, color: #00000038 },
+                         { y: 1dp, blur: 0dp, color: #ffffff40, inset: true }]
+            }
+            Row { width: 100dp; height: 20dp; shadow: { color: #000000 }; padding: { start: 12dp, top: 6dp } }
+            Text("Lit") { text_shadow: { color: #00000080 } }
+        }
+    }
+}
+"##;
+
+#[test]
+fn records_without_their_type_names_paint_as_the_named_ones_in_every_target() {
+    let named = UNNAMED
+        .replace("corner_radius: {", "corner_radius: CornerRadius {")
+        .replace("linear {", "Fill::linear {")
+        .replace("inset: { top", "inset: EdgeInsets { top")
+        .replace("border: {", "border: Border {")
+        .replace("[{ y", "[Shadow { y")
+        .replace("         { y", "         Shadow { y")
+        .replace("text_shadow: {", "text_shadow: TextShadow {")
+        .replace(" shadow: { color", " shadow: Shadow { color")
+        .replace("padding: {", "padding: EdgeInsets {");
+    assert!(!named.contains(": {") && !named.contains("[{"), "{named}");
+    let painted = |source: &str, packaged: bool| {
+        let mut rt = if packaged {
+            Rt::packaged(source)
+        } else {
+            Rt::mount(source)
+        };
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let root = rt.root.expect("mounted");
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, root, &mut out);
+        let bounds: Vec<_> = rt
+            .descendants()
+            .iter()
+            .map(|n| rt.store.bounds(*n))
+            .collect();
+        (format!("{out:?}"), bounds)
+    };
+    for packaged in [false, true] {
+        let (short, long) = (painted(UNNAMED, packaged), painted(&named, packaged));
+        assert_eq!(short, long);
+        assert!(short.0.contains("AnalyticShadow"), "{}", short.0);
+    }
+}

@@ -1396,6 +1396,22 @@ impl<'a> ViewWalk<'a> {
         let transition = binding.path().filter(is_transition);
         let have = match declared.as_ref().and_then(|d| d.ty.as_ref()) {
             Some(want) if is_text(want) => self.cx.infer_text_value(&value, want),
+            // A value of another type than a transition's is reported below
+            // by what it is.
+            Some(want) if transition.is_some() => {
+                let mark = self.cx.diagnostics().len();
+                let ty = self.cx.infer_promoted(&value, want);
+                let at = value.syntax().text_range();
+                let mismatch = self.cx.diagnostics()[mark..]
+                    .iter()
+                    .any(|d| d.code == "E2103" && d.primary == at);
+                if mismatch {
+                    self.cx.rewind_diagnostics(mark);
+                    self.cx.infer_expr(&value, None)
+                } else {
+                    ty
+                }
+            }
             Some(want) => self.cx.infer_promoted(&value, want),
             None => self.cx.infer_expr(&value, None),
         };

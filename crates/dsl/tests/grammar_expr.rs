@@ -136,6 +136,45 @@ fn record_expression_in_control_flow_head_is_diagnosed() {
 }
 
 #[test]
+fn a_brace_opening_a_label_and_colon_or_a_spread_is_a_record_without_a_name() {
+    let clean = |src: &str| parse_expr(&tokenize(src), src).errors.is_empty();
+    for src in [
+        "{ width: 1dp, color: c }",
+        "{ ..base }",
+        "{ size: 1, ..base }",
+        "[{ y: 1dp }, { inset: true }]",
+        "if a { { x: 1 } } else { { x: 2 } }",
+        "match a { 0 => { x: 1 }, _ => { x: 2 } }",
+        "|v| { x: v }",
+        "{\n    width: 1dp\n    color: c\n}",
+    ] {
+        let root = red_root(src);
+        assert!(clean(src), "{src}");
+        let record = first(&root, SyntaxKind::RecordExpr).expect(src);
+        assert!(
+            !record
+                .children_with_tokens()
+                .into_iter()
+                .filter_map(|e| e.as_token().cloned())
+                .any(|t| t.kind() == SyntaxKind::Ident),
+            "{src}: a record without a head"
+        );
+    }
+    // Anything else after `{` is a block, an empty one included.
+    for src in ["{ x }", "{}", "{ f(x); y }", "{ x = 1 }"] {
+        let root = red_root(src);
+        assert!(first(&root, SyntaxKind::RecordExpr).is_none(), "{src}");
+        assert!(first(&root, SyntaxKind::BlockExpr).is_some(), "{src}");
+    }
+    // In a control-flow head a `{` is no record.
+    let root = red_root("if a == { x: 1 } { }");
+    assert!(first(&root, SyntaxKind::RecordExpr).is_none());
+    // A record left open recovers at its end.
+    assert!(!clean("{ x: 1, y: }"));
+    assert!(first(&red_root("{ x: 1, y: }"), SyntaxKind::RecordExpr).is_some());
+}
+
+#[test]
 fn cast_expression_parses_a_type_operand() {
     let root = red_root("x as Foo");
     let cast = first(&root, SyntaxKind::CastExpr).expect("a CastExpr");

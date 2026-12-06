@@ -1,6 +1,7 @@
-//! Enum shorthand (U1.3): wherever typing expects an enum (or its
-//! `Option`), a bare variant name stands for the qualified one; a name that is
-//! also a value is `E2002`.
+//! Values shortened by their expected type (U1.3): wherever typing expects
+//! an enum (or its `Option`), a bare variant name stands for the qualified
+//! one, and a name that is also a value is `E2002`; where it expects a
+//! record, a literal may leave out the record's name.
 
 mod support;
 
@@ -416,4 +417,110 @@ fn twice(loud: Tone) -> I64 { level(loud) }
 export component C { view { Column {} } }
 "#;
     assert_eq!(codes(source), ["E2002"]);
+}
+
+#[test]
+fn a_record_without_its_type_name_is_the_expected_record() {
+    for items in [
+        "Row { border: { width: 1dp, color: #000000 } }",
+        "Row { shadow: { y: 6dp, blur: 16dp, color: #00000038 } }",
+        "Row { shadow: [{ y: 6dp, blur: 16dp, color: #00000038 }, { y: 1dp, color: #ffffff40, inset: true }] }",
+        "Row { padding: { start: 16dp, top: 4dp } }",
+        "Row { corner_radius: { top_start: 12dp } }",
+        "Row { backdrop: { blur: 24dp } }",
+        "Row { transition.opacity: { duration: 200ms, easing: spring_response(0.3, 0.2) } }",
+        "Row { border: if n > 0 { { width: 2dp, color: #000000 } } else { { width: 1dp, color: #ffffff } } }",
+        "Row { border: match n { 0 => { width: 2dp, color: #000000 }, _ => { width: 1dp, color: #ffffff } } }",
+        "Row {\n border: {\n width: 1dp\n color: #000000\n }\n }",
+    ] {
+        assert_eq!(reported(&view(items)), Vec::<String>::new(), "{items}");
+    }
+    let source = r#"
+enum Tone { calm; loud }
+record Look { size: I64 = 1; tone: Tone = Tone::calm }
+record Card { look: Look = Look {}; title: String = "" }
+fn size_of(look: Look) -> I64 { look.size }
+fn plain() -> Look { { tone: loud } }
+export component C {
+    state look: Look = { size: 2 }
+    state looks: List<Look> = [{ size: 3 }, { tone: loud }]
+    state card: Card = { look: { size: 4 }, title: "a" }
+    computed big: I64 = size_of({ size: 5, ..look })
+    action grow() {
+        look = { size: look.size + 1, ..look }
+        let quiet: Look = { tone: calm }
+        card = { look: quiet, ..card }
+    }
+    view { Column { Text("{big}") } }
+}
+"#;
+    assert_eq!(reported(source), Vec::<String>::new());
+}
+
+#[test]
+fn a_record_without_its_type_name_needs_a_record_expected() {
+    let source = "record Look { size: I64 = 1 }\nfn f() -> I64 { let a = { size: 1 }; 1 }\nexport component C {\n    view { Column {} }\n}\n";
+    assert_eq!(codes(source), ["E2103"]);
+    // An enum names the variant it builds.
+    assert_eq!(codes(&view("Row { width: { weight: 2.0 } }")), ["E2103"]);
+    assert_eq!(codes(&view("Row { opacity: { a: 1 } }")), ["E2103"]);
+    // An unknown field and a missing one are the record's.
+    assert_eq!(
+        codes(&view("Row { shadow: { wide: 1dp } }")),
+        ["E2001", "E2103"]
+    );
+}
+
+const LOOKS: &str = r#"
+record Look { size: I64 = 1; step: I64 = 1 }
+export component Looks {
+    state look: Look = { size: 2 }
+    state looks: List<Look> = [{ size: 3 }, { step: 4 }]
+    view {
+        Column {
+            Text { width: 20dp; height: 20dp; on click { look = { size: look.size + looks[1].step, ..look } } }
+            Row {
+                width: fill
+                justify: if look.size > 2 { end } else { start }
+                Text { width: 10dp; height: 10dp }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_record_without_its_type_name_runs_as_the_named_one() {
+    let named = LOOKS
+        .replace("= { size: 2 }", "= Look { size: 2 }")
+        .replace(
+            "[{ size: 3 }, { step: 4 }]",
+            "[Look { size: 3 }, Look { step: 4 }]",
+        )
+        .replace("look = {", "look = Look {");
+    assert!(!named.contains("= {") && !named.contains("[{"), "{named}");
+    let place = |source: &str, packaged: bool| {
+        let mut rt = if packaged {
+            Rt::packaged(source)
+        } else {
+            Rt::mount(source)
+        };
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let bounds = |rt: &Rt| -> Vec<_> {
+            rt.descendants()
+                .iter()
+                .map(|n| rt.store.bounds(*n))
+                .collect()
+        };
+        let before = bounds(&rt);
+        rt.click(0);
+        rt.relayout();
+        (before, bounds(&rt))
+    };
+    for packaged in [false, true] {
+        let (short, long) = (place(LOOKS, packaged), place(&named, packaged));
+        assert_eq!(short, long);
+        assert_ne!(short.0, short.1, "the look grows");
+    }
 }

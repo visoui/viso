@@ -251,7 +251,8 @@ pub(super) fn fold_adaptive(
     if let Some(inner) = some_of(node) {
         return fold_adaptive(&inner, consts);
     }
-    if node.kind() != SyntaxKind::RecordExpr || length::record_head(node) != ["AdaptiveColumns"] {
+    let head = length::record_head(node);
+    if node.kind() != SyntaxKind::RecordExpr || !(head.is_empty() || head == ["AdaptiveColumns"]) {
         return None;
     }
     let mut columns = AdaptiveColumns {

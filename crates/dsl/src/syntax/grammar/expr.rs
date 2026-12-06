@@ -550,6 +550,7 @@ fn primary_expr(p: &mut Parser, r: Restrictions) -> Option<CompletedMarker> {
         Ident | RawIdent | SelfValueKw | SelfTypeKw => path_or_record_expr(p, r),
         LParen => paren_or_tuple_expr(p),
         LBracket => list_expr(p),
+        LBrace if !r.no_record && record_body_follows(p) => anonymous_record(p),
         LBrace => block_expr(p),
         PipePipe | Pipe => closure_expr(p),
         IfKw => if_expr(p),
@@ -602,6 +603,24 @@ fn looks_like_record_body(p: &Parser) -> bool {
         _ if label_at(1) => p.nth(2) == Colon || (p.nth(2) == Comma && label_at(3)),
         _ => false,
     }
+}
+
+/// Whether the `{` at the cursor opens a record without a type name:
+/// `{ label: ..` or `{ ..base`. No block starts so.
+pub(super) fn record_body_follows(p: &Parser) -> bool {
+    use SyntaxKind::*;
+    match p.nth(1) {
+        DotDot => true,
+        _ => (p.nth_is_ident(1) || p.nth(1).is_keyword()) && p.nth(2) == Colon,
+    }
+}
+
+/// A record literal without a type name, `{ field: value, .. }`, of the
+/// record type expected where it is written.
+fn anonymous_record(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    record_body(p);
+    m.complete(p, SyntaxKind::RecordExpr)
 }
 
 /// A bare `IDENT ("::" IDENT)*` path wrapped in a `PathExpr`, used by the
@@ -761,7 +780,7 @@ fn closure_expr(p: &mut Parser) -> CompletedMarker {
         super::types::type_(p);
     }
     // The body is a block or a bare expression.
-    if p.at(SyntaxKind::LBrace) {
+    if p.at(SyntaxKind::LBrace) && !record_body_follows(p) {
         super::stmt::block(p);
     } else {
         expr(p);
@@ -844,7 +863,7 @@ fn match_arm(p: &mut Parser) {
         expr(p);
     }
     p.expect(SyntaxKind::FatArrow);
-    if p.at(SyntaxKind::LBrace) {
+    if p.at(SyntaxKind::LBrace) && !record_body_follows(p) {
         super::stmt::block(p);
     } else {
         expr(p);

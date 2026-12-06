@@ -375,6 +375,9 @@ pub struct InferCx<'a> {
     /// The enum and variant each bare variant name (`center`, `fill { .. }`)
     /// stands for, keyed by the name's span.
     shorthands: HashMap<TextRange, (SymbolId, usize)>,
+    /// The record each literal without a type name builds, by the literal's
+    /// span.
+    anonymous: HashMap<TextRange, SymbolId>,
 }
 
 impl<'a> InferCx<'a> {
@@ -406,6 +409,7 @@ impl<'a> InferCx<'a> {
             promotions: HashMap::new(),
             subst: Vec::new(),
             shorthands: HashMap::new(),
+            anonymous: HashMap::new(),
         }
     }
 
