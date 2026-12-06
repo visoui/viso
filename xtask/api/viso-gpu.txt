@@ -237,6 +237,7 @@ pub const GL_RGBA4: GLenum = 0x8056
 pub const GL_RGBA8: GLenum = 0x8058
 pub const GL_RGBA: GLenum = 0x1908
 pub const GL_SCISSOR_TEST: GLenum = 0x0C11
+pub const GL_SRC1_COLOR_EXT: GLenum = 0x88F9
 pub const GL_SRC_ALPHA: GLenum = 0x0302
 pub const GL_SRC_COLOR: GLenum = 0x0300
 pub const GL_SRGB8_ALPHA8: GLenum = 0x8C43
