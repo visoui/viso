@@ -69,8 +69,15 @@ const easeNamed = (tag) => {
   return (easings[tag] = "linear(" + parts.join(", ") + ")");
 };
 // A `spring(stiffness, damping, mass)` as the runtime holds it: its undamped
-// frequency and damping ratio, a hundredth of critical or more.
+// frequency and damping ratio, a hundredth of critical or more; a
+// `spring_response(response, bounce)` by the same.
 const springOf = (e) => {
+  if (e.t === 36) {
+    const [r0, b0] = e.f.map((v) => Number(v));
+    const r = Number.isFinite(r0) && r0 > 0 ? r0 : 0.5;
+    const b = Number.isFinite(b0) ? Math.min(Math.max(b0, -0.9), 1) : 0;
+    return [2 * Math.PI / r, Math.max(b >= 0 ? 1 - b : 1 / (1 + b), 0.01)];
+  }
   const [k0, c0, m0] = e.f.map((v) => Number(v));
   const pos = (v, or) => (Number.isFinite(v) && v > 0 ? v : or);
   const k = pos(k0, (4 * Math.PI) ** 2), m = pos(m0, 1);
@@ -121,11 +128,11 @@ const spring = (e) => {
 const easing = (e) => {
   if (typeof e === "bigint") return Number(e) < 34 ? easeNamed(Number(e)) : easeNamed(2);
   if (e === null || e === undefined || !e.f) return easeNamed(2);
-  if (e.t === 35) return spring(e)[0];
+  if (e.t === 35 || e.t === 36) return spring(e)[0];
   const [x1, y1, x2, y2] = e.f.map((v) => Number(v) || 0);
   const x = (v) => Math.min(Math.max(v, 0), 1);
   return `cubic-bezier(${x(x1)}, ${y1}, ${x(x2)}, ${y2})`;
 };
 // The seconds a `Transition`'s fields `f` move for: a spring's settle time
 // in place of its duration.
-const easeSeconds = (f) => (f[2] && f[2].t === 35 ? spring(f[2])[1] : f[0]);
+const easeSeconds = (f) => (f[2] && (f[2].t === 35 || f[2].t === 36) ? spring(f[2])[1] : f[0]);

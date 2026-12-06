@@ -494,11 +494,13 @@ pub(super) fn color(packed: i64) -> String {
 }
 
 /// An `Easing` value as a CSS timing function: a named curve by its tag, a
-/// `cubic_bezier` by its control points, a `spring` by its move from rest
+/// `cubic_bezier` by its control points, a spring by its move from rest
 /// over the time [`duration`] gives it.
 pub(super) fn easing(value: &Value) -> String {
+    if let Some(spring) = spring_of(value) {
+        return spring_function(spring).0;
+    }
     match value {
-        Value::Agg(spring) if spring.tag == SPRING => spring_function(spring_of(spring)).0,
         Value::Agg(bezier) if bezier.tag == Easing::NAMED => {
             let at = |i: usize| agg_float(bezier, i);
             let b = CubicBezier::new(at(0), at(1), at(2), at(3));
@@ -518,20 +520,36 @@ pub(super) fn easing(value: &Value) -> String {
 /// `cubic_bezier`.
 const SPRING: u32 = Easing::NAMED + 1;
 
+/// The tag of an `Easing`'s `spring_response`, past its `spring`.
+const SPRING_RESPONSE: u32 = SPRING + 1;
+
 fn agg_float(agg: &viso_behavior::Aggregate, i: usize) -> f32 {
     agg.fields.get(i).and_then(Value::as_float).unwrap_or(0.0) as f32
 }
 
-fn spring_of(agg: &viso_behavior::Aggregate) -> Spring {
-    Spring::new(agg_float(agg, 0), agg_float(agg, 1), agg_float(agg, 2))
+/// The spring an `Easing` value moves on: a `spring` by its stiffness,
+/// damping and mass, a `spring_response` by its response and bounce; `None`
+/// for a curve.
+fn spring_of(value: &Value) -> Option<Spring> {
+    match value {
+        Value::Agg(agg) if agg.tag == SPRING => Some(Spring::new(
+            agg_float(agg, 0),
+            agg_float(agg, 1),
+            agg_float(agg, 2),
+        )),
+        Value::Agg(agg) if agg.tag == SPRING_RESPONSE => {
+            Some(Spring::with_bounce(agg_float(agg, 0), agg_float(agg, 1)))
+        }
+        _ => None,
+    }
 }
 
 /// The seconds a move with `easing` takes in place of `duration`: a
 /// spring's, from rest until it settles within a thousandth of its way.
 pub(super) fn duration(easing: &Value, duration: f64) -> f64 {
-    match easing {
-        Value::Agg(spring) if spring.tag == SPRING => spring_function(spring_of(spring)).1,
-        _ => duration,
+    match spring_of(easing) {
+        Some(spring) => spring_function(spring).1,
+        None => duration,
     }
 }
 
@@ -838,6 +856,13 @@ mod tests {
             spring_function(Spring::new(300.0, 10.0, 1.0)).1
         );
         assert_eq!(duration(&Value::Int(2), 0.2), 0.2);
+        let response = Value::Agg(viso_behavior::Agg::new(
+            SPRING_RESPONSE,
+            viso_behavior::Fields::from([Value::Float(0.4), Value::Float(0.3)]),
+        ));
+        let spring = Spring::with_bounce(0.4, 0.3);
+        assert_eq!(duration(&response, 0.2), spring_function(spring).1);
+        assert_eq!(easing(&response), spring_function(spring).0);
     }
 
     #[test]

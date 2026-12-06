@@ -387,6 +387,41 @@ fn a_spring_transition_rings_past_its_target_and_rests_on_it() {
     }
 }
 
+#[test]
+fn a_spring_by_its_response_bounces_by_its_bounce() {
+    let ms = Duration::from_millis;
+    for (bounce, rings) in [("0.4f32", true), ("0.0f32", false)] {
+        let source = MOVE.replace(
+            "transition.translate: Transition { duration: 100ms, easing: linear };",
+            &format!(
+                "transition.translate: Transition {{ easing: Easing::spring_response(0.3f32, {bounce}) }};"
+            ),
+        );
+        for mut rt in [Rt::reload(&source), Rt::package(&source)] {
+            let root = rt.root.expect("mounted");
+            let [text] = rt.children(root)[..] else {
+                panic!("the text");
+            };
+            rt.click(5.0, 5.0);
+            let (mut peak, mut half) = (0.0f32, None);
+            for step in 1..=500 {
+                rt.store.tick_transitions(ms(4));
+                let x = rt.store.translate(text).x;
+                peak = peak.max(x);
+                if half.is_none() && x >= 20.0 {
+                    half = Some(step * 4);
+                }
+            }
+            assert_eq!(peak > 41.0, rings, "bounce {bounce}: {peak}");
+            // A response of 0.3 s is halfway within about a tenth of one.
+            let half = half.expect("it moves");
+            assert!((40..=120).contains(&half), "halfway at {half} ms");
+            assert_eq!(rt.store.translate(text).x, 40.0, "and rests on it");
+            assert!(!rt.store.is_transitioning());
+        }
+    }
+}
+
 /// The error codes a view whose text node binds `property: value;` compiles with.
 fn codes(property: &str, value: &str) -> Vec<String> {
     let source =

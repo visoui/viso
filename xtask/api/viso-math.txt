@@ -171,6 +171,7 @@ impl Spring :: pub fn new(stiffness: f32, damping: f32, mass: f32) -> Self
 impl Spring :: pub fn settle_time(&self, rest: f32) -> f32
 impl Spring :: pub fn settled(&self, x: f32, v: f32, rest: f32) -> bool
 impl Spring :: pub fn step(&self, t: f32) -> f32
+impl Spring :: pub fn with_bounce(response: f32, bounce: f32) -> Self
 impl Spring :: pub fn with_response(response: f32, ratio: f32) -> Self
 impl Srgb :: pub fn from_rgba32(v: u32) -> Srgb
 impl Srgb :: pub fn from_u8(r: u8, g: u8, b: u8, a: u8) -> Srgb

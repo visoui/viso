@@ -83,6 +83,25 @@ impl Spring {
         Spring::new(omega * omega, 2.0 * ratio * omega, 1.0)
     }
 
+    /// The spring of [`with_response`](Self::with_response) `response` that
+    /// rings by `bounce`: `0` arrives without overshoot, up toward `1` rings
+    /// longer (damping `1 − bounce` of critical), below `0` creeps (`1 /
+    /// (1 + bounce)`). `bounce` is held within `-0.9..=1`, and not finite is
+    /// `0`.
+    pub fn with_bounce(response: f32, bounce: f32) -> Self {
+        let bounce = if bounce.is_finite() {
+            bounce.clamp(-0.9, 1.0)
+        } else {
+            0.0
+        };
+        let ratio = if bounce >= 0.0 {
+            1.0 - bounce
+        } else {
+            1.0 / (1.0 + bounce)
+        };
+        Spring::with_response(response, ratio)
+    }
+
     /// Its undamped angular frequency `ω₀ = √(k/m)`, and its damping ratio
     /// `ζ = c / 2√(km)`, held at a hundredth or more.
     fn parameters(&self) -> (f32, f32) {
@@ -229,6 +248,33 @@ mod tests {
             (Spring::with_response(0.5, 1.0).stiffness - Spring::SMOOTH.stiffness).abs() < 1e-2
         );
         assert!((Spring::SNAPPY.damping_ratio() - 0.85).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_bounce_rings_and_a_negative_one_creeps() {
+        assert_eq!(
+            Spring::with_bounce(0.5, 0.0),
+            Spring::with_response(0.5, 1.0)
+        );
+        assert!((Spring::with_bounce(0.5, 0.3).damping_ratio() - 0.7).abs() < 1e-5);
+        assert!((Spring::with_bounce(0.5, -0.5).damping_ratio() - 2.0).abs() < 1e-5);
+        assert_eq!(Spring::with_bounce(0.5, 1.0).damping_ratio(), LEAST_RATIO);
+        assert_eq!(
+            Spring::with_bounce(0.5, -3.0),
+            Spring::with_bounce(0.5, -0.9)
+        );
+        assert_eq!(
+            Spring::with_bounce(0.5, f32::NAN),
+            Spring::with_bounce(0.5, 0.0)
+        );
+        // A bouncy one passes its target; one at no bounce never does.
+        let peak = |s: Spring| {
+            (1..200)
+                .map(|i| s.step(i as f32 / 100.0))
+                .fold(0.0, f32::max)
+        };
+        assert!(peak(Spring::with_bounce(0.4, 0.4)) > 1.05);
+        assert!(peak(Spring::with_bounce(0.4, 0.0)) <= 1.0);
     }
 
     #[test]

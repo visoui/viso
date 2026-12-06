@@ -3332,6 +3332,10 @@ pub(crate) fn timing(spec: &Value) -> Timing {
             let at = |i: usize| float(spring.fields.get(i).unwrap_or(&Value::Nil), 0.0);
             viso_ui::Pace::Spring(viso_ui::Spring::new(at(0), at(1), at(2)))
         }
+        Some(Value::Agg(spring)) if spring.tag == SPRING_RESPONSE => {
+            let at = |i: usize| float(spring.fields.get(i).unwrap_or(&Value::Nil), 0.0);
+            viso_ui::Pace::Spring(viso_ui::Spring::with_bounce(at(0), at(1)))
+        }
         Some(value) => viso_ui::Pace::Eased {
             duration: time(0),
             easing: easing(value),
@@ -3360,6 +3364,9 @@ fn reduced(tag: i64) -> viso_ui::ReducedMotion {
 /// The tag of an `Easing`'s `spring`, past its named curves and its
 /// `cubic_bezier`.
 const SPRING: u32 = Easing::NAMED + 1;
+
+/// The tag of an `Easing`'s `spring_response`, past its `spring`.
+const SPRING_RESPONSE: u32 = SPRING + 1;
 
 /// A `Keyframes` value (`stops`, `duration`, `delay`, `repeat`, `direction`,
 /// `reduced`), its stops' values folded at `node`. A negative or non-finite

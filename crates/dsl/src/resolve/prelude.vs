@@ -114,7 +114,10 @@ export record VideoProgress {
 // How a move's progress follows its time: Penner's curves accelerating
 // (`in_*`), decelerating (`out_*`) or both, `ease_*` the cubic ones, a CSS
 // cubic Bézier through two control points, and a spring of stiffness,
-// damping and mass, which takes the time it takes in place of the duration.
+// damping and mass, which takes the time it takes in place of the duration;
+// `spring_response` is that spring by the seconds it would swing once
+// undamped and how much it bounces, `0` none, up toward `1` more, below `0`
+// creeping.
 export enum Easing {
     linear
     ease_in
@@ -152,6 +155,7 @@ export enum Easing {
     in_out_bounce
     cubic_bezier(F32, F32, F32, F32)
     spring(F32, F32, F32)
+    spring_response(F32, F32)
 }
 export enum ReducedMotion { instant; keep }
 export record Transition {
