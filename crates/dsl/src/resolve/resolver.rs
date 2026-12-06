@@ -1486,7 +1486,7 @@ impl<'a> ModulePass<'a> {
                         self.resolve_type_head(&ty, true);
                     }
                 }
-                SyntaxKind::RecordExpr => self.resolve_record_head(&node),
+                SyntaxKind::RecordExpr => self.resolve_record_head(&node, false),
                 _ => {}
             }
         }
@@ -1865,7 +1865,7 @@ impl<'a> ModulePass<'a> {
             SyntaxKind::Pattern => self.resolve_pattern_types(node),
             SyntaxKind::EmitStmt => self.resolve_emit(node),
             SyntaxKind::RecordExpr => {
-                self.resolve_record_head(node);
+                self.resolve_record_head(node, true);
                 self.resolve_children(node);
             }
             SyntaxKind::RecordExprField => {
@@ -1998,16 +1998,42 @@ impl<'a> ModulePass<'a> {
     }
 
     /// Resolves the type a record literal names by its head token (`P { .. }`,
-    /// `a::P { .. }`), or the enum of a record-variant literal (`S::done { .. }`).
-    fn resolve_record_head(&mut self, record: &SyntaxNode) {
+    /// `a::P { .. }`), or the enum of a record-variant literal (`S::done { .. }`),
+    /// reporting one nothing declares when `report`: a shader's built-in types
+    /// have no declaration.
+    fn resolve_record_head(&mut self, record: &SyntaxNode, report: bool) {
         let heads = ident_tokens(record);
         let Some(last) = heads.last() else {
             return;
         };
-        if !self.resolve_type_token(last)
-            && let Some(owner) = heads.len().checked_sub(2).map(|i| &heads[i])
+        if self.resolve_type_token(last) {
+            return;
+        }
+        // `fill { .. }`'s head may name a variant of the enum typing expects
+        // there; `Sizing::fill { .. }`'s owner is a type.
+        let (head, bare) = match heads.len().checked_sub(2) {
+            Some(i) if self.resolve_type_token(&heads[i]) => return,
+            Some(i) => (&heads[i], false),
+            None => (last, true),
+        };
+        let text = head.text();
+        let name = self.interner.intern(&text);
+        let lower = text.starts_with(|c: char| c.is_lowercase() || c == '_');
+        if !report
+            || self.defer_unresolved_types
+            || self.imports.unresolved.contains(&name)
+            || !(is_user_type_name(&text) || bare && lower)
         {
-            self.resolve_type_token(owner);
+            return;
+        }
+        let at = head.text_range();
+        let mut diagnostic = ResolveErrorKind::UnresolvedType.to_diagnostic(Some(at), &text);
+        let suggestions = self.nearest_types(&text);
+        suggest::attach(&mut diagnostic, at, &suggestions);
+        if bare && crate::ast::is_shorthand_site(record) {
+            self.deferred.push(diagnostic);
+        } else {
+            self.errors.push(diagnostic);
         }
     }
 

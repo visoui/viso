@@ -184,9 +184,10 @@ const TEXT_STYLE: &[WidgetProperty] = &[
 
 const TEXT: &[WidgetProperty] = &[prop("text", "String").localizable().primary()];
 
-/// A `Text`'s pieces drawn each its own way, which replace its `text`, and
-/// whether its text can be selected and copied.
-const SPANS: &[WidgetProperty] = &[prop("spans", "List<Span>"), prop("selectable", "Bool")];
+/// A `Text`'s pieces drawn each its own way, which replace its `text`, a
+/// span's `%` of the text's font size, and whether its text can be selected
+/// and copied.
+const SPANS: &[WidgetProperty] = &[based("spans", "List<Span>"), prop("selectable", "Bool")];
 
 /// A `LinkLabel`'s `url`: where its text leads.
 const LINK: &[WidgetProperty] = &[prop("url", "String")];

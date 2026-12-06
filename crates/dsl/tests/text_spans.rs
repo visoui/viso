@@ -87,6 +87,45 @@ fn spans_join_into_the_text_and_draw_each_its_way_in_every_target() {
     }
 }
 
+/// [`SPANNED`] written short: records without their name, values without
+/// their `Some`, and a size as a share of the text's.
+const SHORT: &str = r#"
+export component Note {
+    state loud = false;
+    view {
+        Column {
+            Text { width: 20dp; height: 20dp; on click { loud = !loud; } }
+            Text("ignored") {
+                font_style: italic;
+                spans: [
+                    { text: "Saved " },
+                    {
+                        text: "3 files",
+                        font_weight: bold,
+                        color: if loud { Some(#ff0000) } else { None },
+                        underline: loud,
+                    },
+                    { text: "²", font_size: 75%, raise: 0.5em },
+                ];
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn spans_written_short_draw_as_the_long_ones() {
+    for mut rt in [Rt::mount(SHORT), Rt::packaged(SHORT)] {
+        assert_eq!(rt.fault(), None);
+        let [request] = &declared(&mut rt)[..] else {
+            panic!("one spanned text");
+        };
+        let mut shared = raised();
+        shared.style.size = Some(LengthTerms::pct(75.0));
+        assert_eq!(request.spans, [bold(None, false), shared]);
+    }
+}
+
 #[test]
 fn a_reload_respans_the_text_in_place() {
     let mut rt = Rt::mount(SPANNED);

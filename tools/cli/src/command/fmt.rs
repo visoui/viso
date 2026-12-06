@@ -12,6 +12,7 @@ use std::path::Path;
 
 use viso_dsl::format::try_format;
 use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_dsl::hotreload::mount_diagnostics;
 use viso_dsl::shorten::shorten;
 use viso_project::discovery::MANIFEST_NAME;
 use viso_project::format_manifest;
@@ -216,8 +217,14 @@ fn shortened(package: &Checked, path: &Path, text: &str) -> Option<String> {
     };
     let natives = package.natives();
     let profile = package.view_profile();
+    // What a rewrite must not add includes what keeps the view from mounting.
     Some(shorten(text, |source| {
-        compile_file_for(source, &origin, natives.clone(), profile.clone())
+        let mut compiled = compile_file_for(source, &origin, natives.clone(), profile.clone());
+        if !compiled.has_errors() {
+            let unmounted = mount_diagnostics(&compiled);
+            compiled.diagnostics.extend(unmounted);
+        }
+        compiled
     }))
 }
 

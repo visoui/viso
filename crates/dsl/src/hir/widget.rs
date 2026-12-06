@@ -45,13 +45,15 @@ pub(crate) const PRELUDE_RECORDS: &[&str] = &[
     "Transition",
     "AdaptiveColumns",
     "Offset",
+    "Span",
+    "Locale",
+    "KeyChord",
 ];
 
 /// The type a binding of a property whose schema type is `name` is checked
 /// against: a type the checker models, a prelude enum (`Justify`, `Role`,
 /// `Sizing`) or one of [`PRELUDE_RECORDS`], each also in an `Option` or a
-/// `List`; `None` for a schema type the checker does not model yet
-/// (`Offset`, `Transition`).
+/// `List`; `None` for a schema type the checker does not model yet.
 pub(crate) fn schema_ty(env: &dyn super::infer::TypeEnv, name: &str) -> Option<Ty> {
     if let Some(ty) = value_ty(name) {
         return Some(ty);

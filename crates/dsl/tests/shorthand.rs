@@ -130,6 +130,52 @@ fn an_unknown_name_suggests_the_variants() {
 }
 
 #[test]
+fn an_unknown_record_head_suggests_the_nearest_names() {
+    let mut reported = reported(&view(
+        "Row {\n width: fil { weight: 2.0 }\n border: Bordr { width: 1dp }\n \
+         height: Sizng::fill { weight: 1.0 }\n }",
+    ));
+    reported.sort();
+    assert_eq!(
+        reported,
+        [
+            "E2001 `Bordr`: type does not exist: `Bordr`",
+            "E2001 `Sizng`: type does not exist: `Sizng`",
+            "E2001 `fil`: no value or `Sizing` variant named `fil`",
+        ]
+    );
+}
+
+#[test]
+fn a_bare_record_variant_stands_for_an_item_of_the_list_expected() {
+    // `background` takes a list of fills, one standing for the list of it.
+    let source = view(
+        "Row { background: linear { angle: 90deg, colors: [#000000, #ffffff] } }\n\
+         Row { background: [radial { colors: [#000000, #ffffff] }, color(#ff0000)] }",
+    );
+    let mut rt = Rt::mount(&source);
+    assert_eq!(rt.fault(), None);
+    rt.relayout();
+}
+
+#[test]
+fn a_comparison_names_a_variant_or_compares_values_that_agree() {
+    let source = "enum Tray { closed; emoji }\nfn emoji() -> List<String> { [] }\n\
+                  fn f(t: Tray) -> Bool { t == emoji }\nfn g(t: Tray) -> Bool { t != \"a\" }\n\
+                  fn h(t: Tray) -> Bool { t == closed }\n\
+                  export component C { view { Column {} } }\n";
+    let reported = reported(source);
+    assert_eq!(
+        reported,
+        [
+            "E2002 `emoji`: `emoji` is both a value in scope and a variant of `Tray`",
+            "E2103 `emoji`: type mismatch: expected `Tray`, found `Fn() -> List<String>`",
+            "E2103 `t != \"a\"`: `Tray` and `String` cannot be compared",
+        ]
+    );
+}
+
+#[test]
 fn a_value_named_like_a_variant_is_ambiguous() {
     let source = view("Row { align: center }").replace("state n = 1", "state center = 1");
     let compiled = compile_file(&source, &origin());

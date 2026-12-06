@@ -1091,6 +1091,7 @@ impl<'a> InferCx<'a> {
         }
         let lhs_bare = lhs.as_ref().is_some_and(is_bare_number);
         let rhs_bare = rhs.as_ref().is_some_and(is_bare_number);
+        let mark = self.diagnostics.len();
         let relational = matches!(
             op,
             Some(
@@ -1123,9 +1124,14 @@ impl<'a> InferCx<'a> {
             (lty, rty)
         } else {
             let lty = self.infer_operand(lhs.as_ref(), if lhs_bare { context } else { None });
+            // A name in scope compared with an enum it names a variant of is
+            // ambiguous, as wherever the shorthand applies.
+            let site = rhs
+                .as_ref()
+                .is_some_and(|e| crate::ast::is_shorthand_site(e.syntax()));
             let want = if rhs_bare {
                 numeric(&lty).cloned()
-            } else if awaits(self, rhs.as_ref()) && self.expected_enum(Some(&lty)).is_some() {
+            } else if equality && site && self.expected_enum(Some(&lty)).is_some() {
                 Some(lty.clone())
             } else {
                 None
@@ -1136,6 +1142,7 @@ impl<'a> InferCx<'a> {
 
         if matches!(op, Some(SyntaxKind::EqEq | SyntaxKind::Neq)) {
             self.check_comparable(&lty, node.text_range());
+            self.check_compared(&lty, &rty, node, mark);
             if let (Some(lhs), Some(rhs)) = (&lhs, &rhs) {
                 self.shorter_compared(rhs, &lty);
                 self.shorter_compared(lhs, &rty);
@@ -1192,6 +1199,29 @@ impl<'a> InferCx<'a> {
             }
         });
         self.check_against(result, expected, node)
+    }
+
+    /// Reports `E2103` where `==` or `!=` (`node`) compares values of types
+    /// that never agree, a `Tray` with a function or a `Text` with an `I64`,
+    /// unless typing the operands raised a diagnostic since `mark`.
+    fn check_compared(&mut self, lty: &Ty, rty: &Ty, node: &SyntaxNode, mark: usize) {
+        let agree = compatible(lty, rty)
+            || lty.has_unknown()
+            || rty.has_unknown()
+            || matches!(lty, Ty::Never)
+            || matches!(rty, Ty::Never)
+            || unify_numeric(lty, rty).is_some()
+            || lty.widens_to(rty)
+            || rty.widens_to(lty);
+        if !agree && self.diagnostics.len() == mark {
+            let message = format!(
+                "`{}` and `{}` cannot be compared",
+                self.describe(lty),
+                self.describe(rty)
+            );
+            self.diagnostics
+                .push(Diagnostic::error("E2103", node.text_range(), message));
+        }
     }
 
     /// Types `lhs ?? rhs`: `lhs` an `Option<T>`, `rhs` a `T`, the result a

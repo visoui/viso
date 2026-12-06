@@ -221,6 +221,40 @@ pub fn plan_view_parsed(
     ))
 }
 
+/// What keeps `compiled`, compiled without errors, from mounting: each
+/// identity two sources share and each handler that does not mount.
+pub fn mount_diagnostics(compiled: &Compiled) -> Vec<Diagnostic> {
+    let collisions = collisions(compiled);
+    if !collisions.is_empty() {
+        return collisions;
+    }
+    view_behavior(compiled).map_or_else(|errors| unmounted(compiled, &errors), |_| Vec::new())
+}
+
+/// Where a mount error with no place of its own points: the component.
+fn fallback_at(compiled: &Compiled) -> TextRange {
+    compiled
+        .component
+        .as_ref()
+        .map_or(TextRange::empty(0.into()), |component| {
+            component.source_origin
+        })
+}
+
+/// The diagnostics of `errors`, what `compiled`'s view cannot mount, at
+/// their authored places.
+fn unmounted(compiled: &Compiled, errors: &[crate::view_behavior::MountError]) -> Vec<Diagnostic> {
+    let fallback = fallback_at(compiled);
+    errors
+        .iter()
+        .map(|error| {
+            let mut diagnostic = error.diagnostic(fallback);
+            diagnostic.primary = compiled.authored(diagnostic.primary);
+            diagnostic
+        })
+        .collect()
+}
+
 /// The candidate for a compiled source: its fatal diagnostics, including every
 /// handler that does not mount and every identity two sources share, or its
 /// plan.
@@ -232,22 +266,8 @@ pub fn plan_compiled(compiled: Compiled) -> Result<CandidatePlan, Vec<Diagnostic
     if !collisions.is_empty() {
         return Err(collisions);
     }
-    let fallback = compiled
-        .component
-        .as_ref()
-        .map_or(TextRange::empty(0.into()), |component| {
-            component.source_origin
-        });
-    let view = view_behavior(&compiled).map_err(|errors| {
-        errors
-            .iter()
-            .map(|error| {
-                let mut diagnostic = error.diagnostic(fallback);
-                diagnostic.primary = compiled.authored(diagnostic.primary);
-                diagnostic
-            })
-            .collect::<Vec<_>>()
-    })?;
+    let fallback = fallback_at(&compiled);
+    let view = view_behavior(&compiled).map_err(|errors| unmounted(&compiled, &errors))?;
     let migrators = migrators(&compiled);
     let sensitive = compiled
         .sources

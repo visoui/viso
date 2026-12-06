@@ -380,9 +380,40 @@ impl InferCx<'_> {
             SyntaxKind::LiteralPattern => self.check_literal_pattern(pattern, ty),
             SyntaxKind::RangePattern => self.check_range_pattern(pattern, ty),
             SyntaxKind::ConstructorPattern | SyntaxKind::QualifiedVariantPattern => {
+                self.shorter_builtin_pattern(pattern);
                 self.bind_constructor(pattern, ty);
             }
             _ => {}
+        }
+    }
+
+    /// Notes that a pattern of `Option::Some`, `Option::None`, `Result::Ok`
+    /// or `Result::Err` may name its constructor bare, as `Some(v)` does.
+    fn shorter_builtin_pattern(&self, pattern: &SyntaxNode) {
+        let segments: Vec<SyntaxToken> = match pattern.kind() {
+            SyntaxKind::QualifiedVariantPattern => ident_tokens(pattern),
+            _ => match pattern
+                .children()
+                .into_iter()
+                .find(|c| c.kind() == SyntaxKind::TypePath)
+            {
+                Some(path) => path
+                    .descendants()
+                    .into_iter()
+                    .filter(|n| n.kind() == SyntaxKind::TypePathSegment)
+                    .filter_map(|seg| ident_tokens(&seg).into_iter().next())
+                    .collect(),
+                None => return,
+            },
+        };
+        if let [owner, name] = segments.as_slice()
+            && matches!(
+                (owner.text().as_str(), name.text().as_str()),
+                ("Option", "Some" | "None") | ("Result", "Ok" | "Err")
+            )
+        {
+            let at = TextRange::new(owner.text_range().start(), name.text_range().end());
+            self.note_shorter(at, name.text());
         }
     }
 

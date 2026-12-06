@@ -670,9 +670,15 @@ impl InferCx<'_> {
         if self.diagnostics.len() == mark {
             return ty;
         }
-        self.diagnostics.truncate(mark);
+        // Not an `Option`: a value stands for its `Some`. One wrong only
+        // within it (`Some(x)` of a wrong `x`) is wrong as the `Option`.
+        let wanted = self.diagnostics.split_off(mark);
         self.forget_promotions(range);
         let _ = self.infer_expr(value, Some(inner));
+        if self.diagnostics.len() > mark && wanted.iter().all(|d| d.primary != range) {
+            self.diagnostics.truncate(mark);
+            self.diagnostics.extend(wanted);
+        }
         target.clone()
     }
 
