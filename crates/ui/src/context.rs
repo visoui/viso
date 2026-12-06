@@ -303,6 +303,19 @@ impl<'a> UpdateCx<'a> {
         self.states.epoch()
     }
 
+    /// The values of the window's `@shared` states, for the view runtime.
+    #[doc(hidden)]
+    pub fn __shared_states(&self) -> &crate::shared_state::SharedStates {
+        self.states.shared()
+    }
+
+    /// The values of the window's `@shared` states, for the view runtime to
+    /// link and publish.
+    #[doc(hidden)]
+    pub fn __shared_states_mut(&mut self) -> &mut crate::shared_state::SharedStates {
+        self.states.shared_mut()
+    }
+
     /// Run `future` as a task owned by `owner`, first polled at the next frame
     /// boundary; `None` when `owner` was freed.
     #[doc(hidden)]
@@ -1132,6 +1145,19 @@ impl<'a> EventCx<'a> {
     #[inline]
     pub fn state_epoch(&self) -> u64 {
         self.states.epoch()
+    }
+
+    /// The values of the window's `@shared` states, for the view runtime.
+    #[doc(hidden)]
+    pub fn __shared_states(&self) -> &crate::shared_state::SharedStates {
+        self.states.shared()
+    }
+
+    /// The values of the window's `@shared` states, for the view runtime to
+    /// link and publish.
+    #[doc(hidden)]
+    pub fn __shared_states_mut(&mut self) -> &mut crate::shared_state::SharedStates {
+        self.states.shared_mut()
     }
 
     /// Write a state value. Deferred: recorded in this frame's pending set and

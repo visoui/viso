@@ -2650,6 +2650,44 @@ fn widen(old: I64) -> F64 { old as F64 }
         reserved: false,
     },
     CodeInfo {
+        code: "E3714",
+        severity: Severity::Error,
+        stage: Stage::View,
+        title: "Invalid Shared State",
+        explanation: "`@shared(\"key\")` makes a component `state` one value for every view of \
+            the window that shares the key: the first view to mount gives it its initializer's \
+            value, the others take the value it holds, and a write in any of them reaches all \
+            of them. It marks only a `state` of a `component`, takes one string literal, and a \
+            component shares one state under a key. A key holds one type across the package. \
+            A component sharing state must be a view's own component, not one mounted inside \
+            another component's view: inside a view, pass the state down as an input instead.",
+        example: Example::Source(
+            r#"component Cart {
+    @shared("cart")
+    state count: I64 = 0;
+    view { Text("{count}") }
+}
+
+component Badge {
+    @shared("cart")
+    state count: String = "";
+    view { Text(count) }
+}
+"#,
+        ),
+        fix: "Share a key at one type, and declare the shared state on the view's own component.",
+        fixed: Some(
+            r#"component Badge {
+    @shared("cart")
+    state count: I64 = 0;
+    view { Text("{count}") }
+}
+"#,
+        ),
+        commands: &["viso check"],
+        reserved: false,
+    },
+    CodeInfo {
         code: "E4101",
         severity: Severity::Error,
         stage: Stage::Async,

@@ -22,6 +22,7 @@ use viso_ui::adaptive::{AdaptiveEnv, AnchorId, EnvField};
 use viso_ui::context::UpdateCx;
 use viso_ui::resource::ResourceId;
 use viso_ui::shader::BrushProgram;
+use viso_ui::shared_state::SharedStates;
 use viso_ui::{
     AssetBytes, EventCx, NodeId, NodeStore, StateId, StateStore, StateValue, StructureHookId,
     TaskFuture, TaskId,
@@ -62,6 +63,15 @@ pub trait StateCells {
     fn cancel_task(&mut self, id: TaskId) {
         let _ = id;
     }
+    /// The values of the window's `@shared` states; `None` where the cells
+    /// keep none, and no state is shared.
+    fn shared(&self) -> Option<&SharedStates> {
+        None
+    }
+    /// The values of the window's `@shared` states, to link and publish.
+    fn shared_mut(&mut self) -> Option<&mut SharedStates> {
+        None
+    }
 }
 
 impl StateCells for StateStore {
@@ -79,6 +89,14 @@ impl StateCells for StateStore {
 
     fn env(&self) -> &AdaptiveEnv {
         StateStore::env(self)
+    }
+
+    fn shared(&self) -> Option<&SharedStates> {
+        Some(StateStore::shared(self))
+    }
+
+    fn shared_mut(&mut self) -> Option<&mut SharedStates> {
+        Some(StateStore::shared_mut(self))
     }
 }
 
@@ -106,6 +124,14 @@ impl StateCells for EventCx<'_> {
     fn cancel_task(&mut self, id: TaskId) {
         EventCx::cancel_task(self, id);
     }
+
+    fn shared(&self) -> Option<&SharedStates> {
+        Some(EventCx::__shared_states(self))
+    }
+
+    fn shared_mut(&mut self) -> Option<&mut SharedStates> {
+        Some(EventCx::__shared_states_mut(self))
+    }
 }
 
 impl StateCells for UpdateCx<'_> {
@@ -131,6 +157,14 @@ impl StateCells for UpdateCx<'_> {
 
     fn cancel_task(&mut self, id: TaskId) {
         UpdateCx::cancel_task(self, id);
+    }
+
+    fn shared(&self) -> Option<&SharedStates> {
+        Some(UpdateCx::__shared_states(self))
+    }
+
+    fn shared_mut(&mut self) -> Option<&mut SharedStates> {
+        Some(UpdateCx::__shared_states_mut(self))
     }
 }
 
@@ -169,7 +203,7 @@ impl std::error::Error for HostError {}
 
 /// How a state slot reaches its UI cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Link {
+pub(crate) enum Link {
     /// The cell holds the state's value.
     Mirror(StateId),
     /// The cell holds a revision of a state only the instance holds.
@@ -242,11 +276,11 @@ pub struct ViewHost {
     /// The handler chunks, by handler index.
     handlers: Box<[u32]>,
     /// The UI cell linked to each state slot.
-    mirror: Vec<Option<Link>>,
+    pub(crate) mirror: Vec<Option<Link>>,
     /// Reused call arguments: the payload, then the region bindings.
     args: Vec<Value>,
     /// Reused list of slots a dispatch wrote.
-    written: Vec<usize>,
+    pub(crate) written: Vec<usize>,
     /// The cells' epoch and the instance's revision when the mirrored slots
     /// last matched their cells: while both stand, a sync copies none.
     synced: Option<(u64, u64)>,
@@ -304,6 +338,8 @@ pub struct ViewHost {
     sinks: Vec<Sink>,
     /// The root inputs Rust gave the view, each read through its cell.
     inputs: Vec<InputLink>,
+    /// Its `@shared` states, each linked to the key it shares.
+    pub(crate) shared: Vec<crate::shared_state::SharedSlotLink>,
     /// The implementations of the Rust widgets its nodes name.
     widgets: Vec<&'static crate::widget::WidgetImpl>,
     /// The kinds of control its nodes are.
@@ -574,6 +610,7 @@ impl ViewHost {
             nodes: crate::nodes::NodeRefs::default(),
             sinks: Vec::new(),
             inputs: Vec::new(),
+            shared: Vec::new(),
             kinds,
         })
     }
@@ -1103,6 +1140,9 @@ impl ViewHost {
                 }
             }
         }
+        if !self.shared.is_empty() {
+            self.refresh_shared(cells);
+        }
         for locals in &scope.locals {
             locals.refresh(cells);
             let values = locals.values.borrow();
@@ -1511,6 +1551,9 @@ impl ViewHost {
                 exact = false;
             }
         }
+        if !self.shared.is_empty() && !self.written.is_empty() {
+            self.publish_shared(cells);
+        }
         self.synced = match cells.epoch() {
             Some(epoch) if matched && exact => Some((epoch, self.instance.revision())),
             _ => None,
@@ -1522,7 +1565,7 @@ impl ViewHost {
 
     /// Writes state slot `slot` to the cell that holds it. Returns whether a
     /// mirrored cell now reads back as the instance holds the slot.
-    fn push_slot(&self, slot: usize, scope: &Scope, cells: &mut dyn StateCells) -> bool {
+    pub(crate) fn push_slot(&self, slot: usize, scope: &Scope, cells: &mut dyn StateCells) -> bool {
         match self.mirror[slot] {
             Some(Link::Mirror(id)) => {
                 let Some(witness) = cells.get(id) else {
@@ -1874,6 +1917,7 @@ impl ViewHost {
         next.this = Weak::clone(&self.this);
         next.root = self.root;
         next.persist = std::mem::take(&mut self.persist);
+        next.shared = std::mem::take(&mut self.shared);
         next.persist_reports = std::mem::take(&mut self.persist_reports);
         let given = std::mem::take(&mut next.assets);
         next.assets = std::mem::take(&mut self.assets);

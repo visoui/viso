@@ -148,6 +148,8 @@ pub struct StateStore {
     epoch: u64,
     /// The built controls' parts, which their handles read.
     pub(crate) controls: crate::control::ControlTable,
+    /// The values of the window's `@shared` states.
+    pub(crate) shared: crate::shared_state::SharedStates,
 }
 
 impl StateStore {

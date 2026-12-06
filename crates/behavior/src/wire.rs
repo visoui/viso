@@ -34,7 +34,7 @@ use viso_schema::AssetBytes;
 use crate::module::{
     Body, BodyReads, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
     ComponentEffect, DerivedField, DerivedType, HookAccess, Migrator, Module, NativeImport,
-    NetModel, PersistSlot, SnapshotSlot, Span, System, VerifyError,
+    NetModel, PersistSlot, SharedSlot, SnapshotSlot, Span, System, VerifyError,
 };
 use crate::native::{Determinism, NativeId};
 use crate::op::{Arith, ArithOp, DisplayKind, Num, Op, StrOp};
@@ -634,6 +634,11 @@ fn write_component(enc: &mut Encoder, c: &Component) {
     });
     write_list(enc, &c.effects, |enc, e| e.encode(enc));
     write_list(enc, &c.persist, write_persist);
+    write_list(enc, &c.shared, |enc, state| {
+        enc.write_str(&state.key);
+        enc.write_varint(u64::from(state.slot));
+        enc.write_varint(state.schema);
+    });
 }
 
 fn write_persist(enc: &mut Encoder, state: &PersistSlot) {
@@ -677,6 +682,14 @@ fn read_component<'a>(
         handlers: read_list(dec, read_u32_varint)?.into(),
         effects: read_list(dec, ComponentEffect::decode)?.into(),
         persist: read_list(dec, |dec| read_persist(dec, keep))?.into(),
+        shared: read_list(dec, |dec| {
+            Ok(SharedSlot {
+                key: read_text(dec, keep)?,
+                slot: read_u32_varint(dec)?,
+                schema: dec.read_varint()?,
+            })
+        })?
+        .into(),
     })
 }
 

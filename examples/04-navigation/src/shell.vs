@@ -1,12 +1,15 @@
 // The app's shell: a toolbar over the router view. The title and the back
 // button follow the route on top; the toolbar pushes pages; while the draft is
-// being edited, a system back action keeps the page.
+// being edited, a system back action keeps the page. The density the
+// settings page chooses is shared, so the toolbar shows it as it changes.
 import mail::Route
 
 component Shell {
     input nav: Navigator<Route>
     state editing = false
     state kept = 0
+    @shared("mail.compact")
+    state compact = false
 
     computed title: String = match nav.current() {
         Route::inbox => "Inbox"
@@ -30,6 +33,7 @@ component Shell {
                 Button("Settings") { on click { nav.replace(Route::settings) } }
                 Toggle("Editing") { bind checked <=> editing }
                 Text("{kept} kept")
+                Text(if compact { "Compact" } else { "Roomy" })
             }
             RouterView {
                 navigator: nav

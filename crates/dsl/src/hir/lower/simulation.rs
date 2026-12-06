@@ -163,6 +163,19 @@ pub(super) struct Domains {
     locals: HashSet<SymbolId>,
     /// Every `@persist` state that checked, in package order.
     persisted: Vec<Persisted>,
+    /// Every `@shared` state that checked, in package order.
+    shared: Vec<Shared>,
+}
+
+/// A `@shared` state: its component, key and type, and where it is marked.
+struct Shared {
+    module: usize,
+    owner: SymbolId,
+    state: SymbolId,
+    key: String,
+    at: TextRange,
+    ty: Ty,
+    schema: u64,
 }
 
 /// A `@persist` state: its system, key and type, and where it is marked.
@@ -287,6 +300,9 @@ impl Domains {
                         let node = member.syntax().clone();
                         if let Some(attr) = has_attribute(&node, "sensitive") {
                             misplaced_sensitive(&attr, diagnostics);
+                        }
+                        if let Some(attr) = has_attribute(&node, "shared") {
+                            misplaced_shared(&attr, diagnostics);
                         }
                         let local = has_attribute(&node, "local");
                         let probe = has_attribute(&node, "probe");
@@ -430,6 +446,27 @@ impl Domains {
                         {
                             misplaced_sensitive(&attr, diagnostics);
                         }
+                        if let Some(attr) = has_attribute(member.syntax(), "shared") {
+                            match &member {
+                                Member::State(s) => {
+                                    let name = name_of(s.name());
+                                    let symbol = env.member_symbol(&name);
+                                    let state = states.iter().find(|s| {
+                                        symbol.is_some() && s.meta.resolved_symbol == symbol
+                                    });
+                                    if let (Some(state), Some(symbol)) = (state, symbol) {
+                                        self.share(
+                                            &attr,
+                                            &state.meta.inferred_type,
+                                            (owner, symbol),
+                                            env,
+                                            diagnostics,
+                                        );
+                                    }
+                                }
+                                _ => misplaced_shared(&attr, diagnostics),
+                            }
+                        }
                         let Some(attr) = has_attribute(member.syntax(), "persist") else {
                             continue;
                         };
@@ -520,6 +557,93 @@ impl Domains {
             at,
             ty: ty.clone(),
         });
+    }
+
+    /// Checks the `@shared` attribute `attr` of a state of type `ty`,
+    /// `(owner, state)` by symbol: it names a key (`E3714`).
+    fn share(
+        &mut self,
+        attr: &SyntaxNode,
+        ty: &Ty,
+        (owner, state): (SymbolId, SymbolId),
+        env: &ModuleEnv<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let at = attr.text_range();
+        let Some(key) = persist_key(attr) else {
+            diagnostics.push(Diagnostic::error(
+                "E3714",
+                at,
+                "`@shared` names the key the views share the state under: `@shared(\"cart\")`",
+            ));
+            return;
+        };
+        self.shared.push(Shared {
+            module: env.module,
+            owner,
+            state,
+            key,
+            at,
+            ty: ty.clone(),
+            schema: schema_hash(ty, env),
+        });
+    }
+
+    /// Records each `@shared` state in its component's layout: a key is shared
+    /// at one type across the package, and by one state of a component
+    /// (`E3714` for another).
+    pub(super) fn shared_slots(
+        &self,
+        decls: &Declarations,
+        behavior: &RefCell<ProgramBuilder>,
+        per_module: &mut [Vec<Diagnostic>],
+    ) {
+        let mut keys: HashMap<&str, &Shared> = HashMap::new();
+        let mut owned: HashSet<(SymbolId, &str)> = HashSet::new();
+        for shared in &self.shared {
+            let first = keys.get(shared.key.as_str()).copied();
+            let clash =
+                if !owned.insert((shared.owner, shared.key.as_str())) {
+                    Some(format!(
+                        "a component shares one state under the key `{}`; this is its second",
+                        shared.key
+                    ))
+                } else {
+                    first.filter(|first| first.schema != shared.schema).map(|first| {
+                    format!(
+                        "the key `{}` is shared as `{}` here and as `{}` before; views share a \
+                         key at one type",
+                        shared.key,
+                        decls.types.describe(&shared.ty),
+                        decls.types.describe(&first.ty)
+                    )
+                })
+                };
+            if let Some(message) = clash {
+                let mut diagnostic = Diagnostic::error("E3714", shared.at, message);
+                if let Some(first) = first {
+                    if first.module == shared.module {
+                        diagnostic
+                            .related
+                            .push(Related::new(first.at, "the first is marked here"));
+                    } else {
+                        diagnostic.notes.push(format!(
+                            "the first is in module `{}`",
+                            decls.module_paths[first.module]
+                        ));
+                    }
+                }
+                per_module[shared.module].push(diagnostic);
+                continue;
+            }
+            keys.entry(&shared.key).or_insert(shared);
+            behavior.borrow_mut().share_state(
+                shared.owner,
+                shared.state,
+                &shared.key,
+                shared.schema,
+            );
+        }
     }
 
     /// Records each `@persist` state in its system's layout, the first of
@@ -1087,6 +1211,14 @@ fn misplaced_persist(attr: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
         "E9106",
         attr.text_range(),
         "`@persist` marks a `state` of a `system` or a `component`",
+    ));
+}
+
+fn misplaced_shared(attr: &SyntaxNode, diagnostics: &mut Vec<Diagnostic>) {
+    diagnostics.push(Diagnostic::error(
+        "E3714",
+        attr.text_range(),
+        "`@shared` marks a `state` of a `component`",
     ));
 }
 

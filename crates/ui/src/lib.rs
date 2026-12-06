@@ -91,6 +91,7 @@ pub mod segments;
 pub mod semantics;
 pub mod shader;
 pub mod shadow;
+pub mod shared_state;
 pub mod sheet;
 pub mod shimmer;
 pub mod shortcut;

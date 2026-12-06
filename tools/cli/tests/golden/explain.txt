@@ -182,6 +182,7 @@ E3710                         Invalid Styleable Or Selector Member
 E3711                         View Cannot Be Mounted
 E3712                         Invalid Migrate Function
 E3713                         Invalid Asset
+E3714                         Invalid Shared State
 E4101                         Await Outside a Task
 E4102                         Task Reads State After Suspending
 E4201                         Effect Reads an Undeclared Dependency

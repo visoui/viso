@@ -1171,6 +1171,10 @@ impl ShaderSlots :: pub fn revision(&self) -> u64
 impl Shadow :: pub const FLOATING: Shadow = Shadow::below( Rgba
 impl Shadow :: pub const fn below(color: Rgba, y: f32, blur: f32) -> Self
 impl Shadow :: pub const fn inside(self) -> Self
+impl SharedStates :: pub fn get(&self, key: &str, schema: u64) -> Option<&Rc<dyn Any>>
+impl SharedStates :: pub fn link( &mut self, key: &str, schema: u64, link: SharedLink, value: impl FnOnce() -> Rc<dyn Any>, ) -> Rc<dyn Any>
+impl SharedStates :: pub fn publish(&mut self, key: &str, schema: u64, value: Rc<dyn Any>) -> Option<&[SharedLink]>
+impl SharedStates :: pub fn unlink(&mut self, key: &str, link: SharedLink)
 impl Shimmer :: pub fn new(look: ShimmerLook, base: Rgba, highlight: Rgba, radius: f32) -> Shimmer
 impl Shimmer :: pub fn paint(&self, rect: Rect, out: &mut Vec<Primitive>)
 impl SizeClassPolicy :: pub fn classify(&self, width: f32) -> SizeClass
@@ -1243,6 +1247,8 @@ impl StateStore :: pub fn set(&mut self, id: StateId, value: StateValue) -> bool
 impl StateStore :: pub fn set_size_class_policy(&mut self, policy: SizeClassPolicy)
 impl StateStore :: pub fn set_theme(&mut self, theme: ThemeValue)
 impl StateStore :: pub fn settle_env(&mut self, nodes: &NodeStore) -> bool
+impl StateStore :: pub fn shared(&self) -> &SharedStates
+impl StateStore :: pub fn shared_mut(&mut self) -> &mut SharedStates
 impl StateStore :: pub fn slot_count(&self) -> usize
 impl StateStore :: pub fn take_color_scheme_ask(&mut self) -> Option<Option<ColorScheme>>
 impl StateStore :: pub fn take_pending(&mut self, out: &mut Vec<StateId>)
@@ -2146,6 +2152,9 @@ pub enum ScrollRequest :: To(Vec2)
 pub enum SelectionEnd
 pub enum SelectionEnd :: End
 pub enum SelectionEnd :: Start
+pub enum SharedLink
+pub enum SharedLink :: Revision(StateId)
+pub enum SharedLink :: Value(StateId)
 pub enum ShimmerLook
 pub enum ShimmerLook :: Pulse
 pub enum ShimmerLook :: Still
@@ -2475,6 +2484,7 @@ pub mod segments
 pub mod semantics
 pub mod shader
 pub mod shadow
+pub mod shared_state
 pub mod sheet
 pub mod shimmer
 pub mod shortcut
@@ -3306,6 +3316,7 @@ pub struct Shadow :: pub inset: bool
 pub struct Shadow :: pub offset: Vec2
 pub struct Shadow :: pub spread: f32
 pub struct SharedRoutes<R>
+pub struct SharedStates
 pub struct SheetSpec
 pub struct SheetSpec :: pub detents: Vec<SheetDetent>
 pub struct SheetSpec :: pub dismissible: bool

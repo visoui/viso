@@ -58,6 +58,7 @@ impl Program {
                     })
                     .collect(),
                 persist: c.persist.clone().into(),
+                shared: c.shared.clone().into(),
             })
             .collect();
         let systems = self

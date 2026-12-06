@@ -75,7 +75,8 @@ pub use module::{
     Body, BodyReads, CellSize, Chunk, ChunkKind, Code, CollisionDelivery, Compiled, Component,
     ComponentEffect, DEFAULT_MAX_CONTACTS, DEFAULT_REDUCED_EVERY, DEFAULT_TICK_RATE, DerivedField,
     DerivedType, EffectRun, HookAccess, Migrator, Module, NativeImport, NetModel, PersistSlot,
-    ResourceLoad, SnapshotSlot, Span, StableId, System, TaskPolicy, VerifyError, WorldBudget,
+    ResourceLoad, SharedSlot, SnapshotSlot, Span, StableId, System, TaskPolicy, VerifyError,
+    WorldBudget,
 };
 pub use op::{Arith, ArithOp, DisplayKind, NodeAction, Num, Op, StrOp, StrValue};
 pub use regty::{RegTy, ScalarTy};

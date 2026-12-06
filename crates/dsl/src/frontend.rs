@@ -29,7 +29,7 @@ use crate::diag::{Diagnostic, Severity};
 use crate::hir::style::{StyleBook, StyleBooks};
 use crate::hir::{
     CheckedShader, ConstValue, DerivedReads, HirComponent, Migrator, ShaderPaint, SourceSet,
-    TargetProfile, Ty, TypeSchemas, persists, write_backs,
+    TargetProfile, Ty, TypeSchemas, state_marked, write_backs,
 };
 use crate::ir::{
     BindingIr, ComponentLibrary, Consts, DirtyClass, InstanceSources, KeyIr, LibraryComponent,
@@ -950,7 +950,8 @@ pub(crate) fn graph_library<'a>(
             schema: &c.schema,
             unit: unit as u32,
             write_backs: write_backs(&decl),
-            persists: persists(&decl),
+            persists: state_marked(&decl, "persist"),
+            shares: state_marked(&decl, "shared"),
             selectors: crate::hir::selectors_of(&decl),
             decl,
         })
@@ -996,8 +997,18 @@ pub(crate) fn view_units<'r>(units: &[Option<GraphUnit<'r>>]) -> ViewUnits<'r> {
 
 /// What lowering a view raises: what it cannot mount (`E3711`), each grid
 /// template or cell that names no cells (`E3108`) and each component with
-/// `@persist` state it inlines (`E9106`).
+/// `@persist` state it inlines (`E9106`) or with `@shared` state (`E3714`).
 pub(crate) fn view_diagnostics(view: &LoweredView) -> impl Iterator<Item = Diagnostic> + '_ {
+    let sharing = view.sharing.iter().map(|(at, name)| {
+        Diagnostic::error(
+            "E3714",
+            *at,
+            format!(
+                "`{name}` shares a state with the other views of the window, so it mounts only \
+                 as a view's own component, not inside another's view"
+            ),
+        )
+    });
     let persisting = view.persisting.iter().map(|(at, name)| {
         Diagnostic::error(
             "E9106",
@@ -1009,6 +1020,7 @@ pub(crate) fn view_diagnostics(view: &LoweredView) -> impl Iterator<Item = Diagn
         )
     });
     persisting
+        .chain(sharing)
         .chain(view.unmounted.iter().map(unmounted_diagnostic))
         .chain(view.misplaced.iter().map(misplaced_diagnostic))
 }

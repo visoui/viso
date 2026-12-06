@@ -48,6 +48,7 @@ mod route;
 mod scope;
 mod session;
 mod shaders;
+mod shared_state;
 pub mod source_edit;
 mod tasks;
 mod text_style;

@@ -73,6 +73,7 @@ pub fn __mount_persisted(
         view.services_mut().insert(Persist::new(shared));
     }
     view.load_persisted(states);
+    view.link_shared(states);
     queue(&mut view);
     if !first || !view.persisting() {
         return;

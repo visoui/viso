@@ -348,6 +348,7 @@ pub(crate) fn lower_with(
         }
     }
     domains.persist_slots(&decls, &behavior, &migrators, &mut per_module);
+    domains.shared_slots(&decls, &behavior, &mut per_module);
     let order = system::order(&systems, &mut per_module);
     behavior.borrow_mut().order_systems(&order);
     behavior.borrow_mut().choose_session(graph.natives());
@@ -2982,14 +2983,15 @@ pub(crate) fn primary_input(decl: &ComponentDecl) -> Option<String> {
     None
 }
 
-/// Whether a state of `decl` is marked `@persist`.
 pub(crate) use styles::selectors_of;
 
-pub(crate) fn persists(decl: &ComponentDecl) -> bool {
+/// Whether a state of `decl` carries the attribute `name`: `persist` or
+/// `shared`.
+pub(crate) fn state_marked(decl: &ComponentDecl, name: &str) -> bool {
     let mut marked = false;
     for child in decl.syntax().children() {
         match child.kind() {
-            SyntaxKind::Attribute => marked |= attribute_is(&child, "persist"),
+            SyntaxKind::Attribute => marked |= attribute_is(&child, name),
             SyntaxKind::StateDecl if marked => return true,
             _ => marked = false,
         }

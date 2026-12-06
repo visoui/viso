@@ -119,6 +119,9 @@ pub struct LoweredView {
     /// Each node of a component with `@persist` state the view inlines: such
     /// a component persists only as a view's own.
     pub persisting: Vec<(TextRange, String)>,
+    /// Each node of a component with `@shared` state the view inlines: such
+    /// a component shares only as a view's own.
+    pub sharing: Vec<(TextRange, String)>,
     /// Each grid template and child cell that names no cells, and why.
     pub misplaced: Vec<Unmounted>,
 }
@@ -191,6 +194,8 @@ pub struct LibraryComponent<'a> {
     pub write_backs: Vec<(usize, String)>,
     /// Whether a state of it is `@persist`.
     pub persists: bool,
+    /// Whether a state of it is `@shared`.
+    pub shares: bool,
     /// Its `@selector` members, which a style's `when` on its nodes reads.
     pub selectors: Vec<String>,
 }
@@ -271,6 +276,7 @@ struct Lowering<'a, 'l> {
     unknown: Vec<(String, TextRange)>,
     unmounted: Vec<Unmounted>,
     persisting: Vec<(TextRange, String)>,
+    sharing: Vec<(TextRange, String)>,
     misplaced: Vec<Unmounted>,
     instances: Vec<UiInstance>,
     /// Each component view being lowered, the mounted one first.
@@ -320,6 +326,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             unknown: Vec::new(),
             unmounted: Vec::new(),
             persisting: Vec::new(),
+            sharing: Vec::new(),
             misplaced: Vec::new(),
             instances: Vec::new(),
             frames: vec![Frame {
@@ -351,6 +358,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             unknown: self.unknown,
             unmounted: self.unmounted,
             persisting: self.persisting,
+            sharing: self.sharing,
             misplaced: self.misplaced,
         }
     }
@@ -1237,6 +1245,9 @@ impl<'a, 'l> Lowering<'a, 'l> {
         let schema = component.schema;
         if component.persists {
             self.persisting.push((origin, type_name.clone()));
+        }
+        if component.shares {
+            self.sharing.push((origin, type_name.clone()));
         }
         if self.frames[self.current].chain.contains(&id) {
             self.unmount((

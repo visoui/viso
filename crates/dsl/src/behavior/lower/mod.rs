@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use viso_behavior::input::InputSchema;
 use viso_behavior::native::{NativeEntry, NativeId};
 use viso_behavior::retype::ValueSchema;
-use viso_behavior::{Migrator, PersistSlot, TaskPolicy};
+use viso_behavior::{Migrator, PersistSlot, SharedSlot, TaskPolicy};
 
 use viso_schema::EnvField;
 
@@ -390,6 +390,7 @@ impl ProgramBuilder {
             effects: Vec::new(),
             starters: Vec::new(),
             persist: Vec::new(),
+            shared: Vec::new(),
         });
     }
 
@@ -489,6 +490,26 @@ impl ProgramBuilder {
             .find(|c| c.symbol == owner)
         {
             layout.persist.push(persisted);
+        }
+    }
+
+    /// Shares the state `state` of component `owner` under `key`, its type's
+    /// schema hash `schema`.
+    pub(crate) fn share_state(&mut self, owner: SymbolId, state: SymbolId, key: &str, schema: u64) {
+        let Some(&(_, Place::State(slot))) = self.places.get(&state) else {
+            return;
+        };
+        if let Some(layout) = self
+            .program
+            .components
+            .iter_mut()
+            .find(|c| c.symbol == owner)
+        {
+            layout.shared.push(SharedSlot {
+                key: key.into(),
+                slot,
+                schema,
+            });
         }
     }
 

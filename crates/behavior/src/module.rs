@@ -270,6 +270,9 @@ pub struct Component {
     /// Its `@persist` states, in declaration order: those a view host of the
     /// component loads before it mounts and stores as they change.
     pub persist: Box<[PersistSlot]>,
+    /// Its `@shared` states, in declaration order: each holds the one value
+    /// every view of the window sharing its key holds.
+    pub shared: Box<[SharedSlot]>,
 }
 
 impl Component {
@@ -382,6 +385,18 @@ pub struct PersistSlot {
     pub schema: ValueSchema,
     /// Its type as source spells it, which a `@migrate(from:)` names.
     pub spelling: Text,
+}
+
+/// A `@shared` state of a component: the views of a window that share its
+/// key hold one value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedSlot {
+    /// Its key.
+    pub key: Text,
+    /// Its slot in the component's layout.
+    pub slot: u32,
+    /// A hash of its type's schema: views share a key only at one type.
+    pub schema: u64,
 }
 
 /// A `@migrate` function: it carries a value of the type spelled `from`, once
@@ -820,6 +835,24 @@ impl Module {
                     ));
                 }
                 module.field_defaults(&state.schema)?;
+            }
+            let mut shared = alloc::collections::BTreeSet::new();
+            for state in layout.shared.iter() {
+                if state.slot as usize >= layout.states.len() {
+                    return Err(fail(
+                        0,
+                        format!("component `{}` shares a missing state", layout.name),
+                    ));
+                }
+                if !shared.insert(&*state.key) {
+                    return Err(fail(
+                        0,
+                        format!(
+                            "component `{}` shares two states under the key `{}`",
+                            layout.name, state.key
+                        ),
+                    ));
+                }
             }
         }
         let mut keys = alloc::collections::BTreeSet::new();

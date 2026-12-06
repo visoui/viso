@@ -26,7 +26,7 @@ pub use viso_behavior::NativeImport;
 
 use viso_behavior::input::InputSchema;
 use viso_behavior::native::NativeId;
-use viso_behavior::{NodeAction, PersistSlot, StrOp, TaskPolicy};
+use viso_behavior::{NodeAction, PersistSlot, SharedSlot, StrOp, TaskPolicy};
 use viso_schema::EnvField;
 use viso_schema::view::SessionRead;
 
@@ -501,6 +501,8 @@ pub struct ComponentLayout {
     pub starters: Vec<u32>,
     /// Each `@persist` state, in declaration order.
     pub persist: Vec<PersistSlot>,
+    /// Each `@shared` state, in declaration order.
+    pub shared: Vec<SharedSlot>,
 }
 
 /// An `effect` registered in a component layout: its entries in the handler

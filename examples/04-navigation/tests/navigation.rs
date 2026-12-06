@@ -1,6 +1,7 @@
 //! The `.vs` shell drives the Rust router: its buttons push and pop, a
 //! system back action asks its `back_requested` first, a deep link resets
-//! the stack, and the inbox keeps its state under every page.
+//! the stack, the inbox keeps its state under every page, and what the
+//! settings page changes reaches the shell and the message pages.
 
 use std::time::Duration;
 
@@ -183,4 +184,32 @@ fn a_deep_link_opens_over_the_inbox_and_the_shell_follows() {
         !back_shows(&app),
         "the link left the settings page off the stack"
     );
+}
+
+#[test]
+fn what_the_settings_change_reaches_the_other_views() {
+    let app = run(&[]);
+    assert!(shows(&app, "Roomy"));
+
+    let compact = [Do::Click("Settings"), Do::Click("Compact")];
+    let app = run(&compact);
+    assert!(
+        shows(&app, "Compact"),
+        "the shell follows the toggle on the settings page"
+    );
+
+    let signed = [
+        Do::Click("Settings"),
+        Do::Click("Sign as Ann"),
+        Do::Click("Message 5"),
+    ];
+    let app = run(&signed);
+    assert!(
+        shows(&app, "— Ann"),
+        "a message page mounted later takes the signature"
+    );
+
+    let unsigned = [Do::Click("Message 5")];
+    let app = run(&unsigned);
+    assert!(shows(&app, "— Sent from Viso"));
 }
