@@ -946,6 +946,40 @@ mod tests {
     }
 
     #[test]
+    fn a_value_written_long_is_offered_written_short() {
+        let mut s = Server::new();
+        let uri = "file:///short.vs";
+        s.handle(&open(
+            uri,
+            "component Short {\n    view {\n        Row { align: Align::center }\n    }\n}\n",
+        ));
+        let (out, _) = s.handle(&req(
+            8,
+            "textDocument/codeAction",
+            range_params(uri, 2, "        Row { align: Al".len() as u32),
+        ));
+        let actions = result(out);
+        let short = actions
+            .as_arr()
+            .unwrap()
+            .iter()
+            .find(|a| {
+                a.get("title").and_then(Json::as_str) == Some("Write `Align::center` as `center`")
+            })
+            .expect("the rewrite");
+        let edits = short
+            .get("edit")
+            .and_then(|e| e.get("changes"))
+            .and_then(|c| c.get(uri))
+            .and_then(Json::as_arr)
+            .unwrap();
+        assert_eq!(
+            edits[0].get("newText").and_then(Json::as_str),
+            Some("center")
+        );
+    }
+
+    #[test]
     fn a_structured_edit_addresses_a_node_by_its_syntax_id() {
         let mut s = Server::new();
         let uri = "file:///loader.vs";

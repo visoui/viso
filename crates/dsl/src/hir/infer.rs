@@ -280,6 +280,12 @@ pub trait TypeEnv {
         let _ = at;
     }
 
+    /// Notes that the source at `at` may be written `text`, which typing
+    /// reads as the same value there.
+    fn note_shorter(&self, at: TextRange, text: String) {
+        let _ = (at, text);
+    }
+
     /// Notes that the call (or trait-object conversion) at `call` reaches the
     /// user callable `symbol`, for the effect and capability checks.
     fn record_call(&self, call: TextRange, symbol: SymbolId) {
@@ -659,12 +665,18 @@ impl<'a> InferCx<'a> {
         if segments.len() == 1 && resolved.is_some() {
             self.check_shorthand_ambiguity(node, head, expected);
         }
+        if segments.len() == 2 && builtin_variant(&segments) == Some("None") {
+            self.note_shorter(node.text_range(), "None");
+        }
         match resolved {
             Some(Resolution::Symbol(id)) if segments.len() >= 2 => {
                 let variants = self.env.enum_variants(id);
                 let is_variant =
                     variants.is_some_and(|vs| vs.iter().any(|v| v.name == segments[1].text()));
                 if is_variant {
+                    if segments.len() == 2 {
+                        self.shorter_variant(node, node.text_range(), id, &segments[1], expected);
+                    }
                     let ty = self.variant_value(id, &segments[1]);
                     return self.generic_variant_value(id, ty, expected, node);
                 }
@@ -733,6 +745,12 @@ impl<'a> InferCx<'a> {
         let head = segments
             .first()
             .and_then(|h| self.refs.get(&h.text_range()).copied());
+        // `Option::Some(v)` is `Some(v)`, `Result::Ok(v)` is `Ok(v)`.
+        if let (Some(callee), [_, _], Some(ctor)) =
+            (&callee, segments.as_slice(), builtin_variant(&segments))
+        {
+            self.note_shorter(callee.syntax().text_range(), ctor);
+        }
 
         if head.is_none() && !segments.is_empty() {
             if segments.len() == 1 && segments[0].text() == "asset" {
@@ -790,6 +808,9 @@ impl<'a> InferCx<'a> {
                 .is_some_and(|vs| vs.iter().any(|v| v.name == segments[1].text()))
             && let Some(ty) = self.assoc_call(&segments[0], &segments[1], &args, expected, node)
         {
+            if let Some(callee) = &callee {
+                self.shorter_assoc(node, callee.syntax(), id, &segments[1], expected);
+            }
             return ty;
         }
         let sig = match (head, segments.len()) {
@@ -809,6 +830,10 @@ impl<'a> InferCx<'a> {
                         .enum_variants(id)
                         .is_some_and(|vs| vs.iter().any(|v| v.name == segments[1].text())) =>
             {
+                if let (Some(callee), 2) = (&callee, n) {
+                    let at = callee.syntax().text_range();
+                    self.shorter_variant(node, at, id, &segments[1], expected);
+                }
                 return match self.variant_value(id, &segments[1]) {
                     Ty::Fn(params, ret) => {
                         self.variant_call(id, (params, *ret), &args, expected, node)
@@ -1111,6 +1136,10 @@ impl<'a> InferCx<'a> {
 
         if matches!(op, Some(SyntaxKind::EqEq | SyntaxKind::Neq)) {
             self.check_comparable(&lty, node.text_range());
+            if let (Some(lhs), Some(rhs)) = (&lhs, &rhs) {
+                self.shorter_compared(rhs, &lty);
+                self.shorter_compared(lhs, &rty);
+            }
         }
         if relational || logical {
             if relational && (lty.is_dimensional() || rty.is_dimensional()) {

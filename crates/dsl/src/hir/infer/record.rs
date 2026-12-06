@@ -299,6 +299,9 @@ impl InferCx<'_> {
         if let Some(Resolution::Symbol(id)) = resolved
             && self.env.record_fields(id).is_some()
         {
+            if let [head] = heads {
+                self.shorter_record(node, head, id, expected);
+            }
             return Some(RecordHead::Record(id));
         }
         if resolved.is_none() && heads.len() == 1 && crate::ast::is_shorthand_site(node) {
@@ -309,7 +312,13 @@ impl InferCx<'_> {
         let id = self.symbol_at(owner.text_range())?;
         let variants = self.env.enum_variants(id)?;
         match variants.iter().position(|v| v.name == last.text()) {
-            Some(index) => Some(RecordHead::Variant(id, index)),
+            Some(index) => {
+                if let [owner, _] = heads {
+                    let at = TextRange::new(owner.text_range().start(), last.text_range().end());
+                    self.shorter_variant(node, at, id, last, expected);
+                }
+                Some(RecordHead::Variant(id, index))
+            }
             None => {
                 let candidates: Vec<(String, TextRange)> = variants
                     .iter()
@@ -323,6 +332,42 @@ impl InferCx<'_> {
                 self.unknown_member(id, last, message, &candidates, &[]);
                 None
             }
+        }
+    }
+
+    /// Notes that the record literal `node`, its head `head` naming the
+    /// record `id`, may leave the name out where `id` is expected.
+    fn shorter_record(
+        &self,
+        node: &SyntaxNode,
+        head: &SyntaxToken,
+        id: SymbolId,
+        expected: Option<&Ty>,
+    ) {
+        let expected = match expected {
+            Some(Ty::Option(inner) | Ty::List(inner)) => Some(inner.as_ref()),
+            ty => ty,
+        };
+        let generic = node
+            .children()
+            .into_iter()
+            .any(|c| c.kind() == SyntaxKind::GenericCallArgs);
+        let brace = node
+            .children_with_tokens()
+            .into_iter()
+            .filter_map(|e| e.as_token().cloned())
+            .find(|t| t.kind() == SyntaxKind::LBrace);
+        let fields = node
+            .children()
+            .into_iter()
+            .any(|c| c.kind() == SyntaxKind::RecordExprField);
+        // `{}` is a block: an empty record keeps its name.
+        if let (Some(Ty::Named(want, _)), false, Some(brace), true) =
+            (expected, generic, brace, fields)
+            && *want == id
+        {
+            let at = TextRange::new(head.text_range().start(), brace.text_range().start());
+            self.note_shorter(at, "");
         }
     }
 
@@ -552,6 +597,7 @@ impl InferCx<'_> {
     /// initializes an `Option<T>` and a `List<T>` (as the one-item list), a
     /// length an `EdgeInsets` as `all` of it, and a `Color` a `Fill`.
     pub(crate) fn infer_promoted(&mut self, value: &Expr, target: &Ty) -> Ty {
+        self.shorter_promoted(value, target);
         let range = value.syntax().text_range();
         if is_fill(target) {
             let mark = self.diagnostics.len();
@@ -628,6 +674,53 @@ impl InferCx<'_> {
         self.forget_promotions(range);
         let _ = self.infer_expr(value, Some(inner));
         target.clone()
+    }
+
+    /// Notes that a value spelled as what a promotion of `target` builds
+    /// (`Some(v)`, `EdgeInsets::all(v)`, `CornerRadius::all(v)`,
+    /// `Sizing::fixed(v)`, `Fill::color(c)`) may be written as `v` alone.
+    fn shorter_promoted(&self, value: &Expr, target: &Ty) {
+        let node = value.syntax();
+        if node.kind() != SyntaxKind::CallExpr {
+            return;
+        }
+        let Some(callee) = node
+            .children()
+            .into_iter()
+            .next()
+            .and_then(crate::ast::PathExpr::cast)
+        else {
+            return;
+        };
+        let segments: Vec<String> = callee.segments().map(|t| t.text()).collect();
+        let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+        let args = super::call_args(node);
+        let [arg] = args.as_slice() else {
+            return;
+        };
+        let inner = match target {
+            Ty::Option(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        let named =
+            |id: SymbolId| matches!(inner, Ty::Named(n, args) if *n == id && args.is_empty());
+        let fits = match segments.as_slice() {
+            ["Some"] | ["Option", "Some"] => {
+                matches!(target, Ty::Option(inner) if !matches!(**inner, Ty::Option(_)))
+            }
+            ["all"] => {
+                named(crate::resolve::prelude::edge_insets_record())
+                    || named(crate::resolve::prelude::corner_radius_record())
+            }
+            ["EdgeInsets", "all"] => named(crate::resolve::prelude::edge_insets_record()),
+            ["CornerRadius", "all"] => named(crate::resolve::prelude::corner_radius_record()),
+            ["fixed"] | ["Sizing", "fixed"] => named(crate::resolve::prelude::sizing_enum()),
+            ["color"] | ["Fill", "color"] => is_fill(inner),
+            _ => false,
+        };
+        if fits {
+            self.note_shorter(node.text_range(), arg.syntax().text().to_string());
+        }
     }
 
     /// [`Self::infer_promoted`] for a value whose type is already known.

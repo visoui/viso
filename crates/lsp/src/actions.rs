@@ -1,6 +1,6 @@
 //! Code actions and structured edits over the protocol: the quick fixes
-//! the compiler's diagnostics carry, the structured edits a cursor position
-//! fully determines, and the `viso/structuredEdit` request an agent sends a
+//! the compiler's diagnostics carry, the rewrites writing a value short, the
+//! structured edits a cursor position fully determines, and the `viso/structuredEdit` request an agent sends a
 //! [`StructuredEdit`] through as JSON.
 //!
 //! Every edit here is checked by [`Document::apply`] before it reaches the
@@ -42,8 +42,9 @@ pub fn origin(module: &[String]) -> Origin {
 }
 
 /// The code actions for `range` of `doc`: each fix of a diagnostic touching
-/// the range whose edits stay in this file, then the structured edits the
-/// declaration under the range's start determines.
+/// the range whose edits stay in this file, each rewrite writing a value the
+/// range touches short, then the structured edits the declaration under the
+/// range's start determines.
 pub fn code_actions(doc: &Document, range: TextRange) -> Vec<CodeAction> {
     let touches =
         |d: &Diagnostic| d.primary.start() <= range.end() && range.start() <= d.primary.end();
@@ -68,6 +69,21 @@ pub fn code_actions(doc: &Document, range: TextRange) -> Vec<CodeAction> {
                 })
         })
         .collect();
+    for edit in doc.shorter() {
+        let at = edit.range;
+        if at.start() <= range.end()
+            && range.start() <= at.end()
+            && doc.rewrite(std::slice::from_ref(edit)).is_ok()
+        {
+            actions.push(CodeAction {
+                title: shorter_title(&doc.source()[at.as_usize()], &edit.replacement),
+                kind: "refactor.rewrite",
+                edits: vec![(at, edit.replacement.clone())],
+                fixes: None,
+                preferred: false,
+            });
+        }
+    }
     for (title, edit) in doc.suggestions_at(range.start()) {
         if let Ok(applied) = doc.apply(&edit) {
             actions.push(CodeAction {
@@ -84,6 +100,19 @@ pub fn code_actions(doc: &Document, range: TextRange) -> Vec<CodeAction> {
         }
     }
     actions
+}
+
+/// The title of the rewrite writing `written` as `short`.
+fn shorter_title(written: &str, short: &str) -> String {
+    let written = written.trim();
+    let shown = |text: &str| !text.contains('\n') && text.len() <= 48;
+    if short.is_empty() && shown(written) {
+        format!("Leave out `{written}`")
+    } else if shown(written) && shown(short) {
+        format!("Write `{written}` as `{short}`")
+    } else {
+        "Write it shorter".to_owned()
+    }
 }
 
 /// The addresses at `offset`: the innermost declaration's Symbol ID and the

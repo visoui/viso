@@ -35,6 +35,7 @@ pub mod native_package;
 pub mod package;
 pub mod resolve;
 pub mod schema;
+pub mod shorten;
 pub mod syntax;
 pub mod view_behavior;
 pub mod view_regions;

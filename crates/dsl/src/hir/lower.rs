@@ -106,6 +106,9 @@ pub struct LoweredPackage {
     pub paints: Vec<ShaderPaint>,
     /// Every asset an `asset("…")` names, by identity, once each.
     pub assets: Vec<crate::assets::AssetUse>,
+    /// Per module, index-parallel to the graph's, each span of source that
+    /// may be written shorter and the shorter text, in source order.
+    pub shorter: Vec<Vec<(TextRange, String)>>,
 }
 
 /// A `fn` marked `@migrate(from: "T")`: hot reload calls it to carry a state
@@ -312,6 +315,13 @@ pub(crate) fn lower_with(
         left.sort_by_key(|d| d.primary.start());
         per_module[env.module].extend(left.into_iter().cloned());
     }
+    let mut shorter = vec![Vec::new(); modules.len()];
+    for env in envs.iter().flatten() {
+        let mut edits = env.shorter.take();
+        edits.sort_by_key(|(at, _)| (at.start(), std::cmp::Reverse(at.end())));
+        edits.dedup();
+        shorter[env.module] = edits;
+    }
     let brushes: Vec<(usize, ShaderPaint)> = envs
         .iter()
         .flatten()
@@ -396,6 +406,7 @@ pub(crate) fn lower_with(
         shaders,
         paints: brushes.into_iter().map(|(_, paint)| paint).collect(),
         assets,
+        shorter,
     }
 }
 
@@ -1873,6 +1884,8 @@ struct ModuleEnv<'p> {
     /// The bare names the resolver left to typing that typing settled, by
     /// their spans.
     settled: RefCell<HashSet<TextRange>>,
+    /// Each span of source typing found it may write shorter, with the text.
+    shorter: RefCell<Vec<(TextRange, String)>>,
 }
 
 impl TypeEnv for ModuleEnv<'_> {
@@ -1885,6 +1898,10 @@ impl TypeEnv for ModuleEnv<'_> {
         if self.scope.deferred.contains_key(&at) {
             self.settled.borrow_mut().insert(at);
         }
+    }
+
+    fn note_shorter(&self, at: TextRange, text: String) {
+        self.shorter.borrow_mut().push((at, text));
     }
 
     fn standard_type(&self, name: &str) -> Option<SymbolId> {
@@ -2183,6 +2200,7 @@ impl<'p> ModuleEnv<'p> {
             assets: RefCell::default(),
             list_writes: RefCell::default(),
             settled: RefCell::default(),
+            shorter: RefCell::default(),
         }
     }
 

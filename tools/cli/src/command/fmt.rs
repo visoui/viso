@@ -3,15 +3,20 @@
 //! `tests/` and the manifest) or the files and directories named — rewriting,
 //! whole and in place, only the files whose text changes. A file that does not
 //! parse is reported and left as it is. `--check` writes nothing and fails on
-//! any file that is not formatted.
+//! any file that is not formatted. `--simplify` first writes each value of the
+//! package's files as short as it reads alike, keeping each change the file
+//! still compiles with.
 
 use std::fs;
 use std::path::Path;
 
 use viso_dsl::format::try_format;
+use viso_dsl::frontend::{Origin, compile_file_for};
+use viso_dsl::shorten::shorten;
 use viso_project::discovery::MANIFEST_NAME;
 use viso_project::format_manifest;
 
+use super::check::{self, Checked};
 use crate::args::FmtArgs;
 use crate::atomic;
 use crate::context::Context;
@@ -55,6 +60,17 @@ pub fn run(ctx: &Context<'_>, args: &FmtArgs, out: &mut Output) -> u8 {
     files.sort();
     files.dedup();
 
+    // The package the shortened files must still compile in, its diagnostics
+    // reported as `viso check` reports them.
+    let package = if args.simplify {
+        match check::load(ctx, out) {
+            Ok(checked) => Some(checked),
+            Err(code) => return code,
+        }
+    } else {
+        None
+    };
+
     let mut tally = Tally::default();
     for (path, error) in &unreadable {
         out.failure(
@@ -65,7 +81,7 @@ pub fn run(ctx: &Context<'_>, args: &FmtArgs, out: &mut Output) -> u8 {
         tally.environment = true;
     }
     for path in &files {
-        file(path, &root, args.check, out, &mut tally);
+        file(path, &root, args.check, package.as_ref(), out, &mut tally);
     }
     tally.report(args.check, out)
 }
@@ -102,7 +118,14 @@ impl Tally {
     }
 }
 
-fn file(path: &Path, root: &Path, check: bool, out: &mut Output, tally: &mut Tally) {
+fn file(
+    path: &Path,
+    root: &Path,
+    check: bool,
+    package: Option<&Checked>,
+    out: &mut Output,
+    tally: &mut Tally,
+) {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) => {
@@ -127,7 +150,8 @@ fn file(path: &Path, root: &Path, check: bool, out: &mut Output, tally: &mut Tal
             }
         }
     } else {
-        match try_format(&text) {
+        let shortened = package.and_then(|package| shortened(package, path, &text));
+        match try_format(shortened.as_deref().unwrap_or(&text)) {
             Ok(formatted) => formatted,
             Err(errors) => {
                 for error in &errors {
@@ -173,6 +197,28 @@ fn file(path: &Path, root: &Path, check: bool, out: &mut Output, tally: &mut Tal
             }
         },
     );
+}
+
+/// `text`, the source of `path`, with each value written as short as it reads
+/// alike; `None` when `path` is not a file of `package`.
+fn shortened(package: &Checked, path: &Path, text: &str) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let file = package
+        .package
+        .files
+        .iter()
+        .find(|file| file.path.canonicalize().is_ok_and(|p| p == canonical))?;
+    let origin = Origin {
+        package: package.name.clone(),
+        module: file.module.clone(),
+        language: package.language(),
+        siblings: package.package.siblings(),
+    };
+    let natives = package.natives();
+    let profile = package.view_profile();
+    Some(shorten(text, |source| {
+        compile_file_for(source, &origin, natives.clone(), profile.clone())
+    }))
 }
 
 /// The 1-based line where `formatted` first differs from `text`.

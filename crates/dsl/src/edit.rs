@@ -319,7 +319,9 @@ pub struct Document {
     decls: Vec<SymbolDecl>,
     /// The libraries it is checked against.
     natives: std::sync::Arc<crate::schema::Natives>,
-    diagnostics: OnceCell<Vec<Diagnostic>>,
+    /// Its diagnostics and the rewrites writing its values short, compiled
+    /// once.
+    compiled: OnceCell<(Vec<Diagnostic>, Vec<TextEdit>)>,
 }
 
 /// An edit's text edits, before they are checked, and where in the edited
@@ -387,7 +389,7 @@ impl Document {
             root,
             decls,
             natives,
-            diagnostics: OnceCell::new(),
+            compiled: OnceCell::new(),
         }
     }
 
@@ -398,9 +400,35 @@ impl Document {
 
     /// Every diagnostic of the file, of every stage, compiled once.
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        self.diagnostics.get_or_init(|| {
-            compile_file_in(&self.source, &self.origin, self.natives.clone()).diagnostics
+        &self.compiled().0
+    }
+
+    /// The rewrites that write a value of the file as short as it reads
+    /// alike (`center` for `Align::center`), in source order; they may nest.
+    pub fn shorter(&self) -> &[TextEdit] {
+        &self.compiled().1
+    }
+
+    fn compiled(&self) -> &(Vec<Diagnostic>, Vec<TextEdit>) {
+        self.compiled.get_or_init(|| {
+            let compiled = compile_file_in(&self.source, &self.origin, self.natives.clone());
+            (compiled.diagnostics, compiled.shorter)
         })
+    }
+
+    /// The source with `edits` (in source order, disjoint) applied, unless
+    /// that adds an error.
+    pub fn rewrite(&self, edits: &[TextEdit]) -> Result<String, EditError> {
+        let edited = Document::new_in(
+            splice(&self.source, edits),
+            &self.origin,
+            self.natives.clone(),
+        );
+        let introduced = introduced(self.diagnostics(), edited.diagnostics());
+        if !introduced.is_empty() {
+            return Err(EditError::Rejected(introduced));
+        }
+        Ok(edited.source)
     }
 
     /// The symbol of the declaration at `path`, outermost first, e.g.

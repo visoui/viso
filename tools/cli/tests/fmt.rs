@@ -1,5 +1,6 @@
 //! `viso fmt` end to end: rewrites what changes and nothing else, `--check`
-//! writes nothing and fails, and a file that does not parse is left alone.
+//! writes nothing and fails, a file that does not parse is left alone, and
+//! `--simplify` writes values short.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -94,4 +95,25 @@ fn a_missing_file_is_an_environment_failure() {
     let out = viso(&root, &["fmt", "src/nope.vs"]);
     assert_eq!(out.status.code(), Some(3));
     assert!(text(&out.stderr).starts_with("error[ENV_SOURCE_UNREADABLE]"));
+}
+
+#[test]
+fn simplify_writes_values_short_and_the_package_still_compiles() {
+    let root = project("simplify");
+    fs::write(
+        root.join("src/app.vs"),
+        "component App {\n    view {\n        Row {\n            align: Align::center\n            \
+         border: Border { width: 1dp, color: #000000 }\n            Text(\"hi\") { font_weight: \
+         FontWeight::semibold }\n        }\n    }\n}\n",
+    )
+    .unwrap();
+    let out = viso(&root, &["fmt", "--simplify"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        fs::read_to_string(root.join("src/app.vs")).unwrap(),
+        "component App {\n    view {\n        Row {\n            align: center\n            \
+         border: { width: 1dp, color: #000000 }\n            Text(\"hi\") { font_weight: semibold \
+         }\n        }\n    }\n}\n"
+    );
+    assert_eq!(viso(&root, &["check"]).status.code(), Some(0));
 }

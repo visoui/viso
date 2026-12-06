@@ -517,6 +517,10 @@ pub struct FmtArgs {
     /// Write nothing; fail when a file is not formatted.
     #[arg(long)]
     pub check: bool,
+    /// First write each value short (`center` for `Align::center`), keeping
+    /// what the file still compiles with.
+    #[arg(long)]
+    pub simplify: bool,
 }
 
 /// What `viso update` does.

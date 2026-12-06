@@ -1096,13 +1096,15 @@ Examples:
   viso fmt             # format the project's sources
   viso fmt src/app.vs  # one file
   viso fmt --check     # fail on an unformatted file, writing nothing
+  viso fmt --simplify  # write each value short first: `center` for `Align::center`
 
 Arguments:
   [PATH]...  The files and directories to format: the project's `src/` and `tests/` when none is named
 
 Options:
-      --check  Write nothing; fail when a file is not formatted
-  -h, --help   Print help
+      --check     Write nothing; fail when a file is not formatted
+      --simplify  First write each value short (`center` for `Align::center`), keeping what the file still compiles with
+  -h, --help      Print help
 
 Global options:
       --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
@@ -1117,7 +1119,8 @@ Global options:
       --target-dir <PATH>  Put build output under PATH instead of `target/`
 
 Notes:
-  A file that does not parse is reported and left as it is. Rust is `cargo fmt`'s.
+  A file that does not parse is reported and left as it is. `--simplify` keeps a
+  shorter value only where the file compiles with it as it did. Rust is `cargo fmt`'s.
 
 $ viso check --help
 Check the project's `.vs` sources and `Viso.toml` without building

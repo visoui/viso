@@ -40,6 +40,96 @@ impl InferCx<'_> {
         Some((ty, id, index))
     }
 
+    /// Notes that the source at `at` may be written `text`.
+    pub(super) fn note_shorter(&self, at: crate::syntax::TextRange, text: impl Into<String>) {
+        self.env.note_shorter(at, text.into());
+    }
+
+    /// Notes that the qualified variant at `at` (`Align::center`, the callee
+    /// of `Track::fr(1.0)`, the head of `Sizing::fill { .. }`) of the value
+    /// `site`, a variant of the enum `owner`, may be written as its bare
+    /// `variant` where `owner` is expected.
+    pub(super) fn shorter_variant(
+        &self,
+        site: &SyntaxNode,
+        at: crate::syntax::TextRange,
+        owner: SymbolId,
+        variant: &SyntaxToken,
+        expected: Option<&Ty>,
+    ) {
+        let parenthesized = site
+            .parent()
+            .is_some_and(|p| p.kind() == SyntaxKind::ParenExpr);
+        if !parenthesized
+            && self
+                .expected_enum(expected)
+                .is_some_and(|(_, id)| id == owner)
+        {
+            self.note_shorter(at, variant.text());
+        }
+    }
+
+    /// Notes that `value`, a qualified variant (`Tone::loud`, `Tone::of(1)`)
+    /// compared with a value of type `other`, may be written bare where
+    /// `other` is its enum.
+    pub(super) fn shorter_compared(&self, value: &Expr, other: &Ty) {
+        let node = value.syntax();
+        let path = match node.kind() {
+            SyntaxKind::PathExpr => node.clone(),
+            SyntaxKind::CallExpr => match node.children().into_iter().next() {
+                Some(callee) => callee,
+                None => return,
+            },
+            _ => return,
+        };
+        let Some(path_expr) = crate::ast::PathExpr::cast(path.clone()) else {
+            return;
+        };
+        let segments: Vec<SyntaxToken> = path_expr.segments().collect();
+        let [owner, variant] = segments.as_slice() else {
+            return;
+        };
+        let Some(crate::resolve::Resolution::Symbol(id)) = self.refs.get(&owner.text_range())
+        else {
+            return;
+        };
+        let is_variant = self
+            .env
+            .enum_variants(*id)
+            .is_some_and(|vs| vs.iter().any(|v| v.name == variant.text()));
+        if is_variant {
+            self.shorter_variant(node, path.text_range(), *id, variant, Some(other));
+        }
+    }
+
+    /// Notes that the callee `path` (`EdgeInsets::axes`) of the call `node`
+    /// to an associated function `name` of `owner` may be written `axes`
+    /// where `owner` is expected. A constructor named `new` keeps its type.
+    pub(super) fn shorter_assoc(
+        &self,
+        node: &SyntaxNode,
+        path: &SyntaxNode,
+        owner: SymbolId,
+        name: &SyntaxToken,
+        expected: Option<&Ty>,
+    ) {
+        let expected_owner = match expected {
+            Some(Ty::Option(inner)) => inner.as_ref(),
+            Some(ty) => ty,
+            None => return,
+        };
+        let parenthesized = node
+            .parent()
+            .is_some_and(|p| p.kind() == SyntaxKind::ParenExpr);
+        if name.text() != "new"
+            && !parenthesized
+            && matches!(expected_owner, Ty::Named(id, _) if *id == owner)
+            && self.expected_assoc(name, expected).is_some()
+        {
+            self.note_shorter(path.text_range(), name.text());
+        }
+    }
+
     /// The record the literal without a type name at `at` builds.
     pub(crate) fn anonymous_record(&self, at: crate::syntax::TextRange) -> Option<SymbolId> {
         self.anonymous.get(&at).copied()

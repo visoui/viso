@@ -356,6 +356,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
                 "viso fmt --check",
                 "fail on an unformatted file, writing nothing",
             ),
+            (
+                "viso fmt --simplify",
+                "write each value short first: `center` for `Align::center`",
+            ),
         ],
     ),
     (
@@ -983,7 +987,8 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "fmt",
-        "A file that does not parse is reported and left as it is. Rust is `cargo fmt`'s.",
+        "A file that does not parse is reported and left as it is. `--simplify` keeps a\n\
+         shorter value only where the file compiles with it as it did. Rust is `cargo fmt`'s.",
     ),
     (
         "game",

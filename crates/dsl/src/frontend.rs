@@ -25,7 +25,7 @@ use crate::ast::{
     AstNode, CompilationUnit, ComponentDecl, Expr, Item, LiteralExpr, Member, UnaryExpr,
 };
 use crate::behavior::{Program, hidden_state, inline_instances};
-use crate::diag::{Diagnostic, Severity};
+use crate::diag::{Diagnostic, Severity, TextEdit};
 use crate::hir::style::{StyleBook, StyleBooks};
 use crate::hir::{
     CheckedShader, ConstValue, DerivedReads, HirComponent, Migrator, ShaderPaint, SourceSet,
@@ -269,6 +269,11 @@ pub struct Compiled {
     /// The native libraries its native paths resolved against, which its
     /// behavior links to.
     pub natives: Arc<Natives>,
+    /// Each value of the source written longer than it needs to be, as the
+    /// edit that writes it shorter: a qualified variant, a record's or an
+    /// associated function's type name, or what a promotion builds. Edits
+    /// may nest; each alone types as before.
+    pub shorter: Vec<TextEdit>,
 }
 
 /// A module of the package a compiled source imports.
@@ -569,6 +574,13 @@ fn compile_unit(
         profile,
         &prelude,
     );
+    let shorter: Vec<TextEdit> = lowered
+        .shorter
+        .get(index.as_usize())
+        .into_iter()
+        .flatten()
+        .map(|(at, text)| TextEdit::new(*at, text.clone()))
+        .collect();
     let mut behavior = lowered.behavior;
     let shaders = lowered.shaders;
     let paints = lowered.paints;
@@ -620,6 +632,7 @@ fn compile_unit(
     let empty = |diagnostics, behavior, shaders| {
         let mut compiled = Compiled::empty(diagnostics, behavior, shaders);
         compiled.imported = imported.clone();
+        compiled.shorter = shorter.clone();
         compiled
     };
     let Some(decl) = mounted_component(&cu, source, mount, &mut diagnostics) else {
@@ -756,6 +769,7 @@ fn compile_unit(
         base: TextSize::ZERO,
         imported,
         natives,
+        shorter,
     }
 }
 
@@ -1160,6 +1174,7 @@ impl Compiled {
             base: TextSize::ZERO,
             imported: Vec::new(),
             natives: Natives::standard(),
+            shorter: Vec::new(),
         }
     }
 }
