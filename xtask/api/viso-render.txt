@@ -497,6 +497,7 @@ impl ModelAsset :: pub fn bytes(&self) -> u64
 impl ModelAsset :: pub fn decode( bytes: &[u8], resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>, ) -> Result<ModelAsset, ModelError>
 impl ModelAsset :: pub fn decode_embedded(bytes: &[u8]) -> Result<ModelAsset, ModelError>
 impl ModelAsset :: pub fn decode_linked( bytes: &[u8], resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>, ) -> Option<Result<ModelAsset, ModelError>>
+impl ModelAsset :: pub fn decode_rig(bytes: &[u8]) -> Result<ModelRig, ModelError>
 impl ModelAsset :: pub fn link()
 impl ModelAsset :: pub fn stand_in(&self, detail: f32) -> Option<SceneMesh>
 impl ModelAsset :: pub fn to_glb(&self) -> Vec<u8>

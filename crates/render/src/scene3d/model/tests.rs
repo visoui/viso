@@ -133,6 +133,14 @@ fn a_glb_reads_its_mesh_material_and_hierarchy() {
 }
 
 #[test]
+fn a_rig_read_without_the_images_is_the_rig_the_whole_model_has() {
+    let model = ModelAsset::decode_embedded(&spinner()).unwrap();
+    let rig = ModelAsset::decode_rig(&spinner()).unwrap();
+    assert_eq!(rig, *model.rig);
+    assert!(ModelAsset::decode_rig(b"not a model").is_err());
+}
+
+#[test]
 fn an_animation_turns_its_node_and_the_pose_composes_down_the_tree() {
     let model = ModelAsset::decode_embedded(&spinner()).unwrap();
     let rig = &model.rig;

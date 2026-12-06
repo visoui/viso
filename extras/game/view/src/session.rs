@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use viso_behavior::aot::NativeCode;
 use viso_behavior::input::{InputAxis, Key as GameKey, PadStick};
-use viso_behavior::native::{Natives, Services};
+use viso_behavior::native::{ModelRef, Natives, Services};
 use viso_behavior::persist::Persist;
 use viso_behavior::{Module, Value, Vm};
 use viso_dev_protocol::wire::{MAX_RECORD_TICKS, RecordSpan, SessionRefusal, SessionTier};
@@ -46,6 +46,7 @@ use viso_ui::input::{
     Force, GamepadEvent, GamepadId, GamepadState, Haptic, HapticSpot, Key, Rumble,
 };
 use viso_ui::resource::{AssetFormat, AssetKind, ResourceId};
+use viso_ui::scene3d::model::{ModelAsset, ModelRig};
 use viso_ui::{
     Asset, AssetBytes, AssetSource, FrameClient, NodeId, NodeStore, StateId, StateStore, StateValue,
 };
@@ -525,6 +526,40 @@ impl GameSession {
             }
         }
         self.give_sounds();
+        self.give_rigs();
+    }
+
+    /// Registers the rig of each model asset the view ships with the game,
+    /// so a clip played on an entity drawn as one, a ragdoll and a node's
+    /// place sample the model the view draws.
+    fn give_rigs(&mut self) {
+        let model = |bytes: &AssetBytes| {
+            AssetFormat::sniff(bytes).map(AssetFormat::kind) == Some(AssetKind::Model)
+        };
+        let rigs: Vec<(ModelRef, Arc<ModelRig>)> = self
+            .assets
+            .iter()
+            .filter(|(_, bytes)| model(bytes))
+            .filter_map(|(id, bytes)| {
+                let rig = ModelAsset::decode_rig(bytes).ok()?;
+                Some((ModelRef(id.0), Arc::new(rig)))
+            })
+            .collect();
+        if rigs.is_empty() {
+            return;
+        }
+        let register = |game: &Scheduler, rigs: &[(ModelRef, Arc<ModelRig>)]| {
+            for (asset, rig) in rigs {
+                game.world().register_rig(*asset, Arc::clone(rig));
+            }
+        };
+        match &mut self.game {
+            Game::Inline(game) => register(game, &rigs),
+            Game::Thread(threaded) => {
+                register(threaded.sim.presenter(), &rigs);
+                threaded.sim.run(move |game| register(game, &rigs));
+            }
+        }
     }
 
     /// Decodes the sound assets the view ships (WAV, MP3, FLAC and Ogg

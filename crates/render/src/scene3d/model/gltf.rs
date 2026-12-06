@@ -60,10 +60,9 @@ const GLB_MAGIC: u32 = 0x4654_6c67;
 const CHUNK_JSON: u32 = 0x4e4f_534a;
 const CHUNK_BIN: u32 = 0x004e_4942;
 
-pub(super) fn decode(
-    bytes: &[u8],
-    resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
-) -> Result<ModelAsset, ModelError> {
+/// The JSON of `bytes` and its binary chunk, once the file is glTF 2.x
+/// requiring only extensions this reader honours.
+fn document(bytes: &[u8]) -> Result<(JsonValue, Option<&[u8]>), ModelError> {
     let (json, bin) = container(bytes)?;
     let root = JsonValue::parse(json).map_err(|e| ModelError(format!("glTF JSON: {e}")))?;
     let version = root
@@ -80,6 +79,14 @@ pub(super) fn decode(
             return err(format!("the model requires extension `{name}`"));
         }
     }
+    Ok((root, bin))
+}
+
+pub(super) fn decode(
+    bytes: &[u8],
+    resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<ModelAsset, ModelError> {
+    let (root, bin) = document(bytes)?;
     let buffers = buffers(&root, bin, resolve)?;
     let doc = Doc {
         root: &root,
@@ -139,15 +146,50 @@ pub(super) fn decode(
             }
         }
     }
+    let (rig, lights) = rig(&doc, &mut meshes, &sources)?;
+    Ok(ModelAsset {
+        rig: Arc::new(rig),
+        meshes,
+        materials,
+        textures,
+        images,
+        lights,
+        far: None,
+    })
+}
+
+/// The rig of the model in `bytes`, a `.glb` or a `.gltf` with its buffers
+/// in data URIs: what [`decode`] gives it, without reading its images.
+pub(super) fn decode_rig(bytes: &[u8]) -> Result<ModelRig, ModelError> {
+    let (root, bin) = document(bytes)?;
+    let buffers = buffers(&root, bin, &mut |_| None)?;
+    let doc = Doc {
+        root: &root,
+        buffers,
+        views: views(&root)?,
+    };
+    let textures = doc.textures(array(&root, "images").len());
+    let materials = doc.materials(textures.len())?;
+    let (mut meshes, sources) = doc.meshes(materials.len())?;
+    Ok(rig(&doc, &mut meshes, &sources)?.0)
+}
+
+/// The nodes, skins, animations and morphs of `doc` drawing `meshes`, with
+/// its lights; the meshes only a let-go level drew are dropped.
+fn rig(
+    doc: &Doc<'_>,
+    meshes: &mut Vec<ModelMesh>,
+    sources: &[Vec<usize>],
+) -> Result<(ModelRig, Vec<ModelLight>), ModelError> {
     let (nodes, roots, order) = doc.nodes(meshes.len())?;
-    let levels = doc.lods(&mut meshes, &sources, &nodes);
+    let levels = doc.lods(meshes, sources, &nodes);
     let mut skins = doc.skins(nodes.len())?;
     for (s, skin) in skins.iter_mut().enumerate() {
-        skin.reach = reach(skin, s as u32, &nodes, &meshes);
+        skin.reach = reach(skin, s as u32, &nodes, meshes);
     }
     let animations = doc.animations(nodes.len())?;
-    let lights = doc.lights()?;
-    let morphs = doc.morphs(&nodes, &meshes);
+    let mut lights = doc.lights()?;
+    let morphs = doc.morphs(&nodes, meshes);
     let mut rig = ModelRig {
         nodes,
         roots,
@@ -157,8 +199,7 @@ pub(super) fn decode(
         mesh_bounds: Vec::new(),
         morphs,
     };
-    let mut lights = lights;
-    let_go_of_levels(&levels, &mut rig, &mut meshes, &mut lights);
+    let_go_of_levels(&levels, &mut rig, meshes, &mut lights);
     rig.mesh_bounds = meshes
         .iter()
         .map(|m| {
@@ -172,15 +213,7 @@ pub(super) fn decode(
                 })
         })
         .collect();
-    Ok(ModelAsset {
-        rig: Arc::new(rig),
-        meshes,
-        materials,
-        textures,
-        images,
-        lights,
-        far: None,
-    })
+    Ok((rig, lights))
 }
 
 /// The JSON text and the binary chunk of `bytes`.

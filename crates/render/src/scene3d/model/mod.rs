@@ -145,6 +145,17 @@ impl ModelAsset {
         gltf::decode(bytes, &mut |_| None)
     }
 
+    /// The rig of the model in `bytes`, which needs nothing beyond itself,
+    /// without decoding its images: the nodes, skins and clips a simulation
+    /// plays and tests hits against, the same as [`decode`](Self::decode)'s.
+    ///
+    /// # Errors
+    ///
+    /// As [`decode_embedded`](Self::decode_embedded).
+    pub fn decode_rig(bytes: &[u8]) -> Result<ModelRig, ModelError> {
+        gltf::decode_rig(bytes)
+    }
+
     /// Links the decoder [`decode_linked`](Self::decode_linked) uses. Called
     /// by what draws models, so only an app that can draw one links it.
     pub fn link() {

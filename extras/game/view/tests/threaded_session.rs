@@ -224,3 +224,20 @@ fn a_threaded_game_dropped_without_a_suspend_keeps_its_last_writes() {
     again.suspend();
     viso_view::install_persistence(None);
 }
+
+#[test]
+fn the_models_a_view_ships_give_the_game_their_rigs() {
+    let model = viso::ui::resource::ResourceId::of("models/crate.glb");
+    let bytes = viso::ui::AssetBytes::Static(include_bytes!("../assets/models/crate.glb"));
+    for executor in [SessionExecutor::Inline, SessionExecutor::Thread] {
+        set_session_executor(Some(executor));
+        let mut game = GameSession::start(persisting(), None).expect("starts");
+        let asset = viso_behavior::native::ModelRef(model.0);
+        assert!(game.with(move |game| game.world().rig(asset).is_none()));
+        game.set_assets([(model, bytes.clone())]);
+        // The simulation samples the rig the view draws, and the frame's
+        // copy of the world answers from it too.
+        assert!(game.with(move |game| game.world().rig(asset).is_some()));
+        assert!(game.scheduler().world().rig(asset).is_some());
+    }
+}
