@@ -13,15 +13,15 @@ export component FocusPage {
 
     view {
         Page {
-            page: Route::focus
+            page: focus
             KeyShortcut {
-                chord: KeyChord { key: Key::char('s'), primary: true }
-                scope: ShortcutScope::window
+                chord: { key: char('s'), primary: true }
+                scope: window
                 on triggered { saves += 1 }
             }
             KeyShortcut {
-                chord: KeyChord { key: Key::char('k'), primary: true }
-                scope: ShortcutScope::window
+                chord: { key: char('k'), primary: true }
+                scope: window
                 on triggered { finds += 1; search.focus() }
             }
             Sample {
@@ -30,7 +30,7 @@ export component FocusPage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     Button("One") { styles: [Outlined] }
                     Button("Two") { styles: [Outlined] }
                     SegmentedControl {
@@ -50,7 +50,7 @@ export component FocusPage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     TextInput { width: 200dp; styles: [Field]; placeholder: "Email"; semantics.label: "Email"; bind value <=> first; on submitted { password.focus() } }
                     node password: TextInput { width: 200dp; styles: [Field]; placeholder: "Password"; secure: true; semantics.label: "Password"; bind value <=> second }
                     Button("Focus the email") { styles: [Tonal]; on click { email_again.focus() } }
@@ -67,7 +67,7 @@ export component FocusPage {
                         gap: 10dp
                         padding: 12dp
                         corner_radius: 12dp
-                        border: Border { width: 2dp, color: if trapped { theme.colors.primary } else { theme.colors.outline } }
+                        border: { width: 2dp, color: if trapped { theme.colors.primary } else { theme.colors.outline } }
                         Button("Inside 1") { styles: [Outlined] }
                         Button("Inside 2") { styles: [Outlined] }
                         Button("Inside 3") { styles: [Outlined] }
@@ -80,7 +80,7 @@ export component FocusPage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     Readout { label: "primary+S"; value: "{saves}" }
                     Readout { label: "primary+K"; value: "{finds}" }
                     node search: SearchField { width: 220dp; placeholder: "primary+K lands here"; label: "Search" }

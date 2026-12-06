@@ -7,7 +7,7 @@ import kit::{FullPage, Sample, Note}
 export component FileTreePage {
     view {
         FullPage {
-            page: Route::file_tree
+            page: file_tree
             Sample {
                 title: "A project"
                 caption: "Click a folder's arrow or press Right and Left to expand and collapse it; Up and Down move the selection, Home and End to the ends, typing jumps to a name. The rows are virtual, so a tree of thousands scrolls."

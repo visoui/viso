@@ -53,7 +53,7 @@ export component Lists {
                 Row {
                     width: fill
                     gap: 8dp
-                    align: Align::center
+                    align: center
                     Text(name) { width: fill }
                     Button("Remove") { semantics.label: "Remove " + name; on click { remove(name) } }
                 }
@@ -69,8 +69,8 @@ export component Lists {
                     Row {
                         width: fill
                         height: 40dp
-                        padding: EdgeInsets { start: 12dp, end: 12dp, top: 0dp, bottom: 0dp }
-                        align: Align::center
+                        padding: { start: 12dp, end: 12dp, top: 0dp, bottom: 0dp }
+                        align: center
                         Text("Row {i}")
                     }
                 }

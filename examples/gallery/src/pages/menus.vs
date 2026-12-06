@@ -9,7 +9,7 @@ export component MenusPage {
 
     view {
         Page {
-            page: Route::menus
+            page: menus
             Readout { label: "last picked"; value: picked }
             Sample {
                 title: "Menu button"

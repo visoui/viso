@@ -23,22 +23,22 @@ export component App {
 
     action add() {
         match clean_title(draft) {
-            Option::Some(title) => {
+            Some(title) => {
                 let mut out = items
-                out.push(Task { id: next, title: title })
+                out.push({ id: next, title: title })
                 items = out
                 next += 1
                 draft = ""
                 missing = false
             }
-            Option::None => { missing = true }
+            None => { missing = true }
         }
     }
 
     action toggle(id: I64, done: Bool) {
         let mut out: List<Task> = []
         for item in items {
-            if item.id == id { out.push(Task { id: item.id, title: item.title, done: done }) } else { out.push(item) }
+            if item.id == id { out.push({ id: item.id, title: item.title, done: done }) } else { out.push(item) }
         }
         items = out
     }
@@ -47,7 +47,7 @@ export component App {
         Column {
             width: fill
             height: fill
-            align: Align::center
+            align: center
             background: theme.colors.background
             Column {
                 width: fill
@@ -61,7 +61,7 @@ export component App {
                 Row {
                     width: fill
                     gap: 8dp
-                    align: Align::center
+                    align: center
                     TextInput {
                         width: fill
                         styles: [Field]
@@ -80,7 +80,7 @@ export component App {
                     Text(tr("app.empty")) {
                         font_size: 13sp
                         color: theme.colors.error
-                        semantics.live: LiveRegion::polite
+                        semantics.live: polite
                     }
                 }
                 for item in items key item.id {
@@ -103,8 +103,8 @@ style Primary for Button {
     background: theme.colors.primary
     color: theme.colors.on_primary
     corner_radius: 10dp
-    padding: EdgeInsets { start: 20dp, end: 20dp, top: 10dp, bottom: 10dp }
-    font_weight: FontWeight::semibold
+    padding: { start: 20dp, end: 20dp, top: 10dp, bottom: 10dp }
+    font_weight: semibold
 
     when hover {
         background: theme.colors.primary_hover
@@ -119,13 +119,13 @@ style Primary for Button {
 style Field for TextInput {
     background: theme.colors.background
     corner_radius: 8dp
-    padding: EdgeInsets { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp }
-    border: Border { width: 1dp, color: theme.colors.outline }
+    padding: { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp }
+    border: { width: 1dp, color: theme.colors.outline }
 
     when focused {
-        border: Border { width: 2dp, color: theme.colors.primary }
+        border: { width: 2dp, color: theme.colors.primary }
     }
     when invalid {
-        border: Border { width: 2dp, color: theme.colors.error }
+        border: { width: 2dp, color: theme.colors.error }
     }
 }

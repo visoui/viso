@@ -17,7 +17,7 @@ import settings::{Settings}
 import kit::{Notice}
 
 fn sections() -> List<Section> {
-    [Section::recipes, Section::shopping, Section::planner, Section::timers, Section::settings]
+    [recipes, shopping, planner, timers, settings]
 }
 
 fn icon(section: Section) -> SvgAsset {
@@ -40,31 +40,31 @@ component NavItem {
 
     view {
         Flex {
-            axis: if stacked { Axis::column } else { Axis::row }
+            axis: if stacked { column } else { row }
             width: fill
             gap: if stacked { 2dp } else { 10dp }
             padding: if stacked { 6dp } else { 10dp }
-            align: Align::center
-            justify: if stacked { Justify::center } else { Justify::start }
+            align: center
+            justify: if stacked { center } else { start }
             corner_radius: 10dp
             background: if current { theme.colors.primary } else { #00000000 }
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::tab
+            cursor: pointer
+            semantics.role: tab
             semantics.label: tr(section_key(section))
             on click { emit chosen(section) }
             Svg(icon(section)) {
                 width: 20dp
                 height: 20dp
-                tint: Option::Some(if current { theme.colors.on_primary } else { theme.colors.on_surface })
+                tint: if current { theme.colors.on_primary } else { theme.colors.on_surface }
             }
             Text(tr(section_key(section))) {
-                width: if stacked { Sizing::fit } else { Sizing::fill }
+                width: if stacked { fit } else { fill }
                 font_size: if stacked { 11sp } else { 14sp }
                 color: if current { theme.colors.on_primary } else { theme.colors.on_surface }
             }
             if !stacked && count > 0 {
-                Badge { count: Option::Some(count as I32) }
+                Badge { count: count as I32 }
             }
         }
     }
@@ -152,7 +152,7 @@ export component Larder {
         let mut added = 0
         for item in items {
             if !listed(shopping, item.name) {
-                shopping.push(ShoppingItem { id: next_item, name: item.name, aisle: item.aisle })
+                shopping.push({ id: next_item, name: item.name, aisle: item.aisle })
                 next_item += 1
                 added += 1
             }
@@ -161,14 +161,14 @@ export component Larder {
     }
 
     action add_item(name: String, aisle: Aisle, note: String) {
-        shopping.push(ShoppingItem { id: next_item, name: name, aisle: aisle, note: note })
+        shopping.push({ id: next_item, name: name, aisle: aisle, note: note })
         next_item += 1
     }
 
     action mark(id: I64, bought: Bool) {
         let mut out: List<ShoppingItem> = []
         for item in shopping {
-            if item.id == id { out.push(ShoppingItem { bought: bought, ..item }) } else { out.push(item) }
+            if item.id == id { out.push({ bought: bought, ..item }) } else { out.push(item) }
         }
         shopping = out
     }
@@ -183,7 +183,7 @@ export component Larder {
 
     action plan_meal(day: Weekday, course: Course, recipe: I64) {
         plan.retain(|meal| !(meal.day == day && meal.course == course))
-        plan.push(PlannedMeal { day: day, course: course, recipe: recipe })
+        plan.push({ day: day, course: course, recipe: recipe })
     }
 
     action unplan(day: Weekday, course: Course) {
@@ -191,7 +191,7 @@ export component Larder {
     }
 
     action plan_tonight(id: I64) {
-        plan_meal(Weekday::friday, Course::dinner, id)
+        plan_meal(friday, dinner, id)
         show(tr("notice.planned"))
     }
 
@@ -199,17 +199,17 @@ export component Larder {
         let mut items: List<Ingredient> = []
         for meal in plan {
             match find_recipe(recipes, meal.recipe) {
-                Option::Some(recipe) => {
+                Some(recipe) => {
                     for item in recipe.ingredients { items.push(item) }
                 }
-                Option::None => {}
+                None => {}
             }
         }
         shop(items)
     }
 
     action add_timer(label: String, minutes: I64) {
-        timers.push(KitchenTimer { id: next_timer, label: label, total: minutes * 60, left: minutes * 60 })
+        timers.push({ id: next_timer, label: label, total: minutes * 60, left: minutes * 60 })
         next_timer += 1
     }
 
@@ -225,7 +225,7 @@ export component Larder {
             if timer.running && timer.left > 0 {
                 let left = timer.left - 1
                 if left == 0 { rang = true }
-                out.push(KitchenTimer { left: left, ..timer })
+                out.push({ left: left, ..timer })
             } else {
                 out.push(timer)
             }
@@ -237,7 +237,7 @@ export component Larder {
     action set_running(id: I64, running: Bool) {
         let mut out: List<KitchenTimer> = []
         for timer in timers {
-            if timer.id == id { out.push(KitchenTimer { running: running, ..timer }) } else { out.push(timer) }
+            if timer.id == id { out.push({ running: running, ..timer }) } else { out.push(timer) }
         }
         timers = out
     }
@@ -246,7 +246,7 @@ export component Larder {
         let mut out: List<KitchenTimer> = []
         for timer in timers {
             if timer.id == id {
-                out.push(KitchenTimer { left: timer.total, running: true, ..timer })
+                out.push({ left: timer.total, running: true, ..timer })
             } else {
                 out.push(timer)
             }
@@ -272,25 +272,25 @@ export component Larder {
             height: fill
             background: theme.colors.background
             Flex {
-                axis: if wide(env.size_class) { Axis::row } else { Axis::column }
+                axis: if wide(env.size_class) { row } else { column }
                 width: fill
                 height: fill
                 Column {
                     visible: wide(env.size_class)
                     width: 232dp
                     height: fill
-                    padding: EdgeInsets { start: 16dp, end: 16dp, top: 28dp, bottom: 16dp }
+                    padding: { start: 16dp, end: 16dp, top: 28dp, bottom: 16dp }
                     gap: 4dp
                     background: theme.colors.surface
-                    border: Border { width: 1dp, color: theme.colors.outline }
-                    semantics.role: Role::navigation
-                    Text(tr("app.name")) { font_size: 22sp; font_weight: FontWeight::bold }
+                    border: { width: 1dp, color: theme.colors.outline }
+                    semantics.role: navigation
+                    Text(tr("app.name")) { font_size: 22sp; font_weight: bold }
                     Text(tr("app.tagline")) {
                         font_size: 12sp
                         color: theme.colors.muted
                         soft_wrap: true
                         width: fill
-                        margin: EdgeInsets { bottom: 16dp }
+                        margin: { bottom: 16dp }
                     }
                     for s in sections() key s {
                         NavItem {
@@ -305,9 +305,9 @@ export component Larder {
                     width: fill
                     height: fill
                     padding: if wide(env.size_class) {
-                        EdgeInsets { start: 28dp, end: 28dp, top: 20dp }
+                        { start: 28dp, end: 28dp, top: 20dp }
                     } else {
-                        EdgeInsets { start: 16dp, end: 16dp, top: 12dp }
+                        { start: 16dp, end: 16dp, top: 12dp }
                     }
                     match section {
                         Section::recipes => {
@@ -325,7 +325,7 @@ export component Larder {
                                     on writing { page = 2 }
                                 }
                                 match find_recipe(recipes, opened) {
-                                    Option::Some(recipe) => {
+                                    Some(recipe) => {
                                         RecipeDetail {
                                             recipe: recipe
                                             measures: prefs.measures
@@ -337,7 +337,7 @@ export component Larder {
                                             on planned({ id }) { plan_tonight(id) }
                                         }
                                     }
-                                    Option::None => {
+                                    None => {
                                         Column {}
                                     }
                                 }
@@ -395,8 +395,8 @@ export component Larder {
                     padding: 6dp
                     gap: 4dp
                     background: theme.colors.surface
-                    border: Border { width: 1dp, color: theme.colors.outline }
-                    semantics.role: Role::tab_list
+                    border: { width: 1dp, color: theme.colors.outline }
+                    semantics.role: tab_list
                     for s in sections() key s {
                         NavItem {
                             section: s
@@ -409,11 +409,11 @@ export component Larder {
             }
             Toast {
                 open: showing
-                content_align: Alignment2D::top
+                content_align: top
                 SafeArea {
-                    width: Sizing::fit
+                    width: fit
                     Column {
-                        width: Sizing::fit
+                        width: fit
                         padding: 12dp
                         Notice {
                             message: notice
@@ -428,7 +428,7 @@ export component Larder {
 
 // Whether a window of class `c` has room for a sidebar beside the page.
 fn wide(c: SizeClass) -> Bool {
-    c == SizeClass::Expanded
+    c == Expanded
 }
 
 fn listed(items: List<ShoppingItem>, name: String) -> Bool {

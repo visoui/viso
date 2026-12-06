@@ -14,12 +14,12 @@ enum NameIssue {
 
 fn name_issue(name: String, items: List<ShoppingItem>) -> Option<NameIssue> {
     let trimmed = name.trim()
-    if trimmed == "" { return Option::Some(NameIssue::blank) }
-    if trimmed.len() > 40 { return Option::Some(NameIssue::too_long) }
+    if trimmed == "" { return Some(blank) }
+    if trimmed.len() > 40 { return Some(too_long) }
     for item in items {
-        if !item.bought && item.name == trimmed { return Option::Some(NameIssue::listed) }
+        if !item.bought && item.name == trimmed { return Some(listed) }
     }
-    Option::None
+    None
 }
 
 fn issue_key(issue: NameIssue) -> MessageKey {
@@ -41,7 +41,7 @@ component AddItem {
     state touched = false
 
     computed issue: Option<NameIssue> = name_issue(name, items)
-    computed valid: Bool = issue == Option::None
+    computed valid: Bool = issue == None
 
     action submit() {
         touched = true
@@ -60,7 +60,7 @@ component AddItem {
                 Row {
                     width: fill
                     gap: 8dp
-                    align: Align::center
+                    align: center
                     node field: TextInput {
                         styles: [Field]
                         width: fill
@@ -77,11 +77,11 @@ component AddItem {
                     }
                 }
                 match issue {
-                    Option::Some(found) if touched => {
+                    Some(found) if touched => {
                         Text(tr(issue_key(found))) {
                             font_size: 13sp
                             color: theme.colors.error
-                            semantics.live: LiveRegion::polite
+                            semantics.live: polite
                         }
                     }
                     _ => {}
@@ -109,8 +109,8 @@ component AddItem {
 
 fn aisle_at(index: U32) -> Aisle {
     match all_aisles().get(index as I64) {
-        Option::Some(a) => a
-        Option::None => Aisle::pantry
+        Some(a) => a
+        None => pantry
     }
 }
 
@@ -135,17 +135,17 @@ component ItemRow {
     view {
         SwipeRow {
             width: fill
-            full_swipe: FullSwipe::trailing
+            full_swipe: trailing
             on full_swiped { emit removed(item.id) }
             SwipeActions {
-                edge: SwipeEdge::trailing
+                edge: trailing
                 Button(tr("common.remove")) { on click { emit removed(item.id) } }
             }
             Row {
                 width: fill
                 gap: 10dp
-                padding: EdgeInsets { top: 6dp, bottom: 6dp }
-                align: Align::center
+                padding: { top: 6dp, bottom: 6dp }
+                align: center
                 background: theme.colors.surface
                 CheckBox {
                     checked: item.bought
@@ -213,7 +213,7 @@ export component ShoppingList {
             Column {
                 width: fill
                 gap: 16dp
-                padding: EdgeInsets { bottom: 32dp }
+                padding: { bottom: 32dp }
                 PageHeader {
                     title: tr("shopping.title")
                     subtitle: tr("shopping.left", count: left)
@@ -227,7 +227,7 @@ export component ShoppingList {
                 ProgressBar {
                     width: fill
                     visible: !items.is_empty()
-                    value: Option::Some(if items.is_empty() { 0.0 } else { (bought as F32) / (items.len() as F32) })
+                    value: if items.is_empty() { 0.0 } else { (bought as F32) / (items.len() as F32) }
                     label: tr("shopping.progress")
                 }
                 AddItem {
@@ -242,7 +242,7 @@ export component ShoppingList {
                 } else {
                     Grid {
                         width: fill
-                        columns: if wide { [Track::fr(1.0), Track::fr(1.0)] } else { [Track::fr(1.0)] }
+                        columns: if wide { [fr(1.0), fr(1.0)] } else { [fr(1.0)] }
                         column_gap: 16dp
                         row_gap: 16dp
                         for aisle in all_aisles() key aisle {

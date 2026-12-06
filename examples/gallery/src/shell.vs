@@ -16,23 +16,23 @@ component NavRow {
             width: fill
             corner_radius: 8dp
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::link
+            cursor: pointer
+            semantics.role: link
             semantics.label: title(page)
             styles: [Lit]
             on click { emit chosen(page) }
             Row {
                 width: fill
-                padding: EdgeInsets { start: 12dp, end: 10dp, top: 7dp, bottom: 7dp }
+                padding: { start: 12dp, end: 10dp, top: 7dp, bottom: 7dp }
                 corner_radius: 8dp
                 background: if current { theme.colors.primary } else { #00000000 }
                 Text(title(page)) {
                 width: fill
                 font_size: 13sp
-                font_weight: if current { FontWeight::semibold } else { FontWeight::regular }
+                font_weight: if current { semibold } else { regular }
                 color: if current { theme.colors.on_primary } else { theme.colors.on_surface }
-                    max_lines: Option::Some(1)
-                    overflow: TextOverflow::ellipsis
+                    max_lines: 1
+                    overflow: ellipsis
                 }
             }
         }
@@ -47,18 +47,18 @@ component CategoryHeading {
         Row {
             width: fill
             gap: 8dp
-            align: Align::center
-            padding: EdgeInsets { start: 10dp, top: 14dp, bottom: 4dp }
+            align: center
+            padding: { start: 10dp, top: 14dp, bottom: 4dp }
             Svg(category_icon(category)) {
                 width: 16dp
                 height: 16dp
-                tint: Option::Some(theme.colors.muted)
+                tint: theme.colors.muted
             }
             Text(category_title(category)) {
                 font_size: 11sp
-                font_weight: FontWeight::bold
+                font_weight: bold
                 color: theme.colors.muted
-                semantics.role: Role::heading
+                semantics.role: heading
                 semantics.heading_level: 2
             }
         }
@@ -69,7 +69,7 @@ export component Shell {
     input nav: Navigator<Route>
     state query = ""
 
-    computed wide: Bool = env.size_class == SizeClass::Expanded
+    computed wide: Bool = env.size_class == Expanded
     computed shown: Route = nav.current()
     computed results: List<Route> = found(query)
     computed no_match: String = "No page matches “" + query.trim() + "”"
@@ -77,8 +77,8 @@ export component Shell {
 
     // Shows `page` over the home page, whatever showed before.
     action open(page: Route) {
-        nav.reset(Route::home)
-        if page != Route::home { nav.push(page) }
+        nav.reset(home)
+        if page != home { nav.push(page) }
     }
 
     view {
@@ -91,36 +91,36 @@ export component Shell {
                 width: 264dp
                 height: fill
                 background: theme.colors.surface
-                border: Border { width: 1dp, color: theme.colors.outline }
-                semantics.role: Role::navigation
+                border: { width: 1dp, color: theme.colors.outline }
+                semantics.role: navigation
                 semantics.label: "Pages"
                 Row {
                     width: fill
                     gap: 10dp
-                    align: Align::center
-                    padding: EdgeInsets { start: 18dp, end: 16dp, top: 20dp, bottom: 12dp }
+                    align: center
+                    padding: { start: 18dp, end: 16dp, top: 20dp, bottom: 12dp }
                     focusable: true
-                    cursor: Cursor::pointer
-                    semantics.role: Role::link
+                    cursor: pointer
+                    semantics.role: link
                     semantics.label: "Viso Gallery"
-                    on click { open(Route::home) }
+                    on click { open(home) }
                     Svg(asset("icons/logo.svg")) { width: 30dp; height: 30dp }
                     Column {
                         gap: 1dp
-                        Text("Viso Gallery") { font_size: 16sp; font_weight: FontWeight::bold }
+                        Text("Viso Gallery") { font_size: 16sp; font_weight: bold }
                         Text("Every widget, live") { font_size: 11sp; color: theme.colors.muted }
                     }
                 }
                 SearchField {
                     width: fill
-                    margin: EdgeInsets { start: 14dp, end: 14dp, bottom: 6dp }
+                    margin: { start: 14dp, end: 14dp, bottom: 6dp }
                     placeholder: "Search pages"
                     label: "Search pages"
                     bind value <=> query
                     on submitted {
                         match results.first() {
-                            Option::Some(page) => { open(page) }
-                            Option::None => {}
+                            Some(page) => { open(page) }
+                            None => {}
                         }
                     }
                 }
@@ -129,7 +129,7 @@ export component Shell {
                     height: fill
                     Column {
                         width: fill
-                        padding: EdgeInsets { start: 8dp, end: 8dp, bottom: 16dp }
+                        padding: { start: 8dp, end: 8dp, bottom: 16dp }
                         gap: 1dp
                         if query.trim().is_empty() {
                             for c in categories() key c {
@@ -155,10 +155,10 @@ export component Shell {
                             }
                         } else {
                             Column {
-                                padding: EdgeInsets { start: 10dp, top: 10dp, bottom: 4dp }
+                                padding: { start: 10dp, top: 10dp, bottom: 4dp }
                                 Text(found_count) {
                                     font_size: 11sp
-                                    font_weight: FontWeight::bold
+                                    font_weight: bold
                                     color: theme.colors.muted
                                 }
                             }
@@ -180,33 +180,33 @@ export component Shell {
                     visible: !wide && nav.can_pop()
                     width: fill
                     gap: 4dp
-                    align: Align::center
-                    padding: EdgeInsets { start: 6dp, end: 12dp, top: 6dp, bottom: 6dp }
+                    align: center
+                    padding: { start: 6dp, end: 12dp, top: 6dp, bottom: 6dp }
                     background: theme.colors.surface
-                    border: Border { width: 1dp, color: theme.colors.outline }
+                    border: { width: 1dp, color: theme.colors.outline }
                     Row {
                         gap: 2dp
-                        align: Align::center
-                        padding: EdgeInsets { start: 6dp, end: 10dp, top: 6dp, bottom: 6dp }
+                        align: center
+                        padding: { start: 6dp, end: 10dp, top: 6dp, bottom: 6dp }
                         corner_radius: 8dp
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::button
+                        cursor: pointer
+                        semantics.role: button
                         semantics.label: "Back to the gallery"
                         styles: [Lit]
                         on click { let _ = nav.pop() }
                         Svg(asset("icons/back.svg")) {
                             width: 20dp
                             height: 20dp
-                            tint: Option::Some(theme.colors.primary)
+                            tint: theme.colors.primary
                         }
                         Text("Gallery") { color: theme.colors.primary; font_size: 15sp }
                     }
                     Text(title(shown)) {
                         width: fill
                         font_size: 15sp
-                        font_weight: FontWeight::semibold
-                        align: TextAlign::center
+                        font_weight: semibold
+                        align: center
                         semantics.hidden: true
                     }
                     Column { width: 84dp }

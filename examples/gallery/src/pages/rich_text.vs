@@ -11,7 +11,7 @@ export component RichTextPage {
 
     view {
         Page {
-            page: Route::rich_text
+            page: rich_text
             Sample {
                 title: "Spans"
                 caption: "A Text's spans concatenate into one paragraph that wraps as one; each span sets only what it changes — weight, style, color, a highlight, a family, a size, a raise, an underline or a strike — and takes the rest from the Text."
@@ -21,27 +21,27 @@ export component RichTextPage {
                     line_height: 1.6em
                     soft_wrap: true
                     spans: [
-                        Span { text: "Viso draws " },
-                        Span { text: "bold", font_weight: Option::Some(FontWeight::bold) },
-                        Span { text: ", " },
-                        Span { text: "italic", font_style: Option::Some(FontStyle::italic) },
-                        Span { text: ", " },
-                        Span { text: "colored", color: Option::Some(#7048e8) },
-                        Span { text: " and " },
-                        Span { text: "highlighted", background: Option::Some(#ffe066) },
-                        Span { text: " runs; " },
-                        Span { text: "monospace code", font_family: Option::Some(FontFamily::monospace), background: Option::Some(#0000000f) },
-                        Span { text: ", " },
-                        Span { text: "underlined", underline: true },
-                        Span { text: " and " },
-                        Span { text: "struck", strikethrough: true },
-                        Span { text: " words; E = mc" },
-                        Span { text: "2", font_size: Option::Some(70%), raise: Option::Some(0.5em) },
-                        Span { text: ", H" },
-                        Span { text: "2", font_size: Option::Some(70%), raise: Option::Some(-0.2em) },
-                        Span { text: "O; and " },
-                        Span { text: "large", font_size: Option::Some(24sp), font_weight: Option::Some(FontWeight::semibold) },
-                        Span { text: " beside small, on one baseline." },
+                        { text: "Viso draws " },
+                        { text: "bold", font_weight: bold },
+                        { text: ", " },
+                        { text: "italic", font_style: italic },
+                        { text: ", " },
+                        { text: "colored", color: #7048e8 },
+                        { text: " and " },
+                        { text: "highlighted", background: #ffe066 },
+                        { text: " runs; " },
+                        { text: "monospace code", font_family: monospace, background: #0000000f },
+                        { text: ", " },
+                        { text: "underlined", underline: true },
+                        { text: " and " },
+                        { text: "struck", strikethrough: true },
+                        { text: " words; E = mc" },
+                        { text: "2", font_size: 70%, raise: 0.5em },
+                        { text: ", H" },
+                        { text: "2", font_size: 70%, raise: -0.2em },
+                        { text: "O; and " },
+                        { text: "large", font_size: 24sp, font_weight: semibold },
+                        { text: " beside small, on one baseline." },
                     ]
                 }
             }
@@ -55,13 +55,13 @@ export component RichTextPage {
                     soft_wrap: true
                     on link(e) { opened = e.url; e.prevent_default() }
                     spans: [
-                        Span { text: "Read the " },
-                        Span { text: "layout guide", link: Option::Some("gallery://flex"), color: Option::Some(theme.colors.primary), underline: true },
-                        Span { text: ", see the " },
-                        Span { text: "virtual list", link: Option::Some("gallery://virtual_list"), color: Option::Some(theme.colors.primary), underline: true },
-                        Span { text: ", or visit " },
-                        Span { text: "example.com", link: Option::Some("https://example.com"), color: Option::Some(theme.colors.primary), underline: true },
-                        Span { text: "." },
+                        { text: "Read the " },
+                        { text: "layout guide", link: "gallery://flex", color: theme.colors.primary, underline: true },
+                        { text: ", see the " },
+                        { text: "virtual list", link: "gallery://virtual_list", color: theme.colors.primary, underline: true },
+                        { text: ", or visit " },
+                        { text: "example.com", link: "https://example.com", color: theme.colors.primary, underline: true },
+                        { text: "." },
                     ]
                 }
                 Readout { label: "link"; value: opened }
@@ -72,8 +72,8 @@ export component RichTextPage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
-                    Stepper { value: unread as F64; min: Option::Some(0.0); max: Option::Some(120.0); label: "Unread"; on changed(v) { unread = v.value as I64 } }
+                    align: center
+                    Stepper { value: unread as F64; min: Some(0.0); max: Some(120.0); label: "Unread"; on changed(v) { unread = v.value as I64 } }
                     CheckBox("Urgent") { bind checked <=> urgent }
                 }
                 Text {
@@ -81,10 +81,10 @@ export component RichTextPage {
                     font_size: 15sp
                     soft_wrap: true
                     spans: [
-                        Span { text: "You have " },
-                        Span { text: "{unread} unread", font_weight: Option::Some(FontWeight::bold), color: Option::Some(if urgent { theme.colors.error } else { theme.colors.primary }) },
-                        Span { text: if unread == 1 { " message" } else { " messages" } },
-                        Span { text: if urgent { " — some need you today." } else { "." }, font_style: Option::Some(if urgent { FontStyle::italic } else { FontStyle::normal }) },
+                        { text: "You have " },
+                        { text: "{unread} unread", font_weight: bold, color: if urgent { theme.colors.error } else { theme.colors.primary } },
+                        { text: if unread == 1 { " message" } else { " messages" } },
+                        { text: if urgent { " — some need you today." } else { "." }, font_style: if urgent { italic } else { normal } },
                     ]
                 }
             }

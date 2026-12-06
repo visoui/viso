@@ -34,7 +34,7 @@ export component VectorMaps {
     computed muted: Color = if night { #9aa3b2 } else { #6b7079 }
     // The overlays' room from the window's edges, clear of its title bar
     // and of a phone's bars and notch.
-    computed clear: EdgeInsets = EdgeInsets {
+    computed clear: EdgeInsets = {
         top: env.safe_area.top + 16dp,
         end: env.safe_area.right + 16dp,
         bottom: env.safe_area.bottom + 16dp,
@@ -65,17 +65,17 @@ export component VectorMaps {
             // tall as the buttons' room, none where no buttons sit over the
             // map: a phone, a browser, full screen, a caption of its own.
             Row {
-                stack.align: Option::Some(Alignment2D::top)
+                stack.align: top
                 width: fill
                 backdrop: if over_bar {
-                    Option::Some(Backdrop {
+                    Some({
                         blur: 20dp,
                         saturation: 1.8,
                         tint: if night { #262a33b8 } else { #f7f7f9b8 },
-                        fallback: Option::Some(surface),
+                        fallback: surface,
                     })
                 } else {
-                    Option::None
+                    None
                 }
                 on hover_enter { over_bar = true }
                 on hover_leave { over_bar = false }
@@ -85,24 +85,24 @@ export component VectorMaps {
 
             // The card: what the map is, its theme and its labels' language.
             Column {
-                stack.align: Option::Some(Alignment2D::top_start)
+                stack.align: top_start
                 margin: clear
                 padding: 14dp
                 gap: 12dp
                 corner_radius: 14dp
                 background: surface
-                shadow: [Shadow { y: 2dp, blur: 12dp, color: #00000038 }]
+                shadow: [{ y: 2dp, blur: 12dp, color: #00000038 }]
 
                 Column {
                     gap: 2dp
-                    Text("Vector Map") { font_size: 17sp; font_weight: FontWeight::semibold; color: ink }
+                    Text("Vector Map") { font_size: 17sp; font_weight: semibold; color: ink }
                     Text("OpenStreetMap, drawn by Viso") { font_size: 12sp; color: muted }
                 }
                 Segments {
                     choices: [
-                        Choice { key: "streets", label: "Streets" },
-                        Choice { key: "light", label: "Light" },
-                        Choice { key: "dark", label: "Dark" },
+                        { key: "streets", label: "Streets" },
+                        { key: "light", label: "Light" },
+                        { key: "dark", label: "Dark" },
                     ]
                     picked: look
                     night: night
@@ -110,8 +110,8 @@ export component VectorMaps {
                 }
                 Segments {
                     choices: [
-                        Choice { key: "local", label: "Local names" },
-                        Choice { key: "en", label: "English" },
+                        { key: "local", label: "Local names" },
+                        { key: "en", label: "English" },
                     ]
                     picked: lang
                     night: night
@@ -121,12 +121,12 @@ export component VectorMaps {
 
             // The map's buttons.
             Column {
-                stack.align: Option::Some(Alignment2D::top_end)
+                stack.align: top_end
                 margin: clear
                 gap: 1dp
                 corner_radius: 12dp
                 background: surface
-                shadow: [Shadow { y: 2dp, blur: 8dp, color: #00000033 }]
+                shadow: [{ y: 2dp, blur: 8dp, color: #00000033 }]
                 clip: true
                 IconButton { icon: asset("icons/plus.svg"); label: "Zoom in"; ink: ink; on pressed { zooms += 1 } }
                 IconButton { icon: asset("icons/minus.svg"); label: "Zoom out"; ink: ink; on pressed { zooms -= 1 } }
@@ -136,16 +136,16 @@ export component VectorMaps {
 
             // The zoom, and the credit and the invitation the data asks for.
             Row {
-                stack.align: Option::Some(Alignment2D::bottom_end)
-                margin: EdgeInsets {
+                stack.align: bottom_end
+                margin: {
                     end: env.safe_area.right,
                     bottom: env.safe_area.bottom,
                 }
                 gap: 10dp
-                padding: EdgeInsets::axes(inline: 8dp, block: 3dp)
+                padding: axes(inline: 8dp, block: 3dp)
                 background: if night { #1b1f27cc } else { #ffffffcc }
                 corner_radius: 6dp
-                align: Align::center
+                align: center
                 Text("zoom {round1(at_zoom)}") { font_size: 11sp; color: muted }
                 LinkLabel("© OpenStreetMap contributors") {
                     url: "https://www.openstreetmap.org/copyright"
@@ -181,18 +181,18 @@ component Segments {
             for c in choices key c.key {
                 Stack {
                     styles: [Tappable]
-                    padding: EdgeInsets::axes(inline: 12dp, block: 6dp)
+                    padding: axes(inline: 12dp, block: 6dp)
                     corner_radius: 8dp
                     background: if c.key == picked { if night { #3a4150 } else { #ffffff } } else { #00000000 }
-                    shadow: if c.key == picked && !night { [Shadow { y: 1dp, blur: 3dp, color: #0000002a }] } else { [] }
+                    shadow: if c.key == picked && !night { [{ y: 1dp, blur: 3dp, color: #0000002a }] } else { [] }
                     focusable: true
-                    cursor: Cursor::pointer
-                    semantics.role: Role::button
+                    cursor: pointer
+                    semantics.role: button
                     semantics.label: c.label
                     on click { emit picked_one(c.key) }
                     Text(c.label) {
                         font_size: 13sp
-                        font_weight: if c.key == picked { FontWeight::semibold } else { FontWeight::regular }
+                        font_weight: if c.key == picked { semibold } else { regular }
                         color: if night { #e4e8ef } else { #1f2328 }
                     }
                 }
@@ -213,13 +213,13 @@ component IconButton {
             styles: [Tappable]
             width: 40dp
             height: 40dp
-            content_align: Alignment2D::center
+            content_align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: label
             on click { emit pressed() }
-            Svg(icon) { width: 20dp; height: 20dp; tint: Option::Some(ink) }
+            Svg(icon) { width: 20dp; height: 20dp; tint: ink }
         }
     }
 }

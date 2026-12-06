@@ -27,7 +27,7 @@ export component TextFieldsPage {
 
     view {
         Page {
-            page: Route::text_fields
+            page: text_fields
             Sample {
                 title: "Single line"
                 caption: "A TextInput binds value both ways and shows placeholder while empty. Enter reports submitted. Editing follows the platform: word moves, undo and redo, double and triple clicks, the input method."
@@ -65,7 +65,7 @@ export component TextFieldsPage {
                 Row {
                     width: fill
                     gap: 10dp
-                    align: Align::center
+                    align: center
                     TextInput {
                         width: fill
                         placeholder: "Password"
@@ -89,8 +89,8 @@ export component TextFieldsPage {
                         label: "Code (6 digits)"
                         TextInput {
                             width: 160dp
-                            input: InputKind::digits
-                            max_length: Option::Some(6)
+                            input: digits
+                            max_length: 6
                             placeholder: "123456"
                             styles: [Field]
                             semantics.label: "Code"
@@ -127,7 +127,7 @@ export component TextFieldsPage {
                     Text("An email address has an @ and a domain.") {
                         font_size: 12sp
                         color: theme.colors.error
-                        semantics.live: LiveRegion::polite
+                        semantics.live: polite
                     }
                 }
             }
@@ -140,8 +140,8 @@ export component TextFieldsPage {
                         label: "Width (cm, 0.1 steps)"
                         NumberField {
                             width: 140dp
-                            min: Option::Some(0.0)
-                            max: Option::Some(10.0)
+                            min: Some(0.0)
+                            max: Some(10.0)
                             step: 0.1
                             styles: [NumberWell]
                             semantics.label: "Width"
@@ -152,8 +152,8 @@ export component TextFieldsPage {
                         label: "Quantity (1 to 99)"
                         NumberField {
                             width: 120dp
-                            min: Option::Some(1.0)
-                            max: Option::Some(99.0)
+                            min: Some(1.0)
+                            max: Some(99.0)
                             styles: [NumberWell]
                             semantics.label: "Quantity"
                             bind value <=> quantity

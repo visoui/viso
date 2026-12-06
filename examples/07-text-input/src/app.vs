@@ -32,7 +32,7 @@ component Labelled {
             Text(label) { font_size: 13sp }
             slot
             if issue != "" {
-                Text(issue) { font_size: 12sp; color: theme.colors.error; semantics.live: LiveRegion::polite }
+                Text(issue) { font_size: 12sp; color: theme.colors.error; semantics.live: polite }
             }
         }
     }
@@ -64,7 +64,7 @@ export component SignupForm {
             Labelled {
                 label: "Email"
                 issue: email_issue(form)
-                TextInput { width: fill; input: InputKind::email; invalid: email_issue(form) != ""; semantics.label: "Email"; bind value <=> form.email }
+                TextInput { width: fill; input: email; invalid: email_issue(form) != ""; semantics.label: "Email"; bind value <=> form.email }
             }
             Labelled {
                 label: "Password"
@@ -73,7 +73,7 @@ export component SignupForm {
             }
             Button("Create account") { enabled: valid; on click { submit() } }
             if sent != "" {
-                Text(sent) { semantics.live: LiveRegion::polite }
+                Text(sent) { semantics.live: polite }
             }
         }
     }

@@ -31,7 +31,7 @@ export component ChipsPage {
 
     view {
         Page {
-            page: Route::chips
+            page: chips
             Sample {
                 title: "Filter chips"
                 caption: "A Chip given selected selects: it tints and grows a tick before its label, and reports changed with the flipped value. Its role is a check box."

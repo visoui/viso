@@ -29,8 +29,8 @@ component Shell {
                     on click { let _ = nav.pop() }
                 }
                 Text(title)
-                Button("Message 5") { on click { nav.push(Route::message { id: 5 }) } }
-                Button("Settings") { on click { nav.replace(Route::settings) } }
+                Button("Message 5") { on click { nav.push(message { id: 5 }) } }
+                Button("Settings") { on click { nav.replace(settings) } }
                 Toggle("Editing") { bind checked <=> editing }
                 Text("{kept} kept")
                 Text(if compact { "Compact" } else { "Roomy" })

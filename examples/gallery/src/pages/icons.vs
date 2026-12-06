@@ -14,14 +14,14 @@ component IconCell {
         Column {
             width: 88dp
             gap: 6dp
-            align: Align::center
-            padding: EdgeInsets { top: 10dp, bottom: 8dp }
+            align: center
+            padding: { top: 10dp, bottom: 8dp }
             corner_radius: 10dp
             background: theme.colors.background
             Svg(icon(name)) {
                 width: size * 1dp
                 height: size * 1dp
-                tint: Option::Some(color)
+                tint: color
                 semantics.label: name
             }
             Text(name) { font_size: 11sp; color: theme.colors.muted }
@@ -74,16 +74,16 @@ export component IconsPage {
 
     view {
         Page {
-            page: Route::icons
+            page: icons
             Sample {
                 title: "SVG icons"
                 caption: "An Svg draws vector paths at any size without blurring; tint multiplies every fill and stroke, so icons drawn in white take the color given. These are the gallery's own, in its assets."
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
+                    align: center
                     Text("Size")
-                    Slider { width: 200dp; min: 12.0; max: 48.0; step: Option::Some(4.0); semantics.label: "Icon size"; bind value <=> size }
+                    Slider { width: 200dp; min: 12.0; max: 48.0; step: 4.0; semantics.label: "Icon size"; bind value <=> size }
                     Readout { label: "size"; value: "{size as I64}dp" }
                     SegmentedControl {
                         width: 240dp

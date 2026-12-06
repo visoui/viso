@@ -54,13 +54,13 @@ component Labelled {
         Column {
             width: fill
             gap: 6dp
-            Text(label) { font_size: 13sp; font_weight: FontWeight::medium }
+            Text(label) { font_size: 13sp; font_weight: medium }
             slot
             if issue != "" {
                 Text(issue) {
                     font_size: 12sp
                     color: theme.colors.error
-                    semantics.live: LiveRegion::polite
+                    semantics.live: polite
                 }
             }
         }
@@ -69,7 +69,7 @@ component Labelled {
 
 export component FormsPage {
     state form: Signup = Signup {}
-    state phase: Phase = Phase::editing
+    state phase: Phase = editing
     state tries = 0
 
     computed complete: Bool = form.name != "" && form.email != "" && form.password != "" && form.confirm != "" && form.terms
@@ -90,15 +90,15 @@ export component FormsPage {
         tries += 1
         start send(tries) as sending_job {
             policy = [TaskPolicy::keep_latest]
-            success (_v) { phase = Phase::done }
-            error (why) { phase = Phase::failed(why) }
-            cancelled { phase = Phase::editing }
+            success (_v) { phase = done }
+            error (why) { phase = failed(why) }
+            cancelled { phase = editing }
         }
     }
 
     view {
         Page {
-            page: Route::forms
+            page: forms
             Sample {
                 title: "Sign up"
                 caption: "Every check is a pure function of the form, read by a computed value; the button is enabled once the form is complete and valid. Submitting starts a task: the fields disable while it runs, and its result comes back as a state."
@@ -110,12 +110,12 @@ export component FormsPage {
                             padding: 16dp
                             corner_radius: 10dp
                             background: #2b8a3e1f
-                            semantics.live: LiveRegion::polite
-                            Text("Welcome, {form.name}!") { font_size: 17sp; font_weight: FontWeight::semibold }
+                            semantics.live: polite
+                            Text("Welcome, {form.name}!") { font_size: 17sp; font_weight: semibold }
                             Text("Your account is ready.") { color: theme.colors.muted }
                             Button("Start over") {
                                 styles: [Outlined]
-                                on click { form = Signup {}; phase = Phase::editing; tries = 0 }
+                                on click { form = Signup {}; phase = editing; tries = 0 }
                             }
                         }
                     }
@@ -142,7 +142,7 @@ export component FormsPage {
                                 issue: email_issue(form)
                                 TextInput {
                                     width: fill
-                                    input: InputKind::email
+                                    input: email
                                     placeholder: "ada@example.com"
                                     invalid: email_issue(form) != ""
                                     enabled: !sending
@@ -199,7 +199,7 @@ export component FormsPage {
                             Wrap {
                                 gap: 12dp
                                 row_gap: 12dp
-                                align: Align::center
+                                align: center
                                 Button(if sending { "Creating…" } else { "Create account" }) {
                                     styles: [Filled]
                                     enabled: valid && !sending
@@ -212,7 +212,7 @@ export component FormsPage {
                                     Phase::failed(why) => {
                                         Text(why) {
                                             color: theme.colors.error
-                                            semantics.live: LiveRegion::assertive
+                                            semantics.live: assertive
                                         }
                                     }
                                     _ => {}

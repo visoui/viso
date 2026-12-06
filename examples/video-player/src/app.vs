@@ -26,8 +26,8 @@ fn speeds() -> List<F32> {
 
 fn speed_at(index: U32) -> F32 {
     match speeds().get(index as I64) {
-        Option::Some(s) => s
-        Option::None => 1.0
+        Some(s) => s
+        None => 1.0
     }
 }
 
@@ -77,7 +77,7 @@ export component Tv {
     state notice = ""
     state showing = false
 
-    computed wide: Bool = env.size_class == SizeClass::Expanded
+    computed wide: Bool = env.size_class == Expanded
     computed episode: Episode = episode_of(list, current, local_url, local_title)
     computed number: I64 = index_of(list, current) + 1
     computed flying: List<Bullet> = all_bullets(bullets(episode.id, episode.seconds), sent)
@@ -142,12 +142,12 @@ export component Tv {
 
     action step_episode(by: I64) {
         match list.get(index_of(list, current) + by) {
-            Option::Some(e) => { play_episode(e.id) }
-            Option::None => {
+            Some(e) => { play_episode(e.id) }
+            None => {
                 if current == LOCAL {
                     match list.first() {
-                        Option::Some(e) => { play_episode(e.id) }
-                        Option::None => {}
+                        Some(e) => { play_episode(e.id) }
+                        None => {}
                     }
                 }
             }
@@ -165,8 +165,8 @@ export component Tv {
         start choose() as picking {
             success (picked) {
                 match picked {
-                    Option::Some(url) => { open(url, file_name(url)) }
-                    Option::None => {}
+                    Some(url) => { open(url, file_name(url)) }
+                    None => {}
                 }
             }
         }
@@ -175,7 +175,7 @@ export component Tv {
     action send() {
         let text = draft.trim()
         if text == "" { return }
-        sent.push(Bullet { at: position + 0.25, text: text, mine: true })
+        sent.push({ at: position + 0.25, text: text, mine: true })
         draft = ""
         danmaku = true
     }
@@ -205,7 +205,7 @@ export component Tv {
     action post() {
         let text = comment.trim()
         if text == "" { return }
-        comments.insert(0, Remark { id: next_remark, author: "You", text: text, likes: 0, ago: "just now" })
+        comments.insert(0, { id: next_remark, author: "You", text: text, likes: 0, ago: "just now" })
         next_remark += 1
         comment = ""
     }
@@ -214,7 +214,7 @@ export component Tv {
         let mut out: List<Remark> = []
         for r in comments {
             if r.id == id {
-                out.push(Remark { liked: !r.liked, likes: if r.liked { r.likes - 1 } else { r.likes + 1 }, ..r })
+                out.push({ liked: !r.liked, likes: if r.liked { r.likes - 1 } else { r.likes + 1 }, ..r })
             } else {
                 out.push(r)
             }
@@ -228,27 +228,27 @@ export component Tv {
             height: fill
             background: theme.colors.background
 
-            KeyShortcut { chord: KeyChord { key: Key::space }; scope: ShortcutScope::window; on triggered { playing = !playing } }
-            KeyShortcut { chord: KeyChord { key: Key::char('k') }; scope: ShortcutScope::window; on triggered { playing = !playing } }
-            KeyShortcut { chord: KeyChord { key: Key::char('j') }; scope: ShortcutScope::window; on triggered { skip -= 1 } }
-            KeyShortcut { chord: KeyChord { key: Key::char('l') }; scope: ShortcutScope::window; on triggered { skip += 1 } }
-            KeyShortcut { chord: KeyChord { key: Key::char('d') }; scope: ShortcutScope::window; on triggered { danmaku = !danmaku } }
-            KeyShortcut { chord: KeyChord { key: Key::char('m') }; scope: ShortcutScope::window; on triggered { silent = !silent } }
-            KeyShortcut { chord: KeyChord { key: Key::char('n') }; scope: ShortcutScope::window; on triggered { step_episode(1) } }
-            KeyShortcut { chord: KeyChord { key: Key::char('p') }; scope: ShortcutScope::window; on triggered { step_episode(-1) } }
-            KeyShortcut { chord: KeyChord { key: Key::char('[') }; scope: ShortcutScope::window; on triggered { faster(-1) } }
-            KeyShortcut { chord: KeyChord { key: Key::char(']') }; scope: ShortcutScope::window; on triggered { faster(1) } }
+            KeyShortcut { chord: { key: space }; scope: window; on triggered { playing = !playing } }
+            KeyShortcut { chord: { key: char('k') }; scope: window; on triggered { playing = !playing } }
+            KeyShortcut { chord: { key: char('j') }; scope: window; on triggered { skip -= 1 } }
+            KeyShortcut { chord: { key: char('l') }; scope: window; on triggered { skip += 1 } }
+            KeyShortcut { chord: { key: char('d') }; scope: window; on triggered { danmaku = !danmaku } }
+            KeyShortcut { chord: { key: char('m') }; scope: window; on triggered { silent = !silent } }
+            KeyShortcut { chord: { key: char('n') }; scope: window; on triggered { step_episode(1) } }
+            KeyShortcut { chord: { key: char('p') }; scope: window; on triggered { step_episode(-1) } }
+            KeyShortcut { chord: { key: char('[') }; scope: window; on triggered { faster(-1) } }
+            KeyShortcut { chord: { key: char(']') }; scope: window; on triggered { faster(1) } }
 
             // The top bar: the logo, a search field, the user.
             Row {
                 width: fill
                 gap: 14dp
-                padding: if wide { EdgeInsets { start: 32dp, end: 32dp, top: 10dp, bottom: 10dp } } else { EdgeInsets { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp } }
-                align: Align::center
+                padding: if wide { { start: 32dp, end: 32dp, top: 10dp, bottom: 10dp } } else { { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp } }
+                align: center
                 background: theme.colors.surface
-                border: Border { width: 1dp, color: theme.colors.outline }
+                border: { width: 1dp, color: theme.colors.outline }
                 Svg(asset("icons/logo.svg")) { width: 30dp; height: 30dp }
-                Text("Viso TV") { font_size: 20sp; font_weight: FontWeight::bold; color: PINK }
+                Text("Viso TV") { font_size: 20sp; font_weight: bold; color: PINK }
                 Row { width: fill }
                 if wide {
                     SearchField {
@@ -258,18 +258,18 @@ export component Tv {
                         on submitted { say("Search is not part of this example") }
                     }
                 }
-                Avatar { name: "You"; width: 34dp; height: 34dp; tint: Option::Some(BLUE) }
+                Avatar { name: "You"; width: 34dp; height: 34dp; tint: BLUE }
             }
 
             Scroll {
                 width: fill
                 height: fill
                 Flex {
-                    axis: if wide { Axis::row } else { Axis::column }
+                    axis: if wide { row } else { column }
                     width: fill
                     gap: 24dp
-                    padding: if wide { EdgeInsets { start: 32dp, end: 32dp, top: 20dp, bottom: 20dp } } else { EdgeInsets::all(12dp) }
-                    align: Align::start
+                    padding: if wide { { start: 32dp, end: 32dp, top: 20dp, bottom: 20dp } } else { all(12dp) }
+                    align: start
 
                     // The main column.
                     Column {
@@ -282,9 +282,9 @@ export component Tv {
                             Text(episode.title) {
                                 width: fill
                                 font_size: 22sp
-                                font_weight: FontWeight::semibold
+                                font_weight: semibold
                                 soft_wrap: true
-                                semantics.role: Role::heading
+                                semantics.role: heading
                                 semantics.heading_level: 1
                             }
                             Text("Open Movie Night · P{number} · {count(128406 + episode.id * 3907)} views · {count(flying.len())} bullet comments · {episode.note}") {
@@ -304,11 +304,11 @@ export component Tv {
                             clip: true
                             background: #000000
                             drop_accepts: ["files", "uri", "text"]
-                            drop_operation: DropOperation::copy
+                            drop_operation: copy
                             on drop(e) {
                                 match e.files.first() {
-                                    Option::Some(path) => { open(path, file_name(path)) }
-                                    Option::None => { open(e.text, file_name(e.text)) }
+                                    Some(path) => { open(path, file_name(path)) }
+                                    None => { open(e.text, file_name(e.text)) }
                                 }
                             }
                             Player {
@@ -335,16 +335,16 @@ export component Tv {
 
                         // The bar that sends bullet comments.
                         Flex {
-                            axis: if wide { Axis::row } else { Axis::column }
+                            axis: if wide { row } else { column }
                             width: fill
                             gap: 10dp
-                            padding: EdgeInsets::axes(inline: 12dp, block: 8dp)
+                            padding: axes(inline: 12dp, block: 8dp)
                             corner_radius: 8dp
                             background: theme.colors.surface
-                            align: if wide { Align::center } else { Align::stretch }
+                            align: if wide { center } else { stretch }
                             Row {
                                 gap: 10dp
-                                align: Align::center
+                                align: center
                                 Text("{count(1200 + episode.id * 317)} watching · {clock(position as I64)} / {clock(length)}") {
                                     font_size: 13sp
                                     color: theme.colors.muted
@@ -355,17 +355,17 @@ export component Tv {
                             Row {
                                 width: fill
                                 gap: 8dp
-                                align: Align::center
+                                align: center
                                 Svg(asset("icons/bullets.svg")) {
                                     width: 20dp
                                     height: 20dp
-                                    tint: Option::Some(if danmaku { PINK } else { theme.colors.muted })
+                                    tint: if danmaku { PINK } else { theme.colors.muted }
                                 }
                                 TextInput {
                                     styles: [Field]
                                     width: fill
                                     placeholder: "Send a bullet comment…"
-                                    max_length: Option::Some(60)
+                                    max_length: 60
                                     semantics.label: "Bullet comment"
                                     bind value <=> draft
                                     on submitted { send() }
@@ -374,7 +374,7 @@ export component Tv {
                                     background: PINK
                                     color: #ffffff
                                     corner_radius: 8dp
-                                    padding: EdgeInsets::axes(inline: 16dp, block: 8dp)
+                                    padding: axes(inline: 16dp, block: 8dp)
                                     enabled: draft.trim() != ""
                                     on click { send() }
                                 }
@@ -386,10 +386,10 @@ export component Tv {
                             width: fill
                             gap: 10dp
                             row_gap: 10dp
-                            align: Align::center
+                            align: center
                             Row {
                                 gap: 2dp
-                                align: Align::center
+                                align: center
                                 Tool { icon: asset("icons/previous.svg"); label: "Previous episode"; on pressed { step_episode(-1) } }
                                 Tool { icon: asset("icons/back.svg"); label: "Back 10 seconds"; on pressed { skip -= 1 } }
                                 Tool { icon: asset("icons/forward.svg"); label: "Forward 10 seconds"; on pressed { skip += 1 } }
@@ -413,8 +413,8 @@ export component Tv {
                         Row {
                             width: fill
                             gap: 8dp
-                            padding: EdgeInsets { top: 4dp, bottom: 4dp }
-                            border: Border { width: 1dp, color: theme.colors.outline }
+                            padding: { top: 4dp, bottom: 4dp }
+                            border: { width: 1dp, color: theme.colors.outline }
                             corner_radius: 8dp
                             Action {
                                 icon: asset("icons/like.svg")
@@ -453,7 +453,7 @@ export component Tv {
                                 width: fill
                                 font_size: 14sp
                                 soft_wrap: true
-                                line_height: Option::Some(1.5em)
+                                line_height: 1.5em
                             }
                             Wrap {
                                 width: fill
@@ -473,8 +473,8 @@ export component Tv {
                             Row {
                                 width: fill
                                 gap: 10dp
-                                align: Align::center
-                                Avatar { name: "You"; width: 40dp; height: 40dp; tint: Option::Some(BLUE) }
+                                align: center
+                                Avatar { name: "You"; width: 40dp; height: 40dp; tint: BLUE }
                                 TextInput {
                                     styles: [Field]
                                     width: fill
@@ -487,7 +487,7 @@ export component Tv {
                                     background: PINK
                                     color: #ffffff
                                     corner_radius: 8dp
-                                    padding: EdgeInsets::axes(inline: 16dp, block: 8dp)
+                                    padding: axes(inline: 16dp, block: 8dp)
                                     enabled: comment.trim() != ""
                                     on click { post() }
                                 }
@@ -500,26 +500,26 @@ export component Tv {
 
                     // The side column.
                     Column {
-                        width: if wide { Sizing::fixed(360dp) } else { Sizing::fill { weight: 1.0 } }
+                        width: if wide { fixed(360dp) } else { fill { weight: 1.0 } }
                         gap: 16dp
 
                         Card {
                             Row {
                                 width: fill
                                 gap: 12dp
-                                align: Align::center
-                                Avatar { name: "Open Movie Club"; width: 48dp; height: 48dp; tint: Option::Some(PINK) }
+                                align: center
+                                Avatar { name: "Open Movie Club"; width: 48dp; height: 48dp; tint: PINK }
                                 Column {
                                     width: fill
                                     gap: 3dp
-                                    Text("Open Movie Club") { font_size: 15sp; font_weight: FontWeight::semibold; color: PINK }
+                                    Text("Open Movie Club") { font_size: 15sp; font_weight: semibold; color: PINK }
                                     Text("{count(if followed { 1204331 } else { 1204330 })} followers · 86 videos") { font_size: 12sp; color: theme.colors.muted }
                                 }
                                 Button(if followed { "Following" } else { "+ Follow" }) {
                                     background: if followed { theme.colors.background } else { PINK }
                                     color: if followed { theme.colors.muted } else { #ffffff }
                                     corner_radius: 8dp
-                                    padding: EdgeInsets::axes(inline: 14dp, block: 7dp)
+                                    padding: axes(inline: 14dp, block: 7dp)
                                     on click { followed = !followed }
                                 }
                             }
@@ -556,12 +556,12 @@ export component Tv {
                             Row {
                                 width: fill
                                 gap: 8dp
-                                align: Align::center
+                                align: center
                                 TextInput {
                                     styles: [Field]
                                     width: fill
                                     placeholder: "https://…/video.m3u8"
-                                    input: InputKind::url
+                                    input: url
                                     semantics.label: "Video link"
                                     bind value <=> link
                                     on submitted {
@@ -571,7 +571,7 @@ export component Tv {
                                 }
                                 Button("Play") {
                                     corner_radius: 8dp
-                                    padding: EdgeInsets::axes(inline: 14dp, block: 8dp)
+                                    padding: axes(inline: 14dp, block: 8dp)
                                     enabled: link.trim() != ""
                                     on click {
                                         open(link, file_name(link))
@@ -582,10 +582,10 @@ export component Tv {
                             Row {
                                 width: fill
                                 gap: 10dp
-                                align: Align::center
+                                align: center
                                 Button("Choose a file…") {
                                     corner_radius: 8dp
-                                    padding: EdgeInsets::axes(inline: 14dp, block: 8dp)
+                                    padding: axes(inline: 14dp, block: 8dp)
                                     on click { choose_file() }
                                 }
                                 Text("or drop one on the player") { font_size: 13sp; color: theme.colors.muted }
@@ -595,8 +595,8 @@ export component Tv {
                                     width: fill
                                     font_size: 13sp
                                     color: PINK
-                                    max_lines: Option::Some(2)
-                                    overflow: TextOverflow::ellipsis
+                                    max_lines: 2
+                                    overflow: ellipsis
                                     soft_wrap: true
                                 }
                             }
@@ -607,14 +607,14 @@ export component Tv {
 
             Toast {
                 open: showing
-                content_align: Alignment2D::top
+                content_align: top
                 Row {
-                    width: Sizing::fit
-                    margin: EdgeInsets { top: 72dp }
-                    padding: EdgeInsets::axes(inline: 16dp, block: 10dp)
+                    width: fit
+                    margin: { top: 72dp }
+                    padding: axes(inline: 16dp, block: 10dp)
                     corner_radius: 20dp
                     background: #222529e6
-                    semantics.live: LiveRegion::polite
+                    semantics.live: polite
                     Text(notice) { color: #ffffff; font_size: 14sp }
                 }
             }
@@ -633,7 +633,7 @@ fn all_bullets(theirs: List<Bullet>, mine: List<Bullet>) -> List<Bullet> {
 // The title of the episode after `id`.
 fn next_title(list: List<Episode>, id: I64) -> String {
     match list.get(index_of(list, id) + 1) {
-        Option::Some(e) => e.title
-        Option::None => ""
+        Some(e) => e.title
+        None => ""
     }
 }

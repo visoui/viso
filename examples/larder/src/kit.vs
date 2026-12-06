@@ -15,8 +15,8 @@ export component Card {
             padding: if padded { 16dp } else { 0dp }
             corner_radius: 14dp
             background: theme.colors.surface
-            border: Border { width: 1dp, color: theme.colors.outline }
-            shadow: Shadow { y: 2dp, blur: 8dp, color: #0000001f }
+            border: { width: 1dp, color: theme.colors.outline }
+            shadow: { y: 2dp, blur: 8dp, color: #0000001f }
             clip: true
             slot
         }
@@ -34,14 +34,14 @@ export component Section {
             gap: 10dp
             Row {
                 width: fill
-                align: Align::center
+                align: center
                 gap: 8dp
                 Column {
                     width: fill
                     gap: 2dp
                     Text(title) {
                         font_size: 17sp
-                        font_weight: FontWeight::semibold
+                        font_weight: semibold
                         semantics.role: heading
                         semantics.heading_level: 2
                     }
@@ -64,15 +64,15 @@ export component PageHeader {
     view {
         Row {
             width: fill
-            align: Align::center
+            align: center
             gap: 12dp
-            padding: EdgeInsets { top: 8dp, bottom: 8dp }
+            padding: { top: 8dp, bottom: 8dp }
             Column {
                 width: fill
                 gap: 4dp
                 Text(title) {
                     font_size: 26sp
-                    font_weight: FontWeight::bold
+                    font_weight: bold
                     semantics.role: heading
                     semantics.heading_level: 1
                 }
@@ -91,7 +91,7 @@ export component Tag {
 
     view {
         Row {
-            padding: EdgeInsets { start: 8dp, end: 8dp, top: 3dp, bottom: 3dp }
+            padding: { start: 8dp, end: 8dp, top: 3dp, bottom: 3dp }
             corner_radius: 8dp
             background: theme.colors.background
             Text(label) { font_size: 12sp; color: theme.colors.muted }
@@ -109,13 +109,13 @@ export component EmptyState {
             width: fill
             padding: 32dp
             gap: 8dp
-            align: Align::center
-            Text(title) { font_size: 18sp; font_weight: FontWeight::semibold }
+            align: center
+            Text(title) { font_size: 18sp; font_weight: semibold }
             Text(message) {
                 font_size: 14sp
                 color: theme.colors.muted
                 soft_wrap: true
-                align: TextAlign::center
+                align: center
             }
             slot
         }
@@ -132,7 +132,7 @@ export component Fact {
             width: fill
             gap: 8dp
             Text(label) { width: fill; color: theme.colors.muted; font_size: 13sp }
-            Text(value) { font_size: 13sp; font_weight: FontWeight::semibold }
+            Text(value) { font_size: 13sp; font_weight: semibold }
         }
     }
 }
@@ -153,11 +153,11 @@ export component Notice {
 
     view {
         Row {
-            width: Sizing::fit
+            width: fit
             max_width: 480dp
             gap: 12dp
-            align: Align::center
-            padding: EdgeInsets { start: 16dp, end: 8dp, top: 8dp, bottom: 8dp }
+            align: center
+            padding: { start: 16dp, end: 8dp, top: 8dp, bottom: 8dp }
             corner_radius: 12dp
             background: theme.colors.foreground
             semantics.live: polite
@@ -181,11 +181,11 @@ export component Notice {
 export style Field for TextInput {
     background: theme.colors.background
     corner_radius: 8dp
-    padding: EdgeInsets { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
-    border: Border { width: 1dp, color: theme.colors.outline }
+    padding: { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
+    border: { width: 1dp, color: theme.colors.outline }
 
     when focused {
-        border: Border { width: 2dp, color: theme.colors.primary }
+        border: { width: 2dp, color: theme.colors.primary }
     }
 }
 
@@ -193,10 +193,10 @@ export style Field for TextInput {
 export style NumberWell for NumberField {
     background: theme.colors.background
     corner_radius: 8dp
-    padding: EdgeInsets { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
-    border: Border { width: 1dp, color: theme.colors.outline }
+    padding: { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
+    border: { width: 1dp, color: theme.colors.outline }
 
     when focused {
-        border: Border { width: 2dp, color: theme.colors.primary }
+        border: { width: 2dp, color: theme.colors.primary }
     }
 }

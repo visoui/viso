@@ -49,16 +49,16 @@ fn start() -> Vec3F32 {
 }
 
 export system Hop implements Startup + FixedUpdate {
-    state pip: Option<EntityId> = Option::None
+    state pip: Option<EntityId> = None
     state face_left = false
     // `@probe` states can be read by game tests and `viso game peek`.
     @probe state jumps = 0
 
     action startup(cx: GameStart) {
         cx.spawn_scene(HOLLOW)
-        let hero = Bundle::prefab(Prefab::hero).at(start())
-        let id = cx.spawn(hero.sprite(SHEET.frame(0).size(2.0, 2.0)).model(Model::hidden))
-        pip = Option::Some(id)
+        let hero = Bundle::prefab(hero).at(start())
+        let id = cx.spawn(hero.sprite(SHEET.frame(0).size(2.0, 2.0)).model(hidden))
+        pip = Some(id)
         let eye = Vec3F32::new(0.0f32, 7.0f32, 40.0f32)
         cx.kit.camera(CameraRig::fixed(eye, at(0.0, 7.0)).ortho(17.0).flat())
     }
@@ -66,8 +66,8 @@ export system Hop implements Startup + FixedUpdate {
     // Runs 60 times a second, on the frozen input of the tick.
     action fixed_update(frame: FixedFrame) {
         let id = match pip {
-            Option::Some(id) => id
-            Option::None => { return }
+            Some(id) => id
+            None => { return }
         }
         let input = frame.input
         let phys = frame.physics
@@ -75,7 +75,7 @@ export system Hop implements Startup + FixedUpdate {
         phys.walk(id, (run * RUN) as F32, 0.0f32)
 
         let grounded = frame.world.on_floor(id)
-        if grounded && input.pressed(InputAction::jump) {
+        if grounded && input.pressed(jump) {
             phys.jump(id, JUMP as F32)
             jumps += 1
         }

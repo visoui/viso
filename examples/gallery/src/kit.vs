@@ -14,16 +14,16 @@ component PageHeader {
         Column {
             width: fill
             gap: 6dp
-            padding: EdgeInsets { bottom: 4dp }
+            padding: { bottom: 4dp }
             Text(category_title(category(page))) {
                 font_size: 12sp
-                font_weight: FontWeight::semibold
+                font_weight: semibold
                 color: theme.colors.primary
             }
             Text(title(page)) {
                 font_size: 28sp
-                font_weight: FontWeight::bold
-                semantics.role: Role::heading
+                font_weight: bold
+                semantics.role: heading
                 semantics.heading_level: 1
             }
             Text(summary(page)) {
@@ -47,8 +47,8 @@ export component Page {
             height: fill
             Column {
                 width: fill
-                align: Align::center
-                padding: EdgeInsets { start: 24dp, end: 24dp, top: 24dp, bottom: 40dp }
+                align: center
+                padding: { start: 24dp, end: 24dp, top: 24dp, bottom: 40dp }
                 Column {
                     width: fill
                     max_width: 960dp
@@ -71,7 +71,7 @@ export component FullPage {
             width: fill
             height: fill
             gap: 16dp
-            padding: EdgeInsets { start: 24dp, end: 24dp, top: 24dp, bottom: 24dp }
+            padding: { start: 24dp, end: 24dp, top: 24dp, bottom: 24dp }
             PageHeader { page: page }
             slot
         }
@@ -87,18 +87,18 @@ export component Sample {
     view {
         Column {
             width: fill
-            height: if fills { Sizing::fill } else { Sizing::fit }
+            height: if fills { fill } else { fit }
             corner_radius: 14dp
             background: theme.colors.surface
-            border: Border { width: 1dp, color: theme.colors.outline }
+            border: { width: 1dp, color: theme.colors.outline }
             Column {
                 width: fill
                 gap: 4dp
-                padding: EdgeInsets { start: 18dp, end: 18dp, top: 14dp, bottom: 12dp }
+                padding: { start: 18dp, end: 18dp, top: 14dp, bottom: 12dp }
                 Text(title) {
                     font_size: 15sp
-                    font_weight: FontWeight::semibold
-                    semantics.role: Role::heading
+                    font_weight: semibold
+                    semantics.role: heading
                     semantics.heading_level: 2
                 }
                 if caption != "" {
@@ -113,9 +113,9 @@ export component Sample {
             }
             Column {
                 width: fill
-                height: if fills { Sizing::fill } else { Sizing::fit }
+                height: if fills { fill } else { fit }
                 gap: 12dp
-                padding: EdgeInsets { start: 18dp, end: 18dp, top: 6dp, bottom: 18dp }
+                padding: { start: 18dp, end: 18dp, top: 6dp, bottom: 18dp }
                 slot
             }
         }
@@ -130,17 +130,17 @@ export component Readout {
     view {
         Row {
             gap: 6dp
-            align: Align::center
-            padding: EdgeInsets { start: 10dp, end: 10dp, top: 5dp, bottom: 5dp }
+            align: center
+            padding: { start: 10dp, end: 10dp, top: 5dp, bottom: 5dp }
             corner_radius: 8dp
             background: theme.colors.background
-            border: Border { width: 1dp, color: theme.colors.outline }
+            border: { width: 1dp, color: theme.colors.outline }
             semantics.merge: true
             Text(label) { font_size: 12sp; color: theme.colors.muted }
             Text(value) {
                 font_size: 12sp
-                font_weight: FontWeight::semibold
-                font_family: FontFamily::monospace
+                font_weight: semibold
+                font_family: monospace
             }
         }
     }
@@ -154,12 +154,12 @@ export component Note {
         Row {
             width: fill
             gap: 8dp
-            padding: EdgeInsets { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
+            padding: { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
             corner_radius: 8dp
             background: theme.colors.background
             Text("i") {
                 font_size: 12sp
-                font_weight: FontWeight::bold
+                font_weight: bold
                 color: theme.colors.primary
                 semantics.hidden: true
             }
@@ -199,9 +199,9 @@ export style Filled for Button {
     background: theme.colors.primary
     color: theme.colors.on_primary
     corner_radius: 10dp
-    padding: EdgeInsets { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
-    font_weight: FontWeight::semibold
-    transition.background: Transition { duration: 120ms }
+    padding: { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
+    font_weight: semibold
+    transition.background: { duration: 120ms }
 
     when hover {
         background: theme.colors.primary_hover
@@ -221,8 +221,8 @@ export style Tonal for Button {
     background: #3b6cf024
     color: theme.colors.primary
     corner_radius: 10dp
-    padding: EdgeInsets { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
-    font_weight: FontWeight::semibold
+    padding: { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
+    font_weight: semibold
 
     when hover {
         background: #3b6cf038
@@ -241,14 +241,14 @@ export style Outlined for Button {
     background: #00000000
     color: theme.colors.foreground
     corner_radius: 10dp
-    border: Border { width: 1dp, color: theme.colors.outline }
-    padding: EdgeInsets { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
+    border: { width: 1dp, color: theme.colors.outline }
+    padding: { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
 
     when hover {
         background: theme.colors.background
     }
     when pressed {
-        border: Border { width: 1dp, color: theme.colors.primary }
+        border: { width: 1dp, color: theme.colors.primary }
     }
     when disabled {
         color: theme.colors.muted
@@ -260,7 +260,7 @@ export style Plain for Button {
     background: #00000000
     color: theme.colors.primary
     corner_radius: 10dp
-    padding: EdgeInsets { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
+    padding: { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
 
     when hover {
         background: #3b6cf014
@@ -274,14 +274,14 @@ export style Plain for Button {
 export style Field for TextInput {
     background: theme.colors.background
     corner_radius: 8dp
-    padding: EdgeInsets { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
-    border: Border { width: 1dp, color: theme.colors.outline }
+    padding: { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
+    border: { width: 1dp, color: theme.colors.outline }
 
     when focused {
-        border: Border { width: 2dp, color: theme.colors.primary }
+        border: { width: 2dp, color: theme.colors.primary }
     }
     when invalid {
-        border: Border { width: 2dp, color: theme.colors.error }
+        border: { width: 2dp, color: theme.colors.error }
     }
 }
 
@@ -289,11 +289,11 @@ export style Field for TextInput {
 export style NumberWell for NumberField {
     background: theme.colors.background
     corner_radius: 8dp
-    padding: EdgeInsets { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
-    border: Border { width: 1dp, color: theme.colors.outline }
+    padding: { start: 10dp, end: 10dp, top: 8dp, bottom: 8dp }
+    border: { width: 1dp, color: theme.colors.outline }
 
     when focused {
-        border: Border { width: 2dp, color: theme.colors.primary }
+        border: { width: 2dp, color: theme.colors.primary }
     }
 }
 
@@ -319,14 +319,14 @@ export component Block {
 
     view {
         Stack {
-            width: if fills { Sizing::fill } else { Sizing::fit }
+            width: if fills { fill } else { fit }
             min_width: 44dp
             min_height: 36dp
-            padding: EdgeInsets { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
-            content_align: Alignment2D::center
+            padding: { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
+            content_align: center
             corner_radius: 8dp
             background: tint(hue)
-            Text(label) { font_size: 13sp; font_weight: FontWeight::semibold; color: #ffffff }
+            Text(label) { font_size: 13sp; font_weight: semibold; color: #ffffff }
         }
     }
 }

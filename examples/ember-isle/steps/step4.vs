@@ -105,8 +105,8 @@ fn spot(i: I64) -> Vec3F32 {
 }
 
 export system Isle implements Startup + FixedUpdate + CollisionListener {
-    @probe state mode: Phase = Phase::title
-    state pip: Option<EntityId> = Option::None
+    @probe state mode: Phase = title
+    state pip: Option<EntityId> = None
     state embers: List<EntityId> = []
     state mossbacks: List<EntityId> = []
     @probe state gathered = 0
@@ -133,8 +133,8 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
                 .terrain(LAND)
                 .tree(at(8.0, ground(8.0, -6.0), -6.0), 9.0f32, 3)
                 .tree(at(-14.0, ground(-14.0, 10.0), 10.0), 11.0f32, 8)
-                .scatter(Prefab::tree, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 60, 12, 140.0f32)
-                .scatter(Prefab::rock, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 40, 4, 120.0f32)
+                .scatter(tree, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 60, 12, 140.0f32)
+                .scatter(rock, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 40, 4, 120.0f32)
         )
         // The sea fills every hollow below its level: the pond, and the
         // ocean around the island.
@@ -145,11 +145,11 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
         let haze = Atmosphere::new(at(0.78, 0.74, 0.72), 0.002f32, 40.0f32, at(0.62, 0.7, 0.86))
         kit.atmosphere(haze.thinning(20.0f32, 0.05f32))
         // Pip: the hero prefab, a character body with its model.
-        let id = cx.world.spawn(Bundle::prefab(Prefab::hero).at(home()).tag(Tag::pip))
-        pip = Option::Some(id)
+        let id = cx.world.spawn(Bundle::prefab(hero).at(home()).tag(Tag::pip))
+        pip = Some(id)
         // The Mossbacks: the monster prefab, asleep at their dens.
         for (x, z) in DENS {
-            let m = cx.world.spawn(Bundle::prefab(Prefab::monster).at(den(x, z)).tag(Tag::mossback))
+            let m = cx.world.spawn(Bundle::prefab(monster).at(den(x, z)).tag(mossback))
             mossbacks.push(m)
         }
         light_embers(cx.world, kit)
@@ -166,10 +166,10 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
         for i in 0..EMBERS {
             let e = world.spawn(Bundle::sensor(at(0.5, 0.5, 0.5))
                 .at(spot(i))
-                .model(Model::sphere)
-                .tag(Tag::ember))
-            kit.finish(e, Finish::glow)
-            kit.effect(e, Effect::fire)
+                .model(sphere)
+                .tag(ember))
+            kit.finish(e, glow)
+            kit.effect(e, fire)
             kit.light(e, GLOW, 4.0, 8.0)
             embers.push(e)
         }
@@ -178,13 +178,13 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
     // The camera follows Pip from behind and above, turned to `yaw`.
     action camera(kit: Kit) {
         match pip {
-            Option::Some(id) => kit.camera(CameraRig::follow(id)
+            Some(id) => kit.camera(CameraRig::follow(id)
                 .distance(11.0)
                 .pitch(-22.0)
                 .yaw(yaw)
                 .lag(0.18)
                 .fov(55.0))
-            Option::None => {}
+            None => {}
         }
     }
 
@@ -194,20 +194,20 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
         let world = frame.world
         light_embers(world, frame.kit)
         match pip {
-            Option::Some(id) => frame.physics.teleport(id, home())
-            Option::None => {}
+            Some(id) => frame.physics.teleport(id, home())
+            None => {}
         }
         for (i, m) in mossbacks.enumerate() {
             match DENS.get(i) {
-                Option::Some((x, z)) => frame.physics.teleport(m, den(x, z))
-                Option::None => {}
+                Some((x, z)) => frame.physics.teleport(m, den(x, z))
+                None => {}
             }
             frame.kit.chase(m, Tag::pip, SIGHT, PROWL)
         }
         gathered = 0
         lives = LIVES
         ticks_left = ROUND
-        mode = Phase::playing
+        mode = playing
     }
 
     // The round is over: the Mossbacks stop where they are.
@@ -216,21 +216,21 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
             kit.idle(m)
         }
         mode = if won { Phase::won } else { Phase::lost }
-        kit.sound(if won { Sfx::win } else { Sfx::lose })
+        kit.sound(if won { win } else { lose })
     }
 
     action fixed_update(frame: FixedFrame) {
         let input = frame.input
         // Q and E turn the camera round Pip.
         let mut turn = 0.0
-        if input.held(Act::TurnLeft) { turn -= TURN }
-        if input.held(Act::TurnRight) { turn += TURN }
+        if input.held(TurnLeft) { turn -= TURN }
+        if input.held(TurnRight) { turn += TURN }
         if turn != 0.0 {
             yaw += turn
             camera(frame.kit)
         }
-        if mode != Phase::playing {
-            if input.pressed(Act::Start) {
+        if mode != playing {
+            if input.pressed(Start) {
                 begin(frame)
             }
             return
@@ -242,15 +242,15 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
             return
         }
         let id = match pip {
-            Option::Some(id) => id
-            Option::None => { return }
+            Some(id) => id
+            None => { return }
         }
         // The stick's push, turned to the way the camera looks:
         // forward walks away from it.
         let along = input.move_axes().relative_to(-yaw / 57.29578)
-        let pace = if input.held(Act::Sprint) { RUN } else { WALK }
+        let pace = if input.held(Sprint) { RUN } else { WALK }
         frame.physics.walk(id, along.x * pace, -along.y * pace)
-        if input.pressed(Act::Jump) && frame.world.on_floor(id) {
+        if input.pressed(Jump) && frame.world.on_floor(id) {
             frame.physics.jump(id, LEAP)
             jumps += 1
         }
@@ -258,33 +258,33 @@ export system Isle implements Startup + FixedUpdate + CollisionListener {
 
     // Pip touching an ember gathers it; a Mossback takes a life.
     action collision(event: CollisionEvent) {
-        if mode != Phase::playing {
+        if mode != playing {
             return
         }
         let world = event.world
         let kit = event.kit
         let me = match pip {
-            Option::Some(me) => me
-            Option::None => { return }
+            Some(me) => me
+            None => { return }
         }
         let other = match event.other_of(me) {
-            Option::Some(other) => other
-            Option::None => { return }
+            Some(other) => other
+            None => { return }
         }
-        if world.has_tag(other, Tag::ember) {
+        if world.has_tag(other, ember) {
             let p = world.position(other)
             world.despawn(other)
             embers.retain(|e| e != other)
             gathered += 1
-            kit.burst(Particle::spark, p, 40)
-            kit.sound_at(Sfx::coin, p)
+            kit.burst(spark, p, 40)
+            kit.sound_at(coin, p)
             if gathered == EMBERS {
                 finish(kit, true)
             }
-        } else if world.has_tag(other, Tag::mossback) && shield.ready(event.tick()) {
+        } else if world.has_tag(other, mossback) && shield.ready(event.tick()) {
             shield = shield.fire(event.tick())
             lives -= 1
-            kit.sound(Sfx::hurt)
+            kit.sound(hurt)
             kit.shake(0.4, 0.3)
             if lives == 0 {
                 finish(kit, false)
@@ -303,11 +303,11 @@ const HEART: Color = #ff6b6b
 component Pill {
     view {
         Row {
-            padding: EdgeInsets { start: 16dp, end: 16dp, top: 8dp, bottom: 8dp }
+            padding: { start: 16dp, end: 16dp, top: 8dp, bottom: 8dp }
             corner_radius: 18dp
             background: PANEL
             gap: 8dp
-            align: Align::center
+            align: center
             slot
         }
     }
@@ -320,7 +320,7 @@ component Card {
             width: 420dp
             padding: 28dp
             gap: 12dp
-            align: Align::center
+            align: center
             corner_radius: 22dp
             background: #10142ae6
             slot
@@ -334,18 +334,18 @@ export component App {
             width: fill
             height: fill
             GameViewport { width: fill; height: fill; semantics.label: "Ember Isle" }
-            if game.phase() == Phase::playing {
+            if game.phase() == playing {
                 // The HUD: the embers on the left, the lives and the clock
                 // on the right.
                 Row {
-                    stack.align: Alignment2D::top
+                    stack.align: top
                     width: fill
                     padding: 18dp
                     Pill {
                         Text(tr("hud.embers")) { font_size: 15sp; color: EMBER }
                         Text(tr("hud.count", found: game.found(), total: game.total())) {
                             font_size: 15sp
-                            font_weight: FontWeight::semibold
+                            font_weight: semibold
                             color: INK
                         }
                     }
@@ -357,7 +357,7 @@ export component App {
                         }
                         Text(tr("hud.clock", seconds: game.seconds_left())) {
                             font_size: 15sp
-                            font_weight: FontWeight::semibold
+                            font_weight: semibold
                             color: INK
                         }
                     }
@@ -365,43 +365,43 @@ export component App {
             }
             // The cards over the game, in the middle of the screen.
             Column {
-                stack.align: Alignment2D::center
-                if game.phase() == Phase::title {
+                stack.align: center
+                if game.phase() == title {
                     Card {
                         Text(tr("title.name")) {
                             font_size: 34sp
-                            font_weight: FontWeight::bold
+                            font_weight: bold
                             color: EMBER
                         }
                         Text(tr("title.goal")) {
                             font_size: 15sp
                             color: DIM
                             soft_wrap: true
-                            align: TextAlign::center
+                            align: center
                             width: fill
                         }
                         Text(tr("card.start")) {
                             font_size: 15sp
-                            font_weight: FontWeight::semibold
+                            font_weight: semibold
                             color: INK
                         }
                     }
                 }
-                if game.phase() == Phase::won {
+                if game.phase() == won {
                     Card {
                         Text(tr("won.title")) {
                             font_size: 30sp
-                            font_weight: FontWeight::bold
+                            font_weight: bold
                             color: EMBER
                         }
                         Text(tr("card.again")) { font_size: 15sp; color: INK }
                     }
                 }
-                if game.phase() == Phase::lost {
+                if game.phase() == lost {
                     Card {
                         Text(tr("lost.title")) {
                             font_size: 30sp
-                            font_weight: FontWeight::bold
+                            font_weight: bold
                             color: HEART
                         }
                         Text(tr("lost.left", left: game.total() - game.found())) {

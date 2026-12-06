@@ -52,8 +52,8 @@ export record Message {
     author: I64 = 0
     text: String = ""
     stamp: I64
-    kind: MessageKind = MessageKind::text
-    picture: Option<SvgAsset> = Option::None
+    kind: MessageKind = text
+    picture: Option<SvgAsset> = None
     seconds: I64 = 0
 }
 
@@ -99,8 +99,8 @@ export record ContactRow {
     key: String
     header: Bool = false
     letter: String = ""
-    person: Option<Person> = Option::None
-    entry: Option<Entry> = Option::None
+    person: Option<Person> = None
+    entry: Option<Entry> = None
 }
 
 // The user's own id in `Message.author`.
@@ -119,15 +119,15 @@ export fn day_of(stamp: I64) -> I64 {
 // The calendar date of day `day`; day 0 is 1 October 2026.
 export fn date_of(day: I64) -> Date {
     if day < 31 {
-        Date { year: 2026, month: 10, day: (day + 1) as U32 }
+        { year: 2026, month: 10, day: (day + 1) as U32 }
     } else {
-        Date { year: 2026, month: 11, day: (day - 30) as U32 }
+        { year: 2026, month: 11, day: (day - 30) as U32 }
     }
 }
 
 export fn time_of(stamp: I64) -> Time {
     let minutes = stamp % DAY
-    Time { hour: (minutes / 60) as U32, minute: (minutes % 60) as U32 }
+    { hour: (minutes / 60) as U32, minute: (minutes % 60) as U32 }
 }
 
 // The weekday of day `day`, Monday first; day 0 is a Thursday.
@@ -155,39 +155,39 @@ export enum When {
 
 export fn when_of(stamp: I64) -> When {
     let ago = day_of(NOW) - day_of(stamp)
-    if ago <= 0 { return When::today }
-    if ago == 1 { return When::yesterday }
-    if ago < 7 { return When::weekday }
-    When::date
+    if ago <= 0 { return today }
+    if ago == 1 { return yesterday }
+    if ago < 7 { return weekday }
+    date
 }
 
 export fn find_person(people: List<Person>, id: I64) -> Option<Person> {
     for person in people {
-        if person.id == id { return Option::Some(person) }
+        if person.id == id { return Some(person) }
     }
-    Option::None
+    None
 }
 
 export fn person_name(people: List<Person>, id: I64) -> String {
     match find_person(people, id) {
-        Option::Some(person) => person.name
-        Option::None => ""
+        Some(person) => person.name
+        None => ""
     }
 }
 
 export fn find_chat(chats: List<Chat>, id: I64) -> Option<Chat> {
     for chat in chats {
-        if chat.id == id { return Option::Some(chat) }
+        if chat.id == id { return Some(chat) }
     }
-    Option::None
+    None
 }
 
 // The conversation with `person`, when there is one.
 export fn chat_with(chats: List<Chat>, person: I64) -> Option<Chat> {
     for chat in chats {
-        if chat.peer == person { return Option::Some(chat) }
+        if chat.peer == person { return Some(chat) }
     }
-    Option::None
+    None
 }
 
 export fn messages_of(messages: List<Message>, chat: I64) -> List<Message> {
@@ -199,17 +199,17 @@ export fn messages_of(messages: List<Message>, chat: I64) -> List<Message> {
 }
 
 export fn last_of(messages: List<Message>, chat: I64) -> Option<Message> {
-    let mut found: Option<Message> = Option::None
+    let mut found: Option<Message> = None
     for message in messages {
-        if message.chat == chat { found = Option::Some(message) }
+        if message.chat == chat { found = Some(message) }
     }
     found
 }
 
 export fn last_stamp(messages: List<Message>, chat: I64) -> I64 {
     match last_of(messages, chat) {
-        Option::Some(message) => message.stamp
-        Option::None => 0
+        Some(message) => message.stamp
+        None => 0
     }
 }
 
@@ -267,7 +267,7 @@ export fn lines(messages: List<Message>, group: Bool) -> List<Line> {
     for message in messages {
         // A date line also goes above a message after a long silence.
         let dated = day_of(message.stamp) != day || message.stamp - last > 120
-        out.push(Line { message: message, dated: dated, named: group && message.author != ME })
+        out.push({ message: message, dated: dated, named: group && message.author != ME })
         day = day_of(message.stamp)
         last = message.stamp
     }
@@ -277,18 +277,18 @@ export fn lines(messages: List<Message>, group: Bool) -> List<Line> {
 // The people under their initials, a heading over each letter's group.
 export fn contact_rows(people: List<Person>) -> List<ContactRow> {
     let mut out: List<ContactRow> = []
-    for entry in [Entry::new_friends, Entry::groups, Entry::tags, Entry::official] {
-        out.push(ContactRow { key: "e{entry_name(entry)}", entry: Option::Some(entry) })
+    for entry in [Entry::new_friends, groups, tags, official] {
+        out.push({ key: "e{entry_name(entry)}", entry: entry })
     }
     for letter in letters() {
         let mut first = true
         for person in people {
             if person.initial == letter && !person.official {
                 if first {
-                    out.push(ContactRow { key: "h{letter}", header: true, letter: letter })
+                    out.push({ key: "h{letter}", header: true, letter: letter })
                     first = false
                 }
-                out.push(ContactRow { key: "p{person.id}", person: Option::Some(person) })
+                out.push({ key: "p{person.id}", person: person })
             }
         }
     }

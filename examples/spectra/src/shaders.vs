@@ -246,7 +246,7 @@ enum Art {
 }
 
 fn arts() -> List<Art> {
-    [Art::grove, Art::plasma, Art::flow, Art::fractal]
+    [grove, plasma, flow, fractal]
 }
 
 fn art_name(a: Art) -> String {
@@ -269,7 +269,7 @@ fn art_blurb(a: Art) -> String {
 
 // `v` to two decimals.
 export component ShaderPage {
-    state art: Art = Art::grove
+    state art: Art = grove
     state pulse: F32 = 2.0
     state hue: F32 = 0.0
     state spores: F32 = 28.0
@@ -308,7 +308,7 @@ export component ShaderPage {
                     }
                 }
                 Column {
-                    stack.align: Option::Some(Alignment2D::bottom_start)
+                    stack.align: bottom_start
                     margin: 20dp
                     width: 320dp
                     padding: 18dp
@@ -317,8 +317,8 @@ export component ShaderPage {
                     // Solid rather than frosted: a backdrop draws the art
                     // under it a second time each frame to blur it.
                     background: #0a0c16d8
-                    border: Border { width: 1dp, color: #ffffff1c }
-                    Text(art_name(art)) { font_size: 18sp; font_weight: FontWeight::semibold; color: #f2f4fa }
+                    border: { width: 1dp, color: #ffffff1c }
+                    Text(art_name(art)) { font_size: 18sp; font_weight: semibold; color: #f2f4fa }
                     Text(art_blurb(art)) { width: fill; soft_wrap: true; font_size: 12sp; color: #aab2c4 }
                     match art {
                         Art::grove => {
@@ -348,14 +348,14 @@ export component ShaderPage {
                 padding: 12dp
                 gap: 12dp
                 background: #07080e
-                border: Border { width: 1dp, color: #ffffff10 }
+                border: { width: 1dp, color: #ffffff10 }
                 for a in arts() key a {
                     Column {
                         width: fill
                         gap: 6dp
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::tab
+                        cursor: pointer
+                        semantics.role: tab
                         semantics.label: art_name(a)
                         on click { art = a }
                         Stack {
@@ -363,7 +363,7 @@ export component ShaderPage {
                             height: 96dp
                             corner_radius: 12dp
                             clip: true
-                            border: Border { width: if art == a { 2dp } else { 1dp }, color: if art == a { #8ab4ff } else { #ffffff20 } }
+                            border: { width: if art == a { 2dp } else { 1dp }, color: if art == a { #8ab4ff } else { #ffffff20 } }
                             match a {
                                 Art::grove => { ShaderView { shader: Grove { pulse: 2.0, hue: 0.0, spores: 24.0, glow: 1.0 }; width: fill; height: fill } }
                                 Art::plasma => { ShaderView { shader: Plasma { scale: 6.0, speed: 1.0 }; width: fill; height: fill } }

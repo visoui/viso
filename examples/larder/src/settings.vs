@@ -22,7 +22,7 @@ component Setting {
         Row {
             width: fill
             gap: 12dp
-            align: Align::center
+            align: center
             Column {
                 width: fill
                 gap: 2dp
@@ -55,7 +55,7 @@ export component Settings {
 
     effect load when (prefs) {
         transaction {
-            measures = if prefs.measures == UnitSystem::imperial { 1 } else { 0 }
+            measures = if prefs.measures == imperial { 1 } else { 0 }
             servings = prefs.servings as F64
             compact = prefs.compact_lists
             sounds = prefs.sounds
@@ -63,8 +63,8 @@ export component Settings {
     }
 
     action save() {
-        emit changed(Preferences {
-            measures: if measures == 1 { UnitSystem::imperial } else { UnitSystem::metric }
+        emit changed({
+            measures: if measures == 1 { imperial } else { metric }
             servings: servings as I64
             compact_lists: compact
             sounds: sounds
@@ -79,7 +79,7 @@ export component Settings {
                 width: fill
                 max_width: 720dp
                 gap: 16dp
-                padding: EdgeInsets { bottom: 32dp }
+                padding: { bottom: 32dp }
                 PageHeader { title: tr("settings.title") }
                 Card {
                     Section {
@@ -101,8 +101,8 @@ export component Settings {
                             title: tr("settings.servings")
                             detail: tr("settings.servings_detail")
                             Stepper {
-                                min: Option::Some(1.0)
-                                max: Option::Some(12.0)
+                                min: Some(1.0)
+                                max: Some(12.0)
                                 step: 1.0
                                 label: tr("settings.servings")
                                 bind value <=> servings
@@ -143,7 +143,7 @@ export component Settings {
                         Divider {}
                         Fact {
                             label: tr("settings.orientation")
-                            value: if env.orientation == Orientation::Landscape {
+                            value: if env.orientation == Landscape {
                                 tr("settings.landscape")
                             } else {
                                 tr("settings.portrait")
@@ -165,7 +165,7 @@ export component Settings {
                             Column {
                                 width: fill
                                 gap: 8dp
-                                padding: EdgeInsets { top: 8dp }
+                                padding: { top: 8dp }
                                 Text(tr("settings.reset_detail")) { soft_wrap: true; width: fill }
                                 Row {
                                     gap: 8dp

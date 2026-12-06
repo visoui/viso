@@ -10,7 +10,7 @@ component TabCaption {
 
     view {
         Row {
-            padding: EdgeInsets { start: 14dp, end: 14dp, top: 8dp, bottom: 8dp }
+            padding: { start: 14dp, end: 14dp, top: 8dp, bottom: 8dp }
             corner_radius: 8dp
             semantics.label: label
             styles: [Selected]
@@ -27,7 +27,7 @@ export component TabsPage {
 
     view {
         Page {
-            page: Route::tabs
+            page: tabs
             Sample {
                 title: "Tabs"
                 caption: "A Tabs row's children are its tabs; selected picks one, and a match below shows its page. The tabs are one Tab stop: the arrow keys move between them."
@@ -57,14 +57,14 @@ export component TabsPage {
                     width: fill
                     gap: 6dp
                     bind expanded <=> shipping
-                    Text("Shipping") { font_weight: FontWeight::semibold }
+                    Text("Shipping") { font_weight: semibold }
                     Text("Orders ship within two working days, tracked to your door.") { width: fill; soft_wrap: true; color: theme.colors.muted }
                 }
                 Disclosure {
                     width: fill
                     gap: 6dp
                     bind expanded <=> returns
-                    Text("Returns") { font_weight: FontWeight::semibold }
+                    Text("Returns") { font_weight: semibold }
                     Text("Return anything within thirty days for a full refund.") { width: fill; soft_wrap: true; color: theme.colors.muted }
                 }
             }
@@ -82,7 +82,7 @@ export component TabsPage {
                         height: fill
                         gap: 10dp
                         padding: 16dp
-                        Text("Inbox") { font_size: 18sp; font_weight: FontWeight::bold }
+                        Text("Inbox") { font_size: 18sp; font_weight: bold }
                         Text("Three messages wait for you.") { color: theme.colors.muted }
                         Button("Open the first") { styles: [Filled]; on click { step = 1 } }
                     }
@@ -91,7 +91,7 @@ export component TabsPage {
                         height: fill
                         gap: 10dp
                         padding: 16dp
-                        Text("Lunch on Friday?") { font_size: 18sp; font_weight: FontWeight::bold }
+                        Text("Lunch on Friday?") { font_size: 18sp; font_weight: bold }
                         Text("From Ada: shall we try the new place by the river?") { width: fill; soft_wrap: true; color: theme.colors.muted }
                         Row {
                             gap: 8dp
@@ -104,7 +104,7 @@ export component TabsPage {
                         height: fill
                         gap: 10dp
                         padding: 16dp
-                        Text("Reply") { font_size: 18sp; font_weight: FontWeight::bold }
+                        Text("Reply") { font_size: 18sp; font_weight: bold }
                         Text("Sounds lovely — see you at one.") { color: theme.colors.muted }
                         Button("Back to the message") { styles: [Outlined]; on click { step = 1 } }
                     }

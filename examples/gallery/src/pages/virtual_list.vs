@@ -22,8 +22,8 @@ fn rows(n: I64) -> List<I64> {
 fn row_name(i: I64) -> String {
     let first = ["Ada", "Alan", "Grace", "Edsger", "Barbara", "Donald", "Frances", "Ken"]
     let last = ["Lovelace", "Turing", "Hopper", "Dijkstra", "Liskov", "Knuth", "Allen", "Thompson"]
-    let a = match first.get(i % 8) { Option::Some(s) => s, Option::None => "" }
-    let b = match last.get((i / 8) % 8) { Option::Some(s) => s, Option::None => "" }
+    let a = match first.get(i % 8) { Some(s) => s, None => "" }
+    let b = match last.get((i / 8) % 8) { Some(s) => s, None => "" }
     "{a} {b}"
 }
 
@@ -35,11 +35,11 @@ export component VirtualListPage {
 
     view {
         FullPage {
-            page: Route::virtual_list
+            page: virtual_list
             Row {
                 width: fill
                 gap: 8dp
-                align: Align::center
+                align: center
                 Button("Row 0") { styles: [Outlined]; on click { list.scroll_to_index(0, true) } }
                 Button("Row 50,000") { styles: [Outlined]; on click { list.scroll_to_index(50000) } }
                 Button("Last row") { styles: [Outlined]; on click { list.scroll_to_index(COUNT - 1) } }
@@ -52,18 +52,18 @@ export component VirtualListPage {
                 estimated_extent: 52dp
                 corner_radius: 12dp
                 background: theme.colors.surface
-                border: Border { width: 1dp, color: theme.colors.outline }
+                border: { width: 1dp, color: theme.colors.outline }
                 semantics.label: "A hundred thousand people"
                 on visible_range_changed(e) { first = e.first; last = e.last }
                 for i in all key i {
                     Row {
                         width: fill
                         gap: 12dp
-                        align: Align::center
-                        padding: EdgeInsets { start: 16dp, end: 16dp, top: 8dp, bottom: 8dp }
+                        align: center
+                        padding: { start: 16dp, end: 16dp, top: 8dp, bottom: 8dp }
                         background: if i == picked { #3b6cf01f } else { #00000000 }
                         focusable: true
-                        semantics.role: Role::button
+                        semantics.role: button
                         semantics.label: row_name(i)
                         on click { picked = i }
                         Stack {
@@ -71,13 +71,13 @@ export component VirtualListPage {
                             height: 36dp
                             corner_radius: 18dp
                             background: tint(i)
-                            content_align: Alignment2D::center
-                            Text("{i % 100}") { color: #ffffff; font_size: 12sp; font_weight: FontWeight::semibold }
+                            content_align: center
+                            Text("{i % 100}") { color: #ffffff; font_size: 12sp; font_weight: semibold }
                         }
                         Column {
                             width: fill
                             gap: 2dp
-                            Text(row_name(i)) { font_weight: FontWeight::medium }
+                            Text(row_name(i)) { font_weight: medium }
                             Text("Row {i} of 100,000") { font_size: 12sp; color: theme.colors.muted }
                         }
                     }

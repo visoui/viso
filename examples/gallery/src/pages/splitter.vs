@@ -9,7 +9,7 @@ export component SplitterPage {
 
     view {
         Page {
-            page: Route::splitter
+            page: splitter
             Sample {
                 title: "Side by side"
                 caption: "Drag the divider, or focus it and use the arrow keys. The pointer shows a resize cursor over it, kept for the whole drag."

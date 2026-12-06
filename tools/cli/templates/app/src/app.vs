@@ -7,8 +7,8 @@ export component App {
         Column {
             width: fill
             height: fill
-            align: Align::center
-            justify: Justify::center
+            align: center
+            justify: center
             gap: 20dp
             background: theme.colors.background
             Text(tr("app.clicks", count: clicks)) {
@@ -28,8 +28,8 @@ style Primary for Button {
     background: theme.colors.primary
     color: theme.colors.on_primary
     corner_radius: 10dp
-    padding: EdgeInsets { start: 20dp, end: 20dp, top: 10dp, bottom: 10dp }
-    font_weight: FontWeight::semibold
+    padding: { start: 20dp, end: 20dp, top: 10dp, bottom: 10dp }
+    font_weight: semibold
 
     when hover {
         background: theme.colors.primary_hover

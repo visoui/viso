@@ -9,7 +9,7 @@ export component ReducedMotionPage {
 
     view {
         Page {
-            page: Route::reduced_motion
+            page: reduced_motion
             Sample {
                 title: "The setting"
                 caption: "env.reduced_motion follows the system's reduce-motion setting: macOS and iOS accessibility, Android's animation scale, Windows client-area animations, GNOME's enable-animations, the web's prefers-reduced-motion. Turn it on there and come back."
@@ -28,29 +28,29 @@ export component ReducedMotionPage {
                     Row {
                         width: fill
                         gap: 12dp
-                        align: Align::center
+                        align: center
                         Text("instant") { width: 70dp; font_size: 12sp; color: theme.colors.muted }
                         Stack {
                             width: 40dp
                             height: 40dp
                             corner_radius: 20dp
                             background: #3b6cf0
-                            translate: Offset { x: if there { 400dp } else { 0dp }, y: 0dp }
-                            transition.translate: Transition { duration: 900ms, easing: Easing::ease_in_out }
+                            translate: { x: if there { 400dp } else { 0dp }, y: 0dp }
+                            transition.translate: { duration: 900ms, easing: ease_in_out }
                         }
                     }
                     Row {
                         width: fill
                         gap: 12dp
-                        align: Align::center
+                        align: center
                         Text("keep") { width: 70dp; font_size: 12sp; color: theme.colors.muted }
                         Stack {
                             width: 40dp
                             height: 40dp
                             corner_radius: 20dp
                             background: #e64980
-                            translate: Offset { x: if there { 400dp } else { 0dp }, y: 0dp }
-                            transition.translate: Transition { duration: 900ms, easing: Easing::ease_in_out, reduced: ReducedMotion::keep }
+                            translate: { x: if there { 400dp } else { 0dp }, y: 0dp }
+                            transition.translate: { duration: 900ms, easing: ease_in_out, reduced: keep }
                         }
                     }
                 }
@@ -61,7 +61,7 @@ export component ReducedMotionPage {
                 Wrap {
                     gap: 18dp
                     row_gap: 18dp
-                    align: Align::center
+                    align: center
                     ProgressRing { label: "Still moving" }
                     Spinner { label: "Still moving" }
                     Text("These keep moving either way.") { color: theme.colors.muted }

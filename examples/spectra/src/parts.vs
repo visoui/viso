@@ -29,7 +29,7 @@ export component Knob {
                 min: min
                 max: max
                 value: value
-                tint: Option::Some(#8ab4ff)
+                tint: #8ab4ff
                 semantics.label: name
                 on changed(e) { emit changed(e.value) }
             }
@@ -44,17 +44,17 @@ export component Pill {
     event pressed()
     view {
         Row {
-            padding: EdgeInsets::axes(inline: 12dp, block: 7dp)
+            padding: axes(inline: 12dp, block: 7dp)
             corner_radius: 50%
             background: if lit { #8ab4ff } else { #ffffff14 }
-            border: Border { width: 1dp, color: if lit { #8ab4ff } else { #ffffff26 } }
-            transition.background: Transition { duration: 160ms }
+            border: { width: 1dp, color: if lit { #8ab4ff } else { #ffffff26 } }
+            transition.background: { duration: 160ms }
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: text
             on click { emit pressed() }
-            Text(text) { font_size: 12sp; font_weight: FontWeight::semibold; color: if lit { #0a0d18 } else { #e8ecf4 } }
+            Text(text) { font_size: 12sp; font_weight: semibold; color: if lit { #0a0d18 } else { #e8ecf4 } }
         }
     }
 }

@@ -26,7 +26,7 @@ export component LazyGridPage {
 
     view {
         Page {
-            page: Route::lazy_grid
+            page: lazy_grid
             Sample {
                 title: "A photo wall"
                 caption: "min_column lays the rows in as many lanes as fit, each at least that wide; the lanes share the width. Two thousand tiles, of which a screenful is mounted."
@@ -43,10 +43,10 @@ export component LazyGridPage {
                             width: fill
                             height: 110dp
                             corner_radius: 8dp
-                            background: Fill::linear { angle: 160deg, colors: [tint(i), tint(i + 2)] }
-                            content_align: Alignment2D::bottom_start
+                            background: linear { angle: 160deg, colors: [tint(i), tint(i + 2)] }
+                            content_align: bottom_start
                             padding: 8dp
-                            Text("#{i + 1}") { color: #ffffff; font_size: 12sp; font_weight: FontWeight::semibold }
+                            Text("#{i + 1}") { color: #ffffff; font_size: 12sp; font_weight: semibold }
                         }
                     }
                 }
@@ -71,10 +71,10 @@ export component LazyGridPage {
                             padding: 12dp
                             corner_radius: 10dp
                             background: if i % 25 == 0 { theme.colors.primary } else { theme.colors.background }
-                            border: Border { width: 1dp, color: theme.colors.outline }
+                            border: { width: 1dp, color: theme.colors.outline }
                             list.full_line: i % 25 == 0
                             Text(if i % 25 == 0 { "Section {i / 25 + 1}" } else { "Card {i + 1}" }) {
-                                font_weight: FontWeight::semibold
+                                font_weight: semibold
                                 color: if i % 25 == 0 { theme.colors.on_primary } else { theme.colors.foreground }
                             }
                             if i % 25 != 0 {

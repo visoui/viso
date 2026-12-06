@@ -58,7 +58,7 @@ export component DiscoverList {
             Column {
                 width: fill
                 gap: 14dp
-                padding: EdgeInsets { bottom: 20dp }
+                padding: { bottom: 20dp }
                 if header {
                     PaneHeader { title: tr("discover.title") }
                 } else {
@@ -67,45 +67,45 @@ export component DiscoverList {
                 Column {
                     width: fill
                     gap: 14dp
-                    padding: EdgeInsets { start: 12dp, end: 12dp }
+                    padding: { start: 12dp, end: 12dp }
                     Group {
                         ListRow {
-                            icon: place_icon(Place::moments)
-                            tile: place_tile(Place::moments)
-                            title: tr(place_key(Place::moments))
-                            on pressed { emit opened(Place::moments) }
+                            icon: place_icon(moments)
+                            tile: place_tile(moments)
+                            title: tr(place_key(moments))
+                            on pressed { emit opened(moments) }
                             Avatar { name: "李娜"; width: 26dp; height: 26dp; corner_radius: 5dp }
-                            Badge { tint: Option::Some(#f04a3e) }
+                            Badge { tint: #f04a3e }
                         }
                     }
                     Group {
                         ListRow {
-                            icon: place_icon(Place::scan)
-                            tile: place_tile(Place::scan)
-                            title: tr(place_key(Place::scan))
-                            on pressed { emit opened(Place::scan) }
+                            icon: place_icon(scan)
+                            tile: place_tile(scan)
+                            title: tr(place_key(scan))
+                            on pressed { emit opened(scan) }
                         }
                         Divider { inset: 60dp }
                         ListRow {
-                            icon: place_icon(Place::shake)
-                            tile: place_tile(Place::shake)
-                            title: tr(place_key(Place::shake))
-                            on pressed { emit opened(Place::shake) }
+                            icon: place_icon(shake)
+                            tile: place_tile(shake)
+                            title: tr(place_key(shake))
+                            on pressed { emit opened(shake) }
                         }
                     }
                     Group {
                         ListRow {
-                            icon: place_icon(Place::nearby)
-                            tile: place_tile(Place::nearby)
-                            title: tr(place_key(Place::nearby))
-                            on pressed { emit opened(Place::nearby) }
+                            icon: place_icon(nearby)
+                            tile: place_tile(nearby)
+                            title: tr(place_key(nearby))
+                            on pressed { emit opened(nearby) }
                         }
                         Divider { inset: 60dp }
                         ListRow {
-                            icon: place_icon(Place::apps)
-                            tile: place_tile(Place::apps)
-                            title: tr(place_key(Place::apps))
-                            on pressed { emit opened(Place::apps) }
+                            icon: place_icon(apps)
+                            tile: place_tile(apps)
+                            title: tr(place_key(apps))
+                            on pressed { emit opened(apps) }
                         }
                     }
                 }
@@ -121,25 +121,25 @@ component Pictures {
     view {
         if pictures.len() == 1 {
             match pictures.first() {
-                Option::Some(art) => {
+                Some(art) => {
                     Stack {
                         width: 240dp
                         height: 180dp
                         corner_radius: 4dp
                         clip: true
-                        semantics.role: Role::image
+                        semantics.role: image
                         semantics.label: tr("preview.picture")
-                        Svg(art) { width: fill; height: fill; fit: ImageFit::cover }
+                        Svg(art) { width: fill; height: fill; fit: cover }
                     }
                 }
-                Option::None => {}
+                None => {}
             }
         } else if pictures.len() > 1 {
             Grid {
                 width: 270dp
-                height: Sizing::fit
-                columns: [Track::fixed(86dp), Track::fixed(86dp), Track::fixed(86dp)]
-                auto_rows: Track::fixed(86dp)
+                height: fit
+                columns: [fixed(86dp), fixed(86dp), fixed(86dp)]
+                auto_rows: fixed(86dp)
                 column_gap: 6dp
                 row_gap: 6dp
                 for (i, art) in pictures.enumerate() key i {
@@ -148,9 +148,9 @@ component Pictures {
                         height: fill
                         corner_radius: 4dp
                         clip: true
-                        semantics.role: Role::image
+                        semantics.role: image
                         semantics.label: tr("preview.picture")
-                        Svg(art) { width: fill; height: fill; fit: ImageFit::cover }
+                        Svg(art) { width: fill; height: fill; fit: cover }
                     }
                 }
             }
@@ -184,19 +184,19 @@ component Post {
         Row {
             width: fill
             gap: 12dp
-            padding: EdgeInsets { start: 16dp, end: 16dp, top: 16dp, bottom: 14dp }
-            align: Align::start
+            padding: { start: 16dp, end: 16dp, top: 16dp, bottom: 14dp }
+            align: start
             Avatar { name: person_name(people, moment.author); width: 44dp; height: 44dp; corner_radius: 7dp }
             Column {
                 width: fill
                 gap: 8dp
                 Text(person_name(people, moment.author)) {
                     font_size: 15sp
-                    font_weight: FontWeight::semibold
+                    font_weight: semibold
                     color: NAME
                 }
                 if moment.text != "" {
-                    Text(moment.text) { width: fill; font_size: 15sp; soft_wrap: true; line_height: Option::Some(1.4em) }
+                    Text(moment.text) { width: fill; font_size: 15sp; soft_wrap: true; line_height: 1.4em }
                 }
                 Pictures { pictures: moment.pictures }
                 if moment.place != "" {
@@ -204,7 +204,7 @@ component Post {
                 }
                 Row {
                     width: fill
-                    align: Align::center
+                    align: center
                     gap: 2dp
                     Stamp { stamp: moment.stamp }
                     Row { width: fill }
@@ -212,14 +212,14 @@ component Post {
                         icon: if liked { asset("icons/heart_fill.svg") } else { asset("icons/heart.svg") }
                         label: if liked { tr("moments.unlike") } else { tr("moments.like") }
                         size: 18dp
-                        tint: if liked { Option::Some(#e8574a) } else { Option::Some(NAME) }
+                        tint: if liked { Some(#e8574a) } else { Some(NAME) }
                         on pressed { emit toggled(moment.id) }
                     }
                     IconButton {
                         icon: asset("icons/comment.svg")
                         label: tr("moments.comment")
                         size: 18dp
-                        tint: Option::Some(NAME)
+                        tint: NAME
                         on pressed { writing = !writing }
                     }
                 }
@@ -227,19 +227,19 @@ component Post {
                     Column {
                         width: fill
                         gap: 5dp
-                        padding: EdgeInsets { start: 10dp, end: 10dp, top: 7dp, bottom: 7dp }
+                        padding: { start: 10dp, end: 10dp, top: 7dp, bottom: 7dp }
                         corner_radius: 4dp
                         background: theme.colors.surface
                         if !likes.is_empty() {
                             Row {
                                 width: fill
                                 gap: 6dp
-                                align: Align::start
+                                align: start
                                 Svg(asset("icons/heart.svg")) {
                                     width: 14dp
                                     height: 14dp
-                                    margin: EdgeInsets { top: 2dp }
-                                    tint: Option::Some(NAME)
+                                    margin: { top: 2dp }
+                                    tint: NAME
                                 }
                                 Text(joined(likes, ", ")) {
                                     width: fill
@@ -255,8 +255,8 @@ component Post {
                         for (i, comment) in moment.comments.enumerate() key i {
                             Row {
                                 width: fill
-                                align: Align::start
-                                Text(comment.author) { font_size: 13sp; font_weight: FontWeight::medium; color: NAME }
+                                align: start
+                                Text(comment.author) { font_size: 13sp; font_weight: medium; color: NAME }
                                 Text(tr("moments.said", text: comment.text)) { width: fill; font_size: 13sp; soft_wrap: true }
                             }
                         }
@@ -266,7 +266,7 @@ component Post {
                     Row {
                         width: fill
                         gap: 8dp
-                        align: Align::center
+                        align: center
                         TextInput {
                             styles: [Well]
                             width: fill
@@ -334,25 +334,25 @@ export component MomentsFeed {
                         Stack {
                             width: fill
                             height: 290dp
-                            Svg(asset("photos/cover.svg")) { width: fill; height: 260dp; fit: ImageFit::cover }
+                            Svg(asset("photos/cover.svg")) { width: fill; height: 260dp; fit: cover }
                             Row {
-                                stack.align: Option::Some(Alignment2D::bottom_end)
+                                stack.align: bottom_end
                                 gap: 14dp
-                                padding: EdgeInsets { end: 18dp }
-                                align: Align::center
+                                padding: { end: 18dp }
+                                align: center
                                 Text(me) {
                                     font_size: 18sp
-                                    font_weight: FontWeight::semibold
+                                    font_weight: semibold
                                     color: #ffffff
-                                    margin: EdgeInsets { bottom: 22dp }
+                                    margin: { bottom: 22dp }
                                 }
                                 Avatar {
                                     name: me
                                     width: 68dp
                                     height: 68dp
                                     corner_radius: 10dp
-                                    tint: Option::Some(ACCENT)
-                                    border: Border { width: 2dp, color: #ffffff }
+                                    tint: ACCENT
+                                    border: { width: 2dp, color: #ffffff }
                                 }
                             }
                         }
@@ -379,7 +379,7 @@ export component MomentsFeed {
 
 // The feed with a row for its cover first.
 fn with_cover(moments: List<Moment>) -> List<Moment> {
-    let mut out: List<Moment> = [Moment { id: 0, author: 0, text: "", stamp: 0 }]
+    let mut out: List<Moment> = [{ id: 0, author: 0, text: "", stamp: 0 }]
     for moment in moments { out.push(moment) }
     out
 }

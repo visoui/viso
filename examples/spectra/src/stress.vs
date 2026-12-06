@@ -33,7 +33,7 @@ export component StressPage {
         Stack {
             width: fill
             height: fill
-            background: [#04050a, Fill::radial { colors: [#151a3a, #04050a], stops: [0.0, 0.8] }]
+            background: [#04050a, radial { colors: [#151a3a, #04050a], stops: [0.0, 0.8] }]
             Swarm {
                 width: fill
                 height: fill
@@ -44,7 +44,7 @@ export component StressPage {
                 on built(v) { cost = v }
             }
             Column {
-                stack.align: Option::Some(Alignment2D::top_start)
+                stack.align: top_start
                 margin: 20dp
                 width: 320dp
                 padding: 18dp
@@ -53,40 +53,40 @@ export component StressPage {
                 // Solid rather than frosted: a backdrop would redraw the
                 // rings under it every frame they turn.
                 background: #0b0e1ae8
-                border: Border { width: 1dp, color: #ffffff1c }
-                shadow: Shadow { y: 10dp, blur: 30dp, color: #00000080 }
+                border: { width: 1dp, color: #ffffff1c }
+                shadow: { y: 10dp, blur: 30dp, color: #00000080 }
                 Row {
                     width: fill
                     gap: 10dp
-                    align: Align::end
+                    align: end
                     Text(if fps > 0.0 { tenths(fps) } else { "–" }) {
                         font_size: 34sp
-                        font_weight: FontWeight::bold
+                        font_weight: bold
                         color: #f4f6ff
                         semantics.label: "Frame rate"
-                        semantics.value: Option::Some(tenths(fps))
+                        semantics.value: tenths(fps)
                     }
-                    Text("fps") { font_size: 13sp; color: #8ab4ff; margin: EdgeInsets { bottom: 7dp } }
+                    Text("fps") { font_size: 13sp; color: #8ab4ff; margin: { bottom: 7dp } }
                     Column { width: fill }
                     Text(if fps > 0.0 { tenths(1000.0 / fps) } else { "" }) {
                         font_size: 12sp
                         color: #e8ecf4
-                        margin: EdgeInsets { bottom: 8dp }
+                        margin: { bottom: 8dp }
                     }
                     Text(if fps > 0.0 { "ms a frame" } else { "" }) {
                         font_size: 12sp
                         color: #aab2c4
-                        margin: EdgeInsets { bottom: 8dp }
+                        margin: { bottom: 8dp }
                     }
                 }
                 Row {
                     gap: 5dp
                     Text(grouped(shapes)) {
                         font_size: 13sp
-                        font_weight: FontWeight::semibold
+                        font_weight: semibold
                         color: #e8ecf4
                         semantics.label: "Shapes"
-                        semantics.value: Option::Some("{shapes}")
+                        semantics.value: "{shapes}"
                     }
                     Text("shapes, moving every frame") { font_size: 13sp; color: #aab2c4 }
                 }
@@ -100,7 +100,7 @@ export component StressPage {
                     min: 500.0
                     max: 100000.0
                     value: count
-                    tint: Option::Some(#8ab4ff)
+                    tint: #8ab4ff
                     semantics.label: "Shape count"
                     on changed(e) { count = e.value }
                 }

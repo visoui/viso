@@ -65,7 +65,7 @@ component Caption {
         Column {
             width: fill
             gap: 4dp
-            Text(title) { font_size: 17sp; font_weight: FontWeight::semibold; color: if dark { #141826 } else { INK } }
+            Text(title) { font_size: 17sp; font_weight: semibold; color: if dark { #141826 } else { INK } }
             Text(line) { width: fill; soft_wrap: true; font_size: 12sp; color: if dark { #3a4058 } else { MUTED } }
         }
     }
@@ -81,7 +81,7 @@ component Behind {
                 absolute.start: 40dp
                 absolute.top: 24dp
                 font_size: 190sp
-                font_weight: FontWeight::bold
+                font_weight: bold
                 color: #ffffff1c
             }
             for i in 0..12 key i {
@@ -91,8 +91,8 @@ component Behind {
                     width: 44dp
                     height: 44dp
                     corner_radius: 50%
-                    background: Fill::radial { x: 0.35, y: 0.3, colors: [#ffffff, hue(i)], stops: [0.0, 0.6] }
-                    shadow: Shadow { blur: 18dp, color: glow(i) }
+                    background: radial { x: 0.35, y: 0.3, colors: [#ffffff, hue(i)], stops: [0.0, 0.6] }
+                    shadow: { blur: 18dp, color: glow(i) }
                 }
             }
         }
@@ -146,9 +146,9 @@ export component GlassPage {
                         height: fill
                         padding: 20dp
                         corner_radius: 18dp
-                        backdrop: Backdrop { blur: frost * 1dp, saturation: 1.8, tint: #ffffff26, noise: 0.03 }
-                        border: Border { width: 1dp, color: #ffffff55 }
-                        shadow: Shadow { y: 14dp, blur: 34dp, color: #00000060 }
+                        backdrop: { blur: frost * 1dp, saturation: 1.8, tint: #ffffff26, noise: 0.03 }
+                        border: { width: 1dp, color: #ffffff55 }
+                        shadow: { y: 14dp, blur: 34dp, color: #00000060 }
                         semantics.label: "Frosted glass"
                         Caption { title: "Frosted"; line: "What lies behind, blurred and brightened, under a light rim." }
                     }
@@ -157,7 +157,7 @@ export component GlassPage {
                         height: fill
                         padding: 20dp
                         corner_radius: 30dp
-                        backdrop: Backdrop {
+                        backdrop: {
                             blur: 3dp,
                             saturation: 1.6,
                             tint: #ffffff10,
@@ -175,8 +175,8 @@ export component GlassPage {
                         height: fill
                         padding: 20dp
                         corner_radius: 12dp
-                        backdrop: Backdrop { blur: 34dp, saturation: 1.25, tint: #eef0f8a0, luminosity: 0.7, noise: 0.04 }
-                        border: Border { width: 1dp, color: #ffffff40 }
+                        backdrop: { blur: 34dp, saturation: 1.25, tint: #eef0f8a0, luminosity: 0.7, noise: 0.04 }
+                        border: { width: 1dp, color: #ffffff40 }
                         semantics.label: "Acrylic"
                         Caption { title: "Acrylic"; line: "Dense frost evened toward its tint: text reads over anything."; dark: true }
                     }
@@ -193,12 +193,12 @@ export component GlassPage {
                         padding: 20dp
                         gap: 12dp
                         corner_radius: 18dp
-                        background: [#f5f6fb, Fill::linear { colors: [#ffffff, #e6e8f2] }]
+                        background: [#f5f6fb, linear { colors: [#ffffff, #e6e8f2] }]
                         shadow: [
-                            Shadow { y: 1dp, blur: 2dp, color: #0000004d },
-                            Shadow { y: 10dp, blur: 22dp, color: #00000040 },
-                            Shadow { y: 34dp, blur: 70dp, spread: -6dp, color: #00000060 },
-                            Shadow { y: 1dp, blur: 0dp, color: #ffffff, inset: true },
+                            { y: 1dp, blur: 2dp, color: #0000004d },
+                            { y: 10dp, blur: 22dp, color: #00000040 },
+                            { y: 34dp, blur: 70dp, spread: -6dp, color: #00000060 },
+                            { y: 1dp, blur: 0dp, color: #ffffff, inset: true },
                         ]
                         semantics.label: "Layered shadows"
                         Caption { title: "Layered shadows"; line: "Contact, key and ambient: three shadows and an inset highlight."; dark: true }
@@ -211,8 +211,8 @@ export component GlassPage {
                                     corner_radius: 12dp
                                     background: #ffffff
                                     shadow: [
-                                        Shadow { y: (1.0 + i as F32 * 4.0) * 1dp, blur: (2.0 + i as F32 * 10.0) * 1dp, color: #00000038 },
-                                        Shadow { blur: 10dp, spread: -2dp, color: #00000014, inset: true },
+                                        { y: (1.0 + i as F32 * 4.0) * 1dp, blur: (2.0 + i as F32 * 10.0) * 1dp, color: #00000038 },
+                                        { blur: 10dp, spread: -2dp, color: #00000014, inset: true },
                                     ]
                                 }
                             }
@@ -225,12 +225,12 @@ export component GlassPage {
                         padding: 20dp
                         gap: 12dp
                         corner_radius: 18dp
-                        background: [#0b0716, Fill::linear { angle: 135deg, colors: [#2a0f3a, #0b0716, #0a1a33] }]
-                        border: Border { width: 1.5dp, color: #ff6ad5 }
+                        background: [#0b0716, linear { angle: 135deg, colors: [#2a0f3a, #0b0716, #0a1a33] }]
+                        border: { width: 1.5dp, color: #ff6ad5 }
                         shadow: [
-                            Shadow { blur: 28dp, color: #ff4fd880 },
-                            Shadow { blur: 70dp, spread: 6dp, color: #4f7bff60 },
-                            Shadow { blur: 24dp, spread: -8dp, color: #ff4fd860, inset: true },
+                            { blur: 28dp, color: #ff4fd880 },
+                            { blur: 70dp, spread: 6dp, color: #4f7bff60 },
+                            { blur: 24dp, spread: -8dp, color: #ff4fd860, inset: true },
                         ]
                         semantics.label: "Neon"
                         Caption { title: "Neon"; line: "Glow is a colored shadow outside and in." }
@@ -242,7 +242,7 @@ export component GlassPage {
                                     height: 36dp
                                     corner_radius: 50%
                                     background: hue(i + 1)
-                                    shadow: Shadow { blur: 22dp, spread: 2dp, color: glow(i + 1) }
+                                    shadow: { blur: 22dp, spread: 2dp, color: glow(i + 1) }
                                 }
                             }
                         }
@@ -257,17 +257,17 @@ export component GlassPage {
                         semantics.label: "Rounded clip"
                         for i in 0..5 key i {
                             Column {
-                                stack.align: Option::Some(Alignment2D::center)
+                                stack.align: center
                                 width: (300.0 - i as F32 * 50.0) * 1dp
                                 height: (300.0 - i as F32 * 50.0) * 1dp
                                 corner_radius: (40.0 - i as F32 * 6.0) * 1dp
                                 rotation: (i as F32 * 14.0) * 1deg
-                                background: Fill::linear { angle: (i as F32 * 40.0) * 1deg, colors: [hue(i), hue(i + 2)] }
+                                background: linear { angle: (i as F32 * 40.0) * 1deg, colors: [hue(i), hue(i + 2)] }
                                 opacity: 0.85
                             }
                         }
                         Column {
-                            stack.align: Option::Some(Alignment2D::top_start)
+                            stack.align: top_start
                             width: fill
                             margin: 12dp
                             padding: 12dp
@@ -284,8 +284,8 @@ export component GlassPage {
                         gap: 14dp
                         corner_radius: 18dp
                         background: #0b0e1ae0
-                        border: Border { width: 1dp, color: #ffffff1c }
-                        Text("The glass") { font_size: 17sp; font_weight: FontWeight::semibold; color: INK }
+                        border: { width: 1dp, color: #ffffff1c }
+                        Text("The glass") { font_size: 17sp; font_weight: semibold; color: INK }
                         Knob { name: "Frost"; value: frost; min: 0.0; max: 60.0; on changed(e) { frost = e.value } }
                         Knob { name: "Bend"; value: bend; min: 0.0; max: 40.0; on changed(e) { bend = e.value } }
                         Text("Each pane captures what lies behind it once a frame and blurs it in a ladder of passes.") {

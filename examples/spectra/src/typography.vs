@@ -10,18 +10,18 @@ const ACCENT: Color = #8ab4ff
 const ROSE: Color = #d38bff
 
 fn inter() -> FontFamily {
-    FontFamily::named("Inter")
+    named("Inter")
 }
 
 fn weights() -> List<FontWeight> {
     [
-        FontWeight::thin,
-        FontWeight::light,
-        FontWeight::regular,
-        FontWeight::medium,
-        FontWeight::semibold,
-        FontWeight::bold,
-        FontWeight::heavy,
+        thin,
+        light,
+        regular,
+        medium,
+        semibold,
+        bold,
+        heavy,
     ]
 }
 
@@ -66,7 +66,7 @@ component Script {
         Row {
             width: fill
             gap: 14dp
-            align: Align::center
+            align: center
             Text(name) { width: 62dp; font_size: 10sp; color: MUTED }
             Text(text) { font_size: size * 1sp; color: INK }
         }
@@ -80,27 +80,27 @@ export component TypePage {
         Stack {
             width: fill
             height: fill
-            background: [#07080f, Fill::radial { x: 0.8, y: 0.15, colors: [#2a1a4a, #07080f], stops: [0.0, 0.7] }]
+            background: [#07080f, radial { x: 0.8, y: 0.15, colors: [#2a1a4a, #07080f], stops: [0.0, 0.7] }]
             Beat {
                 width: 0dp
                 height: 0dp
                 every: 2.2
                 on beat(n) {
                     if n == 0 {
-                        ring.play(Keyframes {
-                            stops: [Keyframe { at: 1.0, value: Animate::rotation(360deg) }],
+                        ring.play({
+                            stops: [{ at: 1.0, value: rotation(360deg) }],
                             duration: 24s,
-                            repeat: Repeat::forever,
-                            reduced: ReducedMotion::keep,
+                            repeat: forever,
+                            reduced: keep,
                         })
-                        glyph.play(Keyframes {
+                        glyph.play({
                             stops: [
-                                Keyframe { at: 0.0, value: Animate::scale(0.86), easing: Easing::in_out_sine },
-                                Keyframe { at: 1.0, value: Animate::scale(1.12), easing: Easing::in_out_sine },
+                                { at: 0.0, value: scale(0.86), easing: in_out_sine },
+                                { at: 1.0, value: scale(1.12), easing: in_out_sine },
                             ],
                             duration: 1800ms,
-                            repeat: Repeat::forever,
-                            direction: PlayDirection::alternate,
+                            repeat: forever,
+                            direction: alternate,
                         })
                     }
                     pose = n % 2 == 1
@@ -119,30 +119,30 @@ export component TypePage {
                         width: fill
                         height: fill
                         gap: 10dp
-                        justify: Justify::center
+                        justify: center
                         Text("Typography") {
                             font_family: inter()
                             font_size: 68sp
-                            font_weight: FontWeight::heavy
+                            font_weight: heavy
                             spans: [
-                                Span { text: "Typo", color: Option::Some(ACCENT) },
-                                Span { text: "graphy", color: Option::Some(ROSE) },
+                                { text: "Typo", color: ACCENT },
+                                { text: "graphy", color: ROSE },
                             ]
-                            text_shadow: TextShadow { y: 0dp, blur: 24dp, color: #8ab4ff55 }
+                            text_shadow: { y: 0dp, blur: 24dp, color: #8ab4ff55 }
                             semantics.label: "Typography"
                         }
                         Row {
                             gap: 12dp
-                            align: Align::center
+                            align: center
                             Text("in motion") {
                                 font_family: inter()
                                 font_size: 30sp
-                                font_weight: FontWeight::light
+                                font_weight: light
                                 color: INK
                                 rotation: if pose { -6deg } else { 0deg }
                                 scale: if pose { 1.18 } else { 1.0 }
-                                transition.rotation: Transition { easing: Easing::spring(170.0, 12.0, 1.0) }
-                                transition.scale: Transition { easing: Easing::spring(170.0, 12.0, 1.0) }
+                                transition.rotation: { easing: spring(170.0, 12.0, 1.0) }
+                                transition.scale: { easing: spring(170.0, 12.0, 1.0) }
                                 semantics.label: "In motion"
                             }
                         }
@@ -165,22 +165,22 @@ export component TypePage {
                                     absolute.start: (ring_x(i, 23, 96.0) - 7.0) * 1dp
                                     absolute.top: (ring_y(i, 23, 96.0) - 10.0) * 1dp
                                     width: 14dp
-                                    align: TextAlign::center
+                                    align: center
                                     font_family: inter()
                                     font_size: 15sp
-                                    font_weight: FontWeight::semibold
+                                    font_weight: semibold
                                     color: if c == "·" { ROSE } else { INK }
                                     rotation: (i as F32 * 360.0 / 23.0) * 1deg
                                 }
                             }
                         }
                         node glyph: Text("光") {
-                            stack.align: Option::Some(Alignment2D::center)
+                            stack.align: center
                             font_size: 84sp
                             color: INK
                             text_shadow: [
-                                TextShadow { blur: 18dp, color: #d38bff90 },
-                                TextShadow { blur: 40dp, color: #8ab4ff60 },
+                                { blur: 18dp, color: #d38bff90 },
+                                { blur: 40dp, color: #8ab4ff60 },
                             ]
                             semantics.label: "Glyph"
                         }
@@ -193,11 +193,11 @@ export component TypePage {
                     for (i, w) in weights().enumerate() key i {
                         Column {
                             width: fill
-                            padding: EdgeInsets::axes(inline: 10dp, block: 8dp)
+                            padding: axes(inline: 10dp, block: 8dp)
                             gap: 2dp
                             corner_radius: 12dp
                             background: #ffffff0a
-                            border: Border { width: 1dp, color: #ffffff12 }
+                            border: { width: 1dp, color: #ffffff12 }
                             Text("Ag") { font_family: inter(); font_size: 38sp; font_weight: w; color: INK }
                             Text(weight_name(w)) { font_family: inter(); font_size: 10sp; color: MUTED }
                         }
@@ -215,12 +215,12 @@ export component TypePage {
                         gap: 6dp
                         corner_radius: 16dp
                         background: #ffffff08
-                        border: Border { width: 1dp, color: #ffffff10 }
+                        border: { width: 1dp, color: #ffffff10 }
                         clip: true
                         for (i, s) in sizes().enumerate() key i {
                             Row {
                                 gap: 10dp
-                                align: Align::center
+                                align: center
                                 Text("{s}") { width: 22dp; font_size: 9sp; color: MUTED }
                                 Text("Sharp at any size") { font_family: inter(); font_size: s * 1sp; color: INK }
                             }
@@ -234,7 +234,7 @@ export component TypePage {
                         gap: 10dp
                         corner_radius: 16dp
                         background: #ffffff08
-                        border: Border { width: 1dp, color: #ffffff10 }
+                        border: { width: 1dp, color: #ffffff10 }
                         clip: true
                         semantics.label: "Scripts"
                         Script { name: "Latin"; text: "Quick zephyrs blow, vexing Jim." }

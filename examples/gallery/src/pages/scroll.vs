@@ -43,15 +43,15 @@ export component ScrollPage {
 
     view {
         Page {
-            page: Route::scroll
+            page: scroll
             Sample {
                 title: "Vertical, reported, scrolled from code"
                 caption: "A Scroll is a viewport over one child; it reports scroll_changed with its offset, viewport and content after layout. A named node scrolls from a handler: list.scroll_to(..) and scroll_by(..), smooth or at once."
                 Row {
                     gap: 8dp
-                    Button("Top") { styles: [Outlined]; on click { list.scroll_to(Offset { x: 0dp, y: 0dp }, true) } }
-                    Button("Down 200") { styles: [Outlined]; on click { list.scroll_by(Offset { x: 0dp, y: 200dp }, true) } }
-                    Button("Bottom") { styles: [Outlined]; on click { list.scroll_to(Offset { x: 0dp, y: 100000dp }, true) } }
+                    Button("Top") { styles: [Outlined]; on click { list.scroll_to({ x: 0dp, y: 0dp }, true) } }
+                    Button("Down 200") { styles: [Outlined]; on click { list.scroll_by({ x: 0dp, y: 200dp }, true) } }
+                    Button("Bottom") { styles: [Outlined]; on click { list.scroll_to({ x: 0dp, y: 100000dp }, true) } }
                     Readout { label: "viewport"; value: "{viewport}dp of {content}dp" }
                     Readout { label: "reports"; value: "{moves}" }
                 }
@@ -67,8 +67,8 @@ export component ScrollPage {
                             Row {
                                 width: fill
                                 gap: 10dp
-                                align: Align::center
-                                padding: EdgeInsets { start: 14dp, end: 14dp, top: 9dp, bottom: 9dp }
+                                align: center
+                                padding: { start: 14dp, end: 14dp, top: 9dp, bottom: 9dp }
                                 Column { width: 10dp; height: 10dp; corner_radius: 5dp; background: tint(i) }
                                 Text("Row {i}")
                             }
@@ -82,8 +82,8 @@ export component ScrollPage {
                 Scroll {
                     width: fill
                     height: 140dp
-                    axis: Axis::row
-                    snap: Snap::start
+                    axis: row
+                    snap: start
                     snap_inset: 4dp
                     scroll_bars: false
                     on snap_changed(e) { snapped = e.value as I64 }
@@ -97,8 +97,8 @@ export component ScrollPage {
                                 gap: 4dp
                                 padding: 14dp
                                 corner_radius: 14dp
-                                background: Fill::linear { angle: 135deg, colors: [tint(i), tint(i + 1)] }
-                                Text("Card {i + 1}") { color: #ffffff; font_size: 17sp; font_weight: FontWeight::bold }
+                                background: linear { angle: 135deg, colors: [tint(i), tint(i + 1)] }
+                                Text("Card {i + 1}") { color: #ffffff; font_size: 17sp; font_weight: bold }
                                 Text("Swipe or scroll sideways") { color: #ffffffcc; font_size: 12sp }
                             }
                         }
@@ -128,15 +128,15 @@ export component ScrollPage {
                                 width: fill
                                 Row {
                                     width: fill
-                                    padding: EdgeInsets { start: 14dp, top: 6dp, bottom: 6dp }
+                                    padding: { start: 14dp, top: 6dp, bottom: 6dp }
                                     background: theme.colors.surface
                                     sticky: true
-                                    Text(letter) { font_size: 12sp; font_weight: FontWeight::bold; color: theme.colors.primary }
+                                    Text(letter) { font_size: 12sp; font_weight: bold; color: theme.colors.primary }
                                 }
                                 for name in names(letter) key name {
                                     Row {
                                         width: fill
-                                        padding: EdgeInsets { start: 14dp, top: 10dp, bottom: 10dp }
+                                        padding: { start: 14dp, top: 10dp, bottom: 10dp }
                                         Text(name)
                                     }
                                 }

@@ -19,9 +19,9 @@ component Token {
                 height: 44dp
                 corner_radius: 10dp
                 background: color
-                border: Border { width: 1dp, color: theme.colors.outline }
+                border: { width: 1dp, color: theme.colors.outline }
             }
-            Text(name) { font_size: 11sp; font_family: FontFamily::monospace; color: theme.colors.muted }
+            Text(name) { font_size: 11sp; font_family: monospace; color: theme.colors.muted }
         }
     }
 }
@@ -43,7 +43,7 @@ export component ThemePage {
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
+                    align: center
                     SegmentedControl {
                         width: 280dp
                         max_width: 100%
@@ -91,14 +91,14 @@ export component ThemePage {
                 caption: "theme.typography sizes text relative to its base; spacing, radius and elevation are the scales layouts and cards reach for."
                 Column {
                     gap: 4dp
-                    Text("Headline") { font_size: theme.typography.headline_size; font_weight: FontWeight::bold }
-                    Text("Title") { font_size: theme.typography.title_size; font_weight: FontWeight::semibold }
+                    Text("Headline") { font_size: theme.typography.headline_size; font_weight: bold }
+                    Text("Title") { font_size: theme.typography.title_size; font_weight: semibold }
                     Text("Body at the base size") { font_size: theme.typography.base_size }
                     Text("Caption") { font_size: theme.typography.caption_size; color: theme.colors.muted }
                 }
                 Row {
                     gap: 16dp
-                    align: Align::end
+                    align: end
                     Stack { width: theme.spacing.xsmall * 4.0; height: 24dp; background: theme.colors.primary }
                     Stack { width: theme.spacing.small * 4.0; height: 24dp; background: theme.colors.primary }
                     Stack { width: theme.spacing.medium * 4.0; height: 24dp; background: theme.colors.primary }
@@ -108,7 +108,7 @@ export component ThemePage {
                 }
                 Row {
                     gap: 18dp
-                    padding: EdgeInsets { top: 6dp, bottom: 10dp }
+                    padding: { top: 6dp, bottom: 10dp }
                     Stack { width: 90dp; height: 60dp; corner_radius: theme.radius.small; background: theme.colors.background; shadow: theme.elevation.low }
                     Stack { width: 90dp; height: 60dp; corner_radius: theme.radius.medium; background: theme.colors.background; shadow: theme.elevation.medium }
                     Stack { width: 90dp; height: 60dp; corner_radius: theme.radius.large; background: theme.colors.background; shadow: theme.elevation.high }

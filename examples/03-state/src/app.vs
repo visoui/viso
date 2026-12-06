@@ -11,8 +11,8 @@ record Item {
 
 fn basket() -> List<Item> {
     [
-        Item { name: "Coffee", price: 4, count: 1 },
-        Item { name: "Bagel", price: 3, count: 2 },
+        { name: "Coffee", price: 4, count: 1 },
+        { name: "Bagel", price: 3, count: 2 },
     ]
 }
 
@@ -41,7 +41,7 @@ export component Counter {
         for item in items {
             if item.name == name {
                 let next = if item.count + by < 0 { 0 } else { item.count + by }
-                out.push(Item { name: item.name, price: item.price, count: next })
+                out.push({ name: item.name, price: item.price, count: next })
             } else {
                 out.push(item)
             }
@@ -57,9 +57,9 @@ export component Counter {
             gap: 16dp
             Row {
                 gap: 12dp
-                align: Align::center
+                align: center
                 Button("−") { semantics.label: "Decrease"; on click { count -= 1 } }
-                Text("{count}") { font_size: 28sp; width: 60dp; align: TextAlign::center }
+                Text("{count}") { font_size: 28sp; width: 60dp; align: center }
                 Button("+") { semantics.label: "Increase"; on click { count += 1 } }
             }
             Text("The count is {parity}.")
@@ -68,10 +68,10 @@ export component Counter {
                 Row {
                     width: fill
                     gap: 10dp
-                    align: Align::center
+                    align: center
                     Text(item.name) { width: fill }
                     Button("−") { semantics.label: "One fewer " + item.name; on click { bump(item.name, -1) } }
-                    Text("{item.count}") { width: 30dp; align: TextAlign::center }
+                    Text("{item.count}") { width: 30dp; align: center }
                     Button("+") { semantics.label: "One more " + item.name; on click { bump(item.name, 1) } }
                 }
             }

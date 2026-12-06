@@ -14,13 +14,13 @@ export component TypographyPage {
 
     view {
         Page {
-            page: Route::typography
+            page: typography
             Sample {
                 title: "Sizes"
                 caption: "Font sizes in sp follow the system's text scale; em sizes are relative to the parent's, so the theme's scale composes. Each line here is a Text with a font_size."
-                Text("Display 40") { font_size: 40sp; font_weight: FontWeight::bold }
-                Text("Headline 28") { font_size: 28sp; font_weight: FontWeight::semibold }
-                Text("Title 20") { font_size: 20sp; font_weight: FontWeight::semibold }
+                Text("Display 40") { font_size: 40sp; font_weight: bold }
+                Text("Headline 28") { font_size: 28sp; font_weight: semibold }
+                Text("Title 20") { font_size: 20sp; font_weight: semibold }
                 Text("Body 15: ratios 16:9 and 4:3, at 12:30.") { font_size: 15sp }
                 Text("Caption 12, in the muted color") { font_size: 12sp; color: theme.colors.muted }
             }
@@ -31,22 +31,22 @@ export component TypographyPage {
                     width: fill
                     gap: 18dp
                     row_gap: 8dp
-                    align: Align::end
-                    Text("Light") { font_size: 18sp; font_weight: FontWeight::light }
+                    align: end
+                    Text("Light") { font_size: 18sp; font_weight: light }
                     Text("Regular") { font_size: 18sp }
-                    Text("Medium") { font_size: 18sp; font_weight: FontWeight::medium }
-                    Text("Semibold") { font_size: 18sp; font_weight: FontWeight::semibold }
-                    Text("Bold") { font_size: 18sp; font_weight: FontWeight::bold }
-                    Text("Italic") { font_size: 18sp; font_style: FontStyle::italic }
-                    Text("Bold italic") { font_size: 18sp; font_weight: FontWeight::bold; font_style: FontStyle::italic }
+                    Text("Medium") { font_size: 18sp; font_weight: medium }
+                    Text("Semibold") { font_size: 18sp; font_weight: semibold }
+                    Text("Bold") { font_size: 18sp; font_weight: bold }
+                    Text("Italic") { font_size: 18sp; font_style: italic }
+                    Text("Bold italic") { font_size: 18sp; font_weight: bold; font_style: italic }
                 }
             }
             Sample {
                 title: "Families"
                 caption: "FontFamily names the system UI face, serif, monospace, or a family the app packages by name."
-                Text("System UI: {PANGRAM}") { font_family: FontFamily::system_ui }
-                Text("Monospace: let x = 42; // {PANGRAM}") { font_family: FontFamily::monospace }
-                Text("Named \"Noto Sans\": {PANGRAM}") { font_family: FontFamily::named("Noto Sans") }
+                Text("System UI: {PANGRAM}") { font_family: system_ui }
+                Text("Monospace: let x = 42; // {PANGRAM}") { font_family: monospace }
+                Text("Named \"Noto Sans\": {PANGRAM}") { font_family: named("Noto Sans") }
             }
             Sample {
                 title: "Wrapping, lines and ellipsis"
@@ -54,17 +54,17 @@ export component TypographyPage {
                 Wrap {
                     gap: 16dp
                     row_gap: 16dp
-                    align: Align::center
+                    align: center
                     CheckBox("Wrap") { bind checked <=> wrapped }
                     Text("Lines")
-                    Stepper { min: Option::Some(1.0); max: Option::Some(6.0); label: "Lines"; bind value <=> lines }
+                    Stepper { min: Some(1.0); max: Some(6.0); label: "Lines"; bind value <=> lines }
                     Readout { label: "max_lines"; value: "{lines as I64}" }
                 }
                 Text("Viso shapes text with its own runtime: it breaks lines by the Unicode rules, falls back across the faces the app packages, lays out right-to-left runs, and keeps the measured lines until the text, its style or its width change. A paragraph long enough to run past a few lines shows how wrapping, line limits and the ellipsis meet.") {
                     width: fill
                     soft_wrap: wrapped
-                    max_lines: Option::Some(lines as U32)
-                    overflow: TextOverflow::ellipsis
+                    max_lines: lines as U32
+                    overflow: ellipsis
                     line_height: 1.5em
                 }
             }
@@ -83,9 +83,9 @@ export component TypographyPage {
                 Text("Lines aligned within their box.\nThe second line is longer than the first one.") {
                     width: fill
                     align: match alignment {
-                        0 => TextAlign::start
-                        1 => TextAlign::center
-                        _ => TextAlign::end
+                        0 => start
+                        1 => center
+                        _ => end
                     }
                 }
             }
@@ -95,23 +95,23 @@ export component TypographyPage {
                 Wrap {
                     gap: 28dp
                     row_gap: 28dp
-                    align: Align::center
+                    align: center
                     Text("Lifted") {
                         font_size: 30sp
-                        font_weight: FontWeight::bold
-                        text_shadow: TextShadow { y: 3dp, blur: 6dp, color: #00000059 }
+                        font_weight: bold
+                        text_shadow: { y: 3dp, blur: 6dp, color: #00000059 }
                     }
                     Text("Glow") {
                         font_size: 30sp
-                        font_weight: FontWeight::bold
+                        font_weight: bold
                         color: #ffffff
-                        text_shadow: [TextShadow { y: 0dp, blur: 10dp, color: #3b6cf0 }, TextShadow { y: 0dp, blur: 3dp, color: #3b6cf0 }]
+                        text_shadow: [{ y: 0dp, blur: 10dp, color: #3b6cf0 }, { y: 0dp, blur: 3dp, color: #3b6cf0 }]
                     }
                     Text("Engraved") {
                         font_size: 30sp
-                        font_weight: FontWeight::bold
+                        font_weight: bold
                         color: #9aa1ac
-                        text_shadow: TextShadow { x: 1dp, y: 1dp, blur: 1dp, color: #00000080, inset: true }
+                        text_shadow: { x: 1dp, y: 1dp, blur: 1dp, color: #00000080, inset: true }
                     }
                 }
             }

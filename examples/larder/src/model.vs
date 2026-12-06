@@ -106,7 +106,7 @@ export enum UnitSystem {
 }
 
 export record Preferences {
-    measures: UnitSystem = UnitSystem::metric
+    measures: UnitSystem = metric
     servings: I64 = 2
     compact_lists: Bool = false
     sounds: Bool = true
@@ -198,12 +198,12 @@ export fn amount_text(amount: F64) -> String {
 
 export fn unit_text(unit: Measure, amount: F64, measures: UnitSystem) -> String {
     match unit {
-        Measure::gram => if measures == UnitSystem::imperial {
+        Measure::gram => if measures == imperial {
             "{amount_text(amount / 28.35)} oz"
         } else {
             "{amount_text(amount)} g"
         }
-        Measure::millilitre => if measures == UnitSystem::imperial {
+        Measure::millilitre => if measures == imperial {
             "{amount_text(amount / 29.57)} fl oz"
         } else {
             "{amount_text(amount)} ml"
@@ -232,8 +232,8 @@ export fn duration_text(minutes: I64) -> String {
 // containing the query, and the course when one is picked.
 export fn matches(recipe: Recipe, query: String, course: Option<Course>) -> Bool {
     let in_course = match course {
-        Option::Some(c) => recipe.course == c
-        Option::None => true
+        Some(c) => recipe.course == c
+        None => true
     }
     if !in_course { return false }
     if query == "" { return true }
@@ -246,9 +246,9 @@ export fn matches(recipe: Recipe, query: String, course: Option<Course>) -> Bool
 
 export fn find_recipe(recipes: List<Recipe>, id: I64) -> Option<Recipe> {
     for recipe in recipes {
-        if recipe.id == id { return Option::Some(recipe) }
+        if recipe.id == id { return Some(recipe) }
     }
-    Option::None
+    None
 }
 
 export fn left_to_buy(items: List<ShoppingItem>) -> I64 {
@@ -269,27 +269,27 @@ export fn in_aisle(items: List<ShoppingItem>, aisle: Aisle) -> List<ShoppingItem
 
 export fn planned(plan: List<PlannedMeal>, day: Weekday, course: Course) -> Option<I64> {
     for meal in plan {
-        if meal.day == day && meal.course == course { return Option::Some(meal.recipe) }
+        if meal.day == day && meal.course == course { return Some(meal.recipe) }
     }
-    Option::None
+    None
 }
 
 export fn all_aisles() -> List<Aisle> {
-    [Aisle::produce, Aisle::dairy, Aisle::bakery, Aisle::pantry, Aisle::spices, Aisle::frozen]
+    [produce, dairy, bakery, pantry, spices, frozen]
 }
 
 export fn all_days() -> List<Weekday> {
     [
-        Weekday::monday,
-        Weekday::tuesday,
-        Weekday::wednesday,
-        Weekday::thursday,
-        Weekday::friday,
-        Weekday::saturday,
-        Weekday::sunday,
+        monday,
+        tuesday,
+        wednesday,
+        thursday,
+        friday,
+        saturday,
+        sunday,
     ]
 }
 
 export fn all_courses() -> List<Course> {
-    [Course::breakfast, Course::lunch, Course::dinner, Course::dessert, Course::snack]
+    [breakfast, lunch, dinner, dessert, snack]
 }

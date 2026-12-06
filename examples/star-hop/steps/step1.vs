@@ -48,8 +48,8 @@ export system Hop implements Startup {
         cx.spawn_scene(HOLLOW)
         // Pip: the hero prefab's body, drawn as cell 0 of the sheet, 2 m
         // square, and no 3D model.
-        let hero = Bundle::prefab(Prefab::hero).at(start())
-        cx.spawn(hero.sprite(SHEET.frame(0).size(2.0, 2.0)).model(Model::hidden))
+        let hero = Bundle::prefab(hero).at(start())
+        cx.spawn(hero.sprite(SHEET.frame(0).size(2.0, 2.0)).model(hidden))
         // Side on and flat: the camera looks along -z at the middle of the
         // hollow and shows 17 m of it from bottom to top.
         let eye = Vec3F32::new(0.0f32, 7.0f32, 40.0f32)

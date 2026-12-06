@@ -6,7 +6,7 @@ import kit::{FullPage, Sample, Note}
 export component DockPage {
     view {
         FullPage {
-            page: Route::dock
+            page: dock
             Sample {
                 title: "An editor's panels"
                 caption: "Panels dock in splits and tab groups: drag a tab to another group or an edge to re-dock it, drag a divider to resize, click a tab to show it. The layout is a tree the app can save and restore."

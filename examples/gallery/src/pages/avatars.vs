@@ -9,15 +9,15 @@ export component AvatarsPage {
 
     view {
         Page {
-            page: Route::avatars
+            page: avatars
             Sample {
                 title: "Avatars"
                 caption: "An Avatar shows its photo cropped to a circle, or the initials of the first and last words of the name on a color the name picks, the same name always the same color."
                 Wrap {
                     gap: 12dp
                     row_gap: 12dp
-                    align: Align::center
-                    Avatar { name: "Ada Lovelace"; image: Option::Some(asset("photos/portrait.png")) }
+                    align: center
+                    Avatar { name: "Ada Lovelace"; image: asset("photos/portrait.png") }
                     Avatar { name: "Grace Hopper" }
                     Avatar { name: "Alan Turing" }
                     Avatar { name: "Edsger W. Dijkstra" }
@@ -26,7 +26,7 @@ export component AvatarsPage {
                 }
                 Row {
                     gap: 12dp
-                    align: Align::end
+                    align: end
                     Avatar { name: "Ken Thompson"; width: 24dp; height: 24dp }
                     Avatar { name: "Ken Thompson"; width: 40dp; height: 40dp }
                     Avatar { name: "Ken Thompson"; width: 64dp; height: 64dp }
@@ -39,17 +39,17 @@ export component AvatarsPage {
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
-                    Stepper { value: count as F64; min: Option::Some(0.0); max: Option::Some(150.0); step: 5.0; label: "Count"; on changed(v) { count = v.value as I64 } }
-                    Badge { count: Option::Some(count as I32) }
-                    Badge { count: Option::Some(count as I32); max: 9; tint: Option::Some(#3b6cf0) }
+                    align: center
+                    Stepper { value: count as F64; min: Some(0.0); max: Some(150.0); step: 5.0; label: "Count"; on changed(v) { count = v.value as I64 } }
+                    Badge { count: count as I32 }
+                    Badge { count: count as I32; max: 9; tint: #3b6cf0 }
                     Badge {}
-                    Badge { count: Option::Some(count as I32); label: "{count} new"; tint: Option::Some(#0ca678) }
+                    Badge { count: count as I32; label: "{count} new"; tint: #0ca678 }
                 }
                 Wrap {
                     gap: 28dp
                     row_gap: 28dp
-                    align: Align::center
+                    align: center
                     Stack {
                         width: 40dp
                         height: 40dp
@@ -58,16 +58,16 @@ export component AvatarsPage {
                             height: 40dp
                             corner_radius: 10dp
                             background: theme.colors.background
-                            content_align: Alignment2D::center
-                            Svg(asset("icons/bell.svg")) { width: 22dp; height: 22dp; tint: Option::Some(theme.colors.foreground); semantics.label: "Notifications" }
+                            content_align: center
+                            Svg(asset("icons/bell.svg")) { width: 22dp; height: 22dp; tint: theme.colors.foreground; semantics.label: "Notifications" }
                         }
-                        Badge { count: Option::Some(count as I32); stack.align: Alignment2D::top_end; margin: EdgeInsets { top: -6dp, end: -8dp } }
+                        Badge { count: count as I32; stack.align: top_end; margin: { top: -6dp, end: -8dp } }
                     }
                     Stack {
                         width: 48dp
                         height: 48dp
                         Avatar { name: "Grace Hopper"; width: 48dp; height: 48dp }
-                        Badge { tint: Option::Some(#0ca678); label: "Online"; width: 12dp; height: 12dp; border: Border { width: 2dp, color: theme.colors.surface }; stack.align: Alignment2D::bottom_end }
+                        Badge { tint: #0ca678; label: "Online"; width: 12dp; height: 12dp; border: { width: 2dp, color: theme.colors.surface }; stack.align: bottom_end }
                     }
                     Stack {
                         width: 40dp
@@ -77,10 +77,10 @@ export component AvatarsPage {
                             height: 40dp
                             corner_radius: 10dp
                             background: theme.colors.background
-                            content_align: Alignment2D::center
-                            Svg(asset("icons/mail.svg")) { width: 22dp; height: 22dp; tint: Option::Some(theme.colors.foreground); semantics.label: "Mail" }
+                            content_align: center
+                            Svg(asset("icons/mail.svg")) { width: 22dp; height: 22dp; tint: theme.colors.foreground; semantics.label: "Mail" }
                         }
-                        Badge { stack.align: Alignment2D::top_end }
+                        Badge { stack.align: top_end }
                     }
                 }
             }

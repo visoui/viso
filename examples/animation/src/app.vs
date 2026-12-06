@@ -10,13 +10,13 @@ export component Motion {
 
     action shake() {
         shakes += 1
-        let _ = card.play(Keyframes {
+        let _ = card.play({
             stops: [
-                Keyframe { at: 0.0, value: Animate::translate(Offset { x: 0dp, y: 0dp }) },
-                Keyframe { at: 0.25, value: Animate::translate(Offset { x: -12dp, y: 0dp }) },
-                Keyframe { at: 0.5, value: Animate::translate(Offset { x: 10dp, y: 0dp }) },
-                Keyframe { at: 0.75, value: Animate::translate(Offset { x: -5dp, y: 0dp }) },
-                Keyframe { at: 1.0, value: Animate::translate(Offset { x: 0dp, y: 0dp }) },
+                { at: 0.0, value: translate({ x: 0dp, y: 0dp }) },
+                { at: 0.25, value: translate({ x: -12dp, y: 0dp }) },
+                { at: 0.5, value: translate({ x: 10dp, y: 0dp }) },
+                { at: 0.75, value: translate({ x: -5dp, y: 0dp }) },
+                { at: 1.0, value: translate({ x: 0dp, y: 0dp }) },
             ],
             duration: 400ms,
         })
@@ -41,9 +41,9 @@ export component Motion {
                     height: 48dp
                     corner_radius: 24dp
                     background: theme.colors.primary
-                    translate: Offset { x: if there { 360dp } else { 0dp }, y: 8dp }
-                    transition.translate: Transition { duration: 300ms, easing: Easing::ease_in_out }
-                    semantics.role: Role::image
+                    translate: { x: if there { 360dp } else { 0dp }, y: 8dp }
+                    transition.translate: { duration: 300ms, easing: ease_in_out }
+                    semantics.role: image
                     semantics.label: if there { "Puck, right" } else { "Puck, left" }
                 }
             }
@@ -52,7 +52,7 @@ export component Motion {
                 padding: 16dp
                 corner_radius: 12dp
                 background: theme.colors.surface
-                border: Border { width: 1dp, color: theme.colors.outline }
+                border: { width: 1dp, color: theme.colors.outline }
                 Text("Shaken {shakes} times")
             }
         }

@@ -18,10 +18,10 @@ component Cell {
             width: fill
             height: fill
             min_height: 44dp
-            content_align: Alignment2D::center
+            content_align: center
             corner_radius: 8dp
             background: tint(hue)
-            Text(label) { font_size: 13sp; font_weight: FontWeight::semibold; color: #ffffff }
+            Text(label) { font_size: 13sp; font_weight: semibold; color: #ffffff }
         }
     }
 }
@@ -31,7 +31,7 @@ export component WrapGridPage {
 
     view {
         Page {
-            page: Route::wrap_grid
+            page: wrap_grid
             Sample {
                 title: "Wrap"
                 caption: "A Wrap lays its children along a line and starts another when the next does not fit; gap spaces a line's children, row_gap the lines. Resize the window to watch it rewrap."
@@ -40,13 +40,13 @@ export component WrapGridPage {
                     width: fill
                     gap: 8dp
                     row_gap: 8dp
-                    justify: if centered { Justify::center } else { Justify::start }
+                    justify: if centered { center } else { start }
                     for tag in tags() key tag {
                         Row {
-                            padding: EdgeInsets { start: 12dp, end: 12dp, top: 6dp, bottom: 6dp }
+                            padding: { start: 12dp, end: 12dp, top: 6dp, bottom: 6dp }
                             corner_radius: 16dp
                             background: theme.colors.background
-                            border: Border { width: 1dp, color: theme.colors.outline }
+                            border: { width: 1dp, color: theme.colors.outline }
                             Text(tag) { font_size: 13sp }
                         }
                     }
@@ -57,9 +57,9 @@ export component WrapGridPage {
                 caption: "columns lists the tracks: a fixed 120dp, then fr shares of the rest. A child spans tracks with grid.column_span and grid.row_span, and is placed with grid.column and grid.row."
                 Grid {
                     width: fill
-                    height: Sizing::fit
-                    columns: [Track::fixed(120dp), Track::fr(1.0), Track::fr(2.0)]
-                    auto_rows: Track::fixed(52dp)
+                    height: fit
+                    columns: [fixed(120dp), fr(1.0), fr(2.0)]
+                    auto_rows: fixed(52dp)
                     column_gap: 8dp
                     row_gap: 8dp
                     Cell { label: "120dp"; hue: 0 }
@@ -67,8 +67,8 @@ export component WrapGridPage {
                     Cell { label: "2fr"; hue: 2 }
                     Cell { label: "spans two rows"; hue: 3; grid.row_span: 2 }
                     Cell { label: "spans two columns"; hue: 4; grid.column_span: 2 }
-                    Cell { label: "column 2"; hue: 5; grid.column: Option::Some(2) }
-                    Cell { label: "column 1"; hue: 0; grid.column: Option::Some(1); grid.row: Option::Some(2) }
+                    Cell { label: "column 2"; hue: 5; grid.column: 2 }
+                    Cell { label: "column 1"; hue: 0; grid.column: 1; grid.row: 2 }
                 }
             }
             Sample {
@@ -77,8 +77,8 @@ export component WrapGridPage {
                 Grid {
                     width: fill
                     height: 220dp
-                    columns: [Track::fixed(140dp), Track::fr(1.0)]
-                    rows: [Track::fixed(48dp), Track::fr(1.0), Track::fixed(40dp)]
+                    columns: [fixed(140dp), fr(1.0)]
+                    rows: [fixed(48dp), fr(1.0), fixed(40dp)]
                     areas: ["header header", "sidebar main", "footer footer"]
                     column_gap: 8dp
                     row_gap: 8dp
@@ -93,9 +93,9 @@ export component WrapGridPage {
                 caption: "adaptive_columns takes as many columns as fit, each at least min wide and sharing what is left: four on a wide window, one on a phone."
                 Grid {
                     width: fill
-                    height: Sizing::fit
-                    adaptive_columns: AdaptiveColumns { min: 150dp }
-                    auto_rows: Track::fixed(64dp)
+                    height: fit
+                    adaptive_columns: { min: 150dp }
+                    auto_rows: fixed(64dp)
                     column_gap: 8dp
                     row_gap: 8dp
                     for i in [1, 2, 3, 4, 5, 6, 7, 8] key i {

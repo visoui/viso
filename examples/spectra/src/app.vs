@@ -24,27 +24,27 @@ component NavItem {
         Row {
             width: fill
             gap: 12dp
-            padding: EdgeInsets { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp }
-            align: Align::center
+            padding: { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp }
+            align: center
             corner_radius: 12dp
             background: if current { #ffffff14 } else { #ffffff00 }
-            transition.background: Transition { duration: 180ms }
+            transition.background: { duration: 180ms }
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::tab
+            cursor: pointer
+            semantics.role: tab
             semantics.label: title(page)
             on click { emit chosen(page) }
             Svg(icon(page)) {
                 width: 20dp
                 height: 20dp
-                tint: Option::Some(if current { ACCENT } else { MUTED })
+                tint: if current { ACCENT } else { MUTED }
             }
             Column {
                 width: fill
                 gap: 2dp
                 Text(title(page)) {
                     font_size: 14sp
-                    font_weight: FontWeight::semibold
+                    font_weight: semibold
                     color: if current { INK } else { #c4cad6 }
                 }
                 Text(caption(page)) { font_size: 11sp; color: MUTED }
@@ -63,17 +63,17 @@ component TabItem {
         Column {
             width: fill
             gap: 3dp
-            padding: EdgeInsets { top: 8dp, bottom: 6dp }
-            align: Align::center
+            padding: { top: 8dp, bottom: 6dp }
+            align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::tab
+            cursor: pointer
+            semantics.role: tab
             semantics.label: title(page)
             on click { emit chosen(page) }
             Svg(icon(page)) {
                 width: 22dp
                 height: 22dp
-                tint: Option::Some(if current { ACCENT } else { MUTED })
+                tint: if current { ACCENT } else { MUTED }
             }
             Text(title(page)) {
                 font_size: 10sp
@@ -84,14 +84,14 @@ component TabItem {
 }
 
 export component Spectra {
-    state page: Page = Page::zoom
+    state page: Page = zoom
     state fps: F32 = 0.0
     state mean: F32 = 0.0
     state worst: F32 = 0.0
 
     view {
         Flex {
-            axis: if wide(env.size_class) { Axis::row } else { Axis::column }
+            axis: if wide(env.size_class) { row } else { column }
             width: fill
             height: fill
             background: #05060a
@@ -99,27 +99,27 @@ export component Spectra {
                 visible: wide(env.size_class)
                 width: 248dp
                 height: fill
-                padding: EdgeInsets { start: 14dp, end: 14dp, top: 30dp, bottom: 18dp }
+                padding: { start: 14dp, end: 14dp, top: 30dp, bottom: 18dp }
                 gap: 4dp
                 background: [
                     #0b0d14,
-                    Fill::linear { angle: 160deg, colors: [#1b2140, #0b0d1400], stops: [0.0, 0.6] },
+                    linear { angle: 160deg, colors: [#1b2140, #0b0d1400], stops: [0.0, 0.6] },
                 ]
-                border: Border { width: 1dp, color: #ffffff10 }
-                semantics.role: Role::navigation
+                border: { width: 1dp, color: #ffffff10 }
+                semantics.role: navigation
                 Text("Spectra") {
                     font_size: 26sp
-                    font_weight: FontWeight::bold
-                    margin: EdgeInsets { start: 12dp }
+                    font_weight: bold
+                    margin: { start: 12dp }
                     spans: [
-                        Span { text: "Spec", color: Option::Some(#8ab4ff) },
-                        Span { text: "tra", color: Option::Some(#d38bff) },
+                        { text: "Spec", color: #8ab4ff },
+                        { text: "tra", color: #d38bff },
                     ]
                 }
                 Text("What the renderer can draw") {
                     font_size: 12sp
                     color: MUTED
-                    margin: EdgeInsets { start: 12dp, bottom: 18dp }
+                    margin: { start: 12dp, bottom: 18dp }
                 }
                 for p in pages() key p {
                     NavItem {
@@ -139,12 +139,12 @@ export component Spectra {
                 }
                 Column {
                     width: fill
-                    padding: EdgeInsets::axes(inline: 12dp, block: 10dp)
+                    padding: axes(inline: 12dp, block: 10dp)
                     gap: 3dp
                     corner_radius: 12dp
                     background: #ffffff08
                     semantics.label: "Pace"
-                    semantics.value: Option::Some(if fps > 0.0 { "{two(fps)} fps" } else { "at rest" })
+                    semantics.value: if fps > 0.0 { "{two(fps)} fps" } else { "at rest" }
                     Text("At rest: nothing to draw") {
                         visible: fps == 0.0
                         font_size: 11sp
@@ -153,8 +153,8 @@ export component Spectra {
                     Row {
                         visible: fps > 0.0
                         gap: 6dp
-                        align: Align::end
-                        Text(two(fps)) { font_size: 18sp; font_weight: FontWeight::bold; color: INK }
+                        align: end
+                        Text(two(fps)) { font_size: 18sp; font_weight: bold; color: INK }
                         Text("fps") { font_size: 11sp; color: ACCENT }
                     }
                     Row {
@@ -185,8 +185,8 @@ export component Spectra {
                 width: fill
                 padding: 4dp
                 background: #0b0d14
-                border: Border { width: 1dp, color: #ffffff10 }
-                semantics.role: Role::tab_list
+                border: { width: 1dp, color: #ffffff10 }
+                semantics.role: tab_list
                 for p in pages() key p {
                     TabItem {
                         page: p
@@ -201,5 +201,5 @@ export component Spectra {
 
 // Whether a window of class `c` has room for a sidebar beside the page.
 fn wide(c: SizeClass) -> Bool {
-    c == SizeClass::Expanded
+    c == Expanded
 }

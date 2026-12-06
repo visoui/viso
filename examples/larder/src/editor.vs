@@ -53,11 +53,11 @@ fn issues(
     let mut out: List<Issue> = []
     let name = title.trim()
     if name == "" {
-        out.push(Issue::no_title)
+        out.push(no_title)
     } else if name.len() > 48 {
-        out.push(Issue::long_title)
+        out.push(long_title)
     }
-    if minutes < 1.0 { out.push(Issue::no_time) }
+    if minutes < 1.0 { out.push(no_time) }
     let mut named = 0
     let mut unmeasured = 0
     for draft in ingredients {
@@ -66,18 +66,18 @@ fn issues(
             if draft.amount <= 0.0 { unmeasured += 1 }
         }
     }
-    if named == 0 { out.push(Issue::no_ingredient) }
-    if unmeasured > 0 { out.push(Issue::no_amount) }
+    if named == 0 { out.push(no_ingredient) }
+    if unmeasured > 0 { out.push(no_amount) }
     let mut written = 0
     for draft in steps {
         if draft.text.trim() != "" { written += 1 }
     }
-    if written == 0 { out.push(Issue::no_step) }
+    if written == 0 { out.push(no_step) }
     out
 }
 
 fn measures() -> List<Measure> {
-    [Measure::gram, Measure::millilitre, Measure::piece, Measure::spoon, Measure::pinch]
+    [gram, millilitre, piece, spoon, pinch]
 }
 
 fn measure_key(unit: Measure) -> MessageKey {
@@ -92,22 +92,22 @@ fn measure_key(unit: Measure) -> MessageKey {
 
 fn measure_at(index: U32) -> Measure {
     match measures().get(index as I64) {
-        Option::Some(unit) => unit
-        Option::None => Measure::piece
+        Some(unit) => unit
+        None => piece
     }
 }
 
 fn aisle_at(index: U32) -> Aisle {
     match all_aisles().get(index as I64) {
-        Option::Some(aisle) => aisle
-        Option::None => Aisle::pantry
+        Some(aisle) => aisle
+        None => pantry
     }
 }
 
 fn course_at(index: U32) -> Course {
     match all_courses().get(index as I64) {
-        Option::Some(course) => course
-        Option::None => Course::dinner
+        Some(course) => course
+        None => dinner
     }
 }
 
@@ -135,7 +135,7 @@ fn built(
     let mut items: List<Ingredient> = []
     for draft in ingredients {
         if draft.name.trim() != "" {
-            items.push(Ingredient {
+            items.push({
                 name: draft.name.trim()
                 amount: draft.amount
                 unit: measure_at(draft.unit)
@@ -146,10 +146,10 @@ fn built(
     let mut method: List<Step> = []
     for draft in steps {
         if draft.text.trim() != "" {
-            method.push(Step { text: draft.text.trim(), minutes: draft.minutes as I64 })
+            method.push({ text: draft.text.trim(), minutes: draft.minutes as I64 })
         }
     }
-    Recipe {
+    {
         id: id
         title: title.trim()
         summary: summary.trim()
@@ -190,28 +190,28 @@ component IngredientEditor {
         Column {
             width: fill
             gap: 6dp
-            padding: EdgeInsets { top: 6dp, bottom: 6dp }
+            padding: { top: 6dp, bottom: 6dp }
             Row {
                 width: fill
                 gap: 8dp
-                align: Align::center
+                align: center
                 TextInput {
                     styles: [Field]
                     width: fill
                     value: draft.name
                     placeholder: tr("editor.ingredient")
                     semantics.label: tr("editor.ingredient")
-                    on changed(e) { emit edited(IngredientDraft { name: e.value, ..draft }) }
+                    on changed(e) { emit edited({ name: e.value, ..draft }) }
                 }
                 NumberField {
                     styles: [NumberWell]
                     width: 88dp
                     value: draft.amount
-                    min: Option::Some(0.0)
-                    max: Option::Some(5000.0)
+                    min: Some(0.0)
+                    max: Some(5000.0)
                     step: 0.25
                     semantics.label: tr("editor.amount")
-                    on changed(e) { emit edited(IngredientDraft { amount: e.value, ..draft }) }
+                    on changed(e) { emit edited({ amount: e.value, ..draft }) }
                 }
                 Button(tr("common.remove")) {
                     enabled: removable
@@ -222,7 +222,7 @@ component IngredientEditor {
                 width: fill
                 selected: draft.unit
                 semantics.label: tr("editor.measure")
-                on selected_changed(e) { emit edited(IngredientDraft { unit: e.value, ..draft }) }
+                on selected_changed(e) { emit edited({ unit: e.value, ..draft }) }
                 for unit in measures() key unit {
                     Text(tr(measure_key(unit))) { font_size: 12sp }
                 }
@@ -231,9 +231,9 @@ component IngredientEditor {
                 width: fill
                 selected: draft.aisle
                 semantics.label: tr("editor.aisle")
-                on selected_changed(e) { emit edited(IngredientDraft { aisle: e.value, ..draft }) }
+                on selected_changed(e) { emit edited({ aisle: e.value, ..draft }) }
                 for aisle in all_aisles() key aisle {
-                    Text(tr(aisle_key(aisle))) { font_size: 12sp; max_lines: Option::Some(1) }
+                    Text(tr(aisle_key(aisle))) { font_size: 12sp; max_lines: 1 }
                 }
             }
         }
@@ -252,10 +252,10 @@ component StepEditor {
         Row {
             width: fill
             gap: 8dp
-            align: Align::start
+            align: start
             Text("{number}") {
                 width: 24dp
-                margin: EdgeInsets { top: 6dp }
+                margin: { top: 6dp }
                 color: theme.colors.muted
             }
             TextInput {
@@ -265,17 +265,17 @@ component StepEditor {
                 value: draft.text
                 placeholder: tr("editor.step")
                 semantics.label: tr("editor.step")
-                on changed(e) { emit edited(StepDraft { text: e.value, ..draft }) }
+                on changed(e) { emit edited({ text: e.value, ..draft }) }
             }
             NumberField {
                 styles: [NumberWell]
                 width: 72dp
                 value: draft.minutes
-                min: Option::Some(0.0)
-                max: Option::Some(600.0)
+                min: Some(0.0)
+                max: Some(600.0)
                 step: 1.0
                 semantics.label: tr("editor.step_minutes")
-                on changed(e) { emit edited(StepDraft { minutes: e.value, ..draft }) }
+                on changed(e) { emit edited({ minutes: e.value, ..draft }) }
             }
             Button(tr("common.remove")) {
                 enabled: removable
@@ -297,8 +297,8 @@ export component RecipeEditor {
     state course: U32 = 2
     state minutes: F64 = 30.0
     state serves: F64 = 2.0
-    state ingredients: List<IngredientDraft> = [IngredientDraft { key: 1 }]
-    state steps: List<StepDraft> = [StepDraft { key: 1 }]
+    state ingredients: List<IngredientDraft> = [{ key: 1 }]
+    state steps: List<StepDraft> = [{ key: 1 }]
     state next_key = 2
     state tried = false
 
@@ -306,12 +306,12 @@ export component RecipeEditor {
     computed ready: Bool = found.is_empty()
 
     action add_ingredient() {
-        ingredients.push(IngredientDraft { key: next_key })
+        ingredients.push({ key: next_key })
         next_key += 1
     }
 
     action add_step() {
-        steps.push(StepDraft { key: next_key })
+        steps.push({ key: next_key })
         next_key += 1
     }
 
@@ -330,8 +330,8 @@ export component RecipeEditor {
         ))
         title = ""
         summary = ""
-        ingredients = [IngredientDraft { key: next_key }]
-        steps = [StepDraft { key: next_key + 1 }]
+        ingredients = [{ key: next_key }]
+        steps = [{ key: next_key + 1 }]
         next_key += 2
         tried = false
     }
@@ -344,7 +344,7 @@ export component RecipeEditor {
                 width: fill
                 max_width: 760dp
                 gap: 16dp
-                padding: EdgeInsets { bottom: 32dp }
+                padding: { bottom: 32dp }
                 PageHeader {
                     title: tr("editor.title")
                     subtitle: tr("editor.subtitle")
@@ -358,8 +358,8 @@ export component RecipeEditor {
                 }
                 if tried && !ready {
                     Card {
-                        semantics.live: LiveRegion::polite
-                        Text(tr("editor.fix")) { font_weight: FontWeight::semibold; color: theme.colors.error }
+                        semantics.live: polite
+                        Text(tr("editor.fix")) { font_weight: semibold; color: theme.colors.error }
                         for issue in found key issue {
                             Text(tr(issue_key(issue))) { color: theme.colors.error; soft_wrap: true; width: fill }
                         }
@@ -373,7 +373,7 @@ export component RecipeEditor {
                             width: fill
                             placeholder: tr("editor.name")
                             semantics.label: tr("editor.name")
-                            max_length: Option::Some(60)
+                            max_length: 60
                             bind value <=> title
                         }
                         TextInput {
@@ -395,13 +395,13 @@ export component RecipeEditor {
                         Row {
                             width: fill
                             gap: 16dp
-                            align: Align::center
+                            align: center
                             Text(tr("editor.minutes")) { width: fill }
                             NumberField {
                                 styles: [NumberWell]
                                 width: 96dp
-                                min: Option::Some(0.0)
-                                max: Option::Some(1440.0)
+                                min: Some(0.0)
+                                max: Some(1440.0)
                                 step: 5.0
                                 semantics.label: tr("editor.minutes")
                                 bind value <=> minutes
@@ -410,11 +410,11 @@ export component RecipeEditor {
                         Row {
                             width: fill
                             gap: 16dp
-                            align: Align::center
+                            align: center
                             Text(tr("editor.serves")) { width: fill }
                             Stepper {
-                                min: Option::Some(1.0)
-                                max: Option::Some(24.0)
+                                min: Some(1.0)
+                                max: Some(24.0)
                                 step: 1.0
                                 label: tr("editor.serves")
                                 bind value <=> serves

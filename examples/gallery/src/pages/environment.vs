@@ -37,7 +37,7 @@ export component EnvironmentPage {
 
     view {
         Page {
-            page: Route::environment
+            page: environment
             Sample {
                 title: "The window"
                 caption: "env is typed and read-only; a binding that reads a field re-evaluates when that field changes, and nothing else does. Resize the window to watch these."

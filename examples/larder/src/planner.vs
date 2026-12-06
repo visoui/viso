@@ -7,7 +7,7 @@ import kit::{Card, PageHeader, Tag}
 
 // The courses a week plans: breakfast, lunch and dinner.
 fn planned_courses() -> List<Course> {
-    [Course::breakfast, Course::lunch, Course::dinner]
+    [breakfast, lunch, dinner]
 }
 
 // One cell of the plan: the recipe planned there, or a button to plan one.
@@ -26,18 +26,18 @@ component MealCell {
             gap: 4dp
             corner_radius: 10dp
             background: match recipe {
-                Option::Some(_) => course_color(course)
-                Option::None => theme.colors.background
+                Some(_) => course_color(course)
+                None => theme.colors.background
             }
-            border: Border { width: 1dp, color: theme.colors.outline }
+            border: { width: 1dp, color: theme.colors.outline }
             match recipe {
-                Option::Some(found) => {
+                Some(found) => {
                     Text(found.title) {
                         font_size: 13sp
-                        font_weight: FontWeight::semibold
+                        font_weight: semibold
                         color: #ffffff
-                        max_lines: Option::Some(2)
-                        overflow: TextOverflow::ellipsis
+                        max_lines: 2
+                        overflow: ellipsis
                         soft_wrap: true
                     }
                     Row {
@@ -46,7 +46,7 @@ component MealCell {
                         Button(tr("planner.clear")) { on click { emit cleared() } }
                     }
                 }
-                Option::None => {
+                None => {
                     Button(tr("planner.pick")) {
                         width: fill
                         on click { emit picked() }
@@ -71,18 +71,18 @@ component Picker {
             gap: 8dp
             Text(tr("planner.choose", course: tr(course_key(course)))) {
                 font_size: 18sp
-                font_weight: FontWeight::semibold
+                font_weight: semibold
             }
             for recipe in choices key recipe.id {
                 Row {
                     width: fill
                     gap: 10dp
                     padding: 8dp
-                    align: Align::center
+                    align: center
                     corner_radius: 8dp
                     focusable: true
-                    cursor: Cursor::pointer
-                    semantics.role: Role::button
+                    cursor: pointer
+                    semantics.role: button
                     semantics.label: recipe.title
                     on click { emit chosen(recipe.id) }
                     Stack {
@@ -125,8 +125,8 @@ export component Planner {
     event shop_week()
 
     state picking = false
-    state day: Weekday = Weekday::monday
-    state course: Course = Course::dinner
+    state day: Weekday = monday
+    state course: Course = dinner
     state shown_day: U32 = 0
 
     action pick(d: Weekday, c: Course) {
@@ -145,7 +145,7 @@ export component Planner {
                 Column {
                     width: fill
                     gap: 16dp
-                    padding: EdgeInsets { bottom: 32dp }
+                    padding: { bottom: 32dp }
                     PageHeader {
                         title: tr("planner.title")
                         subtitle: tr("planner.filled", count: filled(plan), total: 21)
@@ -160,12 +160,12 @@ export component Planner {
                         Card {
                             Grid {
                                 width: fill
-                                columns: [Track::fixed(110dp), Track::fr(1.0), Track::fr(1.0), Track::fr(1.0)]
+                                columns: [fixed(110dp), fr(1.0), fr(1.0), fr(1.0)]
                                 column_gap: 8dp
                                 row_gap: 8dp
                                 Text("")
                                 for c in planned_courses() key c {
-                                    Text(tr(course_key(c))) { font_weight: FontWeight::semibold }
+                                    Text(tr(course_key(c))) { font_weight: semibold }
                                 }
                                 for d in all_days() key d {
                                     DayCells {
@@ -193,7 +193,7 @@ export component Planner {
                                 Column {
                                     width: fill
                                     gap: 6dp
-                                    Text(tr(course_key(c))) { font_weight: FontWeight::semibold }
+                                    Text(tr(course_key(c))) { font_weight: semibold }
                                     MealCell {
                                         recipe: meal_at(recipes, plan, day_at(shown_day), c)
                                         course: c
@@ -243,7 +243,7 @@ component DayCells {
 
     view {
         Fragment {
-            Text(tr(day_key(day))) { font_weight: FontWeight::medium }
+            Text(tr(day_key(day))) { font_weight: medium }
             for c in planned_courses() key c {
                 MealCell {
                     recipe: meal_at(recipes, plan, day, c)
@@ -259,15 +259,15 @@ component DayCells {
 
 fn meal_at(recipes: List<Recipe>, plan: List<PlannedMeal>, day: Weekday, course: Course) -> Option<Recipe> {
     match planned(plan, day, course) {
-        Option::Some(id) => find_recipe(recipes, id)
-        Option::None => Option::None
+        Some(id) => find_recipe(recipes, id)
+        None => None
     }
 }
 
 fn day_at(index: U32) -> Weekday {
     match all_days().get(index as I64) {
-        Option::Some(d) => d
-        Option::None => Weekday::monday
+        Some(d) => d
+        None => monday
     }
 }
 

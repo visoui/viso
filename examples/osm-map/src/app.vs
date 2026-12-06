@@ -23,14 +23,14 @@ record Category {
 
 fn categories() -> List<Category> {
     [
-        Category { key: "cafe", label: "Cafes" },
-        Category { key: "restaurant", label: "Restaurants" },
-        Category { key: "bar", label: "Bars" },
-        Category { key: "park", label: "Parks" },
-        Category { key: "museum", label: "Museums" },
-        Category { key: "hotel", label: "Hotels" },
-        Category { key: "pharmacy", label: "Pharmacies" },
-        Category { key: "supermarket", label: "Supermarkets" },
+        { key: "cafe", label: "Cafes" },
+        { key: "restaurant", label: "Restaurants" },
+        { key: "bar", label: "Bars" },
+        { key: "park", label: "Parks" },
+        { key: "museum", label: "Museums" },
+        { key: "hotel", label: "Hotels" },
+        { key: "pharmacy", label: "Pharmacies" },
+        { key: "supermarket", label: "Supermarkets" },
     ]
 }
 
@@ -44,17 +44,17 @@ fn label_of(key: String) -> String {
 // Whether a pin was dropped.
 fn dropped(pin: Option<Spot>) -> Bool {
     match pin {
-        Option::Some(_) => true
-        Option::None => false
+        Some(_) => true
+        None => false
     }
 }
 
 // The place `id` of `places`.
 fn find(places: List<Place>, id: I64) -> Option<Place> {
     for p in places {
-        if p.id == id { return Option::Some(p) }
+        if p.id == id { return Some(p) }
     }
-    Option::None
+    None
 }
 
 const ACCENT: Color = #2a7b5f
@@ -84,8 +84,8 @@ export component Maps {
     state problem = ""
 
     state selected: I64 = 0
-    state pin: Option<Spot> = Option::None
-    state pinned: Option<Place> = Option::None
+    state pin: Option<Spot> = None
+    state pinned: Option<Place> = None
     state pinning = false
 
     state zooms = 0
@@ -96,7 +96,7 @@ export component Maps {
     state notice = ""
     state showing = false
 
-    computed wide: Bool = env.size_class != SizeClass::Compact
+    computed wide: Bool = env.size_class != Compact
     computed focus: Option<Place> = if selected == 0 { pinned } else { find(results, selected) }
     computed card: Bool = selected != 0 || dropped(pin)
     computed moved_away: Bool = category != "" && !busy && screens(looked_lat, looked_lon, looked_zoom, at_lat, at_lon, at_zoom) > 0.35
@@ -193,15 +193,15 @@ export component Maps {
     }
 
     action drop_pin(at: Spot) {
-        pin = Option::Some(at)
-        pinned = Option::None
+        pin = Some(at)
+        pinned = None
         selected = 0
         pinning = true
         start find_address(at.lat, at.lon) as addressing {
             policy = [TaskPolicy::keep_latest]
             success (p) {
                 pinning = false
-                pinned = Option::Some(p)
+                pinned = Some(p)
             }
             error (e) {
                 pinning = false
@@ -212,8 +212,8 @@ export component Maps {
 
     action close_card() {
         selected = 0
-        pin = Option::None
-        pinned = Option::None
+        pin = None
+        pinned = None
     }
 
     action copy(text: String) {
@@ -227,8 +227,8 @@ export component Maps {
             height: fill
 
             KeyShortcut {
-                chord: KeyChord { key: Key::escape }
-                scope: ShortcutScope::window
+                chord: { key: escape }
+                scope: window
                 on triggered { if card { close_card() } else { clear() } }
             }
 
@@ -256,8 +256,8 @@ export component Maps {
                         selected = 0
                     } else {
                         selected = id
-                        pin = Option::None
-                        pinned = Option::None
+                        pin = None
+                        pinned = None
                     }
                 }
                 on long_pressed(at) { drop_pin(at) }
@@ -269,10 +269,10 @@ export component Maps {
             // The panel: search, categories, and what they found or the
             // card of the place picked.
             Column {
-                stack.align: Option::Some(if wide { Alignment2D::top_start } else { Alignment2D::top })
-                width: if wide { Sizing::fixed(380dp) } else { Sizing::fill { weight: 1.0 } }
-                max_height: Option::Some(if wide { 100% } else { 62% })
-                margin: if wide { EdgeInsets::all(16dp) } else { EdgeInsets::all(8dp) }
+                stack.align: if wide { top_start } else { top }
+                width: if wide { fixed(380dp) } else { fill { weight: 1.0 } }
+                max_height: if wide { 100% } else { 62% }
+                margin: if wide { all(16dp) } else { all(8dp) }
                 gap: 10dp
 
                 Column {
@@ -281,12 +281,12 @@ export component Maps {
                     padding: 12dp
                     corner_radius: 14dp
                     background: theme.colors.surface
-                    shadow: [Shadow { y: 2dp, blur: 10dp, color: #00000033 }]
+                    shadow: [{ y: 2dp, blur: 10dp, color: #00000033 }]
 
                     Row {
                         width: fill
                         gap: 8dp
-                        align: Align::center
+                        align: center
                         Svg(asset("icons/logo.svg")) { width: 28dp; height: 28dp }
                         TextInput {
                             styles: [Field]
@@ -304,7 +304,7 @@ export component Maps {
 
                     Scroll {
                         width: fill
-                        axis: Axis::row
+                        axis: row
                         Row {
                             gap: 6dp
                             for c in categories() key c.key {
@@ -320,7 +320,7 @@ export component Maps {
                     if busy {
                         Row {
                             gap: 8dp
-                            align: Align::center
+                            align: center
                             Spinner { label: "Looking it up" }
                             Text("Asking OpenStreetMap…") { font_size: 13sp; color: theme.colors.muted }
                         }
@@ -331,7 +331,7 @@ export component Maps {
                     if moved_away {
                         Button("Search this area") {
                             corner_radius: 16dp
-                            padding: EdgeInsets::axes(inline: 14dp, block: 6dp)
+                            padding: axes(inline: 14dp, block: 6dp)
                             on click { again() }
                         }
                     }
@@ -341,16 +341,16 @@ export component Maps {
                 if heading != "" && !card {
                     Column {
                         width: fill
-                        height: Sizing::fit
+                        height: fit
                         corner_radius: 14dp
                         background: theme.colors.surface
-                        shadow: [Shadow { y: 2dp, blur: 10dp, color: #00000033 }]
+                        shadow: [{ y: 2dp, blur: 10dp, color: #00000033 }]
                         clip: true
                         Row {
                             width: fill
-                            padding: EdgeInsets::axes(inline: 14dp, block: 10dp)
-                            align: Align::center
-                            Text(heading) { font_size: 15sp; font_weight: FontWeight::semibold; semantics.role: Role::heading }
+                            padding: axes(inline: 14dp, block: 10dp)
+                            align: center
+                            Text(heading) { font_size: 15sp; font_weight: semibold; semantics.role: Role::heading }
                             Row { width: fill }
                             if results.len() > 1 {
                                 IconButton { icon: asset("icons/fit.svg"); label: "Show them all"; on pressed { fits += 1 } }
@@ -358,14 +358,14 @@ export component Maps {
                         }
                         Scroll {
                             width: fill
-                            height: Sizing::fit
+                            height: fit
                             Column {
                                 width: fill
                                 for p in results key p.id {
                                     ResultRow {
                                         place: p
                                         away: distance(at_lat, at_lon, p.lat, p.lon)
-                                        on chosen({ id }) { selected = id; pin = Option::None; pinned = Option::None }
+                                        on chosen({ id }) { selected = id; pin = None; pinned = None }
                                     }
                                 }
                             }
@@ -389,9 +389,9 @@ export component Maps {
             // On a phone the card stands at the bottom.
             if !wide && card {
                 Column {
-                    stack.align: Option::Some(Alignment2D::bottom)
+                    stack.align: bottom
                     width: fill
-                    margin: EdgeInsets::all(8dp)
+                    margin: 8dp
                     PlaceCard {
                         place: focus
                         pin: pin
@@ -406,12 +406,12 @@ export component Maps {
 
             // The map's buttons.
             Column {
-                stack.align: Option::Some(if wide { Alignment2D::top_end } else { Alignment2D::end })
-                margin: EdgeInsets::all(16dp)
+                stack.align: if wide { top_end } else { end }
+                margin: 16dp
                 gap: 1dp
                 corner_radius: 12dp
                 background: theme.colors.surface
-                shadow: [Shadow { y: 2dp, blur: 8dp, color: #00000033 }]
+                shadow: [{ y: 2dp, blur: 8dp, color: #00000033 }]
                 clip: true
                 IconButton { icon: asset("icons/plus.svg"); label: "Zoom in"; on pressed { zooms += 1 } }
                 IconButton { icon: asset("icons/minus.svg"); label: "Zoom out"; on pressed { zooms -= 1 } }
@@ -421,12 +421,12 @@ export component Maps {
 
             // Where the view looks, and the credit the data asks for.
             Row {
-                stack.align: Option::Some(Alignment2D::bottom_end)
+                stack.align: bottom_end
                 gap: 10dp
-                padding: EdgeInsets::axes(inline: 8dp, block: 3dp)
+                padding: axes(inline: 8dp, block: 3dp)
                 background: #ffffffcc
                 corner_radius: 6dp
-                align: Align::center
+                align: center
                 if wide {
                     Text("{coordinates(at_lat, at_lon)} · zoom {at_zoom as I64}") {
                         font_size: 11sp
@@ -441,14 +441,14 @@ export component Maps {
 
             Toast {
                 open: showing
-                content_align: Alignment2D::bottom
+                content_align: bottom
                 Row {
-                    width: Sizing::fit
-                    margin: EdgeInsets { bottom: 48dp }
-                    padding: EdgeInsets::axes(inline: 16dp, block: 10dp)
+                    width: fit
+                    margin: { bottom: 48dp }
+                    padding: axes(inline: 16dp, block: 10dp)
                     corner_radius: 20dp
                     background: #222529e6
-                    semantics.live: LiveRegion::polite
+                    semantics.live: polite
                     Text(notice) { color: #ffffff; font_size: 14sp }
                 }
             }
@@ -468,13 +468,13 @@ component IconButton {
             width: 40dp
             height: 40dp
             corner_radius: 10dp
-            content_align: Alignment2D::center
+            content_align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: label
             on click { emit pressed() }
-            Svg(icon) { width: 20dp; height: 20dp; tint: Option::Some(theme.colors.foreground) }
+            Svg(icon) { width: 20dp; height: 20dp; tint: theme.colors.foreground }
         }
     }
 }
@@ -490,11 +490,11 @@ component ResultRow {
             styles: [Pressable]
             width: fill
             gap: 12dp
-            padding: EdgeInsets::axes(inline: 14dp, block: 9dp)
-            align: Align::center
+            padding: axes(inline: 14dp, block: 9dp)
+            align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: "{place.name}, {place.kind}, {away}"
             on click { emit chosen(place.id) }
             Stack {
@@ -502,18 +502,18 @@ component ResultRow {
                 height: 34dp
                 corner_radius: 17dp
                 background: #2a7b5f22
-                content_align: Alignment2D::center
-                Svg(asset("icons/pin.svg")) { width: 18dp; height: 18dp; tint: Option::Some(ACCENT) }
+                content_align: center
+                Svg(asset("icons/pin.svg")) { width: 18dp; height: 18dp; tint: ACCENT }
             }
             Column {
                 width: fill
                 gap: 2dp
-                Text(place.name) { font_size: 14sp; font_weight: FontWeight::medium; max_lines: Option::Some(1); overflow: TextOverflow::ellipsis }
+                Text(place.name) { font_size: 14sp; font_weight: medium; max_lines: 1; overflow: ellipsis }
                 Text(if place.detail == "" { place.kind } else { "{place.kind} · {place.detail}" }) {
                     font_size: 12sp
                     color: theme.colors.muted
-                    max_lines: Option::Some(1)
-                    overflow: TextOverflow::ellipsis
+                    max_lines: 1
+                    overflow: ellipsis
                 }
             }
             Text(away) { font_size: 12sp; color: theme.colors.muted }
@@ -533,17 +533,17 @@ component PlaceCard {
     event copied(text: String)
 
     computed lat: F64 = match place {
-        Option::Some(p) => p.lat
-        Option::None => match pin {
-            Option::Some(s) => s.lat
-            Option::None => 0.0
+        Some(p) => p.lat
+        None => match pin {
+            Some(s) => s.lat
+            None => 0.0
         }
     }
     computed lon: F64 = match place {
-        Option::Some(p) => p.lon
-        Option::None => match pin {
-            Option::Some(s) => s.lon
-            Option::None => 0.0
+        Some(p) => p.lon
+        None => match pin {
+            Some(s) => s.lon
+            None => 0.0
         }
     }
 
@@ -554,27 +554,27 @@ component PlaceCard {
             padding: 16dp
             corner_radius: 14dp
             background: theme.colors.surface
-            shadow: [Shadow { y: 2dp, blur: 10dp, color: #00000033 }]
-            semantics.role: Role::group
+            shadow: [{ y: 2dp, blur: 10dp, color: #00000033 }]
+            semantics.role: group
 
             Row {
                 width: fill
                 gap: 8dp
-                align: Align::start
+                align: start
                 Column {
                     width: fill
                     gap: 3dp
                     match place {
-                        Option::Some(p) => {
-                            Text(p.name) { width: fill; font_size: 18sp; font_weight: FontWeight::semibold; soft_wrap: true; semantics.role: Role::heading }
+                        Some(p) => {
+                            Text(p.name) { width: fill; font_size: 18sp; font_weight: semibold; soft_wrap: true; semantics.role: heading }
                             Text(p.kind) { font_size: 13sp; color: ACCENT }
                         }
-                        Option::None => {
-                            Text("Dropped pin") { font_size: 18sp; font_weight: FontWeight::semibold; semantics.role: Role::heading }
+                        None => {
+                            Text("Dropped pin") { font_size: 18sp; font_weight: semibold; semantics.role: heading }
                             if looking {
                                 Row {
                                     gap: 6dp
-                                    align: Align::center
+                                    align: center
                                     Spinner { label: "Looking up the address" }
                                     Text("Looking up the address…") { font_size: 13sp; color: theme.colors.muted }
                                 }
@@ -586,7 +586,7 @@ component PlaceCard {
             }
 
             match place {
-                Option::Some(p) => {
+                Some(p) => {
                     if p.detail != "" {
                         Text(p.detail) { width: fill; font_size: 14sp; soft_wrap: true; selectable: true }
                     }
@@ -596,8 +596,8 @@ component PlaceCard {
                     if p.phone != "" {
                         Row {
                             gap: 10dp
-                            align: Align::center
-                            Svg(asset("icons/phone.svg")) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
+                            align: center
+                            Svg(asset("icons/phone.svg")) { width: 16dp; height: 16dp; tint: theme.colors.muted }
                             LinkLabel(p.phone) { url: "tel:{p.phone}"; font_size: 14sp }
                         }
                     }
@@ -605,13 +605,13 @@ component PlaceCard {
                         Row {
                             width: fill
                             gap: 10dp
-                            align: Align::center
-                            Svg(asset("icons/globe.svg")) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
-                            LinkLabel(p.website) { url: p.website; font_size: 14sp; max_lines: Option::Some(1); overflow: TextOverflow::ellipsis }
+                            align: center
+                            Svg(asset("icons/globe.svg")) { width: 16dp; height: 16dp; tint: theme.colors.muted }
+                            LinkLabel(p.website) { url: p.website; font_size: 14sp; max_lines: 1; overflow: ellipsis }
                         }
                     }
                 }
-                Option::None => {}
+                None => {}
             }
 
             Fact { icon: asset("icons/pin.svg"); text: "{coordinates(lat, lon)} · {distance(center_lat, center_lon, lat, lon)} from the center" }
@@ -619,18 +619,18 @@ component PlaceCard {
             Row {
                 width: fill
                 gap: 8dp
-                padding: EdgeInsets { top: 4dp }
-                align: Align::center
+                padding: { top: 4dp }
+                align: center
                 Button("Copy coordinates") {
                     corner_radius: 16dp
-                    padding: EdgeInsets::axes(inline: 12dp, block: 6dp)
+                    padding: axes(inline: 12dp, block: 6dp)
                     on click { emit copied(coordinates(lat, lon)) }
                 }
                 Row { width: fill }
                 LinkLabel("Open on OpenStreetMap") {
                     url: match place {
-                        Option::Some(p) => if p.page != "" { p.page } else { link(lat, lon, 17.0) }
-                        Option::None => link(lat, lon, 17.0)
+                        Some(p) => if p.page != "" { p.page } else { link(lat, lon, 17.0) }
+                        None => link(lat, lon, 17.0)
                     }
                     font_size: 13sp
                 }
@@ -648,8 +648,8 @@ component Fact {
         Row {
             width: fill
             gap: 10dp
-            align: Align::center
-            Svg(icon) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
+            align: center
+            Svg(icon) { width: 16dp; height: 16dp; tint: theme.colors.muted }
             Text(text) { width: fill; font_size: 13sp; color: theme.colors.muted; soft_wrap: true; selectable: true }
         }
     }
@@ -701,9 +701,9 @@ export style Tappable for Stack {
 export style Field for TextInput {
     background: theme.colors.background
     corner_radius: 10dp
-    padding: EdgeInsets { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
+    padding: { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
 
     when focused {
-        border: Border { width: 1.5dp, color: ACCENT }
+        border: { width: 1.5dp, color: ACCENT }
     }
 }

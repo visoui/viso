@@ -195,16 +195,16 @@ export system Vale implements Startup + FixedUpdate {
                 .tree(at(ox - 22.0, ground(ox - 22.0, oz - 20.0), oz - 20.0), 12.0f32, 8)
                 .tree(at(ox - 38.0, ground(ox - 38.0, oz + 2.0), oz + 2.0), 10.0f32, 21)
                 .tree(at(ox + 38.0, ground(ox + 38.0, oz + 6.0), oz + 6.0), 12.0f32, 5)
-                .scatter(Prefab::tree, at(55.0, 0.0, 55.0), at(55.0, 0.0, 55.0), 90, 12, 90.0f32)
-                .scatter(Prefab::tree, at(-55.0, 0.0, 55.0), at(55.0, 0.0, 55.0), 90, 13, 90.0f32)
-                .scatter(Prefab::tree, at(55.0, 0.0, -55.0), at(55.0, 0.0, 55.0), 90, 14, 90.0f32)
-                .scatter(Prefab::tree, at(-55.0, 0.0, -55.0), at(55.0, 0.0, 55.0), 90, 15, 90.0f32)
-                .scatter(Prefab::rock, at(0.0, 0.0, 0.0), at(160.0, 0.0, 160.0), 120, 4, 90.0f32)
+                .scatter(tree, at(55.0, 0.0, 55.0), at(55.0, 0.0, 55.0), 90, 12, 90.0f32)
+                .scatter(tree, at(-55.0, 0.0, 55.0), at(55.0, 0.0, 55.0), 90, 13, 90.0f32)
+                .scatter(tree, at(55.0, 0.0, -55.0), at(55.0, 0.0, 55.0), 90, 14, 90.0f32)
+                .scatter(tree, at(-55.0, 0.0, -55.0), at(55.0, 0.0, 55.0), 90, 15, 90.0f32)
+                .scatter(rock, at(0.0, 0.0, 0.0), at(160.0, 0.0, 160.0), 120, 4, 90.0f32)
         )
         // The terrace: a stone platform over the hilltop, deep enough to
         // meet the ground at its lowest corner.
         let depth = terrace - ground(ox, oz) + 6.0
-        world.spawn(Bundle::block(at(TERRACE * 2.0, depth, TERRACE * 2.0)).at(at(ox, terrace - depth / 2.0, oz)).model(Model::brick))
+        world.spawn(Bundle::block(at(TERRACE * 2.0, depth, TERRACE * 2.0)).at(at(ox, terrace - depth / 2.0, oz)).model(brick))
         showcase(world, kit)
         populate()
         kit.post("temporal")
@@ -224,25 +224,25 @@ export system Vale implements Startup + FixedUpdate {
     action showcase(world: GameWorld, kit: Kit) {
         let y = terrace
         for (k, x, z) in [(0, -10.0, -8.0), (1, -10.0, -3.0), (2, -10.0, 2.0)] {
-            let car = world.spawn(Bundle::block(at(2.0, 1.5, 4.2)).at(at(ox + x, y + 0.75, oz + z)).model(Model::car))
-            kit.finish(car, Finish::car_paint)
+            let car = world.spawn(Bundle::block(at(2.0, 1.5, 4.2)).at(at(ox + x, y + 0.75, oz + z)).model(car))
+            kit.finish(car, car_paint)
         }
         for (x, z) in [(-5.0, -9.0), (-5.0, -5.0), (-5.0, -1.0)] {
-            let orb = world.spawn(Bundle::block(at(1.8, 1.8, 1.8)).at(at(ox + x, y + 0.9, oz + z)).model(Model::sphere))
-            kit.finish(orb, Finish::glass)
+            let orb = world.spawn(Bundle::block(at(1.8, 1.8, 1.8)).at(at(ox + x, y + 0.9, oz + z)).model(sphere))
+            kit.finish(orb, glass)
         }
         for (x, z) in [(-12.0, 8.0), (-8.0, 8.0), (-4.0, 8.0)] {
-            let figure = world.spawn(Bundle::block(at(1.2, 2.4, 1.2)).at(at(ox + x, y + 1.2, oz + z)).model(Model::robot))
-            kit.finish(figure, Finish::metal)
+            let figure = world.spawn(Bundle::block(at(1.2, 2.4, 1.2)).at(at(ox + x, y + 1.2, oz + z)).model(robot))
+            kit.finish(figure, metal)
         }
         crystals = []
         for (x, z) in [(-12.0, 12.0), (-8.0, 12.0), (-4.0, 12.0), (0.0, 12.0)] {
-            let gem = world.spawn(Bundle::block(at(0.8, 1.6, 0.8)).at(at(ox + x, y + 0.8, oz + z)).model(Model::gem))
-            kit.finish(gem, Finish::glow)
+            let gem = world.spawn(Bundle::block(at(0.8, 1.6, 0.8)).at(at(ox + x, y + 0.8, oz + z)).model(gem))
+            kit.finish(gem, glow)
             kit.light(gem, CRYSTAL, 3.0, 7.0)
             crystals.push(gem)
         }
-        let matte = world.spawn(Bundle::block(at(3.0, 0.4, 3.0)).at(at(ox - 2.0, y + 0.2, oz - 6.0)).model(Model::floor))
+        let matte = world.spawn(Bundle::block(at(3.0, 0.4, 3.0)).at(at(ox - 2.0, y + 0.2, oz - 6.0)).model(floor))
         kit.finish(matte, Finish::matte)
     }
 
@@ -273,7 +273,7 @@ export system Vale implements Startup + FixedUpdate {
                 let x = 2.0 + ((s % 8) as F64) * 1.5
                 let z = -12.0 + ((s / 8) as F64) * 1.5
                 for k in 0..4 {
-                    boxes.push(world.spawn(Bundle::rigid(Shape::cuboid(at(0.9, 0.9, 0.9))).density(6.0f32).at(at(ox + x, y + 0.46 + (k as F64) * 0.92, oz + z)).model(Model::cube)))
+                    boxes.push(world.spawn(Bundle::rigid(Shape::cuboid(at(0.9, 0.9, 0.9))).density(6.0f32).at(at(ox + x, y + 0.46 + (k as F64) * 0.92, oz + z)).model(cube)))
                 }
             }
             built = least(built + 8, stacks)
@@ -285,9 +285,9 @@ export system Vale implements Startup + FixedUpdate {
                 let x = cos(a) * r
                 let z = sin(a) * r
                 let g = standing(ox + x, oz + z)
-                posts.push(world.spawn(Bundle::block(at(0.16, 3.2, 0.16)).at(at(ox + x, g + 1.6, oz + z)).model(Model::bark)))
-                let lamp = world.spawn(Bundle::block(at(0.42, 0.42, 0.42)).decor().at(at(ox + x, g + 3.4, oz + z)).model(Model::sphere))
-                kit.finish(lamp, Finish::glow)
+                posts.push(world.spawn(Bundle::block(at(0.16, 3.2, 0.16)).at(at(ox + x, g + 1.6, oz + z)).model(bark)))
+                let lamp = world.spawn(Bundle::block(at(0.42, 0.42, 0.42)).decor().at(at(ox + x, g + 3.4, oz + z)).model(sphere))
+                kit.finish(lamp, glow)
                 kit.light(lamp, LANTERN, 4.0, 10.0)
                 lanterns.push(lamp)
             }
@@ -300,11 +300,11 @@ export system Vale implements Startup + FixedUpdate {
                 let x = cos(a) * r
                 let z = sin(a) * r
                 let g = standing(ox + x, oz + z)
-                let pit = world.spawn(Bundle::block(at(1.4, 0.4, 1.4)).at(at(ox + x, g + 0.2, oz + z)).model(Model::rock))
+                let pit = world.spawn(Bundle::block(at(1.4, 0.4, 1.4)).at(at(ox + x, g + 0.2, oz + z)).model(rock))
                 kit.light(pit, FIRE, 6.0, 12.0)
                 pits.push(pit)
-                smokes.push(world.spawn(Bundle::sensor(at(0.2, 0.2, 0.2)).decor().model(Model::hidden).at(at(ox + x, g + 2.2, oz + z))))
-                sparks.push(world.spawn(Bundle::sensor(at(0.2, 0.2, 0.2)).decor().model(Model::hidden).at(at(ox + x, g + 0.9, oz + z))))
+                smokes.push(world.spawn(Bundle::sensor(at(0.2, 0.2, 0.2)).decor().model(hidden).at(at(ox + x, g + 2.2, oz + z))))
+                sparks.push(world.spawn(Bundle::sensor(at(0.2, 0.2, 0.2)).decor().model(hidden).at(at(ox + x, g + 0.9, oz + z))))
             }
             built = stacks + n + least(first + 6, m)
         } else {
@@ -348,7 +348,7 @@ export system Vale implements Startup + FixedUpdate {
             if fires_on { kit.effect(id, Effect::fire) } else { kit.stop_effect(id) }
         }
         for id in smokes {
-            if fires_on { kit.effect(id, Effect::smoke) } else { kit.stop_effect(id) }
+            if fires_on { kit.effect(id, smoke) } else { kit.stop_effect(id) }
         }
         for id in sparks {
             if fires_on { kit.effect(id, Effect::sparks) } else { kit.stop_effect(id) }
@@ -377,23 +377,23 @@ export system Vale implements Startup + FixedUpdate {
     action fixed_update(frame: FixedFrame) {
         let kit = frame.kit
         let input = frame.input
-        if input.pressed(Act::Grass) { grass_on = !grass_on; dirty = true }
-        if input.pressed(Act::Water) { water_on = !water_on; dirty = true }
-        if input.pressed(Act::Mist) { mist_on = !mist_on; dirty = true }
-        if input.pressed(Act::Reflect) { reflect_on = !reflect_on; dirty = true }
-        if input.pressed(Act::Bounce) { bounce_on = !bounce_on; dirty = true }
-        if input.pressed(Act::Fires) { fires_on = !fires_on; dirty = true }
-        if input.pressed(Act::Shadows) { shadows_on = !shadows_on; dirty = true }
-        if input.pressed(Act::Exposure) { exposure_on = !exposure_on; dirty = true }
-        if input.pressed(Act::Cycle) { turning = !turning }
-        if input.pressed(Act::Hold) { holding = !holding }
-        if input.pressed(Act::View) { view = (view + 1) % 3 }
-        if input.pressed(Act::Load) {
+        if input.pressed(Grass) { grass_on = !grass_on; dirty = true }
+        if input.pressed(Water) { water_on = !water_on; dirty = true }
+        if input.pressed(Mist) { mist_on = !mist_on; dirty = true }
+        if input.pressed(Reflect) { reflect_on = !reflect_on; dirty = true }
+        if input.pressed(Bounce) { bounce_on = !bounce_on; dirty = true }
+        if input.pressed(Fires) { fires_on = !fires_on; dirty = true }
+        if input.pressed(Shadows) { shadows_on = !shadows_on; dirty = true }
+        if input.pressed(Exposure) { exposure_on = !exposure_on; dirty = true }
+        if input.pressed(Cycle) { turning = !turning }
+        if input.pressed(Hold) { holding = !holding }
+        if input.pressed(View) { view = (view + 1) % 3 }
+        if input.pressed(Load) {
             clear(frame.world)
             weight = weight % 3 + 1
             populate()
         }
-        let moved = input.pressed(Act::Hour)
+        let moved = input.pressed(Hour)
         if moved {
             hour = hour + 3.0
         }

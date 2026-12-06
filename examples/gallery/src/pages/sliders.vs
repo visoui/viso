@@ -18,14 +18,14 @@ export component SlidersPage {
 
     view {
         Page {
-            page: Route::sliders
+            page: sliders
             Sample {
                 title: "Continuous"
                 caption: "Slider binds value both ways over min..max. Drag the thumb, click the track, or focus it and use the arrow keys, Page Up and Page Down, Home and End."
                 Row {
                     width: fill
                     gap: 12dp
-                    align: Align::center
+                    align: center
                     Text("Volume") { width: 72dp }
                     Slider { width: fill; semantics.label: "Volume"; bind value <=> volume }
                     Readout { label: "value"; value: percent(volume as F64) }
@@ -37,13 +37,13 @@ export component SlidersPage {
                 Row {
                     width: fill
                     gap: 12dp
-                    align: Align::center
+                    align: center
                     Text("Rating") { width: 72dp }
                     Slider {
                         width: fill
                         min: 1.0
                         max: 5.0
-                        step: Option::Some(1.0)
+                        step: 1.0
                         marks: true
                         semantics.label: "Rating"
                         bind value <=> rating
@@ -57,14 +57,14 @@ export component SlidersPage {
                 Row {
                     width: fill
                     gap: 12dp
-                    align: Align::center
+                    align: center
                     Text("Balance") { width: 72dp }
                     Slider {
                         width: fill
                         min: -1.0
                         max: 1.0
-                        origin: Option::Some(0.0)
-                        tint: Option::Some(#e8590c)
+                        origin: 0.0
+                        tint: #e8590c
                         semantics.label: "Balance"
                         bind value <=> balance
                     }
@@ -76,11 +76,11 @@ export component SlidersPage {
                 caption: "axis: Axis::column stands a slider up, growing upward. A Knob is a slider drawn as a dial: drag up or right to turn it."
                 Row {
                     gap: 28dp
-                    align: Align::end
+                    align: end
                     Labelled {
                         label: "Level"
                         Slider {
-                            axis: Axis::column
+                            axis: column
                             height: 120dp
                             semantics.label: "Level"
                             bind value <=> level
@@ -89,9 +89,9 @@ export component SlidersPage {
                     Labelled {
                         label: "Warmth"
                         Slider {
-                            axis: Axis::column
+                            axis: column
                             height: 120dp
-                            tint: Option::Some(#f08c00)
+                            tint: #f08c00
                             semantics.label: "Warmth"
                             bind value <=> warmth
                         }
@@ -114,12 +114,12 @@ export component SlidersPage {
                 Wrap {
                     gap: 24dp
                     row_gap: 24dp
-                    align: Align::center
+                    align: center
                     Labelled {
                         label: "Guests (1 to 8)"
                         Stepper {
-                            min: Option::Some(1.0)
-                            max: Option::Some(8.0)
+                            min: Some(1.0)
+                            max: Some(8.0)
                             label: "Guests"
                             bind value <=> guests
                         }
@@ -127,10 +127,10 @@ export component SlidersPage {
                     Labelled {
                         label: "Hour (wraps)"
                         Stepper {
-                            min: Option::Some(0.0)
-                            max: Option::Some(23.0)
+                            min: Some(0.0)
+                            max: Some(23.0)
                             wrap: true
-                            tint: Option::Some(theme.colors.primary)
+                            tint: theme.colors.primary
                             label: "Hour"
                             bind value <=> hour
                         }

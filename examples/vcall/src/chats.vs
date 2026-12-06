@@ -34,8 +34,8 @@ export component GroupAvatar {
             width: size
             height: size
             padding: 3dp
-            columns: [Track::fr(1.0), Track::fr(1.0)]
-            rows: [Track::fr(1.0), Track::fr(1.0)]
+            columns: [fr(1.0), fr(1.0)]
+            rows: [fr(1.0), fr(1.0)]
             column_gap: 2dp
             row_gap: 2dp
             corner_radius: 8dp
@@ -68,7 +68,7 @@ export component ChatAvatar {
                 width: size
                 height: size
                 corner_radius: 8dp
-                tint: if chat.peer == 90 { Option::Some(ACCENT) } else { Option::None }
+                tint: if chat.peer == 90 { Some(ACCENT) } else { None }
             }
         } else {
             GroupAvatar { members: chat.members; people: people; size: size }
@@ -86,20 +86,20 @@ export component Preview {
     input hidden: Bool = false
 
     computed what: String = match last {
-        Option::Some(m) => match m.kind {
+        Some(m) => match m.kind {
             MessageKind::picture => tr("preview.picture")
             MessageKind::voice => tr("preview.voice", seconds: m.seconds)
             _ => m.text
         }
-        Option::None => ""
+        None => ""
     }
     computed from: String = match last {
-        Option::Some(m) => if !chat.members.is_empty() && m.author != ME {
+        Some(m) => if !chat.members.is_empty() && m.author != ME {
             tr("preview.from", name: person_name(people, m.author), text: what)
         } else {
             what
         }
-        Option::None => ""
+        None => ""
     }
     computed line: String = if hidden {
         tr("preview.hidden")
@@ -114,8 +114,8 @@ export component Preview {
             width: fill
             font_size: 13sp
             color: theme.colors.muted
-            max_lines: Option::Some(1)
-            overflow: TextOverflow::ellipsis
+            max_lines: 1
+            overflow: ellipsis
         }
     }
 }
@@ -137,21 +137,21 @@ component ChatRow {
                 styles: [Pressable]
                 width: fill
                 gap: 12dp
-                padding: EdgeInsets { start: 14dp, end: 14dp, top: 11dp, bottom: 11dp }
-                align: Align::center
+                padding: { start: 14dp, end: 14dp, top: 11dp, bottom: 11dp }
+                align: center
                 focusable: true
-                cursor: Cursor::pointer
-                semantics.role: Role::button
+                cursor: pointer
+                semantics.role: button
                 semantics.label: chat.title
                 on click { emit opened(chat.id) }
                 Stack {
                     ChatAvatar { chat: chat; people: people }
                     if chat.unread > 0 {
                         Badge {
-                            count: if chat.muted { Option::None } else { Option::Some(chat.unread as I32) }
-                            tint: Option::Some(ALERT)
-                            stack.align: Option::Some(Alignment2D::top_end)
-                            margin: EdgeInsets { top: -5dp, end: -6dp }
+                            count: if chat.muted { None } else { Some(chat.unread as I32) }
+                            tint: ALERT
+                            stack.align: top_end
+                            margin: { top: -5dp, end: -6dp }
                         }
                     }
                 }
@@ -161,29 +161,29 @@ component ChatRow {
                     Row {
                         width: fill
                         gap: 8dp
-                        align: Align::center
+                        align: center
                         Text(chat.title) {
                             width: fill
                             font_size: 15sp
-                            font_weight: FontWeight::medium
-                            max_lines: Option::Some(1)
-                            overflow: TextOverflow::ellipsis
+                            font_weight: medium
+                            max_lines: 1
+                            overflow: ellipsis
                         }
                         match last {
-                            Option::Some(m) => { Stamp { stamp: m.stamp } }
-                            Option::None => {}
+                            Some(m) => { Stamp { stamp: m.stamp } }
+                            None => {}
                         }
                     }
                     Row {
                         width: fill
                         gap: 6dp
-                        align: Align::center
+                        align: center
                         Preview { chat: chat; last: last; people: people; hidden: hidden }
                         if chat.muted {
                             Svg(asset("icons/bell_off.svg")) {
                                 width: 14dp
                                 height: 14dp
-                                tint: Option::Some(theme.colors.muted)
+                                tint: theme.colors.muted
                             }
                         }
                     }
@@ -229,8 +229,8 @@ export component ChatList {
             Row {
                 width: fill
                 gap: 8dp
-                padding: EdgeInsets { start: 12dp, end: 12dp, top: if header { 0dp } else { 14dp }, bottom: 8dp }
-                align: Align::center
+                padding: { start: 12dp, end: 12dp, top: if header { 0dp } else { 14dp }, bottom: 8dp }
+                align: center
                 SearchField {
                     width: fill
                     placeholder: tr("chats.search")
@@ -251,7 +251,7 @@ export component ChatList {
                     width: fill
                     padding: 32dp
                     gap: 6dp
-                    align: Align::center
+                    align: center
                     Text(tr("chats.none")) { color: theme.colors.muted }
                     Text(tr("chats.none_detail", query: query.trim())) {
                         font_size: 12sp

@@ -40,12 +40,12 @@ const TINTS: List<Color> = [#1d2028, #10243a, #2a1830, #13281f, #2b2118, #eef0f4
 
 fn starter() -> List<Tab> {
     [
-        Tab { id: 1, title: "Calendar", glyph: "C", color: #ff5c8a, pinned: true },
-        Tab { id: 2, title: "Music", glyph: "M", color: #a66bff, pinned: true },
-        Tab { id: 3, title: "Appearance", glyph: "A", color: #5b8cff, pinned: false },
-        Tab { id: 4, title: "Inbox", glyph: "I", color: #ff8a3d, pinned: false },
-        Tab { id: 5, title: "Design review", glyph: "D", color: #2fbf71, pinned: false },
-        Tab { id: 6, title: "Release notes", glyph: "R", color: #26b5c9, pinned: false },
+        { id: 1, title: "Calendar", glyph: "C", color: #ff5c8a, pinned: true },
+        { id: 2, title: "Music", glyph: "M", color: #a66bff, pinned: true },
+        { id: 3, title: "Appearance", glyph: "A", color: #5b8cff, pinned: false },
+        { id: 4, title: "Inbox", glyph: "I", color: #ff8a3d, pinned: false },
+        { id: 5, title: "Design review", glyph: "D", color: #2fbf71, pinned: false },
+        { id: 6, title: "Release notes", glyph: "R", color: #26b5c9, pinned: false },
     ]
 }
 
@@ -70,8 +70,8 @@ fn pinned_count(tabs: List<Tab>) -> I64 {
 fn tab_of(tabs: List<Tab>, id: I64) -> Tab {
     let at = index_of(tabs, id)
     match tabs.get(if at < 0 { 0 } else { at }) {
-        Option::Some(t) => t
-        Option::None => Tab { id: 0, title: "New Tab", glyph: "N", color: #5b8cff, pinned: false }
+        Some(t) => t
+        None => { id: 0, title: "New Tab", glyph: "N", color: #5b8cff, pinned: false }
     }
 }
 
@@ -113,7 +113,7 @@ component Cross {
         Stack {
             width: size
             height: size
-            content_align: Alignment2D::center
+            content_align: center
             Column { width: size; height: 1.5dp; corner_radius: 1dp; background: ink; rotation: 45deg }
             Column { width: size; height: 1.5dp; corner_radius: 1dp; background: ink; rotation: -45deg }
         }
@@ -128,7 +128,7 @@ component Plus {
         Stack {
             width: 12dp
             height: 12dp
-            content_align: Alignment2D::center
+            content_align: center
             Column { width: 12dp; height: 1.5dp; corner_radius: 1dp; background: ink }
             Column { width: 1.5dp; height: 12dp; corner_radius: 1dp; background: ink }
         }
@@ -146,8 +146,8 @@ component Badge {
             height: 18dp
             corner_radius: 5dp
             background: color
-            content_align: Alignment2D::center
-            Text(glyph) { font_size: 11sp; font_weight: FontWeight::bold; color: #ffffff }
+            content_align: center
+            Text(glyph) { font_size: 11sp; font_weight: bold; color: #ffffff }
         }
     }
 }
@@ -177,8 +177,8 @@ component TabChip {
         Stack {
             width: width
             height: TAB_HEIGHT
-            translate: Offset { x: shift, y: 0dp }
-            cursor: Cursor::default
+            translate: { x: shift, y: 0dp }
+            cursor: default
             focusable: true
             semantics.role: Role::tab
             semantics.label: tab.title
@@ -209,28 +209,28 @@ component TabChip {
             Row {
                 width: fill
                 height: fill
-                padding: EdgeInsets { start: if tab.pinned { 0dp } else { 10dp }, end: if tab.pinned { 0dp } else { 6dp }, bottom: LIFT }
+                padding: { start: if tab.pinned { 0dp } else { 10dp }, end: if tab.pinned { 0dp } else { 6dp }, bottom: LIFT }
                 gap: 8dp
-                align: Align::center
-                justify: if tab.pinned { Justify::center } else { Justify::start }
+                align: center
+                justify: if tab.pinned { center } else { start }
                 Badge { glyph: tab.glyph; color: tab.color }
                 if !tab.pinned {
                     Text(tab.title) {
                         width: fill
                         font_size: 13sp
                         color: if active { ink } else { muted }
-                        max_lines: Option::Some(1)
-                        overflow: TextOverflow::ellipsis
+                        max_lines: 1
+                        overflow: ellipsis
                     }
                     if closable {
                         Stack {
                             width: 20dp
                             height: 20dp
                             corner_radius: 10dp
-                            content_align: Alignment2D::center
-                            cursor: Cursor::pointer
+                            content_align: center
+                            cursor: pointer
                             styles: [Lit]
-                            semantics.role: Role::button
+                            semantics.role: button
                             focusable: true
                             semantics.label: "Close tab"
                             on pointer_down(e) { e.stop_propagation() }
@@ -273,13 +273,13 @@ component RoundButton {
             width: 30dp
             height: 30dp
             corner_radius: 15dp
-            content_align: Alignment2D::center
-            cursor: Cursor::pointer
+            content_align: center
+            cursor: pointer
             focusable: true
             enabled: enabled
             opacity: if enabled { 1.0 } else { 0.35 }
             styles: [Lit]
-            semantics.role: Role::button
+            semantics.role: button
             semantics.label: label
             on click { emit pressed() }
             slot
@@ -301,16 +301,16 @@ component MenuLine {
         Row {
             width: fill
             height: 28dp
-            padding: EdgeInsets { start: 10dp, end: 10dp }
+            padding: { start: 10dp, end: 10dp }
             corner_radius: 6dp
-            align: Align::center
+            align: center
             gap: 10dp
             enabled: enabled
             opacity: if enabled { 1.0 } else { 0.4 }
-            cursor: Cursor::pointer
+            cursor: pointer
             focusable: true
             styles: [LitRow]
-            semantics.role: Role::menu_item
+            semantics.role: menu_item
             semantics.label: label
             on click { emit picked() }
             Text(label) { width: fill; font_size: 13sp; color: if danger { #ff6b6b } else { ink } }
@@ -323,7 +323,7 @@ component MenuRule {
     input color: Color
 
     view {
-        Column { width: fill; height: 1dp; margin: EdgeInsets { top: 4dp, bottom: 4dp }; background: color }
+        Column { width: fill; height: 1dp; margin: { top: 4dp, bottom: 4dp }; background: color }
     }
 }
 
@@ -341,10 +341,10 @@ component Swatch {
             height: size
             corner_radius: 99dp
             background: color
-            border: Border { width: if chosen { 2dp } else { 1dp }, color: if chosen { ring } else { #8080804d } }
-            cursor: Cursor::pointer
+            border: { width: if chosen { 2dp } else { 1dp }, color: if chosen { ring } else { #8080804d } }
+            cursor: pointer
             focusable: true
-            semantics.role: Role::button
+            semantics.role: button
             semantics.label: "Color"
             on click { emit picked() }
         }
@@ -368,10 +368,10 @@ component Card {
             gap: 14dp
             corner_radius: radius
             background: background
-            border: Border { width: 1dp, color: outline }
+            border: { width: 1dp, color: outline }
             Column {
                 gap: 4dp
-                Text(title) { font_size: 15sp; font_weight: FontWeight::semibold }
+                Text(title) { font_size: 15sp; font_weight: semibold }
                 if caption != "" {
                     Text(caption) { font_size: 12sp; color: muted; soft_wrap: true; width: fill }
                 }
@@ -390,7 +390,7 @@ component Setting {
         Row {
             width: fill
             gap: 14dp
-            align: Align::center
+            align: center
             Text(label) { width: 150dp; font_size: 13sp }
             slot
         }
@@ -407,11 +407,11 @@ component Hint {
     view {
         Row {
             gap: 10dp
-            align: Align::center
+            align: center
             Row {
-                padding: EdgeInsets { start: 7dp, end: 7dp, top: 2dp, bottom: 2dp }
+                padding: { start: 7dp, end: 7dp, top: 2dp, bottom: 2dp }
                 corner_radius: 5dp
-                border: Border { width: 1dp, color: outline }
+                border: { width: 1dp, color: outline }
                 Text(keys) { font_size: 12sp }
             }
             Text(does) { font_size: 13sp; color: muted }
@@ -444,7 +444,7 @@ export component TabsWindow {
     state custom_tint = false
 
     // The menu showing, where, and the tab it is for.
-    state menu: Menu = Menu::none
+    state menu: Menu = none
     state menu_x: F64 = 0.0
     state menu_y: F64 = 0.0
     state menu_tab: I64 = -1
@@ -468,18 +468,18 @@ export component TabsWindow {
     // A secondary press on a tab reaches the tab, which names itself, and
     // then the strip, which opens its menu: a strip menu with a tab named is
     // that tab's.
-    computed shown: Menu = if menu == Menu::strip && menu_tab >= 0 { Menu::tab } else { menu }
+    computed shown: Menu = if menu == strip && menu_tab >= 0 { tab } else { menu }
     computed pins: I64 = pinned_count(tabs)
     computed width: F64 = tab_width(env.window.logical_size.width, tabs, compact)
 
     // Opens a tab after `at` and shows it.
     action open_after(at: I64, title: String, glyph: String) {
         let color = match COLORS.get(next_id % COLORS.len()) {
-            Option::Some(c) => c
-            Option::None => accent
+            Some(c) => c
+            None => accent
         }
         let place = if at < pins { pins } else { at + 1 }
-        tabs.insert(if place > tabs.len() { tabs.len() } else { place }, Tab { id: next_id, title: title, glyph: glyph, color: color, pinned: false })
+        tabs.insert(if place > tabs.len() { tabs.len() } else { place }, { id: next_id, title: title, glyph: glyph, color: color, pinned: false })
         active = next_id
         next_id += 1
     }
@@ -500,8 +500,8 @@ export component TabsWindow {
         } else if active == id {
             let next = if at < tabs.len() { at } else { tabs.len() - 1 }
             match tabs.get(next) {
-                Option::Some(t) => { active = t.id }
-                Option::None => {}
+                Some(t) => { active = t.id }
+                None => {}
             }
         }
         if hovered == id { hovered = -1 }
@@ -509,12 +509,12 @@ export component TabsWindow {
 
     action reopen() {
         match closed.pop() {
-            Option::Some(t) => {
+            Some(t) => {
                 let place = if t.pinned { pins } else { tabs.len() }
                 tabs.insert(place, t)
                 active = t.id
             }
-            Option::None => {}
+            None => {}
         }
     }
 
@@ -525,7 +525,7 @@ export component TabsWindow {
         if at < 0 { return }
         let tab = tabs.remove(at)
         let place = pinned_count(tabs)
-        tabs.insert(place, Tab { pinned: pin, ..tab })
+        tabs.insert(place, { pinned: pin, ..tab })
     }
 
     action duplicate(id: I64) {
@@ -533,7 +533,7 @@ export component TabsWindow {
         if at < 0 { return }
         let tab = tab_of(tabs, id)
         let place = if tab.pinned { pins } else { at + 1 }
-        tabs.insert(place, Tab { id: next_id, pinned: false, ..tab })
+        tabs.insert(place, { id: next_id, pinned: false, ..tab })
         active = next_id
         next_id += 1
     }
@@ -572,8 +572,8 @@ export component TabsWindow {
         let n = tabs.len()
         let at = index_of(tabs, active)
         match tabs.get(((at + by) % n + n) % n) {
-            Option::Some(t) => { active = t.id }
-            Option::None => {}
+            Some(t) => { active = t.id }
+            None => {}
         }
     }
 
@@ -588,7 +588,7 @@ export component TabsWindow {
         drag_by = x - drag_from
         if drag_by > step / 2.0 && at + 1 < tabs.len() {
             match tabs.get(at + 1) {
-                Option::Some(next) => {
+                Some(next) => {
                     if next.pinned == tab.pinned {
                         let moved = tabs.remove(at)
                         tabs.insert(at + 1, moved)
@@ -596,11 +596,11 @@ export component TabsWindow {
                         drag_by -= step
                     }
                 }
-                Option::None => {}
+                None => {}
             }
         } else if drag_by < -step / 2.0 && at > 0 {
             match tabs.get(at - 1) {
-                Option::Some(prev) => {
+                Some(prev) => {
                     if prev.pinned == tab.pinned {
                         let moved = tabs.remove(at)
                         tabs.insert(at - 1, moved)
@@ -608,13 +608,13 @@ export component TabsWindow {
                         drag_by += step
                     }
                 }
-                Option::None => {}
+                None => {}
             }
         }
     }
 
     action hide() {
-        menu = Menu::none
+        menu = none
         menu_tab = -1
     }
 
@@ -684,10 +684,10 @@ export component TabsWindow {
                 Row {
                     width: fill
                     height: STRIP
-                    padding: EdgeInsets { start: 8dp, end: 8dp }
-                    align: Align::end
+                    padding: { start: 8dp, end: 8dp }
+                    align: end
                     gap: 2dp
-                    semantics.role: Role::tab_list
+                    semantics.role: tab_list
                     semantics.label: "Tabs"
                     // Focused, the arrows move between tabs and Delete
                     // closes the one shown.
@@ -703,8 +703,8 @@ export component TabsWindow {
                     // Enter or Space on the focused strip opens its menu.
                     on click(e) {
                         match e.position {
-                            Option::None => { show_menu(Menu::strip, 96dp, STRIP, env.window.logical_size) }
-                            Option::Some(_) => {}
+                            None => { show_menu(strip, 96dp, STRIP, env.window.logical_size) }
+                            Some(_) => {}
                         }
                     }
                     // A tab pressed and moved drags along the strip: the
@@ -722,7 +722,7 @@ export component TabsWindow {
                     on pointer_up { grabbed = -1 }
                     on pointer_down(e) {
                         match e.button {
-                            PointerButton::secondary => { show_menu(Menu::strip, e.position.x, e.position.y, env.window.logical_size) }
+                            PointerButton::secondary => { show_menu(strip, e.position.x, e.position.y, env.window.logical_size) }
                             _ => {}
                         }
                     }
@@ -752,17 +752,17 @@ export component TabsWindow {
                     Stack {
                         width: NEW_TAB as F32 * 1dp
                         height: TAB_HEIGHT
-                        padding: EdgeInsets { bottom: LIFT }
-                        content_align: Alignment2D::center
+                        padding: { bottom: LIFT }
+                        content_align: center
                         Stack {
                             width: 28dp
                             height: 28dp
                             corner_radius: 14dp
-                            content_align: Alignment2D::center
-                            cursor: Cursor::pointer
+                            content_align: center
+                            cursor: pointer
                             focusable: true
                             styles: [Lit]
-                            semantics.role: Role::button
+                            semantics.role: button
                             semantics.label: "New tab"
                             on click { new_tab() }
                             Plus { ink: muted }
@@ -778,9 +778,9 @@ export component TabsWindow {
                 Row {
                     width: fill
                     height: 44dp
-                    padding: EdgeInsets { start: 10dp, end: 10dp }
+                    padding: { start: 10dp, end: 10dp }
                     gap: 6dp
-                    align: Align::center
+                    align: center
                     background: surface
                     RoundButton { label: "Back"; enabled: false; Text("<") { font_size: 15sp } }
                     RoundButton { label: "Forward"; enabled: false; Text(">") { font_size: 15sp } }
@@ -788,21 +788,21 @@ export component TabsWindow {
                     Row {
                         width: fill
                         height: 30dp
-                        padding: EdgeInsets { start: 12dp, end: 12dp }
+                        padding: { start: 12dp, end: 12dp }
                         corner_radius: 15dp
                         gap: 8dp
-                        align: Align::center
+                        align: center
                         background: hover
-                        border: Border { width: 1dp, color: outline }
+                        border: { width: 1dp, color: outline }
                         Badge { glyph: current.glyph; color: current.color }
-                        Text(address(current.title)) { width: fill; font_size: 13sp; color: muted; max_lines: Option::Some(1); overflow: TextOverflow::ellipsis }
+                        Text(address(current.title)) { width: fill; font_size: 13sp; color: muted; max_lines: 1; overflow: ellipsis }
                     }
                     RoundButton {
                         label: "Menu"
-                        on pressed { show_menu(Menu::page, (env.window.logical_size.width / 1dp - MENU_WIDTH - 12.0) as F32 * 1dp, 84dp, env.window.logical_size) }
+                        on pressed { show_menu(page, (env.window.logical_size.width / 1dp - MENU_WIDTH - 12.0) as F32 * 1dp, 84dp, env.window.logical_size) }
                         Column {
                             gap: 3dp
-                            align: Align::center
+                            align: center
                             Column { width: 3dp; height: 3dp; corner_radius: 2dp; background: ink }
                             Column { width: 3dp; height: 3dp; corner_radius: 2dp; background: ink }
                             Column { width: 3dp; height: 3dp; corner_radius: 2dp; background: ink }
@@ -818,35 +818,35 @@ export component TabsWindow {
                     background: surface
                     on pointer_down(e) {
                         match e.button {
-                            PointerButton::secondary => { show_menu(Menu::page, e.position.x, (e.position.y / 1dp + STRIP / 1dp + 45.0) as F32 * 1dp, env.window.logical_size) }
+                            PointerButton::secondary => { show_menu(page, e.position.x, (e.position.y / 1dp + STRIP / 1dp + 45.0) as F32 * 1dp, env.window.logical_size) }
                             _ => {}
                         }
                     }
                     Column {
                         width: fill
-                        padding: EdgeInsets { start: 32dp, end: 32dp, top: 28dp, bottom: 40dp }
+                        padding: { start: 32dp, end: 32dp, top: 28dp, bottom: 40dp }
                         gap: 18dp
-                        align: Align::center
+                        align: center
                         Column {
                             width: fill
-                            max_width: Option::Some(760dp)
+                            max_width: 760dp
                             gap: 18dp
 
                             Row {
                                 gap: 14dp
-                                align: Align::center
+                                align: center
                                 Stack {
                                     width: 44dp
                                     height: 44dp
                                     corner_radius: 12dp
                                     background: current.color
-                                    content_align: Alignment2D::center
-                                    shadow: Shadow { y: 4dp, blur: 16dp, color: #00000033 }
-                                    Text(current.glyph) { font_size: 20sp; font_weight: FontWeight::bold; color: #ffffff }
+                                    content_align: center
+                                    shadow: { y: 4dp, blur: 16dp, color: #00000033 }
+                                    Text(current.glyph) { font_size: 20sp; font_weight: bold; color: #ffffff }
                                 }
                                 Column {
                                     gap: 2dp
-                                    Text(current.title) { font_size: 24sp; font_weight: FontWeight::bold; color: ink; semantics.role: Role::heading; semantics.heading_level: Option::Some(1) }
+                                    Text(current.title) { font_size: 24sp; font_weight: bold; color: ink; semantics.role: heading; semantics.heading_level: 1 }
                                     Text(summary(tabs.len(), pins, closed.len())) { font_size: 13sp; color: muted }
                                 }
                             }
@@ -862,10 +862,10 @@ export component TabsWindow {
                                         width: fill
                                         value: current.title
                                         placeholder: "Tab title"
-                                        padding: EdgeInsets { start: 10dp, end: 10dp, top: 7dp, bottom: 7dp }
+                                        padding: { start: 10dp, end: 10dp, top: 7dp, bottom: 7dp }
                                         corner_radius: 8dp
                                         background: hover
-                                        border: Border { width: 1dp, color: outline }
+                                        border: { width: 1dp, color: outline }
                                         semantics.label: "Tab title"
                                         on changed(e) { rename(active, e.value) }
                                     }
@@ -898,7 +898,7 @@ export component TabsWindow {
                                     label: "Appearance"; ink: ink
                                     SegmentedControl {
                                         width: 220dp
-                                        tint: Option::Some(ink)
+                                        tint: ink
                                         semantics.label: "Appearance"
                                         selected: scheme
                                         on selected_changed(e) { set_scheme(e.value) }
@@ -910,7 +910,7 @@ export component TabsWindow {
                                     label: "Behind"; ink: ink
                                     SegmentedControl {
                                         width: 300dp
-                                        tint: Option::Some(ink)
+                                        tint: ink
                                         semantics.label: "Behind the window"
                                         bind selected <=> behind
                                         Text("Blurred") { color: ink }
@@ -921,7 +921,7 @@ export component TabsWindow {
                                 if behind == 0 {
                                     Setting {
                                         label: "Blur"; ink: ink
-                                        Slider { width: fill; min: 0.0; max: 80.0; semantics.label: "Desktop blur"; bind value <=> blur; tint: Option::Some(accent) }
+                                        Slider { width: fill; min: 0.0; max: 80.0; semantics.label: "Desktop blur"; bind value <=> blur; tint: accent }
                                         Text(points(blur)) { width: 44dp; font_size: 13sp; color: muted }
                                     }
                                 }
@@ -940,13 +940,13 @@ export component TabsWindow {
                                 }
                                 if custom_tint {
                                     Row {
-                                        padding: EdgeInsets { start: 164dp }
+                                        padding: { start: 164dp }
                                         ColorPicker { label: "Window tint"; alpha: false; bind value <=> tint }
                                     }
                                 }
                                 Setting {
                                     label: "Opacity"; ink: ink
-                                    Slider { width: fill; min: 0.0; max: 1.0; semantics.label: "Window opacity"; bind value <=> glass; tint: Option::Some(accent) }
+                                    Slider { width: fill; min: 0.0; max: 1.0; semantics.label: "Window opacity"; bind value <=> glass; tint: accent }
                                     Text(percent(glass)) { width: 44dp; font_size: 13sp; color: muted }
                                 }
                                 Setting {
@@ -966,7 +966,7 @@ export component TabsWindow {
                                 radius: (corners + 4.0) as F32 * 1dp
                                 Setting {
                                     label: "Corners"; ink: ink
-                                    Slider { width: fill; min: 0.0; max: 16.0; semantics.label: "Tab corners"; bind value <=> corners; tint: Option::Some(accent) }
+                                    Slider { width: fill; min: 0.0; max: 16.0; semantics.label: "Tab corners"; bind value <=> corners; tint: accent }
                                     Text(points(corners)) { width: 44dp; font_size: 13sp; color: muted }
                                 }
                                 Setting {
@@ -1002,21 +1002,21 @@ export component TabsWindow {
                 }
             }
 
-            KeyShortcut { chord: KeyChord { key: Key::char('t'), primary: true }; scope: ShortcutScope::window; on triggered { new_tab() } }
-            KeyShortcut { chord: KeyChord { key: Key::char('w'), primary: true }; scope: ShortcutScope::window; on triggered { close(active) } }
-            KeyShortcut { chord: KeyChord { key: Key::char('t'), primary: true, shift: true }; scope: ShortcutScope::window; on triggered { reopen() } }
-            KeyShortcut { chord: KeyChord { key: Key::tab, control: true }; scope: ShortcutScope::window; on triggered { cycle(1) } }
-            KeyShortcut { chord: KeyChord { key: Key::tab, control: true, shift: true }; scope: ShortcutScope::window; on triggered { cycle(-1) } }
+            KeyShortcut { chord: { key: char('t'), primary: true }; scope: window; on triggered { new_tab() } }
+            KeyShortcut { chord: { key: char('w'), primary: true }; scope: window; on triggered { close(active) } }
+            KeyShortcut { chord: { key: char('t'), primary: true, shift: true }; scope: window; on triggered { reopen() } }
+            KeyShortcut { chord: { key: tab, control: true }; scope: window; on triggered { cycle(1) } }
+            KeyShortcut { chord: { key: tab, control: true, shift: true }; scope: window; on triggered { cycle(-1) } }
 
             // The menu showing, over everything: a press outside it closes
             // it.
-            if shown != Menu::none {
+            if shown != none {
                 Absolute {
                     width: fill
                     height: fill
                     semantics.label: "Close menu"
                     on pointer_down { hide() }
-                    KeyShortcut { chord: KeyChord { key: Key::escape }; scope: ShortcutScope::window; on triggered { hide() } }
+                    KeyShortcut { chord: { key: escape }; scope: window; on triggered { hide() } }
                     Column {
                         absolute.start: menu_x as F32 * 1dp
                         absolute.top: menu_y as F32 * 1dp
@@ -1024,8 +1024,8 @@ export component TabsWindow {
                         padding: 5dp
                         corner_radius: 10dp
                         background: popup
-                        border: Border { width: 1dp, color: outline }
-                        shadow: Shadow { y: 8dp, blur: 28dp, color: #00000055 }
+                        border: { width: 1dp, color: outline }
+                        shadow: { y: 8dp, blur: 28dp, color: #00000055 }
                         semantics.role: Role::menu
                         on pointer_down(e) { e.stop_propagation() }
                         match shown {
@@ -1054,7 +1054,7 @@ export component TabsWindow {
                             _ => {
                                 Row {
                                     width: fill
-                                    padding: EdgeInsets { start: 10dp, end: 10dp, top: 6dp, bottom: 8dp }
+                                    padding: { start: 10dp, end: 10dp, top: 6dp, bottom: 8dp }
                                     gap: 7dp
                                     for (i, c) in TINTS.enumerate() key i {
                                         Swatch { color: c; chosen: c == tint; ring: accent; size: 20dp; on picked { tint = c } }
@@ -1103,7 +1103,7 @@ component TabMenu {
             MenuRule { color: outline }
             Row {
                 width: fill
-                padding: EdgeInsets { start: 10dp, end: 10dp, top: 6dp, bottom: 6dp }
+                padding: { start: 10dp, end: 10dp, top: 6dp, bottom: 6dp }
                 gap: 7dp
                 for (i, c) in COLORS.enumerate() key i {
                     Swatch { color: c; chosen: c == tab.color; ring: ink; size: 20dp; on picked { emit recolor(c) } }

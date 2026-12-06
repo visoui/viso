@@ -16,14 +16,14 @@ component PlanOption {
             gap: 2dp
             padding: 12dp
             corner_radius: 10dp
-            border: Border { width: 1dp, color: theme.colors.outline }
+            border: { width: 1dp, color: theme.colors.outline }
             background: theme.colors.background
             semantics.label: name
             styles: [Picked]
             Row {
                 width: fill
-                Text(name) { width: fill; font_weight: FontWeight::semibold }
-                Text(price) { color: theme.colors.primary; font_weight: FontWeight::semibold }
+                Text(name) { width: fill; font_weight: semibold }
+                Text(price) { color: theme.colors.primary; font_weight: semibold }
             }
             Text(detail) { font_size: 12sp; color: theme.colors.muted }
         }
@@ -44,7 +44,7 @@ export component TogglesPage {
 
     view {
         Page {
-            page: Route::toggles
+            page: toggles
             Sample {
                 title: "Check boxes"
                 caption: "CheckBox(label) draws its box before the label and binds checked both ways; the box fills and the tick draws along its stroke as it changes."
@@ -115,6 +115,6 @@ style Picked for Column {
         background: theme.colors.surface
     }
     when selected {
-        border: Border { width: 2dp, color: theme.colors.primary }
+        border: { width: 2dp, color: theme.colors.primary }
     }
 }

@@ -28,11 +28,11 @@ export component Card {
                 Row {
                     width: fill
                     gap: 8dp
-                    align: Align::center
+                    align: center
                     Text(title) {
                         font_size: 16sp
-                        font_weight: FontWeight::semibold
-                        semantics.role: Role::heading
+                        font_weight: semibold
+                        semantics.role: heading
                         semantics.heading_level: 2
                     }
                     if note != "" {
@@ -60,19 +60,19 @@ export component Action {
         Row {
             styles: [Pressable]
             gap: 6dp
-            padding: EdgeInsets::axes(inline: 10dp, block: 6dp)
+            padding: axes(inline: 10dp, block: 6dp)
             corner_radius: 8dp
-            align: Align::center
+            align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: label
             on click { emit pressed() }
             Svg(icon) {
                 width: 26dp
                 height: 26dp
-                tint: Option::Some(if lit { PINK } else { theme.colors.muted })
-                transition.scale: Transition { duration: 180ms, easing: Easing::out_back }
+                tint: if lit { PINK } else { theme.colors.muted }
+                transition.scale: { duration: 180ms, easing: out_back }
                 scale: if lit { 1.12 } else { 1.0 }
             }
             Text(text) {
@@ -95,13 +95,13 @@ export component Tool {
             width: 36dp
             height: 36dp
             corner_radius: 8dp
-            content_align: Alignment2D::center
+            content_align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: label
             on click { emit pressed() }
-            Svg(icon) { width: 20dp; height: 20dp; tint: Option::Some(theme.colors.foreground) }
+            Svg(icon) { width: 20dp; height: 20dp; tint: theme.colors.foreground }
         }
     }
 }
@@ -121,11 +121,11 @@ export component EpisodeRow {
             gap: 12dp
             padding: 8dp
             corner_radius: 8dp
-            align: Align::center
+            align: center
             background: if current { PINK_WASH } else { #00000000 }
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: "Episode {number}: {episode.title}"
             on click { emit chosen(episode.id) }
             Stack {
@@ -133,13 +133,13 @@ export component EpisodeRow {
                 height: 42dp
                 corner_radius: 6dp
                 background: episode.tint
-                content_align: Alignment2D::center
-                Svg(asset("icons/play.svg")) { width: 18dp; height: 18dp; tint: Option::Some(#ffffffd0) }
+                content_align: center
+                Svg(asset("icons/play.svg")) { width: 18dp; height: 18dp; tint: #ffffffd0 }
                 Text("P{number}") {
-                    stack.align: Option::Some(Alignment2D::top_start)
-                    margin: EdgeInsets { top: 3dp, start: 5dp }
+                    stack.align: top_start
+                    margin: { top: 3dp, start: 5dp }
                     font_size: 10sp
-                    font_weight: FontWeight::bold
+                    font_weight: bold
                     color: #ffffff
                 }
             }
@@ -148,16 +148,16 @@ export component EpisodeRow {
                 gap: 3dp
                 Text(episode.title) {
                     font_size: 14sp
-                    font_weight: if current { FontWeight::semibold } else { FontWeight::regular }
+                    font_weight: if current { semibold } else { regular }
                     color: if current { PINK } else { theme.colors.foreground }
-                    max_lines: Option::Some(1)
-                    overflow: TextOverflow::ellipsis
+                    max_lines: 1
+                    overflow: ellipsis
                 }
                 Text("{clock(episode.seconds)} · {episode.note}") {
                     font_size: 12sp
                     color: theme.colors.muted
-                    max_lines: Option::Some(1)
-                    overflow: TextOverflow::ellipsis
+                    max_lines: 1
+                    overflow: ellipsis
                 }
             }
             if current {
@@ -176,33 +176,33 @@ export component RemarkRow {
         Row {
             width: fill
             gap: 12dp
-            padding: EdgeInsets { top: 10dp, bottom: 10dp }
-            align: Align::start
+            padding: { top: 10dp, bottom: 10dp }
+            align: start
             Avatar { name: remark.author; width: 40dp; height: 40dp }
             Column {
                 width: fill
                 gap: 5dp
-                Text(remark.author) { font_size: 13sp; font_weight: FontWeight::medium; color: BLUE }
+                Text(remark.author) { font_size: 13sp; font_weight: medium; color: BLUE }
                 Text(remark.text) { width: fill; font_size: 15sp; soft_wrap: true; selectable: true }
                 Row {
                     gap: 16dp
-                    align: Align::center
+                    align: center
                     Text(remark.ago) { font_size: 12sp; color: theme.colors.muted }
                     Row {
                         styles: [Pressable]
                         gap: 4dp
-                        padding: EdgeInsets::axes(inline: 6dp, block: 2dp)
+                        padding: axes(inline: 6dp, block: 2dp)
                         corner_radius: 6dp
-                        align: Align::center
+                        align: center
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::button
+                        cursor: pointer
+                        semantics.role: button
                         semantics.label: if remark.liked { "Unlike" } else { "Like" }
                         on click { emit liked(remark.id) }
                         Svg(asset("icons/like.svg")) {
                             width: 14dp
                             height: 14dp
-                            tint: Option::Some(if remark.liked { PINK } else { theme.colors.muted })
+                            tint: if remark.liked { PINK } else { theme.colors.muted }
                         }
                         Text(count(remark.likes)) {
                             font_size: 12sp
@@ -237,10 +237,10 @@ export style Tappable for Stack {
 export style Field for TextInput {
     background: theme.colors.background
     corner_radius: 8dp
-    padding: EdgeInsets { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
-    border: Border { width: 1dp, color: theme.colors.outline }
+    padding: { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
+    border: { width: 1dp, color: theme.colors.outline }
 
     when focused {
-        border: Border { width: 1.5dp, color: PINK }
+        border: { width: 1.5dp, color: PINK }
     }
 }

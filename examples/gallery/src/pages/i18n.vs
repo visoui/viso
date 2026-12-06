@@ -27,7 +27,7 @@ export component I18nPage {
 
     view {
         Page {
-            page: Route::i18n
+            page: i18n
             Sample {
                 title: "Messages"
                 caption: "tr(\"key\", name: value) finds the message in the catalog for the reader's locale (i18n/en.toml, de.toml, ar.toml here), falling back along the CLDR chain to the source. Plurals, ordinals and selects follow that language's rules; numbers, dates and times its formats."
@@ -40,9 +40,9 @@ export component I18nPage {
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
-                    Stepper { value: count as F64; min: Option::Some(0.0); max: Option::Some(200.0); label: "Messages"; on changed(v) { count = v.value as I64 } }
-                    Stepper { value: rank as F64; min: Option::Some(1.0); max: Option::Some(30.0); label: "Place"; on changed(v) { rank = v.value as I64 } }
+                    align: center
+                    Stepper { value: count as F64; min: Some(0.0); max: Some(200.0); label: "Messages"; on changed(v) { count = v.value as I64 } }
+                    Stepper { value: rank as F64; min: Some(1.0); max: Some(30.0); label: "Place"; on changed(v) { rank = v.value as I64 } }
                     SegmentedControl {
                         width: 220dp
                         max_width: 100%
@@ -59,7 +59,7 @@ export component I18nPage {
                     padding: 14dp
                     corner_radius: 10dp
                     background: theme.colors.background
-                    Text(tr("gallery.greeting", name: "Ada")) { font_size: 16sp; font_weight: FontWeight::semibold }
+                    Text(tr("gallery.greeting", name: "Ada")) { font_size: 16sp; font_weight: semibold }
                     Text(tr("gallery.unread", count: count))
                     Text(tr("gallery.place", rank: rank))
                     Text(tr("gallery.pronoun", who: who_of(who)))
@@ -78,24 +78,24 @@ export component I18nPage {
                     padding: 14dp
                     corner_radius: 10dp
                     background: theme.colors.background
-                    layout_direction: if rtl { Option::Some(LayoutDirection::rtl) } else { Option::None }
+                    layout_direction: if rtl { Some(LayoutDirection::rtl) } else { None }
                     Row {
                         width: fill
                         gap: 10dp
-                        align: Align::center
+                        align: center
                         Avatar { name: "Layla Ahmed" }
                         Column {
                             width: fill
                             gap: 2dp
-                            Text("ليلى أحمد") { font_weight: FontWeight::semibold }
+                            Text("ليلى أحمد") { font_weight: semibold }
                             Text("The meeting is at 10:30, مرحبا!") { color: theme.colors.muted; font_size: 13sp }
                         }
-                        Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
+                        Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: theme.colors.muted }
                     }
                     Row {
                         width: fill
                         gap: 10dp
-                        align: Align::center
+                        align: center
                         Text("Volume")
                         Slider { width: fill; value: 0.3; semantics.label: "Volume" }
                     }

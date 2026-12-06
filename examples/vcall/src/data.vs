@@ -10,69 +10,69 @@ fn at(day: I64, h: I64, m: I64) -> I64 {
 
 export fn people() -> List<Person> {
     [
-        Person { id: 1, name: "Alice Chen", initial: "A", vid: "alice_c", region: "Shanghai", signature: "Coffee first, pixels second." },
-        Person { id: 2, name: "张伟", initial: "Z", vid: "zhangwei88", region: "北京 海淀", signature: "山不过来，我就过去。" },
-        Person { id: 3, name: "李娜", initial: "L", vid: "lina_photo", region: "杭州", signature: "拍照的人不怕起早" },
-        Person { id: 4, name: "Ben Carter", initial: "B", vid: "bencarter", region: "London", signature: "Probably cycling." },
-        Person { id: 5, name: "王芳", initial: "W", vid: "wangfang", region: "成都", signature: "火锅是一种生活方式" },
-        Person { id: 6, name: "Emma Wilson", initial: "E", vid: "emmaw", region: "Melbourne", signature: "Reading, always." },
-        Person { id: 7, name: "刘洋", initial: "L", vid: "liuyang_run", region: "深圳", signature: "每天五公里" },
-        Person { id: 8, name: "妈妈", initial: "M", vid: "mama1962", region: "苏州", signature: "家和万事兴" },
-        Person { id: 9, name: "赵磊", initial: "Z", vid: "zhaolei", region: "北京 朝阳", signature: "" },
-        Person { id: 10, name: "Grace Kim", initial: "G", vid: "gracek", region: "Seoul", signature: "Design is how it works." },
-        Person { id: 11, name: "孙悦", initial: "S", vid: "sunyue", region: "南京", signature: "慢慢来，比较快" },
-        Person { id: 12, name: "David Müller", initial: "D", vid: "dmueller", region: "Berlin", signature: "Ordnung muss sein." },
-        Person { id: 13, name: "黄静", initial: "H", vid: "huangjing", region: "广州", signature: "早茶约吗" },
-        Person { id: 14, name: "Olivia Park", initial: "O", vid: "oliviap", region: "Vancouver", signature: "" },
-        Person { id: 15, name: "周可", initial: "Z", vid: "zhouke", region: "武汉", signature: "热干面续命" },
-        Person { id: 16, name: "Kenji Sato", initial: "K", vid: "kenji_s", region: "Tokyo", signature: "一期一会" },
-        Person { id: 17, name: "陈思远", initial: "C", vid: "chensy", region: "厦门", signature: "海边的风" },
-        Person { id: 18, name: "林小雨", initial: "L", vid: "xiaoyu", region: "台北", signature: "下雨天也很好" },
-        Person { id: 19, name: "Noah Brown", initial: "N", vid: "noahb", region: "Toronto", signature: "Go Leafs." },
-        Person { id: 20, name: "吴涛", initial: "W", vid: "wutao", region: "西安", signature: "" },
-        Person { id: 21, name: "何敏", initial: "H", vid: "hemin", region: "长沙", signature: "保持好奇" },
-        Person { id: 22, name: "Tom Rivera", initial: "T", vid: "tomr", region: "Austin", signature: "Tacos > everything" },
-        Person { id: 23, name: "杨帆", initial: "Y", vid: "yangfan", region: "青岛", signature: "一帆风顺" },
-        Person { id: 24, name: "24h 便利店", initial: "#", vid: "store24", region: "", signature: "随时为您服务" },
-        Person { id: 90, name: "vcall Team", initial: "V", vid: "vcall", official: true, signature: "News and tips from vcall." },
+        { id: 1, name: "Alice Chen", initial: "A", vid: "alice_c", region: "Shanghai", signature: "Coffee first, pixels second." },
+        { id: 2, name: "张伟", initial: "Z", vid: "zhangwei88", region: "北京 海淀", signature: "山不过来，我就过去。" },
+        { id: 3, name: "李娜", initial: "L", vid: "lina_photo", region: "杭州", signature: "拍照的人不怕起早" },
+        { id: 4, name: "Ben Carter", initial: "B", vid: "bencarter", region: "London", signature: "Probably cycling." },
+        { id: 5, name: "王芳", initial: "W", vid: "wangfang", region: "成都", signature: "火锅是一种生活方式" },
+        { id: 6, name: "Emma Wilson", initial: "E", vid: "emmaw", region: "Melbourne", signature: "Reading, always." },
+        { id: 7, name: "刘洋", initial: "L", vid: "liuyang_run", region: "深圳", signature: "每天五公里" },
+        { id: 8, name: "妈妈", initial: "M", vid: "mama1962", region: "苏州", signature: "家和万事兴" },
+        { id: 9, name: "赵磊", initial: "Z", vid: "zhaolei", region: "北京 朝阳", signature: "" },
+        { id: 10, name: "Grace Kim", initial: "G", vid: "gracek", region: "Seoul", signature: "Design is how it works." },
+        { id: 11, name: "孙悦", initial: "S", vid: "sunyue", region: "南京", signature: "慢慢来，比较快" },
+        { id: 12, name: "David Müller", initial: "D", vid: "dmueller", region: "Berlin", signature: "Ordnung muss sein." },
+        { id: 13, name: "黄静", initial: "H", vid: "huangjing", region: "广州", signature: "早茶约吗" },
+        { id: 14, name: "Olivia Park", initial: "O", vid: "oliviap", region: "Vancouver", signature: "" },
+        { id: 15, name: "周可", initial: "Z", vid: "zhouke", region: "武汉", signature: "热干面续命" },
+        { id: 16, name: "Kenji Sato", initial: "K", vid: "kenji_s", region: "Tokyo", signature: "一期一会" },
+        { id: 17, name: "陈思远", initial: "C", vid: "chensy", region: "厦门", signature: "海边的风" },
+        { id: 18, name: "林小雨", initial: "L", vid: "xiaoyu", region: "台北", signature: "下雨天也很好" },
+        { id: 19, name: "Noah Brown", initial: "N", vid: "noahb", region: "Toronto", signature: "Go Leafs." },
+        { id: 20, name: "吴涛", initial: "W", vid: "wutao", region: "西安", signature: "" },
+        { id: 21, name: "何敏", initial: "H", vid: "hemin", region: "长沙", signature: "保持好奇" },
+        { id: 22, name: "Tom Rivera", initial: "T", vid: "tomr", region: "Austin", signature: "Tacos > everything" },
+        { id: 23, name: "杨帆", initial: "Y", vid: "yangfan", region: "青岛", signature: "一帆风顺" },
+        { id: 24, name: "24h 便利店", initial: "#", vid: "store24", region: "", signature: "随时为您服务" },
+        { id: 90, name: "vcall Team", initial: "V", vid: "vcall", official: true, signature: "News and tips from vcall." },
     ]
 }
 
 export fn chats() -> List<Chat> {
     [
-        Chat { id: 1, title: "vcall Team", peer: 90, pinned: true, unread: 1 },
-        Chat { id: 2, title: "妈妈", peer: 8, pinned: true },
-        Chat { id: 3, title: "周末爬山 Weekend Hikers", members: [2, 3, 7, 9, 4], unread: 0 },
-        Chat { id: 4, title: "Alice Chen", peer: 1, unread: 2 },
-        Chat { id: 5, title: "产品设计组 Design", members: [10, 1, 11, 12, 21], muted: true, unread: 23 },
-        Chat { id: 6, title: "Ben Carter", peer: 4 },
-        Chat { id: 7, title: "张伟", peer: 2, unread: 1 },
-        Chat { id: 8, title: "Emma Wilson", peer: 6 },
-        Chat { id: 9, title: "相亲相爱一家人", members: [8, 5, 20, 23], muted: true, unread: 5 },
-        Chat { id: 10, title: "Kenji Sato", peer: 16 },
-        Chat { id: 11, title: "李娜", peer: 3 },
-        Chat { id: 12, title: "Grace Kim", peer: 10 },
-        Chat { id: 13, title: "刘洋", peer: 7 },
-        Chat { id: 14, title: "黄静", peer: 13 },
+        { id: 1, title: "vcall Team", peer: 90, pinned: true, unread: 1 },
+        { id: 2, title: "妈妈", peer: 8, pinned: true },
+        { id: 3, title: "周末爬山 Weekend Hikers", members: [2, 3, 7, 9, 4], unread: 0 },
+        { id: 4, title: "Alice Chen", peer: 1, unread: 2 },
+        { id: 5, title: "产品设计组 Design", members: [10, 1, 11, 12, 21], muted: true, unread: 23 },
+        { id: 6, title: "Ben Carter", peer: 4 },
+        { id: 7, title: "张伟", peer: 2, unread: 1 },
+        { id: 8, title: "Emma Wilson", peer: 6 },
+        { id: 9, title: "相亲相爱一家人", members: [8, 5, 20, 23], muted: true, unread: 5 },
+        { id: 10, title: "Kenji Sato", peer: 16 },
+        { id: 11, title: "李娜", peer: 3 },
+        { id: 12, title: "Grace Kim", peer: 10 },
+        { id: 13, title: "刘洋", peer: 7 },
+        { id: 14, title: "黄静", peer: 13 },
     ]
 }
 
 fn text(id: I64, chat: I64, author: I64, stamp: I64, body: String) -> Message {
-    Message { id: id, chat: chat, author: author, stamp: stamp, text: body }
+    { id: id, chat: chat, author: author, stamp: stamp, text: body }
 }
 
 fn picture(id: I64, chat: I64, author: I64, stamp: I64, art: SvgAsset) -> Message {
-    Message { id: id, chat: chat, author: author, stamp: stamp, kind: MessageKind::picture, picture: Option::Some(art) }
+    { id: id, chat: chat, author: author, stamp: stamp, kind: MessageKind::picture, picture: art }
 }
 
 fn voice(id: I64, chat: I64, author: I64, stamp: I64, seconds: I64) -> Message {
-    Message { id: id, chat: chat, author: author, stamp: stamp, kind: MessageKind::voice, seconds: seconds }
+    { id: id, chat: chat, author: author, stamp: stamp, kind: MessageKind::voice, seconds: seconds }
 }
 
 export fn messages() -> List<Message> {
     [
         // vcall Team
-        Message { id: 1, chat: 1, author: 90, stamp: at(20, 9, 0), kind: MessageKind::notice, text: "Welcome to vcall! Your chats stay on this device." },
+        { id: 1, chat: 1, author: 90, stamp: at(20, 9, 0), kind: notice, text: "Welcome to vcall! Your chats stay on this device." },
         text(2, 1, 90, at(20, 9, 1), "Tip: press Enter to send, and tap ☺ for emoji."),
         text(3, 1, 90, at(33, 8, 30), "New this week: dark mode follows your system, or pick it yourself on the Me page."),
 
@@ -158,7 +158,7 @@ export fn messages() -> List<Message> {
 
 export fn moments() -> List<Moment> {
     [
-        Moment {
+        {
             id: 1
             author: 3
             text: "清晨的香山，雾还没散。早起是值得的。"
@@ -167,11 +167,11 @@ export fn moments() -> List<Moment> {
             place: "北京 · 香山公园"
             likes: ["张伟", "Ben Carter", "刘洋"]
             comments: [
-                Comment { author: "张伟", text: "周六就看你的了 📷" },
-                Comment { author: "Ben Carter", text: "Stunning!" },
+                { author: "张伟", text: "周六就看你的了 📷" },
+                { author: "Ben Carter", text: "Stunning!" },
             ]
         },
-        Moment {
+        {
             id: 2
             author: 1
             text: "New desk setup, finally. Plants make everything better 🌿"
@@ -179,16 +179,16 @@ export fn moments() -> List<Moment> {
             stamp: at(33, 11, 20)
             likes: ["Grace Kim", "Emma Wilson"]
         },
-        Moment {
+        {
             id: 3
             author: 5
             text: "成都的秋天，就是一顿火锅的距离 🍲"
             pictures: [asset("photos/hotpot.svg"), asset("photos/flowers.svg")]
             stamp: at(32, 20, 40)
             place: "成都 · 玉林路"
-            comments: [Comment { author: "黄静", text: "馋了！" }]
+            comments: [{ author: "黄静", text: "馋了！" }]
         },
-        Moment {
+        {
             id: 4
             author: 4
             text: "Sunday ride along the Thames. 60 km and one flat tyre."
@@ -196,7 +196,7 @@ export fn moments() -> List<Moment> {
             stamp: at(30, 19, 5)
             likes: ["Noah Brown"]
         },
-        Moment {
+        {
             id: 5
             author: 16
             text: "夜の東京。The city never sleeps."
@@ -205,13 +205,13 @@ export fn moments() -> List<Moment> {
             place: "Tokyo · Shibuya"
             likes: ["Alice Chen", "李娜", "Olivia Park", "David Müller"]
         },
-        Moment {
+        {
             id: 6
             author: 7
             text: "第一个半马，完赛！感谢一路加油的朋友们 🏅"
             stamp: at(26, 12, 0)
             likes: ["张伟", "孙悦"]
-            comments: [Comment { author: "孙悦", text: "太强了！" }, Comment { author: "吴涛", text: "下次带我" }]
+            comments: [{ author: "孙悦", text: "太强了！" }, { author: "吴涛", text: "下次带我" }]
         },
     ]
 }

@@ -16,7 +16,7 @@ import me::{MePage}
 import kit::{ACCENT, RAIL, ALERT, Placeholder}
 
 fn tabs() -> List<Tab> {
-    [Tab::chats, Tab::contacts, Tab::discover, Tab::me]
+    [Tab::chats, contacts, discover, me]
 }
 
 fn tab_icon(tab: Tab) -> SvgAsset {
@@ -49,24 +49,24 @@ component RailItem {
             width: 48dp
             height: 48dp
             corner_radius: 10dp
-            content_align: Alignment2D::center
+            content_align: center
             background: if current { #ffffff14 } else { #00000000 }
             focusable: true
-            cursor: Cursor::pointer
+            cursor: pointer
             semantics.role: Role::tab
             semantics.label: tr(tab_key(tab))
             on click { emit chosen(tab) }
             Svg(tab_icon(tab)) {
                 width: 26dp
                 height: 26dp
-                tint: Option::Some(if current { ACCENT } else { #a3a9b3 })
+                tint: if current { ACCENT } else { #a3a9b3 }
             }
             if count > 0 {
                 Badge {
-                    count: Option::Some(count as I32)
-                    tint: Option::Some(ALERT)
-                    stack.align: Option::Some(Alignment2D::top_end)
-                    margin: EdgeInsets { top: 4dp, end: 2dp }
+                    count: count as I32
+                    tint: ALERT
+                    stack.align: top_end
+                    margin: { top: 4dp, end: 2dp }
                 }
             }
         }
@@ -84,10 +84,10 @@ component TabItem {
         Column {
             width: fill
             gap: 3dp
-            padding: EdgeInsets { top: 7dp, bottom: 5dp }
-            align: Align::center
+            padding: { top: 7dp, bottom: 5dp }
+            align: center
             focusable: true
-            cursor: Cursor::pointer
+            cursor: pointer
             semantics.role: Role::tab
             semantics.label: tr(tab_key(tab))
             on click { emit chosen(tab) }
@@ -95,15 +95,15 @@ component TabItem {
                 Svg(tab_icon(tab)) {
                     width: 26dp
                     height: 26dp
-                    margin: EdgeInsets { start: 6dp, end: 6dp }
-                    tint: Option::Some(if current { ACCENT } else { theme.colors.foreground })
+                    margin: { start: 6dp, end: 6dp }
+                    tint: if current { ACCENT } else { theme.colors.foreground }
                 }
                 if count > 0 {
                     Badge {
-                        count: Option::Some(count as I32)
-                        tint: Option::Some(ALERT)
-                        stack.align: Option::Some(Alignment2D::top_end)
-                        margin: EdgeInsets { top: -4dp, end: -8dp }
+                        count: count as I32
+                        tint: ALERT
+                        stack.align: top_end
+                        margin: { top: -4dp, end: -8dp }
                     }
                 }
             }
@@ -141,8 +141,8 @@ export component Vcall {
     state notice = ""
     state showing = false
 
-    computed wide: Bool = env.size_class == SizeClass::Expanded
-    computed compact: Bool = env.size_class == SizeClass::Compact
+    computed wide: Bool = env.size_class == Expanded
+    computed compact: Bool = env.size_class == Compact
     computed listed: List<Chat> = ordered(threads, log)
     computed unread: I64 = unread_total(threads)
     computed at_root: Bool = match tab {
@@ -179,7 +179,7 @@ export component Vcall {
         tab = Tab::chats
         let mut out: List<Chat> = []
         for chat in threads {
-            if chat.id == id { out.push(Chat { unread: 0, ..chat }) } else { out.push(chat) }
+            if chat.id == id { out.push({ unread: 0, ..chat }) } else { out.push(chat) }
         }
         threads = out
     }
@@ -187,9 +187,9 @@ export component Vcall {
     // The conversation with `person`, opened; a new one when there is none.
     action message(person: Person) {
         match chat_with(threads, person.id) {
-            Option::Some(chat) => { open(chat.id) }
-            Option::None => {
-                threads.push(Chat { id: next_chat, title: person.name, peer: person.id })
+            Some(chat) => { open(chat.id) }
+            None => {
+                threads.push({ id: next_chat, title: person.name, peer: person.id })
                 next_chat += 1
                 open(next_chat - 1)
             }
@@ -228,8 +228,8 @@ export component Vcall {
         for moment in feed {
             if moment.id == id {
                 let mut comments = moment.comments
-                comments.push(Comment { author: me, text: text })
-                out.push(Moment { comments: comments, ..moment })
+                comments.push({ author: me, text: text })
+                out.push({ comments: comments, ..moment })
             } else {
                 out.push(moment)
             }
@@ -243,12 +243,12 @@ export component Vcall {
     }
 
     action send(text: String) {
-        post(Message { id: next_id, chat: opened, text: text, stamp: NOW })
+        post({ id: next_id, chat: opened, text: text, stamp: NOW })
         answer(opened)
     }
 
     action share(picture: SvgAsset) {
-        post(Message { id: next_id, chat: opened, kind: MessageKind::picture, picture: Option::Some(picture), stamp: NOW })
+        post({ id: next_id, chat: opened, kind: MessageKind::picture, picture: picture, stamp: NOW })
         answer(opened)
     }
 
@@ -259,12 +259,12 @@ export component Vcall {
             policy = [TaskPolicy::keep_latest]
             success (id) {
                 typing = 0
-                post(Message { id: next_id, chat: id, author: replier(threads, id, said), text: reply(said), stamp: NOW })
+                post({ id: next_id, chat: id, author: replier(threads, id, said), text: reply(said), stamp: NOW })
                 said += 1
                 if id != opened || tab != Tab::chats {
                     let mut out: List<Chat> = []
                     for chat in threads {
-                        if chat.id == id { out.push(Chat { unread: chat.unread + 1, ..chat }) } else { out.push(chat) }
+                        if chat.id == id { out.push({ unread: chat.unread + 1, ..chat }) } else { out.push(chat) }
                     }
                     threads = out
                 }
@@ -278,7 +278,7 @@ export component Vcall {
             height: fill
             background: theme.colors.background
             Flex {
-                axis: if compact { Axis::column } else { Axis::row }
+                axis: if compact { column } else { row }
                 width: fill
                 height: fill
                 if !compact {
@@ -286,17 +286,17 @@ export component Vcall {
                         width: 68dp
                         height: fill
                         gap: 6dp
-                        padding: EdgeInsets { top: 18dp, bottom: 14dp }
-                        align: Align::center
+                        padding: { top: 18dp, bottom: 14dp }
+                        align: center
                         background: RAIL
-                        semantics.role: Role::tab_list
+                        semantics.role: tab_list
                         Avatar {
                             name: me
                             width: 38dp
                             height: 38dp
                             corner_radius: 8dp
-                            tint: Option::Some(ACCENT)
-                            margin: EdgeInsets { bottom: 14dp }
+                            tint: ACCENT
+                            margin: { bottom: 14dp }
                         }
                         for t in tabs() key t {
                             RailItem {
@@ -334,7 +334,7 @@ export component Vcall {
                                     }
                                     Column { width: 1dp; height: fill; background: theme.colors.outline }
                                     match find_chat(threads, opened) {
-                                        Option::Some(chat) => {
+                                        Some(chat) => {
                                             ChatPane {
                                                 chat: chat
                                                 messages: messages_of(log, chat.id)
@@ -346,7 +346,7 @@ export component Vcall {
                                                 on called({ video }) { show(tr("notice.calling", name: chat.title)) }
                                             }
                                         }
-                                        Option::None => {
+                                        None => {
                                             Placeholder { title: tr("chats.pick") }
                                         }
                                     }
@@ -366,7 +366,7 @@ export component Vcall {
                                         on writing { show(tr("notice.soon")) }
                                     }
                                     match find_chat(threads, opened) {
-                                        Option::Some(chat) => {
+                                        Some(chat) => {
                                             ChatPane {
                                                 chat: chat
                                                 messages: messages_of(log, chat.id)
@@ -380,7 +380,7 @@ export component Vcall {
                                                 on called({ video }) { show(tr("notice.calling", name: chat.title)) }
                                             }
                                         }
-                                        Option::None => {
+                                        None => {
                                             Column {}
                                         }
                                     }
@@ -404,7 +404,7 @@ export component Vcall {
                                     }
                                     Column { width: 1dp; height: fill; background: theme.colors.outline }
                                     match find_person(book, contact) {
-                                        Option::Some(person) => {
+                                        Some(person) => {
                                             ContactCard {
                                                 person: person
                                                 moments: feed
@@ -412,7 +412,7 @@ export component Vcall {
                                                 on called({ id, video }) { call(id, video) }
                                             }
                                         }
-                                        Option::None => {
+                                        None => {
                                             Placeholder { title: tr("contacts.pick") }
                                         }
                                     }
@@ -427,7 +427,7 @@ export component Vcall {
                                         on opened({ id }) { pick(id) }
                                     }
                                     match find_person(book, contact) {
-                                        Option::Some(person) => {
+                                        Some(person) => {
                                             ContactCard {
                                                 person: person
                                                 moments: feed
@@ -440,7 +440,7 @@ export component Vcall {
                                                 on called({ id, video }) { call(id, video) }
                                             }
                                         }
-                                        Option::None => {
+                                        None => {
                                             Column {}
                                         }
                                     }
@@ -509,7 +509,7 @@ export component Vcall {
                                 vid: "linzhou"
                                 bind preview <=> preview
                                 on moments {
-                                    tab = Tab::discover
+                                    tab = discover
                                     go(Place::moments)
                                 }
                                 on soon({ what }) { show(tr("notice.later", what: what)) }
@@ -520,10 +520,10 @@ export component Vcall {
                 if compact && at_root {
                     Row {
                         width: fill
-                        padding: EdgeInsets { start: 8dp, end: 8dp }
+                        padding: { start: 8dp, end: 8dp }
                         background: theme.colors.surface
-                        border: Border { width: 1dp, color: theme.colors.outline }
-                        semantics.role: Role::tab_list
+                        border: { width: 1dp, color: theme.colors.outline }
+                        semantics.role: tab_list
                         for t in tabs() key t {
                             TabItem {
                                 tab: t
@@ -537,14 +537,14 @@ export component Vcall {
             }
             Toast {
                 open: showing
-                content_align: Alignment2D::top
+                content_align: top
                 Row {
-                    width: Sizing::fit
-                    margin: EdgeInsets { top: 16dp }
-                    padding: EdgeInsets { start: 16dp, end: 16dp, top: 10dp, bottom: 10dp }
+                    width: fit
+                    margin: { top: 16dp }
+                    padding: { start: 16dp, end: 16dp, top: 10dp, bottom: 10dp }
                     corner_radius: 20dp
                     background: #222529e6
-                    semantics.live: LiveRegion::polite
+                    semantics.live: polite
                     Text(notice) { color: #ffffff; font_size: 14sp }
                 }
             }
@@ -556,13 +556,13 @@ export component Vcall {
 // member of a group in turn.
 fn replier(threads: List<Chat>, chat: I64, n: I64) -> I64 {
     match find_chat(threads, chat) {
-        Option::Some(found) => {
+        Some(found) => {
             if found.members.is_empty() { return found.peer }
             match found.members.get(n % found.members.len()) {
-                Option::Some(id) => id
-                Option::None => found.peer
+                Some(id) => id
+                None => found.peer
             }
         }
-        Option::None => 0
+        None => 0
     }
 }

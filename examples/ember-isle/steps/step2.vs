@@ -55,7 +55,7 @@ fn home() -> Vec3F32 {
 }
 
 export system Isle implements Startup + FixedUpdate {
-    state pip: Option<EntityId> = Option::None
+    state pip: Option<EntityId> = None
     @probe state jumps = 0
     // Which way the camera looks, in degrees: 0 along -z.
     state yaw: F64 = 0.0
@@ -69,8 +69,8 @@ export system Isle implements Startup + FixedUpdate {
                 .terrain(LAND)
                 .tree(at(8.0, ground(8.0, -6.0), -6.0), 9.0f32, 3)
                 .tree(at(-14.0, ground(-14.0, 10.0), 10.0), 11.0f32, 8)
-                .scatter(Prefab::tree, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 60, 12, 140.0f32)
-                .scatter(Prefab::rock, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 40, 4, 120.0f32)
+                .scatter(tree, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 60, 12, 140.0f32)
+                .scatter(rock, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 40, 4, 120.0f32)
         )
         // The sea fills every hollow below its level: the pond, and the
         // ocean around the island.
@@ -81,21 +81,21 @@ export system Isle implements Startup + FixedUpdate {
         let haze = Atmosphere::new(at(0.78, 0.74, 0.72), 0.002f32, 40.0f32, at(0.62, 0.7, 0.86))
         kit.atmosphere(haze.thinning(20.0f32, 0.05f32))
         // Pip: the hero prefab, a character body with its model.
-        let id = cx.world.spawn(Bundle::prefab(Prefab::hero).at(home()))
-        pip = Option::Some(id)
+        let id = cx.world.spawn(Bundle::prefab(hero).at(home()))
+        pip = Some(id)
         camera(kit)
     }
 
     // The camera follows Pip from behind and above, turned to `yaw`.
     action camera(kit: Kit) {
         match pip {
-            Option::Some(id) => kit.camera(CameraRig::follow(id)
+            Some(id) => kit.camera(CameraRig::follow(id)
                 .distance(11.0)
                 .pitch(-22.0)
                 .yaw(yaw)
                 .lag(0.18)
                 .fov(55.0))
-            Option::None => {}
+            None => {}
         }
     }
 
@@ -103,22 +103,22 @@ export system Isle implements Startup + FixedUpdate {
         let input = frame.input
         // Q and E turn the camera round Pip.
         let mut turn = 0.0
-        if input.held(Act::TurnLeft) { turn -= TURN }
-        if input.held(Act::TurnRight) { turn += TURN }
+        if input.held(TurnLeft) { turn -= TURN }
+        if input.held(TurnRight) { turn += TURN }
         if turn != 0.0 {
             yaw += turn
             camera(frame.kit)
         }
         let id = match pip {
-            Option::Some(id) => id
-            Option::None => { return }
+            Some(id) => id
+            None => { return }
         }
         // The stick's push, turned to the way the camera looks:
         // forward walks away from it.
         let along = input.move_axes().relative_to(-yaw / 57.29578)
-        let pace = if input.held(Act::Sprint) { RUN } else { WALK }
+        let pace = if input.held(Sprint) { RUN } else { WALK }
         frame.physics.walk(id, along.x * pace, -along.y * pace)
-        if input.pressed(Act::Jump) && frame.world.on_floor(id) {
+        if input.pressed(Jump) && frame.world.on_floor(id) {
             frame.physics.jump(id, LEAP)
             jumps += 1
         }

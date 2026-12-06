@@ -235,12 +235,12 @@ const SHARD_GLOW: Vec3F32 = Vec3F32::new(0.45f32, 0.9f32, 1.0f32)
 const FIRE_GLOW: Vec3F32 = Vec3F32::new(1.0f32, 0.55f32, 0.22f32)
 
 export system Starfall implements Startup + FixedUpdate + CollisionListener {
-    state mode: Phase = Phase::title
-    state pip: Option<EntityId> = Option::None
-    state jeep: Option<EntityId> = Option::None
-    state beacon: Option<EntityId> = Option::None
-    state halo: Option<EntityId> = Option::None
-    state lamp: Option<EntityId> = Option::None
+    state mode: Phase = title
+    state pip: Option<EntityId> = None
+    state jeep: Option<EntityId> = None
+    state beacon: Option<EntityId> = None
+    state halo: Option<EntityId> = None
+    state lamp: Option<EntityId> = None
     state in_jeep = false
     state jeep_near = false
     state jeep_tipped = 0
@@ -332,7 +332,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     // How hard the storm blows: it rises a third of the way into the night
     // and clears once the beacon burns.
     fn storminess() -> F64 {
-        if mode == Phase::won {
+        if mode == won {
             0.0
         } else {
             ease((nightfall() - 0.3) / 0.25)
@@ -360,71 +360,71 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 .tree(at(-36.0, ground(-36.0, 6.0), 6.0), 10.0f32, 21)
                 .tree(at(36.0, ground(36.0, 30.0), 30.0), 12.0f32, 5)
                 .tree(at(6.0, ground(6.0, -22.0), -22.0), 8.0f32, 13)
-                .scatter(Prefab::tree, at(0.0, 0.0, 0.0), at(120.0, 0.0, 120.0), 70, 12, 90.0f32)
-                .scatter(Prefab::rock, at(0.0, 0.0, 0.0), at(120.0, 0.0, 120.0), 60, 4, 70.0f32)
+                .scatter(tree, at(0.0, 0.0, 0.0), at(120.0, 0.0, 120.0), 70, 12, 90.0f32)
+                .scatter(rock, at(0.0, 0.0, 0.0), at(120.0, 0.0, 120.0), 60, 4, 70.0f32)
         )
         // The sea around the island holds nothing up.
-        world.spawn(Bundle::sensor(at(600.0, 0.4, 600.0)).at(at(0.0, -0.25, 0.0)).model(Model::water))
+        world.spawn(Bundle::sensor(at(600.0, 0.4, 600.0)).at(at(0.0, -0.25, 0.0)).model(water))
         // The plaza: a stone platform over the hilltop, the beacon at its heart.
-        world.spawn(Bundle::block(at(17.0, 8.0, 17.0)).at(at(0.0, plaza - 4.0, 0.0)).model(Model::brick))
-        let b = world.spawn(Bundle::prefab(Prefab::goal).at(at(0.0, plaza + 1.5, 0.0)).tag(Tag::beacon))
-        beacon = Option::Some(b)
+        world.spawn(Bundle::block(at(17.0, 8.0, 17.0)).at(at(0.0, plaza - 4.0, 0.0)).model(brick))
+        let b = world.spawn(Bundle::prefab(goal).at(at(0.0, plaza + 1.5, 0.0)).tag(Tag::beacon))
+        beacon = Some(b)
         kit.light(b, FIRE_GLOW, 3.0, 8.0)
         let mut taken: List<(F64, F64)> = [(0.0, 0.0), (JEEP_X, JEEP_Z), (VILLAGE_A_X, VILLAGE_A_Z), (VILLAGE_B_X, VILLAGE_B_Z), (RUINS_X, RUINS_Z), (MOUND_X, MOUND_Z), (GATE_X, GATE_Z)]
         // Braziers at the plaza's corners, lit as the shards come home.
         braziers = []
         for (x, z) in [(-7.0, -7.0), (7.0, -7.0), (7.0, 7.0), (-7.0, 7.0)] {
-            braziers.push(world.spawn(Bundle::block(at(0.9, 1.1, 0.9)).at(at(x, plaza + 0.55, z)).model(Model::barrel)))
+            braziers.push(world.spawn(Bundle::block(at(0.9, 1.1, 0.9)).at(at(x, plaza + 0.55, z)).model(barrel)))
         }
         // Banners on poles about the plaza, blowing in the wind.
         for (x, z, r, g, bl) in [(0.0, -8.0, 0.95, 0.72, 0.18), (8.0, 0.0, 0.16, 0.72, 0.7), (0.0, 8.0, 0.78, 0.12, 0.16), (-8.0, 0.0, 0.46, 0.24, 0.8)] {
-            world.spawn(Bundle::block(at(0.18, 5.2, 0.18)).at(at(x, plaza + 2.6, z)).model(Model::bark))
-            let top = world.spawn(Bundle::block(at(0.1, 0.1, 0.1)).decor().model(Model::hidden).at(at(x, plaza + 5.0, z + 0.12)))
+            world.spawn(Bundle::block(at(0.18, 5.2, 0.18)).at(at(x, plaza + 2.6, z)).model(bark))
+            let top = world.spawn(Bundle::block(at(0.1, 0.1, 0.1)).decor().model(hidden).at(at(x, plaza + 5.0, z + 0.12)))
             kit.cloth(top, 1.3, 2.6, rgb(r, g, bl))
         }
         // A lantern swinging on a rope from a gantry.
         let gx = -4.5
         let gz = 4.0
         for dx in [-1.8, 1.8] {
-            world.spawn(Bundle::block(at(0.3, 4.8, 0.3)).at(at(gx + dx, plaza + 2.4, gz)).model(Model::bark))
+            world.spawn(Bundle::block(at(0.3, 4.8, 0.3)).at(at(gx + dx, plaza + 2.4, gz)).model(bark))
         }
-        world.spawn(Bundle::block(at(4.0, 0.3, 0.3)).at(at(gx, plaza + 4.75, gz)).model(Model::bark))
-        let hook = world.spawn(Bundle::fixed(Shape::cuboid(at(0.2, 0.2, 0.2))).at(at(gx, plaza + 4.5, gz)).model(Model::hidden))
-        let lantern = world.spawn(Bundle::rigid(Shape::ball(0.28f32)).density(6.0f32).at(at(gx + 1.2, plaza + 2.6, gz)).model(Model::sphere))
+        world.spawn(Bundle::block(at(4.0, 0.3, 0.3)).at(at(gx, plaza + 4.75, gz)).model(bark))
+        let hook = world.spawn(Bundle::fixed(Shape::cuboid(at(0.2, 0.2, 0.2))).at(at(gx, plaza + 4.5, gz)).model(hidden))
+        let lantern = world.spawn(Bundle::rigid(Shape::ball(0.28f32)).density(6.0f32).at(at(gx + 1.2, plaza + 2.6, gz)).model(sphere))
         kit.rope(hook, lantern, 8, 0.05, rgb(0.55, 0.42, 0.25))
         kit.light(lantern, FIRE_GLOW, 5.0, 9.0)
-        lamp = Option::Some(lantern)
+        lamp = Some(lantern)
         // A carousel turning on a motor, its posts welded to the deck.
-        let deck = world.spawn(Bundle::rigid(Shape::cuboid(at(4.6, 0.3, 4.6))).density(30.0f32).at(at(4.2, plaza + 0.2, -4.2)).model(Model::floor))
-        world.spawn(Bundle::pin(JointKind::hinge, deck).at(at(4.2, plaza + 0.2, -4.2)).axis(at(0.0, 1.0, 0.0)).motor(40.0f32, 9000.0f32))
+        let deck = world.spawn(Bundle::rigid(Shape::cuboid(at(4.6, 0.3, 4.6))).density(30.0f32).at(at(4.2, plaza + 0.2, -4.2)).model(floor))
+        world.spawn(Bundle::pin(hinge, deck).at(at(4.2, plaza + 0.2, -4.2)).axis(at(0.0, 1.0, 0.0)).motor(40.0f32, 9000.0f32))
         for (dx, dz) in [(-1.6, -1.6), (1.6, -1.6), (1.6, 1.6), (-1.6, 1.6)] {
-            let post = world.spawn(Bundle::rigid(Shape::cuboid(at(0.3, 1.6, 0.3))).density(20.0f32).at(at(4.2 + dx, plaza + 1.15, -4.2 + dz)).model(Model::capsule))
-            world.spawn(Bundle::joint(JointKind::weld, deck, post))
+            let post = world.spawn(Bundle::rigid(Shape::cuboid(at(0.3, 1.6, 0.3))).density(20.0f32).at(at(4.2 + dx, plaza + 1.15, -4.2 + dz)).model(capsule))
+            world.spawn(Bundle::joint(weld, deck, post))
         }
         // The village gate swings on a sprung hinge.
         let gy = ground(GATE_X, GATE_Z)
-        world.spawn(Bundle::block(at(0.4, 2.8, 0.4)).at(at(GATE_X - 1.75, gy + 1.4, GATE_Z)).model(Model::bark))
-        world.spawn(Bundle::block(at(0.4, 2.8, 0.4)).at(at(GATE_X + 1.75, gy + 1.4, GATE_Z)).model(Model::bark))
-        let gate = world.spawn(Bundle::rigid(Shape::cuboid(at(3.0, 2.0, 0.2))).density(40.0f32).at(at(GATE_X, gy + 1.15, GATE_Z)).model(Model::floor))
-        world.spawn(Bundle::pin(JointKind::hinge, gate).at(at(GATE_X - 1.5, gy + 1.15, GATE_Z)).axis(at(0.0, 1.0, 0.0)).limits(-110.0f32, 110.0f32).spring(1.2f32, 0.7f32))
+        world.spawn(Bundle::block(at(0.4, 2.8, 0.4)).at(at(GATE_X - 1.75, gy + 1.4, GATE_Z)).model(bark))
+        world.spawn(Bundle::block(at(0.4, 2.8, 0.4)).at(at(GATE_X + 1.75, gy + 1.4, GATE_Z)).model(bark))
+        let gate = world.spawn(Bundle::rigid(Shape::cuboid(at(3.0, 2.0, 0.2))).density(40.0f32).at(at(GATE_X, gy + 1.15, GATE_Z)).model(floor))
+        world.spawn(Bundle::pin(hinge, gate).at(at(GATE_X - 1.5, gy + 1.15, GATE_Z)).axis(at(0.0, 1.0, 0.0)).limits(-110.0f32, 110.0f32).spring(1.2f32, 0.7f32))
         // The ruins: three walls with arches cut through them.
         let ry = ground(RUINS_X, RUINS_Z)
         walls = []
         for (dx, dz, turn) in [(0.0, -4.0, 0.0), (-4.0, 0.0, 90.0), (4.0, 1.0, 90.0)] {
-            let w = world.spawn(Bundle::prefab(Prefab::wall).at(at(RUINS_X + dx, ry + 1.2, RUINS_Z + dz)).turn(at(0.0, 1.0, 0.0), turn as F32))
+            let w = world.spawn(Bundle::prefab(wall).at(at(RUINS_X + dx, ry + 1.2, RUINS_Z + dz)).turn(at(0.0, 1.0, 0.0), turn as F32))
             walls.push(w)
-            kit.carve(w, CarveOp::subtract, Model::cube, at(RUINS_X + dx, ry + 0.6, RUINS_Z + dz), at(1.4, 2.2, 1.4))
-            kit.carve(w, CarveOp::subtract, Model::sphere, at(RUINS_X + dx, ry + 1.7, RUINS_Z + dz), at(1.4, 1.4, 1.4))
+            kit.carve(w, subtract, cube, at(RUINS_X + dx, ry + 0.6, RUINS_Z + dz), at(1.4, 2.2, 1.4))
+            kit.carve(w, subtract, sphere, at(RUINS_X + dx, ry + 1.7, RUINS_Z + dz), at(1.4, 1.4, 1.4))
         }
         // Chimney smoke from the houses.
         for (x, y, z) in [(VILLAGE_A_X + 3.0, floor_a + 9.4, VILLAGE_A_Z + 2.0), (VILLAGE_B_X + 2.0, floor_b + 5.6, VILLAGE_B_Z)] {
-            let chimney = world.spawn(Bundle::block(at(0.6, 1.4, 0.6)).at(at(x, y, z)).model(Model::brick))
-            kit.emit(chimney, Particle::smoke)
+            let chimney = world.spawn(Bundle::block(at(0.6, 1.4, 0.6)).at(at(x, y, z)).model(brick))
+            kit.emit(chimney, smoke)
         }
         // Flares for the fireworks, out of sight until the beacon burns.
         flares = []
         for i in 0..3 {
-            flares.push(world.spawn(Bundle::sensor(at(0.2, 0.2, 0.2)).decor().model(Model::hidden).at(at((i as F64) * 2.0, -40.0, 0.0))))
+            flares.push(world.spawn(Bundle::sensor(at(0.2, 0.2, 0.2)).decor().model(hidden).at(at((i as F64) * 2.0, -40.0, 0.0))))
         }
         // The rubble mound is a voxel field of its own.
         kit.voxels(0.4, -60.0)
@@ -467,8 +467,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     // their dens, the Tickers, the Glooms, the villagers and the crates.
     action populate(world: GameWorld, kit: Kit) {
         let mut taken = props
-        pip = Option::Some(spawn_pip(world, at(0.0, plaza + 1.0, 6.0)))
-        halo = Option::Some(world.spawn(Bundle::kinematic(Shape::ball(0.05f32)).decor().model(Model::hidden).at(at(0.0, plaza + 2.4, 6.0))))
+        pip = Some(spawn_pip(world, at(0.0, plaza + 1.0, 6.0)))
+        halo = Some(world.spawn(Bundle::kinematic(Shape::ball(0.05f32)).decor().model(hidden).at(at(0.0, plaza + 2.4, 6.0))))
         spawn_jeep(world, kit, at(JEEP_X, ground(JEEP_X, JEEP_Z) + 1.4, JEEP_Z))
         in_jeep = false
         jeep_near = false
@@ -476,21 +476,21 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         rained = false
         // Shards that fell indoors, in the ruins and into the rubble.
         for (x, y, z) in [(VILLAGE_A_X + 2.5, floor_a + 3.7, VILLAGE_A_Z + 2.5), (VILLAGE_B_X + 2.2, floor_b + 0.7, VILLAGE_B_Z + 2.0), (RUINS_X, ground(RUINS_X, RUINS_Z) + 0.8, RUINS_Z), (MOUND_X, ground(MOUND_X, MOUND_Z) + 1.1, MOUND_Z)] {
-            let s = world.spawn(Bundle::sensor(at(0.8, 0.8, 0.8)).at(at(x, y, z)).model(Model::gem).tag(Tag::shard))
+            let s = world.spawn(Bundle::sensor(at(0.8, 0.8, 0.8)).at(at(x, y, z)).model(gem).tag(shard))
             kit.light(s, SHARD_GLOW, 3.5, 6.0)
             shards.push(s)
         }
         // The rubble over the last of them.
         let my = ground(MOUND_X, MOUND_Z)
         rubble = []
-        rubble.push(kit.voxel(VoxelOp::add, VoxelShape::sphere, at(MOUND_X, my + 0.4, MOUND_Z), at(7.5, 5.0, 7.5), 2))
-        rubble.push(kit.voxel(VoxelOp::add, VoxelShape::sphere, at(MOUND_X + 2.4, my + 0.2, MOUND_Z - 1.6), at(4.0, 3.0, 4.0), 7))
-        rubble.push(kit.voxel(VoxelOp::paint, VoxelShape::box, at(MOUND_X, my + 2.6, MOUND_Z), at(9.0, 1.2, 9.0), 4))
+        rubble.push(kit.voxel(add, sphere, at(MOUND_X, my + 0.4, MOUND_Z), at(7.5, 5.0, 7.5), 2))
+        rubble.push(kit.voxel(add, sphere, at(MOUND_X + 2.4, my + 0.2, MOUND_Z - 1.6), at(4.0, 3.0, 4.0), 7))
+        rubble.push(kit.voxel(paint, box, at(MOUND_X, my + 2.6, MOUND_Z), at(9.0, 1.2, 9.0), 4))
         coins = []
         for i in 0..COINS {
             let (x, z) = spot(world, taken, 7.0, 3.0)
             taken.push((x, z))
-            coins.push(world.spawn(Bundle::character(at(0.6, 0.6, 0.6)).at(at(x, ground(x, z) + 1.2, z)).model(Model::coin).tag(Tag::coin)))
+            coins.push(world.spawn(Bundle::character(at(0.6, 0.6, 0.6)).at(at(x, ground(x, z) + 1.2, z)).model(coin).tag(coin)))
         }
         mossbacks = []
         hp = []
@@ -498,7 +498,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         awake = []
         for (x, z) in [(44.0, 34.0), (-46.0, 42.0), (-44.0, -12.0), (46.0, -16.0)] {
             let den = at(x, ground(x, z) + 1.2, z)
-            let m = world.spawn(Bundle::prefab(Prefab::monster).at(den).tag(Tag::mossback))
+            let m = world.spawn(Bundle::prefab(monster).at(den).tag(mossback))
             mossbacks.push(m)
             hp.push(MOSSBACK_HP)
             dens.push(den)
@@ -506,17 +506,17 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         }
         tickers = []
         for (x, z) in [(RUINS_X + 8.0, RUINS_Z + 8.0), (VILLAGE_A_X + 10.0, VILLAGE_A_Z - 10.0)] {
-            let t = world.spawn(Bundle::prefab(Prefab::hero).model(Model::robot).at(at(x, ground(x, z) + 1.2, z)).tag(Tag::ticker))
+            let t = world.spawn(Bundle::prefab(hero).model(robot).at(at(x, ground(x, z) + 1.2, z)).tag(ticker))
             kit.light(t, rgb(1.0, 0.18, 0.12), 14.0, 16.0)
             tickers.push(t)
         }
         glooms = []
         for (x, z) in [(14.0, -16.0), (-16.0, -14.0), (32.0, 4.0)] {
-            glooms.push(world.spawn(Bundle::character(at(1.3, 1.1, 1.3)).at(at(x, ground(x, z) + 1.0, z)).model(Model::hidden).tag(Tag::gloom)))
+            glooms.push(world.spawn(Bundle::character(at(1.3, 1.1, 1.3)).at(at(x, ground(x, z) + 1.0, z)).model(hidden).tag(gloom)))
         }
         villagers = []
         for (x, z) in [(-20.0, 14.0), (-7.0, 9.0), (14.0, -6.0)] {
-            villagers.push(world.spawn(Bundle::prefab(Prefab::villager).at(at(x, ground(x, z) + 1.0, z)).tag(Tag::villager)))
+            villagers.push(world.spawn(Bundle::prefab(villager).at(at(x, ground(x, z) + 1.0, z)).tag(villager)))
         }
         // A stack of crates beside the beacon, four rows high.
         crates = []
@@ -524,12 +524,12 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         for n in [4, 3, 2, 1] {
             for i in 0..n {
                 let x = 2.6 + (i as F64) * 0.95 + (row as F64) * 0.475
-                crates.push(world.spawn(Bundle::rigid(Shape::cuboid(at(0.9, 0.9, 0.9))).density(12.0f32).friction(0.7f32).at(at(x, plaza + 0.46 + (row as F64) * 0.92, 4.6)).model(Model::floor).tag(Tag::crate)))
+                crates.push(world.spawn(Bundle::rigid(Shape::cuboid(at(0.9, 0.9, 0.9))).density(12.0f32).friction(0.7f32).at(at(x, plaza + 0.46 + (row as F64) * 0.92, 4.6)).model(floor).tag(crate)))
             }
             row += 1
         }
         for (x, z) in [(-6.2, -4.6), (-6.9, -3.6), (-5.8, -3.2)] {
-            crates.push(world.spawn(Bundle::rigid(Shape::cuboid(at(0.8, 1.0, 0.8))).density(14.0f32).at(at(x, plaza + 0.52, z)).model(Model::barrel).tag(Tag::crate)))
+            crates.push(world.spawn(Bundle::rigid(Shape::cuboid(at(0.8, 1.0, 0.8))).density(14.0f32).at(at(x, plaza + 0.52, z)).model(barrel).tag(crate)))
         }
         points = 0
         lamps = LIVES
@@ -563,12 +563,12 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             kit.bar(m, 2.0, 1.0, rgb(0.95, 0.3, 0.3))
         }
         match pip {
-            Option::Some(id) => lantern(kit, id)
-            Option::None => {}
+            Some(id) => lantern(kit, id)
+            None => {}
         }
         match halo {
-            Option::Some(h) => kit.light(h, FIRE_GLOW, 2.2, 7.0)
-            Option::None => {}
+            Some(h) => kit.light(h, FIRE_GLOW, 2.2, 7.0)
+            None => {}
         }
     }
 
@@ -580,14 +580,14 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
 
     // The jeep on its four sprung wheels.
     action spawn_jeep(world: GameWorld, kit: Kit, to: Vec3F32) {
-        let car = world.spawn(Bundle::rigid(Shape::cuboid(at(1.9, 1.0, 3.6))).density(180.0f32).friction(0.6f32).at(to).model(Model::car).tag(Tag::jeep))
+        let car = world.spawn(Bundle::rigid(Shape::cuboid(at(1.9, 1.0, 3.6))).density(180.0f32).friction(0.6f32).at(to).model(car).tag(Tag::jeep))
         kit.vehicle(car, jeep_wheels())
-        jeep = Option::Some(car)
+        jeep = Some(car)
         jeep_tipped = 0
     }
 
     action spawn_pip(world: GameWorld, to: Vec3F32) -> EntityId {
-        world.spawn(Bundle::prefab(Prefab::hero).at(to).tag(Tag::pip))
+        world.spawn(Bundle::prefab(hero).at(to).tag(Tag::pip))
     }
 
     // The shards the star rains down, falling out of the sky over the hills.
@@ -601,8 +601,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             let (x, z) = spot(world, taken, 14.0, 9.0)
             taken.push((x, z))
             let h = ground(x, z) + 22.0 + (i as F64) * 2.2
-            let s = world.spawn(Bundle::character(at(0.8, 0.8, 0.8)).at(at(x, h, z)).model(Model::gem).tag(Tag::shard))
-            kit.emit(s, Particle::trail)
+            let s = world.spawn(Bundle::character(at(0.8, 0.8, 0.8)).at(at(x, h, z)).model(gem).tag(shard))
+            kit.emit(s, trail)
             kit.light(s, SHARD_GLOW, 3.5, 6.0)
             shards.push(s)
         }
@@ -621,13 +621,13 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         }
         for one in [pip, jeep, halo] {
             match one {
-                Option::Some(id) => {
+                Some(id) => {
                     if world.is_alive(id) {
                         kit.stop_emit(id)
                         world.despawn(id)
                     }
                 }
-                Option::None => {}
+                None => {}
             }
         }
         for edit in rubble {
@@ -636,15 +636,15 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
             }
         }
         rubble = []
-        pip = Option::None
-        jeep = Option::None
-        halo = Option::None
+        pip = None
+        jeep = None
+        halo = None
         match beacon {
-            Option::Some(id) => {
+            Some(id) => {
                 kit.stop_emit(id)
                 kit.light(id, FIRE_GLOW, 3.0, 8.0)
             }
-            Option::None => {}
+            None => {}
         }
         for b in braziers {
             kit.stop_emit(b)
@@ -667,8 +667,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         ]
         for (i, t) in tickers.enumerate() {
             match routes.get(i) {
-                Option::Some(route) => kit.patrol(t, route, 2.4)
-                Option::None => {}
+                Some(route) => kit.patrol(t, route, 2.4)
+                None => {}
             }
         }
         for g in glooms {
@@ -744,23 +744,23 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
 
     action title_camera(kit: Kit) {
         match pip {
-            Option::Some(id) => kit.camera(CameraRig::follow(id).distance(36.0).pitch(-20.0).yaw(yaw).lag(0.6).fov(48.0))
-            Option::None => {}
+            Some(id) => kit.camera(CameraRig::follow(id).distance(36.0).pitch(-20.0).yaw(yaw).lag(0.6).fov(48.0))
+            None => {}
         }
     }
 
     action end_camera(kit: Kit) {
-        let target = if mode == Phase::won { beacon } else { pip }
+        let target = if mode == won { beacon } else { pip }
         match target {
-            Option::Some(id) => kit.camera(CameraRig::follow(id).distance(if mode == Phase::won { 24.0 } else { 26.0 }).pitch(-14.0).yaw(yaw).lag(0.8).fov(52.0))
-            Option::None => {}
+            Some(id) => kit.camera(CameraRig::follow(id).distance(if mode == won { 24.0 } else { 26.0 }).pitch(-14.0).yaw(yaw).lag(0.8).fov(52.0))
+            None => {}
         }
     }
 
     action play_camera(kit: Kit) {
         let body = if in_jeep { jeep } else { pip }
         match body {
-            Option::Some(id) => {
+            Some(id) => {
                 if mapping {
                     kit.camera(CameraRig::top_down(id).distance(80.0).yaw(yaw).lag(0.3).fov(50.0))
                 } else if in_jeep {
@@ -769,7 +769,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                     kit.camera(CameraRig::follow(id).distance(11.5).pitch(-24.0).yaw(yaw).lag(0.18).fov(55.0))
                 }
             }
-            Option::None => {}
+            None => {}
         }
     }
 
@@ -785,12 +785,12 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         intro_ticks = 0
         let kit = frame.kit
         match pip {
-            Option::Some(id) => kit.cast("pip", id)
-            Option::None => {}
+            Some(id) => kit.cast("pip", id)
+            None => {}
         }
         match beacon {
-            Option::Some(id) => kit.cast("beacon", id)
-            Option::None => {}
+            Some(id) => kit.cast("beacon", id)
+            None => {}
         }
         let p = plaza
         kit.sequence(
@@ -801,7 +801,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 .cut(0.0, at(70.0, 48.0, 78.0), at(0.0, p + 8.0, 0.0))
                 .fov(52.0)
                 .say(0.5, 2.6, "Dusk on Starfall Isle. Then the star broke…")
-                .sound(1.55, Sfx::explode)
+                .sound(1.55, explode)
                 .shake(1.6, 0.6, 1.1)
                 .debris(1.6, at(0.0, p + 34.0, 0.0), 120, 0.35, 12.0, SHARD_GLOW)
                 .shot(4.2, at(-58.0, 26.0, 52.0), at(-20.0, p, 20.0))
@@ -817,14 +817,14 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     }
 
     action begin(frame: FixedFrame) {
-        mode = Phase::playing
+        mode = playing
         rain_shards(frame.world, frame.kit)
         wake(frame.kit)
         play_camera(frame.kit)
         apply_look(frame.kit)
         frame.kit.letterbox(0.0f32)
         frame.kit.fade(rgb(0.0, 0.0, 0.0), 0.0f32)
-        frame.kit.sound(Sfx::powerup)
+        frame.kit.sound(powerup)
         announce("Gather the star shards before the night swallows the isle!")
     }
 
@@ -855,7 +855,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         // shards raining at once.
         if starting {
             starting = false
-            mode = Phase::title
+            mode = title
             begin(frame)
             return
         }
@@ -878,10 +878,10 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         if flash > 0 {
             flash -= 1
         }
-        if input.pressed(Act::Look) {
+        if input.pressed(Look) {
             look = (look + 1) % 4
             apply_look(kit)
-            kit.sound(Sfx::click)
+            kit.sound(click)
             announce("Look: {look_title(LOOKS[look])}")
         }
         match mode {
@@ -889,7 +889,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 yaw += 0.12
                 title_camera(kit)
                 hop(frame.world, frame.physics)
-                if input.pressed(Act::Start) || input.pressed(Act::Jump) {
+                if input.pressed(Start) || input.pressed(Jump) {
                     yaw = 0.0
                     intro(frame)
                 }
@@ -902,28 +902,28 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 }
                 if intro_ticks >= INTRO {
                     begin(frame)
-                } else if intro_ticks > 10 && (input.pressed(Act::Start) || input.pressed(Act::Jump)) {
+                } else if intro_ticks > 10 && (input.pressed(Start) || input.pressed(Jump)) {
                     kit.skip_sequence()
                     begin(frame)
                 }
             }
             Phase::playing => {
-                if input.pressed(Act::Pause) {
-                    mode = Phase::paused
+                if input.pressed(Pause) {
+                    mode = paused
                     hush(kit)
                     focus(kit)
-                    kit.sound(Sfx::click)
+                    kit.sound(click)
                 } else {
                     play(frame)
                 }
             }
             Phase::paused => {
-                if input.pressed(Act::Pause) || input.pressed(Act::Start) {
-                    mode = Phase::playing
+                if input.pressed(Pause) || input.pressed(Start) {
+                    mode = playing
                     wake(kit)
                     focus(kit)
-                    kit.sound(Sfx::click)
-                } else if input.pressed(Act::Restart) {
+                    kit.sound(click)
+                } else if input.pressed(Restart) {
                     restart(frame)
                 }
             }
@@ -934,14 +934,14 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 }
                 yaw += 0.25
                 end_camera(kit)
-                if celebrate < 300 && (input.pressed(Act::Start) || input.pressed(Act::Jump) || input.pressed(Act::Restart)) {
+                if celebrate < 300 && (input.pressed(Start) || input.pressed(Jump) || input.pressed(Restart)) {
                     restart(frame)
                 }
             }
             Phase::lost => {
                 yaw += 0.2
                 end_camera(kit)
-                if input.pressed(Act::Start) || input.pressed(Act::Jump) || input.pressed(Act::Restart) {
+                if input.pressed(Start) || input.pressed(Jump) || input.pressed(Restart) {
                     restart(frame)
                 }
             }
@@ -959,31 +959,31 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     action relight(world: GameWorld, kit: Kit) {
         let boost = 1.0 + 6.0 * ease(nightfall())
         match pip {
-            Option::Some(id) => {
+            Some(id) => {
                 if world.is_alive(id) && dress_in == 0 {
                     kit.light(id, rgb(1.0, 0.86, 0.62), 18.0 * boost, 22.0)
                     let facing = kit.facing(id)
                     kit.cone(id, Vec3F32::new(facing.x, -0.45f32, facing.z), 22.0, 42.0)
                 }
             }
-            Option::None => {}
+            None => {}
         }
         match halo {
-            Option::Some(h) => {
+            Some(h) => {
                 if !in_jeep {
                     kit.light(h, FIRE_GLOW, 2.2 * boost, 7.0)
                 }
             }
-            Option::None => {}
+            None => {}
         }
         match lamp {
-            Option::Some(l) => kit.light(l, FIRE_GLOW, 5.0 * boost, 9.0)
-            Option::None => {}
+            Some(l) => kit.light(l, FIRE_GLOW, 5.0 * boost, 9.0)
+            None => {}
         }
         if in_jeep {
             match jeep {
-                Option::Some(car) => kit.light(car, rgb(1.0, 0.95, 0.8), 20.0 * boost, 26.0)
-                Option::None => {}
+                Some(car) => kit.light(car, rgb(1.0, 0.95, 0.8), 20.0 * boost, 26.0)
+                None => {}
             }
         }
         for s in shards {
@@ -1000,8 +1000,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         }
         if left == 0 {
             match beacon {
-                Option::Some(b) => kit.light(b, FIRE_GLOW, (if mode == Phase::won { 40.0 } else { 16.0 }) * boost, if mode == Phase::won { 50.0 } else { 24.0 })
-                Option::None => {}
+                Some(b) => kit.light(b, FIRE_GLOW, (if mode == won { 40.0 } else { 16.0 }) * boost, if mode == won { 50.0 } else { 24.0 })
+                None => {}
             }
         }
     }
@@ -1013,18 +1013,18 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let input = frame.input
         ticks_left -= 1
         if ticks_left <= 600 && ticks_left > 0 && ticks_left % 60 == 0 {
-            kit.beep(Wave::square, 880.0, 660.0, 0.08)
+            kit.beep(square, 880.0, 660.0, 0.08)
         }
         if ticks_left <= 0 {
             ticks_left = 0
             finish(world, frame.physics, kit, false)
             return
         }
-        if input.pressed(Act::Map) {
+        if input.pressed(Map) {
             mapping = !mapping
             play_camera(kit)
         }
-        let turn = (if input.held(Act::TurnRight) { 1.0 } else { 0.0 }) - (if input.held(Act::TurnLeft) { 1.0 } else { 0.0 })
+        let turn = (if input.held(TurnRight) { 1.0 } else { 0.0 }) - (if input.held(TurnLeft) { 1.0 } else { 0.0 })
         if turn != 0.0 && (!in_jeep || mapping) {
             yaw += turn * TURN
             play_camera(kit)
@@ -1035,7 +1035,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         } else {
             walk(frame)
         }
-        if input.pressed(Act::Pulse) && pulse.ready(frame.tick()) {
+        if input.pressed(Pulse) && pulse.ready(frame.tick()) {
             burst(frame)
         }
         rouse(frame)
@@ -1044,8 +1044,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         storm(frame)
         if !shield.ready(frame.tick()) && shield.remaining(frame.tick()) == 1 {
             match pip {
-                Option::Some(id) => kit.stop_emit(id)
-                Option::None => {}
+                Some(id) => kit.stop_emit(id)
+                None => {}
             }
         }
     }
@@ -1057,31 +1057,31 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let kit = frame.kit
         let input = frame.input
         match pip {
-            Option::Some(id) if world.is_alive(id) => {
+            Some(id) if world.is_alive(id) => {
                 let along = input.move_axes().relative_to(-yaw / 57.29578)
-                let pace = if input.held(Act::Sprint) { RUN } else { WALK }
+                let pace = if input.held(Sprint) { RUN } else { WALK }
                 frame.physics.walk(id, (along.x as F64 * pace) as F32, (-along.y as F64 * pace) as F32)
                 let here = world.position(id)
                 let moving = input.move_axes().length() > 0.1f32
-                if input.pressed(Act::Jump) && world.on_floor(id) {
+                if input.pressed(Jump) && world.on_floor(id) {
                     frame.physics.jump(id, LEAP)
-                    kit.sound(Sfx::jump)
-                    kit.burst(Particle::dust, here.sub(Vec3F32::new(0.0f32, 0.85f32, 0.0f32)), 10)
+                    kit.sound(jump)
+                    kit.burst(dust, here.sub(Vec3F32::new(0.0f32, 0.85f32, 0.0f32)), 10)
                 }
-                if moving && world.on_floor(id) && ticks % (if input.held(Act::Sprint) { 14 } else { 20 }) == 0 {
-                    kit.sound_on(id, Sfx::step)
+                if moving && world.on_floor(id) && ticks % (if input.held(Sprint) { 14 } else { 20 }) == 0 {
+                    kit.sound_on(id, step)
                 }
                 if ticks % 2 == 0 {
                     let facing = kit.facing(id)
                     kit.cone(id, Vec3F32::new(facing.x, -0.45f32, facing.z), 22.0, 42.0)
                 }
                 match halo {
-                    Option::Some(h) => frame.physics.teleport(h, here.add(Vec3F32::new(0.0f32, 1.4f32, 0.0f32)))
-                    Option::None => {}
+                    Some(h) => frame.physics.teleport(h, here.add(Vec3F32::new(0.0f32, 1.4f32, 0.0f32)))
+                    None => {}
                 }
                 jeep_near = match jeep {
-                    Option::Some(car) => flat_distance(here, world.position(car)) < 3.6
-                    Option::None => false
+                    Some(car) => flat_distance(here, world.position(car)) < 3.6
+                    None => false
                 }
                 // Up on the peaks it snows; under a roof it echoes.
                 let high = (here.y as F64) > 9.0
@@ -1091,8 +1091,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 }
                 if ticks % 15 == 0 {
                     let roofed = match frame.physics.raycast(here.add(Vec3F32::new(0.0f32, 1.2f32, 0.0f32)), here.add(Vec3F32::new(0.0f32, 14.0f32, 0.0f32))) {
-                        Option::Some(_) => true
-                        Option::None => false
+                        Some(_) => true
+                        None => false
                     }
                     if roofed != indoors {
                         indoors = roofed
@@ -1103,12 +1103,12 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                         }
                     }
                 }
-                if input.pressed(Act::Board) && jeep_near {
+                if input.pressed(Board) && jeep_near {
                     board_jeep(frame, id)
                 } else if here.y < -1.2f32 {
                     // A splash, and Pip swims back to the plaza.
-                    kit.beep(Wave::noise, 900.0, 200.0, 0.35)
-                    kit.burst(Particle::spark, here, 20)
+                    kit.beep(noise, 900.0, 200.0, 0.35)
+                    kit.burst(spark, here, 20)
                     frame.physics.teleport(id, at(0.0, plaza + 1.0, 6.0))
                     hurt(world, frame.physics, kit, frame.tick())
                 }
@@ -1123,7 +1123,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let world = frame.world
         let kit = frame.kit
         match jeep {
-            Option::Some(car) => {
+            Some(car) => {
                 kit.drive(car, throttle, steer)
                 let v = world.velocity(car)
                 speed = sqrt((v.x * v.x + v.z * v.z) as F64)
@@ -1131,45 +1131,45 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 let up = frame.physics.rotation(car).rotate(Vec3F32::new(0.0f32, 1.0f32, 0.0f32))
                 jeep_tipped = if up.y < 0.4f32 { jeep_tipped + 1 } else { 0 }
                 if speed > 12.0 && ticks % 4 == 0 {
-                    kit.burst(Particle::dust, here.sub(Vec3F32::new(0.0f32, 0.5f32, 0.0f32)), 3)
+                    kit.burst(dust, here.sub(Vec3F32::new(0.0f32, 0.5f32, 0.0f32)), 3)
                 }
-                if frame.input.pressed(Act::Board) {
+                if frame.input.pressed(Board) {
                     leave_jeep(world, frame.physics, kit, car)
                 } else if here.y < -1.0f32 || jeep_tipped > 50 {
                     // Into the sea or on its roof: the jeep is set back on
                     // its wheels where it was, or at the plaza.
                     let back = if here.y < -1.0f32 { at(JEEP_X, ground(JEEP_X, JEEP_Z) + 1.4, JEEP_Z) } else { here.add(Vec3F32::new(0.0f32, 1.6f32, 0.0f32)) }
-                    kit.burst(Particle::smoke, here, 30)
-                    kit.sound(Sfx::clank)
+                    kit.burst(smoke, here, 30)
+                    kit.sound(clank)
                     world.despawn(car)
                     spawn_jeep(world, kit, back)
-                    kit.emit(match jeep { Option::Some(j) => j, Option::None => car }, Particle::dust)
+                    kit.emit(match jeep { Some(j) => j, None => car }, dust)
                     play_camera(kit)
                 }
             }
-            Option::None => {}
+            None => {}
         }
     }
 
     action board_jeep(frame: FixedFrame, id: EntityId) {
         match jeep {
-            Option::Some(car) => {
+            Some(car) => {
                 frame.kit.stop_emit(id)
                 frame.world.despawn(id)
-                pip = Option::None
+                pip = None
                 in_jeep = true
                 jeep_near = false
-                frame.kit.sound(Sfx::board)
-                frame.kit.emit(car, Particle::dust)
+                frame.kit.sound(board)
+                frame.kit.emit(car, dust)
                 frame.kit.light(car, rgb(1.0, 0.95, 0.8), 20.0, 26.0)
                 frame.kit.force_spring(0.0, 0.5)
                 match halo {
-                    Option::Some(h) => frame.kit.unlight(h)
-                    Option::None => {}
+                    Some(h) => frame.kit.unlight(h)
+                    None => {}
                 }
                 play_camera(frame.kit)
             }
-            Option::None => {}
+            None => {}
         }
     }
 
@@ -1181,14 +1181,14 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let side = Vec3F32::new(facing.z * 2.4f32, 0.0f32, -facing.x * 2.4f32)
         let p = world.position(car).add(side)
         let id = spawn_pip(world, at(p.x as F64, ground(p.x as F64, p.z as F64) + 1.2, p.z as F64))
-        pip = Option::Some(id)
+        pip = Some(id)
         in_jeep = false
         speed = 0.0
         yaw = heading(facing)
         kit.stop_emit(car)
         kit.unlight(car)
         kit.force_stop()
-        kit.sound(Sfx::board)
+        kit.sound(board)
         dress_in = 2
         play_camera(kit)
     }
@@ -1198,8 +1198,8 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     fn standing(world: GameWorld) -> Option<Vec3F32> {
         let body = if in_jeep { jeep } else { pip }
         match body {
-            Option::Some(id) => if world.is_alive(id) { Option::Some(world.position(id)) } else { Option::None }
-            Option::None => Option::None
+            Some(id) => if world.is_alive(id) { Some(world.position(id)) } else { None }
+            None => None
         }
     }
 
@@ -1210,16 +1210,16 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let kit = frame.kit
         let physics = frame.physics
         match standing(world) {
-            Option::Some(p) => {
+            Some(p) => {
                 pulse = pulse.fire(frame.tick())
                 shock_ticks = 36
-                kit.burst(Particle::spark, p, 70)
+                kit.burst(spark, p, 70)
                 kit.debris(p, 24, 0.12, 8.0, SHARD_GLOW)
-                kit.beep(Wave::sine, 240.0, 50.0, 0.45)
-                kit.sound(Sfx::whip)
+                kit.beep(sine, 240.0, 50.0, 0.45)
+                kit.sound(whip)
                 kit.shake(0.3, 0.3)
                 kit.rumble(0.7, 0.9, 0.25)
-                kit.haptic(HapticSpot::handles, 0.9, 0.7, 0.18)
+                kit.haptic(handles, 0.9, 0.7, 0.18)
                 let reach = Vec3F32::new(PULSE_REACH as F32, 4.0f32, PULSE_REACH as F32)
                 for id in world.within(p.sub(reach), p.add(reach)) {
                     let there = world.position(id)
@@ -1227,15 +1227,15 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                     if d < PULSE_REACH && d > 0.2 {
                         let away = there.sub(p).scale((1.0 / d) as F32)
                         let push = (1.0 - d / PULSE_REACH) * 11.0 + 3.0
-                        if world.has_tag(id, Tag::crate) {
+                        if world.has_tag(id, crate) {
                             // About nine kilograms a crate: the impulse throws it at `push` m/s.
                             let kick = push * 13.0
                             physics.impulse(id, Vec3F32::new(away.x * (kick as F32), (kick * 0.6) as F32, away.z * (kick as F32)))
-                        } else if world.has_tag(id, Tag::gloom) {
+                        } else if world.has_tag(id, gloom) {
                             physics.jump(id, 9.0f32)
-                        } else if world.has_tag(id, Tag::mossback) {
+                        } else if world.has_tag(id, mossback) {
                             strike(world, physics, kit, id, 1)
-                        } else if world.has_tag(id, Tag::coin) {
+                        } else if world.has_tag(id, coin) {
                             physics.jump(id, 5.0f32)
                         }
                     }
@@ -1245,20 +1245,20 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 let to_mound = distance(p, mound)
                 if to_mound < 7.0 {
                     let toward = mound.sub(p).scale((min(to_mound, 3.0) / to_mound) as F32)
-                    rubble.push(kit.voxel(VoxelOp::carve, VoxelShape::sphere, p.add(toward), at(3.0, 2.6, 3.0), 2))
+                    rubble.push(kit.voxel(carve, sphere, p.add(toward), at(3.0, 2.6, 3.0), 2))
                     kit.debris(p.add(toward), 40, 0.25, 6.0, rgb(0.5, 0.47, 0.44))
-                    kit.sound_at(Sfx::explode, mound)
+                    kit.sound_at(explode, mound)
                 }
                 for w in walls {
                     let wp = world.position(w)
                     if distance(wp, p) < 5.0 {
                         let hit = p.add(wp.sub(p).scale(0.8f32))
-                        kit.carve(w, CarveOp::subtract, Model::sphere, Vec3F32::new(hit.x, wp.y + 0.4f32, hit.z), at(1.1, 1.1, 1.1))
+                        kit.carve(w, subtract, sphere, Vec3F32::new(hit.x, wp.y + 0.4f32, hit.z), at(1.1, 1.1, 1.1))
                         kit.debris(hit, 18, 0.2, 5.0, rgb(0.7, 0.68, 0.64))
                     }
                 }
             }
-            Option::None => {}
+            None => {}
         }
     }
 
@@ -1268,20 +1268,20 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let mut next: List<I64> = []
         for (i, id) in mossbacks.enumerate() {
             let now = match hp.get(i) {
-                Option::Some(h) => h
-                Option::None => MOSSBACK_HP
+                Some(h) => h
+                None => MOSSBACK_HP
             }
             if id == m {
                 let left_hp = now - by
                 if left_hp <= 0 {
                     points += 50
-                    kit.sound_at(Sfx::roar, world.position(m))
+                    kit.sound_at(roar, world.position(m))
                     bonk(world, physics, kit, i, m)
                     next.push(MOSSBACK_HP)
                     kit.bar(m, 2.0, 1.0, rgb(0.95, 0.3, 0.3))
                 } else {
-                    kit.sound_at(Sfx::angry, world.position(m))
-                    kit.burst(Particle::spark, world.position(m), 16)
+                    kit.sound_at(angry, world.position(m))
+                    kit.burst(spark, world.position(m), 16)
                     next.push(left_hp)
                     kit.bar(m, 2.0, (left_hp as F64) / (MOSSBACK_HP as F64), rgb(0.95, 0.3, 0.3))
                 }
@@ -1300,15 +1300,15 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         for (i, m) in mossbacks.enumerate() {
             let p = world.position(m)
             let near = match here {
-                Option::Some(at) => flat_distance(p, at) < 14.0
-                Option::None => false
+                Some(at) => flat_distance(p, at) < 14.0
+                None => false
             }
             let was = match awake.get(i) {
-                Option::Some(w) => w
-                Option::None => false
+                Some(w) => w
+                None => false
             }
             if near && !was {
-                frame.kit.sound_at(Sfx::roar, p)
+                frame.kit.sound_at(roar, p)
             }
             next.push(near)
             if p.y < -1.0f32 {
@@ -1354,7 +1354,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         }
         if thunder_at > 0 && ticks >= thunder_at {
             thunder_at = 0
-            kit.beep(Wave::noise, 150.0, 30.0, 1.8)
+            kit.beep(noise, 150.0, 30.0, 1.8)
             kit.shake(0.12, 0.8)
             kit.rumble(0.5, 0.2, 0.6)
         }
@@ -1376,25 +1376,25 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 _ => rgb(1.0, 0.85, 0.35)
             }
             match flares.get(k) {
-                Option::Some(f) => {
+                Some(f) => {
                     frame.physics.teleport(f, sky)
                     kit.light(f, color, 60.0, 45.0)
                 }
-                Option::None => {}
+                None => {}
             }
-            kit.burst(Particle::spark, sky, 90)
-            kit.burst(Particle::confetti, sky, 60)
+            kit.burst(spark, sky, 90)
+            kit.burst(confetti, sky, 60)
             kit.debris(sky, 30, 0.08, 9.0, color)
-            kit.beep(Wave::sine, 1400.0, 300.0, 0.4)
-            kit.beep(Wave::noise, 200.0, 40.0, 0.7)
+            kit.beep(sine, 1400.0, 300.0, 0.4)
+            kit.beep(noise, 200.0, 40.0, 0.7)
         }
         // A rising jingle as the first rockets go up.
         let notes = [523.25, 659.25, 783.99, 1046.5]
         let t = 480 - celebrate
         if t % 12 == 0 && t / 12 < 4 {
             match notes.get(t / 12) {
-                Option::Some(hz) => kit.beep(Wave::triangle, hz, hz, 0.22)
-                Option::None => {}
+                Some(hz) => kit.beep(triangle, hz, hz, 0.22)
+                None => {}
             }
         }
     }
@@ -1411,14 +1411,14 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         kit.sound(Sfx::hurt)
         kit.shake(0.45, 0.35)
         kit.rumble(0.9, 0.5, 0.3)
-        kit.haptic(HapticSpot::handles, 1.0, 0.3, 0.3)
+        kit.haptic(handles, 1.0, 0.3, 0.3)
         match standing(world) {
-            Option::Some(at) => kit.burst(Particle::spark, at, 40)
-            Option::None => {}
+            Some(at) => kit.burst(spark, at, 40)
+            None => {}
         }
         match pip {
-            Option::Some(id) => kit.emit(id, Particle::trail)
-            Option::None => {}
+            Some(id) => kit.emit(id, trail)
+            None => {}
         }
         if lamps <= 0 {
             lamps = 0
@@ -1433,23 +1433,23 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         hush(kit)
         if in_jeep {
             match jeep {
-                Option::Some(car) => leave_jeep(world, physics, kit, car)
-                Option::None => {}
+                Some(car) => leave_jeep(world, physics, kit, car)
+                None => {}
             }
         }
         match jeep {
-            Option::Some(car) => kit.drive(car, 0.0, 0.0)
-            Option::None => {}
+            Some(car) => kit.drive(car, 0.0, 0.0)
+            None => {}
         }
         mapping = false
         if won {
             mode = Phase::won
             points += (ticks_left / 60) * 5 + lamps * 100
             celebrate = 480
-            kit.sound(Sfx::win)
+            kit.sound(win)
             kit.rumble(0.4, 0.8, 0.5)
             match beacon {
-                Option::Some(b) => {
+                Some(b) => {
                     kit.light(b, FIRE_GLOW, 40.0, 50.0)
                     kit.cast("beacon", b)
                     kit.sequence(
@@ -1465,11 +1465,11 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                             .end(8.0)
                     )
                 }
-                Option::None => {}
+                None => {}
             }
         } else {
-            mode = Phase::lost
-            kit.sound(Sfx::lose)
+            mode = lost
+            kit.sound(lose)
             kit.look("noir")
             kit.post("temporal")
             kit.fade(rgb(0.02, 0.03, 0.08), 0.35f32)
@@ -1482,38 +1482,38 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     }
 
     action collision(event: CollisionEvent) {
-        if mode != Phase::playing {
+        if mode != playing {
             return
         }
         let body = if in_jeep { jeep } else { pip }
         match body {
-            Option::Some(me) => {
+            Some(me) => {
                 match event.other_of(me) {
-                    Option::Some(other) => touch(event, me, other)
-                    Option::None => {}
+                    Some(other) => touch(event, me, other)
+                    None => {}
                 }
             }
-            Option::None => {}
+            None => {}
         }
     }
 
     action touch(event: CollisionEvent, me: EntityId, other: EntityId) {
         let world = event.world
         let kit = event.kit
-        if world.has_tag(other, Tag::shard) {
+        if world.has_tag(other, shard) {
             gather(event, other)
-        } else if world.has_tag(other, Tag::coin) {
+        } else if world.has_tag(other, coin) {
             let p = world.position(other)
             world.despawn(other)
             coins.retain(|c| c != other)
             points += 10
-            kit.burst(Particle::confetti, p, 14)
-            kit.sound_at(Sfx::coin, p)
-        } else if world.has_tag(other, Tag::mossback) {
+            kit.burst(confetti, p, 14)
+            kit.sound_at(coin, p)
+        } else if world.has_tag(other, mossback) {
             if in_jeep {
                 for (i, m) in mossbacks.enumerate() {
                     if m == other {
-                        kit.sound_at(Sfx::shove, world.position(other))
+                        kit.sound_at(shove, world.position(other))
                         kit.shake(0.25, 0.2)
                         kit.rumble(0.6, 0.3, 0.15)
                         points += 25
@@ -1521,7 +1521,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                     }
                 }
             } else if shield.ready(event.tick()) {
-                kit.sound_at(Sfx::roar, world.position(other))
+                kit.sound_at(roar, world.position(other))
                 for (i, m) in mossbacks.enumerate() {
                     if m == other {
                         bonk(world, event.physics, kit, i, m)
@@ -1529,43 +1529,43 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
                 }
                 hurt(world, event.physics, kit, event.tick())
             }
-        } else if world.has_tag(other, Tag::ticker) {
+        } else if world.has_tag(other, ticker) {
             if in_jeep {
                 if bump.ready(event.tick()) {
                     bump = bump.fire(event.tick())
-                    kit.sound_at(Sfx::clank, world.position(other))
+                    kit.sound_at(clank, world.position(other))
                     kit.shake(0.3, 0.2)
                 }
             } else if shield.ready(event.tick()) {
-                kit.sound_at(Sfx::zap, world.position(other))
+                kit.sound_at(zap, world.position(other))
                 hurt(world, event.physics, kit, event.tick())
             }
-        } else if world.has_tag(other, Tag::gloom) {
+        } else if world.has_tag(other, gloom) {
             if !in_jeep && bump.ready(event.tick()) {
                 // Landing on a Gloom throws Pip high into the air.
                 bump = bump.fire(event.tick())
                 event.physics.jump(me, BOUNCE)
                 event.physics.jump(other, 3.0f32)
-                kit.sound_at(Sfx::squeak, world.position(other))
-                kit.beep(Wave::sine, 300.0, 900.0, 0.25)
-                kit.burst(Particle::confetti, world.position(other), 20)
+                kit.sound_at(squeak, world.position(other))
+                kit.beep(sine, 300.0, 900.0, 0.25)
+                kit.burst(confetti, world.position(other), 20)
             }
-        } else if world.has_tag(other, Tag::villager) {
+        } else if world.has_tag(other, villager) {
             if !in_jeep && bump.ready(event.tick()) {
                 bump = bump.fire(event.tick())
-                kit.sound_at(Sfx::calm, world.position(other))
+                kit.sound_at(calm, world.position(other))
                 hint(world, world.position(other))
             }
-        } else if world.has_tag(other, Tag::crate) {
+        } else if world.has_tag(other, crate) {
             if in_jeep && bump.ready(event.tick()) && speed > 4.0 {
                 bump = bump.fire(event.tick())
                 let p = world.position(other)
-                kit.sound_at(Sfx::clank, p)
+                kit.sound_at(clank, p)
                 kit.debris(p, 14, 0.15, 4.0, rgb(0.6, 0.42, 0.25))
             }
         } else if world.has_tag(other, Tag::beacon) {
             if left == 0 && !in_jeep {
-                kit.burst(Particle::confetti, world.position(other).add(Vec3F32::new(0.0f32, 1.0f32, 0.0f32)), 120)
+                kit.burst(confetti, world.position(other).add(Vec3F32::new(0.0f32, 1.0f32, 0.0f32)), 120)
                 finish(world, event.physics, kit, true)
             }
         }
@@ -1582,28 +1582,28 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         shards.retain(|s| s != shard)
         left -= 1
         points += 100
-        kit.burst(Particle::spark, p, 50)
-        kit.sound_at(Sfx::powerup, p)
+        kit.burst(spark, p, 50)
+        kit.sound_at(powerup, p)
         kit.rumble(0.2, 0.6, 0.12)
         let found = SHARDS - left
         if found % 3 == 0 {
             match braziers.get(found / 3 - 1) {
-                Option::Some(b) => {
-                    kit.emit(b, Particle::fire)
+                Some(b) => {
+                    kit.emit(b, fire)
                     kit.light(b, FIRE_GLOW, 10.0, 14.0)
                 }
-                Option::None => {}
+                None => {}
             }
         }
         if left == 0 {
             match beacon {
-                Option::Some(b) => {
-                    kit.emit(b, Particle::fire)
+                Some(b) => {
+                    kit.emit(b, fire)
                     kit.light(b, FIRE_GLOW, 16.0, 24.0)
                 }
-                Option::None => {}
+                None => {}
             }
-            kit.sound(Sfx::rescue)
+            kit.sound(rescue)
             announce("Every shard found: light the beacon on the plaza!")
         } else if left == 1 {
             announce("One shard left!")
@@ -1633,11 +1633,11 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
     // A Mossback knocked back to its den.
     action bonk(world: GameWorld, physics: Physics, kit: Kit, i: I64, m: EntityId) {
         match dens.get(i) {
-            Option::Some(den) => {
-                kit.burst(Particle::smoke, world.position(m), 30)
+            Some(den) => {
+                kit.burst(smoke, world.position(m), 30)
                 physics.teleport(m, den)
             }
-            Option::None => {}
+            None => {}
         }
     }
 }

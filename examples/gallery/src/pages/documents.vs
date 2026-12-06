@@ -11,19 +11,19 @@ export component DocumentsPage {
 
     view {
         Page {
-            page: Route::documents
+            page: documents
             Sample {
                 title: "Markdown, edited live"
                 caption: "Type on the left; the document on the right re-renders: headings, emphasis, inline code, nested lists, links, quotes, fenced code and tables, laid out as native text."
                 Flex {
                     width: fill
-                    axis: if env.size_class == SizeClass::Compact { Axis::column } else { Axis::row }
+                    axis: if env.size_class == Compact { column } else { row }
                     gap: 14dp
                     TextInput {
                         width: fill
                         height: 380dp
                         multiline: true
-                        font_family: FontFamily::monospace
+                        font_family: monospace
                         font_size: 12sp
                         styles: [Field]
                         semantics.label: "Markdown source"
@@ -35,7 +35,7 @@ export component DocumentsPage {
                         padding: 14dp
                         corner_radius: 10dp
                         background: theme.colors.background
-                        border: Border { width: 1dp, color: theme.colors.outline }
+                        border: { width: 1dp, color: theme.colors.outline }
                         clip: true
                         MarkdownSample { width: fill; height: fill; source: source }
                     }

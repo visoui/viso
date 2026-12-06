@@ -11,10 +11,10 @@ record Slide {
 
 fn slides() -> List<Slide> {
     [
-        Slide { title: "Retained", text: "The tree is kept between frames; a change marks only what it touches." },
-        Slide { title: "GPU first", text: "Every frame is drawn by the GPU from batched primitives." },
-        Slide { title: "Typed", text: "Views are checked as they compile, in Rust and in .vs alike." },
-        Slide { title: "Adaptive", text: "Layouts follow the room they have, not the device's name." },
+        { title: "Retained", text: "The tree is kept between frames; a change marks only what it touches." },
+        { title: "GPU first", text: "Every frame is drawn by the GPU from batched primitives." },
+        { title: "Typed", text: "Views are checked as they compile, in Rust and in .vs alike." },
+        { title: "Adaptive", text: "Layouts follow the room they have, not the device's name." },
     ]
 }
 
@@ -24,14 +24,14 @@ export component PagerPage {
 
     view {
         Page {
-            page: Route::pager
+            page: pager
             Sample {
                 title: "Pager"
                 caption: "A virtual list across with pages: true makes each row exactly the viewport's width, snapping a page at a time; page_dots overlays the dots, which a click or the arrow keys move along."
                 VirtualList {
                     width: fill
                     height: 200dp
-                    axis: Axis::row
+                    axis: row
                     pages: true
                     page_dots: true
                     scroll_bars: false
@@ -43,10 +43,10 @@ export component PagerPage {
                             width: fill
                             height: fill
                             gap: 8dp
-                            justify: Justify::center
-                            padding: EdgeInsets { start: 32dp, end: 32dp }
-                            background: Fill::linear { angle: 120deg, colors: [#4b3fd8, #3b6cf0] }
-                            Text(slide.title) { color: #ffffff; font_size: 26sp; font_weight: FontWeight::bold }
+                            justify: center
+                            padding: { start: 32dp, end: 32dp }
+                            background: linear { angle: 120deg, colors: [#4b3fd8, #3b6cf0] }
+                            Text(slide.title) { color: #ffffff; font_size: 26sp; font_weight: bold }
                             Text(slide.text) { width: fill; color: #ffffffd9; soft_wrap: true }
                         }
                     }
@@ -59,24 +59,24 @@ export component PagerPage {
                 Scroll {
                     width: fill
                     height: 180dp
-                    axis: Axis::row
-                    snap: Snap::center
+                    axis: row
+                    snap: center
                     snap_inset: 24dp
                     scroll_bars: false
                     on snap_changed(e) { card_at = e.value as I64 }
                     Row {
                         gap: 14dp
-                        padding: EdgeInsets { start: 24dp, end: 24dp, top: 6dp, bottom: 6dp }
+                        padding: { start: 24dp, end: 24dp, top: 6dp, bottom: 6dp }
                         for i in [0, 1, 2, 3, 4, 5, 6, 7] key i {
                             Column {
                                 width: 260dp
                                 height: fill
                                 padding: 16dp
-                                justify: Justify::end
+                                justify: end
                                 corner_radius: 16dp
-                                background: Fill::linear { angle: 200deg, colors: [tint(i), tint(i + 3)] }
-                                shadow: Shadow { y: 4dp, blur: 10dp, color: #00000026 }
-                                Text("Album {i + 1}") { color: #ffffff; font_size: 18sp; font_weight: FontWeight::bold }
+                                background: linear { angle: 200deg, colors: [tint(i), tint(i + 3)] }
+                                shadow: { y: 4dp, blur: 10dp, color: #00000026 }
+                                Text("Album {i + 1}") { color: #ffffff; font_size: 18sp; font_weight: bold }
                             }
                         }
                     }

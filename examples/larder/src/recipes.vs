@@ -16,11 +16,11 @@ component RecipeRow {
             width: fill
             gap: 14dp
             padding: if compact { 8dp } else { 12dp }
-            align: Align::center
+            align: center
             corner_radius: 12dp
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: recipe.title
             on click { emit opened(recipe.id) }
             Stack {
@@ -28,26 +28,26 @@ component RecipeRow {
                 height: if compact { 48dp } else { 72dp }
                 corner_radius: 10dp
                 background: course_color(recipe.course)
-                content_align: Alignment2D::center
+                content_align: center
                 clip: true
-                Svg(recipe.picture) { width: fill; height: fill; fit: ImageFit::contain }
+                Svg(recipe.picture) { width: fill; height: fill; fit: contain }
             }
             Column {
                 width: fill
                 gap: 4dp
-                Text(recipe.title) { font_size: 16sp; font_weight: FontWeight::semibold }
+                Text(recipe.title) { font_size: 16sp; font_weight: semibold }
                 if !compact {
                     Text(recipe.summary) {
                         font_size: 13sp
                         color: theme.colors.muted
-                        max_lines: Option::Some(2)
-                        overflow: TextOverflow::ellipsis
+                        max_lines: 2
+                        overflow: ellipsis
                         soft_wrap: true
                     }
                 }
                 Row {
                     gap: 6dp
-                    align: Align::center
+                    align: center
                     Text(duration_text(recipe.minutes)) { font_size: 12sp; color: theme.colors.muted }
                     Text("·") { font_size: 12sp; color: theme.colors.muted }
                     Text(tr("recipes.serves", count: recipe.serves)) {
@@ -72,16 +72,16 @@ component CourseFilter {
             row_gap: 8dp
             Chip {
                 label: tr("recipes.all")
-                selected: picked == Option::None
-                on changed { emit picked_changed(Option::None) }
+                selected: picked == None
+                on changed { emit picked_changed(None) }
             }
             for course in all_courses() key course {
                 Chip {
                     label: tr(course_key(course))
-                    selected: picked == Option::Some(course)
+                    selected: picked == Some(course)
                     on changed(e) {
-                        if e.value { emit picked_changed(Option::Some(course)) } else {
-                            emit picked_changed(Option::None)
+                        if e.value { emit picked_changed(course) } else {
+                            emit picked_changed(None)
                         }
                     }
                 }
@@ -101,7 +101,7 @@ export component RecipeList {
     event writing()
 
     state query = ""
-    state course: Option<Course> = Option::None
+    state course: Option<Course> = None
 
     computed shown: List<Recipe> = filtered(recipes, query, course)
 
@@ -111,8 +111,8 @@ export component RecipeList {
             height: fill
             gap: 16dp
             KeyShortcut {
-                chord: KeyChord { key: Key::char('n'), primary: true }
-                scope: ShortcutScope::window
+                chord: { key: char('n'), primary: true }
+                scope: window
                 on triggered { emit writing() }
             }
             PageHeader {
@@ -137,7 +137,7 @@ export component RecipeList {
                     width: fill
                     padding: 32dp
                     gap: 12dp
-                    align: Align::center
+                    align: center
                     Spinner { label: tr("recipes.loading") }
                     Text(tr("recipes.loading")) { color: theme.colors.muted }
                 }
@@ -154,7 +154,7 @@ export component RecipeList {
                     Button(tr("recipes.clear_search")) {
                         on click {
                             query = ""
-                            course = Option::None
+                            course = None
                         }
                     }
                 }
@@ -198,7 +198,7 @@ component IngredientRow {
         Row {
             width: fill
             gap: 10dp
-            align: Align::center
+            align: center
             CheckBox {
                 semantics.label: ingredient.name
                 bind checked <=> have
@@ -208,7 +208,7 @@ component IngredientRow {
                 color: if have { theme.colors.muted } else { theme.colors.on_surface }
             }
             Text(unit_text(ingredient.unit, scaled(ingredient.amount, base, serves), measures)) {
-                font_weight: FontWeight::medium
+                font_weight: medium
                 color: if have { theme.colors.muted } else { theme.colors.on_surface }
             }
         }
@@ -231,7 +231,7 @@ component StepRow {
                 height: 28dp
                 corner_radius: 14dp
                 background: theme.colors.primary
-                content_align: Alignment2D::center
+                content_align: center
                 Text("{number}") { color: theme.colors.on_primary; font_size: 13sp }
             }
             Column {
@@ -252,7 +252,7 @@ component StepRow {
 // what goes in, and the method.
 export component RecipeDetail {
     input recipe: Recipe
-    input measures: UnitSystem = UnitSystem::metric
+    input measures: UnitSystem = metric
     input servings: I64 = 2
     input wide: Bool = true
     event closed()
@@ -277,14 +277,14 @@ export component RecipeDetail {
             Column {
                 width: fill
                 gap: 20dp
-                padding: EdgeInsets { bottom: 32dp }
+                padding: { bottom: 32dp }
                 Row {
                     width: fill
                     gap: 8dp
-                    align: Align::center
+                    align: center
                     KeyShortcut {
-                        chord: KeyChord { key: Key::escape }
-                        scope: ShortcutScope::window
+                        chord: { key: escape }
+                        scope: window
                         on triggered { emit closed() }
                     }
                     Button(tr("recipe.back")) { on click { emit closed() } }
@@ -298,18 +298,18 @@ export component RecipeDetail {
                     clip: true
                     background: [
                         course_color(recipe.course),
-                        Fill::linear { colors: [#ffffff33, #00000026] },
+                        linear { colors: [#ffffff33, #00000026] },
                     ]
-                    content_align: Alignment2D::center
-                    Svg(recipe.picture) { width: 200dp; height: 200dp; fit: ImageFit::contain }
+                    content_align: center
+                    Svg(recipe.picture) { width: 200dp; height: 200dp; fit: contain }
                 }
                 Column {
                     width: fill
                     gap: 8dp
                     Text(recipe.title) {
                         font_size: 28sp
-                        font_weight: FontWeight::bold
-                        semantics.role: Role::heading
+                        font_weight: bold
+                        semantics.role: heading
                         semantics.heading_level: 1
                     }
                     Text(recipe.summary) { soft_wrap: true; width: fill; color: theme.colors.muted }
@@ -327,7 +327,7 @@ export component RecipeDetail {
                     Row {
                         width: fill
                         gap: 20dp
-                        align: Align::start
+                        align: start
                         Column {
                             width: 320dp
                             gap: 20dp
@@ -397,8 +397,8 @@ component Ingredients {
                 caption: tr("recipe.items", count: recipe.ingredients.len())
                 actions {
                     Stepper {
-                        min: Option::Some(1.0)
-                        max: Option::Some(24.0)
+                        min: Some(1.0)
+                        max: Some(24.0)
                         step: 1.0
                         value: serves
                         label: tr("recipe.servings")
@@ -425,7 +425,7 @@ component Ingredients {
 fn scaled_all(items: List<Ingredient>, base: I64, serves: I64) -> List<Ingredient> {
     let mut out: List<Ingredient> = []
     for item in items {
-        out.push(Ingredient { amount: scaled(item.amount, base, serves), ..item })
+        out.push({ amount: scaled(item.amount, base, serves), ..item })
     }
     out
 }

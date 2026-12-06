@@ -23,8 +23,8 @@ component DateLine {
     view {
         Row {
             width: fill
-            justify: Justify::center
-            padding: EdgeInsets { top: 14dp, bottom: 6dp }
+            justify: center
+            padding: { top: 14dp, bottom: 6dp }
             Text(match when_of(stamp) {
                 When::today => tr("time.clock", at: time_of(stamp))
                 When::yesterday => tr("time.yesterday_at", at: time_of(stamp))
@@ -52,13 +52,13 @@ component Bubble {
                     corner_radius: 10dp
                     clip: true
                     background: theme.colors.outline
-                    semantics.role: Role::image
+                    semantics.role: image
                     semantics.label: tr("preview.picture")
                     match message.picture {
-                        Option::Some(art) => {
-                            Svg(art) { width: fill; height: fill; fit: ImageFit::cover }
+                        Some(art) => {
+                            Svg(art) { width: fill; height: fill; fit: cover }
                         }
-                        Option::None => {}
+                        None => {}
                     }
                 }
             }
@@ -67,16 +67,16 @@ component Bubble {
                     width: 70dp + (message.seconds as F32) * 6dp
                     max_width: 100%
                     gap: 6dp
-                    padding: EdgeInsets { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp }
-                    align: Align::center
-                    justify: if mine { Justify::end } else { Justify::start }
+                    padding: { start: 12dp, end: 12dp, top: 10dp, bottom: 10dp }
+                    align: center
+                    justify: if mine { end } else { start }
                     corner_radius: 10dp
                     background: if mine { MINE } else { theme.colors.background }
                     semantics.label: tr("preview.voice", seconds: message.seconds)
                     Svg(asset("icons/wave.svg")) {
                         width: 18dp
                         height: 18dp
-                        tint: Option::Some(if mine { #ffffff } else { theme.colors.foreground })
+                        tint: if mine { #ffffff } else { theme.colors.foreground }
                     }
                     Text("{message.seconds}″") {
                         color: if mine { #ffffff } else { theme.colors.foreground }
@@ -85,15 +85,15 @@ component Bubble {
             }
             _ => {
                 Column {
-                    padding: EdgeInsets { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
+                    padding: { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
                     corner_radius: 10dp
                     background: if mine { MINE } else { theme.colors.background }
-                    shadow: if mine { [] } else { [Shadow { y: 1dp, blur: 2dp, color: #0000000f }] }
+                    shadow: if mine { [] } else { [{ y: 1dp, blur: 2dp, color: #0000000f }] }
                     Text(message.text) {
                         soft_wrap: true
                         selectable: true
                         font_size: 15sp
-                        line_height: Option::Some(1.35em)
+                        line_height: 1.35em
                         color: if mine { #ffffff } else { theme.colors.foreground }
                     }
                 }
@@ -113,20 +113,20 @@ component MessageRow {
     view {
         Column {
             width: fill
-            padding: EdgeInsets { start: 16dp, end: 16dp, top: 6dp, bottom: 6dp }
+            padding: { start: 16dp, end: 16dp, top: 6dp, bottom: 6dp }
             if line.dated {
                 DateLine { stamp: line.message.stamp }
             }
-            if line.message.kind == MessageKind::notice {
+            if line.message.kind == notice {
                 Row {
                     width: fill
-                    justify: Justify::center
-                    padding: EdgeInsets { top: 4dp, bottom: 4dp }
+                    justify: center
+                    padding: { top: 4dp, bottom: 4dp }
                     Text(line.message.text) {
                         font_size: 12sp
                         color: theme.colors.muted
                         soft_wrap: true
-                        align: TextAlign::center
+                        align: center
                         max_width: 80%
                     }
                 }
@@ -134,21 +134,21 @@ component MessageRow {
                 Row {
                     width: fill
                     gap: 10dp
-                    align: Align::start
-                    justify: if mine { Justify::end } else { Justify::start }
+                    align: start
+                    justify: if mine { end } else { start }
                     if !mine {
                         Avatar {
                             name: person_name(people, line.message.author)
                             width: 40dp
                             height: 40dp
                             corner_radius: 6dp
-                            tint: if line.message.author == 90 { Option::Some(ACCENT) } else { Option::None }
+                            tint: if line.message.author == 90 { Some(ACCENT) } else { None }
                         }
                     }
                     Column {
                         max_width: 70%
                         gap: 4dp
-                        align: if mine { Align::end } else { Align::start }
+                        align: if mine { end } else { start }
                         if line.named {
                             Text(person_name(people, line.message.author)) {
                                 font_size: 12sp
@@ -158,7 +158,7 @@ component MessageRow {
                         Bubble { message: line.message; mine: mine }
                     }
                     if mine {
-                        Avatar { name: me; width: 40dp; height: 40dp; corner_radius: 6dp; tint: Option::Some(ACCENT) }
+                        Avatar { name: me; width: 40dp; height: 40dp; corner_radius: 6dp; tint: ACCENT }
                     }
                 }
             }
@@ -174,19 +174,19 @@ component EmojiTray {
         Grid {
             width: fill
             height: 196dp
-            padding: EdgeInsets { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
-            adaptive_columns: Option::Some(AdaptiveColumns { min: 46dp })
-            auto_rows: Track::fixed(46dp)
+            padding: { start: 12dp, end: 12dp, top: 8dp, bottom: 8dp }
+            adaptive_columns: { min: 46dp }
+            auto_rows: fixed(46dp)
             for e in emoji() key e {
                 Stack {
                     styles: [Tappable]
                     width: fill
                     height: fill
                     corner_radius: 8dp
-                    content_align: Alignment2D::center
+                    content_align: center
                     focusable: true
-                    cursor: Cursor::pointer
-                    semantics.role: Role::button
+                    cursor: pointer
+                    semantics.role: button
                     semantics.label: e
                     on click { emit picked(e) }
                     Text(e) { font_size: 26sp }
@@ -209,7 +209,7 @@ enum Extra {
 }
 
 fn extras() -> List<Extra> {
-    [Extra::album, Extra::camera, Extra::video_call, Extra::voice_call, Extra::location, Extra::file, Extra::card, Extra::favorite]
+    [album, camera, video_call, voice_call, location, file, card, favorite]
 }
 
 fn extra_icon(extra: Extra) -> SvgAsset {
@@ -245,27 +245,27 @@ component MoreTray {
     view {
         Grid {
             width: fill
-            padding: EdgeInsets { start: 20dp, end: 20dp, top: 18dp, bottom: 18dp }
-            columns: [Track::fr(1.0), Track::fr(1.0), Track::fr(1.0), Track::fr(1.0)]
+            padding: { start: 20dp, end: 20dp, top: 18dp, bottom: 18dp }
+            columns: [fr(1.0), fr(1.0), fr(1.0), fr(1.0)]
             row_gap: 18dp
             for extra in extras() key extra {
                 Column {
                     width: fill
                     gap: 6dp
-                    align: Align::center
+                    align: center
                     Stack {
                         styles: [Tappable]
                         width: 58dp
                         height: 58dp
                         corner_radius: 14dp
                         background: theme.colors.background
-                        content_align: Alignment2D::center
+                        content_align: center
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::button
+                        cursor: pointer
+                        semantics.role: button
                         semantics.label: tr(extra_key(extra))
                         on click { emit chosen(extra) }
-                        Svg(extra_icon(extra)) { width: 26dp; height: 26dp; tint: Option::Some(theme.colors.foreground) }
+                        Svg(extra_icon(extra)) { width: 26dp; height: 26dp; tint: theme.colors.foreground }
                     }
                     Text(tr(extra_key(extra))) { font_size: 12sp; color: theme.colors.muted }
                 }
@@ -282,7 +282,7 @@ component Composer {
     event extra(extra: Extra)
 
     state draft = ""
-    state tray: Tray = Tray::closed
+    state tray: Tray = closed
 
     computed ready: Bool = draft.trim() != ""
 
@@ -290,7 +290,7 @@ component Composer {
     effect fresh when (chat) {
         transaction {
             draft = ""
-            tray = Tray::closed
+            tray = closed
         }
     }
 
@@ -305,12 +305,12 @@ component Composer {
         Column {
             width: fill
             background: theme.colors.surface
-            border: Border { width: 1dp, color: theme.colors.outline }
+            border: { width: 1dp, color: theme.colors.outline }
             Row {
                 width: fill
                 gap: 6dp
-                padding: EdgeInsets { start: 8dp, end: 10dp, top: 8dp, bottom: 8dp }
-                align: Align::center
+                padding: { start: 8dp, end: 10dp, top: 8dp, bottom: 8dp }
+                align: center
                 IconButton {
                     icon: asset("icons/mic.svg")
                     label: tr("chat.voice")
@@ -335,7 +335,7 @@ component Composer {
                         background: ACCENT
                         color: #ffffff
                         corner_radius: 8dp
-                        padding: EdgeInsets { start: 14dp, end: 14dp, top: 8dp, bottom: 8dp }
+                        padding: { start: 14dp, end: 14dp, top: 8dp, bottom: 8dp }
                         on click { send() }
                     }
                 } else {
@@ -343,7 +343,7 @@ component Composer {
                         icon: asset("icons/plus_circle.svg")
                         label: tr("chat.more")
                         size: 24dp
-                        on pressed { tray = if tray == Tray::more { Tray::closed } else { Tray::more } }
+                        on pressed { tray = if tray == more { closed } else { more } }
                     }
                 }
             }
@@ -354,7 +354,7 @@ component Composer {
                 Tray::more => {
                     MoreTray {
                         on chosen({ extra }) {
-                            tray = Tray::closed
+                            tray = closed
                             emit extra(extra)
                         }
                     }

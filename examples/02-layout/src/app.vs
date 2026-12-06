@@ -13,9 +13,9 @@ component Card {
             height: 90dp
             corner_radius: 10dp
             background: theme.colors.surface
-            border: Border { width: 1dp, color: theme.colors.outline }
-            content_align: Alignment2D::center
-            semantics.role: Role::group
+            border: { width: 1dp, color: theme.colors.outline }
+            content_align: center
+            semantics.role: group
             semantics.label: title
             Text(title)
         }
@@ -27,20 +27,20 @@ export component Layout {
         Grid {
             width: fill
             height: fill
-            columns: [Track::fixed(160dp), Track::fr(1.0)]
-            rows: [Track::fixed(56dp), Track::fr(1.0), Track::fixed(36dp)]
+            columns: [fixed(160dp), fr(1.0)]
+            rows: [fixed(56dp), fr(1.0), fixed(36dp)]
             areas: ["header header", "sidebar main", "footer footer"]
             Row {
                 grid.area: "header"
                 width: fill
                 height: fill
-                padding: EdgeInsets { start: 16dp, end: 16dp, top: 0dp, bottom: 0dp }
+                padding: { start: 16dp, end: 16dp, top: 0dp, bottom: 0dp }
                 gap: 12dp
-                align: Align::center
+                align: center
                 background: theme.colors.surface
-                semantics.role: Role::group
+                semantics.role: group
                 semantics.label: "Header"
-                Text("Layout") { font_size: 20sp; font_weight: FontWeight::semibold; width: fill }
+                Text("Layout") { font_size: 20sp; font_weight: semibold; width: fill }
                 Button("Settings") {}
             }
             Column {
@@ -49,7 +49,7 @@ export component Layout {
                 height: fill
                 padding: 12dp
                 gap: 6dp
-                semantics.role: Role::group
+                semantics.role: group
                 semantics.label: "Sidebar"
                 Text("Inbox")
                 Text("Drafts")
@@ -78,8 +78,8 @@ export component Layout {
                             height: 22dp
                             corner_radius: 11dp
                             background: theme.colors.primary
-                            content_align: Alignment2D::center
-                            stack.align: Option::Some(Alignment2D::top_end)
+                            content_align: center
+                            stack.align: top_end
                             Text("3") { color: theme.colors.on_primary; font_size: 12sp }
                         }
                     }
@@ -89,10 +89,10 @@ export component Layout {
                 grid.area: "footer"
                 width: fill
                 height: fill
-                padding: EdgeInsets { start: 16dp, end: 16dp, top: 0dp, bottom: 0dp }
-                align: Align::center
-                justify: Justify::end
-                semantics.role: Role::group
+                padding: { start: 16dp, end: 16dp, top: 0dp, bottom: 0dp }
+                align: center
+                justify: end
+                semantics.role: group
                 semantics.label: "Footer"
                 Text("Rows, columns, a grid, a wrap and a stack") { font_size: 12sp; color: theme.colors.muted }
             }

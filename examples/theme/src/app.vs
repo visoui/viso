@@ -10,8 +10,8 @@ export style Primary for Button {
     background: theme.colors.primary
     color: theme.colors.on_primary
     corner_radius: 10dp
-    padding: EdgeInsets { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
-    transition.background: Transition { duration: 120ms }
+    padding: { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
+    transition.background: { duration: 120ms }
 
     when hover {
         background: theme.colors.primary_hover
@@ -22,8 +22,8 @@ export style Quiet for Button {
     background: #00000000
     color: theme.colors.foreground
     corner_radius: 10dp
-    border: Border { width: 1dp, color: theme.colors.outline }
-    padding: EdgeInsets { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
+    border: { width: 1dp, color: theme.colors.outline }
+    padding: { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
 }
 
 // One color of the palette, named.
@@ -40,7 +40,7 @@ component Swatch {
                 height: 40dp
                 corner_radius: 8dp
                 background: color
-                border: Border { width: 1dp, color: theme.colors.outline }
+                border: { width: 1dp, color: theme.colors.outline }
             }
             Text(name) { font_size: 11sp; color: theme.colors.muted }
         }
@@ -62,7 +62,7 @@ export component Themed {
             background: theme.colors.background
             Row {
                 gap: 10dp
-                align: Align::center
+                align: center
                 Button("Light") { styles: [Quiet]; on click { prefer_light() } }
                 Button("Dark") { styles: [Quiet]; on click { prefer_dark() } }
                 Button("System") { styles: [Quiet]; on click { follow_system() } }

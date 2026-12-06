@@ -5,25 +5,25 @@ import gallery::Route
 import kit::{Page, Sample, Readout, Note, Filled, Outlined, Tonal}
 
 export component AnimationsPage {
-    state spinning: Option<Animation> = Option::None
+    state spinning: Option<Animation> = None
     state ended = "none"
     state shakes = 0
 
     computed turning: Bool = match spinning {
-        Option::Some(_) => true
-        Option::None => false
+        Some(_) => true
+        None => false
     }
 
     action shake() {
         shakes += 1
-        let _ = card.play(Keyframes {
+        let _ = card.play({
             stops: [
-                Keyframe { at: 0.0, value: Animate::translate(Offset { x: 0dp, y: 0dp }) },
-                Keyframe { at: 0.2, value: Animate::translate(Offset { x: -12dp, y: 0dp }) },
-                Keyframe { at: 0.4, value: Animate::translate(Offset { x: 10dp, y: 0dp }) },
-                Keyframe { at: 0.6, value: Animate::translate(Offset { x: -6dp, y: 0dp }) },
-                Keyframe { at: 0.8, value: Animate::translate(Offset { x: 3dp, y: 0dp }) },
-                Keyframe { at: 1.0, value: Animate::translate(Offset { x: 0dp, y: 0dp }) },
+                { at: 0.0, value: translate({ x: 0dp, y: 0dp }) },
+                { at: 0.2, value: translate({ x: -12dp, y: 0dp }) },
+                { at: 0.4, value: translate({ x: 10dp, y: 0dp }) },
+                { at: 0.6, value: translate({ x: -6dp, y: 0dp }) },
+                { at: 0.8, value: translate({ x: 3dp, y: 0dp }) },
+                { at: 1.0, value: translate({ x: 0dp, y: 0dp }) },
             ],
             duration: 420ms,
         })
@@ -31,15 +31,15 @@ export component AnimationsPage {
 
     action spin() {
         match spinning {
-            Option::Some(a) => { a.cancel(); spinning = Option::None }
-            Option::None => {
-                spinning = Option::Some(wheel.play(Keyframes {
+            Some(a) => { a.cancel(); spinning = None }
+            None => {
+                spinning = Some(wheel.play({
                     stops: [
-                        Keyframe { at: 0.0, value: Animate::rotation(0deg) },
-                        Keyframe { at: 1.0, value: Animate::rotation(360deg) },
+                        { at: 0.0, value: rotation(0deg) },
+                        { at: 1.0, value: rotation(360deg) },
                     ],
                     duration: 1200ms,
-                    repeat: Repeat::forever,
+                    repeat: forever,
                 }))
             }
         }
@@ -47,14 +47,14 @@ export component AnimationsPage {
 
     view {
         Page {
-            page: Route::animations
+            page: animations
             Sample {
                 title: "Keyframes"
                 caption: "A named node's play runs its presented value through keyframes: a shake for a wrong password. The model value never moves, so layout and hit testing stay where they were."
                 Wrap {
                     gap: 16dp
                     row_gap: 16dp
-                    align: Align::center
+                    align: center
                     Button("Shake") { styles: [Filled]; on click { shake() } }
                     node card: Column {
                         width: 220dp
@@ -62,7 +62,7 @@ export component AnimationsPage {
                         padding: 14dp
                         corner_radius: 12dp
                         background: theme.colors.background
-                        border: Border { width: 1dp, color: theme.colors.error }
+                        border: { width: 1dp, color: theme.colors.error }
                         on animation_end(e) { ended = if e.finished { "shake finished" } else { "shake cut short" } }
                         Text("Password") { font_size: 12sp; color: theme.colors.muted }
                         Text("••••••••") { font_size: 16sp }
@@ -77,14 +77,14 @@ export component AnimationsPage {
                 Wrap {
                     gap: 16dp
                     row_gap: 16dp
-                    align: Align::center
+                    align: center
                     Button(if turning { "Stop" } else { "Spin" }) { styles: [Tonal]; on click { spin() } }
                     node wheel: Stack {
                         width: 64dp
                         height: 64dp
                         corner_radius: 14dp
-                        background: Fill::linear { angle: 90deg, colors: [#7048e8, #e64980] }
-                        content_align: Alignment2D::center
+                        background: linear { angle: 90deg, colors: [#7048e8, #e64980] }
+                        content_align: center
                         on animation_end(e) { ended = if e.finished { "spin finished" } else { "spin cancelled" } }
                         Text("↻") { color: #ffffff; font_size: 26sp }
                     }
@@ -96,21 +96,21 @@ export component AnimationsPage {
                 caption: "animate moves one presented value to a target with a transition's curve; when it ends the node shows its model value again, so a handler that wants to keep it writes state."
                 node badge: Row {
                     gap: 10dp
-                    align: Align::center
-                    padding: EdgeInsets { start: 14dp, end: 14dp, top: 10dp, bottom: 10dp }
+                    align: center
+                    padding: { start: 14dp, end: 14dp, top: 10dp, bottom: 10dp }
                     corner_radius: 20dp
                     background: #0ca6781f
-                    Text("3 new messages") { color: #0ca678; font_weight: FontWeight::semibold }
+                    Text("3 new messages") { color: #0ca678; font_weight: semibold }
                 }
                 Row {
                     gap: 10dp
                     Button("Pop") {
                         styles: [Outlined]
-                        on click { let _ = badge.animate(Animate::scale(1.25), Transition { duration: 160ms, easing: Easing::out_back }) }
+                        on click { let _ = badge.animate(scale(1.25), { duration: 160ms, easing: out_back }) }
                     }
                     Button("Fade") {
                         styles: [Outlined]
-                        on click { let _ = badge.animate(Animate::opacity(0.2), Transition { duration: 300ms }) }
+                        on click { let _ = badge.animate(opacity(0.2), { duration: 300ms }) }
                     }
                 }
             }

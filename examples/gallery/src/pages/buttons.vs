@@ -14,20 +14,20 @@ component IconButton {
         Stack {
             width: 40dp
             height: 40dp
-            content_align: Alignment2D::center
+            content_align: center
             corner_radius: 20dp
             background: theme.colors.background
-            border: Border { width: 1dp, color: theme.colors.outline }
+            border: { width: 1dp, color: theme.colors.outline }
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: label
             styles: [Round]
             on click { emit pressed() }
             Svg(icon) {
                 width: 20dp
                 height: 20dp
-                tint: Option::Some(theme.colors.foreground)
+                tint: theme.colors.foreground
             }
         }
     }
@@ -47,7 +47,7 @@ export component ButtonsPage {
 
     view {
         Page {
-            page: Route::buttons
+            page: buttons
             Sample {
                 title: "Variants"
                 caption: "One button, four looks: the styles Filled, Tonal, Outlined and Plain restyle the same Button, lighting under the pointer and while pressed. The last is the framework's own."
@@ -55,7 +55,7 @@ export component ButtonsPage {
                     width: fill
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     Button("Filled") { styles: [Filled]; on click { pressed("Filled") } }
                     Button("Tonal") { styles: [Tonal]; on click { pressed("Tonal") } }
                     Button("Outlined") { styles: [Outlined]; on click { pressed("Outlined") } }
@@ -105,7 +105,7 @@ export component ButtonsPage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     IconButton { icon: asset("icons/heart.svg"); label: "Like"; on pressed { pressed("Like") } }
                     IconButton { icon: asset("icons/share.svg"); label: "Share"; on pressed { pressed("Share") } }
                     IconButton { icon: asset("icons/download.svg"); label: "Download"; on pressed { pressed("Download") } }
@@ -113,24 +113,24 @@ export component ButtonsPage {
                     Wrap {
                         gap: 8dp
                         row_gap: 8dp
-                        align: Align::center
-                        padding: EdgeInsets { start: 14dp, end: 18dp, top: 9dp, bottom: 9dp }
+                        align: center
+                        padding: { start: 14dp, end: 18dp, top: 9dp, bottom: 9dp }
                         corner_radius: 20dp
                         background: theme.colors.primary
                         focusable: true
-                        cursor: Cursor::pointer
+                        cursor: pointer
                         ripple: true
-                        semantics.role: Role::button
+                        semantics.role: button
                         semantics.label: "New message"
                         on click { pressed("New message") }
                         Svg(asset("icons/plus.svg")) {
                             width: 18dp
                             height: 18dp
-                            tint: Option::Some(theme.colors.on_primary)
+                            tint: theme.colors.on_primary
                         }
                         Text("New message") {
                             color: theme.colors.on_primary
-                            font_weight: FontWeight::semibold
+                            font_weight: semibold
                         }
                     }
                 }
@@ -142,18 +142,18 @@ export component ButtonsPage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     Button("Pill") { styles: [Filled]; corner_radius: 50%; on click { pressed("Pill") } }
                     Button("Compact") {
                         styles: [Tonal]
                         font_size: 12sp
-                        padding: EdgeInsets { start: 10dp, end: 10dp, top: 4dp, bottom: 4dp }
+                        padding: { start: 10dp, end: 10dp, top: 4dp, bottom: 4dp }
                         on click { pressed("Compact") }
                     }
                     Button("Get started") {
                         styles: [Filled]
                         font_size: 17sp
-                        padding: EdgeInsets { start: 28dp, end: 28dp, top: 14dp, bottom: 14dp }
+                        padding: { start: 28dp, end: 28dp, top: 14dp, bottom: 14dp }
                         corner_radius: 14dp
                         on click { pressed("Get started") }
                     }

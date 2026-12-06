@@ -7,7 +7,7 @@ import kit::{Page, Sample, Note}
 export component ViewerPage {
     view {
         Page {
-            page: Route::viewer
+            page: viewer
             Sample {
                 title: "Pan and zoom"
                 caption: "Drag to pan, pinch or Ctrl with the wheel to zoom at the pointer, double click to zoom in and again to zoom back. Focused, the arrow keys pan, + and - zoom, 0 resets. Scale stays between min_scale and max_scale."

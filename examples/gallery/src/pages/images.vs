@@ -6,10 +6,10 @@ import kit::{Page, Sample, Readout, Note}
 
 fn fit_of(at: U32) -> ImageFit {
     match at {
-        0 => ImageFit::contain
-        1 => ImageFit::cover
-        2 => ImageFit::fill
-        _ => ImageFit::tile
+        0 => contain
+        1 => cover
+        2 => fill
+        _ => tile
     }
 }
 
@@ -22,13 +22,13 @@ component Framed {
     view {
         Column {
             gap: 6dp
-            align: Align::center
+            align: center
             Stack {
                 width: 180dp
                 height: 120dp
                 corner_radius: 10dp
-                background: Fill::image { asset: asset("photos/checker.png"), fit: ImageFit::tile, opacity: 0.35 }
-                border: Border { width: 1dp, color: theme.colors.outline }
+                background: image { asset: asset("photos/checker.png"), fit: tile, opacity: 0.35 }
+                border: { width: 1dp, color: theme.colors.outline }
                 clip: true
                 Image(source) {
                     width: fill
@@ -48,7 +48,7 @@ export component ImagesPage {
 
     view {
         Page {
-            page: Route::images
+            page: images
             Sample {
                 title: "Fit"
                 caption: "A square picture in a wide box: contain shows all of it, cover fills the box and crops, fill stretches; tile repeats a picture at its own size."
@@ -56,10 +56,10 @@ export component ImagesPage {
                     width: fill
                     gap: 14dp
                     row_gap: 14dp
-                    Framed { caption: "contain"; fit: ImageFit::contain }
-                    Framed { caption: "cover"; fit: ImageFit::cover }
-                    Framed { caption: "fill"; fit: ImageFit::fill }
-                    Framed { caption: "tile, a small pattern"; fit: ImageFit::tile; source: asset("photos/checker.png") }
+                    Framed { caption: "contain"; fit: contain }
+                    Framed { caption: "cover"; fit: cover }
+                    Framed { caption: "fill"; fit: fill }
+                    Framed { caption: "tile, a small pattern"; fit: tile; source: asset("photos/checker.png") }
                 }
             }
             Sample {
@@ -68,7 +68,7 @@ export component ImagesPage {
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
+                    align: center
                     SegmentedControl {
                         width: 300dp
                         max_width: 100%
@@ -86,7 +86,7 @@ export component ImagesPage {
                     height: 240dp
                     corner_radius: 16dp
                     fit: fit_of(fit_at)
-                    tint: if tinted { Option::Some(#ffb07a) } else { Option::None }
+                    tint: if tinted { Some(#ffb07a) } else { None }
                     semantics.label: "A landscape at dusk"
                 }
             }
@@ -97,17 +97,17 @@ export component ImagesPage {
                     width: fill
                     gap: 12dp
                     row_gap: 12dp
-                    Stack { width: 150dp; height: 100dp; corner_radius: 12dp; background: Fill::linear { angle: 90deg, colors: [#3b6cf0, #e64980] } }
-                    Stack { width: 150dp; height: 100dp; corner_radius: 12dp; background: Fill::linear { angle: 180deg, colors: [#ffd43b, #f08c00, #e8590c], stops: [0.0, 0.6, 1.0] } }
-                    Stack { width: 150dp; height: 100dp; corner_radius: 12dp; background: Fill::radial { x: 0.3, y: 0.3, colors: [#ffffff, #7048e8] } }
+                    Stack { width: 150dp; height: 100dp; corner_radius: 12dp; background: linear { angle: 90deg, colors: [#3b6cf0, #e64980] } }
+                    Stack { width: 150dp; height: 100dp; corner_radius: 12dp; background: linear { angle: 180deg, colors: [#ffd43b, #f08c00, #e8590c], stops: [0.0, 0.6, 1.0] } }
+                    Stack { width: 150dp; height: 100dp; corner_radius: 12dp; background: radial { x: 0.3, y: 0.3, colors: [#ffffff, #7048e8] } }
                     Stack {
                         width: 150dp
                         height: 100dp
                         corner_radius: 12dp
                         background: [
-                            Fill::color(#1098ad),
-                            Fill::image { asset: asset("photos/checker.png"), fit: ImageFit::tile, opacity: 0.25 },
-                            Fill::linear { colors: [#ffffffb0, #ffffff20, #ffffff00], stops: [0.0, 0.5, 0.5], inset: EdgeInsets { top: 1dp, start: 2dp, end: 2dp } },
+                            #1098ad,
+                            image { asset: asset("photos/checker.png"), fit: tile, opacity: 0.25 },
+                            linear { colors: [#ffffffb0, #ffffff20, #ffffff00], stops: [0.0, 0.5, 0.5], inset: { top: 1dp, start: 2dp, end: 2dp } },
                         ]
                     }
                 }

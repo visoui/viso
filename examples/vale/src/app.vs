@@ -19,7 +19,7 @@ component Feature {
     view {
         Row {
             gap: 8dp
-            align: Align::center
+            align: center
             Text(key) { font_size: 12sp; color: DIM; width: 18dp }
             Text(name) { font_size: 13sp; color: INK; width: 120dp }
             Text(state) { font_size: 13sp; color: if state == "on" { ON } else { OFF } }
@@ -52,13 +52,13 @@ export component Vale {
             }
             Column {
                 padding: 16dp
-                stack.align: Option::Some(Alignment2D::top_start)
+                stack.align: top_start
                 Column {
                     padding: 14dp
                     gap: 5dp
                     corner_radius: 12dp
                     background: PANEL
-                    Text("Lumen Vale · {game.hour_text()}") { font_size: 16sp; font_weight: FontWeight::semibold; color: INK }
+                    Text("Lumen Vale · {game.hour_text()}") { font_size: 16sp; font_weight: semibold; color: INK }
                     Text("{game.view_name()} · load {game.load()}") { font_size: 12sp; color: DIM }
                     Feature { key: "1"; name: "Grass"; state: game.grass() }
                     Feature { key: "2"; name: "Water"; state: game.water() }

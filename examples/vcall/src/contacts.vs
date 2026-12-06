@@ -41,7 +41,7 @@ component ContactItem {
 
     view {
         match row.person {
-            Option::Some(person) => {
+            Some(person) => {
                 Column {
                     width: fill
                     background: if person.id == selected { PICKED_ROW } else { #00000000 }
@@ -49,11 +49,11 @@ component ContactItem {
                         styles: [Pressable]
                         width: fill
                         gap: 12dp
-                        padding: EdgeInsets { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
-                        align: Align::center
+                        padding: { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
+                        align: center
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::button
+                        cursor: pointer
+                        semantics.role: button
                         semantics.label: person.name
                         on click { emit opened(person.id) }
                         Avatar { name: person.name; width: 38dp; height: 38dp; corner_radius: 7dp }
@@ -61,30 +61,30 @@ component ContactItem {
                     }
                 }
             }
-            Option::None => {
+            None => {
                 if row.header {
                     Row {
                         width: fill
-                        padding: EdgeInsets { start: 16dp, top: 5dp, bottom: 5dp }
+                        padding: { start: 16dp, top: 5dp, bottom: 5dp }
                         background: theme.colors.surface
                         Text(row.letter) {
                             font_size: 12sp
-                            font_weight: FontWeight::semibold
+                            font_weight: semibold
                             color: theme.colors.muted
                         }
                     }
                 } else {
                     match row.entry {
-                        Option::Some(entry) => {
+                        Some(entry) => {
                             Row {
                                 styles: [Pressable]
                                 width: fill
                                 gap: 12dp
-                                padding: EdgeInsets { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
-                                align: Align::center
+                                padding: { start: 16dp, end: 16dp, top: 9dp, bottom: 9dp }
+                                align: center
                                 focusable: true
-                                cursor: Cursor::pointer
-                                semantics.role: Role::button
+                                cursor: pointer
+                                semantics.role: button
                                 semantics.label: tr(entry_key(entry))
                                 on click {}
                                 Stack {
@@ -92,13 +92,13 @@ component ContactItem {
                                     height: 38dp
                                     corner_radius: 7dp
                                     background: entry_tile(entry)
-                                    content_align: Alignment2D::center
-                                    Svg(entry_icon(entry)) { width: 22dp; height: 22dp; tint: Option::Some(#ffffff) }
+                                    content_align: center
+                                    Svg(entry_icon(entry)) { width: 22dp; height: 22dp; tint: #ffffff }
                                 }
                                 Text(tr(entry_key(entry))) { width: fill; font_size: 15sp }
                             }
                         }
-                        Option::None => {}
+                        None => {}
                     }
                 }
             }
@@ -158,8 +158,8 @@ export component ContactList {
                     }
                 }
                 Column {
-                    stack.align: Option::Some(Alignment2D::end)
-                    padding: EdgeInsets { end: 4dp }
+                    stack.align: end
+                    padding: { end: 4dp }
                     gap: 1dp
                     semantics.label: tr("contacts.index")
                     for letter in index key letter {
@@ -167,10 +167,10 @@ export component ContactList {
                             width: 18dp
                             height: 17dp
                             corner_radius: 9dp
-                            content_align: Alignment2D::center
+                            content_align: center
                             focusable: true
-                            cursor: Cursor::pointer
-                            semantics.role: Role::button
+                            cursor: pointer
+                            semantics.role: button
                             semantics.label: tr("contacts.jump", letter: letter)
                             on click { jump(letter) }
                             Text(letter) { font_size: 10sp; color: theme.colors.muted }
@@ -180,10 +180,10 @@ export component ContactList {
             }
             Text(tr("contacts.count", count: friends(people))) {
                 width: fill
-                align: TextAlign::center
+                align: center
                 font_size: 12sp
                 color: theme.colors.muted
-                margin: EdgeInsets { top: 8dp, bottom: 10dp }
+                margin: { top: 8dp, bottom: 10dp }
             }
         }
     }
@@ -222,22 +222,22 @@ export component ContactCard {
                     width: fill
                     max_width: 640dp
                     gap: 12dp
-                    padding: EdgeInsets { start: 16dp, end: 16dp, bottom: 24dp }
+                    padding: { start: 16dp, end: 16dp, bottom: 24dp }
                     Row {
                         width: fill
                         gap: 18dp
-                        padding: EdgeInsets { start: 20dp, end: 20dp, top: 20dp, bottom: 20dp }
+                        padding: { start: 20dp, end: 20dp, top: 20dp, bottom: 20dp }
                         corner_radius: 12dp
                         background: theme.colors.background
-                        align: Align::center
+                        align: center
                         Avatar { name: person.name; width: 68dp; height: 68dp; corner_radius: 10dp }
                         Column {
                             width: fill
                             gap: 5dp
                             Text(person.name) {
                                 font_size: 22sp
-                                font_weight: FontWeight::semibold
-                                semantics.role: Role::heading
+                                font_weight: semibold
+                                semantics.role: heading
                                 semantics.heading_level: 1
                             }
                             Text(tr("contacts.vid", vid: person.vid)) { font_size: 13sp; color: theme.colors.muted }
@@ -251,7 +251,7 @@ export component ContactCard {
                             Row {
                                 width: fill
                                 gap: 14dp
-                                padding: EdgeInsets { start: 16dp, end: 16dp, top: 13dp, bottom: 13dp }
+                                padding: { start: 16dp, end: 16dp, top: 13dp, bottom: 13dp }
                                 Text(tr("contacts.signature")) { width: 72dp; font_size: 15sp }
                                 Text(person.signature) { width: fill; font_size: 15sp; color: theme.colors.muted; soft_wrap: true }
                             }
@@ -260,8 +260,8 @@ export component ContactCard {
                         Row {
                             width: fill
                             gap: 14dp
-                            padding: EdgeInsets { start: 16dp, end: 16dp, top: 12dp, bottom: 12dp }
-                            align: Align::center
+                            padding: { start: 16dp, end: 16dp, top: 12dp, bottom: 12dp }
+                            align: center
                             Text(tr("discover.moments")) { width: 72dp; font_size: 15sp }
                             Row {
                                 width: fill
@@ -276,12 +276,12 @@ export component ContactCard {
                                             height: 52dp
                                             corner_radius: 4dp
                                             clip: true
-                                            Svg(art) { width: fill; height: fill; fit: ImageFit::cover }
+                                            Svg(art) { width: fill; height: fill; fit: cover }
                                         }
                                     }
                                 }
                             }
-                            Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
+                            Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: theme.colors.muted }
                         }
                     }
                     Group {
@@ -320,16 +320,16 @@ component Action {
             styles: [Pressable]
             width: fill
             gap: 8dp
-            padding: EdgeInsets { top: 14dp, bottom: 14dp }
-            justify: Justify::center
-            align: Align::center
+            padding: { top: 14dp, bottom: 14dp }
+            justify: center
+            align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: label
             on click { emit pressed() }
-            Svg(icon) { width: 20dp; height: 20dp; tint: Option::Some(ACCENT_TEXT) }
-            Text(label) { font_size: 15sp; font_weight: FontWeight::medium; color: ACCENT_TEXT }
+            Svg(icon) { width: 20dp; height: 20dp; tint: ACCENT_TEXT }
+            Text(label) { font_size: 15sp; font_weight: medium; color: ACCENT_TEXT }
         }
     }
 }

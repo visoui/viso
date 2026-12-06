@@ -51,7 +51,7 @@ export component ShaderPage {
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
+                    align: center
                     Text("Rings")
                     Slider { width: 180dp; min: 1.0; max: 16.0; semantics.label: "Rings"; bind value <=> rings }
                     Text("Center")
@@ -77,7 +77,7 @@ export component ShaderPage {
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
+                    align: center
                     Text("Speed")
                     Slider { width: 200dp; min: 0.0; max: 3.0; semantics.label: "Speed"; bind value <=> speed }
                 }

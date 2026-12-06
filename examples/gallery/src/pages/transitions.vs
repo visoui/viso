@@ -6,12 +6,12 @@ import kit::{Page, Sample, Readout, Note, Filled, Outlined}
 
 fn curve(at: U32) -> Easing {
     match at {
-        0 => Easing::linear
-        1 => Easing::ease_in_out
-        2 => Easing::out_back
-        3 => Easing::out_bounce
-        4 => Easing::out_elastic
-        _ => Easing::spring(170.0, 12.0, 1.0)
+        0 => linear
+        1 => ease_in_out
+        2 => out_back
+        3 => out_bounce
+        4 => out_elastic
+        _ => spring(170.0, 12.0, 1.0)
     }
 }
 
@@ -23,14 +23,14 @@ export component TransitionsPage {
 
     view {
         Page {
-            page: Route::transitions
+            page: transitions
             Sample {
                 title: "Easing"
                 caption: "transition.translate eases the puck to its new place; the curve maps time to progress: linear, ease_in_out, out_back, out_bounce, out_elastic or a spring. back and elastic overshoot and come back; a spring ignores the duration and keeps its velocity if it is turned mid-way. Click twice quickly to see it retarget."
                 Wrap {
                     gap: 12dp
                     row_gap: 12dp
-                    align: Align::center
+                    align: center
                     Button(if there { "Back" } else { "Move" }) { styles: [Filled]; on click { there = !there } }
                     SegmentedControl {
                         width: 480dp
@@ -56,8 +56,8 @@ export component TransitionsPage {
                         height: 56dp
                         corner_radius: 28dp
                         background: theme.colors.primary
-                        translate: Offset { x: if there { 520dp } else { 0dp }, y: 0dp }
-                        transition.translate: Transition { duration: 700ms, easing: curve(curve_at) }
+                        translate: { x: if there { 520dp } else { 0dp }, y: 0dp }
+                        transition.translate: { duration: 700ms, easing: curve(curve_at) }
                     }
                 }
             }
@@ -72,16 +72,16 @@ export component TransitionsPage {
                 Row {
                     height: 170dp
                     gap: 24dp
-                    align: Align::center
+                    align: center
                     Stack {
                         width: 120dp
                         height: 120dp
                         corner_radius: if lit { 60dp } else { 12dp }
                         background: if lit { #f08c00 } else { #3b6cf0 }
                         rotation: if lit { 45deg } else { 0deg }
-                        transition.background: Transition { duration: 400ms }
-                        transition.corner_radius: Transition { duration: 400ms, easing: Easing::out_back }
-                        transition.rotation: Transition { duration: 500ms, easing: Easing::ease_in_out }
+                        transition.background: { duration: 400ms }
+                        transition.corner_radius: { duration: 400ms, easing: out_back }
+                        transition.rotation: { duration: 500ms, easing: ease_in_out }
                     }
                     Stack {
                         width: if big { 160dp } else { 80dp }
@@ -89,15 +89,15 @@ export component TransitionsPage {
                         corner_radius: 16dp
                         background: #0ca678
                         opacity: if big { 1.0 } else { 0.5 }
-                        transition.width: Transition { duration: 350ms, easing: Easing::out_cubic }
-                        transition.height: Transition { duration: 350ms, easing: Easing::out_cubic }
-                        transition.opacity: Transition { duration: 350ms }
+                        transition.width: { duration: 350ms, easing: out_cubic }
+                        transition.height: { duration: 350ms, easing: out_cubic }
+                        transition.opacity: { duration: 350ms }
                     }
                     Text(if lit { "Lit" } else { "Dim" }) {
                         font_size: 28sp
-                        font_weight: FontWeight::bold
+                        font_weight: bold
                         color: if lit { #f08c00 } else { theme.colors.muted }
-                        transition.color: Transition { duration: 400ms }
+                        transition.color: { duration: 400ms }
                     }
                 }
             }

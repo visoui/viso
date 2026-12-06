@@ -12,7 +12,7 @@ export component VideoPage {
 
     view {
         Page {
-            page: Route::video
+            page: video
             Sample {
                 title: "A clip"
                 caption: "A Video plays an asset or a URL — a file, a stream, an HLS playlist — on the platform's player. controls overlays the framework's bar; playing is two-way, written back when the clip ends."
@@ -36,7 +36,7 @@ export component VideoPage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     Button(if playing { "Pause" } else { "Play" }) { styles: [Filled]; on click { playing = !playing } }
                     CheckBox("Loop") { bind checked <=> looping }
                     CheckBox("Mute") { bind checked <=> muted }

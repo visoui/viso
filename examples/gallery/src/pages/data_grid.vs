@@ -9,7 +9,7 @@ export component DataGridPage {
 
     view {
         FullPage {
-            page: Route::data_grid
+            page: data_grid
             Sample {
                 title: "Orders"
                 caption: "A thousand rows in five columns. Click a header to sort by it, again to reverse; click a row to select it, the arrow keys to move the selection. Rows are virtual, so ten thousand scroll as smoothly."

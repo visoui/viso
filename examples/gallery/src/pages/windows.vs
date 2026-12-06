@@ -6,7 +6,7 @@ import kit::{Page, Sample, Note}
 export component WindowsPage {
     view {
         Page {
-            page: Route::windows
+            page: windows
             Sample {
                 title: "Mini programs"
                 caption: "Each button opens a phone-sized window beside this one, as a chat app opens a mini program. Its capsule's ✕ closes the window and ••• opens the next program in another. Each window keeps its own state: two Tally windows count apart. The windows' system buttons work as usual, and the last button closes them all."

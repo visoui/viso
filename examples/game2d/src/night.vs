@@ -129,13 +129,13 @@ const HOLLOW: Scene = Scene::new()
 // The floor and the ledges, lowest first.
 fn ledges() -> List<Ledge> {
     [
-        Ledge { x: 0.0, top: 0.0, half: 15.0 },
-        Ledge { x: -12.5, top: 4.0, half: 3.5 },
-        Ledge { x: 12.5, top: 4.0, half: 3.5 },
-        Ledge { x: 0.0, top: 7.5, half: 4.5 },
-        Ledge { x: -12.5, top: 11.0, half: 3.5 },
-        Ledge { x: 12.5, top: 11.0, half: 3.5 },
-        Ledge { x: 0.0, top: 14.5, half: 3.0 },
+        { x: 0.0, top: 0.0, half: 15.0 },
+        { x: -12.5, top: 4.0, half: 3.5 },
+        { x: 12.5, top: 4.0, half: 3.5 },
+        { x: 0.0, top: 7.5, half: 4.5 },
+        { x: -12.5, top: 11.0, half: 3.5 },
+        { x: 12.5, top: 11.0, half: 3.5 },
+        { x: 0.0, top: 14.5, half: 3.0 },
     ]
 }
 
@@ -190,8 +190,8 @@ fn worth(base: I64, chain: I64) -> I64 {
 }
 
 export system Night implements Startup + FixedUpdate + CollisionListener {
-    state phase: Phase = Phase::Title
-    state pip: Option<EntityId> = Option::None
+    state phase: Phase = Title
+    state pip: Option<EntityId> = None
     state mints: List<Mint> = []
     state foes: List<Foe> = []
 
@@ -267,13 +267,13 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let w = cx.world
         cx.spawn_scene(HOLLOW)
         // The floor and the hedges either side, as the tiles draw them.
-        w.spawn(Bundle::block(Vec3F32::new(60.0f32, 2.0f32, 4.0f32)).at(at(0.0, -1.0)).model(Model::hidden).tag(Tag::Ground))
-        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(-EDGE - 2.0, 18.0)).model(Model::hidden))
-        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(EDGE + 2.0, 18.0)).model(Model::hidden))
+        w.spawn(Bundle::block(Vec3F32::new(60.0f32, 2.0f32, 4.0f32)).at(at(0.0, -1.0)).model(hidden).tag(Ground))
+        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(-EDGE - 2.0, 18.0)).model(hidden))
+        w.spawn(Bundle::block(Vec3F32::new(4.0f32, 40.0f32, 4.0f32)).at(at(EDGE + 2.0, 18.0)).model(hidden))
         for l in ledges() {
             if l.top > 0.0 {
                 let size = Vec3F32::new((l.half * 2.0) as F32, 0.6f32, 4.0f32)
-                w.spawn(Bundle::block(size).at(at(l.x, l.top - 0.3)).model(Model::hidden).one_way().tag(Tag::Ground))
+                w.spawn(Bundle::block(size).at(at(l.x, l.top - 0.3)).model(hidden).one_way().tag(Ground))
             }
         }
         // Trees, rocks and a flag behind the playfield, touching nothing.
@@ -297,9 +297,9 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         decor(-14.5, 4.0, 14, 1.6, 1.6)
         decor(14.5, 11.0, 14, 1.6, 1.6)
 
-        let hero = Bundle::prefab(Prefab::hero).at(at(-2.0, 0.9)).tag(Tag::Pip)
-        let id = w.spawn(hero.sprite(SHEET.frame(0).size(2.0, 2.0)).model(Model::hidden))
-        pip = Option::Some(id)
+        let hero = Bundle::prefab(hero).at(at(-2.0, 0.9)).tag(Pip)
+        let id = w.spawn(hero.sprite(SHEET.frame(0).size(2.0, 2.0)).model(hidden))
+        pip = Some(id)
         cx.kit.camera(CameraRig::fixed(behind(0.0, 9.0, 40.0), at(0.0, 9.0)).ortho(20.0).flat())
         // The night is dark but for the lanterns: Pip's own, and the posts'.
         cx.kit.ambient(Vec3F32::new(0.62f32, 0.62f32, 0.82f32))
@@ -318,7 +318,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         }
         match phase {
             Phase::Title => {
-                if frame.input.pressed(Act::Jump) || frame.input.pressed(Act::Start) {
+                if frame.input.pressed(Jump) || frame.input.pressed(Start) {
                     begin(frame)
                 }
             }
@@ -336,8 +336,8 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
                     shine -= 1
                     if shine == 0 {
                         match pip {
-                            Option::Some(id) => frame.kit.stop_emit(id)
-                            Option::None => {}
+                            Some(id) => frame.kit.stop_emit(id)
+                            None => {}
                         }
                     }
                 }
@@ -345,7 +345,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             Phase::Over => {
                 roam(frame)
                 if phase_ticks > 60
-                    && (frame.input.pressed(Act::Jump) || frame.input.pressed(Act::Start)) {
+                    && (frame.input.pressed(Jump) || frame.input.pressed(Start)) {
                     begin(frame)
                 }
             }
@@ -359,22 +359,22 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         }
         // Two Grumbles that bump into each other turn back.
         let (a, b) = (event.first, event.second)
-        if event.world.has_tag(a, Tag::Grumble) && event.world.has_tag(b, Tag::Grumble) {
+        if event.world.has_tag(a, Grumble) && event.world.has_tag(b, Grumble) {
             turn_back(a, b)
             return
         }
         let id = match pip {
-            Option::Some(id) => id
-            Option::None => { return }
+            Some(id) => id
+            None => { return }
         }
         let other = match event.other_of(id) {
-            Option::Some(other) => other
-            Option::None => { return }
+            Some(other) => other
+            None => { return }
         }
         let w = event.world
-        if w.has_tag(other, Tag::Mint) {
+        if w.has_tag(other, Mint) {
             catch(event, other)
-        } else if w.has_tag(other, Tag::Grumble) || w.has_tag(other, Tag::Wisp) {
+        } else if w.has_tag(other, Grumble) || w.has_tag(other, Wisp) {
             meet(event, id, other)
         }
     }
@@ -412,17 +412,17 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         knock = 0
         buffer = 0
         coyote = 0
-        phase = Phase::Playing
+        phase = Playing
         phase_ticks = 0
         show("Night 1")
         match pip {
-            Option::Some(id) => {
+            Some(id) => {
                 frame.kit.stop_emit(id)
                 phys.teleport(id, at(-2.0, 0.9))
             }
-            Option::None => {}
+            None => {}
         }
-        frame.kit.sound(Sfx::powerup)
+        frame.kit.sound(powerup)
     }
 
     action show(text: String) {
@@ -433,15 +433,15 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
     // Pip runs and jumps as the input says.
     action steer(frame: FixedFrame) {
         let id = match pip {
-            Option::Some(id) => id
-            Option::None => { return }
+            Some(id) => id
+            None => { return }
         }
         let w = frame.world
         let phys = frame.physics
         let input = frame.input
         let mut run = input.move_axes().x as F64
-        if input.held(Act::Left) { run -= 1.0 }
-        if input.held(Act::Right) { run += 1.0 }
+        if input.held(Left) { run -= 1.0 }
+        if input.held(Right) { run += 1.0 }
         run = clamp(run, -1.0, 1.0)
         if knock > 0 {
             knock -= 1
@@ -455,15 +455,15 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let grounded = w.on_floor(id)
         if grounded {
             if airborne {
-                frame.kit.burst(Particle::dust, behind(p.x as F64, (p.y as F64) - 0.9, 0.5), 8)
-                frame.kit.sound(Sfx::step)
+                frame.kit.burst(dust, behind(p.x as F64, (p.y as F64) - 0.9, 0.5), 8)
+                frame.kit.sound(step)
             }
             coyote = GRACE
         } else if coyote > 0 {
             coyote -= 1
         }
         airborne = !grounded
-        if input.pressed(Act::Jump) {
+        if input.pressed(Jump) {
             buffer = GRACE
         } else if buffer > 0 {
             buffer -= 1
@@ -472,11 +472,11 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             phys.jump(id, (JUMP - vy) as F32)
             buffer = 0
             coyote = 0
-            frame.kit.burst(Particle::dust, behind(p.x as F64, (p.y as F64) - 0.9, 0.5), 6)
-            frame.kit.sound(Sfx::jump)
+            frame.kit.burst(dust, behind(p.x as F64, (p.y as F64) - 0.9, 0.5), 6)
+            frame.kit.sound(jump)
         }
         // Letting go early cuts the jump short.
-        if input.released(Act::Jump) && vy > 2.5 {
+        if input.released(Jump) && vy > 2.5 {
             phys.jump(id, (-vy * 0.5) as F32)
         }
         // Pip faces the way it runs, and steps while it runs.
@@ -503,16 +503,16 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
                 continue
             }
             if age == shelf(night) - 120 {
-                frame.kit.emit(m.id, Particle::smoke)
+                frame.kit.emit(m.id, smoke)
                 frame.kit.sprite_frame(m.id, 5, false)
             }
             if age >= shelf(night) {
                 let p = w.position(m.id)
                 frame.kit.stop_emit(m.id)
                 w.despawn(m.id)
-                frame.kit.burst(Particle::smoke, p, 18)
+                frame.kit.burst(smoke, p, 18)
                 if foes.len() < foe_cap(night) {
-                    frame.kit.sound(Sfx::angry)
+                    frame.kit.sound(angry)
                     spawn_grumble(frame, p.x as F64, (p.y as F64) + 0.2)
                 }
             } else {
@@ -551,19 +551,19 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         }
         dropped += 1
         let mint = SHEET.frame(4).size(1.2, 1.2).layer(1)
-        let id = w.spawn(Bundle::sensor(Vec3F32::new(0.9f32, 1.1f32, 0.6f32)).at(at(x, y)).sprite(mint).tag(Tag::Mint))
+        let id = w.spawn(Bundle::sensor(Vec3F32::new(0.9f32, 1.1f32, 0.6f32)).at(at(x, y)).sprite(mint).tag(Mint))
         frame.kit.light(id, Vec3F32::new(0.55f32, 0.95f32, 0.8f32), 0.4, 2.5)
-        mints.push(Mint { id: id, born: frame.tick() })
-        frame.kit.burst(Particle::spark, at(x, y), 12)
-        frame.kit.beep(Wave::sine, 1320.0, 1760.0, 0.08)
+        mints.push({ id: id, born: frame.tick() })
+        frame.kit.burst(spark, at(x, y), 12)
+        frame.kit.beep(sine, 1320.0, 1760.0, 0.08)
     }
 
     action spawn_grumble(frame: FixedFrame, x: F64, y: F64) {
         let w = frame.world
         let dir = if w.random() < 0.5 { -1.0 } else { 1.0 }
         let grumble = SHEET.animate(6, 2, 6.0).size(1.9, 1.9)
-        let id = w.spawn(Bundle::character(Vec3F32::new(1.3f32, 1.3f32, 0.8f32)).at(at(x, y)).sprite(grumble).tag(Tag::Grumble))
-        foes.push(Foe { id: id, dir: dir, wisp: false, home: y, born: frame.tick() })
+        let id = w.spawn(Bundle::character(Vec3F32::new(1.3f32, 1.3f32, 0.8f32)).at(at(x, y)).sprite(grumble).tag(Grumble))
+        foes.push({ id: id, dir: dir, wisp: false, home: y, born: frame.tick() })
     }
 
     action spawn_wisp(frame: FixedFrame) {
@@ -571,11 +571,11 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let dir = if w.random() < 0.5 { -1.0 } else { 1.0 }
         let home = 5.5 + w.random() * 9.0
         let wisp = SHEET.animate(8, 2, 8.0).size(1.4, 1.4).layer(1).tint(Vec4F32::new(1.0f32, 1.0f32, 1.0f32, 0.9f32))
-        let id = w.spawn(Bundle::character(Vec3F32::new(0.9f32, 0.9f32, 0.6f32)).at(at(-dir * (EDGE - 1.0), home)).sprite(wisp).tag(Tag::Wisp))
+        let id = w.spawn(Bundle::character(Vec3F32::new(0.9f32, 0.9f32, 0.6f32)).at(at(-dir * (EDGE - 1.0), home)).sprite(wisp).tag(Wisp))
         frame.kit.light(id, Vec3F32::new(0.6f32, 0.7f32, 1.0f32), 0.5, 3.0)
-        foes.push(Foe { id: id, dir: dir, wisp: true, home: home, born: frame.tick() })
-        frame.kit.emit(id, Particle::fire)
-        frame.kit.sound(Sfx::zap)
+        foes.push({ id: id, dir: dir, wisp: true, home: home, born: frame.tick() })
+        frame.kit.emit(id, fire)
+        frame.kit.sound(zap)
     }
 
     // Foes `a` and `b` turn to walk the other way.
@@ -583,7 +583,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         let mut kept: List<Foe> = []
         for f in foes {
             let dir = if f.id == a || f.id == b { -f.dir } else { f.dir }
-            kept.push(Foe { id: f.id, dir: dir, wisp: f.wisp, home: f.home, born: f.born })
+            kept.push({ id: f.id, dir: dir, wisp: f.wisp, home: f.home, born: f.born })
         }
         foes = kept
     }
@@ -612,7 +612,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
                 let age = tick - f.born
                 if age > 720 {
                     frame.kit.stop_emit(f.id)
-                    frame.kit.burst(Particle::smoke, p, 14)
+                    frame.kit.burst(smoke, p, 14)
                     w.despawn(f.id)
                     continue
                 }
@@ -627,7 +627,7 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
                     phys.jump(f.id, 6.5)
                 }
             }
-            kept.push(Foe { id: f.id, dir: dir, wisp: f.wisp, home: f.home, born: f.born })
+            kept.push({ id: f.id, dir: dir, wisp: f.wisp, home: f.home, born: f.born })
         }
         foes = kept
     }
@@ -643,14 +643,14 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         chain_left = CHAIN
         points += worth(10, chain)
         gathered += 1
-        event.kit.burst(Particle::confetti, p, 22)
-        event.kit.sound(Sfx::coin)
-        event.kit.beep(Wave::triangle, 660.0 + 70.0 * (cap(chain, 8) as F64), 990.0 + 90.0 * (cap(chain, 8) as F64), 0.09)
+        event.kit.burst(confetti, p, 22)
+        event.kit.sound(coin)
+        event.kit.beep(triangle, 660.0 + 70.0 * (cap(chain, 8) as F64), 990.0 + 90.0 * (cap(chain, 8) as F64), 0.09)
         if gathered % NIGHT_MINTS == 0 {
             night += 1
             show("Night {night}")
-            event.kit.sound(Sfx::powerup)
-            event.kit.burst(Particle::confetti, at(0.0, 12.0), 60)
+            event.kit.sound(powerup)
+            event.kit.burst(confetti, at(0.0, 12.0), 60)
             if night >= 3 {
                 next_wisp = 45
             }
@@ -673,8 +673,8 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
             chain_left = CHAIN
             popped += 1
             points += worth(25, chain)
-            event.kit.burst(Particle::spark, it, 30)
-            event.kit.sound(Sfx::squeak)
+            event.kit.burst(spark, it, 30)
+            event.kit.sound(squeak)
             event.kit.shake(0.15, 0.2)
             return
         }
@@ -684,8 +684,8 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         lanterns -= 1
         chain = 0
         chain_left = 0
-        event.kit.sound(Sfx::hurt)
-        event.kit.burst(Particle::smoke, me, 20)
+        event.kit.sound(hurt)
+        event.kit.burst(smoke, me, 20)
         event.kit.shake(0.6, 0.4)
         event.kit.rumble(0.9, 0.5, 0.3)
         if lanterns <= 0 {
@@ -696,21 +696,21 @@ export system Night implements Startup + FixedUpdate + CollisionListener {
         knock = 14
         knock_dir = sign((me.x as F64) - (it.x as F64))
         phys.jump(id, (5.5 - vy) as F32)
-        event.kit.emit(id, Particle::spark)
+        event.kit.emit(id, spark)
     }
 
     // The last lantern goes out: the run ends.
     action dawn(event: CollisionEvent) {
-        phase = Phase::Over
+        phase = Over
         phase_ticks = 0
         banner_text = ""
         banner_left = 0
-        event.kit.sound(Sfx::lose)
+        event.kit.sound(lose)
         if points > top {
             top = points
             beat_top = true
-            event.kit.burst(Particle::confetti, at(0.0, 10.0), 80)
-            event.kit.sound(Sfx::win)
+            event.kit.burst(confetti, at(0.0, 10.0), 80)
+            event.kit.sound(win)
         }
     }
 }

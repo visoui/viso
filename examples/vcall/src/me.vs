@@ -18,15 +18,15 @@ component SwitchRow {
         Row {
             width: fill
             gap: 14dp
-            padding: EdgeInsets { start: 16dp, end: 14dp, top: 11dp, bottom: 11dp }
-            align: Align::center
+            padding: { start: 16dp, end: 14dp, top: 11dp, bottom: 11dp }
+            align: center
             Stack {
                 width: 30dp
                 height: 30dp
                 corner_radius: 8dp
                 background: tile
-                content_align: Alignment2D::center
-                Svg(icon) { width: 18dp; height: 18dp; tint: Option::Some(#ffffff) }
+                content_align: center
+                Svg(icon) { width: 18dp; height: 18dp; tint: #ffffff }
             }
             Column {
                 width: fill
@@ -77,41 +77,41 @@ export component MePage {
             background: theme.colors.surface
             Column {
                 width: fill
-                align: Align::center
+                align: center
                 Column {
                     width: fill
                     max_width: 640dp
                     gap: 14dp
-                    padding: EdgeInsets { start: 12dp, end: 12dp, bottom: 24dp }
+                    padding: { start: 12dp, end: 12dp, bottom: 24dp }
                     PaneHeader { title: tr("me.title") }
                     Row {
                         styles: [Pressable]
                         width: fill
                         gap: 16dp
-                        padding: EdgeInsets { start: 18dp, end: 14dp, top: 18dp, bottom: 18dp }
+                        padding: { start: 18dp, end: 14dp, top: 18dp, bottom: 18dp }
                         corner_radius: 12dp
                         background: theme.colors.background
-                        align: Align::center
+                        align: center
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::button
+                        cursor: pointer
+                        semantics.role: button
                         semantics.label: tr("me.profile")
                         on click { emit soon(tr("me.profile")) }
-                        Avatar { name: me; width: 64dp; height: 64dp; corner_radius: 10dp; tint: Option::Some(ACCENT) }
+                        Avatar { name: me; width: 64dp; height: 64dp; corner_radius: 10dp; tint: ACCENT }
                         Column {
                             width: fill
                             gap: 6dp
-                            Text(me) { font_size: 21sp; font_weight: FontWeight::semibold }
+                            Text(me) { font_size: 21sp; font_weight: semibold }
                             Text(tr("contacts.vid", vid: vid)) { font_size: 13sp; color: theme.colors.muted }
                             Row {
-                                padding: EdgeInsets { start: 9dp, end: 9dp, top: 3dp, bottom: 3dp }
+                                padding: { start: 9dp, end: 9dp, top: 3dp, bottom: 3dp }
                                 corner_radius: 11dp
-                                border: Border { width: 1dp, color: theme.colors.outline }
+                                border: { width: 1dp, color: theme.colors.outline }
                                 Text(tr("me.status")) { font_size: 12sp; color: theme.colors.muted }
                             }
                         }
-                        Svg(asset("icons/qr.svg")) { width: 18dp; height: 18dp; tint: Option::Some(theme.colors.muted) }
-                        Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
+                        Svg(asset("icons/qr.svg")) { width: 18dp; height: 18dp; tint: theme.colors.muted }
+                        Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: theme.colors.muted }
                     }
                     Group {
                         ListRow {
@@ -175,7 +175,7 @@ export component MePage {
                             font_size: 12sp
                             color: theme.colors.muted
                             soft_wrap: true
-                            margin: EdgeInsets { start: 60dp, end: 16dp, bottom: 10dp }
+                            margin: { start: 60dp, end: 16dp, bottom: 10dp }
                         }
                         Divider { inset: 60dp }
                         ListRow {

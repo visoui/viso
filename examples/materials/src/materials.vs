@@ -30,7 +30,7 @@ component Materials {
             // Drawn by nothing: the window's material shows through.
             Column {
                 width: 220dp
-                padding: EdgeInsets { start: 20dp, top: 44dp, end: 20dp, bottom: 20dp }
+                padding: { start: 20dp, top: 44dp, end: 20dp, bottom: 20dp }
                 gap: 12dp
                 Text("Materials") { font_size: 22sp }
                 Text("This sidebar is the window's own material: vibrancy on macOS, Mica on Windows 11, the theme's background elsewhere.") {
@@ -40,7 +40,7 @@ component Materials {
                 }
                 Row {
                     gap: 8dp
-                    align: Align::center
+                    align: center
                     Toggle { bind checked <=> moving; semantics.label: "Moving picture" }
                     Text("Moving picture") { font_size: 13sp }
                 }
@@ -57,8 +57,8 @@ component Materials {
                         height: fill
                         background: [
                             #0a1030,
-                            Fill::radial { x: 0.3, y: 0.35, colors: [#f040a0, #f040a000] },
-                            Fill::radial { x: 0.7, y: 0.6, colors: [#20b0f0, #20b0f000] },
+                            radial { x: 0.3, y: 0.35, colors: [#f040a0, #f040a000] },
+                            radial { x: 0.7, y: 0.6, colors: [#20b0f0, #20b0f000] },
                         ]
                     }
                 }
@@ -66,8 +66,8 @@ component Materials {
                     width: fill
                     height: fill
                     padding: 28dp
-                    columns: [Track::fr(1.0), Track::fr(1.0), Track::fr(1.0)]
-                    rows: [Track::fr(1.0), Track::fr(1.0)]
+                    columns: [fr(1.0), fr(1.0), fr(1.0)]
+                    rows: [fr(1.0), fr(1.0)]
                     column_gap: 24dp
                     row_gap: 24dp
 
@@ -80,25 +80,25 @@ component Materials {
                         corner_radius: 16dp
                         background: [
                             #6b4426,
-                            Fill::linear { colors: [#ffffff26, #00000033] },
+                            linear { colors: [#ffffff26, #00000033] },
                         ]
-                        border: Border { width: 1dp, color: #2e1a0c }
+                        border: { width: 1dp, color: #2e1a0c }
                         shadow: [
-                            Shadow { y: 8dp, blur: 18dp, color: #00000080 },
-                            Shadow { y: 1dp, blur: 0dp, color: #ffffff38, inset: true },
-                            Shadow { blur: 14dp, spread: -4dp, color: #00000066, inset: true },
+                            { y: 8dp, blur: 18dp, color: #00000080 },
+                            { y: 1dp, blur: 0dp, color: #ffffff38, inset: true },
+                            { blur: 14dp, spread: -4dp, color: #00000066, inset: true },
                         ]
                         Text("Skeuomorphism") {
                             color: #f3dfc4
                             font_size: 17sp
-                            text_shadow: TextShadow { y: -1dp, blur: 0dp, color: #00000099 }
+                            text_shadow: { y: -1dp, blur: 0dp, color: #00000099 }
                         }
                         Column {
                             width: fill
                             height: fill
-                            margin: EdgeInsets { top: 12dp }
+                            margin: { top: 12dp }
                             corner_radius: 10dp
-                            border: Border { width: 1dp, color: #e8c89a55 }
+                            border: { width: 1dp, color: #e8c89a55 }
                         }
                     }
 
@@ -112,35 +112,35 @@ component Materials {
                         corner_radius: 16dp
                         background: [
                             #d9dce1,
-                            Fill::linear { colors: [#f6f7f9, #c3c7ce] },
+                            linear { colors: [#f6f7f9, #c3c7ce] },
                         ]
-                        shadow: Shadow { y: 6dp, blur: 16dp, color: #00000059 }
+                        shadow: { y: 6dp, blur: 16dp, color: #00000059 }
                         Text("Aqua") {
                             color: #2b2f36
                             font_size: 17sp
-                            text_shadow: TextShadow { y: 1dp, blur: 0dp, color: #ffffffcc }
+                            text_shadow: { y: 1dp, blur: 0dp, color: #ffffffcc }
                         }
                         Row {
                             width: fill
                             height: 40dp
                             corner_radius: 20dp
-                            justify: Justify::center
-                            align: Align::center
+                            justify: center
+                            align: center
                             background: [
                                 #1666d8,
-                                Fill::linear { colors: [#6fb0ff, #1666d8, #0a4cb0], stops: [0.0, 0.55, 1.0] },
-                                Fill::linear {
+                                linear { colors: [#6fb0ff, #1666d8, #0a4cb0], stops: [0.0, 0.55, 1.0] },
+                                linear {
                                     colors: [#ffffffd9, #ffffff26],
-                                    inset: EdgeInsets { top: 2dp, start: 10dp, end: 10dp, bottom: 20dp },
+                                    inset: { top: 2dp, start: 10dp, end: 10dp, bottom: 20dp },
                                 },
-                                Fill::radial { x: 0.5, y: 1.0, colors: [#8fd0ff99, #8fd0ff00] },
+                                radial { x: 0.5, y: 1.0, colors: [#8fd0ff99, #8fd0ff00] },
                             ]
-                            border: Border { width: 1dp, color: #0a3d8c }
-                            shadow: Shadow { y: 3dp, blur: 6dp, color: #0a4cb080 }
+                            border: { width: 1dp, color: #0a3d8c }
+                            shadow: { y: 3dp, blur: 6dp, color: #0a4cb080 }
                             Text("Continue") {
                                 color: #ffffff
                                 font_size: 14sp
-                                text_shadow: TextShadow { y: 1dp, blur: 1dp, color: #00000066 }
+                                text_shadow: { y: 1dp, blur: 1dp, color: #00000066 }
                             }
                         }
                     }
@@ -152,7 +152,7 @@ component Materials {
                         height: fill
                         padding: 18dp
                         corner_radius: 16dp
-                        backdrop: Option::Some(Backdrop { blur: 24dp, saturation: 1.0, tint: #00000000 })
+                        backdrop: { blur: 24dp, saturation: 1.0, tint: #00000000 }
                         Text("Background blur") { color: #ffffff; font_size: 17sp }
                     }
 
@@ -163,9 +163,9 @@ component Materials {
                         height: fill
                         padding: 18dp
                         corner_radius: 16dp
-                        backdrop: Option::Some(Backdrop { blur: 16dp, saturation: 1.8, tint: #ffffff2e, noise: 0.04 })
-                        border: Border { width: 1dp, color: #ffffff66 }
-                        shadow: Shadow { y: 10dp, blur: 28dp, color: #0000004d }
+                        backdrop: { blur: 16dp, saturation: 1.8, tint: #ffffff2e, noise: 0.04 }
+                        border: { width: 1dp, color: #ffffff66 }
+                        shadow: { y: 10dp, blur: 28dp, color: #0000004d }
                         Text("Glassmorphism") { color: #ffffff; font_size: 17sp }
                     }
 
@@ -176,14 +176,14 @@ component Materials {
                         height: fill
                         padding: 18dp
                         corner_radius: 8dp
-                        backdrop: Option::Some(Backdrop {
+                        backdrop: {
                             blur: 30dp,
                             saturation: 1.25,
                             tint: #f3f3f38c,
                             luminosity: 0.65,
                             noise: 0.02,
-                        })
-                        border: Border { width: 1dp, color: #ffffff40 }
+                        }
+                        border: { width: 1dp, color: #ffffff40 }
                         Text("Acrylic") { color: #1b1b1b; font_size: 17sp }
                     }
 
@@ -199,25 +199,25 @@ component Materials {
                             height: fill
                             padding: 18dp
                             corner_radius: 24dp
-                            backdrop: Option::Some(Backdrop { interactive: true, ..Backdrop::regular() })
+                            backdrop: { interactive: true, ..regular() }
                             Text("Liquid glass") { font_size: 17sp }
                         }
                         Row {
                             gap: 4dp
                             glass_merge: 16dp
-                            justify: Justify::center
+                            justify: center
                             width: fill
                             BlurView {
                                 width: 56dp; height: 36dp; corner_radius: 18dp
-                                backdrop: Option::Some(Backdrop { interactive: true, ..Backdrop::clear() })
+                                backdrop: { interactive: true, ..clear() }
                             }
                             BlurView {
                                 width: 56dp; height: 36dp; corner_radius: 18dp
-                                backdrop: Option::Some(Backdrop { interactive: true, ..Backdrop::clear() })
+                                backdrop: { interactive: true, ..clear() }
                             }
                             BlurView {
                                 width: 56dp; height: 36dp; corner_radius: 18dp
-                                backdrop: Option::Some(Backdrop { interactive: true, ..Backdrop::clear() })
+                                backdrop: { interactive: true, ..clear() }
                             }
                         }
                     }

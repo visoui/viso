@@ -13,9 +13,9 @@ record Profile {
 
 fn person(id: I64) -> Profile {
     match id {
-        1 => Profile { name: "Ada Lovelace", city: "London", posts: 42 }
-        2 => Profile { name: "Grace Hopper", city: "New York", posts: 17 }
-        _ => Profile { name: "Alan Turing", city: "Manchester", posts: 8 }
+        1 => { name: "Ada Lovelace", city: "London", posts: 42 }
+        2 => { name: "Grace Hopper", city: "New York", posts: 17 }
+        _ => { name: "Alan Turing", city: "Manchester", posts: 8 }
     }
 }
 
@@ -41,14 +41,14 @@ export component ResourcesPage {
 
     view {
         Page {
-            page: Route::resources
+            page: resources
             Sample {
                 title: "A profile by its key"
                 caption: "A resource loads by its key and is a value of five states: idle, loading, ready, error, and reloading, which keeps the last value while the next loads. A match shows each. Pick a person; come back to one and the cached answer shows at once."
                 Wrap {
                     gap: 12dp
                     row_gap: 12dp
-                    align: Align::center
+                    align: center
                     SegmentedControl {
                         width: 300dp
                         max_width: 100%
@@ -74,7 +74,7 @@ export component ResourcesPage {
                             Wrap {
                                 gap: 10dp
                                 row_gap: 10dp
-                                align: Align::center
+                                align: center
                                 Spinner { label: "Loading" }
                                 Text("Loading…") { color: theme.colors.muted }
                             }
@@ -83,11 +83,11 @@ export component ResourcesPage {
                             Wrap {
                                 gap: 14dp
                                 row_gap: 14dp
-                                align: Align::center
+                                align: center
                                 Avatar { name: p.name }
                                 Column {
                                     gap: 2dp
-                                    Text(p.name) { font_size: 17sp; font_weight: FontWeight::bold }
+                                    Text(p.name) { font_size: 17sp; font_weight: bold }
                                     Text("{p.city} · {p.posts} posts") { color: theme.colors.muted }
                                 }
                             }
@@ -95,7 +95,7 @@ export component ResourcesPage {
                         ResourceState::error(why) => {
                             Column {
                                 gap: 8dp
-                                Text(why) { color: theme.colors.error; font_weight: FontWeight::semibold }
+                                Text(why) { color: theme.colors.error; font_weight: semibold }
                                 Button("Try again") { styles: [Filled]; on click { attempt += 1 } }
                             }
                         }
@@ -103,10 +103,10 @@ export component ResourcesPage {
                             Wrap {
                                 gap: 14dp
                                 row_gap: 14dp
-                                align: Align::center
+                                align: center
                                 opacity: 0.5
                                 Avatar { name: p.name }
-                                Text(p.name) { font_size: 17sp; font_weight: FontWeight::bold }
+                                Text(p.name) { font_size: 17sp; font_weight: bold }
                                 Spinner { label: "Refreshing" }
                             }
                         }

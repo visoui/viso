@@ -38,8 +38,8 @@ export system Isle implements Startup {
                 .terrain(LAND)
                 .tree(at(8.0, ground(8.0, -6.0), -6.0), 9.0f32, 3)
                 .tree(at(-14.0, ground(-14.0, 10.0), 10.0), 11.0f32, 8)
-                .scatter(Prefab::tree, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 60, 12, 140.0f32)
-                .scatter(Prefab::rock, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 40, 4, 120.0f32)
+                .scatter(tree, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 60, 12, 140.0f32)
+                .scatter(rock, at(0.0, 0.0, 0.0), at(100.0, 0.0, 100.0), 40, 4, 120.0f32)
         )
         // The sea fills every hollow below its level: the pond, and the
         // ocean around the island.

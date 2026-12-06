@@ -14,7 +14,7 @@ export enum Category {
 }
 
 export fn categories() -> List<Category> {
-    [Category::controls, Category::layout, Category::overlays, Category::content, Category::motion, Category::access]
+    [controls, layout, overlays, content, motion, access]
 }
 
 export fn category_title(c: Category) -> String {
@@ -42,12 +42,12 @@ export fn category_icon(c: Category) -> SvgAsset {
 // The pages of category `c`, in the order the sidebar lists them.
 export fn pages_of(c: Category) -> List<Route> {
     match c {
-        Category::controls => [Route::buttons, Route::toggles, Route::chips, Route::sliders, Route::choices, Route::text_fields, Route::color_picking, Route::dates, Route::forms]
-        Category::layout => [Route::flex, Route::wrap_grid, Route::stack, Route::scroll, Route::virtual_list, Route::lazy_grid, Route::pager, Route::splitter, Route::adaptive, Route::tabs, Route::dock, Route::data_grid, Route::file_tree, Route::viewer, Route::gestures, Route::drag_drop]
-        Category::overlays => [Route::menus, Route::dialogs, Route::notices, Route::windows]
-        Category::content => [Route::typography, Route::rich_text, Route::documents, Route::images, Route::icons, Route::avatars, Route::progress, Route::video, Route::shader, Route::materials]
-        Category::motion => [Route::transitions, Route::animations, Route::reduced_motion, Route::state, Route::tasks, Route::resources, Route::persistence, Route::i18n, Route::theme, Route::environment]
-        Category::access => [Route::semantics, Route::focus]
+        Category::controls => [buttons, toggles, chips, sliders, choices, text_fields, color_picking, dates, forms]
+        Category::layout => [flex, wrap_grid, stack, scroll, virtual_list, lazy_grid, pager, splitter, adaptive, tabs, dock, data_grid, file_tree, viewer, gestures, drag_drop]
+        Category::overlays => [menus, dialogs, notices, windows]
+        Category::content => [typography, rich_text, documents, images, icons, avatars, progress, video, Route::shader, materials]
+        Category::motion => [transitions, animations, reduced_motion, state, tasks, resources, persistence, i18n, Route::theme, environment]
+        Category::access => [semantics, focus]
     }
 }
 
@@ -62,58 +62,58 @@ export fn all_pages() -> List<Route> {
 
 export fn category(page: Route) -> Category {
     match page {
-        Route::home => Category::controls
-        Route::buttons => Category::controls
-        Route::toggles => Category::controls
-        Route::chips => Category::controls
-        Route::sliders => Category::controls
-        Route::choices => Category::controls
-        Route::text_fields => Category::controls
-        Route::color_picking => Category::controls
-        Route::dates => Category::controls
-        Route::forms => Category::controls
-        Route::flex => Category::layout
-        Route::wrap_grid => Category::layout
-        Route::stack => Category::layout
-        Route::scroll => Category::layout
-        Route::virtual_list => Category::layout
-        Route::lazy_grid => Category::layout
-        Route::pager => Category::layout
-        Route::splitter => Category::layout
-        Route::adaptive => Category::layout
-        Route::tabs => Category::layout
-        Route::dock => Category::layout
-        Route::data_grid => Category::layout
-        Route::file_tree => Category::layout
-        Route::viewer => Category::layout
-        Route::gestures => Category::layout
-        Route::drag_drop => Category::layout
-        Route::menus => Category::overlays
-        Route::dialogs => Category::overlays
-        Route::notices => Category::overlays
-        Route::windows => Category::overlays
-        Route::typography => Category::content
-        Route::rich_text => Category::content
-        Route::documents => Category::content
-        Route::images => Category::content
-        Route::icons => Category::content
-        Route::avatars => Category::content
-        Route::progress => Category::content
-        Route::video => Category::content
-        Route::shader => Category::content
-        Route::materials => Category::content
-        Route::transitions => Category::motion
-        Route::animations => Category::motion
-        Route::reduced_motion => Category::motion
-        Route::state => Category::motion
-        Route::tasks => Category::motion
-        Route::resources => Category::motion
-        Route::persistence => Category::motion
-        Route::i18n => Category::motion
-        Route::theme => Category::motion
-        Route::environment => Category::motion
-        Route::semantics => Category::access
-        Route::focus => Category::access
+        Route::home => controls
+        Route::buttons => controls
+        Route::toggles => controls
+        Route::chips => controls
+        Route::sliders => controls
+        Route::choices => controls
+        Route::text_fields => controls
+        Route::color_picking => controls
+        Route::dates => controls
+        Route::forms => controls
+        Route::flex => layout
+        Route::wrap_grid => layout
+        Route::stack => layout
+        Route::scroll => layout
+        Route::virtual_list => layout
+        Route::lazy_grid => layout
+        Route::pager => layout
+        Route::splitter => layout
+        Route::adaptive => layout
+        Route::tabs => layout
+        Route::dock => layout
+        Route::data_grid => layout
+        Route::file_tree => layout
+        Route::viewer => layout
+        Route::gestures => layout
+        Route::drag_drop => layout
+        Route::menus => overlays
+        Route::dialogs => overlays
+        Route::notices => overlays
+        Route::windows => overlays
+        Route::typography => content
+        Route::rich_text => content
+        Route::documents => content
+        Route::images => content
+        Route::icons => content
+        Route::avatars => content
+        Route::progress => content
+        Route::video => content
+        Route::shader => content
+        Route::materials => content
+        Route::transitions => motion
+        Route::animations => motion
+        Route::reduced_motion => motion
+        Route::state => motion
+        Route::tasks => motion
+        Route::resources => motion
+        Route::persistence => motion
+        Route::i18n => motion
+        Route::theme => motion
+        Route::environment => motion
+        Route::semantics => access
+        Route::focus => access
     }
 }
 

@@ -13,9 +13,9 @@ record Item {
 
 fn basket() -> List<Item> {
     [
-        Item { name: "Coffee beans", price: 14, count: 1 },
-        Item { name: "Oat milk", price: 3, count: 2 },
-        Item { name: "Croissant", price: 2, count: 4 },
+        { name: "Coffee beans", price: 14, count: 1 },
+        { name: "Oat milk", price: 3, count: 2 },
+        { name: "Croissant", price: 2, count: 4 },
     ]
 }
 
@@ -54,7 +54,7 @@ export component StatePage {
         for item in items {
             if item.name == name {
                 let next = if item.count + by < 0 { 0 } else { item.count + by }
-                out.push(Item { name: item.name, price: item.price, count: next })
+                out.push({ name: item.name, price: item.price, count: next })
             } else {
                 out.push(item)
             }
@@ -64,16 +64,16 @@ export component StatePage {
 
     view {
         Page {
-            page: Route::state
+            page: state
             Sample {
                 title: "State and computed"
                 caption: "A state is a cell the view owns; a computed reads states and re-evaluates only when one it read changes. Each binding that reads them updates, nothing else does."
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     Button("−") { styles: [Outlined]; semantics.label: "Decrease"; on click { count -= 1 } }
-                    Text("{count}") { font_size: 28sp; font_weight: FontWeight::bold; width: 70dp; align: TextAlign::center }
+                    Text("{count}") { font_size: 28sp; font_weight: bold; width: 70dp; align: center }
                     Button("+") { styles: [Filled]; semantics.label: "Increase"; on click { count += 1 } }
                     Readout { label: "doubled"; value: "{doubled}" }
                     Readout { label: "parity"; value: parity }
@@ -96,7 +96,7 @@ export component StatePage {
                         Text("Change the count above.") { font_size: 13sp; color: theme.colors.muted }
                     }
                     for line in log key line {
-                        Text(line) { font_size: 13sp; font_family: FontFamily::monospace }
+                        Text(line) { font_size: 13sp; font_family: monospace }
                     }
                 }
             }
@@ -110,14 +110,14 @@ export component StatePage {
                         Row {
                             width: fill
                             gap: 10dp
-                            align: Align::center
-                            padding: EdgeInsets { start: 12dp, end: 8dp, top: 6dp, bottom: 6dp }
+                            align: center
+                            padding: { start: 12dp, end: 8dp, top: 6dp, bottom: 6dp }
                             corner_radius: 10dp
                             background: theme.colors.background
                             Text(item.name) { width: fill }
                             Text("${item.price}") { width: 50dp; color: theme.colors.muted }
                             Button("−") { styles: [Outlined]; semantics.label: "One fewer " + item.name; on click { bump(item.name, -1) } }
-                            Text("{item.count}") { width: 30dp; align: TextAlign::center }
+                            Text("{item.count}") { width: 30dp; align: center }
                             Button("+") { styles: [Outlined]; semantics.label: "One more " + item.name; on click { bump(item.name, 1) } }
                         }
                     }
@@ -125,7 +125,7 @@ export component StatePage {
                 Wrap {
                     gap: 10dp
                     row_gap: 10dp
-                    align: Align::center
+                    align: center
                     TextInput { width: 160dp; styles: [Field]; placeholder: "Coupon"; semantics.label: "Coupon"; bind value <=> coupon }
                     Readout { label: "subtotal"; value: "${subtotal}" }
                     Readout { label: "discount"; value: "${discount}" }

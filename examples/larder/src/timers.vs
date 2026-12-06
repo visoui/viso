@@ -55,11 +55,11 @@ component TimerCard {
             Row {
                 width: fill
                 gap: 16dp
-                align: Align::center
+                align: center
                 Stack {
                     width: 96dp
                     height: 96dp
-                    content_align: Alignment2D::center
+                    content_align: center
                     ShaderView {
                         width: fill
                         height: fill
@@ -77,19 +77,19 @@ component TimerCard {
                     }
                     Text(clock_text(timer.left)) {
                         font_size: 18sp
-                        font_weight: FontWeight::semibold
-                        semantics.live: LiveRegion::off
+                        font_weight: semibold
+                        semantics.live: off
                     }
                 }
                 Column {
                     width: fill
                     gap: 6dp
                     Text(timer.label) {
-                        font_weight: FontWeight::semibold
+                        font_weight: semibold
                         soft_wrap: true
                         width: fill
-                        max_lines: Option::Some(2)
-                        overflow: TextOverflow::ellipsis
+                        max_lines: 2
+                        overflow: ellipsis
                     }
                     Text(if finished { tr("timers.done") } else if timer.running {
                         tr("timers.running")
@@ -98,7 +98,7 @@ component TimerCard {
                     }) {
                         font_size: 13sp
                         color: if finished { theme.colors.error } else { theme.colors.muted }
-                        semantics.live: LiveRegion::polite
+                        semantics.live: polite
                     }
                     Row {
                         gap: 8dp
@@ -130,7 +130,7 @@ component NewTimer {
             Row {
                 width: fill
                 gap: 8dp
-                align: Align::center
+                align: center
                 TextInput {
                     styles: [Field]
                     width: fill
@@ -141,8 +141,8 @@ component NewTimer {
                 NumberField {
                     styles: [NumberWell]
                     width: 96dp
-                    min: Option::Some(1.0)
-                    max: Option::Some(240.0)
+                    min: Some(1.0)
+                    max: Some(240.0)
                     step: 1.0
                     semantics.label: tr("timers.minutes")
                     bind value <=> minutes
@@ -200,7 +200,7 @@ export component Timers {
             Column {
                 width: fill
                 gap: 16dp
-                padding: EdgeInsets { bottom: 32dp }
+                padding: { bottom: 32dp }
                 PageHeader {
                     title: tr("timers.title")
                     subtitle: tr("timers.count", count: running)
@@ -214,7 +214,7 @@ export component Timers {
                 } else {
                     Grid {
                         width: fill
-                        columns: if wide { [Track::fr(1.0), Track::fr(1.0)] } else { [Track::fr(1.0)] }
+                        columns: if wide { [fr(1.0), fr(1.0)] } else { [fr(1.0)] }
                         column_gap: 16dp
                         row_gap: 16dp
                         for timer in timers key timer.id {

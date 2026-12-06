@@ -14,9 +14,9 @@ component Rating {
         Row {
             gap: 4dp
             focusable: true
-            semantics.role: Role::slider
+            semantics.role: slider
             semantics.label: "Rating"
-            semantics.value: Option::Some("{value} of 5 stars")
+            semantics.value: "{value} of 5 stars"
             on key_down(e) {
                 match e.key {
                     Key::arrow_right => { if value < 5 { emit changed(value + 1) } }
@@ -29,7 +29,7 @@ component Rating {
                 Svg(asset("icons/star.svg")) {
                     width: 26dp
                     height: 26dp
-                    tint: Option::Some(if n <= value { #f59f00 } else { theme.colors.outline })
+                    tint: if n <= value { #f59f00 } else { theme.colors.outline }
                     semantics.hidden: true
                     on click { emit changed(n) }
                 }
@@ -45,14 +45,14 @@ export component SemanticsPage {
 
     view {
         Page {
-            page: Route::semantics
+            page: semantics
             Sample {
                 title: "Roles, names and values"
                 caption: "Widgets project their role, state and value; a custom control sets them: this rating is one slider named Rating whose value reads three of five stars, and the arrow keys adjust it. Its star shapes are hidden from the tree."
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
+                    align: center
                     Rating { value: stars; on changed(e) { stars = e.value } }
                     Readout { label: "value"; value: "{stars} of 5 stars" }
                 }
@@ -63,21 +63,21 @@ export component SemanticsPage {
                 Row {
                     width: fill
                     gap: 12dp
-                    align: Align::center
+                    align: center
                     padding: 12dp
                     corner_radius: 12dp
                     background: theme.colors.background
                     focusable: true
-                    cursor: Cursor::pointer
-                    semantics.role: Role::link
+                    cursor: pointer
+                    semantics.role: link
                     semantics.merge: true
                     semantics.hint: "Opens the article"
                     on click {}
-                    Svg(asset("icons/star.svg")) { width: 22dp; height: 22dp; tint: Option::Some(theme.colors.primary); semantics.hidden: true }
+                    Svg(asset("icons/star.svg")) { width: 22dp; height: 22dp; tint: theme.colors.primary; semantics.hidden: true }
                     Column {
                         width: fill
                         gap: 2dp
-                        Text("Retained mode, explained") { font_weight: FontWeight::semibold }
+                        Text("Retained mode, explained") { font_weight: semibold }
                         Text("5 min read · Viso blog") { font_size: 12sp; color: theme.colors.muted }
                     }
                 }
@@ -88,9 +88,9 @@ export component SemanticsPage {
                 Wrap {
                     gap: 12dp
                     row_gap: 12dp
-                    align: Align::center
+                    align: center
                     Button("Save") { styles: [Filled]; on click { saved += 1; status = "Saved {saved} time" + if saved == 1 { "" } else { "s" } + "." } }
-                    Text(status) { semantics.live: LiveRegion::polite; color: theme.colors.muted }
+                    Text(status) { semantics.live: polite; color: theme.colors.muted }
                 }
             }
             Sample {
@@ -98,7 +98,7 @@ export component SemanticsPage {
                 caption: "semantics.role: Role::heading with a heading_level lets a reader jump between sections: every page here has a level 1 title and level 2 sample titles."
                 Column {
                     gap: 4dp
-                    Text("Level 1") { font_size: 22sp; font_weight: FontWeight::bold; semantics.role: Role::heading; semantics.heading_level: 3 }
+                    Text("Level 1") { font_size: 22sp; font_weight: bold; semantics.role: heading; semantics.heading_level: 3 }
                     Text("Headings are announced with their level and listed by the screen reader's rotor or elements list.") { width: fill; soft_wrap: true; color: theme.colors.muted }
                 }
             }

@@ -6,7 +6,7 @@ export system Player implements FixedUpdate {
     @probe state jumps = 0
 
     action fixed_update(frame: FixedFrame) {
-        if frame.input.pressed(InputAction::jump) {
+        if frame.input.pressed(jump) {
             jumps += 1
         }
     }

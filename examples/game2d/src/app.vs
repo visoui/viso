@@ -65,11 +65,11 @@ component Lantern {
                 height: 18dp
                 corner_radius: 5dp
                 background: if lit { AMBER } else { #2a2d40 }
-                border: Border { width: 1dp, color: if lit { #fff0c0 } else { #4a4d63 } }
+                border: { width: 1dp, color: if lit { #fff0c0 } else { #4a4d63 } }
                 shadow: if lit {
-                    Shadow { blur: 10dp, color: #ffc86199 }
+                    { blur: 10dp, color: #ffc86199 }
                 } else {
-                    Shadow { blur: 0dp, color: #00000000 }
+                    { blur: 0dp, color: #00000000 }
                 }
             }
         }
@@ -86,7 +86,7 @@ component Counter {
         Row {
             align: center
             gap: 8dp
-            padding: EdgeInsets { start: 12dp, end: 12dp, top: 6dp, bottom: 6dp }
+            padding: { start: 12dp, end: 12dp, top: 6dp, bottom: 6dp }
             corner_radius: 12dp
             background: INK
             Text(label) { font_size: 12sp; font_weight: semibold; color: #8d93b8 }
@@ -101,11 +101,11 @@ component Card {
         Column {
             align: center
             gap: 12dp
-            padding: EdgeInsets { start: 40dp, end: 40dp, top: 28dp, bottom: 28dp }
+            padding: { start: 40dp, end: 40dp, top: 28dp, bottom: 28dp }
             corner_radius: 22dp
             background: INK
-            border: Border { width: 1dp, color: #ffffff1f }
-            shadow: Shadow { y: 6dp, blur: 30dp, color: #00000080 }
+            border: { width: 1dp, color: #ffffff1f }
+            shadow: { y: 6dp, blur: 30dp, color: #00000080 }
             slot
         }
     }
@@ -125,7 +125,7 @@ component Control {
                 font_size: 14sp
                 font_weight: semibold
                 color: MINT
-                align: TextAlign::end
+                align: end
             }
             Text(does) { width: 220dp; font_size: 14sp; color: PALE }
         }
@@ -155,15 +155,15 @@ export component Moonmint {
 
             // Esc or P pauses a run and resumes it.
             KeyShortcut {
-                chord: KeyChord { key: Key::escape }
-                scope: ShortcutScope::window
+                chord: { key: escape }
+                scope: window
                 on triggered {
                     if game.is_paused() { game.resume() } else if game.playing() { game.pause() }
                 }
             }
             KeyShortcut {
-                chord: KeyChord { key: Key::char('p') }
-                scope: ShortcutScope::window
+                chord: { key: char('p') }
+                scope: window
                 on triggered {
                     if game.is_paused() { game.resume() } else if game.playing() { game.pause() }
                 }
@@ -172,7 +172,7 @@ export component Moonmint {
             // The HUD.
             Row {
                 width: fill
-                stack.align: Alignment2D::top
+                stack.align: top
                 padding: 14dp
                 gap: 10dp
                 align: center
@@ -183,7 +183,7 @@ export component Moonmint {
                 Row { width: fill }
                 Row {
                     gap: 6dp
-                    padding: EdgeInsets { start: 12dp, end: 12dp, top: 5dp, bottom: 5dp }
+                    padding: { start: 12dp, end: 12dp, top: 5dp, bottom: 5dp }
                     corner_radius: 12dp
                     background: INK
                     Lantern { lit: game.lives() >= 1 }
@@ -197,8 +197,8 @@ export component Moonmint {
 
             if game.banner() != "" {
                 Text(game.banner()) {
-                    stack.align: Alignment2D::top
-                    margin: EdgeInsets { top: 84dp }
+                    stack.align: top
+                    margin: { top: 84dp }
                     font_size: 30sp
                     font_weight: heavy
                     color: MINT
@@ -207,7 +207,7 @@ export component Moonmint {
 
             if game.on_title() {
                 Card {
-                    stack.align: Alignment2D::center
+                    stack.align: center
                     Text("MOONMINT") { font_size: 60sp; font_weight: heavy; color: MINT }
                     Text("Each night the moon sheds mints over Bramble Hollow.") {
                         font_size: 15sp
@@ -216,7 +216,7 @@ export component Moonmint {
                     Text("Catch them before they sour into Grumbles.") { font_size: 15sp; color: PALE }
                     Column {
                         gap: 6dp
-                        margin: EdgeInsets { top: 8dp, bottom: 8dp }
+                        margin: { top: 8dp, bottom: 8dp }
                         Control { keys: "A D  /  arrows"; does: "run" }
                         Control { keys: "Space  /  W  /  Up"; does: "jump, hold to jump higher" }
                         Control { keys: "land on a Grumble"; does: "pop it for a bonus" }
@@ -228,7 +228,7 @@ export component Moonmint {
 
             if game.is_over() {
                 Card {
-                    stack.align: Alignment2D::center
+                    stack.align: center
                     Text("DAWN BREAKS") { font_size: 44sp; font_weight: heavy; color: AMBER }
                     Text(game.summary()) {
                         font_size: 15sp
@@ -248,7 +248,7 @@ export component Moonmint {
 
             if game.is_paused() {
                 Card {
-                    stack.align: Alignment2D::center
+                    stack.align: center
                     Text("PAUSED") { font_size: 40sp; font_weight: heavy; color: PALE }
                     Text("Press Esc to go on") { font_size: 15sp; color: #8d93b8 }
                 }

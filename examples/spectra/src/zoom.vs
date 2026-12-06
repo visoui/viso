@@ -56,15 +56,15 @@ component Galaxy {
             corner_radius: 28dp
             background: [
                 #03040b,
-                Fill::radial { x: 0.3, y: 0.35, colors: [#4b1d7a66, #4b1d7a00], stops: [0.0, 0.55] },
-                Fill::radial { x: 0.72, y: 0.66, colors: [#103d7a66, #103d7a00], stops: [0.0, 0.5] },
+                radial { x: 0.3, y: 0.35, colors: [#4b1d7a66, #4b1d7a00], stops: [0.0, 0.55] },
+                radial { x: 0.72, y: 0.66, colors: [#103d7a66, #103d7a00], stops: [0.0, 0.5] },
             ]
             Absolute {
                 width: fill
                 height: fill
                 opacity: if shown { 1.0 } else { 0.0 }
-                transition.opacity: Transition { duration: 420ms }
-                background: Fill::radial { colors: [#ffb46a40, #ff6a9a18, #00000000], stops: [0.0, 0.25, 0.6] }
+                transition.opacity: { duration: 420ms }
+                background: radial { colors: [#ffb46a40, #ff6a9a18, #00000000], stops: [0.0, 0.25, 0.6] }
                 for d in galaxy() key d.id {
                     Column { absolute.start: (d.x - d.r) * 1dp; absolute.top: (d.y - d.r) * 1dp; width: d.r * 2dp; height: d.r * 2dp; corner_radius: 50%; background: star(d.tone) }
                 }
@@ -74,7 +74,7 @@ component Galaxy {
                     width: 180dp
                     height: 180dp
                     corner_radius: 50%
-                    background: Fill::radial { colors: [#fff6e6, #ffd08a, #ff8a5c70, #ff5c8a00], stops: [0.0, 0.1, 0.3, 0.7] }
+                    background: radial { colors: [#fff6e6, #ffd08a, #ff8a5c70, #ff5c8a00], stops: [0.0, 0.1, 0.3, 0.7] }
                 }
                 Text("THE SPECTRA GALAXY") { absolute.start: 36dp; absolute.top: 30dp; font_size: 15sp; color: #e8ecff }
                 Text("Two arms, four hundred stars, one of them ours.") { absolute.start: 36dp; absolute.top: 54dp; font_size: 11sp; color: #8f9bc4 }
@@ -92,7 +92,7 @@ component System {
             width: 900dp
             height: 680dp
             opacity: if shown { 1.0 } else { 0.0 }
-            transition.opacity: Transition { duration: 420ms }
+            transition.opacity: { duration: 420ms }
             // Orbits round the sun.
             for (i, r) in orbits().enumerate() key i {
                 Column {
@@ -101,7 +101,7 @@ component System {
                     width: r * 2dp
                     height: r * 2dp
                     corner_radius: 50%
-                    border: Border { width: 1dp, color: if i == 2 { #8ab4ff90 } else { #ffffff24 } }
+                    border: { width: 1dp, color: if i == 2 { #8ab4ff90 } else { #ffffff24 } }
                 }
             }
             for d in belt() key d.id {
@@ -113,10 +113,10 @@ component System {
                 width: 160dp
                 height: 160dp
                 corner_radius: 50%
-                background: Fill::radial { x: 0.45, y: 0.42, colors: [#fffbe8, #ffd36b, #ff8a2a], stops: [0.0, 0.45, 1.0] }
+                background: radial { x: 0.45, y: 0.42, colors: [#fffbe8, #ffd36b, #ff8a2a], stops: [0.0, 0.45, 1.0] }
                 shadow: [
-                    Shadow { y: 0dp, blur: 60dp, spread: 10dp, color: #ff9a3aa0 },
-                    Shadow { y: 0dp, blur: 160dp, spread: 40dp, color: #ff6a2a50 },
+                    { y: 0dp, blur: 60dp, spread: 10dp, color: #ff9a3aa0 },
+                    { y: 0dp, blur: 160dp, spread: 40dp, color: #ff6a2a50 },
                 ]
             }
             Column { absolute.start: (180.0 + 110.0 * 1.3 - 7.0) * 1dp; absolute.top: (340.0 - 7.0) * 1dp; width: 7.0 * 2dp; height: 7.0 * 2dp; corner_radius: 50%; background: #c7b299 }
@@ -130,8 +130,8 @@ component System {
                 width: 36dp
                 height: 36dp
                 corner_radius: 50%
-                background: Fill::radial { x: 0.35, y: 0.3, colors: [#bfe6ff, #3f8cff, #12306e], stops: [0.0, 0.5, 1.0] }
-                shadow: Shadow { blur: 18dp, color: #4aa8ff80 }
+                background: radial { x: 0.35, y: 0.3, colors: [#bfe6ff, #3f8cff, #12306e], stops: [0.0, 0.5, 1.0] }
+                shadow: { blur: 18dp, color: #4aa8ff80 }
             }
             Text("Sol Prime") { absolute.start: 140dp; absolute.top: 430dp; font_size: 10sp; color: #ffd9a8 }
             Text("Spectra") { absolute.start: 474dp; absolute.top: 312dp; font_size: 10sp; color: #bfe0ff }
@@ -149,7 +149,7 @@ component Planet {
             width: 900dp
             height: 680dp
             opacity: if shown { 1.0 } else { 0.0 }
-            transition.opacity: Transition { duration: 420ms }
+            transition.opacity: { duration: 420ms }
             Column {
                 absolute.start: 200dp
                 absolute.top: 90dp
@@ -157,17 +157,17 @@ component Planet {
                 height: 500dp
                 corner_radius: 50%
                 shadow: [
-                    Shadow { blur: 50dp, spread: 6dp, color: #4aa8ff70 },
-                    Shadow { blur: 14dp, spread: 2dp, color: #9fd4ff60 },
+                    { blur: 50dp, spread: 6dp, color: #4aa8ff70 },
+                    { blur: 14dp, spread: 2dp, color: #9fd4ff60 },
                 ]
-                background: Fill::radial { x: 0.35, y: 0.3, colors: [#4fb0ff, #1d62c9, #0a2a66], stops: [0.0, 0.5, 1.0] }
+                background: radial { x: 0.35, y: 0.3, colors: [#4fb0ff, #1d62c9, #0a2a66], stops: [0.0, 0.5, 1.0] }
                 clip: true
                 Absolute {
                     width: fill
                     height: fill
-                    Column { absolute.start: 40dp; absolute.top: 70dp; width: 230dp; height: 150dp; corner_radius: 70dp; rotation: -18deg; background: [#3f8f4f, Fill::linear { colors: [#6fbf62, #2e6e3e] }] }
-                    Column { absolute.start: 190dp; absolute.top: 180dp; width: 170dp; height: 140dp; corner_radius: 60dp; rotation: 24deg; background: [#4f9a52, Fill::linear { angle: 120deg, colors: [#c8b377, #4f9a52], stops: [0.0, 0.6] }] }
-                    Column { absolute.start: 300dp; absolute.top: 330dp; width: 150dp; height: 100dp; corner_radius: 50dp; rotation: -8deg; background: [#7aa35a, Fill::linear { colors: [#a5c272, #4d7c3c] }] }
+                    Column { absolute.start: 40dp; absolute.top: 70dp; width: 230dp; height: 150dp; corner_radius: 70dp; rotation: -18deg; background: [#3f8f4f, linear { colors: [#6fbf62, #2e6e3e] }] }
+                    Column { absolute.start: 190dp; absolute.top: 180dp; width: 170dp; height: 140dp; corner_radius: 60dp; rotation: 24deg; background: [#4f9a52, linear { angle: 120deg, colors: [#c8b377, #4f9a52], stops: [0.0, 0.6] }] }
+                    Column { absolute.start: 300dp; absolute.top: 330dp; width: 150dp; height: 100dp; corner_radius: 50dp; rotation: -8deg; background: [#7aa35a, linear { colors: [#a5c272, #4d7c3c] }] }
                     Column { absolute.start: 70dp; absolute.top: 300dp; width: 110dp; height: 70dp; corner_radius: 35dp; rotation: 40deg; background: #d8c48f }
                     Column { absolute.start: 120dp; absolute.top: 40dp; width: 180dp; height: 36dp; corner_radius: 18dp; rotation: -10deg; background: #ffffffa8 }
                     Column { absolute.start: 260dp; absolute.top: 120dp; width: 140dp; height: 26dp; corner_radius: 13dp; rotation: 8deg; background: #ffffff90 }
@@ -179,7 +179,7 @@ component Planet {
                     Column {
                         width: 500dp
                         height: 500dp
-                        background: Fill::radial { x: 0.3, y: 0.28, colors: [#00000000, #00000000, #020615e0], stops: [0.0, 0.55, 1.0] }
+                        background: radial { x: 0.3, y: 0.28, colors: [#00000000, #00000000, #020615e0], stops: [0.0, 0.55, 1.0] }
                     }
                 }
             }
@@ -189,7 +189,7 @@ component Planet {
                 width: 60dp
                 height: 60dp
                 corner_radius: 50%
-                background: Fill::radial { x: 0.35, y: 0.3, colors: [#f2f2f2, #9a9aa6, #3c3c48], stops: [0.0, 0.6, 1.0] }
+                background: radial { x: 0.35, y: 0.3, colors: [#f2f2f2, #9a9aa6, #3c3c48], stops: [0.0, 0.6, 1.0] }
             }
             Text("SPECTRA") { absolute.start: 40dp; absolute.top: 40dp; font_size: 13sp; color: #e8ecff }
             Text("Ocean world · one moon · 7.2 billion people") { absolute.start: 40dp; absolute.top: 62dp; font_size: 10sp; color: #9fb6e0 }
@@ -205,9 +205,9 @@ component City {
             width: 900dp
             height: 680dp
             corner_radius: 100dp
-            background: [#1e2b22, Fill::radial { colors: [#2e4434, #1a261d] }]
+            background: [#1e2b22, radial { colors: [#2e4434, #1a261d] }]
             clip: true
-            Column { absolute.start: -100dp; absolute.top: 470dp; width: 1200dp; height: 46dp; rotation: -9deg; background: [#1f5a9e, Fill::linear { colors: [#2b74c4, #194a85] }] }
+            Column { absolute.start: -100dp; absolute.top: 470dp; width: 1200dp; height: 46dp; rotation: -9deg; background: [#1f5a9e, linear { colors: [#2b74c4, #194a85] }] }
             for b in city() key b.id {
                 Column {
                     absolute.start: b.x * 1dp
@@ -215,8 +215,8 @@ component City {
                     width: b.w * 1dp
                     height: b.h * 1dp
                     corner_radius: 3dp
-                    background: [roof(b.tone), Fill::linear { colors: [#ffffff22, #00000030] }]
-                    shadow: Shadow { x: 1.5dp, y: 2dp, blur: 3dp, color: #00000080 }
+                    background: [roof(b.tone), linear { colors: [#ffffff22, #00000030] }]
+                    shadow: { x: 1.5dp, y: 2dp, blur: 3dp, color: #00000080 }
                 }
             }
             Column {
@@ -225,16 +225,16 @@ component City {
                 width: 136dp
                 height: 136dp
                 corner_radius: 20dp
-                background: [#d9d2c3, Fill::radial { colors: [#efe9dc, #c9bfa9] }]
-                border: Border { width: 2dp, color: #a8a08c }
+                background: [#d9d2c3, radial { colors: [#efe9dc, #c9bfa9] }]
+                border: { width: 2dp, color: #a8a08c }
             }
             Row {
                 absolute.start: 64dp
                 absolute.top: 40dp
-                padding: EdgeInsets::axes(inline: 12dp, block: 6dp)
+                padding: axes(inline: 12dp, block: 6dp)
                 corner_radius: 50%
                 background: #0b1220d0
-                border: Border { width: 1dp, color: #ffffff22 }
+                border: { width: 1dp, color: #ffffff22 }
                 Text("LUMEN CITY · old town") { font_size: 13sp; color: #e8ecff }
             }
             Text("the river Iri") { absolute.start: 640dp; absolute.top: 452dp; font_size: 9sp; color: #9fc8ff }
@@ -254,16 +254,16 @@ component Poster {
             corner_radius: 28dp
             background: [
                 #0c1022,
-                Fill::linear { angle: 135deg, colors: [#2a2f7a, #0c1022, #4a1a5a], stops: [0.0, 0.55, 1.0] },
+                linear { angle: 135deg, colors: [#2a2f7a, #0c1022, #4a1a5a], stops: [0.0, 0.55, 1.0] },
             ]
-            border: Border { width: 1dp, color: #ffffff30 }
-            shadow: Shadow { y: 18dp, blur: 40dp, color: #00000090 }
+            border: { width: 1dp, color: #ffffff30 }
+            shadow: { y: 18dp, blur: 40dp, color: #00000090 }
             Text("10 000× deep") {
                 font_size: 44sp
-                font_weight: FontWeight::bold
+                font_weight: bold
                 spans: [
-                    Span { text: "10 000×", color: Option::Some(#8ab4ff) },
-                    Span { text: " deep", color: Option::Some(#f2f4ff) },
+                    { text: "10 000×", color: #8ab4ff },
+                    { text: " deep", color: #f2f4ff },
                 ]
             }
             Text("Every edge here is worked out at the pixel it lands on: boxes and circles by their distance fields, glyphs from multi-channel distance fields. Nothing is a picture blown up.") {
@@ -276,10 +276,10 @@ component Poster {
                 gap: 8dp
                 for (i, t) in ["SDF boxes", "MTSDF glyphs", "GPU transforms", "no textures"].enumerate() key i {
                     Row {
-                        padding: EdgeInsets::axes(inline: 10dp, block: 4dp)
+                        padding: axes(inline: 10dp, block: 4dp)
                         corner_radius: 50%
                         background: #ffffff14
-                        border: Border { width: 1dp, color: #ffffff24 }
+                        border: { width: 1dp, color: #ffffff24 }
                         Text(t) { font_size: 11sp; color: #e8ecff }
                     }
                 }
@@ -288,13 +288,13 @@ component Poster {
                 width: fill
                 height: fill
                 gap: 8dp
-                align: Align::end
+                align: end
                 for (i, v) in bars().enumerate() key i {
                     Column {
                         width: fill
                         height: (v * 120.0) * 1dp
                         corner_radius: 6dp
-                        background: Fill::linear { colors: [#d38bff, #8ab4ff] }
+                        background: linear { colors: [#d38bff, #8ab4ff] }
                     }
                 }
             }
@@ -311,7 +311,7 @@ component Level {
         Stack {
             width: 900dp
             height: 680dp
-            content_align: Alignment2D::center
+            content_align: center
             scale: scale
             slot
         }
@@ -398,7 +398,7 @@ export component ZoomPage {
                 height: fill
                 min_scale: 0.6
                 max_scale: 20000.0
-                double_tap: Option::Some(10.0)
+                double_tap: 10.0
                 semantics.label: "Zoomable world"
                 on zoom_changed(e) { zoom = e.scale }
                 Stack {
@@ -418,7 +418,7 @@ export component ZoomPage {
                 }
             }
             Column {
-                stack.align: Option::Some(Alignment2D::top_end)
+                stack.align: top_end
                 margin: 18dp
                 padding: 16dp
                 gap: 10dp
@@ -427,20 +427,20 @@ export component ZoomPage {
                 // Solid rather than frosted: a backdrop would redraw the world
                 // under it every frame the zoom moves.
                 background: #0b0e1ae8
-                border: Border { width: 1dp, color: #ffffff1c }
-                shadow: Shadow { y: 10dp, blur: 30dp, color: #00000080 }
+                border: { width: 1dp, color: #ffffff1c }
+                shadow: { y: 10dp, blur: 30dp, color: #00000080 }
                 Row {
                     width: fill
-                    align: Align::end
+                    align: end
                     gap: 10dp
                     Text(times(zoom)) {
                         font_size: 30sp
-                        font_weight: FontWeight::bold
+                        font_weight: bold
                         color: #f4f6ff
                         semantics.label: "Zoom"
-                        semantics.value: Option::Some(times(zoom))
+                        semantics.value: times(zoom)
                     }
-                    Text(level_name(zoom)) { width: fill; font_size: 12sp; color: #8ab4ff; margin: EdgeInsets { bottom: 6dp } }
+                    Text(level_name(zoom)) { width: fill; font_size: 12sp; color: #8ab4ff; margin: { bottom: 6dp } }
                 }
                 Row {
                     gap: 6dp

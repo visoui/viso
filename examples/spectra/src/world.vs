@@ -64,13 +64,13 @@ export fn galaxy() -> List<Dot> {
         let x = 450.0 + cos(a) * rad * 1.25
         let y = 340.0 + sin(a) * rad * 0.82
         let r = 0.6 + (1.0 - t) * 1.6 * hash(i, 4.0) + 0.3
-        out.push(Dot { id: i, x: x as F32, y: y as F32, r: r as F32, tone: (i * 7) % 5 })
+        out.push({ id: i, x: x as F32, y: y as F32, r: r as F32, tone: (i * 7) % 5 })
     }
     for i in 0..160 {
         let x = hash(i, 11.0) * 900.0
         let y = hash(i, 12.0) * 680.0
         let r = 0.4 + hash(i, 13.0) * 0.9
-        out.push(Dot { id: 1000 + i, x: x as F32, y: y as F32, r: r as F32, tone: 5 })
+        out.push({ id: 1000 + i, x: x as F32, y: y as F32, r: r as F32, tone: 5 })
     }
     out
 }
@@ -83,7 +83,7 @@ export fn belt() -> List<Dot> {
         let rad = 238.0 + (hash(i, 22.0) - 0.5) * 26.0
         let x = 180.0 + cos(a) * rad * 1.3
         let y = 340.0 + sin(a) * rad * 0.5
-        out.push(Dot { id: i, x: x as F32, y: y as F32, r: (0.5 + hash(i, 23.0) * 1.6) as F32, tone: i % 3 })
+        out.push({ id: i, x: x as F32, y: y as F32, r: (0.5 + hash(i, 23.0) * 1.6) as F32, tone: i % 3 })
     }
     out
 }
@@ -106,7 +106,7 @@ export fn city() -> List<Block> {
                     let sy = (k / 2) as F64
                     let h = hash(id, 31.0)
                     if h > 0.12 {
-                        out.push(Block {
+                        out.push({
                             id: id
                             x: (bx + sx * 31.0) as F32
                             y: (by + sy * 31.0) as F32

@@ -42,12 +42,12 @@ export const LOCAL: I64 = 0
 
 export fn episodes() -> List<Episode> {
     [
-        Episode { id: 1, title: "Big Buck Bunny", url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", seconds: 635, note: "HLS · adaptive bitrate", tint: #5f9a3f },
-        Episode { id: 2, title: "Tears of Steel", url: "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", seconds: 734, note: "HLS · four renditions", tint: #3a6ea5 },
-        Episode { id: 3, title: "Elephants Dream", url: "https://archive.org/download/ElephantsDream/ed_hd.mp4", seconds: 654, note: "MP4 · progressive download", tint: #8a5a3c },
-        Episode { id: 4, title: "Sintel — trailer", url: "https://media.w3.org/2010/05/sintel/trailer.mp4", seconds: 52, note: "MP4", tint: #b8452f },
-        Episode { id: 5, title: "Big Buck Bunny — trailer", url: "https://media.w3.org/2010/05/bunny/trailer.mp4", seconds: 33, note: "MP4", tint: #c9a227 },
-        Episode { id: 6, title: "Test card (offline)", url: "builtin:clip", seconds: 6, note: "Carried in the app", tint: #6b6f76 },
+        { id: 1, title: "Big Buck Bunny", url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", seconds: 635, note: "HLS · adaptive bitrate", tint: #5f9a3f },
+        { id: 2, title: "Tears of Steel", url: "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", seconds: 734, note: "HLS · four renditions", tint: #3a6ea5 },
+        { id: 3, title: "Elephants Dream", url: "https://archive.org/download/ElephantsDream/ed_hd.mp4", seconds: 654, note: "MP4 · progressive download", tint: #8a5a3c },
+        { id: 4, title: "Sintel — trailer", url: "https://media.w3.org/2010/05/sintel/trailer.mp4", seconds: 52, note: "MP4", tint: #b8452f },
+        { id: 5, title: "Big Buck Bunny — trailer", url: "https://media.w3.org/2010/05/bunny/trailer.mp4", seconds: 33, note: "MP4", tint: #c9a227 },
+        { id: 6, title: "Test card (offline)", url: "builtin:clip", seconds: 6, note: "Carried in the app", tint: #6b6f76 },
     ]
 }
 
@@ -56,7 +56,7 @@ export fn episode_of(list: List<Episode>, id: I64, url: String, title: String) -
     for e in list {
         if e.id == id && id != LOCAL { return e }
     }
-    Episode { id: LOCAL, title: title, url: url, seconds: 0, note: "Opened on this device", tint: #6b6f76 }
+    { id: LOCAL, title: title, url: url, seconds: 0, note: "Opened on this device", tint: #6b6f76 }
 }
 
 // Where episode `id` is in `list`, `-1` when it is not there.
@@ -121,15 +121,15 @@ fn hues() -> List<Color> {
 
 fn text_at(list: List<String>, i: I64) -> String {
     match list.get(i % list.len()) {
-        Option::Some(s) => s
-        Option::None => ""
+        Some(s) => s
+        None => ""
     }
 }
 
 fn color_at(list: List<Color>, i: I64) -> Color {
     match list.get(i % list.len()) {
-        Option::Some(c) => c
-        Option::None => #ffffff
+        Some(c) => c
+        None => #ffffff
     }
 }
 
@@ -144,7 +144,7 @@ export fn bullets(id: I64, seconds: I64) -> List<Bullet> {
     let mut t = 0.6
     let mut i = 0
     while t < end {
-        out.push(Bullet { at: t, text: text_at(texts, i * 7 + id * 5), color: color_at(colors, i * 5 + id) })
+        out.push({ at: t, text: text_at(texts, i * 7 + id * 5), color: color_at(colors, i * 5 + id) })
         let gap = 0.35 + ((i * 37 + id * 11) % 23) as F64 * 0.11
         t += if t < 40.0 { gap * 0.55 } else { gap }
         i += 1
@@ -155,11 +155,11 @@ export fn bullets(id: I64, seconds: I64) -> List<Bullet> {
 // The comments under the video.
 export fn remarks() -> List<Remark> {
     [
-        Remark { id: 1, author: "Mira Okafor", text: "The way the light moves through the forest at the start still gets me. Rendered in 2008 and it holds up.", likes: 4821, ago: "2 days ago" },
-        Remark { id: 2, author: "Lin Xiaoyu", text: "First time watching this one with the bullet comments on. The crowd makes it twice as fun.", likes: 1307, ago: "3 days ago" },
-        Remark { id: 3, author: "Jonas Weber", text: "Tip: press J and L to jump ten seconds, D hides the bullet comments, [ and ] change the speed.", likes: 962, ago: "5 days ago" },
-        Remark { id: 4, author: "Aiko Tanaka", text: "Open movies like these are why I learned 3D. Thank you to every artist who worked on them.", likes: 655, ago: "1 week ago" },
-        Remark { id: 5, author: "Diego Ruiz", text: "The HLS episodes switch quality as my connection changes, you can see it sharpen after a few seconds.", likes: 418, ago: "1 week ago" },
-        Remark { id: 6, author: "Sam Patel", text: "Dropped a file from my desktop onto the player and it just played. Nice.", likes: 97, ago: "2 weeks ago" },
+        { id: 1, author: "Mira Okafor", text: "The way the light moves through the forest at the start still gets me. Rendered in 2008 and it holds up.", likes: 4821, ago: "2 days ago" },
+        { id: 2, author: "Lin Xiaoyu", text: "First time watching this one with the bullet comments on. The crowd makes it twice as fun.", likes: 1307, ago: "3 days ago" },
+        { id: 3, author: "Jonas Weber", text: "Tip: press J and L to jump ten seconds, D hides the bullet comments, [ and ] change the speed.", likes: 962, ago: "5 days ago" },
+        { id: 4, author: "Aiko Tanaka", text: "Open movies like these are why I learned 3D. Thank you to every artist who worked on them.", likes: 655, ago: "1 week ago" },
+        { id: 5, author: "Diego Ruiz", text: "The HLS episodes switch quality as my connection changes, you can see it sharpen after a few seconds.", likes: 418, ago: "1 week ago" },
+        { id: 6, author: "Sam Patel", text: "Dropped a file from my desktop onto the player and it just played. Nice.", likes: 97, ago: "2 weeks ago" },
     ]
 }

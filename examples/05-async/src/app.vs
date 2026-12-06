@@ -19,8 +19,8 @@ export component Quotes {
     task fetch(n: I64) -> String {
         await time::sleep(300ms)
         match quotes().get(n % 3) {
-            Option::Some(q) => q
-            Option::None => ""
+            Some(q) => q
+            None => ""
         }
     }
 
@@ -41,13 +41,13 @@ export component Quotes {
             gap: 16dp
             Row {
                 gap: 12dp
-                align: Align::center
+                align: center
                 Button("Fetch") { on click { load() } }
                 if loading {
                     Spinner { label: "Fetching" }
                 }
             }
-            Text(quote) { width: fill; soft_wrap: true; semantics.label: "Quote"; semantics.live: LiveRegion::polite }
+            Text(quote) { width: fill; soft_wrap: true; semantics.label: "Quote"; semantics.live: polite }
             Text("{fetched} fetched, {superseded} superseded") { font_size: 12sp; color: theme.colors.muted }
         }
     }

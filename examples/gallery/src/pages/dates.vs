@@ -13,7 +13,7 @@ export component DatesPage {
 
     view {
         Page {
-            page: Route::dates
+            page: dates
             Sample {
                 title: "Calendar"
                 caption: "One month as six weeks: the buttons and Page Up and Page Down move a month, the arrows a day or a week. Its weeks start on the locale's first day; ISO week numbers may lead them."

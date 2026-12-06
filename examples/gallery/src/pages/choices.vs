@@ -24,17 +24,17 @@ export component ChoicesPage {
     state tag = ""
 
     computed view_name: String = match views().get(view_at as I64) {
-        Option::Some(name) => name
-        Option::None => ""
+        Some(name) => name
+        None => ""
     }
     computed country_name: String = match countries().get(country) {
-        Option::Some(name) => name
-        Option::None => "none"
+        Some(name) => name
+        None => "none"
     }
 
     view {
         Page {
-            page: Route::choices
+            page: choices
             Sample {
                 title: "Segmented control"
                 caption: "Each child of a SegmentedControl is a segment; the thumb slides on a spring to the one selected. Like a radio group it is one Tab stop, the arrow keys moving the choice."
@@ -50,7 +50,7 @@ export component ChoicesPage {
                 SegmentedControl {
                     width: 220dp
                     max_width: 100%
-                    tint: Option::Some(theme.colors.primary)
+                    tint: theme.colors.primary
                     semantics.label: "Alignment"
                     bind selected <=> alignment
                     Text("Start")

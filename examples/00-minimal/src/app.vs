@@ -4,8 +4,8 @@ export component Hello {
         Column {
             width: fill
             height: fill
-            align: Align::center
-            justify: Justify::center
+            align: center
+            justify: center
             Text("Hello, Viso") { font_size: 32sp }
         }
     }

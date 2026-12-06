@@ -10,7 +10,7 @@ export enum Page {
 }
 
 export fn pages() -> List<Page> {
-    [Page::zoom, Page::shaders, Page::stress, Page::glass, Page::text]
+    [zoom, shaders, stress, glass, text]
 }
 
 export fn title(page: Page) -> String {

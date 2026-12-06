@@ -34,8 +34,8 @@ component Shelf {
                 SizeClass::Medium => {
                     Grid {
                         width: fill
-                        height: Sizing::fit
-                        columns: [Track::fr(1.0), Track::fr(1.0)]
+                        height: fit
+                        columns: [fr(1.0), fr(1.0)]
                         column_gap: 6dp
                         row_gap: 6dp
                         Block { label: "One"; hue: 0; fills: true }
@@ -62,7 +62,7 @@ export component AdaptivePage {
 
     view {
         Page {
-            page: Route::adaptive
+            page: adaptive
             Sample {
                 title: "The window's size class"
                 caption: "env.size_class is Compact, Medium or Expanded by the width the view has; a match on it switches structure, and the structure stays while the width moves within one class. This gallery's shell uses it to trade the sidebar for a list."
@@ -74,18 +74,18 @@ export component AdaptivePage {
                 Row {
                     width: fill
                     gap: 12dp
-                    align: Align::center
+                    align: center
                     Text("Width")
                     Slider { width: fill; max_width: 320dp; min: 240.0; max: 900.0; semantics.label: "Box width"; bind value <=> room }
                     Readout { label: "box"; value: "{room as I64}dp" }
                 }
                 AdaptiveScope {
-                    width: Sizing::fixed(room * 1dp)
+                    width: room * 1dp
                     max_width: 100%
                     padding: 10dp
                     corner_radius: 10dp
                     background: theme.colors.background
-                    border: Border { width: 1dp, color: theme.colors.outline }
+                    border: { width: 1dp, color: theme.colors.outline }
                     Shelf {}
                 }
             }

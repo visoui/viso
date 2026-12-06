@@ -14,17 +14,17 @@ component Swatch {
     view {
         Column {
             gap: 6dp
-            align: Align::center
+            align: center
             Stack {
                 width: 72dp
                 height: 72dp
                 corner_radius: 12dp
                 clip: true
-                border: Border { width: 1dp, color: theme.colors.outline }
+                border: { width: 1dp, color: theme.colors.outline }
                 Column {
                     width: fill
                     height: fill
-                    background: Fill::image { asset: asset("photos/checker.png"), fit: ImageFit::tile }
+                    background: image { asset: asset("photos/checker.png"), fit: tile }
                 }
                 Column { width: fill; height: fill; background: color }
             }
@@ -40,13 +40,13 @@ export component ColorPage {
 
     view {
         Page {
-            page: Route::color_picking
+            page: color_picking
             Sample {
                 title: "Square and bars"
                 caption: "ColorPicker binds value both ways. Its parts are built inside it: the square, a hue bar, an opacity bar, and a hex field beside a swatch. Each is a slider or a text field to assistive technology."
                 Row {
                     gap: 24dp
-                    align: Align::start
+                    align: start
                     ColorPicker { label: "Accent"; bind value <=> accent }
                     Swatch { color: accent; label: "Accent" }
                 }
@@ -56,7 +56,7 @@ export component ColorPage {
                 caption: "wheel: true rings the square with a wheel of hue in place of the bar; alpha: false keeps the color opaque and drops the opacity bar."
                 Row {
                     gap: 24dp
-                    align: Align::start
+                    align: start
                     ColorPicker { label: "Paint"; wheel: true; alpha: false; bind value <=> paint }
                     Swatch { color: paint; label: "Paint" }
                 }
@@ -70,7 +70,7 @@ export component ColorPage {
                     padding: 16dp
                     corner_radius: 12dp
                     background: ink
-                    Text("A card in the chosen color") { color: #ffffff; font_weight: FontWeight::semibold }
+                    Text("A card in the chosen color") { color: #ffffff; font_weight: semibold }
                 }
                 Note { text: "Drag on the square or the bars, or type a hex color such as #ff8800 into the field and press Enter." }
             }
@@ -97,7 +97,7 @@ export component ColorPage {
                     width: fill
                     height: 96dp
                     corner_radius: 12dp
-                    fit: ImageFit::fill
+                    fit: fill
                     semantics.label: "Ramps of white, amber and blue light from black to eight times SDR white"
                 }
                 Note { text: "An HDR picture (Radiance .hdr or OpenEXR) is drawn the same way: these ramps climb to eight times SDR white, a tick at each whole multiple, and what passes the display's headroom rolls off into it." }

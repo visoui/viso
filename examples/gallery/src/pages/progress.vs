@@ -31,14 +31,14 @@ export component ProgressPage {
 
     view {
         Page {
-            page: Route::progress
+            page: progress
             Sample {
                 title: "Determinate"
                 caption: "With a value, a ProgressBar fills from its start edge and a ProgressRing draws clockwise from the top; a new value eases in. Drag the slider, or run a task that advances it."
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
-                    align: Align::center
+                    align: center
                     Slider { width: 220dp; semantics.label: "Progress"; bind value <=> done }
                     Readout { label: "value"; value: percent(done as F64) }
                     Button(if working { "Running…" } else { "Run" }) {
@@ -47,14 +47,14 @@ export component ProgressPage {
                         on click { if done >= 1.0 { done = 0.0 } working = true; advance() }
                     }
                 }
-                ProgressBar { width: fill; value: Option::Some(done); label: "Upload" }
+                ProgressBar { width: fill; value: done; label: "Upload" }
                 Wrap {
                     gap: 18dp
                     row_gap: 18dp
-                    align: Align::center
-                    ProgressRing { value: Option::Some(done); label: "Upload" }
-                    ProgressRing { width: 48dp; height: 48dp; value: Option::Some(done); tint: Option::Some(#0ca678); label: "Sync" }
-                    ProgressBar { width: 160dp; height: 8dp; value: Option::Some(done); tint: Option::Some(#e64980); label: "Battery" }
+                    align: center
+                    ProgressRing { value: done; label: "Upload" }
+                    ProgressRing { width: 48dp; height: 48dp; value: done; tint: #0ca678; label: "Sync" }
+                    ProgressBar { width: 160dp; height: 8dp; value: done; tint: #e64980; label: "Battery" }
                 }
             }
             Sample {
@@ -63,11 +63,11 @@ export component ProgressPage {
                 Wrap {
                     gap: 24dp
                     row_gap: 24dp
-                    align: Align::center
+                    align: center
                     ProgressBar { width: 200dp; label: "Loading" }
                     ProgressRing { label: "Loading" }
                     Spinner { label: "Loading" }
-                    Spinner { width: 32dp; height: 32dp; tint: Option::Some(#7048e8); label: "Loading" }
+                    Spinner { width: 32dp; height: 32dp; tint: #7048e8; label: "Loading" }
                 }
             }
             Sample {

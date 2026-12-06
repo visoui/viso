@@ -23,7 +23,7 @@ export component Divider {
     view {
         Row {
             width: fill
-            padding: EdgeInsets { start: inset }
+            padding: { start: inset }
             Column { width: fill; height: 1dp; background: theme.colors.outline; opacity: 0.6 }
         }
     }
@@ -34,7 +34,7 @@ export component IconButton {
     input icon: SvgAsset
     input label: String
     input size: Dp = 22dp
-    input tint: Option<Color> = Option::None
+    input tint: Option<Color> = None
     event pressed()
 
     view {
@@ -43,19 +43,19 @@ export component IconButton {
             width: size + 14dp
             height: size + 14dp
             corner_radius: 8dp
-            content_align: Alignment2D::center
+            content_align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: label
             on click { emit pressed() }
             Svg(icon) {
                 width: size
                 height: size
-                tint: Option::Some(match tint {
-                    Option::Some(c) => c
-                    Option::None => theme.colors.foreground
-                })
+                tint: match tint {
+                    Some(c) => c
+                    None => theme.colors.foreground
+                }
             }
         }
     }
@@ -76,11 +76,11 @@ export component ListRow {
             styles: [Pressable]
             width: fill
             gap: 14dp
-            padding: EdgeInsets { start: 16dp, end: 14dp, top: 12dp, bottom: 12dp }
-            align: Align::center
+            padding: { start: 16dp, end: 14dp, top: 12dp, bottom: 12dp }
+            align: center
             focusable: true
-            cursor: Cursor::pointer
-            semantics.role: Role::button
+            cursor: pointer
+            semantics.role: button
             semantics.label: title
             on click { emit pressed() }
             Stack {
@@ -88,8 +88,8 @@ export component ListRow {
                 height: 30dp
                 corner_radius: 8dp
                 background: tile
-                content_align: Alignment2D::center
-                Svg(icon) { width: 18dp; height: 18dp; tint: Option::Some(#ffffff) }
+                content_align: center
+                Svg(icon) { width: 18dp; height: 18dp; tint: #ffffff }
             }
             Text(title) { width: fill; font_size: 15sp }
             if value != "" {
@@ -97,7 +97,7 @@ export component ListRow {
             }
             slot
             if chevron {
-                Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: Option::Some(theme.colors.muted) }
+                Svg(asset("icons/chevron.svg")) { width: 16dp; height: 16dp; tint: theme.colors.muted }
             }
         }
     }
@@ -115,7 +115,7 @@ export component Group {
                 Text(title) {
                     font_size: 13sp
                     color: theme.colors.muted
-                    margin: EdgeInsets { start: 16dp }
+                    margin: { start: 16dp }
                 }
             }
             Column {
@@ -142,18 +142,18 @@ export component TitleBar {
         Stack {
             width: fill
             height: 56dp
-            padding: EdgeInsets { start: 8dp, end: 8dp }
+            padding: { start: 8dp, end: 8dp }
             background: theme.colors.surface
-            content_align: Alignment2D::center
+            content_align: center
             Row {
                 width: fill
                 height: fill
-                align: Align::center
+                align: center
                 gap: 2dp
                 if back {
                     KeyShortcut {
-                        chord: KeyChord { key: Key::escape }
-                        scope: ShortcutScope::window
+                        chord: { key: escape }
+                        scope: window
                         on triggered { emit backed() }
                     }
                     IconButton {
@@ -166,15 +166,15 @@ export component TitleBar {
                 slot tools
             }
             Column {
-                align: Align::center
+                align: center
                 gap: 1dp
                 max_width: 70%
                 Text(title) {
                     font_size: 16sp
-                    font_weight: FontWeight::semibold
-                    max_lines: Option::Some(1)
-                    overflow: TextOverflow::ellipsis
-                    semantics.role: Role::heading
+                    font_weight: semibold
+                    max_lines: 1
+                    overflow: ellipsis
+                    semantics.role: heading
                     semantics.heading_level: 1
                 }
                 if subtitle != "" {
@@ -193,14 +193,14 @@ export component PaneHeader {
         Row {
             width: fill
             height: 56dp
-            padding: EdgeInsets { start: 16dp, end: 8dp }
-            align: Align::center
+            padding: { start: 16dp, end: 8dp }
+            align: center
             gap: 4dp
             Text(title) {
                 width: fill
                 font_size: 20sp
-                font_weight: FontWeight::bold
-                semantics.role: Role::heading
+                font_weight: bold
+                semantics.role: heading
                 semantics.heading_level: 1
             }
             slot tools
@@ -218,8 +218,8 @@ export component Placeholder {
             width: fill
             height: fill
             gap: 12dp
-            align: Align::center
-            justify: Justify::center
+            align: center
+            justify: center
             Svg(asset("logo.svg")) { width: 72dp; height: 72dp; opacity: 0.35 }
             Text(title) { font_size: 15sp; color: theme.colors.muted }
             if message != "" {
@@ -228,7 +228,7 @@ export component Placeholder {
                     color: theme.colors.muted
                     soft_wrap: true
                     max_width: 320dp
-                    align: TextAlign::center
+                    align: center
                 }
             }
         }
@@ -259,10 +259,10 @@ export style Tappable for Stack {
 export style Well for TextInput {
     background: theme.colors.background
     corner_radius: 8dp
-    padding: EdgeInsets { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
-    border: Border { width: 1dp, color: theme.colors.outline }
+    padding: { start: 12dp, end: 12dp, top: 9dp, bottom: 9dp }
+    border: { width: 1dp, color: theme.colors.outline }
 
     when focused {
-        border: Border { width: 1.5dp, color: ACCENT }
+        border: { width: 1.5dp, color: ACCENT }
     }
 }

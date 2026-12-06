@@ -18,10 +18,10 @@ component Weather {
         Column {
             width: fill
             gap: 18dp
-            align: Align::center
-            padding: EdgeInsets { start: 20dp, end: 20dp, top: 28dp, bottom: 20dp }
+            align: center
+            padding: { start: 20dp, end: 20dp, top: 28dp, bottom: 20dp }
             Text("☀️") { font_size: 64sp }
-            Text("21°") { font_size: 56sp; font_weight: FontWeight::bold }
+            Text("21°") { font_size: 56sp; font_weight: bold }
             Text("Clear, a light wind from the west") { color: theme.colors.muted }
             Row {
                 width: fill
@@ -30,13 +30,13 @@ component Weather {
                     Column {
                         width: fill
                         gap: 6dp
-                        align: Align::center
+                        align: center
                         padding: 10dp
                         corner_radius: 10dp
                         background: theme.colors.surface
                         Text(day) { font_size: 12sp; color: theme.colors.muted }
                         Text("⛅") { font_size: 20sp }
-                        Text("19°") { font_size: 13sp; font_weight: FontWeight::semibold }
+                        Text("19°") { font_size: 13sp; font_weight: semibold }
                     }
                 }
             }
@@ -51,12 +51,12 @@ component Tally {
         Column {
             width: fill
             gap: 20dp
-            align: Align::center
-            padding: EdgeInsets { start: 20dp, end: 20dp, top: 48dp, bottom: 20dp }
-            Text("{count}") { font_size: 72sp; font_weight: FontWeight::bold; color: tint(1) }
+            align: center
+            padding: { start: 20dp, end: 20dp, top: 48dp, bottom: 20dp }
+            Text("{count}") { font_size: 72sp; font_weight: bold; color: tint(1) }
             Text("This window's own count: open another Tally and it starts at zero.") {
                 width: fill
-                align: TextAlign::center
+                align: center
                 color: theme.colors.muted
                 soft_wrap: true
             }
@@ -79,7 +79,7 @@ component Notes {
                 Row {
                     width: fill
                     gap: 10dp
-                    align: Align::center
+                    align: center
                     padding: 12dp
                     corner_radius: 10dp
                     background: theme.colors.surface
@@ -102,43 +102,43 @@ export component MiniProgram {
             Row {
                 width: fill
                 height: 48dp
-                align: Align::center
-                padding: EdgeInsets { start: 16dp, end: 10dp, top: 0dp, bottom: 0dp }
-                border: Border { width: 1dp, color: theme.colors.outline }
+                align: center
+                padding: { start: 16dp, end: 10dp, top: 0dp, bottom: 0dp }
+                border: { width: 1dp, color: theme.colors.outline }
                 Text(program_name(program)) {
                     width: fill
                     font_size: 16sp
-                    font_weight: FontWeight::semibold
-                    semantics.role: Role::heading
+                    font_weight: semibold
+                    semantics.role: heading
                 }
                 Row {
                     height: 30dp
-                    align: Align::center
+                    align: center
                     corner_radius: 15dp
                     background: theme.colors.surface
-                    border: Border { width: 1dp, color: theme.colors.outline }
+                    border: { width: 1dp, color: theme.colors.outline }
                     node more: Row {
                         width: 40dp
                         height: fill
-                        align: Align::center
-                        justify: Justify::center
+                        align: center
+                        justify: center
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::button
+                        cursor: pointer
+                        semantics.role: button
                         semantics.label: "Open the next mini program"
-                        Text("•••") { font_size: 12sp; font_weight: FontWeight::bold }
+                        Text("•••") { font_size: 12sp; font_weight: bold }
                     }
                     Column { width: 1dp; height: 16dp; background: theme.colors.outline }
                     node close: Row {
                         width: 40dp
                         height: fill
-                        align: Align::center
-                        justify: Justify::center
+                        align: center
+                        justify: center
                         focusable: true
-                        cursor: Cursor::pointer
-                        semantics.role: Role::button
+                        cursor: pointer
+                        semantics.role: button
                         semantics.label: "Close the mini program"
-                        Text("✕") { font_size: 13sp; font_weight: FontWeight::bold }
+                        Text("✕") { font_size: 13sp; font_weight: bold }
                     }
                 }
             }

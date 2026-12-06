@@ -44,18 +44,18 @@ component Flight {
             Row {
                 absolute.top: (6.0 + lane as F32 * 30.0) * 1dp
                 absolute.start: span
-                padding: EdgeInsets::axes(inline: 4dp, block: 0dp)
+                padding: axes(inline: 4dp, block: 0dp)
                 corner_radius: 4dp
-                border: if mine { Option::Some(Border { width: 1.5dp, color: #ffffffd0 }) } else { Option::None }
-                translate: Offset { x: if launched { 0dp - span - 760dp } else { 0dp }, y: 0dp }
-                transition.translate: Transition { duration: 8s, easing: Easing::linear, reduced: ReducedMotion::keep }
+                border: if mine { Some({ width: 1.5dp, color: #ffffffd0 }) } else { None }
+                translate: { x: if launched { 0dp - span - 760dp } else { 0dp }, y: 0dp }
+                transition.translate: { duration: 8s, easing: linear, reduced: keep }
                 Text(text) {
                     font_size: 20sp
-                    font_weight: FontWeight::semibold
+                    font_weight: semibold
                     color: color
                     // An outline all round, so white lines read on a bright
                     // sky; opaque, so a screenful of bullets takes no layers.
-                    text_outline: TextOutline { width: 1.25dp, color: #000000 }
+                    text_outline: { width: 1.25dp, color: #000000 }
                 }
             }
         }
@@ -76,12 +76,12 @@ export component Danmaku {
     state free: List<F64> = []
 
     computed span: Dp = match env.constraints.max_width {
-        Option::Some(w) => w
-        Option::None => 960dp
+        Some(w) => w
+        None => 960dp
     }
     computed lanes: I64 = match env.constraints.max_height {
-        Option::Some(h) => lanes_in(h)
-        Option::None => 8
+        Some(h) => lanes_in(h)
+        None => 8
     }
 
     effect follow when (position) {
@@ -108,7 +108,7 @@ export component Danmaku {
                 let mut lane = lane_for(open, b.at, lanes)
                 if lane < 0 && b.mine { lane = 0 }
                 if lane >= 0 {
-                    kept.push(Shot { id: serial, text: b.text, color: b.color, lane: lane, at: b.at, mine: b.mine })
+                    kept.push({ id: serial, text: b.text, color: b.color, lane: lane, at: b.at, mine: b.mine })
                     serial += 1
                     open = with_at(open, lane, b.at + 0.6 + b.text.len() as F64 * 0.06)
                 }
