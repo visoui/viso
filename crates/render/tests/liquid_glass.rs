@@ -115,7 +115,9 @@ fn the_glint_is_a_thin_line_on_the_walls_along_the_light() {
         light: 0.0,
         width: 1.5,
     };
-    let (plain, _) = picture(Some(plain()));
+    // Without its line, the glint leaves only its sheen.
+    let unlined = Glint { width: 0.0, ..lit };
+    let (plain, _) = picture(Some(glass(Lens::NONE, unlined)));
     let (shone, _) = picture(Some(glass(Lens::NONE, lit)));
     // On a black stripe (x 40..48): the edge rows brighten, the top more.
     let at = |px: &[u8], x, y| red(px, x, y) as i32;
@@ -333,4 +335,85 @@ fn glass_covers_what_a_box_of_its_corners_fills() {
             .unwrap();
         assert!(worst <= 2, "{shape:?}: glass and box part by {worst}");
     }
+}
+
+#[test]
+fn a_sheen_falls_across_the_face_from_the_light() {
+    let mut surface = FrostedMaterial::new(Rect::new(16.0, 8.0, 64.0, 48.0), Corners::SHARP, 1.25);
+    let plain = on_black(Primitive::Frosted(Box::new(surface)));
+    surface.glint = Glint {
+        strength: 1.0,
+        light: 0.0,
+        width: 0.0,
+    };
+    let lit = on_black(Primitive::Frosted(Box::new(surface)));
+    let lift = |y| red(&lit, 48, y) as i32 - red(&plain, 48, y) as i32;
+    assert!(lift(12) >= 3, "near the light: {}", lift(12));
+    assert!(lift(12) > lift(52) + 2, "{} {}", lift(12), lift(52));
+    assert!(lift(52) <= 1, "faint to nothing away from it: {}", lift(52));
+}
+
+#[test]
+fn the_bevel_shades_a_band_inside_the_rim_away_from_the_light() {
+    let gray = |over: Option<FrostedMaterial>| {
+        let mut gpu = CpuRaster::new();
+        let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+        let format: TextureFormat = gpu.surface_format(surface);
+        let mut r = Renderer::new(&mut gpu, format);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        let mut prims = vec![quad(
+            Rect::new(0.0, 0.0, W as f32, H as f32),
+            Rgba::new(0.2, 0.2, 0.2, 1.0),
+        )];
+        prims.extend(over.map(|m| Primitive::Frosted(Box::new(m))));
+        r.upload(&mut gpu, &prims);
+        r.submit(
+            &mut gpu,
+            surface,
+            [0.0, 0.0, 0.0, 1.0],
+            [W as f32, H as f32],
+        );
+        gpu.read_pixels_bgra8(surface)
+    };
+    let mut surface = FrostedMaterial::new(Rect::new(16.0, 8.0, 64.0, 48.0), Corners::SHARP, 1.25);
+    surface.glint.light = 0.0;
+    let flat = gray(Some(surface));
+    surface.lens = Lens {
+        refraction: 0.0,
+        bevel: 12.0,
+        dispersion: 0.0,
+    };
+    let shaded = gray(Some(surface));
+    let shade = |y| red(&flat, 48, y) as i32 - red(&shaded, 48, y) as i32;
+    // Six in from the bottom wall, away from the light, the band is darkest.
+    assert!(shade(56 - 6) >= 2, "{}", shade(56 - 6));
+    assert_eq!(shade(8 + 6), 0, "the wall facing the light");
+    assert_eq!(shade(32), 0, "past the band");
+}
+
+#[test]
+fn a_press_ripples_the_backdrop_out_in_a_ring() {
+    let glow = viso_render::Glow {
+        at: viso_render::Point::new(48.0, 32.0),
+        radius: 30.0,
+        strength: 0.35,
+    };
+    let still = picture(Some(plain())).0;
+    let pressed = {
+        let mut surface = FrostedMaterial::new(
+            Rect::new(16.0, 8.0, 64.0, 48.0),
+            Corners::uniform(12.0),
+            1.25,
+        );
+        surface.glow = Some(glow);
+        picture(Some(Primitive::Frosted(Box::new(surface)))).0
+    };
+    // Along the ring, 21 out, the stripes move under the glass.
+    let moved = (20..76)
+        .map(|x| (red(&pressed, x, 32) as i32 - red(&still, x, 32) as i32).abs())
+        .max()
+        .unwrap();
+    assert!(moved > 100, "{moved}");
+    // Far past it, nothing.
+    assert!((red(&pressed, 20, 12) as i32 - red(&still, 20, 12) as i32).abs() <= 1);
 }

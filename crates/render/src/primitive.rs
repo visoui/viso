@@ -1192,7 +1192,9 @@ impl FrostedMaterial {
 
 /// Liquid glass's bend: the backdrop seen through a rounded bevel along the
 /// rim, flat across the middle. The bend samples inward, within the capture
-/// the surface already reads, so it widens nothing and never magnifies.
+/// the surface already reads, so it widens nothing and never magnifies. A
+/// faint shade lies in a band inside the bevel, on the walls away from the
+/// light. Light glass leaves it out.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lens {
     /// How far, in points, the backdrop shifts inward at the very edge.
@@ -1220,7 +1222,8 @@ impl Lens {
 /// The light a glass rim catches: a thin bright line along the edge, on the
 /// two walls that face along the light's axis, brightest on the one facing
 /// the light. It recolors the backdrop toward a bright tone of its own hue
-/// rather than laying white over it.
+/// rather than laying white over it. A faint sheen falls across the face from
+/// the light's side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glint {
     /// Its strength in `0..1`.
@@ -1246,7 +1249,9 @@ impl Glint {
 }
 
 /// A press's light inside glass: brightest at `at`, fading out to
-/// `radius` from it, by `strength` in `0..1`.
+/// `radius` from it, by `strength` in `0..1`. It ripples the backdrop too.
+/// A ring 0.7 of `radius` out pushes what lies behind outward, and the glass
+/// is dented inside it. For a strength of 0.35 the push is about six points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glow {
     pub at: Point,

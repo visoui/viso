@@ -1770,6 +1770,19 @@ const ADAPT_TAPS: [[f32; 2]; 5] = [
     [0.75, 0.75],
 ];
 
+/// `c` lifted by `k` as the eye sees it, as the shader's `lift`: added at a
+/// gamma of two, so a faint lift stays faint over dark.
+fn lift(c: f32, k: f32) -> f32 {
+    let g = c.max(0.0).sqrt() + k;
+    (g * g).min(1.0)
+}
+
+/// The shader's `smoothstep`: a cubic from 0 at `e0` to 1 at `e1`.
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let Some((tex, samp)) = texture_bindings(cx, 0) else {
         return;
@@ -1828,16 +1841,35 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             let x = 1.0 - (inward / lens[1]).clamp(0.0, 1.0);
             shift = lens[0] * (1.0 - (1.0 - x * x).max(0.0).sqrt());
         }
+        // A press's ripple: a ring of the backdrop pushed out from where it
+        // landed, the glass dented inside it.
+        let mut ring = 0.0;
+        let mut push = [0.0f32; 2];
+        if glow[3] > 0.0 {
+            let dv = [p[0] - glow[0], p[1] - glow[1]];
+            let dl = (dv[0] * dv[0] + dv[1] * dv[1]).sqrt();
+            let r = 0.7 * glow[2];
+            let x = (dl - r) / (0.3 * r).max(6.0);
+            ring = (-x * x).exp() * glow[3];
+            let dir = match dl > 0.001 {
+                true => [dv[0] / dl, dv[1] / dl],
+                false => [0.0; 2],
+            };
+            let dent = 0.17 * glow[3] * (1.0 - dl / r.max(1.0)).clamp(0.0, 1.0);
+            let k = ring * (16.0 + lens[0]);
+            push = [dir[0] * k - dv[0] * dent, dir[1] * k - dv[1] * dent];
+        }
+        let bend = [n[0] * shift - push[0], n[1] * shift - push[1]];
         let tap = |k: f32| {
             sample(
                 &tex,
                 &samp,
-                (u - n[0] * shift * k * per[0]).clamp(lo[0], hi[0]),
-                (v - n[1] * shift * k * per[1]).clamp(lo[1], hi[1]),
+                (u - bend[0] * k * per[0]).clamp(lo[0], hi[0]),
+                (v - bend[1] * k * per[1]).clamp(lo[1], hi[1]),
             )
         };
         let mut texel = tap(1.0);
-        if lens[2] > 0.0 && shift > 0.0 {
+        if lens[2] > 0.0 && (shift > 0.0 || ring > 0.0) {
             texel[0] = tap(1.0 + lens[2])[0];
             texel[2] = tap(1.0 - lens[2])[2];
         }
@@ -1891,6 +1923,26 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
                 *channel += (lit - *channel) * luminosity[0];
             }
         }
+        // The bevel's shade: a faint band just inside the rim, away from the
+        // light, left out on light glass.
+        if lens[1] > 0.0 {
+            let b = lens[1];
+            let band =
+                smoothstep(0.0, 0.5 * b, inward) * (1.0 - smoothstep(0.5 * b, 1.3 * b, inward));
+            let lit = (n[0] * glint[0] + n[1] * glint[1]).clamp(0.0, 1.0);
+            let shade = 0.055 * (1.0 - smoothstep(0.22, 0.76, luma(&dst))) * band * (1.0 - lit);
+            for channel in dst.iter_mut().take(3) {
+                *channel *= 1.0 - shade;
+            }
+        }
+        // A faint sheen across the face from the light's side.
+        if glint[2] > 0.0 {
+            let along = p[0] / half[0].max(1.0) * glint[0] + p[1] / half[1].max(1.0) * glint[1];
+            let s = (0.5 + 0.5 * along).clamp(0.0, 1.0);
+            for channel in dst.iter_mut().take(3) {
+                *channel = lift(*channel, glint[2] * 0.045 * s * s);
+            }
+        }
         // The glint: a thin line at the edge with a faint bleed, on the walls
         // along the light's axis, pulling the face toward a bright tone of
         // its own hue.
@@ -1916,8 +1968,10 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             let reach = ((p[0] - glow[0]).powi(2) + (p[1] - glow[1]).powi(2)).sqrt();
             let t = (1.0 - reach / glow[2]).clamp(0.0, 1.0);
             let g = glow[3] * t * t;
+            let ring_lift = ring * 0.3 * (0.4 + glint[2]);
             for channel in dst.iter_mut().take(3) {
                 *channel += g * (1.0 - *channel);
+                *channel = lift(*channel, ring_lift);
             }
             dst[3] = dst[3].max(g);
         }

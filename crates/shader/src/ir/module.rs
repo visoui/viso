@@ -5645,6 +5645,13 @@ static inline float3 glass_field(float2 p, float2 half_ext, float4 radii, float 
     return f;
 }
 
+// `c` lifted by `k` as the eye sees it: added at a gamma of two, not in linear
+// light, so a faint lift stays faint over dark.
+static inline float3 lift(float3 c, float k) {
+    float3 g = sqrt(max(c, float3(0.0))) + k;
+    return min(g * g, float3(1.0));
+}
+
 // Grain in [-0.5, 0.5] from an integer-lattice hash of the device pixel.
 //
 // Integer mixing rather than a trigonometric hash: unsigned wraparound multiply and shift
@@ -5694,9 +5701,23 @@ if (in.lens.x > 0.0 && in.lens.y > 0.0) {
     float x = 1.0 - clamp(inward / in.lens.y, 0.0, 1.0);
     shift = in.lens.x * (1.0 - sqrt(max(1.0 - x * x, 0.0)));
 }
-float2 bend = n * shift * per_px;
+// A press's ripple: a ring of the backdrop pushed out from where it landed,
+// running out as the press spreads, the glass dented inside it.
+float ring = 0.0;
+float2 push = float2(0.0);
+if (in.glow.w > 0.0) {
+    float2 dv = p - in.glow.xy;
+    float dl = length(dv);
+    float r = 0.7 * in.glow.z;
+    float x = (dl - r) / max(0.3 * r, 6.0);
+    ring = exp(-x * x) * in.glow.w;
+    float2 dir = dl > 0.001 ? dv / dl : float2(0.0);
+    float dent = 0.17 * in.glow.w * clamp(1.0 - dl / max(r, 1.0), 0.0, 1.0);
+    push = dir * (ring * (16.0 + in.lens.x)) - dv * dent;
+}
+float2 bend = (n * shift - push) * per_px;
 float4 texel = tex.sample(samp, clamp(uv - bend, lo, hi), gradient2d(gx, gy));
-if (in.lens.z > 0.0 && shift > 0.0) {
+if (in.lens.z > 0.0 && (shift > 0.0 || ring > 0.0)) {
     float4 r = tex.sample(samp, clamp(uv - bend * (1.0 + in.lens.z), lo, hi), gradient2d(gx, gy));
     float4 b = tex.sample(samp, clamp(uv - bend * (1.0 - in.lens.z), lo, hi), gradient2d(gx, gy));
     texel = float4(r.r, texel.g, b.b, texel.a);
@@ -5739,9 +5760,23 @@ if (in.tone.x > 0.0) {
     float3 lit = clamp(dst.rgb + (in.tone.y - l), 0.0, 1.0);
     dst.rgb = mix(dst.rgb, lit, in.tone.x);
 }
+// The bevel's shade: a faint band just inside the rim, on the walls away from
+// the light, left out on light glass where it would muddy the rim.
+if (in.lens.y > 0.0) {
+    float b = in.lens.y;
+    float band = smoothstep(0.0, 0.5 * b, inward) * (1.0 - smoothstep(0.5 * b, 1.3 * b, inward));
+    float y = dot(dst.rgb, float3(0.2126, 0.7152, 0.0722));
+    float lit = clamp(dot(n, in.glint.xy), 0.0, 1.0);
+    dst.rgb = dst.rgb * (1.0 - 0.055 * (1.0 - smoothstep(0.22, 0.76, y)) * band * (1.0 - lit));
+}
 // The glint: a thin line at the edge with a faint bleed inside it, on the two
 // walls along the light's axis, fainter on the one facing away. It pulls the
-// face toward a bright tone of its own hue.
+// face toward a bright tone of its own hue. A faint sheen falls across the
+// face from the light's side.
+if (in.glint.z > 0.0) {
+    float s = clamp(0.5 + 0.5 * dot(p / max(half_ext, float2(1.0)), in.glint.xy), 0.0, 1.0);
+    dst.rgb = lift(dst.rgb, in.glint.z * 0.045 * s * s);
+}
 if (in.glint.z > 0.0 && in.glint.w > 0.0) {
     float w = in.glint.w;
     float rim = clamp(1.0 - inward / w, 0.0, 1.0) + 0.21 * clamp(1.0 - inward / (4.0 * w), 0.0, 1.0);
@@ -5760,6 +5795,7 @@ if (in.glow.w > 0.0) {
     float t = clamp(1.0 - length(p - in.glow.xy) / in.glow.z, 0.0, 1.0);
     float g = in.glow.w * t * t;
     dst.rgb = dst.rgb + g * (1.0 - dst.rgb);
+    dst.rgb = lift(dst.rgb, ring * 0.3 * (0.4 + in.glint.z));
     dst.a = max(dst.a, g);
 }
 if (in.tone.z > 0.0) {
