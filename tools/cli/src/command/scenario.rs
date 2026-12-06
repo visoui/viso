@@ -510,6 +510,8 @@ pub(super) fn sheet(
             String::new(),
         )
     })?;
+    // A sheet left from an earlier run must not pass for this one's.
+    let _ = fs::remove_file(&sheet.output);
     let mut command = Command::new(&build.exe);
     for name in WITHHELD {
         command.env_remove(name);
@@ -535,6 +537,13 @@ pub(super) fn sheet(
             .find_map(|line| line.strip_prefix("viso: "))
             .map_or_else(|| format!("the run exited with {status}"), str::to_owned);
         return Err((why, written));
+    }
+    if !fs::metadata(&sheet.output).is_ok_and(|file| file.len() > 0) {
+        return Err((
+            "the app exited without drawing it: its `main` must start the app with `viso::run`"
+                .to_owned(),
+            written,
+        ));
     }
     let _ = fs::remove_dir_all(&dir);
     Ok(())

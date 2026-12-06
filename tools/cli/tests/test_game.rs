@@ -360,3 +360,43 @@ fn a_run_is_drawn_as_a_sheet_of_its_frames() {
     let size = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
     assert_eq!((size(16), size(20)), (4 * 480 + 5 * 4, 3 * 270 + 4 * 4));
 }
+
+#[test]
+#[ignore = "builds a probe app headless"]
+fn an_app_that_draws_no_sheet_fails_the_run() {
+    let app = support::project_with(
+        "test_game_no_sheet",
+        &[("viso-game-view", "extras/game/view")],
+        &[
+            // A `main` that starts no app never draws the sheet.
+            ("src/main.rs", b"fn main() {}\n"),
+            (
+                "src/app.vs",
+                b"import viso::game::quick::{QuickGame, QuickStart, QuickFrame};\n\
+                  export system Wait implements QuickGame {\n    \
+                  @probe state ticks = 0;\n    \
+                  action start(cx: QuickStart) { }\n    \
+                  action fixed(frame: QuickFrame) { ticks += 1; }\n}\n\
+                  export component App { view { Text(\"Hi\") } }\n",
+            ),
+            (
+                "tests/game/wait.tape",
+                b"seed 3\n5: expect Wait.ticks == 6\n",
+            ),
+        ],
+    );
+    let target = app.parent().unwrap().join("target");
+    let out = Command::new(env!("CARGO_BIN_EXE_viso"))
+        .args(["test", "game", "wait", "--sheet", "out/wait.png"])
+        .current_dir(&app)
+        .env("CARGO_TARGET_DIR", &target)
+        .output()
+        .unwrap();
+    assert_ne!(code(&out), 0, "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("exited without drawing it"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!app.join("out/wait.png").exists());
+}
