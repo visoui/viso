@@ -1058,7 +1058,7 @@ export system Starfall implements Startup + FixedUpdate + CollisionListener {
         let input = frame.input
         match pip {
             Some(id) if world.is_alive(id) => {
-                let along = input.move_axes().relative_to(-yaw / 57.29578)
+                let along = input.move_axes().relative_to(yaw)
                 let pace = if input.held(Sprint) { RUN } else { WALK }
                 frame.physics.walk(id, (along.x as F64 * pace) as F32, (-along.y as F64 * pace) as F32)
                 let here = world.position(id)

@@ -593,12 +593,38 @@ pub(super) static MOVE_AXES_METHODS: [NativeFunction; 4] = [
     .pure()
     .realtime_safe(),
     viso_behavior::native!(fn "relative_to" |_cx, this: Obj<MoveAxes>, yaw: f64| -> Obj<MoveAxes> {
-        let (sin, cos) = libm::sincos(yaw);
-        let (x, y) = (this.x.get(), this.y.get());
+        let [x, y] = relative_to([this.x.get(), this.y.get()], yaw);
         Ok(Obj::new(MoveAxes {
-            x: Cell::new(x * cos - y * sin),
-            y: Cell::new(x * sin + y * cos),
+            x: Cell::new(x),
+            y: Cell::new(y),
         }))
     })
     .pure(),
 ];
+
+/// The move vector `(x, y)` (right, forward) of a camera turned `yaw`
+/// degrees, as a `CameraRig`'s yaw, in the world's (`+x`, `-z`): forward
+/// walks the way the camera looks.
+fn relative_to([x, y]: [f64; 2], yaw: f64) -> [f64; 2] {
+    let (sin, cos) = libm::sincos(-yaw.to_radians());
+    [x * cos - y * sin, x * sin + y * cos]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative_to;
+
+    fn close(a: [f64; 2], b: [f64; 2]) -> bool {
+        (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_move_turns_with_the_camera_yaw_in_degrees() {
+        // A camera at yaw 0 looks along -z: forward stays forward.
+        assert!(close(relative_to([0.0, 1.0], 0.0), [0.0, 1.0]));
+        // At yaw 90 it looks along +x, where forward now walks.
+        assert!(close(relative_to([0.0, 1.0], 90.0), [1.0, 0.0]));
+        assert!(close(relative_to([1.0, 0.0], 90.0), [0.0, -1.0]));
+        assert!(close(relative_to([0.0, 1.0], 180.0), [0.0, -1.0]));
+    }
+}
