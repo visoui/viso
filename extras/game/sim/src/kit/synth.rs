@@ -337,6 +337,13 @@ macro_rules! notes {
     }};
 }
 
+/// The pitch at which noise is white: the top a note plays at. Below it
+/// the noise's highs roll off from its pitch.
+const WHITE: f32 = 8000.0;
+
+/// The level a beep plays at, as loud as the bank's sounds.
+const TONE_GAIN: f32 = 0.25;
+
 // Equal-tempered note frequencies, A4 = 440 Hz.
 const A3: f32 = 220.0;
 const C4: f32 = 261.626;
@@ -356,13 +363,13 @@ fn bank(sfx: Sfx) -> &'static [Note] {
         Sfx::Shoot => notes![note(Square, 880.0, 180.0, 0.09, 0.20, 0.0)],
         Sfx::Zap => notes![
             note(Saw, 1200.0, 90.0, 0.18, 0.22, 0.0),
-            note(Noise, 600.0, 600.0, 0.10, 0.12, 0.0),
+            note(Noise, WHITE, WHITE, 0.10, 0.12, 0.0),
         ],
         Sfx::Grab => notes![note(Sine, 320.0, 180.0, 0.12, 0.25, 0.0)],
         Sfx::Angry => notes![note(Square, 150.0, 90.0, 0.25, 0.22, 0.0)],
         Sfx::Calm => notes![note(Sine, 390.0, 520.0, 0.20, 0.20, 0.0)],
         Sfx::Rescue => jingle!(Triangle, 0.09, 0.22; E5, G5),
-        Sfx::Shove => notes![note(Noise, 200.0, 200.0, 0.06, 0.30, 0.0)],
+        Sfx::Shove => notes![note(Noise, WHITE, WHITE, 0.06, 0.30, 0.0)],
         Sfx::Board => notes![note(Sine, 220.0, 330.0, 0.11, 0.22, 0.0)],
         Sfx::Coin => jingle!(Triangle, 0.07, 0.20; B5, E6),
         Sfx::Hurt => notes![note(Saw, 300.0, 120.0, 0.15, 0.22, 0.0)],
@@ -370,15 +377,15 @@ fn bank(sfx: Sfx) -> &'static [Note] {
         Sfx::Lose => jingle!(Square, 0.14, 0.20; E4, C4, A3),
         Sfx::Powerup => jingle!(Square, 0.06, 0.16; C5, E5, G5, C6, E6),
         Sfx::Explode => notes![
-            note(Noise, 200.0, 200.0, 0.50, 0.35, 0.0),
+            note(Noise, WHITE, WHITE, 0.50, 0.35, 0.0),
             note(Saw, 120.0, 40.0, 0.40, 0.25, 0.0),
         ],
         Sfx::Click => notes![note(Sine, 1400.0, 1400.0, 0.03, 0.18, 0.0)],
-        Sfx::Step => notes![note(Noise, 300.0, 300.0, 0.04, 0.12, 0.0)],
+        Sfx::Step => notes![note(Noise, WHITE, WHITE, 0.04, 0.12, 0.0)],
         Sfx::Squeak => notes![note(Sine, 900.0, 1400.0, 0.08, 0.18, 0.0)],
         Sfx::Roar => notes![
             note(Saw, 220.0, 60.0, 0.5, 0.28, 0.0),
-            note(Noise, 300.0, 300.0, 0.35, 0.14, 0.0),
+            note(Noise, WHITE, WHITE, 0.35, 0.14, 0.0),
         ],
         Sfx::Bark => notes![
             note(Square, 520.0, 520.0, 0.06, 0.30, 0.0),
@@ -407,6 +414,8 @@ struct Voice {
     t: f32,
     phase: f32,
     noise: u32,
+    /// The low-passed noise of a noise below [`WHITE`].
+    hiss: f32,
     /// The bank clip it plays, or [`NO_CLIP`], its place in frames and the
     /// frames it moves a sample.
     clip: u32,
@@ -459,6 +468,7 @@ const SILENT: Voice = Voice {
     t: 0.0,
     phase: 0.0,
     noise: 0x02f6_e2b1,
+    hiss: 0.0,
     clip: NO_CLIP,
     at: 0.0,
     step: 0.0,
@@ -1224,7 +1234,7 @@ impl Synth {
                 from,
                 to,
                 seconds,
-            } => self.note(&note(wave, from, to, seconds, 1.0, 0.0), base, finite),
+            } => self.note(&note(wave, from, to, seconds, TONE_GAIN, 0.0), base, finite),
         }
     }
 
@@ -1245,6 +1255,7 @@ impl Synth {
                 to_right: base.right * level,
                 delay: finite(n.delay, 0.0, 3.0),
                 noise: 0x02f6_e2b1 ^ slot as u32,
+                hiss: 0.0,
                 level,
                 loud: base.loud * level,
                 ..base
@@ -1550,7 +1561,15 @@ fn wave(v: &mut Voice, step: f32) -> f32 {
             v.noise ^= v.noise << 13;
             v.noise ^= v.noise >> 17;
             v.noise ^= v.noise << 5;
-            (v.noise as f32 / u32::MAX as f32) * 2.0 - 1.0
+            let white = (v.noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            if v.from >= WHITE && v.to >= WHITE {
+                return white;
+            }
+            // A one-pole low-pass at the pitch, scaled back to white's
+            // loudness.
+            let a = 1.0 - (-core::f32::consts::TAU * step).exp();
+            v.hiss += a * (white - v.hiss);
+            (v.hiss * ((2.0 - a) / a).sqrt()).clamp(-1.0, 1.0)
         }
     }
 }
@@ -1786,6 +1805,43 @@ mod tests {
         });
         level(&mut synth);
         assert_eq!(synth.voices(), 0);
+    }
+
+    #[test]
+    fn a_noise_darkens_below_its_top_pitch_and_keeps_its_loudness() {
+        let noise = |hz: f32| {
+            let tone = Sound::Tone {
+                wave: Wave::Noise,
+                from: hz,
+                to: hz,
+                seconds: 1.0,
+            };
+            let (_, out) = render(Cue::new(tone, Bus::SFX), 0.5);
+            out.iter().step_by(2).copied().collect::<Vec<f32>>()
+        };
+        // How much of its energy is in how fast it changes: 2 for white.
+        let brightness =
+            |s: &[f32]| energy(s.windows(2).map(|w| w[1] - w[0])) / energy(s.iter().copied());
+        let (white, mid, low) = (noise(WHITE), noise(2000.0), noise(200.0));
+        let (bw, bm, bl) = (brightness(&white), brightness(&mid), brightness(&low));
+        assert!(bw > 1.5 && bm < bw * 0.5 && bl < bm * 0.2, "{bw} {bm} {bl}");
+        let (ew, el) = (energy(white.iter().copied()), energy(low.iter().copied()));
+        assert!(el > ew * 0.5 && el < ew * 2.0, "{ew} {el}");
+    }
+
+    #[test]
+    fn a_beep_plays_as_loud_as_the_banks_sounds() {
+        let peak = |out: &[f32]| out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let tone = Sound::Tone {
+            wave: Wave::Triangle,
+            from: 660.0,
+            to: 660.0,
+            seconds: 0.2,
+        };
+        let (_, beep) = render(Cue::new(tone, Bus::SFX), 0.2);
+        let (_, coin) = render(Cue::new(Sound::Sfx(Sfx::Coin), Bus::SFX), 0.2);
+        let (b, c) = (peak(&beep), peak(&coin));
+        assert!(b > c * 0.5 && b < c * 2.0, "beep {b}, coin {c}");
     }
 
     #[test]

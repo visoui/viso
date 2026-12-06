@@ -204,7 +204,8 @@ schema_enum! {
 }
 
 schema_enum! {
-    /// A tone's waveform.
+    /// A tone's waveform. `noise` is white at 8000 Hz and darker below,
+    /// its highs rolling off from its pitch.
     Wave = "viso::game::kit::Wave" {
         Sine = "sine", Square = "square", Saw = "saw", Triangle = "triangle",
         Noise = "noise",
