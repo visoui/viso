@@ -34,6 +34,9 @@ pub struct RuntimeCx<'a> {
     /// its bookkeeping, so a write that happens outside a running frame (e.g.
     /// from an input handler) still schedules exactly one frame to flush it.
     state_dirty_requested: bool,
+    /// Set when the driver requested a redraw or a state flush during this
+    /// callback. A loop kick runs a frame only when its callback set it.
+    redraw_requested: bool,
     /// Real time elapsed since the previous frame ran, sampled from the
     /// scheduler's [`crate::clock::FrameClock`] at the head of this frame. The
     /// driver reads it through [`frame_delta`](Self::frame_delta) to advance
@@ -68,6 +71,7 @@ impl<'a> RuntimeCx<'a> {
             windows_created: 0,
             first_window: None,
             state_dirty_requested: false,
+            redraw_requested: false,
             frame_delta: delta,
             frame_now: now,
             frame_timing: None,
@@ -116,6 +120,12 @@ impl<'a> RuntimeCx<'a> {
         self.state_dirty_requested
     }
 
+    /// Whether the driver requested a redraw or a state flush during this
+    /// callback.
+    pub(crate) fn redraw_requested(&self) -> bool {
+        self.redraw_requested
+    }
+
     /// Real time elapsed since the previous frame, for advancing time-based
     /// animation. [`Duration::ZERO`] on the first frame and on non-frame
     /// callbacks (launch, input), so a tick against it is a well-defined no-op.
@@ -145,6 +155,7 @@ impl<'a> RuntimeCx<'a> {
 
     /// Ask the platform to schedule a redraw beat for `window`.
     pub fn request_redraw(&mut self, window: WindowId) {
+        self.redraw_requested = true;
         self.app.request_redraw(window);
     }
 
@@ -231,6 +242,7 @@ impl<'a> RuntimeCx<'a> {
     /// further signal (the frame flushes them all at once).
     pub fn request_state_flush(&mut self, window: WindowId) {
         self.state_dirty_requested = true;
+        self.redraw_requested = true;
         self.app.request_redraw(window);
     }
 

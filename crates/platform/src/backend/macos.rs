@@ -970,9 +970,9 @@ impl PlatformApp for MacApp {
             if !got_event && !yielding {
                 match flow {
                     // A `WaitUntil` that returned no OS event means the timer
-                    // deadline elapsed: synthesize a wakeup so the scheduler runs
-                    // one frame and fires the due timer. The frame's own decision
-                    // then re-arms the next deadline (or drops to `Wait`).
+                    // deadline elapsed: synthesize a wakeup so the driver frames
+                    // what came due. The next decision then re-arms the next
+                    // deadline (or drops to `Wait`).
                     ControlFlow::WaitUntil(_) => {
                         flow = autoreleasepool(|_| handler.handle(self, RawEvent::Wakeup));
                         if flow == ControlFlow::Exit {

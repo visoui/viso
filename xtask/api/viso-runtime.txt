@@ -233,6 +233,7 @@ pub struct TextSample :: pub window: WindowId
 pub struct WallClock
 pub trait FrameClock
 pub trait FrameClock :: fn at_present(&mut self, target: Instant) -> Instant
+pub trait FrameClock :: fn moves_by_frames(&self) -> bool
 pub trait FrameClock :: fn now(&mut self) -> Instant
 pub trait FrameClock :: fn peek(&self) -> Instant
 pub trait FrameDriver

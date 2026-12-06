@@ -275,12 +275,23 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
     }
 
     /// Hand a loop kick to the driver with a live context.
+    ///
+    /// The kick runs a frame only where the driver asked one, so a kick whose
+    /// work the driver finished in the callback costs none; under a clock
+    /// that moves only by frames every kick runs one.
     fn wakeup(&mut self, app: &mut dyn PlatformApp) {
-        let (state_dirty, posted) = {
+        let (redraw, state_dirty, posted) = {
             let mut cx = RuntimeCx::new(app, Duration::ZERO, self.clock.peek());
             self.driver.on_wakeup(&mut cx);
-            (cx.state_dirty_requested(), cx.take_posted())
+            (
+                cx.redraw_requested(),
+                cx.state_dirty_requested(),
+                cx.take_posted(),
+            )
         };
+        if redraw || self.clock.moves_by_frames() {
+            self.reasons.add(RedrawReason::AsyncCompletion);
+        }
         if state_dirty {
             self.reasons.add(RedrawReason::StateDirty);
         }
@@ -499,10 +510,8 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
                 self.open_windows = self.open_windows.saturating_sub(1);
             }
             RawEvent::Wakeup => {
-                // A cross-thread kick woke us; treat as async completion so a
-                // frame runs to observe whatever it delivered, and let the
-                // driver name the windows that frame must cover.
-                self.reasons.add(RedrawReason::AsyncCompletion);
+                // A cross-thread kick woke us: the driver names the windows a
+                // frame must cover to observe what it delivered.
                 // A kick may be a gamepad connecting while no frame runs.
                 self.poll_gamepads(app);
                 self.wakeup(app);
@@ -1056,9 +1065,10 @@ mod tests {
     }
 
     /// A driver that opens one window, kicks its own loop at launch, and asks
-    /// for that window's beat on the wakeup.
+    /// for that window's beat on the wakeup unless `quiet`.
     #[derive(Default)]
     struct WakeDriver {
+        quiet: bool,
         window: Option<WindowId>,
         wakeups: u32,
         frames: u32,
@@ -1082,7 +1092,7 @@ mod tests {
         }
         fn on_wakeup(&mut self, cx: &mut RuntimeCx<'_>) {
             self.wakeups += 1;
-            if let Some(window) = self.window {
+            if let Some(window) = self.window.filter(|_| !self.quiet) {
                 cx.request_redraw(window);
             }
         }
@@ -1094,6 +1104,18 @@ mod tests {
         let driver = Scheduler::new(app, WakeDriver::default()).run_returning();
         assert_eq!(driver.wakeups, 1);
         assert_eq!(driver.frames, 2, "the first frame, then the wakeup's");
+    }
+
+    #[test]
+    fn a_loop_kick_that_asks_no_redraw_runs_no_frame() {
+        let app = Box::new(HeadlessApp::scripted(vec![]));
+        let quiet = WakeDriver {
+            quiet: true,
+            ..WakeDriver::default()
+        };
+        let driver = Scheduler::new(app, quiet).run_returning();
+        assert_eq!(driver.wakeups, 1);
+        assert_eq!(driver.frames, 1, "the first frame alone");
     }
 
     /// A driver that opens one window, reads gamepads when `wants` says,

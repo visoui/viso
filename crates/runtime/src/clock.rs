@@ -36,6 +36,13 @@ pub trait FrameClock {
         let _ = target;
         self.now()
     }
+
+    /// Whether time moves only as frames or the test move it, never on its
+    /// own: then a loop kick runs a frame whatever the driver asks, since an
+    /// idle loop would otherwise never reach a deadline. Default `false`.
+    fn moves_by_frames(&self) -> bool {
+        false
+    }
 }
 
 /// The production clock: reads the real monotonic clock. Zero state, one
@@ -97,6 +104,10 @@ impl FrameClock for ManualClock {
     fn peek(&self) -> Instant {
         self.cursor
     }
+
+    fn moves_by_frames(&self) -> bool {
+        true
+    }
 }
 
 /// A deterministic clock that advances a fixed `step` on every read.
@@ -147,6 +158,10 @@ impl FrameClock for FixedStepClock {
         } else {
             self.cursor
         }
+    }
+
+    fn moves_by_frames(&self) -> bool {
+        true
     }
 }
 
@@ -221,6 +236,10 @@ impl<C: FrameClock> FrameClock for ScriptedClock<C> {
         // A held clock does not follow the display.
         let inner = self.inner.at_present(target);
         self.read(inner)
+    }
+
+    fn moves_by_frames(&self) -> bool {
+        self.inner.moves_by_frames()
     }
 }
 

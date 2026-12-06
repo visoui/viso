@@ -169,8 +169,9 @@ pub trait FrameDriver {
 
     /// The loop was kicked through its [`LoopWaker`](viso_platform::LoopWaker):
     /// a task woke, or a thread asked for a beat. The driver requests a redraw
-    /// through `cx` for each window with work due, since the kick names none.
-    /// Default no-op.
+    /// through `cx` for each window with work due, since the kick names none;
+    /// a kick that requests none runs no frame (unless the clock moves only
+    /// by frames). Default no-op.
     fn on_wakeup(&mut self, _cx: &mut RuntimeCx<'_>) {}
 
     /// Whether the driver reads gamepads: while it does, the scheduler polls
