@@ -163,6 +163,50 @@ fn float_is_no_type_wherever_one_is_written() {
     assert_eq!(replacements, ["F64", "F32"]);
 }
 
+#[test]
+fn a_bracketed_type_is_reported_with_the_list_it_means() {
+    for site in [
+        "fn f(xs: [I64]) { }",
+        "fn f() -> [String] { [\"a\"] }",
+        "fn f() { let xs: [I64] = [1]; }",
+        "fn f(xs: List<[I64]>) { }",
+        "record R { xs: [I64] }",
+        "component C { state xs: [String] = [\"a\"]; view { Text {} } }",
+    ] {
+        one(site, "E2103", &["`[T]`", "`List<T>`"]);
+    }
+    one("fn f(xs: [I64; 3]) { }", "E2103", &["`[T; N]`"]);
+    let src = "component C { state xs: [String] = [\"a\"]; view { Text {} } }\n";
+    let document = Document::new(src, &origin());
+    let fix = &document.diagnostics()[0].fixes[0];
+    assert_eq!(fix.edits[0].replacement, "List<String>");
+}
+
+#[test]
+fn a_name_no_type_has_is_reported_where_a_type_is_written() {
+    for (site, builtin) in [
+        (
+            "component C { state a: Int = 1; view { Text {} } }",
+            Some("I64"),
+        ),
+        ("fn f(x: Text) { }", Some("String")),
+        ("fn f(x: Vec2) { }", None),
+        ("fn f(x: Map<String, I64>) { }", None),
+    ] {
+        one(site, "E2001", &["type does not exist"]);
+        let src = format!("{site}\ncomponent Host {{ view {{ Text {{}} }} }}\n");
+        let document = Document::new(&src, &origin());
+        let replacements: Vec<&str> = document.diagnostics()[0]
+            .fixes
+            .iter()
+            .map(|fix| fix.edits[0].replacement.as_str())
+            .collect();
+        if let Some(builtin) = builtin {
+            assert_eq!(replacements, [builtin], "{site}");
+        }
+    }
+}
+
 /// A component whose action runs `body` beside a `List<Option<I64>>`.
 fn optional_rows(body: &str) -> String {
     format!(

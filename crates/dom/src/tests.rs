@@ -8,7 +8,7 @@ use super::{Boot, Page, offer};
 const COUNTER: &str = r#"
 export component Counter {
     state clicks = 0;
-    event clicked(count: Int);
+    event clicked(count: I64);
     view {
         Column {
             Text("Clicked {clicks} times")

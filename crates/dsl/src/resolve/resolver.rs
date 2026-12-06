@@ -950,6 +950,9 @@ const BUILTIN_VALUES: &[&str] = &["Some", "None", "Ok", "Err", "untracked", "ass
 /// The native types every module names without an import, by name.
 const STANDARD_NATIVE_TYPES: &[(&str, &str)] = &[("Navigator", viso_behavior::nav::NAVIGATOR_PATH)];
 
+/// Type names other languages spell for a builtin, with the builtin's name.
+const FORMER_TYPE_NAMES: &[(&str, &str)] = &[("Int", "I64"), ("Text", "String")];
+
 /// An item naming a declaration its module does not export is `E2001`, pointing at
 /// the declaration and offering to export it; it still binds, so its uses type as
 /// the declaration. An item naming nothing is `E2001` with the nearest exported
@@ -1278,6 +1281,7 @@ struct ModulePass<'a> {
 impl<'a> ModulePass<'a> {
     /// Resolves a whole compilation unit's declarations.
     fn resolve_unit(&mut self, cu: &CompilationUnit) {
+        self.report_bracket_types(cu.syntax());
         for item in cu.items() {
             let decl = match item {
                 Item::Export(e) => match e.declaration() {
@@ -1489,6 +1493,42 @@ impl<'a> ModulePass<'a> {
                 SyntaxKind::RecordExpr => self.resolve_record_head(&node, false),
                 _ => {}
             }
+        }
+    }
+
+    /// `[T]` and `[T; N]` parse as types but name none, so an annotation
+    /// written so would leave its value untyped. Each is `E2103`; `[T]` is
+    /// offered as `List<T>`.
+    fn report_bracket_types(&mut self, root: &SyntaxNode) {
+        use crate::syntax::SyntaxKind;
+        for node in root.descendants() {
+            if node.kind() != SyntaxKind::ArrayType {
+                continue;
+            }
+            let sized = node
+                .children_with_tokens()
+                .iter()
+                .any(|e| e.as_token().is_some_and(|t| t.kind() == SyntaxKind::Semi));
+            let element = node.children().into_iter().find(|c| c.kind().is_type());
+            let at = node.text_range();
+            let mut diagnostic = Diagnostic::error(
+                "E2103",
+                at,
+                if sized {
+                    "`[T; N]` is not a usable type; a list of values is `List<T>`"
+                } else {
+                    "`[T]` is not a usable type; a list of values is `List<T>`"
+                },
+            );
+            if let (false, Some(element)) = (sized, element) {
+                let list = format!("List<{}>", element.text().trim());
+                diagnostic.fixes.push(Fix {
+                    title: format!("use `{list}`"),
+                    applicability: Applicability::MachineApplicable,
+                    edits: vec![TextEdit::new(at, list)],
+                });
+            }
+            self.errors.push(diagnostic);
         }
     }
 
@@ -2683,8 +2723,8 @@ impl<'a> ModulePass<'a> {
             self.errors.push(diagnostic);
             return;
         }
-        // Built-in/native types (Int, Text, Color, ...) are provided by schema, not
-        // by a user declaration, so only a name that looks user-defined is flagged.
+        // Built-in/native types (Color, Dp, ...) are provided by schema, not by a
+        // user declaration, so only a name that looks user-defined is flagged.
         // In a fragment there is no compilation unit to declare it and no import, so
         // the name is a native/schema widget type — deferred, never diagnosed here.
         if ty.segments().nth(1).is_some() && self.is_native_root(&text) {
@@ -2698,8 +2738,16 @@ impl<'a> ModulePass<'a> {
         if is_user_type_name(&text) {
             let at = head.text_range();
             let mut diagnostic = ResolveErrorKind::UnresolvedType.to_diagnostic(Some(at), &text);
-            let suggestions = self.nearest_types(&text);
-            suggest::attach(&mut diagnostic, at, &suggestions);
+            if let Some(&(_, now)) = FORMER_TYPE_NAMES.iter().find(|(was, _)| *was == text) {
+                diagnostic.fixes.push(Fix {
+                    title: format!("use `{now}`"),
+                    applicability: Applicability::MachineApplicable,
+                    edits: vec![TextEdit::new(at, now)],
+                });
+            } else {
+                let suggestions = self.nearest_types(&text);
+                suggest::attach(&mut diagnostic, at, &suggestions);
+            }
             self.errors.push(diagnostic);
         } else if is_module_name(&text) && ty.segments().nth(1).is_some() {
             let segments: Vec<_> = ty.segments().map(|s| s.text()).collect();
@@ -2825,13 +2873,7 @@ fn is_module_name(text: &str) -> bool {
 
 fn is_user_type_name(text: &str) -> bool {
     const STRUCTURAL: &[&str] = &[
-        "Int",
-        "Text",
-        "Vec2",
-        "Vec3",
-        "Vec4",
         "List",
-        "Map",
         "Option",
         "Result",
         "Range",
@@ -2867,7 +2909,7 @@ mod tests {
     #[test]
     fn a_cross_module_exported_type_resolves_to_its_symbol() {
         let mut interner = NameInterner::new();
-        let lib = unit(&mut interner, &["lib"], "export record Point { x: Int; }");
+        let lib = unit(&mut interner, &["lib"], "export record Point { x: I64; }");
         let app = unit(
             &mut interner,
             &["app"],
@@ -2900,7 +2942,7 @@ mod tests {
     #[test]
     fn an_import_alias_rebinds_the_local_name() {
         let mut interner = NameInterner::new();
-        let lib = unit(&mut interner, &["lib"], "export record Point { x: Int; }");
+        let lib = unit(&mut interner, &["lib"], "export record Point { x: I64; }");
         let app = unit(
             &mut interner,
             &["app"],
@@ -3010,8 +3052,8 @@ mod tests {
     #[test]
     fn an_unresolved_type_suggests_the_nearest_type_names() {
         let mut interner = NameInterner::new();
-        let lib = unit(&mut interner, &["lib"], "export record Bag { x: Int; }");
-        let src = "import lib::{ Bag }; record Badge { x: Int; } const Bade = 1; \
+        let lib = unit(&mut interner, &["lib"], "export record Bag { x: I64; }");
+        let src = "import lib::{ Bag }; record Badge { x: I64; } const Bade = 1; \
                    component A { input value: Badg; view { } }";
         let app = unit(&mut interner, &["app"], src);
         let mods = resolve_all(vec![lib, app], &mut interner);
@@ -3051,7 +3093,7 @@ mod tests {
     #[test]
     fn an_import_of_a_private_declaration_offers_to_export_it() {
         let mut interner = NameInterner::new();
-        let lib_src = "@deprecated\nrecord Point { x: Int; }";
+        let lib_src = "@deprecated\nrecord Point { x: I64; }";
         let lib = unit(&mut interner, &["lib"], lib_src);
         let src = "import lib::{ Point }; component A { input origin: Point; view { } }";
         let app = unit(&mut interner, &["app"], src);
@@ -3087,7 +3129,7 @@ mod tests {
     #[test]
     fn an_import_of_a_missing_name_suggests_the_modules_exports() {
         let mut interner = NameInterner::new();
-        let lib_src = "export record Point { x: Int; } record Pont2 { x: Int; }";
+        let lib_src = "export record Point { x: I64; } record Pont2 { x: I64; }";
         let lib = unit(&mut interner, &["lib"], lib_src);
         let src = "import lib::{ Pont }; component A { input origin: Pont; view { } }";
         let app = unit(&mut interner, &["app"], src);
@@ -3118,7 +3160,7 @@ mod tests {
         let app = unit(
             &mut interner,
             &["app"],
-            "record Dup { a: Int; } record Dup { b: Int; }",
+            "record Dup { a: I64; } record Dup { b: I64; }",
         );
         let mods = resolve_all(vec![app], &mut interner);
         assert!(

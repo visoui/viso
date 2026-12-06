@@ -18,7 +18,7 @@ import viso::math::Vec3F32;
 export system Watch implements Startup + FixedUpdate {
     state ids: List<EntityId> = [];
     state ticks = 0;
-    state minds: List<Int> = [];
+    state minds: List<I64> = [];
 
     action startup(cx: GameStart) {
         cx.spawn(Bundle::block(Vec3F32::new(120.0f32, 1.0f32, 120.0f32)).at(Vec3F32::new(0.0f32, -0.5f32, 0.0f32)));

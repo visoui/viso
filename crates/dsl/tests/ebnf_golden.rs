@@ -248,6 +248,7 @@ const ROWS: &[Row] = &[
     row("TupleExpression", E, "(a, b, c,)", "(a, b", &["E1401"]),
     row("ListExpression", E, "[a, b,]", "[a b]", &["E1402", "E1403", "E1404"]),
     row("RecordExpression", E, "P::<I64> { x: 1 }", "P { x: 1", &["E1401"]),
+    row("HeadlessInitializer", E, "{ x: 1, ..b }", "{ x: }", &["E1405"]),
     row("RecordInitializerList", E, "P { x: 1, y, ..b, }", "P { x: 1 y }", &["E1402", "E1403", "E1404"]),
     row("RecordInitializer", E, "P { ..base }", "P { x: }", &["E1405"]),
     row("IfExpression", E, "if a { 1 } else if b { 2 } else { 3 }", "if a { 1 } else", &["E1401", "E1404"]),

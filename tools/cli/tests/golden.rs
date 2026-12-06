@@ -309,7 +309,7 @@ const DUMP_COUNTER: &str = r#"import viso::math::Vec2F32;
 export component Counter {
     input label: String = "Count";
     state count = 0;
-    state names: [String] = ["a", "b"];
+    state names: List<String> = ["a", "b"];
     computed doubled: I64 = count * 2;
     event changed(value: I64);
 

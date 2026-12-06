@@ -351,7 +351,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "fmt",
         &[
             ("viso fmt", "format the project's sources"),
-            ("viso fmt src/app.vs", "one file"),
             (
                 "viso fmt --check",
                 "fail on an unformatted file, writing nothing",
