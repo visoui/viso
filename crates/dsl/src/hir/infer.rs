@@ -764,6 +764,12 @@ impl<'a> InferCx<'a> {
             {
                 return self.infer_builtin_ctor(ctor, &args, expected, node);
             }
+            if segments.len() == 1 && crate::ast::is_shorthand_site(node) {
+                return self.infer_call_shorthand(node, &segments[0], &args, expected);
+            }
+        }
+        if head.is_some() && segments.len() == 1 {
+            self.check_call_shorthand_ambiguity(node, &segments[0], expected);
         }
 
         if let Some(Resolution::Symbol(id)) = head

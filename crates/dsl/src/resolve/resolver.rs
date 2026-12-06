@@ -2346,7 +2346,9 @@ impl<'a> ModulePass<'a> {
         let builtin = BUILTIN_VALUES.contains(&text.as_str());
         if !builtin && !self.defer_unresolved_types && !self.imports.unresolved.contains(&name) {
             let diagnostic = self.unresolved_value(&head);
-            if crate::ast::is_shorthand_site(path.syntax()) {
+            if crate::ast::is_shorthand_site(path.syntax())
+                || crate::ast::is_shorthand_callee(path.syntax())
+            {
                 self.deferred.push(diagnostic);
             } else {
                 self.errors.push(diagnostic);

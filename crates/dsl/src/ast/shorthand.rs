@@ -4,7 +4,8 @@
 //! field's value (`Sizing::fill { .. }`'s fields, `P { edge: top }`) know the
 //! type they expect, so a one-segment name there may be a variant of that
 //! type's enum: `center` for `Align::center`, `fill { weight: 2.0 }` for
-//! `Sizing::fill { weight: 2.0 }`. The position carries through the tails of
+//! `Sizing::fill { weight: 2.0 }`, `superellipse(3.0)` for
+//! `CornerShape::superellipse(3.0)`. The position carries through the tails of
 //! `if`/`match` written there. Parentheses opt out: `(center)` always reads the
 //! value `center`.
 
@@ -12,23 +13,49 @@ use crate::syntax::{SyntaxKind, SyntaxNode};
 
 use super::{AstNode, PathExpr};
 
-/// Whether `value` is a bare name (`center`) or a record literal with a bare
-/// head (`fill { .. }`) written where an expected enum may supply its owner.
+/// Whether `value` is a bare name (`center`), a record literal with a bare
+/// head (`fill { .. }`) or a call of a bare name (`superellipse(3.0)`)
+/// written where an expected enum may supply its owner.
 pub fn is_shorthand_site(value: &SyntaxNode) -> bool {
     let bare = match value.kind() {
-        SyntaxKind::PathExpr => {
-            PathExpr::cast(value.clone()).is_some_and(|p| {
-                let mut segments = p.segments();
-                segments
-                    .next()
-                    .is_some_and(|s| matches!(s.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
-                    && segments.next().is_none()
-            }) && !has_token(value, SyntaxKind::ColonColon)
-        }
+        SyntaxKind::PathExpr => is_bare_name(value),
         SyntaxKind::RecordExpr => bare_record_head(value),
+        SyntaxKind::CallExpr => bare_callee(value).is_some(),
         _ => false,
     };
     bare && in_value_position(value)
+}
+
+/// Whether `path`, a call's callee, is a bare name called where an expected
+/// enum may supply its owner.
+pub fn is_shorthand_callee(path: &SyntaxNode) -> bool {
+    path.parent().is_some_and(|call| {
+        call.kind() == SyntaxKind::CallExpr
+            && bare_callee(&call).as_ref() == Some(path)
+            && in_value_position(&call)
+    })
+}
+
+/// A path of one name, without `::`.
+fn is_bare_name(path: &SyntaxNode) -> bool {
+    PathExpr::cast(path.clone()).is_some_and(|p| {
+        let mut segments = p.segments();
+        segments
+            .next()
+            .is_some_and(|s| matches!(s.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
+            && segments.next().is_none()
+    }) && !has_token(path, SyntaxKind::ColonColon)
+}
+
+/// The callee of `call` when it is a bare name, without generic arguments.
+fn bare_callee(call: &SyntaxNode) -> Option<SyntaxNode> {
+    let mut children = call.children().into_iter();
+    let callee = children.next()?;
+    let generic = call
+        .children()
+        .into_iter()
+        .any(|c| c.kind() == SyntaxKind::GenericCallArgs);
+    (callee.kind() == SyntaxKind::PathExpr && is_bare_name(&callee) && !generic).then_some(callee)
 }
 
 /// Whether a record literal's head is one name, without generic arguments.

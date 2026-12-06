@@ -1,8 +1,10 @@
 //! Bare enum variants: where a value's expected type is an enum (or its
-//! `Option`), `center` stands for `Align::center` and `fill { weight: 2.0 }`
-//! for `Sizing::fill { weight: 2.0 }`.
+//! `Option`), `center` stands for `Align::center`, `fill { weight: 2.0 }`
+//! for `Sizing::fill { weight: 2.0 }` and `superellipse(3.0)` for
+//! `CornerShape::superellipse(3.0)`.
 
 use super::{InferCx, VariantPayload};
+use crate::ast::Expr;
 use crate::diag::{Applicability, Diagnostic, Fix, TextEdit};
 use crate::hir::ty::Ty;
 use crate::resolve::SymbolId;
@@ -89,6 +91,100 @@ impl InferCx<'_> {
         }
         self.shorthands.insert(head.text_range(), (id, index));
         self.check_against(ty, expected, node)
+    }
+
+    /// Types the call `node` of the bare name `head` that nothing in scope
+    /// declares: a variant of the expected enum that carries values, its
+    /// arguments checked against them; else the name is unresolved.
+    pub(super) fn infer_call_shorthand(
+        &mut self,
+        node: &SyntaxNode,
+        head: &SyntaxToken,
+        args: &[Expr],
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let name = head.text();
+        let name = name.trim_start_matches("r#");
+        let Some((_, id, index)) = self.expected_variant(expected, name) else {
+            self.unresolved_shorthand(head, expected);
+            self.infer_args_alone(args);
+            return Ty::Unknown;
+        };
+        self.shorthands.insert(head.text_range(), (id, index));
+        let payload = self
+            .env
+            .enum_variants(id)
+            .and_then(|vs| vs.get(index))
+            .map(|v| v.payload.clone());
+        let owner = self.describe(&Ty::named(id));
+        let message = match payload {
+            Some(VariantPayload::Tuple(_)) => {
+                return match self.variant_value(id, head) {
+                    Ty::Fn(params, ret) => {
+                        self.variant_call(id, (params, *ret), args, expected, node)
+                    }
+                    _ => {
+                        self.infer_args_alone(args);
+                        Ty::Unknown
+                    }
+                };
+            }
+            Some(VariantPayload::Record(_)) => {
+                format!("`{owner}::{name}` takes fields, not values: `{name} {{ .. }}`")
+            }
+            _ => format!("`{owner}::{name}` carries no values: `{name}`"),
+        };
+        self.diagnostics
+            .push(Diagnostic::error("E2103", node.text_range(), message));
+        self.infer_args_alone(args);
+        Ty::Unknown
+    }
+
+    /// Reports `E2002` where the callee `head` of the call `node` resolves to
+    /// a value but also names a variant of the expected enum that carries
+    /// values.
+    pub(super) fn check_call_shorthand_ambiguity(
+        &mut self,
+        node: &SyntaxNode,
+        head: &SyntaxToken,
+        expected: Option<&Ty>,
+    ) {
+        if !crate::ast::is_shorthand_site(node) {
+            return;
+        }
+        let name = head.text();
+        let name = name.trim_start_matches("r#");
+        let Some((_, id, index)) = self.expected_variant(expected, name) else {
+            return;
+        };
+        let carries = self
+            .env
+            .enum_variants(id)
+            .and_then(|vs| vs.get(index))
+            .is_some_and(|v| matches!(v.payload, VariantPayload::Tuple(_)));
+        if !carries {
+            return;
+        }
+        let owner = self.describe(&Ty::named(id));
+        let mut diagnostic = Diagnostic::error(
+            "E2002",
+            head.text_range(),
+            format!("`{name}` is both a value in scope and a variant of `{owner}`"),
+        );
+        diagnostic.fixes.push(Fix {
+            title: format!("use the variant `{owner}::{name}`"),
+            applicability: Applicability::MaybeIncorrect,
+            edits: vec![TextEdit::new(head.text_range(), format!("{owner}::{name}"))],
+        });
+        diagnostic.fixes.push(Fix {
+            title: format!("call the value `{name}`"),
+            applicability: Applicability::MaybeIncorrect,
+            edits: vec![TextEdit::new(
+                node.text_range(),
+                format!("({})", node.text()),
+            )],
+        });
+        self.diagnostics.push(diagnostic);
     }
 
     /// The variant a bare record head `head` stands for, when the expected

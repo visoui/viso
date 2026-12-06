@@ -883,6 +883,20 @@ impl Lowerer<'_, '_> {
             });
             return Ok(dst);
         }
+        // A bare variant that carries values, its owner the expected enum.
+        if head.is_none()
+            && let [name] = segments.as_slice()
+            && let Some((_, index)) = self.cx.shorthand_at(name.text_range())
+        {
+            let fields = self.operands(&args)?;
+            let dst = self.reg();
+            self.emit(Inst::Make {
+                dst,
+                tag: index as u32,
+                fields,
+            });
+            return Ok(dst);
+        }
         match (head, segments.len()) {
             (Some(Resolution::Symbol(id)), n) if n >= 2 && self.env.enum_variants(id).is_some() => {
                 let Some((tag, _)) = self.variant(id, &segments[1].text()) else {

@@ -191,3 +191,107 @@ fn shorthand_runs_as_the_qualified_variant() {
         assert_ne!(short.0, short.1, "the justify flips");
     }
 }
+
+#[test]
+fn a_bare_variant_carrying_values_stands_for_the_expected_enums() {
+    for items in [
+        "Row { corner_shape: superellipse(3.0) }",
+        "Row { corner_shape: if n > 0 { superellipse(-0.5) } else { smooth } }",
+        "Row { transition.opacity: Transition { duration: 100ms, easing: spring_response(0.3, 0.2) } }",
+        "Row { corner_shape: CornerShape::superellipse(2.0) }",
+    ] {
+        assert_eq!(codes(&view(items)), Vec::<&str>::new(), "{items}");
+    }
+    // Its values are checked against the variant's.
+    assert_eq!(
+        codes(&view("Row { corner_shape: superellipse(\"round\") }")),
+        ["E2103"]
+    );
+    // A variant without values takes none.
+    assert_eq!(codes(&view("Row { corner_shape: smooth(1.0) }")), ["E2103"]);
+    // Parentheses read the value, which nothing declares.
+    assert_eq!(
+        codes(&view("Row { corner_shape: (superellipse(3.0)) }")),
+        ["E2001"]
+    );
+}
+
+#[test]
+fn an_unknown_callee_suggests_the_variants() {
+    let compiled = compile_file(&view("Row { corner_shape: superelipse(3.0) }"), &origin());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "E2001");
+    assert!(
+        errors[0]
+            .fixes
+            .iter()
+            .any(|f| f.title.contains("superellipse")),
+        "{:?}",
+        errors[0].fixes
+    );
+    // With no enum expected, a call of nothing is unresolved as ever.
+    assert_eq!(codes(&view("Row { opacity: fade(0.5) }")), ["E2001"]);
+}
+
+#[test]
+fn a_function_named_like_a_variant_carrying_values_is_ambiguous() {
+    let source = format!(
+        "fn superellipse(k: F32) -> CornerShape {{ CornerShape::round }}\n{}",
+        view("Row { corner_shape: superellipse(3.0) }")
+    );
+    let compiled = compile_file(&source, &origin());
+    let diagnostic = compiled
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "E2002")
+        .expect("E2002");
+    let variant = apply(&source, &diagnostic.fixes[0]);
+    assert!(
+        variant.contains("corner_shape: CornerShape::superellipse(3.0)"),
+        "{variant}"
+    );
+    assert_eq!(codes(&variant), Vec::<&str>::new());
+    let value = apply(&source, &diagnostic.fixes[1]);
+    assert!(
+        value.contains("corner_shape: (superellipse(3.0))"),
+        "{value}"
+    );
+    assert_eq!(codes(&value), Vec::<&str>::new());
+}
+
+const SHAPED: &str = r#"
+export component Shaped {
+    state flat = false
+    view {
+        Column {
+            Text { width: 20dp; height: 20dp; on click { flat = !flat } }
+            Row {
+                width: 40dp
+                height: 40dp
+                corner_radius: 8dp
+                corner_shape: if flat { superellipse(3.0) } else { superellipse(-1.0) }
+                background: #ffffff
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_bare_variant_carrying_values_runs_as_the_qualified_one() {
+    for packaged in [false, true] {
+        let mut rt = if packaged {
+            Rt::packaged(SHAPED)
+        } else {
+            Rt::mount(SHAPED)
+        };
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let row = rt.children(rt.root.expect("mounted"))[1];
+        assert_eq!(rt.store.corner_shape(row).k(), -1.0);
+        rt.click(0);
+        rt.relayout();
+        assert_eq!(rt.store.corner_shape(row).k(), 3.0);
+    }
+}

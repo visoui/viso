@@ -29,4 +29,4 @@ pub use nodes::{
     TypeAliasDecl, TypePath, UnaryExpr, ViewBlock, ViewDecl, ViewFor, ViewFragment, ViewIf,
     ViewItem, ViewMatch, ViewMatchArm, attribute_arguments, decl_attributes, string_part_body,
 };
-pub use shorthand::is_shorthand_site;
+pub use shorthand::{is_shorthand_callee, is_shorthand_site};
