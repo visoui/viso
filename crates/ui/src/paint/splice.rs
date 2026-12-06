@@ -56,7 +56,7 @@ struct Record {
 const LEN: u32 = (1 << FLAGS) - 1;
 
 /// Where a record's flags start in its `len`.
-const FLAGS: u32 = 20;
+const FLAGS: u32 = 19;
 
 impl Record {
     #[inline]
@@ -81,6 +81,7 @@ impl Record {
             - flag(Span::FADED)
             - flag(Span::RASTER)
             - flag(Span::TILT)
+            - flag(Span::INK)
             - 2 * flag(Span::PROGRAM)
     }
 
@@ -378,11 +379,13 @@ fn holds(store: &NodeStore, node: NodeId, record: &Record) -> bool {
     let clips = store.clips_children(node);
     let rasterized = store.rasterized(node);
     let tilted = store.tilt(node).turns();
+    let inked = !tilted && store.adaptive_ink(node);
     flag(
-        store.opacity(node) < 1.0 || rasterized || tilted,
+        store.opacity(node) < 1.0 || rasterized || tilted || inked,
         Span::FADED,
     ) && flag(rasterized, Span::RASTER)
         && flag(tilted, Span::TILT)
+        && flag(inked, Span::INK)
         && flag(store.is_scroll(node), Span::SCROLL)
         && flag(store.is_transform_root(node), Span::ROOT)
         && flag(clips, Span::CLIP)
@@ -836,7 +839,8 @@ impl Walk<'_> {
         // A plain fade starting or ending: the rest of its span holds.
         let refade = ((store.opacity(node) < 1.0) != record.has(Span::FADED)
             && !record.has(Span::RASTER)
-            && !record.has(Span::TILT))
+            && !record.has(Span::TILT)
+            && !record.has(Span::INK))
         .then(|| !record.has(Span::FADED));
         let now = match refade {
             Some(_) => record.toggled(Span::FADED),
@@ -1006,7 +1010,8 @@ impl Walk<'_> {
         } else if record.has(Span::FADED) {
             let raster = usize::from(record.has(Span::RASTER));
             let tilt = usize::from(record.has(Span::TILT));
-            let at = own.checked_sub(1 + raster + tilt + 2 * program)?;
+            let ink = usize::from(record.has(Span::INK));
+            let at = own.checked_sub(1 + raster + tilt + ink + 2 * program)?;
             let Primitive::Layer(old) = self.out.get(at)? else {
                 return None;
             };
@@ -1807,6 +1812,9 @@ mod tests {
                     ),
                     8 if rng.below(4) == 0 => store.set_clip(card, !store.clips(card)),
                     8 if rng.below(3) == 0 => store.set_rasterized(card, !store.rasterized(card)),
+                    8 if rng.below(3) == 0 => {
+                        store.set_adaptive_ink(card, !store.adaptive_ink(card))
+                    }
                     8 if rng.below(3) == 0 => store.set_tilt(
                         card,
                         crate::tilt::Tilt {

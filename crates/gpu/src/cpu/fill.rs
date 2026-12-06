@@ -162,6 +162,14 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("dst_uv_size", F2),
             ("mode", U1),
             ("opacity", F1),
+            ("light", F4),
+            ("dark", F4),
+            ("red", F4),
+            ("green", F4),
+            ("blue", F4),
+            ("adapt", F4),
+            ("glass", F4),
+            ("tone", F4),
         ],
         BuiltinShader::Projected => &[
             RECT[0],
@@ -1989,9 +1997,13 @@ fn material(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     });
 }
 
+/// The mode an ink layer composites by, past the 28 blend modes.
+const INK_MODE: u32 = 28;
+
 /// An isolated advanced-blend composite: the layer (texture 0) and the
 /// destination snapshot (texture 1) blended in the fragment and written, not
-/// blended again.
+/// blended again. An ink layer draws its coverage over the target in the ink
+/// the mean light behind it picks, as the glass it lies on shows it.
 fn advanced_blend(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let (Some((src, samp)), Some((dst, _))) = (texture_bindings(cx, 0), texture_bindings(cx, 1))
     else {
@@ -2000,11 +2012,26 @@ fn advanced_blend(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     let layer = UvMap::of(i, 2, 3);
     let snapshot = UvMap::of(i, 4, 5);
     let (mode, opacity) = (i.u1(6), i.f1(7));
+    let ink = (mode == INK_MODE).then(|| ink_of(i, &dst, &samp));
     let (pos, size) = (i.f2(0), i.f2(1));
     let turned = !cx.place.is_shift();
     let mut row = [[0.0f32; 4]; TILE as usize];
     let n = (clip[2] - clip[0]) as usize;
     for y in clip[1]..clip[3] {
+        if let Some(ink) = ink {
+            // Ink draws over the target: what it leaves uncovered adds nothing.
+            for (k, px) in row[..n].iter_mut().enumerate() {
+                let p = cx.at(clip[0] + k as u32, y);
+                *px = [0.0; 4];
+                if cx.covers(p, pos, size) {
+                    let [u, v] = layer.at(p);
+                    let ia = (ink[3] * sample(&src, &samp, u, v)[3] * opacity).clamp(0.0, 1.0);
+                    *px = [ink[0] * ia, ink[1] * ia, ink[2] * ia, ia];
+                }
+            }
+            out.blend(y, clip[0], &row[..n]);
+            continue;
+        }
         if turned {
             // A turned quad replaces only the pixels it covers.
             out.load(y, clip[0], &mut row[..n]);
@@ -2017,10 +2044,83 @@ fn advanced_blend(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
             let [u, v] = layer.at(p);
             let s = sample(&src, &samp, u, v).map(|c| c * opacity);
             let [u, v] = snapshot.at(p);
-            *px = blend_composite(mode, s, sample(&dst, &samp, u, v));
+            let d = sample(&dst, &samp, u, v);
+            *px = blend_composite(mode, s, d);
         }
         out.replace(y, clip[0], &row[..n]);
     }
+}
+
+/// An ink layer's color, straight: from the mean light behind it, the
+/// shader's nine taps once for the whole layer, taken through the look of
+/// the glass it lies on as the glass's shader takes it.
+fn ink_of(i: &Inst<'_>, dst: &View<'_>, samp: &SamplerDesc) -> [f32; 4] {
+    let straight = |t: [f32; 4]| match t[3] > 0.0 {
+        true => [t[0] / t[3], t[1] / t[3], t[2] / t[3]],
+        false => [0.0; 3],
+    };
+    let luma = |c: [f32; 3]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+    let (at, span) = (i.f2(4), i.f2(5));
+    let mut c = [0.0f32; 3];
+    for x in 0..3 {
+        for y in 0..3 {
+            let tap = [(x as f32 + 0.5) / 3.0, (y as f32 + 0.5) / 3.0];
+            let t = straight(sample(
+                dst,
+                samp,
+                at[0] + span[0] * tap[0],
+                at[1] + span[1] * tap[1],
+            ));
+            for k in 0..3 {
+                c[k] += t[k] / 9.0;
+            }
+        }
+    }
+    let rows = [i.f4(10), i.f4(11), i.f4(12)];
+    let (adapt, glass, tone) = (i.f4(13), i.f4(14), i.f4(15));
+    if tone[3] > 0.0 {
+        let mut g: [f32; 3] = std::array::from_fn(|k| {
+            let r = rows[k];
+            (r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + r[3]).clamp(0.0, 1.0)
+        });
+        if tone[0] != 1.0 {
+            g = g.map(|v| v.powf(tone[0]));
+        }
+        if adapt[3] > 0.0 {
+            let m = ADAPT_TAPS.iter().fold(0.0, |m, tap| {
+                let t = sample(
+                    dst,
+                    samp,
+                    glass[0] + glass[2] * tap[0],
+                    glass[1] + glass[3] * tap[1],
+                );
+                m + luma(straight(t)) * 0.2
+            });
+            let e = ((m - 0.1) / 0.25).clamp(0.0, 1.0);
+            let level = 0.12 + (0.92 - 0.12) * (e * e * (3.0 - 2.0 * e));
+            let tl = luma([adapt[0], adapt[1], adapt[2]]);
+            for (k, v) in g.iter_mut().enumerate() {
+                let toned = match tl > 0.001 {
+                    true => (adapt[k] * (level / tl)).clamp(0.0, 1.0),
+                    false => level,
+                };
+                *v += (toned - *v) * adapt[3];
+            }
+        }
+        if tone[1] > 0.0 {
+            let l = luma(g);
+            for v in &mut g {
+                let lit = (*v + (tone[2] - l)).clamp(0.0, 1.0);
+                *v += (lit - *v) * tone[1];
+            }
+        }
+        for k in 0..3 {
+            c[k] += (g[k] - c[k]) * tone[3];
+        }
+    }
+    let k = smoothstep(0.42, 0.5, luma(c).sqrt());
+    let (light, dark) = (i.f4(8), i.f4(9));
+    std::array::from_fn(|c| light[c] + (dark[c] - light[c]) * k)
 }
 
 /// A layer composited through a homography (texture 0): each pixel taken back

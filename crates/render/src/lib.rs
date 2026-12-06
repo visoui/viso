@@ -16,7 +16,6 @@ pub mod border;
 pub mod clip;
 pub mod color_atlas;
 pub mod color_effect;
-pub mod smooth_corner;
 pub mod cull;
 pub mod curve_atlas;
 mod cuts;
@@ -44,6 +43,7 @@ pub mod rect_packer;
 pub mod renderer;
 pub mod scene;
 pub mod scene3d;
+pub mod smooth_corner;
 pub mod svg;
 pub mod transform;
 pub mod transient;
@@ -108,16 +108,16 @@ pub use primitive::{
     AnalyticRRectInstance, AnalyticShadow, Border, ColorTransformInstance, CornerShape, Corners,
     DashPattern, Fit, FrostedMaterial, GlassUnion, Glint, Glow, GlyphInstance, GlyphInstanceData,
     GlyphLane, GlyphQuads, GlyphRunDraw, Gradient, GradientInstance, GradientKind, GradientPaint,
-    GradientStop, ImageDraw, ImageInstance, ImageRect, LayerClip, LayerFilterInstance, Lens,
-    LineCap, LineDash, LineJoin, LineMesh, LineVertex, Luminosity, MaterialLane, MaterialLaneNeeds,
-    Mesh, MeshPlace, MeshVertex, NativeMaterialRegion, NineSlice, Path, PathCmd, PathPaint,
-    PathShadow, Point, Primitive, ProgramSlot, ProgramTextures, ProjectedInstance, Projection,
-    Quad, QuadBatch, QuadInstance, RadialShape, Rect, ResourcePolicy, ResourceRoute,
-    ResourceRouteError, Rgba, RoundMask, SceneDraw, SceneSlot, ShaderDraw, ShadowInstance,
-    ShadowShape, SpriteRegion, Stroke, StrokeAlign, TiledImage, TransformSlot,
-    analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema, analytic_rrect_schema,
-    analytic_shadow_schema, color_transform_schema, glyphrun_schema, gradient_schema, image_schema,
-    mesh_schema, quad_schema,
+    GradientStop, INK_MODE, ImageDraw, ImageInstance, ImageRect, Ink, LayerClip,
+    LayerFilterInstance, Lens, LineCap, LineDash, LineJoin, LineMesh, LineVertex, Luminosity,
+    MaterialLane, MaterialLaneNeeds, Mesh, MeshPlace, MeshVertex, NativeMaterialRegion, NineSlice,
+    Path, PathCmd, PathPaint, PathShadow, Point, Primitive, ProgramSlot, ProgramTextures,
+    ProjectedInstance, Projection, Quad, QuadBatch, QuadInstance, RadialShape, Rect,
+    ResourcePolicy, ResourceRoute, ResourceRouteError, Rgba, RoundMask, SceneDraw, SceneSlot,
+    ShaderDraw, ShadowInstance, ShadowShape, SpriteRegion, Stroke, StrokeAlign, TiledImage,
+    TransformSlot, analytic_capsule_schema, analytic_ellipse_schema, analytic_line_schema,
+    analytic_rrect_schema, analytic_shadow_schema, color_transform_schema, glyphrun_schema,
+    gradient_schema, image_schema, mesh_schema, quad_schema,
 };
 pub use program::{BrushProgram, IDLE_PIPELINES, ProgramError};
 // The brush profile a `ShaderDraw`'s parameters are encoded by, named in this

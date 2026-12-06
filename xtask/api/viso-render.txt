@@ -1036,6 +1036,7 @@ pub const GAP_THRESHOLD: usize = 4
 pub const GPU_CULL_ROWS: u32 = 4096
 pub const HISTORY: usize = 4
 pub const IDLE_PIPELINES: usize = 8
+pub const INK_MODE: u32 = 28
 pub const LOWEST_SUN: f32 = 0.15
 pub const LUT_WIDTH: u32 = 256
 pub const MAX_EMITTER_PARTICLES: u32 = 65536
@@ -1347,6 +1348,7 @@ pub enum Primitive :: Frosted(Box<FrostedMaterial>)
 pub enum Primitive :: GlyphRun(GlyphRunDraw)
 pub enum Primitive :: Gradient(Gradient)
 pub enum Primitive :: Image(ImageDraw)
+pub enum Primitive :: Ink(Ink)
 pub enum Primitive :: Isolate
 pub enum Primitive :: Layer(LayerClip)
 pub enum Primitive :: LayerEnd
@@ -1535,12 +1537,20 @@ pub mod transform
 pub mod transient
 pub mod vector_lane
 pub struct AdvancedBlendInstance
+pub struct AdvancedBlendInstance :: pub adapt: [f32; 4]
+pub struct AdvancedBlendInstance :: pub blue: [f32; 4]
+pub struct AdvancedBlendInstance :: pub dark: [f32; 4]
 pub struct AdvancedBlendInstance :: pub dst_uv_pos: [f32; 2]
 pub struct AdvancedBlendInstance :: pub dst_uv_size: [f32; 2]
+pub struct AdvancedBlendInstance :: pub glass: [f32; 4]
+pub struct AdvancedBlendInstance :: pub green: [f32; 4]
+pub struct AdvancedBlendInstance :: pub light: [f32; 4]
 pub struct AdvancedBlendInstance :: pub mode: u32
 pub struct AdvancedBlendInstance :: pub opacity: f32
 pub struct AdvancedBlendInstance :: pub rect_pos: [f32; 2]
 pub struct AdvancedBlendInstance :: pub rect_size: [f32; 2]
+pub struct AdvancedBlendInstance :: pub red: [f32; 4]
+pub struct AdvancedBlendInstance :: pub tone: [f32; 4]
 pub struct AdvancedBlendInstance :: pub uv_pos: [f32; 2]
 pub struct AdvancedBlendInstance :: pub uv_size: [f32; 2]
 pub struct Align2
@@ -2129,6 +2139,9 @@ pub struct IngestStats :: pub path_tessellations: u32
 pub struct IngestStats :: pub quad_instances: u32
 pub struct IngestStats :: pub shader_instances: u32
 pub struct IngestStats :: pub visible_primitives: u32
+pub struct Ink
+pub struct Ink :: pub dark: Rgba
+pub struct Ink :: pub light: Rgba
 pub struct InspectBatch
 pub struct InspectBatch :: pub bind_group: Option<BindGroupId>
 pub struct InspectBatch :: pub clip: Option<Rect>

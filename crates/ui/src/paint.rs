@@ -207,6 +207,9 @@ impl Span {
     /// It is turned out of the screen's plane: a `Project` follows its
     /// fade's `Layer` and `Snapshot`.
     pub(crate) const TILT: u16 = 2048;
+    /// It draws in ink that reads what lies behind it: an `Ink` follows its
+    /// fade's `Layer`, `Snapshot` and `Project`.
+    pub(crate) const INK: u16 = 4096;
 }
 
 /// A walk that records nothing; the calls compile away.
@@ -385,7 +388,10 @@ fn paint_subtree<S: PaintSpans>(
     // in perspective.
     let tilt = tilt_marker(store, root, world);
     let tilted = tilt.is_some();
-    let layered = faded || rasterized || tilted;
+    // One drawn in ink that reads what lies behind it composites by that,
+    // unless it is turned, which composites by its plane.
+    let inked = !tilted && store.adaptive_ink(root);
+    let layered = faded || rasterized || tilted || inked;
     if layered {
         out.push(Primitive::Layer(LayerClip {
             clip: fade_clip(store, root, space.snapped, world),
@@ -398,6 +404,9 @@ fn paint_subtree<S: PaintSpans>(
         }
         if let Some(project) = tilt {
             out.push(project);
+        }
+        if inked {
+            out.push(Primitive::Ink(crate::ink::INK));
         }
     }
     // A node drawn through a program draws offscreen in a layer of its own,
@@ -524,6 +533,7 @@ fn paint_subtree<S: PaintSpans>(
             flags: flag(layered, Span::FADED)
                 | flag(rasterized, Span::RASTER)
                 | flag(tilted, Span::TILT)
+                | flag(inked, Span::INK)
                 | flag(scroll, Span::SCROLL)
                 | flag(own, Span::ROOT)
                 | flag(clips, Span::CLIP)

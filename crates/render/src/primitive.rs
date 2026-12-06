@@ -3139,6 +3139,16 @@ pub enum Primitive {
     /// the dedicated advanced-blend pipeline against a bounded snapshot of what is
     /// behind it, so the common `SrcOver` pipeline stays untouched.
     Blend(Blend),
+    /// Draw the layer just opened as ink that reads whatever lies behind it:
+    /// its coverage in the light color over dark, in the dark one over light.
+    ///
+    /// Same placement rule as [`Primitive::ColorEffect`], the last one in the
+    /// run winning over it and over a [`Primitive::Blend`]. The layer is
+    /// isolated and composited against a bounded snapshot of what is behind
+    /// it, as an advanced blend is, the choice made from the snapshot's mean
+    /// light, so the ink of one layer is one color. A layer that cannot
+    /// snapshot (nested in another offscreen one) draws as it is.
+    Ink(Ink),
     /// Round the clip of the layer just opened: its clip rect with these
     /// corners.
     ///
@@ -3253,6 +3263,7 @@ impl Primitive {
             self,
             Primitive::ColorEffect(_)
                 | Primitive::Blend(_)
+                | Primitive::Ink(_)
                 | Primitive::ClipCorners(_)
                 | Primitive::Isolate
                 | Primitive::Snapshot
@@ -3395,6 +3406,7 @@ impl Primitive {
             Primitive::Layer(_) => "layer",
             Primitive::ColorEffect(_) => "color_effect",
             Primitive::Blend(_) => "blend",
+            Primitive::Ink(_) => "ink",
             Primitive::ClipCorners(_) => "clip_corners",
             Primitive::Isolate => "isolate",
             Primitive::Snapshot => "snapshot",
@@ -3974,6 +3986,16 @@ pub struct MaterialInstance {
     pub outline: [f32; 2],
 }
 
+/// The two colors of ink that reads what lies behind it: `light` over dark,
+/// `dark` over light, each with its own alpha. Black and white read about
+/// alike over a mean light near 0.46, so dark ink shows from 0.5 up, light
+/// ink below 0.42, the two blending between.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ink {
+    pub light: Rgba,
+    pub dark: Rgba,
+}
+
 /// GPU instance for the AdvancedBlend built-in shader.
 ///
 /// Field names/formats match [`advanced_blend_schema`] and the headless
@@ -3991,11 +4013,16 @@ pub struct MaterialInstance {
 /// pipeline and one draw, so an advanced blend costs no extra pass beyond the
 /// layer's own offscreen and the shared destination snapshot. `opacity` is the
 /// layer opacity folded into the source, which on premultiplied data is exactly a
-/// coverage scale. `#[repr(C)]` with only 4-byte-aligned scalars/vectors, so the
-/// derive's `offset_of!`-based layout has no padding — six `[f32; 2]` plus a `u32`
-/// and an `f32`, stride 56.
+/// coverage scale. An [`Ink`] layer composites as mode [`INK_MODE`], its two
+/// colors in `light` and `dark`, through a pipeline that draws over the
+/// target: it reads what lies behind it from a snapshot of its own or from the
+/// capture of the glass it lies on, taken through the glass's look (`red` …
+/// `tone`) to what the glass shows. Any other mode leaves those zero.
+/// `#[repr(C)]` with only 4-byte-aligned scalars/vectors, so the derive's
+/// `offset_of!`-based layout has no padding — six `[f32; 2]`, a `u32`, an
+/// `f32` and eight `[f32; 4]`, stride 184.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, GpuPod)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, GpuPod)]
 pub struct AdvancedBlendInstance {
     /// Destination top-left in points.
     pub rect_pos: [f32; 2],
@@ -4013,7 +4040,32 @@ pub struct AdvancedBlendInstance {
     pub mode: u32,
     /// Layer opacity folded into the source before blending.
     pub opacity: f32,
+    /// An ink layer's color over dark, straight.
+    pub light: [f32; 4],
+    /// An ink layer's color over light, straight.
+    pub dark: [f32; 4],
+    /// The red output of the glass under an ink layer: coefficients over the
+    /// straight `(r, g, b)`, then the constant.
+    pub red: [f32; 4],
+    /// Its green output.
+    pub green: [f32; 4],
+    /// Its blue output.
+    pub blue: [f32; 4],
+    /// Its adaptive tint: straight linear color and alpha, `0` alpha for
+    /// none.
+    pub adapt: [f32; 4],
+    /// Where the whole glass lies in the capture, origin and size in
+    /// normalized texture coords: what its adaptive tint reads.
+    pub glass: [f32; 4],
+    /// Its RGB exponent, its luminosity layer's amount and the luminance it
+    /// gives way to, and its opacity: `0` opacity for no glass, the snapshot
+    /// read as it is.
+    pub tone: [f32; 4],
 }
+
+/// The [`AdvancedBlendInstance::mode`] of an [`Ink`] layer: past the 28 blend
+/// modes.
+pub const INK_MODE: u32 = 28;
 
 /// GPU instance for the Projected built-in shader.
 ///
@@ -6919,10 +6971,11 @@ mod tests {
     }
 
     /// The two uv sub-rects sit at distinct offsets and the mode/opacity tail packs
-    /// tight behind them: six `[f32; 2]` then `u32` then `f32`, no padding.
+    /// tight behind them, the two inks and the glass's look after: six
+    /// `[f32; 2]` then `u32` then `f32` then eight `[f32; 4]`, no padding.
     #[test]
     fn advanced_blend_instance_is_tightly_packed() {
-        assert_eq!(AdvancedBlendInstance::LAYOUT.stride, 56);
+        assert_eq!(AdvancedBlendInstance::LAYOUT.stride, 184);
         let offsets: Vec<_> = AdvancedBlendInstance::LAYOUT
             .fields
             .iter()
@@ -6939,6 +6992,14 @@ mod tests {
                 ("dst_uv_size", 40),
                 ("mode", 48),
                 ("opacity", 52),
+                ("light", 56),
+                ("dark", 72),
+                ("red", 88),
+                ("green", 104),
+                ("blue", 120),
+                ("adapt", 136),
+                ("glass", 152),
+                ("tone", 168),
             ]
         );
     }

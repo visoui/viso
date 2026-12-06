@@ -480,3 +480,60 @@ fn a_frame_too_light_to_pay_for_the_copy_is_drawn_whole() {
     }
     assert_eq!(k.r.damage_stats().partial_frames, 0);
 }
+
+/// A block of ink over a dark ground, on glass when `glass`; `light` lays a
+/// light patch under it, reaching over a corner of the block only, or on
+/// glass far from it.
+fn inked(glass: bool, light: bool) -> Vec<Primitive> {
+    let mut scene = vec![quad(
+        rect(0.0, 0.0, 96.0, 96.0),
+        Rgba::new(0.03, 0.03, 0.05, 1.0),
+    )];
+    let patch = match glass {
+        true => rect(52.0, 12.0, 18.0, 56.0),
+        false => rect(26.0, 26.0, 40.0, 40.0),
+    };
+    let tone = if light { 0.95 } else { 0.03 };
+    scene.push(quad(patch, Rgba::new(tone, tone, tone, 1.0)));
+    if glass {
+        let mut glass = viso_render::FrostedMaterial::new(
+            rect(8.0, 8.0, 64.0, 64.0),
+            viso_render::Corners::uniform(8.0),
+            3.0,
+        );
+        glass.adaptive_tint = Some(Rgba::new(0.5, 0.5, 0.5, 0.9));
+        scene.push(Primitive::Frosted(Box::new(glass)));
+    }
+    let block = rect(16.0, 16.0, 30.0, 30.0);
+    scene.extend([
+        layer(block, 1.0),
+        Primitive::Ink(viso_render::Ink {
+            light: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            dark: Rgba::new(0.0, 0.0, 0.0, 1.0),
+        }),
+        quad(block, Rgba::new(1.0, 0.0, 0.0, 1.0)),
+        Primitive::LayerEnd,
+    ]);
+    scene
+}
+
+#[test]
+fn ink_turning_with_what_lies_behind_it_redraws_whole() {
+    for glass in [false, true] {
+        let mut k = Kept::new();
+        k.upload(&inked(glass, false));
+        let before = k.present();
+        let changed = inked(glass, true);
+        k.upload(&changed);
+        let after = k.present();
+        assert!(
+            matches!(k.r.last_damage(), Region::Rects(_)),
+            "{:?}",
+            k.r.last_damage()
+        );
+        // Where the patch does not reach, the ink turned all the same.
+        let at = |px: &[u8]| px[((20 * W + 20) * 4) as usize];
+        assert!(at(&before) > 200 && at(&after) < 60, "glass: {glass}");
+        same(&after, &fresh(&changed));
+    }
+}

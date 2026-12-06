@@ -510,9 +510,12 @@ impl Renderer {
                 self.color_transform_pipeline_id(),
                 Some(bind_group),
             ),
-            SegmentKind::AdvancedBlend { bind_group } => (
+            SegmentKind::AdvancedBlend { bind_group, ink } => (
                 BatchPipeline::AdvancedBlend,
-                self.advanced_blend_pipeline_id(),
+                match ink {
+                    true => self.ink_pipeline_id(),
+                    false => self.advanced_blend_pipeline_id(),
+                },
                 Some(bind_group),
             ),
             SegmentKind::Projected { bind_group } => (

@@ -252,6 +252,7 @@ impl<'a> Painter<'a> {
                         | Primitive::LayerProgram(_)
                         | Primitive::LayerFilter(_)
                         | Primitive::Blend(_)
+                        | Primitive::Ink(_)
                         | Primitive::ClipCorners(_)
                         | Primitive::Isolate
                         | Primitive::Snapshot
@@ -275,6 +276,7 @@ impl<'a> Painter<'a> {
                                     | Primitive::LayerProgram(_)
                                     | Primitive::LayerFilter(_)
                                     | Primitive::Blend(_)
+                                    | Primitive::Ink(_)
                                     | Primitive::ClipCorners(_)
                                     | Primitive::Isolate
                                     | Primitive::Snapshot
@@ -330,6 +332,7 @@ impl<'a> Painter<'a> {
                     | Primitive::LayerProgram(_)
                     | Primitive::LayerFilter(_)
                     | Primitive::Blend(_)
+                    | Primitive::Ink(_)
                     | Primitive::ClipCorners(_)
                     | Primitive::Isolate
                     | Primitive::Snapshot
@@ -780,6 +783,7 @@ impl<'a> Painter<'a> {
             | Primitive::LayerProgram(_)
             | Primitive::LayerFilter(_)
             | Primitive::Blend(_)
+            | Primitive::Ink(_)
             | Primitive::ClipCorners(_)
             | Primitive::Isolate
             | Primitive::Snapshot

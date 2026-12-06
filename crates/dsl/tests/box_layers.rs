@@ -366,3 +366,31 @@ fn a_concentric_box_keeps_the_gap_to_the_corners_round_it_in_every_target() {
         assert_eq!(radius(rows[1]), 2.0, "its own");
     }
 }
+
+const INKED: &str = r##"
+export component Inked {
+    view {
+        Column {
+            Text("over glass") { width: 100dp; height: 20dp; adaptive_ink: true }
+            Text("plain") { width: 100dp; height: 20dp }
+        }
+    }
+}
+"##;
+
+#[test]
+fn an_inked_text_draws_in_ink_that_reads_what_lies_behind_it_in_every_target() {
+    for mut rt in [Rt::mount(INKED), Rt::packaged(INKED)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let rows = rows(&rt);
+        assert!(rt.store.adaptive_ink(rows[0]));
+        assert!(!rt.store.adaptive_ink(rows[1]));
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, rows[0], &mut out);
+        assert!(
+            matches!(&out[..2], [Primitive::Layer(_), Primitive::Ink(_)]),
+            "{out:?}"
+        );
+    }
+}

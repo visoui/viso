@@ -149,9 +149,10 @@ impl Map {
                 clip: self.rect(layer.clip),
                 ..*layer
             })),
-            Primitive::LayerEnd | Primitive::Blend(_) | Primitive::ColorEffect(_) => {
-                Some(p.clone())
-            }
+            Primitive::LayerEnd
+            | Primitive::Blend(_)
+            | Primitive::Ink(_)
+            | Primitive::ColorEffect(_) => Some(p.clone()),
             _ => self.primitive(p),
         }
     }

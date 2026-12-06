@@ -63,7 +63,7 @@ pub fn property_dirty_class(name: &str) -> DirtyClass {
         // Corner radius and border affect the painted shape only: a border
         // strokes inside the box.
         "radius" | "corner_radius" | "corner_shape" | "concentric" | "border" | "border_width"
-        | "rasterize" => D::PAINT,
+        | "rasterize" | "adaptive_ink" => D::PAINT,
 
         // A turn out of the screen's plane composites what the node drew
         // through another homography: a paint of its layer marker alone.

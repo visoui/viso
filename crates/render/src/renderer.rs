@@ -44,8 +44,8 @@ use crate::pool::{FamilyPool, InstancePool, Lowered, LoweredArray, Owner, Reside
 use crate::primitive::{
     AdvancedBlendInstance, AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance,
     AnalyticRRectInstance, BlurInstance, ColorTransformInstance, GlyphInstance, GradientInstance,
-    ImageInstance, LayerFilterInstance, LineVertex, MaterialInstance, MaterialLane, MeshPlace,
-    MeshVertex, NativeMaterialRegion, PaintVertex, PathCmd, Primitive, ProgramSlot,
+    INK_MODE, ImageInstance, Ink, LayerFilterInstance, LineVertex, MaterialInstance, MaterialLane,
+    MeshPlace, MeshVertex, NativeMaterialRegion, PaintVertex, PathCmd, Primitive, ProgramSlot,
     ProgramTextures, ProjectedInstance, QuadInstance, Rect, RoundMask, ShadowInstance, rgba_array,
 };
 use crate::program::{BrushProgram, ProgramError, ProgramTable};
@@ -373,7 +373,9 @@ pub(crate) enum SegmentKind {
     /// bounded destination snapshot at slot 1 — and the fragment returns the
     /// finished composite, so this is the one kind whose pipeline writes with
     /// [`BlendMode::Replace`](viso_gpu::BlendMode::Replace).
-    AdvancedBlend { bind_group: BindGroupId },
+    /// An ink layer's composite (`ink`) draws over the target instead,
+    /// through a pipeline of its own.
+    AdvancedBlend { bind_group: BindGroupId, ink: bool },
     /// One offscreen layer seen in perspective, in the projected buffer,
     /// sampling `bind_group`'s layer through its homography.
     Projected { bind_group: BindGroupId },
@@ -440,7 +442,7 @@ impl SegmentKind {
             | SegmentKind::Gradient { bind_group }
             | SegmentKind::PaintMesh { bind_group }
             | SegmentKind::ColorTransform { bind_group }
-            | SegmentKind::AdvancedBlend { bind_group }
+            | SegmentKind::AdvancedBlend { bind_group, .. }
             | SegmentKind::Projected { bind_group }
             | SegmentKind::Material { bind_group } => Some(bind_group),
             SegmentKind::Program { bind_group, .. } => bind_group,
@@ -631,6 +633,10 @@ struct OffscreenPass {
     /// draw has no color-matrix slot, a blended layer's whole color chain is
     /// realized as [`PassWork::ColorTransform`] rungs and `color` stays `None`.
     blend: Option<(Blend, usize)>,
+    /// The ink the composite draws the layer's coverage in, chosen from the
+    /// mean light of the capture `blend` reads: an [`Ink`] layer, isolated
+    /// as a blend is. `None` for any other.
+    ink: Option<InkSource>,
     /// Whether the composite erases its parent target by its coverage (a
     /// `DstOut` layer) or keeps only what it covers (`DstIn`) rather than
     /// drawing over it: the fixed-function stage expresses either, so it
@@ -775,6 +781,7 @@ pub(super) fn keeps_to_a_round_clip(
             | Primitive::Frosted(_)
             | Primitive::ColorEffect(_)
             | Primitive::Blend(_)
+            | Primitive::Ink(_)
             | Primitive::LayerProgram(_)
             | Primitive::LayerFilter(_) => return false,
             Primitive::Quad(quad) => (quad.rect, [quad.radius; 4]),
@@ -897,6 +904,7 @@ pub(super) fn scan_layer_subtree(primitives: &[Primitive], layer_index: usize) -
             // Pure annotations on whichever layer owns them.
             Primitive::ColorEffect(_)
             | Primitive::Blend(_)
+            | Primitive::Ink(_)
             | Primitive::ClipCorners(_)
             | Primitive::Isolate
             | Primitive::Snapshot
@@ -1713,6 +1721,8 @@ pub struct Renderer {
     /// it, evaluates a mode the fixed-function blender cannot express, and writes
     /// with [`BlendMode::Replace`].
     advanced_blend_pipeline: PipelineId,
+    /// The same shader drawing an ink layer over the target.
+    ink_pipeline: PipelineId,
     /// The Projected built-in pipeline (registered once): an offscreen layer
     /// composited through a homography, its plane seen in perspective.
     projected_pipeline: PipelineId,
@@ -2434,6 +2444,13 @@ struct MaterialRecord {
     adaptive_tint: Option<crate::primitive::Rgba>,
     glow: Option<crate::primitive::Glow>,
     merged: Option<crate::primitive::GlassUnion>,
+    /// The capture it samples.
+    capture: u32,
+    /// What of it shows: its rect cut by its clip.
+    seen: Rect,
+    /// The paint-order index past its composite and its ring: what is
+    /// recorded from there on lies over it.
+    after: u32,
 }
 
 impl MaterialRecord {
@@ -2473,6 +2490,17 @@ impl MaterialRecord {
         }
         key
     }
+}
+
+/// An ink layer's ink and where it reads what lies behind it: the capture
+/// its pass's `blend` names, a snapshot of its own or the capture of the
+/// glass it lies on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct InkSource {
+    ink: Ink,
+    /// The [`MaterialRecord`] of the glass it lies on, whose capture holds
+    /// the backdrop the glass shows; `None` for a snapshot of its own.
+    glass: Option<u32>,
 }
 
 /// Lay a [`MaterialRecord`] out as GPU instance data over `rect` (target space)
@@ -2862,6 +2890,16 @@ impl Renderer {
                 &AdvancedBlendInstance::LAYOUT,
             )
             .expect("AdvancedBlendInstance layout matches the advanced-blend shader schema");
+        // Ink reads what lies behind it from a capture and draws over it.
+        let ink_pipeline = backend
+            .create_pipeline(
+                &PipelineDesc {
+                    blend: viso_gpu::BlendMode::PremultipliedOver,
+                    ..desc(entry(PipelineFamily::AdvancedBlend), "ink")
+                },
+                &AdvancedBlendInstance::LAYOUT,
+            )
+            .expect("AdvancedBlendInstance layout matches the advanced-blend shader schema");
 
         let projected_pipeline = backend
             .create_pipeline(
@@ -2938,6 +2976,7 @@ impl Renderer {
             blur_pipeline,
             color_transform_pipeline,
             advanced_blend_pipeline,
+            ink_pipeline,
             projected_pipeline,
             material_pipeline,
             layer_filter_pipeline,
@@ -4390,6 +4429,9 @@ impl Renderer {
                             adaptive_tint: material.adaptive_tint,
                             glow: material.glow,
                             merged: material.merged,
+                            capture: capture as u32,
+                            seen: world_clip,
+                            after: 0,
                         });
                         let bounds =
                             crate::scene::bounds::Bounds::from_world(material.rect, 0.0, 0.0);
@@ -4407,6 +4449,13 @@ impl Renderer {
                         let bounds =
                             crate::scene::bounds::Bounds::from_world(material.rect, 0.0, 0.0);
                         self.scene.ingest_analytic_rrect(inst, ctx, bounds);
+                    }
+                    // The surface just recorded learns where what lies over
+                    // it starts.
+                    if let Some(record) = self.material_records.last_mut()
+                        && record.after == 0
+                    {
+                        record.after = self.scene.paint_order.len() as u32;
                     }
                 }
                 Primitive::Layer(layer) => {
@@ -4530,6 +4579,15 @@ impl Renderer {
                         })
                         .last()
                         .unwrap_or_default();
+                    // The last ink marker draws the layer as ink reading what
+                    // lies behind it, through the same isolation a blend takes.
+                    let ink = markers
+                        .clone()
+                        .filter_map(|p| match p {
+                            Primitive::Ink(ink) => Some(*ink),
+                            _ => None,
+                        })
+                        .last();
                     // How many effects the author wrote, before fusion — the
                     // denominator the planner compares the fused op count against
                     // to know whether fusing actually removed anything.
@@ -4572,6 +4630,7 @@ impl Renderer {
                             && layer.blur_sigma <= BLUR_MIN_SIGMA
                             && !shared_backdrop
                             && blend == Blend::SrcOver
+                            && ink.is_none()
                             && color_effects == 0
                             && !isolated
                             && !snapshot
@@ -4589,7 +4648,7 @@ impl Renderer {
                         // off the surface pass) raises nothing: there is no filter
                         // to eliminate because there is no filter.
                         filters_backdrop: shared_backdrop,
-                        advanced_blend: blend != Blend::SrcOver,
+                        advanced_blend: blend != Blend::SrcOver || ink.is_some(),
                         color_effects: color_effects as u32,
                         fused_color_ops: color_len,
                         analytic_shadow: facts.analytic_shadow,
@@ -4684,27 +4743,42 @@ impl Renderer {
                         // pixels are blurred. Only layers drawing straight into
                         // the surface pass can capture (see `backdrop_roi`); a
                         // nested one still isolates, but composites `SrcOver`.
+                        // Ink on glass takes no snapshot: the capture the glass
+                        // already holds is what lies behind it.
                         let mut isolate = None;
+                        let mut inked = None;
                         let erase = match blend {
-                            _ if projection.is_some() => None,
+                            _ if projection.is_some() || ink.is_some() => None,
                             Blend::DstOut => Some(Erase::Out),
                             Blend::DstIn => Some(Erase::In),
                             _ => None,
                         };
-                        if blend != Blend::SrcOver
+                        if (blend != Blend::SrcOver || ink.is_some())
                             && erase.is_none()
                             && program.is_none()
                             && projection.is_none()
                             && matches!(target, PassTarget::Main)
-                            && let Some(roi) = self.backdrop_roi(world_clip, 0.0)
                         {
-                            let capture = self.join_or_open_backdrop(roi, 0.0);
-                            isolate = Some((blend, capture));
-                            self.blend_isolations += 1;
+                            let glass = ink.and_then(|_| self.glass_under(world_clip));
+                            let capture = match glass {
+                                Some(glass) => Some(self.material_records[glass].capture as usize),
+                                None => self.backdrop_roi(world_clip, 0.0).map(|roi| {
+                                    self.blend_isolations += 1;
+                                    self.join_or_open_backdrop(roi, 0.0)
+                                }),
+                            };
+                            if let Some(capture) = capture {
+                                isolate = Some((blend, capture));
+                                inked = ink.map(|ink| InkSource {
+                                    ink,
+                                    glass: glass.map(|g| g as u32),
+                                });
+                            }
                         }
                         let idx =
                             self.open_offscreen(world_clip, layer.opacity, isolate, erase, mask);
                         self.offscreen_passes[idx].projection = projection;
+                        self.offscreen_passes[idx].ink = inked;
                         // Its region of interest is cut against the surface
                         // where its root is: a place moves it while that cut
                         // holds. A mask, an erase, a capture, a projection or
@@ -4757,6 +4831,7 @@ impl Renderer {
                 // the stream harmless rather than an error.
                 Primitive::ColorEffect(_)
                 | Primitive::Blend(_)
+                | Primitive::Ink(_)
                 | Primitive::ClipCorners(_)
                 | Primitive::Isolate
                 | Primitive::Snapshot
@@ -5653,25 +5728,59 @@ impl Renderer {
                     // it (a blend of a half-transparent layer is not a half-faded
                     // blend of an opaque one).
                     let opacity = self.offscreen_passes[pass].opacity;
+                    let ink = self.offscreen_passes[pass].ink;
                     let src_texture = self.transient.texture(sample);
                     let dst_texture = self.transient.texture(snapshot);
                     let bind_group = self.blend_bind_group_for(backend, src_texture, dst_texture);
-                    let start = self.advanced_blend_scratch.len() as u32;
-                    self.advanced_blend_scratch.push(AdvancedBlendInstance {
+                    let window = |r: Rect| {
+                        [
+                            (r.x - roi.x) / bw * cover[0],
+                            (r.y - roi.y) / bh * cover[1],
+                            r.w / bw * cover[0],
+                            r.h / bh * cover[1],
+                        ]
+                    };
+                    let [x, y, w, h] = window(rect);
+                    let mut instance = AdvancedBlendInstance {
                         rect_pos: instance.rect_pos,
                         rect_size: instance.rect_size,
                         uv_pos: instance.uv_pos,
                         uv_size: instance.uv_size,
-                        dst_uv_pos: [
-                            (rect.x - roi.x) / bw * cover[0],
-                            (rect.y - roi.y) / bh * cover[1],
-                        ],
-                        dst_uv_size: [rect.w / bw * cover[0], rect.h / bh * cover[1]],
+                        dst_uv_pos: [x, y],
+                        dst_uv_size: [w, h],
                         mode: mode.mode(),
                         opacity,
-                    });
+                        ..AdvancedBlendInstance::default()
+                    };
+                    if let Some(ink) = ink {
+                        instance.mode = INK_MODE;
+                        instance.light = rgba_array(ink.ink.light);
+                        instance.dark = rgba_array(ink.ink.dark);
+                        if let Some(glass) = ink.glass {
+                            let glass = &self.material_records[glass as usize];
+                            let r = glass.op.matrix.rows;
+                            let row = |i: usize| [r[i][0], r[i][1], r[i][2], r[i][4]];
+                            [instance.red, instance.green, instance.blue] =
+                                [row(0), row(1), row(2)];
+                            instance.adapt = glass
+                                .adaptive_tint
+                                .map_or([0.0; 4], |t| [t.r, t.g, t.b, t.a.clamp(0.0, 1.0)]);
+                            instance.glass = window(glass.rect.intersect(roi));
+                            instance.tone = [
+                                glass.op.gamma,
+                                glass.luminosity.amount.clamp(0.0, 1.0),
+                                glass.luminosity.luminance.clamp(0.0, 1.0),
+                                (glass.opacity * r[3][3]).clamp(0.0, 1.0),
+                            ];
+                        }
+                    }
+                    let start = self.advanced_blend_scratch.len() as u32;
+                    self.advanced_blend_scratch.push(instance);
                     self.merge_or_push(Segment {
-                        kind: SegmentKind::AdvancedBlend { bind_group },
+                        kind: SegmentKind::AdvancedBlend {
+                            bind_group,
+                            ink: ink.is_some(),
+                        },
                         start,
                         count: 1,
                         clip,
@@ -6610,6 +6719,11 @@ impl Renderer {
         self.advanced_blend_pipeline
     }
 
+    /// The ink pipeline handle, for batch introspection.
+    pub(crate) fn ink_pipeline_id(&self) -> PipelineId {
+        self.ink_pipeline
+    }
+
     /// The Projected pipeline handle, for batch introspection.
     pub(crate) fn projected_pipeline_id(&self) -> PipelineId {
         self.projected_pipeline
@@ -7057,6 +7171,50 @@ impl Renderer {
         idx
     }
 
+    /// The glass under `rect` on the surface pass, as its index among the
+    /// material records: the one recorded last that reaches `rect`, when
+    /// `rect` lies within what of it shows and nothing recorded over it since
+    /// reaches `rect`. Its capture then holds what lies behind `rect`, as the
+    /// glass shows it.
+    fn glass_under(&self, rect: Rect) -> Option<usize> {
+        let (index, glass) = self
+            .material_records
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, m)| m.seen.intersect(rect).has_area())?;
+        let within = glass.seen.inflate(0.5);
+        let inside = rect.x >= within.x
+            && rect.y >= within.y
+            && rect.max_x() <= within.max_x()
+            && rect.max_y() <= within.max_y();
+        (inside && !self.drawn_over(glass.after as usize, rect)).then_some(index)
+    }
+
+    /// Whether a surface entry recorded since paint-order index `from` may
+    /// reach `rect`: one under a root that may move, or one whose bounds or,
+    /// lacking them, extent reach it, or one with neither.
+    fn drawn_over(&self, from: usize, rect: Rect) -> bool {
+        let order = &self.scene.paint_order;
+        (from..order.len()).any(|i| {
+            let e = &order[i];
+            if e.context.offscreen.is_some() {
+                return false;
+            }
+            if e.context.space.slot != crate::transform::NO_SLOT {
+                return true;
+            }
+            let paint = match e.bounds.paint {
+                paint if paint.has_area() => paint,
+                _ => match self.scene.key(i).1 {
+                    Some(extent) => extent.inflate(self.scene.reach(i)),
+                    None => return true,
+                },
+            };
+            paint.intersect(rect).has_area()
+        })
+    }
+
     /// Whether anything recorded since paint-order index `from` would show through
     /// a capture shared over `roi` that must not: a draw between two candidate
     /// members that overlaps the joining member's ROI is *above* the first
@@ -7239,6 +7397,10 @@ impl Renderer {
                 let mut key = key.word(passes[pass as usize].finish());
                 if let Some(p) = self.offscreen_passes.get(pass as usize) {
                     key = key.word(p.key);
+                    // Ink draws by the whole of the capture it reads.
+                    if let (Some(_), Some((_, capture))) = (p.ink, p.blend) {
+                        key = key.word(self.capture_revision(capture as u32));
+                    }
                 }
                 match self.scene.composites.get(slot as usize) {
                     Some(c) => key
@@ -7360,6 +7522,7 @@ impl Renderer {
             opacity,
             color: None,
             blend,
+            ink: None,
             erase,
             mask,
             key: 0,
@@ -7586,6 +7749,12 @@ impl Renderer {
         }
         if let Some((blend, capture)) = pass.blend {
             key = key.word(blend as u64).word(capture as u64);
+        }
+        if let Some(ink) = pass.ink {
+            key = key
+                .f32s(&rgba_array(ink.ink.light))
+                .f32s(&rgba_array(ink.ink.dark))
+                .word(ink.glass.map_or(u64::MAX, u64::from));
         }
         if let Some(mask) = pass.mask {
             key = key
@@ -8760,9 +8929,12 @@ impl Renderer {
             },
             // An isolated layer's blend composite: the same quad again, through the
             // pipeline that samples both the layer and its destination snapshot and
-            // writes with `Replace`.
-            SegmentKind::AdvancedBlend { bind_group } => DrawCommand {
-                pipeline: self.advanced_blend_pipeline,
+            // writes with `Replace`; an ink layer's, over the target.
+            SegmentKind::AdvancedBlend { bind_group, ink } => DrawCommand {
+                pipeline: match ink {
+                    true => self.ink_pipeline,
+                    false => self.advanced_blend_pipeline,
+                },
                 bind_group: Some(bind_group),
                 geometry: Geometry::Generated { count: seg.count },
                 instance_buffer: self.advanced_blend_pool.buffer().expect(

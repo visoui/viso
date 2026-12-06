@@ -436,6 +436,7 @@ impl ControlKind {
             (_, "corner_shape") => ControlInput::CornerShape,
             (_, "rasterize") => ControlInput::Rasterize,
             (_, "concentric") => ControlInput::Concentric,
+            (_, "adaptive_ink") => ControlInput::AdaptiveInk,
             (_, "paint") => ControlInput::Paint,
             (
                 ControlKind::Label
@@ -1360,6 +1361,9 @@ pub enum ControlInput {
     /// The node's `concentric`: whether its corners keep an even distance
     /// from those of the rounded box around it.
     Concentric,
+    /// The node's `adaptive_ink`: whether it and its subtree draw in ink
+    /// that reads what lies behind them.
+    AdaptiveInk,
     /// A level meter's `segments` or a needle meter's `ticks`: the cells its
     /// track is drawn in, or the major ticks on its dial.
     Ticks,
@@ -1684,7 +1688,7 @@ pub enum Switched {
 
 impl ControlInput {
     /// Every input, by wire tag.
-    pub const ALL: [ControlInput; 107] = [
+    pub const ALL: [ControlInput; 108] = [
         ControlInput::Value,
         ControlInput::Min,
         ControlInput::Max,
@@ -1778,6 +1782,7 @@ impl ControlInput {
         ControlInput::CornerShape,
         ControlInput::Rasterize,
         ControlInput::Concentric,
+        ControlInput::AdaptiveInk,
         ControlInput::Invalid,
         ControlInput::Chord,
         ControlInput::Ticks,
@@ -1845,6 +1850,8 @@ pub struct Look {
     pub rasterize: Option<u32>,
     /// Its `concentric`: a `Bool`, false when absent.
     pub concentric: Option<u32>,
+    /// Its `adaptive_ink`: a `Bool`, false when absent.
+    pub adaptive_ink: Option<u32>,
     /// Its `transition.background`: how a new background moves in.
     pub background_transition: Option<u32>,
     /// Its `transition.opacity`: how a new opacity moves in.
@@ -1980,6 +1987,7 @@ impl Control {
             ControlInput::CornerShape => self.look.corner_shape,
             ControlInput::Rasterize => self.look.rasterize,
             ControlInput::Concentric => self.look.concentric,
+            ControlInput::AdaptiveInk => self.look.adaptive_ink,
             ControlInput::Paint => self.paint,
             ControlInput::BackgroundTransition => self.look.background_transition,
             ControlInput::OpacityTransition => self.look.opacity_transition,
@@ -2103,6 +2111,7 @@ impl Control {
             ControlInput::CornerShape => &mut self.look.corner_shape,
             ControlInput::Rasterize => &mut self.look.rasterize,
             ControlInput::Concentric => &mut self.look.concentric,
+            ControlInput::AdaptiveInk => &mut self.look.adaptive_ink,
             ControlInput::Paint => &mut self.paint,
             ControlInput::BackgroundTransition => &mut self.look.background_transition,
             ControlInput::OpacityTransition => &mut self.look.opacity_transition,
@@ -2275,6 +2284,7 @@ impl Encode for Control {
             look.corner_shape,
             look.rasterize,
             look.concentric,
+            look.adaptive_ink,
             look.rotation_x,
             look.rotation_x_transition,
             look.rotation_y,
@@ -2460,6 +2470,7 @@ impl Decode for Control {
                 corner_shape: entry()?,
                 rasterize: entry()?,
                 concentric: entry()?,
+                adaptive_ink: entry()?,
                 rotation_x: entry()?,
                 rotation_x_transition: entry()?,
                 rotation_y: entry()?,
@@ -2823,6 +2834,7 @@ mod tests {
                 corner_shape: None,
                 rasterize: None,
                 concentric: None,
+                adaptive_ink: None,
                 rotation_x: None,
                 rotation_x_transition: None,
                 rotation_y: None,

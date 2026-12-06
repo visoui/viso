@@ -859,13 +859,20 @@ impl Renderer {
         }
     }
 
-    /// Re-key the composites reading backdrop capture `capture`.
+    /// Re-key the composites reading backdrop capture `capture`, an ink
+    /// layer's among them.
     fn rekey_composites(&mut self, capture: usize) {
         for j in self.backdrop_captures[capture].under..self.scene.paint_order.len() {
-            if let StoreRef::BackdropComposite { capture: c, .. }
-            | StoreRef::MaterialComposite { capture: c, .. } = self.scene.paint_order[j].store
-                && c as usize == capture
-            {
+            let reads = match self.scene.paint_order[j].store {
+                StoreRef::BackdropComposite { capture: c, .. }
+                | StoreRef::MaterialComposite { capture: c, .. } => c as usize == capture,
+                StoreRef::Composite { pass, .. } => self
+                    .offscreen_passes
+                    .get(pass as usize)
+                    .is_some_and(|p| p.ink.is_some() && p.blend.is_some_and(|b| b.1 == capture)),
+                _ => false,
+            };
+            if reads {
                 self.rekey(j);
             }
         }
@@ -939,6 +946,17 @@ impl Keying<'_> {
                     self.offscreen_passes.get(pass as usize),
                 ) {
                     key = key.word(pass.key).word(*sum);
+                    // Ink reads the whole of what lies behind it, and the
+                    // look of the glass that lies there.
+                    if let (Some(ink), Some((_, capture))) = (pass.ink, pass.blend) {
+                        key = key.word(self.capture_key(p, capture));
+                        if let Some(glass) = ink
+                            .glass
+                            .and_then(|g| self.material_records.get(g as usize))
+                        {
+                            key = glass.key(key);
+                        }
+                    }
                 }
             }
             StoreRef::BackdropComposite { capture, .. } => {

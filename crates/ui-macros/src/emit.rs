@@ -867,6 +867,7 @@ fn control_tokens(control: Control) -> TokenStream {
     let corner_shape = entry(look.corner_shape);
     let rasterize = entry(look.rasterize);
     let concentric = entry(look.concentric);
+    let adaptive_ink = entry(look.adaptive_ink);
     let (rotation_x, rotation_x_transition) =
         (entry(look.rotation_x), entry(look.rotation_x_transition));
     let (rotation_y, rotation_y_transition) =
@@ -1016,6 +1017,7 @@ fn control_tokens(control: Control) -> TokenStream {
                 corner_shape: #corner_shape,
                 rasterize: #rasterize,
                 concentric: #concentric,
+                adaptive_ink: #adaptive_ink,
                 rotation_x: #rotation_x,
                 rotation_x_transition: #rotation_x_transition,
                 rotation_y: #rotation_y,

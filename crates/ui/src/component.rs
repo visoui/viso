@@ -1122,6 +1122,8 @@ pub struct NodeStore {
     pub(crate) concentric: crate::concentric::ConcentricCorners,
     /// Cold: the nodes drawn as a picture of themselves.
     pub(crate) rasterized: crate::rasterize::Rasterized,
+    /// Cold: the nodes drawn in ink that reads what lies behind them.
+    pub(crate) adaptive_ink: crate::ink::AdaptiveInk,
     /// Cold: the nodes turned out of the screen's plane.
     pub(crate) tilts: crate::tilt::Tilts,
     /// Cold: the nodes drawn through a program.
@@ -1380,6 +1382,7 @@ impl NodeStore {
         self.corner_shapes.clear();
         self.concentric.clear();
         self.rasterized.clear();
+        self.adaptive_ink.clear();
         self.tilts.clear();
         self.paint_programs.clear();
         self.text_shadows.clear();
@@ -4940,6 +4943,7 @@ impl NodeStore {
         self.leave_corner_shape(node);
         self.leave_concentric(node);
         self.leave_rasterized(node);
+        self.leave_adaptive_ink(node);
         self.leave_tilt(node);
         self.leave_paint_program(node);
         self.content_payload[index] = None;

@@ -1001,6 +1001,14 @@ pub fn advanced_blend_ir() -> ShaderIr {
         IrField::new("dst_uv_size", IrType::F32X2),
         IrField::new("mode", IrType::U32),
         IrField::new("opacity", IrType::F32),
+        IrField::new("light", IrType::F32X4),
+        IrField::new("dark", IrType::F32X4),
+        IrField::new("red", IrType::F32X4),
+        IrField::new("green", IrType::F32X4),
+        IrField::new("blue", IrType::F32X4),
+        IrField::new("adapt", IrType::F32X4),
+        IrField::new("glass", IrType::F32X4),
+        IrField::new("tone", IrType::F32X4),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -1008,10 +1016,44 @@ pub fn advanced_blend_ir() -> ShaderIr {
         Varying::new("uv", IrType::F32X2, "", "source (isolated layer) uv"),
         Varying::new("dst_uv", IrType::F32X2, "", "destination (snapshot) uv"),
         Varying::new(
+            "dst_rect",
+            IrType::F32X4,
+            " [[flat]]",
+            "the snapshot's sub-rect",
+        ),
+        Varying::new("light", IrType::F32X4, " [[flat]]", "ink over dark"),
+        Varying::new("dark", IrType::F32X4, " [[flat]]", "ink over light"),
+        Varying::new(
+            "red",
+            IrType::F32X4,
+            " [[flat]]",
+            "the glass under ink: over straight rgb, +",
+        ),
+        Varying::new("green", IrType::F32X4, " [[flat]]", ""),
+        Varying::new("blue", IrType::F32X4, " [[flat]]", ""),
+        Varying::new(
+            "adapt",
+            IrType::F32X4,
+            " [[flat]]",
+            "its adaptive tint, straight; a 0 = none",
+        ),
+        Varying::new(
+            "glass",
+            IrType::F32X4,
+            " [[flat]]",
+            "its window in the capture",
+        ),
+        Varying::new(
+            "tone",
+            IrType::F32X4,
+            " [[flat]]",
+            "its gamma, luminosity, luminance, opacity",
+        ),
+        Varying::new(
             "mode",
             IrType::U32,
             " [[flat]]",
-            "0..12 Porter-Duff 13..23 separable 24..27 HSL",
+            "0..12 Porter-Duff 13..23 separable 24..27 HSL 28 ink",
         ),
         Varying::new("opacity", IrType::F32, "", "layer opacity, folded into src"),
     ];
@@ -5826,6 +5868,15 @@ VOut out;
 out.position = float4(ndc, 0.0, 1.0);
 out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
 out.dst_uv = float2(inst.dst_uv_pos) + corner * float2(inst.dst_uv_size);
+out.dst_rect = float4(float2(inst.dst_uv_pos), float2(inst.dst_uv_size));
+out.light = float4(inst.light);
+out.dark = float4(inst.dark);
+out.red = float4(inst.red);
+out.green = float4(inst.green);
+out.blue = float4(inst.blue);
+out.adapt = float4(inst.adapt);
+out.glass = float4(inst.glass);
+out.tone = float4(inst.tone);
 out.mode = inst.mode;
 out.opacity = float(inst.opacity);
 return out;";
@@ -5943,14 +5994,62 @@ const ADVANCED_BLEND_FRAGMENT_BODY: &str = "\
 // behind it. Both are premultiplied; the layer opacity scales the whole source
 // (a premultiplied scale is exactly a coverage scale). The result is final —
 // the pipeline writes it with `Replace`, so the destination contributes here and
-// nowhere else.
+// nowhere else. Ink alone is drawn over the target by a pipeline of its own.
 float4 s = tex.sample(samp, in.uv) * in.opacity;
 float4 d = dst_tex.sample(samp, in.dst_uv);
 float sa = s.a;
 float da = d.a;
 
 float4 result;
-if (in.mode <= 12u) {
+if (in.mode == 28u) {
+    // Ink: the layer's coverage in one of two colors, from the mean light of
+    // what lies behind the layer, nine taps every pixel of it shares, as the
+    // glass it lies on shows it. Black and white read alike near 0.46 as the
+    // eye sees it.
+    float3 c = float3(0.0);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            float2 tap = (float2(float(i), float(j)) + 0.5) / 3.0;
+            float4 t = dst_tex.sample(samp, in.dst_rect.xy + in.dst_rect.zw * tap, level(0.0));
+            c = c + (t.a > 0.0 ? t.rgb / t.a : float3(0.0)) / 9.0;
+        }
+    }
+    // The glass's look, as its own shader takes it: its color rows, its
+    // exponent, its adaptive tint from the mean light of the whole glass,
+    // its luminosity layer, at its opacity.
+    if (in.tone.w > 0.0) {
+        float3 g = clamp(float3(dot(in.red.xyz, c) + in.red.w,
+                                dot(in.green.xyz, c) + in.green.w,
+                                dot(in.blue.xyz, c) + in.blue.w), 0.0, 1.0);
+        if (in.tone.x != 1.0) {
+            g = pow(g, float3(in.tone.x));
+        }
+        if (in.adapt.w > 0.0) {
+            float gm = 0.0;
+            for (int k = 0; k < 5; ++k) {
+                float2 tap = k == 0 ? float2(0.5, 0.5)
+                           : float2(k == 1 || k == 3 ? 0.25 : 0.75, k < 3 ? 0.25 : 0.75);
+                float4 t = dst_tex.sample(samp, in.glass.xy + in.glass.zw * tap, level(0.0));
+                float3 tc = t.a > 0.0 ? t.rgb / t.a : float3(0.0);
+                gm = gm + dot(tc, float3(0.2126, 0.7152, 0.0722)) * 0.2;
+            }
+            float e = clamp((gm - 0.1) / 0.25, 0.0, 1.0);
+            float tone = mix(0.12, 0.92, e * e * (3.0 - 2.0 * e));
+            float tl = dot(in.adapt.rgb, float3(0.2126, 0.7152, 0.0722));
+            float3 toned = tl > 0.001 ? clamp(in.adapt.rgb * (tone / tl), 0.0, 1.0) : float3(tone);
+            g = mix(g, toned, in.adapt.w);
+        }
+        if (in.tone.y > 0.0) {
+            float l = dot(g, float3(0.2126, 0.7152, 0.0722));
+            g = mix(g, clamp(g + (in.tone.z - l), 0.0, 1.0), in.tone.y);
+        }
+        c = mix(c, g, in.tone.w);
+    }
+    float m = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float4 ink = mix(in.light, in.dark, smoothstep(0.42, 0.5, sqrt(m)));
+    float ia = ink.a * sa;
+    result = float4(ink.rgb * ia, ia);
+} else if (in.mode <= 12u) {
     // Porter-Duff: linear in the premultiplied operands, no unpremultiply.
     float2 f = porter_duff(in.mode, sa, da);
     result = float4(f.x * s.rgb + f.y * d.rgb, f.x * sa + f.y * da);

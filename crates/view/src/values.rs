@@ -251,6 +251,7 @@ pub(crate) fn control_cells(
         look.corner_shape,
         look.rasterize,
         look.concentric,
+        look.adaptive_ink,
         look.rotation_x,
         look.rotation_y,
         look.perspective,
@@ -358,11 +359,11 @@ pub(crate) fn control_cells(
 /// and `fullscreen`, a camera view's `mirror`, its `backdrop` and
 /// `ripple`, its text's `text_shadow`, a field's `invalid`, a level meter's
 /// `segments` or a needle meter's `ticks`, a QR code's `ecc`, `quiet` and
-/// `themed`, its `glass_merge`, `corner_shape`, `rasterize` and
-/// `concentric`, its
+/// `themed`, its `glass_merge`, `corner_shape`, `rasterize`, `concentric`
+/// and `adaptive_ink`, its
 /// `rotation_x`, `rotation_y`, `perspective` and `backface_visible`, its
 /// text's `text_outline`, and its `paint`.
-const SHOWN: usize = 95;
+const SHOWN: usize = 96;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -450,6 +451,7 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::CornerShape,
     ControlInput::Rasterize,
     ControlInput::Concentric,
+    ControlInput::AdaptiveInk,
     ControlInput::Invalid,
     ControlInput::Ticks,
     ControlInput::Ecc,
@@ -502,6 +504,9 @@ const RASTERIZE: usize = at(ControlInput::Rasterize);
 
 /// Where its `concentric` sits among the values a node shows.
 const CONCENTRIC: usize = at(ControlInput::Concentric);
+
+/// Where its `adaptive_ink` sits among the values a node shows.
+const ADAPTIVE_INK: usize = at(ControlInput::AdaptiveInk);
 
 /// Where its `rotation_x`, `rotation_y`, `perspective` and
 /// `backface_visible` sit among the values a node shows.
@@ -845,6 +850,7 @@ impl Shown {
             corner_shape,
             rasterize,
             concentric,
+            adaptive_ink,
             rotation_x,
             rotation_y,
             perspective,
@@ -896,6 +902,7 @@ impl Shown {
             CornerShape,
             Rasterize,
             Concentric,
+            AdaptiveInk,
             RotationX,
             RotationY,
             Perspective,
@@ -1220,6 +1227,9 @@ impl Shown {
         }
         if shown(CONCENTRIC) && (first || changed(CONCENTRIC)) {
             store.set_concentric(self.node, truth(concentric, false));
+        }
+        if shown(ADAPTIVE_INK) && (first || changed(ADAPTIVE_INK)) {
+            store.set_adaptive_ink(self.node, truth(adaptive_ink, false));
         }
         // A press ripples a button or a chip the platform's way, unless its
         // `ripple` says otherwise.

@@ -383,6 +383,7 @@ impl NodeStore :: pub fn access_cues(&self) -> bool
 impl NodeStore :: pub fn access_key(&self, id: NodeId) -> Option<char>
 impl NodeStore :: pub fn access_target(&self, root: NodeId, key: char) -> Option<NodeId>
 impl NodeStore :: pub fn active_descendant(&self, id: NodeId) -> Option<NodeId>
+impl NodeStore :: pub fn adaptive_ink(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn add_effect( &mut self, node: NodeId, when: impl FnMut(&mut crate::reactive::ComputeCx<'_>) -> bool + 'static, body: impl FnMut(&mut crate::reactive::EffectCx<'_>) -> Option<crate::reactive::Cleanup> + 'static, )
 impl NodeStore :: pub fn add_effect_from( &mut self, node: NodeId, origin: crate::reactive::EffectOrigin, when: impl FnMut(&mut crate::reactive::ComputeCx<'_>) -> bool + 'static, body: impl FnMut(&mut crate::reactive::EffectCx<'_>) -> Option<crate::reactive::Cleanup> + 'static, )
 impl NodeStore :: pub fn add_frame_client(&mut self, owner: NodeId, client: SharedClient)
@@ -725,6 +726,7 @@ impl NodeStore :: pub fn set_absolute_rows_extent(&mut self, canvas: NodeId, axi
 impl NodeStore :: pub fn set_absolute_rows_lanes(&mut self, canvas: NodeId, lanes: u16, cross_gap: f32)
 impl NodeStore :: pub fn set_access_key(&mut self, id: NodeId, key: Option<char>)
 impl NodeStore :: pub fn set_active_descendant(&mut self, id: NodeId, active: Option<NodeId>)
+impl NodeStore :: pub fn set_adaptive_ink(&mut self, id: NodeId, on: bool)
 impl NodeStore :: pub fn set_anchor(&mut self, id: NodeId, anchor: Option<(NodeId, Anchoring)>)
 impl NodeStore :: pub fn set_anchor_arrow(&mut self, id: NodeId, arrow: Option<NodeId>)
 impl NodeStore :: pub fn set_anchor_over(&mut self, id: NodeId, over: Option<NodeId>)
