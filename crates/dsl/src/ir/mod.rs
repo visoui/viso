@@ -2176,7 +2176,7 @@ fn enum_constant(value: &Expr, owner: &str) -> Option<String> {
 /// `::rtl`, or `None` for the parent's.
 fn fold_direction(value: &Expr) -> Option<Option<viso_schema::LayoutDirection>> {
     use viso_schema::LayoutDirection;
-    if path_ident(value).as_deref() == Some("None") {
+    if grid::is_none(value.syntax()) {
         return Some(None);
     }
     match enum_constant(value, "LayoutDirection")?.as_str() {

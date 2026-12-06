@@ -231,18 +231,13 @@ pub(super) fn fold_sizing(value: &Expr, consts: &Consts) -> Option<Result<Lowere
                 _ => return None,
             })
         }
-        SyntaxKind::CallExpr => {
-            let call = CallExpr::cast(node.clone())?;
-            let callee = PathExpr::cast(call.callee()?.syntax().clone())?;
-            let path: Vec<String> = callee.segments().map(|t| t.text().to_string()).collect();
-            if path != ["Sizing", "fixed"] {
-                return None;
-            }
-            match arguments(node)?.as_slice() {
-                [(None, length)] => fold_size(length, consts).map(Ok),
+        SyntaxKind::CallExpr => match super::grid::variant_call(node, "Sizing")? {
+            (ctor, args) if ctor == "fixed" => match args.as_slice() {
+                [length] => fold_size(length, consts).map(Ok),
                 _ => None,
-            }
-        }
+            },
+            _ => None,
+        },
         SyntaxKind::RecordExpr => {
             if !matches!(&record_head(node)[..], [ty, fill] if ty == "Sizing" && fill == "fill")
                 && record_head(node) != ["fill"]
@@ -404,23 +399,8 @@ pub(super) fn fold_bound(value: &Expr, consts: &Consts, greatest: bool) -> Optio
     let node = value.syntax();
     match node.kind() {
         SyntaxKind::ParenExpr => fold_bound(&ParenExpr::cast(node.clone())?.inner()?, consts, true),
-        SyntaxKind::PathExpr => {
-            let path = PathExpr::cast(node.clone())?;
-            let segments: Vec<String> = path.segments().map(|t| t.text()).collect();
-            matches!(segments.as_slice(), [o, n] if o == "Option" && n == "None").then_some(None)
-        }
-        SyntaxKind::CallExpr => {
-            let call = CallExpr::cast(node.clone())?;
-            let callee = PathExpr::cast(call.callee()?.syntax().clone())?;
-            let path: Vec<String> = callee.segments().map(|t| t.text().to_string()).collect();
-            if path != ["Option", "Some"] {
-                return None;
-            }
-            match arguments(node)?.as_slice() {
-                [(None, v)] => length(v).map(Some),
-                _ => None,
-            }
-        }
+        _ if super::grid::is_none(node) => Some(None),
+        SyntaxKind::CallExpr => length(&super::grid::some_of(node)?).map(Some),
         _ => None,
     }
 }

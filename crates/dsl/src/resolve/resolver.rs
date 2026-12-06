@@ -2964,9 +2964,10 @@ mod tests {
                    view { Column { slot body } } }";
         let app = unit(&mut interner, &["app"], src);
         let mods = resolve_all(vec![app], &mut interner);
+        // A bare name is left to typing, which may read it as a variant.
         let errors: Vec<_> = mods
             .iter()
-            .flat_map(|m| m.errors.iter())
+            .flat_map(|m| m.errors.iter().chain(&m.deferred))
             .filter(|d| d.code == "E2001")
             .collect();
         // Builtins and the view's slots are no unresolved names.

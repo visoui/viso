@@ -5,7 +5,7 @@
 //! Each fold yields `None` for a value that is not a constant.
 
 use crate::ast::{AstNode, Expr};
-use crate::ir::grid::{call, path, resolved, variant};
+use crate::ir::grid::{is_none, resolved, some_of, variant};
 use crate::ir::length::{self, Consts};
 use crate::ir::ui_ir::{Alignment2D, TermsIr};
 
@@ -61,18 +61,12 @@ pub(super) fn fold_inset(value: &Expr, consts: &Consts) -> Option<Option<TermsIr
     }
 }
 
-/// An optional value's inner value: a bare value or `Option::Some(v)`, and
-/// `None` for `Option::None`.
+/// An optional value's inner value: a bare value or `Some(v)`, and `None`
+/// for `None`.
 fn optional(value: &Expr) -> Option<Option<Expr>> {
     let node = value.syntax();
-    if path(node).is_some_and(|p| p == ["Option", "None"]) {
+    if is_none(node) {
         return Some(None);
     }
-    match call(node) {
-        Some((callee, args)) if callee == ["Option", "Some"] => match args.as_slice() {
-            [inner] => Some(Some(inner.clone())),
-            _ => None,
-        },
-        _ => Some(Some(value.clone())),
-    }
+    Some(Some(some_of(node).unwrap_or_else(|| value.clone())))
 }

@@ -1,6 +1,6 @@
-//! Enum shorthand (U1.3): where a property or record field expects an enum
-//! (or its `Option`), a bare variant name stands for the qualified one,
-//! through `if`/`match` tails; a name that is also a value is `E2002`.
+//! Enum shorthand (U1.3): wherever typing expects an enum (or its
+//! `Option`), a bare variant name stands for the qualified one; a name that is
+//! also a value is `E2002`.
 
 mod support;
 
@@ -15,6 +15,19 @@ fn codes(source: &str) -> Vec<&'static str> {
         .iter()
         .filter(|d| d.severity != Severity::Note)
         .map(|d| d.code)
+        .collect()
+}
+
+/// What compiling `source` reports, each with the text it points at.
+fn reported(source: &str) -> Vec<String> {
+    compile_file(source, &origin())
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity != Severity::Note)
+        .map(|d| {
+            let (start, end) = (d.primary.start().to_usize(), d.primary.end().to_usize());
+            format!("{} `{}`: {}", d.code, &source[start..end], d.message)
+        })
         .collect()
 }
 
@@ -91,11 +104,10 @@ export component C {
 
 #[test]
 fn shorthand_needs_an_expected_enum() {
-    // A `let`, a function argument and a computed initializer expect nothing.
-    let source = "enum Tone { calm; loud }\nfn f(t: Tone) -> I64 { 1 }\nexport component C {\n    computed a = f(loud)\n    view { Column {} }\n}\n";
+    // A `let` and a computed initializer without a type expect nothing.
+    let source = "enum Tone { calm; loud }\nexport component C {\n    computed a = [loud]\n    view { Column {} }\n}\n";
     assert_eq!(codes(source), ["E2001"]);
-    let source =
-        "export component C {\n    computed a: Align = center\n    view { Column {} }\n}\n";
+    let source = "enum Tone { calm; loud }\nfn f() -> I64 { let t = loud; 1 }\nexport component C {\n    view { Column {} }\n}\n";
     assert_eq!(codes(source), ["E2001"]);
     // Parentheses read the value.
     assert_eq!(codes(&view("Row { align: (center) }")), ["E2001"]);
@@ -294,4 +306,114 @@ fn a_bare_variant_carrying_values_runs_as_the_qualified_one() {
         rt.relayout();
         assert_eq!(rt.store.corner_shape(row).k(), 3.0);
     }
+}
+
+#[test]
+fn a_bare_variant_stands_wherever_typing_knows_the_enum() {
+    let source = r#"
+enum Tone { calm; loud }
+fn level(t: Tone) -> I64 { match t { Tone::calm => 0, Tone::loud => 1 } }
+fn pick(n: I64) -> Tone {
+    if n > 1 { return loud }
+    if n > 0 { calm } else { loud }
+}
+export component C {
+    state tone: Tone = calm
+    state tones: List<Tone> = [calm, loud]
+    computed loudness: I64 = level(loud)
+    computed hushed: Bool = tone == calm || loud != tone
+    action hush() {
+        let t: Tone = loud
+        tone = t
+        tone = calm
+    }
+    view {
+        Grid {
+            columns: [fixed(160dp), fr(1.0)]
+            rows: [auto, fixed(36dp)]
+            Text("{loudness}")
+        }
+    }
+}
+"#;
+    assert_eq!(reported(source), Vec::<String>::new());
+}
+
+const GRID: &str = r#"
+enum Tone { calm; loud }
+fn width_of(t: Tone) -> Dp { if t == loud { 60dp } else { 20dp } }
+export component Tracks {
+    state tone: Tone = calm
+    view {
+        Column {
+            Text { width: 20dp; height: 20dp; on click { tone = if tone == calm { loud } else { calm } } }
+            Grid {
+                width: 400dp
+                columns: [fixed(160dp), fr(1.0), fit_content(80dp)]
+                rows: [fixed(36dp), auto]
+                Text { width: width_of(tone); height: 10dp }
+                Text { width: 10dp; height: 10dp; grid.row: Some(1); grid.column: None }
+                Text { width: 10dp; height: 10dp; max_width: None }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn bare_variants_in_lists_and_comparisons_run_as_the_qualified_ones() {
+    let qualified = GRID
+        .replace("t == loud", "t == Tone::loud")
+        .replace("state tone: Tone = calm", "state tone: Tone = Tone::calm")
+        .replace(
+            "if tone == calm { loud } else { calm }",
+            "if tone == Tone::calm { Tone::loud } else { Tone::calm }",
+        )
+        .replace(
+            "[fixed(160dp), fr(1.0), fit_content(80dp)]",
+            "[Track::fixed(160dp), Track::fr(1.0), Track::fit_content(80dp)]",
+        )
+        .replace("[fixed(36dp), auto]", "[Track::fixed(36dp), Track::auto]")
+        .replace("Some(1)", "Option::Some(1)")
+        .replace(": None", ": Option::None");
+    let typing: Vec<_> = reported(GRID)
+        .into_iter()
+        .filter(|d| d.starts_with("E2"))
+        .collect();
+    assert_eq!(typing, Vec::<String>::new());
+    let place = |source: &str, packaged: bool| {
+        let mut rt = if packaged {
+            Rt::packaged(source)
+        } else {
+            Rt::mount(source)
+        };
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let bounds = |rt: &Rt| -> Vec<_> {
+            rt.descendants()
+                .iter()
+                .map(|n| rt.store.bounds(*n))
+                .collect()
+        };
+        let before = bounds(&rt);
+        rt.click(0);
+        rt.relayout();
+        (before, bounds(&rt))
+    };
+    for packaged in [false, true] {
+        let (short, long) = (place(GRID, packaged), place(&qualified, packaged));
+        assert_eq!(short, long);
+        assert_ne!(short.0, short.1, "the first cell widens");
+    }
+}
+
+#[test]
+fn a_value_named_like_a_variant_is_ambiguous_as_an_argument_too() {
+    let source = r#"
+enum Tone { calm; loud }
+fn level(t: Tone) -> I64 { 1 }
+fn twice(loud: Tone) -> I64 { level(loud) }
+export component C { view { Column {} } }
+"#;
+    assert_eq!(codes(source), ["E2002"]);
 }

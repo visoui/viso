@@ -274,6 +274,12 @@ pub trait TypeEnv {
         None
     }
 
+    /// Notes that typing read the bare name at `at`, which the resolver left
+    /// to it, as a variant (or reported it), so it is not reported again.
+    fn settle_deferred(&self, at: TextRange) {
+        let _ = at;
+    }
+
     /// Notes that the call (or trait-object conversion) at `call` reaches the
     /// user callable `symbol`, for the effect and capability checks.
     fn record_call(&self, call: TextRange, symbol: SymbolId) {
@@ -1071,14 +1077,31 @@ impl<'a> InferCx<'a> {
         // Only an arithmetic result type can instantiate the operands.
         let context = expected.filter(|t| !relational && !logical && is_numeric_ty(t));
 
+        // A bare variant compared with an enum takes the enum: `mode == dark`.
+        let equality = matches!(op, Some(SyntaxKind::EqEq | SyntaxKind::Neq));
+        let awaits = |cx: &Self, e: Option<&Expr>| equality && e.is_some_and(|e| cx.awaits_enum(e));
         let (lty, rty) = if lhs_bare && !rhs_bare {
             let rty = self.infer_operand(rhs.as_ref(), None);
             let lty = self.infer_operand(lhs.as_ref(), numeric(&rty));
             (lty, rty)
+        } else if awaits(self, lhs.as_ref()) && !awaits(self, rhs.as_ref()) {
+            let rty = self.infer_operand(rhs.as_ref(), None);
+            let want = self
+                .expected_enum(Some(&rty))
+                .is_some()
+                .then(|| rty.clone());
+            let lty = self.infer_operand(lhs.as_ref(), want.as_ref());
+            (lty, rty)
         } else {
             let lty = self.infer_operand(lhs.as_ref(), if lhs_bare { context } else { None });
-            let want = if rhs_bare { numeric(&lty) } else { None };
-            let rty = self.infer_operand(rhs.as_ref(), want);
+            let want = if rhs_bare {
+                numeric(&lty).cloned()
+            } else if awaits(self, rhs.as_ref()) && self.expected_enum(Some(&lty)).is_some() {
+                Some(lty.clone())
+            } else {
+                None
+            };
+            let rty = self.infer_operand(rhs.as_ref(), want.as_ref());
             (lty, rty)
         };
 

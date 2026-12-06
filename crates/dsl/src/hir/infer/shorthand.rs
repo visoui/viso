@@ -4,16 +4,16 @@
 //! `CornerShape::superellipse(3.0)`.
 
 use super::{InferCx, VariantPayload};
-use crate::ast::Expr;
+use crate::ast::{AstNode, Expr};
 use crate::diag::{Applicability, Diagnostic, Fix, TextEdit};
 use crate::hir::ty::Ty;
 use crate::resolve::SymbolId;
 use crate::resolve::suggest::{Candidate, attach, nearest};
-use crate::syntax::{SyntaxNode, SyntaxToken};
+use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 impl InferCx<'_> {
     /// The enum `expected` names, directly or inside its `Option`.
-    fn expected_enum<'t>(&self, expected: Option<&'t Ty>) -> Option<(&'t Ty, SymbolId)> {
+    pub(super) fn expected_enum<'t>(&self, expected: Option<&'t Ty>) -> Option<(&'t Ty, SymbolId)> {
         let ty = match expected? {
             Ty::Option(inner) => inner.as_ref(),
             ty => ty,
@@ -38,6 +38,33 @@ impl InferCx<'_> {
             .iter()
             .position(|v| v.name == name)?;
         Some((ty, id, index))
+    }
+
+    /// Notes that the bare name `head` stands for variant `index` of `id`.
+    fn note_shorthand(&mut self, head: &SyntaxToken, id: SymbolId, index: usize) {
+        self.shorthands.insert(head.text_range(), (id, index));
+        self.env.settle_deferred(head.text_range());
+    }
+
+    /// Whether `value` is a bare name, a call of one or a record literal
+    /// with a bare head that nothing in scope declares: what an expected enum
+    /// would read as its variant.
+    pub(super) fn awaits_enum(&self, value: &Expr) -> bool {
+        let node = value.syntax();
+        if !crate::ast::is_shorthand_site(node) {
+            return false;
+        }
+        let named = match node.kind() {
+            SyntaxKind::CallExpr => node.children().into_iter().next(),
+            _ => Some(node.clone()),
+        };
+        let head = named.and_then(|n| {
+            n.children_with_tokens()
+                .into_iter()
+                .filter_map(|e| e.as_token().cloned())
+                .find(|t| matches!(t.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
+        });
+        head.is_some_and(|h| !self.refs.contains_key(&h.text_range()))
     }
 
     /// The variant a bare name or record head at `at` stands for, when typing
@@ -89,7 +116,7 @@ impl InferCx<'_> {
             self.diagnostics
                 .push(Diagnostic::error("E2103", node.text_range(), message));
         }
-        self.shorthands.insert(head.text_range(), (id, index));
+        self.note_shorthand(head, id, index);
         self.check_against(ty, expected, node)
     }
 
@@ -110,7 +137,7 @@ impl InferCx<'_> {
             self.infer_args_alone(args);
             return Ty::Unknown;
         };
-        self.shorthands.insert(head.text_range(), (id, index));
+        self.note_shorthand(head, id, index);
         let payload = self
             .env
             .enum_variants(id)
@@ -197,7 +224,7 @@ impl InferCx<'_> {
         let name = head.text();
         match self.expected_variant(expected, name.trim_start_matches("r#")) {
             Some((_, id, index)) => {
-                self.shorthands.insert(head.text_range(), (id, index));
+                self.note_shorthand(head, id, index);
                 Some((id, index))
             }
             None => {
@@ -208,13 +235,14 @@ impl InferCx<'_> {
     }
 
     /// Raises the resolver's `E2001` for `head`, offering the expected enum's
-    /// nearest variants too.
+    /// nearest variants too. A name the resolver left unreported (one an
+    /// unresolved import names) stays so.
     fn unresolved_shorthand(&mut self, head: &SyntaxToken, expected: Option<&Ty>) {
         let text = head.text();
         let at = head.text_range();
-        let mut diagnostic = self.env.deferred_unresolved(at).unwrap_or_else(|| {
-            Diagnostic::error("E2001", at, format!("no value named `{text}` is in scope"))
-        });
+        let Some(mut diagnostic) = self.env.deferred_unresolved(at) else {
+            return;
+        };
         if let Some((_, id)) = self.expected_enum(expected) {
             let owner = self.describe(&Ty::named(id));
             diagnostic.message = format!("no value or `{owner}` variant named `{text}`");

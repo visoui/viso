@@ -298,6 +298,20 @@ pub(crate) fn lower_with(
     }
     drop(views);
     traits::lower_instances(&decls, &envs, resolved, &behavior, &mut per_module);
+    // A bare name the resolver left to typing that no typing settled is
+    // reported as the resolver found it.
+    for env in envs.iter().flatten() {
+        let settled = env.settled.borrow();
+        let mut left: Vec<&Diagnostic> = env
+            .scope
+            .deferred
+            .iter()
+            .filter(|(at, _)| !settled.contains(at))
+            .map(|(_, d)| d)
+            .collect();
+        left.sort_by_key(|d| d.primary.start());
+        per_module[env.module].extend(left.into_iter().cloned());
+    }
     let brushes: Vec<(usize, ShaderPaint)> = envs
         .iter()
         .flatten()
@@ -1856,11 +1870,21 @@ struct ModuleEnv<'p> {
     /// Each call typing found to be a list method editing its receiver in
     /// place, by the call's span.
     list_writes: RefCell<HashSet<TextRange>>,
+    /// The bare names the resolver left to typing that typing settled, by
+    /// their spans.
+    settled: RefCell<HashSet<TextRange>>,
 }
 
 impl TypeEnv for ModuleEnv<'_> {
     fn deferred_unresolved(&self, at: TextRange) -> Option<Diagnostic> {
+        self.settle_deferred(at);
         self.scope.deferred.get(&at).cloned()
+    }
+
+    fn settle_deferred(&self, at: TextRange) {
+        if self.scope.deferred.contains_key(&at) {
+            self.settled.borrow_mut().insert(at);
+        }
     }
 
     fn standard_type(&self, name: &str) -> Option<SymbolId> {
@@ -2158,6 +2182,7 @@ impl<'p> ModuleEnv<'p> {
             brushes: RefCell::default(),
             assets: RefCell::default(),
             list_writes: RefCell::default(),
+            settled: RefCell::default(),
         }
     }
 

@@ -1,38 +1,39 @@
 //! Where a bare enum variant may stand for its qualified path.
 //!
-//! A property's value (`align: center`), a primary argument and a record
-//! field's value (`Sizing::fill { .. }`'s fields, `P { edge: top }`) know the
-//! type they expect, so a one-segment name there may be a variant of that
-//! type's enum: `center` for `Align::center`, `fill { weight: 2.0 }` for
-//! `Sizing::fill { weight: 2.0 }`, `superellipse(3.0)` for
-//! `CornerShape::superellipse(3.0)`. The position carries through the tails of
-//! `if`/`match` written there. Parentheses opt out: `(center)` always reads the
-//! value `center`.
+//! Wherever typing knows the type a value is to have (a property's value, a
+//! record field's, an argument, a list item, a typed `let`, an assignment, a
+//! `return`, the other side of `==`), a one-segment name may be a variant of
+//! that type's enum: `center` for `Align::center`, `fill { weight: 2.0 }`
+//! for `Sizing::fill { weight: 2.0 }`, `superellipse(3.0)` for
+//! `CornerShape::superellipse(3.0)`. The resolver leaves a bare name it
+//! cannot resolve to typing, which reads it against the expected type or
+//! reports it. Parentheses opt out: `(center)` always reads the value
+//! `center`.
 
 use crate::syntax::{SyntaxKind, SyntaxNode};
 
 use super::{AstNode, PathExpr};
 
 /// Whether `value` is a bare name (`center`), a record literal with a bare
-/// head (`fill { .. }`) or a call of a bare name (`superellipse(3.0)`)
-/// written where an expected enum may supply its owner.
+/// head (`fill { .. }`) or a call of a bare name (`superellipse(3.0)`) that
+/// an expected enum may supply the owner of.
 pub fn is_shorthand_site(value: &SyntaxNode) -> bool {
     let bare = match value.kind() {
-        SyntaxKind::PathExpr => is_bare_name(value),
+        SyntaxKind::PathExpr => is_bare_name(value) && !is_callee(value),
         SyntaxKind::RecordExpr => bare_record_head(value),
         SyntaxKind::CallExpr => bare_callee(value).is_some(),
         _ => false,
     };
-    bare && in_value_position(value)
+    bare && !parenthesized(value)
 }
 
-/// Whether `path`, a call's callee, is a bare name called where an expected
-/// enum may supply its owner.
+/// Whether `path`, a call's callee, is a bare name an expected enum may
+/// supply the owner of.
 pub fn is_shorthand_callee(path: &SyntaxNode) -> bool {
     path.parent().is_some_and(|call| {
         call.kind() == SyntaxKind::CallExpr
             && bare_callee(&call).as_ref() == Some(path)
-            && in_value_position(&call)
+            && !parenthesized(&call)
     })
 }
 
@@ -45,6 +46,20 @@ fn is_bare_name(path: &SyntaxNode) -> bool {
             .is_some_and(|s| matches!(s.kind(), SyntaxKind::Ident | SyntaxKind::RawIdent))
             && segments.next().is_none()
     }) && !has_token(path, SyntaxKind::ColonColon)
+}
+
+/// Whether `path` is the callee of the call around it.
+fn is_callee(path: &SyntaxNode) -> bool {
+    path.parent().is_some_and(|call| {
+        call.kind() == SyntaxKind::CallExpr
+            && call.children().into_iter().next().as_ref() == Some(path)
+    })
+}
+
+/// Whether `node` is written in parentheses.
+fn parenthesized(node: &SyntaxNode) -> bool {
+    node.parent()
+        .is_some_and(|p| p.kind() == SyntaxKind::ParenExpr)
 }
 
 /// The callee of `call` when it is a bare name, without generic arguments.
@@ -84,38 +99,4 @@ fn has_token(node: &SyntaxNode, kind: SyntaxKind) -> bool {
     node.children_with_tokens()
         .into_iter()
         .any(|e| e.as_token().is_some_and(|t| t.kind() == kind))
-}
-
-/// Whether `node` is the value of a property binding, primary argument or
-/// record field, directly or as a tail of an `if`/`match` that is.
-fn in_value_position(node: &SyntaxNode) -> bool {
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    match parent.kind() {
-        SyntaxKind::PropertyBinding | SyntaxKind::PrimaryArgument => true,
-        SyntaxKind::RecordExprField => !has_token(&parent, SyntaxKind::DotDot),
-        SyntaxKind::ExprStmt | SyntaxKind::BlockExpr => in_value_position(&parent),
-        SyntaxKind::Block => parent.children().last() == Some(node) && in_value_position(&parent),
-        SyntaxKind::IfExpr | SyntaxKind::IfStmt => {
-            let condition = parent
-                .children()
-                .into_iter()
-                .find(|c| c.kind() != SyntaxKind::Block);
-            condition.is_none_or(|c| c != *node) && in_value_position(&parent)
-        }
-        SyntaxKind::MatchArm => {
-            let arrow = parent
-                .children_with_tokens()
-                .into_iter()
-                .filter_map(|e| e.as_token().cloned())
-                .find(|t| t.kind() == SyntaxKind::FatArrow);
-            arrow.is_some_and(|a| node.text_range().start() >= a.text_range().end())
-                && in_value_position(&parent)
-        }
-        SyntaxKind::MatchExpr | SyntaxKind::MatchStmt => {
-            node.kind() == SyntaxKind::MatchArm && in_value_position(&parent)
-        }
-        _ => false,
-    }
 }

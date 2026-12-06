@@ -50,6 +50,38 @@ pub(super) fn call(node: &SyntaxNode) -> Option<(Vec<String>, Vec<Expr>)> {
     Some((callee, args))
 }
 
+/// Whether `node` is `None` (or `Option::None`).
+pub(super) fn is_none(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::LiteralExpr => node
+            .children_with_tokens()
+            .into_iter()
+            .any(|e| e.as_token().is_some_and(|t| t.kind() == SyntaxKind::NoneKw)),
+        _ => path(node).is_some_and(|p| p == ["Option", "None"]),
+    }
+}
+
+/// The value `Some(v)` (or `Option::Some(v)`) holds.
+pub(super) fn some_of(node: &SyntaxNode) -> Option<Expr> {
+    let (callee, args) = call(node)?;
+    let some = matches!(callee.as_slice(), [s] if s == "Some") || callee == ["Option", "Some"];
+    match (some, args.as_slice()) {
+        (true, [inner]) => Some(inner.clone()),
+        _ => None,
+    }
+}
+
+/// The variant a call `Owner::ctor(..)`, or the bare `ctor(..)`, builds,
+/// with its arguments.
+pub(super) fn variant_call(node: &SyntaxNode, owner: &str) -> Option<(String, Vec<Expr>)> {
+    let (callee, args) = call(node)?;
+    match callee.as_slice() {
+        [ty, ctor] if ty == owner => Some((ctor.clone(), args)),
+        [ctor] => Some((ctor.clone(), args)),
+        _ => None,
+    }
+}
+
 /// The variant a constant `Owner::variant` path, or the bare `variant`, names.
 pub(super) fn variant(value: &Expr, owner: &str) -> Option<String> {
     match path(value.syntax())?.as_slice() {
@@ -122,13 +154,7 @@ pub(super) fn fold_track(value: &Expr, consts: &Consts) -> Option<Result<TrackSi
     if variant(&value, "Track").as_deref() == Some("auto") {
         return Some(Ok(TrackSizing::Auto));
     }
-    let (callee, args) = call(node)?;
-    let [ty, ctor] = callee.as_slice() else {
-        return None;
-    };
-    if ty != "Track" {
-        return None;
-    }
+    let (ctor, args) = variant_call(node, "Track")?;
     Some(match (ctor.as_str(), args.as_slice()) {
         ("fixed", [len]) => {
             let terms = length::fold_terms(&resolved(len, consts), consts)?;
@@ -174,13 +200,10 @@ fn fixed_track(terms: TermsIr) -> Result<TrackSizing, String> {
 /// Folds a `TrackMax`.
 fn fold_track_max(value: &Expr, consts: &Consts) -> Option<Result<TrackMax, String>> {
     let value = resolved(value, consts);
-    let (callee, args) = call(value.syntax())?;
-    let ([ty, ctor], [arg]) = (callee.as_slice(), args.as_slice()) else {
+    let (ctor, args) = variant_call(value.syntax(), "TrackMax")?;
+    let [arg] = args.as_slice() else {
         return None;
     };
-    if ty != "TrackMax" {
-        return None;
-    }
     let arg = resolved(arg, consts);
     match ctor.as_str() {
         "length" => Some(dp(&arg, consts, "a track maximum")?.map(TrackMax::Px)),
@@ -215,23 +238,18 @@ pub(super) fn fold_align_items(value: &Expr, consts: &Consts) -> Option<AlignIte
 }
 
 /// Folds `adaptive_columns`: `Option::None`, or an `AdaptiveColumns { .. }`,
-/// bare or in `Option::Some`.
+/// bare or in `Some`.
 pub(super) fn fold_adaptive(
     value: &Expr,
     consts: &Consts,
 ) -> Option<Result<Option<AdaptiveColumns>, String>> {
     let value = resolved(value, consts);
     let node = value.syntax();
-    if path(node).is_some_and(|p| p == ["Option", "None"]) {
+    if is_none(node) {
         return Some(Ok(None));
     }
-    if let Some((callee, args)) = call(node)
-        && callee == ["Option", "Some"]
-    {
-        let [inner] = args.as_slice() else {
-            return None;
-        };
-        return fold_adaptive(inner, consts);
+    if let Some(inner) = some_of(node) {
+        return fold_adaptive(&inner, consts);
     }
     if node.kind() != SyntaxKind::RecordExpr || length::record_head(node) != ["AdaptiveColumns"] {
         return None;
@@ -383,19 +401,13 @@ pub(super) fn fold_cell(
         (n.fract() == 0.0 && (0.0..=f32::from(u16::MAX)).contains(&n)).then_some(n as u16)
     };
     // `grid.column`, `grid.row` and `grid.area` are optional: a bare value,
-    // `Option::Some(v)` or `Option::None`.
+    // `Some(v)` or `None`.
     let optional = |value: &Expr| -> Option<Option<Expr>> {
         let node = value.syntax();
-        if path(node).is_some_and(|p| p == ["Option", "None"]) {
+        if is_none(node) {
             return Some(None);
         }
-        match call(node) {
-            Some((callee, args)) if callee == ["Option", "Some"] => match args.as_slice() {
-                [inner] => Some(Some(inner.clone())),
-                _ => None,
-            },
-            _ => Some(Some(value.clone())),
-        }
+        Some(Some(some_of(node).unwrap_or_else(|| value.clone())))
     };
     Some(Ok(match member {
         "column" | "row" => {
