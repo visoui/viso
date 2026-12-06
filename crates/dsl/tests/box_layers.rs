@@ -329,3 +329,40 @@ fn a_rasterized_box_draws_as_a_picture_of_itself_in_every_target() {
         );
     }
 }
+
+const CONCENTRIC: &str = r##"
+export component Nested {
+    state inner: Bool = true
+    view {
+        Column {
+            padding: 8dp
+            corner_radius: 16dp
+            gap: 8dp
+            Row { width: 100dp; height: 40dp; concentric: inner; corner_radius: 2dp; background: #ffffff }
+            Row { width: 100dp; height: 40dp; corner_radius: 2dp; background: #ffffff }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_concentric_box_keeps_the_gap_to_the_corners_round_it_in_every_target() {
+    for mut rt in [Rt::mount(CONCENTRIC), Rt::packaged(CONCENTRIC)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let rows = rows(&rt);
+        assert!(rt.store.is_concentric(rows[0]));
+        assert!(!rt.store.is_concentric(rows[1]));
+        let radius = |row| {
+            let mut out = Vec::new();
+            viso_ui::paint::paint_tree(&rt.store, row, &mut out);
+            match &out[..] {
+                [Primitive::Quad(q)] => q.radius,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Drawn 32 round, a box 8 in draws 24 round.
+        assert_eq!(radius(rows[0]), 12.0);
+        assert_eq!(radius(rows[1]), 2.0, "its own");
+    }
+}

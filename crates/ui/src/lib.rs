@@ -27,6 +27,7 @@ pub mod color_picker;
 pub mod color_plane;
 pub mod combo_box;
 pub mod component;
+mod concentric;
 pub mod content;
 pub mod content_inset;
 pub mod context;

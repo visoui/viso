@@ -542,6 +542,7 @@ impl NodeStore :: pub fn interaction_style(&self, id: NodeId) -> Option<Interact
 impl NodeStore :: pub fn is_animating(&self, animation: AnimationId) -> bool
 impl NodeStore :: pub fn is_chrome(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn is_coasting(&self, id: NodeId) -> bool
+impl NodeStore :: pub fn is_concentric(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn is_drag_source(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn is_drop_target(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn is_gliding(&self, id: NodeId) -> bool
@@ -742,6 +743,7 @@ impl NodeStore :: pub fn set_check_mark(&mut self, id: NodeId, mark: Option<Chec
 impl NodeStore :: pub fn set_click_interval(&mut self, interval: Duration)
 impl NodeStore :: pub fn set_clip(&mut self, id: NodeId, clip: bool)
 impl NodeStore :: pub fn set_color_plane(&mut self, id: NodeId, mut plane: ColorPlane)
+impl NodeStore :: pub fn set_concentric(&mut self, id: NodeId, on: bool)
 impl NodeStore :: pub fn set_content_payload(&mut self, id: NodeId, content: Content)
 impl NodeStore :: pub fn set_corner_radius(&mut self, id: NodeId, radius: LengthTerms)
 impl NodeStore :: pub fn set_corner_shape(&mut self, id: NodeId, shape: CornerShape)

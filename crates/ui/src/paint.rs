@@ -32,7 +32,6 @@ use crate::corner_shape::concentric;
 use crate::field_marks::{FieldMarks, HANDLE, HandleShape};
 use crate::layout::Vec2;
 use crate::node::NodeId;
-use crate::style::BoxStyle;
 use crate::theme::Palette;
 use crate::transform::{Moves, TransformTable};
 use viso_render::{
@@ -642,29 +641,33 @@ fn own_ink(store: &NodeStore, node: NodeId, world: Rect) -> Rect {
     ink
 }
 
-/// The corner radius `style` rounds a box of `rect` with: its fixed part and
-/// its share of the shorter side, no further than half that side (a pill).
+/// The corners `node` rounds its box at `world` with: its radius's fixed
+/// part and its share of the shorter side, or the radius a concentric node
+/// takes from the box around it when that is larger, no further than half
+/// that side (a pill); their curves its shape.
 #[inline]
-fn corner_radius(style: &BoxStyle, rect: Rect) -> f32 {
-    let side = rect.w.min(rect.h);
-    (style.radius + style.radius_pct * side)
-        .min(side * 0.5)
-        .max(0.0)
+pub(crate) fn corners_at(store: &NodeStore, node: NodeId, world: Rect) -> Corners {
+    let style = store.style(node);
+    let side = world.w.min(world.h);
+    let mut radius = style.radius + style.radius_pct * side;
+    if let Some(around) = store.concentric_radius(node) {
+        radius = radius.max(around);
+    }
+    store.box_corners(node, radius.min(side * 0.5).max(0.0))
 }
 
 /// The corners a clipping `node` at `world` rounds its clip with, `None`
 /// when they are sharp.
 #[inline]
 pub(crate) fn clip_corners(store: &NodeStore, node: NodeId, world: Rect) -> Option<Corners> {
-    let radius = corner_radius(&store.style(node), world);
-    (radius > 0.0).then(|| store.box_corners(node, radius))
+    let corners = corners_at(store, node, world);
+    (corners.left_top > 0.0).then_some(corners)
 }
 
 /// The corners glass over `node` at `world` draws its surface with: its
 /// box's, curves and all.
 pub(crate) fn glass_corners(store: &NodeStore, node: NodeId, world: Rect) -> Corners {
-    let radius = corner_radius(&store.style(node), world);
-    store.box_corners(node, radius)
+    corners_at(store, node, world)
 }
 
 /// A box at `world` filled with `color` and stroked by `border`, its
@@ -709,8 +712,8 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
             color: store.palette().get(crate::theme::ColorToken::Error),
         };
     }
-    let radius = corner_radius(&style, world);
-    let corners = store.box_corners(node, radius);
+    let corners = corners_at(store, node, world);
+    let radius = corners.left_top;
     let shadows = store.shadows(node);
     for &shadow in shadows.iter().filter(|s| !s.inset) {
         paint_shadow(shadow, world, corners, out);
@@ -907,8 +910,7 @@ fn paint_focus_ring(
     progress: f32,
     out: &mut Vec<Primitive>,
 ) {
-    let radius = corner_radius(&store.style(node), world);
-    let corners = store.box_corners(node, radius);
+    let corners = corners_at(store, node, world);
     store
         .focus_ring_style()
         .paint(world, corners, progress, out);

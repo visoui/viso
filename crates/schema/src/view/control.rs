@@ -435,6 +435,7 @@ impl ControlKind {
             (_, "glass_merge") => ControlInput::GlassMerge,
             (_, "corner_shape") => ControlInput::CornerShape,
             (_, "rasterize") => ControlInput::Rasterize,
+            (_, "concentric") => ControlInput::Concentric,
             (_, "paint") => ControlInput::Paint,
             (
                 ControlKind::Label
@@ -1356,6 +1357,9 @@ pub enum ControlInput {
     /// The node's `rasterize`: whether it draws as a picture of itself and
     /// its subtree, kept while it holds still.
     Rasterize,
+    /// The node's `concentric`: whether its corners keep an even distance
+    /// from those of the rounded box around it.
+    Concentric,
     /// A level meter's `segments` or a needle meter's `ticks`: the cells its
     /// track is drawn in, or the major ticks on its dial.
     Ticks,
@@ -1680,7 +1684,7 @@ pub enum Switched {
 
 impl ControlInput {
     /// Every input, by wire tag.
-    pub const ALL: [ControlInput; 106] = [
+    pub const ALL: [ControlInput; 107] = [
         ControlInput::Value,
         ControlInput::Min,
         ControlInput::Max,
@@ -1773,6 +1777,7 @@ impl ControlInput {
         ControlInput::GlassMerge,
         ControlInput::CornerShape,
         ControlInput::Rasterize,
+        ControlInput::Concentric,
         ControlInput::Invalid,
         ControlInput::Chord,
         ControlInput::Ticks,
@@ -1838,6 +1843,8 @@ pub struct Look {
     pub corner_shape: Option<u32>,
     /// Its `rasterize`: a `Bool`, false when absent.
     pub rasterize: Option<u32>,
+    /// Its `concentric`: a `Bool`, false when absent.
+    pub concentric: Option<u32>,
     /// Its `transition.background`: how a new background moves in.
     pub background_transition: Option<u32>,
     /// Its `transition.opacity`: how a new opacity moves in.
@@ -1972,6 +1979,7 @@ impl Control {
             ControlInput::GlassMerge => self.look.glass_merge,
             ControlInput::CornerShape => self.look.corner_shape,
             ControlInput::Rasterize => self.look.rasterize,
+            ControlInput::Concentric => self.look.concentric,
             ControlInput::Paint => self.paint,
             ControlInput::BackgroundTransition => self.look.background_transition,
             ControlInput::OpacityTransition => self.look.opacity_transition,
@@ -2094,6 +2102,7 @@ impl Control {
             ControlInput::GlassMerge => &mut self.look.glass_merge,
             ControlInput::CornerShape => &mut self.look.corner_shape,
             ControlInput::Rasterize => &mut self.look.rasterize,
+            ControlInput::Concentric => &mut self.look.concentric,
             ControlInput::Paint => &mut self.paint,
             ControlInput::BackgroundTransition => &mut self.look.background_transition,
             ControlInput::OpacityTransition => &mut self.look.opacity_transition,
@@ -2265,6 +2274,7 @@ impl Encode for Control {
             look.glass_merge,
             look.corner_shape,
             look.rasterize,
+            look.concentric,
             look.rotation_x,
             look.rotation_x_transition,
             look.rotation_y,
@@ -2449,6 +2459,7 @@ impl Decode for Control {
                 glass_merge: entry()?,
                 corner_shape: entry()?,
                 rasterize: entry()?,
+                concentric: entry()?,
                 rotation_x: entry()?,
                 rotation_x_transition: entry()?,
                 rotation_y: entry()?,
@@ -2811,6 +2822,7 @@ mod tests {
                 glass_merge: None,
                 corner_shape: None,
                 rasterize: None,
+                concentric: None,
                 rotation_x: None,
                 rotation_x_transition: None,
                 rotation_y: None,

@@ -1118,6 +1118,8 @@ pub struct NodeStore {
     pub(crate) border_looks: crate::border::BorderLooks,
     /// Cold: the nodes whose corners are not round.
     pub(crate) corner_shapes: crate::corner_shape::CornerShapes,
+    /// Cold: the nodes whose corners are concentric with the box around them.
+    pub(crate) concentric: crate::concentric::ConcentricCorners,
     /// Cold: the nodes drawn as a picture of themselves.
     pub(crate) rasterized: crate::rasterize::Rasterized,
     /// Cold: the nodes turned out of the screen's plane.
@@ -1376,6 +1378,7 @@ impl NodeStore {
         self.backgrounds.clear();
         self.border_looks.clear();
         self.corner_shapes.clear();
+        self.concentric.clear();
         self.rasterized.clear();
         self.tilts.clear();
         self.paint_programs.clear();
@@ -4935,6 +4938,7 @@ impl NodeStore {
         self.leave_background(node);
         self.leave_border_look(node);
         self.leave_corner_shape(node);
+        self.leave_concentric(node);
         self.leave_rasterized(node);
         self.leave_tilt(node);
         self.leave_paint_program(node);
@@ -7169,6 +7173,7 @@ impl NodeStore {
         self.sync_stickies();
         self.sync_snaps();
         self.fly_heroes();
+        self.sync_concentric();
         if self.sync_scroll_bars() | self.take_rewrap() {
             let mut redo = Vec::new();
             self.relayout_dirty(root, surface, scratch, &mut redo);
@@ -7398,6 +7403,8 @@ impl NodeStore {
         self.sync_stickies();
         self.sync_snaps();
         self.fly_heroes();
+        // A concentric box follows the boxes and radii around it.
+        self.sync_concentric();
         // The bars follow their viewports; a thumb whose length changed lays
         // out again, alone in its track, and a flow given a new extent lays
         // out its new lines.
