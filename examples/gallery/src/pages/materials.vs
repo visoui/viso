@@ -50,7 +50,7 @@ export component MaterialsPage {
             }
             Sample {
                 title: "Corners"
-                caption: "corner_shape: smooth turns a corner as far round as a round one of the same radius, its turn spread along the sides so the curve never kinks. concentric keeps a box's corners an even distance from the rounded box around it, whatever the padding."
+                caption: "corner_shape: smooth turns a corner as far round as a round one of the same radius, its turn spread along the sides so the curve never kinks. A CornerRadius rounds each corner its own, start and end following the layout direction. concentric keeps a box's corners an even distance from the rounded box around it, whatever the padding."
                 Wrap {
                     gap: 14dp
                     row_gap: 14dp
@@ -76,23 +76,50 @@ export component MaterialsPage {
                         width: 120dp
                         height: 120dp
                         corner_radius: 18dp
-                        corner_shape: CornerShape::smooth
+                        corner_shape: smooth
                         background: #3b6cf0
                         content_align: Alignment2D::center
                         Text("smooth") { color: #ffffff }
+                    }
+                    Stack {
+                        width: 120dp
+                        height: 120dp
+                        corner_radius: CornerRadius { top_start: 28dp }
+                        corner_shape: smooth
+                        background: #3b6cf0
+                        content_align: Alignment2D::center
+                        Text("one corner") { color: #ffffff }
+                    }
+                    Stack {
+                        width: 120dp
+                        height: 120dp
+                        corner_radius: CornerRadius::top(22dp)
+                        corner_shape: smooth
+                        background: #3b6cf0
+                        content_align: Alignment2D::center
+                        Text("top corners") { color: #ffffff }
+                    }
+                    Stack {
+                        width: 160dp
+                        height: 64dp
+                        corner_radius: CornerRadius { top_start: 14dp, top_end: 14dp, bottom_end: 3dp, bottom_start: 14dp }
+                        corner_shape: smooth
+                        background: #34c759
+                        content_align: Alignment2D::center
+                        Text("a bubble") { color: #ffffff }
                     }
                     Column {
                         width: 240dp
                         padding: pad * 1dp
                         corner_radius: 16dp
-                        corner_shape: CornerShape::smooth
+                        corner_shape: smooth
                         background: #2b2d6e
                         Column {
                             width: fill
                             padding: pad * 1dp
                             gap: 8dp
                             concentric: true
-                            corner_shape: CornerShape::smooth
+                            corner_shape: smooth
                             background: #6a3f9e
                             Text("concentric") { color: #ffffff; font_size: 12sp }
                             Stack {
@@ -100,7 +127,7 @@ export component MaterialsPage {
                                 height: 40dp
                                 concentric: true
                                 corner_radius: 4dp
-                                corner_shape: CornerShape::smooth
+                                corner_shape: smooth
                                 background: #d6607a
                                 content_align: Alignment2D::center
                                 Text("and again") { color: #ffffff; font_size: 12sp }
@@ -180,7 +207,7 @@ export component MaterialsPage {
                         Stack { width: fill; height: fill; background: #15162b }
                     }
                     Stack { width: 90dp; height: 90dp; corner_radius: 45dp; background: #fab005; translate: Offset { x: -200dp, y: -30dp } }
-                    Stack { width: 110dp; height: 110dp; corner_radius: 18dp; corner_shape: CornerShape::smooth; background: #e64980; translate: Offset { x: 190dp, y: 30dp }; rotation: 15deg }
+                    Stack { width: 110dp; height: 110dp; corner_radius: 18dp; corner_shape: smooth; background: #e64980; translate: Offset { x: 190dp, y: 30dp }; rotation: 15deg }
                     Row {
                         translate: Offset { x: slide * 180dp, y: 0dp }
                         gap: 10dp
@@ -188,7 +215,7 @@ export component MaterialsPage {
                             height: 48dp
                             padding: EdgeInsets { start: 18dp, end: 18dp }
                             corner_radius: 50%
-                            corner_shape: CornerShape::smooth
+                            corner_shape: smooth
                             justify: Justify::center
                             align: Align::center
                             backdrop: Option::Some(Backdrop { interactive: true, ..Backdrop::regular() })
@@ -198,7 +225,7 @@ export component MaterialsPage {
                             height: 48dp
                             padding: EdgeInsets { start: 22dp, end: 22dp }
                             corner_radius: 50%
-                            corner_shape: CornerShape::smooth
+                            corner_shape: smooth
                             justify: Justify::center
                             align: Align::center
                             backdrop: Option::Some(Backdrop { interactive: true, ..Backdrop::regular() })
@@ -208,7 +235,7 @@ export component MaterialsPage {
                             height: 48dp
                             padding: EdgeInsets { start: 22dp, end: 22dp }
                             corner_radius: 50%
-                            corner_shape: CornerShape::smooth
+                            corner_shape: smooth
                             justify: Justify::center
                             align: Align::center
                             backdrop: Option::Some(Backdrop { interactive: true, ..Backdrop::regular() })

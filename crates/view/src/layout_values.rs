@@ -7,7 +7,7 @@ use viso_behavior::{Aggregate, Value};
 use viso_ui::adaptive::LayoutDirection;
 use viso_ui::grid::{AdaptiveColumns, AutoRepeat, TrackMax, TrackSizing};
 use viso_ui::{
-    Align, AlignItems, Alignment2D, Axis, BoundSize, EdgeTerms, Justify, LayoutValue, LengthEnv,
+    Align, AlignItems, Alignment2D, Axis, BoundSize, CornerTerms, EdgeTerms, Justify, LayoutValue, LengthEnv,
     LengthTerms,
 };
 
@@ -145,6 +145,22 @@ pub(crate) fn length(value: &Value) -> Option<LengthTerms> {
         sp: term(sp)?,
         em: term(em)?,
         pct: term(pct)? / 100.0,
+    })
+}
+
+/// A `CornerRadius`'s corners, or one length's on every corner.
+pub(crate) fn corners(value: &Value) -> Option<CornerTerms> {
+    if let Some(all) = length(value) {
+        return Some(CornerTerms::all(all));
+    }
+    let [top_start, top_end, bottom_end, bottom_start] = fields(value)? else {
+        return None;
+    };
+    Some(CornerTerms {
+        top_start: length(top_start)?,
+        top_end: length(top_end)?,
+        bottom_end: length(bottom_end)?,
+        bottom_start: length(bottom_start)?,
     })
 }
 

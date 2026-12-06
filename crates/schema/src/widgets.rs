@@ -42,7 +42,7 @@ const LAYOUT: &[WidgetProperty] = &[
     based_look("max_height", "Option<MixedLength>"),
     based_look("padding", "EdgeInsets"),
     based_look("margin", "EdgeInsets"),
-    based_look("corner_radius", "MixedLength"),
+    based_look("corner_radius", "CornerRadius"),
     look("corner_shape", "CornerShape"),
     look("concentric", "Bool"),
     look("adaptive_ink", "Bool"),

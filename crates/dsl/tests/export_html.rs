@@ -245,6 +245,41 @@ fn a_box_s_corner_shape_exports_as_its_css_corner_shape() {
     assert!(script.contains("P.vcorner("), "{script}");
 }
 
+const CORNER_RADII: &str = r##"
+export component Radii {
+    state round = false;
+    view {
+        Column {
+            Column { width: 40dp; height: 20dp; corner_radius: CornerRadius { top_start: 4dp, bottom_end: 2dp }; }
+            Column { width: 40dp; height: 20dp; corner_radius: CornerRadius::top(3dp); }
+            Column { width: 40dp; height: 20dp; corner_radius: if round { CornerRadius::all(4dp) } else { CornerRadius::start(2dp) }; }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_box_s_corner_radii_export_each_corner_mirrored_right_to_left() {
+    let page = export(CORNER_RADII, false).unwrap();
+    let css = &page.styles;
+    assert!(
+        css.contains("border-radius: calc(8 * 1px) 0 calc(4 * 1px) 0;"),
+        "{css}"
+    );
+    assert!(
+        css.contains(":dir(rtl) { border-radius: 0 calc(8 * 1px) 0 calc(4 * 1px); }"),
+        "{css}"
+    );
+    // A start corner like its end one reads alike either way.
+    assert!(
+        css.contains("border-radius: calc(6 * 1px) calc(6 * 1px) 0 0;"),
+        "{css}"
+    );
+    assert_eq!(css.matches(":dir(rtl) { border-radius").count(), 2, "{css}");
+    let script = page.script.as_deref().unwrap();
+    assert!(script.contains("P.vradius("), "{script}");
+}
+
 const GLASS: &str = r##"
 export component Glass {
     state deep = false;

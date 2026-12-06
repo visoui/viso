@@ -367,16 +367,15 @@ pub(crate) fn paint_layers(
     }
 }
 
-/// The corners `corners` of a box at `world`, all rounded alike, drawn
-/// inside it by `inset`: none when they are sharp.
+/// The corners `corners` of a box at `world` drawn inside it by `inset`:
+/// none when they are sharp.
 fn round(world: Rect, corners: Corners, inset: Inset) -> Option<RoundMask> {
-    let radius = corners.left_top;
-    let corner = |a: f32, b: f32| crate::corner_shape::concentric(radius, a.max(b));
+    let corner = |r: f32, a: f32, b: f32| crate::corner_shape::concentric(r, a.max(b));
     let corners = Corners {
-        left_top: corner(inset.left, inset.top),
-        right_top: corner(inset.right, inset.top),
-        right_bottom: corner(inset.right, inset.bottom),
-        left_bottom: corner(inset.left, inset.bottom),
+        left_top: corner(corners.left_top, inset.left, inset.top),
+        right_top: corner(corners.right_top, inset.right, inset.top),
+        right_bottom: corner(corners.right_bottom, inset.right, inset.bottom),
+        left_bottom: corner(corners.left_bottom, inset.left, inset.bottom),
         shape: corners.shape,
     };
     (!corners.is_sharp()).then_some(RoundMask {

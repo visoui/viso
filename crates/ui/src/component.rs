@@ -1118,6 +1118,8 @@ pub struct NodeStore {
     pub(crate) border_looks: crate::border::BorderLooks,
     /// Cold: the nodes whose corners are not round.
     pub(crate) corner_shapes: crate::corner_shape::CornerShapes,
+    /// Cold: the nodes whose corners are not all rounded alike.
+    pub(crate) radii_table: crate::corner_radii::RadiiTable,
     /// Cold: the nodes whose corners are concentric with the box around them.
     pub(crate) concentric: crate::concentric::ConcentricCorners,
     /// Cold: the nodes drawn as a picture of themselves.
@@ -1380,6 +1382,7 @@ impl NodeStore {
         self.backgrounds.clear();
         self.border_looks.clear();
         self.corner_shapes.clear();
+        self.radii_table.clear();
         self.concentric.clear();
         self.rasterized.clear();
         self.adaptive_ink.clear();
@@ -4941,6 +4944,7 @@ impl NodeStore {
         self.leave_background(node);
         self.leave_border_look(node);
         self.leave_corner_shape(node);
+        self.leave_corner_radii(node);
         self.leave_concentric(node);
         self.leave_rasterized(node);
         self.leave_adaptive_ink(node);
@@ -5591,9 +5595,10 @@ impl NodeStore {
         if !self.arena.is_live(id) {
             return;
         }
+        let differed = self.leave_corner_radii(id);
         let style = &mut self.style[self.arena.slot(id)];
         let (radius, pct) = (radius.max(0.0), pct.max(0.0));
-        if style.radius != radius || style.radius_pct != pct {
+        if style.radius != radius || style.radius_pct != pct || differed {
             style.radius = radius;
             style.radius_pct = pct;
             self.mark_dirty(id, DirtyClass::PAINT);
@@ -5627,10 +5632,7 @@ impl NodeStore {
         match *of {
             LookValue::Fill(_) => LookValue::Fill(self.style[i].fill),
             LookValue::Opacity(_) => LookValue::Opacity(self.opacity[i]),
-            LookValue::Radius { .. } => LookValue::Radius {
-                dp: self.style[i].radius,
-                pct: self.style[i].radius_pct,
-            },
+            LookValue::Radius(_) => LookValue::Radius(self.corner_radii(id)),
             LookValue::TextColor(_) => match self.content_payload[i].as_deref() {
                 Some(Content::Text { color, .. }) => LookValue::TextColor(*color),
                 _ => *of,
@@ -5666,7 +5668,7 @@ impl NodeStore {
         match value {
             LookValue::Fill(fill) => self.write_fill(id, fill),
             LookValue::Opacity(opacity) => self.write_opacity(id, opacity),
-            LookValue::Radius { dp, pct } => self.write_corner_radius(id, dp, pct),
+            LookValue::Radius(radii) => self.write_corner_radii(id, radii),
             LookValue::TextColor(ink) => {
                 if let Some(Content::Text { color, .. }) =
                     self.content_payload[self.arena.slot(id)].as_deref_mut()
@@ -9997,8 +9999,11 @@ impl NodeStore {
         match value {
             LookValue::Fill(fill) => self.theme_color(i, ColorSlot::Fill, fill),
             LookValue::TextColor(ink) => self.theme_color(i, ColorSlot::Text, ink),
-            LookValue::Radius { dp, .. } => {
-                self.tokens.length(i, crate::theme::LengthSlot::Radius, dp)
+            // A token names one radius on every corner.
+            LookValue::Radius(radii) => {
+                for dp in &mut radii.dp {
+                    self.tokens.length(i, crate::theme::LengthSlot::Radius, dp);
+                }
             }
             _ => {}
         }

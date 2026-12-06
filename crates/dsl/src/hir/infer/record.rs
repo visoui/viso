@@ -628,12 +628,14 @@ pub(super) fn is_fill(ty: &Ty) -> bool {
     matches!(ty, Ty::Named(id, args) if args.is_empty() && *id == crate::resolve::prelude::fill_enum())
 }
 
-/// What a length stands for as a value of `ty`: `all` of an `EdgeInsets`,
-/// `fixed` of a `Sizing`.
+/// What a length stands for as a value of `ty`: `all` of an `EdgeInsets`
+/// or a `CornerRadius`, `fixed` of a `Sizing`.
 fn takes_length(ty: &Ty) -> Option<StandsFor> {
     match ty {
         Ty::Named(id, args) if args.is_empty() => {
-            if *id == crate::resolve::prelude::edge_insets_record() {
+            if *id == crate::resolve::prelude::edge_insets_record()
+                || *id == crate::resolve::prelude::corner_radius_record()
+            {
                 Some(StandsFor::All)
             } else if *id == crate::resolve::prelude::sizing_enum() {
                 Some(StandsFor::Fixed)

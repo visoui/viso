@@ -14,7 +14,7 @@ use crate::grid::{AdaptiveColumns, GridPlacement, GridStyle, TrackSizing};
 use crate::layout::{
     Align, AlignItems, Alignment2D, Axis, Justify, LayoutInput, Length, Placement, StackPlacement,
 };
-use crate::length::{EdgeTerms, InsetTerms, LengthTerms, NodeLengths};
+use crate::length::{CornerTerms, EdgeTerms, InsetTerms, LengthDeps, LengthTerms, NodeLengths};
 use crate::node::NodeId;
 
 /// How a node sizes on one axis, as a value gives it.
@@ -190,26 +190,38 @@ impl NodeStore {
 
     /// Rewrites the node's bound lengths with `edit`, unbinding them when
     /// nothing is left.
-    /// Round a node's box corners by `radius`: its `%` term a share of the
-    /// shorter side of the box it paints, a `px`, `sp` or `em` term following
-    /// the environment as other lengths do. Marks PAINT only when the radius
-    /// it paints moves.
-    pub fn set_corner_radius(&mut self, id: NodeId, radius: LengthTerms) {
-        let env_free = radius.px == 0.0 && radius.sp == 0.0 && radius.em == 0.0;
+    /// Round a node's box corners by `radius`, one length on every corner or
+    /// each corner's own: a `%` term a share of the shorter side of the box
+    /// it paints, a `px`, `sp` or `em` term following the environment as
+    /// other lengths do, a start corner on the side a line begins at in the
+    /// node's layout direction. Marks PAINT only when the radii it paints
+    /// move.
+    pub fn set_corner_radius(&mut self, id: NodeId, radius: impl Into<CornerTerms>) {
+        let radii = radius.into();
         // A radius set at once ends a move.
         self.settle(
             id,
-            &crate::animation::LookValue::Radius { dp: 0.0, pct: 0.0 },
+            &crate::animation::LookValue::Radius(crate::CornerRadii::default()),
         );
-        self.edit_corner_radius(id, (!env_free).then_some(radius));
-        if env_free {
-            self.write_corner_radius(id, radius.dp, radius.pct);
+        let bound = radii.deps() != LengthDeps::EMPTY;
+        self.edit_corner_radius(id, bound.then_some(radii));
+        if !bound {
+            // Terms that read nothing fold to their dp and share as they are,
+            // and a start corner matches its end one.
+            let corners = radii.physical(LayoutDirection::Ltr);
+            self.write_corner_radii(
+                id,
+                crate::CornerRadii {
+                    dp: corners.map(|c| c.dp),
+                    pct: corners.map(|c| c.pct),
+                },
+            );
         }
     }
 
-    /// Binds `radius` as the node's corner radius terms, `None` for none.
-    pub(crate) fn edit_corner_radius(&mut self, id: NodeId, radius: Option<LengthTerms>) {
-        self.edit_lengths(id, |l| l.corner_radius = radius);
+    /// Binds `radii` as the node's corner radius terms, `None` for none.
+    pub(crate) fn edit_corner_radius(&mut self, id: NodeId, radii: Option<CornerTerms>) {
+        self.edit_lengths(id, |l| l.corner_radius = radii);
     }
 
     fn edit_lengths(&mut self, id: NodeId, edit: impl FnOnce(&mut NodeLengths)) {

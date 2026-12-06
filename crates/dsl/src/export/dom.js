@@ -14,9 +14,19 @@ const color = (v) => {
   const n = Number(BigInt.asUintN(32, v));
   return "rgba(" + (n >>> 24) + "," + ((n >>> 16) & 255) + "," + ((n >>> 8) & 255) + "," + ((n & 255) / 255) + ")";
 };
-// A `MixedLength` corner radius as `border-radius`, as far round as it is
-// drawn: twice the radius.
-const radius = (v) => {
+// A corner radius as `border-radius`: one for every corner, or a
+// `CornerRadius`'s four from the left top clockwise, its start corners on the
+// right when `rtl`.
+const radius = (v, rtl) => {
+  const f = v === null ? [] : v.f;
+  if (f.length !== 4) return cornerRadius(v);
+  const [ts, te, be, bs] = f.map(cornerRadius);
+  const c = rtl ? [te, ts, bs, be] : [ts, te, be, bs];
+  return c.every((x) => x === c[0]) ? c[0] : c.join(" ");
+};
+// A `MixedLength` corner radius as a `border-radius` length, as far round as
+// it is drawn: twice the radius.
+const cornerRadius = (v) => {
   const f = v === null ? [] : v.f;
   const t = (i) => 2 * Number(f[i] ?? 0);
   const parts = [[t(0), "1px"], [t(1), "var(--viso-px)"], [t(2), "0.0625rem"], [t(3), "1em"]]
@@ -838,7 +848,10 @@ const P = {
   },
   vcolor: (el, v, name) => el.style.setProperty(name, color(v)),
   vopacity: (el, v, name) => el.style.setProperty(name, String(Math.min(Math.max(v ?? 1, 0), 1))),
-  vradius: (el, v, name) => el.style.setProperty(name, radius(v)),
+  vradius(el, v, name) {
+    el.style.setProperty(name, radius(v, false));
+    el.style.setProperty(name + "-rtl", radius(v, true));
+  },
   vcorner: (el, v, name) => el.style.setProperty(name, corner(v)),
   vborder: (el, v, name) => el.style.setProperty(name, stroke(v)),
   vshadow: (el, v, name) => el.style.setProperty(name, shadow(v)),

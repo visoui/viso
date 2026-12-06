@@ -32,6 +32,7 @@ pub mod content;
 pub mod content_inset;
 pub mod context;
 pub mod control;
+mod corner_radii;
 mod corner_shape;
 pub mod cursor;
 pub mod dirty;
@@ -206,9 +207,10 @@ pub use layout::{
     AbsoluteInsets, Align, AlignItems, Alignment2D, Axis, Basis, BoxRules, Inset, Justify,
     LayoutInput, Length, Placement, Sizing, Span, SpanInset, StackPlacement, Vec2,
 };
+pub use corner_radii::CornerRadii;
 pub use layout_value::{BoundSize, LayoutValue};
 pub use length::{
-    EdgeTerms, InsetTerms, LengthDeps, LengthEnv, LengthIssue, LengthStats, LengthTerms,
+    CornerTerms, EdgeTerms, InsetTerms, LengthDeps, LengthEnv, LengthIssue, LengthStats, LengthTerms,
     LengthWarning, NodeLengths,
 };
 pub use long_press::{LONG_PRESS, LongPressSample, deliver_long_presses};

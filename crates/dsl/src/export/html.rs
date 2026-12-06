@@ -245,7 +245,7 @@ pub(super) enum VarToken {
     /// drawn under the glyphs by `paint-order`, its outer half shows.
     TextOutline,
     Opacity,
-    /// A `MixedLength` corner radius, as `border-radius`.
+    /// A corner radius, one length or a `CornerRadius`, as `border-radius`.
     Radius,
     /// A `CornerShape`, as `corner-shape`.
     CornerShape,
@@ -3177,7 +3177,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             Fixed::Value(v) => match token {
                 VarToken::Color => v.as_int().map_or("transparent".to_owned(), css::color),
                 VarToken::Opacity => css::number(v.as_float().unwrap_or(1.0).clamp(0.0, 1.0)),
-                VarToken::Radius => radius(&v),
+                VarToken::Radius => radius(&v, false),
                 VarToken::CornerShape => css::corner_shape(&v),
                 VarToken::Border => stroke(&v),
                 VarToken::Shadow => cast(&v),
@@ -3206,6 +3206,89 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 VarToken::Transition(_) => String::new(),
             },
             Fixed::Theme(name) => format!("var({name})"),
+        }
+    }
+
+    /// The node's corner radius as `border-radius`, its base value and the
+    /// values its styles' `when` blocks select, each as a rule of its own
+    /// class: and, where one of them rounds its start corners apart from its
+    /// end ones, each again for a right-to-left box.
+    fn corner_radii(
+        &mut self,
+        control: &Control,
+        (key, own, at): (u32, &str, TextRange),
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+    ) {
+        let input = viso_schema::view::Switched::Input(
+            viso_schema::view::ControlInput::CornerRadius,
+        );
+        let base = control.look.corner_radius.map(|entry| {
+            self.radius_value(wires, entry, format!("--v{key}-border-radius"), at)
+        });
+        // The first arm that holds wins: the rules are written last first,
+        // so an earlier one of equal specificity overrides the later.
+        let mut arms = Vec::new();
+        for (index, arm) in control.arms.iter().enumerate().rev() {
+            if arm.target != input {
+                continue;
+            }
+            let Some(selector) = self.selector(&arm.when, key, at, wires) else {
+                continue;
+            };
+            let var = format!("--v{key}-border-radius-{index}");
+            arms.push((selector, self.radius_value(wires, arm.entry, var, at)));
+        }
+        let mirrored = base.iter().chain(arms.iter().map(|(_, v)| v)).any(|(l, r)| l != r);
+        if let Some((ltr, rtl)) = base {
+            if mirrored {
+                self.out.sheet.rule(
+                    None,
+                    format!(".{own}:dir(rtl)"),
+                    &[("border-radius", rtl)],
+                );
+                el.own_class = true;
+            }
+            decls.push(("border-radius", ltr));
+        }
+        for (selector, (ltr, rtl)) in arms {
+            self.out
+                .sheet
+                .rule(None, format!(".{own}{selector}"), &[("border-radius", ltr)]);
+            if mirrored {
+                self.out.sheet.rule(
+                    None,
+                    format!(".{own}{selector}:dir(rtl)"),
+                    &[("border-radius", rtl)],
+                );
+            }
+            el.own_class = true;
+        }
+    }
+
+    /// A corner radius entry as `border-radius` left to right and right to
+    /// left: a variable and its `-rtl` twin when it changes.
+    fn radius_value(
+        &mut self,
+        wires: &mut Vec<Wire>,
+        entry: u32,
+        var: String,
+        at: TextRange,
+    ) -> (String, String) {
+        match self.fixed(entry, "the corner radius", at) {
+            Fixed::Changes => {
+                wires.push(Wire::Prop {
+                    entry,
+                    prop: Prop::Var {
+                        name: var.clone(),
+                        token: VarToken::Radius,
+                    },
+                });
+                (format!("var({var})"), format!("var({var}-rtl)"))
+            }
+            Fixed::Value(v) => (radius(&v, false), radius(&v, true)),
+            Fixed::Theme(name) => (format!("var({name})"), format!("var({name})")),
         }
     }
 
@@ -3418,6 +3501,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 VarToken::Rotation,
             ),
         ] {
+            // A radius may round its start corners apart from its end ones.
+            if token == VarToken::Radius {
+                self.corner_radii(control, (key, own, at), el, decls, wires);
+                continue;
+            }
             let input = viso_schema::view::Switched::Input(input);
             let arms: Vec<_> = control.arms.iter().filter(|a| a.target == input).collect();
             // The stroke is drawn under the glyphs, so only its outer half
@@ -4573,11 +4661,33 @@ pub(super) fn url_path(path: &str) -> String {
     out
 }
 
-/// A `MixedLength` corner radius as `border-radius`, as far round as it is
-/// drawn: twice the radius, so a share of 25% or more of the shorter side
-/// rounds a pill; a smaller one reads the box's width and height apart,
-/// which rounds a non-square box elliptically.
-fn radius(value: &Value) -> String {
+/// A corner radius as `border-radius`: one for every corner, or a
+/// `CornerRadius`'s four from the left top clockwise, its start corners on
+/// the right when `rtl`.
+fn radius(value: &Value, rtl: bool) -> String {
+    let Value::Agg(agg) = value else {
+        return "0".to_owned();
+    };
+    let [top_start, top_end, bottom_end, bottom_start] = &agg.fields[..] else {
+        return corner_radius(value);
+    };
+    let corners = if rtl {
+        [top_end, top_start, bottom_start, bottom_end]
+    } else {
+        [top_start, top_end, bottom_end, bottom_start]
+    }
+    .map(corner_radius);
+    if corners.iter().all(|c| *c == corners[0]) {
+        return corners[0].clone();
+    }
+    corners.join(" ")
+}
+
+/// A `MixedLength` corner radius as a `border-radius` length, as far round
+/// as it is drawn: twice the radius, so a share of 25% or more of the
+/// shorter side rounds a pill; a smaller one reads the box's width and
+/// height apart, which rounds a non-square box elliptically.
+fn corner_radius(value: &Value) -> String {
     let Value::Agg(agg) = value else {
         return "0".to_owned();
     };

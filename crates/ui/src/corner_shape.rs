@@ -69,15 +69,15 @@ impl NodeStore {
         }
     }
 
-    /// The corners of node `id`'s box, each rounded by `radius`, their
-    /// curves its shape.
+    /// The corners of node `id`'s box, rounded by `radii` (`left_top`
+    /// first, clockwise), their curves its shape.
     #[inline]
-    pub(crate) fn box_corners(&self, id: NodeId, radius: f32) -> Corners {
-        let corners = Corners::uniform(radius);
-        if radius > 0.0 {
-            corners.shaped(self.corner_shape(id))
-        } else {
+    pub(crate) fn box_corners(&self, id: NodeId, radii: [f32; 4]) -> Corners {
+        let corners = Corners::of(radii);
+        if corners.is_sharp() {
             corners
+        } else {
+            corners.shaped(self.corner_shape(id))
         }
     }
 }
@@ -105,11 +105,11 @@ mod tests {
         assert_eq!(store.corner_shape(a), CornerShape::BEVEL);
         assert_eq!(store.corner_shape(b), CornerShape::SQUIRCLE);
         assert_eq!(
-            store.box_corners(b, 6.0),
+            store.box_corners(b, [6.0; 4]),
             Corners::uniform(6.0).shaped(CornerShape::SQUIRCLE)
         );
         // A sharp box has no curve to shape.
-        assert_eq!(store.box_corners(b, 0.0), Corners::uniform(0.0));
+        assert_eq!(store.box_corners(b, [0.0; 4]), Corners::uniform(0.0));
         store.set_corner_shape(a, CornerShape::ROUND);
         assert_eq!(store.corner_shape(a), CornerShape::ROUND);
         assert_eq!(store.corner_shapes.entries.len(), 1);

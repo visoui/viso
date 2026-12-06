@@ -69,7 +69,7 @@ use crate::control::{
 use crate::host::ViewHost;
 use crate::input::BackSink;
 use crate::kinds::Kind;
-use crate::layout_values::{alignment, layout_value, length};
+use crate::layout_values::{alignment, corners, layout_value, length};
 use crate::scope::Scope;
 use crate::shaders::{encode_paint, encode_shader};
 use crate::text_style::text_style;
@@ -1127,7 +1127,7 @@ impl Shown {
             focus_node(store, self.node);
         }
         if shown_radius && changed(LOOK + 2) {
-            let radius = length(corner_radius).unwrap_or_default();
+            let radius = corners(corner_radius).unwrap_or_default();
             match radius_move {
                 Some(timing) => store.transition_corner_radius(self.node, radius, timing),
                 None => store.set_corner_radius(self.node, radius),

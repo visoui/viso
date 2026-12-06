@@ -53,6 +53,17 @@ pub(crate) fn edge_insets_record() -> SymbolId {
     })
 }
 
+/// The prelude record of a box's corner radii, which a length stands for as
+/// `all` of it.
+pub(crate) fn corner_radius_record() -> SymbolId {
+    fingerprint(SymbolIdentity {
+        package: PRELUDE_MODULE,
+        module_path: PRELUDE_MODULE,
+        kind: SymbolKind::Record,
+        decl_path: "CornerRadius",
+    })
+}
+
 /// The prelude enum of a grid track, which `tracks(count, track)` repeats.
 pub(crate) fn track_enum() -> SymbolId {
     fingerprint(SymbolIdentity {

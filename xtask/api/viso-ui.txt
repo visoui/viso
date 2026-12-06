@@ -151,6 +151,9 @@ impl ControlTable :: pub fn get<P: 'static>(&self, id: ControlId) -> Option<Rc<P
 impl ControlTable :: pub fn is_empty(&self) -> bool
 impl ControlTable :: pub fn len(&self) -> usize
 impl ControlTable :: pub fn reserve(&mut self) -> ControlId
+impl CornerRadii :: pub const fn uniform(dp: f32, pct: f32) -> CornerRadii
+impl CornerRadii :: pub fn alike(&self) -> Option<(f32, f32)>
+impl CornerRadii :: pub fn on(&self, side: f32) -> [f32; 4]
 impl Date :: pub fn add_days(self, n: i32) -> Date
 impl Date :: pub fn add_months(self, n: i32) -> Date
 impl Date :: pub fn add_years(self, n: i32) -> Date
@@ -452,6 +455,7 @@ impl NodeStore :: pub fn content_transform(&self, id: NodeId) -> Affine2
 impl NodeStore :: pub fn control_timeline(&mut self, id: TimelineId, control: TimelineControl)
 impl NodeStore :: pub fn copy(&mut self, data: ClipboardData)
 impl NodeStore :: pub fn copy_text(&mut self, text: String)
+impl NodeStore :: pub fn corner_radii(&self, id: NodeId) -> CornerRadii
 impl NodeStore :: pub fn corner_shape(&self, id: NodeId) -> CornerShape
 impl NodeStore :: pub fn count_clicks(&mut self, id: NodeId)
 impl NodeStore :: pub fn cursor(&self, id: NodeId) -> Option<CursorIcon>
@@ -747,7 +751,7 @@ impl NodeStore :: pub fn set_clip(&mut self, id: NodeId, clip: bool)
 impl NodeStore :: pub fn set_color_plane(&mut self, id: NodeId, mut plane: ColorPlane)
 impl NodeStore :: pub fn set_concentric(&mut self, id: NodeId, on: bool)
 impl NodeStore :: pub fn set_content_payload(&mut self, id: NodeId, content: Content)
-impl NodeStore :: pub fn set_corner_radius(&mut self, id: NodeId, radius: LengthTerms)
+impl NodeStore :: pub fn set_corner_radius(&mut self, id: NodeId, radius: impl Into<CornerTerms>)
 impl NodeStore :: pub fn set_corner_shape(&mut self, id: NodeId, shape: CornerShape)
 impl NodeStore :: pub fn set_cursor(&mut self, id: NodeId, cursor: Option<CursorIcon>)
 impl NodeStore :: pub fn set_days(&mut self, id: NodeId, mut days: Days)
@@ -988,7 +992,7 @@ impl NodeStore :: pub fn transform_within(&self, id: NodeId, above: Option<NodeI
 impl NodeStore :: pub fn transforms(&self) -> &crate::transform::TransformTable
 impl NodeStore :: pub fn transforms_pending(&self) -> bool
 impl NodeStore :: pub fn transition(&mut self, id: NodeId, to: LookValue, timing: Timing)
-impl NodeStore :: pub fn transition_corner_radius(&mut self, id: NodeId, radius: LengthTerms, timing: Timing)
+impl NodeStore :: pub fn transition_corner_radius( &mut self, id: NodeId, radius: impl Into<CornerTerms>, timing: Timing, )
 impl NodeStore :: pub fn transition_size(&mut self, id: NodeId, width: bool, terms: LengthTerms, timing: Timing)
 impl NodeStore :: pub fn translate(&self, id: NodeId) -> Vec2
 impl NodeStore :: pub fn translate_by(&mut self, id: NodeId, delta: Vec2)
@@ -1987,7 +1991,7 @@ pub enum LookValue :: Fill(Rgba)
 pub enum LookValue :: FontWeight(f32)
 pub enum LookValue :: Height(f32)
 pub enum LookValue :: Opacity(f32)
-pub enum LookValue :: Radius
+pub enum LookValue :: Radius(CornerRadii)
 pub enum LookValue :: Rotation(f32)
 pub enum LookValue :: RotationX(f32)
 pub enum LookValue :: RotationY(f32)
@@ -2701,6 +2705,9 @@ pub struct ComputedId
 pub struct ComputedStore
 pub struct ControlId
 pub struct ControlTable
+pub struct CornerRadii
+pub struct CornerRadii :: pub dp: [f32; 4]
+pub struct CornerRadii :: pub pct: [f32; 4]
 pub struct CycleEffect
 pub struct CycleEffect :: pub node: NodeId
 pub struct CycleEffect :: pub origin: EffectOrigin
@@ -3737,6 +3744,7 @@ pub use component::
 pub use content::
 pub use context::
 pub use control::
+pub use corner_radii::CornerRadii
 pub use cursor::
 pub use dirty::
 pub use drag::

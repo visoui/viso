@@ -209,6 +209,25 @@ impl EdgeInsets {
     }
 }
 
+// A box's corner radii: `start` and `end` are the sides a line begins and
+// ends at in the layout direction. A length where a `CornerRadius` is wanted
+// is `all` of it; a corner left out is sharp.
+export record CornerRadius {
+    top_start: MixedLength = 0dp
+    top_end: MixedLength = 0dp
+    bottom_end: MixedLength = 0dp
+    bottom_start: MixedLength = 0dp
+}
+impl CornerRadius {
+    fn all(v: MixedLength) -> CornerRadius {
+        CornerRadius { top_start: v, top_end: v, bottom_end: v, bottom_start: v }
+    }
+    fn top(v: MixedLength) -> CornerRadius { CornerRadius { top_start: v, top_end: v } }
+    fn bottom(v: MixedLength) -> CornerRadius { CornerRadius { bottom_end: v, bottom_start: v } }
+    fn start(v: MixedLength) -> CornerRadius { CornerRadius { top_start: v, bottom_start: v } }
+    fn end(v: MixedLength) -> CornerRadius { CornerRadius { top_end: v, bottom_end: v } }
+}
+
 export record WindowMetrics { logical_size: SizeDp; scale_factor: F32 }
 export record LocalConstraints {
     min_width: Dp
@@ -288,8 +307,9 @@ export record AdaptiveColumns {
 }
 // The curve a box's corners take, which its fill, border, background,
 // shadows, clip and focus ring all follow: `round` a quarter ellipse;
-// `squircle` flatter at its ends, its curvature unbroken where it meets the
-// sides; `bevel` a straight cut; `scoop` a concave quarter ellipse;
+// `squircle` a superellipse in the same square, so squarer than `round`,
+// flatter at its ends, its curvature unbroken where it meets the sides;
+// `bevel` a straight cut; `scoop` a concave quarter ellipse;
 // `square` a square corner; `notch` a square cut out of it; and
 // `superellipse(k)` any of them, 1 round, 2 a squircle, 0 a bevel, -1 a
 // scoop, squarer as it grows and concave below 0; `smooth` a corner as large

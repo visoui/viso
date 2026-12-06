@@ -59,7 +59,7 @@ impl LengthUnit {
 pub(crate) enum StandsFor {
     /// `Sizing::fixed` of it.
     Fixed,
-    /// `EdgeInsets::all` of it.
+    /// `EdgeInsets::all` or `CornerRadius::all` of it.
     All,
 }
 

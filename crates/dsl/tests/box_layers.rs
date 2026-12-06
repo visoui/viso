@@ -264,7 +264,7 @@ export component Shaped {
             Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::squircle; background: #ffffff }
             Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::superellipse(3.0); background: #ffffff }
             Row { width: 100dp; height: 40dp; corner_radius: 8dp; background: #ffffff }
-            Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: CornerShape::smooth; background: #ffffff }
+            Row { width: 100dp; height: 40dp; corner_radius: 8dp; corner_shape: smooth; background: #ffffff }
         }
     }
 }
@@ -290,6 +290,48 @@ fn a_box_draws_its_corners_in_their_shape_in_every_target() {
         out.clear();
         viso_ui::paint::paint_tree(&rt.store, rows[2], &mut out);
         assert!(matches!(&out[..], [Primitive::Quad(_)]), "{out:?}");
+    }
+}
+
+const CORNERED: &str = r##"
+export component Cornered {
+    state wide: Bool = true
+    view {
+        Column {
+            Row { width: 100dp; height: 40dp; corner_radius: CornerRadius { top_start: 12dp, bottom_end: 50% }; corner_shape: smooth; background: #ffffff }
+            Row { width: 100dp; height: 40dp; corner_radius: CornerRadius::top(8dp); background: #ffffff }
+            Row { width: 100dp; height: 40dp; corner_radius: if wide { CornerRadius::all(6dp) } else { CornerRadius::end(10dp) }; background: #ffffff }
+            AdaptiveScope {
+                layout_direction: rtl
+                Row { width: 100dp; height: 40dp; corner_radius: CornerRadius::start(10sp); background: #ffffff }
+            }
+        }
+    }
+}
+"##;
+
+#[test]
+fn a_box_rounds_each_corner_its_own_in_every_target() {
+    use viso_ui::CornerShape;
+    for mut rt in [Rt::mount(CORNERED), Rt::packaged(CORNERED)] {
+        assert_eq!(rt.fault(), None);
+        rt.relayout();
+        let rows = rows(&rt);
+        let corners = |rt: &Rt, row| rt.store.corner_radii(row).on(40.0);
+        assert_eq!(corners(&rt, rows[0]), [12.0, 0.0, 20.0, 0.0]);
+        let mut out = Vec::new();
+        viso_ui::paint::paint_tree(&rt.store, rows[0], &mut out);
+        assert!(
+            matches!(&out[..], [Primitive::AnalyticRRect(r)]
+                if r.radius.radii() == [12.0, 0.0, 20.0, 0.0] && r.radius.shape == CornerShape::SMOOTH),
+            "{out:?}"
+        );
+        assert_eq!(corners(&rt, rows[1]), [8.0, 8.0, 0.0, 0.0]);
+        // A length is every corner's.
+        assert_eq!(corners(&rt, rows[2]), [6.0; 4]);
+        // Right to left, a line begins at the right.
+        let rtl = rt.children(rows[3])[0];
+        assert_eq!(corners(&rt, rtl), [0.0, 10.0, 10.0, 0.0]);
     }
 }
 
@@ -353,17 +395,19 @@ fn a_concentric_box_keeps_the_gap_to_the_corners_round_it_in_every_target() {
         let rows = rows(&rt);
         assert!(rt.store.is_concentric(rows[0]));
         assert!(!rt.store.is_concentric(rows[1]));
-        let radius = |row| {
+        let radii = |row| {
             let mut out = Vec::new();
             viso_ui::paint::paint_tree(&rt.store, row, &mut out);
             match &out[..] {
-                [Primitive::Quad(q)] => q.radius,
+                [Primitive::Quad(q)] => [q.radius; 4],
+                [Primitive::AnalyticRRect(r)] => r.radius.radii(),
                 other => panic!("{other:?}"),
             }
         };
-        // Drawn 32 round, a box 8 in draws 24 round.
-        assert_eq!(radius(rows[0]), 12.0);
-        assert_eq!(radius(rows[1]), 2.0, "its own");
+        // Drawn 32 round, a box 8 in draws 24 round at that corner; its
+        // corners far from the column's keep their own.
+        assert_eq!(radii(rows[0]), [12.0, 2.0, 2.0, 2.0]);
+        assert_eq!(radii(rows[1]), [2.0; 4], "its own");
     }
 }
 

@@ -66,7 +66,7 @@ use crate::layout::{
     GridPlacement, Inset, Justify, Placement, SheetDetent, SheetEdge, Span, SpanInset,
     StackPlacement, TrackMax, TrackSizing,
 };
-use crate::length::{EdgeTerms, InsetTerms, LengthTerms, NodeLengths};
+use crate::length::{CornerTerms, EdgeTerms, InsetTerms, LengthTerms, NodeLengths};
 use crate::state::StateKey;
 
 /// The format magic after the [`ProtocolTag`].
@@ -839,8 +839,26 @@ impl Encode for NodeLengths {
                 encode_terms(terms, enc);
             }
         }
-        if let Some(terms) = &self.corner_radius {
-            encode_terms(terms, enc);
+        if let Some(radii) = &self.corner_radius {
+            let corners = [
+                radii.top_start,
+                radii.top_end,
+                radii.bottom_end,
+                radii.bottom_start,
+            ];
+            // One radius on every corner is written once.
+            match radii.uniform() {
+                Some(terms) => {
+                    enc.write_u8(0);
+                    encode_terms(&terms, enc);
+                }
+                None => {
+                    enc.write_u8(1);
+                    for terms in &corners {
+                        encode_terms(terms, enc);
+                    }
+                }
+            }
         }
     }
 }
@@ -906,7 +924,17 @@ impl Decode for NodeLengths {
             None
         };
         let corner_radius = if mask & LENGTHS_CORNER_RADIUS != 0 {
-            Some(decode_terms(dec)?)
+            let offset = dec.position();
+            Some(match dec.read_u8()? {
+                0 => CornerTerms::all(decode_terms(dec)?),
+                1 => CornerTerms {
+                    top_start: decode_terms(dec)?,
+                    top_end: decode_terms(dec)?,
+                    bottom_end: decode_terms(dec)?,
+                    bottom_start: decode_terms(dec)?,
+                },
+                _ => return Err(DecodeError::Malformed { offset }),
+            })
         } else {
             None
         };
@@ -2165,7 +2193,10 @@ mod tests {
                             bottom: Some(LengthTerms::pct(10.0)),
                             ..InsetTerms::default()
                         }),
-                        corner_radius: Some(LengthTerms::sp(2.0) + LengthTerms::pct(10.0)),
+                        corner_radius: Some(CornerTerms {
+                            top_start: LengthTerms::sp(2.0) + LengthTerms::pct(10.0),
+                            ..CornerTerms::all(LengthTerms::dp(4.0))
+                        }),
                         ..NodeLengths::default()
                     })),
                     rules: None,

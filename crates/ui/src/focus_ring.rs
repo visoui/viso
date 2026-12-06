@@ -169,9 +169,8 @@ impl FocusRingStyle {
         draws(self.width, self.color) + self.inner.map_or(0, |(width, color)| draws(width, color))
     }
 
-    /// Draws the ring round `rect`, whose corners are `corners`, all
-    /// rounded alike, `progress` of the way in: each the same way round,
-    /// as far out all along.
+    /// Draws the ring round `rect`, whose corners are `corners`, `progress`
+    /// of the way in: each corner the same way round, as far out all along.
     pub(crate) fn paint(
         &self,
         rect: Rect,
@@ -186,11 +185,10 @@ impl FocusRingStyle {
             if width <= 0.0 || color.a <= 0.0 {
                 return;
             }
-            let radius = crate::corner_shape::concentric(corners.left_top, -at);
             out.push(crate::paint::box_fill(
                 rect.inflate(at),
                 Rgba::TRANSPARENT,
-                Corners::uniform(radius).shaped(corners.shape),
+                corners.map(|r| crate::corner_shape::concentric(r, -at)),
                 Border {
                     width,
                     color: faded(color, settled),

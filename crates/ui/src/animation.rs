@@ -16,6 +16,7 @@
 
 use core::time::Duration;
 
+use crate::corner_radii::CornerRadii;
 use crate::layout::Vec2;
 use crate::node::NodeId;
 use viso_render::Rgba;
@@ -121,8 +122,11 @@ impl Timing {
     }
 }
 
-/// The numbers a look value moves by: up to four, the rest zero.
-pub(crate) type Parts = [f32; 4];
+/// How many numbers a look value moves by at most.
+const PARTS: usize = 8;
+
+/// The numbers a look value moves by: up to eight, the rest zero.
+pub(crate) type Parts = [f32; PARTS];
 
 /// A value of a node's look a transition moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -131,8 +135,9 @@ pub enum LookValue {
     Fill(Rgba),
     /// The opacity it and its subtree paint at.
     Opacity(f32),
-    /// Its corner radius: `dp`, and `pct` of the shorter side of its box.
-    Radius { dp: f32, pct: f32 },
+    /// Its corner radii: each corner's `dp`, and its share of the shorter
+    /// side of its box.
+    Radius(CornerRadii),
     /// The color its text draws with.
     TextColor(Rgba),
     /// How far it and its subtree are moved, in dp.
@@ -172,16 +177,20 @@ impl LookValue {
 
     /// The numbers it moves by: a color's premultiplied linear channels, so
     /// a fade from transparent keeps its hue instead of passing through
-    /// black, an offset's two axes, a radius's `dp` and `pct`, else the one
-    /// number.
+    /// black, an offset's two axes, a radius's four corners' `dp` then their
+    /// shares, else the one number.
     fn parts(self) -> Parts {
+        let mut parts = [0.0; PARTS];
         match self {
             LookValue::Fill(c) | LookValue::TextColor(c) => {
                 let p = c.premultiply();
-                [p.r, p.g, p.b, p.a]
+                parts[..4].copy_from_slice(&[p.r, p.g, p.b, p.a]);
             }
-            LookValue::Radius { dp, pct } => [dp, pct, 0.0, 0.0],
-            LookValue::Translate(v) => [v.x, v.y, 0.0, 0.0],
+            LookValue::Radius(r) => {
+                parts[..4].copy_from_slice(&r.dp);
+                parts[4..].copy_from_slice(&r.pct);
+            }
+            LookValue::Translate(v) => parts[..2].copy_from_slice(&[v.x, v.y]),
             LookValue::Opacity(v)
             | LookValue::Width(v)
             | LookValue::Height(v)
@@ -191,7 +200,19 @@ impl LookValue {
             | LookValue::RotationY(v)
             | LookValue::Check(v)
             | LookValue::Thumb(v)
-            | LookValue::FontWeight(v) => [v, 0.0, 0.0, 0.0],
+            | LookValue::FontWeight(v) => parts[0] = v,
+        }
+        parts
+    }
+
+    /// How many of its parts move: the rest stay zero.
+    #[inline]
+    fn width(&self) -> usize {
+        match self {
+            LookValue::Fill(_) | LookValue::TextColor(_) => 4,
+            LookValue::Radius(_) => PARTS,
+            LookValue::Translate(_) => 2,
+            _ => 1,
         }
     }
 
@@ -211,10 +232,10 @@ impl LookValue {
             LookValue::Fill(_) => LookValue::Fill(color()),
             LookValue::TextColor(_) => LookValue::TextColor(color()),
             LookValue::Opacity(_) => LookValue::Opacity(unit(p[0])),
-            LookValue::Radius { .. } => LookValue::Radius {
-                dp: size(p[0]),
-                pct: size(p[1]),
-            },
+            LookValue::Radius(_) => LookValue::Radius(CornerRadii {
+                dp: core::array::from_fn(|k| size(p[k])),
+                pct: core::array::from_fn(|k| size(p[4 + k])),
+            }),
             LookValue::Translate(_) => LookValue::Translate(Vec2 { x: p[0], y: p[1] }),
             LookValue::Width(_) => LookValue::Width(size(p[0])),
             LookValue::Height(_) => LookValue::Height(size(p[0])),
@@ -542,7 +563,7 @@ impl Run {
                 const H: Duration = Duration::from_millis(1);
                 let (now, done) = t.at_time(t.elapsed);
                 if done || t.elapsed < t.delay + H {
-                    return [0.0; 4];
+                    return [0.0; PARTS];
                 }
                 let (a, b) = (t.at_time(t.elapsed - H).0.parts(), now.parts());
                 core::array::from_fn(|i| (b[i] - a[i]) / H.as_secs_f32())
@@ -595,7 +616,7 @@ impl LookTransition {
             to,
             elapsed: Duration::ZERO,
             timing,
-            velocity: [0.0; 4],
+            velocity: [0.0; PARTS],
         }
     }
 
@@ -644,7 +665,7 @@ impl LookTransition {
                 let t = moving.as_secs_f32();
                 let mut parts = to;
                 let mut settled = true;
-                for i in 0..4 {
+                for i in 0..self.to.width() {
                     let (x, v) = spring.at(from[i] - to[i], self.velocity[i], t);
                     parts[i] += x;
                     settled &= spring.settled(x, v, rest);
@@ -662,16 +683,16 @@ impl LookTransition {
     /// it waits and once it is done.
     pub(crate) fn velocity(&self) -> Parts {
         let Some(moving) = self.elapsed.checked_sub(self.timing.delay) else {
-            return [0.0; 4];
+            return [0.0; PARTS];
         };
         if !self.from.same_property(&self.to) {
-            return [0.0; 4];
+            return [0.0; PARTS];
         }
         let (from, to) = (self.from.parts(), self.to.parts());
         match self.timing.pace.resolved(&Default::default()) {
             Pace::Eased { duration, easing } => {
                 if moving >= duration {
-                    return [0.0; 4];
+                    return [0.0; PARTS];
                 }
                 // The curve's slope over the millisecond about now.
                 let span = duration.as_secs_f32();
@@ -680,10 +701,14 @@ impl LookTransition {
                 let slope = (easing.apply(t) - easing.apply(t - h)) / (h * span);
                 core::array::from_fn(|i| (to[i] - from[i]) * slope)
             }
-            Pace::Themed { .. } => [0.0; 4],
+            Pace::Themed { .. } => [0.0; PARTS],
             Pace::Spring(spring) => {
                 let t = moving.as_secs_f32();
-                core::array::from_fn(|i| spring.at(from[i] - to[i], self.velocity[i], t).1)
+                let mut velocity = [0.0; PARTS];
+                for (i, v) in velocity.iter_mut().enumerate().take(self.to.width()) {
+                    *v = spring.at(from[i] - to[i], self.velocity[i], t).1;
+                }
+                velocity
             }
         }
     }

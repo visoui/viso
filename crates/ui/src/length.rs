@@ -19,7 +19,7 @@ use crate::layout::{AbsoluteInsets, BoxRules, Inset, LayoutInput, Length, Placem
 
 use crate::node::NodeId;
 pub use viso_schema::length::{
-    EdgeTerms, InsetTerms, LengthDeps, LengthEnv, LengthTerms, NodeLengths,
+    CornerTerms, EdgeTerms, InsetTerms, LengthDeps, LengthEnv, LengthTerms, NodeLengths,
 };
 
 /// A length a layout pass could not resolve as authored.
@@ -92,7 +92,7 @@ struct RareTerms {
     margin: Option<EdgeTerms>,
     row_gap: Option<LengthTerms>,
     insets: Option<InsetTerms>,
-    corner_radius: Option<LengthTerms>,
+    corner_radius: Option<CornerTerms>,
 }
 
 /// A grid whose tracks read the environment: what they read, and whether
@@ -788,24 +788,50 @@ impl NodeStore {
     }
 
     /// Rounds node `id`'s corners by `radius` as
-    /// [`set_corner_radius`](Self::set_corner_radius) does, moving there over
-    /// `timing` from the radius it shows now.
-    pub fn transition_corner_radius(&mut self, id: NodeId, radius: LengthTerms, timing: Timing) {
+    /// [`set_corner_radius`](Self::set_corner_radius) does, moving each
+    /// corner there over `timing` from the radius it shows now.
+    pub fn transition_corner_radius(
+        &mut self,
+        id: NodeId,
+        radius: impl Into<CornerTerms>,
+        timing: Timing,
+    ) {
         if !self.arena().is_live(id) {
             return;
         }
-        let env = self.lengths().env;
-        let dp = radius.fixed(&env, self.font_of(id)).unwrap_or(0.0);
-        self.transition(
-            id,
-            LookValue::Radius {
-                dp,
-                pct: radius.pct,
-            },
-            timing,
-        );
-        let env_free = radius.px == 0.0 && radius.sp == 0.0 && radius.em == 0.0;
-        self.edit_corner_radius(id, (!env_free).then_some(radius));
+        let radii = radius.into();
+        let env = LengthEnv {
+            direction: self.direction_at(id.index()),
+            ..self.lengths().env
+        };
+        let target = self.fold_radii(id, radii, &env, self.font_of(id));
+        self.transition(id, LookValue::Radius(target), timing);
+        let bound = radii.deps() != LengthDeps::EMPTY;
+        self.edit_corner_radius(id, bound.then_some(radii));
+    }
+
+    /// The radii `radii` fold to on node `id` under `env` at `font` dp per
+    /// em, each corner where its layout direction puts it; a corner that is
+    /// not finite is reported and sharp.
+    fn fold_radii(
+        &mut self,
+        id: NodeId,
+        radii: CornerTerms,
+        env: &LengthEnv,
+        font: f32,
+    ) -> crate::CornerRadii {
+        let corners = radii.physical(env.direction);
+        let mut folded = crate::CornerRadii {
+            dp: [0.0; 4],
+            pct: corners.map(|c| c.pct),
+        };
+        for (dp, terms) in folded.dp.iter_mut().zip(corners) {
+            match terms.fixed(env, font) {
+                Some(v) => *dp = v,
+                None => self.lengths_mut().report(id, LengthIssue::NonFinite),
+            }
+        }
+        folded
     }
 
     /// Sizes node `id` on one axis (`width`, else its height) to `terms`,
@@ -965,18 +991,9 @@ impl NodeStore {
             });
             self.set_placement(id, Placement::Absolute(folded));
         }
-        if let Some(radius) = lengths.corner_radius {
-            let dp = radius.fixed(&env, font).unwrap_or_else(|| {
-                self.lengths_mut().report(id, LengthIssue::NonFinite);
-                0.0
-            });
-            self.present(
-                id,
-                LookValue::Radius {
-                    dp,
-                    pct: radius.pct,
-                },
-            );
+        if let Some(radii) = lengths.corner_radius {
+            let folded = self.fold_radii(id, radii, &env, font);
+            self.present(id, LookValue::Radius(folded));
         }
         if class != DirtyClass::EMPTY {
             self.mark_dirty(id, class);

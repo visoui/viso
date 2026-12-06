@@ -324,6 +324,43 @@ impl Corners {
         Corners { shape, ..self }
     }
 
+    /// Each corner's radius by `f`, in `left_top`, `right_top`,
+    /// `right_bottom`, `left_bottom` order: their curves keep their shape.
+    #[inline]
+    pub fn map(self, mut f: impl FnMut(f32) -> f32) -> Corners {
+        Corners {
+            left_top: f(self.left_top),
+            right_top: f(self.right_top),
+            right_bottom: f(self.right_bottom),
+            left_bottom: f(self.left_bottom),
+            shape: self.shape,
+        }
+    }
+
+    /// The radii as an array, `left_top` first, clockwise.
+    #[inline]
+    pub const fn radii(self) -> [f32; 4] {
+        [
+            self.left_top,
+            self.right_top,
+            self.right_bottom,
+            self.left_bottom,
+        ]
+    }
+
+    /// Corners of the radii `r`, `left_top` first, clockwise, their curves
+    /// round.
+    #[inline]
+    pub const fn of(r: [f32; 4]) -> Corners {
+        Corners {
+            left_top: r[0],
+            right_top: r[1],
+            right_bottom: r[2],
+            left_bottom: r[3],
+            shape: CornerShape::ROUND,
+        }
+    }
+
     /// Scale these radii to fit a `width`×`height` box, following the
     /// overlapping-curves rule (CSS Backgrounds 3 §5.5): when two radii sharing
     /// an edge sum to more than that edge's length, every radius shrinks by the *single*

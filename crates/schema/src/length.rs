@@ -240,6 +240,73 @@ impl EdgeTerms {
     }
 }
 
+/// A box's four corner radii as terms: `start` and `end` are the sides the
+/// layout direction begins and ends a line at, left and right in a
+/// left-to-right layout. A percent term reads the shorter side of the box.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CornerTerms {
+    pub top_start: LengthTerms,
+    pub top_end: LengthTerms,
+    pub bottom_end: LengthTerms,
+    pub bottom_start: LengthTerms,
+}
+
+impl CornerTerms {
+    /// `terms` on every corner.
+    pub const fn all(terms: LengthTerms) -> Self {
+        Self {
+            top_start: terms,
+            top_end: terms,
+            bottom_end: terms,
+            bottom_start: terms,
+        }
+    }
+
+    /// The one radius every corner has, `None` when they differ.
+    pub fn uniform(self) -> Option<LengthTerms> {
+        let r = self.top_start;
+        (self.top_end == r && self.bottom_end == r && self.bottom_start == r).then_some(r)
+    }
+
+    /// What the radii read: their terms', and the layout direction when a
+    /// start corner differs from its end one.
+    pub fn deps(self) -> LengthDeps {
+        let mut deps = self.top_start.deps()
+            | self.top_end.deps()
+            | self.bottom_end.deps()
+            | self.bottom_start.deps();
+        if self.top_start != self.top_end || self.bottom_start != self.bottom_end {
+            deps |= LengthDeps::DIRECTION;
+        }
+        deps
+    }
+
+    /// The corners as left top, right top, right bottom, left bottom under
+    /// `direction`.
+    pub fn physical(self, direction: LayoutDirection) -> [LengthTerms; 4] {
+        match direction {
+            LayoutDirection::Ltr => [
+                self.top_start,
+                self.top_end,
+                self.bottom_end,
+                self.bottom_start,
+            ],
+            LayoutDirection::Rtl => [
+                self.top_end,
+                self.top_start,
+                self.bottom_start,
+                self.bottom_end,
+            ],
+        }
+    }
+}
+
+impl From<LengthTerms> for CornerTerms {
+    fn from(terms: LengthTerms) -> Self {
+        Self::all(terms)
+    }
+}
+
 /// An `Absolute` child's insets as terms, `None` for an edge it is not
 /// pinned to.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -478,9 +545,9 @@ pub struct NodeLengths {
     /// An `Absolute` child's insets; a percent term reads the container's
     /// content box.
     pub insets: Option<InsetTerms>,
-    /// The node's corner radius; a percent term reads the shorter side of its
+    /// The node's corner radii; a percent term reads the shorter side of its
     /// own box as it paints.
-    pub corner_radius: Option<LengthTerms>,
+    pub corner_radius: Option<CornerTerms>,
 }
 
 impl NodeLengths {
@@ -497,10 +564,12 @@ impl NodeLengths {
             self.max_width,
             self.min_height,
             self.max_height,
-            self.corner_radius,
         ];
         for terms in terms.into_iter().flatten() {
             deps |= terms.deps();
+        }
+        if let Some(radii) = self.corner_radius {
+            deps |= radii.deps();
         }
         for edges in [self.padding, self.margin].into_iter().flatten() {
             deps |= edges.deps();

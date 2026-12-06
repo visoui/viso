@@ -651,19 +651,20 @@ fn own_ink(store: &NodeStore, node: NodeId, world: Rect) -> Rect {
     ink
 }
 
-/// The corners `node` rounds its box at `world` with: its radius's fixed
-/// part and its share of the shorter side, or the radius a concentric node
-/// takes from the box around it when that is larger, no further than half
-/// that side (a pill); their curves its shape.
+/// The corners `node` rounds its box at `world` with: each corner's
+/// radius's fixed part and its share of the shorter side, or the radius a
+/// concentric corner takes from the box around it when that is larger, no
+/// further than half that side (a pill); their curves its shape.
 #[inline]
 pub(crate) fn corners_at(store: &NodeStore, node: NodeId, world: Rect) -> Corners {
-    let style = store.style(node);
     let side = world.w.min(world.h);
-    let mut radius = style.radius + style.radius_pct * side;
+    let mut radii = store.radii_on(node, side);
     if let Some(around) = store.concentric_radius(node) {
-        radius = radius.max(around);
+        for (r, around) in radii.iter_mut().zip(around) {
+            *r = r.max(around);
+        }
     }
-    store.box_corners(node, radius.min(side * 0.5).max(0.0))
+    store.box_corners(node, radii.map(|r| r.min(side * 0.5).max(0.0)))
 }
 
 /// The corners a clipping `node` at `world` rounds its clip with, `None`
@@ -671,7 +672,7 @@ pub(crate) fn corners_at(store: &NodeStore, node: NodeId, world: Rect) -> Corner
 #[inline]
 pub(crate) fn clip_corners(store: &NodeStore, node: NodeId, world: Rect) -> Option<Corners> {
     let corners = corners_at(store, node, world);
-    (corners.left_top > 0.0).then_some(corners)
+    (!corners.is_sharp()).then_some(corners)
 }
 
 /// The corners glass over `node` at `world` draws its surface with: its
@@ -723,7 +724,6 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
         };
     }
     let corners = corners_at(store, node, world);
-    let radius = corners.left_top;
     let shadows = store.shadows(node);
     for &shadow in shadows.iter().filter(|s| !s.inset) {
         paint_shadow(shadow, world, corners, out);
@@ -765,7 +765,7 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
         };
         let inner = crate::content_inset::inset_rect(world, inset);
         let reach = inset.left.max(inset.top).max(inset.right).max(inset.bottom);
-        let inner_corners = Corners::uniform(concentric(radius, reach)).shaped(corners.shape);
+        let inner_corners = corners.map(|r| concentric(r, reach));
         for &shadow in shadows.iter().filter(|s| s.inset) {
             paint_shadow(shadow, inner, inner_corners, out);
         }
@@ -835,7 +835,7 @@ fn paint_own(store: &NodeStore, node: NodeId, world: Rect, out: &mut Vec<Primiti
             } else if let Content::Days(days) = content {
                 days.paint(store, node, world, out);
             } else {
-                let mask = (radius > 0.0).then_some(RoundMask {
+                let mask = (!corners.is_sharp()).then_some(RoundMask {
                     rect: world,
                     radius: corners,
                 });

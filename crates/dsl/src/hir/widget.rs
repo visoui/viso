@@ -29,12 +29,14 @@ pub(crate) type EventSpec = &'static WidgetEvent;
 pub(crate) const SHADER_TY: &str = "Shader";
 
 /// The prelude records a property binding is checked as: those a literal of
-/// another type does not stand for (a length stands for an `EdgeInsets`).
+/// another type does not stand for (a length stands for an `EdgeInsets` and
+/// a `CornerRadius`).
 pub(crate) const PRELUDE_RECORDS: &[&str] = &[
     "ImageAsset",
     "SvgAsset",
     "VideoAsset",
     "EdgeInsets",
+    "CornerRadius",
     "Border",
     "Shadow",
     "AdaptiveColumns",
