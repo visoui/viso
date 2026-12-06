@@ -359,6 +359,22 @@ fn seconds(what: &str, v: f64) -> Result<f32, NativeError> {
     }
 }
 
+/// A shot's field of view of `degrees`, held to 20° to 120°; `0` is the
+/// game camera's.
+fn field_of_view(degrees: f64) -> Result<f32, NativeError> {
+    let fov = degrees as f32;
+    if !fov.is_finite() {
+        return Err(NativeError::new(format!(
+            "a field of view is finite, not {degrees}"
+        )));
+    }
+    Ok(if fov == 0.0 {
+        0.0
+    } else {
+        fov.clamp(20.0, 120.0)
+    })
+}
+
 fn point(what: &str, v: Vec3) -> Result<[f32; 3], NativeError> {
     let p = v.to_array();
     if p.iter().all(|c| c.is_finite()) {
@@ -390,10 +406,7 @@ pub(super) static SEQUENCE_METHODS: [NativeFunction; 16] = [
     })
     .constant(),
     viso_behavior::native!(fn "fov" |_cx, this: Obj<Sequence>, degrees: f64| -> Obj<Sequence> {
-        let fov = (degrees as f32).clamp(20.0, 120.0);
-        if !fov.is_finite() {
-            return Err(NativeError::new("a field of view is finite"));
-        }
+        let fov = field_of_view(degrees)?;
         this.with(|s| match s.shots.last_mut() {
             Some(shot) => {
                 shot.fov = fov;

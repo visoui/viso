@@ -193,3 +193,13 @@ fn how_long_a_frame_of_a_sequence_takes() {
     }
     eprintln!("{:?} a frame, {fired} beats", t.elapsed() / frames);
 }
+
+#[test]
+fn a_shots_field_of_view_is_held_in_range_and_zero_is_the_games() {
+    assert_eq!(field_of_view(50.0).unwrap(), 50.0);
+    assert_eq!(field_of_view(5.0).unwrap(), 20.0);
+    assert_eq!(field_of_view(400.0).unwrap(), 120.0);
+    assert_eq!(field_of_view(0.0).unwrap(), 0.0);
+    assert!(field_of_view(f64::INFINITY).is_err());
+    assert!(field_of_view(f64::NAN).is_err());
+}
