@@ -153,8 +153,8 @@ pub use audio::{
 };
 #[cfg(feature = "std")]
 pub use audio::{
-    AudioFault, AudioHost, AudioLink, AudioProgram, AudioStatus, AudioSwap, COMMAND_CAPACITY,
-    EVENT_CAPACITY,
+    AudioFault, AudioHost, AudioInput, AudioLink, AudioProgram, AudioStatus, AudioSwap,
+    COMMAND_CAPACITY, EVENT_CAPACITY, audio_input,
 };
 pub use clock::{Clock, TickOverrun};
 pub use control::SESSION;

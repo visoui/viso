@@ -6,8 +6,9 @@
 //! holds is its own and the whole host moves to the audio thread once. A
 //! block then runs without allocating, locking or blocking: the commands
 //! queued since the last block are decoded in place and handed to every
-//! `AudioCommands` hook, and every `AudioProcess` hook fills the block in
-//! system order. A hook that faults is silenced until the host is rebuilt,
+//! `AudioCommands` hook, the block's input is read from the process's audio
+//! input when the host attached it, and every `AudioProcess` hook fills the
+//! block in system order. A hook that faults is silenced until the host is rebuilt,
 //! and its fault is left for the app to report.
 //!
 //! A reload swaps the systems without a gap and without touching the
@@ -30,6 +31,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::input::{self, InputReader};
 use super::message::{AudioMessage, MessageSlot};
 use super::queue::{RealtimeReceiver, RealtimeSender, realtime_queue};
 use super::{AUDIO_COMMAND, AUDIO_PROCESS, AudioBlock};
@@ -321,6 +323,8 @@ pub struct AudioHost {
     handoff: Arc<HandOff>,
     commands: RealtimeReceiver<AudioMessage>,
     status: Arc<AudioStatus>,
+    /// The process's audio input, once attached.
+    input: Option<InputReader>,
 }
 
 // SAFETY: a host is built from the module's bytes (`AudioHost::new`), so the
@@ -363,6 +367,7 @@ impl AudioHost {
             handoff: Arc::default(),
             commands: inbox,
             status: Arc::clone(&status),
+            input: None,
         };
         let link = AudioLink {
             commands,
@@ -375,6 +380,16 @@ impl AudioHost {
     /// The channels of a block.
     pub fn channels(&self) -> usize {
         self.program.block.channels()
+    }
+
+    /// Reads the process's audio input ([`audio_input`](super::audio_input))
+    /// as each block's input from now on; false when another host reads it.
+    /// Dropping the host lets another attach it.
+    pub fn attach_input(&mut self) -> bool {
+        if self.input.is_none() {
+            self.input = input::attach(self.program.block.sample_rate());
+        }
+        self.input.is_some()
     }
 
     /// The game's end of the hand-off swapping the systems this host runs,
@@ -426,6 +441,9 @@ impl AudioHost {
         let frames = output.len() / block.channels().max(1);
         block.set_frames(frames);
         block.clear_output();
+        if let Some(input) = &self.input {
+            input.fill(block);
+        }
         while let Some(message) = self.commands.pop() {
             let command = program.slot.decode(&message);
             for system in &mut program.systems {

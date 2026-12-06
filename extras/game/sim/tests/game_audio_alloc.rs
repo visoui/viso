@@ -1,7 +1,9 @@
 //! The audio thread's call path allocates nothing once warm: each block
 //! decodes its commands in place, runs the `AudioCommands` and
 //! `AudioProcess` hooks on the VM and queues its events, all without a heap
-//! allocation, counted by a global allocator on the rendering thread.
+//! allocation, counted by a global allocator on the rendering thread. A
+//! capture's write into the audio input the block reads allocates nothing
+//! either.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -161,10 +163,15 @@ fn a_warm_block_allocates_nothing() {
     .expect("has audio systems");
     let commands = [play(0.25), play(0.5), Value::Int(0)];
     let mut block = vec![0.0f32; 2 * 256];
+    // A mono capture at 44.1 kHz, a block's worth a write.
+    assert!(host.attach_input());
+    let mut input = viso_game::audio_input().expect("the writer");
+    let captured = vec![0.125f32; 235];
     // Warm: the VM's registers and frames grow to what the hooks need, and
     // the message slot to each command's shape.
     for command in &commands {
         assert!(link.send(command));
+        input.write(&captured, 1, 44_100.0);
         host.render(&mut block);
     }
     while link.receive().is_some() {}
@@ -174,6 +181,7 @@ fn a_warm_block_allocates_nothing() {
         for round in 0..1_000 {
             let command = &commands[round % commands.len()];
             sent += u32::from(link.send(command));
+            input.write(&captured, 1, 44_100.0);
             host.render(&mut block);
             while link.receive().is_some() {}
         }

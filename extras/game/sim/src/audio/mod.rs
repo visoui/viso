@@ -6,10 +6,14 @@
 //! `send_audio` arrives at `AudioCommands.audio_command` before the next
 //! block, and a variant of its `@derive(AudioEvent)` enum sent with
 //! `block.send` arrives at `AudioListener.audio_event` in the next frame;
-//! and the [`AudioHost`] running the hooks on the audio callback.
+//! the [`AudioHost`] running the hooks on the audio callback; and the
+//! process's [`AudioInput`], what a capture stream hears, read as the
+//! block's input.
 
 #[cfg(feature = "std")]
 mod host;
+#[cfg(feature = "std")]
+mod input;
 mod message;
 mod queue;
 
@@ -21,6 +25,8 @@ pub use host::{
     AudioFault, AudioHost, AudioLink, AudioProgram, AudioStatus, AudioSwap, COMMAND_CAPACITY,
     EVENT_CAPACITY,
 };
+#[cfg(feature = "std")]
+pub use input::{AudioInput, audio_input};
 pub use message::{AudioMessage, MESSAGE_TOKENS, MessageSlot};
 pub use queue::{RealtimeReceiver, RealtimeSender, realtime_queue};
 

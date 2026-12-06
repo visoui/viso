@@ -37,7 +37,8 @@ mod voxel;
 use viso_view::{SessionHost, WidgetImpl};
 
 pub use audio::{
-    AudioError, AudioFault, AudioFormat, AudioLink, AudioOutput, AudioStatus, GameAudio,
+    AudioError, AudioFault, AudioFormat, AudioInput, AudioLink, AudioOutput, AudioStatus,
+    GameAudio, audio_input,
 };
 pub use editor::{Command, Editor, EditorPointer, PlacedEdit, Placement, Press};
 pub use plugins::install_plugin;

@@ -7,9 +7,11 @@
 //! a view runs starts its audio here when its module has audio systems or
 //! cues sounds, and a reload swaps the systems on the running device without
 //! a gap ([`GameAudio::swap`]). The mixer's load and the music's events come
-//! back from the callback without a lock.
+//! back from the callback without a lock. The audio systems read the
+//! process's audio input ([`audio_input`]) as `block.input`: what the app
+//! writes there from a capture stream.
 
-pub use viso_game::{AudioFault, AudioLink, AudioStatus};
+pub use viso_game::{AudioFault, AudioInput, AudioLink, AudioStatus, audio_input};
 pub use viso_platform::audio::{AudioError, AudioFormat, AudioOutput};
 
 use crate::session::{GameAudioDevice, StartedAudio};
@@ -90,6 +92,9 @@ impl GameAudio {
             Some((host, link)) => (Some(host), Some(link)),
             None => (None, None),
         };
+        if let Some(host) = &mut host {
+            host.attach_input();
+        }
         let swap = host.as_ref().map(AudioHost::swapper);
         let (cues, queued) = realtime_queue::<AudioCue>(CUE_CAPACITY);
         let slot = Arc::new(BankSlot::default());

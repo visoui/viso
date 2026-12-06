@@ -133,6 +133,18 @@ impl<T: Copy + Send> RealtimeReceiver<T> {
         Some(value)
     }
 
+    /// The values queued now; more may arrive as it is read.
+    pub fn len(&self) -> usize {
+        let ring = &*self.ring;
+        let head = ring.head.0.load(Ordering::Relaxed);
+        ring.tail.0.load(Ordering::Acquire).wrapping_sub(head)
+    }
+
+    /// Whether nothing is queued now.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// The values dropped because the queue was full.
     pub fn dropped(&self) -> u64 {
         dropped(&self.ring.dropped)
@@ -164,11 +176,14 @@ mod tests {
         }
         assert!(!tx.push(4));
         assert_eq!(tx.dropped(), 1);
+        assert_eq!(rx.len(), 4);
         assert_eq!(rx.pop(), Some(0));
+        assert_eq!(rx.len(), 3);
         assert!(tx.push(5), "a popped slot is reused");
         let rest: Vec<u32> = core::iter::from_fn(|| rx.pop()).collect();
         assert_eq!(rest, [1, 2, 3, 5]);
         assert_eq!(rx.pop(), None);
+        assert!(rx.is_empty());
     }
 
     #[test]
