@@ -379,12 +379,12 @@ pub(super) fn stage_loaded(
     // checked, before anything is compiled.
     let mut declared = crate::delivery::metadata::declared(&project);
     let fragment_platform = fragments::platform(target, delivery.as_ref().map(|d| d.platform));
-    let linked = match fragment_platform {
+    let (linked, executable) = match fragment_platform {
         Some(_) => match RustScope::read(&manifest, plan.target.as_deref(), &ctx.cargo_args()) {
-            Ok(scope) => scope.linked,
+            Ok(scope) => (scope.linked, scope.executable),
             Err(why) => return Err(out.failure(ENV_CARGO, &why, &[])),
         },
-        None => Vec::new(),
+        None => (Vec::new(), None),
     };
     if let Some(platform) = fragment_platform {
         declared.fragments = match Fragments::read(&linked, platform) {
@@ -420,11 +420,10 @@ pub(super) fn stage_loaded(
     }
     // A simulator app's entitlements are linked into its executable.
     if target == Target::Ios && delivery.is_none() {
-        match fragments::link_simulated(
-            &declared,
-            project.name().unwrap_or("app"),
-            &layout.generated(),
-        ) {
+        let bin = executable
+            .as_deref()
+            .unwrap_or(project.name().unwrap_or("app"));
+        match fragments::link_simulated(&declared, bin, &layout.generated()) {
             Ok(args) => plan.rustc_args.extend(args),
             Err(why) => return Err(out.failure(ENV_BUILD_WRITE, &why, &[])),
         }

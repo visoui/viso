@@ -649,6 +649,7 @@ mod tests {
             unlinked: Vec::new(),
             files: vec![root.join("Cargo.lock"), root.join(".cargo/config.toml")],
             linked: Vec::new(),
+            executable: None,
         };
         let (_watcher, seen) = watching_rust(&root, rust);
         let mut taken = 0;
@@ -717,6 +718,7 @@ mod tests {
             unlinked: Vec::new(),
             files: Vec::new(),
             linked: Vec::new(),
+            executable: None,
         };
         let (watcher, seen) = watching_rust(&root, rust(&old));
         let mut taken = 0;

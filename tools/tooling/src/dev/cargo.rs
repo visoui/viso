@@ -30,6 +30,9 @@ pub struct RustScope {
     /// app's first: where the platform shell and fragments the app is
     /// packaged with are found.
     pub linked: Vec<Linked>,
+    /// The app's executable: its package's first binary target, which an
+    /// Apple bundle is named after.
+    pub executable: Option<String>,
 }
 
 /// A package the app links.
@@ -89,11 +92,22 @@ impl RustScope {
             }
             Path::new(manifest_of(package)?).parent()
         }
-        let root = packages
+        let root_package = packages
             .iter()
-            .find(|p| manifest_of(p).is_some_and(|m| Path::new(m) == manifest))?
-            .get("id")?
-            .as_str()?;
+            .find(|p| manifest_of(p).is_some_and(|m| Path::new(m) == manifest))?;
+        let root = root_package.get("id")?.as_str()?;
+        let executable = root_package
+            .get("targets")
+            .and_then(JsonValue::as_array)
+            .and_then(|targets| {
+                targets.iter().find(|t| {
+                    t.get("kind")
+                        .and_then(JsonValue::as_array)
+                        .is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("bin")))
+                })
+            })
+            .and_then(|t| t.get("name")?.as_str())
+            .map(str::to_owned);
         let nodes = metadata.get("resolve")?.get("nodes")?.as_array()?;
         let node = |id: &str| {
             nodes
@@ -127,7 +141,10 @@ impl RustScope {
                 }
             }
         }
-        let mut scope = RustScope::default();
+        let mut scope = RustScope {
+            executable,
+            ..RustScope::default()
+        };
         for id in &linked {
             let Some(package) = packages
                 .iter()
@@ -196,6 +213,9 @@ impl RustScope {
         add(&mut self.unlinked, &other.unlinked);
         add(&mut self.files, &other.files);
         add(&mut self.linked, &other.linked);
+        if self.executable.is_none() {
+            self.executable.clone_from(&other.executable);
+        }
         let packages = &self.packages;
         self.unlinked.retain(|dir| !packages.contains(dir));
     }
@@ -293,7 +313,10 @@ mod tests {
     const METADATA: &str = r#"{
         "packages": [
             {"id": "app 0.1.0 (path+file:///w/app)", "source": null,
-             "manifest_path": "/w/app/Cargo.toml"},
+             "manifest_path": "/w/app/Cargo.toml", "targets": [
+                {"name": "app", "kind": ["lib"]},
+                {"name": "app-main", "kind": ["bin"]}
+             ]},
             {"id": "core 0.1.0 (path+file:///w/core)", "source": null,
              "manifest_path": "/w/core/Cargo.toml"},
             {"id": "gen 0.1.0 (path+file:///w/gen)", "source": null,
@@ -362,6 +385,7 @@ mod tests {
         ] {
             assert!(!scope.contains(Path::new(outside)), "{outside}");
         }
+        assert_eq!(scope.executable.as_deref(), Some("app-main"));
         assert_eq!(
             RustScope::of(&metadata, Path::new("/elsewhere/Cargo.toml")),
             None
