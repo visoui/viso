@@ -257,7 +257,7 @@ impl VectorScene {
     /// Its parts placed into `rect` as [`place_into`](Self::place_into)
     /// places them, its images sampling `textures`, one for each of its
     /// [`rasters`](Self::rasters) (an image whose texture is not there yet
-    /// is left out).
+    /// is left out), and multiplied by `tint`.
     pub fn place_with(
         &self,
         rect: Rect,
@@ -371,9 +371,9 @@ impl VectorScene {
         }
     }
 
-    /// Its paths placed into `rect`, stretched to fill it, each color multiplied
-    /// by `tint` when given (white keeps the colors, a color with full alpha
-    /// recolors a monochrome icon by its alpha).
+    /// Its paths placed into `rect`, stretched to fill it, each painted in
+    /// `tint`'s color when given, its own alpha scaled by the tint's: a
+    /// one-color icon takes the tint whatever color it was drawn in.
     pub fn place<'s>(&'s self, rect: Rect, tint: Option<Rgba>) -> impl Iterator<Item = Path> + 's {
         let sx = if self.size[0] > 0.0 {
             rect.w / self.size[0]
@@ -392,12 +392,7 @@ impl VectorScene {
         // A stroke scales by the geometric mean, exact for a uniform scale.
         let width_scale = (sx * sy).abs().sqrt();
         let tinted = move |c: Rgba| match tint {
-            Some(t) => Rgba {
-                r: c.r * t.r,
-                g: c.g * t.g,
-                b: c.b * t.b,
-                a: c.a * t.a,
-            },
+            Some(t) => Rgba { a: c.a * t.a, ..t },
             None => c,
         };
         self.paths.iter().map(move |path| Path {
@@ -431,7 +426,7 @@ impl VectorScene {
                 let place = |g: &Arc<GradientPaint>| {
                     let mut g = g.placed(&Affine2::new(sx, 0.0, 0.0, sy, rect.x, rect.y));
                     // The part's color carries the tint's alpha; the stops
-                    // take its hue.
+                    // take its color.
                     for stop in &mut g.stops {
                         stop.color = Rgba {
                             a: stop.color.a,
@@ -569,14 +564,8 @@ mod tests {
             PathCmd::LineTo(Point { x: 140.0, y: 130.0 })
         );
         assert_eq!(placed[0].stroke.unwrap().width, 8.0);
-        assert_eq!(
-            placed[0].fill,
-            Some(Rgba {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.5
-            })
-        );
+        // Orange and black alike take the tint's color, at its alpha.
+        assert_eq!(placed[0].fill, Some(tint));
+        assert_eq!(placed[0].stroke.unwrap().color, tint);
     }
 }
