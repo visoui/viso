@@ -56,7 +56,33 @@ fn scene(n: u32) -> Vec<Primitive> {
     out
 }
 
+/// Small opaque rounded quads in one batch, packed about three deep: at
+/// scale 1 their cores do not pay and the run draws as its edges alone.
+fn dense(_: u32) -> Vec<Primitive> {
+    let quads = (0..600)
+        .map(|i| {
+            let f = i as f32;
+            Quad {
+                rect: Rect {
+                    x: (i % 30) as f32 * 6.4 + (f * 0.1).sin() * 3.0,
+                    y: (i / 30) as f32 * 6.0 + (f * 0.13).cos() * 3.0,
+                    w: 12.0,
+                    h: 12.0,
+                },
+                color: Rgba::new((f * 0.37).fract(), (f * 0.61).fract(), 0.6, 1.0),
+                radius: 3.0,
+                border: Border::NONE,
+            }
+        })
+        .collect::<Vec<_>>();
+    vec![Primitive::Quads(QuadBatch::new(quads))]
+}
+
 fn draw(depth: bool, scale: f32, n: u32) -> Vec<u8> {
+    draw_scene(depth, scale, n, scene)
+}
+
+fn draw_scene(depth: bool, scale: f32, n: u32, scene: fn(u32) -> Vec<Primitive>) -> Vec<u8> {
     let mut gpu = MetalBackend::new();
     gpu.set_depth_2d(depth);
     assert_eq!(gpu.caps().depth_2d, depth, "an Apple GPU has the depth");
@@ -79,6 +105,40 @@ fn draw(depth: bool, scale: f32, n: u32) -> Vec<u8> {
     gpu.read_texture(target)
 }
 
+/// The worst channel difference between two images and the pixels that
+/// differ at all.
+fn difference(a: &[u8], b: &[u8]) -> (u8, usize) {
+    let worst = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let off = a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    (worst, off)
+}
+
+#[test]
+fn dense_small_quads_draw_what_blended_quads_draw_with_cores_or_without() {
+    for scale in [1.0, 2.0] {
+        let (ordered, blended) = (
+            draw_scene(true, scale, 0, dense),
+            draw_scene(false, scale, 0, dense),
+        );
+        let (worst, off) = difference(&ordered, &blended);
+        assert!(
+            worst <= 1 && off * 1000 <= (W * H) as usize,
+            "scale {scale}: worst channel {worst}, {off} pixels differ"
+        );
+    }
+}
+
 #[test]
 fn quads_over_their_cores_draw_what_blended_quads_draw() {
     for (scale, n) in [1.0, 2.0, 1.5]
@@ -86,19 +146,7 @@ fn quads_over_their_cores_draw_what_blended_quads_draw() {
         .flat_map(|s| [(s, 240), (s, 40)])
     {
         let (cored, blended) = (draw(true, scale, n), draw(false, scale, n));
-        let worst = cored
-            .iter()
-            .zip(&blended)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
-        let off = cored
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(blended.as_chunks::<4>().0)
-            .filter(|(a, b)| a != b)
-            .count();
+        let (worst, off) = difference(&cored, &blended);
         assert!(
             worst <= 1 && off * 1000 <= (W * H) as usize,
             "{n} quads at scale {scale}: worst channel {worst}, {off} pixels differ"

@@ -8717,9 +8717,10 @@ impl Renderer {
     }
 
     /// Push `command` into a pass's `commands`: a run of quads, where the pass
-    /// has a depth of its own, as its opaque cores and then itself over them
-    /// ([`QuadDepth`]), after the `order` quads ordered before it. A partial
-    /// redraw draws its commands once a damaged rect, so it keeps them whole.
+    /// has a depth of its own, as its opaque cores where they pay
+    /// ([`cores_pay`]) and then itself over them ([`QuadDepth`]), after the
+    /// `order` quads ordered before it. A partial redraw draws its commands
+    /// once a damaged rect, so it keeps them whole.
     fn push_ordered(
         &self,
         commands: &mut Vec<DrawCommand>,
@@ -8731,7 +8732,13 @@ impl Renderer {
         match self.quad_depth {
             Some(depth) if command.pipeline == self.quad_pipeline => {
                 let pixels = cover.map(|c| c.w * c.h * density[0] * density[1]);
-                commands.extend(depth.split(command, pixels, order).into_iter().flatten());
+                let cores = cores_pay(&self.quad_scratch, &command, density);
+                commands.extend(
+                    depth
+                        .split(command, pixels, cores, order)
+                        .into_iter()
+                        .flatten(),
+                );
             }
             _ => commands.push(command),
         }
@@ -9203,15 +9210,76 @@ const OCTAGON_PIXELS: f32 = 160.0;
 /// below 2^24 over 2^24, exact in `f32`.
 const DEPTH_ORDERS: u32 = 1 << 24;
 
+/// The device pixels the cores of a run's quads cover, on average, for them
+/// to pay for their pass: below it the second pass of vertices costs more
+/// than the blended fragments the cores spare. Rects of 12 device pixels,
+/// cores of 50, lose 4 ns a quad to their cores (Metal, overlapping about
+/// three deep); of 18 (cores of 128) they gain 9 ns, of 36 (578) 95 ns.
+const CORE_PIXELS: f32 = 80.0;
+
+/// The most quads of a run [`cores_pay`] reads, spread over it.
+const CORE_SAMPLES: usize = 64;
+
+/// Whether the quad run `command` draws from `quads` gains by drawing its
+/// opaque cores first ([`cores_cover`]) at the run's place and `density`.
+/// A translucent quad has no core.
+fn cores_pay(quads: &[QuadInstance], command: &DrawCommand, density: [f32; 2]) -> bool {
+    let Geometry::Generated { count } = command.geometry else {
+        return false;
+    };
+    let start = command.instance_offset / QUAD_STRIDE;
+    let Some(run) = quads.get(start..start + count as usize) else {
+        return true;
+    };
+    let bytes = command.uniforms.as_bytes();
+    let word = |i: usize| {
+        bytes
+            .get(i * 4..i * 4 + 4)
+            .map_or(0.0, |w| f32::from_ne_bytes([w[0], w[1], w[2], w[3]]))
+    };
+    // Device pixels a point spans, the place's axes taken together.
+    let det = (word(4) * word(7) - word(5) * word(6)).abs();
+    cores_cover(run, (det * density[0] * density[1]).sqrt())
+}
+
+/// Whether the cores of the quads of `run` it samples cover [`CORE_PIXELS`]
+/// each on average at `per` device pixels a point, as the core pipeline
+/// insets them.
+fn cores_cover(run: &[QuadInstance], per: f32) -> bool {
+    if per <= 0.0 {
+        return false;
+    }
+    let step = (run.len() / CORE_SAMPLES).max(1);
+    let (mut area, mut seen) = (0.0, 0.0);
+    for q in run.iter().step_by(step) {
+        seen += 1.0;
+        if q.color[3] < 1.0 {
+            continue;
+        }
+        let half = [q.rect_size[0] * 0.5, q.rect_size[1] * 0.5];
+        let k = (2.0 * q.radius).min(half[0].min(half[1]));
+        let m = q.border_width + 1.0 / per;
+        let inset = m.max(k * 0.292_893_22 + m * 0.707_106_8);
+        let inner = [half[0] - inset, half[1] - inset];
+        if inner[0] > 0.0 && inner[1] > 0.0 {
+            area += 4.0 * inner[0] * inner[1] * per * per;
+        }
+    }
+    area >= CORE_PIXELS * seen
+}
+
 impl QuadDepth {
     /// `command`, a run of quads in a pass with a depth of its own, as its
-    /// cores and then itself over them, ordered after the `order` quads the
-    /// pass drew so before; as it is where it cannot be (a rounded clip, the
-    /// pass out of depths). `pixels` is the device area the run may touch.
+    /// cores, unless `cores` is false, and then itself over them, ordered
+    /// after the `order` quads the pass drew so before; as it is where it
+    /// cannot be (a rounded clip, the pass out of depths). `pixels` is the
+    /// device area the run may touch. Without cores the run still draws as
+    /// the edge, whose coverage is worked out a vertex rather than a pixel.
     fn split(
         self,
         command: DrawCommand,
         pixels: Option<f32>,
+        cores: bool,
         order: &mut u32,
     ) -> [Option<DrawCommand>; 2] {
         let Geometry::Generated { count } = command.geometry else {
@@ -9235,7 +9303,7 @@ impl QuadDepth {
         *order += count;
         let thin = pixels.is_some_and(|p| p >= count as f32 * OCTAGON_PIXELS);
         [
-            Some(DrawCommand {
+            cores.then(|| DrawCommand {
                 pipeline: if thin { self.octagon } else { self.core },
                 uniforms,
                 ..command
@@ -12106,5 +12174,35 @@ mod tests {
         r.submit(&mut gpu, surface, [0.0; 4], [w as f32, h as f32]);
         let panned = captured(&r);
         assert!(panned > 0 && panned <= 16 * 10 + 6, "{panned}");
+    }
+
+    #[test]
+    fn many_small_quads_draw_no_cores_and_larger_ones_do() {
+        let quads = |side: f32, alpha: f32| -> Vec<QuadInstance> {
+            (0..500)
+                .map(|i| QuadInstance {
+                    rect_pos: [i as f32, 0.0],
+                    rect_size: [side, side],
+                    color: [1.0, 0.0, 0.0, alpha],
+                    radius: side / 4.0,
+                    border_width: 0.0,
+                    border_color: [0.0; 4],
+                })
+                .collect()
+        };
+        assert!(!cores_cover(&quads(12.0, 1.0), 1.0), "cores of 50 pixels");
+        assert!(
+            cores_cover(&quads(12.0, 1.0), 2.0),
+            "the same at twice the density"
+        );
+        assert!(cores_cover(&quads(18.0, 1.0), 1.0), "cores of 128 pixels");
+        assert!(
+            !cores_cover(&quads(60.0, 0.5), 1.0),
+            "see-through quads have none"
+        );
+        assert!(
+            !cores_cover(&quads(60.0, 1.0), 0.0),
+            "nor quads drawn at no size"
+        );
     }
 }
