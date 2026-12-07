@@ -208,3 +208,7 @@ port-specific (not from C).
   builds compile it without profile data.
 - `examples/snapshot_cost.rs` measures `serialize_world` / `deserialize_into_shell`
   against a step, for the game's per-tick snapshot budget.
+- The broad phase queries its trees with the moving shape's own mask bits when its
+  group index is 0 (upstream always uses `DEFAULT_MASK_BITS`), so subtrees of shapes that
+  cannot collide with it are skipped; same pairs, same order. `joint_grid`'s pairs
+  stage 69.9 → 37.6 ms.
