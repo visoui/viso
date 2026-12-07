@@ -134,24 +134,39 @@ fn bare(crates: &[[f32; 3]]) -> World {
     world
 }
 
-/// The mean µs of ticks `from..to` of each, and Box3D's awake bodies at the end.
+/// The mean µs a tick over ticks `from..to` of the server and of bare
+/// Box3D, each the median of `ROUNDS` rounds taken in turn (a round alone
+/// is a few ms, short enough for the clock ramping up to move it), and
+/// Box3D's awake bodies at the end.
 fn measure(crates: &[[f32; 3]], from: u32, to: u32) -> (f64, f64, i32) {
-    let mut game = game(crates, 0);
-    game.step(from);
-    let t = Instant::now();
-    game.step(to - from);
-    let server = t.elapsed().as_secs_f64() * 1e6 / f64::from(to - from);
+    const ROUNDS: usize = 7;
+    let mut server = [0.0; ROUNDS];
+    let mut raw = [0.0; ROUNDS];
+    let mut awake = 0;
+    for round in 0..ROUNDS {
+        let mut game = game(crates, 0);
+        game.step(from);
+        let t = Instant::now();
+        game.step(to - from);
+        server[round] = t.elapsed().as_secs_f64() * 1e6 / f64::from(to - from);
 
-    let mut world = bare(crates);
-    for _ in 0..from {
-        world_step(&mut world, DT, 4);
+        let mut world = bare(crates);
+        for _ in 0..from {
+            world_step(&mut world, DT, 4);
+        }
+        let t = Instant::now();
+        for _ in from..to {
+            world_step(&mut world, DT, 4);
+        }
+        raw[round] = t.elapsed().as_secs_f64() * 1e6 / f64::from(to - from);
+        awake = world_get_awake_body_count(&world);
     }
-    let t = Instant::now();
-    for _ in from..to {
-        world_step(&mut world, DT, 4);
-    }
-    let raw = t.elapsed().as_secs_f64() * 1e6 / f64::from(to - from);
-    (server, raw, world_get_awake_body_count(&world))
+    (median(&mut server), median(&mut raw), awake)
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
 }
 
 fn main() {

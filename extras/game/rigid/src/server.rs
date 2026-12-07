@@ -31,14 +31,14 @@ use viso_box3d::types::{
 };
 use viso_box3d::world_fork::{world_load_state, world_save_state};
 use viso_game::kit::VoxelSync;
-use viso_game::storage::{ComponentId, Stamp, Store, TableView};
+use viso_game::storage::{ComponentId, Stamp, Store, TableId, TableView};
 use viso_game::voxel::{ChunkKey, VoxelMesh};
 use viso_game::{
     Body, BodyKind, Character, Collider, EntityId, GRAVITY, GlobalTransform, HeldPhysics, NOBODY,
     Parent, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
     PhysicsWrite, QueryShape, ResidentStatic, ShapeKind, Transform, Velocity,
 };
-use viso_math::Vec3;
+use viso_math::{Quat, Vec3};
 
 use crate::convert::{STATIC, arr, bits, data, entity, quat, rot, v3};
 use crate::save::Held;
@@ -348,6 +348,15 @@ pub struct Rigid {
     voxel_empty: std::collections::BTreeSet<ChunkKey>,
     /// The vehicles, read each sync in query order.
     vehicles: Vec<vehicles::Wheeled>,
+    /// By entity index, the write-back that last moved its body: `mark`
+    /// for this step's.
+    moved: Vec<u32>,
+    mark: u32,
+    /// Scratch: the entity indices this step moved, the tables holding
+    /// bodies, and a page's moved rows (row, entity index).
+    moved_ids: Vec<u32>,
+    tables: Vec<TableId>,
+    rows: Vec<(u32, u32)>,
 }
 
 impl fmt::Debug for Rigid {
@@ -416,6 +425,11 @@ impl Rigid {
             vehicles: Vec::new(),
             voxels: VoxelSync::default(),
             voxel_empty: Default::default(),
+            moved: Vec::new(),
+            mark: 0,
+            moved_ids: Vec::new(),
+            tables: Vec::new(),
+            rows: Vec::new(),
         }
     }
 
@@ -1428,9 +1442,9 @@ impl Rigid {
             |s: Option<Stamp>| all || since.is_none_or(|since| s.is_some_and(|s| s > since));
         let mut structural = since.is_none();
         let mut count = 0;
-        let tables: Vec<_> = store
-            .matching(&[ids.transform, ids.body, ids.collider], &[])
-            .collect();
+        let mut tables = core::mem::take(&mut self.tables);
+        tables.clear();
+        tables.extend(store.matching(&[ids.transform, ids.body, ids.collider], &[]));
         // Whether a table's bodies are children's, placed by their global
         // transforms; `None` for children without one.
         let child_of = |table: &TableView<'_>| match ids.parent {
@@ -1506,6 +1520,7 @@ impl Rigid {
         // A table emptied keeps no page to stamp: the count tells.
         structural |= count != self.live.len();
         if !structural {
+            self.tables = tables;
             if core::mem::take(&mut self.remade) {
                 self.list_characters();
             }
@@ -1550,8 +1565,125 @@ impl Rigid {
                 *r = i as u32;
             }
         }
+        self.tables = tables;
         self.remade = false;
         self.list_characters();
+    }
+
+    /// Takes the step's moved bodies from its move events, the awake ones,
+    /// into their entries and `moved_ids`, marked moved this step.
+    fn mark_moved(&mut self) {
+        self.mark = self.mark.wrapping_add(1);
+        if self.mark == 0 {
+            self.moved.fill(0);
+            self.mark = 1;
+        }
+        let mark = self.mark;
+        self.moved_ids.clear();
+        if self.moved.len() < self.entries.len() {
+            self.moved.resize(self.entries.len(), 0);
+        }
+        for event in world_get_body_events(&self.world).move_events {
+            let Some(id) = entity(event.user_data) else {
+                continue;
+            };
+            let index = id.index();
+            let Some(e) = self
+                .entries
+                .get_mut(index as usize)
+                .and_then(Option::as_mut)
+            else {
+                continue;
+            };
+            if e.id != id || e.kind == BodyKind::Character || e.child {
+                continue;
+            }
+            let linear = arr(body_get_linear_velocity(&self.world, e.body));
+            let angular = arr(body_get_angular_velocity(&self.world, e.body));
+            let (at, turn) = (arr(event.transform.p), rot(event.transform.q));
+            e.at = bits(at);
+            e.turn = bits([turn.x, turn.y, turn.z, turn.w]);
+            e.vel = bits([
+                linear[0], linear[1], linear[2], angular[0], angular[1], angular[2],
+            ]);
+            self.moved[index as usize] = mark;
+            self.moved_ids.push(index);
+        }
+    }
+
+    /// Writes the moved body of entity `index` into its row, by its entry.
+    fn write_body(&self, store: &mut Store, index: u32) {
+        let Some(e) = self.entries[index as usize].as_ref() else {
+            return;
+        };
+        if let Some(mut t) = store.get_mut::<Transform>(e.id) {
+            (t.at, t.rot) = placed(e);
+        }
+        if let Some(mut v) = store.get_mut::<Velocity>(e.id) {
+            (v.linear, v.angular) = speeds(e);
+        }
+    }
+
+    /// Writes the moved bodies a page at a time: one stamp and one copy of
+    /// each page a moved body is on, none for the rest.
+    fn write_pages(&mut self, store: &mut Store) {
+        let mark = self.mark;
+        for i in 0..self.tables.len() {
+            let t = self.tables[i];
+            let pages = store.table(t).pages();
+            for p in 0..pages {
+                self.rows.clear();
+                for (r, id) in store.table(t).entities(p).iter().enumerate() {
+                    let index = id.index() as usize;
+                    if self.moved.get(index) == Some(&mark)
+                        && self.entries[index].as_ref().is_some_and(|e| e.id == *id)
+                    {
+                        self.rows.push((r as u32, index as u32));
+                    }
+                }
+                if self.rows.is_empty() {
+                    continue;
+                }
+                match store.column_mut::<Transform>(t, p) {
+                    Some(column) => {
+                        for &(r, index) in &self.rows {
+                            if let Some(e) = self.entries[index as usize].as_ref() {
+                                let t = &mut column[r as usize];
+                                (t.at, t.rot) = placed(e);
+                            }
+                        }
+                    }
+                    None => {
+                        for &(_, index) in &self.rows {
+                            if let Some(e) = self.entries[index as usize].as_ref()
+                                && let Some(mut t) = store.get_mut::<Transform>(e.id)
+                            {
+                                (t.at, t.rot) = placed(e);
+                            }
+                        }
+                    }
+                }
+                match store.column_mut::<Velocity>(t, p) {
+                    Some(column) => {
+                        for &(r, index) in &self.rows {
+                            if let Some(e) = self.entries[index as usize].as_ref() {
+                                let v = &mut column[r as usize];
+                                (v.linear, v.angular) = speeds(e);
+                            }
+                        }
+                    }
+                    None => {
+                        for &(_, index) in &self.rows {
+                            if let Some(e) = self.entries[index as usize].as_ref()
+                                && let Some(mut v) = store.get_mut::<Velocity>(e.id)
+                            {
+                                (v.linear, v.angular) = speeds(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn list_characters(&mut self) {
@@ -1573,6 +1705,21 @@ impl Rigid {
 
 /// The upright capsule filling the box of half extents `half`: as wide as
 /// its narrower side, as tall as it.
+/// A moved body's place and turn, as its entry holds them.
+fn placed(e: &Entry) -> (Vec3, Quat) {
+    let [x, y, z, w] = e.turn.map(f32::from_bits);
+    (
+        Vec3::from_array(e.at.map(f32::from_bits)),
+        Quat { x, y, z, w },
+    )
+}
+
+/// A moved body's linear and angular velocity, as its entry holds them.
+fn speeds(e: &Entry) -> (Vec3, Vec3) {
+    let v = e.vel.map(f32::from_bits);
+    (Vec3::new(v[0], v[1], v[2]), Vec3::new(v[3], v[4], v[5]))
+}
+
 fn capsule_of([hx, hy, hz]: [f32; 3]) -> Capsule {
     let radius = hx.min(hz).min(hy);
     let segment = (hy - radius).max(0.0);
@@ -1680,43 +1827,14 @@ impl Physics for Rigid {
 
     fn write_back(&mut self, world: &mut PhysicsWrite<'_>) {
         let store = world.store();
-        // The bodies the step moved, by its move events: the awake ones.
-        let moved: Vec<(u64, WorldTransform)> = world_get_body_events(&self.world)
-            .move_events
-            .iter()
-            .map(|e| (e.user_data, e.transform))
-            .collect();
-        for (user, _) in moved {
-            let Some(id) = entity(user) else {
-                continue;
-            };
-            let Some(e) = self
-                .entries
-                .get_mut(id.index() as usize)
-                .and_then(Option::as_mut)
-            else {
-                continue;
-            };
-            if e.id != id || e.kind == BodyKind::Character || e.child {
-                continue;
+        self.mark_moved();
+        if self.moved_ids.len() * 4 < self.live.len() {
+            for i in 0..self.moved_ids.len() {
+                let index = self.moved_ids[i];
+                self.write_body(store, index);
             }
-            let xf = body_get_transform(&self.world, e.body);
-            let linear = arr(body_get_linear_velocity(&self.world, e.body));
-            let angular = arr(body_get_angular_velocity(&self.world, e.body));
-            let (at, turn) = (arr(xf.p), rot(xf.q));
-            if let Some(mut t) = store.get_mut::<Transform>(id) {
-                t.at = Vec3::from_array(at);
-                t.rot = turn;
-            }
-            if let Some(mut v) = store.get_mut::<Velocity>(id) {
-                v.linear = Vec3::from_array(linear);
-                v.angular = Vec3::from_array(angular);
-            }
-            e.at = bits(at);
-            e.turn = bits([turn.x, turn.y, turn.z, turn.w]);
-            e.vel = bits([
-                linear[0], linear[1], linear[2], angular[0], angular[1], angular[2],
-            ]);
+        } else {
+            self.write_pages(store);
         }
         for i in 0..self.characters.len() {
             let id = self.characters[i];
