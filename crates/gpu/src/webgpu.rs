@@ -138,6 +138,8 @@ extern "C" {
     fn min_storage_buffer_offset_alignment(this: &SupportedLimits) -> u32;
     #[wasm_bindgen(method, getter, js_name = maxStorageBufferBindingSize)]
     fn max_storage_buffer_binding_size(this: &SupportedLimits) -> f64;
+    #[wasm_bindgen(method, getter, js_name = maxInterStageShaderVariables)]
+    fn max_inter_stage_shader_variables(this: &SupportedLimits) -> u32;
 
     type GpuDevice;
     #[wasm_bindgen(method, getter)]
@@ -416,6 +418,12 @@ async fn open() -> Option<Opened> {
         (
             "minUniformBufferOffsetAlignment",
             limits.min_uniform_buffer_offset_alignment().into(),
+        ),
+        // The gradient brush hands its fragment stage more than the 16
+        // values a device gets unless it asks for more.
+        (
+            "maxInterStageShaderVariables",
+            limits.max_inter_stage_shader_variables().into(),
         ),
     ]);
     let desc = obj(&[
