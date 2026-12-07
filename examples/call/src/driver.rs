@@ -520,6 +520,7 @@ impl Driver {
         account.retry = (account.retry * 2).min(MAX_RETRY);
         self.status.link = Link::Offline;
         self.status.people.clear();
+        self.status.tell(format!("{why}: reconnecting"));
         if self.call.as_ref().is_some_and(|c| c.phase != Phase::Live) {
             self.end_call(EndReason::Failed, "The connection to the server was lost");
         }
