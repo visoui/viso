@@ -284,8 +284,9 @@ impl Ids {
 /// collider without a body is a shape of its parent's body, at its place; a
 /// child's body is kinematic and follows its global transform, as of the
 /// tick before. A hull, a mesh or a height field is made of its asset's
-/// registered geometry. It steps on one thread, the same on every target
-/// and thread count.
+/// registered geometry. It steps on [`default_workers`] threads unless told
+/// otherwise ([`Rigid::workers`]), the same bits on every target and thread
+/// count.
 pub struct Rigid {
     world: World,
     /// By entity index.
@@ -378,6 +379,22 @@ pub(crate) fn new_world() -> World {
     world_on(1)
 }
 
+/// The threads a server steps on unless told: half the machine's, at most
+/// four (two on a phone), one without threads. More would reach efficiency
+/// cores, and the solver's stage barriers wait on the slowest thread.
+pub fn default_workers() -> u32 {
+    if cfg!(target_family = "wasm") {
+        return 1;
+    }
+    let cap = if cfg!(any(target_os = "android", target_os = "ios")) {
+        2
+    } else {
+        4
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    (threads / 2).clamp(1, cap) as u32
+}
+
 /// An empty world stepped on `workers` threads (the caller one of them).
 fn world_on(workers: u32) -> World {
     let mut def = default_world_def();
@@ -387,10 +404,11 @@ fn world_on(workers: u32) -> World {
 }
 
 impl Rigid {
-    /// A server with no body yet.
+    /// A server with no body yet, stepping on [`default_workers`] threads.
     pub fn new() -> Rigid {
         let one_ways = Arc::default();
-        let mut world = new_world();
+        let workers = default_workers();
+        let mut world = world_on(workers);
         let_through(&mut world, &one_ways);
         Rigid {
             world,
@@ -420,7 +438,7 @@ impl Rigid {
             geometry: Geometry::default(),
             targets: Vec::new(),
             planar: false,
-            workers: 1,
+            workers,
             one_ways,
             vehicles: Vec::new(),
             voxels: VoxelSync::default(),
@@ -435,8 +453,8 @@ impl Rigid {
 
     /// The server stepping on `workers` threads, the caller one of them:
     /// Box3D's colouring and partitions make the result the same bits on
-    /// any number (`tests/determinism.rs`). One, the default, starts no
-    /// thread; a target without threads steps on one whatever it asks.
+    /// any number (`tests/determinism.rs`). One starts no thread; a target
+    /// without threads steps on one whatever it asks.
     pub fn workers(mut self, workers: u32) -> Rigid {
         let workers = if cfg!(target_family = "wasm") {
             1

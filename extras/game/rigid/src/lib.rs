@@ -28,7 +28,7 @@ mod server;
 
 use viso_game::{Plugin, PluginBuild};
 
-pub use server::Rigid;
+pub use server::{Rigid, default_workers};
 
 /// The plugin that steps a game's world with [`Rigid`].
 #[derive(Debug, Default, Clone, Copy)]

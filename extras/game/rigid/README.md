@@ -38,8 +38,9 @@ let mut game = Scheduler::with_physics(vm, seed, Box::new(Rigid::new()))?;
   it starts in, turning about `z`: the 2D server of a side view.
 - A one-way collider (`Bundle.one_way()`, a tilemap's one-way tiles) stops
   only what comes down onto its top.
-- `Rigid::new().workers(n)` steps on `n` threads, with the same result on
-  any number.
+- `Rigid::new()` steps on `default_workers()` threads (half the machine's, at
+  most four, two on a phone, one on the web); `Rigid::new().workers(n)` on `n`.
+  The result is the same bits on any number.
 
 `examples/game2d` steps on `PlanarPhysics`; `examples/game3d` and
 `examples/vale` on `RigidPhysics`.

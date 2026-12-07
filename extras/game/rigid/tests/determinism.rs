@@ -95,6 +95,8 @@ fn hashes(engine: Rigid) -> [u64; 4] {
 fn a_rigid_world_hashes_alike_on_every_target() {
     let got = [hashes(Rigid::new()), hashes(Rigid::planar())];
     if std::env::var_os("BLESS").is_none() {
+        assert_eq!(hashes(Rigid::new().workers(1)), GOLDEN, "on one thread");
+        assert_eq!(hashes(Rigid::planar().workers(1)), PLANAR, "flat, on one");
         assert_eq!(hashes(Rigid::new().workers(4)), GOLDEN, "on four threads");
         assert_eq!(hashes(Rigid::planar().workers(4)), PLANAR, "flat, on four");
     }

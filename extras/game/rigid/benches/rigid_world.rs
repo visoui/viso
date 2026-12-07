@@ -1,7 +1,8 @@
 //! The rigid server per tick, against Box3D stepping the same bodies bare:
 //! a pyramid of crates while it settles awake, and 10 000 crates resting
-//! apart, asleep. The difference is the server's sync and write-back, and
-//! the scheduler's tick around them.
+//! apart, asleep. Both on one thread, the difference is the server's sync
+//! and write-back, and the scheduler's tick around them; the last column is
+//! the server on its default workers.
 //!
 //! Then what holding the world a tick costs (a snapshot into one kept, as a
 //! history or a rollback does, a tick stepped between): the pyramid with
@@ -22,7 +23,7 @@ use viso_box3d::shape::create_hull_shape;
 use viso_box3d::types::{BodyType, default_body_def, default_shape_def, default_world_def};
 use viso_dsl::frontend::{Origin, compile_file_in};
 use viso_game::{GRAVITY, Scheduler};
-use viso_game_rigid::Rigid;
+use viso_game_rigid::{Rigid, default_workers};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -53,7 +54,7 @@ fn grid(side: i32) -> Vec<[f32; 3]> {
     out
 }
 
-fn game(crates: &[[f32; 3]], bare: u32) -> Scheduler {
+fn game(crates: &[[f32; 3]], bare: u32, workers: u32) -> Scheduler {
     let mut source = String::from(
         r#"
 import viso::game::{Startup, GameStart, Bundle};
@@ -103,7 +104,7 @@ system Setup implements Startup {
     };
     let mut vm = Vm::new(module, budget);
     vm.link(&viso_game::natives(), &[]).expect("link");
-    Scheduler::with_physics(vm, 1, Box::new(Rigid::new())).expect("a game")
+    Scheduler::with_physics(vm, 1, Box::new(Rigid::new().workers(workers))).expect("a game")
 }
 
 /// The same bodies in a bare world, as the server makes them.
@@ -134,21 +135,25 @@ fn bare(crates: &[[f32; 3]]) -> World {
     world
 }
 
-/// The mean µs a tick over ticks `from..to` of the server and of bare
-/// Box3D, each the median of `ROUNDS` rounds taken in turn (a round alone
-/// is a few ms, short enough for the clock ramping up to move it), and
-/// Box3D's awake bodies at the end.
-fn measure(crates: &[[f32; 3]], from: u32, to: u32) -> (f64, f64, i32) {
+/// The mean µs a tick over ticks `from..to` of the server on one thread,
+/// of bare Box3D and of the server on its default workers, each the median
+/// of `ROUNDS` rounds taken in turn (a round alone is a few ms, short enough
+/// for the clock ramping up to move it), and Box3D's awake bodies at the end.
+fn measure(crates: &[[f32; 3]], from: u32, to: u32) -> (f64, f64, f64, i32) {
     const ROUNDS: usize = 7;
     let mut server = [0.0; ROUNDS];
     let mut raw = [0.0; ROUNDS];
+    let mut spread = [0.0; ROUNDS];
     let mut awake = 0;
-    for round in 0..ROUNDS {
-        let mut game = game(crates, 0);
+    let server_tick = |workers: u32| {
+        let mut game = game(crates, 0, workers);
         game.step(from);
         let t = Instant::now();
         game.step(to - from);
-        server[round] = t.elapsed().as_secs_f64() * 1e6 / f64::from(to - from);
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(to - from)
+    };
+    for round in 0..ROUNDS {
+        server[round] = server_tick(1);
 
         let mut world = bare(crates);
         for _ in 0..from {
@@ -160,8 +165,15 @@ fn measure(crates: &[[f32; 3]], from: u32, to: u32) -> (f64, f64, i32) {
         }
         raw[round] = t.elapsed().as_secs_f64() * 1e6 / f64::from(to - from);
         awake = world_get_awake_body_count(&world);
+
+        spread[round] = server_tick(default_workers());
     }
-    (median(&mut server), median(&mut raw), awake)
+    (
+        median(&mut server),
+        median(&mut raw),
+        median(&mut spread),
+        awake,
+    )
 }
 
 fn median(values: &mut [f64]) -> f64 {
@@ -170,15 +182,18 @@ fn median(values: &mut [f64]) -> f64 {
 }
 
 fn main() {
-    println!("scene                     server µs   box3d µs   server/box3d   awake");
+    let workers = default_workers();
+    println!(
+        "scene                     server µs   box3d µs   server/box3d   on {workers} µs   awake"
+    );
     for (name, crates, from, to) in [
         ("pyramid 210, settling", pyramid(20), 2, 62),
         ("pyramid 1035, settling", pyramid(45), 2, 62),
         ("10k apart, asleep", grid(100), 300, 420),
     ] {
-        let (server, raw, awake) = measure(&crates, from, to);
+        let (server, raw, spread, awake) = measure(&crates, from, to);
         println!(
-            "{name:24}  {server:9.1}   {raw:8.1}   {:11.2}x   {awake:5}",
+            "{name:24}  {server:9.1}   {raw:8.1}   {:11.2}x   {spread:7.1}   {awake:5}",
             server / raw
         );
     }
@@ -188,7 +203,7 @@ fn main() {
         ("pyramid 210 + 200k bare", pyramid(20), 200_000, 30),
         ("10k apart, asleep", grid(100), 0, 300),
     ] {
-        let mut game = game(&crates, bare);
+        let mut game = game(&crates, bare, default_workers());
         game.step(from);
         let mut held = game.snapshot();
         let mut spent = 0.0;
