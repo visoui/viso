@@ -64,6 +64,7 @@ pub(crate) enum Command {
     Mute(bool),
     Camera(bool),
     Speaker(bool),
+    Resumed,
 }
 
 /// Runs the driver for `shared` on a thread of its own; on the web, on the
@@ -395,6 +396,7 @@ impl Driver {
                     self.screen_off_at_ear();
                 }
             }
+            Command::Resumed => self.resumed(),
         }
     }
 
@@ -523,6 +525,22 @@ impl Driver {
         self.status.tell(format!("{why}: reconnecting"));
         if self.call.as_ref().is_some_and(|c| c.phase != Phase::Live) {
             self.end_call(EndReason::Failed, "The connection to the server was lost");
+        }
+    }
+
+    /// The app is in the foreground again: a connection lost while it was
+    /// away is opened again now, not once its wait is over. Android cuts
+    /// the network of an app in the background with no call under way and
+    /// closes its sockets, so the tries made meanwhile failed and the wait
+    /// grew; a try still under way began while the network was cut, and is
+    /// made anew.
+    fn resumed(&mut self) {
+        let Some(account) = &mut self.account else {
+            return;
+        };
+        if account.welcomed && matches!(self.socket, Socket::Waiting(_) | Socket::Opening(_)) {
+            account.retry = RETRY;
+            self.open();
         }
     }
 

@@ -2,7 +2,9 @@
 //! server on loopback: real peer connections carrying the test tone and
 //! pattern, the system's call integration a mock each.
 
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use viso_call::{Calls, Mock, Request, Update};
@@ -186,4 +188,98 @@ fn a_name_taken_or_no_server_fails_the_sign_in() {
     other.sign_in("  ", "ws://127.0.0.1:1");
     let blank = until(&other, "told", |s| s.notices > 2);
     assert_eq!(blank.notice, "A name is needed");
+}
+
+#[test]
+fn a_link_cut_in_the_background_comes_back_with_the_app() {
+    let server = server();
+    let relay = Relay::start(server.local_addr());
+    let kim = Client::new(Options {
+        calls: Calls::mock(&Mock::new()),
+        capture: Capture::Synthetic,
+    });
+    kim.sign_in("kim", format!("ws://{}", relay.addr));
+    until(&kim, "signed in", |s| s.link == Link::Online);
+
+    // The system closes the app's socket and holds its network back: each
+    // try is turned away, and the client waits longer between them, four
+    // seconds after the second.
+    let before = kim.status().notices;
+    relay.cut();
+    let lost = until(&kim, "turned away twice", |s| s.notices >= before + 3);
+    assert_eq!(lost.link, Link::Offline);
+    assert!(lost.notice.ends_with(": reconnecting"), "{}", lost.notice);
+
+    // Back in the foreground, it reconnects at once rather than once the
+    // four seconds are over.
+    relay.mend();
+    kim.resumed();
+    let back = Instant::now();
+    until(&kim, "back online", |s| s.link == Link::Online);
+    assert!(
+        back.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        back.elapsed()
+    );
+    assert!(server.online().iter().any(|name| name == "kim"));
+}
+
+/// Stands between the clients and the server as the network does: `cut`
+/// closes every connection through it and turns new ones away, as a
+/// phone's system does to an app it sent to the background; `mend` lets
+/// them through again.
+struct Relay {
+    addr: SocketAddr,
+    state: Arc<RelayState>,
+}
+
+#[derive(Default)]
+struct RelayState {
+    cut: AtomicBool,
+    streams: Mutex<Vec<TcpStream>>,
+}
+
+impl Relay {
+    fn start(server: SocketAddr) -> Relay {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(RelayState::default());
+        let relaying = state.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                if relaying.cut.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let Ok(upstream) = TcpStream::connect(server) else {
+                    continue;
+                };
+                let mut streams = relaying.streams.lock().unwrap();
+                streams.push(client.try_clone().unwrap());
+                streams.push(upstream.try_clone().unwrap());
+                pipe(client.try_clone().unwrap(), upstream.try_clone().unwrap());
+                pipe(upstream, client);
+            }
+        });
+        Relay { addr, state }
+    }
+
+    fn cut(&self) {
+        self.state.cut.store(true, Ordering::SeqCst);
+        for stream in self.state.streams.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn mend(&self) {
+        self.state.cut.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Copies what comes on `from` to `to`, on a thread of its own, until
+/// either closes.
+fn pipe(mut from: TcpStream, mut to: TcpStream) {
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut from, &mut to);
+        let _ = to.shutdown(Shutdown::Both);
+    });
 }

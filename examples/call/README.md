@@ -179,6 +179,18 @@ foreground service keeps the microphone and camera going), and on macOS,
 Windows and Linux a notification that rings while the app's own screen
 shows the call.
 
+On Android the link to the server lasts only while the app is in front
+or has a call under way. Recent Android (16, at least) cuts the
+network of an app with no foreground service some 5 seconds after it
+leaves the screen — the screen turned off, another app opened, a call
+ended while the app was behind — and closes its sockets: the server says `kim left`, and the app's
+tries to reconnect go nowhere until it comes back. Back in front
+(`Lifecycle::Resumed`) it reconnects at once. The call's foreground
+service keeps the app's network for as long as a call is under way, and
+stops with it. A real app is rung in the background by a push (an FCM
+data message through `viso-push`, which `viso-call` rings as the system's
+call), not over its own socket; this example has no push server.
+
 The iOS simulator has no call screen to host a CallKit call: the system
 there ends every call the moment it is reported or placed. On the
 simulator `viso-call` leaves the calls to the app, which rings and shows
@@ -243,5 +255,5 @@ cargo test --workspace --no-default-features
 | `src/status.rs`, `src/driver.rs` | The clock, the stats line, server addresses |
 | `protocol` | The JSON shapes and the name rules |
 | `server/tests/protocol.rs` | Two clients over a real socket: welcome with the ICE servers, presence, unique names, relaying by name, unreachable, a second hello, presence after a disconnect |
-| `tests/call.rs` | Two clients in one process calling through the server on loopback, the system's calls a mock each: a video call that connects and carries sound and pictures both ways (checked by the stats), mute, camera, hang up; declined, busy, missed, unreachable; a name taken, no server, a blank name |
+| `tests/call.rs` | Two clients in one process calling through the server on loopback, the system's calls a mock each: a video call that connects and carries sound and pictures both ways (checked by the stats), mute, camera, hang up; declined, busy, missed, unreachable; a name taken, no server, a blank name; a link cut and held back (through a relay), reconnected at once when the app comes back to the front |
 | `tests/views.rs` | The screens, headless, driven through their accessibility tree: the sign-in and its check, the people online, a call ringing in and answered, mute, hang up, the phone layout, a call declined there, signing out |

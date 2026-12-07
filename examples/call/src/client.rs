@@ -128,6 +128,12 @@ impl Client {
         self.ask(Command::Speaker(on));
     }
 
+    /// Tells the client the app came back to the foreground: a connection
+    /// to the server lost meanwhile is opened again at once.
+    pub fn resumed(&self) {
+        self.ask(Command::Resumed);
+    }
+
     fn ask(&self, command: Command) {
         self.shared.commands.push(command);
     }

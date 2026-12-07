@@ -184,6 +184,14 @@ impl Application for CallApp {
         }
     }
 
+    /// Back in the foreground, the server is reached again at once: a phone
+    /// cuts the network of an app in the background that has no call.
+    fn on_lifecycle(&mut self, _cx: &mut EventCx<'_>, event: viso::Lifecycle) {
+        if event == viso::Lifecycle::Resumed {
+            client().resumed();
+        }
+    }
+
     fn build(&mut self, cx: &mut BuildCx<'_>) {
         viso::view!(
             "app.vs",
