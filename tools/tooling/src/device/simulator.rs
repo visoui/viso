@@ -311,6 +311,16 @@ impl ExitWatch {
 
 impl Drop for ExitWatch {
     fn drop(&mut self) {
+        // `simctl` passes an interrupt on to the `log` it runs in the
+        // simulator; killed, it leaves that running.
+        crate::process::interrupt(&mut self.stream);
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < until {
+            if !matches!(self.stream.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.stream.kill();
         let _ = self.stream.wait();
     }
