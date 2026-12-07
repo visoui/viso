@@ -9259,7 +9259,8 @@ fn cores_cover(run: &[QuadInstance], per: f32) -> bool {
         let half = [q.rect_size[0] * 0.5, q.rect_size[1] * 0.5];
         let k = (2.0 * q.radius).min(half[0].min(half[1]));
         let m = q.border_width + 1.0 / per;
-        let inset = m.max(k * 0.292_893_22 + m * 0.707_106_8);
+        let inset = m
+            .max(k * (1.0 - std::f32::consts::FRAC_1_SQRT_2) + m * std::f32::consts::FRAC_1_SQRT_2);
         let inner = [half[0] - inset, half[1] - inset];
         if inner[0] > 0.0 && inner[1] > 0.0 {
             area += 4.0 * inner[0] * inner[1] * per * per;
@@ -9303,7 +9304,7 @@ impl QuadDepth {
         *order += count;
         let thin = pixels.is_some_and(|p| p >= count as f32 * OCTAGON_PIXELS);
         [
-            cores.then(|| DrawCommand {
+            cores.then_some(DrawCommand {
                 pipeline: if thin { self.octagon } else { self.core },
                 uniforms,
                 ..command
