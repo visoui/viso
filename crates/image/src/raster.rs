@@ -124,6 +124,10 @@ pub struct RasterImage {
     /// for an SDR image, above it for an HDR one's highlights, which a
     /// display without the headroom shows rolled off.
     pub peak: f32,
+    /// Whether a tint paints it in the tint's color, its own alpha scaled by
+    /// the tint's, rather than multiplying its texels: an SVG the build
+    /// rasterized, which a tint recolors as it does the SVG's paths.
+    pub recolor: bool,
 }
 
 impl std::fmt::Debug for RasterImage {
@@ -148,6 +152,7 @@ impl RasterImage {
             format: TextureFormat::Rgba8Unorm,
             texels: Texels::owned(pixels),
             peak: 1.0,
+            recolor: false,
         }
     }
 

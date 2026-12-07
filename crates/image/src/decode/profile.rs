@@ -327,6 +327,7 @@ impl Profile {
                 format: TextureFormat::Rgba16Float,
                 texels: Texels::owned(bytes),
                 peak: 1.0,
+                recolor: false,
             };
             if self.is_hdr() {
                 image.peak = image_peak(&image);

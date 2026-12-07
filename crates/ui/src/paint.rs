@@ -1144,6 +1144,7 @@ pub(crate) fn paint_content(
                         sampler: SamplerDesc::LINEAR_CLAMP,
                         mask: None,
                         turn: g.turn,
+                        recolor: false,
                     }));
                 }
             }
@@ -1159,6 +1160,7 @@ pub(crate) fn paint_content(
                 sampler: SamplerDesc::LINEAR_CLAMP,
                 mask,
                 turn: 0.0,
+                recolor: false,
             }));
         }
         Content::Path {
@@ -1204,8 +1206,11 @@ pub(crate) fn paint_content(
             fit,
             tint,
             mirrored,
+            recolor,
             ..
-        } => paint_asset(draw, *natural, *fit, *tint, *mirrored, world, mask, out),
+        } => paint_asset(
+            draw, *natural, *fit, *tint, *recolor, *mirrored, world, mask, out,
+        ),
         Content::Spinner(spinner) => spinner.paint(world, out),
         Content::Progress(progress) => progress.paint(world, false, out),
         Content::Meter(meter) => meter.paint(world, false, out),
@@ -1269,14 +1274,17 @@ pub(crate) fn glyph_bounds(glyphs: &[viso_render::GlyphInstanceData], origin: Po
     glyphs.fold(first, Rect::union)
 }
 
-/// An asset of `natural` size placed into `world` by `fit`, a raster
-/// flipped left to right when `mirrored`.
+/// An asset of `natural` size placed into `world` by `fit`, colored by
+/// `tint`: a vector's paints, and a raster's when `recolor`, take its color,
+/// any other raster's texels are multiplied by it. A raster is flipped left
+/// to right when `mirrored`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_asset(
     draw: &AssetDraw,
     natural: Vec2,
     fit: AssetFit,
     tint: Option<Rgba>,
+    recolor: bool,
     mirrored: bool,
     world: Rect,
     mask: Option<RoundMask>,
@@ -1361,6 +1369,7 @@ pub(crate) fn paint_asset(
                 },
                 mask,
                 turn: 0.0,
+                recolor: recolor && tint.is_some(),
             }));
         }
         AssetDraw::Vector(scene, textures) => {
@@ -2778,6 +2787,7 @@ mod tests {
             AssetFit::Tile,
             None,
             false,
+            false,
             world,
             None,
             &mut out,
@@ -2814,6 +2824,7 @@ mod tests {
             AssetFit::Tile,
             None,
             false,
+            false,
             world,
             None,
             &mut out,
@@ -2840,7 +2851,9 @@ mod tests {
             let mut out = Vec::new();
             let draw = AssetDraw::Raster(TextureId::new(1));
             let natural = Vec2::new(20.0, 20.0);
-            paint_asset(&draw, natural, fit, None, mirrored, world, None, &mut out);
+            paint_asset(
+                &draw, natural, fit, None, false, mirrored, world, None, &mut out,
+            );
             match &out[..] {
                 [Primitive::Image(image)] => (image.rect, image.uv),
                 other => panic!("{other:?}"),
@@ -3058,6 +3071,78 @@ mod tests {
             "scaled by 4 to cover the 40x40 box, centered: x from -20"
         );
         assert!(matches!(out[layer + 2], Primitive::LayerEnd));
+    }
+
+    #[test]
+    fn a_tint_paints_a_rasterized_svg_in_its_color_and_multiplies_a_bitmap() {
+        use crate::asset::{AssetFit, AssetPayload};
+        use crate::background::FillLayer;
+        use crate::layout::Inset;
+        use std::sync::Arc;
+        use viso_render::TextureId;
+        use viso_render::asset::{RasterImage, ResourceId, ResourceRevision};
+
+        let (icon, photo) = (
+            ResourceId::of("icons/close.svg"),
+            ResourceId::of("images/photo.png"),
+        );
+        let mut store = NodeStore::new();
+        let mut nodes = Vec::new();
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(FlexStyle::default(), |cx| {
+                for _ in 0..4 {
+                    let leaf = cx.leaf(LeafStyle {
+                        size: Sizing::fixed(10.0, 10.0),
+                        style: BoxStyle::NONE,
+                    });
+                    nodes.push(leaf.id());
+                }
+            });
+            cx.root().unwrap()
+        };
+        let r1 = ResourceRevision(1);
+        for (id, recolor, texture) in [(icon, true, 1), (photo, false, 2)] {
+            let image = RasterImage {
+                recolor,
+                ..RasterImage::rgba8(2, 2, [0, 0, 0, 255].repeat(4))
+            };
+            store.provide_asset(id, r1, AssetPayload::Raster(Arc::new(image)));
+            assert_eq!(store.attach_texture(id, r1, TextureId::new(texture)), None);
+        }
+        store.set_asset(nodes[0], icon, AssetFit::Fill, Some(RED));
+        store.set_asset(nodes[1], icon, AssetFit::Fill, None);
+        store.set_asset(nodes[2], photo, AssetFit::Fill, Some(RED));
+        store.set_background_layers(
+            nodes[3],
+            vec![FillLayer::Image {
+                resource: icon,
+                fit: AssetFit::Fill,
+                opacity: 0.5,
+                inset: Inset::default(),
+            }],
+        );
+        store.layout(root, Rect::new(0.0, 0.0, 100.0, 100.0), &mut Vec::new());
+        let mut out = Vec::new();
+        paint_tree(&store, root, &mut out);
+        let drawn: Vec<(TextureId, Rgba, bool)> = out
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Image(d) => Some((d.texture, d.tint, d.recolor)),
+                _ => None,
+            })
+            .collect();
+        let half = Rgba { a: 0.5, ..WHITE };
+        assert_eq!(
+            drawn,
+            [
+                (TextureId::new(1), RED, true),
+                (TextureId::new(1), WHITE, false),
+                (TextureId::new(2), RED, false),
+                // A background only fades by its tint.
+                (TextureId::new(1), half, false),
+            ]
+        );
     }
 
     /// A scroll viewport over `n` rows, each a card with a leaf inside: the

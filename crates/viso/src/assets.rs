@@ -1252,6 +1252,77 @@ mod tests {
     }
 
     #[test]
+    fn a_tint_paints_an_svg_a_build_rasterized_in_its_color() {
+        use viso_gpu::TextureFormat;
+        use viso_render::{Rect, Rgba};
+        // A black square, converted as a build shipping SVGs as rasters
+        // converts it.
+        let square = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">\
+                       <rect width=\"8\" height=\"8\"/></svg>";
+        let plan = viso_image::convert::Plan {
+            sampler: viso_image::convert::Sampler::Cpu { rgb565: false },
+            quality: viso_image::convert::Quality::Lossless,
+            format: None,
+            surface: None,
+            effort: viso_image::codec::Effort::Fast,
+        };
+        let converted = plan.convert_asset(square, Some(1.0)).expect("converts");
+        let bytes: &'static [u8] =
+            Box::leak(viso_image::texture::write(&converted).into_boxed_slice());
+        let icon = ResourceId::of("icons/square.svg");
+        let mut store = NodeStore::new();
+        let leaf = BuildCx::new(&mut store)
+            .leaf(LeafStyle {
+                size: Sizing::fixed(8.0, 8.0),
+                style: BoxStyle::NONE,
+            })
+            .id();
+        store
+            .assets_mut()
+            .offer(icon, ResourceRevision::default(), AssetBytes::Static(bytes));
+        let tint = Rgba::new(0.0, 0.5, 1.0, 1.0);
+        store.set_asset(leaf, icon, AssetFit::Fill, Some(tint));
+        let mut backend = CpuRaster::new();
+        let renderer = Renderer::new(&mut backend, TextureFormat::Bgra8UnormSrgb);
+        let mut gpu = Gpu { backend, renderer };
+        let mut assets = Assets::default();
+        serve(&mut assets, &mut store, &mut gpu);
+        assert!(matches!(
+            store.content_payload(leaf),
+            Some(Content::Asset {
+                draw: AssetDraw::Raster(_),
+                recolor: true,
+                ..
+            })
+        ));
+
+        store.layout(leaf, Rect::new(0.0, 0.0, 8.0, 8.0), &mut Vec::new());
+        let mut prims = Vec::new();
+        viso_ui::paint_tree(&store, leaf, &mut prims);
+        let Gpu { backend, renderer } = &mut gpu;
+        renderer.set_surface_size([8.0, 8.0], 1.0);
+        renderer.upload(backend, &prims);
+        let target = backend.create_texture(&TextureDesc {
+            width: 8,
+            height: 8,
+            format: TextureFormat::Bgra8UnormSrgb,
+            render_target: true,
+            label: "tinted icon",
+        });
+        renderer.render_to_texture(backend, target, [1.0; 4], [8.0, 8.0]);
+        // Linear (0, 0.5, 1) as sRGB codes, blue first; multiplied, the
+        // square would stay black.
+        for bgra in backend.read_texture(target).as_chunks::<4>().0 {
+            assert!(
+                bgra.iter()
+                    .zip([255u8, 188, 0, 255])
+                    .all(|(&got, want)| got.abs_diff(want) <= 1),
+                "{bgra:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_new_revision_replaces_the_texture_and_a_bad_one_is_reported_once() {
         let photo = ResourceId::of("photo.jpg");
         let mut assets = Assets::default();

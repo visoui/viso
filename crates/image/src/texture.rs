@@ -10,7 +10,8 @@
 //! |---|---|---|
 //! | 0 | 4 | magic `VTX1` |
 //! | 4 | 1 | format ([`format_code`]) |
-//! | 5 | 3 | zero |
+//! | 5 | 1 | flags: [`RECOLOR`] |
+//! | 6 | 2 | zero |
 //! | 8 | 4 | width in texels, `u32` LE |
 //! | 12 | 4 | height in texels, `u32` LE |
 //! | 16 | 4 | natural width in pixels, `f32` LE |
@@ -42,6 +43,10 @@ pub const TEXEL_OFFSET: usize = 32;
 pub const TEXEL_ALIGN: usize = 8;
 
 const _: () = assert!(TEXEL_OFFSET.is_multiple_of(TEXEL_ALIGN));
+
+/// The flag a converted image sets when a tint recolors it
+/// ([`RasterImage::recolor`]): an SVG the build rasterized.
+pub const RECOLOR: u8 = 1;
 
 /// Whether `bytes` are a converted image (by their magic alone).
 pub fn is_texture(bytes: &[u8]) -> bool {
@@ -99,7 +104,8 @@ pub fn write(image: &RasterImage) -> Vec<u8> {
     assert_eq!(image.texels.len(), len, "texel bytes");
     let mut out = Vec::with_capacity(TEXEL_OFFSET + len);
     out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&[code, 0, 0, 0]);
+    let flags = if image.recolor { RECOLOR } else { 0 };
+    out.extend_from_slice(&[code, flags, 0, 0]);
     out.extend_from_slice(&image.width.to_le_bytes());
     out.extend_from_slice(&image.height.to_le_bytes());
     out.extend_from_slice(&image.natural[0].to_le_bytes());
@@ -115,10 +121,11 @@ pub fn write(image: &RasterImage) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// A header that is short, names an unknown format, holds non-zero reserved
-/// bytes, a size of no texels or past [`MAX_DIMENSION`], a block image that is
-/// not whole blocks, a natural size that is not finite and positive, or texel
-/// bytes that are not exactly the format's size for the image.
+/// A header that is short, names an unknown format, sets an unknown flag or
+/// holds non-zero reserved bytes, a size of no texels or past
+/// [`MAX_DIMENSION`], a block image that is not whole blocks, a natural size
+/// that is not finite and positive, or texel bytes that are not exactly the
+/// format's size for the image.
 pub fn read(bytes: &AssetBytes) -> Result<RasterImage, AssetError> {
     let fail = |why: &str| AssetError::Decode(format!("a converted image {why}"));
     let header = bytes
@@ -130,7 +137,10 @@ pub fn read(bytes: &AssetBytes) -> Result<RasterImage, AssetError> {
     let u32_at = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().expect("4 bytes"));
     let f32_at = |at: usize| f32::from_le_bytes(header[at..at + 4].try_into().expect("4 bytes"));
     let format = format_of(header[4]).ok_or_else(|| fail("names an unknown format"))?;
-    if header[5..8] != [0; 3] {
+    if header[5] & !RECOLOR != 0 {
+        return Err(fail("sets an unknown flag"));
+    }
+    if header[6..8] != [0; 2] {
         return Err(fail("has non-zero reserved bytes"));
     }
     let peak = match f32_at(28) {
@@ -161,6 +171,7 @@ pub fn read(bytes: &AssetBytes) -> Result<RasterImage, AssetError> {
         format,
         texels: Texels::slice(bytes.clone(), TEXEL_OFFSET, TEXEL_OFFSET + len),
         peak,
+        recolor: header[5] & RECOLOR != 0,
     })
 }
 
@@ -316,6 +327,7 @@ mod tests {
             format: TextureFormat::Bc1RgbaUnorm,
             texels: Texels::owned((0..8).collect()),
             peak: 1.0,
+            recolor: false,
         }
     }
 
@@ -366,6 +378,20 @@ mod tests {
     }
 
     #[test]
+    fn a_recolored_image_reads_back_recolored() {
+        let image = RasterImage {
+            recolor: true,
+            ..sample()
+        };
+        let bytes = write(&image);
+        assert_eq!(bytes[5], RECOLOR);
+        let back = read(&AssetBytes::Shared(Arc::from(bytes))).expect("reads");
+        assert!(back.recolor);
+        assert_eq!(back, image);
+        assert_eq!(write(&sample())[5], 0, "a bitmap sets no flag");
+    }
+
+    #[test]
     fn a_malformed_header_is_an_error() {
         let good = write(&sample());
         let read_with = |edit: &dyn Fn(&mut Vec<u8>)| {
@@ -376,6 +402,7 @@ mod tests {
         assert!(read_with(&|_| ()).is_ok());
         assert!(read_with(&|b| b.truncate(20)).is_err(), "short");
         assert!(read_with(&|b| b[4] = 99).is_err(), "unknown format");
+        assert!(read_with(&|b| b[5] = 2).is_err(), "unknown flag");
         assert!(read_with(&|b| b[6] = 1).is_err(), "reserved");
         assert!(read_with(&|b| b[8] = 5).is_err(), "not whole blocks");
         assert!(read_with(&|b| b[16..20].copy_from_slice(&f32::NAN.to_le_bytes())).is_err());

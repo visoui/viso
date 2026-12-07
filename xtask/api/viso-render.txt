@@ -2080,6 +2080,7 @@ pub struct Highlight :: pub width: f32
 pub struct History
 pub struct ImageDraw
 pub struct ImageDraw :: pub mask: Option<RoundMask>
+pub struct ImageDraw :: pub recolor: bool
 pub struct ImageDraw :: pub rect: Rect
 pub struct ImageDraw :: pub sampler: SamplerDesc
 pub struct ImageDraw :: pub texture: TextureId
@@ -2097,6 +2098,7 @@ pub struct ImageInstance :: pub mask_pos: [f32; 2]
 pub struct ImageInstance :: pub mask_radius: [f32; 4]
 pub struct ImageInstance :: pub mask_shape: f32
 pub struct ImageInstance :: pub mask_size: [f32; 2]
+pub struct ImageInstance :: pub recolor: f32
 pub struct ImageInstance :: pub rect_pos: [f32; 2]
 pub struct ImageInstance :: pub rect_size: [f32; 2]
 pub struct ImageInstance :: pub slot: f32

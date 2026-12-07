@@ -208,11 +208,13 @@ impl Plan {
             format,
             texels: Texels::owned(codec::encode(format, tw, th, texels, self.effort)),
             peak: 1.0,
+            recolor: false,
         }
     }
 
     /// The asset `bytes` hold — a PNG or JPEG, or an SVG drawn at `svg`
-    /// times its document size when given — converted.
+    /// times its document size when given, which a tint then recolors
+    /// ([`RasterImage::recolor`]) — converted.
     ///
     /// # Errors
     ///
@@ -227,7 +229,10 @@ impl Plan {
             let natural = [tree.size.0, tree.size.1];
             let [w, h] = natural.map(|v| ((v * scale).round() as u32).max(1));
             let texels = crate::vector::rasterize(&tree, w, h);
-            return Ok(self.convert(&texels, w, h, natural));
+            return Ok(RasterImage {
+                recolor: true,
+                ..self.convert(&texels, w, h, natural)
+            });
         }
         let image = crate::raster::decode_raster(bytes)?;
         // An image past sRGB keeps its half floats where the target shows
@@ -403,5 +408,27 @@ mod tests {
         assert_eq!(image.natural, [64.0, 32.0]);
         assert_eq!(image.format, TextureFormat::Rgb565Unorm);
         assert_eq!(image.texels.len(), 32 * 16 * 2);
+    }
+
+    #[test]
+    fn a_rasterized_svg_is_recolored_by_a_tint_and_a_bitmap_is_not() {
+        let plan = plan(Sampler::Cpu { rgb565: false }, Quality::Lossless);
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">\
+                    <rect width=\"4\" height=\"2\"/></svg>";
+        let icon = plan.convert_asset(svg, Some(2.0)).expect("converts");
+        assert!(icon.recolor);
+        assert_eq!((icon.width, icon.height), (8, 8));
+        let png = crate::snapshot::Image {
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        }
+        .to_png();
+        assert!(
+            !plan
+                .convert_asset(&png, Some(2.0))
+                .expect("converts")
+                .recolor
+        );
     }
 }

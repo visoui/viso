@@ -172,6 +172,7 @@ pub(crate) fn still(bytes: &[u8]) -> Result<RasterImage, AssetError> {
                 format: viso_gpu_abi::TextureFormat::Rgba16Float,
                 texels: crate::raster::Texels::owned(light),
                 peak,
+                recolor: false,
             }
         }
     };

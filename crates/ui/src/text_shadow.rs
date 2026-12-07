@@ -189,6 +189,7 @@ pub(crate) fn paint_text_shadows(
                         sampler: SamplerDesc::LINEAR_CLAMP,
                         mask: None,
                         turn: g.turn,
+                        recolor: false,
                     }));
                 }
             }

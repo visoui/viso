@@ -134,10 +134,16 @@ pub enum Content {
         /// The asset's natural size in pixels.
         natural: Vec2,
         fit: AssetFit,
-        /// Multiplies the asset's colors; `None` draws them as they are.
+        /// Colors the asset: a vector's paints, and a raster's where
+        /// `recolor` says, take its color, their alpha scaled by its; any
+        /// other raster's texels are multiplied by it. `None` draws them as
+        /// they are.
         tint: Option<Rgba>,
         /// Drawn flipped left to right: a camera facing the user.
         mirrored: bool,
+        /// Whether `tint` paints its raster in the tint's color rather than
+        /// multiplying it: an SVG the build rasterized.
+        recolor: bool,
     },
     /// The node's box painted by a brush program: the program in the store's
     /// [`ShaderSlots`](crate::shader::ShaderSlots) slot `program`, its

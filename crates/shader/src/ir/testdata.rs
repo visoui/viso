@@ -277,6 +277,7 @@ struct InstanceIn {
     float mask_shape;
     packed_float2 tone;
     float slot;
+    float recolor;
 };
 
 struct Uniforms {
@@ -303,6 +304,7 @@ struct VOut {
     float mask_shape [[flat]];      // the mask's corner shape
     float2 tone [[flat]];           // an HDR texture's peak and the light it rolls off into
     float slot [[flat]];            // the texture's entry in a texture table
+    float recolor [[flat]];         // 1 paints the image in the tint, 0 multiplies it
 };
 
 vertex VOut vertex_main(uint vid [[vertex_id]],
@@ -340,6 +342,7 @@ vertex VOut vertex_main(uint vid [[vertex_id]],
     out.mask_shape = inst.mask_shape;
     out.tone = float2(inst.tone);
     out.slot = inst.slot;
+    out.recolor = inst.recolor;
     return out;
 }
 
@@ -516,6 +519,10 @@ fragment float4 fragment_main(VOut in [[stage_in]],
         if (m > 0.0) {
             texel = float4(texel.rgb * (tone_curve(m, in.tone.x, in.tone.y) / m), texel.a);
         }
+    }
+    // A recolored image keeps only its coverage: the tint is its color.
+    if (in.recolor > 0.0) {
+        texel = float4(texel.a);
     }
     float4 t = float4(in.tint.rgb * in.tint.a, in.tint.a);
     // A rounded mask (a clip's composite, a rounded box's image) covers what lies

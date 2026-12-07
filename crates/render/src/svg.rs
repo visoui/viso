@@ -843,6 +843,7 @@ fn lower_image(
         },
         mask: None,
         turn,
+        recolor: false,
     });
     match clip {
         Some(region) => {
@@ -1760,12 +1761,11 @@ fn recolored(content: &mut [Primitive], color: Rgba) {
             }
             path.paint = PathPaint::default();
         } else if let Primitive::Image(draw) = prim {
-            // A tint scales the image's color: one in a single color keeps
-            // its alpha, its color only where it is white.
             draw.tint = Rgba {
                 a: color.a * draw.tint.a,
                 ..color
             };
+            draw.recolor = true;
         }
     }
 }
@@ -2234,6 +2234,7 @@ fn raster_filtered(
         },
         mask: None,
         turn: 0.0,
+        recolor: false,
     })])
 }
 

@@ -4175,6 +4175,7 @@ impl NodeStore {
             fit,
             tint,
             mirrored,
+            recolor: self.assets.recolors(resource),
         };
         if self.content_payload[self.arena.slot(id)].as_deref() == Some(&content) {
             return;
@@ -4306,6 +4307,7 @@ impl NodeStore {
     fn refresh_asset(&mut self, resource: ResourceId) {
         let (draw, [w, h]) = self.assets.resolve(resource);
         let natural = Vec2::new(w, h);
+        let recolors = self.assets.recolors(resource);
         let raster = match draw {
             AssetDraw::Raster(texture) => Some(texture),
             AssetDraw::Nothing | AssetDraw::Failed | AssetDraw::Vector(..) => None,
@@ -4326,12 +4328,13 @@ impl NodeStore {
                 resource: r,
                 draw: d,
                 natural: n,
+                recolor,
                 ..
             }) = self.content_payload[i].as_deref_mut()
             else {
                 continue;
             };
-            if *r != resource || (*d == draw && *n == natural) {
+            if *r != resource || (*d == draw && *n == natural && *recolor == recolors) {
                 continue;
             }
             let classes = if *n == natural {
@@ -4341,6 +4344,7 @@ impl NodeStore {
             };
             *d = draw.clone();
             *n = natural;
+            *recolor = recolors;
             if let Some(id) = self.arena.live_id(i as u32) {
                 self.mark_dirty(id, classes);
                 self.show_fallbacks(id, &draw);

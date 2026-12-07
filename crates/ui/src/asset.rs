@@ -253,7 +253,8 @@ pub(crate) struct AssetEntry {
 }
 
 /// A raster's texture, the revision it was uploaded from, that raster's size,
-/// its texels and the bytes the texture takes.
+/// its texels, the bytes the texture takes and whether a tint recolors it
+/// ([`RasterImage::recolor`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Resident {
     pub(crate) revision: ResourceRevision,
@@ -261,6 +262,7 @@ pub(crate) struct Resident {
     pub(crate) size: [f32; 2],
     pub(crate) texels: (u32, u32),
     pub(crate) bytes: u64,
+    pub(crate) recolor: bool,
 }
 
 /// A vector scene's raster textures, the revision they were uploaded from,
@@ -713,6 +715,16 @@ impl AssetTable {
         }
     }
 
+    /// Whether a tint paints the raster a node showing `id` draws now in the
+    /// tint's color rather than multiplying it: an SVG the build rasterized
+    /// ([`RasterImage::recolor`]).
+    pub(crate) fn recolors(&self, id: ResourceId) -> bool {
+        self.entries
+            .get(&id)
+            .and_then(|entry| entry.texture)
+            .is_some_and(|t| t.recolor)
+    }
+
     /// Stores `payload` as `id`'s at `revision`, dropping the bytes it was
     /// decoded from; `false` when the table already decoded one as new. The
     /// previous texture stays until the new payload's is attached, so the old
@@ -773,11 +785,12 @@ impl AssetTable {
         let Some(entry) = self.entries.get_mut(&id) else {
             return Err(texture);
         };
-        let (size, texels, bytes) = match &entry.payload {
+        let (size, texels, bytes, recolor) = match &entry.payload {
             Some((r, AssetPayload::Raster(image))) if *r == revision => (
                 image.size(),
                 (image.width, image.height),
                 image.texture_bytes(),
+                image.recolor,
             ),
             _ => return Err(texture),
         };
@@ -787,6 +800,7 @@ impl AssetTable {
             size,
             texels,
             bytes,
+            recolor,
         });
         self.texture_bytes += bytes;
         if let Some(old) = old {
@@ -914,6 +928,7 @@ impl AssetTable {
             size,
             texels,
             bytes,
+            recolor: false,
         });
         entry.failed = None;
         self.texture_bytes += bytes;

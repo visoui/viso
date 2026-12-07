@@ -36,7 +36,7 @@ pub const CONVERTED_ENV: &str = "VISO_IMAGES_CONVERTED";
 
 /// Bumped whenever a converter's output changes for the same input, so a
 /// cached result of an older one is never reused.
-const CONVERTER_VERSION: u32 = 3;
+const CONVERTER_VERSION: u32 = 4;
 
 /// What a build's conversion did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -465,6 +465,9 @@ mod tests {
             (image.width, image.height, image.natural),
             (16, 16, [8.0, 8.0])
         );
+        assert!(image.recolor, "a tint recolors a rasterized SVG");
+        let photo = viso_image::decode_raster(&fs::read(into.join("photo.jpg")).unwrap()).unwrap();
+        assert!(!photo.recolor, "and multiplies a bitmap");
 
         // Again: every result from the cache. Vector SVGs: the rasterized one
         // leaves the overlay, so the source embeds.

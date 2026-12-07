@@ -423,6 +423,7 @@ pub fn test_scene(texture: TextureId, glyphs: GlyphRunDraw) -> Vec<Primitive> {
             sampler: SamplerDesc::LINEAR_CLAMP,
             mask: None,
             turn: 0.0,
+            recolor: false,
         }),
         // A filled-and-stroked vector path in the lower-right: a closed
         // teardrop-ish outline that mixes a cubic and a quadratic Bézier (so the

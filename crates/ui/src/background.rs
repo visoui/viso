@@ -289,8 +289,9 @@ pub(crate) fn paint_layers(
                 }
                 let natural = Vec2::new(w, h);
                 match draw {
-                    // A raster fades by its tint; a vector's paths keep their
-                    // colors, so it fades as a layer.
+                    // A raster fades by its tint, multiplied whatever it was
+                    // drawn from; a vector's paths keep their colors, so it
+                    // fades as a layer.
                     AssetDraw::Raster(_) => {
                         let tint = Rgba {
                             r: 1.0,
@@ -303,6 +304,7 @@ pub(crate) fn paint_layers(
                             natural,
                             *fit,
                             Some(tint),
+                            false,
                             false,
                             world,
                             mask,
@@ -320,7 +322,7 @@ pub(crate) fn paint_layers(
                             out.push(Primitive::ClipCorners(radius));
                         }
                         crate::paint::paint_asset(
-                            &draw, natural, *fit, None, false, world, None, out,
+                            &draw, natural, *fit, None, false, false, world, None, out,
                         );
                         out.push(Primitive::LayerEnd);
                     }

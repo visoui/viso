@@ -200,6 +200,7 @@ fn data(width: u32, height: u32, texels: Vec<u8>) -> RasterImage {
         format: TextureFormat::Rgba8Data,
         texels: Texels::owned(texels),
         peak: 1.0,
+        recolor: false,
     }
 }
 

@@ -862,6 +862,7 @@ fn decode_image(
         format,
         texels,
         peak: 1.0,
+        recolor: false,
     };
     if !premultiplies
         && file.content == Ktx2Content::Texels(format)

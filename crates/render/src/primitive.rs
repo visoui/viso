@@ -1379,7 +1379,7 @@ impl Luminosity {
 }
 
 /// A textured image: sample a sub-rect of `texture` into a destination `rect`,
-/// modulated by `tint` (a = opacity).
+/// modulated by `tint` (a = opacity), or painted in it where `recolor` says.
 ///
 /// `uv` is in **normalized** texture coordinates (`0..1` over the full texture),
 /// so an atlas caller passes the sub-region occupied by its image; a whole-image
@@ -1410,6 +1410,10 @@ pub struct ImageDraw {
     /// down): a quarter turn `π/2` carries the rect's right edge to its
     /// bottom. `uv` stays fixed to the rect, so the texture turns with it.
     pub turn: f32,
+    /// Whether `tint` paints the image in its color, each texel's alpha
+    /// scaled by the tint's, rather than multiplying the texels: an icon
+    /// drawn in any color takes the tint's.
+    pub recolor: bool,
 }
 
 impl ImageDraw {
@@ -1434,6 +1438,7 @@ impl ImageDraw {
             sampler: SamplerDesc::LINEAR_CLAMP,
             mask: None,
             turn: 0.0,
+            recolor: false,
         }
     }
 
@@ -1446,6 +1451,7 @@ impl ImageDraw {
             uv_size: [self.uv.w, self.uv.h],
             color: [self.tint.r, self.tint.g, self.tint.b, self.tint.a],
             turn: turn_of(self.turn),
+            recolor: if self.recolor { 1.0 } else { 0.0 },
             ..ImageInstance::UNMASKED
         }
         .masked(self.mask)
@@ -1699,6 +1705,7 @@ impl ImageRect {
             sampler: self.sampler,
             mask: None,
             turn: 0.0,
+            recolor: false,
         }
     }
 }
@@ -1939,6 +1946,7 @@ impl TiledImage {
                 sampler: self.sampler,
                 mask: None,
                 turn: 0.0,
+                recolor: false,
             }];
         }
 
@@ -1983,6 +1991,7 @@ impl TiledImage {
                     sampler: self.sampler,
                     mask: None,
                     turn: 0.0,
+                    recolor: false,
                 });
             }
         }
@@ -3769,6 +3778,9 @@ pub struct ImageInstance {
     /// The texture's entry in the texture table the draw binds, where it
     /// binds one; unread by a draw that binds the texture itself.
     pub slot: f32,
+    /// `1` paints the image in `color`, each texel's alpha scaled by its
+    /// alpha; `0` multiplies the texels by it.
+    pub recolor: f32,
 }
 
 impl ImageInstance {
@@ -3797,6 +3809,7 @@ impl ImageInstance {
         mask_shape: 1.0,
         tone: [0.0; 2],
         slot: 0.0,
+        recolor: 0.0,
     };
 
     /// The axis-aligned box the draw covers, in points: its rect, or where it
@@ -7113,6 +7126,7 @@ mod tests {
             sampler: SamplerDesc::LINEAR_CLAMP,
             mask: None,
             turn: 0.0,
+            recolor: false,
         };
         let inst = img.to_instance();
         assert_eq!(inst.rect_pos, [10.0, 20.0]);

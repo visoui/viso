@@ -186,6 +186,21 @@ fn a_translucent_group_fades_its_image_and_a_shadow_follows_it() {
 }
 
 #[test]
+fn an_image_s_drop_shadow_is_the_shadow_s_color_whatever_the_image_s() {
+    let svg = document(
+        "<filter id=\"s\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\">\
+         <feDropShadow dx=\"20\" dy=\"20\" stdDeviation=\"0\" flood-color=\"#0f0\"/></filter>\
+         <image x=\"10\" y=\"10\" width=\"20\" height=\"20\" href=\"IMG\" filter=\"url(#s)\" style=\"image-rendering:pixelated\"/>",
+    );
+    let px = Kit::new().draw(&svg);
+    assert_eq!(at(&px, 15, 15), RED, "the image");
+    // Its shadow: the red and blue quarters' as green as the others'.
+    for (x, y) in [(35, 35), (45, 35), (35, 45), (45, 45)] {
+        assert_eq!(at(&px, x, y), GREEN, "the shadow at ({x}, {y})");
+    }
+}
+
+#[test]
 fn an_image_whose_texture_is_not_resident_is_left_out() {
     let svg = document(
         "<rect width=\"100\" height=\"100\" fill=\"#808080\"/><image x=\"0\" y=\"0\" width=\"50\" height=\"50\" href=\"IMG\"/>",

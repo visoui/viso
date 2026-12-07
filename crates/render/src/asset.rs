@@ -257,7 +257,8 @@ impl VectorScene {
     /// Its parts placed into `rect` as [`place_into`](Self::place_into)
     /// places them, its images sampling `textures`, one for each of its
     /// [`rasters`](Self::rasters) (an image whose texture is not there yet
-    /// is left out), and multiplied by `tint`.
+    /// is left out), and painted in `tint`'s color as its paths are, each
+    /// texel's alpha scaled by the tint's and the image's own.
     pub fn place_with(
         &self,
         rect: Rect,
@@ -349,13 +350,9 @@ impl VectorScene {
                             w: (x1 - x0).abs(),
                             h: (y1 - y0).abs(),
                         },
-                        tint: tint.map_or(t, |c| Rgba {
-                            r: t.r * c.r,
-                            g: t.g * c.g,
-                            b: t.b * c.b,
-                            a: t.a * c.a,
-                        }),
+                        tint: tint.map_or(t, |c| Rgba { a: t.a * c.a, ..c }),
                         texture,
+                        recolor: image.draw.recolor || tint.is_some(),
                         ..image.draw
                     }));
                 }
@@ -567,5 +564,37 @@ mod tests {
         // Orange and black alike take the tint's color, at its alpha.
         assert_eq!(placed[0].fill, Some(tint));
         assert_eq!(placed[0].stroke.unwrap().color, tint);
+    }
+
+    #[test]
+    fn a_tinted_vector_scene_paints_its_images_in_the_tint() {
+        let half = Rgba::new(1.0, 1.0, 1.0, 0.5);
+        let image = ImageDraw {
+            tint: half,
+            ..ImageDraw::new(Rect::new(0.0, 0.0, 5.0, 5.0), TextureId::new(0))
+        };
+        let scene = VectorScene::of_primitives(vec![Primitive::Image(image)], [10.0, 10.0]);
+        let placed = |tint| {
+            let mut out = Vec::new();
+            scene.place_with(
+                Rect::new(0.0, 0.0, 20.0, 20.0),
+                tint,
+                &[TextureId::new(7)],
+                &mut out,
+            );
+            match out.as_slice() {
+                [Primitive::Image(draw)] => *draw,
+                other => panic!("{other:?}"),
+            }
+        };
+        let tint = Rgba::new(0.0, 0.0, 1.0, 0.5);
+        let tinted = placed(Some(tint));
+        assert!(tinted.recolor);
+        assert_eq!(tinted.tint, Rgba::new(0.0, 0.0, 1.0, 0.25));
+        assert_eq!(tinted.texture, TextureId::new(7));
+        assert_eq!(tinted.rect, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let plain = placed(None);
+        assert!(!plain.recolor, "untinted, an image keeps its colors");
+        assert_eq!(plain.tint, half);
     }
 }

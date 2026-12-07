@@ -723,6 +723,7 @@ pub fn image_ir() -> ShaderIr {
         IrField::new("mask_shape", IrType::F32),
         IrField::new("tone", IrType::F32X2),
         IrField::new("slot", IrType::F32),
+        IrField::new("recolor", IrType::F32),
     ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
@@ -755,6 +756,12 @@ pub fn image_ir() -> ShaderIr {
             IrType::F32,
             " [[flat]]",
             "the texture's entry in a texture table",
+        ),
+        Varying::new(
+            "recolor",
+            IrType::F32,
+            " [[flat]]",
+            "1 paints the image in the tint, 0 multiplies it",
         ),
     ];
     ShaderIr {
@@ -5082,6 +5089,7 @@ out.mask_radius = float4(inst.mask_radius);
 out.mask_shape = inst.mask_shape;
 out.tone = float2(inst.tone);
 out.slot = inst.slot;
+out.recolor = inst.recolor;
 return out;";
 
 const IMAGE_HELPERS: &str = concat!(
@@ -5131,6 +5139,10 @@ if (in.tone.x > 0.0) {
     if (m > 0.0) {
         texel = float4(texel.rgb * (tone_curve(m, in.tone.x, in.tone.y) / m), texel.a);
     }
+}
+// A recolored image keeps only its coverage: the tint is its color.
+if (in.recolor > 0.0) {
+    texel = float4(texel.a);
 }
 float4 t = float4(in.tint.rgb * in.tint.a, in.tint.a);
 // A rounded mask (a clip's composite, a rounded box's image) covers what lies

@@ -197,6 +197,7 @@ fn every_shape_has_its_own_primitive() {
             sampler: SamplerDesc::LINEAR_CLAMP,
             mask: None,
             turn: 0.0,
+            recolor: false,
         }),
         // Text.
         Primitive::GlyphRun(GlyphRunDraw {

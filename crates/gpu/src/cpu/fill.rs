@@ -82,6 +82,7 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
             ("mask_shape", F1),
             ("tone", F2),
             ("slot", F1),
+            ("recolor", F1),
         ],
         BuiltinShader::GlyphRun | BuiltinShader::Mtsdf | BuiltinShader::GlyphCurves => &[
             RECT[0],
@@ -773,6 +774,7 @@ pub(super) fn draw(
             ];
             let (mask_pos, mask_size, radius, shape) = (i.f2(5), i.f2(6), i.f4(7), i.f1(9));
             let [peak, shown] = i.f2(10);
+            let recolor = i.f1(12) > 0.0;
             let masked = radius.iter().any(|&r| r > 0.0);
             let half = [mask_size[0] * 0.5, mask_size[1] * 0.5];
             let center = [mask_pos[0] + half[0], mask_pos[1] + half[1]];
@@ -810,6 +812,11 @@ pub(super) fn draw(
                     let straight = [t[0] / a, t[1] / a, t[2] / a];
                     let toned = viso_handle::hdr::tone_map(straight, peak, shown);
                     t = [toned[0] * a, toned[1] * a, toned[2] * a, t[3]];
+                }
+                // A recolored image keeps only its coverage: the tint is
+                // its color.
+                if recolor {
+                    t = [t[3]; 4];
                 }
                 std::array::from_fn(|c| t[c] * tint[c] * cov)
             });

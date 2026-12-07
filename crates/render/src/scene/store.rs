@@ -1026,7 +1026,7 @@ impl ImageStore {
     /// appending on cold growth. `rect_pos`/`mask_pos` → transform;
     /// `rect_size`/`uv_pos`/`uv_size`/`mask_size`/`mask_radius`/`mask_shape`/`turn` →
     /// geometry;
-    /// `color` (tint) and `tone` → paint; `texture`/`sampler` →
+    /// `color` (tint), `tone` and `recolor` → paint; `texture`/`sampler` →
     /// resource (a sampler change rebinds the bind group, like a texture swap).
     pub fn ingest(
         &mut self,
@@ -1064,7 +1064,9 @@ impl ImageStore {
                 || pi.mask_radius.moved(&instance.mask_radius)
                 || pi.mask_shape.to_bits() != instance.mask_shape.to_bits()
                 || pi.turn.moved(&instance.turn),
-            paint: pi.color.moved(&instance.color) || pi.tone.moved(&instance.tone),
+            paint: pi.color.moved(&instance.color)
+                || pi.tone.moved(&instance.tone)
+                || pi.recolor.moved(&instance.recolor),
             resource: entry.source() != source,
             appended: false,
         };
@@ -3153,5 +3155,24 @@ mod tests {
         store.resolve(&[rect(0.0, 0.0, 10.0, 10.0)], None, 1);
         assert!(store.finish_frame(), "one chain went unvisited → trimmed");
         assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn an_image_that_starts_to_recolor_is_repainted() {
+        let source = ImageSource {
+            texture: viso_gpu::TextureId::new(1),
+            sampler: Default::default(),
+            revision: 0,
+        };
+        let mut store = ImageStore::default();
+        store.begin_frame();
+        let (id, _) = store.ingest(ImageInstance::UNMASKED, source);
+        let recolored = ImageInstance {
+            recolor: 1.0,
+            ..ImageInstance::UNMASKED
+        };
+        let dirty = store.set(id, recolored, source);
+        assert!(dirty.paint && !dirty.geometry && !dirty.transform && !dirty.resource);
+        assert_eq!(store.get(id).unwrap().instance.recolor, 1.0);
     }
 }

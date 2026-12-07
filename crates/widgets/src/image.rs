@@ -241,7 +241,8 @@ impl Image {
     }
 
     /// Set the tint the texture is modulated by (defaults to white — drawn
-    /// unmodulated).
+    /// unmodulated). An SVG asset is painted in it instead, each pixel
+    /// keeping its alpha: its paths, or the image a build rasterized it to.
     pub fn tint(mut self, tint: Rgba) -> Self {
         self.style.tint = tint;
         self

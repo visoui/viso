@@ -107,6 +107,7 @@ impl HdrImage {
             format: TextureFormat::Rgba16Float,
             texels: Texels::owned(bytes),
             peak,
+            recolor: false,
         }
     }
 
