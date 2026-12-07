@@ -7,6 +7,8 @@ pub use android::ImageReader;
 #[cfg(target_vendor = "apple")]
 mod apple;
 mod camera;
+mod live;
+pub use live::{LiveId, provide_live, withdraw_live};
 #[cfg(any(
     target_os = "linux",
     target_os = "freebsd",
@@ -110,6 +112,10 @@ pub enum VideoSource {
     Static(&'static [u8]),
     /// A camera, played live: what it captures, while it plays.
     Camera(CameraRequest),
+    /// Live pictures an extension provides under this name
+    /// ([`provide_live`]): waited for until they are, the newer played
+    /// where they are provided again.
+    Live(String),
 }
 
 /// What a player knows of its video once it is ready.
@@ -547,6 +553,7 @@ impl VideoPlayer {
                     .ok_or(VideoError::Unsupported)?
                     .open(request)?,
             ),
+            VideoSource::Live(name) => Playing::Live(Box::new(live::Named::new(name))),
             _ => Playing::Video(Box::new(imp::Player::open(source)?)),
         };
         Ok(VideoPlayer { imp })

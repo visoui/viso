@@ -554,7 +554,7 @@ impl Player {
             VideoSource::Url(url) => (url.clone(), None),
             VideoSource::Bytes(bytes) => spill(bytes)?,
             VideoSource::Static(bytes) => spill(bytes)?,
-            VideoSource::Camera(_) => return Err(VideoError::Unsupported),
+            VideoSource::Camera(_) | VideoSource::Live(_) => return Err(VideoError::Unsupported),
         };
         let uri = CString::new(uri).map_err(|_| VideoError::Open("a NUL in the URL".to_owned()))?;
         // SAFETY: GStreamer calls on objects made here; each property is

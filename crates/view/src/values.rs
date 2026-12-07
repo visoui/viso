@@ -1654,6 +1654,7 @@ pub(crate) fn video(d: &mut Delivery<'_, '_>) {
     let store = &mut *d.cx.store;
     let source = match url.as_str().filter(|url| !url.is_empty()) {
         Some(url) if url.contains("://") => Some(VideoSource::url(url)),
+        Some(url) if let Some(name) = url.strip_prefix("live:") => Some(VideoSource::live(name)),
         Some(path) => Some(VideoSource::file(path)),
         None => resource(value)
             .and_then(|resource| d.host.asset_bytes(resource))

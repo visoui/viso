@@ -668,7 +668,7 @@ impl Movie {
             VideoSource::Url(url) => (Some(url.clone()), None, None),
             VideoSource::Bytes(bytes) => (None, Some(&bytes[..]), Some(bytes.clone())),
             VideoSource::Static(bytes) => (None, Some(*bytes), None),
-            VideoSource::Camera(_) => return Err(VideoError::Unsupported),
+            VideoSource::Camera(_) | VideoSource::Live(_) => return Err(VideoError::Unsupported),
         };
         let (tell, reports) = mpsc::channel();
         let mailbox = Box::into_raw(Box::new(tell));

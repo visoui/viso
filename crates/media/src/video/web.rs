@@ -277,7 +277,7 @@ impl Player {
             VideoSource::Url(url) => (Some(url.clone()), None),
             VideoSource::Bytes(bytes) => blob_url(bytes)?,
             VideoSource::Static(bytes) => blob_url(bytes)?,
-            VideoSource::Camera(_) => return Err(VideoError::Unsupported),
+            VideoSource::Camera(_) | VideoSource::Live(_) => return Err(VideoError::Unsupported),
         };
         Player::with(src, blob, None)
     }

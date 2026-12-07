@@ -27,9 +27,9 @@ mod video;
 ))]
 pub use video::gstreamer_live;
 pub use video::{
-    CameraChoice, CameraFacing, CameraInfo, CameraProvider, CameraRequest, Frame, LiveSource,
-    PixelLayout, VideoError, VideoEvent, VideoInfo, VideoPlayer, VideoSource, cameras,
-    provide_cameras,
+    CameraChoice, CameraFacing, CameraInfo, CameraProvider, CameraRequest, Frame, LiveId,
+    LiveSource, PixelLayout, VideoError, VideoEvent, VideoInfo, VideoPlayer, VideoSource, cameras,
+    provide_cameras, provide_live, withdraw_live,
 };
 #[cfg(target_os = "android")]
 pub use video::{ImageReader, attach_android};

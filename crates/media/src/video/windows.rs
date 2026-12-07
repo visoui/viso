@@ -221,7 +221,7 @@ impl Player {
             VideoSource::Url(url) => (url.clone(), None),
             VideoSource::Bytes(bytes) => spill(bytes)?,
             VideoSource::Static(bytes) => spill(bytes)?,
-            VideoSource::Camera(_) => return Err(VideoError::Unsupported),
+            VideoSource::Camera(_) | VideoSource::Live(_) => return Err(VideoError::Unsupported),
         };
         let (asks, asked) = mpsc::channel();
         let (tell, events) = mpsc::channel();

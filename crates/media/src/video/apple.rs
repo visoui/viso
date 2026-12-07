@@ -156,7 +156,7 @@ impl Movie {
             }
             VideoSource::Bytes(bytes) => spill(bytes)?,
             VideoSource::Static(bytes) => spill(bytes)?,
-            VideoSource::Camera(_) => return Err(VideoError::Unsupported),
+            VideoSource::Camera(_) | VideoSource::Live(_) => return Err(VideoError::Unsupported),
         };
         // SAFETY: each call is made on the main thread with live objects,
         // as AVFoundation documents them; the dictionary's keys are the

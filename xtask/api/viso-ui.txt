@@ -1346,6 +1346,7 @@ impl VideoControls :: pub fn video(&self) -> NodeId
 impl VideoEntry :: pub fn mirrored(&self) -> bool
 impl VideoSource :: pub fn bytes(bytes: impl Into<Arc<[u8]>>) -> VideoSource
 impl VideoSource :: pub fn file(path: impl Into<PathBuf>) -> VideoSource
+impl VideoSource :: pub fn live(name: impl Into<Arc<str>>) -> VideoSource
 impl VideoSource :: pub fn same(&self, other: &VideoSource) -> bool
 impl VideoSource :: pub fn url(url: impl Into<String>) -> VideoSource
 impl VideoTable :: pub fn get(&self, node: NodeId) -> Option<&VideoEntry>
@@ -2277,6 +2278,7 @@ pub enum VideoSource
 pub enum VideoSource :: Bytes(AssetBytes)
 pub enum VideoSource :: Camera(Camera)
 pub enum VideoSource :: File(Arc<Path>)
+pub enum VideoSource :: Live(Arc<str>)
 pub enum VideoSource :: Url(Arc<str>)
 pub enum ViewerMove
 pub enum ViewerMove :: Pan(Vec2)

@@ -717,6 +717,7 @@ fn media_source(source: &VideoSource) -> viso_media::VideoSource {
             height: camera.height,
             frame_rate: camera.frame_rate,
         }),
+        VideoSource::Live(name) => viso_media::VideoSource::Live(name.to_string()),
     }
 }
 
@@ -998,6 +999,16 @@ mod tests {
         assert_eq!(status.duration, None);
         assert!(mirrored(&win));
         assert_eq!(win.texel(), [255, 0, 0]);
+    }
+
+    #[test]
+    fn a_live_name_opens_the_source_provided_under_it() {
+        let mut win = Window::new(VideoSource::live("peer"));
+        win.step(SCREEN);
+        assert_eq!(
+            opened(0).borrow().source,
+            format!("{:?}", viso_media::VideoSource::Live("peer".into()))
+        );
     }
 
     #[test]

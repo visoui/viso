@@ -41,6 +41,10 @@ pub enum VideoSource {
     Bytes(AssetBytes),
     /// What a camera captures, live.
     Camera(Camera),
+    /// Live pictures an extension provides under this name: a call's
+    /// track, a shared screen. Waited for until they are; played anew
+    /// where they are provided again.
+    Live(Arc<str>),
 }
 
 /// Which way a camera faces.
@@ -161,9 +165,14 @@ impl VideoSource {
         VideoSource::Bytes(AssetBytes::Shared(bytes.into()))
     }
 
+    /// The live pictures an extension provides under `name`.
+    pub fn live(name: impl Into<Arc<str>>) -> VideoSource {
+        VideoSource::Live(name.into())
+    }
+
     /// Whether it plays the same video as `other`: the same path or URL, the
-    /// same bytes — the same buffer at once, else byte for byte — or the
-    /// same camera asked the same of.
+    /// same bytes — the same buffer at once, else byte for byte — the
+    /// same camera asked the same of, or the same live name.
     pub fn same(&self, other: &VideoSource) -> bool {
         match (self, other) {
             (VideoSource::File(a), VideoSource::File(b)) => a == b,
@@ -172,6 +181,7 @@ impl VideoSource {
                 (a.as_ptr() == b.as_ptr() && a.len() == b.len()) || **a == **b
             }
             (VideoSource::Camera(a), VideoSource::Camera(b)) => a == b,
+            (VideoSource::Live(a), VideoSource::Live(b)) => a == b,
             _ => false,
         }
     }
