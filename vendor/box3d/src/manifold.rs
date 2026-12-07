@@ -8,6 +8,7 @@ use crate::math_functions::{
     abs_float, cross, dot, length, length_squared, mul_add, mul_sv, neg, normalize, sub, Plane, Vec3,
 };
 use crate::math_internal::plane_separation;
+use crate::stack_vec::StackVec;
 use crate::types::{FeaturePair, HullData};
 
 pub const MAX_CLIP_POINTS: usize = 64;
@@ -203,22 +204,20 @@ pub fn validate_polygon(polygon: &[ClipVertex], count: i32) -> bool {
     true
 }
 
-pub fn clip_polygon(out: &mut [ClipVertex], polygon: &[ClipVertex], count: i32, clip_plane: Plane, edge: i32, ref_plane: Plane) -> i32 {
-    b3_assert!(count >= 3);
+pub(crate) fn clip_polygon<const N: usize>(out: &mut StackVec<ClipVertex, N>, polygon: &[ClipVertex], clip_plane: Plane, edge: i32, ref_plane: Plane) {
+    b3_assert!(polygon.len() >= 3);
 
-    let mut vertex1 = polygon[count as usize - 1];
+    out.clear();
+    let mut vertex1 = polygon[polygon.len() - 1];
     let mut distance1 = plane_separation(clip_plane, vertex1.position);
-    let mut out_count: i32 = 0;
 
-    for index in 0..count {
-        let vertex2 = polygon[index as usize];
+    for &vertex2 in polygon {
         let distance2 = plane_separation(clip_plane, vertex2.position);
 
         // Clip edge against plane (Sutherland-Hodgman clipping)
         if distance1 <= 0.0 && distance2 <= 0.0 {
             // Both vertices are behind the plane - keep vertex2
-            out[out_count as usize] = vertex2;
-            out_count += 1;
+            out.push(vertex2);
         } else if distance1 <= 0.0 && distance2 > 0.0 {
             // Vertex1 is behind of the plane, vertex2 is in front -> intersection point
             let fraction = distance1 / (distance1 - distance2);
@@ -231,8 +230,7 @@ pub fn clip_polygon(out: &mut [ClipVertex], polygon: &[ClipVertex], count: i32, 
             vertex.pair = vertex2.pair;
             vertex.pair.owner2 = FeatureOwner::ShapeA as u8;
             vertex.pair.index2 = edge as u8;
-            out[out_count as usize] = vertex;
-            out_count += 1;
+            out.push(vertex);
         } else if distance2 <= 0.0 && distance1 > 0.0 {
             // Vertex1 is in front, vertex2 is behind of the plane, -> intersection point
             let fraction = distance1 / (distance1 - distance2);
@@ -245,12 +243,10 @@ pub fn clip_polygon(out: &mut [ClipVertex], polygon: &[ClipVertex], count: i32, 
             vertex.pair = vertex1.pair;
             vertex.pair.owner1 = FeatureOwner::ShapeA as u8;
             vertex.pair.index1 = edge as u8;
-            out[out_count as usize] = vertex;
-            out_count += 1;
+            out.push(vertex);
 
             // And also keep vertex2
-            out[out_count as usize] = vertex2;
-            out_count += 1;
+            out.push(vertex2);
         }
 
         // Keep vertex2 as starting vertex for next edge
@@ -258,7 +254,5 @@ pub fn clip_polygon(out: &mut [ClipVertex], polygon: &[ClipVertex], count: i32, 
         distance1 = distance2;
     }
 
-    b3_validate!(validate_polygon(out, out_count));
-
-    out_count
+    b3_validate!(validate_polygon(out.as_slice(), out.len() as i32));
 }

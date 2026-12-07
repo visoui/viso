@@ -23,6 +23,7 @@ pub mod arena_allocator;
 pub mod bitset;
 pub mod container;
 pub(crate) mod reuse;
+pub(crate) mod stack_vec;
 pub mod ctz;
 pub mod id_pool;
 pub mod table;

@@ -16,7 +16,7 @@ use crate::manifold::{
 use crate::math_functions::{
     abs_float, add, cross, distance as vec_distance, distance_squared, dot, get_length_and_normalize, inv_mul_quat, invert_transform,
     inv_rotate_vector, inv_transform_point, length_squared, lerp, line_distance,
-    make_matrix_from_quat, max_float, min_float, min_int, mul_add, mul_mv, mul_sub, mul_sv, neg,
+    make_matrix_from_quat, max_float, min_float, mul_add, mul_mv, mul_sub, mul_sv, neg,
     normalize, point_to_segment_distance, rotate_vector, segment_distance, sub, transform_point,
     Plane, Transform, Vec3,
 };
@@ -24,6 +24,7 @@ use crate::math_internal::{
     arbitrary_perp, is_within_segments, make_plane_from_normal_and_point, plane_separation,
     transform_plane,
 };
+use crate::stack_vec::StackVec;
 use crate::types::{
     Capsule, DistanceInput, HullData, LocalManifold, LocalManifoldPoint, SATCache,
     SeparatingFeature, ShapeProxy, SimplexCache, Sphere,
@@ -272,6 +273,80 @@ fn query_edge_direction_hull_and_capsule(hull: &HullData, capsule: &Capsule, cap
     }
 }
 
+/// PORT EXTENSION: one of hull A's edges in A's frame: the twin's origin and the edge vector.
+#[derive(Clone, Copy)]
+struct EdgePair {
+    q: Vec3,
+    e: Vec3,
+}
+
+/// PORT EXTENSION: four of hull A's edges lane by lane, as the Gauss map test reads them:
+/// the edge vector and the normals of the faces on either side. Lanes past the hull's last
+/// edge are zero, which never pass the test.
+#[derive(Clone, Copy)]
+struct EdgeLanes {
+    e: [[f32; 4]; 3],
+    u: [[f32; 4]; 3],
+    v: [[f32; 4]; 3],
+}
+
+/// Twin pairs a hull can have: its half-edge indices are `u8`.
+const MAX_EDGE_PAIRS: usize = 128;
+
+/// One bit per lane of `a`: whether that edge and edge B (in frame A, with face normals
+/// `u_b` and `v_b`) build a face of the Minkowski sum.
+#[cfg(all(target_arch = "aarch64", not(feature = "disable-simd")))]
+#[inline(always)]
+fn minkowski_lanes(a: &EdgeLanes, u_b: Vec3, v_b: Vec3, e_b: Vec3) -> u32 {
+    use core::arch::aarch64::*;
+
+    /// `dot(s, lanes)` rounded as `dot` rounds it: z·z + (y·y + x·x), each sum fused.
+    #[inline(always)]
+    fn dot_lanes(s: Vec3, lanes: &[[f32; 4]; 3]) -> float32x4_t {
+        // SAFETY: NEON is part of the aarch64 baseline; each load reads one `[f32; 4]`.
+        unsafe {
+            let x = vmulq_f32(vdupq_n_f32(s.x), vld1q_f32(lanes[0].as_ptr()));
+            let y = vfmaq_f32(x, vdupq_n_f32(s.y), vld1q_f32(lanes[1].as_ptr()));
+            vfmaq_f32(y, vdupq_n_f32(s.z), vld1q_f32(lanes[2].as_ptr()))
+        }
+    }
+
+    const LANE_BITS: [u32; 4] = [1, 2, 4, 8];
+    let cba = dot_lanes(u_b, &a.e);
+    let dba = dot_lanes(v_b, &a.e);
+    // SAFETY: NEON is part of the aarch64 baseline; the load reads `LANE_BITS`.
+    unsafe {
+        let adc = vnegq_f32(dot_lanes(e_b, &a.u));
+        let bdc = vnegq_f32(dot_lanes(e_b, &a.v));
+        let zero = vdupq_n_f32(0.0);
+        let mask = vandq_u32(
+            vandq_u32(vcltq_f32(vmulq_f32(cba, dba), zero), vcltq_f32(vmulq_f32(adc, bdc), zero)),
+            vcgtq_f32(vmulq_f32(cba, bdc), zero),
+        );
+        vaddvq_u32(vandq_u32(mask, vld1q_u32(LANE_BITS.as_ptr())))
+    }
+}
+
+/// One bit per lane of `a`: whether that edge and edge B (in frame A, with face normals
+/// `u_b` and `v_b`) build a face of the Minkowski sum.
+#[cfg(not(all(target_arch = "aarch64", not(feature = "disable-simd"))))]
+#[inline(always)]
+fn minkowski_lanes(a: &EdgeLanes, u_b: Vec3, v_b: Vec3, e_b: Vec3) -> u32 {
+    let lane = |m: &[[f32; 4]; 3], i: usize| Vec3 { x: m[0][i], y: m[1][i], z: m[2][i] };
+    let mut bits = 0;
+    for i in 0..4 {
+        let e_a = lane(&a.e, i);
+        let cba = dot(u_b, e_a);
+        let dba = dot(v_b, e_a);
+        let adc = -dot(lane(&a.u, i), e_b);
+        let bdc = -dot(lane(&a.v, i), e_b);
+        if cba * dba < 0.0 && adc * bdc < 0.0 && cba * bdc > 0.0 {
+            bits |= 1 << i;
+        }
+    }
+    bits
+}
+
 fn query_edge_directions(hull_a: &HullData, hull_b: &HullData, transform_b_to_a: Transform) -> EdgeQuery {
     // Find axis of minimum penetration
     let mut max_separation = -f32::MAX;
@@ -285,8 +360,41 @@ fn query_edge_directions(hull_a: &HullData, hull_b: &HullData, transform_b_to_a:
     let points_b = &hull_b.points;
     let planes_b = &hull_b.planes;
 
+    // PORT EXTENSION: A's edges do not depend on B, so they are read once into packed
+    // tables instead of through the topology once per edge of B, and tested four at a
+    // time. Same values; hits are taken in edge order, so the same edge wins.
+    let mut pairs = StackVec::<EdgePair, MAX_EDGE_PAIRS>::new();
+    let mut lanes = StackVec::<EdgeLanes, { MAX_EDGE_PAIRS / 4 }>::new();
+    let mut index_a: i32 = 0;
+    while index_a < hull_a.edge_count() {
+        let edge_a = *hull_at(edges_a, index_a as usize);
+        let twin_a = *hull_at(edges_a, index_a as usize + 1);
+        b3_assert!(edge_a.twin as i32 == index_a + 1 && twin_a.twin as i32 == index_a);
+
+        let q_a = *hull_at(points_a, twin_a.origin as usize);
+        let e_a = sub(q_a, *hull_at(points_a, edge_a.origin as usize));
+        let u_a = hull_at(planes_a, edge_a.face as usize).normal;
+        let v_a = hull_at(planes_a, twin_a.face as usize).normal;
+
+        let lane = pairs.len() % 4;
+        if lane == 0 {
+            lanes.push(EdgeLanes { e: [[0.0; 4]; 3], u: [[0.0; 4]; 3], v: [[0.0; 4]; 3] });
+        }
+        let block = lanes.as_mut_slice().last_mut().unwrap();
+        for (axis, (e, (u, v))) in [e_a.x, e_a.y, e_a.z].into_iter().zip([u_a.x, u_a.y, u_a.z].into_iter().zip([v_a.x, v_a.y, v_a.z])).enumerate() {
+            block.e[axis][lane] = e;
+            block.u[axis][lane] = u;
+            block.v[axis][lane] = v;
+        }
+        pairs.push(EdgePair { q: q_a, e: e_a });
+
+        index_a += 2;
+    }
+
     // Work in frame A
     let matrix = make_matrix_from_quat(transform_b_to_a.q);
+    let center_a = hull_a.center;
+    let center_b = transform_point(transform_b_to_a, hull_b.center);
 
     // Arranged to minimize transform operations
     let mut index_b: i32 = 0;
@@ -302,44 +410,25 @@ fn query_edge_directions(hull_a: &HullData, hull_b: &HullData, transform_b_to_a:
         let u_b = mul_mv(matrix, hull_at(planes_b, edge_b.face as usize).normal);
         let v_b = mul_mv(matrix, hull_at(planes_b, twin_b.face as usize).normal);
 
-        let mut index_a: i32 = 0;
-        while index_a < hull_a.edge_count() {
-            let edge_a = *hull_at(edges_a, index_a as usize);
-            let twin_a = *hull_at(edges_a, index_a as usize + 1);
-            b3_assert!(edge_a.twin as i32 == index_a + 1 && twin_a.twin as i32 == index_a);
+        for (block_index, block) in lanes.as_slice().iter().enumerate() {
+            // Two edges build a face on the Minkowski sum if the associated arcs AB and CD
+            // intersect on the Gauss map. The associated arcs are defined by the adjacent
+            // face normals of each edge.
+            let mut hits = minkowski_lanes(block, u_b, v_b, e_b);
+            while hits != 0 {
+                let pair_index = 4 * block_index + hits.trailing_zeros() as usize;
+                hits &= hits - 1;
 
-            let q_a = *hull_at(points_a, twin_a.origin as usize);
-            let e_a = sub(q_a, *hull_at(points_a, edge_a.origin as usize));
-            let u_a = hull_at(planes_a, edge_a.face as usize).normal;
-            let v_a = hull_at(planes_a, twin_a.face as usize).normal;
-
-            let is_minkowski;
-            {
-                // Two edges build a face on the Minkowski sum if the associated arcs AB and CD
-                // intersect on the Gauss map. The associated arcs are defined by the adjacent
-                // face normals of each edge.
-                let cba = dot(u_b, e_a);
-                let dba = dot(v_b, e_a);
-                let adc = -dot(u_a, e_b);
-                let bdc = -dot(v_a, e_b);
-
-                is_minkowski = cba * dba < 0.0 && adc * bdc < 0.0 && cba * bdc > 0.0;
-            }
-
-            if is_minkowski {
-                let center_a = hull_a.center;
-                let center_b = transform_point(transform_b_to_a, hull_b.center);
-                let separation = edge_edge_separation(q_a, e_a, center_a, q_b, e_b, center_b);
+                let a = pairs.as_slice()[pair_index];
+                let separation = edge_edge_separation(a.q, a.e, center_a, q_b, e_b, center_b);
 
                 if separation > max_separation {
                     // Continues to find the maximum separating axis
                     max_separation = separation;
-                    max_index_a = index_a;
+                    max_index_a = 2 * pair_index as i32;
                     max_index_b = index_b;
                 }
             }
-
-            index_a += 2;
         }
 
         index_b += 2;
@@ -1068,7 +1157,7 @@ pub fn collide_hull_and_capsule(manifold: &mut LocalManifold, capacity: i32, hul
     }
 }
 
-fn build_polygon(out: &mut [ClipVertex], transform: Transform, hull: &HullData, inc_face: i32, ref_plane: Plane) -> i32 {
+fn build_polygon(out: &mut StackVec<ClipVertex, MAX_CLIP_POINTS>, transform: Transform, hull: &HullData, inc_face: i32, ref_plane: Plane) {
     let faces = &hull.faces;
     let edges = &hull.edges;
     let points = &hull.points;
@@ -1076,8 +1165,6 @@ fn build_polygon(out: &mut [ClipVertex], transform: Transform, hull: &HullData, 
     let face = *hull_at(faces, inc_face as usize);
     let mut edge_index = face.edge as i32;
     b3_assert!(hull_at(edges, edge_index as usize).face as i32 == inc_face);
-
-    let mut out_count: i32 = 0;
 
     let matrix = make_matrix_from_quat(transform.q);
 
@@ -1092,19 +1179,16 @@ fn build_polygon(out: &mut [ClipVertex], transform: Transform, hull: &HullData, 
         vertex.separation = plane_separation(ref_plane, vertex.position);
         vertex.pair = make_feature_pair(FeatureOwner::ShapeB, edge_index, FeatureOwner::ShapeB, next_edge_index);
 
-        out[out_count as usize] = vertex;
-        out_count += 1;
+        out.push(vertex);
 
         edge_index = next_edge_index;
 
-        if !(edge_index != face.edge as i32 && out_count < MAX_CLIP_POINTS as i32) {
+        if !(edge_index != face.edge as i32 && out.len() < MAX_CLIP_POINTS) {
             break;
         }
     }
 
-    b3_validate!(validate_polygon(out, out_count));
-
-    out_count
+    b3_validate!(validate_polygon(out.as_slice(), out.len() as i32));
 }
 
 fn build_face_a_contact(manifold: &mut LocalManifold, capacity: i32, hull_a: &HullData, hull_b: &HullData, transform_b_to_a: Transform, query: FaceQuery, cache: &mut SATCache) -> bool {
@@ -1122,13 +1206,13 @@ fn build_face_a_contact(manifold: &mut LocalManifold, capacity: i32, hull_a: &Hu
     let inc_face = find_incident_face(hull_b, ref_normal_in_b, query.vertex_index);
 
     // Build clip polygon from incident face in frame A
-    let mut buffer1 = [ClipVertex::default(); MAX_CLIP_POINTS];
-    let mut buffer2 = [ClipVertex::default(); MAX_CLIP_POINTS];
-    let mut point_count = build_polygon(&mut buffer1, transform_b_to_a, hull_b, inc_face, ref_plane);
+    let mut buffer1 = StackVec::<ClipVertex, MAX_CLIP_POINTS>::new();
+    let mut buffer2 = StackVec::<ClipVertex, MAX_CLIP_POINTS>::new();
+    build_polygon(&mut buffer1, transform_b_to_a, hull_b, inc_face, ref_plane);
 
     // Clip incident face against side planes of reference face
-    let mut input: &mut [ClipVertex] = &mut buffer1;
-    let mut output: &mut [ClipVertex] = &mut buffer2;
+    let mut input = &mut buffer1;
+    let mut output = &mut buffer2;
 
     let face = *hull_at(faces_a, ref_face as usize);
     let mut edge_index = face.edge as i32;
@@ -1144,12 +1228,11 @@ fn build_face_a_contact(manifold: &mut LocalManifold, capacity: i32, hull_a: &Hu
 
         let clip_plane = make_plane_from_normal_and_point(binormal, vertex1);
 
-        point_count = clip_polygon(output, input, point_count, clip_plane, edge_index, ref_plane);
-        b3_assert!(point_count <= MAX_CLIP_POINTS as i32);
+        clip_polygon(output, input.as_slice(), clip_plane, edge_index, ref_plane);
 
         std::mem::swap(&mut output, &mut input);
 
-        if point_count < 3 {
+        if input.len() < 3 {
             *cache = SATCache::default();
             return false;
         }
@@ -1160,17 +1243,12 @@ fn build_face_a_contact(manifold: &mut LocalManifold, capacity: i32, hull_a: &Hu
         }
     }
 
-    let point_count = min_int(point_count, MAX_CLIP_POINTS as i32);
-
-    let mut points = [LocalManifoldPoint::default(); MAX_CLIP_POINTS];
+    let mut points = StackVec::<LocalManifoldPoint, MAX_CLIP_POINTS>::new();
     let mut min_separation = f32::MAX;
 
     manifold.normal = ref_plane.normal;
 
-    for i in 0..point_count {
-        let clip_point = &input[i as usize];
-        let pt = &mut points[i as usize];
-        *pt = LocalManifoldPoint::default();
+    for clip_point in input.as_slice() {
 
         // Using the half-way point keeps the points in the same position when swapping
         // reference face from A to B.
@@ -1179,9 +1257,7 @@ fn build_face_a_contact(manifold: &mut LocalManifold, capacity: i32, hull_a: &Hu
         // Old way of pushing onto the reference face:
         // point = clip_point.position - clip_point.separation * ref_plane.normal
 
-        pt.point = point;
-        pt.separation = clip_point.separation;
-        pt.pair = clip_point.pair;
+        points.push(LocalManifoldPoint { point, separation: clip_point.separation, pair: clip_point.pair, ..LocalManifoldPoint::default() });
 
         min_separation = min_float(min_separation, clip_point.separation);
     }
@@ -1191,7 +1267,8 @@ fn build_face_a_contact(manifold: &mut LocalManifold, capacity: i32, hull_a: &Hu
         return false;
     }
 
-    reduce_manifold_points(manifold, capacity, &mut points, point_count);
+    let point_count = points.len() as i32;
+    reduce_manifold_points(manifold, capacity, points.as_mut_slice(), point_count);
 
     // Save cache
     cache.separation = min_separation;

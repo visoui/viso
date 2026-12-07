@@ -223,3 +223,8 @@ port-specific (not from C).
   products with the skew matrix's zero diagonal; each kept product and sum is the same
   operation in the same order, so a result differs from upstream at most in a zero's sign.
   joint_grid 605 → 575 ms.
+- The SAT edge test reads hull A's edges once per query into packed tables (upstream walks
+  the topology for them once per edge of B) and tests four at a time (NEON, fused in
+  `dot`'s order; other targets lane by lane); hits are taken in edge order, so the same
+  edge wins. Clip polygons and the face contact's point list live in `StackVec`s, whose
+  unused slots stay unwritten. junkyard collide 7551 → 6706 ms, washer 6986 → 6500 ms.
