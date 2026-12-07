@@ -20,6 +20,32 @@ use crate::types::{
 
 pub const TREE_STACK_SIZE: usize = 1024;
 
+/// PORT EXTENSION: a tree walk's stack of node indices, its slots left
+/// unwritten until pushed, as C's. Zeroing 4 KiB on every query was 4% of a
+/// broad-phase-bound step (rain).
+pub(crate) struct NodeStack<const N: usize = TREE_STACK_SIZE>([core::mem::MaybeUninit<i32>; N]);
+
+impl<const N: usize> NodeStack<N> {
+    #[inline(always)]
+    pub(crate) fn new() -> NodeStack<N> {
+        NodeStack([const { core::mem::MaybeUninit::uninit() }; N])
+    }
+
+    #[inline(always)]
+    pub(crate) fn set(&mut self, i: usize, node: i32) {
+        self.0[i].write(node);
+    }
+
+    /// # Safety
+    ///
+    /// Slot `i` was written by [`set`](Self::set).
+    #[inline(always)]
+    pub(crate) unsafe fn get(&self, i: usize) -> i32 {
+        // SAFETY: the caller's contract.
+        unsafe { self.0[i].assume_init() }
+    }
+}
+
 const DEFAULT_TREE_NODE: TreeNode = TreeNode {
     aabb: AABB {
         lower_bound: Vec3::ZERO,
@@ -998,14 +1024,15 @@ pub fn dynamic_tree_query(
         return result;
     }
 
-    let mut stack = [0i32; TREE_STACK_SIZE];
+    let mut stack: NodeStack = NodeStack::new();
     let mut stack_count = 0usize;
-    stack[stack_count] = tree.root;
+    stack.set(stack_count, tree.root);
     stack_count += 1;
 
     while stack_count > 0 {
         stack_count -= 1;
-        let node_id = stack[stack_count];
+        // SAFETY: slot `stack_count` was pushed and not yet popped.
+        let node_id = unsafe { stack.get(stack_count) };
         if node_id == NULL_INDEX {
             // todo huh?
             b3_assert!(false);
@@ -1034,9 +1061,9 @@ pub fn dynamic_tree_query(
             } else {
                 b3_assert!(stack_count < TREE_STACK_SIZE - 1);
                 if stack_count < TREE_STACK_SIZE - 1 {
-                    stack[stack_count] = node.children.child1;
+                    stack.set(stack_count, node.children.child1);
                     stack_count += 1;
-                    stack[stack_count] = node.children.child2;
+                    stack.set(stack_count, node.children.child2);
                     stack_count += 1;
                 }
             }
@@ -1199,9 +1226,9 @@ pub fn dynamic_tree_ray_cast(
         upper_bound: max(p1, p2),
     };
 
-    let mut stack = [0i32; TREE_STACK_SIZE];
+    let mut stack: NodeStack = NodeStack::new();
     let mut stack_count = 0usize;
-    stack[stack_count] = tree.root;
+    stack.set(stack_count, tree.root);
     stack_count += 1;
 
     let nodes = &tree.nodes;
@@ -1210,7 +1237,8 @@ pub fn dynamic_tree_ray_cast(
 
     while stack_count > 0 {
         stack_count -= 1;
-        let node_id = stack[stack_count];
+        // SAFETY: slot `stack_count` was pushed and not yet popped.
+        let node_id = unsafe { stack.get(stack_count) };
         if node_id == NULL_INDEX {
             // todo is this possible?
             b3_assert!(false);
@@ -1266,14 +1294,14 @@ pub fn dynamic_tree_ray_cast(
                 let c1 = aabb_center(nodes[node.children.child1 as usize].aabb);
                 let c2 = aabb_center(nodes[node.children.child2 as usize].aabb);
                 if distance_squared(c1, p1) < distance_squared(c2, p1) {
-                    stack[stack_count] = node.children.child2;
+                    stack.set(stack_count, node.children.child2);
                     stack_count += 1;
-                    stack[stack_count] = node.children.child1;
+                    stack.set(stack_count, node.children.child1);
                     stack_count += 1;
                 } else {
-                    stack[stack_count] = node.children.child1;
+                    stack.set(stack_count, node.children.child1);
                     stack_count += 1;
-                    stack[stack_count] = node.children.child2;
+                    stack.set(stack_count, node.children.child2);
                     stack_count += 1;
                 }
             }
@@ -1323,14 +1351,15 @@ pub fn dynamic_tree_box_cast(
     let mut sub_input = *input;
     let nodes = &tree.nodes;
 
-    let mut stack = [0i32; TREE_STACK_SIZE];
+    let mut stack: NodeStack = NodeStack::new();
     let mut stack_count = 0usize;
-    stack[stack_count] = tree.root;
+    stack.set(stack_count, tree.root);
     stack_count += 1;
 
     while stack_count > 0 {
         stack_count -= 1;
-        let node_id = stack[stack_count];
+        // SAFETY: slot `stack_count` was pushed and not yet popped.
+        let node_id = unsafe { stack.get(stack_count) };
         if node_id == NULL_INDEX {
             b3_assert!(false);
             continue;
@@ -1380,14 +1409,14 @@ pub fn dynamic_tree_box_cast(
                 let c1 = aabb_center(nodes[node.children.child1 as usize].aabb);
                 let c2 = aabb_center(nodes[node.children.child2 as usize].aabb);
                 if distance_squared(c1, p1) < distance_squared(c2, p1) {
-                    stack[stack_count] = node.children.child2;
+                    stack.set(stack_count, node.children.child2);
                     stack_count += 1;
-                    stack[stack_count] = node.children.child1;
+                    stack.set(stack_count, node.children.child1);
                     stack_count += 1;
                 } else {
-                    stack[stack_count] = node.children.child1;
+                    stack.set(stack_count, node.children.child1);
                     stack_count += 1;
-                    stack[stack_count] = node.children.child2;
+                    stack.set(stack_count, node.children.child2);
                     stack_count += 1;
                 }
             }
@@ -1636,7 +1665,7 @@ pub fn dynamic_tree_rebuild(tree: &mut DynamicTree, full_build: bool) -> i32 {
     }
 
     let mut leaf_count = 0i32;
-    let mut stack = [0i32; TREE_STACK_SIZE];
+    let mut stack: NodeStack = NodeStack::new();
     let mut stack_count = 0usize;
 
     let mut node_index = tree.root;
@@ -1668,7 +1697,7 @@ pub fn dynamic_tree_rebuild(tree: &mut DynamicTree, full_build: bool) -> i32 {
 
             b3_assert!(stack_count < TREE_STACK_SIZE);
             if stack_count < TREE_STACK_SIZE {
-                stack[stack_count] = node.children.child2;
+                stack.set(stack_count, node.children.child2);
                 stack_count += 1;
             }
 
@@ -1683,7 +1712,8 @@ pub fn dynamic_tree_rebuild(tree: &mut DynamicTree, full_build: bool) -> i32 {
         }
 
         stack_count -= 1;
-        node_index = stack[stack_count];
+        // SAFETY: slot `stack_count` was pushed and not yet popped.
+        node_index = unsafe { stack.get(stack_count) };
     }
 
     if cfg!(debug_assertions) {

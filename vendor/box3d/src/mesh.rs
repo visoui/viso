@@ -32,6 +32,7 @@ use crate::b3_assert;
 use crate::b3_validate;
 use crate::constants::{linear_slop, MAX_SHAPE_CAST_POINTS};
 use crate::core::{hash, non_zero_hash, HASH_INIT, NULL_INDEX};
+use crate::dynamic_tree::NodeStack;
 use crate::math_functions::{
     aabb_area, aabb_center, aabb_contains, aabb_extents, aabb_transform, aabb_union, abs_float,
     add, cos, cross, dot, is_sane_aabb, length, length_squared, make_aabb, max, max_int, min,
@@ -808,14 +809,15 @@ fn sort_mesh_triangles(mesh: &mut MeshData) -> bool {
     let mut temp_material_indices: Vec<u8> = Vec::with_capacity(triangle_count as usize);
 
     let mut count = 0usize;
-    let mut stack = [0i32; MESH_STACK_SIZE];
-    stack[count] = 0;
+    let mut stack: NodeStack<MESH_STACK_SIZE> = NodeStack::new();
+    stack.set(count, 0);
     count += 1;
 
     let mut offset = 0;
     while count > 0 {
         count -= 1;
-        let node_index = stack[count];
+        // SAFETY: slot `count` was pushed and not yet popped.
+        let node_index = unsafe { stack.get(count) };
         let node = mesh.nodes[node_index as usize];
 
         if !node.is_leaf() {
@@ -823,9 +825,9 @@ fn sort_mesh_triangles(mesh: &mut MeshData) -> bool {
                 return false;
             }
 
-            stack[count] = right_child(node_index, &node);
+            stack.set(count, right_child(node_index, &node));
             count += 1;
-            stack[count] = left_child(node_index);
+            stack.set(count, left_child(node_index));
             count += 1;
         } else {
             let leaf_triangle_count = node.triangle_count() as i32;
@@ -1572,7 +1574,7 @@ pub fn overlap_mesh(shape: &Mesh, shape_transform: Transform, proxy: &ShapeProxy
     }
 
     let mut count = 0usize;
-    let mut stack = [0i32; MESH_STACK_SIZE];
+    let mut stack: NodeStack<MESH_STACK_SIZE> = NodeStack::new();
     let mut node_index = 0i32;
 
     loop {
@@ -1628,7 +1630,7 @@ pub fn overlap_mesh(shape: &Mesh, shape_transform: Transform, proxy: &ShapeProxy
             } else {
                 // Recurse
                 b3_assert!(count <= MESH_STACK_SIZE - 1);
-                stack[count] = right_child(node_index, node);
+                stack.set(count, right_child(node_index, node));
                 count += 1;
                 node_index = left_child(node_index);
 
@@ -1640,7 +1642,8 @@ pub fn overlap_mesh(shape: &Mesh, shape_transform: Transform, proxy: &ShapeProxy
             break;
         }
         count -= 1;
-        node_index = stack[count];
+        // SAFETY: slot `count` was pushed and not yet popped.
+        node_index = unsafe { stack.get(count) };
     }
 
     false
@@ -1688,7 +1691,7 @@ pub fn ray_cast_mesh(mesh: &Mesh, input: &RayCastInput) -> CastOutput {
     let mut inv_scaled_ray_max = max(inv_scaled_ray_start, inv_scaled_ray_end);
 
     let mut count = 0usize;
-    let mut stack = [0i32; MESH_STACK_SIZE];
+    let mut stack: NodeStack<MESH_STACK_SIZE> = NodeStack::new();
     let mut node_index = 0i32;
 
     loop {
@@ -1751,12 +1754,12 @@ pub fn ray_cast_mesh(mesh: &Mesh, input: &RayCastInput) -> CastOutput {
                 let axis = node.axis() as i32;
                 if get_by_index(inv_scaled_ray_delta, axis) > 0.0 {
                     b3_assert!(count <= MESH_STACK_SIZE - 1);
-                    stack[count] = right_child(node_index, node);
+                    stack.set(count, right_child(node_index, node));
                     count += 1;
                     node_index = left_child(node_index);
                 } else {
                     b3_assert!(count <= MESH_STACK_SIZE - 1);
-                    stack[count] = left_child(node_index);
+                    stack.set(count, left_child(node_index));
                     count += 1;
                     node_index = right_child(node_index, node);
                 }
@@ -1769,7 +1772,8 @@ pub fn ray_cast_mesh(mesh: &Mesh, input: &RayCastInput) -> CastOutput {
             break;
         }
         count -= 1;
-        node_index = stack[count];
+        // SAFETY: slot `count` was pushed and not yet popped.
+        node_index = unsafe { stack.get(count) };
     }
 
     best_output
@@ -1814,7 +1818,7 @@ pub fn shape_cast_mesh(mesh: &Mesh, input: &ShapeCastInput) -> CastOutput {
     let inv_scaled_shape_extent = mul(abs_inv_scale, shape_extent);
 
     let mut count = 0usize;
-    let mut stack = [0i32; MESH_STACK_SIZE];
+    let mut stack: NodeStack<MESH_STACK_SIZE> = NodeStack::new();
     let mut node_index = 0i32;
 
     loop {
@@ -1896,12 +1900,12 @@ pub fn shape_cast_mesh(mesh: &Mesh, input: &ShapeCastInput) -> CastOutput {
                 let axis = node.axis() as i32;
                 if get_by_index(inv_scaled_ray_delta, axis) > 0.0 {
                     b3_assert!(count <= MESH_STACK_SIZE - 1);
-                    stack[count] = right_child(node_index, node);
+                    stack.set(count, right_child(node_index, node));
                     count += 1;
                     node_index = left_child(node_index);
                 } else {
                     b3_assert!(count <= MESH_STACK_SIZE - 1);
-                    stack[count] = left_child(node_index);
+                    stack.set(count, left_child(node_index));
                     count += 1;
                     node_index = right_child(node_index, node);
                 }
@@ -1914,7 +1918,8 @@ pub fn shape_cast_mesh(mesh: &Mesh, input: &ShapeCastInput) -> CastOutput {
             break;
         }
         count -= 1;
-        node_index = stack[count];
+        // SAFETY: slot `count` was pushed and not yet popped.
+        node_index = unsafe { stack.get(count) };
     }
 
     best_output
@@ -1998,7 +2003,7 @@ pub fn collide_mover_and_mesh(planes: &mut [PlaneResult], shape: &Mesh, mover: &
     }
 
     let mut count = 0usize;
-    let mut stack = [0i32; MESH_STACK_SIZE];
+    let mut stack: NodeStack<MESH_STACK_SIZE> = NodeStack::new();
     let mut node_index = 0i32;
 
     let mut plane_count = 0;
@@ -2065,7 +2070,7 @@ pub fn collide_mover_and_mesh(planes: &mut [PlaneResult], shape: &Mesh, mover: &
             } else {
                 // Recurse
                 b3_assert!(count <= MESH_STACK_SIZE - 1);
-                stack[count] = right_child(node_index, node);
+                stack.set(count, right_child(node_index, node));
                 count += 1;
                 node_index = left_child(node_index);
 
@@ -2077,7 +2082,8 @@ pub fn collide_mover_and_mesh(planes: &mut [PlaneResult], shape: &Mesh, mover: &
             break;
         }
         count -= 1;
-        node_index = stack[count];
+        // SAFETY: slot `count` was pushed and not yet popped.
+        node_index = unsafe { stack.get(count) };
     }
 
     plane_count
@@ -2105,7 +2111,7 @@ pub fn query_mesh(mesh: &Mesh, bounds: AABB, fcn: &mut dyn FnMut(Vec3, Vec3, Vec
     }
 
     let mut count = 0usize;
-    let mut stack = [0i32; MESH_STACK_SIZE];
+    let mut stack: NodeStack<MESH_STACK_SIZE> = NodeStack::new();
     let mut node_index = 0i32;
 
     loop {
@@ -2155,7 +2161,7 @@ pub fn query_mesh(mesh: &Mesh, bounds: AABB, fcn: &mut dyn FnMut(Vec3, Vec3, Vec
             } else {
                 // Recurse
                 b3_assert!(count <= MESH_STACK_SIZE - 1);
-                stack[count] = right_child(node_index, node);
+                stack.set(count, right_child(node_index, node));
                 count += 1;
                 node_index = left_child(node_index);
 
@@ -2167,6 +2173,7 @@ pub fn query_mesh(mesh: &Mesh, bounds: AABB, fcn: &mut dyn FnMut(Vec3, Vec3, Vec
             break;
         }
         count -= 1;
-        node_index = stack[count];
+        // SAFETY: slot `count` was pushed and not yet popped.
+        node_index = unsafe { stack.get(count) };
     }
 }

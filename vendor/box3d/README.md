@@ -216,3 +216,6 @@ port-specific (not from C).
   alternating: one constraint's points are one chain of dependent impulses, and two give
   the core an independent chain beside it. A colour's constraints share no body, so the
   result is the same bits. large_pyramid's constraints 901 → 781 ms.
+- Tree and mesh walks keep their node stacks unwritten until pushed (`NodeStack`), as C
+  does; zeroing 4 KiB (1 KiB for a mesh) on every query was a memset per broad-phase pair
+  query. rain 1364 → 1272 ms, trees100 160 → 135 ms.
