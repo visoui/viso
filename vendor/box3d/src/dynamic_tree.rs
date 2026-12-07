@@ -1024,6 +1024,24 @@ pub fn dynamic_tree_query(
         return result;
     }
 
+    // Assuming branch prediction deals with requireAllBits well
+    let hits = |node: &TreeNode| {
+        let bit_match = if require_all_bits {
+            ((node.category_bits & mask_bits) == mask_bits) as u64
+        } else {
+            node.category_bits & mask_bits
+        };
+        bit_match != 0 && aabb_overlaps(node.aabb, aabb)
+    };
+
+    result.node_visits += 1;
+    if !hits(&tree.nodes[tree.root as usize]) {
+        return result;
+    }
+
+    // PORT EXTENSION: a node is tested when its parent is popped, both children together,
+    // so their loads overlap and a miss is never pushed. The stack holds only hits, in the
+    // order C pushes them, so the callbacks come in the same order.
     let mut stack: NodeStack = NodeStack::new();
     let mut stack_count = 0usize;
     stack.set(stack_count, tree.root);
@@ -1033,37 +1051,32 @@ pub fn dynamic_tree_query(
         stack_count -= 1;
         // SAFETY: slot `stack_count` was pushed and not yet popped.
         let node_id = unsafe { stack.get(stack_count) };
-        if node_id == NULL_INDEX {
-            // todo huh?
-            b3_assert!(false);
-            continue;
-        }
-
         let node = &tree.nodes[node_id as usize];
-        result.node_visits += 1;
 
-        // Assuming branch prediction deals with requireAllBits well
-        let bit_match = if require_all_bits {
-            ((node.category_bits & mask_bits) == mask_bits) as u64
+        if is_leaf(node) {
+            // callback to user code with proxy id
+            let proceed = callback(node_id, node.user_data);
+            result.leaf_visits += 1;
+
+            if !proceed {
+                return result;
+            }
         } else {
-            node.category_bits & mask_bits
-        };
+            let child1 = node.children.child1;
+            let child2 = node.children.child2;
+            b3_assert!(child1 != NULL_INDEX && child2 != NULL_INDEX);
+            let hit1 = hits(&tree.nodes[child1 as usize]);
+            let hit2 = hits(&tree.nodes[child2 as usize]);
+            result.node_visits += 2;
 
-        if bit_match != 0 && aabb_overlaps(node.aabb, aabb) {
-            if is_leaf(node) {
-                // callback to user code with proxy id
-                let proceed = callback(node_id, node.user_data);
-                result.leaf_visits += 1;
-
-                if !proceed {
-                    return result;
-                }
-            } else {
-                b3_assert!(stack_count < TREE_STACK_SIZE - 1);
-                if stack_count < TREE_STACK_SIZE - 1 {
-                    stack.set(stack_count, node.children.child1);
+            b3_assert!(stack_count < TREE_STACK_SIZE - 1);
+            if stack_count < TREE_STACK_SIZE - 1 {
+                if hit1 {
+                    stack.set(stack_count, child1);
                     stack_count += 1;
-                    stack.set(stack_count, node.children.child2);
+                }
+                if hit2 {
+                    stack.set(stack_count, child2);
                     stack_count += 1;
                 }
             }

@@ -228,3 +228,7 @@ port-specific (not from C).
   `dot`'s order; other targets lane by lane); hits are taken in edge order, so the same
   edge wins. Clip polygons and the face contact's point list live in `StackVec`s, whose
   unused slots stay unwritten. junkyard collide 7551 → 6706 ms, washer 6986 → 6500 ms.
+- Tree queries test a node's two children when the node is popped, so both loads are in
+  flight together and a miss is never pushed; the stack holds only hits, in upstream's
+  push order, so callbacks come in the same order (`node_visits` counts the same nodes).
+  Pairs: washer 6555 → 5668 ms, rain 270 → 237 ms, trees100 33 → 27 ms.
