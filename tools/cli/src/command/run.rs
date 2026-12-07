@@ -856,7 +856,11 @@ pub(super) fn session(
         let mut plan = deploy.plan(&declared, &manifest, ctx.global.offline);
         // A simulator app's entitlements are linked into its executable.
         if let Deploy::Simulator { .. } = deploy {
-            match fragments::link_simulated(&declared, &layout.generated()) {
+            match fragments::link_simulated(
+                &declared,
+                project.name().unwrap_or("app"),
+                &layout.generated(),
+            ) {
                 Ok(args) => plan.rust.rustc_args.extend(args),
                 Err(why) => return out.failure(ENV_BUILD_WRITE, &why, &[]),
             }

@@ -420,7 +420,11 @@ pub(super) fn stage_loaded(
     }
     // A simulator app's entitlements are linked into its executable.
     if target == Target::Ios && delivery.is_none() {
-        match fragments::link_simulated(&declared, &layout.generated()) {
+        match fragments::link_simulated(
+            &declared,
+            project.name().unwrap_or("app"),
+            &layout.generated(),
+        ) {
             Ok(args) => plan.rustc_args.extend(args),
             Err(why) => return Err(out.failure(ENV_BUILD_WRITE, &why, &[])),
         }

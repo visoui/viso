@@ -162,13 +162,14 @@ pub fn report(out: &mut dyn Reporter, diagnostic: &ConfigDiagnostic) {
 }
 
 /// The `rustc` arguments that link the entitlements of the simulator app
-/// `declared` describes into its executable, written under `dir`.
-pub fn link_simulated(declared: &Declared, dir: &Path) -> Result<Vec<String>, String> {
+/// `declared` describes, whose executable is `bin`, into it, written under
+/// `dir`.
+pub fn link_simulated(declared: &Declared, bin: &str, dir: &Path) -> Result<Vec<String>, String> {
     let entitlements = apple::Entitlements {
         hosts: &declared.links.hosts,
         fragments: &declared.fragments.entitlements,
     }
-    .simulated()
+    .simulated(&apple::bundle_id(bin))
     .map_err(|problem| problem.to_string())?;
     apple::simulated_entitlements(&entitlements, dir)
 }

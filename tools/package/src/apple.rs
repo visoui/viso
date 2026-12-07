@@ -464,7 +464,7 @@ pub fn provisioning(profile: &Path, scratch: &Path) -> Result<Provisioning, Stri
             e.message
         )
     })?;
-    let app_id = ["application-identifier", MACOS_APP_ID]
+    let app_id = [APP_ID, MACOS_APP_ID]
         .iter()
         .find_map(|key| match allowed.get(key) {
             Some(Value::String(id)) => Some(id.clone()),
@@ -489,6 +489,13 @@ pub fn associated_domains(hosts: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The entitlement that names an iOS app, under its team.
+const APP_ID: &str = "application-identifier";
+
+/// The team a simulator app is named under: ten characters, as a team's
+/// identifier is, that name no team.
+const SIMULATED_TEAM: &str = "VISOSIMDEV";
+
 /// What the entitlements Viso writes itself are, as a message names them.
 const GENERATED_ENTITLEMENTS: &str = "the entitlements of `[package.links]`";
 
@@ -505,8 +512,11 @@ impl Entitlements<'_> {
     /// Mac, which refuses an ad-hoc signature carrying what only a
     /// provisioning profile allows; so they are linked into the executable
     /// (see [`simulated_entitlements`]), where the simulator reads them,
-    /// and the signature carries none.
-    pub fn simulated(&self) -> Result<Dict, Problem> {
+    /// and the signature carries none. The app `id` is named under a
+    /// stand-in team, as a signed app is under its own, unless a fragment
+    /// names it: the system services that know an app by it (CallKit's,
+    /// the keychain) refuse one that has none.
+    pub fn simulated(&self, id: &str) -> Result<Dict, Problem> {
         let mut dict = Dict::default();
         let domains = associated_domains(self.hosts);
         if !domains.is_empty() {
@@ -516,6 +526,9 @@ impl Entitlements<'_> {
             );
         }
         fragment::merge_plist(&mut dict, GENERATED_ENTITLEMENTS, self.fragments)?;
+        if dict.get(APP_ID).is_none() {
+            dict.set(APP_ID, Value::String(format!("{SIMULATED_TEAM}.{id}")));
+        }
         Ok(dict)
     }
 
@@ -859,7 +872,7 @@ pub fn check(info: &Info, entitlements: &[Fragment], macos: bool) -> Result<(), 
             hosts: &info.links.hosts,
             fragments: entitlements,
         }
-        .simulated()?;
+        .simulated(&info.id)?;
     }
     Ok(())
 }
@@ -1144,14 +1157,32 @@ mod tests {
             hosts: &hosts,
             fragments: &push,
         };
-        let simulated = entitlements.simulated().unwrap();
+        let simulated = entitlements.simulated("dev.viso.notes").unwrap();
         assert_eq!(
             simulated.keys().collect::<Vec<_>>(),
-            [ASSOCIATED_DOMAINS, "aps-environment"]
+            [ASSOCIATED_DOMAINS, "aps-environment", APP_ID]
         );
+        // Every simulator app is named, under a stand-in team; a fragment
+        // naming it wins.
         assert_eq!(
-            Entitlements::default().simulated().unwrap(),
-            Dict::default()
+            Entitlements::default().simulated("dev.viso.notes").unwrap(),
+            Dict::of(vec![(
+                APP_ID,
+                Value::String("VISOSIMDEV.dev.viso.notes".into())
+            )])
+        );
+        let named = [fragment(
+            "viso-call",
+            "ios/entitlements.plist",
+            "<key>application-identifier</key><string>ABCDE12345.dev.viso.notes</string>\n",
+        )];
+        let named = Entitlements {
+            hosts: &[],
+            fragments: &named,
+        };
+        assert_eq!(
+            named.simulated("dev.viso.notes").unwrap().get(APP_ID),
+            Some(&Value::String("ABCDE12345.dev.viso.notes".into()))
         );
         let dir = std::env::temp_dir().join(format!("viso-simulated-{}", std::process::id()));
         let args = simulated_entitlements(&simulated, &dir).unwrap();
