@@ -1,0 +1,54 @@
+[package]
+name = "viso-example-call"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A voice and video call between two people, written in `.vs` over a
+# native library of the app's own: sign in with a name, see who is online,
+# call them; a call coming in rings as the system's own (CallKit, Telecom,
+# a notification), and answering there or in the app connects it. The
+# call is WebRTC from viso-rtc, its signaling a viso-net WebSocket to the
+# small server under `server/`. viso-ext is a separate repository beside
+# this one, so the example is a workspace of its own: the main workspace
+# builds without viso-ext checked out.
+[workspace]
+members = [".", "protocol", "server"]
+
+[features]
+default = ["video"]
+# Video calls: the camera's pictures sent, the other side's shown. Without
+# it the app makes voice calls alone, and carries no camera code.
+video = ["viso-rtc/camera", "viso-rtc/view", "dep:viso-camera"]
+
+[dependencies]
+viso = { path = "../../crates/viso" }
+viso-example-call-protocol = { path = "protocol" }
+viso-audio = { path = "../../../viso-ext/viso-audio" }
+viso-call = { path = "../../../viso-ext/viso-call" }
+viso-camera = { path = "../../../viso-ext/viso-camera", optional = true }
+viso-net = { path = "../../../viso-ext/viso-net", default-features = false }
+viso-rtc = { path = "../../../viso-ext/viso-rtc", default-features = false }
+
+# The driver runs on the page, its clock the page's.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-time = "1.1"
+
+[dev-dependencies]
+viso = { path = "../../crates/viso", features = ["headless"] }
+viso-example-call-server = { path = "server" }
+
+# The app's own native library, the calls its views drive, described to
+# tools in `natives.json`.
+[package.metadata.viso.natives]
+schema = "natives.json"
+library = "NATIVES"
+
+# Dependencies build optimized in debug too — the call's codecs, its
+# crypto, text shaping and the renderer run at speed under `viso run` —
+# while the app's own code keeps full debug info. The workspace's own
+# profile does not reach a workspace of its own.
+[profile.dev.package."*"]
+opt-level = 2

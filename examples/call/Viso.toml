@@ -1,0 +1,12 @@
+[package]
+name = "call"
+display_name = "Call"
+bundle_id = "dev.viso.examples.call"
+version = "0.1.0"
+# Signing in reaches the signaling server.
+capabilities = ["network.http"]
+
+[package.permissions]
+microphone = "Lets the people you call hear you"
+camera = "Shows you in video calls"
+network = "Reaches the call server and the people you call"

@@ -1,0 +1,29 @@
+{
+  "format": "viso-natives",
+  "version": 1,
+  "libraries": [
+    {"path":"call","version":1,"derives":[],"session":null,
+      "functions": [
+        {"name":"status","kind":"fn","params":[],"ret":{"Value":"call::Status"},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"next","kind":"task","params":[{"name":"seen","ty":"I64"}],"ret":{"Value":"call::Status"},"capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"name_problem","kind":"fn","params":[{"name":"name","ty":"String"}],"ret":"String","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"clock","kind":"fn","params":[{"name":"seconds","ty":"I64"}],"ret":"String","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"sign_in","kind":"action","params":[{"name":"name","ty":"String"},{"name":"server","ty":"String"}],"ret":"Unit","capabilities":["network.http"],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"sign_out","kind":"action","params":[],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"dial","kind":"action","params":[{"name":"name","ty":"String"},{"name":"video","ty":"Bool"}],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"answer","kind":"action","params":[],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"decline","kind":"action","params":[],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"hang_up","kind":"action","params":[],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"set_muted","kind":"action","params":[{"name":"muted","ty":"Bool"}],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"set_camera","kind":"action","params":[{"name":"on","ty":"Bool"}],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false},
+        {"name":"set_speaker","kind":"action","params":[{"name":"on","ty":"Bool"}],"ret":"Unit","capabilities":[],"thread":"ui","deterministic":false,"realtime_safe":false,"cost":1,"constant":false,"property":false,"determinism":"none","presentation":false,"debug_draw":false}
+      ],
+      "types": [
+        {"name":"Status","variants":[],"ownership":"shared","thread":"any","value":true,"fields":[{"name":"version","ty":"I64"},{"name":"link","ty":{"Enum":"call::Link"}},{"name":"me","ty":"String"},{"name":"server","ty":"String"},{"name":"people","ty":{"List":"String"}},{"name":"phase","ty":{"Enum":"call::Phase"}},{"name":"peer","ty":"String"},{"name":"incoming","ty":"Bool"},{"name":"video","ty":"Bool"},{"name":"muted","ty":"Bool"},{"name":"camera","ty":"Bool"},{"name":"speaker","ty":"Bool"},{"name":"routes","ty":"Bool"},{"name":"remote_video","ty":"Bool"},{"name":"synthetic","ty":"Bool"},{"name":"seconds","ty":"I64"},{"name":"quality","ty":{"Enum":"call::Quality"}},{"name":"detail","ty":"String"},{"name":"sent_kbps","ty":"I64"},{"name":"received_kbps","ty":"I64"},{"name":"notice","ty":"String"},{"name":"notices","ty":"I64"}], "methods": []},
+        {"name":"Link","variants":["signed_out","connecting","online","offline"],"ownership":"shared","thread":"any","value":false,"fields":[],"payloads":[{"named":false,"fields":[]},{"named":false,"fields":[]},{"named":false,"fields":[]},{"named":false,"fields":[]}], "methods": []},
+        {"name":"Phase","variants":["idle","calling","ringing","connecting","live"],"ownership":"shared","thread":"any","value":false,"fields":[],"payloads":[{"named":false,"fields":[]},{"named":false,"fields":[]},{"named":false,"fields":[]},{"named":false,"fields":[]},{"named":false,"fields":[]}], "methods": []},
+        {"name":"Quality","variants":["good","poor","bad"],"ownership":"shared","thread":"any","value":false,"fields":[],"payloads":[{"named":false,"fields":[]},{"named":false,"fields":[]},{"named":false,"fields":[]}], "methods": []}
+      ]
+    }
+  ]
+}

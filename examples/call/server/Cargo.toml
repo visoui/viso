@@ -1,0 +1,17 @@
+[package]
+name = "viso-example-call-server"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The call example's signaling server: a WebSocket each client keeps open,
+# over std's TCP and a thread a client, passing calls' messages between
+# clients by name. Pure Rust, no async runtime.
+[dependencies]
+viso-example-call-protocol = { path = "../protocol" }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+
+[[bin]]
+name = "call-server"
+path = "src/main.rs"
