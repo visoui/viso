@@ -14,9 +14,9 @@ use crate::joint::{JointSim, JointUnion, MotorJoint};
 use crate::math_functions::{
     add, add_mm, cross, det, dot_quat, invert_matrix, length_squared, max_float, mul_add, mul_mv,
     mul_quat, mul_sub, mul_sv, negate_mat3, negate_quat, neg, normalize, rotate_vector, solve3, sub,
-    sub_pos, inv_mul_quat, mul_mm, Quat, Vec3,
+    sub_pos, inv_mul_quat, Quat, Vec3,
 };
-use crate::math_internal::{delta_quat_to_rotation, skew};
+use crate::math_internal::{delta_quat_to_rotation, skew_sandwich};
 use crate::physics_world::{World, AWAKE_SET};
 use crate::solver::{make_soft, StateAccess, StepContext};
 use crate::types::JointType;
@@ -404,10 +404,8 @@ pub(crate) fn solve_motor_joint(base: &mut JointSim, states: &StateAccess, conte
         let cdot = sub(add(v_b, cross(w_b, r_b)), add(v_a, cross(w_a, r_a)));
 
         //// K = [(1/m1 + 1/m2) * eye(2) - skew(r1) * invI1 * skew(r1) - skew(r2) * invI2 * skew(r2)]
-        let s_a = skew(r_a);
-        let s_b = skew(r_b);
-        let k_a = mul_mm(s_a, mul_mm(i_a, s_a));
-        let k_b = mul_mm(s_b, mul_mm(i_b, s_b));
+        let k_a = skew_sandwich(r_a, i_a);
+        let k_b = skew_sandwich(r_b, i_b);
         let mut k = negate_mat3(add_mm(k_a, k_b));
         k.cx.x += m_a + m_b;
         k.cy.y += m_a + m_b;
@@ -437,10 +435,8 @@ pub(crate) fn solve_motor_joint(base: &mut JointSim, states: &StateAccess, conte
         let mut cdot = sub(add(v_b, cross(w_b, r_b)), add(v_a, cross(w_a, r_a)));
         cdot = sub(cdot, joint.linear_velocity);
         //// K = [(1/m1 + 1/m2) * eye(2) - skew(r1) * invI1 * skew(r1) - skew(r2) * invI2 * skew(r2)]
-        let s_a = skew(r_a);
-        let s_b = skew(r_b);
-        let k_a = mul_mm(s_a, mul_mm(i_a, s_a));
-        let k_b = mul_mm(s_b, mul_mm(i_b, s_b));
+        let k_a = skew_sandwich(r_a, i_a);
+        let k_b = skew_sandwich(r_b, i_b);
         let mut k = negate_mat3(add_mm(k_a, k_b));
         k.cx.x += m_a + m_b;
         k.cy.y += m_a + m_b;

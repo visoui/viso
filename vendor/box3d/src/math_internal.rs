@@ -365,6 +365,34 @@ pub fn skew(v: Vec3) -> Matrix3 {
     }
 }
 
+/// PORT EXTENSION: `mul_mm(skew(v), mul_mm(m, skew(v)))` without the terms
+/// of the skew matrix's zero diagonal. Each kept product and sum is the same
+/// operation in the same order; a dropped term only added an exact zero.
+#[inline]
+pub fn skew_sandwich(v: Vec3, m: Matrix3) -> Matrix3 {
+    // p = m * skew(v), column by column: skew's columns are (0, z, -y),
+    // (-z, 0, x) and (y, -x, 0).
+    let (nx, ny, nz) = (-v.x, -v.y, -v.z);
+    let px = vec3(
+        m.cz.x.mul_add(ny, m.cy.x * v.z),
+        m.cz.y.mul_add(ny, m.cy.y * v.z),
+        m.cz.z.mul_add(ny, m.cy.z * v.z),
+    );
+    let py = vec3(
+        m.cz.x.mul_add(v.x, m.cx.x * nz),
+        m.cz.y.mul_add(v.x, m.cx.y * nz),
+        m.cz.z.mul_add(v.x, m.cx.z * nz),
+    );
+    let pz = vec3(
+        m.cy.x.mul_add(nx, m.cx.x * v.y),
+        m.cy.y.mul_add(nx, m.cx.y * v.y),
+        m.cy.z.mul_add(nx, m.cx.z * v.y),
+    );
+    // skew(v) * p: row x of skew is (0, -z, y), row y (z, 0, -x), row z (-y, x, 0).
+    let row = |p: Vec3| vec3(v.y.mul_add(p.z, nz * p.y), nx.mul_add(p.z, v.z * p.x), v.x.mul_add(p.y, ny * p.x));
+    Matrix3 { cx: row(px), cy: row(py), cz: row(pz) }
+}
+
 #[inline]
 pub fn normalize_plane(plane: Plane) -> Plane {
     let inv_length = 1.0 / length(plane.normal);

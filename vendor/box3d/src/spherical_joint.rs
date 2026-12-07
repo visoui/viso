@@ -22,7 +22,7 @@ use crate::core::NULL_INDEX;
 use crate::id::JointId;
 use crate::joint::{JointSim, JointUnion};
 use crate::math_functions::*;
-use crate::math_internal::{delta_quat_to_rotation, skew};
+use crate::math_internal::{delta_quat_to_rotation, skew_sandwich};
 use crate::physics_world::{World, AWAKE_SET};
 use crate::solver::{make_soft, StateAccess, StepContext};
 use crate::types::JointType;
@@ -637,10 +637,8 @@ pub(crate) fn solve_spherical_joint(base: &mut JointSim, states: &StateAccess, c
         }
 
         //// K = [(1/m1 + 1/m2) * eye(2) - skew(r1) * invI1 * skew(r1) - skew(r2) * invI2 * skew(r2)]
-        let s_a = skew(r_a);
-        let s_b = skew(r_b);
-        let k_a = mul_mm(s_a, mul_mm(inv_i_a, s_a));
-        let k_b = mul_mm(s_b, mul_mm(inv_i_b, s_b));
+        let k_a = skew_sandwich(r_a, inv_i_a);
+        let k_b = skew_sandwich(r_b, inv_i_b);
         let mut k = negate_mat3(add_mm(k_a, k_b));
         k.cx.x += m_a + m_b;
         k.cy.y += m_a + m_b;

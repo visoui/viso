@@ -219,3 +219,7 @@ port-specific (not from C).
 - Tree and mesh walks keep their node stacks unwritten until pushed (`NodeStack`), as C
   does; zeroing 4 KiB (1 KiB for a mesh) on every query was a memset per broad-phase pair
   query. rain 1364 → 1272 ms, trees100 160 → 135 ms.
+- Joint mass matrices `[r]ₓ I⁻¹ [r]ₓᵀ` are built by `skew_sandwich`, which skips the
+  products with the skew matrix's zero diagonal; each kept product and sum is the same
+  operation in the same order, so a result differs from upstream at most in a zero's sign.
+  joint_grid 605 → 575 ms.
