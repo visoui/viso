@@ -315,6 +315,12 @@ impl<'a> StateAccess<'a> {
         self.slice.is_empty()
     }
 
+    /// The first state's address, for prefetch hints.
+    #[inline]
+    pub(crate) fn as_ptr(&self) -> *const crate::body::BodyState {
+        self.slice.as_ptr()
+    }
+
     /// Read the state at `i`. Caller guarantees no concurrent writer (graph
     /// coloring / block partitioning).
     #[inline]

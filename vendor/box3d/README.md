@@ -236,3 +236,6 @@ port-specific (not from C).
   (the contact 8 ahead, its shapes 4, their bodies 2, the body sims 1), within the task's
   own range. Its recycled contacts were waiting on those loads. Collide: washer 5917 →
   3804 ms, many_pyramids 237 → 113 ms, large_pyramid 85 → 66 ms.
+- The convex prepare loop prefetches the four contacts two wide constraints ahead and,
+  one ahead, their bodies' sims and states. Constraints: many_pyramids 1254 → 1025 ms,
+  washer 5974 → 4931 ms.

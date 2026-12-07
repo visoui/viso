@@ -1698,6 +1698,48 @@ fn scatter_bodies(states: &crate::solver::StateAccess, indices: &[i32; SIMD_WIDT
     }
 }
 
+/// PORT EXTENSION: how many wide constraints ahead of the prepare loop each level of its
+/// data is requested: the four contacts, then the sims and states of their bodies (read
+/// from the contacts requested the step before).
+const PREPARE_PREFETCH_CONTACTS: i32 = 2;
+const PREPARE_PREFETCH_BODIES: i32 = 1;
+
+/// Requests the data the prepare loop reads for the wide constraints ahead of
+/// `local_wide_index` in its color. Prepare only reads contacts, sims and states, so the
+/// requests may reach past the block.
+#[inline(always)]
+fn prefetch_prepare(shared: &SolverShared, color: usize, color_contact_count: i32, local_wide_index: i32) {
+    use crate::sync::prefetch;
+    use core::mem::{offset_of, size_of};
+    let ids = &shared.world.constraint_graph.colors[color].convex_contacts;
+    let sims = &shared.context.sims;
+    let lanes = |ahead: i32| {
+        let first = SIMD_WIDTH as i32 * (local_wide_index + ahead);
+        (first..min_int(first + SIMD_WIDTH as i32, color_contact_count)).map(|i| ids[i as usize])
+    };
+
+    for id in lanes(PREPARE_PREFETCH_CONTACTS) {
+        let base = shared.contacts.as_ptr().wrapping_add(id as usize).cast::<u8>();
+        let mut offset = 0;
+        while offset < size_of::<crate::contact::Contact>() {
+            prefetch(base.wrapping_add(offset));
+            offset += 64;
+        }
+    }
+    for id in lanes(PREPARE_PREFETCH_BODIES) {
+        // SAFETY: the prepare stage only reads contacts.
+        let contact = unsafe { shared.contacts.get_ref(id as usize) };
+        for index in [contact.body_sim_index_a, contact.body_sim_index_b] {
+            if index != NULL_INDEX {
+                let sim = sims.as_ptr().wrapping_add(index as usize).cast::<u8>();
+                prefetch(sim.wrapping_add(offset_of!(crate::body::BodySim, inv_mass)));
+                prefetch(sim.wrapping_add(offset_of!(crate::body::BodySim, inv_inertia_world)));
+                prefetch(shared.states.as_ptr().wrapping_add(index as usize).cast());
+            }
+        }
+    }
+}
+
 // Prepare convex contact constraints
 // Standalone like C (b3UpdateContact / the b3*_Convex stage functions are
 // separate symbols): inlining these into the solver dispatch/collide loop
@@ -1741,6 +1783,7 @@ pub(crate) fn prepare_contacts_convex(block: SolverBlock, shared: &SolverShared)
         while wide_index < color_wide_end_index {
             let constraint = unsafe { wide_base.get_mut((wide_index as usize) as usize) };
             let local_wide_index = wide_index - color_wide_start;
+            prefetch_prepare(shared, contacts_color, color_contact_count, local_wide_index);
 
             for lane in 0..SIMD_WIDTH {
                 let contact_index = SIMD_WIDTH as i32 * local_wide_index + lane as i32;
