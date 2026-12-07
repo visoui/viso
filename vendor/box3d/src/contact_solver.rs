@@ -2057,21 +2057,100 @@ pub(crate) fn solve_contacts_convex(block: SolverBlock, shared: &SolverShared, u
     let ctx = shared.context;
     let wide_start = world.constraint_graph.colors[block.color_index as usize].wide_constraint_start;
 
-    let inv_h = splat_w(ctx.inv_h);
-    let contact_speed = splat_w(-world.contact_speed);
-    let one_w = splat_w(1.0);
-    let epsilon_w = splat_w(f32::EPSILON);
+    let k = SolveConstants {
+        inv_h: splat_w(ctx.inv_h),
+        contact_speed: splat_w(-world.contact_speed),
+        one_w: splat_w(1.0),
+        epsilon_w: splat_w(f32::EPSILON),
+    };
 
-    let _ctx = shared.context;
     let states = &shared.states;
     let constraints = &shared.wide_constraints;
 
-    for wide_index in block.start_index..block.start_index + block.count as i32 {
-        let c = unsafe { constraints.get_mut(((wide_start + wide_index) as usize) as usize) };
+    // PORT EXTENSION: two wide constraints at a time, their steps alternating.
+    // Each point's impulse waits on the last one's velocities, so one
+    // constraint alone is a single long chain; a group gives the core
+    // independent chains beside it. A colour's constraints share no body, so
+    // the order between them changes no result.
+    let end = block.start_index + block.count as i32;
+    let mut wide_index = block.start_index;
+    while wide_index + SOLVE_GROUP as i32 <= end {
+        let first = (wide_start + wide_index) as usize;
+        // SAFETY: distinct indices of this block, which this worker alone
+        // solves (graph colouring: no other worker touches them this stage).
+        let group: [&mut ContactConstraintWide; SOLVE_GROUP] =
+            core::array::from_fn(|n| unsafe { constraints.get_mut(first + n) });
+        solve_group(group, states, use_bias, &k);
+        wide_index += SOLVE_GROUP as i32;
+    }
+    while wide_index < end {
+        // SAFETY: as above, one index of this block.
+        let c = unsafe { constraints.get_mut((wide_start + wide_index) as usize) };
+        solve_group([c], states, use_bias, &k);
+        wide_index += 1;
+    }
+}
 
-        let mut b_a = gather_bodies(states, &c.index_a);
-        let mut b_b = gather_bodies(states, &c.index_b);
+/// How many wide constraints a solve pass works on side by side.
+const SOLVE_GROUP: usize = 2;
 
+#[inline(always)]
+fn solve_group<const N: usize>(
+    cs: [&mut ContactConstraintWide; N],
+    states: &crate::solver::StateAccess,
+    use_bias: bool,
+    k: &SolveConstants,
+) {
+    let mut a: [BodyStateW; N] = core::array::from_fn(|n| gather_bodies(states, &cs[n].index_a));
+    let mut b: [BodyStateW; N] = core::array::from_fn(|n| gather_bodies(states, &cs[n].index_b));
+    let mut st: [SolveState; N] = core::array::from_fn(|n| SolveState::begin(cs[n], &a[n], &b[n], use_bias, k));
+
+    for point_index in 0..MAX_MANIFOLD_POINTS {
+        for n in 0..N {
+            solve_point(cs[n], point_index, &mut a[n], &mut b[n], &mut st[n], k);
+        }
+    }
+
+    // No friction when applying bias
+    if !use_bias {
+        for n in 0..N {
+            solve_rolling(cs[n], &mut a[n], &mut b[n], &st[n], k);
+        }
+        for n in 0..N {
+            solve_twist(cs[n], &mut a[n], &mut b[n], &st[n]);
+        }
+        for n in 0..N {
+            solve_friction(cs[n], &mut a[n], &mut b[n], &st[n], k);
+        }
+    }
+
+    for n in 0..N {
+        scatter_bodies(states, &cs[n].index_a, &a[n]);
+        scatter_bodies(states, &cs[n].index_b, &b[n]);
+    }
+}
+
+/// The wide constants of a solve pass.
+struct SolveConstants {
+    inv_h: FloatW,
+    contact_speed: FloatW,
+    one_w: FloatW,
+    epsilon_w: FloatW,
+}
+
+/// One wide constraint's solve, between its points and its friction.
+struct SolveState {
+    bias_rate: FloatW,
+    mass_scale: FloatW,
+    impulse_scale: FloatW,
+    dp: Vec3W,
+    total_normal_impulse: FloatW,
+    total_twist_limit: FloatW,
+}
+
+impl SolveState {
+    #[inline(always)]
+    fn begin(c: &ContactConstraintWide, b_a: &BodyStateW, b_b: &BodyStateW, use_bias: bool, k: &SolveConstants) -> SolveState {
         let bias_rate;
         let mass_scale;
         let impulse_scale;
@@ -2081,172 +2160,185 @@ pub(crate) fn solve_contacts_convex(block: SolverBlock, shared: &SolverShared, u
             impulse_scale = c.impulse_scale;
         } else {
             bias_rate = zero_w();
-            mass_scale = one_w;
+            mass_scale = k.one_w;
             impulse_scale = zero_w();
         }
 
-        let dp = sub_vw(b_b.dp, b_a.dp);
-
-        let mut total_normal_impulse = zero_w();
-        let mut total_twist_limit = zero_w();
-
-        for point_index in 0..MAX_MANIFOLD_POINTS {
-            let cp = &mut c.points[point_index];
-
-            // Fixed anchor points for applying impulses
-            let r_a = cp.anchor_as;
-            let r_b = cp.anchor_bs;
-
-            // Moving anchors for current separation
-            let rs_a = rotate_vector_w(b_a.dq, r_a);
-            let rs_b = rotate_vector_w(b_b.dq, r_b);
-
-            // compute current separation
-            // this is subject to round-off error if the anchor is far from the body center of mass
-            let ds = add_vw(dp, sub_vw(rs_b, rs_a));
-            let s = add_w(dot_w(c.normal, ds), cp.base_separations);
-
-            // Apply speculative bias if separation is greater than zero, otherwise apply soft constraint bias
-            let mask = greater_than_w(s, zero_w());
-            let spec_bias = mul_w(s, inv_h);
-            let soft_bias = max_w(mul_w(bias_rate, s), contact_speed);
-            let bias = blend_w(soft_bias, spec_bias, mask);
-
-            let point_mass_scale = blend_w(mass_scale, one_w, mask);
-            let point_impulse_scale = blend_w(impulse_scale, zero_w(), mask);
-
-            // Relative velocity at contact
-            let vr_a = add_vw(b_a.v, cross_w(b_a.w, r_a));
-            let vr_b = add_vw(b_b.v, cross_w(b_b.w, r_b));
-            let vn = dot_w(sub_vw(vr_b, vr_a), c.normal);
-
-            // Compute normal impulse
-            let neg_impulse = add_w(
-                mul_w(cp.normal_masses, add_w(mul_w(point_mass_scale, vn), bias)),
-                mul_w(point_impulse_scale, cp.normal_impulses),
-            );
-
-            // Clamp the accumulated impulse
-            let new_impulse = max_w(sub_w(cp.normal_impulses, neg_impulse), zero_w());
-            let delta_impulse = sub_w(new_impulse, cp.normal_impulses);
-            cp.normal_impulses = new_impulse;
-            cp.total_normal_impulses = add_w(cp.total_normal_impulses, new_impulse);
-
-            total_normal_impulse = add_w(total_normal_impulse, new_impulse);
-            total_twist_limit = add_w(total_twist_limit, mul_w(cp.lever_arms, new_impulse));
-
-            // Apply contact impulse
-            let p = mul_svw(delta_impulse, c.normal);
-            b_a.w = mul_sub_mvw(b_a.w, c.inv_i_a, cross_w(r_a, p));
-            b_a.v = mul_sub_svw(b_a.v, c.inv_mass_a, p);
-            b_b.w = mul_add_mvw(b_b.w, c.inv_i_b, cross_w(r_b, p));
-            b_b.v = mul_add_svw(b_b.v, c.inv_mass_b, p);
+        SolveState {
+            bias_rate,
+            mass_scale,
+            impulse_scale,
+            dp: sub_vw(b_b.dp, b_a.dp),
+            total_normal_impulse: zero_w(),
+            total_twist_limit: zero_w(),
         }
-
-        // No friction when applying bias
-        if !use_bias {
-            // Rolling resistance
-            if !all_zero_w(c.rolling_resistance) {
-                // flip A/B order to negate
-                let mut delta_impulse = mul_mvw(c.rolling_mass, sub_vw(b_a.w, b_b.w));
-                let old_impulse = c.rolling_impulse;
-                c.rolling_impulse = add_vw(old_impulse, delta_impulse);
-
-                let max_impulse = mul_w(c.rolling_resistance, total_normal_impulse);
-                let length_squared = dot_w(c.rolling_impulse, c.rolling_impulse);
-
-                let mask = greater_than_w(length_squared, mul_add_w(epsilon_w, max_impulse, max_impulse));
-
-                // No approximate _mm_rsqrt_ps here to maintain cross-platform determinism
-                let normalize = div_w(max_impulse, add_w(sqrt_w(length_squared), epsilon_w));
-                let mut scale = blend_w(one_w, normalize, mask);
-
-                // Ensure zero rolling resistance yields no impulse
-                let rolling_mask = greater_than_w(c.rolling_resistance, zero_w());
-                scale = blend_w(zero_w(), scale, rolling_mask);
-
-                c.rolling_impulse = mul_svw(scale, c.rolling_impulse);
-
-                delta_impulse = sub_vw(c.rolling_impulse, old_impulse);
-
-                b_a.w = mul_sub_mvw(b_a.w, c.inv_i_a, delta_impulse);
-                b_b.w = mul_add_mvw(b_b.w, c.inv_i_b, delta_impulse);
-            }
-
-            // Central twist friction
-            {
-                let twist_speed = dot_w(c.normal, sub_vw(b_b.w, b_a.w));
-                let max_lambda = mul_w(c.friction, total_twist_limit);
-                let mut delta_impulse = neg_w(mul_w(c.twist_mass, twist_speed));
-                let old_impulse = c.twist_impulse;
-                c.twist_impulse = sym_clamp_w(add_w(old_impulse, delta_impulse), max_lambda);
-                delta_impulse = sub_w(c.twist_impulse, old_impulse);
-
-                let l = mul_svw(delta_impulse, c.normal);
-                b_a.w = mul_sub_mvw(b_a.w, c.inv_i_a, l);
-                b_b.w = mul_add_mvw(b_b.w, c.inv_i_b, l);
-            }
-
-            // Central friction
-            {
-                let tangent1 = c.tangent1;
-                let tangent2 = c.tangent2;
-
-                // Fixed anchor points for applying impulses
-                let r_a = c.origin_a;
-                let r_b = c.origin_b;
-
-                // Relative tangent velocity at contact
-                let vr_a = add_vw(b_a.v, cross_w(b_a.w, r_a));
-                let vr_b = add_vw(b_b.v, cross_w(b_b.w, r_b));
-                let vr = sub_vw(vr_b, vr_a);
-                let vt = Vec2W {
-                    x: sub_w(dot_w(vr, tangent1), c.tangent_velocity1),
-                    y: sub_w(dot_w(vr, tangent2), c.tangent_velocity2),
-                };
-
-                // Incremental tangent impulse
-                let mut delta_impulse = mul_mv2w(c.tangent_mass, vt);
-                delta_impulse = Vec2W { x: neg_w(delta_impulse.x), y: neg_w(delta_impulse.y) };
-                let mut new_impulse = add_v2w(c.friction_impulse, delta_impulse);
-
-                let friction = c.friction;
-                let max_impulse = mul_w(friction, total_normal_impulse);
-
-                // Clamp the accumulated impulse
-                let length_squared = add_w(mul_w(new_impulse.x, new_impulse.x), mul_w(new_impulse.y, new_impulse.y));
-
-                // Max impulse can be zero
-                let mask = greater_than_w(length_squared, mul_w(max_impulse, max_impulse));
-
-                // No approximate _mm_rsqrt_ps here to maintain cross-platform determinism.
-                // Add epsilon to avoid divide by zero.
-                let normalize = div_w(max_impulse, add_w(sqrt_w(length_squared), epsilon_w));
-                let scale = blend_w(one_w, normalize, mask);
-                new_impulse = Vec2W {
-                    x: mul_w(scale, new_impulse.x),
-                    y: mul_w(scale, new_impulse.y),
-                };
-
-                delta_impulse = Vec2W {
-                    x: sub_w(new_impulse.x, c.friction_impulse.x),
-                    y: sub_w(new_impulse.y, c.friction_impulse.y),
-                };
-
-                c.friction_impulse = new_impulse;
-
-                // Apply delta impulse
-                let p = add_vw(mul_svw(delta_impulse.x, tangent1), mul_svw(delta_impulse.y, tangent2));
-                b_a.w = mul_sub_mvw(b_a.w, c.inv_i_a, cross_w(r_a, p));
-                b_a.v = mul_sub_svw(b_a.v, c.inv_mass_a, p);
-                b_b.w = mul_add_mvw(b_b.w, c.inv_i_b, cross_w(r_b, p));
-                b_b.v = mul_add_svw(b_b.v, c.inv_mass_b, p);
-            }
-        }
-
-        scatter_bodies(states, &c.index_a, &b_a);
-        scatter_bodies(states, &c.index_b, &b_b);
     }
+}
+
+#[inline(always)]
+fn solve_point(
+    c: &mut ContactConstraintWide,
+    point_index: usize,
+    b_a: &mut BodyStateW,
+    b_b: &mut BodyStateW,
+    st: &mut SolveState,
+    k: &SolveConstants,
+) {
+    let normal = c.normal;
+    let (inv_i_a, inv_i_b, inv_mass_a, inv_mass_b) = (c.inv_i_a, c.inv_i_b, c.inv_mass_a, c.inv_mass_b);
+    let cp = &mut c.points[point_index];
+
+    // Fixed anchor points for applying impulses
+    let r_a = cp.anchor_as;
+    let r_b = cp.anchor_bs;
+
+    // Moving anchors for current separation
+    let rs_a = rotate_vector_w(b_a.dq, r_a);
+    let rs_b = rotate_vector_w(b_b.dq, r_b);
+
+    // compute current separation
+    // this is subject to round-off error if the anchor is far from the body center of mass
+    let ds = add_vw(st.dp, sub_vw(rs_b, rs_a));
+    let s = add_w(dot_w(normal, ds), cp.base_separations);
+
+    // Apply speculative bias if separation is greater than zero, otherwise apply soft constraint bias
+    let mask = greater_than_w(s, zero_w());
+    let spec_bias = mul_w(s, k.inv_h);
+    let soft_bias = max_w(mul_w(st.bias_rate, s), k.contact_speed);
+    let bias = blend_w(soft_bias, spec_bias, mask);
+
+    let point_mass_scale = blend_w(st.mass_scale, k.one_w, mask);
+    let point_impulse_scale = blend_w(st.impulse_scale, zero_w(), mask);
+
+    // Relative velocity at contact
+    let vr_a = add_vw(b_a.v, cross_w(b_a.w, r_a));
+    let vr_b = add_vw(b_b.v, cross_w(b_b.w, r_b));
+    let vn = dot_w(sub_vw(vr_b, vr_a), normal);
+
+    // Compute normal impulse
+    let neg_impulse = add_w(
+        mul_w(cp.normal_masses, add_w(mul_w(point_mass_scale, vn), bias)),
+        mul_w(point_impulse_scale, cp.normal_impulses),
+    );
+
+    // Clamp the accumulated impulse
+    let new_impulse = max_w(sub_w(cp.normal_impulses, neg_impulse), zero_w());
+    let delta_impulse = sub_w(new_impulse, cp.normal_impulses);
+    cp.normal_impulses = new_impulse;
+    cp.total_normal_impulses = add_w(cp.total_normal_impulses, new_impulse);
+
+    st.total_normal_impulse = add_w(st.total_normal_impulse, new_impulse);
+    st.total_twist_limit = add_w(st.total_twist_limit, mul_w(cp.lever_arms, new_impulse));
+
+    // Apply contact impulse
+    let p = mul_svw(delta_impulse, normal);
+    b_a.w = mul_sub_mvw(b_a.w, inv_i_a, cross_w(r_a, p));
+    b_a.v = mul_sub_svw(b_a.v, inv_mass_a, p);
+    b_b.w = mul_add_mvw(b_b.w, inv_i_b, cross_w(r_b, p));
+    b_b.v = mul_add_svw(b_b.v, inv_mass_b, p);
+}
+
+#[inline(always)]
+fn solve_rolling(c: &mut ContactConstraintWide, b_a: &mut BodyStateW, b_b: &mut BodyStateW, st: &SolveState, k: &SolveConstants) {
+    // Rolling resistance
+    if !all_zero_w(c.rolling_resistance) {
+        // flip A/B order to negate
+        let mut delta_impulse = mul_mvw(c.rolling_mass, sub_vw(b_a.w, b_b.w));
+        let old_impulse = c.rolling_impulse;
+        c.rolling_impulse = add_vw(old_impulse, delta_impulse);
+
+        let max_impulse = mul_w(c.rolling_resistance, st.total_normal_impulse);
+        let length_squared = dot_w(c.rolling_impulse, c.rolling_impulse);
+
+        let mask = greater_than_w(length_squared, mul_add_w(k.epsilon_w, max_impulse, max_impulse));
+
+        // No approximate _mm_rsqrt_ps here to maintain cross-platform determinism
+        let normalize = div_w(max_impulse, add_w(sqrt_w(length_squared), k.epsilon_w));
+        let mut scale = blend_w(k.one_w, normalize, mask);
+
+        // Ensure zero rolling resistance yields no impulse
+        let rolling_mask = greater_than_w(c.rolling_resistance, zero_w());
+        scale = blend_w(zero_w(), scale, rolling_mask);
+
+        c.rolling_impulse = mul_svw(scale, c.rolling_impulse);
+
+        delta_impulse = sub_vw(c.rolling_impulse, old_impulse);
+
+        b_a.w = mul_sub_mvw(b_a.w, c.inv_i_a, delta_impulse);
+        b_b.w = mul_add_mvw(b_b.w, c.inv_i_b, delta_impulse);
+    }
+}
+
+#[inline(always)]
+fn solve_twist(c: &mut ContactConstraintWide, b_a: &mut BodyStateW, b_b: &mut BodyStateW, st: &SolveState) {
+    // Central twist friction
+    let twist_speed = dot_w(c.normal, sub_vw(b_b.w, b_a.w));
+    let max_lambda = mul_w(c.friction, st.total_twist_limit);
+    let mut delta_impulse = neg_w(mul_w(c.twist_mass, twist_speed));
+    let old_impulse = c.twist_impulse;
+    c.twist_impulse = sym_clamp_w(add_w(old_impulse, delta_impulse), max_lambda);
+    delta_impulse = sub_w(c.twist_impulse, old_impulse);
+
+    let l = mul_svw(delta_impulse, c.normal);
+    b_a.w = mul_sub_mvw(b_a.w, c.inv_i_a, l);
+    b_b.w = mul_add_mvw(b_b.w, c.inv_i_b, l);
+}
+
+#[inline(always)]
+fn solve_friction(c: &mut ContactConstraintWide, b_a: &mut BodyStateW, b_b: &mut BodyStateW, st: &SolveState, k: &SolveConstants) {
+    // Central friction
+    let tangent1 = c.tangent1;
+    let tangent2 = c.tangent2;
+
+    // Fixed anchor points for applying impulses
+    let r_a = c.origin_a;
+    let r_b = c.origin_b;
+
+    // Relative tangent velocity at contact
+    let vr_a = add_vw(b_a.v, cross_w(b_a.w, r_a));
+    let vr_b = add_vw(b_b.v, cross_w(b_b.w, r_b));
+    let vr = sub_vw(vr_b, vr_a);
+    let vt = Vec2W {
+        x: sub_w(dot_w(vr, tangent1), c.tangent_velocity1),
+        y: sub_w(dot_w(vr, tangent2), c.tangent_velocity2),
+    };
+
+    // Incremental tangent impulse
+    let mut delta_impulse = mul_mv2w(c.tangent_mass, vt);
+    delta_impulse = Vec2W { x: neg_w(delta_impulse.x), y: neg_w(delta_impulse.y) };
+    let mut new_impulse = add_v2w(c.friction_impulse, delta_impulse);
+
+    let friction = c.friction;
+    let max_impulse = mul_w(friction, st.total_normal_impulse);
+
+    // Clamp the accumulated impulse
+    let length_squared = add_w(mul_w(new_impulse.x, new_impulse.x), mul_w(new_impulse.y, new_impulse.y));
+
+    // Max impulse can be zero
+    let mask = greater_than_w(length_squared, mul_w(max_impulse, max_impulse));
+
+    // No approximate _mm_rsqrt_ps here to maintain cross-platform determinism.
+    // Add epsilon to avoid divide by zero.
+    let normalize = div_w(max_impulse, add_w(sqrt_w(length_squared), k.epsilon_w));
+    let scale = blend_w(k.one_w, normalize, mask);
+    new_impulse = Vec2W {
+        x: mul_w(scale, new_impulse.x),
+        y: mul_w(scale, new_impulse.y),
+    };
+
+    delta_impulse = Vec2W {
+        x: sub_w(new_impulse.x, c.friction_impulse.x),
+        y: sub_w(new_impulse.y, c.friction_impulse.y),
+    };
+
+    c.friction_impulse = new_impulse;
+
+    // Apply delta impulse
+    let p = add_vw(mul_svw(delta_impulse.x, tangent1), mul_svw(delta_impulse.y, tangent2));
+    b_a.w = mul_sub_mvw(b_a.w, c.inv_i_a, cross_w(r_a, p));
+    b_a.v = mul_sub_svw(b_a.v, c.inv_mass_a, p);
+    b_b.w = mul_add_mvw(b_b.w, c.inv_i_b, cross_w(r_b, p));
+    b_b.v = mul_add_svw(b_b.v, c.inv_mass_b, p);
 }
 
 // Standalone like C (see the note on update_contact / the convex stage fns).

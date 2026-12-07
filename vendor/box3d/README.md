@@ -212,3 +212,7 @@ port-specific (not from C).
   group index is 0 (upstream always uses `DEFAULT_MASK_BITS`), so subtrees of shapes that
   cannot collide with it are skipped; same pairs, same order. `joint_grid`'s pairs
   stage 69.9 → 37.6 ms.
+- The convex contact solve works on two wide constraints at a time, their points
+  alternating: one constraint's points are one chain of dependent impulses, and two give
+  the core an independent chain beside it. A colour's constraints share no body, so the
+  result is the same bits. large_pyramid's constraints 901 → 781 ms.
