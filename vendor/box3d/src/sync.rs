@@ -96,6 +96,13 @@ impl<'a, T> SyncSlice<'a, T> {
         unsafe { &mut *self.slice.get_unchecked(i).get() }
     }
 
+    /// The first element's address, for prefetch hints; reading through it is
+    /// bound by the same contract as `get_ref`.
+    #[inline]
+    pub(crate) fn as_ptr(&self) -> *const T {
+        self.slice.as_ptr().cast::<T>()
+    }
+
     /// Read-only access under the same disjointness contract as `get_mut`
     /// (no other thread may mutate `i` while the reference lives).
     ///
@@ -147,4 +154,22 @@ impl AtomicIndex {
             .compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
     }
+}
+
+/// PORT EXTENSION: asks the core to start loading the cache line holding `address`. A hint
+/// only: it never faults and never changes a result, whatever the address.
+#[inline(always)]
+pub(crate) fn prefetch(address: *const u8) {
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `prfm` reads nothing architecturally and cannot fault.
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) address, options(nostack, readonly, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: `prefetcht0` reads nothing architecturally and cannot fault.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(address.cast());
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = address;
 }

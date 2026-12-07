@@ -640,6 +640,66 @@ fn field_motion_is_within(
     crate::math_functions::length_squared(motion) < tolerance * tolerance
 }
 
+/// PORT EXTENSION: how many contacts ahead of the collide loop each level of a contact's
+/// data is requested: the contact, then its shapes, then their bodies, then the body sims.
+/// Each level reads the one requested before it, which has arrived by then.
+const PREFETCH_CONTACT: usize = 8;
+const PREFETCH_SHAPES: usize = 4;
+const PREFETCH_BODIES: usize = 2;
+const PREFETCH_SIMS: usize = 1;
+
+/// Requests the data the collide loop reads for the contacts ahead of `i`, within this
+/// task's `..end` (the contacts past it belong to other workers).
+#[inline(always)]
+fn prefetch_collide(ctx: &CollideCtx, i: usize, end: usize) {
+    use crate::sync::prefetch;
+    use core::mem::{offset_of, size_of};
+    let world = ctx.world;
+    let field = |base: *const u8, offset: usize| prefetch(base.wrapping_add(offset));
+    // SAFETY (each `get_ref`): the index is in this task's range, which no other worker
+    // touches, and is not the contact the loop holds mutably.
+    let contact = |ahead: usize| unsafe { ctx.contacts.get_ref(ctx.indices[i + ahead] as usize) };
+
+    if i + PREFETCH_CONTACT < end {
+        let base = ctx.contacts.as_ptr().wrapping_add(ctx.indices[i + PREFETCH_CONTACT] as usize).cast::<u8>();
+        let mut offset = 0;
+        while offset < size_of::<Contact>() {
+            field(base, offset);
+            offset += 64;
+        }
+    }
+    if i + PREFETCH_SHAPES < end {
+        let c = contact(PREFETCH_SHAPES);
+        for id in [c.shape_id_a, c.shape_id_b] {
+            let base = world.shapes.as_ptr().wrapping_add(id as usize).cast::<u8>();
+            field(base, offset_of!(Shape, fat_aabb));
+            field(base, offset_of!(Shape, body_id));
+        }
+    }
+    if i + PREFETCH_BODIES < end {
+        let c = contact(PREFETCH_BODIES);
+        for id in [c.shape_id_a, c.shape_id_b] {
+            let body = world.shapes[id as usize].body_id;
+            let base = world.bodies.as_ptr().wrapping_add(body as usize).cast::<u8>();
+            field(base, offset_of!(crate::body::Body, set_index));
+            field(base, offset_of!(crate::body::Body, body_type));
+        }
+    }
+    if i + PREFETCH_SIMS < end {
+        let c = contact(PREFETCH_SIMS);
+        for id in [c.shape_id_a, c.shape_id_b] {
+            let body = &world.bodies[world.shapes[id as usize].body_id as usize];
+            if (body.set_index as usize) < world.solver_sets.len() {
+                let set = &world.solver_sets[body.set_index as usize];
+                let base = set.body_sims.as_ptr().wrapping_add(body.local_index as usize).cast::<u8>();
+                field(base, offset_of!(crate::body::BodySim, transform));
+                field(base, offset_of!(crate::body::BodySim, max_extent));
+                field(base, offset_of!(crate::body::BodySim, flags));
+            }
+        }
+    }
+}
+
 fn collide_task(ctx: &CollideCtx, start_index: i32, end_index: i32, worker_index: i32) {
     b3_assert!(start_index < end_index);
 
@@ -653,6 +713,7 @@ fn collide_task(ctx: &CollideCtx, start_index: i32, end_index: i32, worker_index
     let recycle_distance_non_touching = min_float(recycle_distance, speculative_distance);
 
     for i in start_index..end_index {
+        prefetch_collide(ctx, i as usize, end_index as usize);
         let contact_index = ctx.indices[i as usize];
         b3_assert!(contact_index < ctx.contacts.len() as i32);
 

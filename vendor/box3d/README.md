@@ -232,3 +232,7 @@ port-specific (not from C).
   flight together and a miss is never pushed; the stack holds only hits, in upstream's
   push order, so callbacks come in the same order (`node_visits` counts the same nodes).
   Pairs: washer 6555 → 5668 ms, rain 270 → 237 ms, trees100 33 → 27 ms.
+- The collide loop prefetches the data of the contacts ahead of it, one level per distance
+  (the contact 8 ahead, its shapes 4, their bodies 2, the body sims 1), within the task's
+  own range. Its recycled contacts were waiting on those loads. Collide: washer 5917 →
+  3804 ms, many_pyramids 237 → 113 ms, large_pyramid 85 → 66 ms.
