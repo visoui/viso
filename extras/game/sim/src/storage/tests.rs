@@ -1567,6 +1567,7 @@ fn enum_indices_keep_their_meaning_through_a_splice_a_byte_snapshot_and_the_even
     let ids: Vec<EntityId> = (0..3u16)
         .map(|i| s.spawn_records(&[(c, &i.to_le_bytes())]).unwrap())
         .collect();
+    s.set_stamp(Stamp(1));
     let dst = s.events[e.0 as usize].get_mut().push(&s.pool, Stamp(1));
     // SAFETY: room for a record of the event: angry.
     unsafe { dst.cast::<u16>().write(1) };
@@ -1608,4 +1609,62 @@ fn enum_indices_keep_their_meaning_through_a_splice_a_byte_snapshot_and_the_even
     let adopted = Store::adopt(&Store::new(), &bytes).unwrap();
     assert_eq!(adopted.enum_names(c), Some(&then));
     assert_eq!(moods(&adopted, &ids), [Some(0), Some(1), Some(2)]);
+}
+
+/// `bytes` with the name `from` renamed `to`, of the same length.
+fn renamed(mut bytes: Vec<u8>, from: &str, to: &str) -> Vec<u8> {
+    let at = bytes
+        .windows(from.len())
+        .position(|w| w == from.as_bytes())
+        .expect("the name is in the bytes");
+    bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+    bytes
+}
+
+#[test]
+fn a_snapshot_naming_a_component_or_an_event_twice_is_refused() {
+    let layout = |name| Layout::new(name, &[("n", FieldKind::U32)]);
+    // The later event of the queue listed first, then an earlier one of the
+    // queue listed second: named alike, both would land in one queue.
+    let mut s = Store::new();
+    let left = s.register_event_layout(layout("test::Left")).unwrap();
+    let right = s.register_event_layout(layout("test::Rite")).unwrap();
+    s.set_stamp(Stamp(1));
+    s.send_record(right, &1u32.to_le_bytes()).unwrap();
+    s.set_stamp(Stamp(5));
+    s.send_record(left, &5u32.to_le_bytes()).unwrap();
+    let bytes = s.encode();
+    assert!(s.restore(&bytes).is_ok());
+    let twice = renamed(bytes, "test::Rite", "test::Left");
+    assert!(Store::adopt(&Store::new(), &twice).is_err());
+    assert!(s.restore(&twice).is_err());
+
+    let mut s = Store::new();
+    let left = s.register_layout(layout("test::Left")).unwrap();
+    let right = s.register_layout(layout("test::Rite")).unwrap();
+    s.spawn_records(&[(left, &1u32.to_le_bytes())]).unwrap();
+    s.spawn_records(&[(right, &2u32.to_le_bytes())]).unwrap();
+    let bytes = s.encode();
+    assert!(s.restore(&bytes).is_ok());
+    let twice = renamed(bytes, "test::Rite", "test::Left");
+    assert!(Store::adopt(&Store::new(), &twice).is_err());
+    assert!(s.restore(&twice).is_err());
+}
+
+#[test]
+fn a_snapshot_holding_an_event_stamped_after_it_is_refused() {
+    let mut s = Store::new();
+    let e = s
+        .register_event_layout(Layout::new("test::Ping", &[("n", FieldKind::U32)]))
+        .unwrap();
+    s.set_stamp(Stamp(3));
+    s.send_record(e, &3u32.to_le_bytes()).unwrap();
+    let mut bytes = s.encode();
+    assert!(s.restore(&bytes).is_ok());
+    // The revision's stamp, the varint after the magic, one before the
+    // event's: the next event sent would be stamped before it.
+    assert_eq!(bytes[4], 3);
+    bytes[4] = 2;
+    assert!(Store::adopt(&Store::new(), &bytes).is_err());
+    assert!(s.restore(&bytes).is_err());
 }

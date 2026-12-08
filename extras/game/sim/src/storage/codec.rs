@@ -655,6 +655,9 @@ fn restore_into(
         let mut report = Restored::default();
         out.stamp = stamp;
 
+        // The components and events of this build an entry of the snapshot
+        // feeds: one named twice would feed its rows or queue twice over.
+        let mut fed = Vec::new();
         let n = dec.read_count(1 << 16)?;
         let mut components = Vec::with_capacity(n);
         for _ in 0..n {
@@ -681,8 +684,12 @@ fn restore_into(
                     Map::Dropped
                 }
             };
+            if !feeds_once(&mut fed, map) {
+                return Err(malformed(&dec));
+            }
             components.push((layout, tracked, map));
         }
+        fed.clear();
         let n = dec.read_count(1 << 16)?;
         let mut events = Vec::with_capacity(n);
         for _ in 0..n {
@@ -710,6 +717,9 @@ fn restore_into(
                     Map::Dropped
                 }
             };
+            if !feeds_once(&mut fed, map) {
+                return Err(malformed(&dec));
+            }
             events.push((layout, map));
         }
 
@@ -923,8 +933,11 @@ fn restore_into(
             let count = dec.read_count(1 << 28)?;
             let mut last = Stamp(0);
             for _ in 0..count {
+                // An event is stamped when it was sent: in the order sent, and
+                // no later than the revision, whose stamp the next one sent
+                // takes.
                 let s = Stamp(dec.read_varint()?);
-                if s < last {
+                if s < last || s > stamp {
                     return Err(malformed(&dec));
                 }
                 last = s;
@@ -987,6 +1000,19 @@ fn restore_into(
         dec.finish()?;
         Ok((out, report))
     }
+}
+
+/// Marks the component or event of this build `map` feeds as fed: false
+/// when an entry before fed it already.
+fn feeds_once(fed: &mut Vec<bool>, map: Map) -> bool {
+    let (Map::Same(id) | Map::Convert(id)) = map else {
+        return true;
+    };
+    let id = id as usize;
+    if fed.len() <= id {
+        fed.resize(id + 1, false);
+    }
+    !core::mem::replace(&mut fed[id], true)
 }
 
 /// An index into a list of `len`.
