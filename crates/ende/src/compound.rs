@@ -241,11 +241,22 @@ mod tests {
 
     #[test]
     fn a_list_count_past_the_input_fails_before_reading() {
-        let mut enc = Encoder::new();
-        enc.write_varint(1 << 40);
+        let decoded = |count: u64| {
+            let mut enc = Encoder::new();
+            enc.write_varint(count);
+            Vec::<u32>::decode_from_slice(&enc.into_bytes())
+        };
         assert!(matches!(
-            Vec::<u32>::decode_from_slice(&enc.into_bytes()),
+            decoded(1 << 30),
             Err(DecodeError::UnexpectedEof { .. })
         ));
+        // A count past what a 32-bit `usize` holds is more than any list
+        // there can have.
+        let past = decoded(1 << 40);
+        if cfg!(target_pointer_width = "64") {
+            assert!(matches!(past, Err(DecodeError::UnexpectedEof { .. })));
+        } else {
+            assert!(matches!(past, Err(DecodeError::TooMany { .. })));
+        }
     }
 }
