@@ -45,6 +45,9 @@ pub struct Metadata {
     pub publisher: Option<String>,
     /// The Apple team the app belongs to, when the project names it.
     pub team_id: Option<String>,
+    /// `[package.ios] app_group`: the app group named when a package asks
+    /// for one.
+    pub app_group: Option<String>,
     /// The URLs that open the app.
     pub links: Links,
     /// Where a desktop app finds its updates, when the project says.
@@ -132,6 +135,7 @@ impl Metadata {
             usage: self.access(),
             links: self.links.clone(),
             fragments: Vec::new(),
+            app_group: None,
         }
     }
 
@@ -289,12 +293,21 @@ pub struct Declared {
     /// What the packages it links declare for its platform; none until
     /// they are read.
     pub fragments: Fragments,
+    /// `[package.ios] app_group`: the app group named when a package asks
+    /// for one.
+    pub group: Option<String>,
 }
 
 impl Declared {
     /// What it asks the user for.
     pub fn access(&self) -> Vec<Access> {
         self.usage.iter().map(|(a, _)| *a).collect()
+    }
+
+    /// The app group the app `id` and its extensions share, when a package
+    /// asks for one.
+    pub fn app_group(&self, id: &str) -> Option<String> {
+        self.fragments.app_group(self.group.as_deref(), id)
     }
 }
 
@@ -309,6 +322,7 @@ pub fn declared(project: &Project) -> Declared {
             .collect(),
         links: links(project),
         fragments: Fragments::default(),
+        group: package.ios.app_group.as_ref().map(|g| g.value.clone()),
     }
 }
 
@@ -544,6 +558,9 @@ pub fn read(project: &Project, platform: Platform) -> (Option<Metadata>, Vec<Con
             if let Some(profile) = &package.ios.provisioning_profile {
                 diagnostics.extend(named_file(profile, "package.ios.provisioning_profile"));
             }
+            for profile in &package.ios.extension_profiles {
+                diagnostics.extend(named_file(profile, "package.ios.extension_profiles"));
+            }
         }
         Platform::MacOs => {
             if let Some(profile) = &package.macos.provisioning_profile {
@@ -651,6 +668,7 @@ pub fn read(project: &Project, platform: Platform) -> (Option<Metadata>, Vec<Con
             .map_or(MIN_API, |v| v.value.max(MIN_API)),
         publisher: package.windows.publisher.as_ref().map(|p| p.value.clone()),
         team_id: package.ios.team_id.as_ref().map(|t| t.value.clone()),
+        app_group: package.ios.app_group.as_ref().map(|g| g.value.clone()),
         links: links(project),
         update: update(project),
     };

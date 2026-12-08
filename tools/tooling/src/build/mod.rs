@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use viso_package::android::{self, Abi, Sdk, Shell};
-use viso_package::{apple, web as bundle};
+use viso_package::{appex, apple, web as bundle};
 use viso_project::{DeviceTarget, Layout, Profile, Target, Toolchain, WebSettings};
 
 use cargo::{BuildCommand, BuildFailure, Sink, is_cancelled};
@@ -406,6 +406,10 @@ fn staging_key(job: &Job, exe: &Path) -> String {
         job.declared,
         job.android
     );
+    // The extensions' plists are in `declared`; their Swift is not.
+    for source in job.declared.fragments.extensions.iter().flat_map(|e| &e.sources) {
+        let _ = writeln!(key, "{source:?} {:?}", stamp(source));
+    }
     if let Some(page) = &job.page {
         let dom = &page.page;
         let mut sum = Sha256::new();
@@ -597,16 +601,28 @@ pub fn produce(
             }
             Target::Ios => {
                 let declared = &job.declared;
+                let dev = apple::Info::dev(bin);
                 let info = apple::Info {
                     usage: declared.usage.clone(),
                     links: declared.links.clone(),
                     fragments: declared.fragments.info.clone(),
-                    ..apple::Info::dev(bin)
+                    app_group: declared.app_group(&dev.id),
+                    ..dev
                 };
                 let app = apple::bundle(&exe, &out, &info, true).map_err(BuildFailure::Package)?;
+                appex::embed_all(
+                    &app.path,
+                    &info,
+                    &declared.fragments.extensions,
+                    appex::Signing::Simulator,
+                    job.profile != Profile::Dev,
+                    &job.dir.join("extensions"),
+                )
+                .map_err(BuildFailure::Package)?;
                 let entitlements = apple::Entitlements {
                     hosts: &declared.links.hosts,
                     fragments: &declared.fragments.entitlements,
+                    group: info.app_group.as_deref(),
                 };
                 apple::sign(&app.path, None, None, &entitlements, &job.dir.join("sign"))
                     .map_err(BuildFailure::Package)?;

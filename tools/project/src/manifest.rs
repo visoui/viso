@@ -330,6 +330,13 @@ pub struct IosPackage {
     /// The provisioning profile embedded and signed with, relative to the
     /// project root.
     pub provisioning_profile: Option<Spanned<String>>,
+    /// The provisioning profiles of the app's extensions (a widget, a
+    /// notification service), relative to the project root: each signs the
+    /// extension whose identifier it names.
+    pub extension_profiles: Vec<Spanned<String>>,
+    /// The app group the app and its extensions share a container in, when
+    /// a package asks for one; `group.<bundle id>` when absent.
+    pub app_group: Option<Spanned<String>>,
 }
 
 /// `[package.android]`: how the Android package is built and signed. The
@@ -1590,6 +1597,21 @@ fn version(version: &str) -> Result<(), &'static str> {
     }
 }
 
+/// An app group: `group.` and a reverse domain.
+fn app_group(group: &str) -> Result<(), &'static str> {
+    match group.strip_prefix("group.") {
+        Some(rest)
+            if !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') =>
+        {
+            Ok(())
+        }
+        _ => Err("`group.` and a reverse domain, as `group.com.example.notes`"),
+    }
+}
+
 /// An Apple Developer team ID.
 fn team_id(id: &str) -> Result<(), &'static str> {
     if id.len() == 10
@@ -1974,7 +1996,13 @@ impl<'a> Reader<'a> {
                         Some(ios) => {
                             self.deny_unknown(
                                 ios,
-                                &["team_id", "identity", "provisioning_profile"],
+                                &[
+                                    "team_id",
+                                    "identity",
+                                    "provisioning_profile",
+                                    "extension_profiles",
+                                    "app_group",
+                                ],
                                 "package.ios",
                             );
                             IosPackage {
@@ -1985,6 +2013,12 @@ impl<'a> Reader<'a> {
                                     "provisioning_profile",
                                     "package.ios",
                                 ),
+                                extension_profiles: self.string_array(
+                                    ios,
+                                    "extension_profiles",
+                                    "package.ios",
+                                ),
+                                app_group: self.checked(ios, "app_group", "package.ios", app_group),
                             }
                         }
                         None => IosPackage::default(),
@@ -4103,6 +4137,8 @@ capabilities = ["storage.persist"]
 
 [package.ios]
 team_id = "ABCDE12345"
+app_group = "group.com.example.notes"
+extension_profiles = ["profiles/widget.mobileprovision"]
 
 [profile.dev]
 opt_level = 0
@@ -4152,6 +4188,14 @@ members = ["apps/one", "apps/two"]
         assert_eq!(m.package.version.as_ref().unwrap().value, "0.2.0");
         assert_eq!(m.package.language.as_ref().unwrap().value, "1.0");
         assert_eq!(m.package.ios.team_id.as_ref().unwrap().value, "ABCDE12345");
+        assert_eq!(
+            m.package.ios.app_group.as_ref().unwrap().value,
+            "group.com.example.notes"
+        );
+        assert_eq!(
+            m.package.ios.extension_profiles[0].value,
+            "profiles/widget.mobileprovision"
+        );
 
         assert_eq!(m.profiles.dev.opt_level.unwrap().value, OptLevel::Zero);
         assert!(m.profiles.dev.source_maps.unwrap().value);
@@ -4320,6 +4364,7 @@ members = ["apps/one", "apps/two"]
             ("[package]\nversion = \"v1\"\n", 2),
             ("[package]\nversion = \"1.2.3-\"\n", 2),
             ("[package.ios]\nteam_id = \"abc\"\n", 2),
+            ("[package.ios]\napp_group = \"com.example\"\n", 2),
             ("[target.ios]\nminimum_os = \"latest\"\n", 2),
             ("[export.html]\nout_dir = \"../site\"\n", 2),
             ("[export.html]\nout_dir = \"/tmp/site\"\n", 2),

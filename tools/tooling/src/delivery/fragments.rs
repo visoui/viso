@@ -8,6 +8,7 @@ use std::path::Path;
 
 use viso_package::Fragment;
 use viso_package::android::Shell;
+use viso_package::appex::{self, Extension};
 use viso_package::apple;
 use viso_package::fragment::{Kind, Problem};
 use viso_project::{ConfigCode, ConfigDiagnostic, Span, Target};
@@ -29,6 +30,8 @@ pub struct Fragments {
     pub entitlements: Vec<Fragment>,
     /// `web/worker.js`: into the service worker.
     pub worker: Vec<Fragment>,
+    /// `ios/extensions/<Name>/`: the app extensions the app carries.
+    pub extensions: Vec<Extension>,
 }
 
 /// The platform whose fragments a build for `target` takes: a package's
@@ -90,8 +93,48 @@ impl Fragments {
                 }
                 _ => {}
             }
+            if platform == Platform::Ios {
+                let found = appex::read(&package.name, &package.dir).map_err(|why| {
+                    ConfigDiagnostic::error(ConfigCode::FragmentInvalid, why)
+                        .at(package.dir.join(appex::DIR))
+                })?;
+                for extension in found {
+                    if let Some(other) = fragments
+                        .extensions
+                        .iter()
+                        .find(|e| e.name == extension.name)
+                    {
+                        return Err(ConfigDiagnostic::error(
+                            ConfigCode::FragmentConflict,
+                            format!(
+                                "`{}` and `{}` both carry the extension `{}`",
+                                other.package, extension.package, extension.name
+                            ),
+                        )
+                        .at(&extension.dir));
+                    }
+                    fragments.extensions.push(extension);
+                }
+            }
         }
         Ok(fragments)
+    }
+
+    /// The app group the app `id` and its extensions share, when one of
+    /// their entitlements fragments asks for one, `configured` when the
+    /// project names it.
+    pub fn app_group(&self, configured: Option<&str>, id: &str) -> Option<String> {
+        let all: Vec<Fragment> = self
+            .entitlements
+            .iter()
+            .chain(
+                self.extensions
+                    .iter()
+                    .filter_map(|e| e.entitlements.as_ref()),
+            )
+            .cloned()
+            .collect();
+        apple::app_group(&all, configured, id)
     }
 
     /// Whether they merge, for `platform`: the manifest fragments into
@@ -114,7 +157,20 @@ impl Fragments {
                     fragments: self.info.clone(),
                     ..info.clone()
                 };
-                apple::check(&info, &self.entitlements, platform == Platform::MacOs)
+                apple::check(&info, &self.entitlements, platform == Platform::MacOs).and_then(
+                    |()| {
+                        self.extensions.iter().try_for_each(|extension| {
+                            extension.info_plist(&info, true)?;
+                            apple::Entitlements {
+                                fragments: extension.entitlements.as_slice(),
+                                group: info.app_group.as_deref(),
+                                ..Default::default()
+                            }
+                            .simulated(&extension.id(&info.id))
+                            .map(drop)
+                        })
+                    },
+                )
             }
             _ => Ok(()),
         };
@@ -141,6 +197,11 @@ impl Fragments {
         [&self.android, &self.info, &self.entitlements, &self.worker]
             .into_iter()
             .flatten()
+            .chain(
+                self.extensions
+                    .iter()
+                    .flat_map(|e| std::iter::once(&e.info).chain(&e.entitlements)),
+            )
             .find(|f| f.path == path)
     }
 }
@@ -165,11 +226,14 @@ pub fn report(out: &mut dyn Reporter, diagnostic: &ConfigDiagnostic) {
 /// `declared` describes, whose executable is `bin`, into it, written under
 /// `dir`.
 pub fn link_simulated(declared: &Declared, bin: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let id = apple::bundle_id(bin);
+    let group = declared.app_group(&id);
     let entitlements = apple::Entitlements {
         hosts: &declared.links.hosts,
         fragments: &declared.fragments.entitlements,
+        group: group.as_deref(),
     }
-    .simulated(&apple::bundle_id(bin))
+    .simulated(&id)
     .map_err(|problem| problem.to_string())?;
     apple::simulated_entitlements(&entitlements, dir)
 }
@@ -249,6 +313,78 @@ mod tests {
         assert_eq!(
             diagnostic.path.as_deref(),
             Some(dir.join("bad/ios/Info.plist").as_path())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ios_reads_the_extensions_and_the_group_they_share() {
+        let dir = std::env::temp_dir().join(format!("viso-extensions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |package: &str, file: &str, text: &str| {
+            let path = dir.join(package).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let point = "<plist><dict><key>NSExtension</key><dict>\
+            <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>\
+            </dict></dict></plist>";
+        let group =
+            "<plist><dict><key>com.apple.security.application-groups</key><array/></dict></plist>";
+        write("widget", "ios/extensions/Widget/Info.plist", point);
+        write("widget", "ios/extensions/Widget/Widget.swift", "");
+        write("widget", "ios/extensions/Widget/entitlements.plist", group);
+        let linked = |names: &[&str]| -> Vec<Linked> {
+            names
+                .iter()
+                .map(|name| Linked {
+                    name: (*name).into(),
+                    dir: dir.join(name),
+                })
+                .collect()
+        };
+        let ios = Fragments::read(&linked(&["app", "widget"]), Platform::Ios).unwrap();
+        assert_eq!(ios.extensions.len(), 1);
+        assert_eq!(ios.extensions[0].name, "Widget");
+        assert_eq!(
+            ios.app_group(None, "dev.viso.app").as_deref(),
+            Some("group.dev.viso.app")
+        );
+        let info = apple::Info {
+            app_group: ios.app_group(None, "dev.viso.app"),
+            ..apple::Info::dev("app")
+        };
+        assert!(ios.check(Platform::Ios, None, &info).is_ok());
+        assert!(
+            Fragments::read(&linked(&["app", "widget"]), Platform::Android)
+                .unwrap()
+                .extensions
+                .is_empty()
+        );
+
+        // Two packages may not carry one extension.
+        write("other", "ios/extensions/Widget/Info.plist", point);
+        write("other", "ios/extensions/Widget/Widget.swift", "");
+        let clash =
+            Fragments::read(&linked(&["app", "widget", "other"]), Platform::Ios).unwrap_err();
+        assert_eq!(clash.code, ConfigCode::FragmentConflict);
+        assert!(clash.message.contains("the extension `Widget`"));
+
+        // One that names no extension point is refused where it is.
+        write(
+            "bare",
+            "ios/extensions/Bare/Info.plist",
+            "<plist><dict/></plist>",
+        );
+        write("bare", "ios/extensions/Bare/Bare.swift", "");
+        let ios = Fragments::read(&linked(&["app", "bare"]), Platform::Ios).unwrap();
+        let refused = ios
+            .check(Platform::Ios, None, &apple::Info::dev("app"))
+            .unwrap_err();
+        assert_eq!(refused.code, ConfigCode::FragmentInvalid);
+        assert_eq!(
+            refused.path.as_deref(),
+            Some(dir.join("bare/ios/extensions/Bare/Info.plist").as_path())
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -76,6 +76,10 @@ pub struct Info {
     pub links: Links,
     /// The Info.plist fragments of the packages it links, merged in.
     pub fragments: Vec<Fragment>,
+    /// The app group it shares a container with its extensions in, when a
+    /// package asks for one (see [`app_group`]); written as `VisoAppGroup`,
+    /// where the app and its extensions read it.
+    pub app_group: Option<String>,
 }
 
 impl Info {
@@ -93,6 +97,7 @@ impl Info {
             usage: Vec::new(),
             links: Links::default(),
             fragments: Vec::new(),
+            app_group: None,
         }
     }
 
@@ -106,14 +111,20 @@ impl Info {
     /// The keys every bundle has.
     fn common(&self) -> Dict {
         let name: String = self.display_name.chars().take(15).collect();
+        self.bundle_keys(&self.executable, &self.id, &name, "APPL")
+    }
+
+    /// The keys every bundle of the app has: one running `executable`,
+    /// named `id` and `name`, of the bundle type `kind` (`APPL`, `XPC!`).
+    pub(crate) fn bundle_keys(&self, executable: &str, id: &str, name: &str, kind: &str) -> Dict {
         Dict::of(vec![
             ("CFBundleDevelopmentRegion", Value::string("en")),
             ("CFBundleDisplayName", Value::string(&self.display_name)),
-            ("CFBundleExecutable", Value::string(&self.executable)),
-            ("CFBundleIdentifier", Value::string(&self.id)),
+            ("CFBundleExecutable", Value::string(executable)),
+            ("CFBundleIdentifier", Value::string(id)),
             ("CFBundleInfoDictionaryVersion", Value::string("6.0")),
-            ("CFBundleName", Value::String(name)),
-            ("CFBundlePackageType", Value::string("APPL")),
+            ("CFBundleName", Value::string(name)),
+            ("CFBundlePackageType", Value::string(kind)),
             (
                 "CFBundleShortVersionString",
                 Value::string(self.short_version()),
@@ -255,6 +266,13 @@ impl Info {
     }
 
     /// `dict` with the fragments merged in, as a property list file.
+    /// `VisoAppGroup`: the app group it shares with its extensions.
+    pub(crate) fn group(&self) -> Option<(&'static str, Value)> {
+        self.app_group
+            .as_ref()
+            .map(|group| (APP_GROUP_KEY, Value::string(group)))
+    }
+
     fn finish(&self, mut dict: Dict) -> Result<String, Problem> {
         fragment::merge_plist(&mut dict, GENERATED, &self.fragments)?;
         Ok(plist::write(&dict))
@@ -384,6 +402,7 @@ pub fn info_plist(info: &Info, simulator: bool) -> Result<String, Problem> {
     dict.extend(info.document_types(true));
     dict.extend(info.shortcut_items());
     dict.extend(info.usage(false));
+    dict.extend(info.group());
     info.finish(dict)
 }
 
@@ -644,12 +663,52 @@ const SIMULATED_TEAM: &str = "VISOSIMDEV";
 /// What the entitlements Viso writes itself are, as a message names them.
 const GENERATED_ENTITLEMENTS: &str = "the entitlements of `[package.links]`";
 
-/// What an app is entitled to: to open the links of `hosts`, and what the
-/// entitlements fragments of the packages it links ask for.
+/// The entitlement that names the app groups whose shared container an app
+/// and its extensions use.
+pub const APP_GROUPS: &str = "com.apple.security.application-groups";
+
+/// The Info.plist key the app group is written under.
+pub const APP_GROUP_KEY: &str = "VisoAppGroup";
+
+/// The app group the app `id` and its extensions share, when an
+/// entitlements fragment of `fragments` asks for one by naming
+/// [`APP_GROUPS`]: `configured` (`[package.ios] app_group`), else the first
+/// group a fragment names, else `group.<id>`. A fragment that leaves the
+/// group to Viso names an empty array.
+pub fn app_group(fragments: &[Fragment], configured: Option<&str>, id: &str) -> Option<String> {
+    let mut asked = false;
+    let mut named = None;
+    for (index, fragment) in fragments.iter().enumerate() {
+        let Ok(dict) = plist::read(&fragment.text, index + 1) else {
+            continue;
+        };
+        if let Some(Value::Array(groups)) = dict.get(APP_GROUPS) {
+            asked = true;
+            named = named.or_else(|| {
+                groups.iter().find_map(|group| match group {
+                    Value::String(group) => Some(group.clone()),
+                    _ => None,
+                })
+            });
+        }
+    }
+    asked.then(|| {
+        configured
+            .map(str::to_owned)
+            .or(named)
+            .unwrap_or_else(|| format!("group.{id}"))
+    })
+}
+
+/// What an app (or one of its extensions) is entitled to: to open the
+/// links of `hosts`, what the entitlements `fragments` of the packages it
+/// links ask for, and the app `group` it shares.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Entitlements<'a> {
     pub hosts: &'a [String],
     pub fragments: &'a [Fragment],
+    /// The app group [`app_group`] names, which fills the fragments' ask.
+    pub group: Option<&'a str>,
 }
 
 impl Entitlements<'_> {
@@ -671,6 +730,18 @@ impl Entitlements<'_> {
             );
         }
         fragment::merge_plist(&mut dict, GENERATED_ENTITLEMENTS, self.fragments)?;
+        if let (Some(group), Some(Value::Array(groups))) = (
+            self.group,
+            dict.0
+                .iter_mut()
+                .find(|e| e.key == APP_GROUPS)
+                .map(|e| &mut e.value),
+        ) {
+            let group = Value::string(group);
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
         if dict.get(APP_ID).is_none() {
             dict.set(APP_ID, Value::String(format!("{SIMULATED_TEAM}.{id}")));
         }
@@ -707,6 +778,22 @@ impl Entitlements<'_> {
                 entry.key,
                 self.fragments[entry.from - 1].package
             ));
+        }
+        if let (Some(group), Some(entry)) =
+            (self.group, asked.0.iter().find(|e| e.key == APP_GROUPS))
+        {
+            let allows = matches!(
+                allowed.get(APP_GROUPS),
+                Some(Value::Array(groups)) if groups.contains(&Value::string(group))
+            );
+            if !allows {
+                return Err(format!(
+                    "the provisioning profile does not allow the app group `{group}`, which `{}` \
+                     needs: add it to the App Groups of `{app_id}` and download the profile \
+                     again, or name one it allows in `[package.ios] app_group`",
+                    self.fragments[entry.from - 1].package
+                ));
+            }
         }
         Ok(allowed)
     }
@@ -761,13 +848,30 @@ pub fn sign(
 /// Each is written in `dir` under a name its content gives, so a change
 /// links again. None for no entitlements.
 pub fn simulated_entitlements(entitlements: &Dict, dir: &Path) -> Result<Vec<String>, String> {
+    Ok(entitlement_sections(entitlements, dir)?
+        .into_iter()
+        .map(|(section, path)| {
+            format!(
+                "-Clink-arg=-Wl,-sectcreate,__TEXT,{section},{}",
+                path.display()
+            )
+        })
+        .collect())
+}
+
+/// The `__TEXT` sections a simulator executable carries `entitlements` in,
+/// each with the file under `dir` that holds it; none for no entitlements.
+pub(crate) fn entitlement_sections(
+    entitlements: &Dict,
+    dir: &Path,
+) -> Result<Vec<(&'static str, PathBuf)>, String> {
     if entitlements.0.is_empty() {
         return Ok(Vec::new());
     }
     io(dir, std::fs::create_dir_all(dir))?;
     let xml = plist::write(entitlements).into_bytes();
     let der = plist::der(entitlements);
-    let mut args = Vec::new();
+    let mut sections = Vec::new();
     for (section, bytes, extension) in [
         ("__entitlements", &xml, "plist"),
         ("__ents_der", &der, "der"),
@@ -778,12 +882,9 @@ pub fn simulated_entitlements(entitlements: &Dict, dir: &Path) -> Result<Vec<Str
         if !path.is_file() {
             io(&path, std::fs::write(&path, bytes))?;
         }
-        args.push(format!(
-            "-Clink-arg=-Wl,-sectcreate,__TEXT,{section},{}",
-            path.display()
-        ));
+        sections.push((section, path));
     }
-    Ok(args)
+    Ok(sections)
 }
 
 /// The entitlements a macOS app signed under a provisioning profile names
@@ -1016,6 +1117,7 @@ pub fn check(info: &Info, entitlements: &[Fragment], macos: bool) -> Result<(), 
         Entitlements {
             hosts: &info.links.hosts,
             fragments: entitlements,
+            group: info.app_group.as_deref(),
         }
         .simulated(&info.id)?;
     }
@@ -1173,6 +1275,7 @@ mod tests {
                 shortcuts: Vec::new(),
             },
             fragments: Vec::new(),
+            app_group: None,
         }
     }
 
@@ -1463,6 +1566,7 @@ mod tests {
         let entitlements = Entitlements {
             hosts: &hosts,
             fragments: &push,
+            group: None,
         };
         let simulated = entitlements.simulated("dev.viso.notes").unwrap();
         assert_eq!(
@@ -1486,6 +1590,7 @@ mod tests {
         let named = Entitlements {
             hosts: &[],
             fragments: &named,
+            group: None,
         };
         assert_eq!(
             named.simulated("dev.viso.notes").unwrap().get(APP_ID),
@@ -1528,6 +1633,7 @@ mod tests {
         let missing = Entitlements {
             hosts: &[],
             fragments: &push,
+            group: None,
         }
         .provisioned(profile(vec![]), "T.com.example.notes")
         .unwrap_err();
@@ -1687,5 +1793,74 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_group_asked_for_is_named_once_for_the_app_and_its_extensions() {
+        let widget = fragment(
+            "viso-home-widget",
+            "ios/entitlements.plist",
+            "<key>com.apple.security.application-groups</key><array/>\n",
+        );
+        let named = fragment(
+            "viso-share",
+            "ios/entitlements.plist",
+            "<key>com.apple.security.application-groups</key>\
+             <array><string>group.shared</string></array>\n",
+        );
+        let id = "com.example.notes";
+        assert_eq!(app_group(&[], None, id), None);
+        let one = [widget.clone()];
+        assert_eq!(
+            app_group(&one, None, id).as_deref(),
+            Some("group.com.example.notes")
+        );
+        assert_eq!(
+            app_group(&one, Some("group.mine"), id).as_deref(),
+            Some("group.mine")
+        );
+        let both = [widget.clone(), named];
+        assert_eq!(app_group(&both, None, id).as_deref(), Some("group.shared"));
+
+        // The simulator's entitlements hold the group; a profile must allow it.
+        let asks = Entitlements {
+            hosts: &[],
+            fragments: &one,
+            group: Some("group.com.example.notes"),
+        };
+        assert_eq!(
+            asks.simulated(id).unwrap().get(APP_GROUPS),
+            Some(&Value::Array(vec![Value::string(
+                "group.com.example.notes"
+            )]))
+        );
+        let groups = |names: &[&str]| {
+            Dict::of(vec![(
+                APP_GROUPS,
+                Value::Array(names.iter().copied().map(Value::string).collect()),
+            )])
+        };
+        assert!(
+            asks.provisioned(groups(&["group.com.example.notes", "group.other"]), "T.x")
+                .is_ok()
+        );
+        let refused = asks
+            .provisioned(groups(&["group.other"]), "T.x")
+            .unwrap_err();
+        assert!(
+            refused.contains("app group `group.com.example.notes`"),
+            "{refused}"
+        );
+        assert!(refused.contains("`viso-home-widget`"));
+
+        let info = Info {
+            app_group: Some("group.com.example.notes".into()),
+            ..notes()
+        };
+        assert!(
+            info_plist(&info, true)
+                .unwrap()
+                .contains("<key>VisoAppGroup</key>")
+        );
     }
 }

@@ -48,8 +48,13 @@ pub enum Signer {
         notary: Option<apple::Notary>,
         profile: Option<PathBuf>,
     },
-    /// An iOS identity and the provisioning profile it signs under.
-    Provisioned { identity: String, profile: PathBuf },
+    /// An iOS identity and the provisioning profile it signs under, with
+    /// those of the app's extensions, each signing the one it names.
+    Provisioned {
+        identity: String,
+        profile: PathBuf,
+        extensions: Vec<PathBuf>,
+    },
     /// A release keystore and the key in it.
     Keystore { keystore: PathBuf, alias: String },
     /// The standard Android debug keystore.
@@ -118,7 +123,9 @@ impl Signer {
                     .unwrap_or_default(),
                 if notary.is_some() { ", notarized" } else { "" }
             ),
-            Signer::Provisioned { identity, profile } => format!(
+            Signer::Provisioned {
+                identity, profile, ..
+            } => format!(
                 "with `{identity}` under `{}`",
                 profile.file_name().map_or_else(
                     || profile.display().to_string(),
@@ -401,7 +408,20 @@ pub fn resolve(
                 (Some(identity), Some(profile)) => {
                     let team = package.ios.team_id.as_ref().map(|t| t.value.as_str());
                     allows(machine, &profile, metadata, team)?;
-                    Ok(signing(Signer::Provisioned { identity, profile }, None))
+                    let extensions = package
+                        .ios
+                        .extension_profiles
+                        .iter()
+                        .map(|p| project.root.join(&p.value))
+                        .collect();
+                    Ok(signing(
+                        Signer::Provisioned {
+                            identity,
+                            profile,
+                            extensions,
+                        },
+                        None,
+                    ))
                 }
                 (identity, profile) => {
                     let mut notes = Vec::new();

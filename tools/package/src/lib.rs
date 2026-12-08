@@ -1,7 +1,9 @@
 //! Wrapping a built app for a target that cannot run a bare executable.
 //!
 //! - [`apple`]: an iOS `.app` with its Info.plist, signed ad-hoc for the
-//!   simulator or with an identity and provisioning profile for a device.
+//!   simulator or with an identity and provisioning profile for a device;
+//!   [`appex`] compiles the app extensions its packages carry (widgets,
+//!   notification services) into its `PlugIns`.
 //! - [`android`]: the Android SDK and NDK, the Cargo environment that links an
 //!   app as the shared library the Java shell loads, and the signed APK;
 //!   [`maven`] resolves the Maven libraries the app's packages declare, and
@@ -24,6 +26,7 @@
 
 pub mod aar;
 pub mod android;
+pub mod appex;
 pub mod apple;
 pub mod archive;
 pub mod base64;

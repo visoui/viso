@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use viso_package::android::{self, Abi, ICON_DENSITIES, Key, Packing, Sdk, Shell};
 use viso_package::archive::{self, Entry, Kind};
 use viso_package::windows::{msix, resources};
-use viso_package::{apple, linux, windows};
+use viso_package::{appex, apple, linux, windows};
 use viso_project::{Profile, WebSettings};
 
 use super::fragments::Fragments;
@@ -307,9 +307,13 @@ fn packaged(
             Ok(vec![("archive", tar)])
         }
         Platform::Ios => {
+            let base = metadata.apple(built.bin);
             let info = apple::Info {
                 fragments: built.fragments.info.clone(),
-                ..metadata.apple(built.bin)
+                app_group: built
+                    .fragments
+                    .app_group(metadata.app_group.as_deref(), &base.id),
+                ..base
             };
             let app = apple::bundle(built.exe, &scratch, &info, false).map_err(package)?;
             if let Some(icon) = &metadata.icon {
@@ -317,10 +321,34 @@ fn packaged(
                 apple::compile_icons(&app.path, &opaque.to_png(), &metadata.minimum_os, &scratch)
                     .map_err(package)?;
             }
-            if let Signer::Provisioned { identity, profile } = &plan.signing.signer {
+            let signing = match &plan.signing.signer {
+                Signer::Provisioned {
+                    identity,
+                    extensions,
+                    ..
+                } => appex::Signing::Device {
+                    identity,
+                    profiles: extensions,
+                },
+                _ => appex::Signing::Unsigned,
+            };
+            appex::embed_all(
+                &app.path,
+                &info,
+                &built.fragments.extensions,
+                signing,
+                true,
+                &scratch.join("extensions"),
+            )
+            .map_err(package)?;
+            if let Signer::Provisioned {
+                identity, profile, ..
+            } = &plan.signing.signer
+            {
                 let entitlements = apple::Entitlements {
                     hosts: &metadata.links.hosts,
                     fragments: &built.fragments.entitlements,
+                    group: info.app_group.as_deref(),
                 };
                 apple::sign(
                     &app.path,

@@ -61,7 +61,7 @@ impl std::fmt::Display for Problem {
 }
 
 impl Fragment {
-    fn invalid(&self, error: xml::Error) -> Problem {
+    pub(crate) fn invalid(&self, error: xml::Error) -> Problem {
         Problem {
             kind: Kind::Invalid,
             path: self.path.clone(),

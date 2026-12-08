@@ -53,7 +53,7 @@ use viso_dev_protocol::wire::{
 };
 use viso_package::aar::Library;
 use viso_package::android::{self, Abi, Sdk, Shell};
-use viso_package::{Fragment, apple, web as bundle};
+use viso_package::{Fragment, appex, apple, web as bundle};
 use viso_project::{DeviceProfile, Profile, Target};
 
 use crate::build::cargo::Package;
@@ -405,16 +405,27 @@ impl Deploy {
                 BuildPlan {
                     rust: rust_plan(Target::Ios, None, Profile::Dev, None),
                     package: Some(once_per_executable(move |exe, bin, dir| {
+                        let dev = apple::Info::dev(bin);
                         let info = apple::Info {
                             usage: declared.usage.clone(),
                             links: declared.links.clone(),
                             fragments: declared.fragments.info.clone(),
-                            ..apple::Info::dev(bin)
+                            app_group: declared.app_group(&dev.id),
+                            ..dev
                         };
                         let app = apple::bundle(exe, dir, &info, true)?;
+                        appex::embed_all(
+                            &app.path,
+                            &info,
+                            &declared.fragments.extensions,
+                            appex::Signing::Simulator,
+                            false,
+                            &dir.join("extensions"),
+                        )?;
                         let entitlements = apple::Entitlements {
                             hosts: &declared.links.hosts,
                             fragments: &declared.fragments.entitlements,
+                            group: info.app_group.as_deref(),
                         };
                         apple::sign(&app.path, None, None, &entitlements, &dir.join("sign"))?;
                         Ok(app.path)
