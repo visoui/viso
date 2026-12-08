@@ -93,7 +93,11 @@ fn height(px: &[u8], x: u32) -> u32 {
 fn an_unturned_plane_draws_what_the_layer_draws() {
     let flat = fresh(&card(None, SKY));
     let projected = fresh(&card(Some((0.0, 0.0, false)), SKY));
-    let worst = flat.iter().zip(&projected).map(|(a, b)| a.abs_diff(*b)).max();
+    let worst = flat
+        .iter()
+        .zip(&projected)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
     assert_eq!(worst, Some(0));
 }
 

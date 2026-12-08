@@ -174,6 +174,7 @@ pub use content::{
 };
 pub use context::{EventCx, FocusChange, StateWriter};
 pub use control::{ControlHandle, ControlId, ControlTable, Controls};
+pub use corner_radii::CornerRadii;
 pub use dirty::{DirtyCause, DirtyClass, DirtyLists, DirtyMark};
 pub use drag::{DragPhase, DragSample, MOUSE_SLOP, SWIPE_SPEED, SwipeDirection};
 pub use drag_drop::{
@@ -207,11 +208,10 @@ pub use layout::{
     AbsoluteInsets, Align, AlignItems, Alignment2D, Axis, Basis, BoxRules, Inset, Justify,
     LayoutInput, Length, Placement, Sizing, Span, SpanInset, StackPlacement, Vec2,
 };
-pub use corner_radii::CornerRadii;
 pub use layout_value::{BoundSize, LayoutValue};
 pub use length::{
-    CornerTerms, EdgeTerms, InsetTerms, LengthDeps, LengthEnv, LengthIssue, LengthStats, LengthTerms,
-    LengthWarning, NodeLengths,
+    CornerTerms, EdgeTerms, InsetTerms, LengthDeps, LengthEnv, LengthIssue, LengthStats,
+    LengthTerms, LengthWarning, NodeLengths,
 };
 pub use long_press::{LONG_PRESS, LongPressSample, deliver_long_presses};
 pub use node::{ArenaFull, ChildIds, Children, NodeArena, NodeId, NodeIndex, NodeLinks, TreeLinks};

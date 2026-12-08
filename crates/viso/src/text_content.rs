@@ -2834,7 +2834,13 @@ impl TextShaper {
                 height: color.height,
                 left: color.origin_px[0],
                 top: color.origin_px[1] + color.height as f32,
-                coverage: color.rgba.as_chunks::<4>().0.iter().map(|texel| texel[3]).collect(),
+                coverage: color
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|texel| texel[3])
+                    .collect(),
             });
         let Some(silhouette) = silhouette else {
             self.fate.insert(key, Fate::Blank);

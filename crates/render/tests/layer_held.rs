@@ -173,7 +173,10 @@ fn a_snapshot_draws_offscreen_what_draws_in_place_and_keeps_it() {
     // Translucent tiles over each other round once more through a target.
     let (a, b) = (fresh(&tiles(true, WARM)), fresh(&tiles(false, WARM)));
     let worst = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max();
-    assert!(worst <= Some(1), "drawn offscreen, the pixels drawn in place");
+    assert!(
+        worst <= Some(1),
+        "drawn offscreen, the pixels drawn in place"
+    );
     let (mut gpu, surface, mut r) = renderer();
     for apart in [WARM, GREEN, WARM] {
         r.upload(&mut gpu, &tiles(true, apart));

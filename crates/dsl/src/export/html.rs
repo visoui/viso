@@ -3221,12 +3221,12 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         decls: &mut Vec<(&'static str, String)>,
         wires: &mut Vec<Wire>,
     ) {
-        let input = viso_schema::view::Switched::Input(
-            viso_schema::view::ControlInput::CornerRadius,
-        );
-        let base = control.look.corner_radius.map(|entry| {
-            self.radius_value(wires, entry, format!("--v{key}-border-radius"), at)
-        });
+        let input =
+            viso_schema::view::Switched::Input(viso_schema::view::ControlInput::CornerRadius);
+        let base = control
+            .look
+            .corner_radius
+            .map(|entry| self.radius_value(wires, entry, format!("--v{key}-border-radius"), at));
         // The first arm that holds wins: the rules are written last first,
         // so an earlier one of equal specificity overrides the later.
         let mut arms = Vec::new();
@@ -3240,14 +3240,15 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             let var = format!("--v{key}-border-radius-{index}");
             arms.push((selector, self.radius_value(wires, arm.entry, var, at)));
         }
-        let mirrored = base.iter().chain(arms.iter().map(|(_, v)| v)).any(|(l, r)| l != r);
+        let mirrored = base
+            .iter()
+            .chain(arms.iter().map(|(_, v)| v))
+            .any(|(l, r)| l != r);
         if let Some((ltr, rtl)) = base {
             if mirrored {
-                self.out.sheet.rule(
-                    None,
-                    format!(".{own}:dir(rtl)"),
-                    &[("border-radius", rtl)],
-                );
+                self.out
+                    .sheet
+                    .rule(None, format!(".{own}:dir(rtl)"), &[("border-radius", rtl)]);
                 el.own_class = true;
             }
             decls.push(("border-radius", ltr));

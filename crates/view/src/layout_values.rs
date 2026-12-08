@@ -7,8 +7,8 @@ use viso_behavior::{Aggregate, Value};
 use viso_ui::adaptive::LayoutDirection;
 use viso_ui::grid::{AdaptiveColumns, AutoRepeat, TrackMax, TrackSizing};
 use viso_ui::{
-    Align, AlignItems, Alignment2D, Axis, BoundSize, CornerTerms, EdgeTerms, Justify, LayoutValue, LengthEnv,
-    LengthTerms,
+    Align, AlignItems, Alignment2D, Axis, BoundSize, CornerTerms, EdgeTerms, Justify, LayoutValue,
+    LengthEnv, LengthTerms,
 };
 
 use crate::control::LayoutSlot;

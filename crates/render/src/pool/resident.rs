@@ -805,13 +805,7 @@ mod tests {
             // are dead, and its indices still come first, the mesh's after.
             m.begin();
             assert_eq!(
-                place(
-                    &mut m,
-                    &mut gpu,
-                    Owner::Path(0),
-                    lowered(2, 0.5),
-                    n + 1
-                ),
+                place(&mut m, &mut gpu, Owner::Path(0), lowered(2, 0.5), n + 1),
                 (0, n as u32 + 1)
             );
             assert_eq!(m.paths[0].map(|p| p.vertices), Some(2 * n as u32));
@@ -824,20 +818,8 @@ mod tests {
             assert_eq!(m.indices.len(), 2 * n + 1);
             // Both grown, the dead outnumber the live: the next frame starts over.
             m.begin();
-            place(
-                &mut m,
-                &mut gpu,
-                Owner::Path(0),
-                lowered(3, 0.5),
-                n + 2,
-            );
-            place(
-                &mut m,
-                &mut gpu,
-                Owner::Mesh(0),
-                lowered(2, 0.5),
-                n + 1,
-            );
+            place(&mut m, &mut gpu, Owner::Path(0), lowered(3, 0.5), n + 2);
+            place(&mut m, &mut gpu, Owner::Mesh(0), lowered(2, 0.5), n + 1);
             m.finish(&mut gpu, 1, 1);
             assert!(m.dead_vertices * 2 > m.vertices.len());
             m.begin();
@@ -847,23 +829,11 @@ mod tests {
                 "every slot is laid out again"
             );
             assert_eq!(
-                place(
-                    &mut m,
-                    &mut gpu,
-                    Owner::Path(0),
-                    lowered(3, 0.5),
-                    n + 2
-                ),
+                place(&mut m, &mut gpu, Owner::Path(0), lowered(3, 0.5), n + 2),
                 (0, n as u32 + 2)
             );
             assert_eq!(
-                place(
-                    &mut m,
-                    &mut gpu,
-                    Owner::Mesh(0),
-                    lowered(2, 0.5),
-                    n + 1
-                ),
+                place(&mut m, &mut gpu, Owner::Mesh(0), lowered(2, 0.5), n + 1),
                 (n as u32 + 2, n as u32 + 1)
             );
             m.finish(&mut gpu, 1, 1);
