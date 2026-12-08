@@ -170,8 +170,19 @@ impl InlineUniforms {
 pub const QUAD_INDICES: [u16; 6] = [0, 1, 2, 1, 3, 2];
 
 /// The buffer holding [`QUAD_INDICES`] as `u16`, made in `slot` on first use.
-/// For the backends whose generated draws index through an ordinary buffer.
-#[cfg_attr(target_vendor = "apple", allow(dead_code))]
+/// For the backends whose generated draws index through an ordinary buffer:
+/// Direct3D 12, WebGPU, Vulkan and GLES.
+#[cfg(any(
+    target_os = "windows",
+    all(target_arch = "wasm32", target_os = "unknown"),
+    feature = "vulkan",
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(feature = "native-vulkan", feature = "gles")
+    ),
+    viso_gpu = "gles",
+    viso_gpu = "auto"
+))]
 pub(crate) fn quad_index_buffer<B: GpuBackend>(
     backend: &mut B,
     slot: &mut Option<BufferId>,
@@ -189,6 +200,17 @@ pub(crate) fn quad_index_buffer<B: GpuBackend>(
 }
 
 /// `QUAD_INDICES` as little-endian bytes.
+#[cfg(any(
+    target_os = "windows",
+    all(target_arch = "wasm32", target_os = "unknown"),
+    feature = "vulkan",
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(feature = "native-vulkan", feature = "gles")
+    ),
+    viso_gpu = "gles",
+    viso_gpu = "auto"
+))]
 const fn quad_index_bytes(indices: [u16; 6]) -> [u8; 12] {
     let mut out = [0u8; 12];
     let mut i = 0;
