@@ -1,18 +1,18 @@
 //! Writes the starting corpus of the fuzz targets in `fuzz/`: packages, a
 //! module and packets the compiler and a session produce, and the image, SVG,
 //! glTF, font and text samples the decoders read. Run by the fuzz workflow
-//! before fuzzing; ignored otherwise.
+//! before fuzzing; ignored otherwise. Checks too that the session the
+//! `game_packet` target feeds its inputs to starts and takes a packet.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
-use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::aot::{emit_package, emit_view_package};
-use viso_dsl::frontend::{Origin, compile_file, compile_file_for};
-use viso_dsl::hir::{Determinism, TargetProfile};
+use viso_dsl::frontend::{Origin, compile_file};
 use viso_dsl::hotreload::plan_view;
 use viso_ende::Encode;
-use viso_game::{RollbackSession, Scheduler, SessionConfig};
+
+#[path = "../../../fuzz/game_session.rs"]
+mod game_session;
 
 const VIEW: &str = r#"
 component Card {
@@ -75,24 +75,14 @@ fn origin(module: &str) -> Origin {
     }
 }
 
-fn game_module() -> Rc<Module> {
-    let profile = TargetProfile {
-        determinism: Determinism::CrossPlatform,
-        net: viso_behavior::NetModel::Rollback,
-        ..TargetProfile::default()
-    };
-    let source = std::fs::read_to_string(root().join("fuzz/game.vs")).unwrap();
-    let compiled = compile_file_for(&source, &origin("game"), viso_game::natives(), profile);
-    let errors: Vec<_> = compiled.errors().collect();
-    assert!(errors.is_empty(), "{errors:#?}");
-    Rc::new(compiled.behavior.bytecode().expect("verified bytecode"))
-}
-
-fn session(module: &Rc<Module>, local: u32) -> RollbackSession {
-    let mut vm = Vm::new(module.clone(), Budget::default());
-    vm.link(&viso_game::natives(), &[]).expect("link");
-    let game = Scheduler::with_seed(vm, 1).expect("a started game");
-    RollbackSession::new(game, SessionConfig::new(2, local)).expect("a session")
+#[test]
+fn the_fuzzed_session_starts_and_takes_a_packet() {
+    let module = game_session::module();
+    let mut from = game_session::session(&module, 1);
+    let mut peer = game_session::session(&module, 0);
+    from.advance(4);
+    peer.receive(&from.packet_for(0)).expect("a packet");
+    peer.advance(4);
 }
 
 #[test]
@@ -111,10 +101,13 @@ fn fuzz_seeds() {
     assert!(errors.is_empty(), "{errors:#?}");
     let module = view.behavior.bytecode().expect("verified bytecode");
     write("behavior_module", "card", &module.encode());
-    let game = game_module();
+    let game = game_session::module();
     write("behavior_module", "game", &game.encode());
 
-    let (mut a, mut b) = (session(&game, 1), session(&game, 0));
+    let (mut a, mut b) = (
+        game_session::session(&game, 1),
+        game_session::session(&game, 0),
+    );
     for step in 0..3 {
         a.advance(4);
         b.advance(4);
