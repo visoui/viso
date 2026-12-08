@@ -29,6 +29,7 @@
 //! through the build.
 
 pub mod board;
+pub mod maven;
 pub mod web;
 
 #[cfg(all(test, unix))]
@@ -50,6 +51,7 @@ use viso_dev_protocol::wire::{
     DEV_BUILD_ENV, DEV_PREWARM_ENV, DEV_RESTORE_ENV, DEV_RUNTIME_ENV, DEV_SESSION_ENV,
     DEV_TOKEN_ENV, DEV_WINDOW_ENV, WindowGeometry,
 };
+use viso_package::aar::Library;
 use viso_package::android::{self, Abi, Sdk, Shell};
 use viso_package::{Fragment, apple, web as bundle};
 use viso_project::{DeviceProfile, Profile, Target};
@@ -767,7 +769,11 @@ fn once_per_executable(
 /// The Java shell of an app that links the packages in `linked`: the Java
 /// under each one's `android/java`, the manifest template one of them
 /// carries, and the manifest `fragments` they carry.
-pub fn android_shell(linked: &[Linked], fragments: &[Fragment]) -> Result<Shell, String> {
+pub fn android_shell(
+    linked: &[Linked],
+    fragments: &[Fragment],
+    libraries: Vec<Library>,
+) -> Result<Shell, String> {
     let java: Vec<PathBuf> = linked
         .iter()
         .map(|package| package.dir.join("android/java"))
@@ -782,6 +788,7 @@ pub fn android_shell(linked: &[Linked], fragments: &[Fragment]) -> Result<Shell,
         java,
         manifest,
         fragments: fragments.to_vec(),
+        libraries,
     })
 }
 
@@ -858,13 +865,13 @@ mod tests {
                 .collect()
         };
         let app = dir.join("app");
-        let shell = android_shell(&linked(&[&app, &platform, &services]), &[]).unwrap();
+        let shell = android_shell(&linked(&[&app, &platform, &services]), &[], Vec::new()).unwrap();
         assert_eq!(
             shell.java,
             vec![platform.join("android/java"), services.join("android/java")]
         );
         assert_eq!(shell.manifest, platform.join("android/AndroidManifest.xml"));
-        assert!(android_shell(&linked(&[&app]), &[]).is_err());
+        assert!(android_shell(&linked(&[&app]), &[], Vec::new()).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

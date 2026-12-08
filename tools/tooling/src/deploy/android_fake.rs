@@ -144,6 +144,7 @@ impl Fake {
                 java: Vec::new(),
                 manifest: PathBuf::new(),
                 fragments: Vec::new(),
+                libraries: Vec::new(),
             },
             reversed: None,
         }

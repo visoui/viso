@@ -59,6 +59,12 @@ impl Home {
         self.root.join("sdk")
     }
 
+    /// Where the Android libraries apps declare are kept, as their Maven
+    /// repositories lay them out, and unpacked.
+    pub fn maven(&self) -> PathBuf {
+        self.root.join("maven")
+    }
+
     /// Where the repository's manifests are kept.
     fn catalog(&self) -> PathBuf {
         self.root.join("catalog")

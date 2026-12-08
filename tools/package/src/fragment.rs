@@ -131,6 +131,24 @@ enum Source {
     Permissions,
     /// The fragment at this index.
     Fragment(usize),
+    /// The Android library at this index.
+    Library(usize),
+}
+
+/// The manifest of an Android library the app takes in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryManifest {
+    /// The library, as a message names it: `group:artifact:version`.
+    pub name: String,
+    pub text: String,
+}
+
+/// The libraries whose manifests join the app's, after the fragments.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Libraries<'a> {
+    pub(crate) manifests: &'a [LibraryManifest],
+    /// The app's lowest API level, which none may be above.
+    pub(crate) min_sdk: u32,
 }
 
 /// A manifest element and who declares it.
@@ -143,11 +161,37 @@ struct Declared {
 /// `marker` where its permissions go) with the `permissions` the app asks
 /// for and the `fragments` merged in, `{package}` in a fragment read as
 /// `package`.
+#[cfg(test)]
 pub(crate) fn merge_manifest(
     filled: &str,
     marker: &str,
     permissions: &[&str],
     fragments: &[Fragment],
+    package: &str,
+) -> Result<String, Problem> {
+    merge_manifest_with(
+        filled,
+        marker,
+        permissions,
+        fragments,
+        Libraries::default(),
+        package,
+    )
+}
+
+/// The manifest `filled` (the shell's template filled in for the app, with
+/// `marker` where its permissions go) with the `permissions` the app asks
+/// for and the `fragments` merged in, `{package}` in a fragment read as
+/// `package`; and the manifests of `libraries` merged in after the
+/// fragments, as Gradle merges a library's: `${applicationId}` read as
+/// `package`, `tools:` attributes dropped, an element declared again
+/// merged into the first (its attributes joined, its children merged).
+pub(crate) fn merge_manifest_with(
+    filled: &str,
+    marker: &str,
+    permissions: &[&str],
+    fragments: &[Fragment],
+    libraries: Libraries<'_>,
     package: &str,
 ) -> Result<String, Problem> {
     let shell_error = |error: xml::Error| Problem {
@@ -267,6 +311,68 @@ pub(crate) fn merge_manifest(
         }
     }
 
+    for (index, library) in libraries.manifests.iter().enumerate() {
+        let path = PathBuf::from(format!("{}/AndroidManifest.xml", library.name));
+        let invalid = |at: Range<usize>, message: String, note: Option<String>| Problem {
+            kind: Kind::Invalid,
+            path: path.clone(),
+            at,
+            message,
+            note,
+        };
+        let mut root = xml::parse(&library.text).map_err(|e| {
+            invalid(
+                e.at..e.at,
+                format!("`{}`'s manifest does not read: {}", library.name, e.message),
+                None,
+            )
+        })?;
+        root.replace("${applicationId}", package);
+        drop_tools(&mut root);
+        for element in root.elements() {
+            match element.name.as_str() {
+                // Its own attributes (a component factory, a theme) are the
+                // app's to set.
+                "application" => {
+                    for component in element.elements() {
+                        merge_library(
+                            &mut components,
+                            component.clone(),
+                            index,
+                            fragments,
+                            libraries.manifests,
+                        )?;
+                    }
+                }
+                "uses-sdk" => {
+                    let min = element
+                        .attr("android:minSdkVersion")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(1);
+                    if min > libraries.min_sdk {
+                        return Err(invalid(
+                            element.span.clone(),
+                            format!(
+                                "`{}` needs Android API {min}, above the app's lowest, {}",
+                                library.name, libraries.min_sdk
+                            ),
+                            Some(format!(
+                                "raise `[targets.android] min_sdk` to {min} in `Viso.toml`"
+                            )),
+                        ));
+                    }
+                }
+                _ => merge_library(
+                    &mut top,
+                    element.clone(),
+                    index,
+                    fragments,
+                    libraries.manifests,
+                )?,
+            }
+        }
+    }
+
     let mut written = String::new();
     for (n, declared) in top.iter().enumerate().skip(shell_top) {
         if n > shell_top {
@@ -325,6 +431,8 @@ fn add(
         Source::Shell => "the Android shell".to_owned(),
         Source::Permissions => "`[package.permissions]`".to_owned(),
         Source::Fragment(n) => fragments[n].named(),
+        // A fragment's element meets a library's only in a library's turn.
+        Source::Library(_) => "an Android library".to_owned(),
     };
     let what = match element.name.as_str() {
         "uses-permission" => "the permission",
@@ -350,6 +458,127 @@ fn add(
         ),
         note: Some("a thing is declared once, by the package that needs it".to_owned()),
     })
+}
+
+/// `element` with the `tools:` attributes Gradle's merger reads dropped,
+/// and the elements they remove from a lower manifest gone.
+fn drop_tools(element: &mut Element) {
+    element
+        .attrs
+        .retain(|(name, _)| !name.starts_with("tools:") && name != "xmlns:tools");
+    element.children.retain(|child| {
+        !matches!(child, xml::Node::Element(e)
+            if matches!(e.attr("tools:node"), Some("remove" | "removeAll")))
+    });
+    for child in &mut element.children {
+        if let xml::Node::Element(child) = child {
+            drop_tools(child);
+        }
+    }
+}
+
+/// Merges the library `library`'s `element` into `list`: added when
+/// nothing there declares the same (its tag and `android:name`), else
+/// merged into what does: attributes joined, children merged. Values that
+/// differ are a conflict, but for a permission, asked for at the widest.
+fn merge_library(
+    list: &mut Vec<Declared>,
+    element: Element,
+    library: usize,
+    fragments: &[Fragment],
+    libraries: &[LibraryManifest],
+) -> Result<(), Problem> {
+    let Some(name) = element.attr("android:name").map(str::to_owned) else {
+        if !list.iter().any(|d| d.element.same(&element)) {
+            list.push(Declared {
+                element,
+                source: Source::Library(library),
+            });
+        }
+        return Ok(());
+    };
+    let Some(have) = list
+        .iter_mut()
+        .find(|d| d.element.name == element.name && d.element.attr("android:name") == Some(&name))
+    else {
+        list.push(Declared {
+            element,
+            source: Source::Library(library),
+        });
+        return Ok(());
+    };
+    if have.element.same(&element) {
+        return Ok(());
+    }
+    if element.name == "uses-permission"
+        && let Some(widest) = widest(&have.element, &element)
+    {
+        // The shell's template is written as it is.
+        if have.source != Source::Shell {
+            have.element = widest;
+        }
+        return Ok(());
+    }
+    let merged = (have.source != Source::Shell)
+        .then(|| joined(&have.element, &element))
+        .flatten();
+    if let Some(merged) = merged {
+        have.element = merged;
+        return Ok(());
+    }
+    let by = match have.source {
+        Source::Shell => "the Android shell".to_owned(),
+        Source::Permissions => "`[package.permissions]`".to_owned(),
+        Source::Fragment(n) => fragments[n].named(),
+        Source::Library(n) => format!("`{}`", libraries[n].name),
+    };
+    Err(Problem {
+        kind: Kind::Conflict,
+        path: PathBuf::from(format!("{}/AndroidManifest.xml", libraries[library].name)),
+        at: element.span.clone(),
+        message: format!(
+            "`{}` declares the `<{}>` `{name}` other than {by} does",
+            libraries[library].name, element.name
+        ),
+        note: Some("Gradle's merger refuses the same".to_owned()),
+    })
+}
+
+/// `a` with `b` merged into it, as Gradle merges two declarations of one
+/// element: each attribute of either, the children of both, one of two
+/// children declaring the same merged in turn; `None` when an attribute
+/// differs.
+fn joined(a: &Element, b: &Element) -> Option<Element> {
+    let mut out = a.clone();
+    for (name, value) in &b.attrs {
+        match a.attr(name) {
+            Some(have) if have != value => return None,
+            Some(_) => {}
+            None => out.attrs.push((name.clone(), value.clone())),
+        }
+    }
+    for child in b.elements() {
+        let key = child.attr("android:name");
+        let at = out.children.iter().position(|node| match node {
+            xml::Node::Element(e) => match key {
+                Some(key) => e.name == child.name && e.attr("android:name") == Some(key),
+                None => e.same(child),
+            },
+            xml::Node::Text(_) => false,
+        });
+        match at {
+            None => out.children.push(xml::Node::Element(child.clone())),
+            Some(at) => {
+                let xml::Node::Element(have) = &out.children[at] else {
+                    unreachable!("an element's position")
+                };
+                if !have.same(child) {
+                    out.children[at] = xml::Node::Element(joined(have, child)?);
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The one of two requests of a permission that asks the most, when they
@@ -413,6 +642,119 @@ mod tests {
         <application>\n    <receiver android:name=\"dev.viso.push.VisoPushReceiver\" android:exported=\"true\">\n      \
         <intent-filter><action android:name=\"com.google.android.c2dm.intent.RECEIVE\" /></intent-filter>\n    \
         </receiver>\n  </application>\n</manifest>\n";
+
+    #[test]
+    fn library_manifests_merge_as_gradle_merges_them() {
+        let library = |name: &str, body: &str| LibraryManifest {
+            name: name.to_owned(),
+            text: format!(
+                "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" \
+                 xmlns:tools=\"http://schemas.android.com/tools\" package=\"{name}\">\
+                 <uses-sdk android:minSdkVersion=\"21\" />{body}</manifest>"
+            ),
+        };
+        let startup = |meta: &str| {
+            format!(
+                "<application android:appComponentFactory=\"x.Factory\">\
+                 <provider android:name=\"androidx.startup.InitializationProvider\" \
+                 android:authorities=\"${{applicationId}}.androidx-startup\" android:exported=\"false\" tools:node=\"merge\">\
+                 <meta-data android:name=\"{meta}\" android:value=\"androidx.startup\" /></provider></application>"
+            )
+        };
+        let billing = library(
+            "billing",
+            &format!(
+                "<uses-permission android:name=\"com.android.vending.BILLING\" />\
+                 <uses-permission android:name=\"android.permission.INTERNET\" />\
+                 <queries><intent><action android:name=\"com.android.vending.billing.InAppBillingService.BIND\" /></intent></queries>{}",
+                startup("first.Initializer")
+            ),
+        );
+        let lifecycle = library(
+            "lifecycle",
+            &format!(
+                "<permission android:name=\"${{applicationId}}.DYNAMIC\" android:protectionLevel=\"signature\" />{}",
+                startup("second.Initializer")
+            ),
+        );
+        let manifests = [billing, lifecycle];
+        let libraries = Libraries {
+            manifests: &manifests,
+            min_sdk: 26,
+        };
+        let merged = merge_manifest_with(
+            SHELL,
+            MARK,
+            &[r#"<uses-permission android:name="android.permission.INTERNET" />"#],
+            &[],
+            libraries,
+            "dev.viso.a",
+        )
+        .unwrap();
+        assert_eq!(
+            merged.matches("android.permission.INTERNET").count(),
+            1,
+            "{merged}"
+        );
+        assert!(merged.contains("com.android.vending.BILLING"));
+        assert!(merged.contains("InAppBillingService.BIND"));
+        assert!(
+            merged.contains(r#"<permission android:name="dev.viso.a.DYNAMIC""#),
+            "{merged}"
+        );
+        // One provider, with both libraries' initializers.
+        assert_eq!(merged.matches("<provider").count(), 1, "{merged}");
+        assert!(merged.contains(r#"android:authorities="dev.viso.a.androidx-startup""#));
+        assert!(merged.contains("first.Initializer") && merged.contains("second.Initializer"));
+        assert!(!merged.contains("tools:") && !merged.contains("appComponentFactory"));
+
+        let newer = [library("newer", "").clone()];
+        let mut high = newer[0].clone();
+        high.text = high.text.replace("21", "28");
+        let problem = merge_manifest_with(
+            SHELL,
+            MARK,
+            &[],
+            &[],
+            Libraries {
+                manifests: std::slice::from_ref(&high),
+                min_sdk: 26,
+            },
+            "a",
+        )
+        .unwrap_err();
+        assert_eq!(
+            problem.message,
+            "`newer` needs Android API 28, above the app's lowest, 26"
+        );
+        let clash = [
+            library(
+                "one",
+                "<application><service android:name=\"s.S\" android:exported=\"true\" /></application>",
+            ),
+            library(
+                "two",
+                "<application><service android:name=\"s.S\" android:exported=\"false\" /></application>",
+            ),
+        ];
+        let problem = merge_manifest_with(
+            SHELL,
+            MARK,
+            &[],
+            &[],
+            Libraries {
+                manifests: &clash,
+                min_sdk: 26,
+            },
+            "a",
+        )
+        .unwrap_err();
+        assert_eq!(problem.kind, Kind::Conflict);
+        assert_eq!(
+            problem.message,
+            "`two` declares the `<service>` `s.S` other than `one` does"
+        );
+    }
 
     const JOBS: &str = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n  \
         <uses-permission android:name=\"android.permission.INTERNET\" />\n  \

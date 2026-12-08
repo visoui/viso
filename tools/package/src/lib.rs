@@ -3,7 +3,9 @@
 //! - [`apple`]: an iOS `.app` with its Info.plist, signed ad-hoc for the
 //!   simulator or with an identity and provisioning profile for a device.
 //! - [`android`]: the Android SDK and NDK, the Cargo environment that links an
-//!   app as the shared library the Java shell loads, and the signed APK.
+//!   app as the shared library the Java shell loads, and the signed APK;
+//!   [`maven`] resolves the Maven libraries the app's packages declare, and
+//!   [`aar`] reads each as the APK takes it in.
 //! - [`web`]: the `wasm-bindgen` glue, the page that loads it and the files a
 //!   server hands out.
 //! - [`windows`]: the icon and version linked into the executable, the MSIX
@@ -20,12 +22,14 @@
 //! installs, the CLI's showing and ending it as every program it starts; a
 //! failure is a message naming the tool and what it said.
 
+pub mod aar;
 pub mod android;
 pub mod apple;
 pub mod archive;
 pub mod base64;
 pub mod fragment;
 pub mod linux;
+pub mod maven;
 pub mod plist;
 pub mod web;
 pub mod windows;

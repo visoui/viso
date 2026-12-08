@@ -262,6 +262,63 @@ pub fn fetch(
     fs::rename(&part, path).map_err(|e| Failure::Transfer(format!("{}: {e}", path.display())))
 }
 
+/// The file at `url` whose SHA-1 is `sha1` (lowercase hex) but whose size
+/// is not pinned, at most `limit` bytes: kept when it is at `path` and
+/// verifies, else downloaded by `transfer` (resuming `<path>.part`) and
+/// verified.
+pub fn fetch_checked(
+    url: &str,
+    sha1: &str,
+    limit: u64,
+    path: &Path,
+    transfer: &dyn Transfer,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(), Failure> {
+    let matches = |path: &Path| digest(path).is_ok_and(|(digest, _)| digest == sha1);
+    if path.is_file() {
+        if matches(path) {
+            return Ok(());
+        }
+        let _ = fs::remove_file(path);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)
+            .map_err(|e| Failure::Transfer(format!("{}: {e}", dir.display())))?;
+    }
+    let part = part_of(path);
+    let held = || fs::metadata(&part).map_or(0, |m| m.len());
+    let mut stalled = 0;
+    while !matches(&part) {
+        let before = held();
+        match transfer.fetch(url, &part, limit, progress) {
+            Ok(()) if matches(&part) => break,
+            Ok(()) => {
+                let _ = fs::remove_file(&part);
+                return Err(Failure::Integrity(format!(
+                    "{url}: its SHA-1 is not the {sha1} its repository gives"
+                )));
+            }
+            Err(Failure::Transfer(why)) => {
+                stalled = if held() > before { 0 } else { stalled + 1 };
+                if stalled == STALLED {
+                    // A part a server will not resume is begun again next time.
+                    let _ = fs::remove_file(&part);
+                    return Err(Failure::Transfer(why));
+                }
+                if stalled > 0 {
+                    transfer.pause(stalled);
+                }
+            }
+            Err(Failure::Integrity(why)) => {
+                let _ = fs::remove_file(&part);
+                return Err(Failure::Integrity(why));
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    fs::rename(&part, path).map_err(|e| Failure::Transfer(format!("{}: {e}", path.display())))
+}
+
 /// The text at `url`, unpinned but bounded: a manifest naming what is
 /// pinned elsewhere.
 pub fn text(url: &str, transfer: &dyn Transfer) -> Result<String, Failure> {

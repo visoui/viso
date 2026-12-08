@@ -839,7 +839,11 @@ pub(super) fn session(
                 profile: profile.clone(),
             },
             (Some(_), Some(sdk), None) => {
-                match deploy::android_shell(&rust.linked, &declared.fragments.android) {
+                let libraries = match deploy::maven::for_app(&rust.linked, out) {
+                    Ok(libraries) => libraries,
+                    Err(code) => return code,
+                };
+                match deploy::android_shell(&rust.linked, &declared.fragments.android, libraries) {
                     Ok(shell) => Deploy::Emulator {
                         device: emulator::Device {
                             adb: sdk.adb.clone(),

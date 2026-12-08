@@ -403,10 +403,13 @@ pub(super) fn stage_loaded(
         };
     }
     let android = match sdk {
-        Some(sdk) => match deploy::android_shell(&linked, &declared.fragments.android) {
-            Ok(shell) => Some((sdk, shell)),
-            Err(why) => return Err(out.failure(ENV_DEVICE, &why, &[])),
-        },
+        Some(sdk) => {
+            let libraries = deploy::maven::for_app(&linked, out)?;
+            match deploy::android_shell(&linked, &declared.fragments.android, libraries) {
+                Ok(shell) => Some((sdk, shell)),
+                Err(why) => return Err(out.failure(ENV_DEVICE, &why, &[])),
+            }
+        }
         None => None,
     };
     if let Some(platform) = fragment_platform {

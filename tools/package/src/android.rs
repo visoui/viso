@@ -21,8 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+use crate::aar::Library;
 use crate::archive::{self, Entry, Kind};
-use crate::fragment::{self, Fragment, Problem};
+use crate::fragment::{self, Fragment, LibraryManifest, Problem};
 use crate::{Access, Links, Orientations, files_under, io, newest, run};
 
 /// The ABI an app is built for.
@@ -163,13 +164,16 @@ pub struct Sdk {
 /// The Java shell: its sources' directories, the manifest template, with
 /// `{package}`, `{version_code}`, `{version_name}`, `{min_sdk}`,
 /// `{permissions}`, `{label}`, `{icon}`, `{orientation}`, `{links}` and
-/// `{lib}` to fill in, and the manifest fragments of the packages the app
-/// links, merged into it (see [`crate::fragment`]).
+/// `{lib}` to fill in, the manifest fragments of the packages the app
+/// links, merged into it (see [`crate::fragment`]), and the Android
+/// libraries they declare, which the shell's Java compiles against and
+/// the APK takes in (see [`crate::maven`]).
 #[derive(Debug, Clone)]
 pub struct Shell {
     pub java: Vec<PathBuf>,
     pub manifest: PathBuf,
     pub fragments: Vec<Fragment>,
+    pub libraries: Vec<Library>,
 }
 
 impl Shell {
@@ -181,7 +185,8 @@ impl Shell {
             files_under(java, "java", &mut inputs)?;
         }
         inputs.push(self.manifest.clone());
-        Ok(stamp(&inputs, ""))
+        let libraries: Vec<&str> = self.libraries.iter().map(|l| l.name.as_str()).collect();
+        Ok(stamp(&inputs, &libraries.join(" ")))
     }
 
     /// Whether the fragments merge with the template `template` and with
@@ -192,6 +197,7 @@ impl Shell {
             &Manifest::dev("app", Flavor::Release),
             "app",
             fragments,
+            &[],
         )
         .map(drop)
     }
@@ -462,16 +468,20 @@ impl Sdk {
     pub fn package(&self, packing: &Packing<'_>) -> Result<Apk, String> {
         let dir = packing.dir;
         io(dir, std::fs::create_dir_all(dir))?;
-        let dex = self.dex(dir, packing.shell, packing.flavor)?;
         let base = self.base(packing, false)?;
+        let dex = self.dex(packing)?;
 
         // The resources and manifest as `aapt2` linked them, `resources.arsc`
         // still stored; the libraries stored, so they map straight from the
-        // APK; the dex.
+        // APK; the dex; what the Android libraries bring besides.
         let mut entries = archive::unzip(&io(&base, std::fs::read(&base))?)
             .map_err(|why| format!("{}: {why}", base.display()))?;
-        entries.push(Entry::file("classes.dex", io(&dex, std::fs::read(&dex))?));
+        entries.extend(dex_entries(&dex, "")?);
         entries.extend(libraries(packing, "lib/")?);
+        let taken: std::collections::HashSet<String> =
+            entries.iter().map(|e| e.name.clone()).collect();
+        let more = library_files(packing, &dex, "", "assets/", "lib/")?;
+        entries.extend(more.into_iter().filter(|e| !taken.contains(&e.name)));
         let unaligned = dir.join("unaligned.apk");
         let bytes = archive::zip_bytes(&entries).map_err(|e| e.to_string())?;
         io(&unaligned, std::fs::write(&unaligned, bytes))?;
@@ -493,8 +503,8 @@ impl Sdk {
     pub fn bundle(&self, packing: &Packing<'_>) -> Result<PathBuf, String> {
         let dir = packing.dir;
         io(dir, std::fs::create_dir_all(dir))?;
-        let dex = self.dex(dir, packing.shell, packing.flavor)?;
         let linked = self.base(packing, true)?;
+        let dex = self.dex(packing)?;
         let mut entries = vec![Entry::file("BundleConfig.pb", bundle_config())];
         let linked_entries = archive::unzip(&io(&linked, std::fs::read(&linked))?)
             .map_err(|why| format!("{}: {why}", linked.display()))?;
@@ -514,11 +524,12 @@ impl Sdk {
             };
             entries.push(entry);
         }
-        entries.push(Entry::file(
-            "base/dex/classes.dex",
-            io(&dex, std::fs::read(&dex))?,
-        ));
+        entries.extend(dex_entries(&dex, "base/dex/")?);
         entries.extend(libraries(packing, "base/lib/")?);
+        let taken: std::collections::HashSet<String> =
+            entries.iter().map(|e| e.name.clone()).collect();
+        let more = library_files(packing, &dex, "base/root/", "base/assets/", "base/lib/")?;
+        entries.extend(more.into_iter().filter(|e| !taken.contains(&e.name)));
         let aab = dir.join(format!("{}.aab", packing.bin));
         archive::zip(&mut entries, &aab)?;
         sign_bundle(&aab, &packing.key)?;
@@ -571,21 +582,42 @@ impl Sdk {
         Ok(fingerprints)
     }
 
-    /// The shell compiled to `classes.dex`, again only when a source, the
-    /// platform or the flavor changed.
-    fn dex(&self, dir: &Path, shell: &Shell, flavor: Flavor) -> Result<PathBuf, String> {
+    /// The dex files the APK holds, in their order: the shell's, then the
+    /// Android libraries'; and the files the libraries' JARs carry beside
+    /// their classes.
+    fn dex(&self, packing: &Packing<'_>) -> Result<Compiled, String> {
+        let mut dex = self.shell_dex(packing)?;
+        let (libraries, java_resources) = self.library_dex(packing)?;
+        dex.extend(libraries);
+        Ok(Compiled {
+            dex,
+            java_resources,
+        })
+    }
+
+    /// The shell, with the `R` classes [`Sdk::base`] wrote, compiled to dex
+    /// against the platform and the libraries' classes; again only when a
+    /// source, the platform, a library or the flavor changed.
+    fn shell_dex(&self, packing: &Packing<'_>) -> Result<Vec<PathBuf>, String> {
+        let dir = packing.dir;
         let mut sources = Vec::new();
-        for java in &shell.java {
+        for java in &packing.shell.java {
             files_under(java, "java", &mut sources)?;
         }
+        let generated = dir.join(GENERATED);
+        if generated.is_dir() {
+            files_under(&generated, "java", &mut sources)?;
+        }
+        let jars = library_jars(packing.shell);
         let out = dir.join("dex");
         let dex = out.join("classes.dex");
         let mut inputs = sources.clone();
         inputs.push(self.platform_jar.clone());
-        let stamp = stamp(&inputs, &format!("{flavor:?}"));
+        inputs.extend(jars.iter().cloned());
+        let stamp = stamp(&inputs, &format!("{:?}", packing.flavor));
         let stamp_file = out.join("inputs");
         if dex.is_file() && std::fs::read_to_string(&stamp_file).is_ok_and(|s| s == stamp) {
-            return Ok(dex);
+            return dex_files(&out);
         }
         let classes = dir.join("classes");
         let _ = std::fs::remove_dir_all(&classes);
@@ -593,6 +625,8 @@ impl Sdk {
         for d in [&classes, &out] {
             io(d, std::fs::create_dir_all(d))?;
         }
+        let classpath = std::env::join_paths(std::iter::once(&self.platform_jar).chain(&jars))
+            .map_err(|e| format!("the libraries' classpath: {e}"))?;
         run(Command::new(jdk_tool("javac"))
             .args([
                 "-source",
@@ -604,42 +638,90 @@ impl Sdk {
                 "UTF-8",
             ])
             .arg("-classpath")
-            .arg(&self.platform_jar)
+            .arg(classpath)
             .arg("-d")
             .arg(&classes)
             .args(&sources))?;
         let mut class_files = Vec::new();
         files_under(&classes, "class", &mut class_files)?;
-        run(Command::new(self.build_tools.join("d8"))
-            .args(["--min-api", &MIN_API.to_string()])
-            .args((flavor == Flavor::Release).then_some("--release"))
+        let mut d8 = Command::new(self.build_tools.join("d8"));
+        d8.args(["--min-api", &MIN_API.to_string()])
+            .args((packing.flavor == Flavor::Release).then_some("--release"))
             .arg("--lib")
-            .arg(&self.platform_jar)
-            .arg("--output")
-            .arg(&out)
-            .args(&class_files))?;
+            .arg(&self.platform_jar);
+        for jar in &jars {
+            d8.arg("--classpath").arg(jar);
+        }
+        run(d8.arg("--output").arg(&out).args(&class_files))?;
         io(&stamp_file, std::fs::write(&stamp_file, stamp))?;
-        Ok(dex)
+        dex_files(&out)
     }
 
-    /// The manifest and the launcher icons linked by `aapt2`: as an APK, or
-    /// in the protocol buffer form a bundle holds when `proto`; again only
-    /// when one of them changed.
+    /// The Android libraries' classes as dex, in as many files as `d8`
+    /// splits them into, and what their JARs carry beside the classes;
+    /// again only when a library or the flavor changed.
+    fn library_dex(&self, packing: &Packing<'_>) -> Result<(Vec<PathBuf>, PathBuf), String> {
+        let out = packing.dir.join("dex-libraries");
+        let resources = out.join("resources.zip");
+        let jars = library_jars(packing.shell);
+        // The layout of what is made here, raised when that changes.
+        const MADE: u32 = 1;
+        let stamp = stamp(&jars, &format!("{MADE} {:?}", packing.flavor));
+        let stamp_file = out.join("inputs");
+        if !std::fs::read_to_string(&stamp_file).is_ok_and(|s| s == stamp) {
+            let _ = std::fs::remove_dir_all(&out);
+            io(&out, std::fs::create_dir_all(&out))?;
+            if !jars.is_empty() {
+                run(Command::new(self.build_tools.join("d8"))
+                    .args(["--min-api", &MIN_API.to_string()])
+                    .args((packing.flavor == Flavor::Release).then_some("--release"))
+                    .arg("--lib")
+                    .arg(&self.platform_jar)
+                    .arg("--output")
+                    .arg(&out)
+                    .args(&jars))?;
+            }
+            let mut entries: Vec<Entry> = crate::aar::java_resources(&jars)?
+                .into_iter()
+                .map(|(name, data)| Entry::file(&name, data))
+                .collect();
+            archive::zip(&mut entries, &resources)?;
+            io(&stamp_file, std::fs::write(&stamp_file, stamp))?;
+        }
+        Ok((dex_files(&out)?, resources))
+    }
+
+    /// The manifest, the launcher icons and the Android libraries'
+    /// resources linked by `aapt2`: as an APK, or in the protocol buffer
+    /// form a bundle holds when `proto`; the `R` classes of the app and of
+    /// each library under [`GENERATED`]; again only when one of them changed.
     fn base(&self, packing: &Packing<'_>, proto: bool) -> Result<PathBuf, String> {
         let dir = packing.dir;
+        let libraries = &packing.shell.libraries;
         let template = io(
             &packing.shell.manifest,
             std::fs::read_to_string(&packing.shell.manifest),
         )?;
+        let mut manifests = Vec::new();
+        for library in libraries {
+            if let Some(path) = &library.manifest {
+                manifests.push(LibraryManifest {
+                    name: library.name.clone(),
+                    text: io(path, std::fs::read_to_string(path))?,
+                });
+            }
+        }
         let manifest = fill_manifest(
             &template,
             &packing.manifest,
             packing.bin,
             &packing.shell.fragments,
+            &manifests,
         )
         .map_err(|problem| problem.to_string())?;
         let mut hasher = DefaultHasher::new();
-        (&manifest, &packing.icons, proto).hash(&mut hasher);
+        let names: Vec<&str> = libraries.iter().map(|l| l.name.as_str()).collect();
+        (&manifest, &packing.icons, proto, &names).hash(&mut hasher);
         let stamp = format!("{:016x}", hasher.finish());
         let name = if proto { "base-proto" } else { "base" };
         let base = dir.join(format!("{name}.apk"));
@@ -650,6 +732,7 @@ impl Sdk {
         let manifest_path = dir.join("AndroidManifest.xml");
         io(&manifest_path, std::fs::write(&manifest_path, &manifest))?;
         let _ = std::fs::remove_file(&base);
+        let aapt2 = self.build_tools.join("aapt2");
 
         let compiled = dir.join("compiled");
         let _ = std::fs::remove_dir_all(&compiled);
@@ -663,7 +746,7 @@ impl Sdk {
                 io(&mipmap, std::fs::create_dir_all(&mipmap))?;
                 let file = mipmap.join("ic_launcher.png");
                 io(&file, std::fs::write(&file, png))?;
-                run(Command::new(self.build_tools.join("aapt2"))
+                run(Command::new(&aapt2)
                     .arg("compile")
                     .arg("-o")
                     .arg(&compiled)
@@ -671,19 +754,220 @@ impl Sdk {
                 flats.push(compiled.join(format!("mipmap-{density}_ic_launcher.png.flat")));
             }
         }
-        run(Command::new(self.build_tools.join("aapt2"))
-            .arg("link")
+        // Each library's resources, compiled once for every app; overlaid
+        // the deepest dependency first, so a library's own resources win
+        // over those of what it depends on, and the app's over all of them.
+        let mut overlays = Vec::new();
+        for library in libraries.iter().rev() {
+            if let Some(res) = &library.res {
+                overlays.push(self.compiled_resources(library, res)?);
+            }
+        }
+        let packages: Vec<&str> = libraries
+            .iter()
+            .filter_map(|l| l.package.as_deref())
+            .filter(|p| *p != packing.manifest.package)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let java = dir.join(format!("{GENERATED}-{name}"));
+        let _ = std::fs::remove_dir_all(&java);
+        io(&java, std::fs::create_dir_all(&java))?;
+        let mut link = Command::new(&aapt2);
+        link.arg("link")
             .args(proto.then_some("--proto-format"))
             .arg("-I")
             .arg(&self.platform_jar)
             .arg("--manifest")
             .arg(&manifest_path)
-            .args(&flats)
-            .arg("-o")
-            .arg(&base))?;
+            .arg("--java")
+            .arg(&java);
+        if !packages.is_empty() {
+            link.arg("--extra-packages").arg(packages.join(":"));
+        }
+        if !overlays.is_empty() {
+            link.arg("--auto-add-overlay");
+            for overlay in &overlays {
+                link.arg("-R").arg(overlay);
+            }
+            for flat in &flats {
+                link.arg("-R").arg(flat);
+            }
+        } else {
+            link.args(&flats);
+        }
+        run(link.arg("-o").arg(&base))?;
+        sync_tree(&java, &dir.join(GENERATED))?;
+        let _ = std::fs::remove_dir_all(&java);
         io(&stamp_file, std::fs::write(&stamp_file, stamp))?;
         Ok(base)
     }
+
+    /// The resources of `library`, at `res`, compiled by `aapt2` into a zip
+    /// of flat files kept beside them, so every app reuses them.
+    fn compiled_resources(&self, library: &Library, res: &Path) -> Result<PathBuf, String> {
+        // Flat files are of the build tools that compiled them.
+        let tools = self.build_tools.file_name().unwrap_or_default();
+        let zip = res.with_file_name(format!("res-{}.flat.zip", tools.to_string_lossy()));
+        if zip.is_file() {
+            return Ok(zip);
+        }
+        let partial = zip.with_file_name(format!(".res.flat.{}.zip", std::process::id()));
+        run(Command::new(self.build_tools.join("aapt2"))
+            .arg("compile")
+            .arg("--dir")
+            .arg(res)
+            .arg("-o")
+            .arg(&partial))
+        .map_err(|why| format!("{}'s resources: {why}", library.name))?;
+        io(&zip, std::fs::rename(&partial, &zip))?;
+        Ok(zip)
+    }
+}
+
+/// Where [`Sdk::base`] writes the `R` classes the shell compiles with.
+const GENERATED: &str = "gen";
+
+/// What [`Sdk::dex`] made.
+struct Compiled {
+    dex: Vec<PathBuf>,
+    /// A zip of the files the libraries' JARs carry beside their classes.
+    java_resources: PathBuf,
+}
+
+/// The dex files `d8` wrote into `dir`, in their order: `classes.dex`,
+/// `classes2.dex`, …
+fn dex_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut dex: Vec<(u32, PathBuf)> = io(dir, std::fs::read_dir(dir))?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let number = name.strip_prefix("classes")?.strip_suffix(".dex")?;
+            let number = if number.is_empty() {
+                1
+            } else {
+                number.parse().ok()?
+            };
+            Some((number, entry.path()))
+        })
+        .collect();
+    dex.sort();
+    Ok(dex.into_iter().map(|(_, path)| path).collect())
+}
+
+/// The JARs of the shell's Android libraries, in their order.
+fn library_jars(shell: &Shell) -> Vec<PathBuf> {
+    shell
+        .libraries
+        .iter()
+        .flat_map(|library| library.jars.iter().cloned())
+        .collect()
+}
+
+/// Makes the tree `to` hold what `from` holds, writing only the files whose
+/// bytes differ, so what is unchanged keeps its time.
+fn sync_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let mut wanted = Vec::new();
+    files_under(from, "java", &mut wanted)?;
+    let mut present = Vec::new();
+    if to.is_dir() {
+        files_under(to, "java", &mut present)?;
+    }
+    let mut kept = std::collections::HashSet::new();
+    for file in &wanted {
+        let relative = file.strip_prefix(from).map_err(|e| e.to_string())?;
+        let target = to.join(relative);
+        let bytes = io(file, std::fs::read(file))?;
+        if std::fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+            if let Some(parent) = target.parent() {
+                io(parent, std::fs::create_dir_all(parent))?;
+            }
+            io(&target, std::fs::write(&target, &bytes))?;
+        }
+        kept.insert(target);
+    }
+    for stale in present.into_iter().filter(|p| !kept.contains(p)) {
+        io(&stale, std::fs::remove_file(&stale))?;
+    }
+    Ok(())
+}
+
+/// The dex files `compiled` names, as an APK (`prefix` `""`) or a bundle's
+/// module (`base/dex/`) holds them: `classes.dex`, `classes2.dex`, …
+fn dex_entries(compiled: &Compiled, prefix: &str) -> Result<Vec<Entry>, String> {
+    compiled
+        .dex
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let name = match i {
+                0 => format!("{prefix}classes.dex"),
+                i => format!("{prefix}classes{}.dex", i + 1),
+            };
+            Ok(Entry::file(&name, io(path, std::fs::read(path))?))
+        })
+        .collect()
+}
+
+/// Kinds of file `aapt2` stores in an APK as they are, already compressed
+/// or opened by a descriptor.
+const STORED: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "webp", "wav", "mp2", "mp3", "ogg", "aac", "mpg", "mpeg", "mid",
+    "midi", "smf", "jet", "rtttl", "imy", "xmf", "mp4", "m4a", "m4v", "3gp", "3gpp", "3g2",
+    "3gpp2", "amr", "awb", "wma", "wmv", "webm", "mkv", "tflite",
+];
+
+/// What the Android libraries bring besides their classes and resources:
+/// their JARs' files at `root`, their assets under `assets` and their
+/// native libraries, for each ABI the package holds, under `lib`.
+fn library_files(
+    packing: &Packing<'_>,
+    compiled: &Compiled,
+    root: &str,
+    assets: &str,
+    lib: &str,
+) -> Result<Vec<Entry>, String> {
+    let path = &compiled.java_resources;
+    let mut entries: Vec<Entry> = archive::unzip(&io(path, std::fs::read(path))?)
+        .map_err(|why| format!("{}: {why}", path.display()))?
+        .into_iter()
+        .filter(|entry| entry.kind != Kind::Directory)
+        .map(|mut entry| {
+            entry.name = format!("{root}{}", entry.name);
+            entry.stored = false;
+            entry
+        })
+        .collect();
+    let stored = |name: &str| {
+        Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| STORED.contains(&e.to_ascii_lowercase().as_str()))
+    };
+    for library in &packing.shell.libraries {
+        if let Some(dir) = &library.assets {
+            entries.extend(
+                archive::entries(dir, assets, &stored)?
+                    .into_iter()
+                    .filter(|entry| entry.kind != Kind::Directory),
+            );
+        }
+        for (abi, file) in &library.native {
+            if !packing.libraries.iter().any(|(a, _)| a.as_str() == abi) {
+                continue;
+            }
+            let Some(name) = file.file_name() else {
+                continue;
+            };
+            entries.push(Entry {
+                name: format!("{lib}{abi}/{}", name.to_string_lossy()),
+                kind: Kind::File { executable: false },
+                data: io(file, std::fs::read(file))?,
+                stored: true,
+            });
+        }
+    }
+    Ok(entries)
 }
 
 /// Signs the app bundle `aab` with `key`, in place, as a JAR is signed.
@@ -781,6 +1065,7 @@ fn fill_manifest(
     manifest: &Manifest,
     bin: &str,
     fragments: &[Fragment],
+    libraries: &[LibraryManifest],
 ) -> Result<String, Problem> {
     let mut lines: Vec<&str> = Vec::new();
     if manifest.internet && !manifest.access.contains(&Access::Network) {
@@ -815,11 +1100,15 @@ fn fill_manifest(
         .replace("{cleartext}", cleartext)
         .replace("{orientation}", orientation)
         .replace("{lib}", &library_name(bin));
-    fragment::merge_manifest(
+    fragment::merge_manifest_with(
         &filled,
         "{permissions}",
         &lines,
         fragments,
+        fragment::Libraries {
+            manifests: libraries,
+            min_sdk: manifest.min_sdk,
+        },
         &manifest.package,
     )
 }
@@ -1046,6 +1335,7 @@ mod tests {
             java: Vec::new(),
             manifest: PathBuf::new(),
             fragments: Vec::new(),
+            libraries: Vec::new(),
         };
         let dir = Path::new("/out");
         let packing = Packing::dev(
@@ -1066,6 +1356,124 @@ mod tests {
             [Access::Notifications, Access::Camera]
         );
         assert_eq!(packing.manifest.links.schemes, ["notes"]);
+    }
+
+    #[test]
+    fn a_library_brings_its_files_for_the_packed_abis_and_its_dex_follows_the_shell_s() {
+        let dir = std::env::temp_dir().join(format!("viso-android-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = dir.join("lib");
+        for (path, bytes) in [
+            ("jni/arm64-v8a/libnative.so", &b"arm"[..]),
+            ("jni/x86/libnative.so", b"x86"),
+            ("assets/model.tflite", b"model"),
+            ("assets/notes/a.txt", b"notes"),
+        ] {
+            let path = lib.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let resources = dir.join("resources.zip");
+        archive::zip(
+            &mut [Entry::file("billing.properties", b"version=1".to_vec())],
+            &resources,
+        )
+        .unwrap();
+        let library = Library {
+            native: vec![
+                ("arm64-v8a".into(), lib.join("jni/arm64-v8a/libnative.so")),
+                ("x86".into(), lib.join("jni/x86/libnative.so")),
+            ],
+            assets: Some(lib.join("assets")),
+            ..Library::jar("com.example:lib:1.0", lib.join("classes.jar"))
+        };
+        let shell = Shell {
+            java: Vec::new(),
+            manifest: PathBuf::new(),
+            fragments: Vec::new(),
+            libraries: vec![library],
+        };
+        let packing = Packing::dev(
+            Path::new("/lib.so"),
+            Abi::Arm64,
+            &dir,
+            "a",
+            &shell,
+            Flavor::Dev,
+            &[],
+            &Links::default(),
+        );
+        let compiled = Compiled {
+            dex: vec![
+                dir.join("dex/classes.dex"),
+                dir.join("dex-libraries/classes.dex"),
+            ],
+            java_resources: resources,
+        };
+        let files = library_files(
+            &packing,
+            &compiled,
+            "base/root/",
+            "base/assets/",
+            "base/lib/",
+        )
+        .unwrap();
+        let named: Vec<(&str, bool)> = files.iter().map(|e| (e.name.as_str(), e.stored)).collect();
+        assert_eq!(
+            named,
+            [
+                ("base/root/billing.properties", false),
+                ("base/assets/model.tflite", true),
+                ("base/assets/notes/a.txt", false),
+                ("base/lib/arm64-v8a/libnative.so", true),
+            ]
+        );
+        for (i, file) in compiled.dex.iter().enumerate() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, [i as u8]).unwrap();
+        }
+        let dex: Vec<String> = dex_entries(&compiled, "base/dex/")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(dex, ["base/dex/classes.dex", "base/dex/classes2.dex"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generated_sources_keep_their_time_while_their_bytes_stay() {
+        let dir = std::env::temp_dir().join(format!("viso-android-gen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        let write = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(from.join("a/R.java"), "class R {}");
+        write(to.join("a/R.java"), "class R {}");
+        write(to.join("b/R.java"), "stale");
+        let kept = std::fs::metadata(to.join("a/R.java"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        sync_tree(&from, &to).unwrap();
+        assert_eq!(
+            std::fs::metadata(to.join("a/R.java"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            kept
+        );
+        assert!(!to.join("b/R.java").exists());
+        write(from.join("a/R.java"), "class R { int x; }");
+        sync_tree(&from, &to).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(to.join("a/R.java")).unwrap(),
+            "class R { int x; }"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1150,7 +1558,14 @@ mod tests {
             "/../../crates/platform/android/AndroidManifest.xml"
         ))
         .unwrap();
-        let dev = fill_manifest(&template, &Manifest::dev("a-b", Flavor::Dev), "a-b", &[]).unwrap();
+        let dev = fill_manifest(
+            &template,
+            &Manifest::dev("a-b", Flavor::Dev),
+            "a-b",
+            &[],
+            &[],
+        )
+        .unwrap();
         assert!(dev.contains("package=\"dev.viso.a_b\""));
         assert!(dev.contains("android:label=\"a-b\""));
         assert!(dev.contains("android:value=\"a_b\""));
@@ -1158,8 +1573,14 @@ mod tests {
         assert!(dev.contains("android.permission.POST_NOTIFICATIONS"));
         assert!(!dev.contains("android:icon"));
         assert!(!dev.contains('{'), "{dev}");
-        let release =
-            fill_manifest(&template, &Manifest::dev("b", Flavor::Release), "b", &[]).unwrap();
+        let release = fill_manifest(
+            &template,
+            &Manifest::dev("b", Flavor::Release),
+            "b",
+            &[],
+            &[],
+        )
+        .unwrap();
         assert!(!release.contains("INTERNET"));
         assert!(dev.contains("usesCleartextTraffic"));
         assert!(!release.contains("usesCleartextTraffic"));
@@ -1167,7 +1588,7 @@ mod tests {
         for flavor in [Flavor::Dev, Flavor::Release] {
             let mut online = Manifest::dev("b", flavor);
             online.access.push(Access::Network);
-            let filled = fill_manifest(&template, &online, "b", &[]).unwrap();
+            let filled = fill_manifest(&template, &online, "b", &[], &[]).unwrap();
             assert_eq!(filled.matches("android.permission.INTERNET").count(), 1);
             assert!(filled.contains("android.permission.ACCESS_NETWORK_STATE"));
         }
@@ -1189,7 +1610,7 @@ mod tests {
                 shortcuts: Vec::new(),
             },
         };
-        let filled = fill_manifest(&template, &notes, "notes", &[]).unwrap();
+        let filled = fill_manifest(&template, &notes, "notes", &[], &[]).unwrap();
         let filters = "\
             <intent-filter>
                 <action android:name=\"android.intent.action.VIEW\" />
@@ -1246,6 +1667,7 @@ mod tests {
             &Manifest::dev("a", Flavor::Dev),
             "a",
             std::slice::from_ref(&push),
+            &[],
         )
         .unwrap();
         assert_eq!(filled.matches("POST_NOTIFICATIONS").count(), 1);

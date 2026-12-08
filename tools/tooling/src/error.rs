@@ -250,6 +250,12 @@ codes! {
         fix: "Install a tested component set with `viso android use <api>`, or point `ANDROID_HOME` at an existing SDK.",
         commands: ["viso android use 36", "viso android doctor"],
     }
+    ENV_ANDROID_LIBRARY = ENVIRONMENT {
+        summary: "An Android library a package declares cannot be resolved or fetched.",
+        explanation: "A package the app links names Maven modules in its `android/maven.txt` (a `group:artifact:version` a line). Each is resolved with what it depends on, fetched from Google's Maven repository or Maven Central into `~/.viso/android/maven`, and checked against the SHA-1 its repository gives. A line that is no coordinate, a module or POM the repositories do not hold, a file whose digest is not the one given, or the network being unreachable (`--offline` included) with the module not yet cached stops the build.",
+        fix: "Check the coordinate the message names and the network, then build again; once fetched, a module is kept and builds offline.",
+        commands: [],
+    }
     ENV_ANDROID_LICENSE = ENVIRONMENT {
         summary: "A license of the Android components to install is not accepted.",
         explanation: "The Android SDK archives are published under licenses that must be accepted before they are installed. Viso asks at a terminal; elsewhere, or when declined, nothing is downloaded.",
