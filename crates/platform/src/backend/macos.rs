@@ -363,6 +363,160 @@ impl MacApp {
     fn next_synthetic(&self) -> Option<RawEvent> {
         self.shared.borrow_mut().pop()
     }
+
+    /// The app's run: the launch, then the pump until the app exits.
+    fn pump(&mut self, handler: &mut dyn AppHandler) {
+        if !self.launched {
+            self.app.finishLaunching();
+            self.app.activate();
+            self.launched = true;
+        }
+
+        if autoreleasepool(|_| handler.handle(self, RawEvent::AppLaunched)) == ControlFlow::Exit {
+            self.settle_clipboard();
+            return;
+        }
+        // A link or file named as an argument, as a program started outside
+        // Launch Services (`viso run --open-url`, `open --args`) is given
+        // one, opens as one Launch Services hands over does.
+        let opens = super::links::events(super::links::launch_opens());
+        self.shared.borrow_mut().events.extend(opens);
+
+        // Clears the drive on every exit path, including unwind out of an
+        // AppKit turn.
+        let queue = self.shared.clone();
+        let _drive_guard = DriveGuard(queue.clone());
+
+        let mut flow = ControlFlow::Wait;
+        // Whether a redraw beat was just delivered: the pump then takes what
+        // the OS has before the next synthetic event, so a window that draws
+        // every beat does not starve input.
+        let mut drew = false;
+        loop {
+            if self.shared.borrow().should_exit {
+                break;
+            }
+            // Deliver any synthetic (delegate/view) events first — redraw beats,
+            // resizes, closes, and the pointer/key/scroll/IME samples the view
+            // enqueued while AppKit dispatched the last OS event.
+            let moves = std::mem::take(&mut self.shared.borrow_mut().focus_moves);
+            for (window, focused) in moves {
+                self.focus_moved(window, focused);
+            }
+            if !drew && let Some(event) = self.next_synthetic() {
+                if let RawEvent::WindowFocused { window, focused } = event {
+                    self.focus_moved(window, focused);
+                }
+                drew = matches!(event, RawEvent::RedrawRequested { .. });
+                let shared = self.shared.clone();
+                // A frame and an input sample each vend autoreleased objects
+                // (the drawable, cursors, strings); each drains its own.
+                flow = autoreleasepool(|_| deliver(self, handler, &shared, event));
+                if flow == ControlFlow::Exit {
+                    break;
+                }
+                continue;
+            }
+            let yielding = std::mem::take(&mut drew);
+
+            // Then pull one OS event. Block or spin per the last decision.
+            // Each turn runs inside its own autorelease pool: AppKit's event
+            // machinery vends autoreleased objects every iteration, and without
+            // a pool draining them `nextEventMatchingMask:` degenerates into a
+            // busy spin (it returns immediately instead of blocking on
+            // `distantFuture`).
+            // A poll whose frames wait on display links blocks: the beat
+            // wakes the pump.
+            let beat_paced = flow == ControlFlow::Poll && {
+                let q = self.shared.borrow();
+                q.redraws.is_empty() && !q.waiting.is_empty()
+            };
+            let flow_now = if beat_paced { ControlFlow::Wait } else { flow };
+            let block =
+                !yielding && matches!(flow_now, ControlFlow::Wait | ControlFlow::WaitUntil(_));
+            // AppKit may re-enter during the turn (a live resize drives frames
+            // from `windowDidResize:`), reaching the app and handler through
+            // the drive alone: the turn touches neither, only its own handle
+            // on NSApplication.
+            let nsapp = self.app.clone();
+            queue.borrow_mut().drive = Some(Drive::new(self, handler));
+            IN_TURN.set(true);
+            let got_event = autoreleasepool(|_| {
+                let until = match flow_now {
+                    // After a beat: only what is already queued.
+                    _ if yielding => NSDate::distantPast(),
+                    // A one-shot timer's deadline: block only until it is due, so
+                    // the pump wakes to fire it and otherwise spends zero CPU.
+                    // `NSDate` from the remaining seconds (clamped at zero for a
+                    // deadline already in the past, which fires on the next turn).
+                    ControlFlow::WaitUntil(deadline) => {
+                        let secs = deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_secs_f64();
+                        NSDate::dateWithTimeIntervalSinceNow(secs)
+                    }
+                    ControlFlow::Wait => NSDate::distantFuture(),
+                    _ => NSDate::distantPast(),
+                };
+                // SAFETY: main-thread event pump; standard AppKit calls.
+                let event = unsafe {
+                    nsapp.nextEventMatchingMask_untilDate_inMode_dequeue(
+                        NSEventMask::Any,
+                        Some(&until),
+                        NSDefaultRunLoopMode,
+                        true,
+                    )
+                };
+                match event {
+                    Some(ev) => {
+                        // Forward to AppKit so the responder chain fires our
+                        // view's overrides (mouse/key/scroll) and the window
+                        // draws/interacts. AppKit keeps a key's release
+                        // with Command held from the key window, so a key
+                        // let go under Command would stay down: it goes
+                        // straight to the window.
+                        let command_up = ev.r#type() == NSEventType::KeyUp
+                            && ev.modifierFlags().contains(NSEventModifierFlags::Command);
+                        match nsapp.keyWindow().filter(|_| command_up) {
+                            Some(window) => window.sendEvent(&ev),
+                            None => nsapp.sendEvent(&ev),
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            });
+            IN_TURN.set(false);
+            queue.borrow_mut().drive = None;
+            let driven = queue.borrow_mut().driven.take();
+            if let Some(driven) = driven {
+                flow = driven;
+                if flow == ControlFlow::Exit {
+                    break;
+                }
+                continue;
+            }
+            if !got_event && !yielding {
+                match flow {
+                    // A `WaitUntil` that returned no OS event means the timer
+                    // deadline elapsed: synthesize a wakeup so the driver frames
+                    // what came due. The next decision then re-arms the next
+                    // deadline (or drops to `Wait`).
+                    ControlFlow::WaitUntil(_) => {
+                        flow = autoreleasepool(|_| handler.handle(self, RawEvent::Wakeup));
+                        if flow == ControlFlow::Exit {
+                            break;
+                        }
+                    }
+                    // Timed out on a poll with nothing pending: block on the
+                    // next turn, until whatever the handler still waits for.
+                    _ if !block => flow = autoreleasepool(|_| handler.idle(self)),
+                    _ => {}
+                }
+            }
+        }
+        self.settle_clipboard();
+    }
 }
 
 /// Clears `PumpQueue::drive` when `run`'s loop ends, on every path including
@@ -842,156 +996,9 @@ impl PlatformApp for MacApp {
     }
 
     fn run(&mut self, handler: &mut dyn AppHandler) {
-        if !self.launched {
-            self.app.finishLaunching();
-            self.app.activate();
-            self.launched = true;
-        }
-
-        if autoreleasepool(|_| handler.handle(self, RawEvent::AppLaunched)) == ControlFlow::Exit {
-            self.settle_clipboard();
-            return;
-        }
-        // A link or file named as an argument, as a program started outside
-        // Launch Services (`viso run --open-url`, `open --args`) is given
-        // one, opens as one Launch Services hands over does.
-        let opens = super::links::events(super::links::launch_opens());
-        self.shared.borrow_mut().events.extend(opens);
-
-        // Clears the drive on every exit path, including unwind out of an
-        // AppKit turn.
-        let queue = self.shared.clone();
-        let _drive_guard = DriveGuard(queue.clone());
-
-        let mut flow = ControlFlow::Wait;
-        // Whether a redraw beat was just delivered: the pump then takes what
-        // the OS has before the next synthetic event, so a window that draws
-        // every beat does not starve input.
-        let mut drew = false;
-        loop {
-            if self.shared.borrow().should_exit {
-                break;
-            }
-            // Deliver any synthetic (delegate/view) events first — redraw beats,
-            // resizes, closes, and the pointer/key/scroll/IME samples the view
-            // enqueued while AppKit dispatched the last OS event.
-            let moves = std::mem::take(&mut self.shared.borrow_mut().focus_moves);
-            for (window, focused) in moves {
-                self.focus_moved(window, focused);
-            }
-            if !drew && let Some(event) = self.next_synthetic() {
-                if let RawEvent::WindowFocused { window, focused } = event {
-                    self.focus_moved(window, focused);
-                }
-                drew = matches!(event, RawEvent::RedrawRequested { .. });
-                let shared = self.shared.clone();
-                // A frame and an input sample each vend autoreleased objects
-                // (the drawable, cursors, strings); each drains its own.
-                flow = autoreleasepool(|_| deliver(self, handler, &shared, event));
-                if flow == ControlFlow::Exit {
-                    break;
-                }
-                continue;
-            }
-            let yielding = std::mem::take(&mut drew);
-
-            // Then pull one OS event. Block or spin per the last decision.
-            // Each turn runs inside its own autorelease pool: AppKit's event
-            // machinery vends autoreleased objects every iteration, and without
-            // a pool draining them `nextEventMatchingMask:` degenerates into a
-            // busy spin (it returns immediately instead of blocking on
-            // `distantFuture`).
-            // A poll whose frames wait on display links blocks: the beat
-            // wakes the pump.
-            let beat_paced = flow == ControlFlow::Poll && {
-                let q = self.shared.borrow();
-                q.redraws.is_empty() && !q.waiting.is_empty()
-            };
-            let flow_now = if beat_paced { ControlFlow::Wait } else { flow };
-            let block =
-                !yielding && matches!(flow_now, ControlFlow::Wait | ControlFlow::WaitUntil(_));
-            // AppKit may re-enter during the turn (a live resize drives frames
-            // from `windowDidResize:`), reaching the app and handler through
-            // the drive alone: the turn touches neither, only its own handle
-            // on NSApplication.
-            let nsapp = self.app.clone();
-            queue.borrow_mut().drive = Some(Drive::new(self, handler));
-            IN_TURN.set(true);
-            let got_event = autoreleasepool(|_| {
-                let until = match flow_now {
-                    // After a beat: only what is already queued.
-                    _ if yielding => NSDate::distantPast(),
-                    // A one-shot timer's deadline: block only until it is due, so
-                    // the pump wakes to fire it and otherwise spends zero CPU.
-                    // `NSDate` from the remaining seconds (clamped at zero for a
-                    // deadline already in the past, which fires on the next turn).
-                    ControlFlow::WaitUntil(deadline) => {
-                        let secs = deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_secs_f64();
-                        NSDate::dateWithTimeIntervalSinceNow(secs)
-                    }
-                    ControlFlow::Wait => NSDate::distantFuture(),
-                    _ => NSDate::distantPast(),
-                };
-                // SAFETY: main-thread event pump; standard AppKit calls.
-                let event = unsafe {
-                    nsapp.nextEventMatchingMask_untilDate_inMode_dequeue(
-                        NSEventMask::Any,
-                        Some(&until),
-                        NSDefaultRunLoopMode,
-                        true,
-                    )
-                };
-                match event {
-                    Some(ev) => {
-                        // Forward to AppKit so the responder chain fires our
-                        // view's overrides (mouse/key/scroll) and the window
-                        // draws/interacts. AppKit keeps a key's release
-                        // with Command held from the key window, so a key
-                        // let go under Command would stay down: it goes
-                        // straight to the window.
-                        let command_up = ev.r#type() == NSEventType::KeyUp
-                            && ev.modifierFlags().contains(NSEventModifierFlags::Command);
-                        match nsapp.keyWindow().filter(|_| command_up) {
-                            Some(window) => window.sendEvent(&ev),
-                            None => nsapp.sendEvent(&ev),
-                        }
-                        true
-                    }
-                    None => false,
-                }
-            });
-            IN_TURN.set(false);
-            queue.borrow_mut().drive = None;
-            let driven = queue.borrow_mut().driven.take();
-            if let Some(driven) = driven {
-                flow = driven;
-                if flow == ControlFlow::Exit {
-                    break;
-                }
-                continue;
-            }
-            if !got_event && !yielding {
-                match flow {
-                    // A `WaitUntil` that returned no OS event means the timer
-                    // deadline elapsed: synthesize a wakeup so the driver frames
-                    // what came due. The next decision then re-arms the next
-                    // deadline (or drops to `Wait`).
-                    ControlFlow::WaitUntil(_) => {
-                        flow = autoreleasepool(|_| handler.handle(self, RawEvent::Wakeup));
-                        if flow == ControlFlow::Exit {
-                            break;
-                        }
-                    }
-                    // Timed out on a poll with nothing pending: block on the
-                    // next turn, until whatever the handler still waits for.
-                    _ if !block => flow = autoreleasepool(|_| handler.idle(self)),
-                    _ => {}
-                }
-            }
-        }
-        self.settle_clipboard();
+        // The app's handler runs on this pump: an Objective-C exception it
+        // lets out ends the app as in an Objective-C app.
+        super::apple_exception::uncaught_ends_app(|| self.pump(handler));
     }
 
     fn window(&self, id: WindowId) -> Option<&dyn Window> {

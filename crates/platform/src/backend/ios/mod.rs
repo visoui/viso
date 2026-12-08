@@ -467,9 +467,14 @@ fn set_focused(focused: bool) {
 /// app runs inside a UIKit callback, so a panic ends the app as an unwind
 /// out of `main` would — its message already written by the panic hook — by
 /// aborting: the system records the signal, which is how the app is known to
-/// have failed.
+/// have failed. An Objective-C exception no one caught ends it as in an
+/// Objective-C app, through the uncaught-exception handler.
 fn guarded(f: impl FnOnce()) {
-    if catch_unwind(AssertUnwindSafe(f)).is_err() {
+    if catch_unwind(AssertUnwindSafe(|| {
+        super::apple_exception::uncaught_ends_app(f)
+    }))
+    .is_err()
+    {
         std::process::abort();
     }
 }
@@ -622,7 +627,10 @@ impl PlatformApp for IosApp {
         LOOP.with(|l| l.drive.set(Some(Drive::new(self, handler))));
         // Register the classes UIKit instantiates by name.
         let _ = (AppDelegate::class(), SceneDelegate::class());
-        UIApplication::main(None, Some(ns_string!("VisoAppDelegate")), mtm);
+        // A delegate of a plugin's throws outside the guarded callbacks.
+        super::apple_exception::uncaught_ends_app(|| {
+            UIApplication::main(None, Some(ns_string!("VisoAppDelegate")), mtm)
+        })
     }
 
     fn window(&self, id: WindowId) -> Option<&dyn Window> {

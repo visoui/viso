@@ -36,6 +36,9 @@ mod memory_pressure;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod main_queue;
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod apple_exception;
+
 #[cfg(target_os = "windows")]
 pub mod windows;
 

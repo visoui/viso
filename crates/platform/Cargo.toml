@@ -78,7 +78,9 @@ accesskit_macos = { workspace = true }
 # The display link that beats each window's frames (macOS 14+).
 objc2-quartz-core = { workspace = true }
 block2 = { workspace = true }
-objc2 = { workspace = true }
+# `exception`: an Objective-C exception the app lets out reaches the
+# uncaught-exception handler before the app ends.
+objc2 = { workspace = true, features = ["exception"] }
 objc2-foundation = { workspace = true, default-features = true, features = [
     "NSDate",
     "NSString",
@@ -139,7 +141,7 @@ objc2-app-kit = { workspace = true, default-features = true, features = [
 # names is in the default set).
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = { workspace = true }
-objc2 = { workspace = true }
+objc2 = { workspace = true, features = ["exception"] }
 objc2-foundation = { workspace = true, default-features = true }
 objc2-ui-kit = { workspace = true, default-features = true }
 objc2-quartz-core = { workspace = true }
