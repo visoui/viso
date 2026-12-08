@@ -497,6 +497,26 @@ export record Span {
 
 export enum LiveRegion { off; polite; assertive }
 export enum InputKind { text; digits; integer; decimal; phone; email; url; search }
+export enum Autofill {
+    username
+    password
+    new_password
+    one_time_code
+    email
+    name
+    given_name
+    family_name
+    phone
+    street_address
+    postal_code
+    city
+    country
+    card_number
+    card_expiry
+    card_security_code
+    birth_date
+    url
+}
 export enum Cursor {
     default
     pointer

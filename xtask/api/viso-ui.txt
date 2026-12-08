@@ -2788,6 +2788,7 @@ pub struct Environment :: pub text_scale: f32
 pub struct Environment :: pub window: WindowMetrics
 pub struct EventCx<'a>
 pub struct FieldLook
+pub struct FieldLook :: pub autofill: Option<Autofill>
 pub struct FieldLook :: pub filter: Option<InputFilter>
 pub struct FieldLook :: pub kind: InputKind
 pub struct FieldLook :: pub max_length: Option<u32>

@@ -481,6 +481,8 @@ struct Page {
     keys: Cell<&'static str>,
     /// The input element's `enterkeyhint`.
     enter: Cell<&'static str>,
+    /// The input element's `autocomplete`.
+    fill: Cell<&'static str>,
     cursor: Cell<CursorIcon>,
     /// The mouse's pointer is locked to the canvas.
     locked: Cell<bool>,
@@ -1079,6 +1081,7 @@ impl PlatformApp for WebApp {
             soft_keyboard: Cell::new(false),
             keys: Cell::new("text"),
             enter: Cell::new(""),
+            fill: Cell::new("off"),
             cursor: Cell::new(CursorIcon::Default),
             locked: Cell::new(false),
             listeners: RefCell::new(Vec::new()),

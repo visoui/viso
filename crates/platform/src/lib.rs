@@ -104,7 +104,7 @@ pub use accessibility::{
 };
 pub use clipboard::{ClipboardData, ClipboardImage, ClipboardKinds, ClipboardReply, PasteReply};
 pub use control::{
-    ControlFlow, DEFAULT_FRAME_BUDGET, EditLabels, EditMenu, EditMenuAction, InputKind,
+    Autofill, ControlFlow, DEFAULT_FRAME_BUDGET, EditLabels, EditMenu, EditMenuAction, InputKind,
     LogicalRect, Loupe, PlatformCaps, PlatformError, SurroundingText, TextEntry, WindowChrome,
     WindowConfig, WindowId, WindowMaterial, WindowMode,
 };

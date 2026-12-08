@@ -23,7 +23,7 @@ use crate::backend::web_translate::{
     pointer_kind, pointer_phase, track_buttons, wheel_delta,
 };
 use crate::clipboard::{ClipboardReply, PasteReply};
-use crate::control::{InputKind, TextEntry};
+use crate::control::{Autofill, InputKind, TextEntry};
 use crate::drop::{DropOffer, DropPhase, DropReply, RawDrop};
 use crate::event::{
     ClipboardShortcut, KeyCode, Modifiers, PointerButtons, PointerKind, PointerPhase, RawEvent,
@@ -457,7 +457,7 @@ fn on_before_input(page: &Page, e: &Event) {
     drive();
 }
 
-fn on_input(page: &Page, _e: &Event) {
+fn on_input(page: &Page, e: &Event) {
     let value = page.input.value();
     if page.composing.get() {
         let units = page
@@ -476,6 +476,18 @@ fn on_input(page: &Page, _e: &Event) {
         drive();
     } else if !value.is_empty() {
         page.input.set_value("");
+        // An edit with no kind came round `beforeinput`: the browser filled
+        // the field from a saved login or address.
+        let filled = e
+            .dyn_ref::<InputEvent>()
+            .is_none_or(|e| e.input_type().is_empty());
+        if filled {
+            push(RawEvent::Text(RawText {
+                window: WINDOW,
+                text: value,
+            }));
+            drive();
+        }
     }
 }
 
@@ -566,6 +578,11 @@ pub(super) fn set_text_entry(page: &Page, entry: Option<TextEntry>) {
         InputKind::Url => "url",
         InputKind::Search => "search",
     };
+    let fill = entry.and_then(|e| e.autofill).map_or("off", Autofill::html);
+    let retake_fill = page.fill.replace(fill) != fill;
+    if retake_fill {
+        let _ = page.input.set_attribute("autocomplete", fill);
+    }
     let enter = if entry.is_some_and(|e| e.multiline) {
         "enter"
     } else if field == InputKind::Search {
@@ -573,7 +590,7 @@ pub(super) fn set_text_entry(page: &Page, entry: Option<TextEntry>) {
     } else {
         "done"
     };
-    let mut retake = page.input.type_() != kind;
+    let mut retake = retake_fill || page.input.type_() != kind;
     if retake {
         page.input.set_type(kind);
     }

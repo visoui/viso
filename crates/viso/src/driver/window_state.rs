@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use viso_gpu::{Backend, GpuBackend};
 use viso_platform::{
-    LogicalInsets, LogicalRect, RawWindowHandle, SurroundingText, TextEntry, WindowId,
+    Autofill, LogicalInsets, LogicalRect, RawWindowHandle, SurroundingText, TextEntry, WindowId,
 };
 use viso_render::Rect;
 use viso_runtime::{Instant, RuntimeCx};
@@ -1556,12 +1556,13 @@ impl WindowState {
                 let look = self
                     .text_edits
                     .get(id)
-                    .map(|b| (b.look.secure, b.look.kind, b.holds_lines()));
-                let (secure, kind, multiline) = look.unwrap_or_default();
+                    .map(|b| (b.look.secure, b.look.kind, b.look.autofill, b.holds_lines()));
+                let (secure, kind, autofill, multiline) = look.unwrap_or_default();
                 TextEntry {
                     caret: tilted_area(&self.store, id, caret_area(r, caret)),
                     secure,
                     kind,
+                    autofill: Autofill::or_secure(autofill, secure),
                     multiline,
                 }
             });
@@ -1573,6 +1574,7 @@ impl WindowState {
                 caret: tilted_area(&self.store, id, caret_area(r, Some(own.caret))),
                 secure: false,
                 kind: own.kind,
+                autofill: None,
                 multiline: own.multiline,
             })
         });

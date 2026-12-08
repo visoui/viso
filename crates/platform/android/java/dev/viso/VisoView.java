@@ -52,6 +52,11 @@ final class VisoView extends SurfaceView {
     /** The focused field holds lines. */
     private boolean multiline;
     /**
+     * What the system may fill the focused field with: an index into
+     * {@link #FILL_HINTS}, -1 for nothing.
+     */
+    private int fill = -1;
+    /**
      * The text around the focused field's caret the app shows the input
      * method: whether it shows any, the stretch, where it starts in the
      * field's text (bytes), and the selection and composition in it (UTF-16
@@ -73,6 +78,18 @@ final class VisoView extends SurfaceView {
     static final int KIND_EMAIL = 5;
     static final int KIND_URL = 6;
     static final int KIND_SEARCH = 7;
+
+    /**
+     * The autofill hints of the platform's {@code Autofill}, in its order:
+     * the {@code View.AUTOFILL_HINT_} values and AndroidX's
+     * {@code HintConstants}. A web address has none.
+     */
+    private static final String[] FILL_HINTS = {
+        "username", "password", "newPassword", "smsOTPCode", "emailAddress", "personName",
+        "personGivenName", "personFamilyName", "phone", "streetAddress", "postalCode",
+        "addressLocality", "addressCountry", "creditCardNumber", "creditCardExpirationDate",
+        "creditCardSecurityCode", "birthDateFull", null,
+    };
     private float caretX, caretY, caretWidth, caretHeight;
     private boolean cursorUpdates;
     private int deadKey;
@@ -497,6 +514,64 @@ final class VisoView extends SurfaceView {
         return connection;
     }
 
+    // Autofill: the view stands for the focused field, so a fill service
+    // offers what the field's hint asks for while the field has the focus.
+
+    /** The hint of the focused field, or null when it asks for nothing. */
+    private String fillHint() {
+        return fill >= 0 && fill < FILL_HINTS.length ? FILL_HINTS[fill] : null;
+    }
+
+    /** Take the focused field's hint, and tell the fill service the field changed. */
+    private void setFill(int hint) {
+        fill = hint;
+        if (Build.VERSION.SDK_INT < 26) {
+            return;
+        }
+        boolean asks = fillHint() != null;
+        setImportantForAutofill(asks ? View.IMPORTANT_FOR_AUTOFILL_YES
+                : View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        android.view.autofill.AutofillManager fills =
+                getContext().getSystemService(android.view.autofill.AutofillManager.class);
+        if (fills == null) {
+            return;
+        }
+        // Leaving one field for another asks again, for the new field's hint.
+        fills.notifyViewExited(this);
+        if (asks) {
+            fills.notifyViewEntered(this);
+        }
+    }
+
+    @Override
+    public int getAutofillType() {
+        return fillHint() != null ? View.AUTOFILL_TYPE_TEXT : View.AUTOFILL_TYPE_NONE;
+    }
+
+    @Override
+    public String[] getAutofillHints() {
+        String hint = fillHint();
+        return hint != null ? new String[] {hint} : null;
+    }
+
+    @Override
+    public android.view.autofill.AutofillValue getAutofillValue() {
+        // The text the app shows the input method, so a login can be saved.
+        if (fillHint() == null) {
+            return null;
+        }
+        return android.view.autofill.AutofillValue.forText(shows ? around : "");
+    }
+
+    @Override
+    public void autofill(android.view.autofill.AutofillValue value) {
+        if (fillHint() == null || value == null || !value.isText()) {
+            return;
+        }
+        // The fill takes the place of the whole field's text.
+        VisoActivity.nativeImeEdit(0, 0, Long.MAX_VALUE, value.getTextValue().toString(), 0);
+    }
+
     /** The keyboard the focused field asks for. */
     private int inputType() {
         // A secure field's keyboard composes, suggests and learns nothing.
@@ -528,12 +603,16 @@ final class VisoView extends SurfaceView {
         }
     }
 
-    void setTextInput(boolean enabled, boolean secret, int kindOf, boolean lines, float x,
-            float y, float width, float height) {
+    void setTextInput(boolean enabled, boolean secret, int kindOf, int fillOf, boolean lines,
+            float x, float y, float width, float height) {
         caretX = x;
         caretY = y;
         caretWidth = width;
         caretHeight = height;
+        int hint = enabled ? fillOf : -1;
+        if (hint != fill) {
+            setFill(hint);
+        }
         if (enabled != textInput || secret != secure || kindOf != kind || lines != multiline) {
             textInput = enabled;
             secure = secret;

@@ -685,6 +685,7 @@ impl TagField :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, &[
 impl TagField :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
 impl TagField :: pub fn separator(mut self, separator: char) -> Self
 impl TagField :: pub fn tags<S: Into<String>>(mut self, tags: impl IntoIterator<Item = S>) -> Self
+impl TextInput :: pub fn autofill(mut self, hint: Autofill) -> Self
 impl TextInput :: pub fn color(mut self, color: Rgba) -> Self
 impl TextInput :: pub fn filter(mut self, filter: impl Fn(&str) -> String + 'static) -> Self
 impl TextInput :: pub fn font_size(mut self, font_size: f32) -> Self

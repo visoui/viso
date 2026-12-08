@@ -20,6 +20,9 @@ impl AudioOutput :: pub fn pause(&mut self) -> bool
 impl AudioOutput :: pub fn resume(&mut self) -> Result<(), AudioError>
 impl AudioOutput :: pub fn start( &mut self, render: impl FnMut(&mut [f32]) + Send + 'static, ) -> Result<(), AudioError>
 impl AudioOutput :: pub fn stop(&mut self)
+impl Autofill :: pub const ALL: [Autofill; 18] = [ Autofill::Username, Autofill::Password, Autofill::NewPassword, Autofill::OneTimeCode, Autofill::Email, Autofill::Name, Autofill::GivenName, Autofill::FamilyName, Autofill::Phone, Autofill::StreetAddress, Autofill::PostalCode, Autofill::City, Autofill::Country, Autofill::CardNumber, Autofill::CardExpiry, Autofill::CardSecurityCode, Autofill::BirthDate, Autofill::Url, ]
+impl Autofill :: pub const fn html(self) -> &'static str
+impl Autofill :: pub const fn or_secure(hint: Option<Autofill>, secure: bool) -> Option<Autofill>
 impl Caps :: pub fn any(&self) -> bool
 impl Caps :: pub fn libinput(&self) -> bool
 impl Caps :: pub fn pointer(&self) -> bool
@@ -400,6 +403,25 @@ pub enum AppBadge :: Label(String)
 pub enum AudioError
 pub enum AudioError :: Device(String)
 pub enum AudioError :: Unsupported
+pub enum Autofill
+pub enum Autofill :: BirthDate
+pub enum Autofill :: CardExpiry
+pub enum Autofill :: CardNumber
+pub enum Autofill :: CardSecurityCode
+pub enum Autofill :: City
+pub enum Autofill :: Country
+pub enum Autofill :: Email
+pub enum Autofill :: FamilyName
+pub enum Autofill :: GivenName
+pub enum Autofill :: Name
+pub enum Autofill :: NewPassword
+pub enum Autofill :: OneTimeCode
+pub enum Autofill :: Password
+pub enum Autofill :: Phone
+pub enum Autofill :: PostalCode
+pub enum Autofill :: StreetAddress
+pub enum Autofill :: Url
+pub enum Autofill :: Username
 pub enum ClipboardShortcut
 pub enum ClipboardShortcut :: Copy
 pub enum ClipboardShortcut :: Cut
@@ -1203,6 +1225,7 @@ pub struct SurroundingText :: pub focus: usize
 pub struct SurroundingText :: pub offset: usize
 pub struct SurroundingText :: pub text: String
 pub struct TextEntry
+pub struct TextEntry :: pub autofill: Option<Autofill>
 pub struct TextEntry :: pub caret: LogicalRect
 pub struct TextEntry :: pub kind: InputKind
 pub struct TextEntry :: pub multiline: bool

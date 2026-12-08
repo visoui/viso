@@ -14,7 +14,7 @@ use viso::platform::{
     PointerKind, PointerPhase as RawPhase, RawEvent, RawKey, RawPointer, WindowId,
 };
 use viso::prelude::*;
-use viso::ui::{Component, FlexStyle, PointerPhase, Sizing};
+use viso::ui::{Autofill, Component, FlexStyle, PointerPhase, Sizing};
 use viso::widgets::text_input;
 
 const STEP: Duration = Duration::from_millis(16);
@@ -29,6 +29,8 @@ thread_local! {
     static CHANGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Whether the field masks its text.
     static SECURE: Cell<bool> = const { Cell::new(false) };
+    /// What the field asks the system to fill it with.
+    static FILL: Cell<Option<Autofill>> = const { Cell::new(None) };
 }
 
 /// A field seeded with "hello" filling the top of a counting root, secure
@@ -54,7 +56,12 @@ impl Application for FieldApp {
                 ..FlexStyle::default()
             },
             |cx| {
-                text_input("Name")
+                let field = text_input("Name");
+                let field = match FILL.with(Cell::get) {
+                    Some(hint) => field.autofill(hint),
+                    None => field,
+                };
+                field
                     .value("hello")
                     .secure(SECURE.with(Cell::get))
                     .size(Sizing::fixed(160.0, 30.0))
@@ -217,6 +224,47 @@ fn a_secure_field_gives_nothing_to_copy_or_cut() {
     assert_eq!(app.focused_text(), Some("hello"), "and it cuts nothing");
     let entry = app.text_entry().flatten().expect("it has focus");
     assert!(entry.secure, "the platform's input takes it as a secret");
+    assert_eq!(
+        entry.autofill,
+        Some(Autofill::Password),
+        "and the system fills it with a password"
+    );
+}
+
+#[test]
+fn the_dsl_names_each_autofill_hint_in_the_platform_s_order() {
+    let prelude = include_str!("../../dsl/src/resolve/prelude.vs");
+    let body = prelude
+        .split_once("export enum Autofill {")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .expect("the prelude declares `Autofill`")
+        .0;
+    let named: Vec<&str> = body.split_whitespace().collect();
+    let snake = |hint: Autofill| {
+        let mut out = String::new();
+        for (i, c) in format!("{hint:?}").chars().enumerate() {
+            if c.is_uppercase() && i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        }
+        out
+    };
+    let platform: Vec<String> = Autofill::ALL.into_iter().map(snake).collect();
+    assert_eq!(named, platform, "a DSL tag indexes `Autofill::ALL`");
+}
+
+#[test]
+fn a_field_asks_the_system_for_what_its_hint_names() {
+    FILL.with(|f| f.set(Some(Autofill::OneTimeCode)));
+    let app = drive_scripted::<FieldApp>(focused(), STEP);
+    FILL.with(|f| f.set(None));
+    let entry = app.text_entry().flatten().expect("it has focus");
+    assert_eq!(entry.autofill, Some(Autofill::OneTimeCode));
+
+    let plain = drive_scripted::<FieldApp>(focused(), STEP);
+    let entry = plain.text_entry().flatten().expect("it has focus");
+    assert_eq!(entry.autofill, None, "a plain field asks for nothing");
 }
 
 #[test]

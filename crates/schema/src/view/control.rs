@@ -599,6 +599,7 @@ impl ControlKind {
             (ControlKind::TextInput, "secure") => ControlInput::Secure,
             (ControlKind::TextInput, "multiline") => ControlInput::Multiline,
             (ControlKind::TextInput, "input") => ControlInput::InputKind,
+            (ControlKind::TextInput, "autofill") => ControlInput::Autofill,
             (ControlKind::TextInput, "max_length") => ControlInput::MaxLength,
             (ControlKind::TextInput, "invalid") => ControlInput::Invalid,
             (
@@ -1284,6 +1285,8 @@ pub enum ControlInput {
     Multiline,
     /// A text field's `input`: what it holds.
     InputKind,
+    /// A text field's `autofill`: what the system may fill it with.
+    Autofill,
     /// A text field's `max_length`: the most graphemes entry brings it to.
     MaxLength,
     /// A number field's `precision`: the decimal places it shows.
@@ -1408,6 +1411,8 @@ pub struct Control {
     pub multiline: Option<u32>,
     /// The entry of what a text field holds.
     pub input_kind: Option<u32>,
+    /// The entry of what the system may fill a text field with.
+    pub autofill: Option<u32>,
     /// The entry of the most graphemes entry brings a text field to.
     pub max_length: Option<u32>,
     /// The entry of the decimal places a number field shows.
@@ -1688,7 +1693,7 @@ pub enum Switched {
 
 impl ControlInput {
     /// Every input, by wire tag.
-    pub const ALL: [ControlInput; 108] = [
+    pub const ALL: [ControlInput; 109] = [
         ControlInput::Value,
         ControlInput::Min,
         ControlInput::Max,
@@ -1797,6 +1802,7 @@ impl ControlInput {
         ControlInput::Perspective,
         ControlInput::BackfaceVisible,
         ControlInput::TextOutline,
+        ControlInput::Autofill,
     ];
 
     /// Its wire tag: its place in [`ControlInput::ALL`].
@@ -1916,6 +1922,7 @@ impl Control {
             secure: None,
             multiline: None,
             input_kind: None,
+            autofill: None,
             max_length: None,
             precision: None,
             caption: None,
@@ -2045,6 +2052,7 @@ impl Control {
             ControlInput::Secure => self.secure,
             ControlInput::Multiline => self.multiline,
             ControlInput::InputKind => self.input_kind,
+            ControlInput::Autofill => self.autofill,
             ControlInput::MaxLength => self.max_length,
             ControlInput::Precision => self.precision,
             ControlInput::Caption => self.caption,
@@ -2169,6 +2177,7 @@ impl Control {
             ControlInput::Secure => &mut self.secure,
             ControlInput::Multiline => &mut self.multiline,
             ControlInput::InputKind => &mut self.input_kind,
+            ControlInput::Autofill => &mut self.autofill,
             ControlInput::MaxLength => &mut self.max_length,
             ControlInput::Precision => &mut self.precision,
             ControlInput::Caption => &mut self.caption,
@@ -2224,6 +2233,7 @@ impl Encode for Control {
             self.secure,
             self.multiline,
             self.input_kind,
+            self.autofill,
             self.max_length,
             self.precision,
             self.caption,
@@ -2409,6 +2419,7 @@ impl Decode for Control {
             secure: entry()?,
             multiline: entry()?,
             input_kind: entry()?,
+            autofill: entry()?,
             max_length: entry()?,
             precision: entry()?,
             caption: entry()?,
@@ -2773,6 +2784,7 @@ mod tests {
             secure: None,
             multiline: None,
             input_kind: Some(21),
+            autofill: Some(23),
             max_length: None,
             precision: Some(22),
             caption: Some(15),

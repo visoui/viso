@@ -40,9 +40,9 @@ pub use schedule::{FrameDecision, RedrawReason, RedrawReasons};
 pub use scheduler::Scheduler;
 pub use task::{TaskId, TaskOwner, TaskSet};
 pub use viso_platform::{
-    Appearance, ColorScheme, CursorError, CursorIcon, CursorImage, CustomCursor, DisplayFeature,
-    DisplayFeatureKind, EditLabels, EditMenu, EditMenuAction, Force, GamepadAxis, GamepadButton,
-    GamepadEvent, GamepadId, GamepadInfo, GamepadKind, GamepadState, Haptic, HapticSpot, InputKind,
-    Instant, LogicalInsets, LoopWaker, Loupe, RawWindowHandle, Rumble,
+    Appearance, Autofill, ColorScheme, CursorError, CursorIcon, CursorImage, CustomCursor,
+    DisplayFeature, DisplayFeatureKind, EditLabels, EditMenu, EditMenuAction, Force, GamepadAxis,
+    GamepadButton, GamepadEvent, GamepadId, GamepadInfo, GamepadKind, GamepadState, Haptic,
+    HapticSpot, InputKind, Instant, LogicalInsets, LoopWaker, Loupe, RawWindowHandle, Rumble,
 };
 pub use viso_platform::{source, thread};

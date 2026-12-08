@@ -308,6 +308,7 @@ export const show = {
   },
   mode: (v) => holding(v)[0] ?? undefined,
   pattern: (v) => holding(v)[1] ?? undefined,
+  fill: (v) => filling(v) ?? undefined,
   cursor: (v) => cursor(v) || undefined,
   weight: (v) => weight(v) || undefined,
   italic: (v) => (Number(v ?? 0n) === 1 ? "italic" : undefined),

@@ -189,6 +189,8 @@ pub(super) enum Prop {
     /// What a text field holds: its `inputmode` and, for a number, the
     /// `pattern` it holds to.
     InputKind,
+    /// What the browser may fill a text field with: its `autocomplete`.
+    Autofill,
     /// A text field's `maxlength`.
     MaxLength,
     /// Whether a text field's value is refused: its `aria-invalid`.
@@ -2398,6 +2400,13 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                         el.attr("pattern", pattern);
                     }
                 }
+                // A password field naming no hint is one to the browser already.
+                if let Some(fixed) =
+                    self.bind(wires, control.autofill, Prop::Autofill, "its autofill", at)
+                    && let Some(token) = fixed.int().and_then(autofill_token)
+                {
+                    el.attr("autocomplete", token);
+                }
                 if let Some(fixed) =
                     self.bind(wires, control.max_length, Prop::MaxLength, "its length", at)
                     && let Some(max) = fixed.int()
@@ -4018,6 +4027,31 @@ fn input_kind(tag: i64) -> Option<(&'static str, Option<&'static str>)> {
         7 => ("search", None),
         _ => return None,
     })
+}
+
+/// The `autocomplete` token of the `Autofill` tagged `tag`.
+fn autofill_token(tag: i64) -> Option<&'static str> {
+    const TOKENS: [&str; 18] = [
+        "username",
+        "current-password",
+        "new-password",
+        "one-time-code",
+        "email",
+        "name",
+        "given-name",
+        "family-name",
+        "tel",
+        "street-address",
+        "postal-code",
+        "address-level2",
+        "country-name",
+        "cc-number",
+        "cc-exp",
+        "cc-csc",
+        "bday",
+        "url",
+    ];
+    TOKENS.get(usize::try_from(tag).ok()?).copied()
 }
 
 /// The CSS `font-weight` of the `FontWeight` of tag `tag`.

@@ -53,6 +53,9 @@ pub struct TextEntry {
     pub secure: bool,
     /// What the field holds.
     pub kind: InputKind,
+    /// What the system may fill it with: a saved login, a code from a
+    /// message, an address; `None` for nothing of the user's.
+    pub autofill: Option<Autofill>,
     /// Whether it holds lines: the soft keyboard's return key breaks a line
     /// rather than finishing the entry.
     pub multiline: bool,
@@ -200,6 +203,108 @@ pub enum InputKind {
     Url,
     /// A search query: the return key searches.
     Search,
+}
+
+/// What a text field asks the system to fill it with: the system's
+/// password manager, a code from a text message, the user's own contact
+/// card or a saved card. A field gets an offer only where the platform
+/// fills fields (iOS, Android, the web, and macOS for logins and codes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Autofill {
+    /// An account's name or the address it signs in with.
+    Username,
+    /// An account's existing password.
+    Password,
+    /// A password being chosen: the system may offer a strong one.
+    NewPassword,
+    /// A one-time code, as a text message or an email brings it.
+    OneTimeCode,
+    /// An email address.
+    Email,
+    /// A person's full name.
+    Name,
+    /// A person's given name.
+    GivenName,
+    /// A person's family name.
+    FamilyName,
+    /// A telephone number.
+    Phone,
+    /// The street lines of an address.
+    StreetAddress,
+    /// A postal code.
+    PostalCode,
+    /// A city or town.
+    City,
+    /// A country or region.
+    Country,
+    /// A payment card's number.
+    CardNumber,
+    /// A payment card's expiry date.
+    CardExpiry,
+    /// A payment card's security code.
+    CardSecurityCode,
+    /// A date of birth.
+    BirthDate,
+    /// A web address.
+    Url,
+}
+
+impl Autofill {
+    /// Every hint, in the order of the DSL's `Autofill` enum.
+    pub const ALL: [Autofill; 18] = [
+        Autofill::Username,
+        Autofill::Password,
+        Autofill::NewPassword,
+        Autofill::OneTimeCode,
+        Autofill::Email,
+        Autofill::Name,
+        Autofill::GivenName,
+        Autofill::FamilyName,
+        Autofill::Phone,
+        Autofill::StreetAddress,
+        Autofill::PostalCode,
+        Autofill::City,
+        Autofill::Country,
+        Autofill::CardNumber,
+        Autofill::CardExpiry,
+        Autofill::CardSecurityCode,
+        Autofill::BirthDate,
+        Autofill::Url,
+    ];
+
+    /// The hint a field gets when it names none: a secure field holds a
+    /// password.
+    pub const fn or_secure(hint: Option<Autofill>, secure: bool) -> Option<Autofill> {
+        match hint {
+            Some(hint) => Some(hint),
+            None if secure => Some(Autofill::Password),
+            None => None,
+        }
+    }
+
+    /// The HTML `autocomplete` token for it.
+    pub const fn html(self) -> &'static str {
+        match self {
+            Autofill::Username => "username",
+            Autofill::Password => "current-password",
+            Autofill::NewPassword => "new-password",
+            Autofill::OneTimeCode => "one-time-code",
+            Autofill::Email => "email",
+            Autofill::Name => "name",
+            Autofill::GivenName => "given-name",
+            Autofill::FamilyName => "family-name",
+            Autofill::Phone => "tel",
+            Autofill::StreetAddress => "street-address",
+            Autofill::PostalCode => "postal-code",
+            Autofill::City => "address-level2",
+            Autofill::Country => "country-name",
+            Autofill::CardNumber => "cc-number",
+            Autofill::CardExpiry => "cc-exp",
+            Autofill::CardSecurityCode => "cc-csc",
+            Autofill::BirthDate => "bday",
+            Autofill::Url => "url",
+        }
+    }
 }
 
 impl InputKind {

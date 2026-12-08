@@ -55,11 +55,12 @@ use viso_ui::{
     VideoSource,
 };
 use viso_ui::{
-    AssetFit, Border, BorderAlign, BorderLook, BorderStyle, BuildCx, CheckMark, CheckShape,
-    CornerShape, CursorIcon, Easing, FieldLook, FieldSeed, FontSize, InputKind, LiveRegion,
-    LookValue, NodeId, NodeStore, NumberFormat, PageTransition, ProgressShape, QrCode, QrEcc, Rgba,
-    Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, StateId, StructureCx,
-    TextOutline, TextRequest, TextSpan, TextStyle, Timing, Vec2, focus_node, number_kind,
+    AssetFit, Autofill, Border, BorderAlign, BorderLook, BorderStyle, BuildCx, CheckMark,
+    CheckShape, CornerShape, CursorIcon, Easing, FieldLook, FieldSeed, FontSize, InputKind,
+    LiveRegion, LookValue, NodeId, NodeStore, NumberFormat, PageTransition, ProgressShape, QrCode,
+    QrEcc, Rgba, Role, SemanticState, Semantics, Shadow, SpanStyle, Spinner, SpinnerLook, StateId,
+    StructureCx, TextOutline, TextRequest, TextSpan, TextStyle, Timing, Vec2, focus_node,
+    number_kind,
 };
 use viso_ui::{AssetOrigin, AssetSource};
 
@@ -275,6 +276,7 @@ pub(crate) fn control_cells(
         control.secure,
         control.multiline,
         control.input_kind,
+        control.autofill,
         control.max_length,
         control.step,
         control.precision,
@@ -343,7 +345,7 @@ pub(crate) fn control_cells(
 /// `value`, `hidden` and `heading_level`, its `visible`, `focusable`,
 /// `enabled`, `autofocus` and `clip`, and its text's `color`, `soft_wrap`,
 /// `font_weight`, `font_family`, `line_height`, `max_lines`, `overflow` and
-/// `align`, a field's `placeholder`, `secure`, `multiline`, `input` and
+/// `align`, a field's `placeholder`, `secure`, `multiline`, `input`, `autofill` and
 /// `max_length`, a number field's `step` and `precision` and a check's
 /// caption, its `translate`, `scale`, `rotation` and `transform_origin`, and
 /// its `cursor`, its text's `font_style`, `spans` and `selectable`, its
@@ -363,7 +365,7 @@ pub(crate) fn control_cells(
 /// and `adaptive_ink`, its
 /// `rotation_x`, `rotation_y`, `perspective` and `backface_visible`, its
 /// text's `text_outline`, and its `paint`.
-const SHOWN: usize = 96;
+const SHOWN: usize = 97;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -398,6 +400,7 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::Secure,
     ControlInput::Multiline,
     ControlInput::InputKind,
+    ControlInput::Autofill,
     ControlInput::MaxLength,
     ControlInput::Step,
     ControlInput::Precision,
@@ -1797,6 +1800,7 @@ pub(crate) fn text_input(d: &mut Delivery<'_, '_>) {
         secure,
         multiline,
         input_kind,
+        autofill,
         max_length,
         invalid,
     ] = shown!(
@@ -1806,6 +1810,7 @@ pub(crate) fn text_input(d: &mut Delivery<'_, '_>) {
         Secure,
         Multiline,
         InputKind,
+        Autofill,
         MaxLength,
         Invalid
     );
@@ -1817,6 +1822,7 @@ pub(crate) fn text_input(d: &mut Delivery<'_, '_>) {
             secure: truth(secure, false),
             multiline: truth(multiline, false),
             kind: input_kind_of(input_kind),
+            autofill: autofill_of(autofill),
             max_length: max_length.as_int().and_then(|v| u32::try_from(v).ok()),
             filter: None,
             number: None,
@@ -2850,6 +2856,12 @@ pub(crate) fn number_format(
         Some(places) => format.with_precision(places),
         None => format,
     }
+}
+
+/// An `Option<Autofill>` value as the hint it names, `None` for none.
+fn autofill_of(value: &Value) -> Option<Autofill> {
+    let tag = usize::try_from(value.as_int()?).ok()?;
+    Autofill::ALL.get(tag).copied()
 }
 
 /// An `InputKind` value as the kind it names, `text` for any other.

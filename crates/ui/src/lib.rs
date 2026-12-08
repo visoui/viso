@@ -233,7 +233,7 @@ pub use video::{
     Camera, CameraChoice, CameraFacing, CameraInfo, Playback, VideoEntry, VideoSource, VideoStatus,
     VideoTable,
 };
-pub use viso_runtime::{ImeEdit, InputKind, Instant, PreeditClauses, primary_is_logo};
+pub use viso_runtime::{Autofill, ImeEdit, InputKind, Instant, PreeditClauses, primary_is_logo};
 pub use wheel::{WheelSample, route_wheel};
 // Render primitive data types that already appear in this crate's public API —
 // `Content`'s payload fields (content.rs), `TextRequest::color`, and

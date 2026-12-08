@@ -309,6 +309,7 @@ pub(super) fn set_text_input(
     caret: Option<[f32; 4]>,
     secure: bool,
     kind: InputKind,
+    autofill: Option<crate::Autofill>,
     multiline: bool,
 ) {
     let [x, y, w, h] = caret.unwrap_or_default();
@@ -323,12 +324,20 @@ pub(super) fn set_text_input(
         InputKind::Url => 6,
         InputKind::Search => 7,
     };
+    // An index into `VisoView.FILL_HINTS`, `-1` for none.
+    let fill = autofill.map_or(-1, |hint| {
+        crate::Autofill::ALL
+            .iter()
+            .position(|&h| h == hint)
+            .map_or(-1, |at| at as jint)
+    });
     call_void(
         |m| m.set_text_input,
         &[
             jvalue { z: caret.is_some() },
             jvalue { z: secure },
             jvalue { i: kind },
+            jvalue { i: fill },
             jvalue { z: multiline },
             jvalue { f: x },
             jvalue { f: y },
@@ -748,7 +757,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
         };
         let methods = Methods {
             set_soft_keyboard: method(c"setSoftKeyboard", c"(Z)V"),
-            set_text_input: method(c"setTextInput", c"(ZZIZFFFF)V"),
+            set_text_input: method(c"setTextInput", c"(ZZIIZFFFF)V"),
             set_surrounding: method(c"setSurrounding", c"(ZLjava/lang/String;JIIII)V"),
             set_edit_menu: method(c"setEditMenu", c"(ZFFFFI)V"),
             set_loupe: method(c"setLoupe", c"(ZFF)V"),

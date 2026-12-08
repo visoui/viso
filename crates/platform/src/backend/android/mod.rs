@@ -1447,6 +1447,7 @@ impl PlatformApp for AndroidApp {
             caret.map(|r| [r.x, r.y, r.width, r.height].map(|v| (v * d) as f32)),
             entry.is_some_and(|e| e.secure),
             entry.map_or(InputKind::Text, |e| e.kind),
+            entry.and_then(|e| e.autofill),
             entry.is_some_and(|e| e.multiline),
         );
     }

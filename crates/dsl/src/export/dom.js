@@ -394,6 +394,13 @@ const holds = [
   ["search", null],
 ];
 const holding = (v) => holds[Number(v ?? 0n)] || holds[0];
+// The `autocomplete` token of each `Autofill`, in its order.
+const fills = [
+  "username", "current-password", "new-password", "one-time-code", "email", "name",
+  "given-name", "family-name", "tel", "street-address", "postal-code", "address-level2",
+  "country-name", "cc-number", "cc-exp", "cc-csc", "bday", "url",
+];
+const filling = (v) => (v === null || v === undefined ? null : fills[Number(v)] ?? null);
 // The number a number field's text reads as, NaN for none.
 const reading = (s) => {
   const t = s.trim().replace(",", ".");
@@ -768,6 +775,7 @@ const P = {
     attr(el, "inputmode", mode);
     attr(el, "pattern", pattern);
   },
+  fill: (el, v) => attr(el, "autocomplete", filling(v)),
   maxlength: (el, v) => attr(el, "maxlength", v),
   invalid: (el, v) => attr(el, "aria-invalid", truth(v) ? "true" : null),
   // A number field keeps its text while it reads as the number.

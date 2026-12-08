@@ -60,7 +60,7 @@ use std::rc::Rc;
 use viso_ui::ColorToken;
 
 use viso_ui::{
-    BuildCx, Component, EventCx, FieldEvent, FieldLook, FontSize, InputFilter, InputKind,
+    Autofill, BuildCx, Component, EventCx, FieldEvent, FieldLook, FontSize, InputFilter, InputKind,
     LeafStyle, Length, Rgba, Role, Semantics, Sizing, TextRequest, field_input,
 };
 
@@ -200,6 +200,14 @@ impl TextInput {
     /// keyboard it shows, and for a number or a phone number, what it takes.
     pub fn input(mut self, kind: InputKind) -> Self {
         self.look.kind = kind;
+        self
+    }
+
+    /// Say what the system may fill the field with: a saved login, a new
+    /// password, a code from a text message, an address. A secure field
+    /// naming none is a password field to the system.
+    pub fn autofill(mut self, hint: Autofill) -> Self {
+        self.look.autofill = Some(hint);
         self
     }
 

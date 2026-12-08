@@ -741,6 +741,7 @@ impl Jsx<'_> {
                             attrs.push(format!("inputmode={{show.mode({v})}}"));
                             attrs.push(format!("pattern={{show.pattern({v})}}"));
                         }
+                        Prop::Autofill => attrs.push(format!("autocomplete={{show.fill({v})}}")),
                         Prop::MaxLength => attrs.push(format!("maxlength={{show.num({v})}}")),
                         Prop::Invalid => attrs.push(format!(
                             "aria-invalid={{show.truth({v}) ? \"true\" : undefined}}"

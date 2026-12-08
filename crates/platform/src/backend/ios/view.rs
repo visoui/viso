@@ -44,11 +44,12 @@ use objc2_ui_kit::{
     UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer, UIKeyInput,
     UIKeyboardType, UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress, UIPressesEvent,
     UIResponder, UIReturnKeyType, UIRotationGestureRecognizer, UIScrollTypeMask,
-    UITextAutocapitalizationType, UITextAutocorrectionType, UITextInput, UITextInputAssistantItem,
-    UITextInputDelegate, UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits,
-    UITextPosition, UITextRange, UITextSelectionRect, UITextSmartDashesType,
-    UITextSmartInsertDeleteType, UITextSmartQuotesType, UITextSpellCheckingType, UITouch,
-    UITouchPhase, UITouchType, UITraitCollection, UITraitEnvironment, UIView,
+    UITextAutocapitalizationType, UITextAutocorrectionType, UITextContentType, UITextInput,
+    UITextInputAssistantItem, UITextInputDelegate, UITextInputStringTokenizer,
+    UITextInputTokenizer, UITextInputTraits, UITextPosition, UITextRange, UITextSelectionRect,
+    UITextSmartDashesType, UITextSmartInsertDeleteType, UITextSmartQuotesType,
+    UITextSpellCheckingType, UITouch, UITouchPhase, UITouchType, UITraitCollection,
+    UITraitEnvironment, UIView,
 };
 
 use super::{clipboard, drive, push, report_appearance};
@@ -59,7 +60,8 @@ use crate::backend::ios_translate::{
 };
 use crate::clipboard::{ClipboardReply, PasteReply};
 use crate::control::{
-    EditMenu, EditMenuAction, InputKind, LogicalRect, Loupe, SurroundingText, TextEntry, WindowId,
+    Autofill, EditMenu, EditMenuAction, InputKind, LogicalRect, Loupe, SurroundingText, TextEntry,
+    WindowId,
 };
 use crate::event::{
     ClipboardShortcut, KeyCode, LogicalInsets, Modifiers, PointerButtons, PointerId, PointerKind,
@@ -91,6 +93,8 @@ pub(super) struct ViewIvars {
     shows_text: Cell<bool>,
     /// What the focused field holds.
     kind: Cell<InputKind>,
+    /// What the system may fill the focused field with.
+    autofill: Cell<Option<Autofill>>,
     /// The focused field holds lines.
     multiline: Cell<bool>,
     soft_keyboard: Cell<bool>,
@@ -545,6 +549,17 @@ define_class!(
             }
         }
 
+        // The keyboard offers a saved login, a strong password, a code from
+        // Messages or a contact card's line above its keys.
+        #[unsafe(method_id(textContentType))]
+        fn text_content_type(&self) -> Option<Retained<UITextContentType>> {
+            self.ivars()
+                .autofill
+                .get()
+                .and_then(content_type)
+                .map(|kind| kind.retain())
+        }
+
         // A secure field's keyboard composes, suggests and records nothing,
         // and the system keeps its keys from screen capture.
         #[unsafe(method(isSecureTextEntry))]
@@ -892,6 +907,7 @@ impl VisoView {
             secure: Cell::new(false),
             shows_text: Cell::new(false),
             kind: Cell::new(InputKind::Text),
+            autofill: Cell::new(None),
             multiline: Cell::new(false),
             soft_keyboard: Cell::new(false),
             no_keyboard: RefCell::new(None),
@@ -1130,9 +1146,11 @@ impl VisoView {
         let caret = entry.map(|e| e.caret);
         let secure = entry.is_some_and(|e| e.secure);
         let kind = entry.map_or(InputKind::Text, |e| e.kind);
+        let autofill = entry.and_then(|e| e.autofill);
         let multiline = entry.is_some_and(|e| e.multiline);
         let traits = (ivars.secure.replace(secure) != secure)
             | (ivars.kind.replace(kind) != kind)
+            | (ivars.autofill.replace(autofill) != autofill)
             | (ivars.multiline.replace(multiline) != multiline);
         if traits && self.isFirstResponder() {
             self.reloadInputViews();
@@ -1624,5 +1642,47 @@ impl VisoTextRange {
         // SAFETY: `init` is NSObject's designated initializer.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         Retained::into_super(this)
+    }
+}
+
+/// The UIKit content type of an autofill hint, looked up by name: the card
+/// expiry, card security code and birth date types arrive in iOS 17, and an
+/// older system has none of them to offer.
+fn content_type(hint: Autofill) -> Option<&'static UITextContentType> {
+    let name = match hint {
+        Autofill::Username => c"UITextContentTypeUsername",
+        Autofill::Password => c"UITextContentTypePassword",
+        Autofill::NewPassword => c"UITextContentTypeNewPassword",
+        Autofill::OneTimeCode => c"UITextContentTypeOneTimeCode",
+        Autofill::Email => c"UITextContentTypeEmailAddress",
+        Autofill::Name => c"UITextContentTypeName",
+        Autofill::GivenName => c"UITextContentTypeGivenName",
+        Autofill::FamilyName => c"UITextContentTypeFamilyName",
+        Autofill::Phone => c"UITextContentTypeTelephoneNumber",
+        Autofill::StreetAddress => c"UITextContentTypeFullStreetAddress",
+        Autofill::PostalCode => c"UITextContentTypePostalCode",
+        Autofill::City => c"UITextContentTypeAddressCity",
+        Autofill::Country => c"UITextContentTypeCountryName",
+        Autofill::CardNumber => c"UITextContentTypeCreditCardNumber",
+        Autofill::CardExpiry => c"UITextContentTypeCreditCardExpiration",
+        Autofill::CardSecurityCode => c"UITextContentTypeCreditCardSecurityCode",
+        Autofill::BirthDate => c"UITextContentTypeBirthdate",
+        Autofill::Url => c"UITextContentTypeURL",
+    };
+    unsafe extern "C" {
+        fn dlsym(
+            handle: *mut core::ffi::c_void,
+            symbol: *const core::ffi::c_char,
+        ) -> *mut core::ffi::c_void;
+    }
+    const RTLD_DEFAULT: *mut core::ffi::c_void = -2isize as *mut core::ffi::c_void;
+    // SAFETY: `dlsym` takes a NUL-terminated name; the symbol, when UIKit
+    // exports it, is an `NSString *const` holding an immortal string.
+    unsafe {
+        let slot = dlsym(RTLD_DEFAULT, name.as_ptr()).cast::<*const UITextContentType>();
+        if slot.is_null() {
+            return None;
+        }
+        (*slot).as_ref()
     }
 }

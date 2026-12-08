@@ -1078,6 +1078,7 @@ mod tests {
             caret: LogicalRect::new(10.0, 20.0, 1.0, 16.0),
             secure: true,
             kind: crate::InputKind::Text,
+            autofill: Some(crate::Autofill::Password),
             multiline: false,
         };
         app.set_text_entry(a, Some(entry));

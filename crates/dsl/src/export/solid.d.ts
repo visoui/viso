@@ -117,6 +117,7 @@ export declare const show: {
   fit(v: Value): string;
   mode(v: Value): string | undefined;
   pattern(v: Value): string | undefined;
+  fill(v: Value): string | undefined;
   cursor(v: Value): string | undefined;
   weight(v: Value): string | undefined;
   italic(v: Value): string | undefined;

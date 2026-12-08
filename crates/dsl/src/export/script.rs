@@ -435,6 +435,7 @@ fn mount(
                         Prop::Placeholder => format!("P.placeholder({el}, {value})"),
                         Prop::Secure => format!("P.secure({el}, {value})"),
                         Prop::InputKind => format!("P.kind({el}, {value})"),
+                        Prop::Autofill => format!("P.fill({el}, {value})"),
                         Prop::MaxLength => format!("P.maxlength({el}, {value})"),
                         Prop::Invalid => format!("P.invalid({el}, {value})"),
                         Prop::Number => format!("P.number({el}, {value})"),

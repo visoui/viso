@@ -774,6 +774,7 @@ fn control_tokens(control: Control) -> TokenStream {
         entry(control.page_transition),
         entry(control.pan_margin),
     );
+    let autofill = entry(control.autofill);
     let url = entry(control.url);
     let removable = entry(control.removable);
     let wrap = entry(control.wrap);
@@ -956,6 +957,7 @@ fn control_tokens(control: Control) -> TokenStream {
             secure: #secure,
             multiline: #multiline,
             input_kind: #input_kind,
+            autofill: #autofill,
             max_length: #max_length,
             precision: #precision,
             caption: #caption,

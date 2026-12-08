@@ -476,10 +476,10 @@ public class VisoActivity extends Activity
         runOnUiThread(() -> view.setSoftKeyboard(show));
     }
 
-    void setTextInput(boolean enabled, boolean secure, int kind, boolean multiline, float x,
-            float y, float width, float height) {
-        runOnUiThread(
-                () -> view.setTextInput(enabled, secure, kind, multiline, x, y, width, height));
+    void setTextInput(boolean enabled, boolean secure, int kind, int fill, boolean multiline,
+            float x, float y, float width, float height) {
+        runOnUiThread(() -> view.setTextInput(
+                enabled, secure, kind, fill, multiline, x, y, width, height));
     }
 
     void setSurrounding(boolean shown, String text, long offset, int anchor, int focus,

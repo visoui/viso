@@ -67,7 +67,7 @@ use crate::node::NodeId;
 use crate::number_format::NumberFormat;
 use crate::text_style::{FontSize, TextOverflow, TextSpan, TextStyle};
 use viso_render::{Rect, Rgba};
-use viso_runtime::{ImeEdit, InputKind, PreeditClauses};
+use viso_runtime::{Autofill, ImeEdit, InputKind, PreeditClauses};
 use viso_text::caret::Caret;
 use viso_text::hit_test::HitTester;
 use viso_text::ime::{ImeComposition, Revision};
@@ -113,6 +113,9 @@ pub struct FieldLook {
     /// What it holds: the keys a soft keyboard shows, and for a number or a
     /// phone number, what it takes ([`crate::input_filter`]).
     pub kind: InputKind,
+    /// What the system may fill it with; `None` for nothing, which a
+    /// secure field takes as a password.
+    pub autofill: Option<Autofill>,
     /// The most graphemes typing, pasting or composing brings it to; `None`
     /// for no limit. A value it is given may hold more.
     pub max_length: Option<u32>,

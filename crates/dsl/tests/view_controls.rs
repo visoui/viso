@@ -97,6 +97,7 @@ export component Controls {
                 height: 20dp;
                 input: integer;
                 max_length: 4;
+                autofill: one_time_code;
                 bind value <=> amount;
             }
             NumberField {
@@ -529,6 +530,20 @@ fn a_number_field_takes_a_number_within_its_length() {
         });
         assert_eq!(rt.state("amount"), Some(Value::Str(Rc::new("-123".into()))));
         assert!(!rt.faulted());
+    }
+}
+
+#[test]
+fn a_text_field_carries_its_autofill_hint() {
+    for mut rt in targets() {
+        rt.click(10.0, 130.0);
+        let field = rt.store.focused().expect("the click focuses the field");
+        let look = &rt.text_edits.get(field).expect("a field").look;
+        assert_eq!(look.autofill, Some(viso_ui::Autofill::OneTimeCode));
+        rt.click(10.0, 110.0);
+        let notes = rt.store.focused().expect("the click focuses the notes");
+        let look = &rt.text_edits.get(notes).expect("a field").look;
+        assert_eq!(look.autofill, None, "a field naming none asks for nothing");
     }
 }
 

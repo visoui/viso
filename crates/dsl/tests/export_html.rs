@@ -1285,6 +1285,27 @@ fn what_a_field_holds_exports_as_its_keyboard_and_pattern() {
     );
 }
 
+const FILLS: &str = r#"
+export component Login {
+    state hint: Option<Autofill> = Some(Autofill::username);
+    view {
+        Column {
+            TextInput { width: 100dp; height: 20dp; autofill: new_password; secure: true; }
+            TextInput { width: 100dp; height: 20dp; autofill: hint; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn what_a_field_may_be_filled_with_exports_as_its_autocomplete() {
+    let page = export(FILLS, false).unwrap();
+    let index = &page.index;
+    assert!(index.contains(r#"autocomplete="new-password""#), "{index}");
+    let script = page.script.as_deref().unwrap();
+    assert!(script.contains("P.fill("), "a changing hint is kept current");
+}
+
 #[test]
 fn a_refused_field_exports_as_aria_invalid() {
     let page = export(

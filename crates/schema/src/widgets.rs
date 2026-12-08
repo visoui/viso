@@ -198,6 +198,7 @@ const TEXT_INPUT: &[WidgetProperty] = &[
     prop("secure", "Bool"),
     prop("multiline", "Bool"),
     prop("input", "InputKind"),
+    prop("autofill", "Option<Autofill>"),
     prop("max_length", "Option<U32>"),
     prop("invalid", "Bool"),
 ];
