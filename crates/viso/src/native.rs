@@ -117,9 +117,9 @@ pub use viso_macros::NativeData;
 pub use viso_view::{RustWidget, StateCells, WidgetEvents, WidgetImpl, check_widgets};
 
 pub use viso_behavior::native::{
-    Determinism, NativeCx, NativeData, NativeError, NativeFunction, NativeFuture, NativeHandle,
-    NativeKind, NativeLibrary, NativeObject, NativeType, NativeValue, Obj, Ownership, Param,
-    SchemaTy, Services, ThreadDomain, Ticks, VariantFields,
+    ChordKey, Determinism, KeyChord, NativeCx, NativeData, NativeError, NativeFunction,
+    NativeFuture, NativeHandle, NativeKind, NativeLibrary, NativeObject, NativeType, NativeValue,
+    Obj, Ownership, Param, SchemaTy, Services, ThreadDomain, Ticks, VariantFields,
 };
 pub use viso_behavior::native::{NativeWidget, WidgetEvent, WidgetProperty};
 

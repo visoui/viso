@@ -147,6 +147,17 @@ pub(crate) fn look_record() -> SymbolId {
     })
 }
 
+/// The prelude record `name`, which a native signature names
+/// ([`SchemaTy::Prelude`](viso_behavior::native::SchemaTy::Prelude)).
+pub(crate) fn record(name: &str) -> SymbolId {
+    fingerprint(SymbolIdentity {
+        package: PRELUDE_MODULE,
+        module_path: PRELUDE_MODULE,
+        kind: SymbolKind::Record,
+        decl_path: name,
+    })
+}
+
 /// The prelude record of a video asset, which only `asset("…")` makes.
 pub(crate) fn video_record() -> SymbolId {
     fingerprint(SymbolIdentity {

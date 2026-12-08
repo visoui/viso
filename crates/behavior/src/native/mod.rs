@@ -35,6 +35,7 @@
 //! and returns a value or a [`NativeError`]; an error or a Rust panic becomes a
 //! [`FaultKind::NativeFailure`](crate::FaultKind::NativeFailure) fault.
 
+mod key_chord;
 mod registry;
 #[cfg(feature = "std")]
 pub mod schema;
@@ -77,6 +78,7 @@ pub mod libraries {
     pub use crate::nav::NAV;
     pub use crate::url::URL;
 }
+pub use key_chord::{ChordKey, KeyChord};
 pub use timers::Timers;
 #[cfg(feature = "std")]
 pub use timers::sleep;
@@ -278,6 +280,9 @@ pub enum SchemaTy {
     /// A colour table asset: the prelude `LookAsset` that `asset("….cube")`
     /// makes, an aggregate of its resource id ([`LookRef`]).
     LookAsset,
+    /// The prelude record of this name, such as `KeyChord` ([`KeyChord`]):
+    /// an aggregate of its fields in declaration order.
+    Prelude(&'static str),
 }
 
 impl fmt::Display for SchemaTy {
@@ -339,6 +344,7 @@ impl fmt::Display for SchemaTy {
             SchemaTy::SoundAsset => f.write_str("SoundAsset"),
             SchemaTy::ImageAsset => f.write_str("ImageAsset"),
             SchemaTy::LookAsset => f.write_str("LookAsset"),
+            SchemaTy::Prelude(name) => f.write_str(name),
             SchemaTy::Action => f.write_str("Action"),
             SchemaTy::Derived(name) => f.write_str(name),
         }

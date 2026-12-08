@@ -470,9 +470,13 @@ fn ty(w: &mut JsonWriter, ty: &SchemaTy) {
         SchemaTy::SoundAsset => "SoundAsset",
         SchemaTy::ImageAsset => "ImageAsset",
         SchemaTy::LookAsset => "LookAsset",
-        SchemaTy::Derived(name) => {
+        SchemaTy::Derived(name) | SchemaTy::Prelude(name) => {
             w.begin_object();
-            w.name("Derived");
+            w.name(if matches!(ty, SchemaTy::Derived(_)) {
+                "Derived"
+            } else {
+                "Prelude"
+            });
             w.string(name);
             w.end_object();
             return;
@@ -1044,6 +1048,7 @@ fn schema_ty(json: &JsonValue) -> Result<SchemaTy, String> {
         "Handle" => SchemaTy::Handle(path()?),
         "Value" => SchemaTy::Value(path()?),
         "Enum" => SchemaTy::Enum(path()?),
+        "Prelude" => SchemaTy::Prelude(path()?),
         "Derived" => SchemaTy::Derived(
             inner
                 .as_str()
