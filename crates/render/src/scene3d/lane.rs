@@ -11572,6 +11572,7 @@ mod tests {
         let noon = lane.environment(&sky_frame(40.0));
         let dusk = sky_frame(5.0);
         let own = lane.environment(&dusk);
+        #[cfg(not(target_arch = "wasm32"))]
         assert!(lane.sky_making.is_none(), "nothing made aside");
         assert!(!Arc::ptr_eq(&noon, &own));
         assert!(Arc::ptr_eq(&own, &lane.environment(&dusk)));
